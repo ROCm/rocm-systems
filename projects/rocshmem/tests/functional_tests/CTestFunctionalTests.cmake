@@ -12,7 +12,7 @@
 # 2. CI Tiers: quick, standard, comprehensive, full
 # 3. Backend Compatibility: backend_all, backend_ipc, backend_gda, backend_ro
 # 4. GPU Architecture: gpu_all, gpu_gfx942, gpu_gfx90a, etc.
-# 5. Variants: variant_base, variant_uuid, variant_default_stream
+# 5. Variants: variant_base, variant_uuid, variant_default_stream, variant_vmm_posix
 
 # Test number mappings (must match TestType enum in tester.hpp)
 set(TEST_get 0)
@@ -347,12 +347,30 @@ set(GLOBAL_VARIANT_uuid "uuid|ROCSHMEM_TEST_UUID=1|variant_uuid")
 # Test-specific variants: Apply only when explicitly requested
 # Format: variant_name|env_var|label
 set(TEST_VARIANT_default_stream "default_stream|ROCSHMEM_TEST_USE_DEFAULT_STREAM=1|variant_default_stream;STREAM")
+set(TEST_VARIANT_vmm_posix "vmm_posix|ROCSHMEM_HEAP_ALLOCATOR_TYPE=vmm_posix|variant_vmm_posix;VMM")
 
 # List of all global variant names
 set(ALL_GLOBAL_VARIANT_NAMES uuid)
 
 # List of all test-specific variant names
-set(ALL_TEST_VARIANT_NAMES default_stream)
+set(ALL_TEST_VARIANT_NAMES default_stream vmm_posix)
+
+# Test-specific variants that cannot use rocSHMEM's MPI-based initialization.
+# They are generated only combined with the uuid variant.
+set(UUID_REQUIRED_TEST_VARIANT_NAMES vmm_posix)
+
+# Sets output_var to why vmm_posix tests cannot be registered, or "".
+# MPI-launcher UUID bootstrap needs PMIx; SLR always uses UUID init.
+function(get_vmm_posix_skip_reason output_var)
+    if(ROCM_MAJOR_VERSION LESS 7 OR
+       (ROCM_MAJOR_VERSION EQUAL 7 AND ROCM_MINOR_VERSION LESS 2))
+        set(${output_var} "requires ROCm 7.2 or newer" PARENT_SCOPE)
+    elseif(NOT USE_SLR_LAUNCHER AND NOT TARGET PMIx::pmix)
+        set(${output_var} "MPI UUID bootstrap requires PMIx" PARENT_SCOPE)
+    else()
+        set(${output_var} "" PARENT_SCOPE)
+    endif()
+endfunction()
 
 ###############################################################################
 # Helper Functions for Multi-Dimensional Labels
@@ -375,7 +393,9 @@ function(generate_variant_combinations global_variants test_variants output_var)
 
     # Add test-only variants
     foreach(test_var ${test_variants})
-        list(APPEND ALL_COMBINATIONS "${test_var}")
+        if(NOT test_var IN_LIST UUID_REQUIRED_TEST_VARIANT_NAMES)
+            list(APPEND ALL_COMBINATIONS "${test_var}")
+        endif()
     endforeach()
 
     # Add combinations of global + test variants
@@ -1263,12 +1283,38 @@ function(add_other_tests)
 
     # sdma_*_tester.cpp needs USE_IPC/USE_SDMA, and a single node (no MPI hostfile).
     if(USE_IPC AND USE_SDMA AND (USE_SLR_LAUNCHER OR NOT DEFINED ENV{HOSTFILE}))
+        # Also run them on the vmm_posix heap: the SDMA engine then copies
+        # between VMM-mapped buffers instead of fine-grained allocations.
+        set(sdma_variants "")
+        get_vmm_posix_skip_reason(vmm_posix_skip_reason)
+        if(vmm_posix_skip_reason)
+            message(STATUS "Skipping vmm_posix variant of sdma_* functional tests: "
+                "${vmm_posix_skip_reason}")
+        else()
+            list(APPEND sdma_variants vmm_posix)
+        endif()
+
         begin_test_group(CATEGORY "RMA;NBI;SDMA" TIER full BACKENDS "ipc" GPUS "all" EXTRA_LABELS "SDMA")
             add_rocshmem_functional_test(NAME sdma_pingpong RANKS 2 WORKGROUPS 1 THREADS 1
+                TEST_VARIANTS ${sdma_variants}
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
             add_rocshmem_functional_test(NAME sdma_putnbi RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                TEST_VARIANTS ${sdma_variants}
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
             add_rocshmem_functional_test(NAME sdma_putnbi_poll RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                TEST_VARIANTS ${sdma_variants}
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+
+            # The sdma_* testers call sdma_anvil directly. These run the API (rocshmem_putmem_nbi,
+            # rocshmem_getmem) through ipcCopy's SDMA branch instead; their own names keep them apart
+            # from putnbi and get.
+            set(TEST_sdma_api_putnbi ${TEST_putnbi})
+            set(TEST_sdma_api_get ${TEST_get})
+            add_rocshmem_functional_test(NAME sdma_api_putnbi RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                TEST_VARIANTS ${sdma_variants}
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+            add_rocshmem_functional_test(NAME sdma_api_get RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                TEST_VARIANTS ${sdma_variants}
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
         end_test_group()
     endif()
@@ -1592,20 +1638,11 @@ endfunction()
 ###############################################################################
 
 function(add_symmetric_buffer_tests)
-    if(ROCM_MAJOR_VERSION LESS 7 OR
-       (ROCM_MAJOR_VERSION EQUAL 7 AND ROCM_MINOR_VERSION LESS 2))
+    get_vmm_posix_skip_reason(vmm_posix_skip_reason)
+    if(vmm_posix_skip_reason)
         message(STATUS
             "Skipping buffer_register_symmetric functional test: "
-            "requires ROCm 7.2 or newer")
-        return()
-    endif()
-
-    # In MPI launcher mode test_driver's UUID bootstrap is implemented with
-    # PMIx. SLR always uses UUID initialization.
-    if(NOT USE_SLR_LAUNCHER AND NOT TARGET PMIx::pmix)
-        message(STATUS
-            "Skipping buffer_register_symmetric functional test: "
-            "MPI UUID bootstrap requires PMIx")
+            "${vmm_posix_skip_reason}")
         return()
     endif()
 
