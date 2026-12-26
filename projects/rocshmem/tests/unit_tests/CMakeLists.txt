@@ -102,6 +102,14 @@ if (USE_GDA)
   )
 endif()
 
+if (USE_RO)
+  target_sources(
+    ${PROJECT_NAME}
+    PRIVATE
+      ro_queue_test.cpp
+  )
+endif()
+
 if (USE_HOST_VERBS)
   target_sources(
     ${PROJECT_NAME}
