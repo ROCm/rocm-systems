@@ -28,6 +28,11 @@ pub(crate) unsafe fn create_native_mip_image(
         Ok(layout) => layout,
         Err(status) => return status,
     };
+    // Check the caller address against the same alignment reported by the
+    // size query. The hardware encoder separately validates the GPU address.
+    if data as usize % native.alignment as usize != 0 {
+        return INVALID_ARGUMENT;
+    }
     let mut guard = match lock() {
         Ok(guard) => guard,
         Err(status) => return status,
@@ -255,6 +260,9 @@ pub(crate) unsafe fn create_image(agent: HsaAgent, request: ImageRequest) -> Sta
         Ok(result) => result,
         Err(status) => return status,
     };
+    if data as usize % descriptor::BASE_ALIGNMENT != 0 {
+        return INVALID_ARGUMENT;
+    }
     let data_address = match crate::memory::image_device_address(
         runtime,
         data as usize,
@@ -334,12 +342,13 @@ pub(crate) unsafe fn create_imported_image(
         Err(status) => return status,
     };
     if mip_levels > 1 {
-        if descriptor.geometry == 5 {
-            return IMAGE_SIZE_UNSUPPORTED;
+        if let Err(status) = validate_mip_levels(descriptor, surface, mip_levels) {
+            return status;
         }
-        if mip_levels > maximum_mip_levels(descriptor, surface) {
-            return IMAGE_SIZE_UNSUPPORTED;
-        }
+    }
+    // ROCr reports misaligned vendor imports as an allocation error.
+    if data as usize % descriptor::BASE_ALIGNMENT != 0 {
+        return INVALID_ALLOCATION;
     }
     // SAFETY: The caller supplies a readable AMD descriptor. Version 1 means
     // its flexible data member contains eight readable SRD words.

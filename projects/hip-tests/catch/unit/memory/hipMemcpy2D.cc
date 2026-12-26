@@ -199,9 +199,8 @@ HIP_TEST_CASE(Unit_hipMemcpy2D_Capture) {
  * Test Description
  * ------------------------
  *  - A tall, one-byte-wide host<->device rect has pitches that aren't dword aligned. The SDMA
- *    rect copy can't take those, and copying them one SDMA submission per row took seconds for a
- *    million rows; the copy must be done in one pass. Checks the data both ways and bounds the
- *    time generously (well under the per-row cost).
+ *    rect copy can't take those; the copy must still be correct. Checks the data both ways.
+ *    Performance_hipMemcpy2D_NarrowTallHostRect bounds the time.
  * Test source
  * ------------------------
  *  - unit/memory/hipMemcpy2D.cc
@@ -227,7 +226,6 @@ HIP_TEST_CASE(Unit_hipMemcpy2D_Positive_NarrowTallHostRect) {
     HIP_CHECK(hipMemcpy2D(dev.ptr(), kDevPitch, host_src.host_ptr(), kHostPitch, 1, kHeight,
                           hipMemcpyHostToDevice));
   }
-  const auto start = std::chrono::steady_clock::now();
   if (kind == hipMemcpyHostToDevice) {
     HIP_CHECK(hipMemcpy2D(dev.ptr(), kDevPitch, host_src.host_ptr(), kHostPitch, 1, kHeight,
                           hipMemcpyHostToDevice));
@@ -235,7 +233,6 @@ HIP_TEST_CASE(Unit_hipMemcpy2D_Positive_NarrowTallHostRect) {
     HIP_CHECK(hipMemcpy2D(host_dst.host_ptr(), kHostPitch, dev.ptr(), kDevPitch, 1, kHeight,
                           hipMemcpyDeviceToHost));
   }
-  const auto elapsed = std::chrono::steady_clock::now() - start;
   if (kind == hipMemcpyHostToDevice) {
     HIP_CHECK(hipMemcpy2D(host_dst.host_ptr(), kHostPitch, dev.ptr(), kDevPitch, 1, kHeight,
                           hipMemcpyDeviceToHost));
@@ -247,7 +244,4 @@ HIP_TEST_CASE(Unit_hipMemcpy2D_Positive_NarrowTallHostRect) {
       REQUIRE(host_dst.host_ptr()[i] == host_src.host_ptr()[i]);
     }
   }
-  const double elapsed_ms = std::chrono::duration<double, std::milli>(elapsed).count();
-  INFO("copy took " << elapsed_ms << " ms");
-  REQUIRE(elapsed < std::chrono::seconds(1));
 }

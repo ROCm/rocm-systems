@@ -1,4 +1,4 @@
-name: update_CI_image
+name: "hipFile CI image update"
 run-name: Update latest hipFile CI image
 
 env:
@@ -27,24 +27,29 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
   cancel-in-progress: true
 
+# Read-only by default. packages: write only in update_AIS_CI_image, the job
+# that pushes images.
 permissions:
   contents: read
-  packages: write
 
 jobs:
 
   update_AIS_CI_image:
+    permissions:
+      contents: read
+      packages: write
     env:
       AIS_CI_IMAGE_NAME: ais_ci_${{ matrix.supported_platforms }}
       AIS_INPUT_PLATFORM: ${{ matrix.supported_platforms }}
-    runs-on: [ubuntu-24.04]
-    container: docker:28.5
+    runs-on: [ubuntu-26.04]
+    container: docker:29.10
     # NOTE: nightly is intentionally absent here. This job refreshes the static
     # latest-rocm<ver> images post-merge, but the nightly target moves daily, so
     # nightly images are refreshed by hipfile-image-update-nightly.yml (daily and
     # on Dockerfile-change merge) instead. Keep this matrix in sync with
     # hipfile-ci-toplevel.yml's SUPPORTED_PLATFORMS/ROCM_VERSIONS/MATRIX_EXCLUDE
-    # (and MATRIX_INCLUDE if used) for the non-nightly rows.
+    # (and MATRIX_INCLUDE if used) for the non-nightly rows, and the image
+    # version in hipfile-valgrind.yml with the Ubuntu row.
     strategy:
       matrix:
         supported_platforms:
@@ -58,6 +63,7 @@ jobs:
           sparse-checkout: |
             projects/hipfile
             .github/workflows
+          persist-credentials: false
 
       - name: Authenticating to GitHub Container Registry.
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

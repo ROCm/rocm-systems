@@ -12,10 +12,19 @@ header is:
 
 The remaining bytes are the raw kernel body. The harness aligns the body, appends enough
 target-specific `s_endpgm` instructions to survive a trailing partial instruction, and adds
-decoder lookahead padding. Simulation time is bounded. Decode rejection, stopped waves, and
-budget exhaustion are ordinary outcomes. A bounded wave address space exposes only the kernel
-and 64 KiB data island, so raw kernels cannot overwrite the AQL ring, completion signals, or
-other harness-owned state.
+decoder lookahead padding. Each scheduling mode processes events at ticks 0 through 639.
+Compute units yield after at most 64 steps so peers can make progress within the budget.
+A full input contains at most 252 instruction words. The budget allows two serialized
+passes through a straight-line kernel. Long finite kernels can still exhaust it.
+
+At the largest grid size, a busy loop can execute 25,600 wave instructions across four
+modes and ten waves per mode. Guest code can enable all 64 lanes of a wave, making
+per-lane atomics particularly expensive. CI gives AFL++ 10 seconds to confirm a hang
+when an input exceeds the normal execution timeout.
+
+Decode rejection, stopped waves, and budget exhaustion are ordinary outcomes. A bounded
+wave address space exposes only the kernel and 64 KiB data island, so raw kernels cannot
+overwrite the AQL ring, completion signals, or other harness-owned state.
 
 Representative multi-XCD targets use two XCDs. Other targets use one XCD, and the engine partition
 count is always capped by the topology's actual XCD count. Each XCD has three CUs so the pooled mode

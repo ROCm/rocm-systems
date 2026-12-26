@@ -63,5 +63,5 @@ TEST(rocprofiler_lib, configure_attach_uses_configure_symbol_owner)
     EXPECT_EQ(rocprofiler::registration::resolve_attach_for_configure(foreign_configure, attach),
               nullptr);
     EXPECT_EQ(rocprofiler::registration::resolve_attach_for_configure(nullptr, attach), nullptr);
-    EXPECT_EQ(rocprofiler::registration::resolve_attach_for_configure(configure, nullptr), nullptr);
+    EXPECT_EQ(rocprofiler::registration::resolve_attach_for_configure(configure, nullptr), attach);
 }

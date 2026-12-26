@@ -37,6 +37,7 @@ struct AtomicCapability {
 /// @brief Enumerate linked atomic-address transformation families, without execution claims.
 [[nodiscard]] std::vector<AtomicCapability> atomic_wrong_address_capabilities();
 struct AtomicRecord;
+class AtomicSelection;
 /// @brief An atomic inventory that does not extend its source context's lifetime.
 class AtomicInventory {
 public:
@@ -94,6 +95,7 @@ select_atomic_wrong_address(const AtomicInventory &, const AtomicSelector &, Fau
 /// and must not exceed 0x7fffff. CAS alignment follows the memory element's width.
 /// The resulting offset must fit the form's encoded field. Modern Buffer atomics
 /// require a nonnegative source offset.
+/// Legacy Flat/Global/Buffer use their native unsigned12 or signed13 byte fields.
 /// DS recipes retain the prototype's raw offset0 increment: the sum must fit eight
 /// bits and be four-byte aligned, while offset1 stays unchanged. For two-address
 /// exchange forms this field is scaled by the instruction, so the request does

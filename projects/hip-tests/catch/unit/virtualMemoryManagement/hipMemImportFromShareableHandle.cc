@@ -354,7 +354,7 @@ static void CheckStreamWaitValueSupported(hipDevice_t device) {
 
 /**
  * Helper function to get a copy size that is a multiple of the granularity of devices
- * [0, num_devices) and above ROC_P2P_SDMA_SIZE (1 MiB), below which AMD copies imported memory
+ * [0, num_devices) and above the 1 MiB P2P cutoff, below which AMD copies imported memory
  * with a kernel
  */
 static size_t GetOverlapCopySize(int num_devices) {

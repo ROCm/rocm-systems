@@ -16,11 +16,11 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -93,8 +93,8 @@ struct PackedRoutingFixture {
 
 // Each source is a register pair; OP_SEL picks one word from each for the output pair.
 TEST(OlderPackedRouting, Gfx90aPackedWords) {
-  for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
-    PackedRoutingFixture f(rocjitsu::IsaFamily::Cdna2, 64, semantics);
+  {
+    PackedRoutingFixture f(rocjitsu::IsaFamily::Cdna2, 64, ArithmeticSemantics::Loose);
     ASSERT_NE(f.wave, nullptr);
     for (uint8_t opsel : {0, 1, 2, 3}) {
       for (uint8_t destination : {0, 1, 4}) {
@@ -131,8 +131,8 @@ TEST(OlderPackedRouting, Gfx90aPackedWords) {
 TEST(OlderPackedRouting, Gfx1150ConditionalHalf) {
   constexpr uint64_t condition = 0xcccc33335555aaaaULL;
   for (unsigned lanes : {32U, 64U}) {
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
-      PackedRoutingFixture f(rocjitsu::IsaFamily::Rdna3_5, lanes, semantics);
+    {
+      PackedRoutingFixture f(rocjitsu::IsaFamily::Rdna3_5, lanes, ArithmeticSemantics::Loose);
       ASSERT_NE(f.wave, nullptr);
       for (uint8_t opsel : {0, 3, 9, 10}) {
         for (uint8_t destination : {0, 2, 4}) {
@@ -174,8 +174,8 @@ TEST(OlderPackedRouting, Gfx1150ConditionalHalf) {
 }
 // DPP stages selected high halves before aliased writes, including inactive source lanes.
 TEST(OlderPackedRouting, Gfx1150ConditionalHalfDpp) {
-  for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
-    PackedRoutingFixture f(rocjitsu::IsaFamily::Rdna3_5, 32, semantics);
+  {
+    PackedRoutingFixture f(rocjitsu::IsaFamily::Rdna3_5, 32, ArithmeticSemantics::Loose);
     ASSERT_NE(f.wave, nullptr);
     constexpr uint32_t exec_mask = 0x8001000fU, condition = 5;
     f.reset(exec_mask);

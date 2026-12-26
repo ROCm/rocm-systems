@@ -80,6 +80,12 @@ constexpr uint32 FloatToBits(float f)
     return std::bit_cast<uint32>(f);
 }
 
+/// Returns a floating point value by reinterpreting the raw bits of an unsigned integer.
+constexpr float BitsToFloat(uint32 u)
+{
+    return std::bit_cast<float>(u);
+}
+
 /// Assigns the bits contained in an unsigned integer to the float pointer location
 inline void SetBitsToFloat(float* f, uint32 u)
 {

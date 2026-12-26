@@ -34,6 +34,7 @@ int main() {
     return kFailed;
   }
 
+  (void)hipGetLastError();  // consume the errors of the expected failures above
   Kernel<<<1, 1>>>(nullptr);
   const hipError_t launch_status = hipGetLastError();
   std::cout << "launch: " << hipGetErrorName(launch_status) << std::endl;

@@ -8,9 +8,14 @@
 #include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
+#include <format>
 #include <vector>
 
 namespace rocjitsu {
+
+DecodeResult invalid_instruction_opcode(uint32_t opcode, const DecodeErrorEmitter &emit_error) {
+  return emit_error.emit() << "Invalid instruction opcode: " << std::format("{:X}", opcode);
+}
 
 std::unique_ptr<Decoder> Decoder::create(const IsaTargetRegistry &registry,
                                          std::string_view target_id) {
@@ -120,6 +125,20 @@ void Decoder::activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool) {
   Instruction::alloc_fn_ = alloc;
   Instruction::dealloc_fn_ = dealloc;
   Instruction::alloc_pool_ = pool;
+}
+
+void Decoder::mark_nondeterministic_valu_source(Instruction &inst, uint32_t selector) {
+  if (!(inst.flags() & VALU)) {
+    return;
+  }
+  for (int index = 0; index < inst.num_src_operands(); ++index) {
+    const auto *src = inst.src_operand(index);
+    if (src && src->encoding_value() == static_cast<int>(selector) &&
+        src->has_register_selector()) {
+      inst.flags_ |= NONDETERMINISTIC_VALU_SOURCE;
+      return;
+    }
+  }
 }
 
 Result Decoder::validate_instruction_operands(const Instruction &inst,

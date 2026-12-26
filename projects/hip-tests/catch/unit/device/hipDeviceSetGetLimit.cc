@@ -61,7 +61,7 @@ static __global__ void FillDynamicStack(int* sums, int count) {
  * Test Description
  * ------------------------
  *  - A kernel with a dynamic stack gets the stack size set with hipDeviceSetLimit, also above
- *    16 KiB: every thread of a block fills a 64 KiB dynamic stack array with a 128 KiB limit,
+ *    16 KiB: every thread of a block fills a 64 KiB dynamic stack array with a 96 KiB limit,
  *    and each result is checked.
  * Test source
  * ------------------------

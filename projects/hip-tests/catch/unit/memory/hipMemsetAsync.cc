@@ -144,6 +144,7 @@ HIP_TEST_CASE(Unit_hipMemset3DASyncMulti) {
  * hipDeviceEnablePeerAccess: the fill grants the buffer peer access, as a copy does.
  * hipMemsetAsync, hipMemsetD32Async and hipMemset2DAsync with pitch == width.
  */
+#if HT_AMD
 HIP_TEST_CASE(Unit_hipMemsetAsync_PeerBufferFromOtherDeviceStream) {
   if (HipTest::getDeviceCount() < 2) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
@@ -221,3 +222,4 @@ HIP_TEST_CASE(Unit_hipMemsetAsync_PeerBufferFromOtherDeviceStream) {
   HIP_CHECK(hipFree(dev1_buf));
   HIP_CHECK(hipSetDevice(0));
 }
+#endif  // HT_AMD

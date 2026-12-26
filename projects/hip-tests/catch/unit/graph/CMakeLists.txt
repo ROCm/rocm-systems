@@ -69,7 +69,9 @@ set(TEST_SRC
   hipGraphBatchMemOpNodeCapture.cc
   hipDrvGraphExecMemcpyNodeSetParams.cc
   hipDrvGraphAddMemFreeNode.cc
-  hipGraphAddNodeConcurrent.cc)
+  hipGraphAddNodeConcurrent.cc
+  hipGraphMemcpyBatchNode.cc
+  hipGraphNodeGetParams.cc)
 
 if(HIP_PLATFORM MATCHES "amd")
   set(AMD_SRC
@@ -89,6 +91,8 @@ if(HIP_PLATFORM MATCHES "amd")
     hipStreamCaptureAPIRestrictions.cc
     hipGraphExternalSemaphoresNodes.cc
     hipGraphInstantiateNullStreamFence.cc
+    # hipExtMemcpyBatchAsync and its graph node are AMD extensions
+    hipGraphExtMemcpyBatchNode.cc
   )
   set(TEST_SRC ${TEST_SRC} ${AMD_SRC})
 endif()

@@ -16,25 +16,25 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
 // Round the FP32 result to half, then apply inherited output scaling and clamp.
 inline __m256i finish_half_mad(__m256 value, uint32_t mode, uint64_t flags) {
-  auto half = half_narrow(value, flags & RJ_ARITH_FP16_OVFL);
-  if (!(mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP))) {
+  auto half = half_narrow(value, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
+  if (!(mode & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP))) {
     return half;
   }
   value = half_input(half, 0, 0);
-  if (mode & RJ_ARITH_ALU_OMOD_MASK) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
     const float scales[] = {1, 2, 4, 0.5f};
     value = prepare_omod_f16(value, mode);
     auto scaled = _mm256_mul_ps(value, _mm256_set1_ps(scales[(mode >> 6) & 3]));
     value = selection_omod_round<16>(value, scaled, flags);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     auto clamped = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(1));
-    if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
       clamped = _mm256_blendv_ps(clamped, value, _mm256_cmp_ps(value, value, _CMP_UNORD_Q));
     }
     value = clamped;
   }
-  return half_narrow(value, flags & RJ_ARITH_FP16_OVFL);
+  return half_narrow(value, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
 }
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

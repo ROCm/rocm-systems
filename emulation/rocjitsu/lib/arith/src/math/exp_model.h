@@ -20,7 +20,7 @@ struct Coefficient {
   uint32_t constant, linear, quadratic, cubic;
 };
 
-static const Coefficient coefficients[32] = {
+inline constexpr Coefficient coefficients[32] = {
     {268435456u, 5814541u, 8060268u, 29u},   {274313427u, 5941862u, 8236765u, 29u},
     {280320109u, 6071972u, 8417127u, 30u},   {286458319u, 6204931u, 8601438u, 31u},
     {292730941u, 6340801u, 8789785u, 31u},   {299140913u, 6479647u, 8982256u, 32u},

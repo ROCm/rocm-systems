@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+mod hdp;
 mod host_alias;
 mod registered_svm;
 mod scratch;
@@ -65,6 +66,7 @@ impl VmBindings {
             .bindings
             .get_mut()
             .map_err(|_| error(ErrorKind::Internal, "VM bindings lock poisoned"))?;
+        super::queue::Doorbells::retire_session_peers(&bindings.devices)?;
         while let Some(vm) = bindings.devices.last_mut() {
             // An abandoned native resource can retain VM metadata. Keep this
             // binding and fail teardown while that dependency exists.
@@ -95,6 +97,18 @@ impl VmBindings {
     pub(super) fn is_empty_for_test(&self) -> bool {
         self.bindings.lock().unwrap().devices.is_empty()
     }
+
+    #[cfg(test)]
+    pub(super) fn with_devices_for_test(devices: Vec<Shared<DeviceVm>>) -> Self {
+        Self {
+            process: AtomicU32::new(std::process::id()),
+            bindings: Mutex::new(Bindings {
+                loss: None,
+                devices,
+            }),
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             process: AtomicU32::new(0),
@@ -347,10 +361,11 @@ impl DeviceVm {
             .kfd
             .check_process()
             .map_err(|e| native_error("render close process check", e))?;
-        let render = self
-            .render
-            .as_ref()
-            .ok_or_else(|| error(ErrorKind::InvalidArgument, "render endpoint was closed"))?;
+        // Linux consumes the descriptor even when close reports an error.
+        // It is taken only after all preceding cleanup has succeeded.
+        let Some(render) = self.render.as_ref() else {
+            return Ok(());
+        };
         self.vmem
             .get_mut()
             .map_err(|_| error(ErrorKind::Internal, "virtual-memory mapping lock poisoned"))?
@@ -707,33 +722,35 @@ impl LossEvent {
             svm_registrations: Mutex::new(registered_svm::Registry::default()),
             lost: AtomicBool::new(false),
         })?;
-        let mut args = uapi::CreateEvent::default();
-        let result = event
-            .kfd
-            .create_exception_event(uapi::HW_EXCEPTION, &mut args);
-        event
-            .hardware_event_id
-            .store(args.event_id, Ordering::Release);
-        result.map_err(|source| native_error("KFD hardware-exception event creation", source))?;
-        if args.event_id == 0 {
-            return Err(error(
-                ErrorKind::DriverContract,
-                "KFD returned an invalid hardware-exception event",
-            ));
-        }
-        let mut args = uapi::CreateEvent::default();
-        let result = event
-            .kfd
-            .create_exception_event(uapi::MEMORY_EXCEPTION, &mut args);
-        event
-            .memory_event_id
-            .store(args.event_id, Ordering::Release);
-        result.map_err(|source| native_error("KFD memory-exception event creation", source))?;
-        if args.event_id == 0 {
-            return Err(error(
-                ErrorKind::DriverContract,
-                "KFD returned an invalid memory-exception event",
-            ));
+        for (event_type, id, operation) in [
+            (
+                uapi::HW_EXCEPTION,
+                &event.hardware_event_id,
+                "KFD hardware-exception event creation",
+            ),
+            (
+                uapi::MEMORY_EXCEPTION,
+                &event.memory_event_id,
+                "KFD memory-exception event creation",
+            ),
+        ] {
+            let mut args = uapi::CreateEvent::default();
+            let result = event.kfd.create_exception_event(event_type, &mut args);
+            // EFAULT can leave a partially copied ID. Drop may roll back
+            // only identifiers whose complete value reached this owner.
+            if !result
+                .as_ref()
+                .is_err_and(|e| e.raw_os_error() == Some(errno::EFAULT))
+            {
+                id.store(args.event_id, Ordering::Release);
+            }
+            result.map_err(|source| native_error(operation, source))?;
+            if args.event_id == 0 {
+                return Err(error(
+                    ErrorKind::DriverContract,
+                    "KFD returned an invalid exception event",
+                ));
+            }
         }
         Ok(event)
     }
@@ -966,6 +983,8 @@ pub(super) enum BufferKind {
         contiguous: bool,
     },
     Gtt,
+    /// Coherent GPU mapping with no CPU view or public alias.
+    PrivateGtt,
     Mmio,
     OwnedUserptr {
         cache: HostMappingPolicy,
@@ -1225,7 +1244,10 @@ impl KfdAllocation {
         let owned_userptr = matches!(kind, BufferKind::OwnedUserptr { .. });
         let owns_payload = matches!(
             kind,
-            BufferKind::Vram { .. } | BufferKind::Gtt | BufferKind::OwnedUserptr { .. }
+            BufferKind::Vram { .. }
+                | BufferKind::Gtt
+                | BufferKind::PrivateGtt
+                | BufferKind::OwnedUserptr { .. }
         );
         let reservation = if owned_userptr {
             os_memory::Reservation::new_shared_host(native_size, alignment, bounds)
@@ -1295,6 +1317,7 @@ impl KfdAllocation {
                     BufferKind::Gtt => {
                         uapi::GTT | uapi::COHERENT | uapi::UNCACHED | uapi::NO_SUBSTITUTE
                     }
+                    BufferKind::PrivateGtt => uapi::GTT | uapi::COHERENT,
                     BufferKind::Mmio => uapi::MMIO_REMAP | uapi::COHERENT,
                     BufferKind::OwnedUserptr { cache } => {
                         uapi::USERPTR | uapi::NO_SUBSTITUTE | host_cache_flags(cache)
@@ -2086,24 +2109,16 @@ impl KfdAllocation {
         Ok(())
     }
 
-    /// Returns the queue's mapped index words while this allocation stays live.
+    /// Returns a mapped control word while this queue allocation stays live.
     /// The queue selects the loads and sampling needed by its transport.
-    pub(super) fn queue_indices(
-        &self,
-        read_offset: usize,
-        write_offset: usize,
-    ) -> Result<(&AtomicU64, &AtomicU64), Error> {
+    pub(super) fn queue_word(&self, offset: usize) -> Result<&AtomicU64, Error> {
         let reservation = self
             .reservation
             .as_ref()
             .ok_or_else(|| error(ErrorKind::Internal, "queue pointer mapping is missing"))?;
-        let read = reservation
-            .atomic_u64_at(read_offset)
-            .map_err(|e| native_error("queue index read", e))?;
-        let write = reservation
-            .atomic_u64_at(write_offset)
-            .map_err(|e| native_error("queue index read", e))?;
-        Ok((read, write))
+        reservation
+            .atomic_u64_at(offset)
+            .map_err(|e| native_error("queue control read", e))
     }
 
     /// Queue construction initializes only owned CPU-visible backing, before

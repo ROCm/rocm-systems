@@ -25,6 +25,7 @@ SDK components <rocm:release-components>`.
 * Libva and VA-API drivers
 * Libdrm (amdgpu)
 * CMake and pkg-config
+* FFmpeg development libraries (optional): needed only for the ``-md5`` and ``-md5_check`` options of the ``jpegDecode``, ``jpegDecodeBatched``, ``jpegDecodeAsync``, and ``jpegDecodeBatchedAsync`` samples, which also use ``share/rocjpeg/test/utils/md5.h`` from the rocJPEG tests, and for the CTests that compare the MD5 digests of the decoded images to their reference digests
 
 Build and install
 =================

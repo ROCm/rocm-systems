@@ -15,9 +15,12 @@
 #include "MPIHelpers.hpp"
 
 #include <comm.h>
+#include <dev_runtime.h>
+#include <rma/rma_proxy.h>
 
 #include <hip/hip_runtime.h>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 // Returns true when compiled with CE batch API support (CE_BATCH_ASYNC_SUPPORTED).
@@ -102,6 +105,24 @@ inline bool isCeAllReduceDispatchConfigured(const ncclComm* comm)
     return isCeDispatchConfigured(comm) && isCeAllReduceDispatchConfigured();
 }
 
+// Returns true when CE ReduceScatter dispatch is expected (CE prerequisites +
+// RCCL_CE_REDUCESCATTER=1). Requires NCCL_CTA_POLICY=2 via isCeDispatchConfigured.
+inline bool isCeReduceScatterDispatchConfigured()
+{
+    constexpr int kDisabled = 0;
+    constexpr int kEnabled  = 1;
+    return isCeDispatchConfigured() &&
+           MPIHelpers::getEnvParam("RCCL_CE_REDUCESCATTER", kDisabled) == kEnabled;
+}
+
+// Comm-level terms of ncclHierCeAvailable; putsToEveryRank is AlltoAll(v)'s world-connectivity term.
+inline bool ceHierCommReady(ncclComm* comm, bool putsToEveryRank = false)
+{
+    return comm != nullptr && comm->nNodes > 1 && !ncclDevrIsOneLsaTeam(comm) &&
+           ncclTeamLsa(comm).nRanks >= comm->maxLocalRanks && comm->symmetricSupport && comm->hostRmaSupport &&
+           ncclRmaWantInternalCtx(comm) && (!putsToEveryRank || comm->rmaBaseStride == 1);
+}
+
 // Batch path prediction helpers
 
 // Mirrors the thresholds from ce_coll.cc (CE_COLL_INTRA_BATCH_SYNC_FREQ /
@@ -138,6 +159,31 @@ inline bool ceLogShowsAllReducePath(const std::string& log)
     return log.find("CE AllReduce: rank") != std::string::npos ||
            log.find("CE AllReduce: Phase") != std::string::npos ||
            log.find("CE 2-shot AllReduce") != std::string::npos;
+}
+
+inline bool ceLogShowsReduceScatterPath(const std::string& log)
+{
+    return log.find("CE ReduceScatter: rank") != std::string::npos;
+}
+
+// True when the ReduceScatter INFO line names the expected reducer mode.
+// Production emits "reducer=per-chunk" or "reducer=persistent".
+inline bool ceLogShowsReduceScatterReducer(const std::string& log, const char* reducer)
+{
+    return log.find(std::string("reducer=") + reducer) != std::string::npos;
+}
+
+// Mirrors ncclCeReduceScatterPerChunkReduce: RCCL_CE_REDUCE_PER_CHUNK alone is
+// not enough — production stays on the persistent reducer when totalSteps == 1
+// (single-chunk shards). Pass the logged chunksPerShard (or 0 if absent).
+inline const char* ceExpectedReduceScatterReducer(size_t chunksPerShard)
+{
+    // Match production: ncclCeReduceScatterPerChunkReduce requires perChunkParam > 0
+    // (so "-1" stays on the persistent reducer).
+    const int perChunkParam = MPIHelpers::getEnvParam<int>("RCCL_CE_REDUCE_PER_CHUNK", 0);
+    if(perChunkParam > 0 && chunksPerShard > 1)
+        return "per-chunk";
+    return "persistent";
 }
 
 // Largest chunksPerShard reported by the "CE AllReduce: rank ..." INFO line that

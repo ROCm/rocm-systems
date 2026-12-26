@@ -5,18 +5,25 @@
 
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <array>
 #include <cassert>
 #include <cstdint>
 #include <optional>
+#include <type_traits>
 
 namespace rocjitsu::amdgpu::arith {
 
-using WmmaFunction = int (*)(uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                             const uint32_t *const *, const uint32_t *const *);
+// Wave size can change a factor from a register tuple to a single VGPR.
+template <typename Operand> inline Operand matrix_factor(const uint32_t *const *registers) {
+  if constexpr (std::is_same_v<Operand, const uint32_t *>) {
+    return registers[0];
+  } else {
+    return registers;
+  }
+}
 
 /// @brief Borrow full-byte register spans, retaining the region through arithmetic execution.
 /// Failed access leaves the instruction error on the wavefront and stops collection.
@@ -47,7 +54,7 @@ inline void commit_matrix_result(Wavefront &wave, RegisterAccess &registers, uin
   for (uint32_t reg = 0; reg < result_registers; ++reg) {
     d[reg] = results[reg].data();
   }
-  if (invoke(d.data()) != RJ_ARITH_SUCCESS) {
+  if (invoke(d.data()) != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -71,11 +78,14 @@ inline uint32_t matrix_source_base(const Wavefront &wave, uint32_t base, uint32_
 /// Packed RDNA3 destinations use write_bytes to preserve the unselected half
 /// without reporting that preserved storage as an architectural source read.
 /// factor_lanes limits A/B read observations; zero selects the whole wave.
-inline void exec_wmma(Wavefront &wave, WmmaFunction function, uint64_t flags,
-                      uint64_t instruction_flags, uint32_t destination, uint32_t source_a,
-                      uint32_t source_b, uint32_t source_c, uint32_t factor_registers,
-                      uint32_t result_registers, std::optional<uint32_t> constant_c,
-                      uint8_t write_bytes = 0xf, uint32_t factor_lanes = 0) {
+template <typename A, typename B>
+inline void
+exec_wmma(Wavefront &wave,
+          int (*function)(uint64_t, uint64_t, uint32_t *const *, A, B, const uint32_t *const *),
+          uint64_t flags, uint64_t instruction_flags, uint32_t destination, uint32_t source_a,
+          uint32_t source_b, uint32_t source_c, uint32_t factor_registers,
+          uint32_t result_registers, std::optional<uint32_t> constant_c, uint8_t write_bytes = 0xf,
+          uint32_t factor_lanes = 0) {
   RegisterAccess registers(wave);
   if (wave.instruction_execution_failed()) {
     return;
@@ -117,10 +127,11 @@ inline void exec_wmma(Wavefront &wave, WmmaFunction function, uint64_t flags,
   if (write_bytes == 0xf) {
     auto status =
         registers.try_bulk_write_vgprs<8>(destination, result_registers, [&](uint32_t *const *d) {
-          return function(flags, instruction_flags, d, a.data(), b.data(), c.data());
+          return function(flags, instruction_flags, d, matrix_factor<A>(a.data()),
+                          matrix_factor<B>(b.data()), c.data());
         });
     if (status) {
-      if (*status != RJ_ARITH_SUCCESS) {
+      if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       }
       return;
@@ -128,7 +139,8 @@ inline void exec_wmma(Wavefront &wave, WmmaFunction function, uint64_t flags,
   }
   commit_matrix_result(wave, registers, destination, result_registers, write_bytes,
                        [&](uint32_t *const *d) {
-                         return function(flags, instruction_flags, d, a.data(), b.data(), c.data());
+                         return function(flags, instruction_flags, d, matrix_factor<A>(a.data()),
+                                         matrix_factor<B>(b.data()), c.data());
                        });
 }
 
