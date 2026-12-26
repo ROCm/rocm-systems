@@ -24,6 +24,12 @@ Each backend runs in its own pair of processes because ``NCCL_GIN_TYPE`` is
 read at communicator init::
 
     python 02_gin_pingpong.py --backends sdma,proxy --out mi300x.json
+
+Across two nodes (one rank each; node 0 prints the table; ``lsa`` reports
+itself unavailable unless both share an LSA team, as on a fabric pod)::
+
+    python 02_gin_pingpong.py --backends sdma --nodes 2 --node-rank $N \\
+        --rendezvous node0:29500
 """
 
 from __future__ import annotations
@@ -37,7 +43,8 @@ import sys
 import torch
 
 import nccl.core as nccl
-from gin_harness import GinRank, pattern, run_ranks
+from gin_harness import (GinRank, GinUnavailable, add_node_args, node_kwargs, on_host, pattern,
+                         run_ranks)
 
 MIB = 1 << 20
 
@@ -52,6 +59,12 @@ def sizes(lo, hi, step):
 
 def rank_main(rank, nranks, uid, backend, barrier, sizes, lat_budget, bw_budget):
     g = GinRank(rank, nranks, uid, max(sizes), backend)
+    if not g.gin and g.probe["lsa_size"] < nranks:
+        # The kernel would store through a peer pointer the LSA team does not have.
+        lsa = g.probe["lsa_size"]
+        g.close()
+        raise GinUnavailable(f"rank {rank}: lsa needs both ranks in one LSA team, "
+                             f"which has {lsa} of {nranks}")
     pingpong = g.pingpong if g.gin else g.lsa_pingpong
     stream = g.stream if g.gin else g.lsa_stream
     peer, initiator = 1 - rank, rank == 0
@@ -66,7 +79,7 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, lat_budget, bw_budget)
         iters = max(5, min(1000, lat_budget // nbytes))
         barrier.wait()
         ticks = pingpong(peer, initiator, nbytes, warmup=max(2, iters // 10), iters=iters)
-        if not torch.equal(g.dst[:nbytes], pattern(peer, nbytes, g.device)):
+        if not torch.equal(on_host(g.dst[:nbytes]), pattern(peer, nbytes, g.device)):
             bad.append(nbytes)
         barrier.wait()
         bw_iters = max(4, min(500, bw_budget // nbytes))
@@ -103,10 +116,14 @@ def main():
                     help="bytes per latency point; sets the iteration count")
     ap.add_argument("--bw-budget", type=int, default=4096 * MIB,
                     help="bytes per bandwidth point; sets the iteration count")
-    ap.add_argument("--out", help="write the raw results as JSON")
+    ap.add_argument("--out", help="write the raw results as JSON (node 0 only)")
     ap.add_argument("--timeout", type=float, default=1800.0)
+    add_node_args(ap)
     args = ap.parse_args()
-    if torch.cuda.device_count() < 2:
+    if args.nodes not in (1, 2):
+        print("runs on one node or two")
+        return 1
+    if args.nodes == 1 and torch.cuda.device_count() < 2:
         print("needs 2 GPUs")
         return 1
 
@@ -116,7 +133,8 @@ def main():
     for backend in args.backends.split(","):
         print(f"== {backend}", flush=True)
         res = run_ranks(rank_main, 2, backend, timeout=args.timeout, sizes=sz,
-                        lat_budget=args.lat_budget, bw_budget=args.bw_budget)
+                        lat_budget=args.lat_budget, bw_budget=args.bw_budget,
+                        **node_kwargs(args))
         bad = {r: v for r, v in res.items() if v[0] != "ok"}
         if bad:
             for r, (status, msg) in sorted(bad.items()):
@@ -124,14 +142,16 @@ def main():
             if any(s == "error" for s, _ in bad.values()):
                 rc = 1
             continue
-        r0 = res[0][1]
-        if not (r0["signals_ok"] and res[1][1]["signals_ok"]):
+        if not all(v[1]["signals_ok"] for v in res.values()):
             print(f"{backend}: signal counters disagree with the host")
             rc = 1
-        for r in (0, 1):
+        for r in sorted(res):
             if res[r][1]["bad_sizes"]:
                 print(f"{backend}: rank {r} received wrong data at sizes {res[r][1]['bad_sizes']}")
                 rc = 1
+        if 0 not in res:
+            continue
+        r0 = res[0][1]
         results[backend] = r0
         print(f"   clock {r0['tick_hz'] / 1e6:.2f} MHz, probe {r0['probe']}", flush=True)
 
@@ -145,7 +165,7 @@ def main():
             cells += [f"{results[b]['rows'][i]['lat_us']:.2f}" for b in names]
             cells += [f"{results[b]['rows'][i]['bw_gbs']:.2f}" for b in names]
             print("| " + " | ".join(cells) + " |")
-    if args.out:
+    if args.out and args.node_rank == 0:
         meta = dict(host=socket.gethostname(), gpu=torch.cuda.get_device_name(0),
                     arch=torch.cuda.get_device_properties(0).gcnArchName,
                     rccl=str(nccl.get_version().libnccl), hip=torch.version.hip,

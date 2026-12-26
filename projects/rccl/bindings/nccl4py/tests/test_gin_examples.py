@@ -3,16 +3,20 @@
 #
 # See LICENSE.txt for more license information
 
-"""GIN examples 01 and 03 per backend, and 04 across both, each in a subprocess since the GIN
-backend environment is read at init."""
+"""GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both and 02 over two
+launchers, each in a subprocess since the GIN backend environment is read at init; and the
+harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -34,9 +38,7 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize("example", sorted(EXAMPLES))
-@pytest.mark.parametrize("backend", sorted(GIN_TYPES))
-def test_gin_example(backend, example):
+def _run_example(backend, example, args=None, env=None):
     try:
         mask = rccl_fly.bitcode_gin_backend_mask()
     except rccl_fly.RcclBitcodeError as exc:
@@ -46,9 +48,50 @@ def test_gin_example(backend, example):
     nranks = min(8, torch.cuda.device_count())
     # --require: a backend compiled into the bitcode has to come up.
     cmd = [sys.executable, os.path.join(EXAMPLES_DIR, example), "--backends", backend,
-           "--nranks", str(nranks), "--require", "--timeout", str(EXAMPLE_TIMEOUT_S), *EXAMPLES[example]]
-    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=EXAMPLE_TIMEOUT_S + 300)
+           "--nranks", str(nranks), "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
+           *(EXAMPLES[example] if args is None else args)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300, env=dict(os.environ, **(env or {})))
     assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+@pytest.mark.parametrize("example", sorted(EXAMPLES))
+@pytest.mark.parametrize("backend", sorted(GIN_TYPES))
+def test_gin_example(backend, example):
+    _run_example(backend, example)
+
+
+@pytest.mark.parametrize("example", sorted(EXAMPLES))
+def test_gin_example_host_ops(example):
+    """01 and 03 over proxy with GIN_HOST_OPS=1: GinRank builds its buffers and patterns on the
+    host, and every check compares host copies (a GPU tensor compared with a host pattern
+    raises). 03 soaks 5 rounds, not 50: each round copies its buffers through the host."""
+    args = ["--soak-rounds", "5"] if example.startswith("03") else EXAMPLES[example]
+    _run_example("proxy", example, args=args, env={"GIN_HOST_OPS": "1"})
+
+
+@pytest.mark.parametrize("value, on", [("1", True), ("0", False), (None, False)])
+def test_host_ops_env(value, on, monkeypatch):
+    """GIN_HOST_OPS=1 moves the harness's tensors to the host. The host-ops runs check only the
+    exit code, which a mode stuck off would also pass, so load a fresh harness under each value."""
+    if value is None:
+        monkeypatch.delenv("GIN_HOST_OPS", raising=False)
+    else:
+        monkeypatch.setenv("GIN_HOST_OPS", value)
+    monkeypatch.syspath_prepend(EXAMPLES_DIR)
+    # A copy under another name, so the gin_harness other tests import keeps its mode.
+    spec = importlib.util.spec_from_file_location(
+        "gin_harness_host_ops", os.path.join(EXAMPLES_DIR, "gin_harness.py"))
+    h = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(h)
+    gpu = torch.device("cuda", 0)
+    assert h.HOST_OPS is on
+    assert h.work_device(gpu) == (torch.device("cpu") if on else gpu)
+    if on:
+        assert h.pattern(0, 8, gpu).device.type == "cpu"
+        t = torch.ones(8, dtype=torch.uint8)
+        h.zero_(t)
+        assert int(t.count_nonzero()) == 0
 
 
 TWO_LEVEL = os.path.join(EXAMPLES_DIR, "04_gin_two_level_allreduce.py")
@@ -77,11 +120,40 @@ def test_two_level_allreduce():
     assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
+@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
+def test_two_level_host_ops():
+    """Example 04 with GIN_HOST_OPS=1, the mode for GPUs torch has no kernels for: tensors are
+    built and checked on the CPU and only copied to and from the GPU."""
+    _require_proxy_and_sdma()
+    cmd = [sys.executable, TWO_LEVEL, "--nranks", "4", "--fake-hosts", "2",
+           "--sizes", "4096,1048576", "--soak-rounds", "10", "--bench", "5", "--require",
+           "--timeout", str(EXAMPLE_TIMEOUT_S)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300, env=dict(os.environ, GIN_HOST_OPS="1"))
+    assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
+@pytest.mark.parametrize("cross", ["proxy", "sdma"])
+def test_two_level_pod_emulation(cross):
+    """Example 04 with --local and no NCCL_HOSTID, as on a fabric pod: the world LSA team spans
+    the node, so the layout check takes its whole-hosts branch, and stage 2 runs over ``cross``."""
+    _require_proxy_and_sdma()
+    cmd = [sys.executable, TWO_LEVEL, "--nranks", "4", "--local", "2", "--cross", cross,
+           "--sizes", "4096,1048576", "--soak-rounds", "10", "--timeout", str(EXAMPLE_TIMEOUT_S)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
+    if r.returncode == 0 and "SKIP:" in r.stdout:
+        pytest.skip(r.stdout.split("SKIP:", 1)[1].strip().splitlines()[0])
+    assert r.returncode == 0 and "PASS: two-level allreduce" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
 def test_two_level_rejects_too_many_hosts():
-    """Nine hosts of two would alias the per-CTA signal ids; the example refuses before init."""
-    cmd = [sys.executable, TWO_LEVEL, "--nranks", "18", "--local", "2", "--timeout", "120"]
+    """Nineteen hosts of two would alias the per-CTA signal ids; the example refuses before init."""
+    cmd = [sys.executable, TWO_LEVEL, "--nranks", "38", "--local", "2", "--timeout", "120"]
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
-    assert r.returncode == 1 and "needs 2 to 8 hosts" in r.stdout, \
+    assert r.returncode == 1 and "needs 2 to 18 hosts" in r.stdout, \
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
@@ -97,65 +169,220 @@ def test_two_level_checks_bitcode_first(missing, monkeypatch):
     two_level = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(two_level)
     with pytest.raises(rccl_fly.RcclBitcodeError, match="is not compiled"):
-        two_level.TwoLevelRank(0, 4, 2, None, 4096)
+        two_level.TwoLevelRank(0, 4, 2, None, 4096, barrier=None)
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 8, reason="requires 8 GPUs")
-def test_two_level_two_launchers(tmp_path):
-    """Two launchers on one node stand in for two nodes (4 emulated hosts of 2 ranks): the unique
-    id goes through --uid-file, only node 0 writes --out, and node 0 removes the uid file."""
-    _require_proxy_and_sdma()
-    uid = tmp_path / "uid"
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _run_launchers(tmp_path, cmds, envs):
+    """Run one launcher per command, as the nodes of one run; return their exit codes and logs."""
     # Files, not pipes: a pipe drained after the other launcher's can fill and stall that node.
-    logs = [tmp_path / f"node{n}.log" for n in range(2)]
+    logs = [tmp_path / f"node{n}.log" for n in range(len(cmds))]
     procs = []
-    for n in range(2):
-        with open(logs[n], "w") as f:
-            procs.append(subprocess.Popen(
-                [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", str(n),
-                 "--fake-hosts", "2", "--uid-file", str(uid), "--sizes", "4096,1048576",
-                 "--soak-rounds", "10", "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
-                 "--out", str(tmp_path / f"node{n}.json")],
-                cwd=EXAMPLES_DIR, stdout=f, stderr=subprocess.STDOUT))
+    for cmd, env, path in zip(cmds, envs, logs):
+        with open(path, "w") as f:
+            procs.append(subprocess.Popen(cmd, cwd=EXAMPLES_DIR, stdout=f, stderr=subprocess.STDOUT,
+                                          env=env))
     try:
         for p in procs:
             p.wait(timeout=EXAMPLE_TIMEOUT_S + 300)
     finally:
         for p in procs:
             p.kill()
-    log = "\n".join(f"== node {n}\n{logs[n].read_text()[-6000:]}" for n in range(2))
-    assert [p.returncode for p in procs] == [0, 0], log
+    return [p.returncode for p in procs], [path.read_text() for path in logs]
+
+
+def _report(logs):
+    return "\n".join(f"== node {n}\n{log[-6000:]}" for n, log in enumerate(logs))
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 8, reason="requires 8 GPUs")
+def test_two_level_two_launchers(tmp_path):
+    """Two launchers on one node stand in for two nodes (4 emulated hosts of 2 ranks): they meet
+    at node 0's --rendezvous, and only node 0 writes --out."""
+    _require_proxy_and_sdma()
+    rendezvous = f"127.0.0.1:{_free_port()}"
+    cmds = [[sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", str(n),
+             "--fake-hosts", "2", "--rendezvous", rendezvous, "--sizes", "4096,1048576",
+             "--soak-rounds", "10", "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
+             "--out", str(tmp_path / f"node{n}.json")] for n in range(2)]
+    codes, logs = _run_launchers(tmp_path, cmds, [None, None])
+    assert codes == [0, 0], _report(logs)
     info = json.loads((tmp_path / "node0.json").read_text())["info"]
-    assert (info["host"], info["local_rank"]) == (0, 0), log
+    assert (info["host"], info["local_rank"]) == (0, 0), _report(logs)
     assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
-    assert not uid.exists(), "node 0 left the uid file behind"
 
 
-def test_share_unique_id_file(tmp_path, monkeypatch):
-    """Node 0 never writes the id through a symlink planted at its temporary path, the file is
-    mode 0600, and another node reads the same id back."""
+PINGPONG = os.path.join(EXAMPLES_DIR, "02_gin_pingpong.py")
+
+
+def test_pingpong_two_launchers(tmp_path):
+    """02 over two launchers that NCCL_HOSTID makes two hosts, one rank each: proxy runs and only
+    node 0 prints the table; lsa, whose peer is outside the LSA team, reports itself unavailable
+    instead of storing through a peer pointer it does not have."""
+    try:
+        mask = rccl_fly.bitcode_gin_backend_mask()
+    except rccl_fly.RcclBitcodeError as exc:
+        pytest.skip(str(exc))
+    if not mask & (1 << int(GIN_TYPES["proxy"])):
+        pytest.skip("bitcode has no proxy GIN backend")
+    rendezvous = f"127.0.0.1:{_free_port()}"
+    cmds = [[sys.executable, PINGPONG, "--backends", "proxy,lsa", "--nodes", "2",
+             "--node-rank", str(n), "--rendezvous", rendezvous, "--sizes", "8,4096",
+             "--lat-budget", "65536", "--bw-budget", "65536", "--timeout", str(EXAMPLE_TIMEOUT_S),
+             "--out", str(tmp_path / f"node{n}.json")]
+            for n in range(2)]
+    envs = [dict(os.environ, NCCL_HOSTID=f"pingpong-node-{n}") for n in range(2)]
+    codes, logs = _run_launchers(tmp_path, cmds, envs)
+    assert codes == [0, 0], _report(logs)
+    assert "proxy lat (us)" in logs[0], _report(logs)
+    assert "| size" not in logs[1], "node 1 printed the table"
+    assert "proxy" in json.loads((tmp_path / "node0.json").read_text())["results"], _report(logs)
+    assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
+    for log in logs:
+        assert "lsa needs both ranks in one LSA team" in log, _report(logs)
+
+
+def _harness(monkeypatch):
     monkeypatch.syspath_prepend(EXAMPLES_DIR)
     import gin_harness
-    uid, victim = tmp_path / "uid", tmp_path / "victim"
-    planted = tmp_path / f"uid.{os.getpid()}.tmp"
-    planted.symlink_to(victim)
-    with pytest.raises(FileExistsError):
-        gin_harness._share_unique_id(2, 0, str(uid), 1)
-    assert not victim.exists() and not uid.exists()
-    planted.unlink()
-    published = gin_harness._share_unique_id(2, 0, str(uid), 1)
-    assert uid.stat().st_mode & 0o777 == 0o600
-    assert bytes(gin_harness._share_unique_id(2, 1, str(uid), 1)) == bytes(published)
+    return gin_harness
 
 
-def test_two_level_refuses_existing_uid_file(tmp_path):
-    """A uid file left by an earlier run must not be reused: node 0 stops instead of overwriting
-    it, since another node may already have read the stale id."""
-    uid = tmp_path / "uid"
-    uid.write_bytes(b"stale")
-    cmd = [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", "0",
-           "--fake-hosts", "2", "--uid-file", str(uid), "--timeout", "60"]
-    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
-    assert r.returncode != 0 and "exists, perhaps from an earlier run" in r.stderr, \
-        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
-    assert uid.read_bytes() == b"stale"
+def _parked(server, table, key):
+    """Requests ``server`` holds under ``key`` of ``table`` (its uid_waiters or rounds)."""
+    with server.lock:
+        return len(table.get(key, []))
+
+
+def _wait_until(cond, what, timeout=30):
+    deadline = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.01)
+
+
+def test_rendezvous_unique_ids_and_barrier(monkeypatch):
+    """Node 0's rendezvous: a unique id asked for before it is published arrives once it is, each
+    run keeps its own id, a barrier round releases only when every node has asked, and a
+    malformed request does not stop the service."""
+    h = _harness(monkeypatch)
+    port = _free_port()
+    addr = f"127.0.0.1:{port}"
+    server = h._Rendezvous(port, nodes=3)
+    server.start()
+
+    early = {}
+    t = threading.Thread(target=lambda: early.update(uid=h._request(addr, "UID 1", 30)))
+    t.start()
+    _wait_until(lambda: _parked(server, server.uid_waiters, 1) == 1, "the early UID request")
+    server.publish(0, b"run-0")
+    with socket.create_connection(("127.0.0.1", port)) as junk:
+        junk.sendall(b"HELLO there\n")
+    server.publish(1, b"run-1")
+    t.join(30)
+    assert early.get("uid") == b"run-1"
+    assert h._request(addr, "UID 0", 30) == b"run-0"
+
+    got = []
+    waiters = [threading.Thread(target=lambda: got.append(h._request(addr, "BAR 0 0", 30)))
+               for _ in range(2)]
+    for w in waiters:
+        w.start()
+    _wait_until(lambda: _parked(server, server.rounds, (0, 0)) == 2, "two parked BAR requests")
+    assert got == [], "a barrier round released before every node arrived"
+    assert h._request(addr, "BAR 0 0", 30) == b"GO"
+    for w in waiters:
+        w.join(30)
+    assert got == [b"GO", b"GO"]
+
+
+def test_nodes_barrier(monkeypatch):
+    """Two nodes of two ranks through NodesBarrier: only each node's first rank asks the
+    rendezvous, once per round, and no rank passes a round before all four have arrived."""
+    h = _harness(monkeypatch)
+    port = _free_port()
+    addr = f"127.0.0.1:{port}"
+    server = h._Rendezvous(port, nodes=2)
+    server.start()
+    sent, request = [], h._request
+
+    def counting_request(a, line, timeout):
+        sent.append(line)
+        return request(a, line, timeout)
+
+    monkeypatch.setattr(h, "_request", counting_request)
+    passed = []
+
+    def rank(barrier, rounds=2):
+        for i in range(rounds):
+            barrier.wait()
+            passed.append(i)
+
+    def node():
+        local = threading.Barrier(2)
+        return [threading.Thread(target=rank, args=(h.NodesBarrier(local, addr, 5, r == 0, 30),))
+                for r in range(2)]
+
+    node0, node1 = node(), node()
+    for t in node0:
+        t.start()
+    _wait_until(lambda: _parked(server, server.rounds, (5, 0)) == 1, "node 0's BAR request")
+    assert passed == [], "node 0 passed round 0 before node 1 arrived"
+    for t in node1:
+        t.start()
+    for t in node0 + node1:
+        t.join(30)
+    assert not any(t.is_alive() for t in node0 + node1), "a rank is stuck in the barrier"
+    assert passed == [0] * 4 + [1] * 4
+    assert sorted(sent) == ["BAR 5 0"] * 2 + ["BAR 5 1"] * 2
+
+
+def test_nodes_barrier_abort(monkeypatch):
+    """A rank that fails on node 1 releases node 0, whose leader is parked at the rendezvous,
+    with BrokenBarrierError rather than leaving it there until --timeout; later rounds of that
+    run are refused, and other runs are not affected."""
+    h = _harness(monkeypatch)
+    port = _free_port()
+    addr = f"127.0.0.1:{port}"
+    server = h._Rendezvous(port, nodes=2)
+    server.start()
+    outcome = {}
+
+    def rank(name, barrier):
+        try:
+            barrier.wait()
+            outcome[name] = "passed"
+        except threading.BrokenBarrierError:
+            outcome[name] = "broken"
+
+    local0, local1 = threading.Barrier(2), threading.Barrier(2)
+    node0 = [threading.Thread(target=rank,
+                              args=(f"n0r{r}", h.NodesBarrier(local0, addr, 5, r == 0, 60)))
+             for r in range(2)]
+    for t in node0:
+        t.start()
+    _wait_until(lambda: _parked(server, server.rounds, (5, 0)) == 1, "node 0's BAR request")
+    n1r0 = threading.Thread(target=rank, args=("n1r0", h.NodesBarrier(local1, addr, 5, True, 60)))
+    n1r0.start()
+    start = time.monotonic()
+    h.NodesBarrier(local1, addr, 5, False, 60).abort()   # node 1's second rank fails
+    for t in node0 + [n1r0]:
+        t.join(30)
+    assert not any(t.is_alive() for t in node0 + [n1r0]), "a rank is stuck in the barrier"
+    assert outcome == {"n0r0": "broken", "n0r1": "broken", "n1r0": "broken"}
+    assert time.monotonic() - start < 20, "node 0 was released only by its own timeout"
+    assert h._request(addr, "BAR 5 1", 30) == b"ABORT"
+    assert _parked(server, server.rounds, (5, 1)) == 0
+
+    got = []
+    other = threading.Thread(target=lambda: got.append(h._request(addr, "BAR 6 0", 30)))
+    other.start()
+    _wait_until(lambda: _parked(server, server.rounds, (6, 0)) == 1, "the other run's BAR")
+    assert h._request(addr, "BAR 6 0", 30) == b"GO"
+    other.join(30)
+    assert got == [b"GO"]

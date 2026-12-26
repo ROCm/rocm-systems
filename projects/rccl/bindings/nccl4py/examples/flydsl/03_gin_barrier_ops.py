@@ -6,7 +6,8 @@
 
 """GIN barrier, put_value, counters, skew and soak from FlyDSL kernels.
 
-One process per GPU on a single node. For each backend in ``--backends``:
+One process per GPU, on one node or several (``--nodes``, as in 01). For each
+backend in ``--backends``:
 
 * every rank puts a chunk to every peer without a signal, then runs the world
   GIN barrier and copies what it received into a snapshot inside the same
@@ -39,7 +40,8 @@ import flydsl.expr as fx
 
 from gin_harness import (MO_ACQUIRE, SCOPE_DEVICE, SCOPE_THREAD, SIG_DATA, SIGNAL_INC,
                          GinRank, _clock, _halves, _setup, _store_u64, _u64, _wait, _world,
-                         ops, pattern, run_ranks)
+                         add_node_args, node_kwargs, on_host, ops, pattern, run_ranks, zero_,
+                         zeros)
 
 MIB = 1 << 20
 CHUNKS = [64, 4096, 64 * 1024, MIB, 8 * MIB]     # 64 B is below the SDMA threshold
@@ -192,8 +194,8 @@ class Ops:
 
     def __init__(self, g: GinRank):
         self.g = g
-        self.snap = torch.zeros(g.slot, dtype=torch.uint8, device=g.device)
-        self.sess = torch.zeros(SESSION_BYTES, dtype=torch.uint8, device=g.device)
+        self.snap = zeros(g.slot, torch.uint8, g.device)
+        self.sess = zeros(SESSION_BYTES, torch.uint8, g.device)
         self.counted = 0
         _launch_sizes(*_halves(g.out.data_ptr()))
         torch.cuda.synchronize()
@@ -204,7 +206,7 @@ class Ops:
     def prepare(self, nbytes):
         """Run on every rank before the step that launches: peers write into dst."""
         self.g.fill(nbytes)
-        self.snap.zero_()
+        zero_(self.snap)
         torch.cuda.synchronize()
 
     def barrier_put(self, chunk, case, skew=0):
@@ -224,7 +226,7 @@ class Ops:
         for p in range(g.nranks):
             if p != g.rank:
                 got = self.snap[p * chunk:(p + 1) * chunk]
-                stale += int((got != pattern(p, chunk, g.device)).sum())
+                stale += int((on_host(got) != pattern(p, chunk, g.device)).sum())
         return stale
 
     def put_value(self, add):
@@ -288,7 +290,8 @@ def rank_main(rank, nranks, uid, backend, barrier, slot, soak_rounds):
     chunk = chunks[-1]
     o.prepare(chunk)
     stale = step(lambda: o.barrier_put(chunk, "put"))
-    o.snap[(rank + 1) % nranks * chunk] ^= 0xFF
+    byte = o.snap[(rank + 1) % nranks * chunk:][:1]
+    byte.copy_(byte.cpu() ^ 0xFF)
     corrupted = o.stale_bytes(chunk)
     expect(f"control: one corrupted byte counted as {corrupted - stale} stale", corrupted == stale + 1)
     o.prepare(chunk)
@@ -323,6 +326,7 @@ def main():
     ap.add_argument("--require", action="store_true",
                     help="fail, rather than skip, when a backend does not come up")
     ap.add_argument("--timeout", type=float, default=1800.0)
+    add_node_args(ap)
     args = ap.parse_args()
     if args.nranks < 2:
         print("needs at least 2 GPUs")
@@ -332,10 +336,11 @@ def main():
     for backend in args.backends.split(","):
         print(f"\n===== GIN {backend}: {args.nranks} ranks =====", flush=True)
         res = run_ranks(rank_main, args.nranks, backend, timeout=args.timeout,
-                        slot=args.slot_mib * MIB, soak_rounds=args.soak_rounds)
+                        slot=args.slot_mib * MIB, soak_rounds=args.soak_rounds,
+                        **node_kwargs(args))
         statuses = {s for s, _ in res.values()}
         if statuses == {"unavailable"} and not args.require:
-            print(f"SKIP: {res[0][1]}")
+            print(f"SKIP: {next(iter(res.values()))[1]}")
             continue
         bad = False
         for rank in sorted(res):
@@ -344,7 +349,7 @@ def main():
                 bad = True
                 print(f"[rank {rank}] {status.upper()}\n{result}")
                 continue
-            if rank == 0:
+            if rank == min(res):
                 print(f"soak: {result['soak_rounds']} rounds in {result['soak_s']:.1f} s")
             for case, label in UNCHECKED.items():
                 print(f"[rank {rank}] {case} ({label}), stale bytes by chunk: "
