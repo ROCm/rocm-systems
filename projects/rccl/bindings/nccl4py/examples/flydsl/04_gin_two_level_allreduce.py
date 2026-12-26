@@ -66,14 +66,13 @@ import flydsl.expr as fx
 from flydsl._mlir.dialects import llvm as _llvm
 
 import nccl.core as nccl
-from nccl.bindings import nccl as _nccl_bindings
 from nccl.core.device import flydsl as rccl_fly
 
 from gin_harness import (BACKENDS, COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, MO_RELAXED, NET_BYTES,
-                         GinRank, GinUnavailable, _clock, _halves, _launch_probe, _load_u64,
-                         _put, _read_flag, _setup, _store_lsa_time, _u64, _wait, _write_flag,
-                         add_node_args, node_kwargs, on_host, ops, run_ranks, work_device,
-                         zero_, zeros)
+                         GinRank, GinUnavailable, _clock, _halves, _load_u64, _put, _read_flag,
+                         _setup, _store_lsa_time, _u64, _wait, _write_flag, add_node_args,
+                         devcomm_to_device, node_kwargs, on_host, ops, probe_devcomm, run_ranks,
+                         work_device, zero_, zeros)
 
 KIB, MIB = 1 << 10, 1 << 20
 THREADS = 256
@@ -417,9 +416,8 @@ class TwoLevelRank:
         self.hdev = self.host.create_dev_comm(requirements=self._reqs(SDMA, HOST_SIGNALS))
         say("host device communicator up")
 
-        nbytes = _nccl_bindings.dev_comm_dtype.itemsize
-        self.wdc = self._device_copy(self.wdev, nbytes)
-        self.hdc = self._device_copy(self.hdev, nbytes)
+        self.wdc, nbytes = devcomm_to_device(self.wdev, self.device)
+        self.hdc, _ = devcomm_to_device(self.hdev, self.device)
         self.wnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
         self.hnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
         self.coop = zeros(MAX_BLOCKS * COOP_BYTES, torch.uint8, self.device)
@@ -444,7 +442,8 @@ class TwoLevelRank:
         self.iterations = 0
         self.tick_hz = None
         torch.cuda.synchronize()
-        self.probe = dict(world=self._probe(self.wdc, nbytes), host=self._probe(self.hdc, nbytes))
+        self.probe = dict(world=probe_devcomm(self.out, self.wdc, nbytes),
+                          host=probe_devcomm(self.out, self.hdc, nbytes))
         self._check_layout()
 
     @staticmethod
@@ -456,21 +455,6 @@ class TwoLevelRank:
             gin_counter_count=1,
             gin_type=gin_type,
         )
-
-    def _device_copy(self, dev_comm, nbytes):
-        host = bytearray(ctypes.string_at(dev_comm.ptr, nbytes))
-        return torch.frombuffer(host, dtype=torch.uint8).to(self.device)
-
-    def _probe(self, dc, host_devcomm_bytes):
-        _launch_probe(*_halves(self.out.data_ptr(), dc.data_ptr()))
-        torch.cuda.synchronize()
-        gin_bytes, devcomm_bytes, rank, nranks, lsa_size, _, _ = self.out[:7].tolist()
-        if gin_bytes > NET_BYTES:
-            raise RuntimeError(f"ncclGin_C is {gin_bytes} B; raise NET_BYTES ({NET_BYTES})")
-        if devcomm_bytes > host_devcomm_bytes:
-            raise RuntimeError(f"nccl4py's ncclDevComm is {host_devcomm_bytes} B but RCCL's is "
-                               f"{devcomm_bytes} B; the device copy would be truncated")
-        return dict(rank=rank, nranks=nranks, lsa_size=lsa_size)
 
     def _check_layout(self):
         """Ranks as expected; world LSA whole hosts, and one host when NCCL_HOSTID splits it."""
