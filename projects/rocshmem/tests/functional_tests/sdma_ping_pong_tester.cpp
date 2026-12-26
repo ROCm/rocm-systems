@@ -46,13 +46,17 @@ extern Backend* backend;
  * op_type selects the signaling method:
  *   0,1 — sdma_anvil::put (no quiet), spin on data value
  *   2   — sdma_anvil::put + quiet + GPU shader atomic (separate signal)
+ *   3   — sdma_anvil::putSignal: the engine adds to the peer's signal after the
+ *         copy (one fused COPY_LINEAR_WAIT_SIGNAL packet on gfx1250, COPY_LINEAR +
+ *         ATOMIC before). Used by the SdmaPingPongSignal test type. Sets
+ *         *stale_payload if a payload is not visible when its signal is.
  *
  * Only thread 0 is active (single-producer handle).
  *****************************************************************************/
 __global__ void SdmaPingPongTest(int loop, int skip, long long int* start_time,
                                  long long int* end_time, char* s_buf, char* r_buf,
                                  uint64_t* sig_addr, size_t size, unsigned op_type,
-                                 ShmemContextType ctx_type) {
+                                 bool* stale_payload, ShmemContextType ctx_type) {
   __shared__ rocshmem_ctx_t ctx;
   rocshmem_wg_ctx_create(ctx_type, &ctx);
 
@@ -112,6 +116,28 @@ __global__ void SdmaPingPongTest(int loop, int skip, long long int* start_time,
           atomic::threadfence<atomic::memory_scope::device, atomic::memory_order::release>();
           sdma_anvil::put(*handle, remote_r_buf, my_s, sizeof(int));
         }
+      } else if (op_type == 3) {
+        // Byte 0 carries a per-iteration stamp, checked once the signal arrives. The last stamp
+        // is 'a', so verifyResults still sees an all-'a' buffer.
+        char stamp        = static_cast<char>('a' + (loop + skip - 1 - i));
+        uint64_t expected = static_cast<uint64_t>(i + 1);
+        if (pe == 0) {
+          *my_s = stamp;
+          atomic::threadfence<atomic::memory_scope::device, atomic::memory_order::release>();
+          sdma_anvil::putSignal(*handle, remote_r_buf, my_s, size, remote_sig);
+          sdma_anvil::waitSignal(my_sig, expected);
+          if (uncached_load(my_r) != stamp) {
+            *stale_payload = true;
+          }
+        } else {
+          sdma_anvil::waitSignal(my_sig, expected);
+          if (uncached_load(my_r) != stamp) {
+            *stale_payload = true;
+          }
+          *my_s = stamp;
+          atomic::threadfence<atomic::memory_scope::device, atomic::memory_order::release>();
+          sdma_anvil::putSignal(*handle, remote_r_buf, my_s, size, remote_sig);
+        }
       } else {
         uint64_t expected = static_cast<uint64_t>(i + 1);
         if (pe == 0) {
@@ -146,6 +172,7 @@ SdmaPingPongTester::SdmaPingPongTester(TesterArguments args) : Tester(args) {
   sig_addr   = (uint64_t*)alloc_test_buffer(sizeof(uint64_t) * args.num_wgs);
   rtt_factor = 2;
   bw_factor  = 2;
+  op_type    = (_type == SdmaPingPongSignalTestType) ? 3 : args.op_type;
 
   // False if SDMA failed to connect (e.g. no xGMI) and fell back to IPC.
   sdma_unavailable = !backend->ipcImpl.sdmaImpl_.sdmaEnabled;
@@ -165,6 +192,7 @@ void SdmaPingPongTester::resetBuffers(size_t size) {
   CHECK_HIP(hipMemset(s_buf, 'a', size * args.num_wgs));
   CHECK_HIP(hipMemset(r_buf, 0, size * args.num_wgs));
   CHECK_HIP(hipMemset(sig_addr, 0, sizeof(uint64_t) * args.num_wgs));
+  *verification_error = false;  // the kernel's stale-payload flag
 }
 
 void SdmaPingPongTester::launchKernel(dim3 gridSize, dim3 blockSize, int loop, size_t size) {
@@ -174,8 +202,8 @@ void SdmaPingPongTester::launchKernel(dim3 gridSize, dim3 blockSize, int loop, s
   size_t shared_bytes = 0;
 
   hipLaunchKernelGGL(SdmaPingPongTest, gridSize, blockSize, shared_bytes, stream, loop, args.skip,
-                     start_time, end_time, s_buf, r_buf, sig_addr, size, args.op_type,
-                     _shmem_context);
+                     start_time, end_time, s_buf, r_buf, sig_addr, size, op_type,
+                     verification_error, _shmem_context);
 
   num_msgs       = (loop + args.skip) * gridSize.x;
   num_timed_msgs = loop * gridSize.x;
@@ -187,8 +215,15 @@ void SdmaPingPongTester::verifyResults(size_t size) {
     return;
   }
 
-  if (args.op_type <= 1)
+  if (op_type <= 1)
     return;
+
+  if (*verification_error) {
+    fprintf(stderr,
+            "FAIL: putSignal payload not visible when its signal arrived at size=%zu rank=%d\n",
+            size, args.myid);
+    rocshmem_global_exit(1);
+  }
 
   size_t check_bytes  = size * args.num_wgs;
   *verification_error = false;

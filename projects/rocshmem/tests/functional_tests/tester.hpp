@@ -250,7 +250,8 @@
   X(TilePutWave4DStrided, 205)                           \
   X(TileGetWave4DStrided, 206)                           \
   X(HostPutmemSignal, 207)                               \
-  X(HostPutmemSignalAdd, 208)
+  X(HostPutmemSignalAdd, 208)                            \
+  X(SdmaPingPongSignal, 209)
 
 #define _ROCSHMEM_ENUM_ENTRY(name, val) name##TestType = val,
 enum TestType { ROCSHMEM_FOREACH_TEST_TYPE(_ROCSHMEM_ENUM_ENTRY) };
