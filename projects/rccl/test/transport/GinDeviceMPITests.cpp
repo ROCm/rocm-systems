@@ -3283,10 +3283,16 @@ TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   ncclTeam_t lsa = ncclTeamLsa(comm);
   ASSERT_EQ(kWorldRanks, world.nRanks);
   // As computeLsaTeamSize: cross-clique P2P over one NVL domain (NCCL_MNNVL_CROSS_CLIQUE=1) spans every rank;
-  // otherwise MNNVL makes the clique the LSA team (both nodes in an MI450 fabric pod), else one node.
+  // otherwise MNNVL makes the clique the LSA team (both nodes in an MI450 fabric pod), else one node, either one
+  // narrowed by NCCL_LSA_TEAM_SIZE.
   const bool crossClique = comm->p2pCrossClique && comm->nvlDomainSize == comm->nRanks;
-  const int lsaRanks = crossClique ? kWorldRanks : comm->MNNVL ? comm->clique.size : kRanksPerNode;
+  int lsaRanks = crossClique ? kWorldRanks : comm->MNNVL ? comm->clique.size : kRanksPerNode;
+  if (const char* e = std::getenv("NCCL_LSA_TEAM_SIZE"); e != nullptr && !crossClique)
+    lsaRanks = std::gcd(lsaRanks, static_cast<int>(std::strtol(e, nullptr, 0)));
   ASSERT_EQ(lsaRanks, lsa.nRanks);
+  // A one-rank LSA team makes the rail team the world team, so a wrong constructor would go unseen.
+  if (lsaRanks == 1)
+    GTEST_SKIP() << "NCCL_LSA_TEAM_SIZE leaves a one-rank LSA team, so the rail team is the world team";
   ASSERT_EQ(kWorldRanks / lsaRanks, rail.nRanks);
   ASSERT_NE(world.stride, rail.stride);
 

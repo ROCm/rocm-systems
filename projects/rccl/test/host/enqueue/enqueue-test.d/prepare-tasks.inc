@@ -146,6 +146,9 @@ TEST_F(EnqueueMicrotest, PrepareTasks_KernelMissingFromBuild_IsInvalidUsage) {
   ncclTaskColl task = CostTask(ncclFuncReduceScatter, ncclFloat32, ncclDevPreMulSum);
   EnqueueRingLLTask(&scene, &task);
   ASSERT_TRUE(ncclDevFuncNameToId.empty()) << "the generated table must not hold this kernel";
+  // Should the lookup let the task through, the arch check records its id and refuses, so this fails on the
+  // assertion below instead of aborting in the buffer registration this harness does not fake.
+  g_rcclIsArchSupportedForFunc = false;
 
   EXPECT_EQ(ncclInvalidUsage, scene.run(nullptr));
   EXPECT_EQ(UINT32_MAX, g_rcclIsArchSupportedForFuncDevFuncId) << "the group must stop at the failed lookup";
