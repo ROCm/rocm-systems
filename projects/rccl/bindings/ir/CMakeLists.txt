@@ -414,6 +414,11 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclGinSignal_P
     ncclGinFlush_P
 
+    # [C] Experimental armed puts (GIN Anvil SDMA, gfx1250)
+    ncclGinArmedPost_P
+    ncclGinArmedSend_P
+    ncclGinArmedDone_P
+
     # [C] GIN signals and counters
     ncclGinReadSignal_P
     ncclGinReadCounter_P

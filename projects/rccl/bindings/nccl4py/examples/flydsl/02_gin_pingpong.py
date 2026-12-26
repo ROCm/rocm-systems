@@ -18,12 +18,21 @@ The ``lsa`` baseline does the same without GIN: up to 64 CTAs of 256
 threads copy into the peer's window through its LSA pointer and raise a
 per-CTA flag there (in the bandwidth test, once after the last copy).
 
+``armed`` (gfx1250 only, experimental) is ``sdma`` with pre-armed puts: each
+rank opens an armed channel (an SDMA queue of its own) to its peer, posts every
+put of a launch before the clock starts, and sends each with a single store
+(``ops.gin_armed_post`` / ``gin_armed_send``). The peer waits on the same
+signal as for ``sdma``. Elsewhere it reports itself unavailable. Across hosts
+it needs an MI450 fabric pod and ``RCCL_GIN_ANVIL_FABRIC_POD=1
+RCCL_GIN_ANVIL_FABRIC_MEM=1``.
+
 Times come from the device's constant-rate counter, read inside the
 kernel, so kernel launch and host skew between the ranks are excluded.
 Each backend runs in its own pair of processes because ``NCCL_GIN_TYPE`` is
 read at communicator init::
 
     python 02_gin_pingpong.py --backends sdma,proxy --out mi300x.json
+    python 02_gin_pingpong.py --backends sdma,armed     # MI450: armed vs today's put
 
 Across two nodes (one rank each; node 0 prints the table; ``lsa`` reports
 itself unavailable unless both share an LSA team, as on a fabric pod)::
@@ -62,9 +71,17 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, lat_budget, bw_budget)
         g.close()
         raise GinUnavailable(f"rank {rank}: lsa needs both ranks in one LSA team, "
                              f"which has {lsa} of {nranks}")
-    pingpong = g.pingpong if g.gin else g.lsa_pingpong
-    stream = g.stream if g.gin else g.lsa_stream
     peer, initiator = 1 - rank, rank == 0
+    if backend == "armed":
+        try:
+            g.open_armed(peer)
+        except GinUnavailable:
+            g.close()
+            raise
+        pingpong, stream = g.armed_pingpong, g.armed_stream
+    else:
+        pingpong = g.pingpong if g.gin else g.lsa_pingpong
+        stream = g.stream if g.gin else g.lsa_stream
     hz = g.calibrate_clock() if initiator else None
     rows, bad = [], []
     # Untimed pass: the first size otherwise pays one-time costs that the
@@ -96,8 +113,9 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, lat_budget, bw_budget)
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--backends", default="sdma,proxy,lsa",
-                    help="lsa: no GIN, CTAs store into the peer window (the baseline)")
+    ap.add_argument("--backends", default="sdma,armed,proxy,lsa",
+                    help="lsa: no GIN, CTAs store into the peer window (the baseline); "
+                         "armed: sdma with pre-armed puts (gfx1250)")
     ap.add_argument("--min", type=int, default=8)
     ap.add_argument("--max", type=int, default=128 * MIB)
     ap.add_argument("--step", type=int, default=2)
