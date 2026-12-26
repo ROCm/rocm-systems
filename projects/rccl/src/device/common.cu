@@ -19,27 +19,27 @@ struct RunWorkNop {
   __device__ void run() {}
 };
 
-__launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
+__launch_bounds__(NCCL_MAX_NTHREADS, NCCL_MIN_WAVES_PER_EU) __global__
   void ncclDevKernel_Generic_1(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
   ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 1>(&argsStorage.args);
 }
-__launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
+__launch_bounds__(NCCL_MAX_NTHREADS, NCCL_MIN_WAVES_PER_EU) __global__
   void ncclDevKernel_Generic_2(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
   ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 2>(&argsStorage.args);
 }
-__launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
+__launch_bounds__(NCCL_MAX_NTHREADS, NCCL_MIN_WAVES_PER_EU) __global__
   void ncclDevKernel_Generic_4(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
   ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 4>(&argsStorage.args);
 }
-__launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
+__launch_bounds__(NCCL_MAX_NTHREADS, NCCL_MIN_WAVES_PER_EU) __global__
   void ncclDevKernel_Generic_8(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
   ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 8>(&argsStorage.args);
 }
-__launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
+__launch_bounds__(NCCL_MAX_NTHREADS, NCCL_MIN_WAVES_PER_EU) __global__
   void ncclDevKernel_Generic_16(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
   ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 16>(&argsStorage.args);
 }
-__launch_bounds__(NCCL_MAX_NTHREADS, 1) __global__
+__launch_bounds__(NCCL_MAX_NTHREADS, NCCL_MIN_WAVES_PER_EU) __global__
   void ncclDevKernel_Generic_32(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage) {
   ncclKernelMain<-1, RunWorkNop, /*Unroll*/ 32>(&argsStorage.args);
 }

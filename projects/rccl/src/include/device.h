@@ -133,6 +133,17 @@ struct ncclDevRedOpFull {
 static_assert(sizeof(union ncclLLFifoLine) == 16, "ncclLLFifoLine must stay 16 bytes");
 static_assert(alignof(union ncclLLFifoLine) == 16, "ncclLLFifoLine must stay 16-byte aligned");
 
+// Second __launch_bounds__ argument of the ncclDevKernel_* kernels. gfx950 runs
+// them with 256-thread blocks, one wave per SIMD. Without a minimum the compiler
+// can use all 512 VGPRs, and then one block holds the register file of a whole CU
+// and starves kernels that run beside it (ROCm/rocm-systems#19167). Asking for 2
+// waves per SIMD keeps the kernels at 256 VGPRs or fewer.
+#if defined(__gfx950__)
+#define NCCL_MIN_WAVES_PER_EU 2
+#else
+#define NCCL_MIN_WAVES_PER_EU 1
+#endif
+
 #if __HIP_DEVICE_COMPILE__
 #if defined(__GFX9__)
 #define WARP_SIZE 64
