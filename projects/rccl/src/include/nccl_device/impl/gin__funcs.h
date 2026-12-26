@@ -81,9 +81,11 @@ NCCL_DEVICE_INLINE void advanceSegmentCursor(int* seg, size_t* segOffset, size_t
   }
 }
 
-template <bool EnableTimeout>
+// RCCL: load(ord) reads the signal's raw value (ncclGinApi_LoadSignal for an indexed signal).
+template <bool EnableTimeout, typename Load>
 NCCL_DEVICE_INLINE ncclResult_t waitRollingLessEq(ncclGinOffsetPtr ref, uint64_t least, int bits,
-                                                  cuda::memory_order ord, uint32_t* abortFlag, uint64_t timeoutCycles) {
+                                                  cuda::memory_order ord, uint32_t* abortFlag, uint64_t timeoutCycles,
+                                                  Load load) {
   using nccl::utility::testAbort;
   uint32_t steps = 0;
   uint64_t startCycle;
@@ -93,13 +95,21 @@ NCCL_DEVICE_INLINE ncclResult_t waitRollingLessEq(ncclGinOffsetPtr ref, uint64_t
   least += ref.offset;
   NVCC_PRAGMA_UNROLL_DISABLED
   while (true) {
-    uint64_t got = cuda::atomic_ref<uint64_t>{*ref.ptr}.load(ord);
+    uint64_t got = load(ord);
     if (nccl::utility::rollingLessEq(least, got, bits)) return ncclSuccess;
     if NCCL_IF_CONSTEXPR (EnableTimeout) {
       if (clock64() - startCycle >= timeoutCycles) return ncclTimeout;
     }
     if (testAbort(abortFlag, steps)) return ncclSuccess;
   }
+}
+
+template <bool EnableTimeout>
+NCCL_DEVICE_INLINE ncclResult_t waitRollingLessEq(ncclGinOffsetPtr ref, uint64_t least, int bits,
+                                                  cuda::memory_order ord, uint32_t* abortFlag, uint64_t timeoutCycles) {
+  return waitRollingLessEq<EnableTimeout>(
+    ref, least, bits, ord, abortFlag, timeoutCycles,
+    [ref](cuda::memory_order o) { return cuda::atomic_ref<uint64_t>{*ref.ptr}.load(o); });
 }
 
 } // namespace internal
@@ -774,9 +784,10 @@ NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::increaseSignalShadow(ncclGi
 template <unsigned beMask>
 NCCL_DEVICE_INLINE uint64_t ncclGin_BackendMask<beMask>::readSignal(ncclGinSignal_t signal, int bits,
                                                                     cuda::memory_order ord) const {
-  auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
+  auto ctx = this->_makeCtx();
+  auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(ctx, signal);
   uint64_t mask = uint64_t(-1) >> (64 - bits);
-  uint64_t raw = cuda::atomic_ref<uint64_t>{*sig.ptr}.load(ord);
+  uint64_t raw = ncclGinCall<ncclGinApi_LoadSignal>(ctx, sig, ord);
   return (raw - sig.offset) & mask;
 }
 
@@ -900,9 +911,11 @@ NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::waitSignal(Coop coop, ncclG
                                                                 int bits, cuda::memory_order ord) const {
   coop.sync();
   if (coop.thread_rank() == 0) {
-    auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
-    (void)nccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/false>(sig, least, bits, ord, this->comm.abortFlag,
-                                                                          0ULL);
+    auto ctx = this->_makeCtx();
+    auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(ctx, signal);
+    (void)nccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/false>(
+      sig, least, bits, ord, this->comm.abortFlag, 0ULL,
+      [&](cuda::memory_order o) { return ncclGinCall<ncclGinApi_LoadSignal>(ctx, sig, o); });
   }
   coop.sync();
 }
@@ -914,9 +927,11 @@ NCCL_DEVICE_INLINE ncclResult_t ncclGin_BackendMask<beMask>::waitSignal(
   ncclResult_t ret = ncclSuccess;
   coop.sync();
   if (coop.thread_rank() == 0) {
-    auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
-    ret = nccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/true>(sig, least, bits, ord, this->comm.abortFlag,
-                                                                         timeoutCycles);
+    auto ctx = this->_makeCtx();
+    auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(ctx, signal);
+    ret = nccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/true>(
+      sig, least, bits, ord, this->comm.abortFlag, timeoutCycles,
+      [&](cuda::memory_order o) { return ncclGinCall<ncclGinApi_LoadSignal>(ctx, sig, o); });
   }
   coop.sync();
   return ret;
@@ -961,9 +976,11 @@ NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::waitSignalMeetShadow(Coop c
                                                                           cuda::memory_order ord) const {
   coop.sync();
   if (coop.thread_rank() == 0) {
-    auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
-    (void)nccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/false>(sig, this->_signalShadows[signal], bits, ord,
-                                                                          this->comm.abortFlag, 0ULL);
+    auto ctx = this->_makeCtx();
+    auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(ctx, signal);
+    (void)nccl::gin::internal::waitRollingLessEq</*EnableTimeout=*/false>(
+      sig, this->_signalShadows[signal], bits, ord, this->comm.abortFlag, 0ULL,
+      [&](cuda::memory_order o) { return ncclGinCall<ncclGinApi_LoadSignal>(ctx, sig, o); });
   }
   coop.sync();
 }
@@ -986,11 +1003,12 @@ NCCL_DEVICE_INLINE void ncclGin_BackendMask<beMask>::waitSignalFollowShadow(Coop
   uint64_t after64;
 #endif
   if (coop.thread_rank() == 0) {
-    auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(this->_makeCtx(), signal);
+    auto ctx = this->_makeCtx();
+    auto sig = ncclGinCall<ncclGinApi_GetSignalPtr>(ctx, signal);
     uint64_t offset = sig.offset;
     uint64_t least = before64 + leastDelta + offset;
     NVCC_PRAGMA_UNROLL_DISABLED
-    do after64 = cuda::atomic_ref<uint64_t>{*sig.ptr}.load(ord);
+    do after64 = ncclGinCall<ncclGinApi_LoadSignal>(ctx, sig, ord);
     while (!nccl::utility::rollingLessEq(least, after64, bits) && !testAbort(this->comm.abortFlag, steps));
     // Convert NIC value back to logical space for shadow
     after64 = after64 - offset;

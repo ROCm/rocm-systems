@@ -173,6 +173,8 @@ TEST_F(GinRocshmemGdaPluginTest, CreateContext_StripesSignalsAndCountersPerConte
     EXPECT_EQ(ctx.nSignals, static_cast<uint32_t>(kSignals));
     EXPECT_EQ(ctx.nCounters, static_cast<uint32_t>(kCounters));
     EXPECT_EQ(static_cast<void*>(ctx.qps), static_cast<void*>(Stubs::FakeGpuQps()));
+    EXPECT_EQ(ctx.writeOnly, 0u);
+    EXPECT_EQ(ctx.signalSent, nullptr);
     EXPECT_EQ(ctx.signals, signalsBase + c * kSignals);
     EXPECT_EQ(ctx.counters, countersBase + c * kCounters);
     EXPECT_EQ(ctx.signal_rkeys, ctxs[0].signal_rkeys);
@@ -245,6 +247,91 @@ TEST_F(GinRocshmemGdaPluginTest, CreateContext_DefaultsToOneContext) {
   EXPECT_EQ(raddrs[1], Stubs::PeerAddr(1));
 
   EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+}
+
+// RCCL_GIN_GDA_WRITE_ONLY: a peer whose NIC needs write-only signals makes the whole communicator lay
+// out one slot per sender, with per-context sender totals, per-peer locks and reset sums.
+TEST_F(GinRocshmemGdaPluginTest, CreateContext_PeerVoteLaysOutWriteOnlySlots) {
+  constexpr int kRanks = 3, kRank = 1, kContexts = 2, kSignals = 4;
+  Stubs::SetPeersWantWriteOnly(true);
+  connect(kRanks, kRank);
+  const int hipAllocsBefore = Stubs::GetLiveHipAllocationCount();
+
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = kContexts;
+  cfg.nSignals = kSignals;
+  cfg.nCounters = 1;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll_, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  ASSERT_EQ(Stubs::GetRegMrCalls().size(), 1u);
+  const Stubs::RegMrCall sigMr = Stubs::GetRegMrCalls()[0];
+  EXPECT_EQ(sigMr.size, sizeof(uint64_t) * kSignals * kRanks * kContexts);
+
+  const auto ctxs = readGpuContexts(devHandle);
+  ASSERT_EQ(ctxs.size(), static_cast<size_t>(kContexts));
+  const ncclGinRocshmemGdaGPUContext& c0 = ctxs[0];
+  ASSERT_NE(c0.signalSent, nullptr);
+  ASSERT_NE(c0.signalLocks, nullptr);
+  ASSERT_NE(c0.signalBase, nullptr);
+  const size_t stripeBytes = sizeof(uint64_t) * kSignals * kRanks;
+  for (int c = 0; c < kContexts; ++c) {
+    SCOPED_TRACE("contextId=" + std::to_string(c));
+    const ncclGinRocshmemGdaGPUContext& ctx = ctxs[static_cast<size_t>(c)];
+    EXPECT_EQ(ctx.writeOnly, 1u);
+    EXPECT_EQ(ctx.signals, c0.signals + c * kSignals * kRanks);
+    EXPECT_EQ(ctx.signalSent, c0.signalSent + c * kRanks * kSignals);
+    EXPECT_EQ(ctx.signalLocks, c0.signalLocks + c * kRanks);
+    EXPECT_EQ(ctx.signalBase, c0.signalBase + c * kSignals);
+    const auto raddrs = CopyToHost(ctx.signal_raddrs, kRanks);
+    EXPECT_EQ(raddrs[0], Stubs::PeerAddr(0) + c * stripeBytes);
+    EXPECT_EQ(raddrs[kRank], reinterpret_cast<uintptr_t>(c0.signals) + c * stripeBytes);
+  }
+  for (uint64_t v : CopyToHost(c0.signals, kSignals * kRanks * kContexts)) EXPECT_EQ(v, 0u);
+  for (uint64_t v : CopyToHost(c0.signalSent, kRanks * kSignals * kContexts)) EXPECT_EQ(v, 0u);
+  for (uint32_t v : CopyToHost(c0.signalLocks, kRanks * kContexts)) EXPECT_EQ(v, 0u);
+  for (uint64_t v : CopyToHost(c0.signalBase, kSignals * kContexts)) EXPECT_EQ(v, 0u);
+
+  EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+  for (const void* p : {static_cast<const void*>(c0.signalSent), static_cast<const void*>(c0.signalLocks),
+                        static_cast<const void*>(c0.signalBase)}) {
+    EXPECT_FALSE(Stubs::IsLiveHipAllocation(p)) << p;
+  }
+  EXPECT_EQ(Stubs::GetLiveHipAllocationCount(), hipAllocsBefore);
+}
+
+// Auto mode probes the NICs (they start unprobed, as in IB-CAST's init) and goes write-only only where
+// FETCH_ADD failed (0), not where the probe could not run (-1). RCCL_GIN_GDA_WRITE_ONLY=0/1 skips the
+// probe and overrides this rank's NIC either way.
+TEST_F(GinRocshmemGdaPluginTest, CreateContext_WriteOnlyFollowsProbeAndEnv) {
+  struct Case {
+    int atomicSupported;
+    const char* env;
+    uint32_t writeOnly;
+  };
+  const Case cases[] = {{1, nullptr, 0}, {0, nullptr, 1}, {-1, nullptr, 0}, {0, "0", 0}, {1, "1", 1}};
+  for (const Case& tc : cases) {
+    SCOPED_TRACE("atomicSupported=" + std::to_string(tc.atomicSupported) + " env=" + (tc.env ? tc.env : "unset"));
+    ScopedEnv env("RCCL_GIN_GDA_WRITE_ONLY", tc.env);
+    Stubs::SetNicAtomicSupported(tc.atomicSupported);
+    const int probesBefore = Stubs::GetCapProbeCalls();
+    connect(2, 0);
+    EXPECT_EQ(Stubs::GetCapProbeCalls() - probesBefore, tc.env ? 0 : 1);
+
+    ncclGinConfig_t cfg{};
+    cfg.nSignals = 2;
+    void* ginCtx = nullptr;
+    ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+    ASSERT_EQ(plugin_.createContext(coll_, &cfg, &ginCtx, &devHandle), ncclSuccess);
+    EXPECT_EQ(readGpuContexts(devHandle)[0].writeOnly, tc.writeOnly);
+    EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+
+    plugin_.closeColl(coll_);
+    plugin_.finalize(ictx_);
+    coll_ = nullptr;
+    ictx_ = nullptr;
+  }
 }
 
 TEST_F(GinRocshmemGdaPluginTest, CreateContext_CountersOnlyLeavesSignalFieldsNull) {
