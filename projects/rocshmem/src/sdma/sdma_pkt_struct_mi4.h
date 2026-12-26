@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <stddef.h>
+
 #include "sdma_opcodes.h"
 
 /* ---------------------------------------------------------------
@@ -119,10 +121,13 @@ static_assert(sizeof(SDMA_PKT_COPY_LINEAR_PHY_MI4) == 8 * sizeof(unsigned int),
 
 /* ---------------------------------------------------------------
  * SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4   (OP=0x1  SUB_OP=0x0)
- * Linear Copy with Wait / Signal -- 19 DWORDs
+ * Linear Copy with Wait / Signal -- up to 19 DWORDs
  *
  * Combines copy + poll-wait + atomic-signal into a single packet,
  * replacing the MI300X / MI350X two-packet COPY_LINEAR + ATOMIC chain.
+ *
+ * Variable length: only the blocks enabled in the header follow it;
+ * this struct is the wait=1, signal=1 layout.
  * --------------------------------------------------------------- */
 typedef struct SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4_TAG {
   /* DW 0 */
@@ -302,8 +307,27 @@ typedef struct SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4_TAG {
     unsigned int DW_18_DATA;
   } SIGNAL_DATA_HI_UNION;
 } SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4;
-static_assert(sizeof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) == 19 * sizeof(unsigned int),
+
+/* Block sizes in DWORDs, and the length of a packet with the given blocks enabled. */
+constexpr unsigned int SDMA_COPY_WAIT_SIGNAL_MI4_WAIT_DW   = 7;
+constexpr unsigned int SDMA_COPY_WAIT_SIGNAL_MI4_COPY_DW   = 6;
+constexpr unsigned int SDMA_COPY_WAIT_SIGNAL_MI4_SIGNAL_DW = 5;
+constexpr unsigned int SdmaCopyWaitSignalDwordsMI4(bool wait, bool signal) {
+  return 1 + (wait ? SDMA_COPY_WAIT_SIGNAL_MI4_WAIT_DW : 0) + SDMA_COPY_WAIT_SIGNAL_MI4_COPY_DW +
+         (signal ? SDMA_COPY_WAIT_SIGNAL_MI4_SIGNAL_DW : 0);
+}
+
+static_assert(sizeof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) ==
+                  SdmaCopyWaitSignalDwordsMI4(true, true) * sizeof(unsigned int),
               "SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4 must be 19 DWORDs");
+static_assert(offsetof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4, WAIT_CTRL_UNION) == 1 * 4,
+              "wait block starts at DW 1");
+static_assert(offsetof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4, COPY_COUNT_UNION) ==
+                  (1 + SDMA_COPY_WAIT_SIGNAL_MI4_WAIT_DW) * 4,
+              "copy block starts at DW 8");
+static_assert(offsetof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4, SIGNAL_CTRL_UNION) ==
+                  (1 + SDMA_COPY_WAIT_SIGNAL_MI4_WAIT_DW + SDMA_COPY_WAIT_SIGNAL_MI4_COPY_DW) * 4,
+              "signal block starts at DW 14");
 
 /* ---------------------------------------------------------------
  * SDMA_PKT_FENCE_MI4   (OP=0x5  SUB_OP=0x0)

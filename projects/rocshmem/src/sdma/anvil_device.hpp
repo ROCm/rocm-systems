@@ -29,6 +29,7 @@
 #include <stdint.h>
 
 #include <cassert>
+#include <cstddef>
 
 #include <hip/hip_runtime.h>
 
@@ -93,21 +94,28 @@ __device__ __forceinline__ SDMA_PKT_FENCE CreateFencePacket(uint64_t* address, u
 
 #if SDMA_IS_OSS7
 
-// Build a fused copy + optional wait + optional signal packet (OSS7.0, gfx1250).
-// Replaces the two-packet COPY_LINEAR + ATOMIC chain used on MI300X / MI350X.
-// Pass nullptr for signalAddr to omit the signal; set enableWait=false to omit the wait.
-__device__ __forceinline__ SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4 CreateCopyWaitSignalPacketMI4(
+// COPY_LINEAR_WAIT_SIGNAL_MI4 as written to the ring: the header and the enabled blocks only.
+template <bool WAIT, bool SIGNAL>
+struct SdmaCopyWaitSignalPacketMI4 {
+  uint32_t dw[SdmaCopyWaitSignalDwordsMI4(WAIT, SIGNAL)];
+};
+
+// Fused copy + optional wait/signal (OSS7). Emits only the enabled blocks, all at system scope.
+template <bool WAIT, bool SIGNAL>
+__device__ __forceinline__ SdmaCopyWaitSignalPacketMI4<WAIT, SIGNAL> CreateCopyWaitSignalPacketMI4(
     void* srcBuf, void* dstBuf, long long int packetSize, uint64_t* signalAddr, uint64_t signalData,
-    bool enableWait, uint64_t* waitAddr, uint64_t waitRef, uint64_t waitMask) {
+    uint64_t* waitAddr, uint64_t waitRef, uint64_t waitMask) {
   SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4 pkt = {};
 
   pkt.HEADER_UNION.op     = SDMA_OP_COPY;
   pkt.HEADER_UNION.subop  = SDMA_SUBOP_COPY_LINEAR_WAIT_SIGNAL_MI4;
-  pkt.HEADER_UNION.signal = (signalAddr != nullptr) ? 1 : 0;
-  pkt.HEADER_UNION.wait   = (enableWait && waitAddr != nullptr) ? 1 : 0;
+  pkt.HEADER_UNION.signal = SIGNAL ? 1 : 0;
+  pkt.HEADER_UNION.wait   = WAIT ? 1 : 0;
 
-  if (enableWait && waitAddr != nullptr) {
+  if constexpr (WAIT) {
+    assert(waitAddr != nullptr);
     pkt.WAIT_CTRL_UNION.wait_function          = SDMA_WAIT_FUNC_GEQ_MI4;
+    pkt.WAIT_CTRL_UNION.wait_scope             = SDMA_MEMORY_SCOPE_SYS_MI4;
     pkt.WAIT_ADDR_LO_UNION.wait_addr_31_3      = (uint32_t)((uintptr_t)waitAddr >> 3);
     pkt.WAIT_ADDR_HI_UNION.wait_addr_63_32     = (uint32_t)((uintptr_t)waitAddr >> 32);
     pkt.WAIT_REF_LO_UNION.wait_reference_31_0  = (uint32_t)(waitRef);
@@ -117,20 +125,44 @@ __device__ __forceinline__ SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4 CreateCopyWaitSi
   }
 
   pkt.COPY_COUNT_UNION.copy_count      = (uint32_t)(packetSize - 1);
+  pkt.COPY_PARAM_UNION.dst_scope       = SDMA_MEMORY_SCOPE_SYS_MI4;
+  pkt.COPY_PARAM_UNION.src_scope       = SDMA_MEMORY_SCOPE_SYS_MI4;
   pkt.SRC_ADDR_LO_UNION.src_addr_31_0  = (uint32_t)(uintptr_t)srcBuf;
   pkt.SRC_ADDR_HI_UNION.src_addr_63_32 = (uint32_t)((uintptr_t)srcBuf >> 32);
   pkt.DST_ADDR_LO_UNION.dst_addr_31_0  = (uint32_t)(uintptr_t)dstBuf;
   pkt.DST_ADDR_HI_UNION.dst_addr_63_32 = (uint32_t)((uintptr_t)dstBuf >> 32);
 
-  if (signalAddr != nullptr) {
+  if constexpr (SIGNAL) {
+    assert(signalAddr != nullptr);
     pkt.SIGNAL_CTRL_UNION.signal_operation     = SDMA_SIGNAL_OP_ADD64_MI4;
+    pkt.SIGNAL_CTRL_UNION.signal_scope         = SDMA_MEMORY_SCOPE_SYS_MI4;
     pkt.SIGNAL_ADDR_LO_UNION.signal_addr_31_3  = (uint32_t)((uintptr_t)signalAddr >> 3);
     pkt.SIGNAL_ADDR_HI_UNION.signal_addr_63_32 = (uint32_t)((uintptr_t)signalAddr >> 32);
     pkt.SIGNAL_DATA_LO_UNION.signal_data_31_0  = (uint32_t)(signalData);
     pkt.SIGNAL_DATA_HI_UNION.signal_data_63_32 = (uint32_t)(signalData >> 32);
   }
 
-  return pkt;
+  // Copy out the enabled blocks. memcpy, not loops: at RCCL's -O1 a loop puts pkt in scratch.
+  using Full                 = SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4;
+  constexpr size_t waitOff   = offsetof(Full, WAIT_CTRL_UNION);
+  constexpr size_t copyOff   = offsetof(Full, COPY_COUNT_UNION);
+  constexpr size_t signalOff = offsetof(Full, SIGNAL_CTRL_UNION);
+  const char* in             = reinterpret_cast<const char*>(&pkt);
+
+  SdmaCopyWaitSignalPacketMI4<WAIT, SIGNAL> out;
+  char* p = reinterpret_cast<char*>(out.dw);
+  __builtin_memcpy(p, in, waitOff);
+  p += waitOff;
+  if constexpr (WAIT) {
+    __builtin_memcpy(p, in + waitOff, copyOff - waitOff);
+    p += copyOff - waitOff;
+  }
+  __builtin_memcpy(p, in + copyOff, signalOff - copyOff);
+  p += signalOff - copyOff;
+  if constexpr (SIGNAL) {
+    __builtin_memcpy(p, in + signalOff, sizeof(Full) - signalOff);
+  }
+  return out;
 }
 
 __device__ __forceinline__ SDMA_PKT_FENCE_MI4 CreateFencePacketMI4(uint64_t* address,
@@ -465,18 +497,18 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
   // When only a counter is requested (putCounter pattern), it is routed into
   // the fused signal slot.
   if constexpr (PUT_EN && (SIGNAL_EN || COUNTER_EN)) {
-    constexpr bool both = SIGNAL_EN && COUNTER_EN;
-    constexpr size_t space_required =
-        sizeof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) + (both ? sizeof(SDMA_PKT_ATOMIC) : 0);
-    uint64_t offset      = 0;
-    auto base            = handle.ReserveQueueSpace(space_required, offset);
-    uint64_t pendingWptr = base;
-    uint32_t* const ring = handle.queueBuf;
+    constexpr bool both             = SIGNAL_EN && COUNTER_EN;
+    using FusedPacket               = SdmaCopyWaitSignalPacketMI4</*WAIT=*/false, /*SIGNAL=*/true>;
+    constexpr size_t space_required = sizeof(FusedPacket) + (both ? sizeof(SDMA_PKT_ATOMIC) : 0);
+    uint64_t offset                 = 0;
+    auto base                       = handle.ReserveQueueSpace(space_required, offset);
+    uint64_t pendingWptr            = base;
+    uint32_t* const ring            = handle.queueBuf;
 
     // Route signal into the fused slot; fall back to counter slot if no signal
     uint64_t* fused_addr = SIGNAL_EN ? signal : counter;
-    auto ws_pkt =
-        CreateCopyWaitSignalPacketMI4(src, dst, size, fused_addr, 1, false, nullptr, 0, 0);
+    FusedPacket ws_pkt   = CreateCopyWaitSignalPacketMI4</*WAIT=*/false, /*SIGNAL=*/true>(
+        src, dst, size, fused_addr, 1, nullptr, 0, 0);
     handle.placePacket(ring, ws_pkt, pendingWptr, offset);
     if (put_index != nullptr) {
       *put_index = pendingWptr;

@@ -495,6 +495,24 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueReusedByLaterCreate) {
   destroyOut(&second);
 }
 
+// ginAnvilSdmaQueueMapMutex() is the lock a create holds while it changes the queue maps, so a reader
+// outside the factory (the armed channels) that holds it cannot see a map mid-change.
+TEST_F(GinAnvilSdmaFactoryTest, Create_WaitsForTheQueueMapLock) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  CreateOut out{};
+  std::future<int> done;
+  {
+    std::lock_guard<std::mutex> held(ginAnvilSdmaQueueMapMutex());
+    done = std::async(std::launch::async, [&out]() { return tryCreate(1, 0, 0, mockAllgatherFillDevices, 1, &out); });
+    EXPECT_EQ(done.wait_for(std::chrono::milliseconds(500)), std::future_status::timeout)
+        << "a create finished while the queue-map lock was held";
+  }
+  EXPECT_EQ(done.get(), 0);
+  destroyOut(&out);
+}
+
 // A process driving two local GPUs in a pod: each reaches the same remote GPU
 // through a queue on its own SDMA engines, so the second must not reuse the first's.
 TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueIsPerLocalDevice) {
@@ -509,9 +527,15 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueIsPerLocalDevice) {
   CreateOut onDev0{};
   ASSERT_EQ(tryCreate(2, 0, 0, mockAllgatherPeerTable, 1, &onDev0, /*remoteHostsOk=*/1), 0);
   const uint32_t afterDev0 = sdma_anvil::anvil.queuesUsed();
+  const uint32_t dev0Queues = sdma_anvil::anvil.queuesUsedOn(0);
+  const uint32_t dev1Before = sdma_anvil::anvil.queuesUsedOn(1);
+  EXPECT_GT(dev0Queues, 0u);
   CreateOut onDev1{};
   ASSERT_EQ(tryCreate(2, 0, 1, mockAllgatherPeerTable, 1, &onDev1, /*remoteHostsOk=*/1), 0);
   EXPECT_GT(sdma_anvil::anvil.queuesUsed(), afterDev0);
+  // The per-GPU count (the armed-channel cap uses it) moves only for the GPU that took the queues.
+  EXPECT_EQ(sdma_anvil::anvil.queuesUsedOn(0), dev0Queues);
+  EXPECT_GT(sdma_anvil::anvil.queuesUsedOn(1), dev1Before);
   const void* remoteFromDev1 = queueHandles(onDev1, 2)[1];
   EXPECT_NE(remoteFromDev1, nullptr);
   EXPECT_NE(remoteFromDev1, queueHandles(onDev0, 2)[1]);

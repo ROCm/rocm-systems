@@ -224,6 +224,7 @@ set(TEST_tile_put_wave_4d_strided 205)
 set(TEST_tile_get_wave_4d_strided 206)
 set(TEST_host_putmem_signal 207)
 set(TEST_host_putmem_signal_add 208)
+set(TEST_sdma_pingpong_signal 209)
 
 # MPI should already be found by the parent CMakeLists.txt
 # Use standard CMake MPI variables set by find_package(MPI)
@@ -1265,6 +1266,8 @@ function(add_other_tests)
     if(USE_IPC AND USE_SDMA AND (USE_SLR_LAUNCHER OR NOT DEFINED ENV{HOSTFILE}))
         begin_test_group(CATEGORY "RMA;NBI;SDMA" TIER full BACKENDS "ipc" GPUS "all" EXTRA_LABELS "SDMA")
             add_rocshmem_functional_test(NAME sdma_pingpong RANKS 2 WORKGROUPS 1 THREADS 1
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+            add_rocshmem_functional_test(NAME sdma_pingpong_signal RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
             add_rocshmem_functional_test(NAME sdma_putnbi RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")

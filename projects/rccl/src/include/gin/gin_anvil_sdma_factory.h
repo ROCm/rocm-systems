@@ -92,6 +92,13 @@ uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle);
 
 #ifdef __cplusplus
 }
+
+#include <mutex>
+/**
+ * The lock gin_anvil_sdma_create holds while it changes AnvilLib's queue maps. Code outside the factory
+ * that reads those maps (the armed channels) takes it too; a communicator may be created on another thread.
+ */
+std::mutex& ginAnvilSdmaQueueMapMutex();
 #endif
 
 #endif  // GIN_ANVIL_SDMA_FACTORY_H_

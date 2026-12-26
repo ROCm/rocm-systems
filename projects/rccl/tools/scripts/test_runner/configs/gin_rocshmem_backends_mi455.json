@@ -1,7 +1,7 @@
 {
   "system_configurations": {
     "name": "RCCL-GIN-rocSHMEM-Backends-MI455X",
-    "description": "GIN Anvil SDMA reach across hosts on MI455X: MixedBackends_TwoNodeUnsetType on a rocSHMEM-GIN build, with and without the fabric pod opt-ins."
+    "description": "GIN Anvil SDMA reach across hosts on MI455X: MixedBackends_TwoNodeUnsetType on a rocSHMEM-GIN build, with and without the fabric pod opt-ins; armed puts across hosts in a pod, and refused outside one."
   },
   "paths": {
     "workdir": "${WORKDIR:-$PWD}",
@@ -69,6 +69,47 @@
         "RCCL_GIN_ANVIL_FABRIC_POD": "1",
         "RCCL_GIN_ANVIL_FABRIC_MEM": "1"
       }
+    },
+    "gin_devmpi_armed_2node": {
+      "extends": "default",
+      "description": "AICOMRCCL-4399: 2 hosts, NCCL_GIN_TYPE unset, no pod opt-ins. Anvil SDMA does not span the hosts, so an armed channel or group to the other host must be refused.",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_DMABUF_ENABLE": "1"
+      },
+      "tests": [
+        { "name": "AnvilArmed_RefusedAcrossHostsOutsideAPod", "description": "An armed channel or group to the rank on the other host is refused with ncclInvalidUsage", "test_filter": "GinMPIDeviceTests.AnvilArmed_RefusedAcrossHostsOutsideAPod" }
+      ]
+    },
+    "gin_devmpi_armed_2node_pod": {
+      "extends": "default",
+      "description": "AICOMRCCL-4399: 2 hosts of one pod, NCCL_GIN_TYPE=7 and both pod opt-ins. Anvil SDMA spans the hosts, so the armed-put tests create channels and groups to the rank on the other host.",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_GIN_TYPE": "7",
+        "RCCL_GIN_ANVIL_FABRIC_POD": "1",
+        "RCCL_GIN_ANVIL_FABRIC_MEM": "1"
+      },
+      "tests": [
+        { "name": "AnvilArmed", "description": "Armed puts to the rank on the other host: payloads, completion, groups, depth, destroy and the queue budget (the outside-a-pod refusal case skips)", "test_filter": "GinMPIDeviceTests.AnvilArmed_*" }
+      ]
     }
   },
   "test_suites": [
@@ -82,6 +123,18 @@
       "name": "GIN Device MPI Tests - MI450 pod, both opt-ins (2 nodes, type unset)",
       "description": "NCCL_GIN_TYPE unset, RCCL_GIN_ANVIL_FABRIC_POD=1 and RCCL_GIN_ANVIL_FABRIC_MEM=1: Anvil SDMA stays across the 2 hosts",
       "config": "gin_devmpi_pod_2node_optin",
+      "enabled": true
+    },
+    {
+      "name": "GIN Device MPI Tests - MI450 armed puts refused across hosts (2 nodes, no opt-ins)",
+      "description": "NCCL_GIN_TYPE unset, pod opt-ins unset: an armed channel to the other host is refused",
+      "config": "gin_devmpi_armed_2node",
+      "enabled": true
+    },
+    {
+      "name": "GIN Device MPI Tests - MI450 pod, armed puts across hosts (2 nodes, NCCL_GIN_TYPE=7)",
+      "description": "NCCL_GIN_TYPE=7 and both pod opt-ins: GinMPIDeviceTests.AnvilArmed_* with the peer on the other host",
+      "config": "gin_devmpi_armed_2node_pod",
       "enabled": true
     }
   ]

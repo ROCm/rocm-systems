@@ -413,6 +413,40 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "int32", "int32"],
         "ret": "void",
     },
+
+    # -- GIN armed puts (experimental, Anvil SDMA, gfx1250) ----------------
+    #
+    # define i64 @ncclGinArmedPost_P(ptr %0, ptr %1, ptr %2, i64 %3, ptr %4,
+    #                                i64 %5, i64 %6, i32 %7)
+    # define i64 @ncclGinArmedSend_P(ptr %0)
+    # define range(i32 0, 2) i32 @ncclGinArmedDone_P(ptr %0, i64 %1)
+    #
+    # The channel is the device address ArmedChannel (``_armed``) gets from
+    # ncclGinAnvilArmedChannelCreate.  Post takes no coop and no team: one
+    # thread posts, and the channel already names the peer.  Post and Send
+    # return the put's sequence number, 0 when nothing was posted or sent
+    # (off gfx1250, a full channel, bad arguments); Done returns 1 once put
+    # `seq` has completed.  See gin_anvil_sdma_armed.h for the rules.
+    "gin_armed_post": {
+        "symbol": "ncclGinArmedPost_P",
+        "args": ["uint64",                       # ncclGin_C* net
+                 "uint64",                       # channel
+                 "uint64", "uint64",             # dstWin, dstOffset
+                 "uint64", "uint64",             # srcWin, srcOffset
+                 "uint64",                       # bytes
+                 "uint32"],                      # signal (SignalInc on the peer)
+        "ret": "uint64",                         # sequence number, or 0
+    },
+    "gin_armed_send": {
+        "symbol": "ncclGinArmedSend_P",
+        "args": ["uint64"],                      # channel
+        "ret": "uint64",                         # sequence number sent, or 0
+    },
+    "gin_armed_done": {
+        "symbol": "ncclGinArmedDone_P",
+        "args": ["uint64", "uint64"],            # channel, seq
+        "ret": "int32",                          # 1 once put seq has completed
+    },
     "world_nranks": {
         "symbol": "ncclDevComm_WorldTeam_NRanks_P",
         "args": ["uint64"],
