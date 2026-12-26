@@ -287,10 +287,13 @@ def test_vpod_pair_two_launchers_one_host(tmp_path):
 
 def test_vpod_pair_outside_one_vpod(tmp_path):
     """Two launchers that NCCL_HOSTID makes two hosts without a fabric between them: no LSA
-    team spans the pair, so 05 skips; with --require it fails."""
+    team spans the pair, so 05 skips; with --require it fails. On an MI450 fabric node MNNVL
+    would still join the two hosts in one LSA team, so it is turned off; IB is too, so the
+    "hosts" reach each other over local sockets whatever state this node's NICs are in."""
     _require_proxy_and_sdma()
     rendezvous = f"127.0.0.1:{_free_port()}"
-    envs = [dict(os.environ, NCCL_HOSTID=f"vpod-pair-node-{n}") for n in range(2)]
+    envs = [dict(os.environ, NCCL_HOSTID=f"vpod-pair-node-{n}", NCCL_MNNVL_ENABLE="0",
+                 NCCL_IB_DISABLE="1") for n in range(2)]
     for require, want_code in (([], 0), (["--require"], 1)):
         cmds = [[sys.executable, VPOD_PAIR, "--nodes", "2", "--node-rank", str(n),
                  "--rendezvous", rendezvous, *require, *VPOD_PAIR_QUICK] for n in range(2)]
