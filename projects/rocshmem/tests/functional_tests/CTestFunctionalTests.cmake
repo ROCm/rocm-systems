@@ -359,10 +359,8 @@ set(ALL_TEST_VARIANT_NAMES default_stream vmm_posix)
 # They are generated only combined with the uuid variant.
 set(UUID_REQUIRED_TEST_VARIANT_NAMES vmm_posix)
 
-# Set output_var to why tests on the vmm_posix heap cannot be registered, or to
-# "" if they can. vmm_posix needs ROCm 7.2+ and UUID initialization; in MPI
-# launcher mode test_driver's UUID bootstrap is implemented with PMIx, while SLR
-# always uses UUID initialization.
+# Sets output_var to why vmm_posix tests cannot be registered, or "".
+# MPI-launcher UUID bootstrap needs PMIx; SLR always uses UUID init.
 function(get_vmm_posix_skip_reason output_var)
     if(ROCM_MAJOR_VERSION LESS 7 OR
        (ROCM_MAJOR_VERSION EQUAL 7 AND ROCM_MINOR_VERSION LESS 2))
@@ -1304,6 +1302,18 @@ function(add_other_tests)
                 TEST_VARIANTS ${sdma_variants}
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
             add_rocshmem_functional_test(NAME sdma_putnbi_poll RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                TEST_VARIANTS ${sdma_variants}
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+
+            # The sdma_* testers call sdma_anvil directly. These run the API (rocshmem_putmem_nbi,
+            # rocshmem_getmem) through ipcCopy's SDMA branch instead; their own names keep them apart
+            # from putnbi and get.
+            set(TEST_sdma_api_putnbi ${TEST_putnbi})
+            set(TEST_sdma_api_get ${TEST_get})
+            add_rocshmem_functional_test(NAME sdma_api_putnbi RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                TEST_VARIANTS ${sdma_variants}
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+            add_rocshmem_functional_test(NAME sdma_api_get RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
                 TEST_VARIANTS ${sdma_variants}
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
         end_test_group()
