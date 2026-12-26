@@ -66,8 +66,9 @@ def test_get_peer_pointer_team(run_gtest, summarize_gtest):
 @pytest.mark.gin_barrier
 @pytest.mark.composite_barrier
 def test_session_size_getters(run_gtest, summarize_gtest):
-    """[A2] ncclLsaBarrierSession_C_size and its GIN/composite peers return the
-    session struct sizes the consumer compiles against."""
+    """[A2] ncclLsaBarrierSession_C_size/_C_alignof and their GIN/composite
+    peers return the session struct sizes and alignments the consumer compiles
+    against."""
     proc, log = run_gtest("IRDeviceTest.A2_SessionSizeGetters", "ir_session_size.log")
     summarize_gtest(proc, log, "session size getters")
 
@@ -131,7 +132,8 @@ def test_bucket_c_symbols_linkable(run_gtest, summarize_gtest):
 @pytest.mark.ir_device
 @pytest.mark.gin_barrier
 def test_gin_barrier_session(run_gtest, summarize_gtest):
-    """[C1] ncclGinBarrierSession structural check (+ runtime case skipped)."""
+    """[C1] ncclGinBarrierSession structural check, the Init_P team and handle
+    order (+ runtime case skipped)."""
     proc, log = run_gtest("IRDeviceTest.C1*", "ir_gin_barrier.log")
     summarize_gtest(proc, log, "ncclGinBarrierSession")
 
@@ -139,7 +141,8 @@ def test_gin_barrier_session(run_gtest, summarize_gtest):
 @pytest.mark.ir_device
 @pytest.mark.composite_barrier
 def test_composite_barrier_session(run_gtest, summarize_gtest):
-    """[C2] composite ncclBarrierSession structural check (+ runtime skipped)."""
+    """[C2] composite ncclBarrierSession structural check, the Init_P inner and
+    outer team order (+ runtime skipped)."""
     proc, log = run_gtest("IRDeviceTest.C2*", "ir_composite_barrier.log")
     summarize_gtest(proc, log, "ncclBarrierSession")
 
@@ -153,7 +156,7 @@ def test_barrier_session_exports(ir_bitcode, paths):
 
     A thunk reaches consumers only through NCCL_IR_EXPORT: without it the
     bitcode build internalizes the definition, and the consumer-side
-    declaration has C++ linkage. The names, session size getters included,
+    declaration has C++ linkage. The names, session size and alignment getters included,
     are read from nccl_device_wrapper.h, so an entry point a sync adds is
     covered too, and every one nccl_device_wrapper__impl.h defines must be
     declared there. They are checked against the non-internal definitions
@@ -162,7 +165,7 @@ def test_barrier_session_exports(ir_bitcode, paths):
     bindings/ir/Makefile.
     """
     ir_dir = os.path.join(paths.RCCL_DIR, "bindings", "ir")
-    session_api = re.compile(r"\b(nccl\w*BarrierSession(?:Init|Arrive|Wait|Sync|Destroy|_C_size)\w*)\s*\(")
+    session_api = re.compile(r"\b(nccl\w*BarrierSession(?:Init|Arrive|Wait|Sync|Destroy|_C_size|_C_alignof)\w*)\s*\(")
 
     def session_names(source):
         with open(os.path.join(ir_dir, source)) as fh:
@@ -333,7 +336,9 @@ def test_composite_barrier_session_functional_mpi(run_gin_mpi_gtest, summarize_g
 def test_world_barrier_session_p_functional_mpi(run_gin_mpi_gtest, summarize_gtest):
     """[C3 functional] ncclBarrierSessionInitWorld_P builds the dense GIN
     barrier and ncclBarrierSessionSync_P syncs with the Put fence, over a live
-    2-rank comm. Same skip semantics as the GIN case.
+    comm. The sync must wait, and must raise the signals of the GIN barrier
+    the layout selects (dense with FULL GIN and more than one rank per node,
+    rail otherwise) and no other. Same skip semantics as the GIN case.
     """
     proc, log = run_gin_mpi_gtest(
         "IRGinBarrierMPITest.C3_WorldBarrierSessionP_TwoRanks",

@@ -185,14 +185,19 @@ and internalizes the entire public API. Add -D__clang_llvm_bitcode_lib__ to the 
  *     (src/include/nccl_device/impl/core__funcs.h)
  * ======================================================================*/
 
-/* Session struct size getters
+/* Session struct size and alignment getters
  *
  * Used by the Python device API to allocate session storage with the correct
- * size via llvm.alloca, without duplicating the C++ struct layout in Python.
+ * size and alignment via llvm.alloca, without duplicating the C++ struct
+ * layout in Python. The Init shims placement-new the session into that
+ * storage; under-aligned storage faults on the session's 8-byte members.
  */
 NCCL_IR_EXPORT size_t ncclLsaBarrierSession_C_size();
 NCCL_IR_EXPORT size_t ncclGinBarrierSession_C_size();
 NCCL_IR_EXPORT size_t ncclBarrierSession_C_size();
+NCCL_IR_EXPORT size_t ncclLsaBarrierSession_C_alignof();
+NCCL_IR_EXPORT size_t ncclGinBarrierSession_C_alignof();
+NCCL_IR_EXPORT size_t ncclBarrierSession_C_alignof();
 
 /* ncclDevComm field accessors
  *
@@ -392,6 +397,14 @@ NCCL_IR_EXPORT void ncclGinBarrierSessionInit_P(ncclGinBarrierSession_C* session
                                                 unsigned int index);
 NCCL_IR_EXPORT void ncclGinBarrierSessionSync_P(ncclGinBarrierSession_C* session,
                                                 ncclCoopAny const* coop, int order, unsigned int fence);
+/* Init_P builds the inner LSA and outer GIN barriers on the teams given, and
+ * no dense GIN barrier. A sync with the Put fence therefore synchronizes the
+ * GIN peers only when the devcomm's ginContextStride equals the rail team's
+ * stride (lsaSize): a RAIL connection, a CUSTOM_STRIDE of lsaSize, or one GPU
+ * per node. With more than one GPU per node, a FULL connection's sync runs no
+ * barrier at all, and a CUSTOM_STRIDE below lsaSize runs only the LSA barrier,
+ * so ranks on other nodes are not synchronized. Use InitWorld_P for a world
+ * barrier. */
 NCCL_IR_EXPORT void ncclBarrierSessionInit_P(ncclBarrierSession_C* session,
                                              ncclCoopAny const* coop,
                                              int innerNRanks, int innerRank, int innerStride,
@@ -400,10 +413,9 @@ NCCL_IR_EXPORT void ncclBarrierSessionInit_P(ncclBarrierSession_C* session,
                                              ncclLsaBarrierHandle const* innerBar,
                                              unsigned int outerSignal0, unsigned int outerUnused,
                                              unsigned int index);
-/* The world hybrid barrier (ncclTeamTagWorld). Init_P builds no dense GIN
- * barrier, so with a FULL GIN connection and more than one GPU per node its
- * sync with the Put fence synchronizes nothing; use this for a world barrier.
- * The devcomm needs barrierCount > index. */
+/* The world hybrid barrier (ncclTeamTagWorld): the LSA, rail and dense GIN
+ * barriers, so a sync with the Put fence synchronizes every rank on a FULL,
+ * RAIL or CUSTOM_STRIDE connection. The devcomm needs barrierCount > index. */
 NCCL_IR_EXPORT void ncclBarrierSessionInitWorld_P(ncclBarrierSession_C* session,
                                                   ncclCoopAny const* coop,
                                                   ncclGin_C const* net,

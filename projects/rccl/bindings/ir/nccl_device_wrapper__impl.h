@@ -156,10 +156,13 @@ static __device__ inline void ncclGinSignal(ncclGin_C* net, ncclTeam team, int p
 #endif /* FLYDSL_GIN_COMPAT_2327 */
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
-/* Session size getters */
+/* Session size and alignment getters */
 NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE size_t ncclLsaBarrierSession_C_size() { return sizeof(ncclLsaBarrierSession_C); }
 NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE size_t ncclGinBarrierSession_C_size() { return sizeof(ncclGinBarrierSession_C); }
 NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE size_t ncclBarrierSession_C_size()    { return sizeof(ncclBarrierSession_C); }
+NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE size_t ncclLsaBarrierSession_C_alignof() { return alignof(ncclLsaBarrierSession_C); }
+NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE size_t ncclGinBarrierSession_C_alignof() { return alignof(ncclGinBarrierSession_C); }
+NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE size_t ncclBarrierSession_C_alignof()    { return alignof(ncclBarrierSession_C); }
 
 /* ncclDevComm field accessors */
 NCCL_IR_EXPORT int                  ncclDevComm_Rank(ncclDevComm const* comm)                 { return comm->rank; }
@@ -382,6 +385,19 @@ static __device__ inline cuda::memory_order ncclIrOrder(int o) {
   }
 }
 
+/* Every shim that takes a team flattens it as {nRanks, rank, stride}, the field
+ * order of struct ncclTeam (core.h) and of the FlyDSL op table, and builds it
+ * here, so IR_test's A3 and B7e lock the order for all of them. Building the
+ * team with rank and nRanks swapped still releases a barrier at 2 ranks; at 3
+ * or 4 ranks exactly two ranks clear it and the rest hang. */
+static __device__ inline ncclTeam ncclIrTeam(int nRanks, int rank, int stride) {
+  ncclTeam team;
+  team.nRanks = nRanks;
+  team.rank = rank;
+  team.stride = stride;
+  return team;
+}
+
 NCCL_IR_EXPORT void ncclLsaBarrierSessionArrive_P(ncclLsaBarrierSession_C* session, const ncclCoopAny* coop,
                                                   int order) {
   session->bar.arrive(*coop, ncclIrOrder(order));
@@ -409,20 +425,14 @@ NCCL_IR_EXPORT size_t ncclLsaBarrierHandle_sizeof() {
 }
 
 /* Session init taking the handle by pointer, so Python never mirrors the
- * struct layout -- it just allocates sizeof() bytes of device scratch. */
+ * struct layout -- it just allocates ncclLsaBarrierSession_C_size() bytes of
+ * device scratch, aligned to ncclLsaBarrierSession_C_alignof(). */
 NCCL_IR_EXPORT void ncclLsaBarrierSessionInitH_P(ncclLsaBarrierSession_C* session, const ncclCoopAny* coop,
                                                  const ncclDevComm* comm, int teamNRanks, int teamRank, int teamStride,
                                                  const ncclLsaBarrierHandle* handle, uint32_t index) {
-  /* Argument order MATCHES struct ncclTeam { int nRanks, rank, stride; }
-     (core.h:47) and the FlyDSL ABI table. Taking rank first silently built
-     a team with rank/nRanks swapped: at 2 ranks it still released, at 3-4
-     exactly two ranks cleared and the rest hung forever. */
-  ncclTeam team;
-  team.nRanks = teamNRanks;
-  team.rank = teamRank;
-  team.stride = teamStride;
-  ::new (&(session->bar))
-    ncclLsaBarrierSession<ncclCoopAny>(*coop, *comm, team, *handle, index, /*multimem=*/false, ncclMultimemHandle{});
+  ::new (&(session->bar)) ncclLsaBarrierSession<ncclCoopAny>(
+    *coop, *comm, ncclIrTeam(teamNRanks, teamRank, teamStride), *handle, index, /*multimem=*/false,
+    ncclMultimemHandle{});
 }
 
 /* ---- multimem accessors (added for the FlyDSL binding) ----------------
@@ -455,14 +465,8 @@ NCCL_IR_EXPORT void* ncclGetResourceBufferLsaPointer_X(ncclDevComm const* comm, 
 
 NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(ncclDevComm const* comm, unsigned int handle, int teamNRanks,
                                                         int teamRank, int teamStride, int peer) {
-  /* struct ncclTeam { int nRanks, rank, stride; } -- core.h:47. nRanks FIRST;
-     taking rank first silently builds a degenerate team that still works at
-     2 ranks and hangs above that. */
-  ncclTeam team;
-  team.nRanks = teamNRanks;
-  team.rank = teamRank;
-  team.stride = teamStride;
-  return ncclGetResourceBufferPeerPointer(*comm, (ncclDevResourceHandle)handle, team, peer);
+  return ncclGetResourceBufferPeerPointer(*comm, (ncclDevResourceHandle)handle,
+                                          ncclIrTeam(teamNRanks, teamRank, teamStride), peer);
 }
 /* No ncclGetResourceBuffer{,Lsa}MultimemPointer shims: core.h builds those on
  * CUDA only (no AMD target has multimem, so they would return an unmapped
@@ -587,13 +591,10 @@ NCCL_IR_EXPORT void ncclGinPutValue_P(ncclGin_C* net, int teamNRanks, int teamRa
                                       unsigned long long size, int isSignal, unsigned int signalId, int signalOp,
                                       unsigned long long signalOpArg, ncclCoopAny const* coop, int givenRelease,
                                       int requiredRelease) {
-  ncclTeam team;
-  team.nRanks = teamNRanks;
-  team.rank = teamRank;
-  team.stride = teamStride;
-  ncclGinPutValue(net, team, peer, dstWin, (size_t)dstOffset, (uint64_t)value, (size_t)size, isSignal != 0,
-                  (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp), (uint64_t)signalOpArg, *coop, false, nullptr,
-                  ncclIrScope(givenRelease), ncclIrScope(requiredRelease));
+  ncclGinPutValue(net, ncclIrTeam(teamNRanks, teamRank, teamStride), peer, dstWin, (size_t)dstOffset, (uint64_t)value,
+                  (size_t)size, isSignal != 0, (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp),
+                  (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrScope(givenRelease),
+                  ncclIrScope(requiredRelease));
 }
 
 NCCL_IR_EXPORT void ncclGinPut_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
@@ -602,25 +603,18 @@ NCCL_IR_EXPORT void ncclGinPut_P(ncclGin_C* net, int teamNRanks, int teamRank, i
                                  unsigned int signalId, int signalOp, unsigned long long signalOpArg, int isCounter,
                                  unsigned int counterId, ncclCoopAny const* coop, int givenRelease,
                                  int requiredRelease) {
-  ncclTeam team;
-  team.nRanks = teamNRanks;
-  team.rank = teamRank;
-  team.stride = teamStride;
-  ncclGinPut(net, team, peer, dstWin, (size_t)dstOffset, srcWin, (size_t)srcOffset, (size_t)bytes, isSignal != 0,
-             (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp), (uint64_t)signalOpArg, isCounter != 0,
-             (ncclGinCounter_t)counterId, *coop, false, nullptr, ncclIrScope(givenRelease),
-             ncclIrScope(requiredRelease));
+  ncclGinPut(net, ncclIrTeam(teamNRanks, teamRank, teamStride), peer, dstWin, (size_t)dstOffset, srcWin,
+             (size_t)srcOffset, (size_t)bytes, isSignal != 0, (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp),
+             (uint64_t)signalOpArg, isCounter != 0, (ncclGinCounter_t)counterId, *coop, false, nullptr,
+             ncclIrScope(givenRelease), ncclIrScope(requiredRelease));
 }
 
 NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
                                     int isSignal, unsigned int signalId, int signalOp, unsigned long long signalOpArg,
                                     ncclCoopAny const* coop, int givenRelease, int requiredRelease) {
-  ncclTeam team;
-  team.nRanks = teamNRanks;
-  team.rank = teamRank;
-  team.stride = teamStride;
-  ncclGinSignal(net, team, peer, isSignal != 0, (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp),
-                (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrScope(givenRelease), ncclIrScope(requiredRelease));
+  ncclGinSignal(net, ncclIrTeam(teamNRanks, teamRank, teamStride), peer, isSignal != 0, (ncclGinSignal_t)signalId,
+                ncclIrSignalOp(signalOp), (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrScope(givenRelease),
+                ncclIrScope(requiredRelease));
 }
 
 /* Team accessors: a put needs the WORLD team, which the kernel cannot
@@ -647,10 +641,6 @@ NCCL_IR_EXPORT void ncclGinBarrierSessionInit_P(ncclGinBarrierSession_C* session
                                                 ncclGin_C const* net, int teamNRanks, int teamRank, int teamStride,
                                                 unsigned int handleSignal0, unsigned int handleUnused,
                                                 unsigned int index) {
-  ncclTeam team;
-  team.nRanks = teamNRanks;
-  team.rank = teamRank;
-  team.stride = teamStride;
   ncclGinBarrierHandle handle;
   handle.signal0 = (ncclGinSignal_t)handleSignal0;
   handle.unused = (ncclDevResourceHandle_t)handleUnused;
@@ -658,8 +648,8 @@ NCCL_IR_EXPORT void ncclGinBarrierSessionInit_P(ncclGinBarrierSession_C* session
      through it keeps a %"struct.ncclCoopAny::Storage"-by-value function
      alive in the bitcode, which AMDGPU codegen cannot lower. Body mirrors
      ncclGinBarrierSessionInit above. */
-  ::new (&(session->bar))
-    ncclGinBarrierSession<ncclCoopAny>(*coop, reinterpret_cast<ncclGin const&>(*net), team, handle, index);
+  ::new (&(session->bar)) ncclGinBarrierSession<ncclCoopAny>(
+    *coop, reinterpret_cast<ncclGin const&>(*net), ncclIrTeam(teamNRanks, teamRank, teamStride), handle, index);
 }
 
 NCCL_IR_EXPORT void ncclGinBarrierSessionSync_P(ncclGinBarrierSession_C* session, ncclCoopAny const* coop, int order,
@@ -672,26 +662,21 @@ NCCL_IR_EXPORT void ncclBarrierSessionInit_P(ncclBarrierSession_C* session, nccl
                                              int outerStride, ncclGin_C const* net,
                                              ncclLsaBarrierHandle const* innerBar, unsigned int outerSignal0,
                                              unsigned int outerUnused, unsigned int index) {
-  ncclTeam inner, outer;
-  inner.nRanks = innerNRanks;
-  inner.rank = innerRank;
-  inner.stride = innerStride;
-  outer.nRanks = outerNRanks;
-  outer.rank = outerRank;
-  outer.stride = outerStride;
   ncclGinBarrierHandle outerBar;
   outerBar.signal0 = (ncclGinSignal_t)outerSignal0;
   outerBar.unused = (ncclDevResourceHandle_t)outerUnused;
-  ::new (&(session->bar)) ncclBarrierSession<ncclCoopAny>(*coop, inner, outer, reinterpret_cast<ncclGin const&>(*net),
-                                                          *innerBar, outerBar, index);
+  ::new (&(session->bar)) ncclBarrierSession<ncclCoopAny>(
+    *coop, ncclIrTeam(innerNRanks, innerRank, innerStride), ncclIrTeam(outerNRanks, outerRank, outerStride),
+    reinterpret_cast<ncclGin const&>(*net), *innerBar, outerBar, index);
 }
 
 /* World hybrid barrier, as upstream's ncclIrBarrierSessionInitWorld: the
    ncclTeamTagWorld constructor takes the LSA, rail and dense GIN teams and the
    hybrid barrier handles from the devcomm. Init_P above has no dense GIN
-   barrier, so with a FULL GIN connection and more than one GPU per node a
-   sync with the Put fence selects no barrier and returns at once. No AMD
-   target has multimem, so the session is built without it. */
+   barrier: with the Put fence and a ginContextStride other than the rail
+   team's (FULL or CUSTOM_STRIDE GIN with more than one GPU per node),
+   selectBarrierAlgo picks no GIN barrier for it. No AMD target has multimem,
+   so the session is built without it. */
 NCCL_IR_EXPORT void ncclBarrierSessionInitWorld_P(ncclBarrierSession_C* session, ncclCoopAny const* coop,
                                                   ncclGin_C const* net, unsigned int index) {
   ::new (&(session->bar)) ncclBarrierSession<ncclCoopAny>(*coop, ncclTeamTagWorld{},

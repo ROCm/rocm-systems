@@ -164,10 +164,13 @@ RCCL_IR_COMMA := ,
 # Same groups and order as RCCL_DEVICE_BC_PUBLIC_API in CMakeLists.txt;
 # tests/test_flydsl_ir_export_lists.py (nccl4py) fails if the two drift.
 RCCL_IR_NAMED_API :=
-# [A] Session sizes and peer pointers (no ncclCoopAny)
+# [A] Session sizes and alignments, peer pointers (no ncclCoopAny)
 RCCL_IR_NAMED_API += ncclLsaBarrierSession_C_size
 RCCL_IR_NAMED_API += ncclGinBarrierSession_C_size
 RCCL_IR_NAMED_API += ncclBarrierSession_C_size
+RCCL_IR_NAMED_API += ncclLsaBarrierSession_C_alignof
+RCCL_IR_NAMED_API += ncclGinBarrierSession_C_alignof
+RCCL_IR_NAMED_API += ncclBarrierSession_C_alignof
 RCCL_IR_NAMED_API += ncclGetPeerPointerTeam
 # [B] ncclCoopAny: initialise a coop in caller storage, query, sync
 RCCL_IR_NAMED_API += ncclCoopAnyInitThread
