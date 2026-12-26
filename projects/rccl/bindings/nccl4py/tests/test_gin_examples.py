@@ -267,7 +267,6 @@ def test_vpod_pair_same_host():
 
 def test_vpod_pair_refuses_one_host():
     """Without --same-host, 05 refuses a single launcher before it starts any rank."""
-    _require_proxy_and_sdma()
     r = subprocess.run([sys.executable, VPOD_PAIR, "--timeout", "120"], cwd=EXAMPLES_DIR,
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 1 and "start one per host" in r.stdout, \

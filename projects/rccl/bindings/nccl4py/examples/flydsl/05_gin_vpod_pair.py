@@ -46,7 +46,6 @@ paths on two GPUs of one node instead (no fabric, no vPOD)::
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import os
 import socket
@@ -64,8 +63,9 @@ from nccl.core.device import flydsl as rccl_fly
 
 from gin_harness import (BACKENDS, COOP_BYTES, FLAG_BYTES, LSA_MAX_BLOCKS, LSA_THREADS,
                          NET_BYTES, NUM_SIGNALS, GinRank, GinUnavailable, _clock, _halves,
-                         _launch_probe, _store_lsa_time, _u64, add_node_args, lsa_shape,
-                         node_kwargs, on_host, ops, pattern, run_ranks, zero_, zeros)
+                         _store_lsa_time, _u64, add_node_args, devcomm_to_device, human,
+                         lsa_shape, node_kwargs, on_host, ops, pattern, probe_devcomm, run_meta,
+                         run_ranks, zero_, zeros)
 
 MIB = 1 << 20
 SIZES = (8, 4096, 65536, MIB, 16 * MIB)
@@ -167,13 +167,15 @@ class GinPath:
             gin_counter_count=1,
             gin_type=gin_type,
         ))
-        nbytes = _nccl_bindings.dev_comm_dtype.itemsize
-        host = bytearray(ctypes.string_at(self.dev_comm.ptr, nbytes))
-        self.dc = torch.frombuffer(host, dtype=torch.uint8).to(pair.device)
+        self.dc, nbytes = devcomm_to_device(self.dev_comm, pair.device)
         self.net = zeros(NET_BYTES, torch.uint8, pair.device)
         self.coop = zeros(COOP_BYTES, torch.uint8, pair.device)
         self.received = [0] * NUM_SIGNALS
-        self.probe = pair.probe_devcomm(self.dc, nbytes)
+        self.probe = probe_devcomm(pair.out, self.dc, nbytes)
+        got = (self.probe["rank"], self.probe["nranks"], self.probe["lsa_size"])
+        if got != (pair.rank, 2, 2):
+            raise RuntimeError(f"device communicator reads rank {got[0]}/{got[1]}, LSA {got[2]}; "
+                               f"expected {pair.rank}/2, LSA 2")
 
 
 class PairRank:
@@ -259,20 +261,6 @@ class PairRank:
                 raise GinUnavailable(f"rank {self.rank}: {path} needs GIN {want.name}, the "
                                      f"communicator has {sorted(t.name for t in have)}{hint}")
 
-    def probe_devcomm(self, dc, host_devcomm_bytes):
-        _launch_probe(*_halves(self.out.data_ptr(), dc.data_ptr()))
-        torch.cuda.synchronize()
-        gin_bytes, devcomm_bytes, rank, nranks, lsa_size, _, _ = self.out[:7].tolist()
-        if gin_bytes > NET_BYTES:
-            raise RuntimeError(f"ncclGin_C is {gin_bytes} B; raise NET_BYTES ({NET_BYTES})")
-        if devcomm_bytes > host_devcomm_bytes:
-            raise RuntimeError(f"nccl4py's ncclDevComm is {host_devcomm_bytes} B but RCCL's is "
-                               f"{devcomm_bytes} B; the device copy would be truncated")
-        if (rank, nranks, lsa_size) != (self.rank, 2, 2):
-            raise RuntimeError(f"device communicator reads rank {rank}/{nranks}, LSA {lsa_size}; "
-                               f"expected {self.rank}/2, LSA 2")
-        return dict(rank=rank, nranks=nranks, lsa_size=lsa_size)
-
     def load(self, nbytes, iters):
         """Read the peer's first ``nbytes`` of source into the destination; ticks for all
         ``iters`` reads, first CTA start to last CTA end."""
@@ -311,19 +299,31 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, paths, same_host, lat_
     rows = {path: [] for path in paths}
     bad = {path: [] for path in paths}
 
+    def one_way_load(nbytes, warmup, iters):
+        # Only the initiator's reads are timed, with the peer idle, so the fabric carries one
+        # direction as for the other paths. The peer then reads once, so both sides' data is
+        # checked.
+        ticks = None
+        if initiator:
+            p.load(nbytes, warmup)
+            ticks = p.load(nbytes, iters)
+        barrier.wait()
+        if not initiator:
+            p.load(nbytes, 1)
+        return ticks
+
     def latency(path, nbytes, warmup, iters):
         if path == "store":
             return p.lsa_pingpong(peer, initiator, nbytes, warmup, iters)
         if path == "load":
-            p.load(nbytes, warmup)
-            return p.load(nbytes, iters)
+            return one_way_load(nbytes, warmup, iters)
         return p.gin[path].pingpong(peer, initiator, nbytes, warmup, iters)
 
     def bandwidth(path, nbytes, iters):
         if path == "store":
             return p.lsa_stream(peer, initiator, nbytes, iters)
         if path == "load":
-            return p.load(nbytes, iters)
+            return p.load(nbytes, iters) if initiator else None
         return p.gin[path].stream(peer, initiator, nbytes, iters)
 
     for path in paths:
@@ -347,7 +347,7 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, paths, same_host, lat_
             barrier.wait()
             bw_ticks = bandwidth(path, nbytes, bw_iters)
             barrier.wait()
-            if initiator or path == "load":
+            if initiator:
                 rows[path].append(dict(bytes=nbytes, lat_us=ticks / hz / trips * 1e6,
                                        bw_gbs=bw_iters * nbytes / (bw_ticks / hz) / 1e9))
     signals_ok = {path: g.read_signals() == g.received for path, g in p.gin.items()}
@@ -356,13 +356,6 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, paths, same_host, lat_
                 probe={path: g.probe for path, g in p.gin.items()})
     p.close()
     return dict(rows=rows, bad=bad, signals_ok=signals_ok, info=info, tick_hz=hz)
-
-
-def human(n):
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if n < 1024 or unit == "GiB":
-            return f"{n:g} {unit}"
-        n /= 1024
 
 
 def main():
@@ -460,13 +453,8 @@ def main():
         print("| " + " | ".join(cells) + " |")
     print("\nPASS: vPOD pair")
     if args.out and args.node_rank == 0:
-        meta = dict(host=socket.gethostname(), gpu=torch.cuda.get_device_name(0),
-                    arch=torch.cuda.get_device_properties(0).gcnArchName,
-                    rccl=str(nccl.get_version().libnccl),
-                    env={k: v for k, v in os.environ.items()
-                         if k.startswith(("NCCL_", "RCCL_", "HSA_"))})
         with open(args.out, "w") as f:
-            json.dump(dict(meta=meta, results=r0), f, indent=1)
+            json.dump(dict(meta=run_meta(), results=r0), f, indent=1)
     return rc
 
 
