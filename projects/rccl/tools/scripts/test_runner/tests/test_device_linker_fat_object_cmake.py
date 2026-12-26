@@ -10,7 +10,18 @@ RCCL_ROOT = Path(__file__).resolve().parents[4]
 MODULE = RCCL_ROOT / "cmake" / "DeviceLinkerFatObject.cmake"
 
 
-@unittest.skipUnless(shutil.which("cmake") and shutil.which("ninja"), "cmake and ninja not available on PATH")
+def _cmake_version():
+    """CMake's (major, minor), or None when cmake is missing or its version is unreadable."""
+    if not shutil.which("cmake"):
+        return None
+    done = subprocess.run(["cmake", "--version"], capture_output=True, text=True)
+    match = re.search(r"cmake version (\d+)\.(\d+)", done.stdout)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+# dl_add_fat_object adds a depfile only on CMake >= 3.20.
+@unittest.skipUnless(shutil.which("ninja") and (_cmake_version() or (0, 0)) >= (3, 20),
+                     "needs cmake >= 3.20 and ninja on PATH")
 class DeviceLinkerFatObjectCMakeTest(unittest.TestCase):
     """dl_add_fat_object lists only the source as a DEPENDS, so without a
     compiler depfile a header edit leaves the fat object stale. Configures a
@@ -25,13 +36,19 @@ class DeviceLinkerFatObjectCMakeTest(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as temp_dir:
             src = Path(temp_dir) / "src"
+            sub = src / "sub"
             build = Path(temp_dir) / "build"
-            src.mkdir()
+            sub.mkdir(parents=True)
             for name in ("a.cpp", "b.cpp", "c.cpp"):
-                (src / name).write_text("")
+                (sub / name).write_text("")
+            # As in RCCL: a minimum below 3.20 leaves CMP0116 unset, and src/CMakeLists.txt
+            # includes DeviceLinker.cmake from a subdirectory, the only place CMake warns about it.
             (src / "CMakeLists.txt").write_text(
-                "cmake_minimum_required(VERSION 3.20)\n"
+                "cmake_minimum_required(VERSION 3.16)\n"
                 "project(probe NONE)\n"
+                "add_subdirectory(sub)\n"
+            )
+            (sub / "CMakeLists.txt").write_text(
                 'set(DEVICE_BUILD_DIR "${CMAKE_BINARY_DIR}/device_build")\n'
                 "set(DL_CLANG clang)\n"
                 "set(DL_GPU_TARGETS gfx942)\n"
@@ -44,7 +61,7 @@ class DeviceLinkerFatObjectCMakeTest(unittest.TestCase):
                 f"{calls}\n"
                 "add_custom_target(fat_objects ALL DEPENDS ${DEVICE_LINKER_OBJECTS})\n"
             )
-            done = subprocess.run(["cmake", "-G", "Ninja", "-S", str(src), "-B", str(build)],
+            done = subprocess.run(["cmake", "-G", "Ninja", "-Wdev", "-S", str(src), "-B", str(build)],
                                   check=check, capture_output=True, text=True)
             if not check:
                 return done
@@ -60,9 +77,9 @@ class DeviceLinkerFatObjectCMakeTest(unittest.TestCase):
 
     def test_every_fat_object_gets_a_depfile(self):
         ninja = self._configure(
-            "dl_add_fat_object(alpha ${CMAKE_SOURCE_DIR}/a.cpp)\n"
-            "dl_add_fat_object(beta ${CMAKE_SOURCE_DIR}/b.cpp SUPPRESS_WARNINGS)\n"
-            "dl_add_fat_object(gamma ${CMAKE_SOURCE_DIR}/c.cpp GPU_TARGETS gfx942 DEFINES X=1)")
+            "dl_add_fat_object(alpha ${CMAKE_CURRENT_SOURCE_DIR}/a.cpp)\n"
+            "dl_add_fat_object(beta ${CMAKE_CURRENT_SOURCE_DIR}/b.cpp SUPPRESS_WARNINGS)\n"
+            "dl_add_fat_object(gamma ${CMAKE_CURRENT_SOURCE_DIR}/c.cpp GPU_TARGETS gfx942 DEFINES X=1)")
 
         for name in ("alpha", "beta", "gamma"):
             block = self._build_block(ninja, name)
@@ -72,7 +89,7 @@ class DeviceLinkerFatObjectCMakeTest(unittest.TestCase):
             self.assertIn("\n  deps = gcc\n", block, name)
 
     def test_depfile_tracking_keyword_is_gone(self):
-        done = self._configure("dl_add_fat_object(alpha ${CMAKE_SOURCE_DIR}/a.cpp DEPFILE_TRACKING)", check=False)
+        done = self._configure("dl_add_fat_object(alpha ${CMAKE_CURRENT_SOURCE_DIR}/a.cpp DEPFILE_TRACKING)", check=False)
 
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("unknown arguments: DEPFILE_TRACKING", done.stderr)
