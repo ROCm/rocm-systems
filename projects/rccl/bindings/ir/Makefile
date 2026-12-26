@@ -276,6 +276,10 @@ RCCL_IR_NAMED_API += ncclGinPut_P
 RCCL_IR_NAMED_API += ncclGinPutValue_P
 RCCL_IR_NAMED_API += ncclGinSignal_P
 RCCL_IR_NAMED_API += ncclGinFlush_P
+# [C] Experimental armed puts (GIN Anvil SDMA, gfx1250)
+RCCL_IR_NAMED_API += ncclGinArmedPost_P
+RCCL_IR_NAMED_API += ncclGinArmedSend_P
+RCCL_IR_NAMED_API += ncclGinArmedDone_P
 # [C] GIN signals and counters
 RCCL_IR_NAMED_API += ncclGinReadSignal_P
 RCCL_IR_NAMED_API += ncclGinReadCounter_P

@@ -490,6 +490,21 @@ NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank
                                     int isSignal, unsigned int signalId, int signalOp, unsigned long long signalOpArg,
                                     ncclCoopAny const* coop, int givenRelease, int requiredRelease);
 
+/* [RCCL] Experimental armed puts on the GIN Anvil SDMA backend, gfx1250 only
+ * (nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h). `channel` is the
+ * ncclGinAnvilArmedChannel_t that ncclGinAnvilArmedChannelCreate returned.
+ * Post queues a put plus a SignalInc of `signalId` on the channel's peer and
+ * returns its sequence number; Send releases the next posted put and returns
+ * its sequence number; Done is nonzero once put `seq` has completed. Off
+ * gfx1250, or in a bitcode built without the Anvil SDMA backend, Post and Send
+ * return 0 and Done returns 0. */
+NCCL_IR_EXPORT unsigned long long ncclGinArmedPost_P(ncclGin_C* net, void* channel, ncclWindow_t dstWin,
+                                                    unsigned long long dstOffset, ncclWindow_t srcWin,
+                                                    unsigned long long srcOffset, unsigned long long bytes,
+                                                    unsigned int signalId);
+NCCL_IR_EXPORT unsigned long long ncclGinArmedSend_P(void* channel);
+NCCL_IR_EXPORT int ncclGinArmedDone_P(void* channel, unsigned long long seq);
+
 /* ReduceCopy APIs */
 #if defined(__HIPCC__)
 /* [RCCL] This header is not hipified: spell bf16 the HIP way. RCCL's device

@@ -247,6 +247,35 @@ def test_pingpong_two_launchers(tmp_path):
         assert "lsa needs both ranks in one LSA team" in log, _report(logs)
 
 
+def test_pingpong_armed(tmp_path):
+    """02's armed column next to sdma: on gfx1250 both run, with their data and signal checks
+    passing; elsewhere RCCL refuses the armed channel and 02 reports armed unavailable."""
+    try:
+        mask = rccl_fly.bitcode_gin_backend_mask()
+    except rccl_fly.RcclBitcodeError as exc:
+        pytest.skip(str(exc))
+    if not mask & (1 << int(GIN_TYPES["sdma"])):
+        pytest.skip("bitcode has no sdma GIN backend")
+    out = tmp_path / "armed.json"
+    cmd = [sys.executable, PINGPONG, "--backends", "sdma,armed", "--sizes", "8,4096,1048576",
+           "--lat-budget", "1048576", "--bw-budget", "16777216",
+           "--timeout", str(EXAMPLE_TIMEOUT_S), "--out", str(out)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
+    log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert r.returncode == 0, log
+    if torch.cuda.get_device_properties(0).gcnArchName.split(":")[0].startswith("gfx1250"):
+        assert "armed lat (us)" in r.stdout and "UNAVAILABLE" not in r.stdout, log
+        rows = json.loads(out.read_text())["results"]["armed"]["rows"]
+        assert [row["bytes"] for row in rows] == [8, 4096, 1048576], log
+    else:
+        armed = r.stdout.split("== armed", 1)[-1]   # RCCL's banner may come first
+        for rank in (0, 1):
+            assert f"[rank {rank}] UNAVAILABLE" in armed, log
+        assert "no armed channel" in armed, log
+        assert "sdma lat (us)" in r.stdout and "armed lat (us)" not in r.stdout, log
+
+
 VPOD_PAIR = os.path.join(EXAMPLES_DIR, "05_gin_vpod_pair.py")
 VPOD_PAIR_QUICK = ["--sizes", "8,4096,1048576", "--lat-budget", "1048576",
                    "--bw-budget", "16777216", "--timeout", str(EXAMPLE_TIMEOUT_S)]
