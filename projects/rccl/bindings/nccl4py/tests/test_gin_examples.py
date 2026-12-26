@@ -285,6 +285,53 @@ def test_vpod_pair_two_launchers_one_host(tmp_path):
         assert "both GPUs are on host" in log, _report(logs)
 
 
+VPOD_POD_OPT_INS = ("RCCL_GIN_ANVIL_FABRIC_POD", "RCCL_GIN_ANVIL_FABRIC_MEM")
+
+
+def _vpod_pair_launchers(tmp_path, extra, envs):
+    """05 over two launchers with --out per node, the fabric opt-ins left to the launcher."""
+    rendezvous = f"127.0.0.1:{_free_port()}"
+    cmds = [[sys.executable, VPOD_PAIR, "--nodes", "2", "--node-rank", str(n),
+             "--rendezvous", rendezvous, "--out", str(tmp_path / f"node{n}.json"), *extra,
+             *VPOD_PAIR_QUICK] for n in range(2)]
+    base = {k: v for k, v in os.environ.items() if k not in VPOD_POD_OPT_INS}
+    return _run_launchers(tmp_path, cmds, [dict(base, **e) for e in envs])
+
+
+def _check_vpod_pair_success(tmp_path, codes, logs):
+    """Node 0 prints the table and writes --out, recording the fabric opt-ins the launcher set
+    by default; node 1 returns once its rank passed and writes nothing."""
+    assert codes == [0, 0], _report(logs)
+    assert "store one-way (us)" in logs[0] and "\nPASS: vPOD pair\n" in logs[0], _report(logs)
+    assert "PASS: vPOD pair (node 0 prints the results)" in logs[1], _report(logs)
+    assert "one-way (us)" not in logs[1], "node 1 printed the table"
+    out = json.loads((tmp_path / "node0.json").read_text())
+    assert sorted(out["results"]["rows"]) == ["load", "sdma", "store"], _report(logs)
+    assert {k: out["meta"]["env"].get(k) for k in VPOD_POD_OPT_INS} == \
+        dict.fromkeys(VPOD_POD_OPT_INS, "1"), out["meta"]["env"]
+    assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
+
+
+def test_vpod_pair_two_launchers(tmp_path):
+    """05's two-launcher success path, on any node: two launchers on one host with --same-host,
+    one rank each."""
+    _require_proxy_and_sdma()
+    codes, logs = _vpod_pair_launchers(tmp_path, ["--same-host", "--require"], [{}, {}])
+    _check_vpod_pair_success(tmp_path, codes, logs)
+
+
+def test_vpod_pair_two_launchers_fabric(tmp_path):
+    """The same over two hosts that NCCL_HOSTID makes of this node, with MNNVL left on: on an
+    MI450 fabric node they stay in one LSA team and the pair runs; elsewhere 05 skips."""
+    _require_proxy_and_sdma()
+    envs = [{"NCCL_HOSTID": f"vpod-pair-fabric-node-{n}"} for n in range(2)]
+    codes, logs = _vpod_pair_launchers(tmp_path, [], envs)
+    if codes == [0, 0] and all("SKIP:" in log for log in logs):
+        pytest.skip("no fabric between the two hosts: " +
+                    logs[0].split("SKIP:", 1)[1].strip().splitlines()[0])
+    _check_vpod_pair_success(tmp_path, codes, logs)
+
+
 def test_vpod_pair_outside_one_vpod(tmp_path):
     """Two launchers that NCCL_HOSTID makes two hosts without a fabric between them: no LSA
     team spans the pair, so 05 skips; with --require it fails. On an MI450 fabric node MNNVL
