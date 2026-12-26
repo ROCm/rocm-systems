@@ -102,6 +102,7 @@ CPU_SMOKE_TESTS = (
     "tests/test_flydsl_bitcode_slim.py",
     "tests/test_flydsl_ir_export_lists.py",
     "tests/test_flydsl_ops_bind.py",
+    "tests/test_flydsl_armed.py",
 )
 
 # Optional GPU-backed modules; each self-skips without enough HIP devices. The

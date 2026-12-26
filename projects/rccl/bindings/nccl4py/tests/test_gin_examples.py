@@ -4,14 +4,16 @@
 # See LICENSE.txt for more license information
 
 """GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
-launchers, the armed puts in 02 and 06, and 05's pair checks, each in a subprocess since the GIN backend environment is read
-at init; and the harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
+launchers, the armed puts in 02 and 06 (and their refusals), and 05's pair checks, each in a
+subprocess since the GIN backend environment is read at init; and the harness's GIN_HOST_OPS
+switch and the launchers' rendezvous."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -251,15 +253,37 @@ def test_pingpong_two_launchers(tmp_path):
         assert "lsa needs both ranks in one LSA team" in log, _report(logs)
 
 
-def test_pingpong_armed(tmp_path):
-    """02's armed column next to sdma: on gfx1250 both run, with their data and signal checks
-    passing; elsewhere RCCL refuses the armed channel and 02 reports armed unavailable."""
+def _require_sdma():
     try:
         mask = rccl_fly.bitcode_gin_backend_mask()
     except rccl_fly.RcclBitcodeError as exc:
         pytest.skip(str(exc))
     if not mask & (1 << int(GIN_TYPES["sdma"])):
         pytest.skip("bitcode has no sdma GIN backend")
+
+
+def _gfx1250():
+    """Armed puts run here (gfx1250 or gfx1250-strict); elsewhere RCCL refuses them."""
+    return torch.cuda.get_device_properties(0).gcnArchName.split(":")[0].startswith("gfx1250")
+
+
+def _section(stdout, name):
+    """The lines one ``== name`` block of 02 or 06 printed, up to the next block."""
+    return stdout.split(f"== {name}", 1)[-1].split("\n== ", 1)[0]
+
+
+def _assert_refused(stdout, name, nranks, refusal, log):
+    part = _section(stdout, name)   # RCCL's banner may come first
+    for rank in range(nranks):
+        assert f"[rank {rank}] UNAVAILABLE" in part, log
+    # RCCL's arch refusal; a bad argument from the ctypes helpers would be InvalidArgument.
+    assert refusal in part and "InvalidUsage" in part, log
+
+
+def test_pingpong_armed(tmp_path):
+    """02's armed column next to sdma: on gfx1250 both run, with their data and signal checks
+    passing; elsewhere RCCL refuses the armed channel and 02 reports armed unavailable."""
+    _require_sdma()
     out = tmp_path / "armed.json"
     cmd = [sys.executable, PINGPONG, "--backends", "sdma,armed", "--sizes", "8,4096,1048576",
            "--lat-budget", "1048576", "--bw-budget", "16777216",
@@ -268,16 +292,16 @@ def test_pingpong_armed(tmp_path):
                        timeout=EXAMPLE_TIMEOUT_S + 300)
     log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
     assert r.returncode == 0, log
-    if torch.cuda.get_device_properties(0).gcnArchName.split(":")[0].startswith("gfx1250"):
+    results = json.loads(out.read_text())["results"]
+    if _gfx1250():
         assert "armed lat (us)" in r.stdout and "UNAVAILABLE" not in r.stdout, log
-        rows = json.loads(out.read_text())["results"]["armed"]["rows"]
-        assert [row["bytes"] for row in rows] == [8, 4096, 1048576], log
+        assert [row["bytes"] for row in results["armed"]["rows"]] == [8, 4096, 1048576], log
     else:
-        armed = r.stdout.split("== armed", 1)[-1]   # RCCL's banner may come first
-        for rank in (0, 1):
-            assert f"[rank {rank}] UNAVAILABLE" in armed, log
-        assert "no armed channel" in armed, log
+        _assert_refused(r.stdout, "armed", 2, "no armed channel", log)
         assert "sdma lat (us)" in r.stdout and "armed lat (us)" not in r.stdout, log
+    # The exit code also covers these; check that they ran.
+    for backend, res in results.items():
+        assert res["signals_ok"] is True and res["bad_sizes"] == [], (backend, log)
 
 
 ARMED_EXCHANGE = os.path.join(EXAMPLES_DIR, "06_gin_armed_exchange.py")
@@ -285,15 +309,13 @@ ARMED_EXCHANGE = os.path.join(EXAMPLES_DIR, "06_gin_armed_exchange.py")
 
 def test_armed_exchange(tmp_path):
     """06 on up to 4 GPUs: gin.put, armed send per channel, SendMany and a group, each with its
-    data and signal checks. Off gfx1250 put runs and the three armed methods report themselves
-    unavailable on every rank, with RCCL's refusal."""
-    try:
-        mask = rccl_fly.bitcode_gin_backend_mask()
-    except rccl_fly.RcclBitcodeError as exc:
-        pytest.skip(str(exc))
-    if not mask & (1 << int(GIN_TYPES["sdma"])):
-        pytest.skip("bitcode has no sdma GIN backend")
+    per-destination data check, signal check and armed return-value check. On gfx1250 it needs
+    3 GPUs, so that SendMany and the group have more than one channel. Off gfx1250 put runs and
+    the three armed methods report themselves unavailable on every rank, with RCCL's refusal."""
+    _require_sdma()
     nranks = min(4, torch.cuda.device_count())
+    if _gfx1250() and nranks < 3:
+        pytest.skip("on gfx1250 needs 3 GPUs: with one peer SendMany and a group have one channel")
     out = tmp_path / "exchange.json"
     cmd = [sys.executable, ARMED_EXCHANGE, "--nranks", str(nranks), "--sizes", "8,4096,1048576",
            "--warmup", "10", "--iters", "200", "--timeout", str(EXAMPLE_TIMEOUT_S),
@@ -303,7 +325,7 @@ def test_armed_exchange(tmp_path):
     log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
     assert r.returncode == 0, log
     results = json.loads(out.read_text())["results"]
-    if torch.cuda.get_device_properties(0).gcnArchName.split(":")[0].startswith("gfx1250"):
+    if _gfx1250():
         assert "UNAVAILABLE" not in r.stdout, log
         assert sorted(results) == ["group", "many", "put", "send"], log
         for rows in (res["rows"] for res in results.values()):
@@ -311,11 +333,54 @@ def test_armed_exchange(tmp_path):
     else:
         assert list(results) == ["put"], log
         for method in ("send", "many", "group"):
-            part = r.stdout.split(f"== {method}", 1)[-1].split("\n== ", 1)[0]
-            for rank in range(nranks):
-                assert f"[rank {rank}] UNAVAILABLE" in part, log
             refusal = "no armed group" if method == "group" else "no armed channel"
-            assert refusal in part, log
+            _assert_refused(r.stdout, method, nranks, refusal, log)
+    # The exit code also covers these; check that they ran (rank 0's results).
+    for method, res in results.items():
+        assert res["signals_ok"] is True and res["bad"] == [] and res["misses"] == 0, \
+            (method, log)
+
+
+def test_armed_exchange_refuses_large_puts():
+    """An armed put is at most 128 MiB, and RCCL refuses a larger post, which would leave every
+    rank waiting for it: 06 reports the armed method unavailable on every rank instead, before it
+    creates a communicator."""
+    cmd = [sys.executable, ARMED_EXCHANGE, "--methods", "send", "--nranks", "2",
+           "--sizes", str((128 << 20) + 8), "--timeout", "300"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert r.returncode == 0, log
+    for rank in (0, 1):
+        assert f"[rank {rank}] UNAVAILABLE" in r.stdout, log
+    assert "armed puts are at most 128 MiB" in r.stdout, log
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 3, reason="requires 3 GPUs")
+def test_armed_exchange_partial_refusal():
+    """06 when RCCL refuses a rank's second armed channel after its first opened: every rank
+    reports itself unavailable, closes the channel it holds, and the run ends cleanly. The queue
+    cap counts the backend's own SDMA queues, so a first run with a cap of 1 reads that count from
+    RCCL's warning; the second run allows one armed queue more than it."""
+    _require_sdma()
+    if not _gfx1250():
+        pytest.skip("RCCL refuses armed channels off gfx1250 before it checks the queue cap")
+
+    def run(cap):
+        cmd = [sys.executable, ARMED_EXCHANGE, "--methods", "send", "--nranks", "3",
+               "--sizes", "8", "--warmup", "1", "--iters", "10", "--timeout", "300"]
+        r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600,
+                           env=dict(os.environ, RCCL_GIN_ARMED_MAX_QUEUES=str(cap),
+                                    NCCL_DEBUG="WARN"))
+        return r, r.stdout + r.stderr
+
+    r, log = run(1)
+    m = re.search(r"already has (\d+) SDMA queues, 0 of them armed", log)
+    assert r.returncode == 0 and m, log[-6000:]
+    r, log = run(int(m.group(1)) + 1)
+    assert r.returncode == 0, log[-6000:]
+    assert "1 of them armed" in log, log[-6000:]   # a channel was open when the next was refused
+    for rank in range(3):
+        assert f"[rank {rank}] UNAVAILABLE" in r.stdout, log[-6000:]
 
 
 VPOD_PAIR = os.path.join(EXAMPLES_DIR, "05_gin_vpod_pair.py")

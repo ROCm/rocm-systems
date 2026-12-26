@@ -17,9 +17,12 @@ store.  The rules are in RCCL's
 
 ``ncclGinAnvilArmed{Channel,Group}{Create,Destroy}`` are RCCL-only and not in
 ``nccl.h``, so the generated bindings do not carry them.  They are called
-through ctypes on the librccl nccl4py loaded: its loader opens librccl with
-``RTLD_GLOBAL``, so once a communicator exists the symbols resolve from the
-process's global scope.
+through ctypes, resolved in the librccl nccl4py loaded (not whichever librccl
+comes first in the process), so they take that library's ``ncclComm_t``.
+
+Channels and groups belong to their communicator: ``Communicator.destroy`` and
+``abort`` close them, before its windows and device communicators, since
+closing one releases every put still posted on it.
 
 .. warning:: Experimental, like the C API it wraps.
 """
@@ -27,6 +30,7 @@ process's global scope.
 from __future__ import annotations
 
 import ctypes
+import os
 
 from nccl.bindings import nccl as _nccl_bindings
 
@@ -36,9 +40,13 @@ _lib = None
 
 
 def _rccl():
+    """The librccl nccl4py loaded, with the four host functions typed."""
     global _lib
     if _lib is None:
-        lib = ctypes.CDLL(None)     # the process's global scope
+        path = _nccl_bindings.get_library_path()
+        # RTLD_NOLOAD: the library nccl4py already has open, never a second copy.
+        lib = (ctypes.CDLL(path, mode=os.RTLD_NOLOAD | os.RTLD_NOW) if path
+               else ctypes.CDLL(None))
         try:
             create = lib.ncclGinAnvilArmedChannelCreate
             destroy = lib.ncclGinAnvilArmedChannelDestroy
@@ -46,8 +54,8 @@ def _rccl():
             group_destroy = lib.ncclGinAnvilArmedGroupDestroy
         except AttributeError:
             raise RuntimeError(
-                "the loaded librccl has no ncclGinAnvilArmedChannelCreate or GroupCreate: it "
-                "predates armed puts, or no communicator has been created yet") from None
+                f"librccl ({path or 'process scope'}) has no ncclGinAnvilArmedChannelCreate or "
+                "GroupCreate: it predates armed puts") from None
         create.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
                            ctypes.POINTER(ctypes.c_void_p)]
         group_create.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
@@ -60,7 +68,43 @@ def _rccl():
     return _lib
 
 
-class ArmedChannel:
+class _Armed:
+    """A channel or group: its device address, its communicator, and closing it."""
+
+    _destroy = ""
+    _what = ""
+
+    def _adopt(self, comm, ptr):
+        self._comm, self._ptr = comm, ptr
+        # First in the communicator's resources, so destroy/abort close it
+        # before the windows and device communicators its puts point into.
+        resources = getattr(comm, "_resources", None)
+        if resources is not None:
+            resources.insert(0, self)
+
+    @property
+    def ptr(self) -> int:
+        """Device address, the argument the ops take."""
+        if not self._ptr:
+            raise ValueError(f"armed {self._what} is closed")
+        return self._ptr
+
+    def close(self) -> None:
+        """Release any put still posted, wait for the queue(s) to drain, and free it.
+        Idempotent."""
+        if self._ptr:
+            ptr, self._ptr = self._ptr, None
+            rc = getattr(_rccl(), self._destroy)(self._comm.ptr, ptr)
+            _nccl_bindings.check_status(rc)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+class ArmedChannel(_Armed):
     """An armed channel from this rank to world rank ``peer`` on ``comm``.
 
     Pass :attr:`ptr` to a kernel (split with ``ops.split_pointer``).  Needs a
@@ -68,38 +112,22 @@ class ArmedChannel:
     creation raises ``NCCLError`` (``InvalidUsage``), as it does once the
     process holds ``RCCL_GIN_ARMED_MAX_QUEUES`` SDMA queues on the GPU.
     ``depth`` 0 takes RCCL's default; it bounds the puts posted and not yet
-    complete.  Not collective.  Close it, or leave the ``with`` block, before
-    the communicator is destroyed and while no kernel uses it.
+    complete.  Not collective.  Close it, or leave the ``with`` block, while no
+    kernel uses it; destroying the communicator closes it too.
     """
+
+    _destroy = "ncclGinAnvilArmedChannelDestroy"
+    _what = "channel"
 
     def __init__(self, comm, peer: int, depth: int = 0):
         out = ctypes.c_void_p()
         _nccl_bindings.check_status(
             _rccl().ncclGinAnvilArmedChannelCreate(comm.ptr, peer, depth, ctypes.byref(out)))
-        self._comm, self._ptr, self.peer = comm, out.value, peer
-
-    @property
-    def ptr(self) -> int:
-        """Device address of the channel, the ``channel`` argument of the ops."""
-        if not self._ptr:
-            raise ValueError("armed channel is closed")
-        return self._ptr
-
-    def close(self) -> None:
-        """Release any put still posted, wait for the queue to drain, and free it."""
-        if self._ptr:
-            ptr, self._ptr = self._ptr, None
-            rc = _rccl().ncclGinAnvilArmedChannelDestroy(self._comm.ptr, ptr)
-            _nccl_bindings.check_status(rc)
-
-    def __enter__(self) -> "ArmedChannel":
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.close()
+        self.peer = peer
+        self._adopt(comm, out.value)
 
 
-class ArmedGroup:
+class ArmedGroup(_Armed):
     """An armed group from this rank to the world ranks ``peers``, on ``comm``.
 
     Member ``i`` is a channel to ``peers[i]``; a kernel gets it with
@@ -110,9 +138,12 @@ class ArmedGroup:
     distinct ranks other than this one; ``depth`` is per member.  Creation
     raises ``NCCLError`` (``InvalidUsage``) where :class:`ArmedChannel` would,
     for any member; each member takes one SDMA queue.  Not collective.  Close
-    it, or leave the ``with`` block, before the communicator is destroyed and
-    while no kernel uses it.
+    it, or leave the ``with`` block, while no kernel uses it; destroying the
+    communicator closes it too.
     """
+
+    _destroy = "ncclGinAnvilArmedGroupDestroy"
+    _what = "group"
 
     def __init__(self, comm, peers, depth: int = 0):
         peers = [int(p) for p in peers]
@@ -121,25 +152,5 @@ class ArmedGroup:
         _nccl_bindings.check_status(
             _rccl().ncclGinAnvilArmedGroupCreate(comm.ptr, len(peers), arr, depth,
                                                  ctypes.byref(out)))
-        self._comm, self._ptr, self.peers = comm, out.value, peers
-
-    @property
-    def ptr(self) -> int:
-        """Device address of the group, the ``group`` argument of the ops."""
-        if not self._ptr:
-            raise ValueError("armed group is closed")
-        return self._ptr
-
-    def close(self) -> None:
-        """Release any put still posted on a member, wait for the queues to drain, and free
-        the group and its channels."""
-        if self._ptr:
-            ptr, self._ptr = self._ptr, None
-            rc = _rccl().ncclGinAnvilArmedGroupDestroy(self._comm.ptr, ptr)
-            _nccl_bindings.check_status(rc)
-
-    def __enter__(self) -> "ArmedGroup":
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.close()
+        self.peers = peers
+        self._adopt(comm, out.value)

@@ -24,7 +24,8 @@ put of a launch before the clock starts, and sends each with a single store
 (``ops.gin_armed_post`` / ``gin_armed_send``). The peer waits on the same
 signal as for ``sdma``. Elsewhere it reports itself unavailable. Across hosts
 it needs an MI450 fabric pod and ``RCCL_GIN_ANVIL_FABRIC_POD=1
-RCCL_GIN_ANVIL_FABRIC_MEM=1``.
+RCCL_GIN_ANVIL_FABRIC_MEM=1``. An armed put is at most 128 MiB; with larger
+``--sizes`` the column reports itself unavailable.
 
 Times come from the device's constant-rate counter, read inside the
 kernel, so kernel launch and host skew between the ranks are excluded.
@@ -49,8 +50,8 @@ import sys
 
 import torch
 
-from gin_harness import (GinRank, GinUnavailable, add_node_args, human, node_kwargs, on_host,
-                         pattern, run_meta, run_ranks)
+from gin_harness import (ARMED_MAX_BYTES, GinRank, GinUnavailable, add_node_args, human,
+                         node_kwargs, on_host, pattern, run_meta, run_ranks)
 
 MIB = 1 << 20
 
@@ -64,6 +65,9 @@ def sizes(lo, hi, step):
 
 
 def rank_main(rank, nranks, uid, backend, barrier, sizes, lat_budget, bw_budget):
+    if backend == "armed" and max(sizes) > ARMED_MAX_BYTES:
+        raise GinUnavailable(f"rank {rank}: armed puts are at most {human(ARMED_MAX_BYTES)}; "
+                             f"armed skips sizes up to {human(max(sizes))}")
     g = GinRank(rank, nranks, uid, max(sizes), backend)
     if not g.gin and g.probe["lsa_size"] < nranks:
         # The kernel would store through a peer pointer the LSA team does not have.

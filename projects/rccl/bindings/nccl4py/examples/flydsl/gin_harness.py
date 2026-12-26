@@ -50,6 +50,9 @@ BACKENDS = {"proxy": 2, "sdma": 7, "armed": 7, "lsa": None}
 # Depth of an armed channel: the most puts posted and not yet complete. A
 # launch posts all its puts before it sends any, so this caps one launch.
 ARMED_DEPTH = 4096
+# Largest armed put (NCCL_GIN_ANVIL_ARMED_MAX_BYTES): RCCL refuses a larger
+# or empty one, and a refused post would leave both ranks waiting for it.
+ARMED_MAX_BYTES = 128 << 20
 
 LSA_THREADS = 256
 LSA_MAX_BLOCKS = 64
@@ -328,26 +331,38 @@ def k_armed_stream(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: f
 EX_PUT, EX_SEND, EX_MANY, EX_GROUP = 0, 1, 2, 3
 
 
+def _miss(out):
+    """Count one armed return value that differs from the expected one (``out[2]``)."""
+    _store_u64(out, 2, _load_u64(out, 2) + 1)
+
+
 @flyc.kernel
 def k_exchange(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.Int32,
                coop_lo: fx.Int32, coop_hi: fx.Int32, win_lo: fx.Int32, win_hi: fx.Int32,
                out_lo: fx.Int32, out_hi: fx.Int32, mode: fx.Int32, chans_lo: fx.Int32,
-               chans_hi: fx.Int32, group_lo: fx.Int32, group_hi: fx.Int32, slot_lo: fx.Int32,
-               slot_hi: fx.Int32, nbytes_lo: fx.Int32, nbytes_hi: fx.Int32, base_lo: fx.Int32,
-               base_hi: fx.Int32, last_lo: fx.Int32, last_hi: fx.Int32, warmup: fx.Int32,
-               iters: fx.Int32):
-    """Exchange rounds: in each, every rank puts ``nbytes`` to every other rank (into
-    sub-slot ``rank`` of the peer's dst slot, then SIG_DATA there) and waits for its
-    n - 1 puts. Rank 0 times ``iters`` rounds after ``warmup``.
+               chans_hi: fx.Int32, seqs_lo: fx.Int32, seqs_hi: fx.Int32, group_lo: fx.Int32,
+               group_hi: fx.Int32, slot_lo: fx.Int32, slot_hi: fx.Int32, nbytes_lo: fx.Int32,
+               nbytes_hi: fx.Int32, base_lo: fx.Int32, base_hi: fx.Int32, last_lo: fx.Int32,
+               last_hi: fx.Int32, warmup: fx.Int32, iters: fx.Int32):
+    """Exchange rounds: in each, every rank puts ``nbytes`` to every other rank and
+    waits for its n - 1 puts. The put to rank d reads src chunk d and lands in sub-slot
+    ``rank`` of d's dst slot, then raises SIG_DATA there. Rank 0 times ``iters`` rounds
+    after ``warmup``.
 
     The armed modes post every put of the launch first. ``chans[k - 1]`` is the
     channel to rank ``(rank + k) % n``; in EX_GROUP the kernel fills it with the
     group's members, which go to the peers in the same order. The launch ends
-    once each channel's last put (sequence ``last``) is complete."""
+    once each channel's last put (sequence ``last``) is complete.
+
+    ``out[2]`` counts the armed return values that differ from what the rules
+    give: each post's and send's sequence number, SendMany's count and its
+    round-0 ``seqs``, each group round, Done before any send, and the member
+    past the last."""
     dc, net, coop = _setup(dc_lo, dc_hi, net_lo, net_hi, coop_lo, coop_hi)
     win = ops.recombine(win_lo, win_hi)
     out = ops.recombine(out_lo, out_hi)
     chans = ops.recombine(chans_lo, chans_hi)
+    seqs = ops.recombine(seqs_lo, seqs_hi)
     group = ops.recombine(group_lo, group_hi)
     slot = fx.Uint64(ops.recombine(slot_lo, slot_hi))
     nbytes = fx.Uint64(ops.recombine(nbytes_lo, nbytes_hi))
@@ -356,29 +371,51 @@ def k_exchange(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.In
     team = _world(dc)
     n, r, _ = team
     dst = slot + nbytes * _u64(r)
+    first = last - _u64(warmup + iters)      # sequence number before this launch's puts
+    _store_u64(out, 2, 0)
     if mode == EX_GROUP:
         for k in fx.range(fx.Int32(1), n):
             _store_lsa_time(chans, k - 1, ops.gin_armed_group_channel(group, k - 1))
+        if ops.gin_armed_group_channel(group, n - 1) != 0:
+            _miss(out)
     if mode != EX_PUT:
         for i in fx.range(warmup + iters):
             for k in fx.range(fx.Int32(1), n):
-                ops.gin_armed_post(net, _load_u64(chans, k - 1), win, dst, win, fx.Uint64(0),
-                                   nbytes, fx.Uint32(SIG_DATA))
+                seq = ops.gin_armed_post(net, _load_u64(chans, k - 1), win, dst, win,
+                                         nbytes * _u64((r + k) % n), nbytes, fx.Uint32(SIG_DATA))
+                if seq != first + _u64(i) + 1:
+                    _miss(out)
+        for k in fx.range(fx.Int32(1), n):
+            if ops.gin_armed_done(_load_u64(chans, k - 1), last) != 0:
+                _miss(out)
     for i in fx.range(warmup + iters):
         if i == warmup:
             _store_u64(out, 0, _clock())
+        want = first + _u64(i) + 1
         if mode == EX_PUT:
             for k in fx.range(fx.Int32(1), n):
-                _put(net, team, (r + k) % n, win, dst, 0, nbytes, SIG_DATA, coop)
+                _put(net, team, (r + k) % n, win, dst, nbytes * _u64((r + k) % n), nbytes,
+                     SIG_DATA, coop)
         if mode == EX_SEND:
             for k in fx.range(fx.Int32(1), n):
-                ops.gin_armed_send(_load_u64(chans, k - 1))
+                if ops.gin_armed_send(_load_u64(chans, k - 1)) != want:
+                    _miss(out)
         if mode == EX_MANY:
-            ops.gin_armed_send_many(chans, n - 1, fx.Uint64(0))
+            if i == 0:
+                if ops.gin_armed_send_many(chans, n - 1, seqs) != n - 1:
+                    _miss(out)
+            else:
+                if ops.gin_armed_send_many(chans, n - 1, fx.Uint64(0)) != n - 1:
+                    _miss(out)
         if mode == EX_GROUP:
-            ops.gin_armed_group_send(group)
+            if ops.gin_armed_group_send(group) != want:
+                _miss(out)
         _wait(net, coop, SIG_DATA, base + _u64(n - 1) * (_u64(i) + 1))
     _store_u64(out, 1, _clock())
+    if mode == EX_MANY:
+        for k in fx.range(fx.Int32(1), n):
+            if _load_u64(seqs, k - 1) != first + 1:
+                _miss(out)
     if mode != EX_PUT:
         for k in fx.range(fx.Int32(1), n):
             ch = _load_u64(chans, k - 1)
@@ -675,11 +712,11 @@ def _launch_armed_stream(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32,
 @flyc.jit
 def _launch_exchange(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32, a4: fx.Int32,
                      a5: fx.Int32, a6: fx.Int32, a7: fx.Int32, a8: fx.Int32, a9: fx.Int32,
-                     mode: fx.Int32, c0: fx.Int32, c1: fx.Int32, g0: fx.Int32, g1: fx.Int32,
-                     s0: fx.Int32, s1: fx.Int32, n0: fx.Int32, n1: fx.Int32, b0: fx.Int32,
-                     b1: fx.Int32, l0: fx.Int32, l1: fx.Int32, warmup: fx.Int32, iters: fx.Int32,
-                     stream: fx.Stream = fx.Stream(None)):
-    k_exchange(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, mode, c0, c1, g0, g1,
+                     mode: fx.Int32, c0: fx.Int32, c1: fx.Int32, q0: fx.Int32, q1: fx.Int32,
+                     g0: fx.Int32, g1: fx.Int32, s0: fx.Int32, s1: fx.Int32, n0: fx.Int32,
+                     n1: fx.Int32, b0: fx.Int32, b1: fx.Int32, l0: fx.Int32, l1: fx.Int32,
+                     warmup: fx.Int32, iters: fx.Int32, stream: fx.Stream = fx.Stream(None)):
+    k_exchange(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, mode, c0, c1, q0, q1, g0, g1,
                s0, s1, n0, n1, b0, b1, l0, l1, warmup, iters).launch(
         grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
 
@@ -830,6 +867,10 @@ class GinRank:
         # device array of channel addresses, one per peer in exchange order.
         self.armed_group, self.armed_group_posted = None, 0
         self.armed_chans = zeros(max(1, nranks - 1), torch.int64, self.device)
+        # SendMany's sequence numbers in round 0, and how many armed return
+        # values in k_exchange differed from the expected ones, in all.
+        self.armed_seqs = zeros(max(1, nranks - 1), torch.int64, self.device)
+        self.armed_misses = 0
         torch.cuda.synchronize()
         self.probe = self._probe(nbytes)
         self.tick_hz = None
@@ -969,22 +1010,32 @@ class GinRank:
     # -- armed puts (gfx1250) ----------------------------------------------
 
     def open_armed(self, peer):
-        """An armed channel to ``peer``; GinUnavailable where RCCL refuses one."""
+        """An armed channel to ``peer``; GinUnavailable where RCCL refuses one, or where
+        the loaded librccl has no armed puts (RuntimeError)."""
         try:
             self.armed[peer] = rccl_fly.ArmedChannel(self.comm, peer, ARMED_DEPTH)
-        except _nccl_bindings.NCCLError as e:
+        except (_nccl_bindings.NCCLError, RuntimeError) as e:
             raise GinUnavailable(f"rank {self.rank}: no armed channel to rank {peer} ({e}); armed "
                                  "puts need a gfx1250 GPU and the GIN Anvil SDMA backend") from e
         self.armed_posted[peer] = 0
 
+    @staticmethod
+    def armed_check(nbytes, posts):
+        """Raise ValueError unless an armed launch can post ``posts`` puts of ``nbytes``:
+        a post RCCL refuses would leave both ranks waiting for it. Every rank checks
+        the same arguments, so all of them stop."""
+        if not 0 < nbytes <= ARMED_MAX_BYTES:
+            raise ValueError(f"armed puts are 1 to {ARMED_MAX_BYTES} bytes, not {nbytes}")
+        if not 1 <= posts <= ARMED_DEPTH:
+            raise ValueError(f"{posts} armed puts in one launch; 1 to {ARMED_DEPTH}")
+
     def _armed_launch(self, peer, posts):
         """Channel halves for a launch that posts ``posts`` puts to ``peer``."""
-        if posts > ARMED_DEPTH:
-            raise ValueError(f"{posts} armed puts in one launch; at most {ARMED_DEPTH}")
         self.armed_posted[peer] += posts
         return _halves(self.armed[peer].ptr)
 
     def armed_pingpong(self, peer, initiator, nbytes, warmup, iters):
+        self.armed_check(nbytes, warmup + iters)
         base = self.received[SIG_DATA]
         ch = self._armed_launch(peer, warmup + iters)
         _launch_armed_pingpong(*self._common(), *ch, fx.Int32(int(initiator)),
@@ -995,6 +1046,7 @@ class GinRank:
         return self._elapsed(initiator)
 
     def armed_stream(self, peer, initiator, nbytes, iters):
+        self.armed_check(nbytes, iters)     # the initiator's posts, on both ranks
         sig = SIG_ACK if initiator else SIG_DATA
         base = self.received[sig]
         ch = self._armed_launch(peer, iters if initiator else 0)
@@ -1014,42 +1066,63 @@ class GinRank:
         refuses one."""
         try:
             self.armed_group = rccl_fly.ArmedGroup(self.comm, peers, ARMED_DEPTH)
-        except _nccl_bindings.NCCLError as e:
+        except (_nccl_bindings.NCCLError, RuntimeError) as e:
             raise GinUnavailable(f"rank {self.rank}: no armed group to ranks {peers} ({e}); armed "
                                  "puts need a gfx1250 GPU and the GIN Anvil SDMA backend, and "
                                  "one SDMA queue per member") from e
         self.armed_group_posted = 0
 
+    @staticmethod
+    def exchange_key(sender, dest, nranks):
+        """Pattern key of the chunk ``sender`` puts to ``dest`` in k_exchange, so data that
+        reaches the wrong peer, or comes from the wrong chunk, shows up."""
+        return sender * nranks + dest
+
+    def fill_exchange(self, nbytes):
+        """src chunk d = what this rank puts to rank d in k_exchange; dst zeroed."""
+        for d in self.exchange_peers():
+            key = self.exchange_key(self.rank, d, self.nranks)
+            self.src[d * nbytes:(d + 1) * nbytes].copy_(pattern(key, nbytes, self.device))
+        zero_(self.dst)
+        torch.cuda.synchronize()
+
     def exchange(self, mode, nbytes, warmup, iters):
         """``warmup + iters`` k_exchange rounds of ``nbytes`` per peer; ticks on rank 0.
 
         EX_SEND and EX_MANY use the channels open_armed opened to every peer,
-        EX_GROUP the group from open_armed_group, EX_PUT neither."""
+        EX_GROUP the group from open_armed_group, EX_PUT neither. Armed return
+        values that differ from the expected ones add to ``armed_misses``."""
         if self.nranks * nbytes > self.slot:
-            raise ValueError("exchange layout does not fit in the destination slot")
+            raise ValueError("exchange layout does not fit in the src and dst slots")
         peers, rounds = self.exchange_peers(), warmup + iters
+        if rounds < 1:
+            raise ValueError("an exchange needs at least one round")
         chans, group, last = 0, 0, 0
         if mode != EX_PUT:
-            if rounds > ARMED_DEPTH:
-                raise ValueError(f"{rounds} armed puts per channel in one launch; "
-                                 f"at most {ARMED_DEPTH}")
+            self.armed_check(nbytes, rounds)
             chans = self.armed_chans.data_ptr()
             if mode == EX_GROUP:
                 group = self.armed_group.ptr
                 self.armed_group_posted += rounds
                 last = self.armed_group_posted
             else:
+                # One `last` serves every channel only while their post counts match.
+                if len({self.armed_posted[p] for p in peers}) != 1:
+                    raise ValueError("the channels have different post counts, and one "
+                                     "exchange waits for the same sequence number on each")
                 self.armed_chans.copy_(torch.tensor([self.armed[p].ptr for p in peers],
                                                     dtype=torch.int64))
                 for p in peers:
                     self.armed_posted[p] += rounds
                 last = self.armed_posted[peers[0]]
         base = self.received[SIG_DATA]
-        _launch_exchange(*self._common(), fx.Int32(mode), *_halves(chans, group),
+        _launch_exchange(*self._common(), fx.Int32(mode),
+                         *_halves(chans, self.armed_seqs.data_ptr(), group),
                          *_halves(self.slot, nbytes, base, last),
                          fx.Int32(warmup), fx.Int32(iters))
         self.received[SIG_DATA] += len(peers) * rounds
         torch.cuda.synchronize()
+        self.armed_misses += int(self.out[2])
         return self._elapsed(self.rank == 0)
 
     def close(self):

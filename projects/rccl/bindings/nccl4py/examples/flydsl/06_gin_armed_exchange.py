@@ -28,8 +28,9 @@ The armed methods need a gfx1250 GPU and the GIN Anvil SDMA backend;
 elsewhere they report themselves unavailable, with RCCL's reason. Each armed
 channel takes an SDMA queue of its own, and RCCL refuses one once the process
 holds ``RCCL_GIN_ARMED_MAX_QUEUES`` (default 12) SDMA queues on the GPU, the
-backend's included, so large ``--nranks`` may be refused too. Each run checks
-every peer's data and the signal counts::
+backend's included, so large ``--nranks`` may be refused too. An armed put is
+at most 128 MiB. Each run checks that every rank got each peer's own chunk for
+it, the signal counts, and what every armed call returned::
 
     python 06_gin_armed_exchange.py                      # MI450: 4 GPUs, all methods
     python 06_gin_armed_exchange.py --nranks 2 --sizes 8,65536
@@ -47,8 +48,9 @@ import sys
 
 import torch
 
-from gin_harness import (EX_GROUP, EX_MANY, EX_PUT, EX_SEND, GinRank, GinUnavailable,
-                         add_node_args, human, node_kwargs, on_host, pattern, run_meta, run_ranks)
+from gin_harness import (ARMED_DEPTH, ARMED_MAX_BYTES, EX_GROUP, EX_MANY, EX_PUT, EX_SEND,
+                         GinRank, GinUnavailable, add_node_args, human, node_kwargs, on_host,
+                         pattern, run_meta, run_ranks)
 
 # method -> (k_exchange mode, GIN backend)
 METHODS = {"put": (EX_PUT, "sdma"), "send": (EX_SEND, "armed"), "many": (EX_MANY, "armed"),
@@ -57,6 +59,9 @@ METHODS = {"put": (EX_PUT, "sdma"), "send": (EX_SEND, "armed"), "many": (EX_MANY
 
 def rank_main(rank, nranks, uid, backend, barrier, method, sizes, warmup, iters):
     mode = METHODS[method][0]
+    if mode != EX_PUT and max(sizes) > ARMED_MAX_BYTES:
+        raise GinUnavailable(f"rank {rank}: armed puts are at most {human(ARMED_MAX_BYTES)}; "
+                             f"{method} skips --sizes up to {human(max(sizes))}")
     g = GinRank(rank, nranks, uid, nranks * max(sizes), backend)
     peers = g.exchange_peers()
     try:
@@ -75,19 +80,21 @@ def rank_main(rank, nranks, uid, backend, barrier, method, sizes, warmup, iters)
     barrier.wait()
     g.exchange(mode, sizes[0], 0, min(100, iters))
     for nbytes in sizes:
-        g.fill(nbytes)
+        g.fill_exchange(nbytes)
         barrier.wait()
         ticks = g.exchange(mode, nbytes, warmup, iters)
         for p in peers:
             got = on_host(g.dst[p * nbytes:(p + 1) * nbytes])
-            if not torch.equal(got, pattern(p, nbytes, g.device)):
+            want = pattern(GinRank.exchange_key(p, rank, nranks), nbytes, g.device)
+            if not torch.equal(got, want):
                 bad.append((nbytes, p))
         barrier.wait()
         if initiator:
             rows.append(dict(bytes=nbytes, round_us=ticks / hz / iters * 1e6, iters=iters))
     signals_ok = g.read_signals() == g.received
     g.close()
-    return dict(rows=rows, tick_hz=hz, signals_ok=signals_ok, bad=bad, probe=g.probe)
+    return dict(rows=rows, tick_hz=hz, signals_ok=signals_ok, bad=bad, misses=g.armed_misses,
+                probe=g.probe)
 
 
 def main():
@@ -97,7 +104,7 @@ def main():
     ap.add_argument("--nranks", type=int, default=None,
                     help="ranks in all (default: 4, or every GPU if fewer, times --nodes)")
     ap.add_argument("--sizes", default="8,4096,65536,1048576",
-                    help="comma-separated byte sizes per peer (multiples of 8)")
+                    help="comma-separated byte sizes per peer (multiples of 8; armed: up to 128 MiB)")
     ap.add_argument("--warmup", type=int, default=100)
     ap.add_argument("--iters", type=int, default=1000,
                     help="timed rounds; warmup + iters is at most 4096 (an armed channel's depth)")
@@ -116,6 +123,9 @@ def main():
         print(f"unknown methods {unknown}; choose from {list(METHODS)}")
         return 1
 
+    if args.iters < 1 or args.warmup < 0 or args.warmup + args.iters > ARMED_DEPTH:
+        print(f"needs --iters >= 1, --warmup >= 0 and --warmup + --iters <= {ARMED_DEPTH}")
+        return 1
     sz = [int(x) for x in args.sizes.split(",")]
     results, rc = {}, 0
     for method in methods:
@@ -136,6 +146,10 @@ def main():
         for r in sorted(res):
             for nbytes, p in res[r][1]["bad"]:
                 print(f"{method}: rank {r} received wrong data from rank {p} at {nbytes} B")
+                rc = 1
+            if res[r][1]["misses"]:
+                print(f"{method}: rank {r}: {res[r][1]['misses']} armed calls returned "
+                      "other values than expected")
                 rc = 1
         if 0 not in res:
             continue
