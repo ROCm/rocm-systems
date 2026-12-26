@@ -495,6 +495,24 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueReusedByLaterCreate) {
   destroyOut(&second);
 }
 
+// ginAnvilSdmaQueueMapMutex() is the lock a create holds while it changes the queue maps, so a reader
+// outside the factory (the armed channels) that holds it cannot see a map mid-change.
+TEST_F(GinAnvilSdmaFactoryTest, Create_WaitsForTheQueueMapLock) {
+  if (gin_anvil_sdma_probe() <= 0) {
+    GTEST_SKIP() << "Anvil SDMA probe failed";
+  }
+  CreateOut out{};
+  std::future<int> done;
+  {
+    std::lock_guard<std::mutex> held(ginAnvilSdmaQueueMapMutex());
+    done = std::async(std::launch::async, [&out]() { return tryCreate(1, 0, 0, mockAllgatherFillDevices, 1, &out); });
+    EXPECT_EQ(done.wait_for(std::chrono::milliseconds(500)), std::future_status::timeout)
+        << "a create finished while the queue-map lock was held";
+  }
+  EXPECT_EQ(done.get(), 0);
+  destroyOut(&out);
+}
+
 // A process driving two local GPUs in a pod: each reaches the same remote GPU
 // through a queue on its own SDMA engines, so the second must not reuse the first's.
 TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueIsPerLocalDevice) {
