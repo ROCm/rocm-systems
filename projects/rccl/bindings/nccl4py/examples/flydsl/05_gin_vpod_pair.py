@@ -72,8 +72,21 @@ SIZES = (8, 4096, 65536, MIB, 16 * MIB)
 PATHS = ("store", "load", "sdma", "proxy")
 GIN_PATHS = {"sdma": nccl.NcclGinType(BACKENDS["sdma"]),
              "proxy": nccl.NcclGinType(BACKENDS["proxy"])}
-HOST_ID_BYTES = 64
+HOST_ID_BYTES = 128
 POD_OPT_INS = {"RCCL_GIN_ANVIL_FABRIC_POD": "1", "RCCL_GIN_ANVIL_FABRIC_MEM": "1"}
+
+
+def _local_host_id():
+    """This host's id: NCCL_HOSTID, else hostname plus Linux boot_id (as RCCL hashes)."""
+    if os.environ.get("NCCL_HOSTID"):
+        return os.environ["NCCL_HOSTID"]
+    name = socket.gethostname()
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            boot_id = f.read().strip()
+    except OSError:
+        return name
+    return f"{name}\x1f{boot_id}" if boot_id else name
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +211,7 @@ class PairRank:
         self.gin = {}
         self.window = None
         try:
-            self.hosts = self._exchange_host_ids()
+            self.host_keys, self.hosts, self.gpus = self._exchange_host_ids()
             self._check_placement(paths, same_host)
             self.buf = nccl.torch.empty(2 * slot_bytes + FLAG_BYTES, dtype=torch.uint8,
                                         device=self.device)
@@ -214,6 +227,8 @@ class PairRank:
                 try:
                     self.gin[path] = GinPath(self, GIN_PATHS[path])
                 except _nccl_bindings.NCCLError as e:
+                    if e.status != _nccl_bindings.Result.InvalidUsage:
+                        raise
                     # GIN connects here, not at init: one backend in RCCL_GIN_TYPE_LIST that
                     # cannot connect turns GIN off for every path.
                     hint = (": proxy needs a NIC in this GPU's PCI domain"
@@ -226,22 +241,27 @@ class PairRank:
             raise
 
     def _exchange_host_ids(self):
-        """Both ranks' host ids (NCCL_HOSTID, else the host name), by a float sum allreduce:
-        each rank fills its own half, as byte values, which floats hold exactly."""
-        me = (os.environ.get("NCCL_HOSTID") or socket.gethostname()).encode()[:HOST_ID_BYTES]
-        ids = torch.zeros(2 * HOST_ID_BYTES, dtype=torch.float32)
-        ids[self.rank * HOST_ID_BYTES:self.rank * HOST_ID_BYTES + len(me)] = \
-            torch.tensor(list(me), dtype=torch.float32)
+        """Both ranks' host ids and GPU indices, by a float sum allreduce: each rank fills its
+        own half, as byte values (plus its device index), which floats hold exactly."""
+        me = _local_host_id().encode()[:HOST_ID_BYTES]
+        stride = HOST_ID_BYTES + 1
+        ids = torch.zeros(2 * stride, dtype=torch.float32)
+        base = self.rank * stride
+        ids[base:base + len(me)] = torch.tensor(list(me), dtype=torch.float32)
+        ids[base + HOST_ID_BYTES] = float(self.device.index)
         send = ids.to(self.device)
-        recv = zeros(2 * HOST_ID_BYTES, torch.float32, self.device)
+        recv = zeros(2 * stride, torch.float32, self.device)
         self.comm.allreduce(send, recv, nccl.NcclRedOp.SUM)
         torch.cuda.synchronize()
-        got = recv.cpu().to(torch.uint8).tolist()
-        return [bytes(got[r * HOST_ID_BYTES:(r + 1) * HOST_ID_BYTES]).rstrip(b"\0").decode()
-                for r in range(2)]
+        got = recv.cpu().tolist()
+        keys = [bytes(int(x) for x in got[r * stride:r * stride + HOST_ID_BYTES]).rstrip(b"\0")
+                .decode() for r in range(2)]
+        hosts = [k.split("\x1f", 1)[0] for k in keys]
+        gpus = [int(got[r * stride + HOST_ID_BYTES]) for r in range(2)]
+        return keys, hosts, gpus
 
     def _check_placement(self, paths, same_host):
-        if self.hosts[0] == self.hosts[1] and not same_host:
+        if self.host_keys[0] == self.host_keys[1] and not same_host:
             raise PairPlacementError(
                 f"rank {self.rank}: both GPUs are on host {self.hosts[0]}; run one launcher per "
                 "host, or pass --same-host to try the paths on one node")
@@ -344,15 +364,20 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, paths, same_host, lat_
             barrier.wait()
             bw_iters = max(4, min(500, bw_budget // nbytes))
             bandwidth(path, nbytes, max(2, bw_iters // 10))     # warm-up
+            zero_(p.dst[:nbytes])
+            torch.cuda.synchronize()
             barrier.wait()
             bw_ticks = bandwidth(path, nbytes, bw_iters)
             barrier.wait()
+            receiver = initiator if path == "load" else not initiator
+            if receiver and not p.received_ok(nbytes) and nbytes not in bad[path]:
+                bad[path].append(nbytes)
             if initiator:
                 rows[path].append(dict(bytes=nbytes, lat_us=ticks / hz / trips * 1e6,
                                        bw_gbs=bw_iters * nbytes / (bw_ticks / hz) / 1e9))
     signals_ok = {path: g.read_signals() == g.received for path, g in p.gin.items()}
-    info = dict(hosts=p.hosts, gin_types=sorted(t.name for t in
-                                                (p.comm.properties.available_gin_types or ())),
+    info = dict(hosts=p.hosts, gpus=p.gpus,
+                gin_types=sorted(t.name for t in (p.comm.properties.available_gin_types or ())),
                 probe={path: g.probe for path, g in p.gin.items()})
     p.close()
     return dict(rows=rows, bad=bad, signals_ok=signals_ok, info=info, tick_hz=hz)
@@ -441,7 +466,8 @@ def main():
 
     r0 = res[0][1]
     info = r0["info"]
-    print(f"rank 0 on {info['hosts'][0]}, rank 1 on {info['hosts'][1]}: one LSA team, "
+    print(f"rank 0 on {info['hosts'][0]} (gpu {info['gpus'][0]}), "
+          f"rank 1 on {info['hosts'][1]} (gpu {info['gpus'][1]}): one LSA team, "
           f"GIN {', '.join(info['gin_types']) or 'none'}; clock {r0['tick_hz'] / 1e6:.2f} MHz")
     head = (["size"] + [f"{p} one-way (us)" for p in paths] + [f"{p} (GB/s)" for p in paths])
     print("\n| " + " | ".join(head) + " |")

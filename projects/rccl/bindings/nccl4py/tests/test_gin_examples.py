@@ -97,14 +97,18 @@ def test_host_ops_env(value, on, monkeypatch):
 TWO_LEVEL = os.path.join(EXAMPLES_DIR, "04_gin_two_level_allreduce.py")
 
 
-def _require_proxy_and_sdma():
+def _require_gin_backends(*backends):
     try:
         mask = rccl_fly.bitcode_gin_backend_mask()
     except rccl_fly.RcclBitcodeError as exc:
         pytest.skip(str(exc))
-    for backend, gin_type in GIN_TYPES.items():
-        if not mask & (1 << int(gin_type)):
+    for backend in backends:
+        if not mask & (1 << int(GIN_TYPES[backend])):
             pytest.skip(f"bitcode has no {backend} GIN backend")
+
+
+def _require_proxy_and_sdma():
+    _require_gin_backends("proxy", "sdma")
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
@@ -253,7 +257,19 @@ VPOD_PAIR_QUICK = ["--sizes", "8,4096,1048576", "--lat-budget", "1048576",
 
 
 def test_vpod_pair_same_host():
-    """05 on two GPUs of one node: every path, both GIN device communicators on one
+    """05 on two GPUs of one node: default paths (store, load, sdma), data and signal checks."""
+    _require_gin_backends("sdma")
+    cmd = [sys.executable, VPOD_PAIR, "--same-host", "--paths", "store,load,sdma",
+           "--require", *VPOD_PAIR_QUICK]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
+    assert r.returncode == 0 and "PASS: vPOD pair" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert "store one-way (us)" in r.stdout and "sdma (GB/s)" in r.stdout, r.stdout[-6000:]
+
+
+def test_vpod_pair_same_host_proxy():
+    """05 on two GPUs of one node with proxy too: both GIN device communicators on one
     communicator, data and signal checks."""
     _require_proxy_and_sdma()
     cmd = [sys.executable, VPOD_PAIR, "--same-host", "--paths", "store,load,sdma,proxy",
@@ -275,7 +291,7 @@ def test_vpod_pair_refuses_one_host():
 
 def test_vpod_pair_two_launchers_one_host(tmp_path):
     """Two launchers on one host, no NCCL_HOSTID: both ranks see the same host and fail."""
-    _require_proxy_and_sdma()
+    _require_gin_backends("sdma")
     rendezvous = f"127.0.0.1:{_free_port()}"
     cmds = [[sys.executable, VPOD_PAIR, "--nodes", "2", "--node-rank", str(n),
              "--rendezvous", rendezvous, *VPOD_PAIR_QUICK] for n in range(2)]
@@ -315,7 +331,7 @@ def _check_vpod_pair_success(tmp_path, codes, logs):
 def test_vpod_pair_two_launchers(tmp_path):
     """05's two-launcher success path, on any node: two launchers on one host with --same-host,
     one rank each."""
-    _require_proxy_and_sdma()
+    _require_gin_backends("sdma")
     codes, logs = _vpod_pair_launchers(tmp_path, ["--same-host", "--require"], [{}, {}])
     _check_vpod_pair_success(tmp_path, codes, logs)
 
@@ -323,10 +339,11 @@ def test_vpod_pair_two_launchers(tmp_path):
 def test_vpod_pair_two_launchers_fabric(tmp_path):
     """The same over two hosts that NCCL_HOSTID makes of this node, with MNNVL left on: on an
     MI450 fabric node they stay in one LSA team and the pair runs; elsewhere 05 skips."""
-    _require_proxy_and_sdma()
+    _require_gin_backends("sdma")
     envs = [{"NCCL_HOSTID": f"vpod-pair-fabric-node-{n}"} for n in range(2)]
     codes, logs = _vpod_pair_launchers(tmp_path, [], envs)
-    if codes == [0, 0] and all("SKIP:" in log for log in logs):
+    if codes == [0, 0] and all("SKIP:" in log and "are not in one LSA team" in log
+                               for log in logs):
         pytest.skip("no fabric between the two hosts: " +
                     logs[0].split("SKIP:", 1)[1].strip().splitlines()[0])
     _check_vpod_pair_success(tmp_path, codes, logs)
@@ -337,7 +354,7 @@ def test_vpod_pair_outside_one_vpod(tmp_path):
     team spans the pair, so 05 skips; with --require it fails. On an MI450 fabric node MNNVL
     would still join the two hosts in one LSA team, so it is turned off; IB is too, so the
     "hosts" reach each other over local sockets whatever state this node's NICs are in."""
-    _require_proxy_and_sdma()
+    _require_gin_backends("sdma")
     rendezvous = f"127.0.0.1:{_free_port()}"
     envs = [dict(os.environ, NCCL_HOSTID=f"vpod-pair-node-{n}", NCCL_MNNVL_ENABLE="0",
                  NCCL_IB_DISABLE="1") for n in range(2)]
