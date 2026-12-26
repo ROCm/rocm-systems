@@ -23,6 +23,7 @@
 #
 # The output mirrors the standalone bindings/ir/Makefile:
 #   ${CMAKE_BINARY_DIR}/lib/librccl_device.bc          (final clean bitcode)
+#   ${CMAKE_BINARY_DIR}/lib/librccl_device.<arch>.bc   (one per BITCODE_LIB_ARCH{,S})
 #   ${CMAKE_BINARY_DIR}/obj/llvm_ir/*.bc.{un,}optimized
 #   ${CMAKE_BINARY_DIR}/obj/llvm_ir/librccl_device.ll  (textual IR)
 #   ${CMAKE_BINARY_DIR}/lib/librccl_device.ltoir       (LTO IR, deferred inlining)
@@ -77,6 +78,15 @@ set(BITCODE_LIB_ARCH "gfx950" CACHE STRING
     "AMDGPU architecture for the LLVM bitcode (e.g. gfx942, gfx950)")
 set(BITCODE_CXX_STD  "c++17"  CACHE STRING
     "C++ standard for the LLVM bitcode build")
+# The device code differs per architecture (inline asm, and SDMA packet formats:
+# gfx1250 uses the OSS7 MI4 packets, gfx942/gfx950 do not), so a consumer serving
+# several MI systems links one bitcode per architecture. Every arch listed here,
+# plus BITCODE_LIB_ARCH, is emitted as lib/librccl_device.<arch>.bc; plain
+# lib/librccl_device.bc stays the BITCODE_LIB_ARCH build.
+set(BITCODE_LIB_ARCHS "" CACHE STRING
+    "Additional AMDGPU architectures emitted as lib/librccl_device.<arch>.bc (e.g. gfx942;gfx1250)")
+set(RCCL_IR_BITCODE_ARCHS ${BITCODE_LIB_ARCH} ${BITCODE_LIB_ARCHS})
+list(REMOVE_DUPLICATES RCCL_IR_BITCODE_ARCHS)
 
 # LTO IR knobs, mirroring NCCL's LTO_IR_ARCH / LTO_IR_CXX_STD. Both default
 # to the bitcode library's settings, so the two artifacts stay in step
@@ -132,6 +142,9 @@ if(NCCL_EMIT_LLVM_IR)
   message(STATUS "RCCL IR: llvm-dis  = ${LLVM_DIS_EXECUTABLE}")
   message(STATUS "RCCL IR: llvm-as   = ${LLVM_AS_EXECUTABLE}")
   message(STATUS "RCCL IR: bitcode   = ${BITCODE_LIB_ARCH} (${BITCODE_CXX_STD})")
+  if(BITCODE_LIB_ARCHS)
+    message(STATUS "RCCL IR: per-arch  = ${RCCL_IR_BITCODE_ARCHS}")
+  endif()
 endif()
 if(NCCL_EMIT_LTO_IR)
   message(STATUS "RCCL IR: lto ir    = ${LTO_IR_ARCH} (${LTO_IR_CXX_STD})")
@@ -141,6 +154,28 @@ endif()
 # Enable all ReduceCopy type and block-size combinations in generated IR.
 set(NCCL_DEVICE_DEFINES
   -DNCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1
+)
+
+##### GIN backends compiled into the device library #####
+# ncclGinCallImpl dispatches on the communicator's GIN backend at run time, but
+# only over the backends compiled in; any other backend is __builtin_unreachable.
+# With rocSHMEM GIN enabled the library carries proxy and Anvil SDMA, so one
+# bitcode serves both (SDMA within a node or MI450 fabric pod, proxy across
+# nodes). rocSHMEM GDA stays off: its QP code has no bitcode form, and
+# rccl_gin_config.h would otherwise turn it on together with SDMA.
+# gin_anvil_sdma.h includes "sdma/anvil_device.hpp", which src/CMakeLists.txt
+# copies from rocSHMEM into the build tree (copy_sdma_device_headers).
+if(ENABLE_ROCSHMEM_GIN AND ROCSHMEM_SOURCE_DIR)
+  set(RCCL_IR_GIN_ANVIL_SDMA 1)
+  message(STATUS "RCCL IR: GIN       = proxy + anvil_sdma")
+else()
+  set(RCCL_IR_GIN_ANVIL_SDMA 0)
+  message(STATUS "RCCL IR: GIN       = proxy (ENABLE_ROCSHMEM_GIN off: no anvil_sdma)")
+endif()
+list(APPEND NCCL_DEVICE_DEFINES
+  -DNCCL_GIN_PROXY_ENABLE=1
+  -DNCCL_GIN_ANVIL_SDMA_ENABLE=${RCCL_IR_GIN_ANVIL_SDMA}
+  -DNCCL_GIN_ROCSHMEM_GDA_ENABLE=0
 )
 
 ##### Include paths #####
@@ -158,6 +193,9 @@ set(RCCL_INCLUDES
   -I${IR_HIPIFY_DIR}/src/include/nccl_device
   -I${IR_HIPIFY_DIR}/src/device
 )
+if(RCCL_IR_GIN_ANVIL_SDMA)
+  list(APPEND RCCL_INCLUDES -I${PROJECT_BINARY_DIR}/include/nccl_device/gin/anvil_sdma)
+endif()
 
 set(ROCM_INCLUDES
   -I${ROCM_PATH}/include
@@ -200,7 +238,6 @@ set(COMMON_CLANG_FLAGS
   -x hip
   --rocm-path=${ROCM_PATH}
   --offload-device-only
-  --offload-arch=${BITCODE_LIB_ARCH}
   ${RCCL_INCLUDES}
   ${ROCM_INCLUDES}
   ${IR_SRC_INCLUDES}
@@ -210,27 +247,74 @@ set(COMMON_CLANG_FLAGS
   -D__HIP_PLATFORM_AMD__=1
 )
 
+# -funroll-loops: without it -O1 stamps every loop llvm.loop.unroll.disable, which binds the
+# consumer's (FlyDSL's) link, so constant-trip loops such as the SDMA packet writes stay rolled.
 set(CLANG_FLAGS
-  -c -emit-llvm -O1
+  -c -emit-llvm -O1 -funroll-loops
   ${COMMON_CLANG_FLAGS}
 )
 
-##### Step 1: clang -> unoptimized bitcode #####
-add_custom_command(
-  OUTPUT ${UNOPTIMIZED_BC}
-  COMMAND ${CMAKE_COMMAND} -E make_directory ${OBJDIR}
-  COMMAND ${CLANG_EXECUTABLE} ${CLANG_FLAGS} ${LLVM_SRC} -o ${UNOPTIMIZED_BC}
-  # Track both the impl TU (clang's direct input) and the wrapper header it
-  # transitively includes (plus src/util.h's type lists). Without the wrapper
-  # header dep, editing nccl_device_wrapper.h would not retrigger this
-  # command. Ordering against the staging copy comes from
-  # add_dependencies(llvm_ir nccl_device_wrapper_header) below.
-  DEPENDS ${LLVM_SRC} ${LLVM_IMPL_HEADERS} ${WRAPPER_HEADER_SRC}
-  COMMENT "Generating unoptimized LLVM bitcode for ${BITCODE_LIB_ARCH}..."
-  VERBATIM
-)
+# Steps 1-4 for one architecture: <objdir>/librccl_device.{bc.unoptimized,
+# bc.optimized,ll} and <final_bc>. Called below, after the public API list
+# that step 2 needs.
+function(rccl_ir_add_bitcode arch objdir final_bc)
+  set(_unopt ${objdir}/librccl_device.bc.unoptimized)
+  set(_opt   ${objdir}/librccl_device.bc.optimized)
+  set(_ll    ${objdir}/librccl_device.ll)
 
-##### Step 2: opt -> optimized bitcode #####
+  ##### Step 1: clang -> unoptimized bitcode #####
+  add_custom_command(
+    OUTPUT ${_unopt}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${objdir}
+    COMMAND ${CLANG_EXECUTABLE} ${CLANG_FLAGS} --offload-arch=${arch} ${LLVM_SRC} -o ${_unopt}
+    # Track both the impl TU (clang's direct input) and the wrapper header it
+    # transitively includes (plus src/util.h's type lists). Without the wrapper
+    # header dep, editing nccl_device_wrapper.h would not retrigger this
+    # command. Ordering against the staging copy comes from
+    # add_dependencies(llvm_ir nccl_device_wrapper_header) below.
+    DEPENDS ${LLVM_SRC} ${LLVM_IMPL_HEADERS} ${WRAPPER_HEADER_SRC}
+    COMMENT "Generating unoptimized LLVM bitcode for ${arch}..."
+    VERBATIM
+  )
+
+  ##### Step 2: opt -> optimized bitcode (see RCCL_DEVICE_BC_PUBLIC_API) #####
+  add_custom_command(
+    OUTPUT ${_opt}
+    COMMAND ${OPT_EXECUTABLE}
+            --passes=internalize,inline,globaldce
+            -internalize-public-api-list=${RCCL_DEVICE_BC_PUBLIC_API_CSV}
+            ${_unopt} -o ${_opt}
+    DEPENDS ${_unopt}
+    COMMENT "Optimizing LLVM bitcode for ${arch} (internalize/inline/globaldce)..."
+    VERBATIM
+  )
+
+  ##### Step 3: llvm-dis -> textual IR (kept for inspection) #####
+  # AMDGPU has no equivalent of NCCL's "nvvm-reflect-ftz" metadata, so
+  # the awk/sed scrubbing pass that NCCL applies between dis and as is
+  # intentionally omitted.
+  add_custom_command(
+    OUTPUT ${_ll}
+    COMMAND ${LLVM_DIS_EXECUTABLE} ${_opt} -o ${_ll}
+    DEPENDS ${_opt}
+    COMMENT "Disassembling ${arch} bitcode -> textual LLVM IR..."
+    VERBATIM
+  )
+
+  ##### Step 4: llvm-as -> final bitcode artifact in build/lib #####
+  get_filename_component(_libdir ${final_bc} DIRECTORY)
+  get_filename_component(_name ${final_bc} NAME)
+  add_custom_command(
+    OUTPUT ${final_bc}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${_libdir}
+    COMMAND ${LLVM_AS_EXECUTABLE} ${_ll} -o ${final_bc}
+    DEPENDS ${_ll}
+    COMMENT "Assembling final bitcode -> ${_name}..."
+    VERBATIM
+  )
+endfunction()
+
+##### Step 2 public surface #####
 # Internalize everything outside the public surface, then inline and drop
 # dead globals. NCCL's recipe uses "-internalize-public-api-list=nccl*",
 # but opt's `internalize` pass takes EXACT symbol names, not globs -- the
@@ -366,42 +450,38 @@ foreach(_op ncclMultimemReduceSum ncclMultimemCopy ncclMultimemReduceSumCopy)
 endforeach()
 string(REPLACE ";" "," RCCL_DEVICE_BC_PUBLIC_API_CSV "${RCCL_DEVICE_BC_PUBLIC_API}")
 
-add_custom_command(
-  OUTPUT ${OPTIMIZED_BC}
-  COMMAND ${OPT_EXECUTABLE}
-          --passes=internalize,inline,globaldce
-          -internalize-public-api-list=${RCCL_DEVICE_BC_PUBLIC_API_CSV}
-          ${UNOPTIMIZED_BC} -o ${OPTIMIZED_BC}
-  DEPENDS ${UNOPTIMIZED_BC}
-  COMMENT "Optimizing LLVM bitcode (internalize/inline/globaldce)..."
-  VERBATIM
-)
-
-##### Step 3: llvm-dis -> textual IR (kept for inspection) #####
-# AMDGPU has no equivalent of NCCL's "nvvm-reflect-ftz" metadata, so
-# the awk/sed scrubbing pass that NCCL applies between dis and as is
-# intentionally omitted.
-add_custom_command(
-  OUTPUT ${LLVM_IR_FILE}
-  COMMAND ${LLVM_DIS_EXECUTABLE} ${OPTIMIZED_BC} -o ${LLVM_IR_FILE}
-  DEPENDS ${OPTIMIZED_BC}
-  COMMENT "Disassembling bitcode -> textual LLVM IR..."
-  VERBATIM
-)
-
-##### Step 4: llvm-as -> final bitcode artifact in build/lib #####
-add_custom_command(
-  OUTPUT ${FINAL_BC}
-  COMMAND ${CMAKE_COMMAND} -E make_directory ${LIBDIR}
-  COMMAND ${LLVM_AS_EXECUTABLE} ${LLVM_IR_FILE} -o ${FINAL_BC}
-  DEPENDS ${LLVM_IR_FILE}
-  COMMENT "Assembling final bitcode -> librccl_device.bc..."
-  VERBATIM
-)
+##### Per-architecture bitcode #####
+# BITCODE_LIB_ARCH keeps the historical paths (obj/llvm_ir/librccl_device.*,
+# lib/librccl_device.bc); every arch, BITCODE_LIB_ARCH included, also gets
+# lib/librccl_device.<arch>.bc, which the FlyDSL loader prefers. Each is built
+# in its own obj/llvm_ir/<arch>/, not copied from librccl_device.bc: the
+# ir-device suite's Makefile rewrites the historical paths for whatever ARCH it
+# runs, so a copy would carry that arch's code under this arch's name.
+# The loader would also prefer a per-arch file an earlier configure emitted for
+# an arch since dropped from the list, which nothing rebuilds, so remove those.
+# Only archs this build emitted are removed: the ir-device suite runs the
+# standalone Makefile against the same lib/.
+foreach(_arch ${RCCL_IR_BITCODE_ARCHS_EMITTED})
+  list(FIND RCCL_IR_BITCODE_ARCHS "${_arch}" _idx)
+  if(_idx EQUAL -1 AND EXISTS ${LIBDIR}/librccl_device.${_arch}.bc)
+    message(STATUS "RCCL IR: removing librccl_device.${_arch}.bc: ${_arch} is not in BITCODE_LIB_ARCH{,S}")
+    file(REMOVE ${LIBDIR}/librccl_device.${_arch}.bc)
+  endif()
+endforeach()
+set(RCCL_IR_BITCODE_ARCHS_EMITTED "${RCCL_IR_BITCODE_ARCHS}" CACHE INTERNAL
+    "Archs emitted as lib/librccl_device.<arch>.bc by the last configure")
+rccl_ir_add_bitcode(${BITCODE_LIB_ARCH} ${OBJDIR} ${FINAL_BC})
+set(FINAL_BC_PER_ARCH)
+foreach(_arch ${RCCL_IR_BITCODE_ARCHS})
+  set(_arch_bc ${LIBDIR}/librccl_device.${_arch}.bc)
+  rccl_ir_add_bitcode(${_arch} ${OBJDIR}/${_arch} ${_arch_bc})
+  list(APPEND FINAL_BC_PER_ARCH ${_arch_bc})
+endforeach()
+set(FINAL_BC_PER_ARCH ${FINAL_BC_PER_ARCH} PARENT_SCOPE)
 
 ##### Public target #####
 add_custom_target(llvm_ir
-  DEPENDS ${FINAL_BC} ${OPTIMIZED_BC}
+  DEPENDS ${FINAL_BC} ${OPTIMIZED_BC} ${FINAL_BC_PER_ARCH}
   COMMENT "RCCL LLVM IR / bitcode generation"
 )
 add_dependencies(llvm_ir nccl_device_wrapper_header)
@@ -415,6 +495,8 @@ add_custom_command(TARGET llvm_ir POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E echo "  Optimized BC:      ${OPTIMIZED_BC}"
   COMMAND ${CMAKE_COMMAND} -E echo "  LLVM IR (textual): ${LLVM_IR_FILE}"
   COMMAND ${CMAKE_COMMAND} -E echo "  Final BC:          ${FINAL_BC}"
+  COMMAND ${CMAKE_COMMAND} -E echo "  Per-arch BC:       ${FINAL_BC_PER_ARCH}"
+  COMMAND ${CMAKE_COMMAND} -E echo "  GIN anvil_sdma:    ${RCCL_IR_GIN_ANVIL_SDMA}"
   COMMAND ${CMAKE_COMMAND} -E echo "  Wrapper Header:    ${WRAPPER_HEADER}"
   VERBATIM
 )

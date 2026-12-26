@@ -21,6 +21,7 @@ symmetric-memory support), GoogleTest SKIPs and exits 0 — without this mapping
 those would misleadingly show as PASSED.
 """
 
+import importlib.util
 import os
 import re
 import subprocess
@@ -28,6 +29,9 @@ import subprocess
 import pytest
 
 _C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+
+# ncclGinType_t values; bit N of ncclGin_BackendMaskAll() is backend N.
+_GIN_PROXY, _GIN_ANVIL_SDMA = 2, 7
 
 
 def _disassemble(paths, bitcode):
@@ -199,6 +203,72 @@ def test_barrier_session_exports(ir_bitcode, paths):
                                     ("bindings/ir/Makefile public API", make_listed))
                 if declared - have]
     assert not problems, "barrier-session thunks: " + "; ".join(problems)
+
+
+def _flydsl_bitcode_module(paths):
+    """nccl4py's FlyDSL _bitcode.py, loaded by path, reading IR with this suite's llvm-dis."""
+    path = os.path.join(paths.RCCL_DIR, "bindings", "nccl4py", "nccl", "core", "device", "flydsl", "_bitcode.py")
+    spec = importlib.util.spec_from_file_location("_ir_device_flydsl_bitcode", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._llvm_tool = lambda name: os.path.join(paths.LLVM_BIN, name)
+    return mod
+
+
+@pytest.mark.ir_device
+def test_flydsl_loader_reads_the_built_bitcode(ir_bitcode, paths):
+    """The FlyDSL loader's IR readers on the bitcode this suite builds.
+
+    check_target passes when bitcode_target_chip finds no target-cpu, and
+    check_gin_backend trusts bitcode_gin_backend_mask, so both must read the
+    real llvm-dis output: the chip is the one the bitcode was built for, and
+    the mask is exactly the proxy backend, plus Anvil SDMA when the RCCL build
+    has it (ENABLE_ROCSHMEM_GIN=ON).
+    """
+    bitcode = _flydsl_bitcode_module(paths)
+    arch = paths.ARCH.split(":")[0]
+    assert bitcode.bitcode_target_chip(ir_bitcode) == arch
+    assert bitcode.check_target(ir_bitcode, arch) == (arch, arch)
+
+    # As the bindings/ir Makefile decides: RCCL_IR_GIN_ANVIL_SDMA, else the
+    # build's NCCL_GIN_ANVIL_SDMA_AVAILABLE, else whether the sdma/ headers are staged.
+    sdma = os.environ.get("RCCL_IR_GIN_ANVIL_SDMA")
+    if sdma is None:
+        config = os.path.join(paths.RCCL_BUILD, "hipify", "src", "include", "nccl_device", "gin",
+                              "rccl_gin_config.h")
+        if os.path.isfile(config):
+            with open(config) as fh:
+                m = re.search(r"^#define NCCL_GIN_ANVIL_SDMA_AVAILABLE ([01])\b", fh.read(), re.M)
+            assert m, f"no NCCL_GIN_ANVIL_SDMA_AVAILABLE in {config}"
+            sdma = m.group(1)
+        else:
+            sdma = "1" if os.path.isfile(os.path.join(
+                paths.RCCL_BUILD, "include", "nccl_device", "gin", "anvil_sdma", "sdma",
+                "anvil_device.hpp")) else "0"
+    want = (1 << _GIN_PROXY) | ((1 << _GIN_ANVIL_SDMA) if sdma == "1" else 0)
+    mask = bitcode.bitcode_gin_backend_mask(ir_bitcode)
+    assert mask == want, (f"{ir_bitcode}: GIN backend mask {mask:#x}, want {want:#x} "
+                          f"(PROXY{' and ANVIL_SDMA' if sdma == '1' else ' only'})")
+
+
+@pytest.mark.ir_device
+def test_flydsl_lowers_every_b128_call_in_the_built_bitcode(ir_bitcode, paths):
+    """The FlyDSL loader's b128 lowering leaves no b128 intrinsic call in the built bitcode.
+
+    The AMDGPU backend cannot select the syncscope-carrying b128 intrinsics the
+    GIN proxy path emits, so _lower_b128 rewrites them before codegen and
+    _verify_slim rejects any call it did not recognise. Run it on the real
+    llvm-dis output, in every store mode, so an operand spelling it does not
+    know fails here rather than when a FlyDSL kernel binds. Archs and compilers
+    without the b128 builtins emit none, and the check passes trivially.
+    """
+    bitcode = _flydsl_bitcode_module(paths)
+    ir = _disassemble(paths, ir_bitcode)
+    calls = len(bitcode._B128_CALL_RE.findall(ir))
+    for mode in bitcode.B128_STORE_MODES:
+        left = bitcode._B128_CALL_RE.findall(bitcode._lower_b128(ir, mode))
+        assert not left, (f"{ir_bitcode}: {len(left)} of {calls} b128 calls survive "
+                          f"_lower_b128 ({mode!r}), e.g. {left[0].strip()}")
 
 
 @pytest.mark.ir_device

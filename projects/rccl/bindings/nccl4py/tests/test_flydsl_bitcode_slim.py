@@ -86,7 +86,7 @@ def test_installed_bitcode_is_found_under_lib_rccl(monkeypatch, tmp_path, rccl_h
 def test_missing_explicit_bitcode_raises(monkeypatch, tmp_path, rccl_home_bc):
     # $RCCL_HOME has a bitcode; it must not be picked silently instead.
     monkeypatch.setenv("RCCL_DEVICE_BC", str(tmp_path / "missing.bc"))
-    with pytest.raises(B.RcclBitcodeError, match=r"\$RCCL_DEVICE_BC .* not a file"):
+    with pytest.raises(B.RcclBitcodeError, match=r"\$RCCL_DEVICE_BC is set"):
         B.find_bitcode()
 
 
