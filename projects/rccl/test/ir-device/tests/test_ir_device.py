@@ -347,6 +347,21 @@ def test_world_barrier_session_p_functional_mpi(run_gin_mpi_gtest, summarize_gte
     summarize_gtest(proc, log, "world hybrid barrier _P functional (2-rank)")
 
 
+@pytest.mark.ir_device
+@pytest.mark.mpi
+def test_gin_data_path_p_functional_mpi(run_gin_mpi_gtest, summarize_gtest):
+    """[C4 functional] GIN put, put_value, signal, flush, and the signal,
+    counter and context _P shims over a live comm: each rank sends to the next
+    one, and checks the data, signals and counters it ends up with. Same skip
+    semantics as the GIN case.
+    """
+    proc, log = run_gin_mpi_gtest(
+        "IRGinBarrierMPITest.C4_GinDataPathP_TwoRanks",
+        "ir_gin_data_path_p_mpi.log",
+    )
+    summarize_gtest(proc, log, "GIN data path _P functional (2-rank)")
+
+
 # Every device-API helper that does a system-scope 128-bit access. librccl_device.bc covers only
 # the GIN proxy descriptor store: the LL all-to-all, flow LL/LL128 and hip_compat helpers are not in
 # its public API. One kernel per helper, so the check can name the helper that regressed.

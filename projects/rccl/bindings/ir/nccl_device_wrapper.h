@@ -201,7 +201,9 @@ NCCL_IR_EXPORT size_t ncclBarrierSession_C_alignof();
 
 /* ncclDevComm field accessors
  *
- * ncclDevComm is a public C struct, the following accessors are deprecated and will be removed.
+ * ncclDevComm is a public C struct: C++ callers should read its fields, and for
+ * them these accessors are deprecated. The NCCL_IR_EXPORT ones stay, for
+ * bindings that cannot read the struct.
  */
 NCCL_IR_EXPORT int                               ncclDevComm_Rank(ncclDevComm const* comm);
 NCCL_IR_EXPORT int                               ncclDevComm_NRanks(ncclDevComm const* comm);
@@ -447,7 +449,9 @@ NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(ncclDevComm const* comm,
                                                         int teamRank, int teamStride, int peer);
 
 /* GIN context: the caller allocates ncclGin_C_sizeof() bytes aligned to
- * ncclGin_C_alignof(), and an init shim constructs the context in them. */
+ * ncclGin_C_alignof(), and an init shim constructs the context in them.
+ * backendMask is ignored: the context always dispatches to every backend in
+ * ncclGin_BackendMaskAll(). Pass that value. */
 NCCL_IR_EXPORT unsigned long long ncclGin_C_sizeof();
 NCCL_IR_EXPORT unsigned long long ncclGin_C_alignof();
 NCCL_IR_EXPORT void ncclGin_C_init_P(ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,
@@ -474,7 +478,11 @@ NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(ncclGin_C* net, un
 
 /* GIN data movement. ncclTeam is flattened to {nRanks, rank, stride}. Signal
  * ops: 0=inc, 1=add. Scopes: 0=thread, 1=block, 2=device, 3=system (HIP's
- * numbering, not libcu++'s). Out-of-range values fall back to inc and system. */
+ * numbering, not libcu++'s). Out-of-range values fall back to inc and system.
+ * Signals are strong or weak as the devcomm was created: with
+ * ncclDevCommRequirements::ginStrongSignalsRequired (the default) a signal
+ * becomes visible only after every earlier put on this context to the same peer
+ * has settled; without it, a signal covers only the put that carries it. */
 NCCL_IR_EXPORT void ncclGinPutValue_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
                                       ncclWindow_t dstWin, unsigned long long dstOffset, unsigned long long value,
                                       unsigned long long size, int isSignal, unsigned int signalId, int signalOp,

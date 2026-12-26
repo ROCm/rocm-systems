@@ -11,6 +11,8 @@
  *   ncclGinBarrierSessionInit / ncclGinBarrierSessionSync   (rail GIN barrier)
  *   ncclBarrierSessionInit     / ncclBarrierSessionSync     (composite barrier)
  *   ncclBarrierSessionInitWorld_P / ncclBarrierSessionSync_P (world hybrid barrier)
+ *   ncclGinPut_P / PutValue_P / Signal_P / Flush_P and the signal, counter and
+ *   context shims                                          (GIN data path)
  *
  * It is a separate binary because a GIN barrier is inherently collective: it
  * signals peer ranks over the network, so it needs MPI (>=2 ranks on >=2
@@ -35,7 +37,8 @@
  *
  * Every case GTEST_SKIPs (rather than fails) when a prerequisite is absent so
  * the suite is safe on machines without GIN-capable hardware. If one rank
- * lacks a prerequisite, every rank skips.
+ * lacks a prerequisite, every rank skips. A device comm that fails to create
+ * after those checks aborts the job: the other ranks may be waiting in it.
  ************************************************************************/
 
 #include <mpi.h>
@@ -47,6 +50,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include <nccl.h>
 #include <nccl_device.h>
@@ -284,6 +288,133 @@ __global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int*
   ncclBarrierSessionDestroy(session);
 }
 
+/* [C4] GIN data path through the pointer-taking shims. Each rank sends to the
+ * next rank of a ring and receives from the previous one. Signal and counter 0
+ * are named only by puts that carry no signal or counter, so they must stay 0,
+ * and the ids in use differ so that swapped arguments show. */
+constexpr int kGinSignals = 4, kGinCounters = 4;
+constexpr unsigned int kSigNone = 0, kSigValue = 1, kSigAdd = 2, kSigPut = 3;
+constexpr unsigned int kCntNone = 0, kCntPut = 1, kCntFlush = 2;
+constexpr unsigned long long kPutArg = 7, kSignalArg1 = 5, kSignalArg2 = 6;
+
+/* The bulk put is large enough to be still in flight when a counter wait or a
+ * flush that returns early lets the kernel read its counter. */
+constexpr size_t kBulkSrcOff = 4096, kBulkDstOff = 8192, kBulkBytes = 8 << 20;
+constexpr size_t kWinBytes = kBulkDstOff + kBulkBytes;
+constexpr size_t kPutSrcOff = 1024, kPutDstOff = 2048, kPutBytes = 512;
+constexpr size_t kValueDstOff = 256, kValueStride = 16;
+constexpr unsigned long long kValue = 0x1122334455667788ull;
+
+struct GinDataPathOut {
+  int contextOk[7];                     /* one per context shim, see the EXPECTs */
+  int arrived;                          /* every polled signal and counter reached its value */
+  unsigned long long afterSignalWait;   /* kSigAdd right after ncclGinWaitSignal_P */
+  unsigned long long afterCounterWait;  /* kCntPut right after ncclGinWaitCounter_P */
+  unsigned long long afterFlush;        /* kCntFlush right after ncclGinFlush_P */
+  unsigned long long signals[kGinSignals], counters[kGinCounters];
+  unsigned long long signalsReset[kGinSignals], countersReset[kGinCounters];
+};
+
+__global__ void k_ir_gin_data_path_p(struct ncclDevComm devComm, ncclWindow_t srcWin, ncclWindow_t dstWin,
+                                     GinDataPathOut* out, bool slow, long long delayTicks, long long timeoutTicks) {
+  constexpr int kAcquire = 2, kAdd = 1, kInc = 0, kThread = 0, kDevice = 2;
+  __shared__ int arrived;
+
+  ncclCoopAny coop;
+  ncclCoopAnyInitCta(&coop);
+
+  /* Context shims, on context 1 so that the connection and context ids differ.
+   * It is only read back, never used to communicate. */
+  if (threadIdx.x == 0) {
+    ncclGin ref(devComm, /*contextIndex=*/1, NCCL_GIN_RESOURCE_SHARING_THREAD);
+    __attribute__((aligned(alignof(ncclGin_C)))) char refBuf[sizeof(ncclGin_C)];
+    ncclGin_C* net1 = reinterpret_cast<ncclGin_C*>(refBuf);
+    ncclGin_C_initRSM_P(net1, ncclGin_BackendMaskAll(), &devComm, /*contextIndex=*/1,
+                        (int)NCCL_GIN_RESOURCE_SHARING_THREAD);
+    unsigned long long mcBase = 1;
+    ncclDevComm_LsaMultimem_P(&devComm, &mcBase);
+    out->contextOk[0] = net1->resourceSharingMode == NCCL_GIN_RESOURCE_SHARING_THREAD;
+    out->contextOk[1] = ncclGin_C_connectionId_P(net1) == ref.connectionId;
+    out->contextOk[2] = ncclGin_C_contextId_P(net1) == ref.contextId;
+    out->contextOk[3] = ncclGin_C_ginHandle_P(net1) == (unsigned long long)(uintptr_t)ref._ginHandle;
+    out->contextOk[4] = ncclGin_C_signalShadows_P(net1) == (unsigned long long)(uintptr_t)ref._signalShadows;
+    out->contextOk[5] = ncclGinGetSignalShadowPtr_P(net1, kSigPut) ==
+                        (unsigned long long)(uintptr_t)(ref._signalShadows + kSigPut);
+    out->contextOk[6] = mcBase == (unsigned long long)(uintptr_t)devComm.lsaMultimem.mcBasePtr;
+  }
+
+  __attribute__((aligned(alignof(ncclGin_C)))) char netBuf[sizeof(ncclGin_C)];
+  ncclGin_C* net = reinterpret_cast<ncclGin_C*>(netBuf);
+  ncclGin_C_init_P(net, ncclGin_BackendMaskAll(), &devComm, /*contextIndex=*/0);
+
+  const int nRanks = ncclDevComm_WorldTeam_NRanks_P(&devComm);
+  const int rank = ncclDevComm_WorldTeam_Rank_P(&devComm);
+  const int stride = ncclDevComm_WorldTeam_Stride_P(&devComm);
+  const int next = (rank + 1) % nRanks;
+
+  /* The first put carries neither a signal nor a counter: the signal of the
+   * second one covers it, because the devcomm's signals are strong. */
+  ncclGinPut_P(net, nRanks, rank, stride, next, dstWin, kBulkDstOff, srcWin, kBulkSrcOff, kBulkBytes,
+               /*isSignal=*/0, kSigNone, kAdd, 99, /*isCounter=*/0, kCntNone, &coop, kThread, kDevice);
+  ncclGinPut_P(net, nRanks, rank, stride, next, dstWin, kPutDstOff, srcWin, kPutSrcOff, kPutBytes,
+               /*isSignal=*/1, kSigPut, kAdd, kPutArg, /*isCounter=*/1, kCntPut, &coop, kThread, kDevice);
+  for (int i = 0; i < 4; ++i)
+    ncclGinPutValue_P(net, nRanks, rank, stride, next, dstWin, kValueDstOff + i * kValueStride, kValue,
+                      /*size=*/1ull << i, /*isSignal=*/1, kSigValue, kInc, 0, &coop, kThread, kDevice);
+  ncclGinSignal_P(net, nRanks, rank, stride, next, /*isSignal=*/1, kSigAdd, kAdd, kSignalArg1, &coop, kThread,
+                  kDevice);
+
+  /* Poll with a deadline first, so that a lost signal fails instead of hanging
+   * the unbounded waits below. */
+  if (threadIdx.x == 0) {
+    const long long t0 = wall_clock64();
+    do {
+      arrived = ncclGinReadSignal_P(net, kSigPut, 64, kAcquire) >= kPutArg &&
+                ncclGinReadSignal_P(net, kSigValue, 64, kAcquire) >= 4 &&
+                ncclGinReadSignal_P(net, kSigAdd, 64, kAcquire) >= kSignalArg1 &&
+                ncclGinReadCounter_P(net, kCntPut, 64, kAcquire) >= 1;
+    } while (!arrived && wall_clock64() - t0 < timeoutTicks);
+    out->arrived = arrived;
+  }
+  ncclCoopSync(&coop);
+
+  /* The last rank stalls before its second signal, so a wait on rank 0 that
+   * returns early reads the first signal's value. Every rank sends, whether or
+   * not its own polls passed: the next rank may be waiting. */
+  if (slow) {
+    for (long long s = wall_clock64(); wall_clock64() - s < delayTicks;) {}
+  }
+  ncclGinSignal_P(net, nRanks, rank, stride, next, /*isSignal=*/1, kSigAdd, kAdd, kSignalArg2, &coop, kThread,
+                  kDevice);
+  if (arrived) {
+    ncclGinWaitSignal_P(net, &coop, kSigAdd, kSignalArg1 + kSignalArg2, 64, kAcquire);
+    if (threadIdx.x == 0) out->afterSignalWait = ncclGinReadSignal_P(net, kSigAdd, 64, kAcquire);
+
+    /* Repeats of the bulk put, so they change no data. */
+    ncclGinPut_P(net, nRanks, rank, stride, next, dstWin, kBulkDstOff, srcWin, kBulkSrcOff, kBulkBytes,
+                 /*isSignal=*/0, kSigNone, kInc, 0, /*isCounter=*/1, kCntPut, &coop, kThread, kDevice);
+    ncclGinWaitCounter_P(net, &coop, kCntPut, 2, 64, kAcquire);
+    if (threadIdx.x == 0) out->afterCounterWait = ncclGinReadCounter_P(net, kCntPut, 64, kAcquire);
+
+    ncclGinPut_P(net, nRanks, rank, stride, next, dstWin, kBulkDstOff, srcWin, kBulkSrcOff, kBulkBytes,
+                 /*isSignal=*/0, kSigNone, kInc, 0, /*isCounter=*/1, kCntFlush, &coop, kThread, kDevice);
+    ncclGinFlush_P(net, &coop, kAcquire);
+
+    /* Everything sent to this rank has arrived and its own puts are complete,
+     * so the resets race with nothing. */
+    if (threadIdx.x == 0) {
+      out->afterFlush = ncclGinReadCounter_P(net, kCntFlush, 64, kAcquire);
+      for (int i = 0; i < kGinSignals; ++i) out->signals[i] = ncclGinReadSignal_P(net, i, 64, kAcquire);
+      for (int i = 0; i < kGinCounters; ++i) out->counters[i] = ncclGinReadCounter_P(net, i, 64, kAcquire);
+      ncclGinResetSignal_P(net, kSigAdd);
+      ncclGinResetCounter_P(net, kCntPut);
+      for (int i = 0; i < kGinSignals; ++i) out->signalsReset[i] = ncclGinReadSignal_P(net, i, 64, kAcquire);
+      for (int i = 0; i < kGinCounters; ++i) out->countersReset[i] = ncclGinReadCounter_P(net, i, 64, kAcquire);
+    }
+  }
+  ncclCoopSync(&coop);
+}
+
 /* =====================================================================
  * Fixture — builds a world comm + GIN device comm once per test, with full
  * skip-gating. Each rank is bound to its own node-local GPU.
@@ -326,12 +457,25 @@ class IRGinBarrierMPITest : public ::testing::Test {
 
     ASSERT_EQ(ncclCommInitRank(&comm_, worldSize_, id, worldRank_), ncclSuccess);
     ASSERT_EQ(hipStreamCreate(&stream_), hipSuccess);
+
+    /* ncclDevCommCreate is collective, so a rank must not skip it alone: agree
+     * on its prerequisites first. (With GIN on, ranks that disagree on
+     * symmetric memory fail earlier, in ncclCommInitRank.) */
+    ncclCommProperties_t props = NCCL_COMM_PROPERTIES_INITIALIZER;
+    ASSERT_EQ(ncclCommQueryProperties(comm_, &props), ncclSuccess);
+    if (!props.deviceApiSupport)
+      reason = "The communicator does not support symmetric memory on this rank (needs working VMM and HIP >= 7.12 / "
+               "ROCm 7.0.2.x, and NCCL_WIN_ENABLE not 0)";
+    else if (props.ginConnectionType != NCCL_GIN_CONNECTION_FULL)
+      reason = "The communicator does not support FULL GIN connections";
+    if (anyRankTrue(!reason.empty()))
+      GTEST_SKIP() << (reason.empty() ? std::string("Another rank skipped") : reason);
   }
 
-  /* Try to build the GIN device comm. Returns the ncclResult_t so the caller
-   * can GTEST_SKIP (vs FAIL) when device-comm creation is blocked by an
-   * environment prerequisite rather than by the code under test. */
-  ncclResult_t makeGinDevComm() {
+  /* Build the GIN device comm. SetUp has checked the prerequisites on every
+   * rank, so a failure is an error, and the other ranks may be waiting inside
+   * ncclDevCommCreate: abort the job instead of leaving them there. */
+  void makeGinDevComm(int signals = 0, int counters = 0) {
     ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
     reqs.ginConnectionType  = NCCL_GIN_CONNECTION_FULL;
     /* ginForceEnable is required: ncclDevCommCreate only activates GIN when
@@ -342,13 +486,15 @@ class IRGinBarrierMPITest : public ::testing::Test {
     reqs.lsaBarrierCount    = 1;   /* composite inner barrier */
     reqs.railGinBarrierCount = 1;  /* GIN + composite outer barrier (index 0) */
     reqs.barrierCount       = 1;   /* hybrid LSA, rail and dense pools (C3) */
+    reqs.ginSignalCount     = signals;
+    reqs.ginCounterCount    = counters;
 
-    ncclResult_t r = ncclDevCommCreate(comm_, &reqs, &devComm_);
-    if (r == ncclSuccess) {
-      devCommValid_ = true;
-      MPI_Barrier(MPI_COMM_WORLD);  /* all ranks set up before any launch */
+    if (ncclResult_t r = ncclDevCommCreate(comm_, &reqs, &devComm_); r != ncclSuccess) {
+      std::fprintf(stderr, "[rank %d] ncclDevCommCreate failed: %s\n", worldRank_, ncclGetErrorString(r));
+      MPI_Abort(MPI_COMM_WORLD, 1);
     }
-    return r;
+    devCommValid_ = true;
+    MPI_Barrier(MPI_COMM_WORLD);  /* all ranks set up before any launch */
   }
 
   void TearDown() override {
@@ -367,15 +513,7 @@ static constexpr int kIters = 16;
  * [C1] ncclGinBarrierSession{Init,Sync} — functional rail GIN barrier
  * ==================================================================== */
 TEST_F(IRGinBarrierMPITest, C1_GinBarrierSession_TwoRanks) {
-  /* ncclDevCommCreate needs symmetric-memory (cuMem/VMM) support, which the
-   * runtime disables on hosts without working VMM / DMA-BUF export or a HIP version below
-   * the cuMem threshold (ROCm 7.0.2.x backport / HIP >= 7.12). Skip (not fail)
-   * when a GIN device comm cannot be created on this host. */
-  if (ncclResult_t r = makeGinDevComm(); r != ncclSuccess)
-    GTEST_SKIP() << "ncclDevCommCreate failed (" << ncclGetErrorString(r)
-                 << "): GIN device comm requires symmetric-memory (cuMem) "
-                    "support — working VMM and HIP >= 7.12 / ROCm "
-                    "7.0.2.x. Not available on this host.";
+  makeGinDevComm();
 
   k_ir_gin_barrier<<<1, 32, 0, stream_>>>(kIters, devComm_);
   HIP_ASSERT(hipGetLastError());
@@ -389,12 +527,7 @@ TEST_F(IRGinBarrierMPITest, C1_GinBarrierSession_TwoRanks) {
  * [C2] ncclBarrierSession{Init,Sync} — functional composite (LSA+GIN) barrier
  * ==================================================================== */
 TEST_F(IRGinBarrierMPITest, C2_CompositeBarrierSession_TwoRanks) {
-  /* Same symmetric-memory (cuMem) prerequisite as C1; skip when unavailable. */
-  if (ncclResult_t r = makeGinDevComm(); r != ncclSuccess)
-    GTEST_SKIP() << "ncclDevCommCreate failed (" << ncclGetErrorString(r)
-                 << "): GIN device comm requires symmetric-memory (cuMem) "
-                    "support — working VMM and HIP >= 7.12 / ROCm "
-                    "7.0.2.x. Not available on this host.";
+  makeGinDevComm();
 
   k_ir_composite_barrier<<<1, 32, 0, stream_>>>(kIters, devComm_);
   HIP_ASSERT(hipGetLastError());
@@ -407,12 +540,7 @@ TEST_F(IRGinBarrierMPITest, C2_CompositeBarrierSession_TwoRanks) {
  *      hybrid barrier with the Put fence
  * ==================================================================== */
 TEST_F(IRGinBarrierMPITest, C3_WorldBarrierSessionP_TwoRanks) {
-  /* Same symmetric-memory (cuMem) prerequisite as C1; skip when unavailable. */
-  if (ncclResult_t r = makeGinDevComm(); r != ncclSuccess)
-    GTEST_SKIP() << "ncclDevCommCreate failed (" << ncclGetErrorString(r)
-                 << "): GIN device comm requires symmetric-memory (cuMem) "
-                    "support — working VMM and HIP >= 7.12 / ROCm "
-                    "7.0.2.x. Not available on this host.";
+  makeGinDevComm();
 
   /* The last rank stalls kDelayMs before each of kIters syncs, so a rank whose
    * syncs wait spends about kIters * kDelayMs in them. Launch skew between the
@@ -471,6 +599,85 @@ TEST_F(IRGinBarrierMPITest, C3_WorldBarrierSessionP_TwoRanks) {
     EXPECT_GE(elapsedMs, kIters * kDelayMs / 2.0)
         << "rank " << worldRank_ << " finished " << kIters << " syncs in " << elapsedMs << " ms while rank "
         << worldSize_ - 1 << " stalled " << kDelayMs << " ms before each: ncclBarrierSessionSync_P did not wait";
+  }
+}
+
+/* =====================================================================
+ * [C4] ncclGinPut_P / PutValue_P / Signal_P / Flush_P, the signal and counter
+ *      reads, waits and resets, and the GIN context shims
+ * ==================================================================== */
+TEST_F(IRGinBarrierMPITest, C4_GinDataPathP_TwoRanks) {
+  constexpr long long kDelayMs = 10, kTimeoutMs = 20000;
+  int dev = 0, wallClockKHz = 0;
+  HIP_ASSERT(hipGetDevice(&dev));
+  HIP_ASSERT(hipDeviceGetAttribute(&wallClockKHz, hipDeviceAttributeWallClockRate, dev));
+  ASSERT_GT(wallClockKHz, 0);
+
+  /* Every rank's source holds its own pattern, so data from a wrong rank shows. */
+  auto pattern = [](int rank, size_t i) { return (uint8_t)(1 + rank * 37 + i * 7 + (i >> 8) * 13); };
+  constexpr uint8_t kFill = 0xEE;
+  std::vector<uint8_t> src(kWinBytes), dst(kWinBytes, kFill), want(kWinBytes, kFill);
+  const int prev = (worldRank_ + worldSize_ - 1) % worldSize_;
+  for (size_t i = 0; i < kWinBytes; ++i) src[i] = pattern(worldRank_, i);
+  for (size_t i = 0; i < kBulkBytes; ++i) want[kBulkDstOff + i] = pattern(prev, kBulkSrcOff + i);
+  for (size_t i = 0; i < kPutBytes; ++i) want[kPutDstOff + i] = pattern(prev, kPutSrcOff + i);
+  for (int i = 0; i < 4; ++i) std::memcpy(&want[kValueDstOff + i * kValueStride], &kValue, size_t(1) << i);
+
+  void *dSrc = nullptr, *dDst = nullptr;
+  ncclWindow_t srcWin = nullptr, dstWin = nullptr;
+  NCCL_ASSERT(ncclMemAlloc(&dSrc, kWinBytes));
+  NCCL_ASSERT(ncclMemAlloc(&dDst, kWinBytes));
+  HIP_ASSERT(hipMemcpy(dSrc, src.data(), kWinBytes, hipMemcpyHostToDevice));
+  HIP_ASSERT(hipMemcpy(dDst, dst.data(), kWinBytes, hipMemcpyHostToDevice));
+  NCCL_ASSERT(ncclCommWindowRegister(comm_, dSrc, kWinBytes, &srcWin, NCCL_WIN_COLL_SYMMETRIC));
+  NCCL_ASSERT(ncclCommWindowRegister(comm_, dDst, kWinBytes, &dstWin, NCCL_WIN_COLL_SYMMETRIC));
+  makeGinDevComm(kGinSignals, kGinCounters);
+
+  GinDataPathOut* dOut = nullptr;
+  GinDataPathOut out;
+  HIP_ASSERT(hipMalloc(&dOut, sizeof out));
+  HIP_ASSERT(hipMemset(dOut, 0xFF, sizeof out));
+  k_ir_gin_data_path_p<<<1, 32, 0, stream_>>>(devComm_, srcWin, dstWin, dOut, worldRank_ == worldSize_ - 1,
+                                              kDelayMs * wallClockKHz, kTimeoutMs * wallClockKHz);
+  HIP_ASSERT(hipGetLastError());
+  HIP_ASSERT(hipStreamSynchronize(stream_));
+  MPI_Barrier(MPI_COMM_WORLD);
+  HIP_ASSERT(hipMemcpy(&out, dOut, sizeof out, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipMemcpy(dst.data(), dDst, kWinBytes, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(dOut));
+  NCCL_ASSERT(ncclDevCommDestroy(comm_, &devComm_));
+  devCommValid_ = false;
+  NCCL_ASSERT(ncclCommWindowDeregister(comm_, srcWin));
+  NCCL_ASSERT(ncclCommWindowDeregister(comm_, dstWin));
+  NCCL_ASSERT(ncclMemFree(dSrc));
+  NCCL_ASSERT(ncclMemFree(dDst));
+
+  const char* const contextShims[] = {"ncclGin_C_initRSM_P",       "ncclGin_C_connectionId_P",
+                                      "ncclGin_C_contextId_P",     "ncclGin_C_ginHandle_P",
+                                      "ncclGin_C_signalShadows_P", "ncclGinGetSignalShadowPtr_P",
+                                      "ncclDevComm_LsaMultimem_P"};
+  for (int i = 0; i < 7; ++i) EXPECT_EQ(out.contextOk[i], 1) << contextShims[i];
+
+  /* The whole window: the puts and values landed, and nothing else changed. */
+  size_t bad = 0;
+  while (bad < kWinBytes && dst[bad] == want[bad]) ++bad;
+  EXPECT_EQ(bad, kWinBytes) << "rank " << worldRank_ << ": destination byte " << bad << " is " << (int)dst[bad]
+                            << ", expected " << (int)want[bad];
+
+  ASSERT_EQ(out.arrived, 1) << "rank " << worldRank_ << ": a signal from rank " << prev
+                            << " or the local put counter did not arrive within " << kTimeoutMs << " ms";
+  EXPECT_EQ(out.afterSignalWait, kSignalArg1 + kSignalArg2) << "ncclGinWaitSignal_P returned early";
+  EXPECT_EQ(out.afterCounterWait, 2u) << "ncclGinWaitCounter_P returned early";
+  EXPECT_EQ(out.afterFlush, 1u) << "ncclGinFlush_P returned before the put completed";
+  const unsigned long long signals[kGinSignals] = {0, 4, kSignalArg1 + kSignalArg2, kPutArg};
+  const unsigned long long counters[kGinCounters] = {0, 2, 1, 0};
+  for (int i = 0; i < kGinSignals; ++i) {
+    EXPECT_EQ(out.signals[i], signals[i]) << "signal " << i;
+    EXPECT_EQ(out.signalsReset[i], i == (int)kSigAdd ? 0 : signals[i]) << "signal " << i << " after the reset";
+  }
+  for (int i = 0; i < kGinCounters; ++i) {
+    EXPECT_EQ(out.counters[i], counters[i]) << "counter " << i;
+    EXPECT_EQ(out.countersReset[i], i == (int)kCntPut ? 0 : counters[i]) << "counter " << i << " after the reset";
   }
 }
 
