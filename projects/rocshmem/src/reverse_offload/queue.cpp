@@ -37,19 +37,22 @@ Queue::Queue(size_t max_queues, size_t queue_size, const MemoryAllocator& desc_a
       queue_size_{queue_size} {}
 
 uint64_t Queue::get_read_index(uint64_t queue_index) {
-  return descriptor(queue_index)->read_index % queue_size_;
+  return __atomic_load_n(&descriptor(queue_index)->read_index, __ATOMIC_RELAXED) % queue_size_;
 }
 
 void Queue::increment_read_index(uint64_t queue_index) {
-  descriptor(queue_index)->read_index++;
+  auto* read_index = &descriptor(queue_index)->read_index;
+  uint64_t next_index = __atomic_load_n(read_index, __ATOMIC_RELAXED) + 1;
+  __atomic_store_n(read_index, next_index, __ATOMIC_RELEASE);
 }
 
 bool Queue::process(uint64_t queue_index, MPITransport* transport) {
   auto next_elem{next_element(queue_index)};
-  if (next_elem->notify_cpu.valid) {
+  if (next_elem != nullptr) {
     transport->insertRequest(next_elem, queue_index);
     auto queues{queue_proxy_.get()};
-    queues[queue_index][get_read_index(queue_index)].notify_cpu.valid = 0;
+    __atomic_store_n(&queues[queue_index][get_read_index(queue_index)].notify_cpu.valid,
+                     static_cast<char>(0), __ATOMIC_RELAXED);
     increment_read_index(queue_index);
     return true;
   }
@@ -57,17 +60,19 @@ bool Queue::process(uint64_t queue_index, MPITransport* transport) {
 }
 
 queue_element* Queue::next_element(uint64_t queue_index) {
-  queue_element* next_elem{nullptr};
+  auto queues{queue_proxy_.get()};
+  auto read_slot{get_read_index(queue_index)};
   if (!envvar::ro::net_cpu_queue) {
     hdp_proxy_.get()->hdp_flush();
-    copy_element_to_cache(queue_index);
-    next_elem = queue_element_cache_proxy_.get();
-  } else {
-    auto queues{queue_proxy_.get()};
-    auto read_slot{get_read_index(queue_index)};
-    next_elem = &queues[queue_index][read_slot];
   }
-  return next_elem;
+  if (!__atomic_load_n(&queues[queue_index][read_slot].notify_cpu.valid, __ATOMIC_ACQUIRE)) {
+    return nullptr;
+  }
+  if (!envvar::ro::net_cpu_queue) {
+    copy_element_to_cache(queue_index);
+    return queue_element_cache_proxy_.get();
+  }
+  return &queues[queue_index][read_slot];
 }
 
 void Queue::copy_element_to_cache(uint64_t queue_index) {
