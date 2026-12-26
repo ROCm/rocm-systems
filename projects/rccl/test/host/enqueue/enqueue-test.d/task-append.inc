@@ -1116,6 +1116,18 @@ TEST_F(EnqueueMicrotest, TaskAppend_Fanout_BracketsEveryP2pApiEventInOneCollApiE
   }
 }
 
+// A direct AllGather connects this rank to every peer, so taskAppend records it: rcclUseAllGatherDirect then lets
+// AllGathers below RCCL_DIRECT_ALLGATHER_MIN_BYTES reuse the mesh. Other fan-outs leave the flag alone.
+TEST_F(EnqueueMicrotest, TaskAppend_DirectAllGather_RecordsTheConnectedMesh) {
+  for (ncclFunc_t coll : {ncclFuncAlltoAll, ncclFuncGather, ncclFuncScatter, ncclFuncAllGather}) {
+    FanoutScene sc(/*nRanks=*/4);
+    ncclInfo info = sc.Info(coll, /*inPlace=*/false);
+    ASSERT_FALSE(sc.cc.get()->directAllGatherConnected) << ncclFuncToString(coll);
+    ASSERT_EQ(ncclSuccess, taskAppend(sc.cc.get(), &info)) << ncclFuncToString(coll);
+    EXPECT_EQ(coll == ncclFuncAllGather, sc.cc.get()->directAllGatherConnected) << ncclFuncToString(coll);
+  }
+}
+
 TEST_F(EnqueueMicrotest, TaskAppend_Fanout_NoBracketUnlessAPluginTakesCollApiAndP2pApi) {
   for (int mask : {0, int(ncclProfileColl | ncclProfileP2p), int(ncclProfileCollApi | ncclProfileP2p),
                    int(ncclProfileP2pApi | ncclProfileColl)}) {

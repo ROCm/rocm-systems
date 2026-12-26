@@ -181,7 +181,7 @@ protected:
   }
 
   void* allocate(size_t requested) {
-    const size_t bytes = requested == DDA_IPC_BUFFER_SIZE ? 64 : std::max<size_t>(requested, 64);
+    const size_t bytes = requested == scratchBytes_ ? 64 : std::max<size_t>(requested, 64);
     void* ptr = std::malloc(bytes);
     std::lock_guard<std::mutex> lock(memoryMu_);
     liveAllocations_.insert(ptr);
@@ -329,6 +329,7 @@ protected:
   bool keepFailedMappingOpen_ = false;
   int failScratchCloseRank_ = -1;
   int failedScratchCloses_ = 0;
+  size_t scratchBytes_ = DDA_IPC_BUFFER_SIZE;  // the scratch size the ranks agree on, which the allocation fakes expect
 
   ScopedHook<ncclResult_t(void*, void*, int)> bootstrapAllGatherHook_{
     g_bootstrapAllGather, [this](void* state, void* allData, int size) {
@@ -355,7 +356,7 @@ protected:
   }};
   ScopedHook<hipError_t(void**, size_t, unsigned)> extMallocHook_{
     g_hipExtMallocWithFlags, [this](void** ptr, size_t size, unsigned) {
-    const bool isScratch = size == DDA_IPC_BUFFER_SIZE;
+    const bool isScratch = size == scratchBytes_;
     if ((isScratch && failsHere(Fail::kScratchAlloc)) || (!isScratch && failsHere(Fail::kMailboxAlloc)) ||
         (size == dda::common::kIpcBarrierCtlBytes && failsHere(Fail::kBarrierControlAlloc))) {
       *ptr = nullptr;
@@ -634,7 +635,7 @@ TEST_F(DdaIpcLifecycleMicrotest, FailedImportCloseRetainsExportsAndReportsSystem
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, FailedCloseRendezvousRetainsExportsAndReportsSystemErrorOnEveryRank) {
-  bootstrap_.failGatherRound = 3;
+  bootstrap_.failGatherRound = 4;  // after the size, scratch exchange, barrier exchange and ready gathers
   expectUnconfirmedCleanupRetainsExports(0);
 }
 
@@ -674,6 +675,48 @@ TEST_F(DdaIpcLifecycleMicrotest, DisabledDdaKeepsScratchForCeScratchCollectives)
     EXPECT_EQ(0u, allocTracker[rank].totalAlloc) << "rank " << rank;
     EXPECT_EQ(0u, allocTracker[rank].totalAllocSize) << "rank " << rank;
   }
+}
+
+// RCCL_DDA_IPC_BUFFER_SIZE set on one rank only: every rank allocates the smallest size asked for, so they agree on
+// ddaScratchBytes and with it on which messages take DDA.
+TEST_F(DdaIpcLifecycleMicrotest, ScratchSizeIsTheSmallestAnyRankAsksFor) {
+  constexpr size_t kSmall = size_t{32} << 20;
+  scratchBytes_ = kSmall;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) {
+    return std::strcmp(env, "RCCL_DDA_IPC_BUFFER_SIZE") == 0 && t_rank == kFailRank ? static_cast<int64_t>(kSmall)
+                                                                                     : deftVal;
+  });
+
+  initializeDdaIpcForAllRanks();
+  for (int rank = 0; rank < kRanks; ++rank) {
+    ASSERT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
+    EXPECT_EQ(kSmall, comms_[rank]->ddaScratchBytes) << "rank " << rank;
+    EXPECT_EQ(static_cast<uint64_t>(kSmall), allocTracker[rank].totalAllocSize) << "rank " << rank;
+  }
+  closeDdaIpcPeerMappingsForAllRanks();
+  finalizeDdaIpcSerially();
+
+  EXPECT_EQ(0, bootstrap_.timeouts);
+  EXPECT_EQ(0, bootstrap_.desyncs);
+  EXPECT_TRUE(liveAllocations_.empty());
+}
+
+// 0 on one rank turns DDA IPC off on every rank, with no allocation and no hang.
+TEST_F(DdaIpcLifecycleMicrotest, BufferSizeZeroOnOneRankSkipsDdaIpcOnEveryRank) {
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) {
+    return std::strcmp(env, "RCCL_DDA_IPC_BUFFER_SIZE") == 0 && t_rank == kFailRank ? int64_t{0} : deftVal;
+  });
+
+  initializeDdaIpcForAllRanks();
+  for (int rank = 0; rank < kRanks; ++rank) {
+    EXPECT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
+    EXPECT_EQ(nullptr, comms_[rank]->ddaScratch) << "rank " << rank;
+    EXPECT_EQ(nullptr, comms_[rank]->ddaIpcMemHandler) << "rank " << rank;
+    EXPECT_EQ(0u, allocTracker[rank].totalAlloc) << "rank " << rank;
+  }
+  EXPECT_EQ(0, bootstrap_.timeouts);
+  EXPECT_EQ(0, bootstrap_.desyncs);
+  EXPECT_TRUE(liveAllocations_.empty());
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, FinalizationWithoutIpcInitializationIsNonCollectiveNoOp) {
