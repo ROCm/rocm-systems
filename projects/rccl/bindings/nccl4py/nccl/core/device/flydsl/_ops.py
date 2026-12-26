@@ -202,6 +202,13 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": (),
         "ret": "uint64",
     },
+    # Align session storage to this, as for gin_alignof: the Init shims
+    # placement-new the session there, and it holds 8-byte members.
+    "barrier_session_alignof": {
+        "symbol": "ncclLsaBarrierSession_C_alignof",
+        "args": (),
+        "ret": "uint64",
+    },
     # ncclLsaBarrierSessionDestroy runs ~ncclLsaBarrierSession (lsa_barrier__funcs.h:43-54): thread_rank()==0
     # of the session's coop stores the epoch to
     # state[nBarriers + index] of the barrier resource buffer, then
@@ -442,6 +449,14 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "symbol": "ncclBarrierSession_C_size",
         "args": [], "ret": "uint64",
     },
+    "gin_barrier_session_alignof": {
+        "symbol": "ncclGinBarrierSession_C_alignof",
+        "args": [], "ret": "uint64",
+    },
+    "barrier_session_c_alignof": {
+        "symbol": "ncclBarrierSession_C_alignof",
+        "args": [], "ret": "uint64",
+    },
     "gin_barrier_init": {
         "symbol": "ncclGinBarrierSessionInit_P",
         "args": ["uint64",                      # session
@@ -457,10 +472,12 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": ["uint64", "uint64", "int32", "uint32"],
         "ret": "void",
     },
-    # Explicit teams and handles. This builds no dense GIN barrier, so with a
-    # FULL GIN connection and more than one GPU per node a sync with the Put
-    # fence selects no barrier and returns at once. For the world barrier use
-    # hybrid_barrier_init_world.
+    # Explicit teams and handles. This builds no dense GIN barrier, so a sync
+    # with the Put fence synchronizes the GIN peers only when the devcomm's
+    # ginContextStride equals the rail stride (lsaSize). Otherwise, with more
+    # than one GPU per node, a FULL connection's sync runs no barrier and a
+    # CUSTOM_STRIDE below lsaSize runs only the LSA barrier. For the world
+    # barrier use hybrid_barrier_init_world.
     "hybrid_barrier_init": {
         "symbol": "ncclBarrierSessionInit_P",
         "args": ["uint64",                      # session
