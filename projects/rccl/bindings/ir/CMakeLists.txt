@@ -249,10 +249,13 @@ add_custom_command(
 # shims exist because a scalar FFI (FlyDSL) cannot pass ncclCoopAny, handles
 # or ncclTeam by value.
 set(RCCL_DEVICE_BC_PUBLIC_API
-    # [A] Session sizes and peer pointers (no ncclCoopAny)
+    # [A] Session sizes and alignments, peer pointers (no ncclCoopAny)
     ncclLsaBarrierSession_C_size
     ncclGinBarrierSession_C_size
     ncclBarrierSession_C_size
+    ncclLsaBarrierSession_C_alignof
+    ncclGinBarrierSession_C_alignof
+    ncclBarrierSession_C_alignof
     ncclGetPeerPointerTeam
 
     # [B] ncclCoopAny: initialise a coop in caller storage, query, sync

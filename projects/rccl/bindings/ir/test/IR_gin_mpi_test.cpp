@@ -30,7 +30,8 @@
  *
  * Any rank count >= 2 works, one GPU per rank. C3 only exercises the case its
  * fix is for (FULL GIN with more than one GPU per node) when some node runs
- * two or more ranks, e.g. 2 nodes x 2 ranks.
+ * two or more ranks, e.g. 2 nodes x 2 ranks; it prints which GIN barrier the
+ * layout ran and checks that the sync raised that barrier's signals only.
  *
  * Every case GTEST_SKIPs (rather than fails) when a prerequisite is absent so
  * the suite is safe on machines without GIN-capable hardware. If one rank
@@ -42,6 +43,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -216,14 +218,34 @@ __global__ void k_ir_composite_barrier(int iters, struct ncclDevComm devComm) {
  * default Put|Get fence. With a FULL connection (ginContextStride 1) and more
  * than one rank per node, selectBarrierAlgo picks the dense GIN barrier, or
  * the rail one plus a producer flush on an auto-flush backend; the
- * explicit-team Init_P builds no dense barrier and so picks nothing. present[]
- * records which of the session's barriers InitWorld_P built.
+ * explicit-team Init_P builds no dense barrier and so picks nothing. info[0..2]
+ * records which of the session's barriers InitWorld_P built, and info[3]
+ * whether this layout's sync runs the dense barrier.
  *
  * Completion alone cannot show that a sync waits, so slowRank stalls for
  * delayTicks before each sync and every rank reports the wall-clock ticks its
- * syncs took in *elapsed: a sync that waits holds the other ranks back too. */
-__global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int* present, bool slow,
-                                     long long delayTicks, long long* elapsed) {
+ * syncs took in *elapsed: a sync that waits holds the other ranks back too.
+ * Nor does it show which barrier ran, so delta[] reports how far the signals of
+ * the rail and the dense GIN barrier rose over the syncs. A Sync_P that lost
+ * the Put fence would run the rail barrier where the dense one belongs. */
+__device__ uint64_t ginBarrierSignalSum(ncclGinBarrierSession<ncclCoopAny> const& bar) {
+  const int slots = ncclGinBarrierSlots(bar.net._barrierOptions(), bar.team.nRanks);
+  uint64_t sum = 0;
+  for (int i = 0; i < slots; ++i) sum += bar.net.readSignal(bar.signal + i);
+  return sum;
+}
+
+/* Whether selectBarrierAlgo (impl/barrier__funcs.h) runs the dense GIN barrier
+ * of a world session: with the Put fence, a ginContextStride other than the
+ * rail team's, and a backend that does not flush every put on any signal. */
+__device__ bool syncUsesDenseGinBarrier(ncclBarrierSession<ncclCoopAny> const& bar, unsigned int fence) {
+  const ncclDevComm& comm = bar.gin.thing.comm;
+  if (!(fence & ncclGinFenceLevel::Put) || comm.ginContextStride == ncclTeamRail(comm).stride) return false;
+  return !bar.gin.thing._flushesAllPutsOnAnySignal();
+}
+
+__global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int* info, bool slow,
+                                     long long delayTicks, long long* elapsed, unsigned long long* delta) {
   ncclGin_C net(devComm, NCCL_GIN_BACKEND_MASK_ALL, /*contextIndex=*/0,
                 NCCL_GIN_RESOURCE_SHARING_GPU);
 
@@ -236,13 +258,17 @@ __global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int*
       reinterpret_cast<ncclBarrierSession_C*>(sbuf);
 
   ncclBarrierSessionInitWorld_P(session, &coop, &net, /*index=*/0);
-  if (threadIdx.x == 0) {
-    present[0] = session->bar.innerLsaBar.present;
-    present[1] = session->bar.outerRailGinBar.present;
-    present[2] = session->bar.outerDenseGinBar.present;
-  }
   const unsigned int fence =
       (unsigned int)(ncclGinFenceLevel::Put | ncclGinFenceLevel::Get);
+  uint64_t rail0 = 0, dense0 = 0;
+  if (threadIdx.x == 0) {
+    info[0] = session->bar.innerLsaBar.present;
+    info[1] = session->bar.outerRailGinBar.present;
+    info[2] = session->bar.outerDenseGinBar.present;
+    info[3] = syncUsesDenseGinBarrier(session->bar, fence);
+    rail0 = ginBarrierSignalSum(session->bar.outerRailGinBar.thing);
+    dense0 = ginBarrierSignalSum(session->bar.outerDenseGinBar.thing);
+  }
   const long long t0 = wall_clock64();
   for (int i = 0; i < iters; ++i) {
     if (slow) {
@@ -250,7 +276,11 @@ __global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int*
     }
     ncclBarrierSessionSync_P(session, &coop, /*acq_rel=*/4, fence);
   }
-  if (threadIdx.x == 0) *elapsed = wall_clock64() - t0;
+  if (threadIdx.x == 0) {
+    *elapsed = wall_clock64() - t0;
+    delta[0] = ginBarrierSignalSum(session->bar.outerRailGinBar.thing) - rail0;
+    delta[1] = ginBarrierSignalSum(session->bar.outerDenseGinBar.thing) - dense0;
+  }
   ncclBarrierSessionDestroy(session);
 }
 
@@ -395,27 +425,47 @@ TEST_F(IRGinBarrierMPITest, C3_WorldBarrierSessionP_TwoRanks) {
   const long long delayTicks = kDelayMs * wallClockKHz;
   const bool slow = worldRank_ == worldSize_ - 1;
 
-  int* dPresent = nullptr;
+  int* dInfo = nullptr;
   long long* dElapsed = nullptr;
-  HIP_ASSERT(hipMalloc(&dPresent, 3 * sizeof(int)));
+  unsigned long long* dDelta = nullptr;
+  HIP_ASSERT(hipMalloc(&dInfo, 4 * sizeof(int)));
   HIP_ASSERT(hipMalloc(&dElapsed, sizeof(long long)));
-  HIP_ASSERT(hipMemset(dPresent, 0xFF, 3 * sizeof(int)));
+  HIP_ASSERT(hipMalloc(&dDelta, 2 * sizeof(unsigned long long)));
+  HIP_ASSERT(hipMemset(dInfo, 0xFF, 4 * sizeof(int)));
   HIP_ASSERT(hipMemset(dElapsed, 0, sizeof(long long)));
-  k_ir_world_barrier_p<<<1, 32, 0, stream_>>>(kIters, devComm_, dPresent, slow, delayTicks, dElapsed);
+  HIP_ASSERT(hipMemset(dDelta, 0xFF, 2 * sizeof(unsigned long long)));
+  k_ir_world_barrier_p<<<1, 32, 0, stream_>>>(kIters, devComm_, dInfo, slow, delayTicks, dElapsed, dDelta);
   HIP_ASSERT(hipGetLastError());
   HIP_ASSERT(hipStreamSynchronize(stream_));
-  int present[3] = {};
+  int info[4] = {};
   long long elapsedTicks = 0;
-  HIP_ASSERT(hipMemcpy(present, dPresent, sizeof present, hipMemcpyDeviceToHost));
+  unsigned long long delta[2] = {};
+  HIP_ASSERT(hipMemcpy(info, dInfo, sizeof info, hipMemcpyDeviceToHost));
   HIP_ASSERT(hipMemcpy(&elapsedTicks, dElapsed, sizeof elapsedTicks, hipMemcpyDeviceToHost));
-  HIP_ASSERT(hipFree(dPresent));
+  HIP_ASSERT(hipMemcpy(delta, dDelta, sizeof delta, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(dInfo));
   HIP_ASSERT(hipFree(dElapsed));
+  HIP_ASSERT(hipFree(dDelta));
   MPI_Barrier(MPI_COMM_WORLD);
 
-  EXPECT_EQ(present[0], 1) << "inner LSA barrier";
-  EXPECT_EQ(present[1], 1) << "outer rail GIN barrier";
-  EXPECT_EQ(present[2], 1) << "outer dense GIN barrier: InitWorld_P did not use the "
-                              "ncclTeamTagWorld constructor";
+  EXPECT_EQ(info[0], 1) << "inner LSA barrier";
+  EXPECT_EQ(info[1], 1) << "outer rail GIN barrier";
+  EXPECT_EQ(info[2], 1) << "outer dense GIN barrier: InitWorld_P did not use the "
+                           "ncclTeamTagWorld constructor";
+  /* Exactly one of the two GIN barriers runs: the dense one when info[3] says
+   * this layout selects it, else the rail one (hierarchical or producer-flush
+   * path). */
+  const bool dense = info[3] == 1;
+  if (worldRank_ == 0)
+    std::printf("[C3] sync runs the %s GIN barrier: rail signals +%llu, dense signals +%llu%s\n",
+                dense ? "dense" : "rail", delta[0], delta[1],
+                dense ? "" : " (the dense path needs FULL GIN and more than one rank on a node)");
+  EXPECT_EQ(delta[0] > 0, !dense) << "rail GIN barrier signals rose by " << delta[0] << ", but this layout "
+                                  << (dense ? "selects the dense barrier" : "selects the rail barrier");
+  EXPECT_EQ(delta[1] > 0, dense) << "dense GIN barrier signals rose by " << delta[1] << ", but this layout "
+                                 << (dense ? "selects the dense barrier: did ncclBarrierSessionSync_P drop the "
+                                             "Put fence?"
+                                           : "selects the rail barrier");
   if (!slow) {
     const double elapsedMs = (double)elapsedTicks / wallClockKHz;
     EXPECT_GE(elapsedMs, kIters * kDelayMs / 2.0)

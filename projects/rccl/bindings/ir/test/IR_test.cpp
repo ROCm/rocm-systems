@@ -9,8 +9,8 @@
  * test_runner / CI exactly like the other rccl-UnitTests* binaries:
  *
  *   [A]  ncclGetPeerPointerTeam
- *   [A2] ncclLsaBarrierSession_C_size and its GIN/composite peers match the
- *          session struct sizes
+ *   [A2] ncclLsaBarrierSession_C_size/_C_alignof and their GIN/composite
+ *          peers match the session struct sizes and alignments
  *   [A3] ncclGetResourceBufferPeerPointer_X — the flattened team reaches the
  *          peer-pointer math in {nRanks, rank, stride} order
  *   [B1] ncclCoopAnyInitThread   + ncclCoopSize/ThreadRank/NumThreads
@@ -37,9 +37,14 @@
  *   [C1] ncclGinBarrierSession{Init,Sync}
  *          — sizeof / alignment structural check: PASS
  *          — runtime invocations: SKIP (require a live ncclDevComm + GIN net)
+ *          — ncclGinBarrierSessionInit_P keeps the team's {nRanks, rank,
+ *            stride} and the handle's {signal0, unused} order, on a stand-in
+ *            ncclDevComm with one GIN proxy connection
  *   [C2] ncclBarrierSession{Init,Sync}  (composite inner-LSA + outer-GIN)
  *          — sizeof / alignment structural check: PASS
  *          — runtime invocations: SKIP (require a live ncclDevComm + GIN net)
+ *          — ncclBarrierSessionInit_P keeps the inner and outer teams' order
+ *            and builds no dense GIN barrier, on the same stand-in
  *
  * Build is NOT a normal CMake/GTest build: librccl_device.bc must already
  * exist (cmake -DNCCL_EMIT_LLVM_IR=ON) and the translation unit must be compiled
@@ -254,7 +259,7 @@ TEST_F(IRDeviceTest, A_GetPeerPointerTeam) {
   }
 }
 
-/* [A2] The session size getters, and ncclGin_C's size and alignment, let a frontend that emits its own IR size and
+/* [A2] The session size and alignment getters, and ncclGin_C's, let a frontend that emits its own IR size and
  * align that storage without mirroring the C++ layout, so each must match the struct this header gives a C++
  * consumer. */
 __global__ void k_session_sizes(size_t* out) {
@@ -263,10 +268,13 @@ __global__ void k_session_sizes(size_t* out) {
   out[2] = ncclBarrierSession_C_size();
   out[3] = (size_t)ncclGin_C_sizeof();
   out[4] = (size_t)ncclGin_C_alignof();
+  out[5] = ncclLsaBarrierSession_C_alignof();
+  out[6] = ncclGinBarrierSession_C_alignof();
+  out[7] = ncclBarrierSession_C_alignof();
 }
 
 TEST_F(IRDeviceTest, A2_SessionSizeGetters) {
-  constexpr int N = 5;
+  constexpr int N = 8;
   size_t* d = nullptr;
   HIP_ASSERT(hipMalloc(&d, sizeof(size_t) * N));
   HIP_ASSERT(hipMemset(d, 0, sizeof(size_t) * N));
@@ -282,11 +290,14 @@ TEST_F(IRDeviceTest, A2_SessionSizeGetters) {
   EXPECT_EQ(got[2], sizeof(ncclBarrierSession_C)) << "ncclBarrierSession_C_size";
   EXPECT_EQ(got[3], sizeof(ncclGin_C)) << "ncclGin_C_sizeof";
   EXPECT_EQ(got[4], alignof(ncclGin_C)) << "ncclGin_C_alignof";
+  EXPECT_EQ(got[5], alignof(ncclLsaBarrierSession_C)) << "ncclLsaBarrierSession_C_alignof";
+  EXPECT_EQ(got[6], alignof(ncclGinBarrierSession_C)) << "ncclGinBarrierSession_C_alignof";
+  EXPECT_EQ(got[7], alignof(ncclBarrierSession_C)) << "ncclBarrierSession_C_alignof";
 }
 
 /* [A3] ncclGetResourceBufferPeerPointer_X builds ncclTeam from {nRanks, rank, stride}. In each case the three
- * fields differ and a swap of any two still lands on another LSA peer, so a wrong order returns a different
- * pointer instead of reading the lsaPeerDelta4G table of the stand-in devcomm. */
+ * fields differ, and every other order of them lands on a different LSA peer, so a wrong order returns a
+ * different pointer instead of reading the lsaPeerDelta4G table of the stand-in devcomm (which would fault). */
 struct ResBufCase {
   int lsaRank, lsaSize;
   uint32_t stride4G;
@@ -296,8 +307,8 @@ struct ResBufCase {
 
 static const ResBufCase kResBufCases[] = {
   /* {lsaRank, lsaSize, stride4G, handle, tm_nRanks, tm_rank, tm_stride, peer} */
-  {1, 4, 1, 0, 4, 1, 1, 3},
-  {4, 8, 2, 3, 3, 1, 2, 2},
+  {3, 32, 1, 1, 5, 1, 3, 4}, /* LSA peer 12; the other orders give 0, 2, 4, 8 and 18 */
+  {4, 8, 2, 3, 3, 1, 2, 2},  /* LSA peer 6; the other orders give 2, 3, 4, 4 and 7 */
 };
 
 constexpr uintptr_t kResBufBase = 0x100000000ull;
@@ -901,6 +912,71 @@ TEST_F(IRDeviceTest, C1b_GinBarrierSessionRuntime) {
                   "+ GIN network resources (not set up here)";
 }
 
+/* A stand-in ncclDevComm with one GIN proxy connection. Constructing ncclGin_C reads only the devcomm's
+ * connection fields, and a GIN barrier session's constructor adds only the backend's barrier options, which the
+ * proxy backend returns without touching memory. So the _P session inits can run with no network. */
+__device__ void ginStandInComm(ncclDevComm* comm, int nRanks, int rank, int lsaSize, int lsaRank) {
+  comm->nRanks = nRanks;
+  comm->rank = rank;
+  comm->lsaSize = lsaSize;
+  comm->lsaRank = lsaRank;
+  comm->ginConnectionCount = 1;
+  comm->ginConnectionStride = 1;
+  comm->ginNetDeviceTypes[0] = NCCL_NET_DEVICE_GIN_PROXY;
+}
+
+/* The proxy backend's barrier signal slots per barrier instance. */
+constexpr int ginProxyBarrierSlots(int nRanks) { return ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, nRanks); }
+
+/* [C1c] ncclGinBarrierSessionInit_P takes the team as {nRanks, rank, stride} and the handle as {signal0, unused}.
+ * The team's three fields differ, so a swap shows in the session's team, and the session's first signal,
+ * signal0 + index * slots, shows the handle and index arrived. */
+constexpr int kGinTeamNRanks = 5, kGinTeamRank = 2, kGinTeamStride = 3;
+constexpr unsigned int kGinSignal0 = 40, kGinUnused = 9, kGinIndex = 1;
+
+__global__ void k_gin_barrier_session_init_p(int* out) {
+  ncclDevComm comm{};
+  ginStandInComm(&comm, 8, 2, 1, 0);
+  alignas(ncclGin_C) unsigned char netStorage[sizeof(ncclGin_C)];
+  ncclGin_C* net = reinterpret_cast<ncclGin_C*>(netStorage);
+  ncclGin_C_init_P(net, ncclGin_BackendMaskAll(), &comm, /*contextIndex=*/0);
+  ncclCoopAny coop;
+  ncclCoopAnyInitThread(&coop);
+  alignas(ncclGinBarrierSession_C) unsigned char storage[sizeof(ncclGinBarrierSession_C)];
+  ncclGinBarrierSession_C* session = reinterpret_cast<ncclGinBarrierSession_C*>(storage);
+  ncclGinBarrierSessionInit_P(session, &coop, net, kGinTeamNRanks, kGinTeamRank, kGinTeamStride, kGinSignal0,
+                              kGinUnused, kGinIndex);
+  out[0] = session->bar.team.nRanks;
+  out[1] = session->bar.team.rank;
+  out[2] = session->bar.team.stride;
+  out[3] = (int)session->bar.handle.signal0;
+  out[4] = (int)session->bar.handle.unused;
+  out[5] = session->bar.index;
+  out[6] = (int)session->bar.signal;
+  ncclGinBarrierSessionDestroy(session);
+}
+
+TEST_F(IRDeviceTest, C1c_GinBarrierSessionInitPTeamOrder) {
+  constexpr int N = 7;
+  int* dOut = nullptr;
+  HIP_ASSERT(hipMalloc(&dOut, sizeof(int) * N));
+  HIP_ASSERT(hipMemset(dOut, 0xFF, sizeof(int) * N));
+  k_gin_barrier_session_init_p<<<1, 1>>>(dOut);
+  HIP_ASSERT(hipGetLastError());
+  HIP_ASSERT(hipDeviceSynchronize());
+  int got[N] = {};
+  HIP_ASSERT(hipMemcpy(got, dOut, sizeof got, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(dOut));
+
+  EXPECT_EQ(got[0], kGinTeamNRanks) << "team.nRanks";
+  EXPECT_EQ(got[1], kGinTeamRank) << "team.rank";
+  EXPECT_EQ(got[2], kGinTeamStride) << "team.stride";
+  EXPECT_EQ(got[3], (int)kGinSignal0) << "handle.signal0";
+  EXPECT_EQ(got[4], (int)kGinUnused) << "handle.unused";
+  EXPECT_EQ(got[5], (int)kGinIndex) << "index";
+  EXPECT_EQ(got[6], (int)(kGinSignal0 + kGinIndex * ginProxyBarrierSlots(kGinTeamNRanks))) << "signal";
+}
+
 /* =====================================================================
  * [C2] ncclBarrierSession (composite inner-LSA + outer-GIN) — structural
  *      + skip runtime
@@ -917,4 +993,85 @@ TEST_F(IRDeviceTest, C2b_BarrierSessionRuntime) {
    * C1b need at once: a live ncclDevComm plus GIN network resources. */
   GTEST_SKIP() << "ncclBarrierSession{Init,Sync} require a live ncclDevComm "
                   "+ GIN network resources (not set up here)";
+}
+
+/* [C2c] ncclBarrierSessionInit_P takes the inner and outer teams as {nRanks, rank, stride} and the outer handle as
+ * {signal0, unused}. The six team fields all differ, so a swap within a team or between the teams shows in the
+ * session. The inner LSA session reads its epoch through the inner handle, as in B7e, and Init_P builds no dense
+ * GIN barrier. */
+constexpr int kInnerNRanks = 4, kInnerRank = 1, kInnerStride = 2;
+constexpr int kOuterNRanks = 6, kOuterRank = 3, kOuterStride = 5;
+constexpr unsigned int kOuterSignal0 = 100, kOuterUnused = 7;
+
+__global__ void k_barrier_session_init_p(uint32_t* state, int* out) {
+  ncclDevComm comm{};
+  ginStandInComm(&comm, 24, 13, 4, 1);
+  comm.resourceWindow_inlined.lsaFlatBase = reinterpret_cast<char*>(state);
+  alignas(ncclGin_C) unsigned char netStorage[sizeof(ncclGin_C)];
+  ncclGin_C* net = reinterpret_cast<ncclGin_C*>(netStorage);
+  ncclGin_C_init_P(net, ncclGin_BackendMaskAll(), &comm, /*contextIndex=*/0);
+  ncclLsaBarrierHandle innerBar{};
+  innerBar.nBarriers = kLsaBarriers;
+  ncclCoopAny coop;
+  ncclCoopAnyInitThread(&coop);
+  alignas(ncclBarrierSession_C) unsigned char storage[sizeof(ncclBarrierSession_C)];
+  ncclBarrierSession_C* session = reinterpret_cast<ncclBarrierSession_C*>(storage);
+  ncclBarrierSessionInit_P(session, &coop, kInnerNRanks, kInnerRank, kInnerStride, kOuterNRanks, kOuterRank,
+                           kOuterStride, net, &innerBar, kOuterSignal0, kOuterUnused, kLsaIndex);
+  auto const& inner = session->bar.innerLsaBar;
+  auto const& outer = session->bar.outerRailGinBar;
+  out[0] = inner.thing.team.nRanks;
+  out[1] = inner.thing.team.rank;
+  out[2] = inner.thing.team.stride;
+  out[3] = outer.thing.team.nRanks;
+  out[4] = outer.thing.team.rank;
+  out[5] = outer.thing.team.stride;
+  out[6] = (int)outer.thing.handle.signal0;
+  out[7] = (int)outer.thing.handle.unused;
+  out[8] = (int)outer.thing.signal;
+  out[9] = inner.thing.index;
+  out[10] = outer.thing.index;
+  out[11] = (int)inner.thing.epoch;
+  out[12] = session->bar.gin.present;
+  out[13] = inner.present;
+  out[14] = outer.present;
+  out[15] = session->bar.outerDenseGinBar.present;
+  ncclBarrierSessionDestroy(session);
+}
+
+TEST_F(IRDeviceTest, C2c_BarrierSessionInitPTeamOrder) {
+  constexpr uint32_t kEpoch0 = 2000, kFill = 0xA5A5A5A5u;
+  constexpr int N = 16;
+  std::vector<uint32_t> state(kLsaStateWords, kFill);
+  state[kLsaEpochWord] = kEpoch0;
+  uint32_t* d = nullptr;
+  int* dOut = nullptr;
+  HIP_ASSERT(hipMalloc(&d, sizeof(uint32_t) * kLsaStateWords));
+  HIP_ASSERT(hipMalloc(&dOut, sizeof(int) * N));
+  HIP_ASSERT(hipMemcpy(d, state.data(), sizeof(uint32_t) * kLsaStateWords, hipMemcpyHostToDevice));
+  HIP_ASSERT(hipMemset(dOut, 0xFF, sizeof(int) * N));
+  k_barrier_session_init_p<<<1, 1>>>(d, dOut);
+  HIP_ASSERT(hipGetLastError());
+  HIP_ASSERT(hipDeviceSynchronize());
+  int got[N] = {};
+  HIP_ASSERT(hipMemcpy(got, dOut, sizeof got, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(d));
+  HIP_ASSERT(hipFree(dOut));
+
+  EXPECT_EQ(got[0], kInnerNRanks) << "inner team.nRanks";
+  EXPECT_EQ(got[1], kInnerRank) << "inner team.rank";
+  EXPECT_EQ(got[2], kInnerStride) << "inner team.stride";
+  EXPECT_EQ(got[3], kOuterNRanks) << "outer team.nRanks";
+  EXPECT_EQ(got[4], kOuterRank) << "outer team.rank";
+  EXPECT_EQ(got[5], kOuterStride) << "outer team.stride";
+  EXPECT_EQ(got[6], (int)kOuterSignal0) << "outer handle.signal0";
+  EXPECT_EQ(got[7], (int)kOuterUnused) << "outer handle.unused";
+  EXPECT_EQ(got[8], (int)(kOuterSignal0 + kLsaIndex * ginProxyBarrierSlots(kOuterNRanks))) << "outer signal";
+  EXPECT_EQ(got[9], (int)kLsaIndex) << "inner index";
+  EXPECT_EQ(got[10], (int)kLsaIndex) << "outer index";
+  EXPECT_EQ(got[11], (int)kEpoch0) << "inner epoch read from state[nBarriers + index]";
+  EXPECT_EQ(got[12], 1) << "gin present";
+  EXPECT_EQ(got[13], 1) << "inner LSA barrier present";
+  EXPECT_EQ(got[14], 1) << "outer rail GIN barrier present";
+  EXPECT_EQ(got[15], 0) << "outer dense GIN barrier present: Init_P builds none";
 }
