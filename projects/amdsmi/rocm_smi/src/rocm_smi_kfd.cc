@@ -1139,13 +1139,19 @@ int ReadKFDGpuId(uint32_t kfd_node_id, uint64_t* gpu_id) {
     return ret;
   }
 
+  errno = 0;
   std::stringstream ss;
   ss << fs.rdbuf();
+  const int read_err = errno;
   fs.close();
 
   gpu_id_str = ss.str();
 
   gpu_id_str.erase(std::remove(gpu_id_str.begin(), gpu_id_str.end(), '\n'), gpu_id_str.end());
+
+  if (gpu_id_str.empty() && (read_err == EPERM || read_err == EACCES)) {
+    return read_err;
+  }
 
   if (!is_number(gpu_id_str)) {
     return ENXIO;

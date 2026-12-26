@@ -12,6 +12,10 @@
 
 #include <gtest/gtest.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,6 +23,7 @@
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi_cpu_link.h"
 #include "rocm_smi/rocm_smi_io_link.h"
+#include "rocm_smi/rocm_smi_kfd.h"
 #include "test_fixture_utils.h"
 
 namespace {
@@ -102,6 +107,48 @@ TEST(SystemUnit, DiscoverGpuCpuLinksSkipsNeighborWithUnreadableGpuId) {
   amd::smi::testing::ScopedOverride<std::string> kfd_root(amd::smi::test_hooks::KfdNodesPathRoot,
                                                           amd::smi::test_hooks::SetKfdNodesPathRoot,
                                                           tree.root());
+
+  std::vector<amd::smi::GpuCpuLink> links;
+  ASSERT_EQ(amd::smi::DiscoverGpuCpuLinks(1, &links), 0);
+
+  ASSERT_EQ(links.size(), 1u);
+  EXPECT_EQ(links[0].numa_node_id, 0u);
+  EXPECT_EQ(links[0].type, amd::smi::IOLINK_TYPE_PCIEXPRESS);
+}
+
+// GPU node 1 has a CPU neighbor (node 0) and a peer GPU (node 2) whose gpu_id
+// file denies access (EACCES/EPERM, as under cgroup/Slurm/k8s per-GPU
+// isolation). ReadKFDGpuId() must report the permission error rather than
+// conflating it with ENXIO, and DiscoverGpuCpuLinks() must skip that peer and
+// still return the CPU link cleanly.
+TEST(SystemUnit, DiscoverGpuCpuLinksSkipsPermissionDeniedPeerGpuId) {
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "Root bypasses chmod(0) permission checks";
+  }
+
+  FakeSysfsTree tree;
+  WriteCpuNode(tree, /*node_idx=*/0);
+  WriteGpuNode(tree, /*node_idx=*/1, /*card_idx=*/0, /*gpu_id=*/12345);
+  tree.WriteFile("2/gpu_id", "23456\n");
+  WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/0, /*node_to=*/0, amd::smi::IOLINK_TYPE_PCIEXPRESS,
+              /*weight=*/20);
+  WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/1, /*node_to=*/2, amd::smi::IOLINK_TYPE_XGMI,
+              /*weight=*/15);
+
+  const std::string peer_gpu_id_path = tree.root() + "/2/gpu_id";
+  ASSERT_EQ(::chmod(peer_gpu_id_path.c_str(), 0), 0);
+  struct RestorePermissions {
+    std::string path;
+    ~RestorePermissions() { ::chmod(path.c_str(), 0644); }
+  } restore{peer_gpu_id_path};
+
+  amd::smi::testing::ScopedOverride<std::string> kfd_root(amd::smi::test_hooks::KfdNodesPathRoot,
+                                                          amd::smi::test_hooks::SetKfdNodesPathRoot,
+                                                          tree.root());
+
+  uint64_t peer_gpu_id = 0;
+  const int read_ret = amd::smi::ReadKFDGpuId(2, &peer_gpu_id);
+  EXPECT_TRUE(read_ret == EACCES || read_ret == EPERM) << "unexpected errno: " << read_ret;
 
   std::vector<amd::smi::GpuCpuLink> links;
   ASSERT_EQ(amd::smi::DiscoverGpuCpuLinks(1, &links), 0);
