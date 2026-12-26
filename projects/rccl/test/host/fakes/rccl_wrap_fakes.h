@@ -36,6 +36,8 @@ extern std::function<ncclResult_t(struct ncclComm*, ncclFunc_t, size_t, int&)>
     g_rcclOverrideChannels;
 extern int g_rcclOverrideChannelsCalls;
 extern bool g_rcclIsArchSupportedForFunc;
+// devFuncId of the task rcclIsArchSupportedForFunc last saw; UINT32_MAX until it is called.
+extern uint32_t g_rcclIsArchSupportedForFuncDevFuncId;
 
 // RCCL_PARAM(DirectReduceScatterThreshold). Only referenced once a test hooks
 // ncclRegisterCollBuffers: the aborting stub makes the rest of the loop unreachable.

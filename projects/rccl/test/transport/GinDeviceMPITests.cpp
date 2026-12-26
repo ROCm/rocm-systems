@@ -3254,9 +3254,7 @@ __global__ void worldBarrierObservationKernel(
 }
 
 // Two ranks per node make the world team (4 ranks, stride 1) observably
-// different from the rail team: 2 ranks with stride 2 when each node is its
-// own LSA team, or 1 rank with stride 4 when MNNVL makes the two nodes one LSA
-// team (an MI450 fabric pod).
+// different from the rail team, whose size follows the LSA team (MNNVL can span nodes).
 TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   constexpr int kNodes = 2;
   constexpr int kRanksPerNode = 2;
@@ -3284,8 +3282,10 @@ TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   ncclTeam_t rail = ncclTeamRail(comm);
   ncclTeam_t lsa = ncclTeamLsa(comm);
   ASSERT_EQ(kWorldRanks, world.nRanks);
-  ASSERT_TRUE(lsa.nRanks == kRanksPerNode || lsa.nRanks == kWorldRanks) << "lsa.nRanks=" << lsa.nRanks;
-  ASSERT_EQ(kWorldRanks / lsa.nRanks, rail.nRanks);
+  // With MNNVL the LSA team is the clique (both nodes in an MI450 fabric pod); otherwise one node.
+  const int lsaRanks = comm->MNNVL ? comm->clique.size : kRanksPerNode;
+  ASSERT_EQ(lsaRanks, lsa.nRanks);
+  ASSERT_EQ(kWorldRanks / lsaRanks, rail.nRanks);
   ASSERT_NE(world.stride, rail.stride);
 
   ncclDevCommRequirements reqs = defaultGinReqs();
@@ -3674,9 +3674,8 @@ TEST_F(GinMPIDeviceTests, WindowRegister_AfterDevCommCreate) {
 // outer rail-GIN barrier (ncclTeamTagWorld ctor). Mirrors Barrier_TwoRanks'
 // "completion == success" philosophy -- a broken inner LSA epoch or outer
 // per-peer signal count deadlocks at iter 1 -- but routes through both
-// substrates. On single node the outer rail arm degenerates; multi-node it
-// crosses rails, unless MNNVL folds the nodes into one LSA team (a fabric pod),
-// where it degenerates again and the inner LSA barrier spans the hosts.
+// substrates. On single node, or when MNNVL makes all nodes one LSA team, the
+// outer rail arm degenerates; otherwise it crosses rails.
 __global__ void barrierSessionHybridKernel(int iters, struct ncclDevComm devComm) {
   ncclGin gin{devComm, /*ginContext=*/0};
   ncclBarrierSession<ncclCoopCta> bar{
@@ -3732,8 +3731,7 @@ TEST_F(GinMPIDeviceTests, BarrierSession_Hybrid) {
 
   ASSERT_MPI_EQ(1, devComm.hybridLsaBarrier.nBarriers);
   ASSERT_MPI_EQ(0, devComm.lsaBarrier.nBarriers);
-  // barrierCount sizes both outer GIN arms: ncclGinBarrierSlots() cells (one per source rank, at least 2) for
-  // the rail team and for the world team. The rail team has 1 rank when MNNVL makes all nodes one LSA team.
+  // barrierCount sizes both outer GIN arms: ncclGinBarrierSlots() cells for the rail team and the world team.
   ASSERT_MPI_EQ(ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, ncclTeamRail(comm).nRanks) +
                     ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, ncclTeamWorld(comm).nRanks),
                 devComm.ginSignalCount);
