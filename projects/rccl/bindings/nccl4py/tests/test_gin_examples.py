@@ -4,7 +4,7 @@
 # See LICENSE.txt for more license information
 
 """GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
-launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
+launchers, the armed puts in 02 and 06, and 05's pair checks, each in a subprocess since the GIN backend environment is read
 at init; and the harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
 
 from __future__ import annotations
@@ -278,6 +278,44 @@ def test_pingpong_armed(tmp_path):
             assert f"[rank {rank}] UNAVAILABLE" in armed, log
         assert "no armed channel" in armed, log
         assert "sdma lat (us)" in r.stdout and "armed lat (us)" not in r.stdout, log
+
+
+ARMED_EXCHANGE = os.path.join(EXAMPLES_DIR, "06_gin_armed_exchange.py")
+
+
+def test_armed_exchange(tmp_path):
+    """06 on up to 4 GPUs: gin.put, armed send per channel, SendMany and a group, each with its
+    data and signal checks. Off gfx1250 put runs and the three armed methods report themselves
+    unavailable on every rank, with RCCL's refusal."""
+    try:
+        mask = rccl_fly.bitcode_gin_backend_mask()
+    except rccl_fly.RcclBitcodeError as exc:
+        pytest.skip(str(exc))
+    if not mask & (1 << int(GIN_TYPES["sdma"])):
+        pytest.skip("bitcode has no sdma GIN backend")
+    nranks = min(4, torch.cuda.device_count())
+    out = tmp_path / "exchange.json"
+    cmd = [sys.executable, ARMED_EXCHANGE, "--nranks", str(nranks), "--sizes", "8,4096,1048576",
+           "--warmup", "10", "--iters", "200", "--timeout", str(EXAMPLE_TIMEOUT_S),
+           "--out", str(out)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
+    log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert r.returncode == 0, log
+    results = json.loads(out.read_text())["results"]
+    if torch.cuda.get_device_properties(0).gcnArchName.split(":")[0].startswith("gfx1250"):
+        assert "UNAVAILABLE" not in r.stdout, log
+        assert sorted(results) == ["group", "many", "put", "send"], log
+        for rows in (res["rows"] for res in results.values()):
+            assert [row["bytes"] for row in rows] == [8, 4096, 1048576], log
+    else:
+        assert list(results) == ["put"], log
+        for method in ("send", "many", "group"):
+            part = r.stdout.split(f"== {method}", 1)[-1].split("\n== ", 1)[0]
+            for rank in range(nranks):
+                assert f"[rank {rank}] UNAVAILABLE" in part, log
+            refusal = "no armed group" if method == "group" else "no armed channel"
+            assert refusal in part, log
 
 
 VPOD_PAIR = os.path.join(EXAMPLES_DIR, "05_gin_vpod_pair.py")

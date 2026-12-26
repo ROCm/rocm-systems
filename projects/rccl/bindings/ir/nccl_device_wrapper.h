@@ -509,13 +509,26 @@ NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank
  * returns its sequence number; Send releases the next posted put and returns
  * its sequence number; Done is nonzero once put `seq` has completed. Off
  * gfx1250, or in a bitcode built without the Anvil SDMA backend, Post and Send
- * return 0 and Done returns 0. */
+ * return 0 and Done returns 0.
+ *
+ * SendMany sends the next posted put on each of `n` channels, read from the
+ * device array `channels`, with one fence; unless `seqs` is null it stores the
+ * sequence number sent on each (or 0) in `seqs[i]`, and it returns the number
+ * sent. `group` is the ncclGinAnvilArmedGroup_t that
+ * ncclGinAnvilArmedGroupCreate returned: GroupChannel returns member `i`, or
+ * null, to post on as any channel; GroupSend sends the next round, one put on
+ * every member, with one store, and returns the round or 0. Off gfx1250, or
+ * without the Anvil SDMA backend, SendMany and GroupSend send nothing and
+ * return 0. */
 NCCL_IR_EXPORT unsigned long long ncclGinArmedPost_P(ncclGin_C* net, void* channel, ncclWindow_t dstWin,
                                                     unsigned long long dstOffset, ncclWindow_t srcWin,
                                                     unsigned long long srcOffset, unsigned long long bytes,
                                                     unsigned int signalId);
 NCCL_IR_EXPORT unsigned long long ncclGinArmedSend_P(void* channel);
 NCCL_IR_EXPORT int ncclGinArmedDone_P(void* channel, unsigned long long seq);
+NCCL_IR_EXPORT int ncclGinArmedSendMany_P(void* const* channels, int n, unsigned long long* seqs);
+NCCL_IR_EXPORT void* ncclGinArmedGroupChannel_P(void* group, int i);
+NCCL_IR_EXPORT unsigned long long ncclGinArmedGroupSend_P(void* group);
 
 /* ReduceCopy APIs */
 #if defined(__HIPCC__)

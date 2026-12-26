@@ -280,6 +280,9 @@ RCCL_IR_NAMED_API += ncclGinFlush_P
 RCCL_IR_NAMED_API += ncclGinArmedPost_P
 RCCL_IR_NAMED_API += ncclGinArmedSend_P
 RCCL_IR_NAMED_API += ncclGinArmedDone_P
+RCCL_IR_NAMED_API += ncclGinArmedSendMany_P
+RCCL_IR_NAMED_API += ncclGinArmedGroupChannel_P
+RCCL_IR_NAMED_API += ncclGinArmedGroupSend_P
 # [C] GIN signals and counters
 RCCL_IR_NAMED_API += ncclGinReadSignal_P
 RCCL_IR_NAMED_API += ncclGinReadCounter_P

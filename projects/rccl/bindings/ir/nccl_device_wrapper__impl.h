@@ -669,6 +669,36 @@ NCCL_IR_EXPORT int ncclGinArmedDone_P(void* channel, unsigned long long seq) {
 #endif
 }
 
+NCCL_IR_EXPORT int ncclGinArmedSendMany_P(void* const* channels, int n, unsigned long long* seqs) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedSendMany((const ncclGinAnvilArmedChannel_t*)channels, n, (uint64_t*)seqs);
+#else
+  (void)channels;
+  if (seqs != nullptr) {
+    for (int i = 0; i < n; ++i) seqs[i] = 0;
+  }
+  return 0;
+#endif
+}
+
+NCCL_IR_EXPORT void* ncclGinArmedGroupChannel_P(void* group, int i) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedGroupChannel((ncclGinAnvilArmedGroup_t)group, i);
+#else
+  (void)group, (void)i;
+  return nullptr;
+#endif
+}
+
+NCCL_IR_EXPORT unsigned long long ncclGinArmedGroupSend_P(void* group) {
+#if NCCL_GIN_ANVIL_SDMA_ENABLE
+  return rcclGinArmedGroupSend((ncclGinAnvilArmedGroup_t)group);
+#else
+  (void)group;
+  return 0;
+#endif
+}
+
 /* Team accessors: a put needs the WORLD team, which the kernel cannot
    build without reading the devcomm. Return the three flattened fields. */
 NCCL_IR_EXPORT int ncclDevComm_WorldTeam_NRanks_P(ncclDevComm const* comm) {

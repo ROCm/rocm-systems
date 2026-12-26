@@ -323,6 +323,71 @@ def k_armed_stream(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: f
     ops.gin_flush(net, coop, fx.Int32(MO_ACQUIRE))
 
 
+# How k_exchange sends a round: gin.put to each peer, or armed puts sent one
+# channel at a time, with one gin_armed_send_many, or with one group send.
+EX_PUT, EX_SEND, EX_MANY, EX_GROUP = 0, 1, 2, 3
+
+
+@flyc.kernel
+def k_exchange(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.Int32,
+               coop_lo: fx.Int32, coop_hi: fx.Int32, win_lo: fx.Int32, win_hi: fx.Int32,
+               out_lo: fx.Int32, out_hi: fx.Int32, mode: fx.Int32, chans_lo: fx.Int32,
+               chans_hi: fx.Int32, group_lo: fx.Int32, group_hi: fx.Int32, slot_lo: fx.Int32,
+               slot_hi: fx.Int32, nbytes_lo: fx.Int32, nbytes_hi: fx.Int32, base_lo: fx.Int32,
+               base_hi: fx.Int32, last_lo: fx.Int32, last_hi: fx.Int32, warmup: fx.Int32,
+               iters: fx.Int32):
+    """Exchange rounds: in each, every rank puts ``nbytes`` to every other rank (into
+    sub-slot ``rank`` of the peer's dst slot, then SIG_DATA there) and waits for its
+    n - 1 puts. Rank 0 times ``iters`` rounds after ``warmup``.
+
+    The armed modes post every put of the launch first. ``chans[k - 1]`` is the
+    channel to rank ``(rank + k) % n``; in EX_GROUP the kernel fills it with the
+    group's members, which go to the peers in the same order. The launch ends
+    once each channel's last put (sequence ``last``) is complete."""
+    dc, net, coop = _setup(dc_lo, dc_hi, net_lo, net_hi, coop_lo, coop_hi)
+    win = ops.recombine(win_lo, win_hi)
+    out = ops.recombine(out_lo, out_hi)
+    chans = ops.recombine(chans_lo, chans_hi)
+    group = ops.recombine(group_lo, group_hi)
+    slot = fx.Uint64(ops.recombine(slot_lo, slot_hi))
+    nbytes = fx.Uint64(ops.recombine(nbytes_lo, nbytes_hi))
+    base = fx.Uint64(ops.recombine(base_lo, base_hi))
+    last = fx.Uint64(ops.recombine(last_lo, last_hi))
+    team = _world(dc)
+    n, r, _ = team
+    dst = slot + nbytes * _u64(r)
+    if mode == EX_GROUP:
+        for k in fx.range(fx.Int32(1), n):
+            _store_lsa_time(chans, k - 1, ops.gin_armed_group_channel(group, k - 1))
+    if mode != EX_PUT:
+        for i in fx.range(warmup + iters):
+            for k in fx.range(fx.Int32(1), n):
+                ops.gin_armed_post(net, _load_u64(chans, k - 1), win, dst, win, fx.Uint64(0),
+                                   nbytes, fx.Uint32(SIG_DATA))
+    for i in fx.range(warmup + iters):
+        if i == warmup:
+            _store_u64(out, 0, _clock())
+        if mode == EX_PUT:
+            for k in fx.range(fx.Int32(1), n):
+                _put(net, team, (r + k) % n, win, dst, 0, nbytes, SIG_DATA, coop)
+        if mode == EX_SEND:
+            for k in fx.range(fx.Int32(1), n):
+                ops.gin_armed_send(_load_u64(chans, k - 1))
+        if mode == EX_MANY:
+            ops.gin_armed_send_many(chans, n - 1, fx.Uint64(0))
+        if mode == EX_GROUP:
+            ops.gin_armed_group_send(group)
+        _wait(net, coop, SIG_DATA, base + _u64(n - 1) * (_u64(i) + 1))
+    _store_u64(out, 1, _clock())
+    if mode != EX_PUT:
+        for k in fx.range(fx.Int32(1), n):
+            ch = _load_u64(chans, k - 1)
+            done = ops.gin_armed_done(ch, last)
+            while done == 0:
+                done = ops.gin_armed_done(ch, last)
+    ops.gin_flush(net, coop, fx.Int32(MO_ACQUIRE))
+
+
 @flyc.kernel
 def k_allpairs(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.Int32,
                coop_lo: fx.Int32, coop_hi: fx.Int32, win_lo: fx.Int32, win_hi: fx.Int32,
@@ -608,6 +673,18 @@ def _launch_armed_stream(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32,
 
 
 @flyc.jit
+def _launch_exchange(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32, a4: fx.Int32,
+                     a5: fx.Int32, a6: fx.Int32, a7: fx.Int32, a8: fx.Int32, a9: fx.Int32,
+                     mode: fx.Int32, c0: fx.Int32, c1: fx.Int32, g0: fx.Int32, g1: fx.Int32,
+                     s0: fx.Int32, s1: fx.Int32, n0: fx.Int32, n1: fx.Int32, b0: fx.Int32,
+                     b1: fx.Int32, l0: fx.Int32, l1: fx.Int32, warmup: fx.Int32, iters: fx.Int32,
+                     stream: fx.Stream = fx.Stream(None)):
+    k_exchange(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, mode, c0, c1, g0, g1,
+               s0, s1, n0, n1, b0, b1, l0, l1, warmup, iters).launch(
+        grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
+
+
+@flyc.jit
 def _launch_allpairs(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32, a4: fx.Int32,
                      a5: fx.Int32, a6: fx.Int32, a7: fx.Int32, s0: fx.Int32, s1: fx.Int32,
                      c0: fx.Int32, c1: fx.Int32, b0: fx.Int32, b1: fx.Int32,
@@ -749,6 +826,10 @@ class GinRank:
         self.lsa_times = zeros(2 * LSA_MAX_BLOCKS, torch.int64, self.device)
         # Armed channels by peer, and how many puts each has posted so far.
         self.armed, self.armed_posted = {}, {}
+        # k_exchange: the armed group, its puts per member so far, and the
+        # device array of channel addresses, one per peer in exchange order.
+        self.armed_group, self.armed_group_posted = None, 0
+        self.armed_chans = zeros(max(1, nranks - 1), torch.int64, self.device)
         torch.cuda.synchronize()
         self.probe = self._probe(nbytes)
         self.tick_hz = None
@@ -924,8 +1005,57 @@ class GinRank:
         torch.cuda.synchronize()
         return self._elapsed(initiator)
 
+    def exchange_peers(self):
+        """The order k_exchange sends in: rank + 1, rank + 2, ... (mod nranks)."""
+        return [(self.rank + k) % self.nranks for k in range(1, self.nranks)]
+
+    def open_armed_group(self, peers):
+        """An armed group to ``peers`` (member i to peers[i]); GinUnavailable where RCCL
+        refuses one."""
+        try:
+            self.armed_group = rccl_fly.ArmedGroup(self.comm, peers, ARMED_DEPTH)
+        except _nccl_bindings.NCCLError as e:
+            raise GinUnavailable(f"rank {self.rank}: no armed group to ranks {peers} ({e}); armed "
+                                 "puts need a gfx1250 GPU and the GIN Anvil SDMA backend, and "
+                                 "one SDMA queue per member") from e
+        self.armed_group_posted = 0
+
+    def exchange(self, mode, nbytes, warmup, iters):
+        """``warmup + iters`` k_exchange rounds of ``nbytes`` per peer; ticks on rank 0.
+
+        EX_SEND and EX_MANY use the channels open_armed opened to every peer,
+        EX_GROUP the group from open_armed_group, EX_PUT neither."""
+        if self.nranks * nbytes > self.slot:
+            raise ValueError("exchange layout does not fit in the destination slot")
+        peers, rounds = self.exchange_peers(), warmup + iters
+        chans, group, last = 0, 0, 0
+        if mode != EX_PUT:
+            if rounds > ARMED_DEPTH:
+                raise ValueError(f"{rounds} armed puts per channel in one launch; "
+                                 f"at most {ARMED_DEPTH}")
+            chans = self.armed_chans.data_ptr()
+            if mode == EX_GROUP:
+                group = self.armed_group.ptr
+                self.armed_group_posted += rounds
+                last = self.armed_group_posted
+            else:
+                self.armed_chans.copy_(torch.tensor([self.armed[p].ptr for p in peers],
+                                                    dtype=torch.int64))
+                for p in peers:
+                    self.armed_posted[p] += rounds
+                last = self.armed_posted[peers[0]]
+        base = self.received[SIG_DATA]
+        _launch_exchange(*self._common(), fx.Int32(mode), *_halves(chans, group),
+                         *_halves(self.slot, nbytes, base, last),
+                         fx.Int32(warmup), fx.Int32(iters))
+        self.received[SIG_DATA] += len(peers) * rounds
+        torch.cuda.synchronize()
+        return self._elapsed(self.rank == 0)
+
     def close(self):
         torch.cuda.synchronize()
+        if self.armed_group is not None:
+            self.armed_group.close()
         for ch in self.armed.values():
             ch.close()
         self.dev_comm.close()

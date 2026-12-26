@@ -418,6 +418,9 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclGinArmedPost_P
     ncclGinArmedSend_P
     ncclGinArmedDone_P
+    ncclGinArmedSendMany_P
+    ncclGinArmedGroupChannel_P
+    ncclGinArmedGroupSend_P
 
     # [C] GIN signals and counters
     ncclGinReadSignal_P

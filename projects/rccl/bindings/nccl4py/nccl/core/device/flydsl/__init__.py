@@ -12,7 +12,8 @@ bypassing it.
 Binds peer pointers, cooperative groups, ``ncclDevComm`` accessors, resource
 buffers, the LSA, GIN and hybrid barrier sessions, and GIN put, put_value,
 signal, wait, flush and counters; and, experimentally, armed puts on gfx1250
-(``gin_armed_*``, with channels from :class:`ArmedChannel`).  Where the C API takes ``ncclCoopAny``,
+(``gin_armed_*``, with channels from :class:`ArmedChannel` and groups from
+:class:`ArmedGroup`).  Where the C API takes ``ncclCoopAny``,
 a team or a handle by value, the binding goes through the pointer-taking
 shims in ``bindings/ir``.  The ReduceCopy family is not bound; see
 ``_ops.py``.
@@ -52,7 +53,7 @@ except ImportError as e:
     ) from e
 
 from . import _bitcode, _ops, ops
-from ._armed import ArmedChannel
+from ._armed import ArmedChannel, ArmedGroup
 from ._bitcode import (
     RcclBitcodeError,
     bitcode_gin_backend_mask,
@@ -68,6 +69,7 @@ from .ops import as_global_ptr, bitcode_path, recombine, split_pointer
 __all__ = [
     "ops",
     "ArmedChannel",
+    "ArmedGroup",
     "RcclBitcodeError",
     "find_bitcode",
     "check_abi",

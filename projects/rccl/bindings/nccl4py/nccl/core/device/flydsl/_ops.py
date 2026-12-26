@@ -422,6 +422,9 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     #                                i64 %5, i64 %6, i32 %7)
     # define i64 @ncclGinArmedSend_P(ptr %0)
     # define range(i32 0, 2) i32 @ncclGinArmedDone_P(ptr %0, i64 %1)
+    # define i32 @ncclGinArmedSendMany_P(ptr %0, i32 %1, ptr %2)
+    # define ptr @ncclGinArmedGroupChannel_P(ptr %0, i32 %1)
+    # define i64 @ncclGinArmedGroupSend_P(ptr %0)
     #
     # The channel is the device address ArmedChannel (``_armed``) gets from
     # ncclGinAnvilArmedChannelCreate.  Post takes no coop and no team: one
@@ -429,6 +432,15 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     # return the put's sequence number, 0 when nothing was posted or sent
     # (off gfx1250, a full channel, bad arguments); Done returns 1 once put
     # `seq` has completed.  See gin_anvil_sdma_armed.h for the rules.
+    #
+    # SendMany sends the next posted put on each of n channels whose
+    # addresses the caller wrote to a device array (one fence for all of
+    # them, much cheaper than a send on each); seqs is 0 or a device array
+    # that gets each sequence number sent.  A group (ArmedGroup) is a set of
+    # channels sharing one trigger: post on its members (group_channel) as
+    # on any channel, then group_send sends the next round, one put on every
+    # member, with a single store, and returns the round, or 0 until every
+    # member has posted it.
     "gin_armed_post": {
         "symbol": "ncclGinArmedPost_P",
         "args": ["uint64",                       # ncclGin_C* net
@@ -448,6 +460,23 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "symbol": "ncclGinArmedDone_P",
         "args": ["uint64", "uint64"],            # channel, seq
         "ret": "int32",                          # 1 once put seq has completed
+    },
+    "gin_armed_send_many": {
+        "symbol": "ncclGinArmedSendMany_P",
+        "args": ["uint64",                       # device array of n channels
+                 "int32",                        # n
+                 "uint64"],                      # seqs: device array of n uint64, or 0
+        "ret": "int32",                          # puts sent
+    },
+    "gin_armed_group_channel": {
+        "symbol": "ncclGinArmedGroupChannel_P",
+        "args": ["uint64", "int32"],             # group, member i (goes to peers[i])
+        "ret": "uint64",                         # the member's channel, or 0
+    },
+    "gin_armed_group_send": {
+        "symbol": "ncclGinArmedGroupSend_P",
+        "args": ["uint64"],                      # group
+        "ret": "uint64",                         # round sent, or 0
     },
     "world_nranks": {
         "symbol": "ncclDevComm_WorldTeam_NRanks_P",
