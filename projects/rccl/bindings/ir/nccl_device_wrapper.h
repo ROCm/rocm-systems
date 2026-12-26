@@ -163,6 +163,7 @@ and internalizes the entire public API. Add -D__clang_llvm_bitcode_lib__ to the 
      * linking librccl_device.bc into the device-side image. */
     #define NCCL_IR_EXPORT extern "C" __device__
   #endif
+
 #endif
 
 /* [RCCL] NCCL_IR_EXTERN_C used to come from nccl_device/utility.h; upstream
@@ -184,23 +185,29 @@ and internalizes the entire public API. Add -D__clang_llvm_bitcode_lib__ to the 
  *     (src/include/nccl_device/impl/core__funcs.h)
  * ======================================================================*/
 
-/* Session struct size getters
+/* Session struct size and alignment getters
  *
  * Used by the Python device API to allocate session storage with the correct
- * size via llvm.alloca, without duplicating the C++ struct layout in Python.
+ * size and alignment via llvm.alloca, without duplicating the C++ struct
+ * layout in Python. The Init shims placement-new the session into that
+ * storage; under-aligned storage faults on the session's 8-byte members.
  */
 NCCL_IR_EXPORT size_t ncclLsaBarrierSession_C_size();
 NCCL_IR_EXPORT size_t ncclGinBarrierSession_C_size();
 NCCL_IR_EXPORT size_t ncclBarrierSession_C_size();
+NCCL_IR_EXPORT size_t ncclLsaBarrierSession_C_alignof();
+NCCL_IR_EXPORT size_t ncclGinBarrierSession_C_alignof();
+NCCL_IR_EXPORT size_t ncclBarrierSession_C_alignof();
 
 /* ncclDevComm field accessors
  *
  * ncclDevComm is a public C struct, the following accessors are deprecated and will be removed.
  */
-NCCL_IR_EXTERN_C __device__ int                  ncclDevComm_Rank(ncclDevComm const* comm);
-NCCL_IR_EXTERN_C __device__ int                  ncclDevComm_NRanks(ncclDevComm const* comm);
-NCCL_IR_EXTERN_C __device__ int                  ncclDevComm_LsaRank(ncclDevComm const* comm);
-NCCL_IR_EXTERN_C __device__ int                  ncclDevComm_LsaSize(ncclDevComm const* comm);
+NCCL_IR_EXPORT int                               ncclDevComm_Rank(ncclDevComm const* comm);
+NCCL_IR_EXPORT int                               ncclDevComm_NRanks(ncclDevComm const* comm);
+NCCL_IR_EXPORT int                               ncclDevComm_LsaRank(ncclDevComm const* comm);
+NCCL_IR_EXPORT int                               ncclDevComm_LsaSize(ncclDevComm const* comm);
+NCCL_IR_EXPORT unsigned long long                ncclDevComm_sizeof();
 NCCL_IR_EXTERN_C __device__ ncclLsaBarrierHandle ncclDevComm_LsaBarrier(ncclDevComm const* comm);
 NCCL_IR_EXTERN_C __device__ ncclGinBarrierHandle ncclDevComm_RailGinBarrier(ncclDevComm const* comm);
 NCCL_IR_EXTERN_C __device__ ncclLsaBarrierHandle ncclDevComm_HybridLsaBarrier(ncclDevComm const* comm);
@@ -228,6 +235,26 @@ NCCL_IR_EXPORT void* ncclGetPeerPointerTeam(
 struct ncclLsaBarrierSession_C {
   ncclLsaBarrierSession<ncclCoopAny> bar;
 };
+
+/* ---- pointer-taking shims (_P) ----
+ *
+ * The by-value ncclCoopAny parameter on the barrier family cannot cross a
+ * scalar FFI. These take it by pointer instead; semantics are identical.
+ * Mirrors upstream NVIDIA/nccl 4682d4f2, which makes the same change by
+ * introducing ncclIrCoop const*.
+ */
+NCCL_IR_EXPORT void ncclLsaBarrierSessionInitH_P(ncclLsaBarrierSession_C* session,
+                                                 const ncclCoopAny* coop,
+                                                 const ncclDevComm* comm,
+                                                 int teamNRanks, int teamRank, int teamStride,
+                                                 const ncclLsaBarrierHandle* handle,
+                                                 uint32_t index);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionArrive_P(ncclLsaBarrierSession_C* session,
+                                                  const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionWait_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionSync_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop, int order);
 
 /* Coop initialization and utility */
 NCCL_IR_EXPORT void ncclCoopAnyInitThread(ncclCoopAny* coop);
@@ -358,6 +385,110 @@ NCCL_IR_EXPORT void ncclBarrierSessionSync(
 // passed to Init, while the ncclDevComm the ncclGin_C was built from is alive. Does not free storage.
 NCCL_IR_EXPORT
 void ncclBarrierSessionDestroy(ncclBarrierSession_C* session);
+
+/* Pointer-taking shims (_P) for the GIN and composite sessions: ncclTeam is
+ * flattened to {nRanks, rank, stride} and ncclGinBarrierHandle to
+ * {signal0, unused}; `order` is a libcu++ memory_order value. */
+NCCL_IR_EXPORT void ncclGinBarrierSessionInit_P(ncclGinBarrierSession_C* session,
+                                                ncclCoopAny const* coop,
+                                                ncclGin_C const* net,
+                                                int teamNRanks, int teamRank, int teamStride,
+                                                unsigned int handleSignal0, unsigned int handleUnused,
+                                                unsigned int index);
+NCCL_IR_EXPORT void ncclGinBarrierSessionSync_P(ncclGinBarrierSession_C* session,
+                                                ncclCoopAny const* coop, int order, unsigned int fence);
+/* Init_P builds the inner LSA and outer GIN barriers on the teams given, and
+ * no dense GIN barrier. A sync with the Put fence therefore synchronizes the
+ * GIN peers only when the devcomm's ginContextStride equals the rail team's
+ * stride (lsaSize): a RAIL connection, a CUSTOM_STRIDE of lsaSize, or one GPU
+ * per node. With more than one GPU per node, a FULL connection's sync runs no
+ * barrier at all, and a CUSTOM_STRIDE below lsaSize runs only the LSA barrier,
+ * so ranks on other nodes are not synchronized. Use InitWorld_P for a world
+ * barrier. */
+NCCL_IR_EXPORT void ncclBarrierSessionInit_P(ncclBarrierSession_C* session,
+                                             ncclCoopAny const* coop,
+                                             int innerNRanks, int innerRank, int innerStride,
+                                             int outerNRanks, int outerRank, int outerStride,
+                                             ncclGin_C const* net,
+                                             ncclLsaBarrierHandle const* innerBar,
+                                             unsigned int outerSignal0, unsigned int outerUnused,
+                                             unsigned int index);
+/* The world hybrid barrier (ncclTeamTagWorld): the LSA, rail and dense GIN
+ * barriers, so a sync with the Put fence synchronizes every rank on a FULL,
+ * RAIL or CUSTOM_STRIDE connection. The devcomm needs barrierCount > index. */
+NCCL_IR_EXPORT void ncclBarrierSessionInitWorld_P(ncclBarrierSession_C* session,
+                                                  ncclCoopAny const* coop,
+                                                  ncclGin_C const* net,
+                                                  unsigned int index);
+NCCL_IR_EXPORT void ncclBarrierSessionSync_P(ncclBarrierSession_C* session,
+                                             ncclCoopAny const* coop, int order, unsigned int fence);
+
+/* Barrier handles, the world team and the LSA multimem base, read from the
+ * devcomm and written through out-pointers or returned as scalars. */
+NCCL_IR_EXPORT void ncclDevComm_LsaBarrier_P(ncclDevComm const* comm, ncclLsaBarrierHandle* out);
+NCCL_IR_EXPORT void ncclDevComm_HybridLsaBarrier_P(ncclDevComm const* comm, ncclLsaBarrierHandle* out);
+NCCL_IR_EXPORT size_t ncclLsaBarrierHandle_sizeof();
+NCCL_IR_EXPORT void ncclDevComm_WorldGinBarrier_P(ncclDevComm const* comm, unsigned int* outSignal0,
+                                                  unsigned int* outUnused);
+NCCL_IR_EXPORT void ncclDevComm_RailGinBarrier_P(ncclDevComm const* comm, unsigned int* outSignal0,
+                                                 unsigned int* outUnused);
+NCCL_IR_EXPORT void ncclDevComm_HybridRailGinBarrier_P(ncclDevComm const* comm, unsigned int* outSignal0,
+                                                       unsigned int* outUnused);
+NCCL_IR_EXPORT int ncclDevComm_WorldTeam_NRanks_P(ncclDevComm const* comm);
+NCCL_IR_EXPORT int ncclDevComm_WorldTeam_Rank_P(ncclDevComm const* comm);
+NCCL_IR_EXPORT int ncclDevComm_WorldTeam_Stride_P(ncclDevComm const* comm);
+NCCL_IR_EXPORT void ncclDevComm_LsaMultimem_P(ncclDevComm const* comm, unsigned long long* outMcBasePtr);
+
+/* Resource-buffer pointers: the devcomm by pointer, ncclTeam flattened to
+ * {nRanks, rank, stride}. */
+NCCL_IR_EXPORT void* ncclGetResourceBufferLocalPointer_X(ncclDevComm const* comm, unsigned int handle);
+NCCL_IR_EXPORT void* ncclGetResourceBufferLsaPointer_X(ncclDevComm const* comm, unsigned int handle, int peer);
+NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(ncclDevComm const* comm, unsigned int handle, int teamNRanks,
+                                                        int teamRank, int teamStride, int peer);
+
+/* GIN context: the caller allocates ncclGin_C_sizeof() bytes aligned to
+ * ncclGin_C_alignof(), and an init shim constructs the context in them. */
+NCCL_IR_EXPORT unsigned long long ncclGin_C_sizeof();
+NCCL_IR_EXPORT unsigned long long ncclGin_C_alignof();
+NCCL_IR_EXPORT void ncclGin_C_init_P(ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,
+                                     int contextIndex);
+NCCL_IR_EXPORT void ncclGin_C_initRSM_P(ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,
+                                        int contextIndex, int resourceSharingMode);
+NCCL_IR_EXPORT unsigned int ncclGin_BackendMaskAll();
+NCCL_IR_EXPORT unsigned int ncclGin_C_connectionId_P(ncclGin_C const* net);
+NCCL_IR_EXPORT unsigned int ncclGin_C_contextId_P(ncclGin_C const* net);
+NCCL_IR_EXPORT unsigned long long ncclGin_C_ginHandle_P(ncclGin_C const* net);
+NCCL_IR_EXPORT unsigned long long ncclGin_C_signalShadows_P(ncclGin_C const* net);
+
+/* GIN signals, counters and flush. `ord` is a libcu++ memory_order value. */
+NCCL_IR_EXPORT unsigned long long ncclGinReadSignal_P(ncclGin_C* net, unsigned int signal, int bits, int ord);
+NCCL_IR_EXPORT unsigned long long ncclGinReadCounter_P(ncclGin_C* net, unsigned int counter, int bits, int ord);
+NCCL_IR_EXPORT void ncclGinResetSignal_P(ncclGin_C* net, unsigned int signal);
+NCCL_IR_EXPORT void ncclGinResetCounter_P(ncclGin_C* net, unsigned int counter);
+NCCL_IR_EXPORT void ncclGinFlush_P(ncclGin_C* net, ncclCoopAny const* coop, int ord);
+NCCL_IR_EXPORT void ncclGinWaitSignal_P(ncclGin_C* net, ncclCoopAny const* coop, unsigned int signal,
+                                        unsigned long long least, int bits, int ord);
+NCCL_IR_EXPORT void ncclGinWaitCounter_P(ncclGin_C* net, ncclCoopAny const* coop, unsigned int counter,
+                                         unsigned long long least, int bits, int ord);
+NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(ncclGin_C* net, unsigned int signal);
+
+/* GIN data movement. ncclTeam is flattened to {nRanks, rank, stride}. Signal
+ * ops: 0=inc, 1=add. Scopes: 0=thread, 1=block, 2=device, 3=system (HIP's
+ * numbering, not libcu++'s). Out-of-range values fall back to inc and system. */
+NCCL_IR_EXPORT void ncclGinPutValue_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
+                                      ncclWindow_t dstWin, unsigned long long dstOffset, unsigned long long value,
+                                      unsigned long long size, int isSignal, unsigned int signalId, int signalOp,
+                                      unsigned long long signalOpArg, ncclCoopAny const* coop, int givenRelease,
+                                      int requiredRelease);
+NCCL_IR_EXPORT void ncclGinPut_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
+                                 ncclWindow_t dstWin, unsigned long long dstOffset, ncclWindow_t srcWin,
+                                 unsigned long long srcOffset, unsigned long long bytes, int isSignal,
+                                 unsigned int signalId, int signalOp, unsigned long long signalOpArg, int isCounter,
+                                 unsigned int counterId, ncclCoopAny const* coop, int givenRelease,
+                                 int requiredRelease);
+NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
+                                    int isSignal, unsigned int signalId, int signalOp, unsigned long long signalOpArg,
+                                    ncclCoopAny const* coop, int givenRelease, int requiredRelease);
 
 /* ReduceCopy APIs */
 #if defined(__HIPCC__)

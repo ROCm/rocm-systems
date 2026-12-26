@@ -41,6 +41,17 @@ def _exported(ir):
     return set(re.findall(r"^define (?!internal |private )[^@\n]*@(\w+)\(", ir, re.M))
 
 
+def _makefile_public_api(ir_dir):
+    """RCCL_DEVICE_BC_PUBLIC_API as bindings/ir/Makefile expands it."""
+    proc = subprocess.run(
+        ["make", "-s", "-C", ir_dir, "-f", "Makefile", "NCCL_EMIT_LLVM_IR=1",
+         "--eval", "__print_api: ; @echo $(RCCL_DEVICE_BC_PUBLIC_API)", "__print_api"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    assert proc.returncode == 0 and proc.stdout.strip(), (
+        f"could not evaluate RCCL_DEVICE_BC_PUBLIC_API in bindings/ir/Makefile: {proc.stderr[-2000:]}")
+    return set(proc.stdout.strip().split(","))
+
+
 @pytest.mark.ir_device
 @pytest.mark.peer_pointer
 def test_get_peer_pointer_team(run_gtest, summarize_gtest):
@@ -55,10 +66,21 @@ def test_get_peer_pointer_team(run_gtest, summarize_gtest):
 @pytest.mark.gin_barrier
 @pytest.mark.composite_barrier
 def test_session_size_getters(run_gtest, summarize_gtest):
-    """[A2] ncclLsaBarrierSession_C_size and its GIN/composite peers return the
-    session struct sizes the consumer compiles against."""
+    """[A2] ncclLsaBarrierSession_C_size/_C_alignof and their GIN/composite
+    peers return the session struct sizes and alignments the consumer compiles
+    against."""
     proc, log = run_gtest("IRDeviceTest.A2_SessionSizeGetters", "ir_session_size.log")
     summarize_gtest(proc, log, "session size getters")
+
+
+@pytest.mark.ir_device
+@pytest.mark.peer_pointer
+def test_resource_buffer_peer_pointer_shim(run_gtest, summarize_gtest):
+    """[A3] ncclGetResourceBufferPeerPointer_X passes the flattened team to the
+    peer-pointer math in {nRanks, rank, stride} order."""
+    proc, log = run_gtest("IRDeviceTest.A3_ResourceBufferPeerPointerShim",
+                          "ir_resbuf_peer_pointer.log")
+    summarize_gtest(proc, log, "ncclGetResourceBufferPeerPointer_X")
 
 
 @pytest.mark.ir_device
@@ -85,7 +107,8 @@ def test_coop_sync(run_gtest, summarize_gtest):
 @pytest.mark.lsa_barrier
 def test_lsa_barrier_session(run_gtest, summarize_gtest):
     """[B7] ncclLsaBarrierSession structural check, Init/Sync/Destroy on a
-    one-rank stand-in communicator (+ multi-rank runtime cases skipped)."""
+    one-rank stand-in communicator, the InitH_P team order (+ multi-rank
+    runtime cases skipped)."""
     proc, log = run_gtest("IRDeviceTest.B7*", "ir_lsa_barrier.log")
     summarize_gtest(proc, log, "ncclLsaBarrierSession")
 
@@ -109,7 +132,8 @@ def test_bucket_c_symbols_linkable(run_gtest, summarize_gtest):
 @pytest.mark.ir_device
 @pytest.mark.gin_barrier
 def test_gin_barrier_session(run_gtest, summarize_gtest):
-    """[C1] ncclGinBarrierSession structural check (+ runtime case skipped)."""
+    """[C1] ncclGinBarrierSession structural check, the Init_P team and handle
+    order (+ runtime case skipped)."""
     proc, log = run_gtest("IRDeviceTest.C1*", "ir_gin_barrier.log")
     summarize_gtest(proc, log, "ncclGinBarrierSession")
 
@@ -117,7 +141,8 @@ def test_gin_barrier_session(run_gtest, summarize_gtest):
 @pytest.mark.ir_device
 @pytest.mark.composite_barrier
 def test_composite_barrier_session(run_gtest, summarize_gtest):
-    """[C2] composite ncclBarrierSession structural check (+ runtime skipped)."""
+    """[C2] composite ncclBarrierSession structural check, the Init_P inner and
+    outer team order (+ runtime skipped)."""
     proc, log = run_gtest("IRDeviceTest.C2*", "ir_composite_barrier.log")
     summarize_gtest(proc, log, "ncclBarrierSession")
 
@@ -131,7 +156,7 @@ def test_barrier_session_exports(ir_bitcode, paths):
 
     A thunk reaches consumers only through NCCL_IR_EXPORT: without it the
     bitcode build internalizes the definition, and the consumer-side
-    declaration has C++ linkage. The names, session size getters included,
+    declaration has C++ linkage. The names, session size and alignment getters included,
     are read from nccl_device_wrapper.h, so an entry point a sync adds is
     covered too, and every one nccl_device_wrapper__impl.h defines must be
     declared there. They are checked against the non-internal definitions
@@ -140,7 +165,7 @@ def test_barrier_session_exports(ir_bitcode, paths):
     bindings/ir/Makefile.
     """
     ir_dir = os.path.join(paths.RCCL_DIR, "bindings", "ir")
-    session_api = re.compile(r"\b(nccl\w*BarrierSession(?:Init|Arrive|Wait|Sync|Destroy|_C_size)\w*)\s*\(")
+    session_api = re.compile(r"\b(nccl\w*BarrierSession(?:Init|Arrive|Wait|Sync|Destroy|_C_size|_C_alignof)\w*)\s*\(")
 
     def session_names(source):
         with open(os.path.join(ir_dir, source)) as fh:
@@ -157,18 +182,16 @@ def test_barrier_session_exports(ir_bitcode, paths):
     exported = _exported(_disassemble(paths, ir_bitcode))
 
     with open(os.path.join(ir_dir, "CMakeLists.txt")) as fh:
-        public_api = re.search(r"^set\(RCCL_DEVICE_BC_PUBLIC_API\b(.*?)\)", fh.read(), re.M | re.S)
+        # Strip comments first: a comment may contain parentheses.
+        cmake_text = re.sub(r"#[^\n]*", "", fh.read())
+    public_api = re.search(r"^set\(RCCL_DEVICE_BC_PUBLIC_API\b(.*?)\)", cmake_text, re.M | re.S)
     assert public_api, "could not read set(RCCL_DEVICE_BC_PUBLIC_API ...) in bindings/ir/CMakeLists.txt"
-    listed = set(re.sub(r"#[^\n]*", "", public_api.group(1)).split())
+    listed = set(public_api.group(1).split())
 
     # NCCL_IR_EXPORT's `retain` keeps a thunk in the Makefile-built bitcode whether or not
     # its name is in RCCL_DEVICE_BC_PUBLIC_API, so the bitcode check cannot catch a name
-    # missing from the Makefile's list. Read the list itself.
-    with open(os.path.join(ir_dir, "Makefile")) as fh:
-        make_api = re.search(r"^RCCL_DEVICE_BC_PUBLIC_API\s*:=(.*)$",
-                             fh.read().replace("\\\n", " "), re.M)
-    assert make_api, "could not read RCCL_DEVICE_BC_PUBLIC_API := ... in bindings/ir/Makefile"
-    make_listed = set(re.findall(r"\bnccl\w*", make_api.group(1)))
+    # missing from the Makefile's list. Read the list itself, as make expands it.
+    make_listed = _makefile_public_api(ir_dir)
 
     problems = [f"{where}: missing {', '.join(sorted(declared - have))}"
                 for where, have in ((f"exported from {ir_bitcode}", exported),
@@ -305,6 +328,23 @@ def test_composite_barrier_session_functional_mpi(run_gin_mpi_gtest, summarize_g
         "ir_composite_barrier_mpi.log",
     )
     summarize_gtest(proc, log, "composite barrier functional (2-rank)")
+
+
+@pytest.mark.ir_device
+@pytest.mark.composite_barrier
+@pytest.mark.mpi
+def test_world_barrier_session_p_functional_mpi(run_gin_mpi_gtest, summarize_gtest):
+    """[C3 functional] ncclBarrierSessionInitWorld_P builds the dense GIN
+    barrier and ncclBarrierSessionSync_P syncs with the Put fence, over a live
+    comm. The sync must wait, and must raise the signals of the GIN barrier
+    the layout selects (dense with FULL GIN and more than one rank per node,
+    rail otherwise) and no other. Same skip semantics as the GIN case.
+    """
+    proc, log = run_gin_mpi_gtest(
+        "IRGinBarrierMPITest.C3_WorldBarrierSessionP_TwoRanks",
+        "ir_world_barrier_p_mpi.log",
+    )
+    summarize_gtest(proc, log, "world hybrid barrier _P functional (2-rank)")
 
 
 # Every device-API helper that does a system-scope 128-bit access. librccl_device.bc covers only

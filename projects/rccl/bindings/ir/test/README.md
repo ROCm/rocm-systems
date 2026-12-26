@@ -20,7 +20,8 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | GTest case | API / group |
 |------------|-------------|
 | `A_GetPeerPointerTeam` | `ncclGetPeerPointerTeam` — 20 pointer-arithmetic cases |
-| `A2_SessionSizeGetters` | `ncclLsaBarrierSession_C_size`, `ncclGinBarrierSession_C_size`, `ncclBarrierSession_C_size` match the session struct sizes |
+| `A2_SessionSizeGetters` | `ncclLsaBarrierSession_C_size`, `ncclGinBarrierSession_C_size`, `ncclBarrierSession_C_size` and their `_C_alignof` peers, and `ncclGin_C_sizeof`/`_alignof`, match the struct sizes and alignments |
+| `A3_ResourceBufferPeerPointerShim` | `ncclGetResourceBufferPeerPointer_X` — the flattened team reaches the peer-pointer math in `{nRanks, rank, stride}` order |
 | `B1_CoopInitThread` | `ncclCoopAnyInitThread` + `ncclCoopSize/ThreadRank/NumThreads` |
 | `B2_CoopInitWarp` | `ncclCoopAnyInitWarp` + accessors |
 | `B3a_…/B3b_…/B3c_…/B3d_CoopInitLanes_*` | `ncclCoopAnyInitLanes` — full/sparse/single-bit/lane-63 masks |
@@ -31,6 +32,9 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `B7b_LsaBarrierSessionRuntime` | multi-rank `ncclLsaBarrierSession{Init,Arrive,Wait,Sync}` — **SKIP** (require a live `ncclDevComm`) |
 | `B7c_LsaBarrierSessionDestroyPersistsEpoch` | `ncclLsaBarrierSession{Init,Sync,Destroy}` on a one-rank stand-in `ncclDevComm` — Destroy persists the epoch the next session starts from |
 | `B7d_LsaBarrierSessionDestroyMultiThreadCoop` | B7c with a warp coop and a CTA coop — every thread sees the persisted epoch when Destroy returns |
+| `B7e_LsaBarrierSessionInitHTeamOrder` | `ncclLsaBarrierSessionInitH_P` keeps a four-rank team's `{nRanks, rank, stride}` order and reads the epoch through the handle pointer |
+| `C1c_GinBarrierSessionInitPTeamOrder` | `ncclGinBarrierSessionInit_P` keeps the team's `{nRanks, rank, stride}` and the handle's `{signal0, unused}` order, on a stand-in `ncclDevComm` with one GIN proxy connection |
+| `C2c_BarrierSessionInitPTeamOrder` | `ncclBarrierSessionInit_P` keeps the inner and outer teams' order and builds no dense GIN barrier, on the same stand-in |
 
 ## Prerequisites
 
