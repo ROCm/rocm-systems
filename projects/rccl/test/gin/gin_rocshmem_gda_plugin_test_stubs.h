@@ -27,7 +27,8 @@ void SetProbeResult(int result);
 void SetBootstrapLayout(int nranks, int rank);
 void SetCreateQpsFail(bool fail);
 void SetRegMrFail(bool fail);
-// IbCastDevs[].atomicSupported seeded by IbCastInitDevices: 1 (default), 0 or -1 (not probed).
+// IbCastInitDevices seeds IbCastDevs[].atomicSupported = -1 (not probed); IbCastCapProbeDevices then
+// sets it to this: 1 (default), 0, or -1 (the probe could not run).
 void SetNicAtomicSupported(int supported);
 void SetPeersWantWriteOnly(bool want);
 
@@ -38,6 +39,7 @@ void** FakeGpuQps();
 const std::vector<RegMrCall>& GetRegMrCalls();
 int GetLiveMrCount();
 int GetDestroyQpsCalls();
+int GetCapProbeCalls();
 
 // hipMalloc / hipExtMallocWithFlags / hipFree are interposed and forwarded to the
 // HIP runtime. Pointer attribute queries cannot detect a free because the HIP

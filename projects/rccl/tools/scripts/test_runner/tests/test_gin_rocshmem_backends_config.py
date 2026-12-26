@@ -70,6 +70,11 @@ class GdaWriteOnlySuiteTest(unittest.TestCase):
             self.assertEqual(env.get("NCCL_GIN_TYPE"), "6", test["name"])
             self.assertEqual(env.get("RCCL_GIN_GDA_WRITE_ONLY"), "1", test["name"])
 
+    def test_runs_the_case_that_checks_the_mode(self):
+        # SignalReset_SnapshotsOffsetInsteadOfZeroing fails if RCCL_GIN_GDA_WRITE_ONLY=1 does not reach the device.
+        filters = [t["test_filter"] for t in self.suites[0]["tests"]]
+        self.assertIn("GinMPIDeviceTests.SignalReset_*", filters)
+
     def test_no_va_signal_case_runs(self):
         # A VA signal traps the kernel in write-only mode.
         for test in self.suites[0]["tests"]:

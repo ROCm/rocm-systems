@@ -301,8 +301,9 @@ TEST_F(GinRocshmemGdaPluginTest, CreateContext_PeerVoteLaysOutWriteOnlySlots) {
   EXPECT_EQ(Stubs::GetLiveHipAllocationCount(), hipAllocsBefore);
 }
 
-// Auto mode goes write-only only where the FETCH_ADD probe failed (0), not where it could not run (-1).
-// RCCL_GIN_GDA_WRITE_ONLY=0/1 overrides this rank's NIC either way.
+// Auto mode probes the NICs (they start unprobed, as in IB-CAST's init) and goes write-only only where
+// FETCH_ADD failed (0), not where the probe could not run (-1). RCCL_GIN_GDA_WRITE_ONLY=0/1 skips the
+// probe and overrides this rank's NIC either way.
 TEST_F(GinRocshmemGdaPluginTest, CreateContext_WriteOnlyFollowsProbeAndEnv) {
   struct Case {
     int atomicSupported;
@@ -314,7 +315,9 @@ TEST_F(GinRocshmemGdaPluginTest, CreateContext_WriteOnlyFollowsProbeAndEnv) {
     SCOPED_TRACE("atomicSupported=" + std::to_string(tc.atomicSupported) + " env=" + (tc.env ? tc.env : "unset"));
     ScopedEnv env("RCCL_GIN_GDA_WRITE_ONLY", tc.env);
     Stubs::SetNicAtomicSupported(tc.atomicSupported);
+    const int probesBefore = Stubs::GetCapProbeCalls();
     connect(2, 0);
+    EXPECT_EQ(Stubs::GetCapProbeCalls() - probesBefore, tc.env ? 0 : 1);
 
     ncclGinConfig_t cfg{};
     cfg.nSignals = 2;

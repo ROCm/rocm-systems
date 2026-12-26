@@ -7628,6 +7628,13 @@ constexpr uint64_t kResultSentinel  = ~uint64_t(0);
 
 bool ginTypeIsProxy() { return requestedGinType() == NCCL_NET_DEVICE_GIN_PROXY; }
 
+// On GDA, RCCL_GIN_GDA_WRITE_ONLY=0 or 1 (set on every rank) fixes the signal mode; -1 otherwise.
+int forcedGdaWriteOnly() {
+  const char* v = getenv("RCCL_GIN_GDA_WRITE_ONLY");
+  if (requestedGinType() != NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA || v == nullptr) return -1;
+  return strcmp(v, "0") == 0 ? 0 : strcmp(v, "1") == 0 ? 1 : -1;
+}
+
 // A kernel still running past the deadline cannot be cancelled, and returning
 // from the test would let the scope guards free memory and the devComm it is
 // still using, so a timeout aborts the whole job instead.
@@ -7889,6 +7896,9 @@ TEST_F(GinMPIDeviceTests, SignalReset_SnapshotsOffsetInsteadOfZeroing) {
     ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, uint64_t{0}, read);
     ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, uint64_t{0}, shadow);
     ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, raw, offset);
+    // The forced write-only CI pass relies on this: the env setting must reach the device context.
+    if (const int forced = forcedGdaWriteOnly(); forced >= 0)
+      ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, uint64_t(forced), h[4]);
     const uint64_t expectedRaw = (proxy || h[4] == 1) ? phase.cumulative : 0;
     ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, expectedRaw, raw);
   }

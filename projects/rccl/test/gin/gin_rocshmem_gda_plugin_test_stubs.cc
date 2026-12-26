@@ -31,6 +31,7 @@ struct State {
   bool regMrFail = false;
   int nicAtomicSupported = 1;
   bool peersWantWriteOnly = false;
+  int capProbeCalls = 0;
   std::vector<RegMrCall> regMrCalls;
   std::set<void*> liveMrs;
   int destroyQpsCalls = 0;
@@ -63,6 +64,7 @@ void** FakeGpuQps() { return reinterpret_cast<void**>(&g_gpuQpsToken); }
 const std::vector<RegMrCall>& GetRegMrCalls() { return g.regMrCalls; }
 int GetLiveMrCount() { return static_cast<int>(g.liveMrs.size()); }
 int GetDestroyQpsCalls() { return g.destroyQpsCalls; }
+int GetCapProbeCalls() { return g.capProbeCalls; }
 bool IsLiveHipAllocation(const void* ptr) { return g.liveHipAllocs.count(ptr) == 1; }
 int GetLiveHipAllocationCount() { return static_cast<int>(g.liveHipAllocs.size()); }
 
@@ -131,15 +133,22 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t, ncclProfilerCallback_t) {
   if (IbCastNDevs > MAX_IB_DEVS) IbCastNDevs = MAX_IB_DEVS;
   for (int i = 0; i < IbCastNDevs; i++) {
     snprintf(IbCastDevs[i].devName, MAXNAMESIZE, "nic%d", i);
-    IbCastDevs[i].atomicSupported = static_cast<int8_t>(Stubs::g.nicAtomicSupported);
+    IbCastDevs[i].atomicSupported = -1;  // not probed yet, as init.cc seeds it
   }
   return ncclSuccess;
 }
 
 ncclResult_t IbCastFinalizeDevices(void) { return ncclSuccess; }
 
-// capability.cc: the stub NICs come out of IbCastInitDevices already probed (SetNicAtomicSupported).
-ncclResult_t IbCastCapProbeDevices() { return ncclSuccess; }
+// capability.cc: probes each device not probed yet; the FETCH_ADD result comes from SetNicAtomicSupported.
+ncclResult_t IbCastCapProbeDevices() {
+  ++Stubs::g.capProbeCalls;
+  for (int i = 0; i < IbCastNDevs; i++) {
+    int8_t& atomic = IbCastDevs[i].atomicSupported;
+    if (atomic < 0) atomic = static_cast<int8_t>(Stubs::g.nicAtomicSupported);
+  }
+  return ncclSuccess;
+}
 
 ncclResult_t IbCastGetPhysProperties(int dev, ncclNetProperties_t* props) {
   if (dev < 0 || dev >= IbCastNDevs) return ncclInvalidUsage;
