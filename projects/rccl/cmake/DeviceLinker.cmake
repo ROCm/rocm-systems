@@ -851,6 +851,9 @@ if(ENABLE_ROCSHMEM_GIN)
   dl_add_fat_object(gin_anvil_conn_check_device
     ${HIPIFY_DIR}/src/gin/gin_anvil_conn_check_device.cc
     DEFINES ENABLE_ROCSHMEM_GIN)
+  dl_add_fat_object(gin_anvil_armed_device
+    ${HIPIFY_DIR}/src/gin/gin_anvil_armed_device.cc
+    DEFINES ENABLE_ROCSHMEM_GIN)
 endif()
 
 # ===========================================================================

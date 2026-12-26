@@ -52,6 +52,7 @@ enable GIN plugins.
 | `RCCL_GIN_TYPE_LIST` | (unset) | RCCL-only. Comma-separated backend types that may be active together, e.g. `6,7` (GDA and SDMA) or `6,2` (GDA and IB proxy). Ignored when `NCCL_GIN_TYPE` is set. See [Mixing backends](#mixing-backends). |
 | `NCCL_GIN_ANVIL_SDMA_THRESHOLD` | `128` | Minimum message size (bytes) to use SDMA; smaller messages fall back to the IB proxy |
 | `NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL` | `0` | Enable fused signal mode for SDMA (experimental) |
+| `RCCL_GIN_ARMED_MAX_QUEUES` | `12` | Most SDMA queues a process may hold on a GPU, the GIN backend's included, before it refuses another armed channel (see [Armed puts](#armed-puts-experimental-gfx1250)). Each channel takes an SDMA queue of its own, and a gfx1250 GPU time-slices all its SDMA queues once it has more than about 12. Checked only when a channel is created: a communicator created afterwards can still take the GPU past it |
 | `NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES` | `4194304` | Once ranks share SDMA queues (more peers than engines, e.g. 4P16G), split SDMA puts of at least this many bytes across the shared queues; `0` disables. Fused-signal puts stay on one queue: like every put over 128 MiB, they are still cut into segments, posted in order on that queue |
 | `NCCL_GIN_ANVIL_SDMA_CONN_CHECK` | `1` | Validate LSA signal connectivity on first bind (LSA team only; skipped under `NCCL_GIN_CONNECTION_RAIL`); set exactly `0` to bypass |
 | `RCCL_GIN_ALLREDUCE_FORCE_ENABLE` | `0` | GIN AllReduce is used only for messages >= 256 MiB by default on gfx950 (smaller sizes use DDA). Set to `1` to also use GIN AllReduce for smaller messages (LSA one-shot / LSA two-shot). |
@@ -121,6 +122,40 @@ platform supports.
 Entries must be backend types `2` through `7`; any other entry is dropped with a
 warning, and a list that leaves no backend registered also logs a warning. An
 empty `NCCL_GIN_TYPE` counts as unset, so it does not override the list.
+
+### Armed puts (experimental, gfx1250)
+
+With the Anvil SDMA backend on gfx1250, a put can be posted ahead of time and
+sent later with a single store, which takes building and submitting the SDMA
+packet off the latency path (`nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h`):
+
+- Host: `ncclGinAnvilArmedChannelCreate(comm, peer, depth, &ch)` makes a channel
+  to a peer: an SDMA queue of its own and a trigger word in host memory.
+  `ncclGinAnvilArmedChannelDestroy` releases and drains it. The peer is on the
+  same host, or on another host in an MI450 fabric pod where the Anvil SDMA
+  backend spans hosts (`RCCL_GIN_ANVIL_FABRIC_POD=1` and
+  `RCCL_GIN_ANVIL_FABRIC_MEM=1` on every rank, see
+  [Platform requirements](#platform-requirements)): the queue is on this GPU, its
+  puts and signals go to the peer's fabric-mapped memory, and the trigger stays
+  in this host's memory. Peers on other hosts outside a pod are refused.
+- Device: `rcclGinArmedPost(gin, ch, dstWin, dstOff, srcWin, srcOff, bytes,
+  ncclGin_SignalInc{sig})` posts a put (same window arguments as `gin.put`);
+  `rcclGinArmedSend(ch)` sends the next posted put, and
+  `rcclGinArmedSendMany(chans, n, seqs)` the next one on each of several channels
+  with one fence (much cheaper than a send per peer: on MI450 each store to host
+  memory, where the triggers are, holds up the next). `rcclGinArmedDone(ch, seq)`
+  reports local completion and remembers it, so it reads the queue's read index
+  (about 3 us on MI450) only when it has to. The receiver uses `gin.waitSignal`
+  as usual.
+- Groups: `ncclGinAnvilArmedGroupCreate(comm, nPeers, peers, depth, &group)`
+  makes one channel per peer (at most 8) sharing one trigger word.
+  `rcclGinArmedGroupChannel(group, i)` gives member i for posting and
+  `rcclGinArmedDone`; `rcclGinArmedGroupSend(group)` sends the next round (each
+  member's next posted put) with one store, and only once every member has
+  posted it. A member cannot be sent or destroyed on its own;
+  `ncclGinAnvilArmedGroupDestroy` releases and drains them all.
+- Puts are sent in the order they were posted, and their source, destination
+  and size are fixed when posted. Other GPUs refuse channel creation.
 
 ### Platform requirements
 

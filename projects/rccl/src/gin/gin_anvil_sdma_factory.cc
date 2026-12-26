@@ -70,6 +70,8 @@ static std::unordered_map<int, std::unordered_map<uint64_t, uint64_t>> remoteSha
 // Serializes creates. Taken after the allgather, which needs every rank of this process to progress.
 static std::mutex createMutex;
 
+std::mutex& ginAnvilSdmaQueueMapMutex() { return createMutex; }
+
 extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, uint64_t my_host_id,
                                      int remote_hosts_ok,
                                      int (*allgather)(void* ctx, void* buf, size_t bytes_per_rank),
