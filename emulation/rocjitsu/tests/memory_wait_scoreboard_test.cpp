@@ -4554,6 +4554,8 @@ TEST_F(MemoryWaitOrderingTest, CompactAluRangesKeepImplicitAndSparseDependencies
   check(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 258, .vdst = 10}), {RegClass::VGPR, 10, 1},
         true, WaitCounterKind::Load);
   check(compare, {RegClass::SCC, 0, 1}, true);
+  // A pending condition outside the precise footprint is harmless.
+  check(compare, {RegClass::M0, 0, 1}, false);
   check(move, {RegClass::EXEC, 0, 1}, true);
   const auto branch = rdna4::build_sopp(rdna4::kSCbranchScc1, {.simm16 = 3});
   const auto decoded = decoder->decode_window(branch);

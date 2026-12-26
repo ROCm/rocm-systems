@@ -415,17 +415,6 @@ void MemoryWaitScoreboard::check_image_store_payload(const Instruction &inst, co
 }
 
 namespace {
-// Cover implicit EXEC and fieldless condition registers before skipping
-// fieldless operands. Both VCC halves share a shadow slot on the qualified targets.
-bool implicit_scalar_pending(const Instruction &inst, const MemoryWaitShadow &shadow) {
-  return shadow.pending({RegClass::SCC, 0, 1}, true) ||
-         ((inst.flags() & (VALU | COND_BRANCH | EXPLICIT_REGISTER_ACCESSES)) &&
-          (shadow.pending({RegClass::EXEC, 0, 2}, true) ||
-           shadow.pending({RegClass::VCC, 0, 2}, true))) ||
-         ((inst.flags() & EXPLICIT_REGISTER_ACCESSES) &&
-          shadow.pending({RegClass::M0, 0, 1}, true));
-}
-
 bool scalar_operand_pending(const Operand &op, const MemoryWaitShadow &shadow,
                             const Wavefront &wf) {
   const auto first = static_cast<unsigned>(op.encoding_value());
@@ -547,8 +536,9 @@ void MemoryWaitScoreboard::check_instruction_operands(const Instruction &inst, W
         return;
       }
     }
-    direct =
-        builtin && direct_scalar_accesses(inst, arch) && !implicit_scalar_pending(inst, pending_);
+    // A clear condition word rules out implicit dependencies. Otherwise
+    // use the precise footprints, including any aliases of fieldless inputs.
+    direct = builtin && direct_scalar_accesses(inst, arch) && pending_.conditions_are_clear();
   }
   if (inst.flags() & (SALU | SMEM)) {
     const auto pending = [&](const Operand &op) {
@@ -2449,7 +2439,7 @@ bool MemoryWaitScoreboard::try_issue_disjoint_lds_load(const Instruction &inst,
   }
   // Keep the same implicit-input check as the direct dependency probe.
   // Encoded scalar operands below require the ordinary check.
-  if (pending_scalar_ && implicit_scalar_pending(inst, pending_)) {
+  if (pending_scalar_ && !pending_.conditions_are_clear()) {
     return false;
   }
   const auto *info = inst.amdgpu_memory_issue_info();
