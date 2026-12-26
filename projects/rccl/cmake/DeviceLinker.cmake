@@ -708,61 +708,8 @@ function(dl_fat_object_flags OUT_VAR)
     PARENT_SCOPE)
 endfunction()
 
-# dl_add_fat_object(<name> <source> [SUPPRESS_WARNINGS] [DEPFILE_TRACKING]
-#                   [GPU_TARGETS ...] [DEFINES ...] [EXTRA_FLAGS ...]
-#                   [EXTRA_DEPENDS ...])
-# Builds ${DEVICE_BUILD_DIR}/<name>.o and appends it to DEVICE_LINKER_OBJECTS.
-# GPU_TARGETS (bare names, e.g. gfx942) limits the object to those of the
-# build's targets; if none of them are being built, the object is skipped.
-function(dl_add_fat_object NAME SRC)
-  cmake_parse_arguments(FO "SUPPRESS_WARNINGS;DEPFILE_TRACKING" ""
-    "GPU_TARGETS;DEFINES;EXTRA_FLAGS;EXTRA_DEPENDS" ${ARGN})
-  if(FO_UNPARSED_ARGUMENTS)
-    message(FATAL_ERROR "dl_add_fat_object(${NAME}): unknown arguments: ${FO_UNPARSED_ARGUMENTS}")
-  endif()
-  set(_arch_flags ${DL_OFFLOAD_ARCH_FLAGS})
-  if(FO_GPU_TARGETS)
-    set(_arch_flags "")
-    foreach(_gpu ${DL_GPU_TARGETS})
-      if(_gpu IN_LIST FO_GPU_TARGETS)
-        list(APPEND _arch_flags "--offload-arch=${DL_TARGET_ID_${_gpu}}")
-      endif()
-    endforeach()
-    if(NOT _arch_flags)
-      message(STATUS "Device Linker: skipping ${NAME}, none of ${FO_GPU_TARGETS} in GPU_TARGETS")
-      return()
-    endif()
-  endif()
-  set(_obj "${DEVICE_BUILD_DIR}/${NAME}.o")
-  list(TRANSFORM FO_DEFINES PREPEND "-D")
-  dl_fat_object_flags(_common DEFINES ${FO_DEFINES})
-  set(_flags "")
-  set(_depfile "")
-  if(FO_SUPPRESS_WARNINGS)
-    list(APPEND _flags -w)
-  endif()
-  # Only <source> is a DEPENDS, so without a depfile a header edit leaves the
-  # object stale. CMake < 3.20 has no DEPFILE for custom commands.
-  if(FO_DEPFILE_TRACKING AND CMAKE_VERSION VERSION_GREATER_EQUAL "3.20")
-    list(APPEND _flags -MD -MF "${DEVICE_BUILD_DIR}/${NAME}.d")
-    set(_depfile DEPFILE "${DEVICE_BUILD_DIR}/${NAME}.d")
-  endif()
-  add_custom_command(
-    OUTPUT  ${_obj}
-    COMMAND ${DL_CLANG}
-      -x hip ${_arch_flags}
-      ${_common}
-      ${_flags}
-      ${FO_EXTRA_FLAGS}
-      -c -o ${_obj}
-      ${SRC}
-    DEPENDS ${SRC} ${FO_EXTRA_DEPENDS}
-    ${_depfile}
-    COMMENT "DL compile: ${NAME}"
-    VERBATIM
-  )
-  set(DEVICE_LINKER_OBJECTS ${DEVICE_LINKER_OBJECTS} ${_obj} PARENT_SCOPE)
-endfunction()
+# dl_add_fat_object, in its own file so that a test can configure it without the rest of this one.
+include(${CMAKE_CURRENT_LIST_DIR}/DeviceLinkerFatObject.cmake)
 
 # For test/isa_counts/isa_counts.py, which adds -x hip, the arch, --offload-device-only, -S and the files:
 # fat_object_flags.txt holds the flags above with RELEASE, one per line, and fat_object_toolchain.txt the compiler
@@ -781,7 +728,7 @@ file(WRITE "${DEVICE_BUILD_DIR}/fat_object_toolchain.txt"
   "rocm_version=${_fo_rocm_version}\n")
 
 dl_add_fat_object(onerank ${HIPIFY_DIR}/src/device/onerank.cu.cpp)
-dl_add_fat_object(collectives ${HIPIFY_DIR}/src/collectives.cc DEPFILE_TRACKING)
+dl_add_fat_object(collectives ${HIPIFY_DIR}/src/collectives.cc)
 dl_add_fat_object(direct_a2a_all_reduce
   ${HIPIFY_DIR}/src/algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.cu.cpp)
 
@@ -881,7 +828,6 @@ if(ENABLE_RCCL_EP_IN_LIBRCCL)
       "librccl_ep.so.")
   endif()
   dl_add_fat_object(rccl_ep_capi ${_rccl_ep_dir}/python/rccl_ep_capi.hip
-    DEPFILE_TRACKING
     GPU_TARGETS ${_rccl_ep_targets}
     DEFINES ROCM_VERSION=${ROCM_VERSION}
     EXTRA_FLAGS -I${_rccl_ep_dir})
