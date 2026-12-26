@@ -3282,8 +3282,10 @@ TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   ncclTeam_t rail = ncclTeamRail(comm);
   ncclTeam_t lsa = ncclTeamLsa(comm);
   ASSERT_EQ(kWorldRanks, world.nRanks);
-  // With MNNVL the LSA team is the clique (both nodes in an MI450 fabric pod); otherwise one node.
-  const int lsaRanks = comm->MNNVL ? comm->clique.size : kRanksPerNode;
+  // As computeLsaTeamSize: cross-clique P2P over one NVL domain (NCCL_MNNVL_CROSS_CLIQUE=1) spans every rank;
+  // otherwise MNNVL makes the clique the LSA team (both nodes in an MI450 fabric pod), else one node.
+  const bool crossClique = comm->p2pCrossClique && comm->nvlDomainSize == comm->nRanks;
+  const int lsaRanks = crossClique ? kWorldRanks : comm->MNNVL ? comm->clique.size : kRanksPerNode;
   ASSERT_EQ(lsaRanks, lsa.nRanks);
   ASSERT_EQ(kWorldRanks / lsaRanks, rail.nRanks);
   ASSERT_NE(world.stride, rail.stride);
