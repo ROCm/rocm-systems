@@ -130,7 +130,9 @@ ncclResult_t rcclOverrideProtocol(const char*[], float (*)[NCCL_NUM_PROTOCOLS],
 }
 
 bool g_rcclIsArchSupportedForFunc = true;
-bool rcclIsArchSupportedForFunc(struct ncclTaskColl*, char const*) {
+uint32_t g_rcclIsArchSupportedForFuncDevFuncId = UINT32_MAX;
+bool rcclIsArchSupportedForFunc(struct ncclTaskColl* task, char const*) {
+  g_rcclIsArchSupportedForFuncDevFuncId = task->devFuncId;
   return g_rcclIsArchSupportedForFunc;
 }
 
@@ -390,6 +392,7 @@ void ResetRcclWrapFakes() {
   g_rcclOverrideChannels = DefaultOverrideChannels;
   g_rcclOverrideChannelsCalls = 0;
   g_rcclIsArchSupportedForFunc = true;
+  g_rcclIsArchSupportedForFuncDevFuncId = UINT32_MAX;
   g_rcclParamDirectReduceScatterThreshold = 8388608;
   g_rcclHierarchicalTempBufferSize = DefaultHierarchicalTempBufferSize;
   g_rcclParamHierarchicalAllGather = 1;

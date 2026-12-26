@@ -107,3 +107,75 @@ TEST_F(EnqueueMicrotest, PrepareTasks_NullSimInfo_Succeeds) {
   scene.enqueue(ncclFuncAllGather, 1024);
   ASSERT_EQ(ncclSuccess, scene.run(nullptr));
 }
+
+// ===========================================================================
+// ncclPrepareTasks looks up the chosen kernel's device-function id. A build can
+// leave the kernel out (ONLY_FUNCS); the group must then fail with
+// ncclInvalidUsage.
+// ===========================================================================
+
+namespace {
+// One collective task, costed so that Ring LL wins.
+void EnqueueRingLLTask(DirectAllGatherScene* scene, ncclTaskColl* task) {
+  ncclComm* comm = scene->cc.get();
+  task->count = 1;
+  task->trafficBytes = task->count * ncclFuncTrafficPerByte(task->func, comm->nRanks);
+  ncclTaskCollSorterInsert(&comm->planner.collSorter, task, task->trafficBytes);
+  comm->planner.nTasksColl = 1;
+  comm->nChannels = 1;  // divisor of the per-channel task estimate
+  ScriptCellTime(NCCL_ALGO_RING, NCCL_PROTO_LL, kChosenModelUs, NCCL_ALGO_PROTO_IGNORE);
+}
+
+// The generated table's key for a Ring LL kernel (device.h ncclDevFuncId), pipeline and reg 0.
+uint64_t RingLLDevFuncKey(int coll, int devRedOp, int type, int acc) {
+  return (uint64_t(coll & RCCL_FUNC_ID_MASK) << RCCL_COLL_SHIFT) |
+         (uint64_t(NCCL_ALGO_RING & RCCL_FUNC_ID_MASK) << RCCL_ALGO_SHIFT) |
+         (uint64_t(NCCL_PROTO_LL & RCCL_FUNC_ID_MASK) << RCCL_PROTO_SHIFT) |
+         (uint64_t(devRedOp & RCCL_FUNC_ID_MASK) << RCCL_REDOP_SHIFT) |
+         (uint64_t(type & RCCL_FUNC_ID_MASK) << RCCL_DTYPE_SHIFT) |
+         (uint64_t(acc & RCCL_FUNC_ID_MASK) << RCCL_ACC_SHIFT);
+}
+
+// An id that needs more than 16 of devFuncId's 29 bits, so a narrowing store would show.
+constexpr int kLookedUpDevFuncId = 0x123456;
+}  // namespace
+
+TEST_F(EnqueueMicrotest, PrepareTasks_KernelMissingFromBuild_IsInvalidUsage) {
+  DirectAllGatherScene scene;
+  // ncclAvg on float: ReduceScatter Ring LL PreMulSum f32.
+  ncclTaskColl task = CostTask(ncclFuncReduceScatter, ncclFloat32, ncclDevPreMulSum);
+  EnqueueRingLLTask(&scene, &task);
+  ASSERT_TRUE(ncclDevFuncNameToId.empty()) << "the generated table must not hold this kernel";
+
+  EXPECT_EQ(ncclInvalidUsage, scene.run(nullptr));
+  EXPECT_EQ(UINT32_MAX, g_rcclIsArchSupportedForFuncDevFuncId) << "the group must stop at the failed lookup";
+}
+
+// The id found in the table is the one the task carries on. The arch check is the first reader; making it
+// refuse stops ncclPrepareTasks before the buffer registration this harness does not fake.
+TEST_F(EnqueueMicrotest, PrepareTasks_StoresTheLookedUpDevFuncId) {
+  DirectAllGatherScene scene;
+  ncclTaskColl task = CostTask(ncclFuncReduceScatter, ncclFloat32, ncclDevPreMulSum);
+  EnqueueRingLLTask(&scene, &task);
+  ncclDevFuncNameToId[RingLLDevFuncKey(ncclFuncReduceScatter, ncclDevPreMulSum, ncclFloat32, /*acc=*/0)] =
+    kLookedUpDevFuncId;
+  g_rcclIsArchSupportedForFunc = false;
+
+  EXPECT_EQ(ncclInvalidUsage, scene.run(nullptr));
+  EXPECT_EQ(uint32_t(kLookedUpDevFuncId), g_rcclIsArchSupportedForFuncDevFuncId);
+}
+
+// An AllReduce with an accumulator uses the acc=1 kernel; the table holds only that one.
+TEST_F(EnqueueMicrotest, PrepareTasks_AllReduceWithAccLooksUpTheAccKernel) {
+  DirectAllGatherScene scene;
+  ncclTaskColl task = CostTask(ncclFuncAllReduce, ncclFloat32, ncclDevSum);
+  float accumulator = 0.0f;
+  task.acc = &accumulator;
+  EnqueueRingLLTask(&scene, &task);
+  ncclDevFuncNameToId[RingLLDevFuncKey(ncclFuncAllReduce, ncclDevSum, ncclFloat32, /*acc=*/1)] = kLookedUpDevFuncId;
+  g_rcclIsArchSupportedForFunc = false;
+
+  EXPECT_EQ(ncclInvalidUsage, scene.run(nullptr));
+  EXPECT_EQ(uint32_t(kLookedUpDevFuncId), g_rcclIsArchSupportedForFuncDevFuncId)
+    << "the acc=1 kernel was not the one looked up";
+}

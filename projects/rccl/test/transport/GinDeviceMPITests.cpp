@@ -3254,12 +3254,11 @@ __global__ void worldBarrierObservationKernel(
 }
 
 // Two ranks per node make the world team (4 ranks, stride 1) observably
-// different from each non-trivial rail team (2 ranks, stride 2).
+// different from the rail team, whose size follows the LSA team (MNNVL can span nodes).
 TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   constexpr int kNodes = 2;
   constexpr int kRanksPerNode = 2;
   constexpr int kWorldRanks = kNodes * kRanksPerNode;
-  constexpr int kRailRanks = kNodes;
 
   if (auto reason = ginProxyTestSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -3281,8 +3280,14 @@ TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   hipStream_t stream = getActiveStream();
   ncclTeam_t world = ncclTeamWorld(comm);
   ncclTeam_t rail = ncclTeamRail(comm);
+  ncclTeam_t lsa = ncclTeamLsa(comm);
   ASSERT_EQ(kWorldRanks, world.nRanks);
-  ASSERT_EQ(kRailRanks, rail.nRanks);
+  // As computeLsaTeamSize: cross-clique P2P over one NVL domain (NCCL_MNNVL_CROSS_CLIQUE=1) spans every rank;
+  // otherwise MNNVL makes the clique the LSA team (both nodes in an MI450 fabric pod), else one node.
+  const bool crossClique = comm->p2pCrossClique && comm->nvlDomainSize == comm->nRanks;
+  const int lsaRanks = crossClique ? kWorldRanks : comm->MNNVL ? comm->clique.size : kRanksPerNode;
+  ASSERT_EQ(lsaRanks, lsa.nRanks);
+  ASSERT_EQ(kWorldRanks / lsaRanks, rail.nRanks);
   ASSERT_NE(world.stride, rail.stride);
 
   ncclDevCommRequirements reqs = defaultGinReqs();
@@ -3671,8 +3676,8 @@ TEST_F(GinMPIDeviceTests, WindowRegister_AfterDevCommCreate) {
 // outer rail-GIN barrier (ncclTeamTagWorld ctor). Mirrors Barrier_TwoRanks'
 // "completion == success" philosophy -- a broken inner LSA epoch or outer
 // per-peer signal count deadlocks at iter 1 -- but routes through both
-// substrates. On single node the outer rail arm degenerates; multi-node it
-// crosses rails.
+// substrates. On single node, or when MNNVL makes all nodes one LSA team, the
+// outer rail arm degenerates; otherwise it crosses rails.
 __global__ void barrierSessionHybridKernel(int iters, struct ncclDevComm devComm) {
   ncclGin gin{devComm, /*ginContext=*/0};
   ncclBarrierSession<ncclCoopCta> bar{
@@ -3728,8 +3733,10 @@ TEST_F(GinMPIDeviceTests, BarrierSession_Hybrid) {
 
   ASSERT_MPI_EQ(1, devComm.hybridLsaBarrier.nBarriers);
   ASSERT_MPI_EQ(0, devComm.lsaBarrier.nBarriers);
-  // barrierCount sizes both outer GIN arms: one cell per source rank of the rail team and of the world team.
-  ASSERT_MPI_EQ(ncclTeamRail(comm).nRanks + ncclTeamWorld(comm).nRanks, devComm.ginSignalCount);
+  // barrierCount sizes both outer GIN arms: ncclGinBarrierSlots() cells for the rail team and the world team.
+  ASSERT_MPI_EQ(ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, ncclTeamRail(comm).nRanks) +
+                    ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, ncclTeamWorld(comm).nRanks),
+                devComm.ginSignalCount);
 
   MPI_Barrier(MPI_COMM_WORLD);
 
@@ -8546,6 +8553,9 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric_Avg) {
 
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16};
 
+  if (auto reason = gfx1250SymRsSkipReason(comm, counts.back() * nRanks * sizeof(float)); !reason.empty())
+    GTEST_SKIP() << reason;
+
   for (size_t count : counts) {
     SCOPED_TRACE(::testing::Message() << "count=" << count);
 
@@ -8571,6 +8581,12 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric_Avg) {
       if (sendWin) (void)ncclCommWindowDeregister(comm, sendWin);
       if (recvWin) (void)ncclCommWindowDeregister(comm, recvWin);
     });
+
+    // A silent fallback to a non-symmetric backend must not pass.
+    int algo = -1, proto = -1, nCh = -1;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, ncclFloat32, ncclAvg, dSend,
+                                                   dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
+    ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM));
 
     std::vector<float> hostSend(sendElems);
     for (size_t j = 0; j < sendElems; j++)
