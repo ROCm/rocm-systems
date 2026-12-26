@@ -246,6 +246,10 @@ class Memory : public amd::RuntimeObject {
 
   std::recursive_mutex lockMemoryOps_;  //!< Lock to serialize memory operations
   std::set<Memory*> subBuffers_;  //!< List of all subbuffers for this memory object
+  //! Guards subBuffers_ in signalWrite(), which can't use lockMemoryOps_: a subbuffer can hold its
+  //! own lockMemoryOps_ while it takes the parent's. No other lock is taken under this one,
+  //! except the same lock of a subbuffer.
+  std::mutex subBuffersLock_;
   device::Memory* svmBase_;       //!< svmBase allocation for MGPU case
   size_t alignment_ = 0;          //!< alignment for allocation address
 

@@ -44,6 +44,7 @@ set(TESTS
     OCLSDI
     OCLSemaphore
     OCLStablePState
+    OCLSubBufferRace
     OCLSVM
     OCLThreadTrace
     OCLUnalignedCopy
