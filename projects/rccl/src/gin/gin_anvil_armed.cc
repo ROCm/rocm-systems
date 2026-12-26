@@ -14,6 +14,7 @@
 #include "param.h"
 #include "utils.h"
 #include "gin/gin_anvil_armed_device.h"
+#include "gin/gin_anvil_sdma_factory.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h"
 
 #include "sdma/anvil.hpp"
@@ -62,7 +63,8 @@ std::map<std::pair<int, uint32_t>, int> armedQueuesByEngine;
 std::map<ncclGinAnvilArmedGroup*, ArmedGroupHost*> armedGroups;
 
 // SDMA queues this process holds on GPU dev: the GIN backend's and the armed channels'. A process may
-// drive several GPUs, so only dev's own backend queues count. Call with armedMutex held.
+// drive several GPUs, so only dev's own backend queues count. Call with ginAnvilSdmaQueueMapMutex() and
+// then armedMutex held.
 int queuesOnDevice(int dev) { return (int)sdma_anvil::anvil.queuesUsedOn(dev) + armedQueuesByDevice[dev]; }
 
 // The HSA agent of HIP device dev, matched on its full PCI address, function included: on a
@@ -152,6 +154,9 @@ ncclResult_t createChannel(ncclComm_t comm, int peer, int depth, uint64_t* share
   const int myDev = comm->cudaDev;
   int peerDev = -1;
   NCCLCHECK(checkPeer(comm, peer, &peerDev));
+  // AnvilLib's queue maps change under the factory's lock, so hold it while reading them (queue lookup,
+  // engine choice, the queue count). Lock order: the factory's, then armedMutex.
+  std::lock_guard<std::mutex> anvilLock(ginAnvilSdmaQueueMapMutex());
   // The GIN Anvil SDMA backend made a queue to every peer it connected; the armed queue shares its engine.
   sdma_anvil::SdmaQueue* base = sdma_anvil::anvil.getSdmaQueue(myDev, peerDev, 0);
   if (base == nullptr) {
@@ -360,6 +365,7 @@ ncclResult_t ncclGinAnvilArmedGroupCreate(ncclComm_t comm, int nPeers, const int
     return ncclInvalidUsage;
   }
   {
+    std::lock_guard<std::mutex> anvilLock(ginAnvilSdmaQueueMapMutex());
     std::lock_guard<std::mutex> lock(armedMutex);
     const int maxQueues = (int)rcclParamGinArmedMaxQueues();
     if (queuesOnDevice(comm->cudaDev) + nPeers > maxQueues) {
