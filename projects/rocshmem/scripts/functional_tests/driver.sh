@@ -223,6 +223,7 @@ declare -A TEST_NUMBERS=(
   ["tile_get_wave_4d_strided"]="206"
   ["host_putmem_signal"]="207"
   ["host_putmem_signal_add"]="208"
+  ["sdma_single_producer"]="215"
 )
 
 # Detect which runtime to use
@@ -1084,6 +1085,7 @@ TestOther() {
     ExecTest  "sdma_pingpong"    2       1            1
     ExecTest  "sdma_putnbi"      2       1            1         1048576
     ExecTest  "sdma_putnbi_poll" 2       1            1         1048576
+    ExecTest  "sdma_single_producer" 2   1            1         65536
   else
     echo "Skip:   sdma_* (requires an IPC suite, single-node placement, and USE_SDMA=ON)"
   fi

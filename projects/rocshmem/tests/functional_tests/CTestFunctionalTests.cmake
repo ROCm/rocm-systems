@@ -224,6 +224,7 @@ set(TEST_tile_put_wave_4d_strided 205)
 set(TEST_tile_get_wave_4d_strided 206)
 set(TEST_host_putmem_signal 207)
 set(TEST_host_putmem_signal_add 208)
+set(TEST_sdma_single_producer 215)
 
 # MPI should already be found by the parent CMakeLists.txt
 # Use standard CMake MPI variables set by find_package(MPI)
@@ -1269,6 +1270,8 @@ function(add_other_tests)
             add_rocshmem_functional_test(NAME sdma_putnbi RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
             add_rocshmem_functional_test(NAME sdma_putnbi_poll RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+            add_rocshmem_functional_test(NAME sdma_single_producer RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 65536
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
         end_test_group()
     endif()
