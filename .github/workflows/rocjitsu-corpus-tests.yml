@@ -29,8 +29,8 @@ on:
         required: true
       corpus_ref:
         description: "Branch, tag, or SHA used by HIP, race, file-limit, and DBT corpus tests. A missing file-limit matrix is skipped only for a SHA in ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS that differs from the shared pin."
-        # Last updated on 2026/12/22.
-        default: "3d53a4eb98123b4e74b331b1f54bec61429e056f"
+        # Last updated on 2026/12/27.
+        default: "06e4b9bd415236b2b9ae6815066fc6d2f02a48fa"
         required: true
       vfio_corpus_ref:
         description: "VFIO system CTS branch, tag, or SHA in ROCm/rocjitsu-test-corpus"
@@ -64,7 +64,7 @@ env:
   ROCJITSU_DBT_VENV: ${{ github.workspace }}/gfx1250-dbt-venv-${{ github.run_id }}-${{ github.run_attempt }}
   ROCJITSU_HSACO_CORPUS: ${{ github.workspace }}/gfx1250-packaged-hsacos-${{ github.run_id }}-${{ github.run_attempt }}
   # Pins HIP, race, file-limit, and DBT tests; keep equal to the corpus_ref default.
-  ROCJITSU_DBT_CORPUS_REF: 3d53a4eb98123b4e74b331b1f54bec61429e056f
+  ROCJITSU_DBT_CORPUS_REF: 06e4b9bd415236b2b9ae6815066fc6d2f02a48fa
   # Earlier corpus pins that predate corpus/runtime/file-limits. Only manual
   # comparisons against these SHAs, different from the shared pin, may skip.
   ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS: 8172b0ad3099e1836923a62d51abe65e106b5382
