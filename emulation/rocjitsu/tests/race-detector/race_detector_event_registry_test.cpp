@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "race_test_instruction.h"
+#include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
@@ -225,6 +226,25 @@ TEST(EventRegistry, PendingWaitMaskMatchesHasPendingWaitCounter) {
   expectMaskMatches();
   EXPECT_FALSE(events.hasPendingWaitCounter(id, WaitCounterType::LGKMCNT));
   EXPECT_TRUE(events.hasPendingWaitCounter(id, WaitCounterType::VMCNT));
+}
+
+TEST_F(RaceEventRegistrationTest, WaitAfterCancelledIssueCompletesTheNextEvent) {
+  // Cancelling an issue must drop its event's wait mask too. A mask left
+  // behind would be read for the next event, and this vmcnt wait would skip it.
+  auto &wave = detector.getWaveRaceState(0);
+  const Instruction cancelled("s_load_dword", nullptr);
+  wave.beginRoutedIssue(cancelled);
+  wave.registerEvent(kInstruction, MemoryEventType::GLOBAL_TO_SGPR, kObligations,
+                     MemoryOrderClass::UNORDERED);
+  wave.cancelRoutedIssue(cancelled);
+  ASSERT_TRUE(wave.getWaveMemoryEvents().empty());
+
+  const std::array load{MemoryCounterObligation{WaitCounterType::VMCNT, MemoryOrderClass::VMEM}};
+  wave.registerEvent(kInstruction, MemoryEventType::GLOBAL_TO_VGPR, load, MemoryOrderClass::VMEM);
+  PendingWaitCount wait;
+  wait.add(WaitCounterType::VMCNT, 0);
+  wave.dispatch(wait);
+  EXPECT_TRUE(wave.getWaveMemoryEvents().empty());
 }
 
 TEST_F(RaceEventRegistrationTest, WaveApisRetainCapturedPcAndEncoding) {
