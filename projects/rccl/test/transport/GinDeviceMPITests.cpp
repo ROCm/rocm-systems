@@ -3688,12 +3688,8 @@ __global__ void anvilArmedPostSizeKernel(ncclWindow_t srcWin, ncclWindow_t dstWi
   (void)anvilArmedWaitDone(ch, 1, error, 2);
 }
 
-TEST_F(GinMPIDeviceTests, AnvilArmed_PostSizeAndSendManyBatches_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = anvilArmedSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+TEST_F(GinMPIDeviceTests, AnvilArmed_PostSizeAndSendManyBatches) {
+  if (auto reason = armedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";
@@ -3770,12 +3766,8 @@ __global__ void anvilArmedGroupPostOneKernel(ncclWindow_t srcWin, ncclWindow_t d
   }
 }
 
-TEST_F(GinMPIDeviceTests, AnvilArmed_GroupWaitsForEveryMember_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = anvilArmedSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+TEST_F(GinMPIDeviceTests, AnvilArmed_GroupWaitsForEveryMember) {
+  if (auto reason = armedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/3, /*max_processes=*/8))
     GTEST_SKIP() << "Requires 3 to 8 ranks";
@@ -4079,12 +4071,8 @@ __global__ void anvilArmedPostUnevenKernel(ncclWindow_t srcWin, ncclWindow_t dst
   }
 }
 
-TEST_F(GinMPIDeviceTests, AnvilArmed_GroupDestroyReleasesEveryMember_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = anvilArmedSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+TEST_F(GinMPIDeviceTests, AnvilArmed_GroupDestroyReleasesEveryMember) {
+  if (auto reason = armedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/3, /*max_processes=*/8))
     GTEST_SKIP() << "Requires 3 to 8 ranks";
@@ -4201,11 +4189,9 @@ static int anvilArmedChannelsUntilRefused(ncclComm_t comm, int peer) {
 
 // A group that fails at a later member gives back the queues of the members it had made. The queue budget
 // is checked for the whole group up front, so the second member fails here on a GPU that this process
-// cannot find (its bus ID is replaced for the call).
+// cannot find (its bus ID is replaced for the call). One host only: a peer in the pod needs no local GPU.
 TEST_F(GinMPIDeviceTests, AnvilArmed_FailedGroupGivesBackQueues_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+  if (auto reason = armedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = singleNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -4261,12 +4247,8 @@ static void expectArmedRefusedWithoutAnvil(ncclComm_t comm, int peer) {
 // The backend's queues are per process, so finding one to the peer does not mean Anvil SDMA is active on
 // this communicator. Here its backend list is emptied for the calls; the two-host test below has a real
 // communicator without Anvil SDMA.
-TEST_F(GinMPIDeviceTests, AnvilArmed_RefusedWithoutActiveBackend_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = anvilArmedSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+TEST_F(GinMPIDeviceTests, AnvilArmed_RefusedWithoutActiveBackend) {
+  if (auto reason = armedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";
@@ -4418,12 +4400,8 @@ __global__ void anvilArmedOtherBlockKernel(ncclWindow_t srcWin, ncclWindow_t dst
   }
 }
 
-TEST_F(GinMPIDeviceTests, AnvilArmed_DoneFromAnotherBlock_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = anvilArmedSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+TEST_F(GinMPIDeviceTests, AnvilArmed_DoneFromAnotherBlock) {
+  if (auto reason = armedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";
