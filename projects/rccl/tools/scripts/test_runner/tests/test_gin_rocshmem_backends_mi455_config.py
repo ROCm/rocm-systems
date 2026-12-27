@@ -2,7 +2,7 @@
 # Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
 #
 # See LICENSE.txt for license information
-"""Lock the launch shape of the MI455 pod suites; a skip still reports green (AICOMRCCL-3444)."""
+"""Lock the launch shape of the MI455 pod suites; a skip still reports green (AICOMRCCL-3444, AICOMRCCL-4399)."""
 
 import unittest
 from pathlib import Path
@@ -21,6 +21,7 @@ class Mi455PodSuitesTest(unittest.TestCase):
         suites = {s["suite_details"]["name"]: s for s in cls.proc.parse_test_suites()}
         cls.no_opt_in = suites["GIN Device MPI Tests - MI450 pod, no opt-ins (2 nodes, type unset)"]
         cls.opt_in = suites["GIN Device MPI Tests - MI450 pod, both opt-ins (2 nodes, type unset)"]
+        cls.armed_1node = suites["GIN Device MPI Tests - MI450 armed puts on one host (1 node, NCCL_GIN_TYPE=7)"]
 
     def env(self, suite, test):
         return {**self.proc.get_env_variables(), **suite.get("env_variables", {}), **test.get("env_variables", {})}
@@ -58,6 +59,20 @@ class Mi455PodSuitesTest(unittest.TestCase):
             env = self.env(self.opt_in, test)
             for name in _OPT_INS:
                 self.assertEqual(env.get(name), "1", f"{test['name']}: {name}")
+
+    def test_armed_one_host_suite(self):
+        # The 2-rank armed cases at np 2; AllPeersExchange also at np 4, so SendMany and a group drive 3 channels.
+        suite = self.armed_1node
+        self.assertTrue(suite["suite_details"]["enabled"])
+        shapes = {t["test_filter"]: (t["num_ranks"], t["num_nodes"], t["num_gpus"]) for t in suite["tests"]}
+        self.assertEqual(shapes, {"GinMPIDeviceTests.AnvilArmed_*": (2, 1, 2),
+                                  "GinMPIDeviceTests.AnvilArmed_AllPeersExchange": (4, 1, 4)})
+        for test in suite["tests"]:
+            self.assertEqual(test["binary"], "rccl-UnitTestsMPI", test["name"])
+            env = self.env(suite, test)
+            self.assertEqual(env.get("NCCL_GIN_TYPE"), "7", test["name"])
+            for name in _OPT_INS:
+                self.assertNotIn(name, env, test["name"])
 
     def test_build_enables_rocshmem_gin_and_mpi_tests(self):
         flags = self.proc.get_build_config()["install_flags"]

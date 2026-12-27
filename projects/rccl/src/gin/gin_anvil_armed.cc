@@ -323,10 +323,11 @@ ncclResult_t ncclGinAnvilArmedChannelDestroy(ncclComm_t comm, ncclGinAnvilArmedC
     }
     c = it->second;
   }
-  unregisterChannel(c);
   int oldDev = 0;
   CUDACHECK(hipGetDevice(&oldDev));
   CUDACHECK(hipSetDevice(c->device));
+  // Only now: had the device switch failed, the channel would stay registered and could be destroyed again.
+  unregisterChannel(c);
   // Release every posted put so the queue is not left parked, then wait until it has drained.
   uint64_t posted = 0;
   ncclResult_t ret = postedOf(c, &posted);
@@ -434,11 +435,15 @@ ncclResult_t ncclGinAnvilArmedGroupDestroy(ncclComm_t comm, ncclGinAnvilArmedGro
       return ncclInvalidArgument;
     }
     g = it->second;
-    armedGroups.erase(it);
   }
   int oldDev = 0;
   CUDACHECK(hipGetDevice(&oldDev));
   CUDACHECK(hipSetDevice(g->device));
+  // As in ncclGinAnvilArmedChannelDestroy: a failed device switch leaves the group registered.
+  {
+    std::lock_guard<std::mutex> lock(armedMutex);
+    armedGroups.erase(group);
+  }
   // One store releases every member's posted puts: raise the shared trigger to the highest one. A member
   // whose count cannot be read is not waited for, and the failure is returned.
   ncclResult_t ret = ncclSuccess;
