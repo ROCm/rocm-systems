@@ -72,7 +72,7 @@
     },
     "gin_devmpi_armed_1node": {
       "extends": "default",
-      "description": "AICOMRCCL-4399: one host, NCCL_GIN_TYPE=7. The armed-put tests between its GPUs: the 2-rank cases at np 2, and AllPeersExchange at np 4, where SendMany and the group each drive three channels.",
+      "description": "AICOMRCCL-4399: one host, NCCL_GIN_TYPE=7. The armed-put tests between its GPUs: the 2-rank cases at np 2; AllPeersExchange at np 4, where SendMany and the group each drive three channels; and GroupWaitsForEveryMember, which needs 3 ranks.",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_nodes": 1,
@@ -86,7 +86,7 @@
       },
       "tests": [
         { "name": "AnvilArmed", "description": "Armed puts to a same-host peer: payloads, completion, groups, depth, destroy and the queue budget", "test_filter": "GinMPIDeviceTests.AnvilArmed_*", "num_ranks": 2, "num_gpus": 2 },
-        { "name": "AnvilArmed_AllPeersExchange_np4", "description": "Every rank puts to its three peers by channel, SendMany and group", "test_filter": "GinMPIDeviceTests.AnvilArmed_AllPeersExchange", "num_ranks": 4, "num_gpus": 4 }
+        { "name": "AnvilArmed_np4", "description": "Every rank puts to its three peers by channel, SendMany and group; a group of two members sends a round only once both have posted it", "test_filter": "GinMPIDeviceTests.AnvilArmed_AllPeersExchange_SingleNode:GinMPIDeviceTests.AnvilArmed_GroupWaitsForEveryMember_SingleNode", "num_ranks": 4, "num_gpus": 4 }
       ]
     }
   },
@@ -105,7 +105,7 @@
     },
     {
       "name": "GIN Device MPI Tests - MI450 armed puts on one host (1 node, NCCL_GIN_TYPE=7)",
-      "description": "NCCL_GIN_TYPE=7: GinMPIDeviceTests.AnvilArmed_* at np 2, and AnvilArmed_AllPeersExchange at np 4",
+      "description": "NCCL_GIN_TYPE=7: GinMPIDeviceTests.AnvilArmed_* at np 2, and AnvilArmed_AllPeersExchange and AnvilArmed_GroupWaitsForEveryMember at np 4",
       "config": "gin_devmpi_armed_1node",
       "enabled": true
     }
