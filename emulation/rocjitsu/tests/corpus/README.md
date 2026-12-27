@@ -25,9 +25,11 @@ not silently accepted or treated as passing translations.
 
 ## Offline translation SHA baseline
 
-The `rocjitsu-test-corpus` workflow records the SHA-256 of every successful
-gfx1250 B0-to-A0 input and translated output after the release-lane corpus
-tests succeed. A develop push uploads the canonical manifest as the
+The release-lane DBT corpus tests record the SHA-256 of each gfx1250 B0-to-A0
+input and of the translated output they validated. After those tests pass,
+`record-gfx1250-dbt-sha-pairs.py finalize` requires a pair or a declared
+exclusion for every pinned input before it writes the manifest. A develop
+push uploads the canonical manifest as the
 `gfx1250-b0-a0-sha-pairs` workflow artifact for 45 days. A manual workflow
 dispatch on the `develop` branch also refreshes the baseline when the official
 corpus repository and pinned gfx1250 corpus ref are left unchanged. The
@@ -44,11 +46,6 @@ workflow also requires the expected source workflow path and an exact match to
 the current head of a same-repository PR. Changed outputs or incompatible
 provenance create or update one non-blocking warning comment on the PR. When a
 later run matches, the workflow removes its stale comment.
-
-The Release corpus run writes SHA-256 pairs from validated DBT outputs.
-`record-gfx1250-dbt-sha-pairs.py finalize` checks that every pinned input
-has a successful pair or a declared exclusion. The manifest is published
-only when the corpus tests and the completeness check pass.
 
 ## HIP, race, file-limit, and DBT corpus pin
 
