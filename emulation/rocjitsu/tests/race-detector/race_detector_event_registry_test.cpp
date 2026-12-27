@@ -211,7 +211,7 @@ TEST(EventRegistry, PendingWaitMaskMatchesHasPendingWaitCounter) {
   const auto id = events.add(WaveId{0}, kInstruction, MemoryEventType::GLOBAL_TO_VGPR, {},
                              obligations, MemoryOrderClass::UNORDERED);
   const auto expectMaskMatches = [&] {
-    for (size_t index = 0; index <= static_cast<size_t>(WaitCounterType::BVHCNT); ++index) {
+    for (size_t index = 0; index < kNumWaitCounters; ++index) {
       const auto wait = static_cast<WaitCounterType>(index);
       SCOPED_TRACE(index);
       EXPECT_EQ((events.pendingWaitMask(id) & EventRegistry::waitMaskBit(wait)) != 0,

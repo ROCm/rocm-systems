@@ -22,14 +22,14 @@
 
 namespace rocjitsu::plugins::race_detector {
 
+inline constexpr size_t kNumWaitCounters = static_cast<size_t>(amdgpu::WaitCounterType::BVHCNT) + 1;
+
 namespace detail {
-inline constexpr size_t kWaitCounterTypes =
-    static_cast<size_t>(amdgpu::WaitCounterType::BVHCNT) + 1;
 /// For each obligation counter, one bit per wait counter that covers it.
-inline constexpr std::array<uint16_t, kWaitCounterTypes> kCoveringWaits = [] {
-  std::array<uint16_t, kWaitCounterTypes> table{};
-  for (size_t obligation = 0; obligation < kWaitCounterTypes; ++obligation) {
-    for (size_t wait = 0; wait < kWaitCounterTypes; ++wait) {
+inline constexpr std::array<uint16_t, kNumWaitCounters> kCoveringWaits = [] {
+  std::array<uint16_t, kNumWaitCounters> table{};
+  for (size_t obligation = 0; obligation < kNumWaitCounters; ++obligation) {
+    for (size_t wait = 0; wait < kNumWaitCounters; ++wait) {
       if (amdgpu::wait_counter_covers(static_cast<amdgpu::WaitCounterType>(wait),
                                       static_cast<amdgpu::WaitCounterType>(obligation))) {
         table[obligation] |= static_cast<uint16_t>(1u << wait);

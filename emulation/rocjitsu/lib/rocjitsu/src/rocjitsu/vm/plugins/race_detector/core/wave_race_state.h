@@ -294,8 +294,6 @@ private:
   int firstRoutedEvent = 0;
   EventRegistry::RoutedChanges routedChanges;
 
-  static constexpr size_t kNumWaitCounters =
-      static_cast<size_t>(amdgpu::WaitCounterType::BVHCNT) + 1;
   static constexpr size_t kNumOrderClasses = static_cast<size_t>(MemoryOrderClass::UNORDERED) + 1;
   std::array<std::array<int, kNumOrderClasses>, kNumWaitCounters> pendingTokens_{};
   int pendingTotalForCounter(amdgpu::WaitCounterType waitType) const;
