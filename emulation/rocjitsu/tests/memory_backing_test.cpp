@@ -482,15 +482,14 @@ TEST_F(MemoryBackingDeathTest, FullTmpfsSnapshotReportsNoSpace) {
 }
 
 void check_snapshot_with_inflight_descriptors(bool standard_slots_only, bool disk_full = false) {
-  // The isolated file table refuses descriptors it cannot classify as safe to
-  // copy, including every regular file on kernels without statmount by
-  // descriptor. Close inherited files such as the CTest log, and replace the
-  // death test's stderr capture file.
-  ASSERT_EQ(syscall(SYS_close_range, 3U, ~0U, 2U /* CLOSE_RANGE_UNSHARE */), 0);
-  const int null_output = open("/dev/null", O_WRONLY | O_CLOEXEC);
-  ASSERT_GE(null_output, 0);
-  ASSERT_EQ(dup2(null_output, STDERR_FILENO), STDERR_FILENO);
-  ASSERT_EQ(close(null_output), 0);
+  // The isolated file table refuses inherited files it cannot classify as
+  // safe to copy. Without statmount by descriptor, that includes terminals and
+  // regular files such as the CTest log and the death test's stderr capture.
+  // Leave only /dev/null in the standard slots.
+  ASSERT_EQ(syscall(SYS_close_range, 0U, ~0U, 2U /* CLOSE_RANGE_UNSHARE */), 0);
+  for (int fd = 0; fd < 3; ++fd) {
+    ASSERT_EQ(open("/dev/null", O_RDWR | O_CLOEXEC), fd);
+  }
   if (disk_full) {
     set_syscall_error(SYS_fallocate, ENOSPC);
   }
@@ -522,9 +521,6 @@ void check_snapshot_with_inflight_descriptors(bool standard_slots_only, bool dis
   ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &zero), 0);
   if (standard_slots_only) {
     // Keep all private slots below the new soft limit occupied.
-    if (fcntl(STDIN_FILENO, F_GETFD) < 0) {
-      ASSERT_EQ(open("/dev/null", O_RDONLY | O_CLOEXEC), STDIN_FILENO);
-    }
     const int backup = dup(STDIN_FILENO);
     ASSERT_GE(backup, 3);
     const int limit = dup(backup);
