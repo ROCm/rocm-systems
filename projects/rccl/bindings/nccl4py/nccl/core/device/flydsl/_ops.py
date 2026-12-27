@@ -376,7 +376,9 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     # Signal op: 0=inc, 1=add; any other value is inc.
     # given/required release scope: 0=thread, 1=block, 2=device, 3=system.
     # This is HIP's numbering, not libcu++'s (where system is 0, as in the
-    # cute binding); any other value is system.
+    # cute binding). An unknown given scope is thread and an unknown required
+    # scope is system, so either way the call fences.
+    # gin_put_value's size is 1, 2, 4 or 8; any other size sends nothing.
     "gin_put_value": {
         "symbol": "ncclGinPutValue_P",
         "args": ["uint64",                       # ncclGin_C* net
