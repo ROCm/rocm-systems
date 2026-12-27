@@ -84,9 +84,10 @@ class DeviceLinkerFatObjectCMakeTest(unittest.TestCase):
         for name in ("alpha", "beta", "gamma"):
             block = self._build_block(ninja, name)
             # The compiler writes device_build/<name>.d; CMake turns it into the depfile Ninja reads.
+            # Newer CMake also adds `deps = gcc` (Ninja then keeps it in .ninja_deps); 3.22 does not,
+            # and the depfile alone already tracks the headers.
             self.assertRegex(block, r"-MD -MF [^ \n]*device_build/" + name + r"\.d ", name)
             self.assertRegex(block, r"\n  depfile = [^\n]+\.d\n", name)
-            self.assertIn("\n  deps = gcc\n", block, name)
 
     def test_depfile_tracking_keyword_is_gone(self):
         done = self._configure("dl_add_fat_object(alpha ${CMAKE_CURRENT_SOURCE_DIR}/a.cpp DEPFILE_TRACKING)", check=False)
