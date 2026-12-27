@@ -7,19 +7,54 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/gfx10_memory_exec.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <array>
+#include <type_traits>
 
 namespace rocjitsu {
 namespace rdna1 {
 namespace {
 
+// Keep the delegate checks shared across all instruction callbacks.
+bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {
+  for (int i = 0; i < instruction.num_src_operands(); ++i) {
+    if (!instruction.src_operand(i)->execution_backend_available()) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::MissingExecutionBackend);
+      return false;
+    }
+  }
+  for (int i = 0; i < instruction.num_dst_operands(); ++i) {
+    if (!instruction.dst_operand(i)->execution_backend_available()) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::MissingExecutionBackend);
+      return false;
+    }
+  }
+  return true;
+}
+
 template <typename Derived> void execute_with_backend(Instruction &instruction, void *context) {
+  auto &wf = *static_cast<Isa::Context *>(context);
+  // Decode captures immutable operands and this callback under the
+  // same backend scope. Only scoped delegates installed on this
+  // execution thread can introduce a different operand backend.
+  if (ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)) {
+    return;
+  }
   // execute_impl may construct temporary operands (for example,
   // indexed SOP1/VOP1 sources). Re-enter the ISA scope so those
   // operands capture the same backend as decode-time operands.
   ScopedIsaExecutionBackend scope(&execution_backend());
-  static_cast<Derived &>(instruction).execute_impl(*static_cast<Isa::Context *>(context));
+  if constexpr (std::is_base_of_v<Ds, Derived> || std::is_base_of_v<Flat, Derived> ||
+                std::is_base_of_v<Mubuf, Derived> || std::is_base_of_v<Mtbuf, Derived> ||
+                std::is_base_of_v<Mimg, Derived>) {
+    amdgpu::execute_gfx10_vector_memory(static_cast<Derived &>(instruction), wf);
+    return;
+  }
+  static_cast<Derived &>(instruction).execute_impl(wf);
 }
 
 constexpr size_t kInstructionCallbackCount = static_cast<size_t>(InstructionExecutionId::Count);
@@ -515,7 +550,6 @@ constexpr InstructionCallbackTable kInstructionCallbacks{{
     &execute_with_backend<VCmpxNltF16Vopc>,
     &execute_with_backend<VCmpxTruF16Vopc>,
     &execute_with_backend<VCndmaskB32Vop2>,
-    &execute_with_backend<VDot2cF32F16Vop2>,
     &execute_with_backend<VAddF32Vop2>,
     &execute_with_backend<VSubF32Vop2>,
     &execute_with_backend<VSubrevF32Vop2>,
@@ -526,7 +560,6 @@ constexpr InstructionCallbackTable kInstructionCallbacks{{
     &execute_with_backend<VMulHiI32I24Vop2>,
     &execute_with_backend<VMulU32U24Vop2>,
     &execute_with_backend<VMulHiU32U24Vop2>,
-    &execute_with_backend<VDot4cI32I8Vop2>,
     &execute_with_backend<VMinF32Vop2>,
     &execute_with_backend<VMaxF32Vop2>,
     &execute_with_backend<VMinI32Vop2>,
@@ -650,7 +683,6 @@ constexpr InstructionCallbackTable kInstructionCallbacks{{
     &execute_with_backend<VCvtNormI16F16Vop3>,
     &execute_with_backend<VCvtNormU16F16Vop3>,
     &execute_with_backend<VCndmaskB32Vop3>,
-    &execute_with_backend<VDot2cF32F16Vop3>,
     &execute_with_backend<VAddF32Vop3>,
     &execute_with_backend<VSubF32Vop3>,
     &execute_with_backend<VSubrevF32Vop3>,
@@ -661,7 +693,6 @@ constexpr InstructionCallbackTable kInstructionCallbacks{{
     &execute_with_backend<VMulHiI32I24Vop3>,
     &execute_with_backend<VMulU32U24Vop3>,
     &execute_with_backend<VMulHiU32U24Vop3>,
-    &execute_with_backend<VDot4cI32I8Vop3>,
     &execute_with_backend<VMinF32Vop3>,
     &execute_with_backend<VMaxF32Vop3>,
     &execute_with_backend<VMinI32Vop3>,
@@ -1016,13 +1047,6 @@ constexpr InstructionCallbackTable kInstructionCallbacks{{
     &execute_with_backend<VPkMulF16Vop3p>,
     &execute_with_backend<VPkMinF16Vop3p>,
     &execute_with_backend<VPkMaxF16Vop3p>,
-    &execute_with_backend<VDot2F32F16Vop3p>,
-    &execute_with_backend<VDot2I32I16Vop3p>,
-    &execute_with_backend<VDot2U32U16Vop3p>,
-    &execute_with_backend<VDot4I32I8Vop3p>,
-    &execute_with_backend<VDot4U32U8Vop3p>,
-    &execute_with_backend<VDot8I32I4Vop3p>,
-    &execute_with_backend<VDot8U32U4Vop3p>,
     &execute_with_backend<VFmaMixF32Vop3p>,
     &execute_with_backend<VFmaMixloF16Vop3p>,
     &execute_with_backend<VFmaMixhiF16Vop3p>,

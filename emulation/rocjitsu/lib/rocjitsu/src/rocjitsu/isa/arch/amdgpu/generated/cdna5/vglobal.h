@@ -10,9 +10,32 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna5 {
+
+enum class InstructionExecutionId : size_t;
+
+class VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands : public Vglobal {
+protected:
+  VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(std::in_place_index_t<0>,
+                                                  std::string_view mnemonic,
+                                                  const MachineInst *inst,
+                                                  InstructionExecutionId id);
+  VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(std::in_place_index_t<1>,
+                                                  std::string_view mnemonic,
+                                                  const MachineInst *inst,
+                                                  InstructionExecutionId id);
+
+public:
+  Operand vdst;
+  Operand vaddr;
+  Operand vsrc;
+  Operand saddr;
+  Operand gpumem;
+  Operand gpumem_in;
+};
 
 class GlobalLoadU8Vglobal : public Vglobal {
 public:
@@ -158,8 +181,9 @@ class GlobalLoadD16U8Vglobal : public Vglobal {
 public:
   GlobalLoadD16U8Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  void implicit_uses(RegisterSet &uses) const override;
-  void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -170,8 +194,9 @@ class GlobalLoadD16I8Vglobal : public Vglobal {
 public:
   GlobalLoadD16I8Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  void implicit_uses(RegisterSet &uses) const override;
-  void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -182,8 +207,9 @@ class GlobalLoadD16B16Vglobal : public Vglobal {
 public:
   GlobalLoadD16B16Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  void implicit_uses(RegisterSet &uses) const override;
-  void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -194,8 +220,9 @@ class GlobalLoadD16HiU8Vglobal : public Vglobal {
 public:
   GlobalLoadD16HiU8Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  void implicit_uses(RegisterSet &uses) const override;
-  void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -206,8 +233,9 @@ class GlobalLoadD16HiI8Vglobal : public Vglobal {
 public:
   GlobalLoadD16HiI8Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  void implicit_uses(RegisterSet &uses) const override;
-  void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -218,8 +246,9 @@ class GlobalLoadD16HiB16Vglobal : public Vglobal {
 public:
   GlobalLoadD16HiB16Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  void implicit_uses(RegisterSet &uses) const override;
-  void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -276,16 +305,10 @@ public:
   void execute_impl(amdgpu::Wavefront &wf);
 };
 
-class GlobalAtomicSwapB32Vglobal : public Vglobal {
+class GlobalAtomicSwapB32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicSwapB32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class GlobalAtomicCmpswapB32Vglobal : public Vglobal {
@@ -300,160 +323,82 @@ public:
   Operand gpumem_in;
 };
 
-class GlobalAtomicAddU32Vglobal : public Vglobal {
+class GlobalAtomicAddU32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicAddU32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicSubU32Vglobal : public Vglobal {
+class GlobalAtomicSubU32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicSubU32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicSubClampU32Vglobal : public Vglobal {
+class GlobalAtomicSubClampU32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicSubClampU32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMinI32Vglobal : public Vglobal {
+class GlobalAtomicMinI32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMinI32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMinU32Vglobal : public Vglobal {
+class GlobalAtomicMinU32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMinU32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMaxI32Vglobal : public Vglobal {
+class GlobalAtomicMaxI32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMaxI32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMaxU32Vglobal : public Vglobal {
+class GlobalAtomicMaxU32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMaxU32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicAndB32Vglobal : public Vglobal {
+class GlobalAtomicAndB32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicAndB32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicOrB32Vglobal : public Vglobal {
+class GlobalAtomicOrB32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicOrB32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicXorB32Vglobal : public Vglobal {
+class GlobalAtomicXorB32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicXorB32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicIncU32Vglobal : public Vglobal {
+class GlobalAtomicIncU32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicIncU32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicDecU32Vglobal : public Vglobal {
+class GlobalAtomicDecU32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicDecU32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicSwapB64Vglobal : public Vglobal {
+class GlobalAtomicSwapB64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicSwapB64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class GlobalAtomicCmpswapB64Vglobal : public Vglobal {
@@ -468,136 +413,70 @@ public:
   Operand gpumem_in;
 };
 
-class GlobalAtomicAddU64Vglobal : public Vglobal {
+class GlobalAtomicAddU64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicAddU64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicSubU64Vglobal : public Vglobal {
+class GlobalAtomicSubU64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicSubU64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMinI64Vglobal : public Vglobal {
+class GlobalAtomicMinI64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMinI64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMinU64Vglobal : public Vglobal {
+class GlobalAtomicMinU64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMinU64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMaxI64Vglobal : public Vglobal {
+class GlobalAtomicMaxI64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMaxI64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMaxU64Vglobal : public Vglobal {
+class GlobalAtomicMaxU64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMaxU64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicAndB64Vglobal : public Vglobal {
+class GlobalAtomicAndB64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicAndB64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicOrB64Vglobal : public Vglobal {
+class GlobalAtomicOrB64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicOrB64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicXorB64Vglobal : public Vglobal {
+class GlobalAtomicXorB64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicXorB64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicIncU64Vglobal : public Vglobal {
+class GlobalAtomicIncU64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicIncU64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicDecU64Vglobal : public Vglobal {
+class GlobalAtomicDecU64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicDecU64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class GlobalWbinvVglobal : public Vglobal {
@@ -606,46 +485,31 @@ public:
   void execute_impl(amdgpu::Wavefront &wf);
 };
 
-class GlobalAtomicCondSubU32Vglobal : public Vglobal {
+class GlobalAtomicCondSubU32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicCondSubU32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMinNumF32Vglobal : public Vglobal {
+class GlobalAtomicMinNumF32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMinNumF32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMaxNumF32Vglobal : public Vglobal {
+class GlobalAtomicMaxNumF32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMaxNumF32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class GlobalLoadBlockVglobal : public Vglobal {
 public:
   GlobalLoadBlockVglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.block_data = &vdst;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -657,6 +521,9 @@ class GlobalStoreBlockVglobal : public Vglobal {
 public:
   GlobalStoreBlockVglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.block_data = &vsrc;
+  }
   Operand vaddr;
   Operand vsrc;
   Operand saddr;
@@ -664,34 +531,25 @@ public:
   Operand m0;
 };
 
-class GlobalAtomicAddF64Vglobal : public Vglobal {
+class GlobalAtomicAddF64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicAddF64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicAddF32Vglobal : public Vglobal {
+class GlobalAtomicAddF32Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicAddF32Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class GlobalLoadTr16B128Vglobal : public Vglobal {
 public:
   GlobalLoadTr16B128Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.exec_all_if_nonzero = true;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -702,58 +560,37 @@ class GlobalLoadTr8B64Vglobal : public Vglobal {
 public:
   GlobalLoadTr8B64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.exec_all_if_nonzero = true;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
   Operand gpumem;
 };
 
-class GlobalAtomicPkAddF16Vglobal : public Vglobal {
+class GlobalAtomicPkAddF16Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicPkAddF16Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicPkAddBf16Vglobal : public Vglobal {
+class GlobalAtomicPkAddBf16Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicPkAddBf16Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMinNumF64Vglobal : public Vglobal {
+class GlobalAtomicMinNumF64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMinNumF64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class GlobalAtomicMaxNumF64Vglobal : public Vglobal {
+class GlobalAtomicMaxNumF64Vglobal : public VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   GlobalAtomicMaxNumF64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class GlobalPrefetchB8Vglobal : public Vglobal {
@@ -968,6 +805,9 @@ class GlobalLoadTr4B64Vglobal : public Vglobal {
 public:
   GlobalLoadTr4B64Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.exec_all_if_nonzero = true;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;
@@ -978,6 +818,9 @@ class GlobalLoadTr6B96Vglobal : public Vglobal {
 public:
   GlobalLoadTr6B96Vglobal(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.exec_all_if_nonzero = true;
+  }
   Operand vdst;
   Operand vaddr;
   Operand saddr;

@@ -173,6 +173,15 @@ int main( int argc, char* argv[] )
      }
     }
 
+    // Destroy streams and events
+    HIP_ASSERT(hipDeviceSynchronize());
+    for (int s = 0; s < num_streams; ++s)
+    {
+       HIP_ASSERT(hipStreamDestroy(streams[s]));
+    }
+    HIP_ASSERT(hipEventDestroy(start));
+    HIP_ASSERT(hipEventDestroy(stop));
+
     printf("Releasing GPU memory\n");
 
     // Release device memory

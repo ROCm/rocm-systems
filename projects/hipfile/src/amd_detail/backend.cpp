@@ -5,14 +5,18 @@
 
 #include "backend.h"
 #include "buffer.h"
+#include "context.h"
 #include "file.h"
 #include "io.h"
+#include "sys.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <exception>
 #include <memory>
 #include <stdexcept>
 #include <sys/types.h>
+#include <syslog.h>
 #include <system_error>
 #include <unistd.h>
 #include <utility>

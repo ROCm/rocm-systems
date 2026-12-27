@@ -45,6 +45,7 @@
 
 #include <stdint.h>
 
+#include <atomic>
 #include <vector>
 #include <map>
 #include <string>
@@ -69,13 +70,32 @@ class Flag {
 
   // Lift limit for 2.10 release RCCL workaround. This limit is not used when asynchronous scratch
   // reclaim is supported
-  const size_t DEFAULT_SCRATCH_SINGLE_LIMIT = (140 * (1UL<<20));  // small_limit >> 2;
-  const size_t DEFAULT_SCRATCH_SINGLE_LIMIT_ASYNC_PER_XCC = (3 * (1UL<<30));  // 3 GB
-  const size_t DEFAULT_PCS_MAX_DEVICE_BUFFER_SIZE = (256 * (1UL<<20)); //256 MB
+  const size_t DEFAULT_SCRATCH_SINGLE_LIMIT = (140 * (1UL << 20));              // small_limit >> 2;
+  const size_t DEFAULT_SCRATCH_SINGLE_LIMIT_ASYNC_PER_XCC = (3 * (1UL << 30));  // 3 GB
+  const size_t DEFAULT_PCS_MAX_DEVICE_BUFFER_SIZE = (256 * (1UL << 20));        // 256 MB
 
   Flag() {}
 
   virtual ~Flag() {}
+
+  // True when the variable is set to anything other than a spelled-out
+  // negative. An unset or empty variable reads as false.
+  static bool IsEnvVarTruthy(const char* name) {
+    // No IsEnvVarSet() pre-check: GetEnvVar returns an empty string for an unset
+    // variable on both platforms, and the !value.empty() guard below already maps
+    // that to false. The pre-check was a second lookup that changed no outcome.
+    //
+    // Folded in ASCII rather than with tolower(): the accepted spellings are all
+    // ASCII keywords, so this stays independent of the active locale and of
+    // whichever header happens to declare tolower here.
+    std::string value = os::GetEnvVar(name);
+    for (char& c : value) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    return !value.empty() && value != "0" && value != "off" && value != "false" && value != "no" &&
+        value != "n" && value != "f";
+  }
 
   void Refresh() {
     std::string var = os::GetEnvVar("HSA_CHECK_FLAT_SCRATCH");
@@ -111,21 +131,26 @@ class Flag {
     var = os::GetEnvVar("HSA_ENABLE_SDMA");
     enable_sdma_ = (var == "0") ? SDMA_DISABLE : ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
 
+    // Opt-in multi-sample GPU/CPU clock correlation. Profiling tools enable this
+    // at runtime through hsa_amd_enable_high_precision_timestamps. Unset or any
+    // value other than "1" leaves the single-query path in place.
+    var = os::GetEnvVar("HSA_ENABLE_HIGH_PRECISION_TIMESTAMPS");
+    enable_high_precision_timestamps_.store(var == "1", std::memory_order_relaxed);
+
     var = os::GetEnvVar("HSA_ENABLE_PEER_SDMA");
     enable_peer_sdma_ = (var == "0") ? SDMA_DISABLE : ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
 
     var = os::GetEnvVar("HSA_ENABLE_SDMA_GANG");
-    enable_sdma_gang_ = (var == "0") ? SDMA_DISABLE :
-                       ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
+    enable_sdma_gang_ = (var == "0") ? SDMA_DISABLE : ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
     if (enable_sdma_ == SDMA_DISABLE) enable_sdma_gang_ = SDMA_DISABLE;
 
     var = os::GetEnvVar("HSA_ENABLE_SDMA_COPY_SIZE_OVERRIDE");
-    enable_sdma_copy_size_override_ = (var == "0") ? SDMA_DISABLE :
-                                      ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
+    enable_sdma_copy_size_override_ =
+        (var == "0") ? SDMA_DISABLE : ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
 
     var = os::GetEnvVar("HSA_ENABLE_SDMA_RECOMMENDED_ENG");
-    enable_sdma_recommended_eng_ = (var == "0") ? SDMA_DISABLE :
-                                   ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
+    enable_sdma_recommended_eng_ =
+        (var == "0") ? SDMA_DISABLE : ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
 
     visible_gpus_ = os::GetEnvVar("ROCR_VISIBLE_DEVICES");
     filter_visible_gpus_ = os::IsEnvVarSet("ROCR_VISIBLE_DEVICES");
@@ -190,9 +215,8 @@ class Flag {
 
     var = os::GetEnvVar("HSA_TOOLS_REPORT_LOAD_FAILURE");
 
-    ifdebug {
-      report_tool_load_failures_ = (var == "1") ? true : false;
-    } else {
+    ifdebug { report_tool_load_failures_ = (var == "1") ? true : false; }
+    else {
       report_tool_load_failures_ = (var == "0") ? false : true;
     }
 
@@ -202,8 +226,16 @@ class Flag {
     var = os::GetEnvVar("HSA_TOOLS_REPORT_REGISTER_FAILURE");
     report_tool_register_failures_ = (var == "1") ? true : false;
 
+    // Opt-in switch for the rocjitsu hotswap tool. Leave the tool disabled
+    // unless the user explicitly requests it with a truthy value.
+    hotswap_enable_ = IsEnvVarTruthy("HSA_HOTSWAP_ENABLE");
+
     var = os::GetEnvVar("HSA_DISABLE_FRAGMENT_ALLOCATOR");
     disable_fragment_alloc_ = (var == "1") ? true : false;
+
+    // Opt-in debug switch: make GPU device-local memory (all pools) non-host-accessible so
+    // that CPU loads/stores fault instead of working through the implicit CPU mapping.
+    device_mem_no_host_access_ = IsEnvVarTruthy("HSA_DEVICE_MEM_NO_HOST_ACCESS");
 
     var = os::GetEnvVar("HSA_ENABLE_SDMA_HDP_FLUSH");
     enable_sdma_hdp_flush_ = (var == "0") ? false : true;
@@ -220,11 +252,21 @@ class Flag {
     var = os::GetEnvVar("HSA_NO_SCRATCH_THREAD_LIMITER");
     no_scratch_thread_limit_ = (var == "1") ? true : false;
 
+    var = os::GetEnvVar("HSA_FORCE_SCRATCH_DEVICE_SLOTS_DEBUG");
+    force_scratch_device_slots_debug_ = (var == "1") ? true : false;
+
     var = os::GetEnvVar("HSA_DISABLE_IMAGE");
     disable_image_ = (var == "1") ? true : false;
 
     var = os::GetEnvVar("HSA_DISABLE_PC_SAMPLING");
     disable_pc_sampling_ = (var == "1") ? true : false;
+
+    // Controls reporting of the "strict" ISA variant on A0 silicon. Enabled by
+    // default, so an A0 agent re-points to the strict variant and accepts native
+    // strict code objects. Set the variable to 1 as an emergency kill switch to
+    // fall back to the base target.
+    var = os::GetEnvVar("HSA_DISABLE_GFX12_STRICT");
+    disable_gfx12_strict_ = (var == "1") ? true : false;
 
     var = os::GetEnvVar("HSA_LOADER_ENABLE_MMAP_URI");
     loader_enable_mmap_uri_ = (var == "1") ? true : false;
@@ -266,6 +308,9 @@ class Flag {
 
     var = os::GetEnvVar("HSA_ENABLE_MWAITX");
     enable_mwaitx_ = (var == "0") ? false : true;
+
+    var = os::GetEnvVar("HSA_ENABLE_YIELDING_POLL");
+    enable_yielding_poll_ = (var == "1") ? true : false;
 
     var = os::GetEnvVar("HSA_ENABLE_IPC_MODE_LEGACY");
     enable_ipc_mode_legacy_ = (var == "1") ? true : false;
@@ -324,9 +369,7 @@ class Flag {
     //   HSA_ENABLE_DTIF_FAST_COPY=0 -> off
     //   unset -> on if HSA_MODEL_TOPOLOGY is set (FFM model mode default).
     var = os::GetEnvVar("HSA_ENABLE_DTIF_FAST_COPY");
-    enable_dtif_fast_copy_ = var.empty()
-        ? os::IsEnvVarSet("HSA_MODEL_TOPOLOGY")
-        : (var == "1");
+    enable_dtif_fast_copy_ = var.empty() ? os::IsEnvVarSet("HSA_MODEL_TOPOLOGY") : (var == "1");
 
     var = os::GetEnvVar("HSA_DTIF_SKIP_INV_CODE_CACHE");
     enable_dtif_skip_inv_code_cache_ = (var == "1") ? true : false;
@@ -336,7 +379,7 @@ class Flag {
     enable_dxg_detection_ = (var == "0") ? false : true;
 
     var = os::GetEnvVar("HSA_CO_DMACOPY_SIZE");
-    co_dmacopy_size_ = var.empty() ? 1024*1024 : atoi(var.c_str());
+    co_dmacopy_size_ = var.empty() ? 1024 * 1024 : atoi(var.c_str());
 
     var = os::GetEnvVar("HSA_COREDUMP_SHOW_PROGRESS");
     enable_core_dump_progress_ = (var == "1");
@@ -369,6 +412,10 @@ class Flag {
     var = os::GetEnvVar("HSA_SDMA_MULTICAST");
     sdma_multicast_ = (var == "0") ? SDMA_DISABLE : ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
 
+    // Raw values; log_init() interprets them.
+    log_level_ = os::GetEnvVar("HSA_LOG_LEVEL");
+    log_mask_ = os::GetEnvVar("HSA_LOG_MASK");
+    log_file_ = os::GetEnvVar("HSA_LOG_FILE");
   }
 
   void parse_masks(uint32_t maxGpu, uint32_t maxCU) {
@@ -398,11 +445,15 @@ class Flag {
 
   bool report_tool_load_failures() const { return report_tool_load_failures_; }
 
+  bool hotswap_enable() const { return hotswap_enable_; }
+
   bool report_tool_register_failures() const { return report_tool_register_failures_; }
 
   bool disable_tool_register() const { return disable_tool_register_; }
 
   bool disable_fragment_alloc() const { return disable_fragment_alloc_; }
+
+  bool device_mem_no_host_access() const { return device_mem_no_host_access_; }
 
   bool rev_copy_dir() const { return rev_copy_dir_; }
 
@@ -411,6 +462,8 @@ class Flag {
   bool no_scratch_reclaim() const { return no_scratch_reclaim_; }
 
   bool no_scratch_thread_limiter() const { return no_scratch_thread_limit_; }
+
+  bool force_scratch_device_slots_debug() const { return force_scratch_device_slots_debug_; }
 
   SDMA_OVERRIDE enable_sdma() const { return enable_sdma_; }
 
@@ -421,6 +474,14 @@ class Flag {
   SDMA_OVERRIDE enable_sdma_copy_size_override() const { return enable_sdma_copy_size_override_; }
 
   SDMA_OVERRIDE enable_sdma_recommended_eng() const { return enable_sdma_recommended_eng_; }
+
+  bool enable_high_precision_timestamps() const {
+    return enable_high_precision_timestamps_.load(std::memory_order_relaxed);
+  }
+
+  void set_enable_high_precision_timestamps(bool enable) {
+    enable_high_precision_timestamps_.store(enable, std::memory_order_relaxed);
+  }
 
   std::string visible_gpus() const { return visible_gpus_; }
 
@@ -442,6 +503,12 @@ class Flag {
 
   std::string tools_lib_names() const { return tools_lib_names_; }
 
+  const std::string& log_level() const { return log_level_; }
+
+  const std::string& log_mask() const { return log_mask_; }
+
+  const std::string& log_file() const { return log_file_; }
+
   bool disable_image() const { return disable_image_; }
 
   void disable_image(bool disable) { disable_image_ = disable; }
@@ -449,6 +516,8 @@ class Flag {
   void set_ipc_mode_legacy(bool enable) { enable_ipc_mode_legacy_ = enable; }
 
   bool disable_pc_sampling() const { return disable_pc_sampling_; }
+
+  bool disable_gfx12_strict() const { return disable_gfx12_strict_; }
 
   bool loader_enable_mmap_uri() const { return loader_enable_mmap_uri_; }
 
@@ -459,6 +528,8 @@ class Flag {
   bool override_cpu_affinity() const { return override_cpu_affinity_; }
 
   bool image_print_srd() const { return image_print_srd_; }
+
+  bool enable_yielding_poll() const { return enable_yielding_poll_; }
 
   bool check_mwaitx(bool mwaitx_supported) {
     if (enable_mwaitx_ && !mwaitx_supported) enable_mwaitx_ = false;
@@ -518,15 +589,19 @@ class Flag {
   SDMA_OVERRIDE sdma_multicast() const { return sdma_multicast_; }
 
   [[nodiscard]]
-  bool core_dump_disable() const { return core_dump_disable_; }
+  bool core_dump_disable() const {
+    return core_dump_disable_;
+  }
 
   [[nodiscard]]
   bool enable_core_dump_progress() const {
-                                       return enable_core_dump_progress_; }
+    return enable_core_dump_progress_;
+  }
 
   [[nodiscard]]
   const std::string& core_dump_pattern() const {
-                                         return core_dump_pattern_; }
+    return core_dump_pattern_;
+  }
 
   [[nodiscard]]
   bool lightweight_core_dump_enable() const {
@@ -540,7 +615,7 @@ class Flag {
 
   void disable_scratch() {
     scratch_single_limit_ = 0;
-    //scratch_single_limit_async_ = 0;
+    // scratch_single_limit_async_ = 0;
     enable_scratch_async_reclaim_ = false;
     enable_scratch_alt_ = false;
     enable_scratch_ = false;
@@ -559,7 +634,7 @@ class Flag {
 
   void set_disable_tool_register(bool disable) { disable_tool_register_ = disable; }
 
-  private:
+ private:
   bool check_flat_scratch_;
   bool enable_vm_fault_message_;
   bool enable_interrupt_;
@@ -570,15 +645,19 @@ class Flag {
   bool poison_sigbus_delay_set_ = false;
   uint32_t poison_sigbus_delay_ms_ = 0;
   bool report_tool_load_failures_;
+  bool hotswap_enable_ = false;
   bool report_tool_register_failures_ = false;
   bool disable_tool_register_ = false;
   bool disable_fragment_alloc_;
+  bool device_mem_no_host_access_ = false;
   bool rev_copy_dir_;
   bool fine_grain_pcie_;
   bool no_scratch_reclaim_;
   bool no_scratch_thread_limit_;
+  bool force_scratch_device_slots_debug_;
   bool disable_image_;
   bool disable_pc_sampling_;
+  bool disable_gfx12_strict_ = false;
   bool loader_enable_mmap_uri_;
   bool check_sramecc_validity_;
   bool debug_;
@@ -588,11 +667,12 @@ class Flag {
   bool override_cpu_affinity_;
   bool image_print_srd_;
   bool enable_mwaitx_;
+  bool enable_yielding_poll_;
   bool enable_ipc_mode_legacy_;
   bool wait_any_;
   bool dev_mem_queue_buf_;
   uint32_t signal_abort_timeout_;
-  int  async_events_thread_priority_;
+  int async_events_thread_priority_;
   bool enable_3d_swizzle_ = false;
   bool enable_dtif_;
   bool enable_dtif_fast_copy_;
@@ -608,6 +688,8 @@ class Flag {
   SDMA_OVERRIDE enable_sdma_copy_size_override_;
   SDMA_OVERRIDE enable_sdma_recommended_eng_;
 
+  std::atomic<bool> enable_high_precision_timestamps_{false};
+
   bool filter_visible_gpus_;
   std::string visible_gpus_;
 
@@ -621,6 +703,9 @@ class Flag {
   bool enable_scratch_ = true;
 
   std::string tools_lib_names_;
+  std::string log_level_;
+  std::string log_mask_;
+  std::string log_file_;
   std::string svm_profile_;
 
   size_t force_sdma_size_;

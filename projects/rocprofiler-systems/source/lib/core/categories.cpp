@@ -4,19 +4,57 @@
 #include "core/categories.hpp"
 #include "core/common.hpp"
 #include "core/config.hpp"
-#include "core/constraint.hpp"
-#include "core/state.hpp"
 #include "core/timemory.hpp"
 #include "core/utility.hpp"
 
 #include "logger/debug.hpp"
+#include "rocprofiler-systems/categories.h"
 
+#include <fmt/format.h>
+
+#include <array>
+#include <cstddef>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace rocprofsys
 {
-namespace categories
+namespace
+{
+// The one place new code reads category names from timemory. Each name and description
+// exists once, as the literals of ROCPROFSYS_DEFINE_CATEGORY, which also defines the
+// legacy timemory traits that the Perfetto code depends on. Reading them here keeps a
+// single list and hands callers plain strings. When the legacy traits are retired, let
+// that macro emit a plain trait and read it here instead.
+template <size_t... Idx>
+constexpr auto
+make_category_table(std::index_sequence<Idx...>)
+{
+    return std::array<category_names, sizeof...(Idx)>{ category_names{
+        .name        = tim::trait::name<category_type_id_t<Idx>>::value,
+        .description = tim::trait::name<category_type_id_t<Idx>>::description }... };
+}
+
+// Index 0 holds the first id after ROCPROFSYS_CATEGORY_NONE.
+constexpr auto k_category_table = make_category_table(
+    utility::make_index_sequence_range<1, ROCPROFSYS_CATEGORY_LAST>{});
+}  // namespace
+
+category_names
+category_info(std::size_t category_id)
+{
+    if(category_id == ROCPROFSYS_CATEGORY_NONE || category_id >= ROCPROFSYS_CATEGORY_LAST)
+    {
+        throw std::out_of_range(
+            fmt::format("category id {} has no category", category_id));
+    }
+    return k_category_table[category_id - 1];
+}
+}  // namespace rocprofsys
+
+namespace rocprofsys::categories
 {
 namespace
 {
@@ -72,46 +110,6 @@ setup()
 {
     // disable specified categories
     disable_categories();
-
-    auto _trace_specs = constraint::get_trace_specs();
-
-    if(!_trace_specs.empty())
-    {
-        auto _trace_stages = constraint::get_trace_stages();
-
-        _trace_stages.init = [](const constraint::spec& _spec) {
-            if(_spec.delay > 1.0e-3) disable_categories(config::get_enabled_categories());
-            return state::process::get() < state::process::Finalized;
-        };
-
-        _trace_stages.start = [](const constraint::spec&) {
-            enable_categories(config::get_enabled_categories());
-            return state::process::get() < state::process::Finalized;
-        };
-
-        _trace_stages.stop = [](const constraint::spec&) {
-            // only disable categories if not finalized since this might run in background
-            // during finalization and disable output of data in those categories
-            if(state::process::get() < state::process::Finalized)
-                disable_categories(config::get_enabled_categories());
-            return state::process::get() < state::process::Finalized;
-        };
-
-        auto _promise = std::promise<void>();
-        std::thread{ [_trace_specs, _trace_stages](std::promise<void>* _prom) {
-                        // ensure all categories are disabled before proceeding
-                        // if a delay is requested
-                        if(_trace_specs.front().delay > 1.0e-3)
-                            disable_categories(config::get_enabled_categories());
-                        _prom->set_value();
-                        for(const auto& itr : _trace_specs)
-                            itr(_trace_stages);
-                    },
-                     &_promise }
-            .detach();
-
-        _promise.get_future().wait_for(std::chrono::seconds{ 1 });
-    }
 }
 
 void
@@ -119,5 +117,4 @@ shutdown()
 {
     disable_categories(config::get_enabled_categories());
 }
-}  // namespace categories
-}  // namespace rocprofsys
+}  // namespace rocprofsys::categories

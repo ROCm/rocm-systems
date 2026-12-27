@@ -162,15 +162,18 @@ public:
 
         // The address to poll should be DWord (4 byte) aligned
         // Update upper 32 bit address if addr is not a register
-        if(mem_space)
-        {
-            assert(!(wait_addr & 0x3) && "WaitRegMem address must be 4 byte aligned");
-        }
-        uint32_t dword3 = PACKET3_WAIT_REG_MEM__MEM_POLL_ADDR_LO((Low32(wait_addr) >> 2));
+        uint32_t dword3 = 0;
         uint32_t dword4 = 0;
         if(mem_space)
         {
+            assert(!(wait_addr & 0x3) && "WaitRegMem address must be 4 byte aligned");
+            dword3 = PACKET3_WAIT_REG_MEM__MEM_POLL_ADDR_LO((Low32(wait_addr) >> 2));
             dword4 = PACKET3_WAIT_REG_MEM__MEM_POLL_ADDR_HI(High32(wait_addr));
+        }
+        else
+        {
+            assert(!(wait_addr >> 18) && "WaitRegMem register address must fit in 18 bits");
+            dword3 = PACKET3_WAIT_REG_MEM__REG_POLL_ADDR(wait_addr);
         }
 
         // build the pm4mec_wait_reg_mem command which has 7 Dwords
@@ -393,6 +396,30 @@ public:
         }
     }
 
+    void BuildWriteMemoryPacket(CmdBuffer* cmdbuf, const void* dst_addr, uint32_t value, bool wait)
+    {
+        uint32_t header = MakePacket3Header(PACKET3_WRITE_DATA, 5 * sizeof(uint32_t));
+        uint32_t dword2 =
+            PACKET3_WRITE_DATA__DST_SEL(PACKET3_WRITE_DATA__DST_SEL__MEMORY) |
+            PACKET3_WRITE_DATA__ADDR_INCR(PACKET3_WRITE_DATA__ADDR_INCR__DO_NOT_INCREMENT_ADDRESS) |
+            (wait ? PACKET3_WRITE_DATA__WR_CONFIRM(
+                        PACKET3_WRITE_DATA__WR_CONFIRM__WAIT_FOR_WRITE_CONFIRMATION)
+                  : PACKET3_WRITE_DATA__WR_CONFIRM(
+                        PACKET3_WRITE_DATA__WR_CONFIRM__DO_NOT_WAIT_FOR_WRITE_CONFIRMATION));
+        uint32_t dword3    = PACKET3_WRITE_DATA__DST_MEM_ADDR_LO((PtrLow32(dst_addr) >> 2));
+        uint32_t dword4    = PACKET3_WRITE_DATA__DST_MEM_ADDR_HI(PtrHigh32(dst_addr));
+        uint32_t packet[5] = {header, dword2, dword3, dword4, value};
+        APPEND_COMMAND_WRAPPER(cmdbuf, packet);
+        BuildNopPacket(cmdbuf, 1);
+    }
+
+    void BuildCondExecPacket(CmdBuffer* cmdbuf, const void* cond_addr, uint32_t exec_count)
+    {
+        uint32_t header    = MakePacket3Header(PACKET3_COND_EXEC, 5 * sizeof(uint32_t));
+        uint32_t packet[5] = {header, PtrLow32(cond_addr), PtrHigh32(cond_addr), 0, exec_count};
+        APPEND_COMMAND_WRAPPER(cmdbuf, packet);
+    }
+
     void BuildNopPacket(CmdBuffer* cmdbuf, uint32_t num_dwords)
     {
         uint32_t header = MakePacket3Header(PACKET3_NOP, num_dwords * sizeof(uint32_t));
@@ -404,7 +431,15 @@ public:
         }
     }
 
-    void BuildThreadTraceEventFinish(CmdBuffer* cmdBuf) {}
+    void BuildThreadTraceEventFinish(CmdBuffer* cmdBuf)
+    {
+        uint32_t header = MakePacket3Header(PACKET3_EVENT_WRITE, 2 * sizeof(uint32_t));
+        uint32_t dword2 = PACKET3_EVENT_WRITE__EVENT_TYPE(THREAD_TRACE_FINISH) |
+                          PACKET3_EVENT_WRITE__EVENT_INDEX(PACKET3_EVENT_WRITE__EVENT_INDEX__OTHER);
+
+        uint32_t pm4mec_event_write_cmd[2] = {header, dword2};
+        APPEND_COMMAND_WRAPPER(cmdBuf, pm4mec_event_write_cmd);
+    }
 
     void BuildIndirectBufferCmd(CmdBuffer* cmdbuf, const void* cmd_addr, std::size_t cmd_size)
     {
@@ -548,8 +583,6 @@ public:
 
     std::array<uint32_t, 6> ClockRetrievePacket(uint64_t* dst)
     {
-        auto addr = reinterpret_cast<uint64_t>(dst);
-
         uint32_t header = MakePacket3Header(PACKET3_COPY_DATA, 6 * sizeof(uint32_t));
 
         uint32_t dword2 =
@@ -560,8 +593,8 @@ public:
             PACKET3_COPY_DATA__WR_CONFIRM(PACKET3_COPY_DATA__WR_CONFIRM__WAIT_FOR_CONFIRMATION) |
             PACKET3_COPY_DATA__COUNT_SEL(PACKET3_COPY_DATA__COUNT_SEL__64_BITS_OF_DATA);
 
-        uint32_t dword5 = PACKET3_COPY_DATA__DST_64B_ADDR_LO(addr >> 3);
-        uint32_t dword6 = PACKET3_COPY_DATA__DST_ADDR_HI(High32(addr));
+        uint32_t dword5 = PACKET3_COPY_DATA__DST_64B_ADDR_LO(PtrLow32(dst) >> 3);
+        uint32_t dword6 = PACKET3_COPY_DATA__DST_ADDR_HI(PtrHigh32(dst));
 
         return {header, dword2, 0, 0, dword5, dword6};
     }
@@ -626,6 +659,12 @@ public:
             auto copy_data = UserdataLoPacket(addr);
             APPEND_COMMAND_WRAPPER(cmdBuf, copy_data);
         }
+    }
+
+    void BuildReadGPUClockPacket(CmdBuffer* cmdBuf, uint64_t* dst) override
+    {
+        auto copy_data = ClockRetrievePacket(dst);
+        APPEND_COMMAND_WRAPPER(cmdBuf, copy_data);
     }
 };
 

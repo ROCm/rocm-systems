@@ -1,28 +1,13 @@
 #!/usr/bin/env python3
-#
-# Copyright (C) Advanced Micro Devices. All rights reserved.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy of
-# this software and associated documentation files (the "Software"), to deal in
-# the Software without restriction, including without limitation the rights to
-# use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-# the Software, and to permit persons to whom the Software is furnished to do so,
-# subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-# FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-# COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-# IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-# CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
 
 import logging
 import os
+import sys
 
 from _version import __version__
+from amdsmi_cli_exceptions import AmdSmiDriverNotLoadedException
 from amdsmi_helpers import AMDSMIHelpers
 
 from amdsmi import amdsmi_exception, amdsmi_interface
@@ -50,13 +35,13 @@ class DefaultCommands:
 
         if not self.helpers.is_amdgpu_initialized():
             # everything below requires amdgpu to be initialized, so if it's not, skip the rest of the default info and just return what we have so far
+            if self.helpers.get_devices_without_driver("amdgpu"):
+                raise AmdSmiDriverNotLoadedException("amd-smi", ["amdgpu"], self.logger.format)
             return
 
         processors = amdsmi_interface.amdsmi_get_processor_handles()
         try:
-            version_info["amdgpu version"] = amdsmi_interface.amdsmi_get_gpu_driver_info(
-                processors[0]
-            )
+            version_info["amdgpu version"] = self.helpers.get_gpu_driver_info(processors[0])
         except amdsmi_exception.AmdSmiLibraryException as e:
             version_info["amdgpu version"] = "N/A"
             logging.debug("Failed to get driver info for gpu: %s", e.get_error_info())
@@ -87,6 +72,8 @@ class DefaultCommands:
 
         gpu_info_list = []
         all_process_list = []
+        # (GPU index, message) for each GPU whose process list cannot be read.
+        process_list_errors = []
 
         # get info for each processor to display in default output
         for processor in processors:
@@ -99,6 +86,19 @@ class DefaultCommands:
                 gpu_metrics = amdsmi_interface.amdsmi_get_gpu_metrics_info(processor)
             except amdsmi_exception.AmdSmiLibraryException:
                 gpu_metrics = amdsmi_interface._NA_amdsmi_get_gpu_metrics_info()
+            # gpu_metrics hold the whole GPU's GFX activity, on its first partition only; the
+            # library reports a compute partition's own, so ask it for those partitions alone,
+            # before the reads below can wake an idle GPU into a busy sample.
+            gfx_activity = None
+            if self.helpers.is_split_compute_partition(processor):
+                try:
+                    gfx_activity = amdsmi_interface.amdsmi_get_gpu_activity(processor)[
+                        "gfx_activity"
+                    ]
+                except amdsmi_exception.AmdSmiLibraryException as e:
+                    logging.debug(
+                        "Failed to get gfx activity for gpu %s | %s", gpu_id, e.get_error_info()
+                    )
 
             # partition info
             try:
@@ -106,13 +106,16 @@ class DefaultCommands:
             except amdsmi_exception.AmdSmiLibraryException:
                 current_mem = "N/A"
             try:
-                current_comp = amdsmi_interface.amdsmi_get_gpu_compute_partition(processor)
+                current_accel_profile_dict = (
+                    amdsmi_interface.amdsmi_get_gpu_accelerator_partition_profile(processor)
+                )
+                current_accel = current_accel_profile_dict["partition_profile"]["profile_type"]
             except amdsmi_exception.AmdSmiLibraryException:
-                current_comp = "N/A"
-            if current_comp == "N/A" or current_mem == "N/A":
+                current_accel = "N/A"
+            if current_accel == "N/A" or current_mem == "N/A":
                 partition_mode = "N/A"
             else:
-                partition_mode = f"{current_comp}/{current_mem}"
+                partition_mode = f"{current_accel}/{current_mem}"
             gpu_info_dict.update({"partition_mode": partition_mode})
 
             # GPU name market name and OAM ID
@@ -150,7 +153,9 @@ class DefaultCommands:
             # mem utilization, GPU utilization, power usage, and temperature from gpu_metrics
             if gpu_metrics != "N/A":
                 mem_util = gpu_metrics["average_umc_activity"]
-                gfx_util = gpu_metrics["average_gfx_activity"]
+                gfx_util = gfx_activity
+                if gfx_util is None:
+                    gfx_util = gpu_metrics["average_gfx_activity"]
                 if gpu_metrics["current_socket_power"] != "N/A":
                     current_power = gpu_metrics["current_socket_power"]
                 elif gpu_metrics["average_socket_power"] != "N/A":
@@ -299,6 +304,19 @@ class DefaultCommands:
                 logging.debug(
                     "Failed to get process list for gpu %s | %s", gpu_id, e.get_error_info()
                 )
+                # A row in the process table shows the status, so this GPU does not
+                # read as one without processes. Standard error and the exit code get
+                # every status but AMDSMI_STATUS_NOT_SUPPORTED (as under WSL). Not
+                # record_or_raise(): it raises PermissionError on AMDSMI_STATUS_NO_PERM,
+                # which would lose the GPU table.
+                list_error = f"[{e.get_error_info(detailed=False)}] Unable to get the process list"
+                process_list_errors.append((gpu_id, list_error))
+                if (
+                    e.get_error_code()
+                    != amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+                ):
+                    print(f"{list_error} for GPU {gpu_id}", file=sys.stderr)
+                    self.helpers.error_collector.record_library_error(e.get_error_code())
 
         default_table_info_dict.update({"gpu_info_list": gpu_info_list})
         default_table_info_dict.update({"processes": all_process_list})
@@ -310,4 +328,4 @@ class DefaultCommands:
             self.logger.multiple_device_output = default_table_info_dict
             self.logger.print_output(multiple_device_enabled=True, tabular=True, dynamic=True)
         else:
-            self.logger.print_default_output(default_table_info_dict)
+            self.logger.print_default_output(default_table_info_dict, process_list_errors)

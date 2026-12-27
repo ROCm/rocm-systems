@@ -1,22 +1,5 @@
-// Copyright (C) 2024 Advanced Micro Devices. All rights reserved.
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy of
-// this software and associated documentation files (the "Software"), to deal in
-// the Software without restriction, including without limitation the rights to
-// use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-// the Software, and to permit persons to whom the Software is furnished to do so,
-// subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-// IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-// CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-//
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
 
 use crate::amdsmi_wrapper;
 use crate::utils::*;
@@ -264,6 +247,74 @@ pub fn amdsmi_get_processor_handles(
         processor_handles.as_mut_ptr()
     ));
 
+    unsafe {
+        processor_handles.set_len(processor_count as usize);
+    }
+    Ok(processor_handles)
+}
+
+/// Retrieves the NIC processor handles for a specific socket.
+///
+/// NIC processors are kept apart from GPU processors, so [`amdsmi_get_processor_handles`]
+/// never returns them.
+///
+/// # Arguments
+///
+/// * `socket_handle` - A handle to the socket for which the NIC processor handles are being queried.
+///
+/// # Returns
+///
+/// * `AmdsmiResult<Vec<AmdsmiProcessorHandle>>` - Returns `Ok(Vec<AmdsmiProcessorHandle>)` containing the NIC [`AmdsmiProcessorHandle`]s of the socket (empty if it has none) if successful, or an error if it fails.
+///
+/// # Example
+///
+/// ```no_run
+/// # use amdsmi::*;
+/// #
+/// # fn main() {
+/// #   // Initialize the AMD SMI library for NICs
+/// #   amdsmi_init(AmdsmiInitFlagsT::AmdsmiInitAmdNics).expect("Failed to initialize AMD SMI");
+/// #
+///     let socket_handle = amdsmi_get_socket_handles().unwrap()[0];
+///
+///     // Retrieve the NIC processor handles
+///     match amdsmi_get_nic_processor_handles(socket_handle) {
+///         Ok(handles) => {
+///             for handle in handles {
+///                 // Perform operations with the AMD SMI library
+///                 // ...
+///             }
+///         }
+///         Err(e) => panic!("Failed to get NIC processor handles: {}", e),
+///     }
+/// #
+/// #   // Shut down the AMD SMI library
+/// #   amdsmi_shut_down().expect("Failed to shut down AMD SMI");
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_nic_processor_handles` call fails.
+pub fn amdsmi_get_nic_processor_handles(
+    socket_handle: AmdsmiSocketHandle,
+) -> AmdsmiResult<Vec<AmdsmiProcessorHandle>> {
+    let mut processor_count: u32 = 0;
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_nic_processor_handles(
+        socket_handle,
+        &mut processor_count,
+        std::ptr::null_mut()
+    ));
+
+    let mut processor_handles = Vec::with_capacity(processor_count as usize);
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_nic_processor_handles(
+        socket_handle,
+        &mut processor_count,
+        processor_handles.as_mut_ptr()
+    ));
+
+    // SAFETY: the library wrote `processor_count` handles into the buffer, and the count never
+    // exceeds the capacity reserved from the first call.
     unsafe {
         processor_handles.set_len(processor_count as usize);
     }
@@ -1439,9 +1490,9 @@ pub fn amdsmi_get_gpu_memory_reserved_pages(
 /// Retrieves the fan speed for a given GPU handle and sensor index.
 ///
 /// This function returns the fan speed for the specified GPU handle and sensor index. The fan speed
-/// is a value relative to the per-device maximum. For legacy hwmon GPUs the maximum is
-/// AMDSMI_MAX_FAN_SPEED (255). For GPUs with the gpu_od sysfs interface, use
-/// `amdsmi_get_gpu_fan_speed_max()` to query the actual maximum.
+/// is the hwmon pwm1 duty cycle, whose maximum is AMDSMI_MAX_FAN_SPEED (255). On GPUs with the
+/// gpu_od sysfs interface, the range accepted by `amdsmi_set_gpu_fan_speed()` is the gpu_od
+/// OD_RANGE and is not derivable from this value.
 ///
 /// # Arguments
 ///
@@ -1499,8 +1550,9 @@ pub fn amdsmi_get_gpu_fan_speed(
 ///
 /// Given a processor handle `processor_handle` and a sensor index `sensor_ind`, this function returns
 /// the maximum fan speed for the specified GPU.
-/// For legacy hwmon GPUs this is AMDSMI_MAX_FAN_SPEED (255). For GPUs with the gpu_od sysfs
-/// interface, the maximum is read from the OD_RANGE (e.g. 100).
+/// This is the hwmon pwm1_max ceiling, AMDSMI_MAX_FAN_SPEED (255), and pairs with
+/// `amdsmi_get_gpu_fan_speed()`. On GPUs with the gpu_od sysfs interface, the range accepted by
+/// `amdsmi_set_gpu_fan_speed()` is the gpu_od OD_RANGE and is not derivable from this value.
 ///
 /// # Arguments
 ///
@@ -3544,7 +3596,7 @@ pub fn amdsmi_get_gpu_ecc_count(
     processor_handle: AmdsmiProcessorHandle,
     block: AmdsmiGpuBlockT,
 ) -> AmdsmiResult<AmdsmiErrorCountT> {
-    let mut ec = MaybeUninit::<AmdsmiErrorCountT>::uninit();
+    let mut ec = MaybeUninit::<AmdsmiErrorCountT>::zeroed();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_ecc_count(
         processor_handle,
         block,
@@ -3985,7 +4037,19 @@ pub fn amdsmi_get_gpu_available_counters(
 
 /// Get the GPU compute process information.
 ///
-/// This function retrieves information about GPU compute processes.
+/// This function retrieves information about GPU compute processes. In a PID namespace other than
+/// the host's, such as that of a container that does not share the host's, it lists the processes
+/// of that namespace that have `/dev/kfd` open, by their PIDs there, with `vram_usage`,
+/// `sdma_usage`, `cu_occupancy` and `evicted_time` not available. A program that cannot read
+/// `/proc/self/ns/pid` counts as in another PID namespace. It leaves out the processes whose open
+/// files the caller may not read, such as another user's when the caller lacks `CAP_SYS_PTRACE`.
+/// Where it cannot read the namespace's processes at all, it returns an error rather than list
+/// none: [`AmdsmiStatusT::AmdsmiStatusNotSupported`] without `/proc` or its devices file, or where
+/// a seccomp profile refuses it a call it needs: the read of directory entries, or `statx()` with
+/// either `fstatat()` or an `O_PATH` open for a process with an fd that links under `/dev/`;
+/// [`AmdsmiStatusT::AmdsmiStatusNoPerm`] where the caller may not open `/proc/devices` or list
+/// `/proc`; otherwise another error for the read that failed. Where `statx()` is refused, a
+/// process whose `/dev/kfd` fd links outside `/dev/` is not found.
 ///
 /// # Arguments
 ///
@@ -3995,6 +4059,10 @@ pub fn amdsmi_get_gpu_available_counters(
 /// # Returns
 ///
 /// * `AmdsmiResult<(Vec<AmdsmiProcessInfoT>, u32)>` - Returns `Ok((Vec<AmdsmiProcessInfoT>, u32))` containing a list of [`AmdsmiProcessInfoT`] and the number of items if successful, or an error if it fails.
+///   A statistic that cannot be read is all-ones (`u64::MAX` for `vram_usage` and `sdma_usage`,
+///   `u32::MAX` for `cu_occupancy` and `evicted_time`), which means not available. A process that
+///   exits during the read keeps its `process_id`, with zero usage and a `cu_occupancy` that is not
+///   available.
 ///
 /// # Example
 ///
@@ -4024,33 +4092,53 @@ pub fn amdsmi_get_gpu_available_counters(
 ///
 /// # Errors
 ///
-/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_info` call fails.
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_info` call fails,
+/// including [`AmdsmiStatusT::AmdsmiStatusInsufficientSize`] when processes keep starting through three attempts.
 pub fn amdsmi_get_gpu_compute_process_info() -> AmdsmiResult<(Vec<AmdsmiProcessInfoT>, u32)> {
-    let mut num_items = MaybeUninit::<u32>::uninit();
+    // A process that starts between the count and the read makes the read
+    // return INSUFFICIENT_SIZE; count again, as the Python API does. Processes
+    // that keep starting make the call fail after COUNT_ATTEMPTS.
+    const COUNT_ATTEMPTS: u32 = 3;
+    let mut attempt = 1;
+    loop {
+        let mut num_items: u32 = 0;
+        call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_compute_process_info(
+            std::ptr::null_mut(),
+            &mut num_items
+        ));
 
-    // First call to get the number of items
-    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_compute_process_info(
-        std::ptr::null_mut(),
-        num_items.as_mut_ptr()
-    ));
-
-    let num_items = unsafe { num_items.assume_init() };
-    let mut procs: Vec<AmdsmiProcessInfoT> = Vec::with_capacity(num_items as usize);
-
-    // Second call to get the actual process information
-    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_compute_process_info(
-        procs.as_mut_ptr(),
-        &mut (num_items as u32)
-    ));
-
-    unsafe { procs.set_len(num_items as usize) };
-
-    Ok((procs, num_items))
+        let mut procs: Vec<AmdsmiProcessInfoT> = Vec::with_capacity(num_items as usize);
+        let status = unsafe {
+            amdsmi_wrapper::amdsmi_get_gpu_compute_process_info(procs.as_mut_ptr(), &mut num_items)
+        };
+        match status {
+            AmdsmiStatusT::AmdsmiStatusSuccess => {
+                debug_assert!(num_items as usize <= procs.capacity());
+                // SAFETY: the library writes at most the capacity passed in
+                // num_items, and on success sets num_items to the number of
+                // records it wrote (lower when processes exited after the
+                // count). So the first num_items records are within the
+                // capacity and initialized.
+                unsafe { procs.set_len(num_items as usize) };
+                return Ok((procs, num_items));
+            }
+            AmdsmiStatusT::AmdsmiStatusInsufficientSize if attempt < COUNT_ATTEMPTS => {
+                attempt += 1;
+            }
+            _ => return Err(status),
+        }
+    }
 }
 
 /// Get the GPU compute process information by PID.
 ///
 /// This function retrieves information about a specific GPU compute process identified by its PID.
+/// A statistic with all bits set is not available. In a PID namespace other than the host's, `pid`
+/// is a process of that namespace, which is found only if it has `/dev/kfd` open, and its
+/// `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` are not available. Where the
+/// namespace's processes cannot be read at all, the call returns an error, as
+/// [`amdsmi_get_gpu_compute_process_info`] does. Where `statx()` is refused, a process whose
+/// `/dev/kfd` fd links outside `/dev/` is not found.
 ///
 /// # Arguments
 ///
@@ -4086,7 +4174,10 @@ pub fn amdsmi_get_gpu_compute_process_info() -> AmdsmiResult<(Vec<AmdsmiProcessI
 ///
 /// # Errors
 ///
-/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_info_by_pid` call fails.
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_info_by_pid` call fails,
+/// including [`AmdsmiStatusT::AmdsmiStatusNotFound`] if `pid` has no KFD process or it exited during
+/// the read, and [`AmdsmiStatusT::AmdsmiStatusNoPerm`] if, in a PID namespace other than the host's,
+/// the caller may not read the open files of `pid`.
 pub fn amdsmi_get_gpu_compute_process_info_by_pid(pid: u32) -> AmdsmiResult<AmdsmiProcessInfoT> {
     let mut proc_info = MaybeUninit::<AmdsmiProcessInfoT>::uninit();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_compute_process_info_by_pid(
@@ -4100,6 +4191,15 @@ pub fn amdsmi_get_gpu_compute_process_info_by_pid(pid: u32) -> AmdsmiResult<Amds
 /// Get the device indices currently being used by a process.
 ///
 /// This function retrieves the GPU indices for a specific GPU compute process identified by its PID.
+/// In a PID namespace other than the host's, `pid` is a process of that namespace, and its GPUs
+/// are those it created queues on or, if none is found, those whose render node it holds open. A
+/// read of a process with `/dev/kfd` open is reused for up to half a second, so a queue created or
+/// destroyed, or `/dev/kfd` closed, within that time is seen that much later, as is a render node
+/// opened or closed by a process with no queue; apart from that, a `pid` without `/dev/kfd` open
+/// uses no GPUs. Where `statx()` is refused, an fd that links outside `/dev/` is skipped:
+/// `/dev/kfd` or a render node held through one is not seen. There, it returns an error if the
+/// caller may not read the process's open files, or where it cannot read the namespace's
+/// processes at all.
 ///
 /// # Arguments
 ///
@@ -4111,7 +4211,7 @@ pub fn amdsmi_get_gpu_compute_process_info_by_pid(pid: u32) -> AmdsmiResult<Amds
 ///
 /// # Example
 ///
-/// ```rust,should_panic
+/// ```rust
 /// # use amdsmi::*;
 /// #
 /// # fn main() {
@@ -4138,24 +4238,47 @@ pub fn amdsmi_get_gpu_compute_process_info_by_pid(pid: u32) -> AmdsmiResult<Amds
 ///
 /// # Errors
 ///
-/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_gpus` call fails.
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_gpus` call fails,
+/// including [`AmdsmiStatusT::AmdsmiStatusInsufficientSize`] when the process keeps adding GPUs through three attempts,
+/// and [`AmdsmiStatusT::AmdsmiStatusNoPerm`] if, in a PID namespace other than the host's, the
+/// caller may not read the open files of `pid`.
 pub fn amdsmi_get_gpu_compute_process_gpus(pid: u32) -> AmdsmiResult<Vec<u32>> {
-    let mut num_devices: u32 = 0;
-    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_compute_process_gpus(
-        pid,
-        std::ptr::null_mut(),
-        &mut num_devices
-    ));
+    // As in amdsmi_get_gpu_compute_process_info(), count again when the process
+    // starts using another GPU between the count and the read.
+    const COUNT_ATTEMPTS: u32 = 3;
+    let mut attempt = 1;
+    loop {
+        let mut num_devices: u32 = 0;
+        call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_compute_process_gpus(
+            pid,
+            std::ptr::null_mut(),
+            &mut num_devices
+        ));
 
-    let mut devices: Vec<u32> = Vec::with_capacity(num_devices as usize);
-    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_compute_process_gpus(
-        pid,
-        devices.as_mut_ptr(),
-        &mut num_devices
-    ));
-    unsafe { devices.set_len(num_devices as usize) };
-
-    Ok(devices)
+        let mut devices: Vec<u32> = Vec::with_capacity(num_devices as usize);
+        let status = unsafe {
+            amdsmi_wrapper::amdsmi_get_gpu_compute_process_gpus(
+                pid,
+                devices.as_mut_ptr(),
+                &mut num_devices,
+            )
+        };
+        match status {
+            AmdsmiStatusT::AmdsmiStatusSuccess => {
+                debug_assert!(num_devices as usize <= devices.capacity());
+                // SAFETY: the library writes at most the capacity passed in
+                // num_devices, and on success sets num_devices to the number of
+                // indices it wrote. So the first num_devices indices are within
+                // the capacity and initialized.
+                unsafe { devices.set_len(num_devices as usize) };
+                return Ok(devices);
+            }
+            AmdsmiStatusT::AmdsmiStatusInsufficientSize if attempt < COUNT_ATTEMPTS => {
+                attempt += 1;
+            }
+            _ => return Err(status),
+        }
+    }
 }
 
 /// Get the XGMI error status of the device with the specified processor handle.
@@ -5093,6 +5216,52 @@ pub fn amdsmi_get_gpu_device_bdf(
     Ok(bdf)
 }
 
+/// Retrieves the DRM, HSA, HIP, and physical enumeration information for a GPU.
+///
+/// The returned [`AmdsmiEnumerationInfoT`] includes the DRM render node, HIP
+/// UUID, and enumeration IDs. The HIP UUID is distinct from the device UUID
+/// returned by [`amdsmi_get_gpu_device_uuid`].
+///
+/// Fields the library cannot determine are set to `0xFFFFFFFF` (`u32::MAX`)
+/// and the call still returns `Ok`. This applies to `hsa_id`, `hip_id`,
+/// `oam_id` and `physical_acc_id`, and to `drm_render` and `drm_card` when the
+/// device identifiers cannot be read. Compare against `u32::MAX` before using
+/// these values.
+///
+/// # Arguments
+///
+/// * `processor_handle` - A processor handle obtained after initializing AMD SMI.
+///
+/// # Example
+///
+/// ```no_run
+/// # use amdsmi::*;
+/// # fn example(processor_handle: AmdsmiProcessorHandle) -> AmdsmiResult<()> {
+/// let info = amdsmi_get_gpu_enumeration_info(processor_handle)?;
+/// println!("DRM render node: renderD{}", info.drm_render);
+/// println!("HSA ID: {}, HIP ID: {}", info.hsa_id, info.hip_id);
+/// println!("HIP UUID: {}", info.hip_uuid());
+/// if info.oam_id == u32::MAX {
+///     println!("OAM ID is not available");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Returns the underlying [`AmdsmiStatusT`] if the query fails.
+pub fn amdsmi_get_gpu_enumeration_info(
+    processor_handle: AmdsmiProcessorHandle,
+) -> AmdsmiResult<AmdsmiEnumerationInfoT> {
+    let mut info = MaybeUninit::<AmdsmiEnumerationInfoT>::zeroed();
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_enumeration_info(
+        processor_handle,
+        info.as_mut_ptr()
+    ));
+    Ok(unsafe { info.assume_init() })
+}
+
 /// Get the UUID of the GPU device with the specified processor handle.
 ///
 /// Given a processor handle `processor_handle`, this function retrieves the UUID of the specified GPU device.
@@ -5146,6 +5315,9 @@ pub fn amdsmi_get_gpu_device_uuid(processor_handle: AmdsmiProcessorHandle) -> Am
 
 /// Get the GPU driver information for the device with the specified processor handle.
 ///
+/// Deprecated and planned for removal in a future major release: use
+/// [`amdsmi_get_gpu_driver_info_v2`] instead.
+///
 /// Given a processor handle `processor_handle`, this function retrieves the GPU driver information
 /// for the specified processor.
 ///
@@ -5188,6 +5360,72 @@ pub fn amdsmi_get_gpu_driver_info(
 ) -> AmdsmiResult<AmdsmiDriverInfoT> {
     let mut info = MaybeUninit::<AmdsmiDriverInfoT>::uninit();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_driver_info(
+        processor_handle,
+        info.as_mut_ptr()
+    ));
+    let info = unsafe { info.assume_init() };
+    Ok(info)
+}
+
+/// Get the GPU driver information, the parts of the amdgpu version and the driver package build
+/// for the device with the specified processor handle.
+///
+/// The returned [`AmdsmiDriverInfoV2T`] holds the fields of [`AmdsmiDriverInfoT`] and adds the
+/// kernel version and amdgpu release the module version is made of, the installed amdgpu-dkms or
+/// amdgpu-kmod package that has the kernel version of the loaded driver, the build of that
+/// package, and the full version that joins module version and build. A string that is not
+/// available is empty, except `driver_version`, which is `N/A` as in [`AmdsmiDriverInfoT`].
+///
+/// A call may wait up to about 5 seconds for `rpm`, as described for
+/// `amdsmi_get_gpu_driver_info_v2()` in `amdsmi.h`. An answer from `rpm` is kept until the
+/// process exits. A failed lookup is asked again after 5 seconds.
+///
+/// An amdgpu-kmod driver has a three-part version such as `6.16.13` and an empty
+/// `amdgpu_driver_version`. On WSL both version fields hold the WDDM driver version.
+///
+/// # Arguments
+///
+/// * `processor_handle` - A handle to the processor for which the GPU driver information is being queried.
+///
+/// # Returns
+///
+/// * `AmdsmiResult<AmdsmiDriverInfoV2T>` - Returns `Ok(AmdsmiDriverInfoV2T)` containing the [`AmdsmiDriverInfoV2T`] if successful, or an error if it fails.
+///
+/// # Example
+///
+/// ```rust
+/// # use amdsmi::*;
+/// #
+/// # fn main() {
+/// #   // Initialize the AMD SMI library
+/// #   amdsmi_init(AmdsmiInitFlagsT::AmdsmiInitAmdGpus).expect("Failed to initialize AMD SMI");
+/// #
+///     // Example processor_handle, assuming the number of processors is greater than zero
+///     let processor_handle = amdsmi_get_processor_handles!()[0];
+///
+///     // Retrieve the GPU driver information
+///     match amdsmi_get_gpu_driver_info_v2(processor_handle) {
+///         Ok(info) => println!(
+///             "amdgpu version: {} ({:?})",
+///             info.driver_full_version(),
+///             info.driver_package
+///         ),
+///         Err(e) => panic!("Failed to get GPU driver information: {}", e),
+///     }
+/// #
+/// #   // Shut down the AMD SMI library
+/// #   amdsmi_shut_down().expect("Failed to shut down AMD SMI");
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_driver_info_v2` call fails.
+pub fn amdsmi_get_gpu_driver_info_v2(
+    processor_handle: AmdsmiProcessorHandle,
+) -> AmdsmiResult<AmdsmiDriverInfoV2T> {
+    let mut info = MaybeUninit::<AmdsmiDriverInfoV2T>::zeroed();
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_driver_info_v2(
         processor_handle,
         info.as_mut_ptr()
     ));
@@ -5239,6 +5477,102 @@ pub fn amdsmi_get_gpu_asic_info(
 ) -> AmdsmiResult<AmdsmiAsicInfoT> {
     let mut info = MaybeUninit::<AmdsmiAsicInfoT>::uninit();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_asic_info(
+        processor_handle,
+        info.as_mut_ptr()
+    ));
+    let info = unsafe { info.assume_init() };
+    Ok(info)
+}
+
+/// Get the firmware versions for the NIC with the specified processor handle.
+///
+/// # Arguments
+///
+/// * `processor_handle` - A handle to the NIC for which the firmware information is being queried.
+///
+/// # Returns
+///
+/// * `AmdsmiResult<AmdsmiNicFwInfoT>` - Returns `Ok(AmdsmiNicFwInfoT)` containing the [`AmdsmiNicFwInfoT`] if successful, or an error if it fails.
+///
+/// # Example
+///
+/// ```no_run
+/// # use amdsmi::*;
+/// #
+/// # fn main() {
+/// #   // Initialize the AMD SMI library for NICs
+/// #   amdsmi_init(AmdsmiInitFlagsT::AmdsmiInitAmdNics).expect("Failed to initialize AMD SMI");
+/// #
+///     // Example NIC processor_handle, assuming at least one NIC is present
+///     let processor_handle = amdsmi_get_nic_processor_handles!()[0];
+///
+///     // Retrieve the NIC firmware versions
+///     match amdsmi_get_nic_fw_info(processor_handle) {
+///         Ok(info) => println!("NIC firmware info: {:?}", info),
+///         Err(e) => panic!("Failed to get NIC firmware info: {}", e),
+///     }
+/// #
+/// #   // Shut down the AMD SMI library
+/// #   amdsmi_shut_down().expect("Failed to shut down AMD SMI");
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_nic_fw_info` call fails.
+pub fn amdsmi_get_nic_fw_info(
+    processor_handle: AmdsmiProcessorHandle,
+) -> AmdsmiResult<AmdsmiNicFwInfoT> {
+    let mut info = MaybeUninit::<AmdsmiNicFwInfoT>::uninit();
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_nic_fw_info(
+        processor_handle,
+        info.as_mut_ptr()
+    ));
+    let info = unsafe { info.assume_init() };
+    Ok(info)
+}
+
+/// Get live telemetry (health, port-split) for the NIC with the specified processor handle.
+///
+/// # Arguments
+///
+/// * `processor_handle` - A handle to the NIC for which the telemetry is being queried.
+///
+/// # Returns
+///
+/// * `AmdsmiResult<AmdsmiNicTelemetryT>` - Returns `Ok(AmdsmiNicTelemetryT)` containing the [`AmdsmiNicTelemetryT`] if successful, or an error if it fails.
+///
+/// # Example
+///
+/// ```no_run
+/// # use amdsmi::*;
+/// #
+/// # fn main() {
+/// #   // Initialize the AMD SMI library for NICs
+/// #   amdsmi_init(AmdsmiInitFlagsT::AmdsmiInitAmdNics).expect("Failed to initialize AMD SMI");
+/// #
+///     // Example NIC processor_handle, assuming at least one NIC is present
+///     let processor_handle = amdsmi_get_nic_processor_handles!()[0];
+///
+///     // Retrieve live NIC telemetry
+///     match amdsmi_get_nic_telemetry(processor_handle) {
+///         Ok(info) => println!("NIC telemetry: {:?}", info),
+///         Err(e) => panic!("Failed to get NIC telemetry: {}", e),
+///     }
+/// #
+/// #   // Shut down the AMD SMI library
+/// #   amdsmi_shut_down().expect("Failed to shut down AMD SMI");
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_nic_telemetry` call fails.
+pub fn amdsmi_get_nic_telemetry(
+    processor_handle: AmdsmiProcessorHandle,
+) -> AmdsmiResult<AmdsmiNicTelemetryT> {
+    let mut info = MaybeUninit::<AmdsmiNicTelemetryT>::uninit();
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_nic_telemetry(
         processor_handle,
         info.as_mut_ptr()
     ));
@@ -5650,7 +5984,7 @@ pub fn amdsmi_get_gpu_vbios_info(
 pub fn amdsmi_get_gpu_activity(
     processor_handle: AmdsmiProcessorHandle,
 ) -> AmdsmiResult<AmdsmiEngineUsageT> {
-    let mut info = MaybeUninit::<AmdsmiEngineUsageT>::uninit();
+    let mut info = MaybeUninit::<AmdsmiEngineUsageT>::zeroed();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_activity(
         processor_handle,
         info.as_mut_ptr()
@@ -5701,7 +6035,7 @@ pub fn amdsmi_get_gpu_activity(
 pub fn amdsmi_get_power_info(
     processor_handle: AmdsmiProcessorHandle,
 ) -> AmdsmiResult<AmdsmiPowerInfoT> {
-    let mut info = MaybeUninit::<AmdsmiPowerInfoT>::uninit();
+    let mut info = MaybeUninit::<AmdsmiPowerInfoT>::zeroed();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_power_info(
         processor_handle,
         info.as_mut_ptr()
@@ -5807,7 +6141,7 @@ pub fn amdsmi_get_clock_info(
     processor_handle: AmdsmiProcessorHandle,
     clk_type: AmdsmiClkTypeT,
 ) -> AmdsmiResult<AmdsmiClkInfoT> {
-    let mut info = MaybeUninit::<AmdsmiClkInfoT>::uninit();
+    let mut info = MaybeUninit::<AmdsmiClkInfoT>::zeroed();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_clock_info(
         processor_handle,
         clk_type,
@@ -5910,7 +6244,7 @@ pub fn amdsmi_get_gpu_vram_usage(
 pub fn amdsmi_get_gpu_total_ecc_count(
     processor_handle: AmdsmiProcessorHandle,
 ) -> AmdsmiResult<AmdsmiErrorCountT> {
-    let mut ec = MaybeUninit::<AmdsmiErrorCountT>::uninit();
+    let mut ec = MaybeUninit::<AmdsmiErrorCountT>::zeroed();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_total_ecc_count(
         processor_handle,
         ec.as_mut_ptr()
@@ -5922,7 +6256,43 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 /// Retrieves the list of GPU processes for the specified processor handle.
 ///
 /// Given a processor handle `processor_handle`, this function retrieves the list of GPU processes
-/// for the specified processor.
+/// for the specified processor. In a PID namespace other than the host's, such as that of a
+/// container that does not share the host's, the list holds the processes of that namespace that
+/// have `/dev/kfd` open, by their PIDs there, on the GPUs [`amdsmi_get_gpu_compute_process_gpus`]
+/// reports for them (that function reuses a read for up to half a second). It leaves out the
+/// processes whose open files the caller may not read, such as another user's when the caller
+/// lacks `CAP_SYS_PTRACE`, and returns an error where it cannot read the namespace's processes at
+/// all (see [`amdsmi_get_gpu_compute_process_info`]). Where `statx()` is refused, it also leaves
+/// out a process whose `/dev/kfd` fd links outside `/dev/`. Their `name`, `container_name`,
+/// `memory_usage` and `engine_usage` come from their own files, and their `cu_occupancy`,
+/// `evicted_time` and `sdma_usage` are not available.
+///
+/// On Linux, `memory_usage` holds the memory a process uses on this GPU, in bytes: the sizes its
+/// DRM fdinfo reports (the buffers its DRM clients map, graphics ones too, by where they are now),
+/// except that the VRAM KFD reports for it (its allocations, mapped or not) replaces `vram_mem`
+/// when larger. Where amdgpu places what KFD allocates as VRAM in GTT, as on an APU with less VRAM
+/// than GTT, KFD's count replaces `gtt_mem` when larger instead. `mem` is the sum of the three.
+/// VRAM that amdgpu has moved to GTT for a while (evicted) can count in both. If the caller may not
+/// read the process's fdinfo (such as another user's, when the caller lacks `CAP_SYS_PTRACE`), only
+/// KFD's count is known: the other sizes and `engine_usage` are 0.
+///
+/// On a GPU split into partitions, DRM fdinfo names only the GPU's PCI device. Where amd-smi shows
+/// the partitions with their ID in the PCI function, only the first partition's list matches it and
+/// covers every partition's fdinfo sizes and `engine_usage`, while the others hold only KFD's count
+/// (nothing, in a PID namespace other than the host's); otherwise every partition's list matches it
+/// and covers them all.
+///
+/// On Linux, without KFD the list is empty. A process whose KFD statistics cannot be read is still
+/// listed, with `cu_occupancy`, `evicted_time` and `sdma_usage` not available and memory sizes from
+/// its fdinfo only (0 if the caller may not read it). So is a running process whose GPUs cannot be
+/// read from KFD, if its DRM fdinfo shows a DRM node of this GPU's PCI device open, which the ROCm
+/// runtime does for every GPU it can see (for a GPU split into partitions, see above). If its fdinfo
+/// cannot be read either, the call fails with the error from KFD, unless that error is that the
+/// caller may not read which GPUs it uses ([`AmdsmiStatusT::AmdsmiStatusNoPerm`] from
+/// [`amdsmi_get_gpu_compute_process_gpus`]): such a process is left out, as is one that exited. A
+/// listed process's DRM fdinfo (its directory or one of its files) that cannot be read, other than
+/// because the caller may not read it, its fd was closed or the process exited, fails the call with
+/// the error from that read.
 ///
 /// # Arguments
 ///
@@ -5931,6 +6301,8 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 /// # Returns
 ///
 /// * `AmdsmiResult<Vec<AmdsmiProcInfoT>>` - Returns a vector containing the [`AmdsmiProcInfoT`] if successful, or an error if it fails.
+///   A KFD statistic that cannot be read is all-ones (`u32::MAX` for `cu_occupancy` and
+///   `evicted_time`, `u64::MAX` for `sdma_usage`), which means not available.
 ///
 /// # Example
 ///
@@ -5961,26 +6333,55 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 ///
 /// # Errors
 ///
-/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_process_list` call fails.
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_process_list` call fails,
+/// including [`AmdsmiStatusT::AmdsmiStatusOutOfResources`] when, on each of three attempts, processes
+/// start between this function's count and its read, and [`AmdsmiStatusT::AmdsmiStatusRetry`] when
+/// they keep starting while the library lists them within one call.
 pub fn amdsmi_get_gpu_process_list(
     processor_handle: AmdsmiProcessorHandle,
 ) -> AmdsmiResult<Vec<AmdsmiProcInfoT>> {
-    let mut num_processes: u32 = 0;
-    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_process_list(
-        processor_handle,
-        &mut num_processes,
-        std::ptr::null_mut()
-    ));
+    // A process that starts between the count and the read makes the read
+    // return OUT_OF_RESOURCES; count again, as the compute-process APIs do.
+    // Processes that keep starting make the call fail after COUNT_ATTEMPTS.
+    const COUNT_ATTEMPTS: u32 = 3;
+    let mut attempt = 1;
+    loop {
+        let mut num_processes: u32 = 0;
+        call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_process_list(
+            processor_handle,
+            &mut num_processes,
+            std::ptr::null_mut()
+        ));
+        // A read with a capacity of 0 is another count: it reports processes
+        // that started since without writing them.
+        if num_processes == 0 {
+            return Ok(Vec::new());
+        }
 
-    let mut processes: Vec<AmdsmiProcInfoT> = Vec::with_capacity(num_processes as usize);
-    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_process_list(
-        processor_handle,
-        &mut num_processes,
-        processes.as_mut_ptr()
-    ));
-    unsafe { processes.set_len(num_processes as usize) };
-
-    Ok(processes)
+        let mut processes: Vec<AmdsmiProcInfoT> = Vec::with_capacity(num_processes as usize);
+        let status = unsafe {
+            amdsmi_wrapper::amdsmi_get_gpu_process_list(
+                processor_handle,
+                &mut num_processes,
+                processes.as_mut_ptr(),
+            )
+        };
+        match status {
+            AmdsmiStatusT::AmdsmiStatusSuccess => {
+                debug_assert!(num_processes as usize <= processes.capacity());
+                // SAFETY: given a capacity above 0, the library writes at most
+                // that many records, and returns SUCCESS only when every
+                // running process fit, with num_processes set to the number
+                // it wrote. So the first num_processes records are initialized.
+                unsafe { processes.set_len(num_processes as usize) };
+                return Ok(processes);
+            }
+            AmdsmiStatusT::AmdsmiStatusOutOfResources if attempt < COUNT_ATTEMPTS => {
+                attempt += 1;
+            }
+            _ => return Err(status),
+        }
+    }
 }
 
 /// Get the library version information.
@@ -6240,6 +6641,160 @@ pub fn amdsmi_get_link_topology_nearest(
     Ok(topology_nearest_info)
 }
 
+/// Retrieve the unified link topology information between two processors.
+///
+/// # Baremetal notes
+///
+/// - Self pair: `INTERNAL`/`ENABLED`, zero weight and hops, `fb_sharing=1`.
+/// - Current successful calls report `ENABLED`; `UNKNOWN` to `DISABLED` is defensive.
+/// - Status provides host API parity, not link health or P2P access.
+/// - `num_hops` counts abstracted steps, capped at 255, not physical links.
+/// - For peers, `fb_sharing=0` means no P2P access or a failed P2P query.
+/// - Fields are queried sequentially, not atomically.
+///
+/// # Arguments
+///
+/// * `processor_handle_src` - A handle to the source processor.
+/// * `processor_handle_dst` - A handle to the destination processor.
+///
+/// # Returns
+///
+/// [`AmdsmiLinkTopologyT`] with weight, status, type, hops, and framebuffer sharing.
+///
+/// # Errors
+///
+/// Returns [`AmdsmiStatusT`] if the native query fails.
+pub fn amdsmi_get_link_topology(
+    processor_handle_src: AmdsmiProcessorHandle,
+    processor_handle_dst: AmdsmiProcessorHandle,
+) -> AmdsmiResult<AmdsmiLinkTopologyT> {
+    let mut topology_info = MaybeUninit::<AmdsmiLinkTopologyT>::uninit();
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_link_topology(
+        processor_handle_src,
+        processor_handle_dst,
+        topology_info.as_mut_ptr()
+    ));
+    let topology_info = unsafe { topology_info.assume_init() };
+    Ok(topology_info)
+}
+
+/// Retrieves the CUID of the GPU or GPU partition with the specified processor handle.
+///
+/// `derived` is the component's CUID: its DerivedID when it has a permanent CUID, otherwise its
+/// temporary CUID (always, in this release). It names the component without disclosing its
+/// serial. `primary` is always empty in this release: a temporary CUID has no primary. A
+/// temporary CUID has `auxiliary` set (amd-smi shows it as `temporary`); do not record it
+/// alongside permanent CUIDs.
+///
+/// # Arguments
+///
+/// * `processor_handle` - A handle to the processor for which the CUID is being queried.
+///
+/// # Returns
+///
+/// * `AmdsmiResult<AmdsmiCuidInfoT>` - Returns `Ok(AmdsmiCuidInfoT)` containing the [`AmdsmiCuidInfoT`] if successful, or an error if it fails.
+///
+/// # Example
+///
+/// ```rust,no_run
+/// # use amdsmi::*;
+/// #
+/// # fn main() {
+/// #   amdsmi_init(AmdsmiInitFlagsT::AmdsmiInitAmdGpus).expect("Failed to initialize AMD SMI");
+/// #
+///     let processor_handle = amdsmi_get_processor_handles!()[0];
+///
+///     match amdsmi_get_gpu_cuid_info(processor_handle) {
+///         Ok(info) => println!(
+///             "CUID: {} source: {:?} temporary: {}",
+///             info.derived(),
+///             info.source,
+///             info.auxiliary != 0
+///         ),
+///         Err(e) => panic!("Failed to get the CUID: {}", e),
+///     }
+/// #
+/// #   amdsmi_shut_down().expect("Failed to shut down AMD SMI");
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_cuid_info` call fails.
+pub fn amdsmi_get_gpu_cuid_info(
+    processor_handle: AmdsmiProcessorHandle,
+) -> AmdsmiResult<AmdsmiCuidInfoT> {
+    let mut info = MaybeUninit::<AmdsmiCuidInfoT>::uninit();
+    call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_cuid_info(
+        processor_handle,
+        info.as_mut_ptr()
+    ));
+    let info = unsafe { info.assume_init() };
+    Ok(info)
+}
+
+/// Lists every component on the node that has a CUID.
+///
+/// Covers the platform, each CPU package, each AMD GPU or GPU partition, each NPU and each NIC
+/// function, ordered by component type, then BDF, then device path. No processor handle is
+/// needed, so components amd-smi does not manage are included.
+///
+/// # Returns
+///
+/// * `AmdsmiResult<Vec<AmdsmiCuidComponentT>>` - Returns `Ok(Vec<AmdsmiCuidComponentT>)` containing the list of [`AmdsmiCuidComponentT`] if successful, or an error if it fails.
+///
+/// # Example
+///
+/// ```rust
+/// # use amdsmi::*;
+/// #
+/// # fn main() {
+/// #   amdsmi_init(AmdsmiInitFlagsT::AmdsmiInitAmdGpus).expect("Failed to initialize AMD SMI");
+/// #
+///     match amdsmi_get_cuid_components() {
+///         Ok(components) => {
+///             for component in components {
+///                 println!(
+///                     "{:?} {} {}",
+///                     component.info.component_type,
+///                     component.bdf(),
+///                     component.info.derived()
+///                 );
+///             }
+///         }
+///         Err(e) => println!("Failed to list the CUID components: {}", e),
+///     }
+/// #
+/// #   amdsmi_shut_down().expect("Failed to shut down AMD SMI");
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_cuid_components` call fails.
+pub fn amdsmi_get_cuid_components() -> AmdsmiResult<Vec<AmdsmiCuidComponentT>> {
+    loop {
+        let mut count: u32 = 0;
+        call_unsafe!(amdsmi_wrapper::amdsmi_get_cuid_components(
+            &mut count,
+            null_mut()
+        ));
+
+        let mut components = Vec::<AmdsmiCuidComponentT>::with_capacity(count as usize);
+        let status = unsafe {
+            amdsmi_wrapper::amdsmi_get_cuid_components(&mut count, components.as_mut_ptr())
+        };
+        match status {
+            AmdsmiStatusT::AmdsmiStatusSuccess => {
+                unsafe { components.set_len(count as usize) };
+                return Ok(components);
+            }
+            AmdsmiStatusT::AmdsmiStatusInsufficientSize => continue,
+            _ => return Err(status),
+        }
+    }
+}
+
 /// A macro to get all the GPU processor handles directly.
 ///
 /// This macro retrieves all the GPU processor handles by first getting the socket handles
@@ -6277,6 +6832,51 @@ macro_rules! amdsmi_get_processor_handles {
             // Call the amdsmi_get_processor_handles function directly
             let mut processors = amdsmi_get_processor_handles(socket_handle)
                 .expect("Failed to get processor handles for socket");
+
+            // Append the processor handles to the main vector
+            processor_handles.append(&mut processors);
+        }
+
+        processor_handles
+    }};
+}
+
+/// A macro to get all the NIC processor handles directly.
+///
+/// This macro retrieves all the NIC processor handles by first getting the socket handles
+/// and then getting the NIC processor handles for each socket. The result is empty when no NIC is present.
+///
+/// # Example
+///
+/// ```no_run
+/// # use amdsmi::*;
+///
+/// # fn main() {
+/// #   // Initialize the AMD SMI library for NICs
+/// #   amdsmi_init(AmdsmiInitFlagsT::AmdsmiInitAmdNics).expect("Failed to initialize AMD SMI");
+/// #
+///     let processor_handles = amdsmi_get_nic_processor_handles!();
+///     for handle in processor_handles {
+///         // Perform operations with each NIC processor handle
+///         // ...
+///     }
+/// #
+/// #   // Shut down the AMD SMI library
+/// #   amdsmi_shut_down().expect("Failed to shut down AMD SMI");
+/// # }
+/// ```
+#[macro_export]
+macro_rules! amdsmi_get_nic_processor_handles {
+    () => {{
+        // Get the socket handles
+        let socket_handles = amdsmi_get_socket_handles().expect("Failed to get socket handles");
+
+        let mut processor_handles = Vec::new();
+
+        // Iterate over each socket handle to get the NIC processor handles
+        for socket_handle in socket_handles {
+            let mut processors = amdsmi_get_nic_processor_handles(socket_handle)
+                .expect("Failed to get NIC processor handles for socket");
 
             // Append the processor handles to the main vector
             processor_handles.append(&mut processors);

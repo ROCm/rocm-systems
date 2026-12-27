@@ -9,10 +9,9 @@ isolation this layout exists to provide.
 """
 
 import shutil
-import subprocess
-import sys
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from typing import List
 from unittest.mock import patch
 
 import common
@@ -21,6 +20,13 @@ from common import ROOT
 from conftest import ProfileModeImportGuard
 
 from tests.integration.common import gpu_soc, inject_mpirun
+from utils.mi_gpu_spec import mi_gpu_specs
+
+# Exit code rocprof-compute uses when the SDK reports the GPU firmware is too old.
+OUTDATED_FIRMWARE_EXIT_CODE = 3
+OUTDATED_FIRMWARE_SKIP_REASON = (
+    "GPU firmware on this runner is below the minimum rocprofiler-sdk requires"
+)
 
 rocprof_compute_script_path = Path(ROOT) / "src/rocprof-compute"
 if not rocprof_compute_script_path.exists():
@@ -30,9 +36,31 @@ if not rocprof_compute_script_path.exists():
 rocprof_compute_script_path = str(rocprof_compute_script_path)
 
 
+def experimental_gpu_options(gpu_arch: str) -> List[str]:
+    """Return ["--experimental"] if the GPU under test is experimental, else []."""
+    if gpu_arch in mi_gpu_specs.get_experimental_archs():
+        return ["--experimental"]
+    return []
+
+
+def run_main_in_process(command_line: List[str]) -> int:
+    """Run rocprof-compute main() in the pytest process and return its exit code.
+
+    Stubs set_signal_handlers so tests never change the signal handling of pytest.
+    """
+    with pytest.raises(SystemExit) as exit_info:
+        with patch("sys.argv", command_line):
+            rocprof_compute = SourceFileLoader(
+                "rocprof-compute", rocprof_compute_script_path
+            ).load_module()
+            with patch.object(rocprof_compute, "set_signal_handlers", lambda: None):
+                rocprof_compute.main()
+    return exit_info.value.code
+
+
 @pytest.fixture(scope="session")
 def gpu_soc_info():
-    """(arch, model) probed from rocminfo once per session, ('', '') with no GPU."""
+    """(arch, series) probed from rocminfo once per session, ('', '') with no GPU."""
     return gpu_soc()
 
 
@@ -44,24 +72,12 @@ def gpu_arch(gpu_soc_info):
 
 @pytest.fixture(scope="session")
 def soc(gpu_soc_info):
-    """GPU model string, e.g. 'MI300'."""
+    """GPU series string, e.g. 'MI300'."""
     return gpu_soc_info[1]
 
 
-@pytest.fixture(autouse=True)
-def skip_monkeypatch_with_binary(request):
-    """Skip monkeypatch tests under --call-binary (patches don't cross processes)."""
-    if (
-        request.config.getoption("--call-binary")
-        and "monkeypatch" in request.fixturenames
-    ):
-        pytest.skip(
-            "Test uses monkeypatch which is incompatible with --call-binary mode"
-        )
-
-
 @pytest.fixture
-def binary_handler_profile_rocprof_compute(request):
+def binary_handler_profile_rocprof_compute(request, gpu_arch):
     """
     Fixture to run rocprof-compute profile command.
 
@@ -111,50 +127,62 @@ def binary_handler_profile_rocprof_compute(request):
                     request.config.getoption("--rocprofiler-sdk-tool-path"),
                 ],
             )
-        if request.config.getoption("--call-binary"):
-            baseline_opts = [
-                "./rocprof-compute.bin",
-                "profile",
-                "-VVV",
+        baseline_opts = [
+            "rocprof-compute",
+            *experimental_gpu_options(gpu_arch),
+            "profile",
+            "-VVV",
+        ]
+        if not skip_app_name:
+            baseline_opts.extend(["-n", app_name])
+        if not roof:
+            baseline_opts.append("--no-roof")
+
+        command_rocprof_compute = baseline_opts + options
+
+        if workload_dir_type == "output_directory":
+            command_rocprof_compute = command_rocprof_compute + [
+                "--output-directory",
+                workload_dir,
             ]
-            if not skip_app_name:
-                baseline_opts.extend(["-n", app_name])
-            if not roof:
-                baseline_opts.append("--no-roof")
 
-            command_rocprof_compute = baseline_opts + options
-
-            if workload_dir_type == "output_directory":
+        if not attach_detach_para:
+            command_rocprof_compute = (
+                command_rocprof_compute + ["--"] + config[app_name]
+            )
+        else:
+            command_rocprof_compute = command_rocprof_compute + [
+                "--attach-pid",
+                str(attach_detach_para["attach_pid"]),
+            ]
+            if attach_detach_para["attach-duration-msec"]:
                 command_rocprof_compute = command_rocprof_compute + [
-                    "--output-directory",
-                    workload_dir,
+                    "--attach-duration-msec",
+                    str(attach_detach_para["attach-duration-msec"]),
                 ]
 
-            if not attach_detach_para:
-                command_rocprof_compute = (
-                    command_rocprof_compute + ["--"] + config[app_name]
-                )
-            else:
-                command_rocprof_compute = command_rocprof_compute + [
-                    "--attach-pid",
-                    str(attach_detach_para["attach_pid"]),
-                ]
-                if attach_detach_para["attach-duration-msec"]:
-                    command_rocprof_compute = command_rocprof_compute + [
-                        "--attach-duration-msec",
-                        str(attach_detach_para["attach-duration-msec"]),
-                    ]
+        # For multi-rank, use mpirun to run the command
+        if num_ranks > 1:
+            # Use rocprof_compute_script_path instead of rocprof-compute
+            command_rocprof_compute[0] = rocprof_compute_script_path
+            command_rocprof_compute = inject_mpirun(command_rocprof_compute, num_ranks)
 
-            # Wrap with mpirun if num_ranks > 1
-            if num_ranks > 1:
-                command_rocprof_compute = inject_mpirun(
-                    command_rocprof_compute, num_ranks
-                )
+        # For capture_output or multi-rank, run the command with subprocess
+        if capture_output or num_ranks > 1:
+            # Use rocprof_compute_script_path instead of rocprof-compute
+            if num_ranks == 1:
+                command_rocprof_compute[0] = rocprof_compute_script_path
 
             process = common.run_subprocess(
-                command_rocprof_compute, capture_output=True, stream=stream
+                command_rocprof_compute,
+                capture_output=capture_output,
+                stream=stream,
             )
-            # verify run status
+
+            if process.returncode == OUTDATED_FIRMWARE_EXIT_CODE:
+                pytest.skip(OUTDATED_FIRMWARE_SKIP_REASON)
+
+            # Verify run status
             if check_success:
                 assert process.returncode == 0
 
@@ -163,93 +191,23 @@ def binary_handler_profile_rocprof_compute(request):
                 return process.returncode, process.stdout, process.stderr
 
             return process.returncode
-        else:
-            # Non-binary mode: use Python module directly or subprocess
-            baseline_opts = [
-                "rocprof-compute",
-                "profile",
-                "-VVV",
-            ]
-            if not skip_app_name:
-                baseline_opts.extend(["-n", app_name])
-            if not roof:
-                baseline_opts.append("--no-roof")
 
-            command_rocprof_compute = baseline_opts + options
-
-            if workload_dir_type == "output_directory":
-                command_rocprof_compute = command_rocprof_compute + [
-                    "--output-directory",
-                    workload_dir,
-                ]
-
-            if not attach_detach_para:
-                command_rocprof_compute = (
-                    command_rocprof_compute + ["--"] + config[app_name]
-                )
-            else:
-                command_rocprof_compute = command_rocprof_compute + [
-                    "--attach-pid",
-                    str(attach_detach_para["attach_pid"]),
-                ]
-                if attach_detach_para["attach-duration-msec"]:
-                    command_rocprof_compute = command_rocprof_compute + [
-                        "--attach-duration-msec",
-                        str(attach_detach_para["attach-duration-msec"]),
-                    ]
-
-            # For multi-rank, use mpirun to run the command
-            if num_ranks > 1:
-                # Use rocprof_compute_script_path instead of rocprof-compute
-                command_rocprof_compute[0] = rocprof_compute_script_path
-                command_rocprof_compute = inject_mpirun(
-                    command_rocprof_compute, num_ranks
-                )
-
-            # For capture_output or multi-rank, run the command with subprocess
-            if capture_output or num_ranks > 1:
-                # Use rocprof_compute_script_path instead of rocprof-compute
-                if num_ranks == 1:
-                    command_rocprof_compute[0] = rocprof_compute_script_path
-
-                process = common.run_subprocess(
-                    command_rocprof_compute,
-                    capture_output=capture_output,
-                    stream=stream,
-                )
-
-                # Verify run status
-                if check_success:
-                    assert process.returncode == 0
-
-                # Return output tuple if capture_output is enabled
-                if capture_output:
-                    return process.returncode, process.stdout, process.stderr
-
-                return process.returncode
-
-            # Default single-rank mode: patch sys.argv and call main() directly
-            # Guard imports during profile execution (test-time enforcement)
-            with pytest.raises(SystemExit) as e:
-                with patch(
-                    "sys.argv",
-                    command_rocprof_compute,
-                ):
-                    with ProfileModeImportGuard():
-                        rocprof_compute = SourceFileLoader(
-                            "rocprof-compute", rocprof_compute_script_path
-                        ).load_module()
-                        rocprof_compute.main()
-            # verify run status
-            if check_success:
-                assert e.value.code == 0
-            return e.value.code
+        # Default single-rank mode: call main() directly
+        # Guard imports during profile execution (test-time enforcement)
+        with ProfileModeImportGuard():
+            exit_code = run_main_in_process(command_rocprof_compute)
+        if exit_code == OUTDATED_FIRMWARE_EXIT_CODE:
+            pytest.skip(OUTDATED_FIRMWARE_SKIP_REASON)
+        # verify run status
+        if check_success:
+            assert exit_code == 0
+        return exit_code
 
     return _handler
 
 
 @pytest.fixture
-def binary_handler_analyze_rocprof_compute(request):
+def binary_handler_analyze_rocprof_compute(gpu_arch):
     """
     Fixture to run rocprof-compute analyze command.
 
@@ -261,29 +219,11 @@ def binary_handler_analyze_rocprof_compute(request):
     """
 
     def _handler(arguments):
-        if request.config.getoption("--call-binary"):
-            process = subprocess.run(
-                ["./rocprof-compute.bin", *arguments],
-                text=True,
-                capture_output=True,
-            )
-            # Print output so capsys can capture it
-            if process.stdout:
-                print(process.stdout, end="")
-            if process.stderr:
-                print(process.stderr, end="", file=sys.stderr)
-            return process.returncode
-        else:
-            with pytest.raises(SystemExit) as e:
-                with patch(
-                    "sys.argv",
-                    ["rocprof-compute", *arguments],
-                ):
-                    # Load module (no guard needed for analyze mode)
-                    rocprof_compute = SourceFileLoader(
-                        "rocprof-compute", rocprof_compute_script_path
-                    ).load_module()
-                    rocprof_compute.main()
-            return e.value.code
+        # No import guard needed for analyze mode
+        return run_main_in_process([
+            "rocprof-compute",
+            *experimental_gpu_options(gpu_arch),
+            *arguments,
+        ])
 
     return _handler

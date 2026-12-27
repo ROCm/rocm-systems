@@ -218,8 +218,13 @@ TEST_F(DriverNoInit, hipFileBatchIOSubmit)
 
 TEST_F(DriverNoInit, hipFileBatchIOGetStatusNullArgs)
 {
+#ifdef __HIP_PLATFORM_AMD__
+    ASSERT_EQ(hipFileBatchIOGetStatus(nullptr, 0, nullptr, nullptr, nullptr),
+              HipFileOpError(hipFileInvalidValue));
+#else
     ASSERT_EQ(hipFileBatchIOGetStatus(nullptr, 0, nullptr, nullptr, nullptr),
               HipFileOpError(hipFileInternalError));
+#endif
 }
 
 TEST_F(DriverNoInit, hipFileBatchIOGetStatus)
@@ -231,13 +236,17 @@ TEST_F(DriverNoInit, hipFileBatchIOGetStatus)
         0, 0
     };
 
+#ifdef __HIP_PLATFORM_AMD__
+    ASSERT_EQ(hipFileBatchIOGetStatus(handle, 0, &nr, &event, &ts), HipFileOpError(hipFileInvalidValue));
+#else
     ASSERT_EQ(hipFileBatchIOGetStatus(handle, 0, &nr, &event, &ts), HipFileOpError(hipFileInternalError));
+#endif
 }
 
 TEST_F(DriverNoInit, hipFileBatchIOCancelNullArgs)
 {
-#ifdef __HIP_PLATFORM_AMD__ // Not implemented on AMD
-    ASSERT_EQ(hipFileBatchIOCancel(nullptr), HipFileOpError(hipFileInternalError));
+#ifdef __HIP_PLATFORM_AMD__
+    ASSERT_EQ(hipFileBatchIOCancel(nullptr), HipFileOpError(hipFileInvalidValue));
 #else
     ASSERT_EQ(hipFileBatchIOCancel(nullptr), HIPFILE_SUCCESS);
 #endif
@@ -247,8 +256,8 @@ TEST_F(DriverNoInit, hipFileBatchIOCancel)
 {
     hipFileBatchHandle_t handle{};
 
-#ifdef __HIP_PLATFORM_AMD__ // Not implemented on AMD
-    ASSERT_EQ(hipFileBatchIOCancel(handle), HipFileOpError(hipFileInternalError));
+#ifdef __HIP_PLATFORM_AMD__
+    ASSERT_EQ(hipFileBatchIOCancel(handle), HipFileOpError(hipFileInvalidValue));
 #else
     ASSERT_EQ(hipFileBatchIOCancel(handle), HIPFILE_SUCCESS); // Weird
 #endif
@@ -572,8 +581,10 @@ TEST_F(DriverInit, hipFileStream_deregister_twice_returns_error)
 
 TEST_F(DriverInit, hipFileStream_deregister_invalid_stream_returns_error)
 {
-    hipStream_t hip_stream = reinterpret_cast<hipStream_t>(1);
+    hipStream_t hip_stream;
+    ASSERT_EQ(hipStreamCreate(&hip_stream), hipSuccess);
     ASSERT_EQ(hipFileStreamDeregister(hip_stream), HipFileOpError(hipFileInvalidValue));
+    ASSERT_EQ(hipStreamDestroy(hip_stream), hipSuccess);
 }
 
 // hipFile APIs that do not trigger driver init/deinit
@@ -594,8 +605,10 @@ TEST_F(DriverNoInit, hipFileStreamRegister)
 
 TEST_F(DriverNoInit, hipFileStreamRegister_register_and_deregister_default_stream_works)
 {
-    ASSERT_EQ(hipFileStreamRegister(nullptr, 0), HIPFILE_SUCCESS);
-    ASSERT_EQ(hipFileStreamDeregister(nullptr), HIPFILE_SUCCESS);
+    for (hipStream_t stream : {static_cast<hipStream_t>(nullptr), hipStreamPerThread, hipStreamLegacy}) {
+        ASSERT_EQ(hipFileStreamRegister(stream, 0), HIPFILE_SUCCESS);
+        ASSERT_EQ(hipFileStreamDeregister(stream), HIPFILE_SUCCESS);
+    }
 }
 
 TEST_F(DriverNoInit, hipFileStreamDeregisterStream)

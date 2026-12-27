@@ -1,35 +1,19 @@
-/*
- * Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
- */
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #include <gtest/gtest.h>
 #include <unistd.h>
 
 #include <cstdlib>
 
 #include "amd_smi/impl/amd_smi_utils.h"
+#include "functional/gpu/ampp/ampp_read_write.h"
 #include "functional/gpu/clock/clock_limit_read_write.h"
 #include "functional/gpu/clock/frequencies_read.h"
 #include "functional/gpu/clock/frequencies_read_write.h"
 #include "functional/gpu/events/evt_notif_read_write.h"
 #include "functional/gpu/identity/device_cuid_read.h"
+#include "functional/gpu/identity/driver_info_read.h"
 #include "functional/gpu/identity/id_info_read.h"
 #include "functional/gpu/identity/version_read.h"
 #include "functional/gpu/memory/mem_page_info_read.h"
@@ -41,9 +25,14 @@
 #include "functional/gpu/metrics/gpu_partition_metrics_read.h"
 #include "functional/gpu/metrics/metrics_counter_read.h"
 #include "functional/gpu/metrics/process_info_read.h"
+#include "functional/gpu/metrics/process_list_churn_read.h"
+#include "functional/gpu/metrics/process_list_concurrent_read.h"
 #include "functional/gpu/metrics/process_list_read.h"
+#include "functional/gpu/metrics/process_memory_read.h"
+#include "functional/gpu/metrics/process_pid_namespace_read.h"
 #include "functional/gpu/partition/computepartition_memallocmode_read_write.h"
 #include "functional/gpu/partition/computepartition_read_write.h"
+#include "functional/gpu/partition/memorypartition_read.h"
 #include "functional/gpu/partition/memorypartition_read_write.h"
 #include "functional/gpu/pci/pci_read_write.h"
 #include "functional/gpu/perf/overdrive_read.h"
@@ -57,6 +46,7 @@
 #include "functional/gpu/power/power_cap_read_write.h"
 #include "functional/gpu/power/power_read.h"
 #include "functional/gpu/power/power_read_write.h"
+#include "functional/gpu/power/power_stabilization_read_write.h"
 #include "functional/gpu/ras/err_cnt_read.h"
 #include "functional/gpu/thermal/fan_read.h"
 #include "functional/gpu/thermal/fan_read_write.h"
@@ -64,6 +54,10 @@
 #include "functional/gpu/xgmi/xgmi_read_write.h"
 #include "functional/ifoe/fabric/fabric_read.h"
 #include "functional/ifoe/identity/ifoe_info_read.h"
+#include "functional/ifoe/tray/tray_info_read.h"
+#include "functional/nic/identity/nic_port_read.h"
+#include "functional/nic/identity/nic_type_read.h"
+#include "functional/nic/telemetry/telemetry_read.h"
 #include "functional/system/cross_process_serialization.h"
 #include "functional/system/hw_topology_read.h"
 #include "functional/system/init_shutdown_refcount.h"
@@ -220,6 +214,20 @@ TEST(GpuFunctionalReadWrite, TestPowerCapReadWrite) {
   TestPowerCapReadWrite tst;
   RunGenericTest(&tst);
 }
+TEST(GpuFunctionalReadWrite, TestPowerStabilizationReadWrite) {
+  if (std::getenv("AMDSMI_NON_PRIVILEGED")) GTEST_SKIP_("Skipped in non-privileged mode");
+  if (amd::smi::is_vm_guest()) GTEST_SKIP();
+  if (!amd::smi::is_sudo_user()) GTEST_SKIP_("Invalid permission - Must run as super user");
+  TestPowerStabilizationReadWrite tst;
+  RunGenericTest(&tst);
+}
+TEST(GpuFunctionalReadWrite, TestAmppReadWrite) {
+  if (std::getenv("AMDSMI_NON_PRIVILEGED")) GTEST_SKIP_("Skipped in non-privileged mode");
+  if (amd::smi::is_vm_guest()) GTEST_SKIP();
+  if (!amd::smi::is_sudo_user()) GTEST_SKIP_("Invalid permission - Must run as super user");
+  TestAmppReadWrite tst;
+  RunGenericTest(&tst);
+}
 TEST(GpuFunctionalReadOnly, TestErrCntRead) {
   TestErrCntRead tst;
   RunGenericTest(&tst);
@@ -235,6 +243,10 @@ TEST(GpuFunctionalReadOnly, TestIdInfoRead) {
 }
 TEST(GpuFunctionalReadOnly, TestDeviceCuidRead) {
   TestDeviceCuidRead tst;
+  RunGenericTest(&tst);
+}
+TEST(GpuFunctionalReadOnly, TestDriverInfoRead) {
+  TestDriverInfoRead tst;
   RunGenericTest(&tst);
 }
 TEST(GpuFunctionalReadWrite, TestPerfCntrReadWrite) {
@@ -253,6 +265,26 @@ TEST(GpuFunctionalReadOnly, TestProcessListRead) {
   RunGenericTest(&tst);
 }
 
+TEST(GpuFunctionalReadOnly, TestProcessListConcurrentRead) {
+  TestProcessListConcurrentRead tst;
+  RunGenericTest(&tst);
+}
+
+TEST(GpuFunctionalReadOnly, TestProcessListChurnRead) {
+  TestProcessListChurnRead tst;
+  RunGenericTest(&tst);
+}
+
+TEST(GpuFunctionalReadOnly, TestProcessMemoryRead) {
+  TestProcessMemoryRead tst;
+  RunGenericTest(&tst);
+}
+
+TEST(GpuFunctionalReadOnly, TestProcessPidNamespaceRead) {
+  TestProcessPidNamespaceRead tst;
+  RunGenericTest(&tst);
+}
+
 TEST(SystemFunctionalReadOnly, TestHWTopologyRead) {
   TestHWTopologyRead tst;
   RunGenericTest(&tst);
@@ -263,6 +295,10 @@ TEST(GpuFunctionalReadOnly, TestGpuMetricsRead) {
 }
 TEST(GpuFunctionalReadOnly, TestGpuPartitionMetricsRead) {
   TestGpuPartitionMetricsRead tst;
+  RunGenericTest(&tst);
+}
+TEST(GpuFunctionalReadOnly, TestMemoryPartitionRead) {
+  TestMemoryPartitionRead tst;
   RunGenericTest(&tst);
 }
 TEST(GpuFunctionalReadOnly, TestMetricsCounterRead) {
@@ -358,6 +394,26 @@ TEST(IfoeFunctionalReadOnly, TestIfoeInfoRead) {
   RunGenericTest(&tst);
 }
 
+TEST(IfoeFunctionalReadOnly, TestTrayInfoRead) {
+  TestTrayInfoRead tst;
+  RunGenericTest(&tst);
+}
+
+TEST(NicFunctionalReadOnly, TestNicTelemetryRead) {
+  TestNicTelemetryRead tst;
+  RunGenericTest(&tst);
+}
+
+TEST(NicFunctionalReadOnly, TestNicPortRead) {
+  TestNicPortRead tst;
+  RunGenericTest(&tst);
+}
+
+TEST(NicFunctionalReadOnly, TestNicTypeRead) {
+  TestNicTypeRead tst;
+  RunGenericTest(&tst);
+}
+
 TEST(SystemFunctionalReadOnly, TestCrossProcessSerialization) {
   // Cross-process device mutex doesn't apply to the DXG backend on WSL.
   if (access("/dev/dxg", F_OK) == 0)
@@ -369,7 +425,6 @@ TEST(SystemFunctionalReadOnly, TestCrossProcessSerialization) {
   tst.Run();
   RunCustomTestEpilog(&tst);
 }
-/*
 TEST(SystemFunctionalReadOnly, TestConcurrentInit) {
   TestConcurrentInit tst;
   SetFlags(&tst);
@@ -379,7 +434,6 @@ TEST(SystemFunctionalReadOnly, TestConcurrentInit) {
   // RunCustomTestEpilog(&tst);  // Avoid extra amdsmi_shut_down
   tst.DisplayResults();
 }
-*/
 
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);

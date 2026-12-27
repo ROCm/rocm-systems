@@ -70,7 +70,7 @@
 #include "core/inc/amd_virtio_driver.h"
 #endif
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <link.h>
 #else
 #include "loader/executable.hpp"
@@ -83,12 +83,16 @@ namespace AMD {
 namespace {
 
 const std::array<std::function<hsa_status_t(std::unique_ptr<core::Driver>&)>,
-#if _WIN32
+#if defined(_WIN32) || defined(__FreeBSD__)
+                 // KFD only: neither has an XDNA/AIE driver to discover.
                  1
-#elif defined(__linux__) || defined(__FreeBSD__)
+#elif defined(__linux__)
                  static_cast<size_t>(core::DriverType::NUM_DRIVER_TYPES)
 #endif
                  >
+    // Every element must be initialised: DiscoverDrivers() calls all of them,
+    // and a default-constructed std::function throws when invoked.  So the
+    // entries below have to cover whatever size is selected above.
     discover_driver_funcs = {
         KfdDriver::DiscoverDriver
 #ifdef __linux__
@@ -213,6 +217,7 @@ GpuAgent* DiscoverGpu(HSAuint32 node_id, HsaNodeProperties& node_prop, bool xnac
 void DiscoverAie(uint32_t node_id, HsaNodeProperties& node_prop) {
 #if defined(__linux__)
   AieAgent* aie = new AieAgent(node_id, node_prop);
+  aie->Enable();
   core::Runtime::runtime_singleton_->RegisterAgent(aie, true);
 #endif
 }
@@ -309,8 +314,10 @@ void SurfaceGpuList(std::vector<int32_t>& gpu_list, bool xnack_mode, bool enable
 
       // Obtain properties of the node
       hsa_status_t ret = gpu_driver->GetNodeProperties(node_prop, gpu_list[idx]);
-      assert(ret == HSA_STATUS_SUCCESS && "Error in getting Node Properties");
-      (void)ret;
+      if (ret != HSA_STATUS_SUCCESS) {
+        assert(false && "Error in getting Node Properties");
+        throw AMD::hsa_exception(ret, "Failed to get node properties during GPU enumeration.");
+      }
 
       // disable interrupt signal for DTIF platform
       if (core::Runtime::runtime_singleton_->flag().enable_dtif())
@@ -330,8 +337,11 @@ void SurfaceGpuList(std::vector<int32_t>& gpu_list, bool xnack_mode, bool enable
         core::Runtime::runtime_singleton_->flag().disable_fine_grain_pcie();
         core::Runtime::runtime_singleton_->flag().set_ipc_mode_legacy(false);
         core::Runtime::runtime_singleton_->flag().disable_dev_mem_queue_buf();
-        core::Runtime::runtime_singleton_->flag().disable_sdma_hdp_flush();
-        core::Runtime::runtime_singleton_->flag().set_disable_tool_register(true);
+
+        // HSA tool registration stays disabled on native-Windows DXG. WSL DXG
+        // needs it enabled so that rocprofiler-sdk receives the HSA API table.
+        if (!core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg())
+          core::Runtime::runtime_singleton_->flag().set_disable_tool_register(true);
       }
 
       // Instantiate a Gpu device. The IO links

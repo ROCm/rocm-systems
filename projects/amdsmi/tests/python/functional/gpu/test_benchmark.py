@@ -1,24 +1,6 @@
 #!/usr/bin/env python3
-#
-# Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in
-# all copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-# THE SOFTWARE.
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
 
 import ctypes
 import json
@@ -244,6 +226,11 @@ class TestGpuBenchmark(unittest.TestCase):
 
     def test_performance_clean_gpu_local_data(self):
         self.common.print_func_name("")
+
+        if self.common.cleaner_shader_resets_gpu():
+            msg = "\tSkipping test_performance_clean_gpu_local_data as it resets the GPU (gfx906)."
+            self.common.print(msg)
+            self.skipTest(msg)
 
         for i, processor in enumerate(self.processors):
             self._log_test_start("amdsmi_clean_gpu_local_data", "Processor", i)
@@ -905,6 +892,33 @@ class TestGpuBenchmark(unittest.TestCase):
 
         self._log_performance_summary(
             "amdsmi_get_gpu_driver_info", "Processors", "get_gpu_driver_info"
+        )
+
+    def test_performance_get_gpu_driver_info_v2(self):
+        self.common.print_func_name("")
+
+        for i, processor in enumerate(self.processors):
+            self._log_test_start("amdsmi_get_gpu_driver_info_v2", "Processor", i)
+
+            self._print_api_result(amdsmi.amdsmi_get_gpu_driver_info_v2, i, processor)
+
+            stats = self._measure_api_performance(
+                amdsmi.amdsmi_get_gpu_driver_info_v2, f"get_gpu_driver_info_v2_gpu_{i}", processor
+            )
+
+            self.perf_results[f"get_gpu_driver_info_v2_gpu_{i}"] = stats
+
+            if stats["successful_runs"] > 0:
+                self._print_performance_results(stats)
+            else:
+                self.common.print(
+                    f"  Processor {i}: All calls failed - {stats['errors'][0]['error_info'] if stats['errors'] else 'Unknown'}"
+                )
+
+            self._log_test_completion("Processor", i)
+
+        self._log_performance_summary(
+            "amdsmi_get_gpu_driver_info_v2", "Processors", "get_gpu_driver_info_v2"
         )
 
     def test_performance_get_gpu_ecc_count(self):
@@ -1732,8 +1746,9 @@ class TestGpuBenchmark(unittest.TestCase):
 
     def test_performance_get_gpu_reg_table_info(self):
         self.common.print_func_name("")
-        if self.TODO_SKIP_FAIL:
-            self.skipTest("Skipping test_performance_get_gpu_reg_table_info as it fails on MI300.")
+        self.skipTest(
+            "Skipping test_performance_get_gpu_reg_table_info as it causes resets on some MI3x systems."
+        )
 
         for i, processor in enumerate(self.processors):
             for reg_type_name, reg_type, reg_type_cond in common.REG_TYPES:
@@ -4183,11 +4198,6 @@ class TestGpuBenchmark(unittest.TestCase):
 
     def test_performance_status_code_to_string(self):
         self.common.print_func_name("")
-
-        if self.TODO_SKIP_FAIL:
-            self.skipTest(
-                "Skipping test_performance_status_code_to_string as it fails (Unhashable type)."
-            )
 
         for error_num, error_name in error_map.items():
             self._log_test_start("amdsmi_status_code_to_string", "ErrorCode", error_num)

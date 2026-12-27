@@ -6,7 +6,11 @@
 Query the hipFile version
 **************************
 
-This tutorial demonstrates how to retrieve the hipFile library version using compile-time macros and the runtime ``hipFileGetVersion()`` function. Knowing the library version is useful when you need to conditionally compile code against different hipFile releases. It also lets you confirm that the installed runtime library matches expectations.
+This tutorial demonstrates how to retrieve the hipFile library version using
+compile-time macros and the runtime ``hipFileGetVersion()`` function. Knowing
+the library version is useful when you need to conditionally compile code
+against different hipFile releases. It also lets you confirm that the installed
+runtime library matches expectations.
 
 Prerequisites
 ================
@@ -23,15 +27,23 @@ When to use each approach
 hipFile provides two ways to query its version:
 
 Compile-time macros
-   ``HIPFILE_VERSION_MAJOR``, ``HIPFILE_VERSION_MINOR``, and ``HIPFILE_VERSION_PATCH`` are preprocessor defines set in the hipFile header. Use these when you need to enable or disable code paths with ``#if`` or ``#ifdef`` directives based on the header version available at build time.
+   ``HIPFILE_VERSION_MAJOR``, ``HIPFILE_VERSION_MINOR``, and
+   ``HIPFILE_VERSION_PATCH`` are preprocessor defines set in the hipFile
+   header. Use these when you need to enable or disable code paths with ``#if``
+   or ``#ifdef`` directives based on the header version available at build
+   time.
 
 Runtime function
-   ``hipFileGetVersion()`` returns the version of the hipFile shared library that is loaded at runtime. Use this when you need to confirm the version of the library that is actually linked, which might differ from the header version if the library was upgraded independently.
+   ``hipFileGetVersion()`` returns the version of the hipFile shared library
+   that is loaded at runtime. Use this when you need to confirm the version of
+   the library that is actually linked, which might differ from the header
+   version if the library was upgraded independently.
 
 Complete example
 =================
 
-The following program prints the hipFile version using both methods. This code is adapted from ``examples/api/get-version.cpp`` in the hipFile source tree.
+The following program prints the hipFile version using both methods. This code
+is adapted from ``examples/api/get-version.cpp`` in the hipFile source tree.
 
 .. code-block:: cpp
 
@@ -71,56 +83,59 @@ The following program prints the hipFile version using both methods. This code i
 Step-by-step walkthrough
 ========================
 
-Include the header
-------------------
+The walkthrough queries the hipFile version at compile time and runtime. It
+starts with the API header and version macros, then calls
+``hipFileGetVersion()`` and checks both error fields before using the returned
+version components.
 
-.. code-block:: cpp
+#. **Include the header**
 
-   #include <hipfile.h>
+   .. code-block:: cpp
 
-The ``hipfile.h`` header declares the version macros, ``hipFileGetVersion()``, error types, and all other hipFile API functions. Including this single header gives you access to everything in the hipFile C API.
+      #include <hipfile.h>
 
-Print the compile-time version
-------------------------------
+   The ``hipfile.h`` header declares the version macros, ``hipFileGetVersion()``, error types, and all other hipFile API functions. Including this single header gives you access to everything in the hipFile C API.
 
-.. code-block:: cpp
+#. **Print the compile-time version**
 
-   printf("Version from the header symbols (major.minor.patch): %d.%d.%d\n",
-          HIPFILE_VERSION_MAJOR,
-          HIPFILE_VERSION_MINOR,
-          HIPFILE_VERSION_PATCH);
+   .. code-block:: cpp
 
-``HIPFILE_VERSION_MAJOR``, ``HIPFILE_VERSION_MINOR``, and ``HIPFILE_VERSION_PATCH`` are integer-valued preprocessor macros. Because they are resolved at compile time, you can also use them in preprocessor conditionals:
+      printf("Version from the header symbols (major.minor.patch): %d.%d.%d\n",
+             HIPFILE_VERSION_MAJOR,
+             HIPFILE_VERSION_MINOR,
+             HIPFILE_VERSION_PATCH);
 
-.. code-block:: cpp
+   ``HIPFILE_VERSION_MAJOR``, ``HIPFILE_VERSION_MINOR``, and ``HIPFILE_VERSION_PATCH`` are integer-valued preprocessor macros. Because they are resolved at compile time, you can also use them in preprocessor conditionals:
 
-   #if HIPFILE_VERSION_MAJOR >= 1
-   // Use a feature introduced in version 1.0.0
-   #endif
+   .. code-block:: cpp
 
-Query the runtime version
--------------------------
+      #if HIPFILE_VERSION_MAJOR >= 1
+      // Use a feature introduced in version 1.0.0
+      #endif
 
-.. code-block:: cpp
+#. **Query the runtime version**
 
-   hipFileError_t err;
-   unsigned major = 0, minor = 0, patch = 0;
+   .. code-block:: cpp
 
-   err = hipFileGetVersion(&major, &minor, &patch);
-   if (err.err != hipFileSuccess || err.hip_drv_err != hipSuccess)
-       return EXIT_FAILURE;
+      hipFileError_t err;
+      unsigned major = 0, minor = 0, patch = 0;
 
-``hipFileGetVersion()`` writes the major, minor, and patch components of the running library's version into the provided output parameters. It returns a ``hipFileError_t`` struct containing two fields:
+      err = hipFileGetVersion(&major, &minor, &patch);
+      if (err.err != hipFileSuccess || err.hip_drv_err != hipSuccess)
+          return EXIT_FAILURE;
 
-- ``err``: a ``hipFileOpError_t`` value indicating a hipFile-specific error.
-- ``hip_drv_err``: a ``hipError_t`` value indicating a GPU driver error.
+   ``hipFileGetVersion()`` writes the major, minor, and patch components of the running library's version into the provided output parameters. It returns a ``hipFileError_t`` struct containing two fields:
 
-Always check both fields before using the output values.
+   - ``err``: a ``hipFileOpError_t`` value indicating a hipFile-specific error.
+   - ``hip_drv_err``: a ``hipError_t`` value indicating a GPU driver error.
+
+   Always check both fields before using the output values.
 
 Build the example
 ===================
 
-Use CMake to build the example. If ROCm or hipFile are installed in non-standard locations, pass them through ``CMAKE_PREFIX_PATH``:
+Use CMake to build the example. If ROCm or hipFile are installed in
+non-standard locations, pass them through ``CMAKE_PREFIX_PATH``:
 
 .. code:: shell
 
@@ -130,7 +145,8 @@ Use CMake to build the example. If ROCm or hipFile are installed in non-standard
 Expected output
 ================
 
-When you run the built ``get-version`` binary, you see output similar to the following:
+When you run the built ``get-version`` binary, you see output similar to the
+following:
 
 .. code-block:: text
 
@@ -138,4 +154,6 @@ When you run the built ``get-version`` binary, you see output similar to the fol
 
    Version from hipFileGetVersion() (major.minor.patch): 0.2.0
 
-The two version strings are identical when the header and the shared library come from the same hipFile release. If you see different values, the installed header and shared library are from different builds.
+The two version strings are identical when the header and the shared library
+come from the same hipFile release. If you see different values, the installed
+header and shared library are from different builds.

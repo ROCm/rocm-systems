@@ -1,7 +1,7 @@
 # ROCprof Trace Decoder
 
 > [!WARNING]
-> This is an early preview of beta 0.2.0
+> This is an early preview of beta 0.3.0
 
 - Please check the [CHANGELOG](CHANGELOG.md)
 - Integration with TheRock is a work in progress.
@@ -33,7 +33,6 @@ The library installs to `/opt/rocm` by default. Override with `-DCMAKE_INSTALL_P
 | `BUILD_TESTS` | `OFF` | Enable building tests (unit + integration) |
 | `BUILD_UNIT_TESTS` | `ON` | Build unit tests (only effective when `BUILD_TESTS=ON`) |
 | `BUILD_INTEGRATION_TESTS` | `ON` | Build integration tests (only effective when `BUILD_TESTS=ON`) |
-| `BUILD_MARKERS` | `OFF` | Build and install the SQTT marker instrumentation pass plugin |
 | `USE_LLVM_DISASM` | `ON` | Use LLVM-C for AMDGPU disassembly. No `amd_comgr` / ROCm dependency. Falls back to `amd_comgr` if LLVM isn't found. |
 | `LLVM_DIR` | (auto) | Path to a specific `LLVMConfig.cmake` (e.g. `/opt/rocm/llvm/lib/cmake/llvm` for the ROCm-bundled LLVM, useful for newest ASICs). Recorded in the package config so consumers automatically use the same LLVM. |
 | `DISABLE_COMGR` | `OFF` | Skip the `amd_comgr` dependency. Combined with `USE_LLVM_DISASM=OFF` this builds with no disassembly backend (va2fo + symbol enumeration still work via inline ELF). Also disables the att-tool binary. |
@@ -63,7 +62,6 @@ The chosen `LLVM_DIR` is baked into the generated `rocprof-trace-decoder-config.
 |---|---|
 | `rocprof-trace-decoder` | Shared library (`.so`) |
 | `rocprof-trace-decoder-static` | Static library (`.a`) — built but not installed; consumed via the build-tree CMake export |
-| `SQTTInstrumentPass` | LLVM pass plugin for SQTT marker instrumentation (`libsqttinstrumentpass.so`, `BUILD_MARKERS=ON`) |
 | `unit_tests` | Unit test executable (requires `BUILD_TESTS=ON`) |
 | `format` | Run clang-format and cmake-format on all sources |
 | `docs` | Generate Doxygen API documentation |
@@ -101,6 +99,11 @@ The decoder is linked at build time by rocprofiler-sdk. No library path argument
 
 For information on how to generate thread trace data, see [using rocprofv3 to collect thread trace](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/amd-mainline/how-to/using-thread-trace.html)
 
+SQTT marker generation is provided by the LLVM project under
+`amd/sqtt-marker`. This project retains the marker decoder, analysis scripts,
+and [marker documentation](docs/markers/README.md), including the detailed [format
+specification](docs/markers/SPEC.md).
+
 ### C API
 
 ```cpp
@@ -119,7 +122,8 @@ The library API version is controlled by `VERSION_MINOR` and reflected in the SO
 | VERSION_MINOR | SONAME | API |
 |---|---|---|
 | 1 | `librocprof-trace-decoder.so.0.1` | V1: stateless `rocprof_trace_decoder_parse_data(se_data_cb, trace_cb, isa_cb, userdata)`. Compatible with rocprofiler-sdk <= 7.13. |
-| 2 (default) | `librocprof-trace-decoder.so.0.2` | V2: handle-based `rocprof_trace_decoder_parse(handle, data, size, trace_cb, userdata)` with `create_handle`, `destroy_handle`, `codeobj_load/unload`, and `set_isa_callback`. |
+| 2 | `librocprof-trace-decoder.so.0.2` | V2: handle-based `rocprof_trace_decoder_parse(handle, data, size, trace_cb, userdata)` with `create_handle`, `destroy_handle`, `codeobj_load/unload`, and `set_isa_callback`. |
+| 3 (default) | `librocprof-trace-decoder.so.0.3` | Extends the handle-based API with opt-in SQTT marker records and per-record-type filtering via `rocprof_trace_decoder_set_record_enabled`. |
 
 To build the V1 library for backwards compatibility with older rocprofiler-sdk releases:
 

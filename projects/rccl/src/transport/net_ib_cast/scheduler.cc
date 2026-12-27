@@ -1,4 +1,6 @@
 #include "common_cast.h"
+#include "net_ib_cast_inspect.h"
+#include <algorithm>
 extern int64_t ncclParamIbCastQpsPerConn();
 
 struct ncclIbQpSchedParms castGlobalQpSchedParms;
@@ -23,6 +25,9 @@ FILE* IbCastQpSchedLogStream;
 //   1. RCCL_IB_QP_SCHED_ENABLE / NCCL_IB_QP_SCHED_ENABLE explicitly set (!=−1) → honour it.
 //   2. NCCL_NET=ib-cast explicitly set → force enable.
 //   3. Otherwise → disable on AINIC (default path), enable everywhere else.
+// BY_ORDER comms no-op WRR/split-data (IbCastQpSchedDoWrr returns immediately).
+// An explicit ENABLE=1 wins: with the scheme unset, an enabled scheduler resolves to BY_INDEX.
+// Call before castGlobalQpSchedParms.enable is set; the matching scheme reads it.
 bool rcclUseIbCastQpSched() {
   int64_t schedParam = rcclParamIbCastQpSchedEnable();
   if (schedParam != -1) {
@@ -30,6 +35,13 @@ bool rcclUseIbCastQpSched() {
     INFO(NCCL_NET | NCCL_ENV, "(IB-CAST) NCCL_IB_QP_SCHED_ENABLE explicitly set to %s",
          enabled ? "enabled" : "disabled");
     return enabled;
+  }
+
+  if (IbCastByOrderRequested()) {
+    WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d): disabling the QP "
+         "scheduler, split-data and WRR",
+         BY_ORDER);
+    return false;
   }
 
   const char* netEnv = ncclGetEnv("NCCL_NET");
@@ -53,9 +65,11 @@ ncclResult_t IbCastQpSchedInitParms(struct ncclIbQpSchedParms* parms) {
   double weight;
   uint64_t nsec;
   ncclResult_t ret = ncclSuccess;
+  // Decide first: parms may be castGlobalQpSchedParms, which the matching scheme reads.
+  const bool useSched = rcclUseIbCastQpSched();
 
   parms->enable = QP_SCHED_ENABLE_DEF;
-  parms->wrrEnable = QP_SCHED_WRR_ENABLE_DEF;
+  parms->wrrEnable = rcclParamIbQpSchedWrrEnable() != 0;
   parms->resetInterval = QP_SCHED_RESET_DEF;
   parms->updateInterval = QP_SCHED_UPDATE_DEF;
   parms->weightNew = QP_SCHED_WEIGHT_DEF;
@@ -63,12 +77,9 @@ ncclResult_t IbCastQpSchedInitParms(struct ncclIbQpSchedParms* parms) {
   parms->splitDataMin = QP_SCHED_SPLIT_DATA_MIN_DEF;
   parms->logInterval = QP_SCHED_LOG_DEF;
   parms->logEnable = false;
-  if (!parms->enable) parms->doWrr = false;
-  else if (!parms->splitData) parms->doWrr = true;
-  else if (parms->wrrEnable) parms->doWrr = true;
-  else parms->doWrr = false;
+  parms->doWrr = !parms->splitData || parms->wrrEnable;
 
-  if (rcclUseIbCastQpSched()) {
+  if (useSched) {
     parms->enable = true;
     INFO(NCCL_NET | NCCL_ENV, "(IB-CAST) QP scheduler enabled");
   } else {
@@ -78,11 +89,9 @@ ncclResult_t IbCastQpSchedInitParms(struct ncclIbQpSchedParms* parms) {
   }
 
   if (parms->splitData) {
-    if (rcclParamIbQpSchedWrrEnable()) {
-      parms->doWrr = true;
-      INFO(NCCL_NET | NCCL_ENV, "(IB-CAST) RCCL_IB_QP_SCHED_WRR_ENABLE set to enabled");
-    }
-  } else parms->doWrr = true;
+    INFO(NCCL_NET | NCCL_ENV, "(IB-CAST) RCCL_IB_QP_SCHED_WRR_ENABLE set to %s",
+         parms->wrrEnable ? "enabled" : "disabled");
+  }
 
   val = (int)rcclParamIbQpSchedResetInterval();
   if (val >= 0) {
@@ -180,6 +189,7 @@ void IbCastLogSched(struct ncclIbSendComm* comm) {
 }
 
 void IbCastUpdateSchedParmsTry(struct ncclIbNetCommBase* base, int nreqs, int size) {
+  if (base->recvMatchingScheme == BY_ORDER) return;
   if (!base->schedParmsInit) {
     base->schedParms = castGlobalQpSchedParms;
     base->schedParmsInit = true;
@@ -357,6 +367,8 @@ int IbCastQpSchedGetEffectiveTxNqps(struct ncclIbRequest* req, int* startQpIndex
   *wrrSched = false;
 
   if (!parms->enable) {
+    // Scheduler off: use the static QP selection, bypassing WRR.
+    nqps = IbCastCommBaseGetDefaultNqpsPerRequest(req->base);
     qpIndex = req->id % req->base->nqps;
     goto exit;
   }
@@ -372,7 +384,9 @@ int IbCastQpSchedGetEffectiveTxNqps(struct ncclIbRequest* req, int* startQpIndex
 
 oneQp:
   nqps = 1;
-  if (parms->doWrr && req->base->qpTxSchedInit) {
+  if (!parms->doWrr || !req->base->qpTxSchedInit) {
+    qpIndex = req->id % req->base->nqps;
+  } else {
     if (req->base->rrQpTxSched.activeTokens.totTokens == 0)
       req->base->rrQpTxSched.activeTokens = req->base->rrQpTxSched.initTokens;
     qpIndex = req->base->rrQpTxSched.qpIndex;
@@ -415,19 +429,27 @@ ncclResult_t IbCastQpSchedFreeRemap(struct ncclIbRemapWrId* r) {
 }
 
 // =============================================================================
-// Test introspection API — exposes internal WRR scheduler state from a
-// sendComm handle.  Only intended for unit tests; not part of the public net
-// plugin ABI.
+// Test introspection API — exposes internal state from a send or recv comm.
+// Only intended for unit tests; not part of the public net plugin ABI.
 // Struct definition and function prototypes live in src/transport/net_ib_cast/net_ib_cast_inspect.h.
 // =============================================================================
 
-// ncclIbCastGetSchedState — copy WRR scheduler state out of a sendComm.
-// sendComm must be a valid ncclIbSendComm* obtained from IbCastConnect/IbCastAccept.
-// Returns ncclInvalidArgument if sendComm or out is null.
+// castBase — extract ncclIbNetCommBase* from a void* send or recv comm.
+// ncclIbNetCommBase is the first member of both ncclIbSendComm and ncclIbRecvComm,
+// so either can be cast to ncclIbSendComm* to reach the base. The static_assert
+// below ensures a future field reorder cannot break this silently.
+static inline struct ncclIbNetCommBase* castBase(void* comm) {
+  static_assert(offsetof(struct ncclIbSendComm, base) == 0,
+                "base must be the first member of ncclIbSendComm for sendComm/recvComm cast to work");
+  return &reinterpret_cast<struct ncclIbSendComm*>(comm)->base;
+}
+
+// ncclIbCastGetSchedState — copy WRR scheduler state out of a send or recv comm.
+// comm must be a valid ncclIbSendComm* or ncclIbRecvComm* obtained from
+// IbCastConnect/IbCastAccept. Returns ncclInvalidArgument if comm or out is null.
 extern "C" ncclResult_t ncclIbCastGetSchedState(void* sendComm, struct ncclIbCastSchedState* out) {
   if (!sendComm || !out) return ncclInvalidArgument;
-  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)sendComm;
-  struct ncclIbNetCommBase* base = &comm->base;
+  struct ncclIbNetCommBase* base = castBase(sendComm);
 
   out->nqps = base->nqps;
   out->schedInit = base->qpTxSchedInit;
@@ -450,13 +472,62 @@ extern "C" ncclResult_t ncclIbCastGetSchedState(void* sendComm, struct ncclIbCas
   return ncclSuccess;
 }
 
+extern "C" ncclResult_t ncclIbCastGdrFlushGetScratch(void* recvComm, int dev, int** hostMem, int** gpuMem) {
+  static_assert(offsetof(struct ncclIbRecvComm, base) == 0,
+                "base must be the first member of ncclIbRecvComm");
+  if (recvComm == NULL || hostMem == NULL || gpuMem == NULL) return ncclInvalidArgument;
+  struct ncclIbRecvComm* comm = (struct ncclIbRecvComm*)recvComm;
+  if (dev < 0 || dev >= comm->base.vProps.ndevs) return ncclInvalidArgument;
+  *hostMem = &comm->gpuFlushHostMem;
+  *gpuMem = comm->devs[dev].gpuFlush.gpuFlushGpuMem;
+  return ncclSuccess;
+}
+
+// ncclIbCastGetGrhState — read per-QP global-addressing state out of a sendComm.
+// For each active QP, copies rtrAttr.linkLayer and queries the live QP via
+// ibv_query_qp to read back the driver-programmed ah_attr.is_global. Reading it
+// back from the driver (rather than from our intended attrs) makes this a true
+// end-to-end check of what was actually programmed at RTR.
+// Returns ncclInvalidArgument if comm or out is null.
+extern "C" ncclResult_t ncclIbCastGetGrhState(void* sendComm, struct ncclIbCastGrhState* out) {
+  if (!sendComm || !out) return ncclInvalidArgument;
+  memset(out, 0, sizeof(*out));
+  struct ncclIbNetCommBase* base = castBase(sendComm);
+
+  int n = std::clamp(base->nqps, 0, NCCL_IB_MAX_QPS);
+  out->nqps = n;
+
+  for (int i = 0; i < n; i++) {
+    struct ncclIbQp* qp = base->activeQps[i];
+    out->linkLayer[i] = qp ? qp->rtrAttr.linkLayer : 0;
+    out->qpNum[i]     = (qp && qp->qp) ? qp->qp->qp_num : 0;
+    if (qp && qp->qp) {
+      struct ibv_qp_attr attr;
+      struct ibv_qp_init_attr initAttr;
+      memset(&attr, 0, sizeof(attr));
+      memset(&initAttr, 0, sizeof(initAttr));
+      if (wrap_ibv_query_qp(qp->qp, &attr, IBV_QP_AV, &initAttr) == ncclSuccess) {
+        out->isGlobal[i] = attr.ah_attr.is_global;
+        out->queryOk[i] = true;
+      }
+    }
+  }
+  return ncclSuccess;
+}
+
+extern "C" ncclResult_t ncclIbCastGetOptRecvCompletion(void* comm, int* out) {
+  if (!comm || !out) return ncclInvalidArgument;
+  struct ncclIbNetCommBase* base = (struct ncclIbNetCommBase*)comm;
+  *out = base->optRecvCompletion ? 1 : 0;
+  return ncclSuccess;
+}
+
 // ncclIbCastSetTokens — force-initialize the WRR token table for testing.
 // Bypasses the RTT-based IbCastQpSchedUpdateTx; immediately arms the scheduler.
 // qpTokens must have nqps entries; totTokens is computed as their sum.
 extern "C" ncclResult_t ncclIbCastSetTokens(void* sendComm, const int* qpTokens, int nqps) {
   if (!sendComm || !qpTokens || nqps <= 0 || nqps > NCCL_IB_MAX_QPS) return ncclInvalidArgument;
-  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)sendComm;
-  struct ncclIbNetCommBase* base = &comm->base;
+  struct ncclIbNetCommBase* base = castBase(sendComm);
 
   // If the connection is already established, nqps must match the real QP count.
   if (base->nqps > 0 && nqps != base->nqps) return ncclInvalidArgument;
@@ -484,8 +555,7 @@ extern "C" ncclResult_t ncclIbCastSetTokens(void* sendComm, const int* qpTokens,
 extern "C" ncclResult_t ncclIbCastSetSchedParms(void* sendComm, bool schedEnable, bool doWrr, bool splitData,
                                                 uint32_t splitDataMin) {
   if (!sendComm) return ncclInvalidArgument;
-  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)sendComm;
-  struct ncclIbNetCommBase* base = &comm->base;
+  struct ncclIbNetCommBase* base = castBase(sendComm);
   base->schedParms.enable = schedEnable;
   base->schedParms.doWrr = doWrr;
   base->schedParms.splitData = splitData;
@@ -498,8 +568,7 @@ extern "C" ncclResult_t ncclIbCastSetSchedParms(void* sendComm, bool schedEnable
 
 extern "C" ncclResult_t ncclIbCastGetResiliencyState(void* sendComm, struct ncclIbCastResiliencyState* out) {
   if (!sendComm || !out) return ncclInvalidArgument;
-  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)sendComm;
-  struct ncclIbResiliency* res = comm->base.resiliency;
+  struct ncclIbResiliency* res = castBase(sendComm)->resiliency;
   if (!res) return ncclInvalidArgument;
 
   out->recoveryEnabled = res->recoveryEnabled;
@@ -517,8 +586,7 @@ extern "C" ncclResult_t ncclIbCastGetResiliencyState(void* sendComm, struct nccl
 
 extern "C" ncclResult_t ncclIbCastGetRepostCount(void* sendComm, int* out) {
   if (!sendComm || !out) return ncclInvalidArgument;
-  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)sendComm;
-  struct ncclIbResiliency* res = comm->base.resiliency;
+  struct ncclIbResiliency* res = castBase(sendComm)->resiliency;
   if (!res) return ncclInvalidArgument;
   *out = res->repostCount;
   return ncclSuccess;

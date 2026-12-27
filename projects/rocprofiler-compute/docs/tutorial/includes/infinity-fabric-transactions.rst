@@ -64,7 +64,7 @@ In our first experiment, we consider the simplest possible case, a
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile -n coarse_grained_local --no-roof -- ./fabric -t 1 -o 0
+   $ rocprof-compute profile -n coarse_grained_local -b 17 -- ./fabric -t 1 -o 0
    Using:
      mtype:CoarseGrained
      mowner:Device
@@ -73,7 +73,7 @@ In our first experiment, we consider the simplest possible case, a
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/coarse_grained_local/mi200 -b 17.2.0 17.2.1 17.2.2 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4 -n per_kernel --dispatch 2
+   $ rocprof-compute analyze -p workloads/coarse_grained_local/mi200 -b 17.2.0 17.2.1 17.2.2 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4 -n per_kernel --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -163,7 +163,7 @@ accelerator. Our code uses the ``hipExtMallocWithFlag`` API with the
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile -n fine_grained_local --no-roof -- ./fabric -t 0 -o 0
+   $ rocprof-compute profile -n fine_grained_local -b 17 -- ./fabric -t 0 -o 0
    Using:
      mtype:FineGrained
      mowner:Device
@@ -172,7 +172,7 @@ accelerator. Our code uses the ``hipExtMallocWithFlag`` API with the
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_local/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 2
+   $ rocprof-compute analyze -p workloads/fine_grained_local/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -245,7 +245,7 @@ substantial change in the L2-Fabric metrics:
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile -n fine_grained_remote --no-roof -- ./fabric -t 0 -o 2
+   $ rocprof-compute profile -n fine_grained_remote -b 17 -- ./fabric -t 0 -o 2
    Using:
      mtype:FineGrained
      mowner:Remote
@@ -254,7 +254,7 @@ substantial change in the L2-Fabric metrics:
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_remote/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 2
+   $ rocprof-compute analyze -p workloads/fine_grained_remote/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -267,7 +267,7 @@ substantial change in the L2-Fabric metrics:
    ├─────────┼───────────────────────┼────────────────┼────────────────┼────────────────┼──────────────────┤
    │ 17.2.2  │ Remote Read Traffic   │         100.00 │         100.00 │         100.00 │ Pct              │
    ├─────────┼───────────────────────┼────────────────┼────────────────┼────────────────┼──────────────────┤
-   │ 17.2.3  │ Uncached Read Traffic │         200.00 │         200.00 │         200.00 │ Pct              │
+   │ 17.2.3  │ Uncached Read Traffic │         100.00 │         100.00 │         100.00 │ Pct              │
    ╘═════════╧═══════════════════════╧════════════════╧════════════════╧════════════════╧══════════════════╛
    17.4 L2 - Fabric Interface Stalls
    ╒═════════╤═══════════════════════════════╤════════════════════════╤═══════════════╤═══════╤═══════╤═══════╤════════╕
@@ -296,16 +296,14 @@ substantial change in the L2-Fabric metrics:
 
 First, we see that while we still observe approximately the same number
 of 64B Read Requests (**17.5.2**), we now see an even larger number of
-Uncached Read Requests (**17.5.3**). Some simple division reveals:
+Uncached Read Requests (**17.5.1**). Some simple division reveals:
 
 .. math::
 
-   342177894.00 / 671088949.00 ≈ 2
+   1342177894.00 / 671088949.00 ≈ 2
 
 That is, each 64B Read Request is *also* counted as two Uncached Read
 Requests, as reflected in the :ref:`request-flow diagram <l2-request-flow>`.
-This is also why the Uncached Read Traffic metric (**17.2.3**) is at the
-counter-intuitive value of 200%!
 
 In addition, observe that:
 
@@ -339,7 +337,7 @@ fine-grained memory using the ``hipHostMalloc`` API:
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile -n fine_grained_host --no-roof -- ./fabric -t 0 -o 1
+   $ rocprof-compute profile -n fine_grained_host -b 17 -- ./fabric -t 0 -o 1
    Using:
      mtype:FineGrained
      mowner:Host
@@ -348,7 +346,7 @@ fine-grained memory using the ``hipHostMalloc`` API:
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_host/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 2
+   $ rocprof-compute analyze -p workloads/fine_grained_host/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -361,7 +359,7 @@ fine-grained memory using the ``hipHostMalloc`` API:
    ├─────────┼───────────────────────┼────────────────┼────────────────┼────────────────┼──────────────────┤
    │ 17.2.2  │ Remote Read Traffic   │         100.00 │         100.00 │         100.00 │ Pct              │
    ├─────────┼───────────────────────┼────────────────┼────────────────┼────────────────┼──────────────────┤
-   │ 17.2.3  │ Uncached Read Traffic │         200.00 │         200.00 │         200.00 │ Pct              │
+   │ 17.2.3  │ Uncached Read Traffic │         100.00 │         100.00 │         100.00 │ Pct              │
    ╘═════════╧═══════════════════════╧════════════════╧════════════════╧════════════════╧══════════════════╛
    17.4 L2 - Fabric Interface Stalls
    ╒═════════╤═══════════════════════════════╤════════════════════════╤═══════════════╤═══════╤═══════╤═══════╤════════╕
@@ -416,7 +414,7 @@ allocation as coarse-grained:
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile -n coarse_grained_host --no-roof -- ./fabric -t 1 -o 1
+   $ rocprof-compute profile -n coarse_grained_host -b 17 -- ./fabric -t 1 -o 1
    Using:
      mtype:CoarseGrained
      mowner:Host
@@ -425,7 +423,7 @@ allocation as coarse-grained:
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/coarse_grained_host/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 2
+   $ rocprof-compute analyze -p workloads/coarse_grained_host/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -484,7 +482,7 @@ operations to fine-grained memory allocated on the host:
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile -n fine_grained_host_write --no-roof -- ./fabric -t 0 -o 1 -p 1
+   $ rocprof-compute profile -n fine_grained_host_write -b 17 -- ./fabric -t 0 -o 1 -p 1
    Using:
      mtype:FineGrained
      mowner:Host
@@ -493,7 +491,7 @@ operations to fine-grained memory allocated on the host:
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_host_writes/mi200 -b 17.2.4 17.2.5 17.2.6 17.2.7 17.2.8 17.4.3 17.4.4 17.4.5 17.4.6 17.5.5 17.5.6 17.5.7 17.5.8 17.5.9 17.5.10 -n per_kernel --dispatch 2
+   $ rocprof-compute analyze -p workloads/fine_grained_host_writes/mi200 -b 17.2.4 17.2.5 17.2.6 17.2.7 17.2.8 17.4.3 17.4.4 17.4.5 17.4.6 17.5.5 17.5.6 17.5.7 17.5.8 17.5.9 17.5.10 -n per_kernel --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -576,7 +574,7 @@ operations to the CPU’s DRAM.
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile -n fine_grained_host_add --no-roof -- ./fabric -t 0 -o 1 -p 2
+   $ rocprof-compute profile -n fine_grained_host_add -b 17 -- ./fabric -t 0 -o 1 -p 2
    Using:
      mtype:FineGrained
      mowner:Host
@@ -585,7 +583,7 @@ operations to the CPU’s DRAM.
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_host_add/mi200 -b 17.2.4 17.2.5 17.2.6 17.2.7 17.2.8 17.4.3 17.4.4 17.4.5 17.4.6 17.5.5 17.5.6 17.5.7 17.5.8 17.5.9 17.5.10 -n per_kernel --dispatch 2
+   $ rocprof-compute analyze -p workloads/fine_grained_host_add/mi200 -b 17.2.4 17.2.5 17.2.6 17.2.7 17.2.8 17.4.3 17.4.4 17.4.5 17.4.6 17.5.5 17.5.6 17.5.7 17.5.8 17.5.9 17.5.10 -n per_kernel --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions

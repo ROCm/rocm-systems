@@ -15,9 +15,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace rocprofsys
-{
-namespace common_utils
+namespace rocprofsys::common_utils
 {
 /**
  * Result of translating command-line arguments for the argument parser.
@@ -40,15 +38,29 @@ struct translated_args
  */
 [[nodiscard]] translated_args
 translate_arguments(
-    int argc, char** argv, preset_registry& registry,
+    int argc, char* const* argv, preset_registry const& registry,
     const std::unordered_map<std::string, std::string>& deprecated_flags = {});
 
 /**
- * Export configuration to JSON file or stdout.
+ * Collect the ROCPROFSYS_* settings the launcher wrote.
+ *
+ * @param current_env Environment of the profiled process after all options applied.
+ * @param updated_envs Names of the variables the launcher wrote.
+ * @return Name to value for every ROCPROFSYS_* entry of @p current_env named in
+ *         @p updated_envs.
+ */
+[[nodiscard]] std::map<std::string, std::string>
+collect_resolved_settings(const std::vector<std::string>&        current_env,
+                          const std::unordered_set<std::string>& updated_envs);
+
+/**
+ * Export the settings the launcher wrote to a JSON file or stdout.
+ *
+ * @see collect_resolved_settings for @p current_env and @p updated_envs.
  */
 void
 export_config(const std::vector<std::string>&        current_env,
-              const std::unordered_set<std::string>& initial_envs,
+              const std::unordered_set<std::string>& updated_envs,
               const std::string& preset_name, std::string_view tool_name,
               const std::string& output_file = "");
 
@@ -176,7 +188,10 @@ template <typename ParserT>
 dispatch_help(ParserT& parser, std::string_view tool_name, int exit_code)
 {
     std::string topic;
-    if(parser.exists("help")) topic = parser.template get<std::string>("help");
+    if(parser.exists("help"))
+    {
+        topic = parser.template get<std::string>("help");
+    }
 
     if(topic.empty())
     {
@@ -188,7 +203,7 @@ dispatch_help(ParserT& parser, std::string_view tool_name, int exit_code)
     }
     else
     {
-        auto captured = capture_help_text(parser);
+        auto const captured = capture_help_text(parser);
 
         if(print_help_for_domain(captured, topic, tool_name) ||
            print_help_for_topic(captured, topic, tool_name))
@@ -208,5 +223,4 @@ dispatch_help(ParserT& parser, std::string_view tool_name, int exit_code)
     return exit_code;
 }
 
-}  // namespace common_utils
-}  // namespace rocprofsys
+}  // namespace rocprofsys::common_utils

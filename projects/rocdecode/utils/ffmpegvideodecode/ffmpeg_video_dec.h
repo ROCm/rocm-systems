@@ -26,7 +26,7 @@ extern "C" {
     #include <libavcodec/avcodec.h>
     #include <libavformat/avformat.h>
     #include <libavutil/pixdesc.h>
-    #if USE_AVCODEC_GREATER_THAN_58_134
+    #if USE_AVCODEC_GREATER_THAN_58_134 || USE_AVCODEC_GREATER_THAN_60_31
         #include <libavcodec/bsf.h>
     #endif
 }
@@ -51,7 +51,8 @@ class FFMpegVideoDecoder: public RocVideoDecoder {
          * @param max_width : Max. width for the output surface
          * @param max_height : Max. height for the output surface
          * @param clk_rate : FPS clock-rate
-         * @param no_multithreading : run FFMpeg decoder in the main thread (no multithreading) 
+         * @param no_multithreading : run FFMpeg decoder in the main thread (no multithreading)
+         * @throws RocVideoDecodeException with ROCDEC_INVALID_PARAMETER if out_mem_type isn't OUT_SURFACE_MEM_DEV_COPIED or OUT_SURFACE_MEM_HOST_COPIED
          */
         FFMpegVideoDecoder(int num_threads,  OutputSurfaceMemoryType out_mem_type, rocDecVideoCodec codec, bool force_zero_latency = false,
                           const Rect *p_crop_rect = nullptr, bool extract_user_SEI_Message = false, uint32_t disp_delay = 0, int max_width = 0, int max_height = 0,

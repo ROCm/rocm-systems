@@ -29,6 +29,7 @@
 #include "palGpuUtil.h"
 #include "palTraceSession.h"
 #include "palVector.h"
+#include "palHashMap.h"
 #include "palHashSet.h"
 #include "palMutex.h"
 
@@ -51,8 +52,8 @@ namespace TraceChunk
 {
 
 /// "CodeObject" RDF chunk identifier & version
-constexpr char        CodeObjectChunkId[TextIdentifierSize] = "CodeObject";
-constexpr Pal::uint32 CodeObjectChunkVersion                = 2;
+constexpr TraceChunkId CodeObjectChunkId      = TraceChunkId("CodeObject");
+constexpr Pal::uint32  CodeObjectChunkVersion = 2;
 
 /// Header for the "CodeObject" RDF chunk
 struct CodeObjectHeader
@@ -62,8 +63,8 @@ struct CodeObjectHeader
 };
 
 /// "COLoadEvent" RDF chunk identifier & version
-constexpr char        CodeObjectLoadEventChunkId[TextIdentifierSize] = "COLoadEvent";
-constexpr Pal::uint32 CodeObjectLoadEventChunkVersion                = 3;
+constexpr TraceChunkId CodeObjectLoadEventChunkId      = TraceChunkId("COLoadEvent");
+constexpr Pal::uint32  CodeObjectLoadEventChunkVersion = 3;
 
 struct CodeObjectLoadEventHeader
 {
@@ -88,8 +89,8 @@ struct CodeObjectLoadEvent
 };
 
 /// "PsoCorrelation" RDF chunk identifier & version
-constexpr char        PsoCorrelationChunkId[TextIdentifierSize] = "PsoCorrelation";
-constexpr Pal::uint32 PsoCorrelationChunkVersion                = 3;
+constexpr TraceChunkId PsoCorrelationChunkId      = TraceChunkId("PsoCorrelation");
+constexpr Pal::uint32  PsoCorrelationChunkVersion = 3;
 
 struct PsoCorrelationHeader
 {
@@ -106,8 +107,8 @@ struct PsoCorrelation
 };
 
 /// "COCorrelation" RDF chunk identifier & version
-constexpr char     CodeObjectCorrelationChunkId[TextIdentifierSize] = "COCorrelation";
-constexpr uint32_t CodeObjectCorrelationChunkVersion                = 4;
+constexpr TraceChunkId CodeObjectCorrelationChunkId      = TraceChunkId("COCorrelation");
+constexpr Pal::uint32  CodeObjectCorrelationChunkVersion = 4;
 
 struct CodeObjectCorrelationHeader
 {
@@ -147,8 +148,8 @@ static_assert(static_cast<Pal::uint32>(Pal::ShaderType::Mesh) == static_cast<Pal
 static_assert(static_cast<Pal::uint32>(Pal::ShaderType::Ps)   == static_cast<Pal::uint32>(ApiShaderType::Pixel));
 
 /// "PsoCorrelation" RDF chunk identifier & version
-constexpr char        ShaderObjectCorrelationChunkId[TextIdentifierSize] = "SOCorrelation";
-constexpr Pal::uint32 ShaderObjectCorrelationChunkVersion                = 1;
+constexpr TraceChunkId ShaderObjectCorrelationChunkId      = TraceChunkId("SOCorrelation");
+constexpr Pal::uint32  ShaderObjectCorrelationChunkVersion = 1;
 
 struct ShaderObjectCorrelationHeader
 {
@@ -192,10 +193,6 @@ public:
     Pal::Result UnregisterElfBinary(const ElfBinaryInfo& elfBinaryInfo);
 
     // ==== Base Class Overrides =================================================================================== //
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < COMPRESSION_ARG_VERSION
-    virtual void OnConfigUpdated(DevDriver::StructuredValue* pJsonConfig) override { }
-#endif
-
     virtual Pal::uint64 QueryGpuWorkMask() const override { return 0; }
 
     virtual void OnTraceAccepted(Pal::uint32 gpuIndex, Pal::ICmdBuffer* pCmdBuf) override;
@@ -209,8 +206,22 @@ public:
 
 private:
     Pal::Result RegisterSinglePipeline(const Pal::IPipeline* pPipeline, const RegisterPipelineInfo& clientInfo);
+    // Registers one non-archive library. Returns AlreadyExists on a duplicate library.
+    Pal::Result RegisterSingleLibrary(const Pal::IShaderLibrary* pLibrary, const RegisterLibraryInfo& clientInfo);
     Pal::Result UnregisterSinglePipeline(const Pal::IPipeline* pPipeline);
+    // Takes a reference on each member library the first time an archive library is registered.
+    Pal::Result AcquireArchiveMembers(
+        const Pal::IShaderLibrary*                   pArchive,
+        Util::Span<const Pal::IShaderLibrary* const> members);
+    // Unloads the members of a registered archive library that no other registered archive library contains.
+    Pal::Result UnregisterArchiveMembers(
+        const Pal::IShaderLibrary*                   pArchive,
+        Util::Span<const Pal::IShaderLibrary* const> members);
 
+    Pal::Result InitCodeObjectLoadEvent(
+        const Pal::IShaderLibrary*          pLibrary,
+        TraceChunk::CodeObjectLoadEventType eventType,
+        TraceChunk::CodeObjectLoadEvent*    pRecord);
     Pal::Result AddCodeObjectLoadEvent(
         const Pal::IShaderLibrary*          pLibrary,
         TraceChunk::CodeObjectLoadEventType eventType);
@@ -253,6 +264,11 @@ private:
     Util::HashSet<Pal::uint64, Pal::IPlatform, Util::JenkinsHashFunc>   m_registeredApiHashes;
     Util::HashSet<Pal::uint64, Pal::IPlatform, Util::JenkinsHashFunc>   m_registeredPipelines;
     Util::HashSet<Pal::uint64, Pal::IPlatform, Util::JenkinsHashFunc>   m_registeredCoHashes;
+
+    // The pipeline loader shares a member library between every archive library containing the same ELF, so a member
+    // is unloaded only when the last registered archive containing it is unregistered. Keyed by GetResourceId().
+    Util::HashSet<Pal::uint64, Pal::IPlatform, Util::JenkinsHashFunc>                m_registeredArchives;
+    Util::HashMap<Pal::uint64, Pal::uint32, Pal::IPlatform, Util::JenkinsHashFunc>   m_archiveMemberRefs;
 
 };
 

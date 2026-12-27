@@ -3,13 +3,16 @@
 
 #pragma once
 
+#include "common/defines.h"
 #include "common/static_object.hpp"
 #include "logger/debug.hpp"
 #include "utility.hpp"
 
-#include <spdlog/fmt/fmt.h>
+#include <fmt/format.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string_view>
@@ -20,19 +23,18 @@ namespace rocprofsys::state
 
 enum class process_lifecycle : std::uint16_t
 {
-    PreInit = 0,
-    Init,
-    Active,
-    Finalized,
-    Disabled,
+    pre_init = 0,
+    init,
+    active,
+    finalized,
 };
 
 enum class thread_lifecycle : std::uint16_t
 {
-    Enabled = 0,
-    Internal,
-    Completed,
-    Disabled,
+    enabled = 0,
+    internal,
+    completed,
+    disabled,
 };
 }  // namespace rocprofsys::state
 
@@ -41,16 +43,16 @@ namespace rocprofsys::mode
 
 enum class process : std::uint16_t
 {
-    Trace = 0,
-    Sampling,
-    Causal,
-    Coverage,
+    trace = 0,
+    sampling,
+    causal,
+    coverage,
 };
 
 enum class process_causal : std::uint16_t
 {
-    Line = 0,
-    Function,
+    line = 0,
+    function,
 };
 }  // namespace rocprofsys::mode
 
@@ -58,9 +60,9 @@ namespace rocprofsys::backend
 {
 enum class causal : std::uint16_t
 {
-    Perf = 0,
-    Timer,
-    Auto,
+    perf = 0,
+    timer,
+    automatic,
 };
 
 }  // namespace rocprofsys::backend
@@ -75,11 +77,10 @@ struct fmt::formatter<rocprofsys::state::process_lifecycle>
         std::string_view str = {};
         switch(pl_state)
         {
-            case rocprofsys::state::process_lifecycle::PreInit: str = "PreInit"; break;
-            case rocprofsys::state::process_lifecycle::Init: str = "Init"; break;
-            case rocprofsys::state::process_lifecycle::Active: str = "Active"; break;
-            case rocprofsys::state::process_lifecycle::Disabled: str = "Disabled"; break;
-            case rocprofsys::state::process_lifecycle::Finalized:
+            case rocprofsys::state::process_lifecycle::pre_init: str = "PreInit"; break;
+            case rocprofsys::state::process_lifecycle::init: str = "Init"; break;
+            case rocprofsys::state::process_lifecycle::active: str = "Active"; break;
+            case rocprofsys::state::process_lifecycle::finalized:
                 str = "Finalized";
                 break;
         }
@@ -97,10 +98,10 @@ struct fmt::formatter<rocprofsys::state::thread_lifecycle>
         std::string_view str = {};
         switch(tl_state)
         {
-            case rocprofsys::state::thread_lifecycle::Enabled: str = "Enabled"; break;
-            case rocprofsys::state::thread_lifecycle::Internal: str = "Internal"; break;
-            case rocprofsys::state::thread_lifecycle::Completed: str = "Completed"; break;
-            case rocprofsys::state::thread_lifecycle::Disabled: str = "Disabled"; break;
+            case rocprofsys::state::thread_lifecycle::enabled: str = "Enabled"; break;
+            case rocprofsys::state::thread_lifecycle::internal: str = "Internal"; break;
+            case rocprofsys::state::thread_lifecycle::completed: str = "Completed"; break;
+            case rocprofsys::state::thread_lifecycle::disabled: str = "Disabled"; break;
         }
         return fmt::formatter<std::string_view>::format(str, ctx);
     }
@@ -115,10 +116,10 @@ struct fmt::formatter<rocprofsys::mode::process> : fmt::formatter<std::string_vi
         std::string_view str = {};
         switch(p_mode)
         {
-            case rocprofsys::mode::process::Trace: str = "Trace"; break;
-            case rocprofsys::mode::process::Sampling: str = "Sampling"; break;
-            case rocprofsys::mode::process::Causal: str = "Causal"; break;
-            case rocprofsys::mode::process::Coverage: str = "Coverage"; break;
+            case rocprofsys::mode::process::trace: str = "Trace"; break;
+            case rocprofsys::mode::process::sampling: str = "Sampling"; break;
+            case rocprofsys::mode::process::causal: str = "Causal"; break;
+            case rocprofsys::mode::process::coverage: str = "Coverage"; break;
         }
         return fmt::formatter<std::string_view>::format(str, ctx);
     }
@@ -133,8 +134,8 @@ struct fmt::formatter<rocprofsys::mode::process_causal> : fmt::formatter<std::st
         std::string_view str = {};
         switch(c_mode)
         {
-            case rocprofsys::mode::process_causal::Line: str = "Line"; break;
-            case rocprofsys::mode::process_causal::Function: str = "Function"; break;
+            case rocprofsys::mode::process_causal::line: str = "Line"; break;
+            case rocprofsys::mode::process_causal::function: str = "Function"; break;
         }
         return fmt::formatter<std::string_view>::format(str, ctx);
     }
@@ -153,11 +154,10 @@ public:
 
     // Explicit aliases instead of `using enum` — GCC added `using enum`
     // support only in GCC 11; the CI matrix still builds with GCC 10.3.
-    static constexpr State PreInit   = State::PreInit;
-    static constexpr State Init      = State::Init;
-    static constexpr State Active    = State::Active;
-    static constexpr State Finalized = State::Finalized;
-    static constexpr State Disabled  = State::Disabled;
+    static constexpr State PreInit   = State::pre_init;
+    static constexpr State Init      = State::init;
+    static constexpr State Active    = State::active;
+    static constexpr State Finalized = State::finalized;
 
     process()                          = delete;
     process(const process&)            = delete;
@@ -173,14 +173,18 @@ public:
 
     [[gnu::cold]] static State set(State state_to_set)
     {
-        auto last_state = get();
-        if(state_to_set < last_state)
+        auto last_state = storage().load(std::memory_order_acquire);
+        do
         {
-            throw std::runtime_error(
-                fmt::format("State is being assigned to a lesser value :: {} -> {}",
-                            last_state, state_to_set));
-        }
-        storage().store(state_to_set, std::memory_order_relaxed);
+            if(state_to_set < last_state)
+            {
+                throw std::runtime_error(
+                    fmt::format("State is being assigned to a lesser value :: {} -> {}",
+                                last_state, state_to_set));
+            }
+        } while(!storage().compare_exchange_weak(last_state, state_to_set,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_acquire));
         LOG_DEBUG("Setting state :: {} -> {}", last_state, state_to_set);
         return last_state;
     }
@@ -209,10 +213,10 @@ public:
 
     // Explicit aliases instead of `using enum` — GCC added `using enum`
     // support only in GCC 11; the CI matrix still builds with GCC 10.3.
-    static constexpr State Enabled   = State::Enabled;
-    static constexpr State Internal  = State::Internal;
-    static constexpr State Completed = State::Completed;
-    static constexpr State Disabled  = State::Disabled;
+    static constexpr State Enabled   = State::enabled;
+    static constexpr State Internal  = State::internal;
+    static constexpr State Completed = State::completed;
+    static constexpr State Disabled  = State::disabled;
 
     thread()                         = delete;
     thread(const thread&)            = delete;
@@ -225,8 +229,8 @@ public:
 
     [[gnu::hot]] static State set(State state_to_set) noexcept
     {
-        auto last_state = current();
-        current()       = state_to_set;
+        auto const last_state = current();
+        current()             = state_to_set;
         return last_state;
     }
 
@@ -236,7 +240,10 @@ public:
         {
             return get();
         }
-        return history().emplace_back(set(state_to_push));
+        auto const prior_state = get();
+        history().emplace_back(prior_state);
+        set(state_to_push);
+        return prior_state;
     }
 
     [[gnu::hot]] static State pop()
@@ -275,6 +282,25 @@ public:
         return scoped_guard{ state_to_set };
     }
 
+    /// Unlike scoped_guard, also applies when the thread state is Completed or Disabled.
+    class [[nodiscard]] override_guard
+    {
+    public:
+        explicit override_guard(State state_to_set) noexcept
+        : m_prior{ thread::set(state_to_set) }
+        {}
+
+        ~override_guard() { thread::set(m_prior); }
+
+        override_guard(const override_guard&)            = delete;
+        override_guard& operator=(const override_guard&) = delete;
+        override_guard(override_guard&&)                 = delete;
+        override_guard& operator=(override_guard&&)      = delete;
+
+    private:
+        State m_prior;
+    };
+
 private:
     static State& current() noexcept
     {
@@ -282,22 +308,31 @@ private:
         return current_state;
     }
 
+    static constexpr std::size_t k_history_capacity = 32;
+
+    struct alignas(64) padded_history_t
+    {
+        std::vector<State> entries =
+            utility::get_reserved_vector<State>(k_history_capacity);
+    };
+
     static std::vector<State>& history()
     {
         auto thread_index = utility::get_thread_index();
 
-        static auto state_history_array =
-            utility::get_filled_array<ROCPROFSYS_MAX_THREADS>(
-                []() { return utility::get_reserved_vector<State>(32); });
+        // Constructed in place: passing the array as an argument puts it on the stack.
+        static auto*& s_history =
+            common::static_object<std::array<padded_history_t, ROCPROFSYS_MAX_THREADS>>::
+                construct(common::do_not_destroy{});
 
         if(thread_index >= ROCPROFSYS_MAX_THREADS)
         {
             static thread_local auto local_vector =
-                utility::get_reserved_vector<State>(32);
+                utility::get_reserved_vector<State>(k_history_capacity);
             return local_vector;
         }
 
-        return state_history_array.at(thread_index);
+        return s_history->at(thread_index).entries;
     }
 };
 }  // namespace rocprofsys::state

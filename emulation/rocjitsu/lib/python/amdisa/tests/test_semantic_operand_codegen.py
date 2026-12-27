@@ -3,7 +3,17 @@
 
 """Codegen regressions for semantic register operands."""
 
+import pytest
+
 from amdisa.codegen._generator import CodeGenerator, _OperandCtx
+from amdisa.semantics import derive_semantics
+
+
+def test_ttmp_prefix_maps_to_architectural_register_class():
+    assert CodeGenerator._reg_class_for_prefix('ttmp') == 'RegClass::TTMP'
+    assert CodeGenerator._named_reg_ref('TTMP0') == ('RegClass::TTMP', 0)
+    assert CodeGenerator._named_reg_ref('ttmp15') == ('RegClass::TTMP', 15)
+    assert CodeGenerator._named_reg_ref('ttmp16') is None
 
 
 def test_legacy_buffer_vaddr_width_follows_address_mode():
@@ -22,9 +32,14 @@ def test_gfx12_flat_vaddr_width_follows_saddr_mode():
             'vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst))'
         )
 
-    assert CodeGenerator._vflat_vaddr_operand_size_expr('ENC_VSCRATCH', 'vaddr') is None
+    assert CodeGenerator._vflat_vaddr_operand_size_expr('ENC_VSCRATCH', 'vaddr') == (
+        '(reinterpret_cast<const OpEncoding *>(inst)->sve ? 32 : 0)'
+    )
     assert CodeGenerator._vflat_vaddr_operand_size_expr('ENC_VFLAT', 'vdst') is None
-    assert 'inst->saddr == OPR_SREG_NULL' in CodeGenerator._emit_vflat_helpers()
+    for arch in ('rdna4', 'cdna5'):
+        helper = CodeGenerator._emit_vflat_helpers(arch)
+        assert 'inst->saddr == OPR_SREG_NULL' in helper
+        assert ('inst->saddr == 127' in helper) == (arch == 'rdna4')
 
 
 def test_buffer_vaddr_helper_maps_address_modes_to_zero_one_or_two_vgprs():
@@ -147,16 +162,19 @@ def test_mfma_acc_cd_selects_accvgpr_c_and_d_banks():
     )
 
 
-def test_mfma_acc_bits_select_accvgpr_multiplicand_banks():
+@pytest.mark.parametrize(
+    ('encoding', 'has_acc_cd'), [('ENC_VOP3P_MFMA', False), ('ENC_VOP3P', True)]
+)
+def test_mfma_acc_bits_select_accvgpr_multiplicand_banks(encoding, has_acc_cd):
     for operand_name, acc_mask in (('src0', '0x1u'), ('src1', '0x2u')):
         expr = CodeGenerator._operand_encoding_value_expr(
             _OperandCtx(
                 operand_name,
-                'ENC_VOP3P',
+                encoding,
                 packed_16bit=False,
                 operand_type='OPR_SRC_VGPR_OR_ACCVGPR',
                 has_acc_field=True,
-                has_acc_cd_field=True,
+                has_acc_cd_field=has_acc_cd,
             )
         )
         assert expr == (
@@ -165,21 +183,6 @@ def test_mfma_acc_bits_select_accvgpr_multiplicand_banks():
             '(OpSelSrcVgprOrAccvgpr::OPR_SRC_VGPR_OR_ACCVGPR_ACC_MIN - '
             'OpSelSrcVgprOrAccvgpr::OPR_SRC_VGPR_OR_ACCVGPR_VGPR_MIN) : 0))'
         )
-
-
-def test_mfma_acc_without_acc_cd_does_not_fold_multiplicand_banks():
-    for operand_name in ('src0', 'src1'):
-        expr = CodeGenerator._operand_encoding_value_expr(
-            _OperandCtx(
-                operand_name,
-                'ENC_VOP3P',
-                packed_16bit=False,
-                operand_type='OPR_SRC_VGPR_OR_ACCVGPR',
-                has_acc_field=True,
-                has_acc_cd_field=False,
-            )
-        )
-        assert expr == f'reinterpret_cast<const OpEncoding*>(inst)->{operand_name}'
 
 
 def test_accvgpr_dst_is_canonicalized_into_acc_range():
@@ -200,20 +203,21 @@ def test_accvgpr_dst_is_canonicalized_into_acc_range():
 
 
 def test_accvgpr_src_is_canonicalized_into_acc_range():
-    # v_accvgpr_read / v_accvgpr_mov src: a well-formed raw src (256 + N) is shifted
-    # into the OPR_SRC_ACCVGPR range [768, 1023]; a raw < 256 is left unshifted so it
-    # cannot escape into the out-of-range [512, 767] band.
-    expr = CodeGenerator._operand_encoding_value_expr(
-        _OperandCtx(
-            'src0',
-            'ENC_VOP3P',
-            packed_16bit=False,
-            operand_type='OPR_SRC_ACCVGPR',
+    for operand, operand_type, selector in (
+        ('src0', 'OPR_SRC_ACCVGPR', 'OpSelSrcAccvgpr'),
+        ('src2', 'OPR_SRC_ACCVGPR_OR_CONST', 'OpSelSrcAccvgprOrConst'),
+    ):
+        expr = CodeGenerator._operand_encoding_value_expr(
+            _OperandCtx(
+                operand,
+                'ENC_VOP3P',
+                packed_16bit=False,
+                operand_type=operand_type,
+            )
         )
-    )
-    assert expr == (
-        '(reinterpret_cast<const OpEncoding*>(inst)->src0 >= 256 ? '
-        'reinterpret_cast<const OpEncoding*>(inst)->src0 + '
-        '(OpSelSrcAccvgpr::OPR_SRC_ACCVGPR_ACC_MIN - 256) : '
-        'reinterpret_cast<const OpEncoding*>(inst)->src0)'
-    )
+        assert expr == (
+            f'(reinterpret_cast<const OpEncoding*>(inst)->{operand} >= 256 ? '
+            f'reinterpret_cast<const OpEncoding*>(inst)->{operand} + '
+            f'({selector}::{operand_type}_ACC_MIN - 256) : '
+            f'reinterpret_cast<const OpEncoding*>(inst)->{operand})'
+        )

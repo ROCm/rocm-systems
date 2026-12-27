@@ -11,20 +11,13 @@
 #include <set>
 #include <type_traits>
 
-namespace rocprofsys
-{
-namespace causal
-{
-namespace sampling
+namespace rocprofsys::causal::sampling
 {
 std::set<int>
 get_signal_types(std::int64_t _tid);
 
 void
 block_samples();
-
-void
-unblock_samples();
 
 void
 block_backtrace_samples();
@@ -56,6 +49,9 @@ shutdown();
 
 void
 post_process();
-}  // namespace sampling
-}  // namespace causal
-}  // namespace rocprofsys
+
+/// @brief Flush the log and end the process with a failure exit code after a causal
+/// setup error that leaves nothing to profile.
+[[noreturn]] void
+exit_failed_setup();
+}  // namespace rocprofsys::causal::sampling

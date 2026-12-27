@@ -4,59 +4,122 @@
 """Unit tests for src/utils/tty.py."""
 
 import argparse
+import sys
 from io import StringIO
 from types import SimpleNamespace
+from typing import Optional
 
 import pandas as pd
 import pytest
 
+from membw_analysis.models import BottleneckNode, MemBwAnalysisResult
 from utils.tty import (
+    _render_membw_guidance,
     convert_time_columns,
-    format_duration,
-    format_node_stats,
     format_table_output,
     has_time_data,
-    print_operator_node,
     show_all,
-    show_call_tree,
-    show_operator_summary,
 )
-from utils.utils_analysis import (
-    CallTreeNode,
-    KernelStats,
-    build_call_trees,
-    build_operator_summary,
-)
-from utils.utils_common import is_gfx115x
+from utils.utils_common import strip_ansi
 
 TIME_UNITS = {"s": 10**9, "ms": 10**6, "us": 10**3, "ns": 1}
 
-_OPERATOR_SUMMARY_COLUMNS = [
-    "Operator",
-    "Location",
-    "Calls",
-    "Dispatches",
-    "Dispatches_Per_Call",
-    "Total_GPU",
-    "Pct_Total_GPU",
-    "Mean_Per_Call",
-    "Mean_Per_Dispatch",
-    "Min_Dispatch",
-    "Max_Dispatch",
-]
+
+def make_args(**overrides) -> argparse.Namespace:
+    """Minimal args for the plain-table render path, plus any overrides."""
+    defaults = {
+        "debug_table_decimal": 2,
+        "debug_table_view": False,
+        "normal_unit": "per_wave",
+    }
+    return argparse.Namespace(**{**defaults, **overrides})
 
 
-def _build_summary_from_dataframe(rows):
-    call_trees = build_call_trees(pd.DataFrame(rows))
-    return build_operator_summary(call_trees)
+def make_membw_panel(*, include_panel: bool = True) -> SimpleNamespace:
+    """Arch configs and runs holding the single EA Interface table of panel 3000."""
+    metric_dataframe = pd.DataFrame({
+        "Metric": ["EA read request fraction - HBM"],
+        "Avg": [50.0],
+        "Unit": ["Percent"],
+    })
+    table_config = {
+        "id": 3013,
+        "title": "EA Interface",
+        "header": {"metric": "Metric", "value": "Avg", "unit": "Unit"},
+    }
+    panel_configs = (
+        {
+            3000: {
+                "id": 3000,
+                "title": "Memory Bandwidth Analysis",
+                "data source": [{"metric_table": table_config}],
+            }
+        }
+        if include_panel
+        else {}
+    )
+    arch_configs = SimpleNamespace(panel_configs=panel_configs)
+    runs = {
+        "fixture": SimpleNamespace(
+            dfs={3013: metric_dataframe},
+            sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
+        )
+    }
+    return SimpleNamespace(
+        metric_dataframe=metric_dataframe, arch_configs=arch_configs, runs=runs
+    )
 
 
-def make_args() -> argparse.Namespace:
-    """Minimal args for the plain-table render path."""
-    return argparse.Namespace(decimal=2, view=None, normal_unit="per_wave")
+def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
+    """Arch configs and runs holding the single rates table of roofline panel 400."""
+    metric_dataframe = pd.DataFrame({"Metric": ["Metric A"], "Value": [1]})
+    table_config = {
+        "id": 401,
+        "title": "Roofline Performance Rates",
+        "header": {"metric": "Metric", "value": "Value"},
+    }
+    arch_configs = SimpleNamespace(
+        panel_configs={
+            400: {
+                "id": 400,
+                "title": "Roofline",
+                "data source": [{"metric_table": table_config}],
+            }
+        }
+    )
+    runs = {
+        "fixture": SimpleNamespace(
+            dfs={401: metric_dataframe},
+            sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
+            roofline_peaks=pd.DataFrame([{"peak": 1.0}]),
+            roofline_html_path=html_path,
+        )
+    }
+    return SimpleNamespace(
+        metric_dataframe=metric_dataframe, arch_configs=arch_configs, runs=runs
+    )
 
 
-def _sample_time_data() -> pd.DataFrame:
+def render_roofline_panel(panel: SimpleNamespace, debug_table_view: bool) -> str:
+    """Run show_all over a make_roofline_panel fixture and return its output."""
+    rendered_output = StringIO()
+    show_all(
+        make_args(
+            filter_metrics=None,
+            membw_analysis=False,
+            path=[["fixture"]],
+            time_unit="ns",
+            debug_table_view=debug_table_view,
+        ),
+        panel.runs,
+        panel.arch_configs,
+        rendered_output,
+        profiling_config={"filter_blocks": []},
+    )
+    return rendered_output.getvalue()
+
+
+def sample_time_data() -> pd.DataFrame:
     """Metric table mixing a time row, a cycle row, and a count row."""
     return pd.DataFrame({
         "Metric_ID": ["7.2.0", "7.2.1", "7.2.2"],
@@ -68,8 +131,8 @@ def _sample_time_data() -> pd.DataFrame:
     })
 
 
-def _original_ns_values() -> dict[str, float]:
-    """Original nanosecond values for the time row of _sample_time_data."""
+def original_ns_values() -> dict[str, float]:
+    """Original nanosecond values for the time row of sample_time_data."""
     return {"Avg": 3446.64, "Min": 1769.25, "Max": 12532.12}
 
 
@@ -87,11 +150,11 @@ def test_format_table_output_suppresses_empty_column() -> None:
 
 
 def test_format_table_output_keeps_pc_sampling_table_21_1() -> None:
-    """PC sampling table 21.1 is shown even with an all-'N/A' source column."""
+    """PC sampling table 21.1 is shown even with an all-'N/A' percentage column."""
     df = pd.DataFrame({
-        "source_line": ["N/A", "N/A"],
-        "instruction": ["v_mov", "v_add"],
+        "Kernel_Name": ["vecCopy", "vecAdd"],
         "count": [3, 1],
+        "wave_occupancy_percent": ["N/A", "N/A"],
     })
     content = format_table_output(
         make_args(),
@@ -101,12 +164,32 @@ def test_format_table_output_keeps_pc_sampling_table_21_1() -> None:
         runs={"only": object()},
     )
     assert content != ""
-    assert "v_mov" in content
+    assert "vecCopy" in content
+    assert content.index("Stall reason definitions:") < content.index("vecCopy")
+
+
+def test_format_table_output_scales_bytes_per_second() -> None:
+    df = pd.DataFrame({
+        "Metric": ["DRAM Read Bandwidth"],
+        "Value": [1e9],
+        "Unit": ["Bytes/s"],
+    })
+
+    content = format_table_output(
+        make_args(),
+        {"id": 300, "title": "Memory Chart"},
+        df,
+        "metric_table",
+        runs={"only": object()},
+    )
+
+    assert "GB/s" in content
+    assert "1000000000" not in content
 
 
 def test_has_time_data_detection() -> None:
     """has_time_data is True only when a 'ns' Unit column is present."""
-    assert has_time_data(_sample_time_data())
+    assert has_time_data(sample_time_data())
 
     no_time_data = pd.DataFrame({
         "Metric": ["Non-Time Metric"],
@@ -121,26 +204,26 @@ def test_has_time_data_detection() -> None:
 
 def test_default_unit_is_nanoseconds() -> None:
     """The fixture's time row defaults to nanoseconds."""
-    sample_time_data = _sample_time_data()
-    time_rows = sample_time_data["Unit"].str.lower().str.contains("ns", na=False)
+    time_data = sample_time_data()
+    time_rows = time_data["Unit"].str.lower().str.contains("ns", na=False)
     assert time_rows.any()
-    assert sample_time_data.loc[0, "Unit"] == "ns"
+    assert time_data.loc[0, "Unit"] == "ns"
 
 
 def test_conversion_to_seconds() -> None:
     """Converting to seconds divides the time row and leaves others untouched."""
-    original_ns_values = _original_ns_values()
-    converted_df = convert_time_columns(_sample_time_data(), "s")
+    ns_values = original_ns_values()
+    converted_df = convert_time_columns(sample_time_data(), "s")
 
     assert converted_df.loc[0, "Unit"] == "s"
     assert converted_df.loc[0, "Avg"] == pytest.approx(
-        original_ns_values["Avg"] / TIME_UNITS["s"], abs=1e-10
+        ns_values["Avg"] / TIME_UNITS["s"], abs=1e-10
     )
     assert converted_df.loc[0, "Min"] == pytest.approx(
-        original_ns_values["Min"] / TIME_UNITS["s"], abs=1e-10
+        ns_values["Min"] / TIME_UNITS["s"], abs=1e-10
     )
     assert converted_df.loc[0, "Max"] == pytest.approx(
-        original_ns_values["Max"] / TIME_UNITS["s"], abs=1e-10
+        ns_values["Max"] / TIME_UNITS["s"], abs=1e-10
     )
     assert converted_df.loc[1, "Unit"] == "Cycle"
     assert converted_df.loc[2, "Unit"] == "Count"
@@ -148,58 +231,52 @@ def test_conversion_to_seconds() -> None:
 
 def test_conversion_to_milliseconds() -> None:
     """Converting to milliseconds divides the time row by 10^6."""
-    original_ns_values = _original_ns_values()
-    converted_df = convert_time_columns(_sample_time_data(), "ms")
+    ns_values = original_ns_values()
+    converted_df = convert_time_columns(sample_time_data(), "ms")
 
     assert converted_df.loc[0, "Unit"] == "ms"
     assert converted_df.loc[0, "Avg"] == pytest.approx(
-        original_ns_values["Avg"] / TIME_UNITS["ms"], abs=1e-6
+        ns_values["Avg"] / TIME_UNITS["ms"], abs=1e-6
     )
     assert converted_df.loc[0, "Min"] == pytest.approx(
-        original_ns_values["Min"] / TIME_UNITS["ms"], abs=1e-6
+        ns_values["Min"] / TIME_UNITS["ms"], abs=1e-6
     )
     assert converted_df.loc[0, "Max"] == pytest.approx(
-        original_ns_values["Max"] / TIME_UNITS["ms"], abs=1e-6
+        ns_values["Max"] / TIME_UNITS["ms"], abs=1e-6
     )
 
 
 def test_conversion_to_microseconds() -> None:
     """Converting to microseconds divides the time row by 10^3."""
-    original_ns_values = _original_ns_values()
-    converted_df = convert_time_columns(_sample_time_data(), "us")
+    ns_values = original_ns_values()
+    converted_df = convert_time_columns(sample_time_data(), "us")
 
     assert converted_df.loc[0, "Unit"] == "us"
     assert converted_df.loc[0, "Avg"] == pytest.approx(
-        original_ns_values["Avg"] / TIME_UNITS["us"], abs=1e-3
+        ns_values["Avg"] / TIME_UNITS["us"], abs=1e-3
     )
     assert converted_df.loc[0, "Min"] == pytest.approx(
-        original_ns_values["Min"] / TIME_UNITS["us"], abs=1e-3
+        ns_values["Min"] / TIME_UNITS["us"], abs=1e-3
     )
     assert converted_df.loc[0, "Max"] == pytest.approx(
-        original_ns_values["Max"] / TIME_UNITS["us"], abs=1e-3
+        ns_values["Max"] / TIME_UNITS["us"], abs=1e-3
     )
 
 
 def test_conversion_to_nanoseconds() -> None:
     """Converting to nanoseconds leaves the time row unchanged."""
-    original_ns_values = _original_ns_values()
-    converted_df = convert_time_columns(_sample_time_data(), "ns")
+    ns_values = original_ns_values()
+    converted_df = convert_time_columns(sample_time_data(), "ns")
 
     assert converted_df.loc[0, "Unit"] == "ns"
-    assert converted_df.loc[0, "Avg"] == pytest.approx(
-        original_ns_values["Avg"], abs=1e-10
-    )
-    assert converted_df.loc[0, "Min"] == pytest.approx(
-        original_ns_values["Min"], abs=1e-10
-    )
-    assert converted_df.loc[0, "Max"] == pytest.approx(
-        original_ns_values["Max"], abs=1e-10
-    )
+    assert converted_df.loc[0, "Avg"] == pytest.approx(ns_values["Avg"], abs=1e-10)
+    assert converted_df.loc[0, "Min"] == pytest.approx(ns_values["Min"], abs=1e-10)
+    assert converted_df.loc[0, "Max"] == pytest.approx(ns_values["Max"], abs=1e-10)
 
 
 def test_non_time_rows_unchanged() -> None:
     """Cycle and Count rows keep their unit and value after conversion."""
-    converted_df = convert_time_columns(_sample_time_data(), "ms")
+    converted_df = convert_time_columns(sample_time_data(), "ms")
 
     assert converted_df.loc[1, "Unit"] == "Cycle"
     assert converted_df.loc[2, "Unit"] == "Count"
@@ -209,9 +286,9 @@ def test_non_time_rows_unchanged() -> None:
 
 def test_invalid_time_unit_is_noop() -> None:
     """An unrecognised target unit leaves the frame unchanged."""
-    sample_time_data = _sample_time_data()
-    original_df = sample_time_data.copy()
-    converted_df = convert_time_columns(sample_time_data, "invalid_unit")
+    time_data = sample_time_data()
+    original_df = time_data.copy()
+    converted_df = convert_time_columns(time_data, "invalid_unit")
     pd.testing.assert_frame_equal(converted_df, original_df)
 
 
@@ -224,37 +301,37 @@ def test_missing_unit_column_is_noop() -> None:
 
 def test_conversion_with_missing_columns() -> None:
     """Conversion works when Min/Max columns are absent."""
-    original_ns_values = _original_ns_values()
-    df_partial = _sample_time_data()[["Metric_ID", "Metric", "Avg", "Unit"]].copy()
+    ns_values = original_ns_values()
+    df_partial = sample_time_data()[["Metric_ID", "Metric", "Avg", "Unit"]].copy()
     converted_df = convert_time_columns(df_partial, "ms")
 
     assert converted_df.loc[0, "Unit"] == "ms"
     assert converted_df.loc[0, "Avg"] == pytest.approx(
-        original_ns_values["Avg"] / TIME_UNITS["ms"], abs=1e-6
+        ns_values["Avg"] / TIME_UNITS["ms"], abs=1e-6
     )
 
 
 def test_mathematical_correctness_all_units() -> None:
     """Every supported unit divides the time row by the correct factor."""
-    original_ns_values = _original_ns_values()
+    ns_values = original_ns_values()
     for target_unit, divisor in TIME_UNITS.items():
-        converted_df = convert_time_columns(_sample_time_data(), target_unit)
+        converted_df = convert_time_columns(sample_time_data(), target_unit)
 
         assert converted_df.loc[0, "Avg"] == pytest.approx(
-            original_ns_values["Avg"] / divisor, abs=1e-10
+            ns_values["Avg"] / divisor, abs=1e-10
         )
         assert converted_df.loc[0, "Min"] == pytest.approx(
-            original_ns_values["Min"] / divisor, abs=1e-10
+            ns_values["Min"] / divisor, abs=1e-10
         )
         assert converted_df.loc[0, "Max"] == pytest.approx(
-            original_ns_values["Max"] / divisor, abs=1e-10
+            ns_values["Max"] / divisor, abs=1e-10
         )
         assert converted_df.loc[0, "Unit"] == target_unit
 
 
 def test_integration_conversion_flow() -> None:
     """has_time_data gates convert_time_columns in the show_all flow."""
-    args = argparse.Namespace(time_unit="ms", decimal=2)
+    args = argparse.Namespace(time_unit="ms", debug_table_decimal=2)
 
     sample_df = pd.DataFrame({
         "Metric_ID": ["7.2.0"],
@@ -306,16 +383,14 @@ def test_show_all_membw_analysis_panel_gate(
     monkeypatch: pytest.MonkeyPatch,
     membw_analysis: bool,
 ) -> None:
-    """Panel 3000 is rendered only when memory bandwidth analysis is enabled."""
+    """Panel 3000 is rendered only when its table was built."""
     args = argparse.Namespace(
-        decimal=2,
+        debug_table_decimal=2,
         filter_metrics=None,
-        include_cols=None,
-        membw_analysis=membw_analysis,
         normal_unit="per_wave",
         path=[["fixture"]],
         time_unit="ns",
-        view=None,
+        debug_table_view=False,
     )
     metric_dataframe = pd.DataFrame({
         "Metric": ["EA read request fraction - HBM"],
@@ -338,7 +413,7 @@ def test_show_all_membw_analysis_panel_gate(
     )
     runs = {
         "fixture": SimpleNamespace(
-            dfs={3013: metric_dataframe},
+            dfs={3013: metric_dataframe} if membw_analysis else {},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
         )
     }
@@ -378,6 +453,119 @@ def test_show_all_membw_analysis_panel_gate(
     assert "30.13 EA Interface" in output_lines
 
 
+def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chart gets the evaluated values, not the table values rounded for display."""
+    args = argparse.Namespace(
+        debug_table_decimal=2,
+        filter_metrics=None,
+        membw_analysis=False,
+        normal_unit="per_wave",
+        path=[["fixture"]],
+        time_unit="ns",
+        debug_table_view=False,
+    )
+    metric_dataframe = pd.DataFrame({
+        "Metric_ID": ["3.1.0", "3.1.1"],
+        "Metric": ["DRAM Read Bandwidth", "L2 Hit"],
+        "Value": [512e9, 34.2468],
+        "Unit": ["Bytes/s", "Percent"],
+    }).set_index("Metric_ID")
+    table_config = {
+        "id": 301,
+        "title": "Instruction Cache",
+        "header": {"metric": "Metric", "value": "Value", "unit": "Unit"},
+        "metric": {
+            "DRAM Read Bandwidth": {"value": "X", "unit": "Bytes/s"},
+            "L2 Hit": {"value": "Y", "unit": "Percent"},
+        },
+    }
+    arch_configs = SimpleNamespace(
+        panel_configs={
+            300: {
+                "id": 300,
+                "title": "Memory Chart",
+                "data source": [{"metric_table": table_config}],
+            }
+        }
+    )
+    runs = {
+        "fixture": SimpleNamespace(
+            dfs={301: metric_dataframe},
+            sys_info=pd.DataFrame([{"gpu_arch": "gfx1250"}]),
+        )
+    }
+    calls: list[tuple[dict, str, str, dict]] = []
+
+    def chart_stub(
+        mem_data: dict, *, chart_title: str, gpu_arch: str, units: dict, membw=None
+    ) -> str:
+        calls.append((mem_data, chart_title, gpu_arch, units))
+        return "rendered gfx1250 memory chart"
+
+    monkeypatch.setattr("utils.tty.plot_mem_chart", chart_stub)
+    rendered_output = StringIO()
+
+    show_all(
+        args,
+        runs,
+        arch_configs,
+        rendered_output,
+        profiling_config={"filter_blocks": []},
+    )
+
+    # Values are unscaled and unrounded; units are the config's, not the display's
+    assert calls == [
+        (
+            {"3.1.0": 512e9, "3.1.1": 34.2468},
+            "3. Memory Chart (Normalization: per_wave)",
+            "gfx1250",
+            {"3.1.0": "Bytes/s", "3.1.1": "Percent"},
+        )
+    ]
+    assert "rendered gfx1250 memory chart" in rendered_output.getvalue()
+
+
+def test_show_all_renders_identically_to_file_and_stdout(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A report is the same whether analyze writes it to a .txt file or stdout."""
+    args = make_args(
+        filter_metrics=None,
+        membw_analysis=True,
+        path=[["fixture"]],
+        time_unit="ns",
+    )
+    panel = make_membw_panel()
+    monkeypatch.setattr(
+        "utils.tty.process_table_data", lambda *_args, **_kwargs: panel.metric_dataframe
+    )
+
+    report_path = tmp_path / "analysis_report.txt"
+    with open(report_path, "w", encoding="utf-8") as report_file:
+        show_all(
+            args,
+            panel.runs,
+            panel.arch_configs,
+            report_file,
+            profiling_config={"filter_blocks": []},
+        )
+
+    capsys.readouterr()
+    show_all(
+        args,
+        panel.runs,
+        panel.arch_configs,
+        sys.stdout,
+        profiling_config={"filter_blocks": []},
+    )
+
+    file_report = report_path.read_text(encoding="utf-8")
+    assert file_report == capsys.readouterr().out
+    assert "30. Memory Bandwidth Analysis" in file_report
+
+
 def test_edge_cases_and_error_handling() -> None:
     """Empty, NaN, and mixed-case unit frames convert without error."""
     empty_df = pd.DataFrame()
@@ -399,255 +587,235 @@ def test_edge_cases_and_error_handling() -> None:
     assert result.loc[1, "Unit"] == "ms"
 
 
+# ---------------------------------------------------------------------------
+# --debug-table-view
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.parametrize(
-    "gpu_arch",
+    "debug_table_view,gpu_arch,expect_chart",
     [
-        pytest.param("gfx1151", id="rdna35"),
-        pytest.param("gfx942", id="cdna"),
+        pytest.param(False, "gfx950", True, id="default"),
+        pytest.param(True, "gfx950", False, id="debug_table_view"),
+        pytest.param(False, "gfx1030", False, id="arch_without_layout"),
     ],
 )
-def test_format_table_output_dispatches_memory_chart_renderer(
+def test_show_all_debug_table_view_replaces_memory_chart_panel(
     monkeypatch: pytest.MonkeyPatch,
+    debug_table_view: bool,
     gpu_arch: str,
+    expect_chart: bool,
 ) -> None:
-    """Memory Chart output uses the architecture renderer and shared heading."""
-    calls: dict[str, dict] = {}
+    """A mem-chart-only panel emits the merged chart, or tables under
+    --debug-table-view or on an architecture without a chart layout."""
+    mem_chart_marker = "rendered memory chart"
+    df = pd.DataFrame({"Metric_ID": ["3.1.0"], "Metric": ["Metric A"], "Value": [1]})
+    df = df.set_index("Metric_ID")
+    monkeypatch.setattr("utils.tty.process_table_data", lambda *_a, **_k: df)
+    monkeypatch.setattr(
+        "utils.tty.plot_mem_chart",
+        lambda *_a, **_k: mem_chart_marker,
+    )
+    rendered_output = StringIO()
 
-    def record(name: str, return_value: str):
-        def stub(mem_data: dict, *, chart_title: str) -> str:
-            calls[name] = {
-                "mem_data": mem_data,
-                "chart_title": chart_title,
+    arch_configs = SimpleNamespace(
+        panel_configs={
+            300: {
+                "id": 300,
+                "title": "Memory Chart",
+                "data source": [
+                    {
+                        "metric_table": {
+                            "id": 301,
+                            "title": "Memory Chart",
+                            "header": {"metric": "Metric", "value": "Value"},
+                        }
+                    }
+                ],
             }
-            return return_value
-
-        return stub
-
-    monkeypatch.setattr(
-        "utils.tty.mem_chart_gfx11.plot_mem_chart",
-        record("gfx11", "rendered RDNA3.5 memory chart"),
-    )
-    monkeypatch.setattr(
-        "utils.tty.mem_chart_gfx9.plot_mem_chart",
-        record("gfx9", "rendered CDNA memory chart"),
-    )
-    df = pd.DataFrame({"Metric": ["Metric A"], "Value": [1]})
-
-    content = format_table_output(
-        make_args(),
-        {
-            "id": 701,
-            "title": "Memory Chart",
-            "cli_style": "mem_chart",
-        },
-        df,
-        "metric_table",
-        runs={"only": object()},
-        gpu_arch=gpu_arch,
-    )
-
-    expected = "gfx11" if is_gfx115x(gpu_arch) else "gfx9"
-    unexpected = "gfx9" if is_gfx115x(gpu_arch) else "gfx11"
-    assert calls[expected] == {
-        "mem_data": {"Metric A": 1},
-        "chart_title": "7. Memory Chart (Normalization: per_wave)",
-    }
-    assert unexpected not in calls
-    return_value = (
-        "rendered RDNA3.5 memory chart"
-        if is_gfx115x(gpu_arch)
-        else "rendered CDNA memory chart"
-    )
-    assert content == f"{return_value}\n"
-
-
-def test_format_duration_microseconds_below_threshold():
-    assert format_duration(0.005) == "5.00 us"
-
-
-def test_format_duration_milliseconds_above_threshold():
-    assert format_duration(1.5) == "1.50 ms"
-
-
-def test_format_duration_boundary_value_is_milliseconds():
-    assert format_duration(0.01) == "0.01 ms"
-
-
-def test_format_duration_none_renders_na():
-    assert format_duration(None) == "N/A"
-
-
-def test_format_duration_nan_renders_na():
-    assert format_duration(float("nan")) == "N/A"
-
-
-def test_format_node_stats_omits_calls_when_no_invocation_ids():
-    node = CallTreeNode(name="x")
-    node.kernel_launches = 1
-    node.total_duration_ms = 1.0
-    node.mean_dispatch_ns = 1_000_000.0
-    node.min_dispatch_ns = 1_000_000.0
-    node.max_dispatch_ns = 1_000_000.0
-    rendered = format_node_stats(node)
-    assert "calls:" not in rendered
-    assert "dispatches: 1" in rendered
-    assert "total: 1.00 ms" in rendered
-
-
-def test_format_node_stats_includes_calls_when_invocation_ids_present():
-    node = CallTreeNode(name="x")
-    node.invocation_ids.add("ctx1")
-    node.invocation_ids.add("ctx2")
-    node.kernel_launches = 4
-    node.total_duration_ms = 2.0
-    node.mean_dispatch_ns = 500_000.0
-    node.min_dispatch_ns = 500_000.0
-    node.max_dispatch_ns = 500_000.0
-    rendered = format_node_stats(node)
-    assert "calls: 2" in rendered
-    assert "dispatches: 4" in rendered
-
-
-def test_format_node_stats_renders_na_when_dispatch_stats_missing():
-    node = CallTreeNode(name="x")
-    node.kernel_launches = 0
-    rendered = format_node_stats(node)
-    assert "dispatch_mean: N/A" in rendered
-    assert "dispatch_min: N/A" in rendered
-    assert "dispatch_max: N/A" in rendered
-
-
-def test_show_call_tree_prints_location_and_stats(capsys):
-    root = CallTreeNode(name="main.py:10")
-    root.kernel_launches = 1
-    root.total_duration_ms = 0.5
-    child = CallTreeNode(name="op_a")
-    child.kernel_launches = 1
-    child.total_duration_ms = 0.5
-    child.kernels["kern"] = KernelStats(launches=1, total_duration_ns=500_000.0)
-    root.children["op_a"] = child
-    show_call_tree({"main.py:10": root})
-    output = capsys.readouterr().out
-    assert "main.py:10" in output
-    assert "dispatches: 1" in output
-    assert "kern" in output
-
-
-def test_show_call_tree_sorted_by_duration(capsys):
-    root_a = CallTreeNode(name="a.py:1")
-    root_a.total_duration_ms = 10.0
-    root_a.kernel_launches = 1
-    root_b = CallTreeNode(name="b.py:1")
-    root_b.total_duration_ms = 20.0
-    root_b.kernel_launches = 2
-    show_call_tree({"a.py:1": root_a, "b.py:1": root_b})
-    output = capsys.readouterr().out
-    assert output.index("b.py:1") < output.index("a.py:1")
-
-
-def test_show_call_tree_kernel_id_printed(capsys):
-    root = CallTreeNode(name="f.py:1")
-    root.kernel_launches = 1
-    root.total_duration_ms = 1.0
-    child = CallTreeNode(name="op")
-    child.kernel_launches = 1
-    child.total_duration_ms = 1.0
-    child.kernels["kern_x"] = KernelStats(
-        launches=1, total_duration_ns=1_000_000.0, kernel_id=42
-    )
-    root.children["op"] = child
-    show_call_tree({"f.py:1": root})
-    output = capsys.readouterr().out
-    assert "(id 42)" in output
-
-
-def test_print_operator_node_branching_shows_stats(capsys):
-    node = CallTreeNode(name="branch")
-    node.kernel_launches = 2
-    node.total_duration_ms = 5.0
-    node.kernels["k1"] = KernelStats(launches=1, total_duration_ns=2_500_000.0)
-    node.kernels["k2"] = KernelStats(launches=1, total_duration_ns=2_500_000.0)
-    print_operator_node(node)
-    output = capsys.readouterr().out
-    assert "dispatches: 2" in output
-    assert "k1" in output
-    assert "k2" in output
-
-
-def test_print_operator_node_non_branching_omits_stats(capsys):
-    node = CallTreeNode(name="single")
-    node.kernel_launches = 1
-    node.total_duration_ms = 1.0
-    node.kernels["k1"] = KernelStats(launches=1, total_duration_ns=1_000_000.0)
-    print_operator_node(node)
-    output = capsys.readouterr().out
-    lines = output.strip().split("\n")
-    assert "└─ single" in lines[0]
-    assert "dispatches" not in lines[0]
-
-
-def test_print_operator_node_long_kernel_wraps(capsys):
-    node = CallTreeNode(name="single")
-    node.kernel_launches = 1
-    node.total_duration_ms = 1.0
-    long_kernel_name = "K" * 220
-    node.kernels[long_kernel_name] = KernelStats(
-        launches=1,
-        total_duration_ns=1_000_000.0,
-        kernel_id=7,
-    )
-    print_operator_node(node)
-    output_lines = capsys.readouterr().out.splitlines()
-    assert any("└─ single" in line for line in output_lines)
-    kernel_lines = [
-        line for line in output_lines if "(id 7)" in line or line.startswith("   ")
-    ]
-    assert any(line.startswith("   └─ ") for line in kernel_lines)
-    wrapped_kernel_lines = [
-        line
-        for line in kernel_lines
-        if line.startswith("   ") and not line.startswith("   └─ ")
-    ]
-    assert wrapped_kernel_lines
-    assert not any(line.strip().startswith("(id 7)") for line in output_lines)
-
-
-# ---------------------------------------------------------------------------
-# show_operator_summary
-# ---------------------------------------------------------------------------
-
-
-def test_show_operator_summary_empty_prints_no_dispatches_message(capsys):
-    show_operator_summary(pd.DataFrame(columns=_OPERATOR_SUMMARY_COLUMNS))
-    output = capsys.readouterr().out
-    assert "no operators with recorded dispatches" in output
-
-
-def test_show_operator_summary_renders_per_cell_unit_suffix(capsys):
-    summary = _build_summary_from_dataframe([
-        {
-            "Operator_Name": "op_a",
-            "Kernel_Name": "kern",
-            "Context_Id": "10@f.py:1",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 2_000_000,
         }
-    ])
-    show_operator_summary(summary)
-    output = capsys.readouterr().out
-    assert "ms" in output or "us" in output
-    assert "Operator" in output
-    assert "Total" in output
+    )
+    runs = {
+        "fixture": SimpleNamespace(
+            dfs={301: df},
+            sys_info=pd.DataFrame([{"gpu_arch": gpu_arch}]),
+        )
+    }
+
+    show_all(
+        make_args(
+            filter_metrics=None,
+            membw_analysis=False,
+            path=[["fixture"]],
+            time_unit="ns",
+            debug_table_view=debug_table_view,
+        ),
+        runs,
+        arch_configs,
+        rendered_output,
+        profiling_config={"filter_blocks": []},
+    )
+
+    output = rendered_output.getvalue()
+    assert (mem_chart_marker in output) is expect_chart
+    assert ("3.1 Memory Chart" in output) is not expect_chart
 
 
-def test_show_operator_summary_renders_na_for_nan_cells(capsys):
-    root = CallTreeNode(name="f.py:1")
-    op = CallTreeNode(name="op")
-    op.kernel_launches = 1
-    op.total_duration_ms = 0.0
-    op.invocation_ids.add("ctx")
-    root.children["op"] = op
-    summary = build_operator_summary({"f.py:1": root})
-    show_operator_summary(summary)
-    output = capsys.readouterr().out
-    assert "N/A" in output
+@pytest.mark.parametrize(
+    "debug_table_view,expect_roofline_called",
+    [
+        pytest.param(False, True, id="default"),
+        pytest.param(True, False, id="debug_table_view"),
+    ],
+)
+def test_show_all_debug_table_view_skips_per_kernel_roofline_layout(
+    monkeypatch: pytest.MonkeyPatch,
+    debug_table_view: bool,
+    expect_roofline_called: bool,
+) -> None:
+    """--debug-table-view prints the roofline tables as plain tables instead of the
+    per-kernel layout."""
+    roofline_called = False
+
+    def _spy(*_a, **_k) -> None:
+        nonlocal roofline_called
+        roofline_called = True
+
+    monkeypatch.setattr("utils.tty.show_roofline", _spy)
+    panel = make_roofline_panel()
+    monkeypatch.setattr(
+        "utils.tty.process_table_data", lambda *_a, **_k: panel.metric_dataframe
+    )
+
+    output = render_roofline_panel(panel, debug_table_view)
+
+    assert roofline_called is expect_roofline_called
+    if debug_table_view:
+        assert "4.1 Roofline Performance Rates" in output
+        assert "Metric A" in output
+
+
+@pytest.mark.parametrize(
+    "debug_table_view", [False, True], ids=["default", "debug_table_view"]
+)
+@pytest.mark.parametrize("html_path", [None, "wl/empirRoof_gpu-0.html"])
+def test_show_all_prints_roofline_html_path_under_heading(
+    monkeypatch: pytest.MonkeyPatch,
+    debug_table_view: bool,
+    html_path: Optional[str],
+) -> None:
+    """Both views name the saved roofline HTML right under the block heading."""
+    panel = make_roofline_panel(html_path=html_path)
+    monkeypatch.setattr(
+        "utils.tty.process_table_data", lambda *_a, **_k: panel.metric_dataframe
+    )
+
+    output = render_roofline_panel(panel, debug_table_view)
+
+    if html_path:
+        assert (
+            f"4. Roofline\n\nInteractive roofline plot saved to {html_path}\n" in output
+        )
+    else:
+        assert "Interactive roofline plot" not in output
+
+
+# ---------------------------------------------------------------------------
+# _render_membw_guidance
+# ---------------------------------------------------------------------------
+
+
+def make_membw_result(
+    availability="full",
+    availability_reason=None,
+    guidance_blocks=(),
+    nodes=(),
+):
+    return MemBwAnalysisResult(
+        arch="gfx950",
+        availability=availability,
+        availability_reason=availability_reason,
+        nodes=nodes,
+        guidance_blocks=guidance_blocks,
+    )
+
+
+class TestRenderMembwGuidance:
+    def test_no_bottlenecks_shows_status_line(self):
+        result = make_membw_result()
+        output = _render_membw_guidance(result)
+        assert "No bottlenecks detected (GL1 / GL2 / EA)" in output
+
+    def test_active_bottleneck_shows_guidance_panel(self):
+        active_node = BottleneckNode(
+            id="gl1_tcp_utcl1_stall",
+            label="TCP UTCL1 stall",
+            level="GL1",
+            state="active",
+            supporting=(),
+            children=(),
+            guidance_id="g1",
+        )
+        result = make_membw_result(
+            guidance_blocks=(
+                "[GL1] TCP stalled by UTCL1\n"
+                "  Condition : >= 10%\n"
+                "  Measured  : 18.7%\n"
+                "  Impact    : Address translation pressure",
+            ),
+            nodes=(active_node,),
+        )
+        output = _render_membw_guidance(result)
+        plain = strip_ansi(output)
+        assert "Memory Bandwidth Guided Analysis" in plain
+        assert "TCP stalled by UTCL1" in plain
+        assert "18.7%" in plain
+        assert "╭" in output or "│" in output
+
+    def test_unavailable_shows_unavailable_message(self):
+        result = make_membw_result(
+            availability="unavailable",
+            availability_reason="no data",
+        )
+        output = _render_membw_guidance(result)
+        assert "Unavailable" in output
+        assert "no data" in output
+
+    def test_partial_shows_partial_message(self):
+        result = make_membw_result(
+            availability="partial",
+            availability_reason="missing: key1, key2",
+        )
+        output = _render_membw_guidance(result)
+        assert "Partial data" in output
+        assert "missing: key1, key2" in output
+
+    def test_all_indeterminate_shows_inconclusive(self):
+        indeterminate_node = BottleneckNode(
+            id="n1",
+            label="test",
+            level="GL1",
+            state="indeterminate",
+            supporting=(),
+            children=(),
+        )
+        result = make_membw_result(
+            nodes=(indeterminate_node,),
+        )
+        output = _render_membw_guidance(result)
+        assert "Inconclusive" in output
+        assert "insufficient counter data" in output
+
+    def test_active_node_without_guidance_shows_fallback(self):
+        active_parent = BottleneckNode(
+            id="gl2_mem_bw_bound",
+            label="GL2 memory BW bound",
+            level="GL2",
+            state="active",
+            supporting=(),
+            children=(),
+        )
+        result = make_membw_result(nodes=(active_parent,), guidance_blocks=())
+        output = _render_membw_guidance(result)
+        assert "No bottlenecks detected" not in output
+        assert "Bottlenecks detected" in output

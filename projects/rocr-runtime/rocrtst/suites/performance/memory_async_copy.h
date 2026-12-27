@@ -46,8 +46,7 @@
 #ifndef ROCRTST_SUITES_PERFORMANCE_MEMORY_ASYNC_COPY_H_
 #define ROCRTST_SUITES_PERFORMANCE_MEMORY_ASYNC_COPY_H_
 
-#include <hwloc.h>
-
+#include <cstdint>
 #include <vector>
 #include <algorithm>
 
@@ -133,6 +132,8 @@ typedef struct NodeInfo {
 
 class MemoryAsyncCopy : public TestBase {
  public:
+  static constexpr uint32_t kUnknownNumaNode = UINT32_MAX;
+
   MemoryAsyncCopy();
 
   // @Brief: Destructor for test case of MemoryAsyncCopy
@@ -153,6 +154,15 @@ class MemoryAsyncCopy : public TestBase {
   // @Brief: Display information about what this test does
   virtual void DisplayTestInfo(void);
 
+  // @Brief: Concurrent async copy stress tests
+  void TestConcurrentAsyncCopy(void);
+  void TestMultiGpuP2P(void);
+
+  // Skips the full Memory_Async_Copy benchmark loop in Run(), which the
+  // concurrent/P2P stress tests below do not need and would otherwise
+  // re-run on every invocation.
+  void set_skip_benchmark_run(bool skip) {skip_benchmark_run_ = skip;}
+
   // There are 3 levels of testing, from quickest/very specific to
   // longest/most complete:
   // 1. to and from a specified source to a specified target
@@ -172,13 +182,9 @@ class MemoryAsyncCopy : public TestBase {
   std::vector<AgentInfo *> *agent_info(void) {return &agent_info_;}
   std::vector<NodeInfo> *node_info(void) {return &node_info_;}
 
-  hwloc_topology_t topology(void) const {return topology_;}
-  void set_topology(hwloc_topology_t t) {topology_ = t;}
+  uint32_t cpu_numa_node_id(void) const { return cpu_numa_node_id_; }
+  void set_cpu_numa_node_id(uint32_t node_id) { cpu_numa_node_id_ = node_id; }
 
-  hwloc_nodeset_t cpu_hwl_numa_nodeset(void) const {
-                                                return cpu_hwl_numa_nodeset_;}
-  void set_cpu_hwl_numa_nodeset(hwloc_nodeset_t ns) {
-                                                  cpu_hwl_numa_nodeset_ = ns;}
   hsa_agent_t gpu_local_agent1() const {return gpu_local_agent1_;}
   void set_gpu_local_agent1(hsa_agent_t a) {gpu_local_agent1_ = a;}
   hsa_agent_t gpu_local_agent2() const {return gpu_local_agent2_;}
@@ -205,7 +211,7 @@ class MemoryAsyncCopy : public TestBase {
   };
 
   static const std::vector<Granularity> Granularities;
-  static const int kMaxCopySize;
+  static const size_t kMaxCopySize;
 
   // @Brief: Helper function to initialize Granularities based on emulator mode
   static std::vector<Granularity> initGranularities();
@@ -221,6 +227,16 @@ class MemoryAsyncCopy : public TestBase {
 
   // @Brief: Run for Benchmark mode with verification
   virtual void RunBenchmarkWithVerification(Transaction *t);
+
+  // Bytes the run records and DisplayBenchmark prints. Both must use this
+  // so the table does not read past the recorded samples.
+  hsa_status_t BenchmarkAllocLimit(const Transaction* t, size_t* size) const;
+
+  // Host pool rejected one request, or the machine is out of memory.
+  static bool HostPoolShort(hsa_status_t err) {
+    return err == HSA_STATUS_ERROR_INVALID_ALLOCATION ||
+           err == HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
 
   // @Brief: Dispaly Benchmark result
   void DisplayBenchmark(Transaction *t) const;
@@ -268,13 +284,16 @@ class MemoryAsyncCopy : public TestBase {
 
   rocrtst::PerfTimer copy_timer_;
 
-  hwloc_topology_t topology_;
-  hwloc_nodeset_t cpu_hwl_numa_nodeset_;
+  uint32_t cpu_numa_node_id_;
 
   // hsa_agent_t cpu_agent_; use one in base class
   hsa_agent_t gpu_local_agent1_;
   hsa_agent_t gpu_local_agent2_;
   hsa_agent_t gpu_remote_agent_;  // Not associated with cpu_agent_
+
+  // When true, Run() skips the full Memory_Async_Copy benchmark loop.
+  // Used by TestConcurrentAsyncCopy()/TestMultiGpuP2P() callers.
+  bool skip_benchmark_run_ = false;
 };
 
 

@@ -19,7 +19,8 @@ Refer to the [Python library API reference](../reference/amdsmi-py-api.md).
 Before get started, make sure your environment satisfies the following prerequisites.
 See the [requirements](#install_reqs) section for more information.
 
-1. Ensure `amdgpu` drivers are installed properly for initialization.
+1. Ensure `amdgpu` drivers are installed properly for initialization. CPU APIs
+   require the `amd_hsmp` kernel module. See {ref}`install_amdgpu_driver`.
 
 2. Export `LD_LIBRARY_PATH` to the `amdsmi` installation directory.
 
@@ -47,6 +48,7 @@ durations. They must be set **before** the AMDSMI library loads.
 |---|---|---|
 | ``AMDSMI_GPU_METRICS_CACHE_MS`` | GPU metrics cache duration (ms) | 1 ms (set to 0 to disable) |
 | ``AMDSMI_ASIC_INFO_CACHE_MS`` | GPU ASIC info cache duration (ms) | 10000 ms (set to 0 to disable) |
+| ``RSMI_DISABLE_REVISIONED_BOARD_TEMPS`` | Set to ``1`` to stop reading GPU board/baseboard temperature tables that use the newer sensor layout; every sensor on such a table, and ``GPUBOARD_VDDIO_HBM_B`` and ``GPUBOARD_VDDIO_HBM_D`` on tables of the older layout, then reports as not supported. The newer layout renumbers sensor IDs, so falling back to the older map would mislabel readings; ``VDDIO_HBM_B`` and ``VDDIO_HBM_D`` are exposed only via the revisioned support | Unset (enabled) |
 ```
 
 You can set these in one of two ways:

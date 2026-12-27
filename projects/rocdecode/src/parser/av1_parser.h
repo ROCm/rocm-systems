@@ -112,18 +112,39 @@ public:
     } DecodedPictureBuffer;
 
 protected:
+    size_t obu_data_size_in_bits_ = 0; // bit limit of the OBU payload being parsed
+    bool bitstream_overrun_ = false; // set when a read was refused for passing that limit
+
+    /*! \brief Size checked ReadBits(): a read passing the OBU payload limit is refused, sets bitstream_overrun_ and yields 0. */
+    inline uint32_t ReadBitsChecked(const uint8_t *p_stream, size_t &bit_offset, size_t num_bits) {
+        if (num_bits > obu_data_size_in_bits_ || bit_offset > obu_data_size_in_bits_ - num_bits) {
+            bitstream_overrun_ = true;
+            return 0;
+        }
+        return Parser::ReadBits(p_stream, bit_offset, num_bits);
+    }
+
+    /*! \brief Size checked GetBit(), see ReadBitsChecked(). */
+    inline bool GetBitChecked(const uint8_t *p_stream, size_t &bit_offset) {
+        if (bit_offset >= obu_data_size_in_bits_) {
+            bitstream_overrun_ = true;
+            return false;
+        }
+        return Parser::GetBit(p_stream, bit_offset);
+    }
+
     Av1ObuHeader obu_header_;
     uint64_t obu_size_; // current OBU size in byte, not including header and size bytes
     uint32_t obu_byte_offset_; // current OBU byte offset, not including header and obu_size syntax elements
 
     uint32_t seen_frame_header_; // SeenFrameHeader
     Av1SequenceHeader seq_header_;
+    // Color config of the last sequence that the sequence callback accepted. A frame whose sequence header has
+    // another bit depth or chroma format starts a new sequence.
+    Av1ColorConfig accepted_color_config_;
     Av1FrameHeader frame_header_;
     Av1TileGroupDataInfo tile_group_data_;
     std::vector<RocdecAv1SliceParams> tile_param_list_;
-
-    int temporal_id_; //  temporal level of the data contained in the OBU
-    int spatial_id_;  // spatial level of the data contained in the OBU
 
     DecodedPictureBuffer dpb_buffer_;
     Av1Picture curr_pic_;
@@ -191,9 +212,10 @@ protected:
 
     /*! \brief Function to parse an OBU header
      * \param [in] p_stream Pointer to the bit stream
+     * \param [in] size_in_bytes Number of bytes available at p_stream
      * \return <tt>ParserResult</tt>
      */
-    ParserResult ParseObuHeader(const uint8_t *p_stream);
+    ParserResult ParseObuHeader(const uint8_t *p_stream, size_t size_in_bytes);
 
     /*! \brief Function to parse an OBU header and size
      * \return <tt>ParserResult</tt>
@@ -229,6 +251,11 @@ protected:
      * \return <tt>ParserResult</tt>
      */
     ParserResult ParseTileGroupObu(uint8_t *p_stream, size_t size);
+
+    /*! \brief Function to discard the frame a header left open, with any tiles parsed for it
+     * \return None
+     */
+    void DropOpenFrame();
 
     /*! \brief Function to parse color config in sequence header
      * \param [in] p_stream Pointer to the bit stream
@@ -569,7 +596,12 @@ protected:
      */
     inline uint32_t ReadUVLC(const uint8_t *p_stream, size_t &bit_offset) {
         int leading_zeros = 0;
-        while (!Parser::GetBit(p_stream, bit_offset)) {
+        // A refused read yields 0, which this loop would count as another leading zero, so the
+        // overrun has to end it. The count is bounded below only after the loop.
+        while (!GetBitChecked(p_stream, bit_offset)) {
+            if (bitstream_overrun_) {
+                return 0;
+            }
             ++leading_zeros;
         }
         // Maximum 32 bits.
@@ -577,7 +609,7 @@ protected:
             return 0xFFFFFFFF;
         }
         uint32_t base = (1u << leading_zeros) - 1;
-        uint32_t value = Parser::ReadBits(p_stream, bit_offset, leading_zeros);
+        uint32_t value = ReadBitsChecked(p_stream, bit_offset, leading_zeros);
         return base + value;
     }
 
@@ -597,22 +629,32 @@ protected:
     /*! \brief Function to read unsigned integer represented by a variable number of little-endian bytes, which
      *         is less than or equal to (1 << 32) - 1. 4.10.5. leb128().
      * \param [in] p_stream Bit stream pointer
+     * \param [in] size_in_bytes Number of bytes available at p_stream
      * \param [out] p_num_bytes_read Number of bytes read
-     * \return The unsigned value
+     * \param [out] p_value The unsigned value
+     * \return <tt>ParserResult</tt>
      */
-    inline uint64_t ReadLeb128(const uint8_t *p_stream, uint32_t *p_num_bytes_read) {
-        uint32_t value = 0;
+    inline ParserResult ReadLeb128(const uint8_t *p_stream, size_t size_in_bytes, uint32_t *p_num_bytes_read, uint64_t *p_value) {
+        uint64_t value = 0;
         *p_num_bytes_read = 0;
-        uint32_t len;
-        for (len = 0; len < 8; ++len) {
-            value |= (p_stream[len] & 0x7F) << (len * 7);
+        *p_value = 0;
+        // leb128() reads at most 8 bytes, and must also stay inside what is left of the chunk.
+        // The encoding is 1 to 8 bytes, so a short tail is normal rather than an error here.
+        uint32_t max_len = size_in_bytes < 8 ? static_cast<uint32_t>(size_in_bytes) : 8;
+        for (uint32_t len = 0; len < max_len; ++len) {
+            // Accumulate in 64 bits: the last of the 8 bytes is shifted by 49.
+            value |= static_cast<uint64_t>(p_stream[len] & 0x7F) << (len * 7);
             if ((p_stream[len] & 0x80) == 0) {
-                ++len;
-                *p_num_bytes_read = len;
-                break;
+                if (value > 0xFFFFFFFFULL) {
+                    return PARSER_OUT_OF_RANGE;
+                }
+                *p_num_bytes_read = len + 1;
+                *p_value = value;
+                return PARSER_OK;
             }
         }
-        return value;
+        // Either the chunk ran out or there was no terminating byte within 8.
+        return PARSER_OUT_OF_RANGE;
     }
 
     /*! \brief Function to read signed integer converted from an n bits unsigned integer in the bitstream. 4.10.6. su(n).
@@ -624,7 +666,7 @@ protected:
      */
     inline int32_t ReadSigned(const uint8_t *p_stream, size_t &bit_offset, int num_bits) {
         int32_t value;
-        uint32_t u_value = Parser::ReadBits(p_stream, bit_offset, num_bits);
+        uint32_t u_value = ReadBitsChecked(p_stream, bit_offset, num_bits);
         uint32_t sign_mask = 1 << (num_bits - 1);
         if ( u_value & sign_mask ) {
             value = u_value - 2 * sign_mask;
@@ -646,11 +688,11 @@ protected:
     inline uint32_t ReadUnsignedNonSymmetic(const uint8_t *p_stream, size_t &bit_offset, int num_bits) {
         uint32_t w = FloorLog2(num_bits) + 1;
         uint32_t m = (1 << w) - num_bits;
-        uint32_t v = Parser::ReadBits(p_stream, bit_offset, w - 1);
+        uint32_t v = ReadBitsChecked(p_stream, bit_offset, w - 1);
         if (v < m) {
             return v;
         }
-        uint32_t extra_bit = Parser::GetBit(p_stream, bit_offset);
+        uint32_t extra_bit = GetBitChecked(p_stream, bit_offset);
         return (v << 1) - m + extra_bit;
     }
 

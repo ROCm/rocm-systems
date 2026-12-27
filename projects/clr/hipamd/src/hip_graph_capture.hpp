@@ -5,10 +5,19 @@
  */
 
 #pragma once
+namespace amd {
+struct DynDataPrefetchConfig;
+}
 namespace hip {
 // forward declaration of capture methods
-hipError_t capturehipLaunchKernel(hipStream_t& stream, const void*& hostFunction, dim3& gridDim,
-                                  dim3& blockDim, void**& args, size_t& sharedMemBytes);
+
+// Capture path of hipLaunchKernel_common, shared by hipLaunchKernel and hipLaunchKernelExC.
+// Keeps the cluster dimensions given with hipLaunchAttributeClusterDimension on the kernel node.
+hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFunction,
+                                        dim3& gridDim, dim3& blockDim, void**& args,
+                                        size_t& sharedMemBytes, dim3& clusterDim,
+                                        bool& clusterDimsSpecified,
+                                        const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr);
 
 hipError_t capturehipExtModuleLaunchKernel(hipStream_t& stream, hipFunction_t& f,
                                            uint32_t& globalWorkSizeX, uint32_t& globalWorkSizeY,
@@ -86,11 +95,21 @@ hipError_t capturehipMemcpyFromSymbolAsync(hipStream_t& stream, void*& dst, cons
 hipError_t capturehipMemcpyToSymbolAsync(hipStream_t& stream, const void*& symbol, const void*& src,
                                          size_t& sizeBytes, size_t& offset, hipMemcpyKind& kind);
 
+hipError_t capturehipMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**& srcs,
+                                      size_t*& sizes, size_t& count, hipMemcpyAttributes*& attrs,
+                                      size_t*& attrsIdxs, size_t& numAttrs, size_t*& failIdx);
+
+hipError_t capturehipExtMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**& srcs,
+                                         size_t*& sizes, size_t*& sizesDst,
+                                         hipExtMemcpyWait*& waits, hipExtMemcpySignal*& signals,
+                                         size_t& count, hipExtMemcpyAttributes*& attrs,
+                                         size_t*& attrsIdxs, size_t& numAttrs);
+
 hipError_t capturehipMemsetAsync(hipStream_t& stream, void*& dst, int& value, size_t& valueSize,
                                  size_t& sizeBytes);
 
 hipError_t capturehipMemset2DAsync(hipStream_t& stream, void*& dst, size_t& pitch, int& value,
-                                   size_t& width, size_t& height);
+                                   size_t& elementSize, size_t& width, size_t& height);
 
 hipError_t capturehipMemset3DAsync(hipStream_t& stream, hipPitchedPtr& pitchedDevPtr, int& value,
                                    hipExtent& extent);

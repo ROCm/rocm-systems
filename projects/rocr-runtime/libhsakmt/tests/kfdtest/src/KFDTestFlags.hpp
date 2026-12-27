@@ -30,7 +30,11 @@ extern unsigned int g_TestTimeOut;
 extern int g_TestNodeId;
 extern int g_TestDstNodeId;
 extern bool g_IsChildProcess;
+extern bool g_IsRemoteChildProcess;
+extern int g_RemoteNodeId;
 extern bool g_IsEmuMode;
+extern unsigned int g_AisThreads;
+extern unsigned int g_AisSizeMB;
 
 // Each test should call TEST_START with the test custom profile and HW scheduling
 enum TESTPROFILE{
@@ -66,6 +70,7 @@ enum KfdFamilyId {
     FAMILY_GFX11, // GFX11
     FAMILY_GFX12, // GFX12
     FAMILY_GFX125X, // GFX125x
+    FAMILY_GFX13, // GFX13
 };
 
 #endif  //  __KFD_TEST_FLAGS__H__

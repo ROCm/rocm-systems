@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(${TTD_PROJECT_SOURCE_DIR}/cmake/version.cmake)
+find_package(Threads REQUIRED)
 
 function(create_system_gtest_targets)
     find_path(GTEST_INCLUDE_DIR NAMES gtest/gtest.h)
@@ -123,11 +124,13 @@ set(TEST_FILES
     segment_test.cpp
     stitch_utils_test.cpp
     stitch_test.cpp
+    marker_stream_test.cpp
     trace_parser_test.cpp
     gfx9_test.cpp
     gfx10_test.cpp
     gfx11_test.cpp
     gfx12_test.cpp
+    dispatch_end_test.cpp
     token_stream_test.cpp
     quick_scan_api_test.cpp
     sqttparser_test.cpp
@@ -143,6 +146,7 @@ file(
     ${SRC_DIR}/trie.cpp
     ${SRC_DIR}/rocprof_trace_decoder.cpp
     ${SRC_DIR}/quick_scan_export.cpp
+    ${SRC_DIR}/marker_stream.cpp
     ${SRC_DIR}/stitch/stitch.cpp
     ${SRC_DIR}/stitch/pctranslator.cpp
     ${SRC_DIR}/trace_parser.cpp
@@ -164,18 +168,21 @@ function(add_unit_test_executable TARGET_NAME SANITIZER_TYPE)
     target_compile_definitions(${TARGET_NAME} PRIVATE ${TTD_VERSION_COMPILE_DEFS})
 
     if(NOT SANITIZER_TYPE STREQUAL "regular")
-        if(DISABLE_COMGR)
-            target_compile_definitions(${TARGET_NAME} PRIVATE ROCPROF_TRACE_DECODER_COMGR_DISABLED)
-        else()
-            if(DEFINED ROCM_INCLUDE_DIR)
-                target_include_directories(${TARGET_NAME} PRIVATE ${ROCM_INCLUDE_DIR})
-            endif()
-            if(DEFINED COMGR_LIB)
-                target_link_libraries(${TARGET_NAME} PRIVATE ${COMGR_LIB})
-            endif()
+        # Recompiled decoder sources need the same selected disassembler as
+        # the production library, without linking its unsanitized objects.
+        get_target_property(decoder_definitions rocprof-trace-decoder-static INTERFACE_COMPILE_DEFINITIONS)
+        get_target_property(decoder_includes rocprof-trace-decoder-static INTERFACE_INCLUDE_DIRECTORIES)
+        get_target_property(decoder_libraries rocprof-trace-decoder-static INTERFACE_LINK_LIBRARIES)
+        if(decoder_definitions)
+            target_compile_definitions(${TARGET_NAME} PRIVATE ${decoder_definitions})
+        endif()
+        if(decoder_includes)
+            target_include_directories(${TARGET_NAME} PRIVATE ${decoder_includes})
+        endif()
+        if(decoder_libraries)
+            target_link_libraries(${TARGET_NAME} PRIVATE ${decoder_libraries})
         endif()
     endif()
-
     target_link_libraries(${TARGET_NAME} PRIVATE GTest::gtest_main GTest::gmock_main)
 
     if(SANITIZER_TYPE STREQUAL "asan")
@@ -200,36 +207,6 @@ add_executable(api_lifetime_test api_lifetime_test.cpp)
 target_include_directories(api_lifetime_test PRIVATE ${SRC_DIR} ${INC_DIR})
 target_link_libraries(api_lifetime_test PRIVATE rocprof-trace-decoder-static)
 
-if(BUILD_MARKERS)
-    find_package(LLVM REQUIRED CONFIG)
-
-    set(MARKER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../markers)
-    set(MARKER_TEST_LIB_SOURCES
-        ${MARKER_SRC_DIR}/SQTTPass.cpp
-        ${MARKER_SRC_DIR}/SQTTMarkers.cpp
-        ${MARKER_SRC_DIR}/SQTTNamedMarkers.cpp
-        ${MARKER_SRC_DIR}/SQTTAutomatic.cpp
-        ${MARKER_SRC_DIR}/SQTTAddressTrace.cpp
-        ${MARKER_SRC_DIR}/SQTTFunctions.cpp
-        ${MARKER_SRC_DIR}/SQTTFuncMap.cpp)
-
-    add_executable(marker_unit_tests markers_test.cpp ${MARKER_TEST_LIB_SOURCES})
-    target_include_directories(marker_unit_tests PRIVATE ${MARKER_SRC_DIR} ${INC_DIR} ${LLVM_INCLUDE_DIRS})
-    target_compile_definitions(marker_unit_tests PRIVATE ${LLVM_DEFINITIONS})
-    target_compile_features(marker_unit_tests PRIVATE cxx_std_17)
-    if(NOT MSVC)
-        set_source_files_properties(${MARKER_TEST_LIB_SOURCES} PROPERTIES COMPILE_OPTIONS "-fno-rtti")
-    endif()
-
-    if(TARGET LLVM)
-        set(MARKER_TEST_LLVM_LIBS LLVM)
-    else()
-        llvm_map_components_to_libnames(MARKER_TEST_LLVM_LIBS Core Support Analysis TransformUtils Passes)
-    endif()
-
-    target_link_libraries(marker_unit_tests PRIVATE GTest::gtest_main ${MARKER_TEST_LLVM_LIBS})
-endif()
-
 include(GoogleTest)
 
 gtest_discover_tests(
@@ -252,12 +229,10 @@ gtest_discover_tests(
     PROPERTIES LABELS "unit-tests;regular;logging" ENVIRONMENT "SQTT_LOGGING=1"
     TEST_PREFIX "logging/")
 
+add_test(NAME marker-clock-correction COMMAND unit_tests --gtest_filter=MarkerApiTest.Calibrates*)
+set_tests_properties(
+    marker-clock-correction PROPERTIES LABELS "unit-tests;regular" ENVIRONMENT
+                                       "ROCPROF_TRACE_DECODER_MARKER_CLOCK_CORRECTION=1")
+
 add_test(NAME api-lifetime COMMAND api_lifetime_test)
 set_tests_properties(api-lifetime PROPERTIES LABELS "unit-tests;regular;lifetime")
-
-if(BUILD_MARKERS)
-    gtest_discover_tests(
-        marker_unit_tests
-        PROPERTIES LABELS "unit-tests;regular;markers"
-        TEST_PREFIX "markers/")
-endif()

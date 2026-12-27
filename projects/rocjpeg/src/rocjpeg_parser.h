@@ -33,6 +33,10 @@ THE SOFTWARE.
 #pragma once
 
 #define NUM_COMPONENTS 4
+/** Maximum accepted SOF width/height; ISO 10918-1 allows 65535, but larger values overflow downstream arithmetic. */
+#define MAX_SAFE_DIMENSION 65500
+/** ISO/IEC 10918-1 A.2.2: an interleaved MCU holds at most 10 blocks. */
+#define MAX_BLOCKS_PER_MCU 10
 #define HUFFMAN_TABLES 2
 #define AC_HUFFMAN_TABLE_VALUES_SIZE 162
 #define DC_HUFFMAN_TABLE_VALUES_SIZE 12
@@ -47,12 +51,33 @@ enum JpegMarkers {
     SOI  = 0xD8, /**< Start Of Image */
     SOF  = 0xC0, /**< Start Of Frame for a baseline DCT-based JPEG. */
     SOF2 = 0xC2, /**< Start Of Frame for a progressive DCT-based JPEG (not supported). */
+    SOF15 = 0xCF, /**< Last of the frame headers, which run from SOF (0xC0) to here. */
+    JPG  = 0xC8, /**< Reserved marker sitting inside the frame header range. */
+    DAC  = 0xCC, /**< Define Arithmetic Coding, also inside the frame header range. */
     DHT  = 0xC4, /**< Define Huffman Table */
     DQT  = 0xDB, /**< Define Quantization Table */
     DRI  = 0xDD, /**< Define Restart Interval */
     SOS  = 0xDA, /**< Start of Scan */
     EOI  = 0xD9, /**< End Of Image */
+    RST0 = 0xD0, /**< First of the eight restart markers, which carry no payload. */
+    RST7 = 0xD7, /**< Last of the eight restart markers, which carry no payload. */
 };
+
+/**
+ * @brief Tells whether a marker code introduces a frame header.
+ *
+ * ISO/IEC 10918-1 B.1.1.3 assigns the whole SOF0 to SOF15 range to frame
+ * headers, bar the three codes reserved for other purposes: DHT, JPG and DAC.
+ * Only SOF0 names a coding process this library decodes, but the rest still
+ * have to be recognised as frames rather than ignored as unknown segments, or
+ * a stream could carry a second frame header under one of their codes.
+ *
+ * @param marker The marker code, without its 0xFF prefix byte.
+ * @return True if the code introduces a frame header.
+ */
+inline bool IsFrameMarker(uint8_t marker) {
+    return marker >= SOF && marker <= SOF15 && marker != DHT && marker != JPG && marker != DAC;
+}
 
 /**
  * @brief Structure representing the picture parameter buffer.
@@ -207,6 +232,13 @@ class RocJpegStreamParser {
          */
         const JpegStreamParameters* GetJpegStreamParameters() const { return &jpeg_stream_parameters_; };
 
+        /**
+         * @brief Tells whether the last ParseJpegStream call failed because the stream is valid but uses a feature
+         *        the decoder does not support, rather than because the stream is invalid.
+         * @return True if the last failure was an unsupported stream, false otherwise.
+         */
+        bool IsStreamNotSupported() const { return stream_not_supported_; };
+
     private:
         /**
          * @brief Parses the Start of Image (SOI) marker.
@@ -239,6 +271,19 @@ class RocJpegStreamParser {
         bool ParseDHT();
 
         /**
+         * @brief Checks a scan header of a frame coded in more than one scan and records the components it codes.
+         * @param scan_header A pointer to the scan header's length field.
+         * @return True if the scan header is valid, false otherwise.
+         */
+        bool CheckMultiScanHeader(const uint8_t *scan_header);
+
+        /**
+         * @brief Checks the scans after the first one of a frame coded in more than one scan.
+         * @return True if the later scans are valid and every frame component is coded, false otherwise.
+         */
+        bool ParseRemainingScans();
+
+        /**
          * @brief Parses the Define Restart Interval (DRI) marker.
          * @return True if the DRI marker is successfully parsed, false otherwise.
          */
@@ -268,6 +313,9 @@ class RocJpegStreamParser {
         const uint8_t *stream_end_; ///< Pointer to the end of the JPEG stream.
         uint32_t stream_length_; ///< Length of the JPEG stream.
         JpegStreamParameters jpeg_stream_parameters_; ///< JPEG stream parameters.
+        bool stream_not_supported_ = false; ///< Set when the last parse failed on a valid but unsupported stream.
+        bool multi_scan_frame_ = false; ///< Set when the first scan does not hold every frame component.
+        uint32_t coded_components_ = 0; ///< Bit i is set when a scan of a multi-scan frame codes frame component i.
         std::mutex mutex_; ///< Mutex for thread safety.
 };
 

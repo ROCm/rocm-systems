@@ -29,6 +29,7 @@
 #include "common/common.h"
 #include "common/helper_funcs.h"
 #include "common/platform_filter.h"
+#include "suites/test_common/test_common.h"
 #include "gtest/gtest.h"
 #include "hsa/hsa.h"
 
@@ -41,6 +42,26 @@ static const uint32_t kNumBufferElements = rocrtst::isEmuModeEnabled() ? 4 : 256
 // Convert core pattern to glob pattern, substituting known values
 // and using wildcards for unknowable values (timestamp, TID)
 namespace {
+// True if any GPU is gfx11 minor<5. The parent has no HSA runtime, so read
+// gfx_target_version (major*10000 + minor*100 + step) from KFD topology sysfs.
+bool AnyGpuIsGfx11BelowMinor5() {
+  for (int node = 0; node < 64; ++node) {
+    std::ifstream f("/sys/devices/virtual/kfd/kfd/topology/nodes/" + std::to_string(node) +
+                    "/properties");
+    if (!f.is_open()) break;
+    std::string key;
+    while (f >> key) {
+      if (key == "gfx_target_version") {
+        unsigned long ver = 0;
+        f >> ver;
+        if (ver / 10000 == 11 && (ver / 100) % 100 < 5) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
 std::string PatternToGlob(const std::string& pattern, pid_t child_pid) {
   std::string result;
 
@@ -169,6 +190,20 @@ bool GpuCoreDumpTest::CheckPrerequisites() {
 
 void GpuCoreDumpTest::SetUp(void) {
   if (!checkPlatformFiltering()) return;
+
+  // GPU core dump generation is gated off on gfx11 minor<5,
+  // so no core dump is ever produced and these tests cannot
+  // pass. Skip rather than fail.
+  if (AnyGpuIsGfx11BelowMinor5()) {
+    std::string testName =
+        std::string(::testing::UnitTest::GetInstance()->current_test_info()->test_case_name()) +
+        "." + ::testing::UnitTest::GetInstance()->current_test_info()->name();
+    std::string reason = "GPU core dump is not supported on gfx11 (minor<5)";
+    std::cout << "[ SKIPPED ] " << reason << std::endl;
+    rocrtst::SkippedTestTracker::getInstance().recordSkip(testName, reason);
+    test_skipped_ = true;
+    return;
+  }
 
 #ifdef ROCRTST_ASAN
   // Under ASAN, these tests fork children (unsupported in ASAN) that trigger
@@ -648,7 +683,7 @@ void GpuCoreDumpTest::TestDefaultPattern(void) {
   // Unset HSA_COREDUMP_PATTERN to use default
   unsetenv("HSA_COREDUMP_PATTERN");
   unsetenv("HSA_DISABLE_COREDUMP_ON_EXCEPTION");
-  setenv("HSA_COREDUMP_SHOW_PROGRESS", "1", 1);
+  RestoreEnvironmentVariable show_progress_guard("HSA_COREDUMP_SHOW_PROGRESS", "1");
 
   // Always direct coredump output to /tmp so the test works regardless
   // of kernel core_pattern configuration. The runtime warns and skips
@@ -701,7 +736,7 @@ void GpuCoreDumpTest::TestCustomPattern(void) {
 
   std::string pattern = test_dir_ + "/custom_gpu_core.%p";
   setenv("HSA_COREDUMP_PATTERN", pattern.c_str(), 1);
-  setenv("HSA_COREDUMP_SHOW_PROGRESS", "1", 1);
+  RestoreEnvironmentVariable show_progress_guard("HSA_COREDUMP_SHOW_PROGRESS", "1");
   unsetenv("HSA_DISABLE_COREDUMP_ON_EXCEPTION");
 
   pid_t child_pid = RunFaultingKernelInChild();
@@ -964,7 +999,7 @@ void GpuCoreDumpTest::TestCoreDumpContentIntegrity(void) {
 
   std::string pattern = test_dir_ + "/integrity_test.%p";
   setenv("HSA_COREDUMP_PATTERN", pattern.c_str(), 1);
-  setenv("HSA_COREDUMP_SHOW_PROGRESS", "1", 1);
+  RestoreEnvironmentVariable show_progress_guard("HSA_COREDUMP_SHOW_PROGRESS", "1");
   unsetenv("HSA_DISABLE_COREDUMP_ON_EXCEPTION");
 
   pid_t child_pid = RunFaultingKernelInChild();
@@ -1233,7 +1268,7 @@ void GpuCoreDumpTest::TestPipePattern(void) {
   std::string pattern = "|sh -c \"cat > " + output_file + "\"";
 
   setenv("HSA_COREDUMP_PATTERN", pattern.c_str(), 1);
-  setenv("HSA_COREDUMP_SHOW_PROGRESS", "1", 1);
+  RestoreEnvironmentVariable show_progress_guard("HSA_COREDUMP_SHOW_PROGRESS", "1");
   unsetenv("HSA_DISABLE_COREDUMP_ON_EXCEPTION");
 
   pid_t child_pid = RunFaultingKernelInChild();

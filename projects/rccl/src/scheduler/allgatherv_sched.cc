@@ -17,8 +17,8 @@ static int agvChannelCount(struct ncclComm* comm, int tunedChannels) {
 #ifdef ENABLE_WARP_SPEED
   if (comm->warpSpeedChannelMultiplier > 1) {
     int channels = std::max(1, tunedChannels / comm->warpSpeedChannelMultiplier);
-    INFO(NCCL_COLL, "AllGatherV: WarpSpeed not supported; channels %d -> %d (multiplier %d)",
-         tunedChannels, channels, comm->warpSpeedChannelMultiplier);
+    INFO(NCCL_COLL, "AllGatherV: WarpSpeed not supported; channels %d -> %d (multiplier %d)", tunedChannels, channels,
+         comm->warpSpeedChannelMultiplier);
     return channels;
   }
 #endif
@@ -59,6 +59,8 @@ ncclResult_t ncclScheduleBcastTasksToPlan(struct ncclComm* comm, struct ncclKern
       return ncclSuccess;
     }
 
+    int chunkSteps = 1;
+    int sliceSteps = 1;
     // find best protocol
     struct ncclTaskColl tcoll;
     memset(&tcoll, 0, sizeof(tcoll));
@@ -67,13 +69,15 @@ ncclResult_t ncclScheduleBcastTasksToPlan(struct ncclComm* comm, struct ncclKern
     tcoll.datatype = ncclInt8;
     tcoll.algorithm = NCCL_ALGO_RING;
     tcoll.protocol = NCCL_PROTO_UNDEF;
+    tcoll.chunkSteps = chunkSteps;
+    tcoll.sliceSteps = sliceSteps;
+    tcoll.minCTAs = comm->config.minCTAs;
+    tcoll.maxCTAs = comm->config.maxCTAs;
     NCCLCHECK(ncclGetAlgoInfo(comm, &tcoll, /*collNetSupport=*/0, /*nvlsSupport=*/0, /*nTasksPerChannel=*/1,
                               /*simInfo=*/nullptr));
 
     // calculate chunk size
     int proto = tcoll.protocol;
-    int chunkSteps = 1;
-    int sliceSteps = 1;
     int stepSize = comm->buffSizes[proto] / NCCL_STEPS;
     int chunkSize = chunkSteps * stepSize;
     if (proto == NCCL_PROTO_LL) chunkSize = chunkSize / 2;
@@ -81,7 +85,6 @@ ncclResult_t ncclScheduleBcastTasksToPlan(struct ncclComm* comm, struct ncclKern
     size_t grainSize = rcclProtoGrainSize(proto, comm);
     nChannels = agvChannelCount(comm, tcoll.nMaxChannels);
     chunkSize = chunkSize / grainSize * grainSize;
-
 
     // Determine thread count per block
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
@@ -94,6 +97,10 @@ ncclResult_t ncclScheduleBcastTasksToPlan(struct ncclComm* comm, struct ncclKern
 
     // Choose kernel for plan. Based on proto, algo=ring
     int funcIndex = ncclDevFuncId(ncclFuncAllGatherV, /*devRedOp,type=*/0, 0, NCCL_ALGO_RING, proto);
+    if (funcIndex < 0) {
+      WARN("%s: unsupported collective. Please ensure the collective has been enabled in build.", __func__);
+      return ncclInvalidUsage;
+    }
     if (!plan->kernelSpecialized) {
       // RCCL doesn't expose the upstream ncclDevKernelForFunc[] lookup. The
       // unroll-indexed ncclKerns table (file-local in enqueue.cc) is the
@@ -179,8 +186,8 @@ ncclResult_t ncclScheduleBcastTasksToPlan(struct ncclComm* comm, struct ncclKern
             channelWorkBytes[channelId] += sizeof(ncclDevWorkBcast);
           }
           nBcasts += 1;
-          ncclAddWorkBatchToPlan(comm, plan, channelId, ncclDevWorkTypeBcast, funcIndex, plan->workBytes,
-                                 /*p2pEpoch=*/-1, /*p2pRound=*/-1, newBatch);
+          ncclAddWorkBatchToPlan(comm, plan, channelId, ncclDevWorkTypeBcast, funcIndex, ncclFuncAllGatherV,
+                                 plan->workBytes, /*p2pEpoch=*/-1, /*p2pRound=*/-1, newBatch);
           newBatch = false;
           plan->workBytes += sizeof(ncclDevWorkBcast);
         }

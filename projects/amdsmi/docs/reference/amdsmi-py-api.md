@@ -20,7 +20,8 @@ and how to implement them in your applications.
 
 ### amdsmi_init
 
-Description: Initialize amdsmi with AmdSmiInitFlags
+Description: Initialize amdsmi with AmdSmiInitFlags. Requires the `amdgpu`
+kernel driver.
 
 Input parameters: AmdSmiInitFlags
 
@@ -52,6 +53,13 @@ finally:
 ```
 
 Initialize CPUs only example:
+
+```{note}
+`amdsmi_init(amdsmi.AmdSmiInitFlags.INIT_AMD_CPUS)` requires the `amd_hsmp`
+kernel module (with HSMP enabled in BIOS). If the driver is not available, CPU
+discovery is skipped, `amdsmi_init` still succeeds. GPU and NIC functionality
+is unaffected. See {ref}`install_amdgpu_driver` for more information.
+```
 
 ```python
 import amdsmi
@@ -492,6 +500,112 @@ finally:
     amdsmi.amdsmi_shut_down()
 ```
 
+### amdsmi_get_gpu_cuid_info
+
+Description: Returns the Component Unified ID (CUID) of the device together with
+its provenance. Prefer this over `amdsmi_get_gpu_device_uuid`, which returns a
+legacy device UUID rather than a CUID.
+
+Input parameters:
+
+* `processor_handle` device which to query
+
+Output: Dictionary with fields
+
+Field | Content
+---|---
+`primary` | Primary CUID as a UUIDv8 string. Always empty in this release: a temporary CUID has no primary. An empty value is not an error
+`derived` | The component's CUID as a UUIDv8 string: its DerivedID when it has a permanent CUID, otherwise its temporary CUID (always, in this release). Names the component without disclosing its serial
+`component_type` | The component's type, reported beside the CUID rather than decoded from it, by name: `PLATFORM`, `CPU`, `GPU`, `NIC`, `NPU`, `STORAGE`, `MEMORY`, `GENPCIE`, `GENC`, `RACKTRAY`, `RACK`, `OTHER`, or `UNKNOWN`
+`source` | Which stage of the staged lookup answered: `DRIVER`, `LIBRARY` or `UNKNOWN`. Always `LIBRARY` in this release
+`auxiliary` | `True` for a temporary CUID (always, in this release; amd-smi shows it as `temporary`), built from the machine ID and world-readable device information. Such a value changes when the machine ID changes and is not unique across nodes
+
+Every CUID is temporary: built from the machine ID and world-readable device
+information. A handle of a GPU in SPX reports the whole GPU's CUID, and one for
+a partition in DPX and above reports that partition's.
+The result is built from several queries, so it is not atomic under a
+topology change. If the auxiliary flag cannot be read, the call raises
+rather than reporting `False`.
+
+Exceptions that can be thrown by `amdsmi_get_gpu_cuid_info` function:
+
+* `AmdSmiParameterException`
+* `AmdSmiLibraryException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+- `AMDSMI_STATUS_NO_PERM` - The auxiliary flag cannot be read by this caller
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device in devices:
+            info = amdsmi.amdsmi_get_gpu_cuid_info(device)
+            print("CUID:", info['derived'])
+            print("Component type:", info['component_type'])
+            print("Source:", info['source'])
+            print("Auxiliary:", info['auxiliary'])
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_cuid_components
+
+Description: Lists every component on the node that has a CUID: the platform,
+each CPU package, each AMD GPU and GPU partition, each NPU, and each NIC
+function, ordered by component type, then BDF, then device path. Needs no
+processor handle. Every CUID is temporary, so `primary` is empty.
+
+Input parameters: `None`
+
+Output: List of dictionaries, one per component, with fields; empty list if the node has none
+
+Field | Content
+---|---
+`primary` | Primary CUID; always `""` in this release
+`derived` | The component's CUID
+`component_type` | `PLATFORM`, `CPU`, `GPU`, `NIC`, ...
+`source` | `DRIVER`, `LIBRARY` or `UNKNOWN`
+`auxiliary` | `True` for a temporary CUID (amd-smi: `temporary`)
+`bdf` | PCI address; for a GPU partition, the address amd-smi uses for it, as `amd-smi list` shows it; `""` for the platform and CPUs
+`device_path` | Sysfs path, or `""` for the platform
+`vendor_id` | PCI or CPUID vendor ID, `0` for the platform
+
+Exceptions that can be thrown by `amdsmi_get_cuid_components` function:
+
+* `AmdSmiLibraryException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NO_PERM` - A component's auxiliary flag cannot be read by this caller
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Built without CUID support
+- `AMDSMI_STATUS_API_FAILED` - API call failed
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    for component in amdsmi.amdsmi_get_cuid_components():
+        print(component['component_type'], component['bdf'], component['derived'])
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
 ### amdsmi_get_gpu_enumeration_info
 
 Description: Returns enumeration information for the given GPU
@@ -550,7 +664,10 @@ finally:
 
 ### amdsmi_get_gpu_driver_info
 
-Description: Returns the info of the driver
+Description: **deprecated** Returns the info of the driver. Use
+`amdsmi_get_gpu_driver_info_v2` instead, which returns the same three fields
+plus the driver build and package. This function emits a `DeprecationWarning`
+and is planned for removal in a future major release.
 
 Input parameters:
 
@@ -562,7 +679,7 @@ Field | Content
 ---|---
 `driver_name` |  driver name
 `driver_version` |  driver_version
-`driver_date` |  driver_date
+``driver_date`` | driver date, such as ``2015/01/01 00:00``, or ``N/A`` when the kernel does not report one
 
 Exceptions that can be thrown by `amdsmi_get_gpu_driver_info` function:
 
@@ -577,6 +694,8 @@ Exceptions that can be thrown by `amdsmi_get_gpu_driver_info` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
+- `AMDSMI_STATUS_FILE_ERROR` - Problem accessing a file
+- `AMDSMI_STATUS_DRM_ERROR` - Error when calling libdrm
 
 Example:
 
@@ -590,6 +709,86 @@ try:
     else:
         for device in devices:
             print("Driver info: ", amdsmi.amdsmi_get_gpu_driver_info(device))
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_gpu_driver_info_v2
+
+Description: Returns the info of the driver, the parts of the amdgpu version,
+and the build number of the driver package. Supersedes
+`amdsmi_get_gpu_driver_info`.
+
+The driver package is the `amdgpu-dkms` package installed for the running
+kernel, or else its `amdgpu-kmod` RPM. It is reported only when it has the same
+base kernel version (`6.19.14` in `6.19.14.31400000`) as the loaded driver, and
+its build is then added to `driver_full_version`. Without such a package
+`driver_package` and `driver_build_version` are `N/A`.
+
+The build is read from the installed package, which is matched to the loaded
+driver by kernel version only. After a package upgrade it is the build of the
+loaded driver only once the driver has been reloaded.
+
+When the loaded driver has an amdgpu version (`A.B.C` or `A.B.C.D`) that no
+`amdgpu-dkms` package matches, the first call in a process runs `/usr/bin/rpm`
+to look for `amdgpu-kmod` and waits up to about 5 seconds for it. An rpm that
+has not answered by then is left to finish, and no `amdgpu-kmod` package is
+reported. A found ``amdgpu-kmod`` package, or an answer that none is installed,
+is kept until the process exits, also after a package upgrade. A failed lookup
+is asked again after 5 seconds, and not while that rpm still runs.
+``amdgpu-dkms`` is read on every call.
+
+A driver from an `amdgpu-kmod` package has a three-part version such as
+`6.16.13`, so its `amdgpu_driver_version` is `N/A`. On WSL `driver_version` and
+`driver_full_version` are the WDDM driver version, and the amdgpu parts and the
+package are `N/A`.
+
+Input parameters:
+
+* `processor_handle` device for which to query
+
+Output: Dictionary with fields. A value that is not available is `N/A`.
+
+Field | Content
+---|---
+`driver_name` | driver name
+`driver_version` | amdgpu module version, such as `6.19.14.31400000`
+`driver_date` | driver date, such as `2015/01/01 00:00`, or `N/A` when the kernel does not report one
+`driver_kernel_version` | base kernel version of the amdgpu source, such as `6.19.14`
+`amdgpu_driver_version` | amdgpu release, such as `31400000`
+`driver_build_version` | build number of the driver package, such as `2370381`
+`driver_full_version` | `driver_version` followed by the build, such as `6.19.14.31400000-2370381`; the same as `driver_version` when there is no build
+`driver_package` | `amdgpu-dkms` or `amdgpu-kmod`
+
+Exceptions that can be thrown by `amdsmi_get_gpu_driver_info_v2` function:
+
+* `AmdSmiParameterException`
+* `AmdSmiLibraryException`
+
+#### Possible Library Exceptions
+
+The same as for `amdsmi_get_gpu_driver_info`. A package that cannot be looked
+up is not an error. In addition:
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Also when the loaded `libamd_smi.so` predates this call
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device in devices:
+            info = amdsmi.amdsmi_get_gpu_driver_info_v2(device)
+            print("amdgpu version:", info['driver_full_version'])
+            if info['driver_package'] != "N/A":
+                print("amdgpu package:", info['driver_package'])
 except amdsmi.AmdSmiException as e:
     print(e)
 finally:
@@ -612,9 +811,12 @@ Field | Content
 `vendor_id` |  vendor id
 `vendor_name` |  vendor name
 `device_id` |  device id
-`rev_id` |  revision id
+`rev_id` |  PCI config-space revision id (`"N/A"` if not supported)
+`chip_rev_id` | amdgpu `chip_rev`; internal chip revision (stepping) as the driver reports it, not decoded (`"N/A"` if not supported)
+`external_rev_id` | amdgpu `external_rev`; family-scoped, so interpret it alongside `device_id` (`"N/A"` if not supported)
 `asic_serial` | asic serial
 `oam_id` | oam id
+`physical_acc_id` | physical accelerator ID (UALoE-backed; falls back to `oam_id` when there is no UALink fabric, `"N/A"` if neither is available)
 `num_of_compute_units` | number of compute units on asic
 `target_graphics_version` | hardware graphics version
 `subsystem_id` |  subsystem id
@@ -1120,7 +1322,13 @@ finally:
 ### amdsmi_get_gpu_activity
 
 Description: Returns the engine usage for the given GPU.
-It is not supported on virtual machine guest
+It is not supported on virtual machine guest.
+On a GPU split into compute partitions (a mode other than SPX), `gfx_activity` is the
+partition's own, the mean busy percentage of its XCCs, when its partition metrics hold at
+least one XCC busy value of 0-100; `umc_activity` and `mm_activity` are then the whole GPU's
+on the first partition and 'N/A' on the others. Otherwise it reads as on an unsplit GPU: the
+first partition returns the whole GPU's activity, not its own, and the others raise
+`AmdSmiLibraryException`.
 
 Input parameters:
 
@@ -1237,7 +1445,7 @@ Field | Description | Units
 `gfx_voltage` | voltage gfx | mV
 `soc_voltage` | voltage soc | mV
 `mem_voltage` | voltage mem | mV
-`power_limit` | power limit | W
+`power_limit` | power limit | uW
 `ubb_power` | UBB (baseboard) node power | W
 
 Exceptions that can be thrown by `amdsmi_get_power_info` function:
@@ -1497,8 +1705,10 @@ Output: Dictionary with 2 fields `pcie_static` and `pcie_metric`
 
 Fields | Description
 ---|---
-`pcie_static` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`max_pcie_width`</td><td>Maximum number of pcie lanes available</td></tr><tr><td>`max_pcie_speed`</td><td>Maximum capable pcie speed in MT/s</td></tr><tr><td>`pcie_interface_version`</td><td>PCIe generation ie. 3,4,5...</td></tr><tr><td>`slot_type`</td><td>The type of form factor of the slot: OAM, PCIE, CEM, or Unknown</td></tr></tbody></table>
+`pcie_static` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`max_pcie_width`</td><td>Maximum number of pcie lanes available</td></tr><tr><td>`max_pcie_speed`</td><td>Maximum capable pcie speed in MT/s</td></tr><tr><td>`pcie_interface_version`</td><td>PCIe generation ie. 3,4,5...</td></tr><tr><td>`slot_type`</td><td>The type of form factor of the slot: OAM, PCIE, CEM, EAM, or UNKNOWN</td></tr></tbody></table>
 `pcie_metric` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`pcie_width`</td><td>Current number of pcie lanes available</td></tr><tr><td>`pcie_speed`</td><td>Current pcie speed in MT/s</td></tr><tr><td>`pcie_bandwidth`</td><td>Current instantaneous bandwidth usage in Mb/s</td></tr><tr><td>`pcie_replay_count`</td><td>Total number of PCIe replays (NAKs)</td></tr><tr><td>`pcie_l0_to_recovery_count`</td><td>PCIE L0 to recovery state transition accumulated count</td></tr><tr><td>`pcie_replay_roll_over_count`</td><td>PCIe Replay accumulated count</td></tr><tr><td>`pcie_nak_sent_count`</td><td>PCIe NAK sent accumulated count</td></tr><tr><td>`pcie_nak_received_count`</td><td>PCIe NAK received accumulated count</td></tr></tbody></table>
+
+On a GPU that KFD reports as connected to the CPU over xGMI (no PCIe host link), `max_pcie_width`, `max_pcie_speed` and `pcie_interface_version` are `"N/A"`.
 
 Exceptions that can be thrown by `amdsmi_get_pcie_info` function:
 
@@ -1710,12 +1920,20 @@ Field | Description
 ---|---
 `name` | Name of process. If user does not have permission this will be "N/A"
 `pid` | Process ID
-`mem` | Total memory usage by GPU during process in Bytes (sum of the process memory is not expected to be the total memory usage.)
+`mem` | Memory the process uses on this GPU in Bytes: the sum of its `memory_usage` values (summing `mem` over processes need not give the GPU's total memory usage)
 `engine_usage` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`gfx`</td><td>GFX engine usage in ns</td></tr><tr><td>`enc`</td><td>Encode engine usage in ns</td></tr></tbody></table>
-`memory_usage` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`gtt_mem`</td><td>GTT memory usage in Bytes</td></tr><tr><td>`cpu_mem`</td><td>CPU memory usage in Bytes</td></tr><tr><td>`vram_mem`</td><td>Process VRAM memory usage in Bytes</td></tr> </tbody></table>
+`memory_usage` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`gtt_mem`</td><td>GTT memory usage in Bytes: what its DRM fdinfo reports, or the VRAM KFD reports for it where that is larger and amdgpu places KFD's VRAM in GTT (an APU with less VRAM than GTT)</td></tr><tr><td>`cpu_mem`</td><td>CPU memory usage in Bytes</td></tr><tr><td>`vram_mem`</td><td>VRAM the process uses in Bytes: the larger of the VRAM KFD reports for it (its allocations, mapped or not) and the VRAM its DRM fdinfo reports (the buffers its DRM clients map, graphics ones too), or the latter alone where amdgpu places KFD's VRAM in GTT</td></tr> </tbody></table>
 `cu_occupancy` | Number of Compute Units utilized
 `evicted_time` | Time that queues are evicted on a GPU in milliseconds
 `sdma_usage`   | SDMA usage in microseconds
+
+note: In a PID namespace other than the host's, such as that of a container that does not share the host's, the list holds the processes of that namespace that have /dev/kfd open, by their PIDs there, on the GPUs `amdsmi_get_gpu_compute_process_gpus` reports for them (that function reuses a read for up to half a second). It leaves out the processes whose open files the caller may not read, such as another user's when the caller lacks CAP_SYS_PTRACE, and raises an error where it cannot read the namespace's processes at all (see `amdsmi_get_gpu_compute_process_info`). Where statx() is refused, it also leaves out a process whose /dev/kfd fd links outside /dev/. Their `name`, `memory_usage` and `engine_usage` come from their own files, and their `cu_occupancy`, `evicted_time` and `sdma_usage` are "N/A".
+
+note: On Linux, without KFD the list is empty. A process whose KFD statistics cannot be read is still listed, with `cu_occupancy`, `evicted_time` and `sdma_usage` "N/A" and memory sizes from its fdinfo only (0 if the caller may not read it). A running process whose GPUs cannot be read from KFD is listed if its DRM fdinfo shows a DRM node of this GPU's PCI device open, which the ROCm runtime does for every GPU it can see (for a GPU split into partitions, see the note on partitions below). If its fdinfo cannot be read either, the call raises the error from KFD, unless that error is `AMDSMI_STATUS_NO_PERM` (the caller may not read which GPUs the process uses): such a process is left out, as is one that exited.
+
+note: VRAM that amdgpu has moved to GTT for a while (evicted) can count in both `vram_mem` and `gtt_mem`. If the caller may not read a process's fdinfo (such as another user's, when the caller lacks CAP_SYS_PTRACE), only KFD's count is known: the other sizes and `engine_usage` are 0. A listed process's DRM fdinfo (its directory or one of its files) that cannot be read for any other reason, except that its fd was closed or the process exited, raises the error from that read.
+
+note: On a GPU split into partitions, DRM fdinfo names only the GPU's PCI device. Where amd-smi shows the partitions with their ID in the PCI function, only the first partition's list matches it and covers every partition's fdinfo sizes and `engine_usage`, while the others hold only KFD's count (nothing, in a PID namespace other than the host's); otherwise every partition's list matches it and covers them all.
 
 Exceptions that can be thrown by `amdsmi_get_gpu_process_list` function:
 
@@ -1730,6 +1948,9 @@ Exceptions that can be thrown by `amdsmi_get_gpu_process_list` function:
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
 - `AMDSMI_STATUS_NO_PERM` - Permission Denied
+- `AMDSMI_STATUS_RETRY` - Processes kept starting while the list was read; call again
+- `AMDSMI_STATUS_OUT_OF_RESOURCES` - More than 1024 processes use the GPU
+- Any other status from reading the GPU's KFD processes, such as `AMDSMI_STATUS_UNEXPECTED_DATA`, or a listed process's DRM fdinfo, such as `AMDSMI_STATUS_FILE_ERROR`
 
 Example:
 
@@ -1756,7 +1977,7 @@ finally:
 
 ### amdsmi_get_gpu_process_list_by_pid
 
-Description: Returns the list of processes running across one or more GPUs, grouped by PID. Each entry aggregates the per-GPU usage for every GPU the process is active on; the calling process is omitted. Requires root level access to display root process names; otherwise the name is reported as "N/A".
+Description: Returns the list of processes running across one or more GPUs, grouped by PID. Each entry aggregates the per-GPU usage for every GPU the process is active on; the calling process is omitted. Requires root level access to display root process names; otherwise the name is reported as "N/A". A GPU whose processes cannot be listed is left out, and the result lacks its processes (`amdsmi_get_gpu_process_list` raises the error for it); the call raises only when no GPU's processes can be listed. The GPUs' lists share the first successful listing of the KFD processes; a failed listing is not shared. The entries are sorted by PID, an entry's `name` and `container_name` come from the first GPU whose list has them, and handles that do not resolve to a GPU are skipped.
 
 Input parameters:
 
@@ -1768,13 +1989,20 @@ Field | Description
 ---|---
 `pid` | Process ID
 `name` | Name of process. If user does not have permission this will be "N/A"
-`container_name` | Container name, when the process runs inside a container
-`gpus` | <table><thead><tr><th>Subfield</th><th>Description</th></tr></thead><tbody><tr><td>`gpu_index`</td><td>GPU index the entry refers to</td></tr><tr><td>`mem`</td><td>Total memory usage on this GPU in Bytes</td></tr><tr><td>`engine_usage`</td><td>`gfx` and `enc` engine usage in ns</td></tr><tr><td>`memory_usage`</td><td>`gtt_mem`, `cpu_mem`, and `vram_mem` usage in Bytes</td></tr><tr><td>`cu_occupancy`</td><td>Number of Compute Units utilized</td></tr><tr><td>`sdma_usage`</td><td>SDMA usage in microseconds</td></tr><tr><td>`evicted_time`</td><td>Time queues are evicted on this GPU in milliseconds</td></tr></tbody></table>
+`container_name` | Identifier of the container the process runs in, or empty if it is not in a container. For Docker, containerd, CRI-O and Podman this is the full 64-character container ID; for LXC it is the container name
+`gpus` | <table><thead><tr><th>Subfield</th><th>Description</th></tr></thead><tbody><tr><td>`gpu_index`</td><td>GPU index the entry refers to</td></tr><tr><td>`mem`</td><td>Memory the process uses on this GPU in Bytes: the sum of its `memory_usage` values</td></tr><tr><td>`engine_usage`</td><td>`gfx` and `enc` engine usage in ns</td></tr><tr><td>`memory_usage`</td><td>`gtt_mem`, `cpu_mem`, and `vram_mem` usage in Bytes, as `amdsmi_get_gpu_process_list` reports them</td></tr><tr><td>`cu_occupancy`</td><td>Number of Compute Units utilized</td></tr><tr><td>`sdma_usage`</td><td>SDMA usage in microseconds</td></tr><tr><td>`evicted_time`</td><td>Time queues are evicted on this GPU in milliseconds</td></tr></tbody></table>
 
 Exceptions that can be thrown by `amdsmi_get_gpu_process_list_by_pid` function:
 
 * `AmdSmiLibraryException`
 * `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_INVAL` - Invalid parameters, such as an empty list of handles
+- `AMDSMI_STATUS_RETRY` - Processes kept starting while each GPU's list was read; call again
+- `AMDSMI_STATUS_OUT_OF_RESOURCES` - More than 1024 processes use the GPUs
+- Any other status that `amdsmi_get_gpu_process_list` raises, for the first GPU, when no GPU's list can be read
 
 Example:
 
@@ -1944,7 +2172,7 @@ Description: Get the AFIDs from CPER buffer
 
 Input parameters:
 
-* `cper_afid_data`: raw bytes of a single CPER record.
+* `cper_afid_data`: raw bytes of a single CPER record, or a list of CPER records, each a dict with `bytes` (list of byte values) and `size` keys.
 
 Output: Tuple[List[int], int]: A tuple containing:
           - A list of extracted AFIDs.
@@ -2626,7 +2854,7 @@ Field | Content
 ---|---
 `power` |  counter for energy accumulation since last restart/gpu rest (Deprecated in ROCm 6.4)
 `energy_accumulator` |  counter for energy accumulation since last restart/gpu rest
-`counter_resolution` |  counter resolution
+`counter_resolution` |  Energy counter resolution in microjoules per count: 15.2587890625 uJ (2^-16 J)
 `timestamp` |  timestamp
 
 Exceptions that can be thrown by `amdsmi_get_energy_count` function:
@@ -2900,9 +3128,11 @@ finally:
 ### amdsmi_get_gpu_fan_speed
 
 Description: Get the fan speed for the specified device as a value relative to
-the maximum fan speed. For legacy hwmon GPUs the maximum is AMDSMI_MAX_FAN_SPEED (255).
-For GPUs with the gpu_od sysfs interface, use `amdsmi_get_gpu_fan_speed_max()` to
-query the actual maximum. It is not supported on virtual machine guest
+the maximum fan speed. The value is the hwmon pwm1 duty cycle, whose maximum is
+AMDSMI_MAX_FAN_SPEED (255). On GPUs exposing the gpu_od sysfs interface, the range
+accepted by `amdsmi_set_gpu_fan_speed()` is the gpu_od OD_RANGE and is NOT derivable
+from this value or from `amdsmi_get_gpu_fan_speed_max()`. It is not supported on
+virtual machine guest
 
 Input parameters:
 
@@ -2947,8 +3177,9 @@ finally:
 ### amdsmi_get_gpu_fan_speed_max
 
 Description: Get the max fan speed of the device with provided device handle.
-For legacy hwmon GPUs this returns 255. For GPUs with the gpu_od sysfs interface,
-the maximum is read from the OD_RANGE (e.g. 100).
+This is the hwmon pwm1_max ceiling (255) and pairs with `amdsmi_get_gpu_fan_speed()`.
+On GPUs exposing the gpu_od sysfs interface, the range accepted by
+`amdsmi_set_gpu_fan_speed()` is the gpu_od OD_RANGE and is NOT derivable from this value.
 It is not supported on virtual machine guest
 
 Input parameters:
@@ -3049,6 +3280,8 @@ Field | Description | Units
 `status` | NPM status (AMDSMI_NPM_STATUS_ENABLED or AMDSMI_NPM_STATUS_DISABLED) | -
 `limit` | Node-level power limit | W
 `ubb_power_threshold` | UBB node power threshold | W
+`max_node_power_limit` | The platform max bound consumed by `amdsmi_set_npm_limit()`: callers should ensure any limit passed to that function does not exceed this value | W
+`current_node_power` | The current (instantaneous) node power (board/node_power), MI450+. Queried once per node rather than once per GPU | W
 
 Exceptions that can be thrown by `amdsmi_get_npm_info` function:
 
@@ -3075,6 +3308,232 @@ try:
         print(npm_info['status'])
         print(npm_info['limit'])
         print(npm_info['ubb_power_threshold'])
+        print(npm_info['max_node_power_limit'])
+        print(npm_info['current_node_power'])
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_set_npm_limit
+
+Description: Set the NPM (Node Power Management) power limit for the node
+associated with `node_handle` by writing to the board's
+`cur_node_power_limit` sysfs interface.
+
+This function rejects the request with `AmdSmiLibraryException`
+(`AMDSMI_STATUS_INVAL`) if NPM is disabled on the node
+(`amdsmi_get_npm_info()`'s `status` == `AMDSMI_NPM_STATUS_DISABLED`), since
+writing `board/cur_node_power_limit` while NPM is disabled has no defined
+effect. It also validates `limit` against the platform max bound
+(`amdsmi_get_npm_info()`'s `max_node_power_limit`, sourced from
+`board/max_node_power_limit`) internally before ever issuing the write,
+raising `AmdSmiLibraryException` with `AMDSMI_STATUS_INVAL` if `limit` is `0`
+or greater than that bound. If the platform max bound itself cannot be read
+(e.g. the sysfs interface is missing or returns unexpected data), this
+function fails closed and raises that underlying error rather than silently
+allowing an unbounded `limit` through. The amd-smi CLI's
+`set --node-power-limit` additionally performs the same checks itself ahead
+of calling this function, purely to fail fast and present a friendlier,
+earlier user-facing error message; it is not the only validation and is not
+required for correctness.
+
+Input parameters:
+
+* `node_handle` node handle obtained from `amdsmi_get_node_handle`
+* `limit` new NPM power limit value to request (units match the
+  `board/cur_node_power_limit` sysfs interface). Must satisfy
+  `0 < limit <= UINT64_MAX`; out-of-range values raise
+  `AmdSmiParameterException` rather than silently wrapping modulo 2**64 the
+  way a raw `ctypes.c_uint64()` conversion would. Values that pass this local
+  bound check but are `0` or exceed the platform max are rejected by the
+  underlying library call instead (see Exceptions below)
+
+Output: None. This function raises an exception if the call did not succeed
+(e.g. `AmdSmiLibraryException` with `AMDSMI_STATUS_INVAL` if `limit` is `0` or
+exceeds the platform max bound, `AMDSMI_STATUS_NOT_SUPPORTED` if the sysfs
+interface is unavailable, or `AMDSMI_STATUS_NO_PERM` if the write was
+rejected)
+
+Exceptions that can be thrown by `amdsmi_set_npm_limit` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_INVAL` - Invalid parameters, including when `limit` is `0`
+  or exceeds the platform max bound (or when that bound itself cannot be
+  read)
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
+- `AMDSMI_STATUS_NO_PERM` - Permission Denied (e.g. the write was rejected by
+  the driver for this guest context)
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        node_handle = amdsmi.amdsmi_get_node_handle(devices[0])
+        amdsmi.amdsmi_set_npm_limit(node_handle, 6000)
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_npm_balancing_mode
+
+Description: Returns the NPM balancing mode for a node: Power Balancing (`"PB"`,
+the default) or Frequency Balancing (`"FB"`). This is not gated on NPM
+enablement; it raises `AmdSmiLibraryException` (`AMDSMI_STATUS_NOT_SUPPORTED`)
+if the underlying value is missing or unreadable.
+
+Input parameters:
+
+* `node_handle` node handle obtained from `amdsmi_get_node_handle`
+
+Output: `str` — `"PB"` or `"FB"`
+
+Exceptions that can be thrown by `amdsmi_get_npm_balancing_mode` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        node_handle = amdsmi.amdsmi_get_node_handle(devices[0])
+        mode = amdsmi.amdsmi_get_npm_balancing_mode(node_handle)
+        print(mode)
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_set_npm_balancing_mode
+
+Description: Sets the NPM balancing mode for a node to Power Balancing (`"PB"`)
+or Frequency Balancing (`"FB"`). This setting is AMD-SMI-only; it is not
+exposed via BMC Redfish/APML. Requires elevated (root) privileges.
+
+Input parameters:
+
+* `node_handle` node handle obtained from `amdsmi_get_node_handle`
+* `mode` `"PB"` or `"FB"`
+
+Output: None
+
+Exceptions that can be thrown by `amdsmi_set_npm_balancing_mode` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - NPM is disabled on this node
+- `AMDSMI_STATUS_SETTING_UNAVAILABLE` - requested mode absent from this platform's supported balancing modes
+- `AMDSMI_STATUS_NO_PERM` - Caller lacks elevated privileges
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        node_handle = amdsmi.amdsmi_get_node_handle(devices[0])
+        amdsmi.amdsmi_set_npm_balancing_mode(node_handle, "FB")
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_npm_supported_balancing_modes
+
+Description: Returns the set of NPM balancing modes supported by this node's
+platform/ASIC, independent of current NPM enablement.
+
+Input parameters:
+
+* `node_handle` node handle obtained from `amdsmi_get_node_handle`
+
+Output: `List[str]` — subset of `["PB", "FB"]` (e.g. `["PB", "FB"]` on
+platforms that support both)
+
+Exceptions that can be thrown by `amdsmi_get_npm_supported_balancing_modes` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        node_handle = amdsmi.amdsmi_get_node_handle(devices[0])
+        supported_modes = amdsmi.amdsmi_get_npm_supported_balancing_modes(node_handle)
+        print(supported_modes)
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_tray_info
+
+Description: Returns node-scoped compute tray type and accelerator count via UALoE.
+
+Input parameters: `node_handle` (reserved for future use; must be `None`)
+
+Output: Dictionary with fields
+
+Field | Description | Units
+---|---|---
+`max_acc_per_tray` | Number of accelerators on the compute tray | -
+`tray_type` | Compute tray type (`HELIOS_P`, `HELIOS_R`, `TITAN`, or `UNKNOWN`) | -
+
+Exceptions that can be thrown by `amdsmi_get_tray_info` function:
+
+* `AmdSmiLibraryException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported (no active UALoE session)
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    tray_info = amdsmi.amdsmi_get_tray_info()
+    print(tray_info['max_acc_per_tray'])
+    print(tray_info['tray_type'])
 except amdsmi.AmdSmiException as e:
     print(e)
 finally:
@@ -3094,6 +3553,12 @@ Input parameters:
 * `metric` enum indicated which temperature value should be retrieved
 
 Output: Temperature as integer in millidegrees Celsius
+
+Note: Setting the environment variable `RSMI_DISABLE_REVISIONED_BOARD_TEMPS=1` makes GPU
+board and baseboard sensor types on tables that use the newer sensor layout, and
+`GPUBOARD_VDDIO_HBM_B`/`D` on tables of the older layout, raise `AMDSMI_STATUS_NOT_SUPPORTED`.
+The newer layout renumbers sensor IDs, so falling back to the older map would mislabel readings;
+`VDDIO_HBM_B`/`D` are exposed only via the revisioned support.
 
 Exceptions that can be thrown by `amdsmi_get_temp_metric` function:
 
@@ -3666,7 +4131,7 @@ Output: Dictionary with fields
 `average_umc_activity` | Average umc (Universal Memory Controller) activity | %
 `average_mm_activity` | Average mm (multimedia) engine activity | %
 `average_socket_power` | Average socket power | W
-`energy_accumulator` | Energy accumulated with a 15.3 uJ resolution over 1ns | uJ
+`energy_accumulator` | Raw accumulated energy counter; each count represents 2^-16 J (15.2587890625 uJ) | counts
 `system_clock_counter` | System clock counter | ns
 `average_gfxclk_frequency` | Average gfx clock frequency | MHz
 `average_socclk_frequency` | Average soc clock frequency | MHz
@@ -3705,8 +4170,8 @@ Output: Dictionary with fields
 `pcie_l0_to_recov_count_acc` | PCIe L0 to recovery state transition accumulated count |
 `pcie_replay_count_acc` | PCIe replay accumulated count |
 `pcie_replay_rover_count_acc` | PCIe replay rollover accumulated count |
-`xgmi_read_data_acc` | XGMI accumulated read data transfer size (KiloBytes) | KB
-`xgmi_write_data_acc` | XGMI accumulated write data transfer size (KiloBytes) | KB
+`xgmi_read_data_acc` | XGMI accumulated read data transfer size (KiloBytes). MI450 uses only the first element, its xGMI link to the CPU; the others are N/A. With amdgpu drivers before 7.2.4, MI450's value is the driver's raw count, not KB | KB
+`xgmi_write_data_acc` | XGMI accumulated write data transfer size (KiloBytes). MI450 uses only the first element, its xGMI link to the CPU; the others are N/A. With amdgpu drivers before 7.2.4, MI450's value is the driver's raw count, not KB | KB
 `current_gfxclks` | List of current gfx clock frequencies | MHz
 `current_socclks` | List of current soc clock frequencies | MHz
 `current_vclk0s` | List of current v0 clock frequencies | MHz
@@ -4855,6 +5320,10 @@ Field | Description
 
 note: Sum of the process memory is not expected to be the total memory usage.
 
+note: A value with all bits set (18446744073709551615 or 4294967295) is not available. A process that exits during the read is listed with zero usage and `cu_occupancy` not available, and a process whose statistics cannot be read with all of them not available.
+
+note: In a PID namespace other than the host's, such as that of a container that does not share the host's, the list holds the processes of that namespace that have /dev/kfd open, by their PIDs there, with `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` not available. A program that cannot read /proc/self/ns/pid counts as in another PID namespace. It leaves out the processes whose open files the caller may not read, such as another user's when the caller lacks CAP_SYS_PTRACE, and raises an error where it cannot read the namespace's processes at all: `AMDSMI_STATUS_NOT_SUPPORTED` without /proc or its devices file, or where a seccomp profile refuses it a call it needs: the read of directory entries, or statx() with either fstatat() or an O_PATH open for a process with an fd that links under /dev/; `AMDSMI_STATUS_NO_PERM` where the caller may not open /proc/devices or list /proc; otherwise another error for the read that failed. Where statx() is refused, a process whose /dev/kfd fd links outside /dev/ is not found.
+
 Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_info` function:
 
 * `AmdSmiLibraryException`
@@ -4864,9 +5333,11 @@ Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_info` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
-- `AMDSMI_STATUS_INSUFFICIENT_SIZE` - Insufficient size for operation
+- `AMDSMI_STATUS_INSUFFICIENT_SIZE` - Processes kept starting after each of three counts
+- `AMDSMI_STATUS_NO_PERM` - Permission Denied
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+- Any other status from a read of the processes that fails (an I/O error, for example, is reported as `AMDSMI_STATUS_UNEXPECTED_SIZE`)
 
 Example:
 
@@ -4902,6 +5373,8 @@ Field | Description
 `cu_occupancy` | Compute Unit usage in percents
 `evicted_time` | Time that queues are evicted on a GPU in milliseconds
 
+note: A value with all bits set is not available. In a PID namespace other than the host's, `pid` is a process of that namespace. It is not found unless it has /dev/kfd open, its `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` are not available, and the call raises `AMDSMI_STATUS_NO_PERM` if the caller may not read its open files, or an error where it cannot read the namespace's processes at all, as `amdsmi_get_gpu_compute_process_info` does. Where statx() is refused, a process whose /dev/kfd fd links outside /dev/ is not found.
+
 Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_info_by_pid` function:
 
 * `AmdSmiLibraryException`
@@ -4912,9 +5385,11 @@ Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_info_by_pid` fu
 - `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
-- `AMDSMI_STATUS_NOT_FOUND` - Device Not found
+- `AMDSMI_STATUS_NOT_FOUND` - No KFD process with this `pid`, or it exited during the read
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+- `AMDSMI_STATUS_NO_PERM` - Permission Denied
+- Any other status from a read of the process's files that fails
 
 Example:
 
@@ -4941,6 +5416,8 @@ Input parameters:
 
 Output: List of indices of devices currently being used by the process
 
+note: In a PID namespace other than the host's, `pid` is a process of that namespace, and its GPUs are those it created queues on or, if none is found, those whose render node it holds open. A read of a process with /dev/kfd open is reused for up to half a second, so a queue created or destroyed, or /dev/kfd closed, within that time is seen that much later, as is a render node opened or closed by a process with no queue; apart from that, a `pid` without /dev/kfd open uses no GPUs. Where statx() is refused, an fd that links outside /dev/ is skipped: /dev/kfd or a render node held through one is not seen. There, the call raises `AMDSMI_STATUS_NO_PERM` if the caller may not read its open files, or an error where it cannot read the namespace's processes at all, as `amdsmi_get_gpu_compute_process_info` does.
+
 Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_gpus` function:
 
 * `AmdSmiLibraryException`
@@ -4954,6 +5431,9 @@ Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_gpus` function:
 - `AMDSMI_STATUS_NOT_FOUND` - Device Not found
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+- `AMDSMI_STATUS_NO_PERM` - Permission Denied
+- `AMDSMI_STATUS_INSUFFICIENT_SIZE` - The process started using another GPU after each of three counts
+- Any other status from a read of the process's files that fails
 
 Example:
 
@@ -5436,7 +5916,7 @@ finally:
 
 ### amdsmi_topo_get_link_type
 
-Description: Retrieve the hops and the connection type between 2 GPUs
+Description: Retrieve the hops and the connection type between 2 processors (GPUs or NICs)
 
 Input parameters:
 
@@ -5447,8 +5927,8 @@ Output:  Dictionary with fields:
 
 Field | Description
 ---|---
-`hops` | Number of hops
-`type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. Refer to the example below for more details.
+`hops` | Number of hops. 0 when both handles are the same GPU. Not meaningful when either processor is a NIC; it reads `UINT64_MAX` then
+`type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. For the same GPU it is `AMDSMI_LINK_TYPE_INTERNAL`. For a NIC pair it is `AMDSMI_LINK_TYPE_PCIE` (same PCIe switch), `AMDSMI_LINK_TYPE_NUMA` (same NUMA node, different switch), `AMDSMI_LINK_TYPE_XNUMA` (different NUMA nodes) or `AMDSMI_LINK_TYPE_UNKNOWN`. Refer to the example below for more details.
 
 Exceptions that can be thrown by `amdsmi_topo_get_link_type` function:
 
@@ -5487,8 +5967,145 @@ try:
             print('xgmi')
         if link_type['type'] == amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_NOT_APPLICABLE:
             print('not applicable')
+        if link_type['type'] == amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_NUMA:
+            print('same NUMA node, different PCIe switch (NIC pairs)')
+        if link_type['type'] == amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_XNUMA:
+            print('different NUMA nodes (NIC pairs)')
         if link_type['type'] == amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_UNKNOWN:
             print('unknown')
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_gpu_cpu_links
+
+Description: Return this GPU's directly-connected CPU link(s), of any link type, via KFD io_link only.
+
+An empty list is a normal, successful result on GPUs that have no CPU io_link at all -- it means "no such links exist", not a failure.
+
+Input parameters:
+
+* `processor_handle` the device handle for which to query CPU links
+
+Output: list of dictionaries, one per connected CPU, each with fields:
+
+Field | Description
+---|---
+`package_id` | The real physical socket id of the connected CPU (not a NUMA node id -- a package can expose multiple NUMA nodes)
+`link_type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. Refer to the example below for more details.
+
+Exceptions that can be thrown by `amdsmi_get_gpu_cpu_links` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
+- `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
+- `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+- `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device_num, device in enumerate(devices):
+            cpu_links = amdsmi.amdsmi_get_gpu_cpu_links(device)
+            for link in cpu_links:
+                print(link['package_id'])
+                if link['link_type'] == amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_XGMI:
+                    print('xgmi')
+                if link['link_type'] == amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_PCIE:
+                    print('pcie')
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_link_topology
+
+Description: Return GPU link topology using the host API's fields.
+
+Input parameters:
+
+* `processor_handle_src` the source device handle
+* `processor_handle_dst` the destination device handle
+
+Output:  Dictionary with fields:
+
+Field | Description
+---|---
+`weight` | The link weight
+`link_status` | Integer value of `amdsmi.AmdSmiLinkStatus`, retained for host API parity
+`link_type` | Integer `AMDSMI_LINK_TYPE_*` value
+`num_hops` | Abstracted topology steps, capped at 255, not physical xGMI links
+`fb_sharing` | 1 if P2P framebuffer access is available; 0 if unavailable or the query failed
+
+`amdsmi.AmdSmiLinkStatus` members:
+
+Member | Value
+---|---
+`AMDSMI_LINK_STATUS_ENABLED` | 0
+`AMDSMI_LINK_STATUS_DISABLED` | 1
+`AMDSMI_LINK_STATUS_INACTIVE` | 2
+`AMDSMI_LINK_STATUS_ERROR` | 3
+
+Baremetal notes:
+
+- Self pair: `INTERNAL`, `ENABLED`, zero weight and hops, `fb_sharing=1`.
+- Peer types: PCIe or xGMI. MI4XX IFoE reporting is not implemented.
+- Current successful calls always report `AMDSMI_LINK_STATUS_ENABLED` (0).
+- `UNKNOWN` to `DISABLED` (1) is defensive, not a current success case.
+- `INACTIVE` (2) and `ERROR` (3) are not produced.
+- Status is not link health or P2P access.
+- The topology CLI uses `amdsmi_is_P2P_accessible`; it can report `DISABLED` when this API reports `ENABLED`.
+- Queries are sequential, so topology changes can affect field consistency.
+
+Exceptions that can be thrown by `amdsmi_get_link_topology` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_INIT` - Library not initialized
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    elif len(devices) == 1:
+        print("Only 1 GPU on machine")
+    else:
+        processor_handle_src = devices[0]
+        processor_handle_dst = devices[1]
+        topology = amdsmi.amdsmi_get_link_topology(processor_handle_src, processor_handle_dst)
+        print(topology['weight'])
+        print(topology['num_hops'])
+        print(topology['fb_sharing'])
+        print(amdsmi.AmdSmiLinkStatus(topology['link_status']).name)
+        if topology['link_type'] == amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_XGMI:
+            print('xgmi')
+        if topology['link_type'] == amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_PCIE:
+            print('pcie')
 except amdsmi.AmdSmiException as e:
     print(e)
 finally:
@@ -5868,7 +6485,7 @@ Refer to [amd_smi_partition_example.py](https://github.com/ROCm/rocm-systems/blo
 
 ### amdsmi_set_gpu_memory_partition_mode
 
-Description: Set the memory partition mode for the given GPU using the newer partition mode API. All GPU processes must be idle before calling this function.
+Description: Set the memory partition mode for the given GPU using the newer partition mode API. All GPU processes must be idle before calling this function. The change takes effect at the next driver reload. Requesting the current mode cancels a pending change; older amdgpu drivers ignore that request because of a driver bug.
 
 Input parameters:
 
@@ -6018,6 +6635,242 @@ finally:
     amdsmi.amdsmi_shut_down()
 ```
 
+### amdsmi_get_ampp_profiles
+
+**Note:** This is a kernel UAPI feature (sysfs `app_modes/`), not libdrm. Unrelated
+to the legacy `amdsmi_get_gpu_power_profile_presets` / `amdsmi_set_gpu_power_profile`
+preset-mask API.
+
+Description: Get the list of AMPP (amdsmi power profile) recipes published by the
+driver under `app_modes/`. Profiles, fields, and units are all dynamically
+enumerated at runtime -- nothing is hardcoded, since the driver does not
+guarantee a fixed field set, profile count, or naming across SoC generations.
+
+Input parameters:
+
+* `processor_handle` the device handle
+
+Output: Tuple of `(version, profiles)`:
+
+* `version` `str` parsed from `app_modes/profile_abi` (e.g. `"1.0"`), a
+  single tree-wide value -- not a per-profile field.
+* `profiles` List of dicts, one per published `profile_N`, each with fields:
+
+Field | Description
+---|---
+`name` | Driver-provided name if it is 1-255 bytes of `[A-Za-z0-9_-]`, does not parse as a `profile_N` directory name, and no other profile reports it. Otherwise the `profile_N` directory name (e.g. `"profile_2"`). Name lookups are case-sensitive
+`index` | Slot index, as parsed from the `profile_N` dirname
+`is_active` | `True` if this is `app_modes/active_profile`
+`is_writable` | `True` if bit `index` is set in `config/writable_profile_mask`
+`is_configured` | `False` for an empty, unconfigured custom slot
+
+Exceptions that can be thrown by `amdsmi_get_ampp_profiles` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/` (AMPP not
+  implemented on this ASIC)
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
+  malformed (missing `0x` prefix or unparsable)
+- `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `profiles` buffer
+  is smaller than the number of published profiles
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device in devices:
+            version, profiles = amdsmi.amdsmi_get_ampp_profiles(device)
+            for profile in profiles:
+                print(f"{profile['name']}: active={profile['is_active']} "
+                      f"writable={profile['is_writable']}")
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_ampp_fields
+
+**Note:** This is a kernel UAPI feature (sysfs `app_modes/`), not libdrm.
+
+Description: Get the fields of a single AMPP power profile. Field name and
+unit are opaque strings taken verbatim from sysfs; never mapped to an
+AMDSMI-defined enum.
+
+Input parameters:
+
+* `processor_handle` the device handle
+* `profile_name` name of the profile to query -- either its `name` field or
+  its `profile_N` directory name (e.g. `"profile_2"`), as returned by
+  `amdsmi_get_ampp_profiles`
+
+Output: List of dicts, one per published field:
+
+Field | Description
+---|---
+`name` | Opaque field name (e.g. `"PPT0_Limit"`)
+`unit` | Opaque unit string (e.g. `"W"`, `"MHz"`, `"bool"`)
+`value` | Parsed value
+`limit_min` | Guidance-only lower bound from `limits/min/<field>`
+`limit_max` | Guidance-only upper bound from `limits/max/<field>`
+`has_limits` | `True` if `limit_min`/`limit_max` were found in `limits/`
+
+Exceptions that can be thrown by `amdsmi_get_ampp_fields` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`
+- `AMDSMI_STATUS_NO_DATA` - `profile_name` is a writable but unconfigured
+  custom slot
+- `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
+  profile's name or `profile_N` directory name
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
+  malformed (missing `0x` prefix or unparsable)
+- `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `fields` buffer is
+  smaller than the number of published fields for this profile
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device in devices:
+            version, profiles = amdsmi.amdsmi_get_ampp_profiles(device)
+            if profiles and profiles[0]["is_configured"]:
+                fields = amdsmi.amdsmi_get_ampp_fields(device, profiles[0]["name"])
+                for field in fields:
+                    print(f"{field['name']}: {field['value']} {field['unit']}")
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_activate_ampp_profile
+
+**Note:** This is a kernel UAPI feature (sysfs `app_modes/`), not libdrm.
+Requires root/`CAP_SYS_ADMIN`.
+
+Description: Activate an AMPP profile.
+
+Input parameters:
+
+* `processor_handle` the device handle
+* `profile_name` name of the profile to activate -- either its `name` field
+  or its `profile_N` directory name (e.g. `"profile_2"`), as returned by
+  `amdsmi_get_ampp_profiles`
+
+Output: `None`
+
+Exceptions that can be thrown by `amdsmi_activate_ampp_profile` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`
+- `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
+- `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
+  profile's name or `profile_N` directory name
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device in devices:
+            amdsmi.amdsmi_activate_ampp_profile(device, "profile_2")
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_configure_ampp_profile
+
+**Note:** This is a kernel UAPI feature (sysfs `app_modes/`), not libdrm.
+Requires root/`CAP_SYS_ADMIN`.
+
+Description: Configure a custom AMPP profile slot.
+
+Input parameters:
+
+* `processor_handle` the device handle
+* `profile_name` name of the profile to configure -- either its `name` field
+  or its `profile_N` directory name (e.g. `"profile_5"`), as returned by
+  `amdsmi_get_ampp_profiles`
+* `fields` list of dicts with `name` and `value` to stage (partial staging
+  is allowed), but at least one field is required -- the driver's
+  `config/commit` rejects with `-EINVAL` if `config/profile` was never set
+  or no field was ever staged for this attempt, so AMDSMI defensively
+  requires a non-empty `fields` list before issuing any sysfs writes at all.
+
+Output: `None`
+
+Exceptions that can be thrown by `amdsmi_configure_ampp_profile` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`, or the
+  profile is not listed in `config/writable_profile_mask`
+- `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
+- `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
+  profile's name or `profile_N` directory name, `fields` contains a field
+  name not recognized for this profile, or `fields` is `None`/empty
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
+  malformed (missing `0x` prefix or unparsable)
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device in devices:
+            # Stage and commit a field on a writable custom slot
+            amdsmi.amdsmi_configure_ampp_profile(
+                device,
+                "profile_5",
+                fields=[{"name": "PPT0_Limit", "value": 300}],
+            )
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
 ### GTT (TTM `pages_limit`) APIs
 
 **Supported ASICs and prerequisites:**
@@ -6131,6 +6984,116 @@ import amdsmi
 try:
     amdsmi.amdsmi_init()
     amdsmi.amdsmi_reset_ttm_pages_limit()
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_get_power_stabilization_info
+
+**Supported ASICs and prerequisites:**
+
+- Bare-metal Linux only. Not available on multi-VF devices; both cases
+  return `AMDSMI_STATUS_NOT_SUPPORTED`.
+
+Description: Get Power Stabilization (HAWK dummy-compute insertion plus Ramp Management) info for a GPU. Reads `host_control_enabled`, `enabled`, and all configuration parameters directly from sysfs. A read returns the current effective value of each parameter, which can differ from the last value written, regardless of `host_control_enabled` or `enabled` state. When NPM (Node-level Power Management) coordination is active on a node, every field becomes node-wide rather than per-GPU; a read reflects the current effective node-wide value regardless of which GPU handle on that node is used.
+
+Input parameters:
+
+* `processor_handle` the device handle
+
+Output: Dictionary with fields:
+
+Field | Description
+---|---
+`host_control_enabled` | Read-only: `True` if the host has control of Power Stabilization
+`enabled` | Power Stabilization enabled
+`power_floor` | Power Floor, % of power limit (0-100)
+`delay` | Insertion delay, milliseconds
+`insertion_priority` | HAWK insertion priority (`AmdSmiHawkInsertionPriority`)
+`ramp_enabled` | Ramp Management enabled
+`ramp_max_ramp_up_rate` | Max ramp-up rate, tenths of %PL/sec (1000 disables ramp-up management)
+`ramp_max_ramp_down_rate` | Max ramp-down rate, tenths of %PL/sec (1000 disables ramp-down management)
+`ramp_min_time_at_power_floor` | Minimum time at Power Floor, seconds
+`ramp_stop_delay` | Ramp stop delay, seconds
+
+Exceptions that can be thrown by `amdsmi_get_power_stabilization_info` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Power Stabilization is not implemented on this device, or the device is multi-VF
+- `AMDSMI_STATUS_INVAL` - Invalid parameters
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device in devices:
+            info = amdsmi.amdsmi_get_power_stabilization_info(device)
+            print(f"Enabled: {info['enabled']}")
+            print(f"Power floor: {info['power_floor']}")
+            print(f"Insertion priority: {info['insertion_priority'].name}")
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
+### amdsmi_set_power_stabilization_param
+
+
+**Supported ASICs and prerequisites:**
+
+- Bare-metal Linux only. Not available on multi-VF devices; both cases
+  return `AMDSMI_STATUS_NOT_SUPPORTED`.
+- Writing requires root (or equivalent sysfs write permission).
+
+Description: Set a single Power Stabilization parameter. Applies exactly one parameter per call; a batch of calls is not rolled back if a later call fails. When NPM (Node-level Power Management) coordination is active on a node, every `param_id` becomes node-wide rather than per-GPU; amdsmi does not detect NPM state or reroute the write on the caller's behalf, so the caller is responsible for selecting the node's primary GPU handle (OAM ID 0) before calling this function. Any parameter dependency (for example, ramp-down configuration requiring Power Stabilization to already be enabled) is enforced by the driver via the sysfs write itself; this function performs no client-side dependency or range validation.
+
+Input parameters:
+
+* `processor_handle` the device handle
+* `param_id` parameter to set (`AmdSmiPowerStabilizationParamId`)
+* `value` new value, written as a signed 64-bit integer: every `param_id`, including `RAMP_MAX_RAMP_UP_RATE` and `RAMP_MAX_RAMP_DOWN_RATE` despite being a tenths-of-%PL/sec rate, accepts an `int` only (`bool` is rejected since it is an `int` subclass; this parameter's sysfs node cannot accept floating-point values)
+
+Output: None
+
+Exceptions that can be thrown by `amdsmi_set_power_stabilization_param` function:
+
+* `AmdSmiLibraryException`
+* `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_NOT_SUPPORTED` - Power Stabilization is not implemented on this device, the device is multi-VF, or the driver rejects the write due to an unmet dependency
+- `AMDSMI_STATUS_NO_PERM` - amd-smi lacks permission to write sysfs
+- `AMDSMI_STATUS_INVAL` - `param_id` is invalid, or the driver rejects the value
+- `AMDSMI_STATUS_FILE_ERROR` - The sysfs write could not complete
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        for device in devices:
+            amdsmi.amdsmi_set_power_stabilization_param(
+                device, amdsmi.AmdSmiPowerStabilizationParamId.POWER_FLOOR, 60
+            )
 except amdsmi.AmdSmiException as e:
     print(e)
 finally:

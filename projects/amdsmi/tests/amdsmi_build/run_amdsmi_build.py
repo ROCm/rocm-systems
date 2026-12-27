@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """
 run_amdsmi_build.py - Local runner for the AMDSMI build and install workflow.
 
@@ -11,7 +14,7 @@ results are written to --test-results-dir with well-known filenames for CI uploa
 
 Prerequisites
 =============
-* Python 3.8+
+* Python 3.7+
 * CMake >= 3.16
 * A C/C++ toolchain (gcc/g++ or clang)
 * Root / sudo privileges (package install touches /opt/rocm)
@@ -35,12 +38,11 @@ Ubuntu 20.04 / 22.04 / 24.04 (Debian-based, apt)
         --package-manager apt \
         --os-label Ubuntu22
 
-Debian 10
+Debian 12 / 13 (apt)
 ------------------------------------
     sudo python3 run_amdsmi_build.py \
         --package-manager apt \
-        --debian10-sources \
-        --os-label Debian10
+        --os-label Debian13
 
 RHEL 8 / 9 (dnf)
 -----------------
@@ -80,6 +82,17 @@ individual stages.  For example, to re-run only the tests against an existing
 build directory:
 
     sudo python3 run_amdsmi_build.py --skip-build
+
+Verification
+============
+--verify-mode picks how the install is verified. The checks that need no driver always run:
+the library's dependencies, `amd-smi --help` and the module import. "full" adds `amd-smi
+version` and amdsmi_init(), which need the amdgpu driver; "no-gpu" stops before them; "auto"
+(default) is full when an AMD GPU is on the PCI bus and not bound to another driver (such as
+vfio-pci), otherwise no-gpu. Without the driver,
+`amd-smi --help` exits with code 206 ("Drivers not loaded"), which no-gpu accepts; the CLI uses
+the same code when the library fails to initialize, so 206 does not tell the two apart. CI passes
+"full" so a runner that loses its GPU fails instead of passing as no-gpu.
 
 Output
 ======
@@ -189,10 +202,11 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List, NoReturn, Optional, Pattern, Tuple
 
 DEFAULT_LOG_DIR = Path("logs") / "amdsmi"
 
@@ -208,6 +222,10 @@ class CommandError(RuntimeError):
 
 def _timestamp() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+
+# Exit code reported when a command could not be started at all (the shell uses 127 for this).
+COMMAND_NOT_STARTED_EXIT = 127
 
 
 def run_command(
@@ -244,15 +262,24 @@ def run_command(
         try:
             for fh in handles:
                 fh.write(f"{prefix}\n")
-            proc = subprocess.Popen(
-                cmd_list,
-                cwd=str(cwd) if cwd else None,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
+            try:
+                proc = subprocess.Popen(
+                    cmd_list,
+                    cwd=str(cwd) if cwd else None,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+            except OSError as exc:
+                # The command could not be started (for example, not installed): the shell's
+                # exit code for that, so it reads like any failed command.
+                message = f"could not run {cmd_list[0]}: {exc}\n"
+                sys.stdout.write(message)
+                for fh in handles:
+                    fh.write(message)
+                raise CommandError(name, cmd_list, COMMAND_NOT_STARTED_EXIT, log_path) from exc
             # proc.stdout is guaranteed non-None because stdout=PIPE above.
             for line in proc.stdout:
                 sys.stdout.write(line)
@@ -346,8 +373,7 @@ def detect_os_profile(os_release: Optional[Path] = None) -> dict:
     """Parse /etc/os-release and return a dict of derived runner settings.
 
     Returned keys:
-      os_label, package_manager, package_format,
-      debian10_sources, qa_rpaths,
+      os_label, package_manager, package_format, qa_rpaths,
       skip_setuptools_upgrade, install_more_itertools
     Returns an empty dict if /etc/os-release is missing/unrecognized.
 
@@ -369,7 +395,6 @@ def detect_os_profile(os_release: Optional[Path] = None) -> dict:
     major = version_id.split(".", 1)[0] if version_id else ""
 
     profile = {
-        "debian10_sources": False,
         "qa_rpaths": False,
         "skip_setuptools_upgrade": False,
         "install_more_itertools": False,
@@ -384,8 +409,6 @@ def detect_os_profile(os_release: Optional[Path] = None) -> dict:
         profile["package_manager"] = "apt"
         profile["package_format"] = "deb"
         profile["os_label"] = f"Debian{major}" if major else "Debian"
-        if major == "10":
-            profile["debian10_sources"] = True
     # RHEL family -----------------------------------------------------------
     elif os_id in ("rhel", "redhat", "redhatenterpriseserver"):
         profile["package_manager"] = "dnf"
@@ -431,21 +454,37 @@ def package_glob(package_format: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def build_prereqs_present() -> bool:
+    """True if every tool the build needs is already on the image.
+
+    cmake/make/gcc alone are not enough: a missing pkg-config, git, libdrm
+    header or rpmbuild only surfaces much later, at cmake configure, at
+    FetchContent's clone, or inside `make package`.
+    """
+    if not all(shutil.which(t) for t in ("cmake", "make", "pkg-config", "git", "rpmbuild")):
+        return False
+    if not (shutil.which("gcc") or shutil.which("cc")):
+        return False
+    return (
+        subprocess.call(
+            ["pkg-config", "--exists", "libdrm"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        == 0
+    )
+
+
 def install_build_prereqs(cfg: "RunnerConfig") -> None:
-    """Ensure cmake + a basic build toolchain are installed.
+    """Install the build toolchain when the image does not already carry it.
 
     Several ROCm base images (notably rhel-9.x-bld, rhel-10.x-bld) do not
-    ship cmake on PATH. This step installs cmake/gcc/g++/make on demand so
-    the cmake-configure step doesn't die with FileNotFoundError.
+    ship cmake on PATH, and the official Debian images ship none of it.
     """
-    if (
-        shutil.which("cmake")
-        and shutil.which("make")
-        and (shutil.which("gcc") or shutil.which("cc"))
-    ):
+    if build_prereqs_present():
         return
 
-    print("Installing build prerequisites (cmake/gcc/make)...")
+    print("Installing build prerequisites...")
     if cfg.package_manager == "apt":
         run_command(
             ["apt-get", "update"],
@@ -462,6 +501,16 @@ def install_build_prereqs(cfg: "RunnerConfig") -> None:
                 "cmake",
                 "build-essential",
                 "git",
+                "pkg-config",
+                # libdrm: pkg_check_modules in CMakeLists.txt. rpm: cpack runs
+                # its RPM generator even on a deb distro. ca-certificates:
+                # FetchContent clones esmi_ib_library over https. libgtest-dev:
+                # without it the tests link a FetchContent-built libgtest.so
+                # that the tests package does not ship.
+                "libdrm-dev",
+                "rpm",
+                "ca-certificates",
+                "libgtest-dev",
             ],
             name="apt-install-prereqs",
             retries=cfg.retries,
@@ -590,12 +639,74 @@ def install_more_itertools(log_dir: Path, retries: int) -> None:
     )
 
 
-def upgrade_setuptools(log_dir: Path, retries: int) -> None:
+def is_externally_managed() -> bool:
+    """True if the system Python is PEP 668 externally-managed.
+
+    Debian 12+ and Ubuntu 24.04+ ship an EXTERNALLY-MANAGED marker; pip then
+    refuses to install into the system interpreter, so setuptools/wheel and
+    cmake have to come from distro packages instead of pip.
+    """
+    return (Path(sysconfig.get_path("stdlib")) / "EXTERNALLY-MANAGED").exists()
+
+
+def setuptools_major() -> int:
+    """Major version of the setuptools python3 imports, or 0 if it has none."""
+    result = subprocess.run(
+        ["python3", "-c", "import setuptools; print(setuptools.__version__)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        return int(result.stdout.split(".")[0])
+    except ValueError:
+        return 0
+
+
+def upgrade_setuptools(cfg: "RunnerConfig") -> None:
+    # On PEP 668 systems the pip upgrade is refused outright, and the distro
+    # may preinstall neither pip nor setuptools (Debian 12/13), which the
+    # wheel build needs for `pip wheel` and setuptools.build_meta. Use apt.
+    if is_externally_managed() and cfg.package_manager == "apt":
+        print("System Python is externally managed; installing setuptools/wheel via apt")
+        if cfg.refresh_apt:
+            run_command(
+                ["apt-get", "update"],
+                name="apt-update-setuptools",
+                retries=cfg.retries,
+                log_dir=cfg.log_dir,
+            )
+        run_command(
+            [
+                "apt-get",
+                "install",
+                "-y",
+                "--no-install-recommends",
+                "python3-pip",
+                "python3-setuptools",
+                "python3-wheel",
+            ],
+            name="apt-install-setuptools",
+            retries=cfg.retries,
+            log_dir=cfg.log_dir,
+        )
+        return
+
+    if cfg.package_manager == "zypper":
+        # SLES images can ship a python3 newer than libexpat1, which breaks
+        # pyexpat (undefined XML_GetCurrentByteIndex64) and with it every pip call.
+        run_command(
+            ["zypper", "--non-interactive", "update", "libexpat1"],
+            name="zypper-update-libexpat",
+            retries=cfg.retries,
+            log_dir=cfg.log_dir,
+        )
+
     run_command(
         ["python3", "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"],
         name="pip-upgrade",
-        retries=retries,
-        log_dir=log_dir,
+        retries=cfg.retries,
+        log_dir=cfg.log_dir,
     )
 
 
@@ -607,6 +718,10 @@ def repair_cmake(log_dir: Path) -> None:
     'cmake'``).  This function detects the breakage and force-reinstalls
     the cmake package so the wrapper works again.
     """
+    if is_externally_managed():
+        # pip cannot install into this interpreter; install_build_prereqs
+        # provides cmake from the distro packages instead.
+        return
     try:
         subprocess.run(
             ["cmake", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
@@ -619,47 +734,6 @@ def repair_cmake(log_dir: Path) -> None:
             retries=1,
             log_dir=log_dir,
         )
-
-
-def update_debian10_sources(log_dir: Path, retries: int) -> None:
-    # buster-backports provides newer linux-libc-dev (kernel >= 5.10) which
-    # supplies <linux/time_types.h> that ualoe_lib requires. Without it the
-    # build dies on Debian 10's 4.19-based headers.
-    content = (
-        "deb http://archive.debian.org/debian buster main\n"
-        "deb http://archive.debian.org/debian-security buster/updates main\n"
-        "deb http://archive.debian.org/debian buster-backports main\n"
-    )
-    sources_list = Path("/etc/apt/sources.list")
-    print("Updating sources.list for Debian10 (archived repos + backports)")
-    sources_list.write_text(content, encoding="utf-8")
-    Path("/etc/apt/apt.conf.d/99-disable-check-valid-until").write_text(
-        'Acquire::Check-Valid-Until "false";\n', encoding="utf-8"
-    )
-    run_command(["apt", "update"], name="apt-update", retries=retries, log_dir=log_dir)
-
-
-def install_debian10_kernel_headers(log_dir: Path, retries: int) -> None:
-    """Pull linux-libc-dev from buster-backports for newer UAPI headers.
-
-    Required so that ualoe_lib (which unconditionally includes
-    <linux/time_types.h>, added to UAPI in kernel 5.1) builds on Debian 10.
-    """
-    print("Installing linux-libc-dev from buster-backports for newer UAPI headers")
-    run_command(
-        [
-            "apt-get",
-            "install",
-            "-y",
-            "--no-install-recommends",
-            "-t",
-            "buster-backports",
-            "linux-libc-dev",
-        ],
-        name="apt-install-linux-libc-dev-backports",
-        retries=retries,
-        log_dir=log_dir,
-    )
 
 
 def _mark_safe_git_dir(path: Path) -> None:
@@ -730,25 +804,23 @@ def build_amdsmi(cfg: "RunnerConfig") -> None:
         if subdir.exists():
             shutil.rmtree(subdir)
 
-    wheel_cmd = [
-        "python3",
-        "-m",
-        "pip",
-        "wheel",
-        "--no-deps",
-        "--no-build-isolation",
-        "-w",
-        ".",
-        ".",
-    ]
-    run_command(
-        wheel_cmd,
-        name="python-wheel",
-        cwd=wheel_dir,
-        retries=cfg.retries,
-        env=env,
-        log_dir=cfg.log_dir,
-    )
+    # pyproject.toml needs setuptools >= 77 (none runs on Python 3.8). Build in
+    # isolation only when python3's copy is older: isolation breaks on images
+    # whose site-packages hold legacy namespace .pth files (RHEL 10).
+    if sys.version_info < (3, 9):
+        print("Skipping the Python wheel: building it needs Python 3.9 or later")
+    else:
+        wheel_cmd = ["python3", "-m", "pip", "wheel", "--no-deps", "-w", ".", "."]
+        if setuptools_major() >= 77:
+            wheel_cmd.insert(5, "--no-build-isolation")
+        run_command(
+            wheel_cmd,
+            name="python-wheel",
+            cwd=wheel_dir,
+            retries=cfg.retries,
+            env=env,
+            log_dir=cfg.log_dir,
+        )
 
     run_command(
         ["make", "package"],
@@ -775,7 +847,168 @@ def locate_package(build_dir: Path, package_format: str) -> Path:
     return max(matches, key=lambda p: p.stat().st_mtime)
 
 
-def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
+AMD_VENDOR_ID = 0x1002
+# sysfs "class" is the 24-bit code 0xBBSSPP (base class, subclass, interface).
+PCI_BASE_CLASS_SHIFT = 16
+# PCI base classes of a GPU: display controller and processing accelerator. The same rule
+# the CLI uses to find GPU hardware (DRIVER_DEVICES in amdsmi_cli/amdsmi_helpers.py).
+GPU_PCI_BASE_CLASSES = (0x03, 0x12)
+
+
+def host_has_amd_gpu(pci_dir: Optional[Path] = None) -> bool:
+    """True when an AMD GPU is on the PCI bus and no other driver owns it.
+
+    A GPU bound to another driver, such as vfio-pci for a VM, is not usable here, so it does
+    not count. The driver does not have to be loaded: a host with a GPU and no driver is
+    exactly the case the full verification has to catch.
+    """
+    pci_dir = pci_dir or Path("/sys/bus/pci/devices")
+    try:
+        devices = sorted(pci_dir.iterdir())
+    except OSError:
+        return False
+    for dev in devices:
+        try:
+            vendor = int((dev / "vendor").read_text(encoding="ascii").strip(), 16)
+            class_code = int((dev / "class").read_text(encoding="ascii").strip(), 16)
+            base_class = class_code >> PCI_BASE_CLASS_SHIFT
+            driver = Path(os.readlink(dev / "driver")).name if (dev / "driver").is_symlink() else ""
+        except (OSError, ValueError):
+            continue
+        if vendor == AMD_VENDOR_ID and base_class in GPU_PCI_BASE_CLASSES:
+            if driver in ("", "amdgpu"):
+                return True
+    return False
+
+
+def resolve_verify_mode(mode: str) -> str:
+    """Turn --verify-mode into "full" or "no-gpu". "auto" looks for an AMD GPU."""
+    if mode != "auto":
+        return mode
+    return "full" if host_has_amd_gpu() else "no-gpu"
+
+
+def _fail_stage(
+    name: str, cmd: List[str], message: str, log_dir: Path, log_path: Optional[Path] = None
+) -> NoReturn:
+    """Raise a CommandError for a check that is not a command, with a log of why.
+
+    Pass the log of the command whose output failed the check, so the reason and that output
+    stay in one file even if the clock ticks between the two.
+    """
+    log_dir.mkdir(parents=True, exist_ok=True)
+    if log_path is None:
+        log_path = log_dir / f"{_timestamp()}-{name}.log"
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(message + "\n")
+    raise CommandError(name, cmd, 1, log_path)
+
+
+def verify_library_deps(cfg: "RunnerConfig", rocm_binary: Path) -> None:
+    """Fail if libamd_smi.so is missing or has a dependency the loader cannot find."""
+    # CMAKE_INSTALL_LIBDIR is lib on Debian and lib64 on RPM distros.
+    root = rocm_binary.parent.parent
+    lib_dirs = [root / "lib", root / "lib64"]
+    for lib_dir in lib_dirs:
+        libs = sorted(lib_dir.glob("libamd_smi.so*"))
+        if libs:
+            lib = lib_dir / "libamd_smi.so"
+            cmd = ["ldd", str(lib if lib.exists() else libs[0])]
+            break
+    else:
+        _fail_stage(
+            "verify-lib-deps",
+            ["ldd", str(root / "lib" / "libamd_smi.so")],
+            "no libamd_smi.so under " + " or ".join(str(d) for d in lib_dirs),
+            cfg.log_dir,
+        )
+    log_path = run_command(cmd, name="verify-lib-deps", retries=1, log_dir=cfg.log_dir)
+    missing = [ln.strip() for ln in read_log(log_path).splitlines() if "not found" in ln]
+    if missing:
+        _fail_stage(
+            "verify-lib-deps",
+            cmd,
+            "missing dependencies:\n" + "\n".join(missing),
+            cfg.log_dir,
+            log_path,
+        )
+
+
+# amd-smi exits with this code when no amdgpu driver is loaded: it initializes at import, before
+# --help is parsed, and prints "Drivers not loaded".
+DRIVERS_NOT_LOADED_EXIT = 206
+
+
+def verify_install(cfg: "RunnerConfig", rocm_binary: Path, mode: str) -> str:
+    """Verify the installed package in *mode* ('full' or 'no-gpu'). Returns the mode.
+
+    The checks that need no driver always run: the library's dependencies, `amd-smi --help` and
+    the module import. 'full' adds `amd-smi version` and amdsmi_init(), which need the driver.
+    """
+    # The module is installed into one interpreter's site-packages, so import it under THAT
+    # interpreter, not a bare /usr/bin/python3: this harness repoints /usr/bin/python3 via
+    # `alternatives` when it bootstraps a newer python on an old base image (e.g. el8's 3.6), so
+    # /usr/bin/python3 may be a different minor than the one the module landed under. Derive the
+    # interpreter from the installed CLI's shebang, as a real user's `amd-smi` resolves it, and
+    # fall back to /usr/bin/python3 (then plain python3) if the shebang can't be read.
+    verify_python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+    try:
+        cli_target = rocm_binary.resolve() if rocm_binary.exists() else None
+        if cli_target and cli_target.exists():
+            first_line = cli_target.read_text(errors="replace").splitlines()[:1]
+            if first_line and first_line[0].startswith("#!"):
+                tokens = first_line[0][2:].strip().split()
+                interp = tokens[0] if tokens else ""
+                # "#!/usr/bin/env python3" names the interpreter in the second
+                # token; the first is env itself.
+                if os.path.basename(interp) == "env" and len(tokens) > 1:
+                    interp = tokens[1]
+                resolved = interp if Path(interp).exists() else shutil.which(interp)
+                if resolved:
+                    verify_python = resolved
+    except (OSError, IndexError):
+        pass
+    print(f"Verifying import under interpreter: {verify_python}")
+    print(f"Verification mode: {mode} (requested: {cfg.verify_mode})")
+
+    verify_library_deps(cfg, rocm_binary)
+    import_only = "import amdsmi; print('amdsmi from:', amdsmi.__file__)"
+    verify_commands: List[Tuple[str, List[str]]] = [
+        ("verify-cli-help", [str(rocm_binary), "--help"]),
+        ("verify-import", [verify_python, "-c", import_only]),
+    ]
+    if mode == "full":
+        # A host with a GPU and no driver already fails at `amd-smi --help` above. These two
+        # catch a driver that loads but does not work.
+        import_smoke = (
+            "import amdsmi; "
+            "print('amdsmi from:', amdsmi.__file__); "
+            "amdsmi.amdsmi_init(); "
+            "amdsmi.amdsmi_shut_down(); "
+            "print('init/shutdown ok')"
+        )
+        verify_commands += [
+            ("verify-cli-version", [str(rocm_binary), "version"]),
+            ("verify-init", [verify_python, "-c", import_smoke]),
+        ]
+    for name, verify_cmd in verify_commands:
+        try:
+            run_command(verify_cmd, name=name, retries=1, log_dir=cfg.log_dir)
+        except CommandError as exc:
+            if (
+                name == "verify-cli-help"
+                and mode == "no-gpu"
+                and exc.code == DRIVERS_NOT_LOADED_EXIT
+            ):
+                print(f"amd-smi --help exited {exc.code}: no driver is loaded, as expected here")
+                continue
+            print(f"Verification command failed: {exc}")
+            raise
+    return mode
+
+
+def install_package(cfg: "RunnerConfig", package_path: Path) -> str:
+    """Install the package and verify it. Returns the verification mode that ran."""
     print(f"Installing package {package_path}")
     if cfg.package_manager == "apt":
         if cfg.refresh_apt:
@@ -798,6 +1031,7 @@ def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
             [
                 "dnf",
                 "install",
+                "python3-pip",
                 "python3-setuptools",
                 "python3-wheel",
                 "-y",
@@ -848,49 +1082,7 @@ def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
         symlink_path.symlink_to(rocm_binary)
         print(f"Linked {symlink_path} -> {rocm_binary}")
 
-    # Verify installation: CLI version + Python import/init/shutdown under the
-    # interpreter the module was actually installed for. The system package
-    # installs amdsmi/ into a specific interpreter's site-packages, so verify
-    # against THAT interpreter, not a bare /usr/bin/python3: this harness itself
-    # repoints /usr/bin/python3 via `alternatives` when it has to bootstrap a
-    # newer python on an old base image (e.g. el8's 3.6), so /usr/bin/python3 at
-    # verify time may be a different minor than the one the module landed under.
-    # Derive the interpreter from the installed CLI's shebang so the check
-    # mirrors what a real user's `amd-smi` invocation resolves to. Fall back to
-    # /usr/bin/python3 (then plain python3) if the shebang can't be read.
-    verify_python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
-    try:
-        cli_target = rocm_binary.resolve() if rocm_binary.exists() else None
-        if cli_target and cli_target.exists():
-            first_line = cli_target.read_text(errors="replace").splitlines()[:1]
-            if first_line and first_line[0].startswith("#!"):
-                tokens = first_line[0][2:].strip().split()
-                interp = tokens[0] if tokens else ""
-                # "#!/usr/bin/env python3" names the interpreter in the second
-                # token; the first is env itself.
-                if os.path.basename(interp) == "env" and len(tokens) > 1:
-                    interp = tokens[1]
-                resolved = interp if Path(interp).exists() else shutil.which(interp)
-                if resolved:
-                    verify_python = resolved
-    except (OSError, IndexError):
-        pass
-    print(f"Verifying import under interpreter: {verify_python}")
-    system_python = verify_python
-    import_smoke = (
-        "import amdsmi; "
-        "print('amdsmi from:', amdsmi.__file__); "
-        "amdsmi.amdsmi_init(); "
-        "amdsmi.amdsmi_shut_down(); "
-        "print('init/shutdown ok')"
-    )
-    verify_commands = [[str(rocm_binary), "version"], [system_python, "-c", import_smoke]]
-    for idx, verify_cmd in enumerate(verify_commands, start=1):
-        try:
-            run_command(verify_cmd, name=f"verify-{idx}", retries=1, log_dir=cfg.log_dir)
-        except CommandError as exc:
-            print(f"Verification command failed: {exc}")
-            raise
+    return verify_install(cfg, rocm_binary, resolve_verify_mode(cfg.verify_mode))
 
 
 # ---------------------------------------------------------------------------
@@ -909,12 +1101,14 @@ def verify_wheel_site_packages(cfg: "RunnerConfig") -> None:
     wheel = wheels[0]
     print(f"Found wheel: {wheel}")
 
-    run_command(
-        ["python3", "-m", "pip", "install", "--force-reinstall", str(wheel)],
-        name="pip-install-wheel",
-        retries=1,
-        log_dir=cfg.log_dir,
-    )
+    install_cmd = ["python3", "-m", "pip", "install", "--force-reinstall", str(wheel)]
+    if is_externally_managed():
+        # This check is specifically about the wheel landing in site-packages,
+        # so a venv would defeat it and there is no distro package to use
+        # instead. The runner is a disposable container, so overriding PEP 668
+        # is safe here.
+        install_cmd.append("--break-system-packages")
+    run_command(install_cmd, name="pip-install-wheel", retries=1, log_dir=cfg.log_dir)
 
     run_command(
         ["python3", "-m", "pip", "show", "amdsmi"],
@@ -1082,12 +1276,12 @@ class RunnerConfig:
     jobs: int
     os_label: str
     refresh_apt: bool
-    debian10_sources: bool
     skip_setuptools_upgrade: bool
     install_more_itertools: bool
     qa_rpaths: bool
     skip_build: bool
     skip_install: bool
+    verify_mode: str
     upgrade_from: "Optional[Path]"
     python_interpreters: "Optional[str]"
 
@@ -1118,9 +1312,6 @@ def parse_args() -> RunnerConfig:
         "--no-apt-update", action="store_true", help="Do not run apt update before install"
     )
     parser.add_argument(
-        "--debian10-sources", action="store_true", help="Rewrite apt sources for Debian10 archive"
-    )
-    parser.add_argument(
         "--skip-setuptools-upgrade",
         action="store_true",
         help="Skip pip/setuptools/wheel upgrade (e.g. AzureLinux3)",
@@ -1138,6 +1329,15 @@ def parse_args() -> RunnerConfig:
     )
     parser.add_argument("--skip-install", action="store_true", help="Skip package installation")
     parser.add_argument(
+        "--verify-mode",
+        choices=["auto", "full", "no-gpu"],
+        default="auto",
+        help="How to verify the install. full: `amd-smi version` and amdsmi_init(), which "
+        "need the amdgpu driver. no-gpu: checks that need no driver (library dependencies, "
+        "CLI starts, module imports). auto (default): full when an AMD GPU is on the PCI bus and "
+        "not bound to another driver, otherwise no-gpu.",
+    )
+    parser.add_argument(
         "--upgrade-from",
         type=Path,
         default=None,
@@ -1147,7 +1347,7 @@ def parse_args() -> RunnerConfig:
         "--python-interpreters",
         default=None,
         help="Comma-separated interpreters for the Python-version loader tests "
-        "(default: discovered python3.6..3.14)",
+        "(default: discovered python3.6..3.15)",
     )
     parser.add_argument(
         "--no-autodetect",
@@ -1186,7 +1386,6 @@ def parse_args() -> RunnerConfig:
         jobs=max(1, args.jobs),
         os_label=os_label,
         refresh_apt=not args.no_apt_update,
-        debian10_sources=args.debian10_sources or profile.get("debian10_sources", False),
         skip_setuptools_upgrade=args.skip_setuptools_upgrade
         or profile.get("skip_setuptools_upgrade", False),
         install_more_itertools=args.install_more_itertools
@@ -1194,6 +1393,7 @@ def parse_args() -> RunnerConfig:
         qa_rpaths=args.qa_rpaths or profile.get("qa_rpaths", False),
         skip_build=args.skip_build,
         skip_install=args.skip_install,
+        verify_mode=args.verify_mode,
         upgrade_from=args.upgrade_from,
         python_interpreters=args.python_interpreters,
     )
@@ -1215,6 +1415,63 @@ def _fenced(text: str) -> str:
     return "```\n" + text + "\n```"
 
 
+SUMMARY_TAIL_LINES = 40
+SUMMARY_MAX_MATCHES = 60
+SUMMARY_MAX_LINE = 400
+SUMMARY_MAX_CHARS = 20000
+
+
+def _excerpt(
+    text: str, pattern: Optional[Pattern] = None, head: int = 0, before: int = 0, after: int = 0
+) -> str:
+    """Short, fenced view of a log, with context around the matching lines, nearest first.
+
+    A whole log can pass GitHub's 1024k step summary limit, which drops the summary.
+    """
+    lines = text.splitlines()
+
+    def clip(ln: str) -> str:
+        return ln if len(ln) <= SUMMARY_MAX_LINE else ln[:SUMMARY_MAX_LINE] + "..."
+
+    keep = set(range(min(head, len(lines))))
+    keep.update(range(max(0, len(lines) - SUMMARY_TAIL_LINES), len(lines)))
+    used = sum(len(clip(lines[i])) + 1 for i in keep)
+    if pattern is not None:
+        matches = [i for i, ln in enumerate(lines) if pattern.search(ln)][:SUMMARY_MAX_MATCHES]
+        for i in matches:
+            if i not in keep:
+                keep.add(i)
+                used += len(clip(lines[i])) + 1
+        # Nearest context of every match first, so a spent budget trims the far lines.
+        within_budget = True
+        for distance in range(1, max(before, after) + 1):
+            for i in matches:
+                for j, wanted in (
+                    (i - distance, distance <= before),
+                    (i + distance, distance <= after),
+                ):
+                    if not wanted or not 0 <= j < len(lines) or j in keep:
+                        continue
+                    cost = len(clip(lines[j])) + 1
+                    if used + cost > SUMMARY_MAX_CHARS:
+                        within_budget = False
+                        break
+                    keep.add(j)
+                    used += cost
+                if not within_budget:
+                    break
+            if not within_budget:
+                break
+    out: List[str] = []
+    last = -1
+    for i in sorted(keep):
+        if i > last + 1:
+            out.append(f"... ({i - last - 1} lines not shown)")
+        out.append(clip(lines[i]))
+        last = i
+    return _fenced("\n".join(out))
+
+
 def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[Path]) -> int:
     """Render a CI summary for *results_dir*.
 
@@ -1234,14 +1491,14 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
         if "FAILED" in content:
             stage = result_file.stem.replace("_result", "").replace("_", " ")
             failures.append(stage)
-            details.append(f"#### {stage}\n\n" + _fenced(content))
+            details.append(f"#### {stage}\n\n" + _excerpt(content, head=3))
             print(f"FAILED: {stage}")
 
-    # 2. amd-smi command test logs -- logged but non-fatal. The workflow
-    # appends "Error code: <rc>" (space + digit, same line) only on a real
-    # non-zero exit. The CLI's debug logging also prints an unsupported-feature
-    # status code, but wrapped onto the next line ("Error code:\n\t2 | ..."),
-    # so restrict the match to a same-line digit to skip that benign noise.
+    # 2. amd-smi command test logs. The workflow appends "Error code: <rc>"
+    # (space + digit, same line) only on a real non-zero exit. The CLI's debug
+    # logging also prints an unsupported-feature status code, but wrapped onto
+    # the next line ("Error code:\n\t2 | ..."), so restrict the match to a
+    # same-line digit to skip that benign noise.
     import re as _re
 
     err_code_re = _re.compile(r"Error code:[ \t]*\d")
@@ -1252,23 +1509,39 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             cmd_fails.append(log.stem.replace("amd-smi_", ""))
     if cmd_fails:
         joined = " ".join(cmd_fails)
-        details.append(f"#### Command Tests (non-fatal)\n\nFailed: `{joined}`")
+        failures.append(f"Command Tests ({len(cmd_fails)})")
+        details.append(f"#### Command Tests\n\nFailed: `{joined}`")
+
+    # The workflow appends "Exit code: <rc>" to a suite log when the suite exits
+    # non-zero, which also catches a crash that prints no test result. The marker
+    # is the last line, so a suite that prints such a line itself cannot hide it.
+    exit_code_re = _re.compile(r"^Exit code: (\d+)$", _re.MULTILINE)
+
+    def _exit_code(text: str) -> int:
+        codes = exit_code_re.findall(text)
+        return int(codes[-1]) if codes else 0
 
     # 3. AMDSMI gtest output
     gtest_log = results_dir / "amdsmi_tests.log"
     if gtest_log.exists():
         text = gtest_log.read_text(encoding="utf-8", errors="replace")
         gtest_fails = text.count("[  FAILED  ]")
-        if gtest_fails > 0:
-            failures.append(f"AMDSMI Tests ({gtest_fails})")
-            details.append(f"#### AMDSMI Tests \u2014 {gtest_fails} failure(s)\n\n" + _fenced(text))
+        rc = _exit_code(text)
+        if gtest_fails > 0 or rc:
+            count = gtest_fails if gtest_fails else f"exit {rc}"
+            title = f"{gtest_fails} failure(s)" if gtest_fails else f"exit {rc}"
+            failures.append(f"AMDSMI Tests ({count})")
+            details.append(
+                f"#### AMDSMI Tests \u2014 {title}\n\n"
+                + _excerpt(text, _re.compile(r"\[  FAILED  \]"), before=6)
+            )
 
     # 4. Python test outputs
     fail_re = _re.compile(r"^(FAIL|ERROR):", _re.MULTILINE)
     for test_file in (
         "integration_test_output.txt",
         "unit_test_output.txt",
-        "perf_test_output.txt",
+        "cli_test_output.txt",
         "abi_compat_output.txt",
     ):
         full = results_dir / test_file
@@ -1276,10 +1549,26 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             continue
         text = full.read_text(encoding="utf-8", errors="replace")
         py_fails = len(fail_re.findall(text))
-        if py_fails > 0:
+        rc = _exit_code(text)
+        if py_fails > 0 or rc:
             name = test_file.replace("_output.txt", "").replace("_", " ")
-            failures.append(f"{name} ({py_fails})")
-            details.append(f"#### {name} \u2014 {py_fails} failure(s)\n\n" + _fenced(text))
+            count = py_fails if py_fails else f"exit {rc}"
+            title = f"{py_fails} failure(s)" if py_fails else f"exit {rc}"
+            failures.append(f"{name} ({count})")
+            details.append(f"#### {name} \u2014 {title}\n\n" + _excerpt(text, fail_re, after=12))
+
+    # 4b. standalone NIC suites run next to amdsmitst. They print one indented "  FAIL: <check>"
+    # line per failed check and only totals at the end, so the failing line is excerpted; a crash
+    # that prints none is still covered by the tail.
+    nic_fail_re = _re.compile(r"^\s*FAIL:")
+    for suite_log in sorted(results_dir.glob("test_nic_*_suite.log")):
+        text = suite_log.read_text(encoding="utf-8", errors="replace")
+        rc = _exit_code(text)
+        if rc:
+            failures.append(f"{suite_log.stem} (exit {rc})")
+            details.append(
+                f"#### {suite_log.stem}: exit {rc}\n\n" + _excerpt(text, nic_fail_re, after=3)
+            )
 
     # 5. example test results (segfault detection)
     crash_re = _re.compile(r"segfault|SIGSEGV|abort", _re.IGNORECASE)
@@ -1288,18 +1577,12 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
         if not full.exists():
             continue
         text = full.read_text(encoding="utf-8", errors="replace")
-        if crash_re.search(text):
+        if crash_re.search(text) or _exit_code(text):
             name = ex_log.replace(".log", "")
             failures.append(f"Example {name}")
-            details.append(f"#### Example {name}\n\n" + _fenced(text))
+            details.append(f"#### Example {name}\n\n" + _excerpt(text, crash_re, before=3, after=3))
 
-    # Render. Hard failures (build/install/verify/gtest/python/examples) drive
-    # the exit status; command-test failures are surfaced only as a warning so
-    # transient amd-smi CLI flakes do not fail the whole job.
-    cmd_summary = ""
-    if cmd_fails:
-        cmd_summary = f"\n\n:warning: Command tests (non-fatal): `{' '.join(cmd_fails)}`\n"
-
+    # Render. Every failure above drives the exit status.
     if failures:
         header = [
             f"## :x: CI Failed \u2014 {os_label}",
@@ -1308,14 +1591,12 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             "",
         ]
         header += [f"- :red_circle: {f}" for f in failures]
-        body = "\n".join(header) + cmd_summary + "\n\n" + "\n\n".join(details) + "\n"
+        body = "\n".join(header) + "\n\n" + "\n\n".join(details) + "\n"
     else:
         body = (
             f"## :white_check_mark: CI Passed \u2014 {os_label}\n\n"
             "All stages and tests passed successfully.\n"
         )
-        if cmd_fails:
-            body += cmd_summary + "\n" + "\n\n".join(details) + "\n"
 
     if summary_file is not None:
         with summary_file.open("a", encoding="utf-8") as fh:
@@ -1330,9 +1611,6 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
     if failures:
         joined = ", ".join(failures)
         print(f"::error::{len(failures)} failure(s) for {os_label}: {joined}")
-    elif cmd_fails:
-        print(f"::warning::Command tests failed (non-fatal) for {os_label}: {' '.join(cmd_fails)}")
-        print(f"All hard stages PASSED for {os_label}")
     else:
         print(f"All stages and tests PASSED for {os_label}")
     return len(failures)
@@ -1367,34 +1645,27 @@ def main() -> None:
     print(f"Package manager: {cfg.package_manager} (format {cfg.package_format})")
     print(f"OS label: {cfg.os_label}")
 
-    # 1. Debian10 archived repos
-    if cfg.debian10_sources and cfg.package_manager != "apt":
-        print("Warning: --debian10-sources ignored because package manager is not apt")
-    if cfg.debian10_sources:
-        update_debian10_sources(cfg.log_dir, cfg.retries)
-        install_debian10_kernel_headers(cfg.log_dir, cfg.retries)
-
-    # 2. Install more_itertools if requested (e.g. AzureLinux3)
+    # 1. Install more_itertools if requested (e.g. AzureLinux3)
     if cfg.install_more_itertools:
         install_more_itertools(cfg.log_dir, cfg.retries)
 
-    # 3. Upgrade setuptools (skip on AzureLinux3)
+    # 2. Upgrade setuptools (skip on AzureLinux3)
     if not cfg.skip_setuptools_upgrade:
-        upgrade_setuptools(cfg.log_dir, cfg.retries)
+        upgrade_setuptools(cfg)
 
-    # 3b. Repair cmake if the pip wrapper broke during setuptools upgrade (SLES)
+    # 2b. Repair cmake if the pip wrapper broke during setuptools upgrade (SLES)
     repair_cmake(cfg.log_dir)
 
-    # 4. Clean stale ROCm Python artifacts from Docker image
+    # 3. Clean stale ROCm Python artifacts from Docker image
     clean_stale_artifacts(cfg.log_dir)
 
-    # 4b. Ensure cmake + toolchain exist (some base images ship without cmake)
+    # 3b. Ensure cmake + toolchain exist (some base images ship without cmake)
     install_build_prereqs(cfg)
 
-    # 4c. Install libnl-3 / libmnl headers required by amdsmi's CMake config.
+    # 3c. Install libnl-3 / libmnl headers required by amdsmi's CMake config.
     install_netlink_deps(cfg)
 
-    # 5. Build
+    # 4. Build
     if not cfg.skip_build:
         try:
             build_amdsmi(cfg)
@@ -1411,7 +1682,7 @@ def main() -> None:
     print(f"Build artifact: {artifact}")
     _write_result(cfg.test_results_dir, "build_result.txt", f"BUILD PASSED\nArtifact: {artifact}")
 
-    # 5b. Package ships the module on an import path (no install needed)
+    # 4b. Package ships the module on an import path (no install needed)
     try:
         verify_cpack_paths(cfg, artifact)
     except CommandError as exc:
@@ -1424,7 +1695,7 @@ def main() -> None:
         report_and_raise("CPACK PATH CHECK", exc)
     _write_result(cfg.test_results_dir, "cpack_path_result.txt", "CPACK PATH CHECK PASSED")
 
-    # 5c. Loader behaves identically across supported Python versions
+    # 4c. Loader behaves identically across supported Python versions
     try:
         verify_python_versions(cfg)
     except CommandError as exc:
@@ -1437,7 +1708,7 @@ def main() -> None:
         report_and_raise("PYTHON VERSIONS", exc)
     _write_result(cfg.test_results_dir, "python_versions_result.txt", "PYTHON VERSIONS PASSED")
 
-    # 5d. Upgrade/downgrade from a prior package (only when one is provided).
+    # 4d. Upgrade/downgrade from a prior package (only when one is provided).
     # Deliberately ahead of the install/wheel stages: `pip install` puts the
     # wheel under /usr/local, which precedes the deb/rpm site-packages path for
     # `import amdsmi`, so running this afterwards would verify the wheel on
@@ -1457,10 +1728,10 @@ def main() -> None:
             cfg.test_results_dir, "upgrade_downgrade_result.txt", "UPGRADE/DOWNGRADE PASSED"
         )
 
-    # 6. Install
+    # 5. Install
     if not cfg.skip_install:
         try:
-            install_package(cfg, artifact)
+            verify_mode = install_package(cfg, artifact)
         except CommandError as exc:
             _write_result(
                 cfg.test_results_dir,
@@ -1470,10 +1741,12 @@ def main() -> None:
             )
             report_and_raise("INSTALL", exc)
         _write_result(
-            cfg.test_results_dir, "install_result.txt", f"INSTALL PASSED\nPackage: {artifact}"
+            cfg.test_results_dir,
+            "install_result.txt",
+            f"INSTALL PASSED\nPackage: {artifact}\nVerification: {verify_mode}",
         )
 
-    # 7. Verify wheel in site-packages
+    # 6. Verify wheel in site-packages
     if not cfg.skip_install:
         try:
             verify_wheel_site_packages(cfg)
@@ -1487,7 +1760,7 @@ def main() -> None:
             report_and_raise("VERIFY WHEEL", exc)
         _write_result(cfg.test_results_dir, "verify_wheel_result.txt", "VERIFY WHEEL PASSED")
 
-    # 8. SONAME distinctness (system vs wheel library)
+    # 7. SONAME distinctness (system vs wheel library)
     if not cfg.skip_install:
         try:
             verify_soname_distinct(cfg)
@@ -1501,7 +1774,7 @@ def main() -> None:
             report_and_raise("SONAME CHECK", exc)
         _write_result(cfg.test_results_dir, "pkg_conflict_result.txt", "SONAME CHECK PASSED")
 
-    # 9. Dual-copy drift guard (system package installs the module twice)
+    # 8. Dual-copy drift guard (system package installs the module twice)
     if not cfg.skip_install:
         try:
             verify_dual_copy(cfg)

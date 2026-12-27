@@ -4,9 +4,9 @@
 
 .. _using-thread-trace:
 
-====================
+********************************
 Using thread trace
-====================
+********************************
 
 Thread trace is a shader execution tracing technique capable of profiling wavefronts at the instruction timing level.
 This is a low-level tracing and profiling feature that targets a single or a few kernel executions.
@@ -17,12 +17,56 @@ Thread trace features include:
 * Exact thread or wave execution path
 * Wave scheduling and stall timing analysis
 * Instruction and source level hotspots
-* Extremely fast and granular counter collection (AMD Instinct)
+* Extremely fast and granular counter collection (AMD Instinct™)
 
-Supported devices:
+For a comparison of ATT against dispatch PMC and PC sampling — granularity, output size, and when to use each — see :ref:`How ATT differs from counter-based services <glance-att-comparison>` in the SDK overview.
 
-* AMD Instinct: MI200 and MI300 series
-* AMD Radeon: gfx10, gfx11 and gfx12
+.. _thread-trace-supported-devices:
+
+Supported devices
+===================
+
+ATT support varies by GPU architecture. Full support includes both instruction trace and perfmon streaming; trace-only architectures don't support ``--att-perfcounters``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Architecture
+     - GPU family
+     - Support
+     - Notes
+   * - CDNA4
+     - AMD Instinct MI350 series
+     - Full
+     - gfx950
+   * - CDNA3
+     - AMD Instinct MI300 series
+     - Full
+     - gfx942
+   * - CDNA2
+     - AMD Instinct MI200 series
+     - Full
+     - gfx90a
+   * - RDNA2
+     - AMD Radeon™
+     - Trace-only
+     - gfx1030
+   * - RDNA3
+     - AMD Radeon (discrete)
+     - Trace-only
+     - gfx1100, gfx1101, gfx1102
+   * - RDNA3.5
+     - AMD Ryzen™ AI (APU)
+     - Trace-only
+     - gfx1150, gfx1151, gfx1152, gfx1153; strongest validation on gfx1151 and gfx1153
+   * - RDNA4
+     - AMD Radeon
+     - Trace-only
+     - gfx1200, gfx1201
+
+.. note::
+
+   MI100 (gfx908) is expected to work but hasn't been formally validated for ATT, so it isn't listed above.
 
 Thread trace profiling is performed in the following steps:
 
@@ -48,12 +92,13 @@ The following table lists the parameters relevant to thread tracing:
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
 | Parameter                   | Type    | Range   | Typical   | Description                                                  |
 +=============================+=========+=========+===========+==============================================================+
-| att-target-cu               | Integer | 0 - 15  | 1         | Defines the CU used to gather detail tokens (WGP on Navi)    |
+| att-target-cu               | Integer | 0 - 15  | 1         | Defines the CU (WGP) used to gather detail tokens. -1 = Auto |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
 | att-shader-engine-mask      | Bitmask | 1 - ~0u | 0x1       | Defines the Shader Engines (SE) to be traced. Max 2^32 - 1   |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
 | att-simd-select             | Integer | 0 - 0xF | gfx9: 0xF | Defines one or more SIMDs to be traced, out of four.         |
-|                             |         |         | Navi: 0x0 | Bitmask on GFX9 and SIMD_ID[0,3] on Navi.                    |
+|                             |         |         | gfx10+:   | Bitmask on gfx9 and SIMD_ID[0,3] on gfx10 and later.         |
+|                             |         |         | 0x0       |                                                              |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
 | kernel-iteration-range      | List    |         |           | Defines dispatch iteration of the kernel to be profiled      |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
@@ -61,8 +106,11 @@ The following table lists the parameters relevant to thread tracing:
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
 | kernel-exclude-regex        | String  | Any     |           | Doesn't profile kernel names matching the regex              |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
-| att-buffer-size             | Bytes   | 1MB-2GB | 96MB      | Specifies the trace buffer size. This is shared for all SEs. |
+| att-buffer-size             | Bytes   | >= 1MB  | 384MB     | Specifies the trace buffer size, split evenly among the SEs. |
 |                             |         |         |           | Increase this value if the buffer tends to get full.         |
++-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
+| att-resource-mode           | String  |         |code-object| Selects when thread trace resources are allocated per GPU.   |
+|                             |         |         |           | Values: default, hsa, code-object. See below for details.    |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
 | att-serialize-all           | Bool    |         | False     | If set to "True", turns on serialization for untraced kernels|
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
@@ -74,7 +122,7 @@ The following table lists the parameters relevant to thread tracing:
 |                             |         |         |           | "Data Lost" events and warnings.                             |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
 | att-perfcounters            | String  | SQ-only |           | Available only in gfx9. Specifies the list of SQ counters.   |
-|                             |         |         |           | To list all counters, use "rocprofv3 --list-avail``.         |
+|                             |         |         |           | To list all counters, use ``rocprofv3 --list-avail``.        |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
 | att-activity                | Integer | 1 - 16  | 5~10      | Available only in gfx9.                                      |
 |                             |         |         |           | Shorthand for att-perfcounter-ctrl and the att-perfcounters  |
@@ -86,15 +134,33 @@ The following table lists the parameters relevant to thread tracing:
 | att-gpu-index               | Integer |         |           | Comma-separated list of integers. If enabled, only the GPU   |
 |                             | (List)  |         |           | indexes in the list will be profiled by thread trace.        |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
-| att-consecutive-kernels     | Integer | >=0     |           | Starting at the targeted kernel, enables thread trace for the|
-|                             |         |         |           | next N kernel dispatches, sharing a single ATT file,         |
-|                             |         |         |           | stats.csv and UI dir. See --kernel-include-regex and         |
+| att-consecutive-kernels     | Integer | >=0     |           | Starting at the targeted kernel, enables thread trace until  |
+|                             |         |         |           | at least N kernel dispatches are captured, sharing a single  |
+|                             |         |         |           | ATT file, stats.csv and UI dir. More dispatches may also be  |
+|                             |         |         |           | in the trace. See --kernel-include-regex and                 |
 |                             |         |         |           | --kernel-iteration-range. If multiple targeted kernels       |
 |                             |         |         |           | overlap, the count for N next dispatches starts again from 0.|
 |                             |         |         |           | Recommended use with --att-gpu-index due to thread trace     |
 |                             |         |         |           | being enabled for all GPUs. Incompatible with                |
 |                             |         |         |           | --selected-regions.                                          |
 +-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
+| att-no-intercept            | Bool    |         | False     | Implies --att. Traces without intercepting kernel dispatches.|
+|                             |         |         |           | See "Thread tracing without dispatch interception" below.    |
++-----------------------------+---------+---------+-----------+--------------------------------------------------------------+
+
+Use ``--att-resource-mode`` to choose when thread trace queues, signals, and memory are allocated for each GPU. It applies to both dispatch tracing and device-wide tracing, including ``--att-no-intercept``. Supported values are:
+
+- ``default``: Lets the profiler select the mode; currently equivalent to ``code-object``.
+- ``hsa``: Allocates resources during HSA initialization for configured GPUs visible to ROCr.
+- ``code-object``: Defers allocation until a code object is registered for each configured GPU. GPUs that never load a code object do not allocate thread trace resources, even when ``ROCR_VISIBLE_DEVICES`` is unset. This is used when neither the option nor the environment variable is set.
+
+For example:
+
+.. code-block:: bash
+
+  rocprofv3 --att --att-resource-mode code-object -- <application_path>
+
+In JSON or YAML input, set ``att_resource_mode`` to the same string value. The equivalent environment variable is ``ROCPROF_ATT_PARAM_RESOURCE_MODE``; an explicit command-line or input-file value overrides it. For resource lifetime and deferred device-trace starts, see :ref:`thread-trace`.
 
 For AMD Instinct accelerators, enable perfmon streaming using:
 
@@ -107,6 +173,29 @@ For AMD Radeon, the ``simd-select`` parameter is a SIMD ID defaulting to 3. For 
 .. code-block:: bash
 
   rocprofv3 --att --att-simd-select 0x0 -- <application_path>
+
+
+Thread trace environment variables
+==================================
+
+The following environment variables control advanced thread trace behavior:
+
+.. list-table::
+  :header-rows: 1
+  :widths: 35 15 50
+
+  * - Variable
+    - Default
+    - Description
+  * - ``ROCPROFILER_SQTT_FORCE_HSA``
+    - ``false``
+    - Forces thread trace to use an HSA queue, HSA signals, and HSA-managed
+      memory instead of KFD resources.
+
+ROCprofiler-SDK prefers KFD resources for thread trace. If they are unavailable,
+including when a direct SDMA queue cannot be created, it falls back to the ROCr/HSA
+backend and emits a warning. Selecting the HSA backend explicitly does not emit the
+fallback warning.
 
 
 Using input file
@@ -147,8 +236,34 @@ All the profiled kernels are then compiled into a single ATT file.
 If a new targeted kernel is encountered after the ``rocprofv3`` tool has finished profiling a batch of kernels,
 the profiler will restart profiling when encountering this new targeted kernel and create another ATT file with multiple kernels.
 
+Thread tracing without dispatch interception
+============================================
+
+``--att-no-intercept`` drops all queue interception and kernel dispatch tracing, which can give a lower kernel launch overhead while the trace is active compared to other methods, at the cost of some PCIe bandwidth.
+Use it when you need to measure the gaps between waves of different dispatches, where kernel tracing and queue interception could interfere with the timing.
+Thread trace runs continuously on each selected GPU, and the dispatches of targeted kernels are extracted from the trace on the host.
+Kernel filtering options such as ``--kernel-include-regex`` and ``--kernel-iteration-range`` work as with ``--att``. Because the trace is device-wide, each capture can also contain other dispatches that ran concurrently.
+
+.. code-block:: bash
+
+  rocprofv3 --att-no-intercept --kernel-include-regex <kernel_name> -d <output_dir> -- <application_path>
+
+Requirements and limitations:
+
+* Requires a host CPU with AVX-512 support (AVX512F, AVX512BW, and AVX512VBMI).
+* Supported on gfx942, gfx950, and gfx12xx.
+* Requires KFD SDMA queues.
+* Traces a single shader engine per device.
+* ``--selected-regions`` doesn't control ``--att-no-intercept`` captures.
+* Uses six host buffers of ``att-buffer-size`` bytes per traced GPU. Lower ``--att-buffer-size`` to reduce host memory usage.
+
+If any of these limitations isn't acceptable, use ``--att --selected-regions`` instead.
+It doesn't trace kernel dispatches either, so it also has a small per-launch overhead while the trace is active. See :ref:`thread-trace-marker-controlled`.
+
+.. _thread-trace-marker-controlled:
+
 Marker-controlled thread tracing
-=============================
+================================
 
 Using ``--att`` with ``--selected-regions`` enables application-controlled thread trace collection with the help of ``roctxProfilerResume(0)`` and ``roctxProfilerPause(0)`` APIs.
 Instead of targeting specific kernels by name or dispatch index, the application explicitly starts and stops thread trace collection at runtime.
@@ -276,7 +391,7 @@ Here are some options to handle this:
 
 * Launch more waves.
 
-* Swap the ``target_cu``.
+* Swap the ``target_cu``, or set ``--att-target-cu -1`` to select one automatically.
 
 * Set the ``--att-shader-engine-mask`` to 0x11111111, or possibly to 0xFFFFFFFF
 

@@ -36,6 +36,7 @@
 #    include <hsa/hsa_ven_amd_pc_sampling.h>
 #endif
 
+#include <atomic>
 #include <memory>
 
 namespace rocprofiler
@@ -56,8 +57,9 @@ struct PCSAgentSession
     std::optional<hsa_agent_t> hsa_agent = std::nullopt;
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
     hsa_ven_amd_pcs_t hsa_pc_sampling = {};
+    // Set before the first ROCr start attempt and never cleared.
+    std::atomic<bool> sampling_ever_started{false};
 #endif
-    hsa::ClientID intercept_cb_id = -1;
     // ioctl relevant information
     uint32_t ioctl_pcs_id = 0;
     // PC sampling parser

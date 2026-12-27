@@ -14,14 +14,6 @@ serves as a valuable tool for leveraging the full potential of AMD hardware in
 your projects.
 
 ```{note}
-``hipcc`` and other compilers will not automatically link in the ``libamd_smi``
-dynamic library. To compile code that uses the AMD SMI library API, ensure the
-``libamd_smi.so`` can be located by setting the ``LD_LIBRARY_PATH`` environment
-variable to the directory containing ``librocm_smi64.so`` (usually
-``/opt/rocm/lib``) or by passing the ``-lamd_smi`` flag to the compiler.
-```
-
-```{note}
 The following environment variables can be set to control internal cache
 durations:
 
@@ -30,6 +22,12 @@ durations:
 | ``AMDSMI_GPU_METRICS_CACHE_MS`` | GPU metrics cache duration (ms) | 1 ms (set to 0 to disable) |
 | ``AMDSMI_ASIC_INFO_CACHE_MS`` | GPU ASIC info cache duration (ms) | 10000 ms (set to 0 to disable) |
 
+Board temperature reading can be controlled with:
+
+| Variable | Description | Default |
+|---|---|---|
+| ``RSMI_DISABLE_REVISIONED_BOARD_TEMPS`` | Set to ``1`` to stop reading GPU board/baseboard temperature tables that use the newer sensor layout; every sensor on such a table, and ``GPUBOARD_VDDIO_HBM_B`` and ``GPUBOARD_VDDIO_HBM_D`` on tables of the older layout, then reports as not supported. The newer layout renumbers sensor IDs, so falling back to the older map would mislabel readings; ``VDDIO_HBM_B`` and ``VDDIO_HBM_D`` are exposed only via the revisioned support. Any other value, including ``0`` or empty, leaves it enabled. | Unset (enabled) |
+
 These can be set in the shell before running your application:
 
     export AMDSMI_GPU_METRICS_CACHE_MS=200
@@ -37,6 +35,23 @@ These can be set in the shell before running your application:
 
 ```{seealso}
 Refer to the [C/C++ library API reference](../reference/amdsmi-cpp-api/index.md).
+```
+
+## Prerequisites
+
+Before getting started, make sure your environment satisfies the following
+prerequisites. See the [requirements](#install_reqs) section for more
+information.
+
+Ensure `amdgpu` drivers are installed properly for initialization. CPU APIs
+require the `amd_hsmp` kernel module. See {ref}`install_amdgpu_driver`.
+
+```{note}
+``hipcc`` and other compilers will not automatically link in the ``libamd_smi``
+dynamic library. To compile code that uses the AMD SMI library API, ensure the
+``libamd_smi.so`` can be located by setting the ``LD_LIBRARY_PATH`` environment
+variable to the directory containing ``librocm_smi64.so`` (usually
+``/opt/rocm/lib``) or by passing the ``-lamd_smi`` flag to the compiler.
 ```
 
 (device_socket_handle)=

@@ -31,6 +31,7 @@ THE SOFTWARE.
 
 #include "amd_smi/amdsmi.h"
 #include "rdc_lib/RdcMetricFetcher.h"
+#include "rdc_lib/impl/SmiUtils.h"
 #include "rdc_lib/rdc_common.h"
 
 namespace amd {
@@ -44,6 +45,14 @@ struct MetricValue {
   rdc_field_value value;
 };
 
+//!< Cached memory-activity accumulator sample. Used to derive current memory
+//!< bandwidth from the change in mem_activity_acc over firmware time, which
+//!< also reflects DMA/copy traffic that instantaneous UMC activity misses.
+struct MemActivitySample {
+  uint64_t mem_activity_acc;
+  uint64_t firmware_timestamp;
+};
+
 // This union represents any SMI handles require initialization and/or
 // shut down. There should only be one instance of this for each raw event
 // used. For example, if a field group includes a pseudo-event and the
@@ -53,11 +62,8 @@ struct FieldSMIData {
   union {
     amdsmi_event_handle_t evt_handle;
   };
-  union {
-    amdsmi_counter_value_t counter_val;
-  };
   ~FieldSMIData() {}
-  FieldSMIData() : evt_handle(0), counter_val{0, 0, 0} {}
+  FieldSMIData() : evt_handle(0) {}
 };
 
 //!< The data structure to store the async fetch task
@@ -80,6 +86,11 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
   rdc_status_t acquire_smi_handle(RdcFieldKey fk) override;
   rdc_status_t delete_smi_handle(RdcFieldKey fk) override;
 
+  //!< In a pass, the throttle health fields read a GPU's violation status, which takes AMD SMI
+  //!< about 100 ms, once.
+  void begin_pass() override;
+  void end_pass() override;
+
  private:
   std::shared_ptr<FieldSMIData> get_smi_data(RdcFieldKey key);
 
@@ -87,17 +98,18 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
   void get_ecc(uint32_t gpu_index, rdc_field_t field_id, rdc_field_value* value);
   void get_afid(uint32_t gpu_index, rdc_field_value* value);
   void get_ecc_total(uint32_t gpu_index, rdc_field_t field_id, rdc_field_value* value);
-  void get_ecc_deferred(uint32_t gpu_index, rdc_field_t field_id, rdc_field_value* value);
-  void get_ecc_deferred_total(uint32_t gpu_index, rdc_field_value* value);
 
   //!< return true if starting async_get
   bool async_get_pcie_throughput(uint32_t gpu_index, rdc_field_t field_id, rdc_field_value* value);
   void get_pcie_throughput(const RdcFieldKey& key);
 
+  // fetch_smi_field() before its status conversion: value->status is an amdsmi_status_t.
+  rdc_status_t read_smi_field_(uint32_t gpu_index, rdc_field_t field_id, rdc_field_value* value);
   rdc_status_t fetch_gpu_field_(uint32_t gpu_index, rdc_field_t field_id, rdc_field_value* value,
                                 amdsmi_processor_handle& processor_handle);
   rdc_status_t fetch_gpu_partition_field_(uint32_t gpu_index, rdc_field_t field_id,
                                           rdc_field_value* value);
+  bool is_partition_of_split_gpu_(uint32_t gpu_index);
 #ifdef ENABLE_ESMI_LIB
   rdc_status_t fetch_cpu_field_(uint32_t gpu_index, rdc_field_t field_id, rdc_field_value* value);
 #endif
@@ -106,12 +118,27 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
 
   //!< Async metric retrieve
   std::map<RdcFieldKey, MetricValue> async_metrics_;
+  // The event counters. A field's unwatch can destroy its counter while the fields are read
+  // (RdcWatchTableImpl reads them without its watch_mutex_), so a counter is read, created and
+  // destroyed under smi_data_mutex_.
   std::map<RdcFieldKey, std::shared_ptr<FieldSMIData>> smi_data_;
+  std::mutex smi_data_mutex_;
   std::queue<MetricTask> updated_tasks_;
   std::mutex task_mutex_;
   std::future<void> updater_;  // keep the future of updater
   std::condition_variable cv_;
   std::atomic<bool> task_started_;
+
+  //!< Previous memory-activity accumulator sample per GPU index, used to derive
+  //!< current memory bandwidth (guarded by mem_activity_mutex_).
+  std::map<uint32_t, MemActivitySample> mem_activity_cache_;
+  std::mutex mem_activity_mutex_;
+
+  //!< is_partition_of_split_gpu_()'s answers per GPU index, kept for the GPU table
+  //!< split_gpu_table_ (guarded by split_gpu_mutex_).
+  std::shared_ptr<const GpuHandleTable> split_gpu_table_;
+  std::map<uint32_t, bool> split_gpu_answers_;
+  std::mutex split_gpu_mutex_;
 };
 
 }  // namespace rdc

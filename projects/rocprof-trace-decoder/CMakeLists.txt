@@ -46,19 +46,42 @@ set(TTD_ALL_VERSIONS ON)
 
 option(BUILD_TESTS "Enable Building Tests for ROCProf Trace Decoder" OFF)
 option(BUILD_UNIT_TESTS "Enable Building Unit Tests for ROCProf Trace Decoder" ON)
+option(BUILD_BENCHMARKS "Build standalone native C API benchmarks" OFF)
 set(BUILD_PYTHON
     "AUTO"
     CACHE STRING "Install Python API: AUTO, ON, or OFF")
 
 set_property(CACHE BUILD_PYTHON PROPERTY STRINGS AUTO ON OFF)
-option(BUILD_MARKERS "Enable Building SQTT marker instrumentation plugin" OFF)
 option(DISABLE_COMGR "Disable dependency on amd_comgr disassembly" OFF)
 
-if(BUILD_MARKERS)
-    add_subdirectory(markers)
+add_subdirectory(source)
+
+if(BUILD_BENCHMARKS)
+    add_subdirectory(test/benchmarks)
 endif()
 
-add_subdirectory(source)
+# The samples, including the marker tools, are examples rather than supported
+# commands, so they go to share/ in their own component rather than bin/. Keep
+# the tree's layout: the marker samples import ../common.py, which imports
+# _code_object_paths from the source tree's python/ directory.
+set(TTD_SAMPLES_DIR ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/samples)
+install(
+    DIRECTORY ${CMAKE_SOURCE_DIR}/samples/
+    DESTINATION ${TTD_SAMPLES_DIR}
+    COMPONENT samples
+    USE_SOURCE_PERMISSIONS
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN "*.pyc" EXCLUDE)
+install(
+    FILES ${CMAKE_SOURCE_DIR}/python/_code_object_paths.py
+    DESTINATION ${TTD_SAMPLES_DIR}
+    COMPONENT samples)
+
+# The producer lives in llvm-project/amd/sqtt-marker; retain the format docs.
+install(
+    DIRECTORY ${CMAKE_SOURCE_DIR}/docs/markers/
+    DESTINATION ${CMAKE_INSTALL_DOCDIR}/markers
+    COMPONENT devel)
 
 if(BUILD_PYTHON)
     set(Python3_FIND_UNVERSIONED_NAMES LAST)
@@ -114,9 +137,6 @@ if(CLANG_FORMAT)
         ${CMAKE_SOURCE_DIR}/source/*.cpp
         ${CMAKE_SOURCE_DIR}/source/*.hpp
         ${CMAKE_SOURCE_DIR}/source/*.h
-        ${CMAKE_SOURCE_DIR}/markers/*.cpp
-        ${CMAKE_SOURCE_DIR}/markers/*.hpp
-        ${CMAKE_SOURCE_DIR}/markers/*.h
         ${CMAKE_SOURCE_DIR}/include/*.hpp
         ${CMAKE_SOURCE_DIR}/include/*.h
         ${CMAKE_SOURCE_DIR}/test/*.cpp
@@ -130,8 +150,7 @@ endif()
 if(CMAKE_FORMAT)
     set(ALL_CMAKE_FILES
         ${CMAKE_SOURCE_DIR}/CMakeLists.txt ${CMAKE_SOURCE_DIR}/source/CMakeLists.txt
-        ${CMAKE_SOURCE_DIR}/markers/CMakeLists.txt ${CMAKE_SOURCE_DIR}/test/CMakeLists.txt
-        ${CMAKE_SOURCE_DIR}/test/unit/CMakeLists.txt)
+        ${CMAKE_SOURCE_DIR}/test/CMakeLists.txt ${CMAKE_SOURCE_DIR}/test/unit/CMakeLists.txt)
     file(GLOB CMAKE_MODULES ${CMAKE_SOURCE_DIR}/cmake/*.cmake)
     list(APPEND ALL_CMAKE_FILES ${CMAKE_MODULES})
     list(APPEND FORMAT_COMMANDS COMMAND ${CMAKE_FORMAT} -i ${ALL_CMAKE_FILES})
@@ -184,18 +203,7 @@ if(BUILD_TESTS
         list(APPEND TTD_COVERAGE_DEPS unit_tests)
         list(APPEND TTD_COVERAGE_DEPS unit_tests_logging)
     endif()
-    if(BUILD_MARKERS)
-        list(APPEND TTD_COVERAGE_DEPS SQTTInstrumentPass)
-        if(TARGET marker_unit_tests)
-            list(APPEND TTD_COVERAGE_DEPS marker_unit_tests)
-        endif()
-    endif()
-
     set(TTD_COVERAGE_SOURCES "${CMAKE_SOURCE_DIR}/source/*")
-    if(BUILD_MARKERS)
-        list(APPEND TTD_COVERAGE_SOURCES "${CMAKE_SOURCE_DIR}/markers/*"
-             "${CMAKE_SOURCE_DIR}/include/rocprof_trace_decoder/cxx/markers.hpp")
-    endif()
 
     add_custom_target(
         coverage
@@ -220,19 +228,4 @@ if(BUILD_TESTS
         DEPENDS ${TTD_COVERAGE_DEPS}
         VERBATIM)
 
-    if(BUILD_MARKERS)
-        add_custom_command(
-            TARGET coverage
-            POST_BUILD
-            COMMAND
-                ${LCOV} --quiet --extract ${CMAKE_BINARY_DIR}/coverage.info "${CMAKE_SOURCE_DIR}/markers/*"
-                "${CMAKE_SOURCE_DIR}/include/rocprof_trace_decoder/cxx/markers.hpp" --output-file
-                ${CMAKE_BINARY_DIR}/coverage_markers.info --ignore-errors empty,unused
-            COMMAND ${LCOV} --summary ${CMAKE_BINARY_DIR}/coverage_markers.info --fail-under-lines 90
-            COMMAND ${GENHTML} --quiet ${CMAKE_BINARY_DIR}/coverage_markers.info --output-directory
-                    ${CMAKE_BINARY_DIR}/coverage_markers_report --ignore-errors empty
-            COMMAND ${CMAKE_COMMAND} -E echo
-                    "Marker coverage report: ${CMAKE_BINARY_DIR}/coverage_markers_report/index.html"
-            VERBATIM)
-    endif()
 endif()

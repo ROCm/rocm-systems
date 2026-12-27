@@ -230,6 +230,11 @@ include_directories(${PROJECT_SOURCE_DIR}/../../libhsakmt/include)
 
 include_directories(${DRM_INCLUDE_DIRS})
 
+# Platform specific includes (i.e kfd_ioct.h on Linux)
+if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+      include_directories(${PROJECT_SOURCE_DIR}/../../include/hsakmt/linux)
+endif()
+
 set (SRC_FILES gtest-1.6.0/gtest-all.cpp
 
   src/AqlQueue.cpp
@@ -250,6 +255,8 @@ set (SRC_FILES gtest-1.6.0/gtest-all.cpp
   src/KFDBaseComponentTest.cpp
   src/KFDMultiProcessTest.cpp
   src/KFDTestMain.cpp
+  src/KFDRemoteTestInfra.cpp
+  src/KFDMultiNodeP2PTest.cpp
   src/KFDTestUtil.cpp
   src/KFDTestUtilQueue.cpp
 
@@ -277,7 +284,9 @@ set (SRC_FILES gtest-1.6.0/gtest-all.cpp
   src/KFDRASTest.cpp
   src/KFDPCSamplingTest.cpp
   src/KFDNegativeTest.cpp
-  src/RDMATest.cpp)
+  src/KFDUALinkTest.cpp
+  src/RDMATest.cpp
+  src/KFDAISTest.cpp)
 
 message( STATUS "PROJECT_SOURCE_DIR:" ${PROJECT_SOURCE_DIR} )
 #message( STATUS "SRC_FILES: ")
@@ -301,6 +310,13 @@ endif ()
 if ( ADDRESS_SANITIZER OR THEROCK_SANITIZER STREQUAL "ASAN" OR THEROCK_SANITIZER STREQUAL "HOST_ASAN" )
     set ( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address" )
     set ( CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address" )
+endif ()
+
+## Thread Sanitize Flag
+if ( THREAD_SANITIZER OR THEROCK_SANITIZER STREQUAL "TSAN" OR DEFINED ENV{THREAD_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "TSAN" )
+    set ( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=thread -g -O1" )
+    set ( CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=thread" )
+    message(STATUS "kfdtest: ThreadSanitizer (TSAN) enabled")
 endif ()
 
 add_executable(kfdtest ${SRC_FILES})

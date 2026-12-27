@@ -5,10 +5,8 @@
 
 #include "core/binary/fwd.hpp"
 #include "core/common.hpp"
-#include "core/timemory.hpp"
 
 #include <timemory/hash/types.hpp>
-#include <timemory/utility/macros.hpp>
 
 #include <cstdint>
 #include <limits>
@@ -35,7 +33,6 @@ struct address_range
 
     bool contains(uintptr_t) const;
     bool contains(address_range) const;
-    bool overlaps(address_range) const;
     bool contiguous_with(address_range) const;
 
     bool operator==(address_range _v) const;

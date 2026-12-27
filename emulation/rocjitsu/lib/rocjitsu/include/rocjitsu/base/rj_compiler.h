@@ -14,8 +14,39 @@
 #define RJ_API_EXPORT __attribute__((visibility("default")))
 #endif
 
+/// @brief On ELF, inherit target visibility unless UBSan vptr checks need exported RTTI.
+#if defined(_WIN32) || defined(__CYGWIN__)
+#define RJ_API_TYPE_EXPORT RJ_API_EXPORT
+#elif !defined(RJ_EXPORT_OBSERVER_RTTI)
+#define RJ_API_TYPE_EXPORT
+#elif __has_attribute(type_visibility)
+#define RJ_API_TYPE_EXPORT __attribute__((type_visibility("default")))
+#else
+// GCC can export the RTTI only by giving the class default visibility.
+#define RJ_API_TYPE_EXPORT RJ_API_EXPORT
+#endif
+
 /// @brief Marks a libc entry point interposed by the LD_PRELOAD shim for export.
 #define RJ_INTERPOSER_EXPORT RJ_API_EXPORT
+
+/// @brief Prevent a helper from being inlined into a performance-sensitive caller.
+#if defined(_MSC_VER)
+#define RJ_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define RJ_NOINLINE __attribute__((noinline))
+#else
+#define RJ_NOINLINE
+#endif
+
+// Compiler hints use literal counts and never affect correctness.
+#define RJ_PRAGMA_IMPL(directive) _Pragma(#directive)
+#if defined(__clang__)
+#define RJ_UNROLL(count) RJ_PRAGMA_IMPL(unroll count)
+#elif defined(__GNUC__)
+#define RJ_UNROLL(count) RJ_PRAGMA_IMPL(GCC unroll count)
+#else
+#define RJ_UNROLL(count)
+#endif
 
 /// @brief Suppress specific compiler warnings around third-party headers.
 ///

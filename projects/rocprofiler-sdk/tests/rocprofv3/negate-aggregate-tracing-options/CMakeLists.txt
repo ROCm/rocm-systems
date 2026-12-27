@@ -23,7 +23,7 @@
 #
 # rocprofv3 tool tests for negating tracing options
 #
-cmake_minimum_required(VERSION 3.21.0 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 
 project(
     rocprofiler-tests-rocprofv3-negate-aggregate-tracing-options
@@ -58,7 +58,7 @@ rocprofiler_add_integration_execute_test(
         --hsa-finalizer-trace=no --advanced-thread-trace=no --kfd-trace=no
         --kfd-page-migration-trace=no --kfd-page-mapping-trace=no --kfd-queue-trace=no
         --kfd-dropped-events-trace=no --kernel-rename=no --summary --echo
-        --hipfile-trace=no -- ${CMAKE_COMMAND}
+        --hipfile-trace=no --hip-event-trace=no -- ${CMAKE_COMMAND}
     DEPENDS rocprofiler-sdk::rocprofv3
     TIMEOUT 45
     LABELS "integration-tests"
@@ -92,7 +92,7 @@ rocprofiler_add_integration_execute_test(
     LABELS "integration-tests"
     PRELOAD "${PRELOAD_ENV}"
     PASS_REGULAR_EXPRESSION
-        "direct rocprofv3 output format.*deprecated: CSV, PFTrace \\(Perfetto\\), OTF2.*hipFILE and rocSHMEM"
+        "direct rocprofv3 output format.*deprecated: CSV, PFTrace \\(Perfetto\\), OTF2.*hipFILE, rocSHMEM, and HIP event"
     )
 
 rocprofiler_add_integration_execute_test(
@@ -106,4 +106,51 @@ rocprofiler_add_integration_execute_test(
     LABELS "integration-tests"
     PRELOAD "${PRELOAD_ENV}"
     PASS_REGULAR_EXPRESSION
-        "direct rocprofv3 output format.*deprecated: CSV.*hipFILE and rocSHMEM")
+        "direct rocprofv3 output format.*deprecated: CSV.*hipFILE, rocSHMEM, and HIP event"
+    )
+
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-stats-default-rocpd-warning
+    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --stats --kernel-trace --echo --
+            ${CMAKE_COMMAND}
+    DEPENDS rocprofiler-sdk::rocprofv3
+    TIMEOUT 45
+    LABELS "integration-tests"
+    PRELOAD "${PRELOAD_ENV}"
+    PASS_REGULAR_EXPRESSION
+        "--stats has no effect.*output format\\(s\\) rocpd; use `rocpd summary -i <database>.db`"
+    )
+
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-stats-unsupported-output-formats-warning
+    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --stats --kernel-trace
+            --output-format pftrace otf2 --echo -- ${CMAKE_COMMAND}
+    DEPENDS rocprofiler-sdk::rocprofv3
+    TIMEOUT 45
+    LABELS "integration-tests"
+    PRELOAD "${PRELOAD_ENV}"
+    PASS_REGULAR_EXPRESSION
+        "--stats has no effect.*output format\\(s\\) pftrace, otf2; add `--output-format rocpd`.*rocpd summary -i <database>.db"
+    )
+
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-stats-supported-output-format-no-warning
+    COMMAND $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --stats --kernel-trace
+            --output-format rocpd csv --echo -- ${CMAKE_COMMAND}
+    DEPENDS rocprofiler-sdk::rocprofv3
+    TIMEOUT 45
+    LABELS "integration-tests"
+    PRELOAD "${PRELOAD_ENV}"
+    FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}" "--stats has no effect")
+
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-stats-output-format-env-no-warning
+    COMMAND
+        ${CMAKE_COMMAND} -E env ROCPROF_OUTPUT_FORMAT=json
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --stats --kernel-trace --echo --
+        ${CMAKE_COMMAND}
+    DEPENDS rocprofiler-sdk::rocprofv3
+    TIMEOUT 45
+    LABELS "integration-tests"
+    PRELOAD "${PRELOAD_ENV}"
+    FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}" "--stats has no effect")

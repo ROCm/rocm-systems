@@ -1,24 +1,5 @@
-/*
- * Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
- */
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
 
 #ifndef INCLUDE_ROCM_SMI_ROCM_SMI_IO_LINK_H_
 #define INCLUDE_ROCM_SMI_ROCM_SMI_IO_LINK_H_
@@ -59,6 +40,9 @@ typedef enum _LINK_DIRECTORY_TYPE {
   P2P_LINK_DIRECTORY = 1
 } LINK_DIRECTORY_TYPE;
 
+// KFD topology sysfs root shared by KFDNode and IOLink discovery.
+const char* KFDNodesPathRoot();
+
 enum class IOLinkDirectionType_t {
   kNonDirectional = 0,
   kUniDirectional = 1,
@@ -72,7 +56,7 @@ class IOLink {
         link_indx_(link_indx),
         link_dir_type_(link_dir_type),
         link_cap_{UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX} {}
-  ~IOLink();
+  virtual ~IOLink();
 
   int Initialize();
   int ReadProperties(void);
@@ -95,13 +79,14 @@ class IOLink {
  private:
   uint32_t node_indx_;
   uint32_t link_indx_;
-  IO_LINK_TYPE type_;
-  uint32_t node_from_;
-  uint32_t node_to_;
-  uint32_t flags_;
-  uint64_t weight_;
-  uint64_t min_bandwidth_;
-  uint64_t max_bandwidth_;
+  // Zero until Initialize() reads them, so a failed Initialize() leaves none indeterminate.
+  IO_LINK_TYPE type_ = IOLINK_TYPE_UNDEFINED;
+  uint32_t node_from_ = 0;
+  uint32_t node_to_ = 0;
+  uint32_t flags_ = 0;
+  uint64_t weight_ = 0;
+  uint64_t min_bandwidth_ = 0;
+  uint64_t max_bandwidth_ = 0;
   std::map<std::string, uint64_t> properties_;
   LINK_DIRECTORY_TYPE link_dir_type_;
   rsmi_p2p_capability_t link_cap_;

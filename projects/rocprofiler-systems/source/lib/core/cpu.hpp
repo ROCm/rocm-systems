@@ -5,9 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace rocprofsys
-{
-namespace cpu
+namespace rocprofsys::cpu
 {
 
 struct cpu_info
@@ -18,8 +16,8 @@ struct cpu_info
     long        physical_id = -1;
     long        core_id     = -1;
     long        apicid      = -1;
-    std::string vendor_id   = {};
-    std::string model_name  = {};
+    std::string vendor_id;
+    std::string model_name;
 };
 
 std::vector<cpu_info>
@@ -31,8 +29,9 @@ get_cpu_info();
 size_t
 device_count();
 
+/// @brief Registers one CPU agent per socket, parsed from /proc/cpuinfo, in the agent
+///        manager. Used when rocprofiler-sdk did not report any CPU agent.
 void
 query_cpu_agents();
 
-}  // namespace cpu
-}  // namespace rocprofsys
+}  // namespace rocprofsys::cpu

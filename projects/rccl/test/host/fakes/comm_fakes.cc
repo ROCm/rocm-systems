@@ -1,0 +1,111 @@
+/*************************************************************************
+ * Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * See LICENSE.txt for license information
+ ************************************************************************/
+//
+// See comm_fakes.h. Communicator-lifecycle symbols real in the init unit but
+// faked for other micro-test units: the ncclCommSetAsyncError seam, a couple of
+// comm/util globals, and the pure-instrumentation recorder / nvtx no-ops.
+
+#include "nccl.h"
+#include "nccl_fakes.h"  // g_loadParam, for the NCCL_PARAM defaults this stands in for
+#include "alloc.h"
+#include "comm.h"
+#include "rccl_common.h"
+#include "gdrwrap.h"
+#include "utils.h"
+
+#include "fakes/comm_fakes.h"
+
+#include "signature-drift.h"
+#include "fail_loud.h"
+
+ASSERT_HOOK_MATCHES_PROD(g_commSetAsyncError, ncclCommSetAsyncError);
+ASSERT_HOOK_MATCHES_PROD(g_commCount, ncclCommCount);
+ASSERT_HOOK_MATCHES_PROD(g_commUserRank, ncclCommUserRank);
+ASSERT_HOOK_MATCHES_PROD(g_rcclFp8RsWidenScratch, rcclFp8RsWidenScratch);
+#undef ASSERT_HOOK_MATCHES_PROD
+
+// --- Controllable seam ----------------------------------------------------
+static ncclResult_t DefaultCommSetAsyncError(struct ncclComm*, ncclResult_t) {
+  return ncclSuccess;
+}
+std::function<ncclResult_t(struct ncclComm*, ncclResult_t)> g_commSetAsyncError =
+    DefaultCommSetAsyncError;
+
+ncclResult_t ncclCommSetAsyncError(struct ncclComm* comm, ncclResult_t nextState) {
+  return g_commSetAsyncError(comm, nextState);
+}
+
+ncclResult_t g_commEnsureReadyResult = ncclSuccess;
+ncclResult_t ncclCommEnsureReady(struct ncclComm*) { return g_commEnsureReadyResult; }
+
+// Only ENABLE_ROCSHMEM reaches this from enqueue.cc (collTaskAppend:3784), but
+// the symbol is unconditional in init.cc so the fake is too.
+void ncclCommPushCudaFree(struct ncclComm*, void*) {}
+
+// init.cc:231 latches NCCL_CTA_POLICY in a std::call_once; UNDEF is what an unset env yields.
+int g_envCtaPolicy = NCCL_CONFIG_UNDEF_INT;
+int ncclGetEnvCtaPolicy() { return g_envCtaPolicy; }
+
+// Real behaviour by default; a seam so a caller's NCCLCHECK failure arm can be driven.
+static ncclResult_t DefaultCommCount(const ncclComm_t comm, int* count) {
+  if (count) *count = comm ? comm->nRanks : 0;
+  return ncclSuccess;
+}
+std::function<ncclResult_t(const ncclComm_t, int*)> g_commCount = DefaultCommCount;
+ncclResult_t ncclCommCount(const ncclComm_t comm, int* count) { return g_commCount(comm, count); }
+
+static ncclResult_t DefaultCommUserRank(const ncclComm_t comm, int* rank) {
+  if (rank) *rank = comm ? comm->rank : 0;
+  return ncclSuccess;
+}
+std::function<ncclResult_t(const ncclComm_t, int*)> g_commUserRank = DefaultCommUserRank;
+ncclResult_t ncclCommUserRank(const ncclComm_t comm, int* rank) { return g_commUserRank(comm, rank); }
+
+static ncclResult_t DefaultFp8RsWidenScratch(struct ncclComm*, size_t, float**) {
+  FailLoudUnfaked("comm_fakes", "rcclFp8RsWidenScratch");
+}
+std::function<ncclResult_t(struct ncclComm*, size_t, float**)> g_rcclFp8RsWidenScratch = DefaultFp8RsWidenScratch;
+ncclResult_t rcclFp8RsWidenScratch(struct ncclComm* comm, size_t bytes, float** scratch) {
+  return g_rcclFp8RsWidenScratch(comm, bytes, scratch);
+}
+
+// alloc.h per-device allocation counters, defined in src/init.cc.
+struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU] = {};
+
+void ResetCommFakes() {
+  g_commSetAsyncError = DefaultCommSetAsyncError;
+  g_commCount = DefaultCommCount;
+  g_commUserRank = DefaultCommUserRank;
+  g_rcclFp8RsWidenScratch = DefaultFp8RsWidenScratch;
+  g_commEnsureReadyResult = ncclSuccess;
+  g_envCtaPolicy = NCCL_CONFIG_UNDEF_INT;
+  ncclGdrCopy = nullptr;
+}
+
+// --- Comm globals (real in init.cc) ---------------------------------------
+enum ncclLaunchMode ncclParamLaunchMode = ncclLaunchModeParallel;
+gdr_t ncclGdrCopy = nullptr;
+
+// The per-launch resource params init.cc declares. collTaskAppend resolves the
+// task's CTA counts through them (env > per-call > comm), so they are referenced
+// from outside init.cc and the redirected NCCL_PARAM does not cover them. Same
+// env names and defaults as init.cc, routed through g_loadParam so a fixture can
+// script the env-override arm of NCCL_CONFIG_SET.
+int64_t ncclParamMinCTAs() { return g_loadParam("MIN_CTAS", NCCL_CONFIG_UNDEF_INT); }          // init.cc:2667
+int64_t ncclParamMaxCTAs() { return g_loadParam("MAX_CTAS", NCCL_CONFIG_UNDEF_INT); }          // init.cc:2666
+int64_t ncclParamNvlsChannels() { return g_loadParam("NVLS_NCHANNELS", NCCL_CONFIG_UNDEF_INT); }  // init.cc:135
+int64_t ncclParamCGAClusterSize() { return g_loadParam("CGA_CLUSTER_SIZE", NCCL_CONFIG_UNDEF_INT); }  // init.cc:2664
+
+// ncclThreadSignalLocalInstance is owned by src/misc/utils.cc, not init.cc, and
+// lives in utils_fakes.cc: the init and enqueue targets compile the real
+// utils.cc as an oracle TU, so a copy here is a duplicate symbol for them.
+
+// --- Pure instrumentation (no behaviour to assert) ------------------------
+// rccl::Recorder lives in recorder_fakes.cc: it was defined identically here, in
+// init_fakes.cc and in enqueue_test_deps.cc, differing only in which record()
+// overloads each target referenced.
+
+// roctx_scoped_range_in lives in roctx_fakes.cc.

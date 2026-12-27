@@ -28,9 +28,6 @@ struct mpi_gotcha : comp::base<mpi_gotcha, void>
     static void configure();
     static void shutdown();
 
-    static void pause();
-    static void resume();
-
     // called right before MPI_Init with that functions arguments
     static void audit(const gotcha_data_t& _data, audit::incoming, int*, char***);
 
@@ -53,7 +50,6 @@ struct mpi_gotcha : comp::base<mpi_gotcha, void>
 
     static bool      update();
     static uintptr_t null_comm() { return std::numeric_limits<uintptr_t>::max(); }
-    static void      disable_comm_intercept();
 
     static void subscribe_to_init_event(
         const std::function<void(int rank, int size)>& _callback);
@@ -70,8 +66,6 @@ private:
 
     static std::mutex                                           s_on_init_callbacks_mutex;
     static std::vector<std::function<void(int rank, int size)>> s_on_init_callbacks;
-
-    static std::mutex s_mutex;
 };
 }  // namespace component
 

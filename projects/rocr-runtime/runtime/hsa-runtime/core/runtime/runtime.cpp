@@ -45,9 +45,10 @@
 #include <chrono>
 #include <thread>
 #include <cstring>
+#include <optional>
 #include <regex>
 #include <string>
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <link.h>
 #include <dlfcn.h>
 #include <amdgpu_drm.h>
@@ -58,6 +59,8 @@
 #define AT_SECURE 23
 #endif
 #endif
+
+#include <cinttypes>
 
 #include "core/inc/runtime.h"
 #include "core/inc/hsa_table_interface.h"
@@ -82,7 +85,6 @@ extern "C" void __sanitizer_purge_allocator(void);
 #include "core/inc/amd_topology.h"
 #include "core/inc/exceptions.h"
 #include "core/inc/host_queue.h"
-#include "core/inc/hotswap.hpp"
 #include "core/inc/hsa_api_trace_int.h"
 #include "core/inc/hsa_ext_amd_impl.h"
 #include "core/inc/hsa_ext_interface.h"
@@ -91,6 +93,7 @@ extern "C" void __sanitizer_purge_allocator(void);
 #include "core/util/memory.h"
 #include "core/util/os.h"
 #include "core/util/poll_backoff.h"
+#include "core/util/logging.h"
 #include "inc/hsa_ven_amd_aqlprofile.h"
 
 #ifndef HSA_VERSION_MAJOR
@@ -110,7 +113,7 @@ extern "C" void __sanitizer_purge_allocator(void);
 ROCPROFILER_REGISTER_DEFINE_IMPORT(hsa, ROCP_REG_VERSION)
 #endif
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 const char rocrbuildid[] __attribute__((used)) = "ROCR BUILD ID: " STRING(ROCR_BUILD_ID);
 #else
 #include "loader/executable.hpp"
@@ -121,15 +124,60 @@ extern r_debug _amdgpu_r_debug;
 namespace rocr {
 extern void _loader_debug_state();
 namespace core {
+
+// ============================================================================
+// File-scope metrics for memory and IPC tracking (fixes thread-safety bug)
+// ============================================================================
+namespace {
+// IPC attachment metrics for leak detection
+struct IPCMetrics {
+  std::atomic<uint64_t> attach_count{0};  // Total attachments ever
+  std::atomic<uint64_t> active_count{0};  // Currently active attachments
+};
+static IPCMetrics g_ipc_metrics;
+
+// Records one successful IPC attachment. Called from every success path of
+// IPCAttach so that the live count matches the number of IPCDetach calls that
+// can follow.
+static void TrackIPCAttach(void* mapped_ptr, size_t len, uint32_t num_agents) {
+  uint64_t attach_num = g_ipc_metrics.attach_count.fetch_add(1, std::memory_order_relaxed) + 1;
+  uint64_t active = g_ipc_metrics.active_count.fetch_add(1, std::memory_order_relaxed) + 1;
+
+  LogDebug(rocr::LOG_IPC,
+           "IPCAttach: mapped=%p len=%zu num_agents=%u attach_id=%" PRIu64 " active=%" PRIu64,
+           mapped_ptr, len, num_agents, attach_num, active);
+
+  if (active > 100) {
+    LogWarning(rocr::LOG_IPC | rocr::LOG_HEALTH,
+               "High IPC attachment count: active=%" PRIu64 " total=%" PRIu64
+               " POTENTIAL_LEAK ptr=%p",
+               active, attach_num, mapped_ptr);
+  }
+}
+
+// Records one IPC detachment. Saturates at zero so that an unmatched detach
+// cannot wrap the live count and trip the leak warning.
+static void TrackIPCDetach(void* ptr) {
+  uint64_t active = g_ipc_metrics.active_count.load(std::memory_order_relaxed);
+  while (active != 0 && !g_ipc_metrics.active_count.compare_exchange_weak(
+                            active, active - 1, std::memory_order_relaxed)) {
+  }
+  uint64_t remaining = (active == 0) ? 0 : active - 1;
+
+  LogDebug(rocr::LOG_IPC, "IPCDetach: ptr=%p remaining_active=%" PRIu64, ptr, remaining);
+}
+}  // anonymous namespace
+
 bool g_use_interrupt_wait;
 bool g_use_mwaitx;
+bool g_use_yielding_poll;
+bool g_use_clflushopt;
 Runtime* Runtime::runtime_singleton_ = NULL;
 
 hsa_status_t Runtime::Acquire() {
   std::lock_guard<std::mutex> boot(bootstrap_lock());
 
   if (runtime_singleton_ == NULL) {
-    memset(log_flags, 0, sizeof(log_flags));
     runtime_singleton_ = new Runtime();
   }
 
@@ -225,13 +273,19 @@ void Runtime::RegisterAgent(Agent* agent, bool Enabled) {
       // Default system pool must support kernarg
       for (auto pool : system_regions_fine_) {
         if (pool->kernarg()) {
-          system_allocator_ = [pool](size_t size, size_t alignment,
-                                     MemoryRegion::AllocateFlags alloc_flags,
-                                     int agent_node_id) -> void* {
+          // Capture a raw pointer (not the shared_ptr) so the closure state is
+          // trivially destructible and stored inline in std::function.  The
+          // region outlives the closure via system_regions_fine_ and the owning
+          // CPU agent, and this avoids a heap-buffer-overflow when the closure
+          // copy held by BaseShared is torn down during Unload().
+          const core::MemoryRegion* pool_ptr = pool.get();
+          system_allocator_ = [pool_ptr](size_t size, size_t alignment,
+                                         MemoryRegion::AllocateFlags alloc_flags,
+                                         int agent_node_id) -> void* {
             assert(alignment <= 4096);
             void* ptr = NULL;
             return (HSA_STATUS_SUCCESS ==
-                    core::Runtime::runtime_singleton_->AllocateMemory(pool.get(), size, alloc_flags,
+                    core::Runtime::runtime_singleton_->AllocateMemory(pool_ptr, size, alloc_flags,
                                                                       &ptr, agent_node_id))
                 ? ptr
                 : NULL;
@@ -337,26 +391,55 @@ hsa_status_t Runtime::IterateAgent(hsa_status_t (*callback)(hsa_agent_t agent, v
 hsa_status_t Runtime::AllocateMemory(const MemoryRegion* region, size_t size,
                                      MemoryRegion::AllocateFlags alloc_flags, void** address,
                                      int agent_node_id) {
+  // agent_node_id is an optional override and is 0 ("unspecified") on every
+  // public allocation path. The driver resolves the node it actually asks KFD
+  // for from the owning region unless the override applies, so both values are
+  // reported rather than guessing which one the driver chose. See
+  // core/driver/kfd/amd_kfd_driver.cpp, AllocateMemory().
+  const uint32_t owner_node = region->owner()->node_id();
+
+  ROCR_TRACE_ENTER(rocr::LOG_MEM, "region=%p size=%zu flags=0x%x node=%u agent_node=%d",
+                   (const void*)region, size, alloc_flags, owner_node, agent_node_id);
+
   size_t size_requested = size;  // region->Allocate(...) may align-up size to granularity
   DriverMemoryHandle driver_handle{};
   hsa_status_t status = region->Allocate(size, alloc_flags, agent_node_id, &driver_handle);
   // Track the allocation result so that it could be freed properly.
   if (status == HSA_STATUS_SUCCESS) {
     *address = driver_handle.vaddr;
-    std::lock_guard<std::shared_mutex> lock(memory_lock_);
-    allocation_map_[*address] =
-        AllocationRegion(region, size, size_requested, alloc_flags, driver_handle);
+
+    {
+      std::lock_guard<std::shared_mutex> lock(memory_lock_);
+      allocation_map_[*address] =
+          AllocationRegion(region, size, size_requested, alloc_flags, driver_handle);
+    }
+
+    // Logging is deliberately outside memory_lock_. Emitting a line takes the
+    // logging file lock and flushes, and memory_lock_ is the writer lock that
+    // every allocate, free and pointer query in the process contends on.
+    LogDebug(rocr::LOG_MEM,
+             "AllocateMemory: ptr=%p size=%zu requested=%zu flags=0x%x node=%u agent_node=%d",
+             *address, size, size_requested, alloc_flags, owner_node, agent_node_id);
+  } else {
+    LogWarning(rocr::LOG_MEM,
+               "AllocateMemory failed: size=%zu flags=0x%x node=%u agent_node=%d status=%d",
+               size_requested, alloc_flags, owner_node, agent_node_id, status);
   }
 
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_MEM, status);
   return status;
 }
 
 hsa_status_t Runtime::FreeMemory(void* ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_MEM, "ptr=%p", ptr);
+
   if (ptr == nullptr) {
+    ROCR_TRACE_EXIT(rocr::LOG_MEM, " -> HSA_STATUS_SUCCESS (null ptr)");
     return HSA_STATUS_SUCCESS;
   }
 
   const MemoryRegion* region = nullptr;
+  size_t size = 0;
   std::unique_ptr<std::vector<AllocationRegion::notifier_t>> notifiers;
   MemoryRegion::AllocateFlags alloc_flags = core::MemoryRegion::AllocateNoFlags;
   DriverMemoryHandle driver_handle{};
@@ -371,6 +454,7 @@ hsa_status_t Runtime::FreeMemory(void* ptr) {
       return HSA_STATUS_ERROR_INVALID_ALLOCATION;
     }
     region = it->second.region;
+    size = it->second.size;
     alloc_flags = it->second.alloc_flags;
     driver_handle = it->second.driver_handle;
 
@@ -479,6 +563,9 @@ hsa_status_t Runtime::FreeMemory(void* ptr) {
     return HSA_STATUS_ERROR;
   }
 
+  LogDebug(rocr::LOG_MEM, "FreeMemory: ptr=%p size=%zu", ptr, size);
+
+  ROCR_TRACE_EXIT(rocr::LOG_MEM, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
 }
 
@@ -739,7 +826,7 @@ hsa_status_t Runtime::GetPreferredEngine(core::Agent* dst_agent, core::Agent* sr
   const bool src_gpu = (src_agent->device_type() == core::Agent::DeviceType::kAmdGpuDevice);
   core::Agent* copy_agent = (src_gpu) ? src_agent : dst_agent;
 
-  return copy_agent->DmaPreferredEngine(*dst_agent, *src_agent, recommended_ids_mask);
+  return copy_agent->QueryPreferredEngine(*dst_agent, *src_agent, recommended_ids_mask);
 }
 
 hsa_status_t Runtime::FillMemory(void* ptr, uint32_t value, size_t count) {
@@ -889,10 +976,7 @@ hsa_status_t Runtime::GetSystemInfo(hsa_system_info_t attribute, void* value) {
       break;
     }
     case HSA_AMD_SYSTEM_INFO_SVM_ACCESSIBLE_BY_DEFAULT: {
-      bool ret = true;
-      for (auto agent : gpu_agents_)
-        ret &= (agent->supported_isas()[0]->GetXnack() == IsaFeature::Enabled);
-      *(bool*)value = ret;
+      *(bool*)value = core::Runtime::runtime_singleton_->XnackEnabled();
       break;
     }
     case HSA_AMD_SYSTEM_INFO_MWAITX_ENABLED: {
@@ -943,8 +1027,10 @@ hsa_status_t Runtime::GetSystemInfo(hsa_system_info_t attribute, void* value) {
       // Host memory DMA-BUF allocation via vmem APIs requires:
       //  - Virtual Memory APIs supported by the driver
       //  - At least one GPU agent (needed for DRM operations)
+      //  - Requires vmem support, a GPU agent, and a non-DXG backend (WDDM/DXG has no host-memory VMM).
       auto* runtime = core::Runtime::runtime_singleton_;
-      *((bool*)value) = runtime->VirtualMemApiSupported() && !runtime->gpu_agents().empty();
+      *((bool*)value) = runtime->VirtualMemApiSupported() && !runtime->gpu_agents().empty() &&
+                        !runtime->thunkLoader()->IsDXG();
       break;
     }
     default:
@@ -980,9 +1066,16 @@ hsa_status_t Runtime::SetAsyncSignalHandler(hsa_signal_t signal, hsa_signal_cond
 
   asyncInfo->new_events.PushBack(signal, cond, value, handler, arg);
 
-  hsa_signal_handle(asyncInfo->control.wake)->StoreRelease(1);
+  hsa_signal_handle(asyncInfo->control.wake)->StoreReleaseAndNotify(1);
 
   return HSA_STATUS_SUCCESS;
+}
+
+void Runtime::WakeAsyncSignalMonitor() {
+  // Notify unconditionally, as SetAsyncSignalHandler() does, so a monitor about to park can't
+  // miss it. Like SetAsyncSignalHandler(), this assumes waiters are gone before teardown.
+  if (!asyncSignals_.empty())
+    hsa_signal_handle((*asyncSignals_)->control.wake)->StoreReleaseAndNotify(1);
 }
 
 hsa_status_t Runtime::InteropMap(uint32_t num_agents, Agent** agents, hsa_handle_t handle,
@@ -1005,7 +1098,6 @@ hsa_status_t Runtime::InteropMap(uint32_t num_agents, Agent** agents, hsa_handle
 
   if (num_agents > tinyArraySize) {
     nodes = new HSAuint32[num_agents];
-    if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] nodes;
@@ -1059,11 +1151,12 @@ hsa_status_t Runtime::InteropMap(uint32_t num_agents, Agent** agents, hsa_handle
 hsa_status_t Runtime::InteropUnmap(void* ptr) {
   auto& driver = core::Runtime::runtime_singleton_->AgentDriver(DriverType::KFD);
 
-  {
-    std::lock_guard<std::shared_mutex> lock(memory_lock_);
-    if (allocation_map_.find(ptr) == allocation_map_.end())
-      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
+  // Hold the lock until the entry is erased: once DeregisterMemory returns, a concurrent
+  // InteropMap may be handed the same address, and must not be able to insert its entry before
+  // this one is gone.
+  std::lock_guard<std::shared_mutex> lock(memory_lock_);
+  auto it = allocation_map_.find(ptr);
+  if (it == allocation_map_.end()) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   hsa_status_t err = driver.MakeMemoryUnresident(ptr);
   if (err != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -1071,11 +1164,27 @@ hsa_status_t Runtime::InteropUnmap(void* ptr) {
   err = driver.DeregisterMemory(ptr);
   if (err != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-  {
-    std::lock_guard<std::shared_mutex> lock(memory_lock_);
-    allocation_map_.erase(ptr);
-  }
+  allocation_map_.erase(it);
   return HSA_STATUS_SUCCESS;
+}
+
+void Runtime::MarkReservedAddressSvm(const void* ptr, size_t size) {
+  if (ptr == nullptr || size == 0) return;
+
+  const uint8_t* start = reinterpret_cast<const uint8_t*>(ptr);
+  const uint8_t* end = start + size;
+
+  std::lock_guard<std::shared_mutex> lock(memory_lock_);
+  auto it = reserved_address_map_.upper_bound(ptr);
+  if (it != reserved_address_map_.begin()) --it;
+
+  for (; it != reserved_address_map_.end(); ++it) {
+    const uint8_t* range_start = reinterpret_cast<const uint8_t*>(it->first);
+    const uint8_t* range_end = range_start + it->second.size;
+    if (range_end <= start) continue;
+    if (range_start >= end) break;
+    it->second.svm_attrib = true;
+  }
 }
 
 /* This should be called memory_lock_ held */
@@ -1106,42 +1215,59 @@ hsa_status_t Runtime::VMemoryPtrInfo(const void* ptr, hsa_amd_pointer_info_t* in
         ptr) {
       /* Allocation found */
       info->type = HSA_EXT_POINTER_TYPE_HSA_VMEM;
-      info->agentBaseAddress = const_cast<void*>(ptr);
-      info->hostBaseAddress = const_cast<void*>(ptr);
+      // Report the mapping the pointer lies in, as for other allocations: callers pair the base
+      // with sizeInBytes, so an interior pointer must not be reported as the base.
+      info->agentBaseAddress = const_cast<void*>(mappedHandleIt->first);
+      info->hostBaseAddress = const_cast<void*>(mappedHandleIt->first);
       info->sizeInBytes = mappedHandleIt->second.size;
       info->registered = true;
-      info->agentOwner = mappedHandleIt->second.mem_handle->agentOwner()->public_handle();
 
-      // Populate global_flags from the backing region's mem_flags.
+      // Handles imported from another process (dmabuf or fabric) carry no local region: the
+      // owning agent and the allocation's memory flags belong to the exporter. Report those as
+      // unset instead of resolving them through MemoryHandle::region, which is NULL here.
       const AMD::MemoryRegion* memRegion =
-          static_cast<const AMD::MemoryRegion*>(mappedHandleIt->second.mem_handle->region);
-      assert(memRegion && "MappedHandle has a MemoryHandle with NULL region");
-      const HsaMemFlags& regionFlags = memRegion->mem_flags();
-      info->global_flags = regionFlags.ui32.CoarseGrain
-          ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED
-          : HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED;
-      info->global_flags |=
-          regionFlags.ui32.Uncached ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT : 0;
-      info->global_flags |= regionFlags.ui32.ExtendedCoherent
-          ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_EXTENDED_SCOPE_FINE_GRAINED
-          : 0;
-
-      // Populate alloc_flags from AllocateFlags stored in MemoryHandle and region flags.
-      MemoryRegion::AllocateFlags af = mappedHandleIt->second.mem_handle->alloc_flag;
+          mappedHandleIt->second.mem_handle->imported
+              ? nullptr
+              : static_cast<const AMD::MemoryRegion*>(mappedHandleIt->second.mem_handle->region);
+      info->agentOwner = {};
+      info->global_flags = 0;
       info->alloc_flags = 0;
+
+      if (memRegion != nullptr) {
+        info->agentOwner = mappedHandleIt->second.mem_handle->agentOwner()->public_handle();
+
+        // Populate global_flags from the backing region's mem_flags.
+        const HsaMemFlags& regionFlags = memRegion->mem_flags();
+        info->global_flags = regionFlags.ui32.CoarseGrain
+            ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED
+            : HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED;
+        info->global_flags |= (regionFlags.ui32.Uncached || memRegion->kernarg())
+            ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT
+            : 0;
+        info->global_flags |= regionFlags.ui32.ExtendedCoherent
+            ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_EXTENDED_SCOPE_FINE_GRAINED
+            : 0;
+
+        if (regionFlags.ui32.ReadOnly)
+          info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_READONLY;
+        if (regionFlags.ui32.ExecuteAccess)
+          info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_EXECUTABLE;
+        if (regionFlags.ui32.HostAccess)
+          info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_HOST_ACCESS;
+        if (regionFlags.ui32.AtomicAccessFull)
+          info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_ATOMIC_FULL;
+        if (regionFlags.ui32.AtomicAccessPartial)
+          info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_ATOMIC_PARTIAL;
+      }
+
+      // Populate alloc_flags from AllocateFlags stored in MemoryHandle.
+      MemoryRegion::AllocateFlags af = mappedHandleIt->second.mem_handle->alloc_flag;
       if (af & core::MemoryRegion::AllocateExecutable)
         info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_EXECUTABLE;
       if (af & core::MemoryRegion::AllocateContiguous)
         info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_CONTIGUOUS;
       if (af & core::MemoryRegion::AllocateNonPaged)
         info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_NONPAGED;
-      if (regionFlags.ui32.ReadOnly) info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_READONLY;
-      if (regionFlags.ui32.HostAccess)
-        info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_HOST_ACCESS;
-      if (regionFlags.ui32.AtomicAccessFull)
-        info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_ATOMIC_FULL;
-      if (regionFlags.ui32.AtomicAccessPartial)
-        info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_ATOMIC_PARTIAL;
 
       if (alloc && num_agents_accessible && accessible) {
         std::vector<hsa_agent_t> allowed_agents;
@@ -1173,9 +1299,17 @@ hsa_status_t Runtime::VMemoryPtrInfo(const void* ptr, hsa_amd_pointer_info_t* in
   /* This is not a mapped address. Check if it is a reserved address range */
   auto addressHandle = VMemoryFindReservedAddressHandle(ptr);
   if (addressHandle) {
-    info->type = HSA_EXT_POINTER_TYPE_RESERVED_ADDR;
-    info->agentBaseAddress = NULL;
+    /*
+     * Reservations that have had hsa_amd_svm_attributes_set applied are backed
+     * by SVM system memory. Bare reservations have no backing.
+     */
+    info->type = addressHandle->svm_attrib ? HSA_EXT_POINTER_TYPE_SVM
+                                           : HSA_EXT_POINTER_TYPE_RESERVED_ADDR;
     info->hostBaseAddress = addressHandle->os_addr;
+    // The driver query supplies an agent address when it recognizes the
+    // reservation. Until then the agent base stays null. Fill and copy treat a
+    // non-null agent base as a mapped allocation and require an owner.
+    info->agentBaseAddress = nullptr;
     info->sizeInBytes = addressHandle->size;
     info->registered = addressHandle->registered;
     info->agentOwner = {};
@@ -1211,7 +1345,7 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
                 "Thunk pointer info mismatch");
 
   HsaPointerInfo thunkInfo;
-  uint32_t* mappedNodes;
+  uint32_t* mappedNodes = nullptr;
 
   hsa_amd_pointer_info_t retInfo = {0};
 
@@ -1225,6 +1359,20 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
 
   bool allocation_map_entry_found = false;
 
+  // Driver that described ptr. Node ids are unique only within a driver, so a node id is matched
+  // only against agents of that driver's type.
+  const Driver* ptr_driver = nullptr;
+  auto same_driver = [&](const Agent* agent) {
+    return agent->driver().kernel_driver_type_ == ptr_driver->kernel_driver_type_;
+  };
+  auto first_agent = [&](uint32_t node, bool enabled_only) -> Agent* {
+    auto it = agents_by_node_.find(node);
+    if (it == agents_by_node_.end()) return nullptr;
+    for (auto agent : it->second)
+      if (same_driver(agent) && (!enabled_only || agent->Enabled())) return agent;
+    return nullptr;
+  };
+
   {  // memory_lock protects access to the NMappedNodes array and fragment user data since these may
      // change with calls to memory APIs.
     std::lock_guard<std::shared_mutex> lock(memory_lock_);
@@ -1232,26 +1380,54 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
     if (VMemoryPtrInfo(ptr, &retInfo, alloc, num_agents_accessible, accessible) ==
         HSA_STATUS_SUCCESS) {
       /*
-       * For SVM allocations, the VA is reserved using hsa_amd_vmem_address_reserve with
-       * HSA_AMD_VMEM_ADDRESS_NO_REGISTER flag. So for SVM allocations, we do not return
-       * yet as we can check whether this address was registered via hsa_amd_svm_attributes_set
-       * and provide additional information from hsaKmtQueryPointerInfo.
+       * An unregistered reservation falls through to the driver query, including
+       * after hsa_amd_svm_attributes_set has changed its type to SVM. That is the
+       * query these NO_REGISTER addresses went through before. A registered
+       * reservation, bare or SVM, is fully described here.
        */
-      if (!(retInfo.type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR && !retInfo.registered)) {
+      const bool query_driver = !retInfo.registered &&
+          (retInfo.type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR ||
+           retInfo.type == HSA_EXT_POINTER_TYPE_SVM);
+      if (!query_driver) {
         memcpy(info, &retInfo, retInfo.size);
         return HSA_STATUS_SUCCESS;
       }
     }
 
-    // We don't care if this returns an error code.
-    // The type will be HSA_EXT_POINTER_TYPE_UNKNOWN if so.
-    auto err = HSAKMT_CALL(hsaKmtQueryPointerInfo(ptr, &thunkInfo));
-    if (err != HSAKMT_STATUS_SUCCESS || thunkInfo.Type == HSA_POINTER_UNKNOWN) {
-      if (retInfo.type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR) {
-        /* This is an address that was reserved using hsa_amd_vmem_address_reserve with
-         * the HSA_AMD_VMEM_ADDRESS_NO_REGISTER flag, but the address was not registered
-         * with hsa_amd_svm_attributes_set. So we return the contents of retInfo that
-         * were previously filled with VMemoryPtrInfo.
+    // Ask the driver of the agent that owns the allocation. Memory the runtime has no record of
+    // is KFD's.
+    const AllocationRegion* record = nullptr;
+    auto entry = allocation_map_.upper_bound(ptr);
+    if (entry != allocation_map_.begin()) {
+      --entry;
+      if (ptr < reinterpret_cast<const uint8_t*>(entry->first) + entry->second.size)
+        record = &entry->second;
+    }
+    const Driver* driver = nullptr;
+    if (record != nullptr && record->region != nullptr) {
+      driver = &record->region->owner()->driver();
+    } else {
+      for (const auto& d : agent_drivers_) {
+        if (d->kernel_driver_type_ == DriverType::KFD) {
+          driver = d.get();
+          break;
+        }
+      }
+    }
+    if (driver != nullptr) {
+      const bool described =
+          driver->QueryPointerInfo(ptr, record ? record->region : nullptr,
+                                   record ? record->alloc_flags : MemoryRegion::AllocateNoFlags,
+                                   (record && record->region) ? &record->driver_handle : nullptr,
+                                   &thunkInfo) == HSA_STATUS_SUCCESS;
+      if (described) ptr_driver = driver;
+    }
+    if (ptr_driver == nullptr) {
+      if (retInfo.type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR ||
+          retInfo.type == HSA_EXT_POINTER_TYPE_SVM) {
+        /* NO_REGISTER reservation. The driver has no object for it, whether or
+         * not hsa_amd_svm_attributes_set has run. Keep the reservation record:
+         * RESERVED_ADDR until attributes are set, SVM afterwards.
          */
         memcpy(info, &retInfo, retInfo.size);
         return HSA_STATUS_SUCCESS;
@@ -1280,8 +1456,14 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
     retInfo.global_flags = thunkInfo.MemFlags.ui32.CoarseGrain
         ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED
         : HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED;
-    retInfo.global_flags |=
-        thunkInfo.MemFlags.ui32.Uncached ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT : 0;
+    // The device kernarg region is marked by the region, not by an Uncached thunk flag. Report it
+    // the same way the pool does, so a tool that skips KERNARG_INIT memory (e.g. rocprofiler's
+    // kernel replay snapshot) also skips these allocations.
+    const bool region_kernarg = record != nullptr && record->region != nullptr &&
+        static_cast<const AMD::MemoryRegion*>(record->region)->kernarg();
+    retInfo.global_flags |= (thunkInfo.MemFlags.ui32.Uncached || region_kernarg)
+        ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT
+        : 0;
     retInfo.global_flags |= thunkInfo.MemFlags.ui32.ExtendedCoherent
         ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_EXTENDED_SCOPE_FINE_GRAINED
         : 0;
@@ -1317,9 +1499,8 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
       block_info->length = retInfo.sizeInBytes;
 
       // Report the owning agent, even if such an agent is not usable in the process.
-      auto nodeAgents = agents_by_node_.find(thunkInfo.Node);
-      assert(nodeAgents != agents_by_node_.end() && "Node id not found!");
-      block_info->agentOwner = nodeAgents->second[0];
+      block_info->agentOwner = first_agent(thunkInfo.Node, false);
+      assert(block_info->agentOwner != nullptr && "Node id not found!");
     }
     auto fragment = allocation_map_.upper_bound(ptr);
     if (fragment != allocation_map_.begin()) {
@@ -1327,11 +1508,14 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
       if ((fragment->first <= ptr) &&
           (ptr <
            reinterpret_cast<const uint8_t*>(fragment->first) + fragment->second.size_requested)) {
-        // agent and host address must match here. Only lock memory is allowed to have differing
-        // addresses but lock memory has type HSA_EXT_POINTER_TYPE_LOCKED and cannot be
-        // suballocated.
-        retInfo.agentBaseAddress = const_cast<void*>(fragment->first);
-        retInfo.hostBaseAddress = retInfo.agentBaseAddress;
+        // The agent address of a block can differ from its host address, so offset it by the
+        // fragment's position in the block. It need not point to host memory, hence uintptr_t.
+        const uintptr_t block_base = reinterpret_cast<uintptr_t>(
+            retInfo.hostBaseAddress ? retInfo.hostBaseAddress : retInfo.agentBaseAddress);
+        const uintptr_t offset = reinterpret_cast<uintptr_t>(fragment->first) - block_base;
+        retInfo.agentBaseAddress =
+            reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(retInfo.agentBaseAddress) + offset);
+        retInfo.hostBaseAddress = const_cast<void*>(fragment->first);
         retInfo.sizeInBytes = fragment->second.size_requested;
         retInfo.userData = fragment->second.user_ptr;
         allocation_map_entry_found = true;
@@ -1348,20 +1532,14 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
   // IPC and Graphics memory may come from a node that does not have an agent in this process.
   // Ex. ROCR_VISIBLE_DEVICES or peer GPU is not supported by ROCm.
   retInfo.agentOwner.handle = 0;
-  auto nodeAgents = agents_by_node_.find(thunkInfo.Node);
-  assert(nodeAgents != agents_by_node_.end() && "Node id not found!");
-  for (auto agent : nodeAgents->second) {
-    if (agent->Enabled()) {
-      retInfo.agentOwner = agent->public_handle();
-      break;
-    }
-  }
+  Agent* node_agent = first_agent(thunkInfo.Node, false);
+  assert(node_agent != nullptr && "Node id not found!");
+  if (Agent* owner = first_agent(thunkInfo.Node, true)) retInfo.agentOwner = owner->public_handle();
 
   // Correct agentOwner for locked memory.  Thunk reports the GPU that owns the
   // alias but users are expecting to see a CPU when the memory is system.
   if (retInfo.type == HSA_EXT_POINTER_TYPE_LOCKED) {
-    if ((nodeAgents == agents_by_node_.end()) ||
-        (nodeAgents->second[0]->device_type() != core::Agent::kAmdCpuDevice)) {
+    if ((node_agent == nullptr) || (node_agent->device_type() != core::Agent::kAmdCpuDevice)) {
       retInfo.agentOwner = cpu_agents_[0]->public_handle();
     }
   }
@@ -1373,7 +1551,8 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
     for (HSAuint32 i = 0; i < thunkInfo.NMappedNodes; i++) {
       assert(mappedNodes[i] <= max_node_id() &&
              "PointerInfo: Invalid node ID returned from thunk.");
-      count += agents_by_node_[mappedNodes[i]].size();
+      for (auto agent : agents_by_node_[mappedNodes[i]])
+        if (same_driver(agent)) count++;
     }
 
     *num_agents_accessible = count;
@@ -1387,8 +1566,8 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
 
       uint32_t index = 0;
       for (HSAuint32 i = 0; i < thunkInfo.NMappedNodes; i++) {
-        auto& list = agents_by_node_[mappedNodes[i]];
-        for (auto agent : list) {
+        for (auto agent : agents_by_node_[mappedNodes[i]]) {
+          if (!same_driver(agent)) continue;
           (*accessible)[index] = agent->public_handle();
           index++;
         }
@@ -1416,6 +1595,16 @@ hsa_status_t Runtime::SetPtrInfoData(const void* ptr, void* userptr) {
 
 #define IPC_SOCK_SERVER_DMABUF_FD_HANDLE_LENGTH 64
 #define IPC_SOCK_SERVER_NAME_LENGTH 32
+// hsa_amd_ipc_memory_t handle[5] is unused by the DMA-BUF export layout and
+// always zeroed by older runtimes via the memset in IPCCreate. New exporters
+// publish the IPC socket server connection token there, tagged with this
+// marker bit (tokens are 20 bits on Linux - kernel autobind names - and
+// below 2^31 for Windows pids, so the tag cannot collide with a token).
+// handle[2] keeps its legacy meaning (exporter pid). Importers connect by
+// token when the marker is present and fall back to the legacy pid-derived
+// "xhsa<pid>" socket name otherwise, preserving old-exporter -> new-importer
+// interoperability.
+#define IPC_HANDLE_TOKEN_MARKER 0x80000000u
 #define IPC_SOCK_SERVER_CONN_CLOSE_HANDLE UINT64_MAX
 void Runtime::AsyncIPCSockServerConnLoop(void*) {
   auto& ipc_sock_server_fd_ = runtime_singleton_->ipc_sock_server_fd_;
@@ -1463,6 +1652,8 @@ void Runtime::AsyncIPCSockServerConnLoop(void*) {
 }
 
 hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* handle) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "ptr=%p len=%zu handle=%p", ptr, len, (const void*)handle);
+
   static_assert(sizeof(hsa_amd_ipc_memory_t) == sizeof(HsaSharedMemoryHandle),
                 "Thunk IPC mismatch.");
 
@@ -1514,13 +1705,15 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
   uint32_t dmaBufFdHandleHi = (reinterpret_cast<uint64_t>(ptr) >> 32);
   handle->handle[0] = dmaBufFdHandleLo;
   handle->handle[1] = dmaBufFdHandleHi;
-  handle->handle[2] = os::GetProcessId();  // socket server name handle
+  handle->handle[2] = os::GetProcessId();  // legacy socket server name handle
 
   Agent* agent = Agent::Convert(info.agentOwner);
   handle->handle[3] = agent->device_type() == Agent::kAmdCpuDevice;
   // System sub allocations are not supported for now.
   if (handle->handle[3] && useFrag) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   handle->handle[4] = agent->node_id();
+  // handle[5] (the marker-tagged connection token) is stamped under
+  // ipc_sock_server_lock_ after the server is known to exist; see below.
   if (useFrag) handle->handle[6] |= 0x80000000 | fragOffset;
 
   // Work around to defer export on import call to minimize FD creation.
@@ -1593,8 +1786,9 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
     if (old_thread) {
       lock.unlock();
       // Wake up the server thread blocked in accept() by sending close signal
-      IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr, nullptr,
-                      nullptr, false, 0);
+      IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr,
+                      nullptr, nullptr, false, 0,
+                      IPC_HANDLE_TOKEN_MARKER | ipc_sock_server_token_);
       os::WaitForThread(old_thread);
       os::CloseThread(old_thread);
       lock.lock();
@@ -1607,10 +1801,12 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
     // Re-check after unlock/relock because another thread could have created
     // the server while we were waiting for the old thread to exit.
     if (ipc_sock_server_conns_.empty() && !ipc_sock_server_thread_) {
-      char socketName[IPC_SOCK_SERVER_NAME_LENGTH];
-      snprintf(socketName, sizeof(socketName), "xhsa%i", handle->handle[2]);
-
-      ipc_sock_server_fd_ = os::CreateIPCServer(socketName, 1);
+      // The OS layer generates a collision-free server name and returns the
+      // connection token for importers (Linux: kernel-autobound abstract
+      // socket name, unique per network namespace; Windows: process id).
+      // Pid-derived names collide across containers that share a network
+      // namespace while having separate pid namespaces.
+      ipc_sock_server_fd_ = os::CreateIPCServerUnique(&ipc_sock_server_token_, 1);
       assert(ipc_sock_server_fd_ != os::INVALID_SOCKET_VALUE &&
              "DMA buffer could not"
              "be exported for IPC!");
@@ -1625,22 +1821,56 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
       }
     }
   }
+  // Publish the live server's connection token (tagged with the marker bit)
+  // so new importers can connect by token; handle[2] already carries the
+  // legacy pid-derived name for older importers. Read under
+  // ipc_sock_server_lock_: the token changes whenever the server is torn
+  // down and recreated. Tokens are 20 bits on Linux; a theoretical Windows
+  // pid >= 2^31 falls back to the legacy name, which is identical there.
+  if (ipc_sock_server_token_ < IPC_HANDLE_TOKEN_MARKER)
+    handle->handle[5] = IPC_HANDLE_TOKEN_MARKER | ipc_sock_server_token_;
   ipc_sock_server_conns_[reinterpret_cast<uint64_t>(ptr)] = len;
 
   // TODO: fragment block discard for better memory performance causes memory violations
   // with DMABuf export even when synchronously called. Bypass for now.
 
+  // The handle contents are a capability token and are deliberately not logged.
+  LogDebug(rocr::LOG_IPC, "IPCCreate: ptr=%p len=%zu", ptr, len);
+
+  ROCR_TRACE_EXIT(rocr::LOG_IPC, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
+}
+
+void Runtime::ReleaseImportHandles(HsaMemoryObjectHandle owner,
+                                   const std::vector<AllocationRegion::PeerImport>& peers) {
+  // hsaKmtMemHandleFreePreserveMetadata is chosen over hsaKmtMemHandleFree because the latter
+  // clears the exporter's IPC token, which an importer does not own.
+  for (const auto& peer : peers) {
+    if (HSAKMT_CALL(hsaKmtMemHandleFreePreserveMetadata(peer.thunk_bo)) != HSAKMT_STATUS_SUCCESS)
+      debug_warning(false && "Peer dma-buf handle release failed");
+  }
+  if (HSAKMT_CALL(hsaKmtMemHandleFreePreserveMetadata(owner)) != HSAKMT_STATUS_SUCCESS)
+    debug_warning(false && "Owner dma-buf handle release failed");
 }
 
 int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, unsigned int numNodes,
                              HSAuint32* nodes, void** importAddress, HSAuint64* importSize,
-                             bool isDmabufSysmem, uint32_t shared_handle) {
-  char socketName[IPC_SOCK_SERVER_NAME_LENGTH];
-  snprintf(socketName, IPC_SOCK_SERVER_NAME_LENGTH, "xhsa%i", conn_handle);
+                             bool isDmabufSysmem, uint32_t shared_handle, uint32_t token_word) {
   std::chrono::milliseconds timeout(10000);
   std::chrono::milliseconds retryInterval(1);
-  os::IPCSocket socket_fd = os::ConnectToIPCServer(socketName, timeout, retryInterval);
+  os::IPCSocket socket_fd;
+  if (token_word & IPC_HANDLE_TOKEN_MARKER) {
+    // New exporter: handle[5] carries the marker-tagged server connection
+    // token; the OS layer maps it to the name.
+    socket_fd = os::ConnectToIPCServerByToken(token_word & ~IPC_HANDLE_TOKEN_MARKER, timeout,
+                                              retryInterval);
+  } else {
+    // Legacy exporter (handle[5] zeroed): connect to the pid-derived
+    // abstract socket name, exactly as pre-token runtimes do.
+    char socketName[IPC_SOCK_SERVER_NAME_LENGTH];
+    snprintf(socketName, IPC_SOCK_SERVER_NAME_LENGTH, "xhsa%i", conn_handle);
+    socket_fd = os::ConnectToIPCServer(socketName, timeout, retryInterval);
+  }
   assert(socket_fd != os::INVALID_SOCKET_VALUE && "Connection to export DMA buffer not made!");
   if (socket_fd == os::INVALID_SOCKET_VALUE) return -1;
 
@@ -1661,7 +1891,7 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
   if (dmabuf_fd == -1) return -1;
   MAKE_SCOPE_GUARD([&]() { os::DmaBufClose(&dmabuf_fd); });
 
-  HsaGraphicsResourceInfo info;
+  HsaGraphicsResourceInfo info{};
   HSA_REGISTER_MEM_FLAGS regFlags{0};
   regFlags.ui32.requiresVAddr = !isDmabufSysmem;
   int err = HSAKMT_CALL(hsaKmtRegisterGraphicsHandleToNodesExt(static_cast<HSAuint64>(dmabuf_fd),
@@ -1698,14 +1928,61 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
     // hsaKmtRegisterGraphicsHandleToNodesExt and is cleaned up via
     // hsaKmtDeregisterMemory in IPCDetach.
     if (isDmabufSysmem) {
+      // The importing process can touch this buffer from any GPU, and
+      // hsaKmtMemoryVaMap only maps a buffer object into the device that owns
+      // it, so every DRM device needs an import of its own. An import on
+      // another device is a fresh buffer object with no IPC metadata to check.
+      HsaHandleImportFlags peerFlags = hflags;
+      peerFlags.ui32.IPCHandle = 0;
+
+      std::vector<AllocationRegion::PeerImport> peerImports;
+      std::vector<HsaAMDGPUDeviceHandle> importedDevices;
+
+      HSAuint32 ownerNode = AllocationRegion::kNodeUnmapped;
+
+      if (thunkLoader()->IsDXG()) {
+        // Peer imports are unsupported by the current DXG thunk, which assigns the mapping
+        // address itself in ReserveIPCSysMem. ownerNode is still set so IPCDetach runs the
+        // unmap.
+        ownerNode = agent->node_id();
+      } else {
+        for (core::Agent* peer : gpu_agents_) {
+          HsaHandleImportDesc peerDesc = desc;
+          peerDesc.device_handle = reinterpret_cast<AMD::GpuAgent*>(peer)->libThunkDev();
+          if (peerDesc.device_handle == desc.device_handle) {
+            // The import above covers every node of the exporting device.
+            if (ownerNode == AllocationRegion::kNodeUnmapped) ownerNode = peer->node_id();
+            continue;
+          }
+          // A GPU in a multi-partition mode such as CPX exposes several agents on one device,
+          // and a second map of the same address in its VM would fail.
+          if (std::find(importedDevices.begin(), importedDevices.end(), peerDesc.device_handle) !=
+              importedDevices.end())
+            continue;
+
+          // An attach naming no agents grants every agent access, so a device
+          // that cannot import the buffer fails the attach.
+          HsaHandleImportResult peerRes = {};
+          if (HSAKMT_CALL(hsaKmtHandleImport(&peerDesc, &peerRes, &peerFlags)) !=
+              HSAKMT_STATUS_SUCCESS) {
+            fprintf(stderr, "IPC Client Import: dma-buf import failed on node %u\n",
+                    peer->node_id());
+            ReleaseImportHandles(res.buf_handle, peerImports);
+            return -1;
+          }
+          importedDevices.push_back(peerDesc.device_handle);
+          peerImports.push_back({peer->node_id(), peerRes.buf_handle});
+        }
+      }
+
       std::lock_guard<std::shared_mutex> lock(memory_lock_);
       auto [it, inserted] = allocation_map_.try_emplace(
           *importAddress, nullptr, *importSize, *importSize, core::MemoryRegion::AllocateNoFlags);
-      if (!inserted && it->second.thunk_bo) {
-        HSAKMT_CALL(hsaKmtMemHandleFreePreserveMetadata(it->second.thunk_bo));
-      }
+      if (!inserted && it->second.thunk_bo)
+        ReleaseImportHandles(it->second.thunk_bo, it->second.thunk_peer_imports);
       it->second.thunk_bo = res.buf_handle;
-      it->second.thunk_node_id = agent->node_id();
+      it->second.thunk_node_id = ownerNode;
+      it->second.thunk_peer_imports = std::move(peerImports);
     } else {
       HSAKMT_CALL(hsaKmtMemHandleFreePreserveMetadata(res.buf_handle));
     }
@@ -1718,6 +1995,9 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
 
 hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, uint32_t num_agents,
                                 Agent** agents, void** mapped_ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "handle=%p len=%zu num_agents=%u", (const void*)handle, len,
+                   num_agents);
+
   static const int tinyArraySize = 8;
   void* importAddress;
   HSAuint64 importSize;
@@ -1728,29 +2008,37 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
   bool isFragment = false;
   uint32_t fragOffset = 0;
 
-  auto fixFragment = [&](HsaMemoryObjectHandle new_thunk_bo, HSAuint32 node_id = -1) {
+  // Records the imported allocation in allocation_map_. For a fragment export, the address and
+  // length are narrowed to the shared sub-range first.
+  auto registerImport = [&](HsaMemoryObjectHandle new_thunk_bo,
+                            HSAuint32 node_id = AllocationRegion::kNodeUnmapped,
+                            std::vector<AllocationRegion::PeerImport> peer_imports = {},
+                            std::optional<void*> intermediateAddr = std::nullopt) {
     if (isFragment) {
       importAddress = reinterpret_cast<uint8_t*>(importAddress) + fragOffset;
       len = Min(len, importSize - fragOffset);
     }
     std::lock_guard<std::shared_mutex> lock(memory_lock_);
+    // IPCClientImport recorded the handles under a temporary address, since the caller-visible
+    // one was not known yet. Removing that entry here stops the registration below from finding
+    // those handles and releasing what it will store.
+    if (intermediateAddr) allocation_map_.erase(*intermediateAddr);
     auto [it, inserted] = allocation_map_.try_emplace(importAddress, nullptr, len, len,
                                                       core::MemoryRegion::AllocateNoFlags);
-    // If a new thunk_bo is provided, store it. If an entry already exists with
-    // a different thunk_bo, free the old one first to avoid leaking it.
+    // A prior attach of the same handle may already be registered here. Release it before overwriting.
     if (new_thunk_bo) {
-      if (it->second.thunk_bo && it->second.thunk_bo != new_thunk_bo) {
-        HSAKMT_CALL(hsaKmtMemHandleFreePreserveMetadata(it->second.thunk_bo));
-      }
+      if (it->second.thunk_bo)
+        ReleaseImportHandles(it->second.thunk_bo, it->second.thunk_peer_imports);
       it->second.thunk_bo = new_thunk_bo;
       it->second.thunk_node_id = node_id;
+      it->second.thunk_peer_imports = std::move(peer_imports);
     }
   };
 
   auto importMemory = [&](unsigned int numNodes, HSAuint32* nodes, bool isSysMem) {
     int ret = ipc_dmabuf_supported_
         ? IPCClientImport(importHandle.handle[2], dmaBufFDHandle, numNodes, nodes, &importAddress,
-                          &importSize, isSysMem, importHandle.handle[7])
+                          &importSize, isSysMem, importHandle.handle[7], importHandle.handle[5])
         : HSAKMT_CALL(hsaKmtRegisterSharedHandle(
               reinterpret_cast<const HsaSharedMemoryHandle*>(&importHandle), &importAddress,
               &importSize));
@@ -1774,17 +2062,17 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
       mem_flags.Value = 0;
       mem_flags.ui32.CoarseGrain = 1;
       mem_flags.ui32.PageSize = HSA_PAGE_SIZE_64KB;
-      if (HSAKMT_CALL(hsaKmtMapMemoryToGPUNodes(importAddress, importSize, &altAddress, mem_flags, numNodes,
-                                    nodes)) != HSAKMT_STATUS_SUCCESS) {
+      if (HSAKMT_CALL(hsaKmtMapMemoryToGPUNodes(importAddress, importSize, &altAddress, mem_flags,
+                                                numNodes, nodes)) != HSAKMT_STATUS_SUCCESS) {
         mem_flags.ui32.PageSize = HSA_PAGE_SIZE_4KB;
-        if (HSAKMT_CALL(hsaKmtMapMemoryToGPUNodes(importAddress, importSize, &altAddress, mem_flags, numNodes,
-                                      nodes)) != HSAKMT_STATUS_SUCCESS) {
+        if (HSAKMT_CALL(hsaKmtMapMemoryToGPUNodes(importAddress, importSize, &altAddress, mem_flags,
+                                                  numNodes, nodes)) != HSAKMT_STATUS_SUCCESS) {
           HSAKMT_CALL(hsaKmtDeregisterMemory(importAddress));
           return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
         }
       }
     }
-    fixFragment(NULL);
+    registerImport(NULL);
     *mapped_ptr = importAddress;
     return HSA_STATUS_SUCCESS;
   };
@@ -1806,40 +2094,75 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
 
     hsa_status_t err = importMemory(0, NULL, isDmabufSysMem);
     if (err != HSA_STATUS_SUCCESS) return err;
-    if (!isDmabufSysMem) return mapMemoryToNodes(0, NULL);
+    if (!isDmabufSysMem) {
+      // A success here is a third attach path and must be counted, or the live
+      // count permanently understates the attachments a detach can follow.
+      hsa_status_t map_err = mapMemoryToNodes(0, NULL);
+      if (map_err == HSA_STATUS_SUCCESS) TrackIPCAttach(*mapped_ptr, len, num_agents);
+      return map_err;
+    }
 
     // System memory DMA Buf import
-    auto errCleanup = [&](HsaMemoryObjectHandle bo) {
-      HSAKMT_CALL(hsaKmtMemHandleFree(bo));
+    void* cpuPtr = nullptr;
+    void* intermediateAddr = importAddress;
+    HsaMemoryObjectHandle bo = nullptr;
+    HSAuint32 gpu_node_id = AllocationRegion::kNodeUnmapped;
+    std::vector<AllocationRegion::PeerImport> peerImports;
+    {
+      std::lock_guard<std::shared_mutex> lock(memory_lock_);
+      auto allocation = allocation_map_.find(importAddress);
+      if (allocation == allocation_map_.end() || !allocation->second.thunk_bo)
+        return HSA_STATUS_ERROR;
+      bo = allocation->second.thunk_bo;
+      gpu_node_id = allocation->second.thunk_node_id;
+      peerImports = std::move(allocation->second.thunk_peer_imports);
+    }
+
+    // Releasing a buffer object unmaps its CPU mapping and closes its GEM handle, which
+    // drops the VA maps taken from it, so the maps that succeeded above need no explicit
+    // unmap here.
+    auto errCleanup = [&]() {
+      ReleaseImportHandles(bo, peerImports);
+      std::lock_guard<std::shared_mutex> lock(memory_lock_);
+      allocation_map_.erase(intermediateAddr);
       return HSA_STATUS_ERROR;
     };
 
     // Create a shared cpu access pointer for user
-    void* cpuPtr;
-    void* intermediateAddr = importAddress;
-    HsaMemoryObjectHandle bo = allocation_map_[importAddress].thunk_bo;
     HSAKMT_STATUS status = HSAKMT_CALL(hsaKmtMemoryCpuMap(bo, &cpuPtr));
     if (status != HSAKMT_STATUS_SUCCESS) {
-      return errCleanup(bo);
+      return errCleanup();
     }
-    HSAuint32 gpu_node_id = allocation_map_[importAddress].thunk_node_id;
-    status = HSAKMT_CALL(hsaKmtMemoryVaMap(bo, 0, static_cast<HSAuint64>(importSize),
-                                           reinterpret_cast<HSAuint64>(cpuPtr),
-                                           HSA_MEMORY_ACCESS_RW, gpu_node_id));
-    if (status != HSAKMT_STATUS_SUCCESS) {
-      return errCleanup(bo);
+    if (gpu_node_id != AllocationRegion::kNodeUnmapped) {
+      status = HSAKMT_CALL(hsaKmtMemoryVaMap(bo, 0, static_cast<HSAuint64>(importSize),
+                                             reinterpret_cast<HSAuint64>(cpuPtr),
+                                             HSA_MEMORY_ACCESS_RW, gpu_node_id));
+      if (status != HSAKMT_STATUS_SUCCESS) {
+        return errCleanup();
+      }
     }
-    importAddress = cpuPtr;
-    fixFragment(bo, gpu_node_id);
 
-    // Remove the stale intermediate entry created by IPCClientImport.
-    // The canonical entry now lives at cpuPtr (set by fixFragment above).
-    if (intermediateAddr != importAddress) {
-      std::lock_guard<std::shared_mutex> lock(memory_lock_);
-      allocation_map_.erase(intermediateAddr);
+    // Every GPU needs the mapping at the same address: work submitted by the
+    // importing process is not restricted to the exporting node, and for an IPC
+    // signal the command processor writes the completion value to this page.
+    for (const auto& peer : peerImports) {
+      status = HSAKMT_CALL(hsaKmtMemoryVaMap(peer.thunk_bo, 0,
+                                             static_cast<HSAuint64>(importSize),
+                                             reinterpret_cast<HSAuint64>(cpuPtr),
+                                             HSA_MEMORY_ACCESS_RW, peer.node_id));
+      if (status != HSAKMT_STATUS_SUCCESS) {
+        fprintf(stderr, "IPC Attach: dma-buf mapping failed on node %u\n", peer.node_id);
+        return errCleanup();
+      }
     }
+
+    // Update importAddress to the caller-visible address.
+    importAddress = cpuPtr;
+    registerImport(bo, gpu_node_id, std::move(peerImports), intermediateAddr);
 
     *mapped_ptr = importAddress;
+    TrackIPCAttach(*mapped_ptr, len, num_agents);
+    ROCR_TRACE_EXIT_STATUS(rocr::LOG_IPC, HSA_STATUS_SUCCESS);
     return HSA_STATUS_SUCCESS;
   }
 
@@ -1848,7 +2171,6 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     nodes = new HSAuint32[num_agents];
   else
     nodes = (HSAuint32*)alloca(sizeof(HSAuint32) * num_agents);
-  if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] nodes;
@@ -1858,12 +2180,23 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     agents[i]->GetInfo((hsa_agent_info_t)HSA_AMD_AGENT_INFO_DRIVER_NODE_ID, &nodes[i]);
 
   hsa_status_t err = importMemory(num_agents, nodes, false);
-  if (err != HSA_STATUS_SUCCESS) return err;
+  if (err != HSA_STATUS_SUCCESS) {
+    LogWarning(rocr::LOG_IPC, "IPCAttach failed: len=%zu num_agents=%u status=%d", len,
+                   num_agents, err);
+    return err;
+  }
 
-  return mapMemoryToNodes(num_agents, nodes);
+  err = mapMemoryToNodes(num_agents, nodes);
+  if (err == HSA_STATUS_SUCCESS) {
+    TrackIPCAttach(*mapped_ptr, len, num_agents);
+  }
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_IPC, err);
+  return err;
 }
 
 hsa_status_t Runtime::IPCDetach(void* ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "ptr=%p", ptr);
+
   bool ldrmImportCleaned = false;
   {  // Handle imported fragments.
     std::unique_lock<std::shared_mutex> lock(memory_lock_);
@@ -1872,16 +2205,20 @@ hsa_status_t Runtime::IPCDetach(void* ptr) {
       if (it->second.region != nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       if (it->second.thunk_bo) {
         HSAuint32 gpu_node_id = it->second.thunk_node_id;
-        HSAKMT_STATUS status = HSAKMT_CALL(
-            hsaKmtMemoryVaUnmap(it->second.thunk_bo, 0, static_cast<HSAuint64>(it->second.size),
-                                reinterpret_cast<HSAuint64>(ptr), gpu_node_id));
-        if (status != HSAKMT_STATUS_SUCCESS) {
-          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+        for (const auto& peer : it->second.thunk_peer_imports) {
+          if (HSAKMT_CALL(hsaKmtMemoryVaUnmap(peer.thunk_bo, 0,
+                                              static_cast<HSAuint64>(it->second.size),
+                                              reinterpret_cast<HSAuint64>(ptr), peer.node_id)) !=
+              HSAKMT_STATUS_SUCCESS)
+            debug_warning(false && "Peer dma-buf unmap failed");
         }
-        status = HSAKMT_CALL(hsaKmtMemHandleFree(it->second.thunk_bo));
-        if (status != HSAKMT_STATUS_SUCCESS) {
-          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-        }
+        if (gpu_node_id != AllocationRegion::kNodeUnmapped &&
+            HSAKMT_CALL(hsaKmtMemoryVaUnmap(
+                it->second.thunk_bo, 0, static_cast<HSAuint64>(it->second.size),
+                reinterpret_cast<HSAuint64>(ptr), gpu_node_id)) != HSAKMT_STATUS_SUCCESS)
+          debug_warning(false && "Owner dma-buf unmap failed");
+
+        ReleaseImportHandles(it->second.thunk_bo, it->second.thunk_peer_imports);
         ldrmImportCleaned = true;
       }
       allocation_map_.erase(it);
@@ -1902,6 +2239,10 @@ hsa_status_t Runtime::IPCDetach(void* ptr) {
     if (HSAKMT_CALL(hsaKmtDeregisterMemory(ptr)) != HSAKMT_STATUS_SUCCESS)
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
+
+  TrackIPCDetach(ptr);
+
+  ROCR_TRACE_EXIT(rocr::LOG_IPC, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
 }
 
@@ -1999,7 +2340,8 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
       if (core::Runtime::runtime_singleton_->flag().wait_any()) {
         index = Signal::WaitMultiple(uint32_t(async_events_.Size()), &async_events_.signal_[0],
                                      &async_events_.cond_[0], &async_events_.value_[0],
-                                     uint64_t(-1), HSA_WAIT_STATE_BLOCKED, value, false);
+                                     uint64_t(-1), HSA_WAIT_STATE_BLOCKED, value, false,
+                                     /*wake_async_monitor=*/false);
       } else {
         // Skip wake-up signal logic
         index = 1;
@@ -2024,17 +2366,6 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
       // once per outer-loop iteration (one per new wait batch), so the backoff
       // only compounds within a single idle wait and every new wait starts
       // again at the floor -- the escalated value cannot carry across waits.
-      // The ceiling depends on why we would be polling: with interrupts
-      // unavailable globally (WSL/dxg, DTIF, KFD 1.0, HSA_ENABLE_INTERRUPT=0)
-      // every signal is polling-only and a long nap costs only the napping
-      // wait's own observation latency. With interrupts available, polling can
-      // still be forced by a single EopEvent-less signal in the batch (an IPC
-      // signal or an internal DefaultSignal such as gang-copy signals); the
-      // nap then delays unrelated interrupt-backed handlers on this shared
-      // thread, so it is capped at the interrupt path's 200us active-poll
-      // window instead.
-      const int poll_nap_ceiling_us =
-          g_use_interrupt_wait ? kPollNapCeilingMixedUs : kPollNapCeilingUs;
       int poll_nap_us = kPollNapFloorUs;
 
       while (!finish) {
@@ -2125,7 +2456,7 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
             }
             break;
           }
-        } else if (polling && !finish) {
+        } else if (polling && !finish && !g_use_interrupt_wait) {
           // No interrupt-backed event is available for at least one pending
           // signal (PrepareInterrupt forced polling) -- on the WSL/dxg thunk
           // that is every signal, since it implements no KFD events at all.
@@ -2135,15 +2466,13 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
           // process that has merely touched the GPU
           // (https://github.com/ROCm/librocdxg/issues/60). Nap between scans,
           // doubling from 20us up to poll_nap_ceiling_us (2ms when the whole
-          // runtime is polling-only, 200us when a mixed batch also carries
-          // interrupt-backed handlers this nap would delay -- see the ceiling
-          // selection above), so a wait that completes quickly keeps low
+          // runtime is polling-only, so a wait that completes quickly keeps low
           // observation latency while a long-lived idle wait costs almost no
           // CPU. The nap is re-initialized at the outer-loop boundary (see
           // poll_nap_us above), so the escalation only compounds within a
           // single idle wait batch.
           os::uSleep(poll_nap_us);
-          poll_nap_us = NextPollNapUs(poll_nap_us, poll_nap_ceiling_us);
+          poll_nap_us = NextPollNapUs(poll_nap_us, kPollNapCeilingUs);
         }
       }
     }
@@ -2183,6 +2512,31 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
 }
 
 void Runtime::AsyncEventsPool::clear() {
+  // The same lock alloc() and free() take. Without it this walks and releases
+  // block_list_, and empties free_list_, while another thread is still handing
+  // items out of them: ConcurrentAsyncEvents::Clear() runs on the async-event
+  // monitor thread, and application threads can be inside
+  // hsa_amd_signal_async_handler() -> PushBack() -> alloc() at the same moment.
+  // Not recursive, so this cannot self-deadlock: neither caller (the destructor,
+  // and ConcurrentAsyncEvents::Clear()) holds the lock.
+  //
+  // What this lock does not cover is an item alloc() already returned. That
+  // caller releases the lock before it runs item->init() and enqueues, so a
+  // clear() landing in between frees the block out from under that write. No
+  // lock here can close that window: the item outlives the critical section it
+  // came from. What closes it is the API contract. Both callers run only from
+  // teardown, reached from Runtime::Unload() under bootstrap_lock(), and the
+  // HSA specification leaves it undefined to call into the runtime concurrently
+  // with the hsa_shut_down() releasing the last reference, so in a conforming
+  // program no PushBack() is in flight by the time either runs. The runtime
+  // does not enforce that, though: IS_OPEN() reads ref_count_ once and holds
+  // nothing for the rest of the call, so a thread can pass it and then be
+  // descheduled while another tears the runtime down. Holding the lock here is
+  // what keeps that program from corrupting the pool's vectors outright, a far
+  // likelier and less debuggable failure than the item-lifetime window it
+  // leaves; it is not a substitute for callers quiescing before shutdown.
+  std::lock_guard<HybridMutex> lock(lock_);
+
   ifdebug {
     size_t capacity = 0;
     for (auto& block : block_list_) capacity += block.second;
@@ -2263,16 +2617,6 @@ void Runtime::ConcurrentAsyncEvents::Clear() {
   asyncEventPool_.clear();
 }
 
-bool Runtime::ConcurrentAsyncEvents::GetEvent(AsyncEventItem& event) {
-  AsyncEventItem* item = event_queue_.dequeue();
-  if (item != nullptr) {
-    event = *item;
-    asyncEventPool_.free(item);
-    return true;
-  }
-  return false;
-}
-
 bool Runtime::ConcurrentAsyncEvents::GetAllEvents(std::vector<AsyncEventItem>& all_events) {
   AsyncEventItem* item = nullptr;
   while (!event_queue_.empty()) {
@@ -2284,14 +2628,6 @@ bool Runtime::ConcurrentAsyncEvents::GetAllEvents(std::vector<AsyncEventItem>& a
     asyncEventPool_.free(item);
   }
   return true;
-}
-
-void Runtime::ConcurrentAsyncEvents::AddEventsBack(const std::vector<AsyncEventItem>& events) {
-  for (const auto& event : events) {
-    AsyncEventItem* item = asyncEventPool_.alloc();
-    *item = event;
-    event_queue_.enqueue(item);
-  }
 }
 
 size_t Runtime::ConcurrentAsyncEvents::Size() { return event_queue_.size(); }
@@ -2581,7 +2917,7 @@ Runtime::AsyncEventsControl::AsyncEventsControl(AsyncEventsInfo* asyncInfo)
     : exit(false), info_(asyncInfo) {
   auto err = HSA::hsa_signal_create(0, 0, NULL, &wake);
   if (err != HSA_STATUS_SUCCESS)
-    throw AMD::hsa_exception(HSA_STATUS_ERROR, "Failed to allocate async handler signal");
+    throw AMD::hsa_exception(err, "Failed to allocate async handler signal");
 }
 
 void Runtime::AsyncEventsControl::Start() {
@@ -2608,6 +2944,7 @@ Runtime::Runtime()
       thunkLoader_(nullptr),
       kfd_version{},
       ipc_sock_server_fd_(os::INVALID_SOCKET_VALUE),
+      ipc_sock_server_token_(0),
       ipc_sock_server_thread_(nullptr),
       ipc_sock_server_shutdown_in_progress_(false) {
   virtual_mem_api_supported_ = false;
@@ -2616,9 +2953,17 @@ Runtime::Runtime()
   xnack_enabled_ = false;
   g_use_interrupt_wait = true;
   g_use_mwaitx = true;
-  ::_amdgpu_r_debug = {11, nullptr, reinterpret_cast<uintptr_t>(&_loader_debug_state),
-                       r_debug::RT_CONSISTENT, 0};
-  log_file = stderr;
+  g_use_yielding_poll = false;
+  g_use_clflushopt = false;
+  // Assigned field by field rather than brace-initialised: glibc types r_brk
+  // and r_ldbase as integers while FreeBSD types them as a function pointer and
+  // a void*, so no single braced initialiser is valid on both.
+  ::_amdgpu_r_debug.r_version = 11;
+  ::_amdgpu_r_debug.r_map = nullptr;
+  ::_amdgpu_r_debug.r_brk =
+      reinterpret_cast<decltype(::_amdgpu_r_debug.r_brk)>(&_loader_debug_state);
+  ::_amdgpu_r_debug.r_state = r_debug::RT_CONSISTENT;
+  ::_amdgpu_r_debug.r_ldbase = 0;
 }
 
 hsa_status_t Runtime::Load() {
@@ -2634,7 +2979,21 @@ hsa_status_t Runtime::Load() {
   }
 
   flag_.Refresh();
-  hotswap::ConfigureHotswapBackend();
+
+  // Initialize logging system after flags are parsed
+  rocr::log_init(flag_.log_level(), flag_.log_mask(), flag_.log_file());
+
+  LogInfo(rocr::LOG_INIT, "Runtime::Load() starting");
+
+  if (flag_.device_mem_no_host_access()) {
+    log_warning_n(1,
+                  "HSA_DEVICE_MEM_NO_HOST_ACCESS is set: CPU access to GPU device memory will "
+                  "fault\n");
+    if (rocr::Flag::IsEnvVarTruthy("HSA_USE_UDMABUF"))
+      log_warning_n(1,
+                    "HSA_USE_UDMABUF is ignored for device-local memory when "
+                    "HSA_DEVICE_MEM_NO_HOST_ACCESS is set\n");
+  }
 
   thunkLoader_ = new ThunkLoader();
   thunkLoader_->LoadThunkApiTable();
@@ -2643,7 +3002,7 @@ hsa_status_t Runtime::Load() {
     return HSA_STATUS_ERROR_NOT_INITIALIZED;
   }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   if (!thunkLoader_->CheckThunkAbi()) {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
@@ -2651,6 +3010,8 @@ hsa_status_t Runtime::Load() {
 
   g_use_interrupt_wait = flag_.enable_interrupt();
   g_use_mwaitx = flag_.check_mwaitx(cpuinfo.mwaitx);
+  g_use_yielding_poll = flag_.enable_yielding_poll();
+  g_use_clflushopt = cpuinfo.clflushopt;
 
   if (!AMD::Load()) {
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
@@ -2669,8 +3030,16 @@ hsa_status_t Runtime::Load() {
 
   loader_.reset(amd::hsa::loader::Loader::Create(&loader_context_));
 
-  // Probe aqlprofile availability once and cache the result
-  aqlprofile_lib_ = os::LoadLib(kAqlProfileLib);
+  // Probe aqlprofile availability once and cache the result. Prefer the
+  // version-suffixed file name (libhsa-amd-aqlprofile64.so.<major>) that matches
+  // the aqlprofile ABI this runtime is built against; the unversioned dev
+  // symlink may point at an incompatible major version. Fall back to the
+  // unversioned name only if the expected versioned file is absent.
+  aqlprofile_lib_ = os::LoadLib(std::string(kAqlProfileLib) + "." +
+                                std::to_string(hsa_ven_amd_aqlprofile_VERSION_MAJOR));
+  if (aqlprofile_lib_ == nullptr) {
+    aqlprofile_lib_ = os::LoadLib(kAqlProfileLib);
+  }
 
   // Load extensions
   LoadExtensions();
@@ -2696,8 +3065,9 @@ hsa_status_t Runtime::Load() {
   // Initialize IPC support mode
   InitIPCDmaBufSupport();
 
-  // Load svm profiler (Linux-only: relies on KFD SMI events via poll/eventfd)
-#if defined(__linux__)
+  // Load svm profiler (needs KFD SMI events via poll/eventfd, which both Linux
+  // and FreeBSD provide)
+#if defined(__linux__) || defined(__FreeBSD__)
   svm_profile_.reset(new AMD::SvmProfileControl);
 #else
   if (!flag_.svm_profile().empty()) {
@@ -2706,22 +3076,29 @@ hsa_status_t Runtime::Load() {
   }
 #endif
 
+  LogInfo(rocr::LOG_INIT, "Runtime::Load() completed: %zu GPU agents, %zu CPU agents",
+              gpu_agents_.size(), cpu_agents_.size());
+
   return HSA_STATUS_SUCCESS;
 }
 
 void Runtime::Unload() {
+  LogInfo(rocr::LOG_INIT, "Runtime::Unload() starting");
+
   // Close IPC socket server. Capture thread handle under lock to avoid race
   // with IPCCreate which may be restarting the server concurrently.
   os::Thread thread_to_close = nullptr;
+  uint32_t token_to_signal = 0;
   {
     std::lock_guard<std::mutex> lock(ipc_sock_server_lock_);
     thread_to_close = ipc_sock_server_thread_;
+    token_to_signal = ipc_sock_server_token_;
     ipc_sock_server_thread_ = nullptr;
   }
 
   if (thread_to_close) {
     IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr, nullptr,
-                    nullptr, false, 0);
+                    nullptr, false, 0, IPC_HANDLE_TOKEN_MARKER | token_to_signal);
     os::WaitForThread(thread_to_close);
     os::CloseThread(thread_to_close);
   }
@@ -2770,6 +3147,13 @@ void Runtime::Unload() {
   SharedSignalPool.clear();
   EventPool.clear();
 
+  // Release static allocators while agents and the thunk are still valid so
+  // system memory regions kept alive by the allocator closures can run
+  // fragment heap teardown safely.
+  system_allocator_ = {};
+  system_deallocator_ = {};
+  BaseShared::SetAllocateAndFree({}, {});
+
   // Clear system regions before destroying agents to prevent use-after-free
   // when agent destructors access region memory.
   system_regions_fine_.clear();
@@ -2788,6 +3172,11 @@ void Runtime::Unload() {
     delete thunkLoader_;
     thunkLoader_ = nullptr;
   }
+
+  LogInfo(rocr::LOG_INIT, "Runtime::Unload() completed");
+
+  // Shutdown logging system last
+  rocr::log_shutdown();
 }
 
 void Runtime::LoadExtensions() {
@@ -2882,7 +3271,7 @@ void Runtime::CheckVirtualMemApiSupport() {
   if (kfd_version.KernelInterfaceMajorVersion > 1 ||
       (kfd_version.KernelInterfaceMajorVersion == 1 &&
        kfd_version.KernelInterfaceMinorVersion >= 15)) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
     char* error;
 
     fn_amdgpu_device_get_fd = (int (*)(HsaAMDGPUDeviceHandle device_handle))dlsym(
@@ -2915,7 +3304,7 @@ void Runtime::InitIPCDmaBufSupport() {
 
   GetSystemInfo(HSA_AMD_SYSTEM_INFO_DMABUF_SUPPORTED, &dmabuf_supported);
   if (!dmabuf_supported) return;
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   char* error;
   fn_amdgpu_device_get_fd = (int (*)(HsaAMDGPUDeviceHandle device_handle))dlsym(
       thunkLoader()->IsDXG() ? thunkLoader()->ThunkHandle() : RTLD_DEFAULT, "amdgpu_device_get_fd");
@@ -2934,6 +3323,11 @@ void Runtime::LoadTools() {
   typedef bool (*tool_init_t)(::HsaApiTable*, uint64_t, uint64_t, const char* const*);
   typedef Agent* (*tool_wrap_t)(Agent*);
   typedef void (*tool_add_t)(Runtime*);
+
+  // Set when a v3 tool owns the API table. Tools named in HSA_TOOLS_LIB are an
+  // explicit request and still load; tools that are merely loaded in the
+  // process are not picked up, since they would wrap the table a second time.
+  bool skip_loaded_tools = false;
 
 #if defined(HSA_ROCPROFILER_REGISTER) && HSA_ROCPROFILER_REGISTER > 0
   if (!flag().disable_tool_register()) {
@@ -2965,9 +3359,7 @@ void Runtime::LoadTools() {
       }
     }
 
-    // if rocprofiler library supports registration and v1 support not explicitly requested,
-    // do not use old method
-    if (rocp_reg_status == ROCP_REG_SUCCESS && !allow_v1_registration) return;
+    skip_loaded_tools = (rocp_reg_status == ROCP_REG_SUCCESS && !allow_v1_registration);
   }
 #endif
 
@@ -2996,9 +3388,16 @@ void Runtime::LoadTools() {
   if (tool_names != "") {
     names = parse_tool_names(std::move(tool_names));
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
+#if defined(__FreeBSD__)
+    // issetugid() is FreeBSD's equivalent of glibc's AT_SECURE: it reports
+    // whether the process started with elevated privileges, which already
+    // subsumes the euid/egid comparisons below.
+    const bool secure = issetugid() != 0;
+#else
     const bool secure =
         (geteuid() != getuid()) || (getegid() != getgid()) || (getauxval(AT_SECURE) != 0);
+#endif
     if (secure) {
       if (!names.empty() && flag().report_tool_load_failures())
         fprintf(stderr,
@@ -3012,7 +3411,8 @@ void Runtime::LoadTools() {
   }
 
   // Discover loaded tools.
-  std::vector<os::LibHandle> loaded_hds = os::GetLoadedToolsLib();
+  std::vector<os::LibHandle> loaded_hds;
+  if (!skip_loaded_tools) loaded_hds = os::GetLoadedToolsLib();
   for (auto& handle : loaded_hds) {
     const uint32_t* order = (const uint32_t*)os::GetExportAddress(handle, "HSA_AMD_TOOL_PRIORITY");
     if (order) {
@@ -3099,18 +3499,20 @@ void Runtime::LoadTools() {
   }
 }
 
-// Load the rocjitsu backend through the existing HSA tool lifecycle. Keeping
-// its handle in tool_libs_ gives it the normal reverse-order OnUnload and
-// CloseTools handling without dedicated runtime state.
+// When enabled, load the rocjitsu hotswap hook through the existing HSA tool lifecycle.
+// Keeping its handle in tool_libs_ gives it the normal reverse-order OnUnload
+// and CloseTools handling without dedicated runtime state.
 hsa_status_t Runtime::LoadHotswapTool() {
-  if (!hotswap::IsRocjitsuHotswapEnabled()) return HSA_STATUS_SUCCESS;
+  if (!flag().hotswap_enable()) return HSA_STATUS_SUCCESS;
 
   bool has_gfx1250_a0_agent = false;
   for (const Agent* agent : gpu_agents_) {
     char name[64] = {};
     hsa_status_t status = agent->GetInfo(HSA_AGENT_INFO_NAME, name);
     if (status != HSA_STATUS_SUCCESS) return status;
-    if (std::strcmp(name, "gfx1250") != 0) continue;
+    // A0 agents report the strict target name, so match both spellings; the ASIC
+    // revision below is the actual A0 discriminator.
+    if (std::strcmp(name, "gfx1250") != 0 && std::strcmp(name, "gfx1250-strict") != 0) continue;
 
     uint32_t asic_revision = 0;
     status = agent->GetInfo(static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_ASIC_REVISION),
@@ -3215,7 +3617,7 @@ void Runtime::CloseTools() {
 
 void Runtime::AsyncEventsControl::Shutdown() {
   exit.store(true, std::memory_order_release);
-  hsa_signal_handle(wake)->StoreRelaxed(1);
+  hsa_signal_handle(wake)->StoreReleaseAndNotify(1);
   os::WaitForThread(thread_);
   os::CloseThread(thread_);
   thread_ = NULL;
@@ -3457,6 +3859,8 @@ hsa_status_t Runtime::SetSvmAttrib(void* ptr, size_t size,
   HSAKMT_STATUS error = HSAKMT_CALL(hsaKmtSVMSetAttr(base, len, attribs.size(), &attribs[0]));
   if (error != HSAKMT_STATUS_SUCCESS)
     throw AMD::hsa_exception(HSA_STATUS_ERROR, "hsaKmtSVMSetAttr failed.");
+
+  MarkReservedAddressSvm(base, len);
 
   return HSA_STATUS_SUCCESS;
 }
@@ -3821,7 +4225,7 @@ Agent* Runtime::GetSVMPrefetchAgent(void* ptr, size_t size) {
 hsa_status_t Runtime::SvmBatchDiscard(void** ptrs, size_t* sizes, uint32_t count,
                                       uint32_t num_dep_signals, const hsa_signal_t* dep_signals,
                                       hsa_signal_t completion_signal) {
-#if !defined(__linux__)
+#if !defined(__linux__) && !defined(__FreeBSD__)
   return HSA_STATUS_ERROR;
 #else
   const size_t kPageSize = os::PageSize();
@@ -3839,9 +4243,12 @@ hsa_status_t Runtime::SvmBatchDiscard(void** ptrs, size_t* sizes, uint32_t count
       return status;
     }
 
-    // Only SVM allocations that were reserved using hsa_amd_vmem_address_reserve are valid for
-    // discard
-    if (ptr_info.type != HSA_EXT_POINTER_TYPE_RESERVED_ADDR || ptr_info.registered) {
+    // Managed SVM is reserved with HSA_AMD_VMEM_ADDRESS_NO_REGISTER (registered == false).
+    // After hsa_amd_svm_attributes_set the same reservation is reported as
+    // HSA_EXT_POINTER_TYPE_SVM. Registered VMM reservations stay ineligible.
+    if (ptr_info.registered ||
+        (ptr_info.type != HSA_EXT_POINTER_TYPE_RESERVED_ADDR &&
+         ptr_info.type != HSA_EXT_POINTER_TYPE_SVM)) {
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     }
   }
@@ -3939,7 +4346,7 @@ hsa_status_t Runtime::SvmBatchDiscard(void** ptrs, size_t* sizes, uint32_t count
   };
 
   /* Each pending dep signal calls this handler when it reaches 0.
-  The last one to decrement remaining_deps to 0 will triggers the discard. */
+  The last one to decrement remaining_deps to 0 will trigger the discard. */
   static hsa_amd_signal_handler signal_handler = [](hsa_signal_value_t value, void* arg) {
     DiscardOp* op = reinterpret_cast<DiscardOp*>(arg);
 
@@ -3959,6 +4366,131 @@ hsa_status_t Runtime::SvmBatchDiscard(void** ptrs, size_t* sizes, uint32_t count
     }
   } else {
     // Set signal handlers for all pending dependencies
+    op->remaining_deps.store(static_cast<uint32_t>(pending_deps.size()), std::memory_order_release);
+    for (size_t i = 0; i < pending_deps.size(); i++) {
+      /* SetAsyncSignalHandler currently always returns HSA_STATUS_SUCCESS. If it is modified to
+      return errors in the future, we need to handle the possibility of use-after-free and double
+      deletion of op if this call fails midway and leaves some handlers set but not others. */
+      SetAsyncSignalHandler(pending_deps[i], HSA_SIGNAL_CONDITION_EQ, 0, signal_handler, op);
+    }
+  }
+
+  OpGuard.Dismiss();
+  return HSA_STATUS_SUCCESS;
+#endif
+}
+
+hsa_status_t Runtime::SvmDiscardAndPrefetchBatch(void** ptrs, size_t* sizes, uint32_t count,
+                                                 const hsa_agent_t* dst_agents,
+                                                 uint32_t num_dst_agents,
+                                                 uint32_t num_dep_signals,
+                                                 const hsa_signal_t* dep_signals,
+                                                 hsa_signal_t completion_signal) {
+#if !defined(__linux__) && !defined(__FreeBSD__)
+  return HSA_STATUS_ERROR;
+#else
+  const size_t kPageSize = os::PageSize();
+
+  // Resolve and validate all unique destination agents up front
+  std::vector<uint32_t> gpu_nodes(num_dst_agents);
+  for (uint32_t i = 0; i < num_dst_agents; i++) {
+    core::Agent* agent = Agent::Convert(dst_agents[i]);
+    if (agent == nullptr || agent->device_type() != core::Agent::kAmdGpuDevice)
+      return HSA_STATUS_ERROR_INVALID_AGENT;
+    gpu_nodes[i] = agent->node_id();
+  }
+
+  // Validate the pointers; only vmem-reserved addresses supported
+  for (uint32_t i = 0; i < count; i++) {
+    hsa_amd_pointer_info_t ptr_info = {};
+    ptr_info.size = sizeof(ptr_info);
+    hsa_status_t status = PtrInfo(ptrs[i], &ptr_info, nullptr, nullptr, nullptr);
+    if (status != HSA_STATUS_SUCCESS) {
+      debug_warning(false && "Retrieving SVM pointer information failed");
+      return status;
+    }
+    // Same eligibility as SvmBatchDiscard: unregistered reservations, including those
+    // reported as HSA_EXT_POINTER_TYPE_SVM after hsa_amd_svm_attributes_set.
+    if (ptr_info.registered ||
+        (ptr_info.type != HSA_EXT_POINTER_TYPE_RESERVED_ADDR &&
+         ptr_info.type != HSA_EXT_POINTER_TYPE_SVM))
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  // Operation context
+  struct DiscardAndPrefetchOp {
+    std::vector<uint32_t> target_gpus;    // per-region dest gpu node for prefetch
+    std::vector<std::pair<void*, size_t>> regions;
+    std::atomic<uint32_t> remaining_deps;
+    hsa_signal_t completion;
+  };
+
+  DiscardAndPrefetchOp* op = new DiscardAndPrefetchOp();
+  MAKE_NAMED_SCOPE_GUARD(OpGuard, [&]() { delete op; });
+
+  op->completion = completion_signal;
+  op->regions.reserve(count);
+  op->target_gpus.reserve(count);
+
+  // Build page-aligned region list, resolve gpus for every region
+  for (uint32_t i = 0; i < count; i++) {
+    uint8_t* base = AlignDown((uint8_t*)ptrs[i], kPageSize);
+    uint8_t* end = AlignUp((uint8_t*)ptrs[i] + sizes[i], kPageSize);
+    size_t len = end - base;
+
+    op->regions.emplace_back(std::make_pair(reinterpret_cast<void*>(base), len));
+    op->target_gpus.push_back(gpu_nodes[i]);
+  }
+
+  // Filter out dependency signals already at 0
+  std::vector<hsa_signal_t> pending_deps;
+  pending_deps.reserve(num_dep_signals);
+  for (uint32_t i = 0; i < num_dep_signals; i++) {
+    if (Signal::Convert(dep_signals[i])->LoadRelaxed() != 0)
+      pending_deps.push_back(dep_signals[i]);
+  }
+
+  static auto discard_and_prefetch_all = [](DiscardAndPrefetchOp* op) {
+    for (size_t i = 0; i < op->regions.size(); i++) {
+      void* base = op->regions[i].first;
+      size_t size = op->regions[i].second;
+      uint32_t target_gpu = op->target_gpus[i];
+
+      int res = madvise(base, size, MADV_DONTNEED);
+      if (res != 0)
+        debug_warning(false && "madvise MADV_DONTNEED failed in SvmDiscardAndPrefetchBatch");
+
+      // prefetch to dest gpu
+      HSA_SVM_ATTRIBUTE gpu_attr;
+      gpu_attr.type = HSA_SVM_ATTR_PREFETCH_LOC;
+      gpu_attr.value = target_gpu;
+      HSAKMT_STATUS err = HSAKMT_CALL(hsaKmtSVMSetAttr(base, size, 1, &gpu_attr));
+      if (err != HSAKMT_STATUS_SUCCESS)
+        debug_warning(false && "hsaKmtSVMSetAttr gpu prefetch failed in SvmDiscardAndPrefetchBatch");
+    }
+
+    if (op->completion.handle != 0)
+      Signal::Convert(op->completion)->SubRelaxed(1);
+    delete op;
+  };
+
+  /* Every dep signal calls this handler when it reaches 0. The last one to decrement 
+  remaining_deps to 0 triggers the discard-and-prefetch op on all memory ranges */
+  static hsa_amd_signal_handler signal_handler = [](hsa_signal_value_t value, void* arg) {
+    DiscardAndPrefetchOp* op = reinterpret_cast<DiscardAndPrefetchOp*>(arg);
+    if (op->remaining_deps.fetch_sub(1, std::memory_order_acq_rel) == 1)
+      discard_and_prefetch_all(op);
+    return false;
+  };
+
+  // Dispatch directly if there are no pending deps, otherwise register signal handlers
+  if (pending_deps.empty()) {
+    op->remaining_deps.store(1, std::memory_order_release);
+    auto no_dependencies = [](void* arg) { signal_handler(0, arg); };
+    hsa_status_t err = AMD::hsa_amd_async_function(no_dependencies, op);
+    if (err != HSA_STATUS_SUCCESS)
+      throw AMD::hsa_exception(err, "Failed to schedule async discard-and-prefetch operation");
+  } else {
     op->remaining_deps.store(static_cast<uint32_t>(pending_deps.size()), std::memory_order_release);
     for (size_t i = 0; i < pending_deps.size(); i++) {
       /* SetAsyncSignalHandler currently always returns HSA_STATUS_SUCCESS. If it is modified to
@@ -4040,7 +4572,7 @@ hsa_status_t Runtime::VMemoryAddressReserve(void** va, size_t size, uint64_t add
     // Hint to enable THP for large host allocations which can help in performance gain
     constexpr size_t kLargePageSize = 2 * 1024 * 1024;
     if (size >= kLargePageSize) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
       if (madvise(aligned, size, MADV_HUGEPAGE))
         debug_warning(false && "madvise with MADV_HUGEPAGE failed");
 #endif
@@ -4109,19 +4641,6 @@ void Runtime::ReleaseMemoryHandle(Runtime::MemoryHandle* handle) {
   memory_handles.erase(MemoryHandle::Convert(handle));
 }
 
-Agent* Runtime::LowestDrmMinorGpu() {
-  auto drm_minor = [](const core::Agent* a) {
-    return static_cast<const AMD::GpuAgent*>(a)->properties().DrmRenderMinor;
-  };
-  core::Agent* selected = nullptr;
-  for (const auto* pool : {&gpu_agents_, &disabled_gpu_agents_}) {
-    for (auto* candidate : *pool) {
-      if (selected == nullptr || drm_minor(candidate) < drm_minor(selected)) selected = candidate;
-    }
-  }
-  return selected;
-}
-
 hsa_status_t Runtime::VMemoryHandleCreate(const MemoryRegion* region, size_t size,
                                           MemoryRegion::AllocateFlags alloc_flags,
                                           uint64_t flags_unused,
@@ -4133,26 +4652,34 @@ hsa_status_t Runtime::VMemoryHandleCreate(const MemoryRegion* region, size_t siz
 
   std::lock_guard<std::shared_mutex> lock(memory_lock_);
   core::DriverMemoryHandle driver_handle = {};
+  auto agentOwner = region->owner();
 
-  hsa_status_t status = region->Allocate(size, alloc_flags, 0, &driver_handle);
+  /* Host memory has no DRM device of its own, so the GTT allocation and the DRM import
+  that follows must be done using the same GPU. Rocr chooses that GPU here and passes it
+  down instead of letting thunk fall back to the default gpu node 0 */
+  core::Agent* agent_for_drm = agentOwner;
+  core::Agent* drm_owner = nullptr;
+  uint32_t alloc_node_id = 0;
+  if (agentOwner->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
+    if (gpu_agents().empty()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    agent_for_drm = gpu_agents()[0];
+    // The driver places GTT pages on the NUMA node of the GPU that allocates them, so
+    // prefer a GPU attached to the owning CPU agent's node.
+    for (auto gpu : gpu_agents()) {
+      if (gpu->GetNearestCpuAgent() == agentOwner) {
+        agent_for_drm = gpu;
+        break;
+      }
+    }
+    drm_owner = agent_for_drm;
+    alloc_node_id = agent_for_drm->node_id();
+    alloc_flags |= MemoryRegion::AllocateGTTAccess;
+  }
+
+  hsa_status_t status = region->Allocate(size, alloc_flags, alloc_node_id, &driver_handle);
   if (status == HSA_STATUS_SUCCESS) {
     // TODO: Combine the Allocate and CreateShareableHandle into a single function.
     uint64_t offset;
-    auto agentOwner = region->owner();
-
-    /* For CPU-owned memory, DRM operations require a GPU agent. Select
-    the first available GPU agent before calling CreateShareableHandle.
-    For device memory, use owner agent. */
-    core::Agent* agent_for_drm = agentOwner;
-    core::Agent* drm_owner = nullptr;
-    if (agentOwner->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
-      agent_for_drm = core::Runtime::runtime_singleton_->LowestDrmMinorGpu();
-      if (agent_for_drm == nullptr) {
-        region->Free(driver_handle);
-        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-      }
-      drm_owner = agent_for_drm;
-    }
 
     // alloc_handle goes in as the allocation handle and is transformed in place into the shareable
     // memory handle. This lets the driver recover the allocation from its native id (no virtual
@@ -4311,9 +4838,7 @@ Runtime::MappedHandleAllowedAgent::MappedHandleAllowedAgent(MappedHandle* _mappe
 
   /* Avoid creating multiple amdgpu bos in the same gpu agent that was used
   for drm import of host memory during the creation of a shareable_handle */
-  if (!memHandle->imported && memHandle->region &&
-      memHandle->agentOwner()->device_type() == core::Agent::DeviceType::kAmdCpuDevice &&
-      memHandle->drm_owner && memHandle->drm_owner == targetAgent) {
+  if (memHandle->drm_owner == targetAgent) {
     driver_handle = memHandle->driver_handle;
     owns_driver_handle = false;
     return;
@@ -4332,7 +4857,7 @@ Runtime::MappedHandleAllowedAgent::MappedHandleAllowedAgent(MappedHandle* _mappe
 
 Runtime::MappedHandleAllowedAgent::~MappedHandleAllowedAgent() {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
-    if (core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg()) assert(!"Unimplemented");
+    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) assert(!"Unimplemented");
 
     /* Remap the CPU mapping back to anonymous, freeing the DRM FD while retaining VA reservation */
     bool result = rocr::os::UncommitMemory(va, size);
@@ -4349,28 +4874,47 @@ Runtime::MappedHandleAllowedAgent::~MappedHandleAllowedAgent() {
 
 hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permission_t perms) {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
-    if (core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg()) return HSA_STATUS_ERROR;
+    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) return HSA_STATUS_ERROR;
 
-    core::Agent* agent = nullptr;
-    int mmap_fd = -1;
+    MemoryHandle* memHandle = mappedHandle->mem_handle;
 
-    /* For imported handles, we don't have a region/owner, but we can use any GPU agent for mmap.
-     * The driver_handle created during import should have the correct mmap_offset. */
-    if (mappedHandle->mem_handle->imported) {
-      core::Agent* drm_agent = core::Runtime::runtime_singleton_->LowestDrmMinorGpu();
-      if (drm_agent != nullptr) {
-        agent = drm_agent;
-        agent->driver().GetDeviceFd(agent->node_id(), &mmap_fd);
+    // Map imported dma-bufs through the fd so the exporting device services CPU faults.
+    // A render-node offset from any other device SIGBUSes on first access.
+    if (memHandle->imported && !memHandle->is_fabric_handle) {
+      if (!rocr::os::MapMemory(va, size, PermissionsToMemProt(perms),
+                               memHandle->driver_handle.dmabuf_fd, mappedHandle->offset)) {
+        return HSA_STATUS_ERROR;
       }
-    } else if (mappedHandle->mem_handle->region) {
-      agent = mappedHandle->mem_handle->drmAgent();
-      /* Do not check the return value of GetDeviceFd. We do not need mmap_fd in some cases, so it
-       * is valid for mmap_fd to be -1*/
-      agent->driver().GetDeviceFd(agent->node_id(), &mmap_fd);
+      permissions = perms;
+      return HSA_STATUS_SUCCESS;
     }
 
+    // For imported handles, we don't have a region/drm_owner 
+    // we can import into first enabled gpu agent for getting an mmap_offset
+    if (!memHandle->drm_owner && memHandle->imported) {
+      const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
+      if (gpus.empty()) return HSA_STATUS_ERROR;
+      core::Agent* defaultDrm = gpus[0];
+
+      core::DriverMemoryHandle imported = {};
+      hsa_status_t status = defaultDrm->driver().ImportMemoryHandle(
+          *defaultDrm, &imported,
+          memHandle->is_fabric_handle ? ShareType::FABRIC_HANDLE : ShareType::DMABUF_FD,
+          &memHandle->driver_handle);
+      if (status != HSA_STATUS_SUCCESS) return status;
+
+      memHandle->driver_handle.handle = imported.handle;
+      memHandle->driver_handle.size = imported.size;
+      memHandle->driver_handle.mmap_offset = imported.mmap_offset;
+      memHandle->drm_owner = defaultDrm;
+    }
+
+    core::Agent* agent = memHandle->drmAgent();
+    int mmap_fd = -1;
+    agent->driver().GetDeviceFd(agent->node_id(), &mmap_fd);
+
     if (!rocr::os::MapMemory(va, size, PermissionsToMemProt(perms), mmap_fd,
-                             mappedHandle->mem_handle->driver_handle.mmap_offset)) {
+                             memHandle->driver_handle.mmap_offset)) {
       return HSA_STATUS_ERROR;
     }
   } else {
@@ -4385,7 +4929,7 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
 hsa_status_t Runtime::MappedHandleAllowedAgent::RemoveAccess() {
   if (targetAgent->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
     if (permissions != HSA_ACCESS_PERMISSION_NONE) {
-      if (core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg()) return HSA_STATUS_ERROR;
+      if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) return HSA_STATUS_ERROR;
 
       hsa_access_permission_t perms = HSA_ACCESS_PERMISSION_NONE;
       if (!rocr::os::ProtectMemory(va, size, PermissionsToMemProt(perms))) {
@@ -4405,7 +4949,7 @@ Runtime::MappedHandle::MappedHandle(MemoryHandle* mem_handle, AddressHandle* add
                                     hsa_access_permission_t perm)
     : mem_handle(mem_handle), address_handle(address_handle), offset(offset), size(size) {
   /* Create a CPU mapping with PROT_NONE */
-  if (core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg()) return;
+  if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) return;
 
   if (!mem_handle->imported) {
     /*
@@ -4448,7 +4992,23 @@ Runtime::MemoryHandle::MemoryHandle(int dmabuf_fd)
       imported(true),
       is_fabric_handle(false),
       alloc_flag(MemoryRegion::AllocateNoFlags),
-      drm_owner(nullptr) {}
+      drm_owner(nullptr) {
+  /* Caller holds memory_lock_. Ask each agent driver in turn and take the first
+   * that recognizes the fd. AgentDriver(KFD) is not used because it throws when
+   * no KFD driver is present. alloc_flag stays AllocateNoFlags: the dmabuf carries
+   * no memory-type metadata. */
+  if (driver_handle.dmabuf_fd < 0) return;
+
+  core::Runtime* runtime = core::Runtime::runtime_singleton_;
+  core::DmaBufInfo info = {};
+  for (auto& driver : runtime->AgentDrivers()) {
+    if (driver->QueryDmaBufInfo(driver_handle.dmabuf_fd, &info) == HSA_STATUS_SUCCESS) {
+      region = runtime->ResolveImportedRegion(info);
+      driver_handle.size = info.size;
+      return;
+    }
+  }
+}
 
 Runtime::MemoryHandle::MemoryHandle(hsa_fabric_handle_t fabric_handle)
     : region(nullptr),
@@ -4461,13 +5021,12 @@ Runtime::MemoryHandle::MemoryHandle(hsa_fabric_handle_t fabric_handle)
       drm_owner(nullptr) {}
 
 Runtime::MemoryHandle::~MemoryHandle() {
-  if (driver_handle.handle != 0 && region != nullptr) {
+  if (driver_handle.handle != 0) {
     /* For host memory, CreateShareableHandle imports the BO into a GPU DRM context
     (drm_owner) to produce a driver_handle. The resulting driver_handle
     is owned by that GPU agent, not the CPU region, so destruction must be
     dispatched through drm_owner */
-    core::Agent* destroy_agent = drmAgent();
-    destroy_agent->driver().DestroyMemoryHandle(&driver_handle);
+    drmAgent()->driver().DestroyMemoryHandle(&driver_handle);
   } else {
     /* FIXME: the Driver class should close the dmabuf_fd, but in case of imported handles,
      * we do not have a region so we do not have an agentOwner() to call the driver.*/
@@ -4673,7 +5232,6 @@ hsa_status_t Runtime::VMemoryGetAccess(const void* va, hsa_access_permission_t* 
 hsa_status_t Runtime::VMemoryExportShareableHandle(int* dmabuf_fd,
                                                    hsa_amd_vmem_alloc_handle_t handle,
                                                    uint64_t flags) {
-  (void)flags;
   std::lock_guard<std::shared_mutex> lock(memory_lock_);
   *dmabuf_fd = -1;
   MemoryHandle* memoryHandle = FindMemoryHandle(MemoryHandle::Convert(handle));
@@ -4689,8 +5247,39 @@ hsa_status_t Runtime::VMemoryExportShareableHandle(int* dmabuf_fd,
    * Use drm_owner (the GPU agent used during CreateShareableHandle) instead. */
   auto agentOwner = memoryHandle->drmAgent();
 
+  if (flags & HSA_AMD_DMABUF_MAPPING_TYPE_PCIE) {
+    if (agentOwner->device_type() != core::Agent::DeviceType::kAmdGpuDevice) {
+      return static_cast<hsa_status_t>(HSA_STATUS_ERROR_NOT_SUPPORTED);
+    }
+    auto* gpuAgentOwner = static_cast<AMD::GpuAgent*>(agentOwner);
+    if (!gpuAgentOwner->is_xgmi_cpu_gpu() && !gpuAgentOwner->LargeBarEnabled()) {
+      return static_cast<hsa_status_t>(HSA_STATUS_ERROR_NOT_SUPPORTED);
+    }
+  }
+
   return agentOwner->driver().ExportMemoryHandle(*agentOwner, memoryHandle->driver_handle,
                                                  ShareType::DMABUF_FD, dmabuf_fd);
+}
+
+/* Map a driver-reported placement onto a region ROCr can name. Returns nullptr
+ * when no suitable region exists, leaving the handle's properties unresolved. */
+const core::MemoryRegion* Runtime::ResolveImportedRegion(const core::DmaBufInfo& info) {
+  if (info.is_device_memory) {
+    core::Agent* owner = agent_by_gpuid(info.node_id);
+    if (owner == nullptr) return nullptr;
+
+    /* Device VMM allocations come from the coarse-grained local pool. */
+    for (const auto& region : owner->regions()) {
+      const auto* amd_region = static_cast<const AMD::MemoryRegion*>(region.get());
+      if (amd_region->IsGeneralCoarseLocal()) return region.get();
+    }
+    return nullptr;
+  }
+
+  /* Host memory. The driver query reports no NUMA node, so the default
+   * fine-grained system region is used. */
+  if (system_regions_fine_.empty()) return nullptr;
+  return system_regions_fine_[0].get();
 }
 
 hsa_status_t Runtime::VMemoryImportShareableHandle(int dmabuf_fd,
@@ -4702,6 +5291,8 @@ hsa_status_t Runtime::VMemoryImportShareableHandle(int dmabuf_fd,
   int owned_fd = os::DmaBufDup(dmabuf_fd);
   if (owned_fd < 0) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
+  /* memory_lock_ is held across construction. The dmabuf constructor queries the
+   * fd for its owning region, which requires that lock. */
   std::lock_guard<std::shared_mutex> lock(memory_lock_);
   auto memoryHandle = std::make_unique<MemoryHandle>(owned_fd);
   *memoryOnlyHandle = MemoryHandle::Convert(memoryHandle.get());
@@ -4750,8 +5341,14 @@ hsa_status_t Runtime::VMemoryImportFabricHandle(hsa_fabric_handle_t fabric_handl
 hsa_status_t Runtime::VMemoryRetainAllocHandle(hsa_amd_vmem_alloc_handle_t* mapped_handle,
                                                void* va) {
   std::lock_guard<std::shared_mutex> lock(memory_lock_);
-  auto mappedHandleIt = mapped_handle_map_.find(va);
-  if (mappedHandleIt == mapped_handle_map_.end()) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  // Look-up any mapped handle that contains this address.
+  auto mappedHandleIt = mapped_handle_map_.upper_bound(va);
+  if (mappedHandleIt == mapped_handle_map_.begin()) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  mappedHandleIt--;
+  if (reinterpret_cast<const uint8_t*>(va) >=
+      reinterpret_cast<const uint8_t*>(mappedHandleIt->first) + mappedHandleIt->second.size) {
+    return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  }
 
   MemoryHandle* memoryHandle = mappedHandleIt->second.mem_handle;
   memoryHandle->ref_count++;
@@ -4766,24 +5363,95 @@ hsa_status_t Runtime::VMemoryGetAllocPropertiesFromHandle(hsa_amd_vmem_alloc_han
   MemoryHandle* memoryHandle = FindMemoryHandle(MemoryHandle::Convert(allocHandle));
   if (memoryHandle == nullptr) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
 
-  if (!memoryHandle->imported) {
-    *mem_region = memoryHandle->region;
-    *type = (memoryHandle->alloc_flag & core::MemoryRegion::AllocatePinned) ? MEMORY_TYPE_PINNED
-                                                                            : MEMORY_TYPE_NONE;
-  } else {
-    *mem_region = nullptr;
-    *type = MEMORY_TYPE_NONE;
-  }
+  const MemoryRegion* region = memoryHandle->region;
+  *mem_region = region;
+  *type = (region != nullptr && (memoryHandle->alloc_flag & core::MemoryRegion::AllocatePinned))
+              ? MEMORY_TYPE_PINNED
+              : MEMORY_TYPE_NONE;
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t Runtime::EnableLogging(uint8_t* flags, void* file) {
-  memcpy(log_flags, flags, sizeof(log_flags));
+/* fits() below compares the caller's byte count against member end offsets, which
+ * only holds while every member starts where the previous one ended. */
+static_assert(offsetof(hsa_amd_vmem_handle_info_t, alloc_size) ==
+                  offsetof(hsa_amd_vmem_handle_info_t, size) +
+                      sizeof(hsa_amd_vmem_handle_info_t::size),
+              "padding before hsa_amd_vmem_handle_info_t::alloc_size");
+static_assert(offsetof(hsa_amd_vmem_handle_info_t, agent) ==
+                  offsetof(hsa_amd_vmem_handle_info_t, alloc_size) +
+                      sizeof(hsa_amd_vmem_handle_info_t::alloc_size),
+              "padding before hsa_amd_vmem_handle_info_t::agent");
+static_assert(sizeof(hsa_amd_vmem_handle_info_t) ==
+                  offsetof(hsa_amd_vmem_handle_info_t, agent) +
+                      sizeof(hsa_amd_vmem_handle_info_t::agent),
+              "trailing padding in hsa_amd_vmem_handle_info_t");
 
-  if (file)
-    log_file = reinterpret_cast<FILE*>(file);
-  else
-    log_file = stderr;
+hsa_status_t Runtime::VMemoryGetHandleInfo(hsa_amd_vmem_alloc_handle_t allocHandle,
+                                           hsa_amd_vmem_handle_info_t* info) {
+  std::lock_guard<std::shared_mutex> lock(memory_lock_);
+  MemoryHandle* memoryHandle = FindMemoryHandle(MemoryHandle::Convert(allocHandle));
+  if (memoryHandle == nullptr) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+
+  const MemoryRegion* region = memoryHandle->region;
+
+  /* An unresolved import has no agent to report, and succeeding would hand back a
+   * null one the caller cannot tell apart from a real agent. */
+  if (memoryHandle->imported && region == nullptr)
+    return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  
+  // Fill in the handle info structure with the allocation size and agent.
+  const size_t caller_size = info->size;
+  info->size = Min(caller_size, sizeof(hsa_amd_vmem_handle_info_t));
+  info->alloc_size = memoryHandle->driver_handle.size;
+  info->agent = (region != nullptr && region->owner() != nullptr)
+      ? core::Agent::Convert(region->owner())
+      : hsa_agent_t{0};
+  return HSA_STATUS_SUCCESS;
+}
+
+
+hsa_status_t Runtime::EnableLogging(uint8_t* flags, void* file) {
+  // Public API: hsa_amd_enable_logging(). This is the switch for every client
+  // of ROCR, and it overrides HSA_LOG_* because it runs after the load.
+  if (flags == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  // Check if any flag is set
+  bool any_flag_set = false;
+  for (size_t i = 0; i < 8; ++i) {
+    if (flags[i] != 0) {
+      any_flag_set = true;
+      break;
+    }
+  }
+
+  if (any_flag_set) {
+    // Map the public flags to the MEM/INFO/ERROR categories
+    uint64_t mask = 0;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_AQL)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_SDMA)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_INFO)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_MEM)) mask |= rocr::LOG_MEM;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_ERROR)) mask |= rocr::LOG_ERROR_CAT;
+
+    // The caller selects WHAT to log through the flags, so the level must admit
+    // every site in the selected categories. The least verbose level that does
+    // that is LOG_VERBOSE: sites in these categories run from LOG_ERROR up to
+    // LOG_VERBOSE (the entry/exit tracing macros and the signal pool traces),
+    // and any lower value here would accept the category and still emit
+    // nothing for them. Selectivity is the mask's job, not the level's.
+    //
+    // Stream, mask and level are set together under one lock (log_configure),
+    // not as three separate stores: a concurrent EnableLogging() call racing
+    // between them could otherwise leave logging on but writing to the wrong
+    // stream, or any other combination neither caller asked for.
+    rocr::log_configure(rocr::LOG_VERBOSE, mask, file ? reinterpret_cast<FILE*>(file) : stderr);
+  } else {
+    // Drop the caller's stream too, so a handle it closes after turning logging
+    // off cannot be written through. Same log_configure() call as the "on"
+    // branch, so this cannot interleave with a concurrent EnableLogging() call.
+    rocr::log_configure(rocr::LOG_NONE, rocr::g_log_state.log_mask.load(std::memory_order_relaxed),
+                        nullptr);
+  }
 
   return HSA_STATUS_SUCCESS;
 }

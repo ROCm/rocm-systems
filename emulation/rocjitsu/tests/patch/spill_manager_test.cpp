@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/code/patch/spill_manager.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include "decode_test_util.h"
-#include "rocjitsu/analysis/exec_state.h"
-#include "rocjitsu/analysis/liveness.h"
+#include "rocjitsu/code/analysis/exec_state.h"
+#include "rocjitsu/code/analysis/liveness.h"
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/code_object.h"
 #include "rocjitsu/isa/decoder.h"
@@ -325,27 +326,33 @@ TEST(SpillManager, SlotAddressMatchesFlatScratchFormula) {
 
 TEST(SpillManager, ReserveSet_AddsAllRegisters) {
   RegisterSet set;
-  for (uint16_t i : {0, 2, 5, 11})
+  for (uint16_t i : {0, 2, 5, 11}) {
     set.expand(sgpr(i));
-  for (uint16_t i : {3, 7})
+  }
+  for (uint16_t i : {3, 7}) {
     set.expand(vgpr(i));
+  }
 
   SpillManager m(0, kBigLimit);
   EXPECT_TRUE(m.reserve(set));
   EXPECT_EQ(m.total_private_bytes(), 24u);
 
-  for (uint16_t i : {0, 2, 5, 11})
+  for (uint16_t i : {0, 2, 5, 11}) {
     EXPECT_TRUE(m.offset_for(sgpr(i)).has_value());
-  for (uint16_t i : {3, 7})
+  }
+  for (uint16_t i : {3, 7}) {
     EXPECT_TRUE(m.offset_for(vgpr(i)).has_value());
+  }
 }
 
 TEST(SpillManager, ReserveSet_IsIdempotent) {
   RegisterSet set;
-  for (uint16_t i : {0, 2, 5, 11})
+  for (uint16_t i : {0, 2, 5, 11}) {
     set.expand(sgpr(i));
-  for (uint16_t i : {3, 7})
+  }
+  for (uint16_t i : {3, 7}) {
     set.expand(vgpr(i));
+  }
 
   SpillManager m(0, kBigLimit);
   ASSERT_TRUE(m.reserve(set));
@@ -360,6 +367,36 @@ TEST(SpillManager, ReserveSet_HandlesEmpty) {
   const uint32_t before = m.total_private_bytes();
   EXPECT_TRUE(m.reserve(RegisterSet{}));
   EXPECT_EQ(m.total_private_bytes(), before);
+}
+
+// A set containing a special singleton (EXEC/VCC/...) has no scratch slot, so
+// reserve must fail cleanly and reserve NOTHING — not even its ordinary members,
+// and without tripping the post-capacity-check assert on the special reg.
+TEST(SpillManager, ReserveSet_FailsCleanlyOnSpecialRegisters) {
+  RegisterSet set;
+  set.expand(sgpr(0));
+  set.expand(RegisterRef{RegClass::EXEC, 0, 1});
+
+  SpillManager m(0, kBigLimit);
+  EXPECT_FALSE(m.reserve(set));
+  EXPECT_EQ(m.total_private_bytes(), 0u);
+  EXPECT_EQ(m.offset_for(sgpr(0)), std::nullopt);
+}
+
+// The ordinary_only() projection of a set with specials is reservable — the
+// ordinary members allocate normally once the special is projected out.
+TEST(SpillManager, ReserveSet_OrdinaryProjectionIsReservable) {
+  RegisterSet set;
+  set.expand(sgpr(0));
+  set.expand(vgpr(3));
+  set.expand(RegisterRef{RegClass::VCC, 0, 1});
+
+  SpillManager m(0, kBigLimit);
+  ASSERT_FALSE(m.reserve(set)); // specials present -> clean fail
+  EXPECT_TRUE(m.reserve(set.ordinary_only()));
+  EXPECT_EQ(m.total_private_bytes(), 8u);
+  EXPECT_TRUE(m.offset_for(sgpr(0)).has_value());
+  EXPECT_TRUE(m.offset_for(vgpr(3)).has_value());
 }
 
 TEST(SpillManager, AllocateSlotReturnsNulloptOnOverflow) {
@@ -394,14 +431,16 @@ TEST(SpillManager, AllocateSlotsRollsBackOnPartialOverflow) {
 
 TEST(SpillManager, ReserveRollsBackOnOverflow) {
   RegisterSet set;
-  for (uint16_t i : {0, 1, 2})
+  for (uint16_t i : {0, 1, 2}) {
     set.expand(sgpr(i));
+  }
 
   SpillManager m(0, /*limit=*/8);
   EXPECT_FALSE(m.reserve(set));
   EXPECT_EQ(m.total_private_bytes(), 0u);
-  for (uint16_t i : {0, 1, 2})
+  for (uint16_t i : {0, 1, 2}) {
     EXPECT_EQ(m.offset_for(sgpr(i)), std::nullopt);
+  }
 }
 
 TEST(SpillManager, LimitBoundaryFitsExactly) {
@@ -487,20 +526,23 @@ TEST(SpillManager, ReserveSet_PartialOverlap) {
   SpillManager m(0, kBigLimit);
 
   RegisterSet first;
-  for (uint16_t i : {0, 1})
+  for (uint16_t i : {0, 1}) {
     first.expand(sgpr(i));
+  }
   ASSERT_TRUE(m.reserve(first));
   EXPECT_EQ(m.total_private_bytes(), 8u);
 
   // Superset: 0 and 1 are cached; 2 and 3 are new. Only 8 more bytes expected.
   RegisterSet second;
-  for (uint16_t i : {0, 1, 2, 3})
+  for (uint16_t i : {0, 1, 2, 3}) {
     second.expand(sgpr(i));
+  }
   EXPECT_TRUE(m.reserve(second));
   EXPECT_EQ(m.total_private_bytes(), 16u);
 
-  for (uint16_t i : {0, 1, 2, 3})
+  for (uint16_t i : {0, 1, 2, 3}) {
     EXPECT_TRUE(m.offset_for(sgpr(i)).has_value());
+  }
   // Cached registers kept their original offsets.
   EXPECT_EQ(m.offset_for(sgpr(0)), 0u);
   EXPECT_EQ(m.offset_for(sgpr(1)), 4u);
@@ -536,7 +578,7 @@ TEST(SpillManager, IntegrationFromLiveBefore) {
   };
   TestCodeObject co(std::move(words));
   IntegDecoder decoder;
-  auto blocks = build_valid_blocks(co, decoder, ROCJITSU_CODE_ARCH_CDNA3);
+  auto blocks = build_valid_blocks(co, decoder, rocjitsu::IsaFamily::Cdna3);
   ASSERT_FALSE(blocks.empty());
 
   // Pick the probe-site instruction by mnemonic match.
@@ -548,17 +590,21 @@ TEST(SpillManager, IntegrationFromLiveBefore) {
         break;
       }
     }
-    if (probe)
+    if (probe) {
       break;
+    }
   }
   ASSERT_NE(probe, nullptr);
 
   std::vector<BasicBlock *> scope;
-  for (const auto &b : blocks)
+  for (const auto &b : blocks) {
     scope.push_back(b.get());
+  }
   const ExecMaskAnalysis exec{KernelBlockScope(scope), /*wave_size=*/64};
-  LivenessAnalysis liveness{KernelBlockScope(scope), std::make_unique<ExecMaskAnalysis>(exec)};
-  const RegisterSet &live = liveness.live_before(*probe);
+  LivenessAnalysis liveness{KernelBlockScope(scope), 64, std::make_unique<ExecMaskAnalysis>(exec)};
+  auto maybe_live = liveness.live_before(*probe);
+  ASSERT_TRUE(maybe_live.succeeded());
+  const RegisterSet &live = (*maybe_live.value());
   ASSERT_FALSE(live.none()) << "expected at least one live register at probe site";
 
   // Make up the private scratch size
@@ -576,8 +622,9 @@ TEST(SpillManager, IntegrationFromLiveBefore) {
   live.for_each([&](RegisterRef r) {
     auto off = m.offset_for(r);
     EXPECT_TRUE(off.has_value()) << "missing offset for live register";
-    if (off.has_value())
+    if (off.has_value()) {
       offsets.push_back(*off);
+    }
   });
   for (size_t i = 0; i < offsets.size(); ++i) {
     for (size_t j = i + 1; j < offsets.size(); ++j) {

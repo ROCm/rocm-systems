@@ -4,53 +4,36 @@
 #pragma once
 
 #include "database_backend.hpp"
-
 #include "debug.hpp"
 #include "directory.hpp"
+#include "embedded_schema.hpp"
+#include "profiler-hub/cpp/version.hpp"
 
 #include <filesystem>
+#include <iterator>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
-#if defined(USE_SCHEMA_FROM_ROCPROFILER_SDK_ROCPD) &&                                    \
-    USE_SCHEMA_FROM_ROCPROFILER_SDK_ROCPD > 0
-#    include <rocprofiler-sdk-rocpd/sql.h>
-#    include <rocprofiler-sdk-rocpd/types.h>
-#    include <rocprofiler-sdk-rocpd/version.h>
-// rocpd_sql_load_schema() and its callback gained a schema_version parameter in
-// rocprofiler-sdk-rocpd 1.3.2 (upstream PR #5267). Older installs (e.g. ROCm <= 7.2,
-// version 1.3.1) still use the 8-argument signature without it.
-#    define PROFILER_HUB_ROCPD_SQL_HAS_SCHEMA_VERSION (ROCPD_VERSION >= 10302)
-#else
-#    include <regex>
-
-#    include "schema/data_views.hpp"
-#    include "schema/marker_views.hpp"
-#    include "schema/rocpd_tables.hpp"
-#    include "schema/rocpd_views.hpp"
-#    include "schema/summary_views.hpp"
-
 namespace
 {
-enum rocpd_sql_schema_kind_t
-{
-    ROCPD_SQL_SCHEMA_NONE = 0,
-    ROCPD_SQL_SCHEMA_ROCPD_TABLES,
-    ROCPD_SQL_SCHEMA_ROCPD_INDEXES,
-    ROCPD_SQL_SCHEMA_ROCPD_VIEWS,
-    ROCPD_SQL_SCHEMA_ROCPD_DATA_VIEWS,
-    ROCPD_SQL_SCHEMA_ROCPD_SUMMARY_VIEWS,
-    ROCPD_SQL_SCHEMA_ROCPD_MARKER_VIEWS,
-    ROCPD_SQL_SCHEMA_LAST,
-};
-}  // namespace
 
-#endif
+using rocpd::data_storage::schema::embedded_schema_t;
+using rocpd::data_storage::schema::find_embedded_schema;
+using rocpd::data_storage::schema::latest_schema_version;
 
-namespace
-{
+// Oldest to newest. version_t{} selects the last entry, which is the newest schema
+// the writer can populate. Add a version here only when a writer exists for it.
+inline constexpr profiler_hub::version_t k_writer_supported_versions[] = { { 3, 0, 0 },
+                                                                           { 3, 0, 1 } };
+
+/**
+ * Creates the parent directory of `db_file` when it does not already exist.
+ * Called for a new database path, before the file itself is opened. An existing
+ * directory is left unchanged.
+ */
 [[maybe_unused]] void
 create_directory_for_database_file(const std::string& db_file)
 {
@@ -61,102 +44,103 @@ create_directory_for_database_file(const std::string& db_file)
     }
 }
 
-#if defined(USE_SCHEMA_FROM_ROCPROFILER_SDK_ROCPD) &&                                    \
-    USE_SCHEMA_FROM_ROCPROFILER_SDK_ROCPD > 0
-void
-load_schema_cb(rocpd_sql_engine_t /*unused*/,
-               rocpd_sql_schema_kind_t /*unused*/,
-               rocpd_sql_options_t /*unused*/,
-#    if PROFILER_HUB_ROCPD_SQL_HAS_SCHEMA_VERSION
-               rocpd_version_triplet_t /*unused*/,
-#    endif
-               const rocpd_sql_schema_jinja_variables_t* /*unused*/,
-               const char* /*unused*/,
-               const char* schema_content,
-               void*       user_data)
-{
-    if(user_data == nullptr || schema_content == nullptr)
-    {
-        LOG_ERROR("Invalid user data or schema content pointer");
-        return;
-    }
-    auto* query = static_cast<std::string*>(user_data);
-    if(query == nullptr)
-    {
-        LOG_ERROR("Invalid query pointer");
-        return;
-    }
-    *query = std::string(schema_content);
-}
-#endif
-
+/**
+ * Substitutes the {{uuid}}, {{schema_version}}, etc. placeholders in `schema_content`
+ * (a compiled-in SQL constant from the versions.yml headers) with their actual runtime
+ * values.
+ * @return The finished query string, or empty if `schema_content` is null.
+ */
 [[maybe_unused]] std::string
-get_schema_query(rocpd_sql_schema_kind_t schema_kind, const std::string& uuid)
+get_schema_query(const char*                    schema_content,
+                 const std::string&             uuid,
+                 const profiler_hub::version_t& schema_version)
 {
-#if defined(USE_SCHEMA_FROM_ROCPROFILER_SDK_ROCPD) &&                                    \
-    USE_SCHEMA_FROM_ROCPROFILER_SDK_ROCPD > 0
-    rocpd_sql_schema_jinja_variables_t const info{
-        sizeof(rocpd_sql_schema_jinja_variables_t), uuid.c_str(), uuid.c_str()
-    };
-
-    std::string query;
-#    if PROFILER_HUB_ROCPD_SQL_HAS_SCHEMA_VERSION
-    rocpd_version_triplet_t schema_version{ 0, 0, 0 };  // 0,0,0 = latest available schema
-#    endif
-    auto status = rocpd_sql_load_schema(ROCPD_SQL_ENGINE_SQLITE3,
-                                        schema_kind,
-                                        ROCPD_SQL_OPTIONS_NONE,
-#    if PROFILER_HUB_ROCPD_SQL_HAS_SCHEMA_VERSION
-                                        schema_version,
-#    endif
-                                        &info,
-                                        load_schema_cb,
-                                        nullptr,
-                                        0,
-                                        &query);
-    if(status != ROCPD_STATUS_SUCCESS)
+    if(schema_content == nullptr)
     {
-        LOG_ERROR("Unable to load rocpd schema (error code: {})",
-                  static_cast<int>(status));
+        LOG_ERROR("No compiled-in schema content provided");
+        return {};
     }
-    return query;
-#else
-    std::string_view schema_content;
-
-    switch(schema_kind)
-    {
-        case ROCPD_SQL_SCHEMA_ROCPD_TABLES:
-            schema_content = rocpd::data_storage::schema::ROCPD_TABLES_SQL;
-            break;
-        case ROCPD_SQL_SCHEMA_ROCPD_VIEWS:
-            schema_content = rocpd::data_storage::schema::ROCPD_VIEWS_SQL;
-            break;
-        case ROCPD_SQL_SCHEMA_ROCPD_DATA_VIEWS:
-            schema_content = rocpd::data_storage::schema::DATA_VIEWS_SQL;
-            break;
-        case ROCPD_SQL_SCHEMA_ROCPD_MARKER_VIEWS:
-            schema_content = rocpd::data_storage::schema::MARKER_VIEWS_SQL;
-            break;
-        case ROCPD_SQL_SCHEMA_ROCPD_SUMMARY_VIEWS:
-            schema_content = rocpd::data_storage::schema::SUMMARY_VIEWS_SQL;
-            break;
-        default:
-            throw std::runtime_error("Unknown schema kind: " +
-                                     std::to_string(schema_kind));
-    }
-
-    std::string query_str = std::string(schema_content);
+    std::string query_str = schema_content;
 
     std::regex upid_pattern("\\{\\{uuid\\}\\}");
     std::regex guid_pattern("\\{\\{guid\\}\\}");
     std::regex view_upid_pattern("\\{\\{view_upid\\}\\}");
+    std::regex schema_version_pattern("\\{\\{schema_version\\}\\}");
+    std::regex schema_version_major_pattern("\\{\\{schema_version_major\\}\\}");
+    std::regex schema_version_minor_pattern("\\{\\{schema_version_minor\\}\\}");
+    std::regex schema_version_patch_pattern("\\{\\{schema_version_patch\\}\\}");
 
     query_str = std::regex_replace(query_str, upid_pattern, "_" + uuid);
     query_str = std::regex_replace(query_str, guid_pattern, uuid);
     query_str = std::regex_replace(query_str, view_upid_pattern, "");
+    query_str =
+        std::regex_replace(query_str, schema_version_pattern, schema_version.to_string());
+    query_str = std::regex_replace(
+        query_str, schema_version_major_pattern, std::to_string(schema_version.major));
+    query_str = std::regex_replace(
+        query_str, schema_version_minor_pattern, std::to_string(schema_version.minor));
+    query_str = std::regex_replace(
+        query_str, schema_version_patch_pattern, std::to_string(schema_version.patch));
 
     return query_str;
-#endif
+}
+
+/**
+ * Selects the embedded schema the writer is allowed to create.
+ * version_t{} (all zero) selects the last entry of k_writer_supported_versions.
+ * A concrete version is accepted only when it is in that list and embedded.
+ * @return The matching catalog row, or nullptr when the writer cannot create it.
+ */
+[[maybe_unused]] const embedded_schema_t*
+resolve_writable_schema(const profiler_hub::version_t& requested)
+{
+    const auto target = requested == profiler_hub::version_t{}
+                            ? std::rbegin(k_writer_supported_versions)[0]
+                            : requested;
+    for(const auto& version : k_writer_supported_versions)
+    {
+        if(version == target)
+        {
+            return find_embedded_schema(target.to_string());
+        }
+    }
+    return nullptr;
+}
+
+/**
+ * Versions the writer can populate, oldest to newest, from k_writer_supported_versions.
+ * @return A comma-separated list such as "3.0.1".
+ */
+[[maybe_unused]] std::string
+supported_writable_schemas()
+{
+    std::string supported;
+    for(const auto& version : k_writer_supported_versions)
+    {
+        if(!supported.empty())
+        {
+            supported += ", ";
+        }
+        supported += version.to_string();
+    }
+    return supported;
+}
+
+/**
+ * Selects the embedded RocPD schema for `schema_version`.
+ * A concrete version is looked up by "MAJOR.MINOR.PATCH". version_t{} (all zero)
+ * selects the highest major.minor.patch in k_embedded_schemas.
+ * @return The matching catalog row, or nullptr when the version is not embedded.
+ */
+[[maybe_unused]] const embedded_schema_t*
+resolve_embedded_schema(const profiler_hub::version_t& schema_version)
+{
+    if(!(schema_version == profiler_hub::version_t{}))
+    {
+        return find_embedded_schema(schema_version.to_string());
+    }
+    // version_t{} selects the highest major.minor.patch generated from versions.yml.
+    return find_embedded_schema(latest_schema_version().to_string());
 }
 
 }  // namespace
@@ -164,6 +148,14 @@ get_schema_query(rocpd_sql_schema_kind_t schema_kind, const std::string& uuid)
 namespace profiler_hub::data_storage
 {
 
+/**
+ * Factory for a backend owned by `shared_ptr`.
+ * The constructor opens `db_path` in `mode`. When that file already exists, the
+ * backend is treated as initialized and, if it contains exactly one RocPD uuid,
+ * that uuid replaces `uuid`. Uuid discovery uses `shared_from_this()`, so it runs
+ * only after this `shared_ptr` exists.
+ * @return The open backend.
+ */
 template <typename SqlitePolicy>
 std::shared_ptr<database_backend<SqlitePolicy>>
 database_backend<SqlitePolicy>::create(std::string    db_path,
@@ -189,6 +181,13 @@ database_backend<SqlitePolicy>::create(std::string    db_path,
     return backend;
 }
 
+/**
+ * Opens the connection for `db_path`.
+ * An existing file is opened on disk and marked initialized, because its schema is
+ * already present. A new path gets its parent directory created, then the connection
+ * is opened in memory or on disk according to `mode`. BEGIN, COMMIT, and ROLLBACK
+ * are prepared for later transactions.
+ */
 template <typename SqlitePolicy>
 database_backend<SqlitePolicy>::database_backend(std::string    db_path,
                                                  std::string    uuid,
@@ -219,6 +218,18 @@ database_backend<SqlitePolicy>::database_backend(std::string    db_path,
                                 "database open failed!");
     }
 
+    for(const auto* pragma : { "PRAGMA cache_size = -16384",    // ~16MB page cache
+                               "PRAGMA temp_store = MEMORY" })  // no disk temp b-trees
+    {
+        try
+        {
+            execute(pragma);
+        } catch(const std::exception& err)
+        {
+            LOG_ERROR("Failed to apply '{}': {}", pragma, err.what());
+        }
+    }
+
     validate_sqlite3_result(
         SqlitePolicy::prepare(m_sqlite3, "BEGIN TRANSACTION", &m_begin_stmt),
         "BEGIN TRANSACTION",
@@ -234,6 +245,9 @@ database_backend<SqlitePolicy>::database_backend(std::string    db_path,
     LOG_INFO("profiler_hub database initialized (uuid: {}, path: {})", m_uuid, m_db_path);
 }
 
+/**
+ * Finalizes the prepared transaction statements and closes the connection.
+ */
 template <typename SqlitePolicy>
 database_backend<SqlitePolicy>::~database_backend()
 {
@@ -243,6 +257,12 @@ database_backend<SqlitePolicy>::~database_backend()
     SqlitePolicy::close(m_sqlite3);
 }
 
+/**
+ * Reads the distinct RocPD uuids from table names in sqlite_master.
+ * Names look like `rocpd_<table>_<uuid>`; the query returns the text after the last
+ * underscore.
+ * @return One entry per distinct uuid. Empty when the database has no rocpd tables.
+ */
 template <typename SqlitePolicy>
 std::vector<std::string>
 database_backend<SqlitePolicy>::discover_uuids()
@@ -251,10 +271,13 @@ database_backend<SqlitePolicy>::discover_uuids()
     {
         std::string uuid;
     };
+    // The uuid is the suffix of rocpd_metadata_<uuid>. It may itself contain
+    // underscores (hyphens in the guid are stored as underscores), so it cannot
+    // be taken as the text after the last underscore of an arbitrary table.
     auto uuid_query_executor = create_read_statement_executor<uuid_result>(
-        "SELECT DISTINCT replace(name, rtrim(name, replace(name, '_', '')), '') "
-        "AS guid "
-        "FROM sqlite_master WHERE type='table' AND name LIKE 'rocpd_%';",
+        "SELECT substr(name, length('rocpd_metadata_') + 1) "
+        "FROM sqlite_master WHERE type = 'table' "
+        "AND name LIKE 'rocpd_metadata\\_%' ESCAPE '\\'",
         &uuid_result::uuid);
 
     auto result = uuid_query_executor().to_vector();
@@ -268,31 +291,51 @@ database_backend<SqlitePolicy>::discover_uuids()
     return uuids;
 }
 
+/**
+ * Creates the RocPD schema for `schema_version` and marks the database initialized.
+ * version_t{} (all zero) uses the newest schema in k_writer_supported_versions.
+ * An already-initialized database throws. Tables, indexes, views,
+ * data views, summary views, and metadata are executed in that order, with uuid and
+ * version placeholders filled in. A version the writer cannot create throws.
+ */
 template <typename SqlitePolicy>
 void
-database_backend<SqlitePolicy>::initialize_schema()
+database_backend<SqlitePolicy>::initialize_schema(profiler_hub::version_t schema_version)
 {
     if(m_initialized)
     {
         throw std::runtime_error("Database already initialized!");
     }
 
-    const std::vector<rocpd_sql_schema_kind_t> schema_kinds = {
-        ROCPD_SQL_SCHEMA_ROCPD_TABLES,
-        ROCPD_SQL_SCHEMA_ROCPD_VIEWS,
-        ROCPD_SQL_SCHEMA_ROCPD_DATA_VIEWS,
-        ROCPD_SQL_SCHEMA_ROCPD_MARKER_VIEWS,
-        ROCPD_SQL_SCHEMA_ROCPD_SUMMARY_VIEWS
-    };
-
-    for(const auto& schema_kind : schema_kinds)
+    // version_t{} (all-zero) means the newest writer-supported schema, not merely
+    // the newest schema embedded from versions.yml.
+    const auto* schema = resolve_writable_schema(schema_version);
+    if(schema == nullptr)
     {
-        const std::string query = get_schema_query(schema_kind, m_uuid);
+        throw std::runtime_error(
+            "Unsupported rocpd schema version requested: " + schema_version.to_string() +
+            ". Writable schemas: " + supported_writable_schemas());
+    }
 
+    const profiler_hub::version_t resolved_version{ schema->major,
+                                                    schema->minor,
+                                                    schema->patch };
+    const char* schema_parts[] = { schema->tables,        schema->indexes,
+                                   schema->views,         schema->data_views,
+                                   schema->summary_views, schema->metadata };
+    for(const char* schema_content : schema_parts)
+    {
+        // A missing schema here means a broken build, so stop instead of a partial DB.
+        if(schema_content == nullptr)
+        {
+            throw std::runtime_error("Missing compiled-in rocpd schema for version " +
+                                     resolved_version.to_string());
+        }
+
+        const std::string query =
+            get_schema_query(schema_content, m_uuid, resolved_version);
         if(query.empty())
         {
-            LOG_ERROR("Failed to get schema query for schema kind: {}",
-                      static_cast<int>(schema_kind));
             continue;
         }
 
@@ -300,16 +343,32 @@ database_backend<SqlitePolicy>::initialize_schema()
                                 query.c_str(),
                                 std::string("Invalid schema, init database failed!"));
     }
-
     m_initialized = true;
 }
 
+/**
+ * Runs `query` on the open connection.
+ * Throws when SQLite reports an error.
+ */
 template <typename SqlitePolicy>
 void
 database_backend<SqlitePolicy>::execute(const std::string& query)
 {
+    const profiler_hub::running_sql activity{ &database_backend::interrupt_callback,
+                                              this };
     validate_sqlite3_result(
         SqlitePolicy::exec(m_sqlite3, query.c_str()), "Failed to execute query:", query);
+}
+
+/**
+ * Copies an in-memory database onto `m_db_path`.
+ * On-disk backends log a warning and return. A second flush of the same backend throws.
+ */
+template <typename SqlitePolicy>
+void
+database_backend<SqlitePolicy>::interrupt() noexcept
+{
+    SqlitePolicy::interrupt(m_sqlite3);
 }
 
 template <typename SqlitePolicy>

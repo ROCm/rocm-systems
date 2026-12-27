@@ -3,22 +3,27 @@
 
 #include "metadata_registry.hpp"
 #include "agent_manager.hpp"
+#include "core/collection/counter_schema.hpp"
 #include "logger/debug.hpp"
 
 #include "core/config.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 #include <fstream>
+#include <iterator>
+#include <stdexcept>
 
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
-namespace rocprofsys
-{
-namespace trace_cache
+namespace rocprofsys::trace_cache
 {
 
 namespace
@@ -47,8 +52,8 @@ get_type_info(const DataType& data, const Filter& filter)
 {
     std::optional<ReturnType> result = std::nullopt;
     data.rlock([&filter, &result](const auto& _data) {
-        auto it = std::find_if(_data.begin(), _data.end(), filter);
-        result  = it == _data.end() ? std::nullopt : std::optional<ReturnType>(*it);
+        auto const it = std::find_if(_data.begin(), _data.end(), filter);
+        result        = it == _data.end() ? std::nullopt : std::optional<ReturnType>(*it);
     });
     return result;
 }
@@ -79,8 +84,8 @@ from_json_process(const nlohmann::json& _json)
     p.pid     = _json["pid"].get<pid_t>();
     p.ppid    = _json["ppid"].get<pid_t>();
     p.command = _json["command"].get<std::string>();
-    p.start   = _json["start"].get<std::int32_t>();
-    p.end     = _json["end"].get<std::int32_t>();
+    p.start   = _json["start"].get<std::uint64_t>();
+    p.end     = _json["end"].get<std::uint64_t>();
     return p;
 }
 
@@ -138,7 +143,7 @@ to_json(const info::thread& thread)
     nlohmann::json result;
     result["parent_process_id"] = thread.parent_process_id;
     result["process_id"]        = thread.process_id;
-    result["thread_id"]         = static_cast<std::int32_t>(thread.thread_id);
+    result["thread_id"]         = thread.thread_id;
     result["start"]             = thread.start;
     result["end"]               = thread.end;
     result["extdata"]           = thread.extdata;
@@ -151,9 +156,9 @@ from_json_thread(const nlohmann::json& _json)
     info::thread t;
     t.parent_process_id = _json["parent_process_id"].get<std::int32_t>();
     t.process_id        = _json["process_id"].get<std::int32_t>();
-    t.thread_id         = _json["thread_id"].get<std::int32_t>();
-    t.start             = _json["start"].get<std::int32_t>();
-    t.end               = _json["end"].get<std::int32_t>();
+    t.thread_id         = _json["thread_id"].get<std::uint64_t>();
+    t.start             = _json["start"].get<std::uint64_t>();
+    t.end               = _json["end"].get<std::uint64_t>();
     t.extdata           = _json["extdata"].get<std::string>();
     return t;
 }
@@ -165,7 +170,7 @@ to_json(const info::track& track)
     result["track_name"] = track.track_name;
     if(track.thread_id.has_value())
     {
-        result["thread_id"] = static_cast<std::int32_t>(track.thread_id.value());
+        result["thread_id"] = track.thread_id.value();
     }
     else
     {
@@ -186,7 +191,7 @@ from_json_track(const nlohmann::json& _json)
     }
     else
     {
-        t.thread_id = _json["thread_id"].get<std::int32_t>();
+        t.thread_id = _json["thread_id"].get<std::uint64_t>();
     }
     t.extdata = _json["extdata"].get<std::string>();
     return t;
@@ -214,15 +219,15 @@ rocprofiler_callback_tracing_code_object_load_data_t
 from_json_code_object(const nlohmann::json& _json)
 {
     rocprofiler_callback_tracing_code_object_load_data_t co = {};
-    co.code_object_id = _json["code_object_id"].get<long long>();
-    auto uri_str      = _json["uri"].get<std::string>();
-    co.uri            = g_string_pool.store(uri_str);
-    co.load_base      = _json["load_base"].get<long long>();
-    co.load_size      = _json["load_size"].get<long long>();
-    co.load_delta     = _json["load_delta"].get<long long>();
-    co.storage_type   = static_cast<rocprofiler_code_object_storage_type_t>(
+    co.code_object_id  = _json["code_object_id"].get<long long>();
+    auto const uri_str = _json["uri"].get<std::string>();
+    co.uri             = g_string_pool.store(uri_str);
+    co.load_base       = _json["load_base"].get<long long>();
+    co.load_size       = _json["load_size"].get<long long>();
+    co.load_delta      = _json["load_delta"].get<long long>();
+    co.storage_type    = static_cast<rocprofiler_code_object_storage_type_t>(
         _json["storage_type"].get<int>());
-    auto handle = _json["agent_id_handle"].get<long long>();
+    auto const handle = _json["agent_id_handle"].get<long long>();
 #if(ROCPROFILER_VERSION >= 600)
     co.agent_id.handle = handle;
 #else
@@ -257,7 +262,7 @@ from_json_kernel_symbol(const nlohmann::json& _json)
     rocprofiler_callback_tracing_code_object_kernel_symbol_register_data_t ks = {};
     ks.kernel_id                 = _json["kernel_id"].get<long long>();
     ks.code_object_id            = _json["code_object_id"].get<long long>();
-    auto kernel_name_str         = _json["kernel_name"].get<std::string>();
+    auto const kernel_name_str   = _json["kernel_name"].get<std::string>();
     ks.kernel_name               = g_string_pool.store(kernel_name_str);
     ks.kernel_object             = _json["kernel_object"].get<long long>();
     ks.kernarg_segment_size      = _json["kernarg_segment_size"].get<int>();
@@ -307,15 +312,83 @@ from_json_agent(const nlohmann::json& _json)
 }
 
 nlohmann::json
+to_json(const collection::column_spec& column)
+{
+    nlohmann::json result;
+    result["symbol"]              = column.symbol;
+    result["description"]         = column.description;
+    result["unit"]                = column.unit;
+    result["pmc_name"]            = column.pmc_name;
+    result["perfetto_track_name"] = column.perfetto_track_name;
+    result["rocpd_track_name"]    = column.rocpd_track_name;
+    result["category_id"]         = column.category_id;
+    result["block"]               = column.counter.block;
+    result["expression"]          = column.counter.expression;
+    result["is_constant"]         = column.counter.is_constant;
+    result["is_derived"]          = column.counter.is_derived;
+    return result;
+}
+
+collection::column_spec
+from_json_column(const nlohmann::json& json_value)
+{
+    collection::column_spec column;
+    column.symbol              = json_value.at("symbol").get<std::string>();
+    column.description         = json_value.at("description").get<std::string>();
+    column.unit                = json_value.at("unit").get<std::string>();
+    column.pmc_name            = json_value.at("pmc_name").get<std::string>();
+    column.perfetto_track_name = json_value.at("perfetto_track_name").get<std::string>();
+    column.rocpd_track_name    = json_value.at("rocpd_track_name").get<std::string>();
+    column.category_id         = json_value.at("category_id").get<std::uint32_t>();
+    column.counter.block       = json_value.at("block").get<std::string>();
+    column.counter.expression  = json_value.at("expression").get<std::string>();
+    column.counter.is_constant = json_value.at("is_constant").get<bool>();
+    column.counter.is_derived  = json_value.at("is_derived").get<bool>();
+    return column;
+}
+
+nlohmann::json
+to_json(const collection::counter_schema& description)
+{
+    nlohmann::json result;
+    result["agent"]          = static_cast<std::int32_t>(description.agent);
+    result["agent_index"]    = description.agent_index;
+    result["target_arch"]    = description.target_arch;
+    result["event_category"] = description.event_category;
+    result["columns"]        = nlohmann::json::array();
+    for(const auto& column : description.columns)
+    {
+        result["columns"].push_back(to_json(column));
+    }
+    return result;
+}
+
+collection::counter_schema
+from_json_schema(const nlohmann::json& json_value)
+{
+    collection::counter_schema description;
+    description.agent =
+        static_cast<agent_type>(json_value.at("agent").get<std::int32_t>());
+    description.agent_index    = json_value.at("agent_index").get<std::uint32_t>();
+    description.target_arch    = json_value.at("target_arch").get<std::string>();
+    description.event_category = json_value.at("event_category").get<std::string>();
+    for(const auto& column : json_value.at("columns"))
+    {
+        description.columns.push_back(from_json_column(column));
+    }
+    return description;
+}
+
+nlohmann::json
 to_json(const metadata_registry&                   _registry,
         const std::vector<std::shared_ptr<agent>>& _agents)
 {
     nlohmann::json result;
 
-    auto process_info = _registry.get_process_info();
-    result["process"] = to_json(process_info);
+    auto const process_info = _registry.get_process_info();
+    result["process"]       = to_json(process_info);
 
-    auto           pmc_list  = _registry.get_pmc_info_list();
+    auto const     pmc_list  = _registry.get_pmc_info_list();
     nlohmann::json pmc_array = nlohmann::json::array();
     for(const auto& pmc : pmc_list)
     {
@@ -323,7 +396,7 @@ to_json(const metadata_registry&                   _registry,
     }
     result["pmc_infos"] = pmc_array;
 
-    auto           thread_list  = _registry.get_thread_info_list();
+    auto const     thread_list  = _registry.get_thread_info_list();
     nlohmann::json thread_array = nlohmann::json::array();
     for(const auto& thread : thread_list)
     {
@@ -331,7 +404,7 @@ to_json(const metadata_registry&                   _registry,
     }
     result["threads"] = thread_array;
 
-    auto           track_list  = _registry.get_track_info_list();
+    auto const     track_list  = _registry.get_track_info_list();
     nlohmann::json track_array = nlohmann::json::array();
     for(const auto& track : track_list)
     {
@@ -339,25 +412,25 @@ to_json(const metadata_registry&                   _registry,
     }
     result["tracks"] = track_array;
 
-    auto queue_list = _registry.get_queue_list();
+    auto const queue_list = _registry.get_queue_list();
     for(const auto& queue : queue_list)
     {
         result["queues"].push_back(static_cast<long long>(queue));
     }
 
-    auto stream_list = _registry.get_stream_list();
+    auto const stream_list = _registry.get_stream_list();
     for(const auto& stream : stream_list)
     {
         result["streams"].push_back(static_cast<long long>(stream));
     }
 
-    auto string_list = _registry.get_string_list();
+    auto const string_list = _registry.get_string_list();
     for(const auto& str : string_list)
     {
         result["strings"].push_back(str);
     }
 
-    auto           code_object_list  = _registry.get_code_object_list();
+    auto const     code_object_list  = _registry.get_code_object_list();
     nlohmann::json code_object_array = nlohmann::json::array();
     for(const auto& code_object : code_object_list)
     {
@@ -365,13 +438,20 @@ to_json(const metadata_registry&                   _registry,
     }
     result["code_objects"] = code_object_array;
 
-    auto           kernel_symbol_list  = _registry.get_kernel_symbol_list();
+    auto const     kernel_symbol_list  = _registry.get_kernel_symbol_list();
     nlohmann::json kernel_symbol_array = nlohmann::json::array();
     for(const auto& kernel_symbol : kernel_symbol_list)
     {
         kernel_symbol_array.push_back(to_json(kernel_symbol));
     }
     result["kernel_symbols"] = kernel_symbol_array;
+
+    nlohmann::json counter_schema_array = nlohmann::json::array();
+    for(const auto& description : _registry.get_counter_schemas())
+    {
+        counter_schema_array.push_back(to_json(description));
+    }
+    result["counter_schemas"] = counter_schema_array;
 
     for(const auto& agent : _agents)
     {
@@ -390,10 +470,10 @@ from_json(metadata_registry& _registry, std::vector<std::shared_ptr<agent>>& _ag
           const nlohmann::json& _json)
 {
     const auto& process_json = _json["process"];
-    auto        process      = from_json_process(process_json);
+    auto const  process      = from_json_process(process_json);
     _registry.set_process(process);
 
-    auto fill_from_json = [&_json](std::string_view field, auto transform_and_add) {
+    auto const fill_from_json = [&_json](std::string_view field, auto transform_and_add) {
         if(_json.contains(field))
         {
             for(const auto& item : _json[field])
@@ -404,27 +484,27 @@ from_json(metadata_registry& _registry, std::vector<std::shared_ptr<agent>>& _ag
     };
 
     fill_from_json("pmc_infos", [&_registry](const auto& item) {
-        auto pmc = from_json_pmc(item);
+        auto const pmc = from_json_pmc(item);
         _registry.add_pmc_info(pmc);
     });
 
     fill_from_json("threads", [&_registry](const auto& item) {
-        auto thread = from_json_thread(item);
-        _registry.add_thread_info(thread);
+        auto const thread = from_json_thread(item);
+        _registry.ensure_thread(thread.thread_id, [&thread] { return thread; });
     });
 
     fill_from_json("tracks", [&_registry](const auto& item) {
-        auto track = from_json_track(item);
-        _registry.add_track(track);
+        auto const track = from_json_track(item);
+        _registry.ensure_track(track.track_name, track.thread_id, track.extdata);
     });
 
     fill_from_json("queues", [&_registry](const auto& item) {
-        auto handle = item.template get<long long>();
+        auto const handle = item.template get<long long>();
         _registry.add_queue(static_cast<std::uint64_t>(handle));
     });
 
     fill_from_json("streams", [&_registry](const auto& item) {
-        auto handle = item.template get<long long>();
+        auto const handle = item.template get<long long>();
         _registry.add_stream(static_cast<std::uint64_t>(handle));
     });
 
@@ -433,14 +513,28 @@ from_json(metadata_registry& _registry, std::vector<std::shared_ptr<agent>>& _ag
     });
 
     fill_from_json("code_objects", [&_registry](const auto& item) {
-        auto code_object = from_json_code_object(item);
+        auto const code_object = from_json_code_object(item);
         _registry.add_code_object(code_object);
     });
 
     fill_from_json("kernel_symbols", [&_registry](const auto& item) {
-        auto kernel_symbol = from_json_kernel_symbol(item);
+        auto const kernel_symbol = from_json_kernel_symbol(item);
         _registry.add_kernel_symbol(kernel_symbol);
     });
+
+    std::uint32_t expected_schema_id = 0;
+    fill_from_json(
+        "counter_schemas", [&_registry, &expected_schema_id](const auto& item) {
+            const auto schema_id = _registry.add_counter_schema(from_json_schema(item));
+            // The samples in the cache file refer to the schemas by file position
+            if(schema_id != expected_schema_id)
+            {
+                throw std::runtime_error(
+                    fmt::format("counter schema {} of the metadata file got id {}",
+                                expected_schema_id, schema_id));
+            }
+            ++expected_schema_id;
+        });
 
     if(!_agents.empty())
     {
@@ -449,7 +543,7 @@ from_json(metadata_registry& _registry, std::vector<std::shared_ptr<agent>>& _ag
     }
 
     fill_from_json("agents", [&_agents](const auto& item) {
-        auto agent = from_json_agent(item);
+        auto const agent = from_json_agent(item);
         _agents.push_back(agent);
     });
 }
@@ -465,73 +559,37 @@ metadata_registry::set_process(const info::process& process)
 void
 metadata_registry::add_pmc_info(const info::pmc& pmc_info)
 {
-    m_pmc_infos.wlock([&pmc_info](auto& _data) {
-        if(_data.count(pmc_info) > 0)
-        {
-            return;
-        }
-        _data.emplace(pmc_info);
-    });
+    detail::insert_if_absent(m_pmc_infos, pmc_info);
 }
 
 void
-metadata_registry::add_thread_info(const info::thread& thread_info)
+metadata_registry::ensure_track(std::string_view           name,
+                                std::optional<std::size_t> thread_id,
+                                std::string_view           extdata)
 {
-    m_threads.wlock([&thread_info](auto& _data) {
-        if(_data.count(thread_info) > 0)
-        {
-            return;
-        }
-        _data.emplace(thread_info);
-    });
-}
-
-void
-metadata_registry::add_track(const info::track& track_info)
-{
-    m_tracks.wlock([&track_info](auto& _data) {
-        if(_data.count(track_info) > 0)
-        {
-            return;
-        }
-        _data.emplace(track_info);
+    detail::insert_if_absent(m_tracks, name, [&] {
+        return info::track{ .track_name = std::string{ name },
+                            .thread_id  = thread_id,
+                            .extdata    = std::string{ extdata } };
     });
 }
 
 void
 metadata_registry::add_queue(const std::uint64_t& queue_handle)
 {
-    m_queues.wlock([&queue_handle](auto& _data) {
-        if(_data.count(queue_handle) > 0)
-        {
-            return;
-        }
-        _data.emplace(queue_handle);
-    });
+    detail::insert_if_absent(m_queues, queue_handle);
 }
 
 void
 metadata_registry::add_stream(const std::uint64_t& stream_handle)
 {
-    m_streams.wlock([&stream_handle](auto& _data) {
-        if(_data.count(stream_handle) > 0)
-        {
-            return;
-        }
-        _data.emplace(stream_handle);
-    });
+    detail::insert_if_absent(m_streams, stream_handle);
 }
 
 void
 metadata_registry::add_string(const std::string_view string_value)
 {
-    m_strings.wlock([&string_value](auto& _data) {
-        std::string str{ string_value };
-        if(_data.count(str) == 0)
-        {
-            _data.emplace(std::move(str));
-        }
-    });
+    detail::insert_if_absent(m_strings, string_value);
 }
 
 info::process
@@ -547,14 +605,6 @@ metadata_registry::get_pmc_info(const std::string_view& unique_name) const
 {
     return get_type_info<info::pmc>(m_pmc_infos, [&unique_name](const info::pmc& val) {
         return val.name == unique_name;
-    });
-}
-
-std::optional<info::thread>
-metadata_registry::get_thread_info(const std::uint32_t& thread_id) const
-{
-    return get_type_info<info::thread>(m_threads, [&thread_id](const info::thread& val) {
-        return val.thread_id == thread_id;
     });
 }
 
@@ -615,43 +665,10 @@ metadata_registry::get_string_list() const
 }
 
 void
-metadata_registry::set_gpu_perf_counter_counter_names(
-    std::uint32_t device_id, std::vector<info::gpu_perf_counter_name_entry> entries)
-{
-    auto& index = m_gpu_perf_counter_index[device_id];
-    index.clear();
-    index.reserve(entries.size());
-    for(std::size_t i = 0; i < entries.size(); ++i)
-    {
-        index.emplace(entries[i].counter_id, i);
-    }
-    m_gpu_perf_counter_counter_names[device_id] = std::move(entries);
-}
-
-std::optional<std::reference_wrapper<const info::gpu_perf_counter_name_entry>>
-metadata_registry::find_gpu_perf_counter_by_id(std::uint32_t device_id,
-                                               std::uint64_t counter_id) const
-{
-    auto idx_it = m_gpu_perf_counter_index.find(device_id);
-    if(idx_it == m_gpu_perf_counter_index.end()) return std::nullopt;
-
-    auto entry_it = idx_it->second.find(counter_id);
-    if(entry_it == idx_it->second.end()) return std::nullopt;
-
-    return std::cref(m_gpu_perf_counter_counter_names.at(device_id)[entry_it->second]);
-}
-
-void
 metadata_registry::add_code_object(
     const rocprofiler_callback_tracing_code_object_load_data_t& code_object)
 {
-    m_code_objects.wlock([&code_object](auto& _data) {
-        if(_data.count(code_object) > 0)
-        {
-            return;
-        }
-        _data.emplace(code_object);
-    });
+    detail::insert_if_absent(m_code_objects, code_object);
 }
 
 void
@@ -659,24 +676,7 @@ metadata_registry::add_kernel_symbol(
     const rocprofiler_callback_tracing_code_object_kernel_symbol_register_data_t&
         kernel_symbol)
 {
-    m_kernel_symbols.wlock([&kernel_symbol](auto& _data) {
-        if(_data.count(kernel_symbol) > 0)
-        {
-            return;
-        }
-        _data.emplace(kernel_symbol);
-    });
-}
-
-std::optional<rocprofiler_callback_tracing_code_object_load_data_t>
-metadata_registry::get_code_object(std::uint64_t code_object_id) const
-{
-    return get_type_info<rocprofiler_callback_tracing_code_object_load_data_t>(
-        m_code_objects,
-        [&code_object_id](
-            const rocprofiler_callback_tracing_code_object_load_data_t& val) {
-            return val.code_object_id == code_object_id;
-        });
+    detail::insert_if_absent(m_kernel_symbols, kernel_symbol);
 }
 
 std::optional<rocprofiler_callback_tracing_code_object_kernel_symbol_register_data_t>
@@ -707,131 +707,24 @@ metadata_registry::get_kernel_symbol_list() const
     return result;
 }
 
-// As the underlying implementation of callback_name_info_t resizes the category
-// storage during emplace, this special method is required
-void
-metadata_registry::overwrite_callback_names(
-    std::initializer_list<
-        std::pair<rocprofiler_callback_tracing_kind_t, callback_rename_map_t>>
-        rename_table)
+std::uint32_t
+metadata_registry::add_counter_schema(const collection::counter_schema& description)
 {
-    if(rename_table.size() == 0) return;
-
-    using callback_kind_t   = rocprofiler_callback_tracing_kind_t;
-    using operation_names_t = std::vector<std::string_view>;
-
-    auto category_names = std::vector<std::string_view>{};
-    auto modified_ops   = std::map<callback_kind_t, operation_names_t>{};
-
-    auto extract_operations = [&](callback_kind_t cat) -> operation_names_t {
-        auto        items           = m_callback_tracing_info.items();
-        const auto* target_category = items[static_cast<size_t>(cat)];
-
-        auto              operations_data = target_category->items();
-        operation_names_t operation_names;
-        operation_names.reserve(operations_data.size());
-
-        for(const auto& [op_idx, op_name] : operations_data)
-            operation_names.push_back(*op_name);
-
-        return operation_names;
-    };
-
-    // Store category names
-    category_names.resize(ROCPROFILER_CALLBACK_TRACING_LAST);
-    for(callback_kind_t i = ROCPROFILER_CALLBACK_TRACING_NONE;
-        i < ROCPROFILER_CALLBACK_TRACING_LAST;
-        i = static_cast<callback_kind_t>(static_cast<int>(i) + 1))
-    {
-        category_names[i] = m_callback_tracing_info.at(i);
-    }
-
-    // Process list
-    for(const auto& category_info : rename_table)
-    {
-        auto callback_kind = category_info.first;
-        // Store operations of all following categories
-        //  as they will be deleted
-        for(callback_kind_t i =
-                static_cast<callback_kind_t>(static_cast<int>(callback_kind) + 1);
-            i < ROCPROFILER_CALLBACK_TRACING_LAST;
-            i = static_cast<callback_kind_t>(static_cast<int>(i) + 1))
+    return m_counter_schemas.wlock([&description](auto& schemas) {
+        const auto found = std::ranges::find(schemas, description);
+        if(found != schemas.end())
         {
-            if(modified_ops.find(i) != modified_ops.end()) break;
-            modified_ops[i] = extract_operations(i);
+            return static_cast<std::uint32_t>(std::distance(schemas.begin(), found));
         }
-
-        if(modified_ops.find(callback_kind) != modified_ops.end())
-        {
-            throw std::runtime_error(
-                "Overwriting a previously overwritten entry is forbidden");
-        }
-
-        if(!modified_ops.empty() && callback_kind >= modified_ops.begin()->first)
-        {
-            throw std::runtime_error(
-                "Category must have a larger enum value than all previously "
-                "modified_ops categories");
-        }
-
-        // Overwrite desired category
-        auto operation_names = extract_operations(callback_kind);
-        for(const auto& [index, new_value] : category_info.second)
-        {
-            if((index < 0 || static_cast<size_t>(index) >= operation_names.size()))
-            {
-                throw std::runtime_error("Index is invalid");
-            }
-            operation_names[index] = new_value;
-        }
-        modified_ops[callback_kind] = std::move(operation_names);
-    }
-    if(modified_ops.empty()) return;
-
-    // Emplace the changed category operations
-    for(callback_kind_t i = modified_ops.begin()->first;
-        i < ROCPROFILER_CALLBACK_TRACING_LAST;
-        i = static_cast<callback_kind_t>(static_cast<int>(i) + 1))
-    {
-        auto renaming_entry = modified_ops.find(i);
-
-        if(renaming_entry == modified_ops.end())
-        {
-            throw std::runtime_error("A category that needs to be emplaced is missing");
-        }
-
-        const auto& operations_vec = renaming_entry->second;
-        m_callback_tracing_info.emplace(i, category_names.at(i).data());
-        for(size_t op_idx = 0; op_idx < operations_vec.size(); ++op_idx)
-        {
-            m_callback_tracing_info.emplace(
-                i, static_cast<rocprofiler_tracing_operation_t>(op_idx),
-                operations_vec[op_idx].data());
-        }
-    }
-}
-
-rocprofiler::sdk::buffer_name_info_t<const char*>
-metadata_registry::get_buffer_name_info() const
-{
-    return m_buffered_tracing_info;
-}
-
-rocprofiler::sdk::callback_name_info_t<const char*>
-metadata_registry::get_callback_tracing_info() const
-{
-    return m_callback_tracing_info;
-}
-
-metadata_registry::metadata_registry()
-{
-    overwrite_callback_names({
-#if(ROCPROFILER_VERSION >= 600)
-        { ROCPROFILER_CALLBACK_TRACING_OMPT,
-          { { ROCPROFILER_OMPT_ID_parallel_begin, "omp_parallel" },
-            { ROCPROFILER_OMPT_ID_parallel_end, "omp_parallel" } } }
-#endif
+        schemas.push_back(description);
+        return static_cast<std::uint32_t>(schemas.size() - 1);
     });
+}
+
+std::vector<collection::counter_schema>
+metadata_registry::get_counter_schemas() const
+{
+    return m_counter_schemas.rlock([](const auto& schemas) { return schemas; });
 }
 
 bool
@@ -841,8 +734,8 @@ metadata_registry::save_to_file(const std::string&                         filep
     LOG_DEBUG("Saving metadata registry to file: {}", filepath);
     try
     {
-        auto json        = to_json(*this, _agents);
-        auto json_string = json.dump();
+        auto const json        = to_json(*this, _agents);
+        auto const json_string = json.dump();
 
         std::ofstream file(filepath);
         if(!file.is_open())
@@ -891,5 +784,4 @@ metadata_registry::load_from_file(const std::string&                   filepath,
     }
 }
 
-}  // namespace trace_cache
-}  // namespace rocprofsys
+}  // namespace rocprofsys::trace_cache

@@ -1,6 +1,6 @@
 // MIT License
 //
-// Copyright (c) 2023-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2023-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -297,7 +297,33 @@ typedef struct rocprofiler_callback_tracing_kernel_dispatch_data_t
     rocprofiler_timestamp_t            start_timestamp;  ///< start time in nanoseconds
     rocprofiler_timestamp_t            end_timestamp;    ///< end time in nanoseconds
     rocprofiler_kernel_dispatch_info_t dispatch_info;    ///< Dispatch info
+    int32_t                            pipe_id;
+
+    /// @var pipe_id
+    /// @brief Hardware pipe the kernel ran on (the pipe its completion was reported on), counted
+    /// from 0. Equal to ::ROCPROFILER_KERNEL_DISPATCH_PIPE_ID_NONE unless the dispatch completed
+    /// through KFD dispatch-log signal-less completion (environment variable
+    /// ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS), and always equal to it on
+    /// ::ROCPROFILER_KERNEL_DISPATCH_ENQUEUE records, where the pipe is not yet known.
 } rocprofiler_callback_tracing_kernel_dispatch_data_t;
+
+/**
+ * @brief ROCProfiler HIP Event Callback Tracer Record.
+ *
+ * Timestamps are only non-zero in the ::ROCPROFILER_CALLBACK_PHASE_NONE callback (barrier
+ * completion). For WAIT operations, @p source_queue_id identifies where the event was originally
+ * recorded; for RECORD operations it equals @p queue_id.
+ */
+typedef struct rocprofiler_callback_tracing_hip_event_data_t
+{
+    uint64_t                size;              ///< size of this struct
+    rocprofiler_timestamp_t start_timestamp;   ///< start time in nanoseconds
+    rocprofiler_timestamp_t end_timestamp;     ///< end time in nanoseconds
+    rocprofiler_agent_id_t  agent_id;          ///< agent where barrier executed
+    rocprofiler_queue_id_t  queue_id;          ///< queue where barrier was dispatched
+    uint64_t                hip_event_handle;  ///< hipEvent_t pointer value
+    rocprofiler_queue_id_t  source_queue_id;   ///< queue where event was recorded
+} rocprofiler_callback_tracing_hip_event_data_t;
 
 /**
  * @brief ROCProfiler Memory Copy Callback Tracer Record.
@@ -498,6 +524,7 @@ typedef int (*rocprofiler_callback_tracing_operation_args_cb_t)(
  * @retval ::ROCPROFILER_STATUS_ERROR_SERVICE_ALREADY_CONFIGURED if the same
  * ::rocprofiler_callback_tracing_kind_t value is provided more than once (per context) -- in other
  * words, we do not support overriding or combining the operations in separate function calls.
+ * @retval ::ROCPROFILER_STATUS_ERROR_KIND_NOT_FOUND Invalid ::rocprofiler_callback_tracing_kind_t
  *
  */
 rocprofiler_status_t

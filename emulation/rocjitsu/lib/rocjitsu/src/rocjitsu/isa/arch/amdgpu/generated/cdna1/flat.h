@@ -10,17 +10,47 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna1/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/operand.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna1 {
+
+enum class InstructionExecutionId : size_t;
+
+class FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands : public Flat {
+protected:
+  FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(std::in_place_index_t<0>,
+                                                           std::string_view mnemonic,
+                                                           const MachineInst *inst,
+                                                           InstructionExecutionId id);
+  FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(std::in_place_index_t<1>,
+                                                           std::string_view mnemonic,
+                                                           const MachineInst *inst,
+                                                           InstructionExecutionId id);
+
+public:
+  Operand vdst;
+  Operand addr;
+  Operand data;
+  Operand gpumem;
+  Operand flat_scratch;
+  Operand gpumem_in;
+  Operand m0;
+  Operand saddr;
+};
 
 class FlatLoadUbyteFlat : public Flat {
 public:
   FlatLoadUbyteFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -29,9 +59,14 @@ class FlatLoadSbyteFlat : public Flat {
 public:
   FlatLoadSbyteFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -40,9 +75,14 @@ class FlatLoadUshortFlat : public Flat {
 public:
   FlatLoadUshortFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -51,9 +91,14 @@ class FlatLoadSshortFlat : public Flat {
 public:
   FlatLoadSshortFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -62,9 +107,14 @@ class FlatLoadDwordFlat : public Flat {
 public:
   FlatLoadDwordFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -73,9 +123,14 @@ class FlatLoadDwordx2Flat : public Flat {
 public:
   FlatLoadDwordx2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -84,9 +139,14 @@ class FlatLoadDwordx3Flat : public Flat {
 public:
   FlatLoadDwordx3Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -95,9 +155,14 @@ class FlatLoadDwordx4Flat : public Flat {
 public:
   FlatLoadDwordx4Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -106,8 +171,13 @@ class FlatStoreByteFlat : public Flat {
 public:
   FlatStoreByteFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
   Operand m0;
   Operand saddr;
@@ -117,8 +187,13 @@ class FlatStoreByteD16HiFlat : public Flat {
 public:
   FlatStoreByteD16HiFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
   Operand m0;
   Operand saddr;
@@ -128,8 +203,13 @@ class FlatStoreShortFlat : public Flat {
 public:
   FlatStoreShortFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
   Operand m0;
   Operand saddr;
@@ -139,8 +219,13 @@ class FlatStoreShortD16HiFlat : public Flat {
 public:
   FlatStoreShortD16HiFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
   Operand m0;
   Operand saddr;
@@ -150,8 +235,13 @@ class FlatStoreDwordFlat : public Flat {
 public:
   FlatStoreDwordFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
   Operand m0;
   Operand saddr;
@@ -161,8 +251,13 @@ class FlatStoreDwordx2Flat : public Flat {
 public:
   FlatStoreDwordx2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
   Operand m0;
   Operand saddr;
@@ -172,8 +267,13 @@ class FlatStoreDwordx3Flat : public Flat {
 public:
   FlatStoreDwordx3Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
   Operand m0;
   Operand saddr;
@@ -183,8 +283,13 @@ class FlatStoreDwordx4Flat : public Flat {
 public:
   FlatStoreDwordx4Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
   Operand m0;
   Operand saddr;
@@ -194,10 +299,16 @@ class FlatLoadUbyteD16Flat : public Flat {
 public:
   FlatLoadUbyteD16Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -206,10 +317,16 @@ class FlatLoadUbyteD16HiFlat : public Flat {
 public:
   FlatLoadUbyteD16HiFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -218,10 +335,16 @@ class FlatLoadSbyteD16Flat : public Flat {
 public:
   FlatLoadSbyteD16Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -230,10 +353,16 @@ class FlatLoadSbyteD16HiFlat : public Flat {
 public:
   FlatLoadSbyteD16HiFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -242,10 +371,16 @@ class FlatLoadShortD16Flat : public Flat {
 public:
   FlatLoadShortD16Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
@@ -254,322 +389,326 @@ class FlatLoadShortD16HiFlat : public Flat {
 public:
   FlatLoadShortD16HiFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
   Operand flat_scratch;
+  Operand gpumem;
   Operand m0;
   Operand saddr;
 };
 
-class FlatAtomicSwapFlat : public Flat {
+class FlatAtomicSwapFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSwapFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
 class FlatAtomicCmpswapFlat : public Flat {
 public:
   FlatAtomicCmpswapFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
+  Operand gpumem_in;
   Operand m0;
   Operand saddr;
 };
 
-class FlatAtomicAddFlat : public Flat {
+class FlatAtomicAddFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicAddFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicSubFlat : public Flat {
+class FlatAtomicSubFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSubFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicSminFlat : public Flat {
+class FlatAtomicSminFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSminFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicUminFlat : public Flat {
+class FlatAtomicUminFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicUminFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicSmaxFlat : public Flat {
+class FlatAtomicSmaxFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSmaxFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicUmaxFlat : public Flat {
+class FlatAtomicUmaxFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicUmaxFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicAndFlat : public Flat {
+class FlatAtomicAndFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicAndFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicOrFlat : public Flat {
+class FlatAtomicOrFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicOrFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicXorFlat : public Flat {
+class FlatAtomicXorFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicXorFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicIncFlat : public Flat {
+class FlatAtomicIncFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicIncFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicDecFlat : public Flat {
+class FlatAtomicDecFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicDecFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicSwapX2Flat : public Flat {
+class FlatAtomicSwapX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSwapX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
 class FlatAtomicCmpswapX2Flat : public Flat {
 public:
   FlatAtomicCmpswapX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand data;
+  Operand gpumem;
   Operand flat_scratch;
+  Operand gpumem_in;
   Operand m0;
   Operand saddr;
 };
 
-class FlatAtomicAddX2Flat : public Flat {
+class FlatAtomicAddX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicAddX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicSubX2Flat : public Flat {
+class FlatAtomicSubX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSubX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicSminX2Flat : public Flat {
+class FlatAtomicSminX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSminX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicUminX2Flat : public Flat {
+class FlatAtomicUminX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicUminX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicSmaxX2Flat : public Flat {
+class FlatAtomicSmaxX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSmaxX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicUmaxX2Flat : public Flat {
+class FlatAtomicUmaxX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicUmaxX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicAndX2Flat : public Flat {
+class FlatAtomicAndX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicAndX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicOrX2Flat : public Flat {
+class FlatAtomicOrX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicOrX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicXorX2Flat : public Flat {
+class FlatAtomicXorX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicXorX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand flat_scratch;
-  Operand m0;
-  Operand saddr;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
 };
 
-class FlatAtomicIncX2Flat : public Flat {
+class FlatAtomicIncX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicIncX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
+};
+
+class FlatAtomicDecX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
+public:
+  FlatAtomicDecX2Flat(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
+};
+
+class GlobalAtomicAddF32Flat : public Flat {
+public:
+  GlobalAtomicAddF32Flat(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand data;
-  Operand flat_scratch;
+  Operand gpumem;
+  Operand gpumem_in;
   Operand m0;
   Operand saddr;
 };
 
-class FlatAtomicDecX2Flat : public Flat {
+class GlobalAtomicPkAddF16Flat : public Flat {
 public:
-  FlatAtomicDecX2Flat(const MachineInst *inst);
+  GlobalAtomicPkAddF16Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.flat_address = &addr;
+    modifiers.flat_offset = inst_.offset & 0xfff;
+  }
   Operand vdst;
   Operand addr;
   Operand data;
-  Operand flat_scratch;
+  Operand gpumem;
+  Operand gpumem_in;
   Operand m0;
   Operand saddr;
 };

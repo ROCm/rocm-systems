@@ -1,23 +1,6 @@
 #!/usr/bin/env python3
-#
-# Copyright (C) Advanced Micro Devices. All rights reserved.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy of
-# this software and associated documentation files (the "Software"), to deal in
-# the Software without restriction, including without limitation the rights to
-# use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-# the Software, and to permit persons to whom the Software is furnished to do so,
-# subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-# FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-# COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-# IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-# CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
 
 import logging
 import time
@@ -138,11 +121,18 @@ class ProcessCommands:
         gpu_id = self.helpers.get_gpu_id_from_device_handle(args.gpu)
 
         # Populate initial processes
+        list_error = None
         try:
             process_list = amdsmi_interface.amdsmi_get_gpu_process_list(args.gpu)
         except amdsmi_exception.AmdSmiLibraryException as e:
             logging.debug("Failed to get process list for gpu %s | %s", gpu_id, e.get_error_info())
-            raise e
+            if not multiple_devices:
+                raise e
+            # One GPU's error must not hide the other GPUs' processes: show it for
+            # this GPU and record it for the exit code. NO_PERM still aborts.
+            self.helpers.record_or_raise(e)
+            list_error = f"[{e.get_error_info(detailed=False)}] Unable to get the process list"
+            process_list = []
 
         filtered_process_values = []
         for process_info in process_list:
@@ -254,7 +244,9 @@ class ProcessCommands:
 
         for index, process in enumerate(filtered_process_values):
             if process["process_info"] == "N/A":
-                filtered_process_values[index]["process_info"] = "No running processes detected"
+                filtered_process_values[index]["process_info"] = (
+                    list_error or "No running processes detected"
+                )
 
         if self.logger.is_json_format():
             if watching_output:

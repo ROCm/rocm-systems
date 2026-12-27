@@ -6,20 +6,22 @@
 # Add subdirectories
 add_subdirectory(common)
 add_subdirectory(device_providers)
-add_subdirectory(collectors)
+add_subdirectory(readers)
+add_subdirectory(pollers)
 
-# Sampler API sources
-set(pmc_sampler_sources
-    ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
-    ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
+# Source factory
+set(source_factory_sources
+    ${CMAKE_CURRENT_LIST_DIR}/../source_factory.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/../source_factory.cpp
 )
 
 # Collect all PMC sources
 set(pmc_sources
-    ${pmc_sampler_sources}
+    ${source_factory_sources}
     ${pmc_common_types_sources}
     ${pmc_device_provider_sources}
-    ${pmc_collectors_sources}
+    ${pmc_readers_sources}
+    ${pmc_pollers_sources}
 )
 
 # Create PMC library object
@@ -49,5 +51,12 @@ if(TARGET rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend)
     target_link_libraries(
         rocprofiler-systems-pmc-library
         PRIVATE rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend
+    )
+endif()
+
+if(ROCPROFSYS_HIPFILE_SUPPORT)
+    target_link_libraries(
+        rocprofiler-systems-pmc-library
+        PRIVATE rocprofiler-systems::rocprofiler-systems-hipfile-backend
     )
 endif()

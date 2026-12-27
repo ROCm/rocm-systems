@@ -221,7 +221,7 @@ void model_init_env_vars(void)
 		}
 		model_reported_minor = model_functions->version_minor;
 		if (model_reported_minor < expected_version_minor) {
-			fprintf(stderr, "[MODEL] WARN: Model version %u.%u < expected %u.%u — "
+			fprintf(stderr, "[MODEL] WARN: Model version %u.%u < expected %u.%u - "
 				"DRM simulation unavailable, using v1.0 compatibility fallbacks\n",
 				model_functions->version_major, model_reported_minor,
 				expected_version_major, expected_version_minor);
@@ -420,7 +420,7 @@ int hsakmt_drm_open_render(int minor)
 	}
 	char path[128];
 	snprintf(path, sizeof(path), "/dev/dri/renderD%d", minor);
-	return open(path, O_RDWR | O_CLOEXEC);
+	return hsakmt_open(path, O_RDWR | O_CLOEXEC);
 }
 
 void hsakmt_drm_close(int fd)

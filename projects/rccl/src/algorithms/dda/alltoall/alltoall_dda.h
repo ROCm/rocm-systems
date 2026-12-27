@@ -1,0 +1,93 @@
+/*************************************************************************
+ * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Derived from Meta torchcomms comms/common/algorithms/all_reduce/all_reduce_dda.cuh.
+ * Adapted for alltoall collective operation.
+ * Includes use *.h names so RCCL hipify output (src/include/...) resolves correctly.
+ * See LICENSE.txt for license information.
+ ************************************************************************/
+
+#pragma once
+
+#include "algorithms/dda/ipc/ipc_gpu_barrier.h"
+#include "algorithms/dda/device/CollCommon.h"
+
+namespace dda::common {
+
+// kStagingCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging): false means the host already
+// copied sendbuff into scratch.
+// kBanked (kStagingCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs then holds
+// both banks' peer pointers. kAligned as in ddaAllReduceFlatIpc.
+// kInPlace (kStagingCopyInKernel only): sendbuff == recvbuff. The kernel then stages its input through recvbuff and
+// never dereferences sendbuff, so __restrict__ on both pointers holds. A thread overwrites only lines it staged.
+template <typename T, int NRANKS, bool hasAcc, bool kStagingCopyInKernel = false, bool kBanked = false,
+          bool kAligned = true, bool kInPlace = false>
+#if defined(USE_ROCM)
+__launch_bounds__(512)
+#endif
+  __global__ void ddaAllToAllIpc(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
+                                 const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier) {
+  static_assert(kStagingCopyInKernel || !kBanked, "a copy before the launch cannot follow the device-side bank");
+  static_assert(kStagingCopyInKernel || !kInPlace, "only the in-kernel copy reads sendbuff");
+  bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
+  T* const* bufs = barrier.stagingBuffers<kBanked>(ipcbuffs);
+  // use uint4 to do 16-byte loads to maximize memory efficiency
+  // We assume that count % countPerThread == 0. This assumption is enforced
+  // before kernel launch
+  // TODO: we should be able to deal with left over as well
+  const size_t countPerRank = count;
+  constexpr auto countPerThread = sizeof(uint4) / sizeof(T);
+  const auto gtIdx = blockDim.x * blockIdx.x + threadIdx.x;
+
+  const auto idxStart = gtIdx * countPerThread;
+  const auto idxEnd = countPerRank;
+  const auto idxStride = gridDim.x * blockDim.x * countPerThread;
+
+  if constexpr (kStagingCopyInKernel) {
+    // Small messages: fuse sendbuff -> scratch copy into the kernel to avoid
+    // cudaMemcpyAsync launch overhead on ROCm. Block b stages the slot indices block b of every peer reads.
+    const T* const src = kInPlace ? recvbuff : sendbuff;
+    stageShards<T, NRANKS, kAligned>(src, bufs[selfRank], count, idxStart, idxStride);
+    barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
+      barrierAborted);
+  } else {
+    // Large messages: host enqueues cudaMemcpyAsync into ddaScratch before launch.
+    barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+  }
+
+  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+    if constexpr (kStagingCopyInKernel) {
+      uint4 v[NRANKS];
+#pragma unroll
+      for (int r = 0; r < NRANKS; ++r) {
+        v[r] = ddaGlobalLoadLine(&bufs[r][idx + static_cast<size_t>(selfRank) * idxEnd]);
+      }
+#pragma unroll
+      for (int r = 0; r < NRANKS; ++r) {
+        if constexpr (kAligned) {
+          ddaGlobalStoreLine(&recvbuff[idx + static_cast<size_t>(r) * idxEnd], v[r]);
+        } else {
+          ddaUserStoreLine<false>(&recvbuff[idx + static_cast<size_t>(r) * idxEnd], v[r]);
+        }
+      }
+      continue;
+    }
+#pragma unroll NRANKS
+    for (int r = 0; r < NRANKS; ++r) {
+      int srcRank = r;
+      size_t srcIdx = idx + selfRank * idxEnd;
+      size_t destIdx = idx + r * idxEnd;
+      if constexpr (kAligned) {
+        ddaGlobalStoreLine(&recvbuff[destIdx], ddaGlobalLoadLine(&bufs[srcRank][srcIdx]));
+      } else {
+        ddaUserStoreLine<false>(&recvbuff[destIdx], ddaGlobalLoadLine(&bufs[srcRank][srcIdx]));
+      }
+    }
+  }
+
+  // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
+  barrier.syncAfterPeerReads<kBanked>(barrierAborted);
+}
+
+} // namespace dda::common

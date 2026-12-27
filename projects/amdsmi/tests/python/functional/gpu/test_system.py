@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
-#
-# Copyright (C) Advanced Micro Devices. All rights reserved.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy of
-# this software and associated documentation files (the "Software"), to deal in
-# the Software without restriction, including without limitation the rights to
-# use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-# the Software, and to permit persons to whom the Software is furnished to do so,
-# subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-# FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-# COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-# IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-# CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """GPU system operations: init, shutdown, reset, status codes, socket handles."""
 
 import ctypes
@@ -91,20 +75,65 @@ class TestGpuSystem(unittest.TestCase):
     def test_status_code_to_string(self):
         self.common.print_func_name("")
 
-        if self.common.TODO_SKIP_FAIL:
-            msg = "\tSkipping test_status_code_to_string as it fails (Unhashable type)."
-            self.common.print(msg)
-            self.skipTest(msg)
+        # Every amdsmi status code, including the two sentinels, must resolve to a
+        # description starting with its own enum name. Only SUCCESS is accepted:
+        # UNKNOWN_ERROR means the code has no description, and any other status fails here.
+        accept = [amdsmi.AmdSmiStatus.SUCCESS]
+        wrong_names = []
+        with self.common.status_sweep():
+            for status in amdsmi.AmdSmiStatus:
+                error_name = f"AMDSMI_STATUS_{status.name}"
+                msg = f"\t### amdsmi_status_code_to_string({error_name}={status.value}):"
+                data = None
+                with self.common.expect_status(msg, accept):
+                    data = amdsmi.amdsmi_status_code_to_string(ctypes.c_uint32(status.value))
+                if data is None:
+                    continue  # status failure already recorded by the sweep
 
-        for error_num, _ in self.common.error_map.items():
-            msg = f"\t### amdsmi_status_code_to_string(error_num={error_num}):"
-            try:
-                ret = amdsmi.amdsmi_status_code_to_string(ctypes.c_uint32(int(error_num, 0)))
-                self.common.print(msg, ret)
-            except amdsmi.AmdSmiLibraryException as e:
-                if self.common.check_ret(msg, e, self.common.PASS):
-                    self.raise_exception = e
-            self.common.print("")
-        if self.raise_exception:
-            raise self.raise_exception
+                # string_cast may return bytes; normalize for comparison.
+                description = data.decode("utf-8") if isinstance(data, bytes) else str(data)
+                self.common.print(f"\t\t{error_name}: {description}")
+                self.common.print("")
+
+                # Every code's description must begin with its own enum name, so a
+                # copy-pasted or mislabelled description fails here.
+                if not description.startswith(error_name):
+                    wrong_names.append(f"{error_name}: '{description}'")
+
+        self.assertEqual(
+            wrong_names,
+            [],
+            "Descriptions that do not start with their own AMDSMI_STATUS_* name:\n  "
+            + "\n  ".join(wrong_names),
+        )
+        return
+
+    def test_status_code_to_string_undefined_code(self):
+        self.common.print_func_name("")
+        # 100 sits in an enum gap (above the highest normal code, below the two
+        # high-value error codes). It matches no case, so it must return UNKNOWN_ERROR.
+        # SUCCESS is deliberately not accepted: succeeding would mean an undefined
+        # code resolved to a string.
+        accept = [amdsmi.AmdSmiStatus.UNKNOWN_ERROR]
+        msg = "\t### amdsmi_status_code_to_string(status=100):"
+        with self.common.expect_status(msg, accept):
+            amdsmi.amdsmi_status_code_to_string(ctypes.c_uint32(100))
+        self.common.print("")
+        return
+
+    def test_status_code_to_string_rejects_non_status(self):
+        self.common.print_func_name("")
+        # A non-status fails the Python-side isinstance check before any library
+        # call happens, so it is not a status expect_status can judge.
+        self.common.print('\t### amdsmi_status_code_to_string(status="not_a_status"):')
+        with self.assertRaises(amdsmi.AmdSmiParameterException) as cm:
+            amdsmi.amdsmi_status_code_to_string("not_a_status")
+        # Confirms it is *this* isinstance check that fired, not some other
+        # AmdSmiParameterException raised earlier/elsewhere for a different reason.
+        self.assertEqual(cm.exception.expectedType, amdsmi.amdsmi_wrapper.amdsmi_status_t)
+        self.common.print(
+            f"\tTEST SUCCESS, raised {type(cm.exception).__name__}, "
+            f"actual type {cm.exception.actualType.__name__}, "
+            f"expected type {cm.exception.expectedType.__name__}"
+        )
         return

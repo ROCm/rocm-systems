@@ -118,7 +118,7 @@ template <class T> class hipPerfMemFill {
               << " " << props_.name << " with " << props_.multiProcessorCount
               << " CUs, large bar: " << supportLargeBar()
               << ", managed memory: " << supportManagedMemory()
-              << ", DeviceMallocFinegrained: " << supportDeviceMallocFinegrained() << std::endl;
+              << ", Device has FineGrained Attribute: " << deviceAttributeSupportFineGrained() << std::endl;
     return true;
   }
 
@@ -130,10 +130,15 @@ template <class T> class hipPerfMemFill {
   void log_kernel(const char* title, double GBytes, double sec, double sec_hv, double sec_kv) {
     std::cout << title << " [" << std::setw(7) << GBytes << " GB]: cost " << std::setw(10) << sec
               << " s in bandwidth " << std::setw(10) << GBytes / sec << " [GB/s]"
-              << ", hostVerify cost " << std::setw(10) << sec_hv << " s in bandwidth "
-              << std::setw(10) << GBytes / sec_hv << " [GB/s]" << ", kernelVerify cost "
-              << std::setw(10) << sec_kv << " s in bandwidth " << std::setw(10) << GBytes / sec_kv
-              << " [GB/s]" << std::endl;
+              << ", hostVerify ";
+    if (sec_hv > 0) {
+      std::cout << "cost " << std::setw(10) << sec_hv << " s in bandwidth " << std::setw(10)
+                << GBytes / sec_hv << " [GB/s]";
+    } else {
+      std::cout << "skipped";
+    }
+    std::cout << ", kernelVerify cost " << std::setw(10) << sec_kv << " s in bandwidth "
+              << std::setw(10) << GBytes / sec_kv << " [GB/s]" << std::endl;
   }
 
   void hostFill(size_t size, T* data, T coef, double* sec) {
@@ -369,19 +374,12 @@ template <class T> class hipPerfMemFill {
     return true;
   }
 
-  /* This function should be via device attribute query*/
-  bool supportDeviceMallocFinegrained() {
+  bool deviceAttributeSupportFineGrained() {
 #ifdef __HIP_PLATFORM_AMD__
-    T* A = nullptr;
-    hipError_t err;
-
-    err =
-        hipExtMallocWithFlags(reinterpret_cast<void**>(&A), sizeof(T), hipDeviceMallocFinegrained);
-    if (err || !A) {
-      return false;
-    }
-    HIP_CHECK(hipFree(A));
-    return true;
+    int deviceId, deviceFineGrain;
+    HIP_CHECK(hipGetDevice(&deviceId));
+    HIP_CHECK(hipDeviceGetAttribute(&deviceFineGrain, hipDeviceAttributeFineGrainSupport, deviceId));
+    return deviceFineGrain > 0;
 #else
     return false;
 #endif
@@ -430,8 +428,10 @@ template <class T> class hipPerfMemFill {
 
     double sec = 0, sec_hv = 0, sec_kv = 0;
     kernelFill(size, A, coef_, &sec);
-    // Fine grained device memory can be verified by host
-    hostVerify(size, A, coef_, &sec_hv);
+    // Fine grained device memory can be verified by host in LB
+    if (supportLargeBar()) {
+      hostVerify(size, A, coef_, &sec_hv);
+    }
     kernelVerify(size, A, coef_, &sec_kv);
     HIP_CHECK(hipFree(A));
 
@@ -441,11 +441,16 @@ template <class T> class hipPerfMemFill {
   }
 
   bool testExtDeviceMemory() {
-    std::cout << "Test fine grained device memory host filling" << std::endl;
-    for (int i = 0; i < NUM_SIZE; i++) {
-      if (!testExtDeviceMemoryHostFill(totalSizes_[i], hipDeviceMallocFinegrained)) {
-        return false;
+    if (supportLargeBar()) {
+      std::cout << "Test fine grained device memory host filling" << std::endl;
+      for (int i = 0; i < NUM_SIZE; i++) {
+        if (!testExtDeviceMemoryHostFill(totalSizes_[i], hipDeviceMallocFinegrained)) {
+          return false;
+        }
       }
+    } else {
+      std::cout << "Skipping fine grained device memory host filling: device is not large BAR"
+                << std::endl;
     }
 
     std::cout << "Test fine grained device memory kernel filling" << std::endl;
@@ -477,7 +482,7 @@ template <class T> class hipPerfMemFill {
     }
 
 #ifdef __HIP_PLATFORM_AMD__
-    if (supportDeviceMallocFinegrained()) {
+    if (deviceAttributeSupportFineGrained()) {
       if (!testExtDeviceMemory()) {
         return false;
       }

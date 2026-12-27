@@ -1,0 +1,179 @@
+/*************************************************************************
+ * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Host launcher + eligibility for the LL-protocol DDA fabric reduce-scatter.
+ * Reduce-scatter analogue of dda_all_reduce_fabric_ll.cu. Launches the shard
+ * kernel ddaReduceScatterFabricLL below kDdaLLRsSpreadMinRanks ranks and the
+ * spread kernel ddaReduceScatterFabricSpreadLL from there.
+ * See LICENSE.txt for license information.
+ ************************************************************************/
+
+#include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
+
+#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h"
+#include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll_spread.h"
+#include "checks.h"
+#include "comm.h"
+#include "debug.h"
+#include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
+
+#include <cuda_runtime.h>
+#include <hip/hip_ext.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+
+namespace {
+
+// Launch shape of whichever kernel the message takes.
+struct DdaLLRsGeom {
+  dim3 grid;
+  dim3 block;
+  bool spread;
+};
+
+// The grid ncclReduceScatterDdaFabricLLBlocks reports: a thread per packet of a shard, or of the message when spread.
+static inline DdaLLRsGeom ddaReduceScatterFabricLLGeom(const ncclComm* comm, size_t shardBytes) {
+  const bool spread = comm->nRanks >= dda::common::kDdaLLRsSpreadMinRanks;
+  const size_t nPk = shardBytes >> 3; // 8 payload bytes per packet
+  const unsigned threads = (unsigned)dda::common::kDdaLLRsSpreadThreads;
+  int nBlocksMax = comm->ddaFabricMaxBlocks;
+  if (nBlocksMax < 1) {
+    nBlocksMax = 1;
+  }
+  const size_t gridPk = spread ? nPk * (size_t)comm->nRanks : nPk;
+  unsigned blocks = (unsigned)std::min<size_t>((gridPk + threads - 1) / threads, (size_t)nBlocksMax);
+  if (blocks == 0) {
+    blocks = 1;
+  }
+  // flatBlockId (blockIdx.x) must stay within the device epoch array.
+  if ((int)blocks > comm->ddaLLEpochLen) {
+    blocks = (unsigned)comm->ddaLLEpochLen;
+    if (blocks == 0) blocks = 1;
+  }
+  // Spread slices round up to whole lines, which can leave the last blocks without packets, so those are not launched.
+  if (spread && nPk > 0) {
+    const size_t slice = dda::common::ddaLLRsSpreadSlicePkts(nPk, blocks);
+    blocks = (unsigned)((nPk + slice - 1) / slice);
+  }
+  return {dim3(blocks), dim3(threads), spread};
+}
+
+template <typename T>
+static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void* recvbuff, size_t recvcount,
+                                                      ncclComm* comm, cudaStream_t stream) {
+  const int nRanks = comm->nRanks;
+  const size_t bytes = recvcount * sizeof(T); // per-rank shard bytes
+  const size_t nPk = bytes >> 3;              // 8 payload bytes per packet
+
+  const DdaLLRsGeom geom = ddaReduceScatterFabricLLGeom(comm, bytes);
+  const dim3 grid = geom.grid;
+  const dim3 block = geom.block;
+
+  T** peers = reinterpret_cast<T**>(comm->ddaRegionLL.peersDev);
+  uint32_t* epochDev = comm->ddaLLEpochDev;
+  const int epochLen = comm->ddaLLEpochLen;
+  // Bank 1 starts at ddaBankSize, matching the other LL tiers on this scratch.
+  const size_t bankSize = dda::common::ddaBankSize(comm->ddaRegionLL.bytes);
+
+  INFO(NCCL_COLL, "DDA fabric ReduceScatter LL: nRanks=%d shardBytes=%zu nPk=%zu grid=%u block=%u bankSize=%zu%s",
+       nRanks, bytes, nPk, grid.x, block.x, bankSize, geom.spread ? " (spread)" : "");
+
+  const dda::common::DdaKernelParams params{comm->abortFlagDev};
+  const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
+  if (geom.spread) {
+    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricSpreadLL<T, 0>), grid, block, 0, stream,
+                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff),
+                          static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks, epochDev, epochLen,
+                          bankSize, params);
+    CUDACHECK(cudaGetLastError());
+    return ncclSuccess;
+  }
+  // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks,
+                          epochDev, epochLen, bankSize, params);
+  };
+  // In place (recvbuff is sendbuff's self chunk), the kInPlace instance reads that chunk through recvbuff
+  // (reduce_scatter_dda_fabric_ll.h).
+  const bool inPlace = static_cast<const char*>(sendbuff) + (size_t)comm->rank * bytes == recvbuff;
+  // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback.
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
+    constexpr int kN = decltype(n)::value;
+    if (inPlace) {
+      launch(dda::common::ddaReduceScatterFabricLL<T, kN, true>);
+    } else {
+      launch(dda::common::ddaReduceScatterFabricLL<T, kN>);
+    }
+  });
+
+  CUDACHECK(cudaGetLastError());
+
+  return ncclSuccess;
+}
+
+} // namespace
+
+bool ncclReduceScatterDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t recvcount,
+                                          ncclDataType_t datatype, ncclRedOp_t op) {
+  (void)sendbuff;
+  (void)recvbuff;
+  if (comm == nullptr || comm->bootstrap == nullptr) {
+    return false;
+  }
+  if (comm->ddaFabricMemHandler == nullptr || comm->ddaRegionLL.self == nullptr ||
+      comm->ddaRegionLL.peersDev == nullptr) {
+    return false;
+  }
+  if (comm->nRanks < 2 || comm->nRanks > dda::common::kDdaMaxNranks) {
+    return false;
+  }
+  if (recvcount == 0) {
+    return false;
+  }
+  if (op != ncclSum) {
+    return false;
+  }
+  if (!rcclDdaDatatypeSupported(comm, datatype)) {
+    return false;
+  }
+
+  const size_t bytes = recvcount * ncclTypeSize(datatype); // per-rank shard
+
+  if (bytes % 16 != 0) {
+    return false;
+  }
+  // One packet carries 8B of payload, so each peer's chunk has to fit the slot the bank gives it.
+  const size_t bankSize = dda::common::ddaBankSize(comm->ddaRegionLL.bytes);
+  if ((bytes >> 3) > dda::common::ddaLLPeerSlotPkts(bankSize, comm->nRanks)) {
+    return false;
+  }
+
+  return true;
+}
+
+uint32_t ncclReduceScatterDdaFabricLLBlocks(ncclComm* comm, size_t recvcount, ncclDataType_t datatype) {
+  return ddaReduceScatterFabricLLGeom(comm, recvcount * ncclTypeSize(datatype)).grid.x;
+}
+
+ncclResult_t ncclReduceScatterDdaFabricLL(const void* sendbuff, void* recvbuff, size_t recvcount,
+                                          ncclDataType_t datatype, ncclRedOp_t op, ncclComm* comm,
+                                          cudaStream_t stream) {
+  (void)op;
+  switch (datatype) {
+  case ncclFloat32:
+    return ncclReduceScatterDdaFabricLLTyped<float>(sendbuff, recvbuff, recvcount, comm, stream);
+  case ncclFloat16:
+    return ncclReduceScatterDdaFabricLLTyped<half>(sendbuff, recvbuff, recvcount, comm, stream);
+  case ncclBfloat16:
+    return ncclReduceScatterDdaFabricLLTyped<bf16>(sendbuff, recvbuff, recvcount, comm, stream);
+  case ncclFloat8e4m3:
+    return ncclReduceScatterDdaFabricLLTyped<dda::common::fp8e4m3>(sendbuff, recvbuff, recvcount, comm, stream);
+  case ncclFloat8e5m2:
+    return ncclReduceScatterDdaFabricLLTyped<dda::common::fp8e5m2>(sendbuff, recvbuff, recvcount, comm, stream);
+  default:
+    return ncclInvalidArgument;
+  }
+}

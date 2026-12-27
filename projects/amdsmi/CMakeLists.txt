@@ -1,23 +1,5 @@
+# Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
-# Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in
-# all copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-# THE SOFTWARE.
 
 #
 # Minimum version of cmake required
@@ -103,7 +85,7 @@ set(PKG_VERSION_NUM_COMMIT 0)
 project(
     ${AMD_SMI_LIBS_TARGET}
     DESCRIPTION "AMD System Management libraries"
-    HOMEPAGE_URL "https://github.com/ROCm/rocm-systems/tree/develop/amdsmi"
+    HOMEPAGE_URL "https://github.com/ROCm/rocm-systems/tree/develop/projects/amdsmi"
 )
 
 set(CMAKE_CXX_STANDARD 17)
@@ -185,7 +167,7 @@ cmake_dependent_option(
     AUTO_BUILD_STATIC_LIBS
     "auto-build static library (tests/examples link to static)"
     ON
-    "NOT BUILD_SHARED_LIBS OR BUILD_TESTS"
+    "NOT BUILD_SHARED_LIBS OR BUILD_TESTS OR BUILD_EXAMPLES"
     OFF
 )
 cmake_dependent_option(
@@ -358,6 +340,7 @@ set(CMN_SRC_LIST
     "${ROCM_SRC_DIR}/rocm_smi_kfd.cc"
     "${ROCM_SRC_DIR}/rocm_smi_kfd_data_manager.cc"
     "${ROCM_SRC_DIR}/rocm_smi_io_link.cc"
+    "${ROCM_SRC_DIR}/rocm_smi_cpu_link.cc"
     "${ROCM_SRC_DIR}/rocm_smi_gpu_metrics.cc"
     "${ROCM_SRC_DIR}/rocm_smi_dyn_gpu_metrics.cc"
     "${ROCM_SRC_DIR}/rocm_smi.cc"
@@ -366,6 +349,9 @@ set(CMN_SRC_LIST
     "${ROCM_SRC_DIR}/rocm_smi_binary_parser.cc"
     "${ROCM_SRC_DIR}/rocm_smi_board_temp.cc"
     "${ROCM_SRC_DIR}/rocm_smi_npm.cc"
+    "${ROCM_SRC_DIR}/rocm_smi_ampp.cc"
+    "${ROCM_SRC_DIR}/rocm_smi_power_stabilization.cc"
+    "${PROJECT_SOURCE_DIR}/src/amd_smi/amd_smi_test_overrides.cc" # Required for both rocm-smi & amd-smi paths
 )
 
 if(ENABLE_ESMI_LIB)
@@ -387,6 +373,7 @@ set(CMN_INC_LIST
     "${ROCM_INC_DIR}/rocm_smi_kfd.h"
     "${ROCM_INC_DIR}/rocm_smi_kfd_data_manager.h"
     "${ROCM_INC_DIR}/rocm_smi_io_link.h"
+    "${ROCM_INC_DIR}/rocm_smi_cpu_link.h"
     "${ROCM_INC_DIR}/rocm_smi_gpu_metrics.h"
     "${ROCM_INC_DIR}/rocm_smi_dyn_gpu_metrics.h"
     "${ROCM_INC_DIR}/rocm_smi.h"
@@ -395,6 +382,8 @@ set(CMN_INC_LIST
     "${ROCM_INC_DIR}/rocm_smi_binary_parser.h"
     "${ROCM_INC_DIR}/rocm_smi_board_temp.h"
     "${ROCM_INC_DIR}/rocm_smi_npm.h"
+    "${ROCM_INC_DIR}/rocm_smi_ampp.h"
+    "${ROCM_INC_DIR}/rocm_smi_power_stabilization.h"
 )
 
 add_subdirectory("rocm_smi")
@@ -402,6 +391,8 @@ add_subdirectory("src")
 
 if(BUILD_TESTS)
     set(TESTS_COMPONENT "tests")
+    # Top-level scope, so ctest works from the build root.
+    enable_testing()
     add_subdirectory("tests/amd_smi_test")
     add_subdirectory("tests/python")
 endif()
@@ -489,6 +480,8 @@ install(
     PATTERN "*.txt"
     PATTERN "build*" EXCLUDE
     PATTERN ".cache*" EXCLUDE
+    # Includes impl headers that are build-only, so it cannot compile against an install tree.
+    PATTERN "amd_smi_cper.cc" EXCLUDE
 )
 
 # Make for goamdsmi_shim library

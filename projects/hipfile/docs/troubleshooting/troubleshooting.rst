@@ -15,7 +15,7 @@ Use the ``ais-check`` utility provided by hipFile to verify that the system
 meets the prerequisites for the fastpath. If any check fails, hipFile uses the
 fallback path instead.
 
-.. code-block:: none
+.. code-block:: text
 
   $ sudo ais-check
 
@@ -25,7 +25,9 @@ fallback path instead.
   MOUNTPOINT  FSTYPE          DEVICE  BACKING  O_DIRECT  HIPFILE
   /           ext4 (ordered)  nvme0n1  nvme     yes       yes
   /home       xfs             nvme1n1  nvme     yes       yes
-  /data       ext4 (ordered)  dm-0     lvm      yes       no
+  /data       ext4 (ordered)  dm-0     lvm      yes       yes
+  /mnt/raid10 xfs             md0      md       yes       yes
+  /mnt/raid5  xfs             md1      md       yes       no
 
   AIS support in:
           Kernel P2PDMA support   : True
@@ -40,6 +42,52 @@ resolve that issue first before investigating further.
 For the full list of fastpath prerequisites, how to run ``ais-check``, and how
 to interpret its output, see :doc:`/how-to/checking-system-compatibility`.
 
+Kernel P2PDMA support
+=====================
+
+hipFile's fastpath requires a Linux kernel built with ``CONFIG_PCI_P2PDMA=y``.
+A kernel without it can't perform peer-to-peer DMA between the GPU and the
+storage device, so every I/O request falls back to the slower compatibility
+path without reporting any errors or warnings.
+
+This is a common cause of unexpected fallback-path use, because a distribution
+supported by ROCm doesn't necessarily ship a kernel with the option enabled. The
+Ubuntu 22.04 LTS default 5.15 kernel is one such case.
+
+``ais-check`` will report the problem as ``Kernel P2PDMA support : False``:
+
+.. code-block:: text
+
+  Mounted volumes:
+  MOUNTPOINT  FSTYPE          DEVICE  BACKING  O_DIRECT  HIPFILE
+  /           ext4 (ordered)  nvme0n1  nvme     yes       yes
+
+  AIS support in:
+          Kernel P2PDMA support   : False
+          HIP runtime             : True
+          amdgpu                  : True
+          hipFile-capable volume  : True
+
+Confirm the kernel configuration directly:
+
+.. code-block:: text
+
+  $ grep CONFIG_PCI_P2PDMA /boot/config-$(uname -r)
+  # CONFIG_PCI_P2PDMA is not set
+
+For a worked example of booting a kernel that has the option, see
+:ref:`hipfile-ubuntu-2204-fastpath`. For the other locations to check when
+``/boot/config-$(uname -r)`` is missing, see :ref:`hipfile-check-p2pdma`. For
+the list of tested distribution kernels, see
+:doc:`/reference/hipFile-kernel-p2pdma-support`.
+
+.. note::
+
+   If ``ais-check`` prints ``No kernel config files found!`` to stderr, it could
+   not locate a kernel configuration at ``/boot/config-$(uname -r)``,
+   ``/lib/modules/$(uname -r)/build/.config``, or ``/proc/config.gz``. In that
+   case P2PDMA support is unverified rather than known to be missing.
+
 Backing Storage
 ===============
 
@@ -48,7 +96,16 @@ uses one of the following storage configurations:
 
 * raw NVMe block device (without multipathing)
 * ext4 on an NVMe block device mounted with ``data=ordered``
-* xfs on an NVMe block device
+* XFS on an NVMe block device
+* NFS over RDMA using a hardware RDMA NIC (see :doc:`/how-to/setup-nfsordma`)
+* an LVM logical volume whose physical volumes are all NVMe and which is
+  linear, striped, or a ``raid0``, ``raid1``, or ``raid10`` RAID LV
+* an MD software RAID array running a ``linear``, ``raid0``, ``raid1``, or
+  ``raid10`` personality whose member devices are all NVMe
+
+Parity RAID (``raid4``, ``raid5``, ``raid6``) is not supported, as an MD array
+or as an LVM RAID LV. It stages the transfer in the MD stripe cache instead of
+handing it to a member device.
 
 If the target file or device is backed by any other storage configuration,
 hipFile uses the fallback path.
@@ -107,7 +164,7 @@ able to achieve similar performance to ``fio`` ``psync``.
 For example, to estimate the expected baseline on the file system mounted at
 ``/mnt/storage``, run:
 
-.. code-block:: none
+.. code-block:: text
 
     $ fio \
           --name=test \
@@ -132,7 +189,7 @@ device may be limited by the PCIe topology.
 
 Run the following command to display the system PCIe topology:
 
-.. code-block:: none
+.. code-block:: text
 
   lstopo --filter core:none --filter group:none --no-caches --no-smt -.ascii
 
@@ -144,7 +201,7 @@ Inspect the system log for any hipFile/AIS-related errors.
 For example, the following log messages from ``amdgpu`` indicate that hipFile
 I/O could not be mapped to a supported I/O device.
 
-.. code-block:: none
+.. code-block:: text
 
   Jun 01 13:11:39 kernel: amdgpu: Invalid file path or mount point
   Jun 01 13:11:39 kernel: amdgpu: Failed to read AIS file: -19
@@ -162,7 +219,7 @@ environment.
 
 For example:
 
-.. code-block:: none
+.. code-block:: text
 
   $ HIPFILE_ALLOW_COMPAT_MODE=false <command>
 
@@ -178,7 +235,7 @@ utilize available PCIe bandwidth.
 When PCIe devices are attached directly to the root bus, ``lspci -tv`` will
 look similar to the following:
 
-.. code-block:: none
+.. code-block:: text
 
   $ lspci -tv
   -[0000:00]-+-00.0  Intel Corporation 82G33/G31/P35/P31 Express DRAM Controller
@@ -198,7 +255,7 @@ look similar to the following:
 In this configuration, TransferBench CPU -> GPU and GPU -> CPU averages are
 typically much lower than bare-metal measurements:
 
-.. code-block:: none
+.. code-block:: text
 
   $ TransferBench p2p
 
@@ -209,7 +266,7 @@ typically much lower than bare-metal measurements:
 When PCIe devices are attached to their own root ports, ``lspci -tv`` output
 will be similar to the following:
 
-.. code-block:: none
+.. code-block:: text
 
   $ lspci -tv
   -[0000:00]-+-00.0  Intel Corporation 82G33/G31/P35/P31 Express DRAM Controller
@@ -228,7 +285,7 @@ will be similar to the following:
 In this configuration, TransferBench CPU -> GPU and GPU -> CPU averages are
 typically in line with bare-metal measurements:
 
-.. code-block:: none
+.. code-block:: text
 
   $ TransferBench p2p
 
@@ -238,7 +295,7 @@ typically in line with bare-metal measurements:
 Below is an example QEMU command where GPU and NVMe devices are attached to
 their own root ports:
 
-.. code-block:: none
+.. code-block:: text
 
   ./qemu-system-x86_64 \
       -machine q35,accel=kvm,kernel_irqchip=on \
@@ -259,14 +316,14 @@ their own root ports:
 
 From the QEMU command above, the NVMe device is passed through with:
 
-.. code-block:: none
+.. code-block:: text
 
       -device pcie-root-port,id=pcie.1,bus=pcie.0,chassis=1,slot=1 \
       -device vfio-pci,bus=pcie.1,host=0000:01:00.0 \
 
 From the QEMU command above, the GPU device is passed through with:
 
-.. code-block:: none
+.. code-block:: text
 
       -device pcie-root-port,id=pcie.2,bus=pcie.0,chassis=2,slot=2,multifunction=on \
       -device vfio-pci,bus=pcie.2,host=0000:83:00.0,addr=0.0,multifunction=on \

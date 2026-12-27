@@ -1,24 +1,6 @@
 #!/usr/bin/env python3
-#
-# Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in
-# all copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-# THE SOFTWARE.
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
 
 import json
 import statistics
@@ -101,6 +83,9 @@ class TestCpuBenchmark(unittest.TestCase):
         # machines without a CPU/ESMI driver.
         try:
             self.common.amdsmi_smart_init()
+            # This test shuts the library down, so nothing could be restored after it.
+            if self._testMethodName != "test_performance_shutdown":
+                self.common.save_cpu_state(self)
             self.processors = (
                 amdsmi.amdsmi_get_processor_handles()
                 if hasattr(amdsmi, "amdsmi_get_processor_handles")
@@ -113,6 +98,7 @@ class TestCpuBenchmark(unittest.TestCase):
     def tearDown(self):
         """Cleanup after performance tests."""
         try:
+            self.common.restore_cpu_state()
             if hasattr(amdsmi, "amdsmi_shut_down"):
                 amdsmi.amdsmi_shut_down()
         except Exception:

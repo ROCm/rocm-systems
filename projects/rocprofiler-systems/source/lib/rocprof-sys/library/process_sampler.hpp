@@ -3,91 +3,69 @@
 
 #pragma once
 
-#include "common/defines.h"
-#include "core/common.hpp"
-#include "core/components/fwd.hpp"
-#include "core/state.hpp"
-#include "library/thread_data.hpp"
+#include "core/collection/source_options.hpp"
 
-#include <atomic>
-#include <chrono>
-#include <cstdint>
-#include <functional>
-#include <future>
 #include <memory>
-#include <type_traits>
-#include <vector>
 
-namespace rocprofsys
+namespace rocprofsys::collection
 {
-namespace process_sampler
-{
-struct instance
-{
-    std::function<void()> setup        = []() {};
-    std::function<void()> shutdown     = []() {};
-    std::function<void()> config       = []() {};
-    std::function<void()> sample       = []() {};
-    std::function<void()> post_process = []() {};
-    std::function<void()> pause        = []() {};
-};
-//
-struct sampler
-{
-    using msec_t    = std::chrono::milliseconds;
-    using usec_t    = std::chrono::microseconds;
-    using nsec_t    = std::chrono::nanoseconds;
-    using promise_t = std::promise<void>;
-    using future_t  = std::future<void>;
-    using state_t   = state::process::State;
+class source_interface;
+}  // namespace rocprofsys::collection
 
-    using timestamp_t = std::int64_t;
-
-    template <typename Tp = nsec_t>
-        requires(!std::is_same_v<std::decay_t<Tp>, nsec_t>)
-    static void poll(std::atomic<state_t>* _state, Tp&& _interval, promise_t* _prom)
-    {
-        poll(_state, std::chrono::duration_cast<nsec_t>(_interval), _prom);
-    }
-
-    static void setup();
-    static void shutdown();
-    static void post_process();
-    static void pause();
-    static void resume();
-    static void set_state(state_t);
-    static void poll(std::atomic<state_t>* _state, nsec_t _interval, promise_t*);
-};
-//
-inline void
-setup()
+namespace rocprofsys::process_sampler
 {
-    sampler::setup();
-}
+/**
+ * Adds a source that cannot exist when setup() runs (SDK perf counters). Started at once
+ * when the sampler runs (paused if paused), by start() or the next setup() otherwise;
+ * only once.
+ */
+void
+add_source(std::unique_ptr<collection::source_interface> source);
 
-inline void
-shutdown()
-{
-    sampler::shutdown();
-}
+/** The options every source of the sampler is built with: the polling interval, the
+ * sampling duration and the set-up of a thread the source creates. */
+[[nodiscard]] collection::source_options
+make_source_options();
 
-inline void
-post_process()
-{
-    sampler::post_process();
-}
+/** (Re)builds the sampler with the default sources and the queued ones. Nothing is
+ * sampled until start(). */
+void
+setup();
 
-inline void
-pause()
-{
-    sampler::pause();
-}
+/** Connects and starts the sources. Called once the profiler is active; a no-op when
+ * there is no sampler or it already runs. */
+void
+start();
 
-inline void
-resume()
-{
-    sampler::resume();
-}
-//
-}  // namespace process_sampler
-}  // namespace rocprofsys
+/** Stops every source. Called on a poll thread (a source that exits the process), it
+ * marks the sampler finalized, waits for the other sources' polls in flight and keeps
+ * new ones from starting, without joining any thread. */
+void
+shutdown();
+
+/** Destroys the sampler and its providers. A no-op on a poll thread. */
+void
+post_process();
+
+/** Any thread; never waits for setup() or a poll. */
+void
+pause();
+
+/** Any thread; never waits for setup() or a poll. */
+void
+resume();
+
+/** Before fork(), any thread including a poll thread: waits for the running polls and
+ * keeps new ones from starting until after_fork(). */
+void
+before_fork();
+
+/** After fork() in the parent. No AMD SMI call. */
+void
+after_fork();
+
+/** Forked child: abandons the whole state (its threads do not exist here) and starts a
+ * fresh, idle one. No AMD SMI or provider call. */
+void
+postfork_child();
+}  // namespace rocprofsys::process_sampler

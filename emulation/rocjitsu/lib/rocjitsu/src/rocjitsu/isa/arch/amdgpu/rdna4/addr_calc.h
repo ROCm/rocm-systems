@@ -21,16 +21,19 @@
 #include "rocjitsu/vm/amdgpu/mtype.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace rocjitsu {
 namespace amdgpu {
 class Wavefront;
-struct VectorMemState;
+class VectorMemState;
+class ScalarMemState;
 } // namespace amdgpu
 
 namespace rdna4 {
 
-uint64_t smem_calculate_address(const SmemMachineInst &inst, amdgpu::Wavefront &wf);
+std::optional<uint64_t> smem_calculate_address(const SmemMachineInst &inst, amdgpu::Wavefront &wf,
+                                               amdgpu::ScalarMemState *state = nullptr);
 
 void flat_calculate_addresses(const VflatMachineInst &inst, amdgpu::Wavefront &wf,
                               amdgpu::VectorMemState &d);
@@ -49,10 +52,12 @@ void ds_calculate_addresses(const VdsMachineInst &inst, amdgpu::Wavefront &wf,
 
 /// @brief Derive Mtype from sc0/sc1 encoding bits (GFX12 coherency model stub).
 inline amdgpu::Mtype mtype_from_bits(bool sc0, bool sc1) {
-  if (sc1)
+  if (sc1) {
     return amdgpu::Mtype::UC;
-  if (sc0)
+  }
+  if (sc0) {
     return amdgpu::Mtype::CC;
+  }
   return amdgpu::Mtype::RW;
 }
 

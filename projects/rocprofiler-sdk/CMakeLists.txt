@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR AND CMAKE_CURRENT_SOURCE_DIR STREQUAL
                                                   CMAKE_SOURCE_DIR)
@@ -29,6 +29,11 @@ project(
     VERSION ${ROCPROFILER_SDK_VERSION}
     DESCRIPTION "ROCm GPU performance analysis SDK"
     HOMEPAGE_URL "https://github.com/ROCm/rocprofiler-sdk")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES
+                                          "^(x86_64|AMD64)$")
+    enable_language(ASM)
+endif()
 
 set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME "core")
 set(PACKAGE_NAME ${PROJECT_NAME})

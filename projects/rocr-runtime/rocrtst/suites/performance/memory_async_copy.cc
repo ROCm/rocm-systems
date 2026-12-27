@@ -43,12 +43,14 @@
  *
  */
 
-#include <hwloc.h>
-#include <hwloc/linux-libnuma.h>
-#include <numa.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <pthread.h>
 
+#include <cstdio>
 #include <vector>
 #include <algorithm>
+#include <atomic>
 
 #include "common/base_rocr.h"
 #include "suites/test_common/test_base.h"
@@ -99,20 +101,25 @@ std::vector<MemoryAsyncCopy::Granularity> MemoryAsyncCopy::initGranularities() {
             {"64M", 64 * 1024 * 1024},
             {"128M", 128 * 1024 * 1024},
             {"256M", 256 * 1024 * 1024},
-            {"512M", 512 * 1024 * 1024}};
+            {"512M", 512 * 1024 * 1024},
+            // Some asics cap one linear-copy packet at 0x3fffffff. "1G-1"
+            // is that size and fits the results-table column.
+            {"1G-1", (1ull << 30) - 1},
+            // One largest-size packet plus another packet.
+            {"1G", 1024ull * 1024ull * 1024ull},
+            {"2G", 2ull * 1024ull * 1024ull * 1024ull}};
   }
 }
 
 const std::vector<MemoryAsyncCopy::Granularity> MemoryAsyncCopy::Granularities = MemoryAsyncCopy::initGranularities();
-const int MemoryAsyncCopy::kMaxCopySize = MemoryAsyncCopy::Granularities.back().Size;
+const size_t MemoryAsyncCopy::kMaxCopySize = MemoryAsyncCopy::Granularities.back().Size;
 
 MemoryAsyncCopy::MemoryAsyncCopy(void) : TestBase() {
   cpu_agent_.handle = 0;  // Ignore any previous initialization
   gpu_local_agent1_.handle = 0;
   gpu_local_agent2_.handle = 0;
   gpu_remote_agent_.handle = 0;
-  topology_ = nullptr;
-  cpu_hwl_numa_nodeset_ = nullptr;
+  cpu_numa_node_id_ = kUnknownNumaNode;
   agent_index_ = 0;
   pool_index_ = 0;
   tran_.clear();
@@ -144,8 +151,6 @@ void MemoryAsyncCopy::SetUp(void) {
   TestBase::SetUp();
   if (test_skipped_) return;
 
-  hwloc_topology_init(&topology_);
-
   FindTopology();
 
   if (verbosity() >= VERBOSE_STANDARD) {
@@ -157,6 +162,10 @@ void MemoryAsyncCopy::SetUp(void) {
 
 void MemoryAsyncCopy::Run(void) {
   TestBase::Run();
+
+  if (skip_benchmark_run_) {
+    return;
+  }
 
   for (Transaction t : tran_) {
     this->RunBenchmarkWithVerification(&t);
@@ -266,18 +275,74 @@ void MemoryAsyncCopy::PrintTransactionType(Transaction *t) {
     }
   }
 }
+
+hsa_status_t MemoryAsyncCopy::BenchmarkAllocLimit(const Transaction* t,
+                                                  size_t* size) const {
+  // Pools at or below 512 MiB report a usable size through MEMORY_AVAIL.
+  constexpr size_t kSmallGpuAlloc = 536870912;
+
+  hsa_amd_memory_pool_t src_pool = pool_info_[t->src]->pool_;
+  hsa_amd_memory_pool_t dst_pool = pool_info_[t->dst]->pool_;
+  hsa_agent_t src_agent = pool_info_[t->src]->owner_agent_info()->agent();
+  hsa_agent_t dst_agent = pool_info_[t->dst]->owner_agent_info()->agent();
+
+  size_t src_alloc_size = 0;
+  size_t dst_alloc_size = 0;
+  hsa_device_type_t src_type;
+  hsa_device_type_t dst_type;
+
+  hsa_status_t err = hsa_amd_memory_pool_get_info(
+      src_pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE, &src_alloc_size);
+  if (err != HSA_STATUS_SUCCESS) return err;
+  err = hsa_agent_get_info(src_agent, HSA_AGENT_INFO_DEVICE, &src_type);
+  if (err != HSA_STATUS_SUCCESS) return err;
+  if (src_alloc_size <= kSmallGpuAlloc && src_type == HSA_DEVICE_TYPE_GPU) {
+    err = hsa_agent_get_info(src_agent,
+                             (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
+                             &src_alloc_size);
+    if (err != HSA_STATUS_SUCCESS) return err;
+  }
+
+  err = hsa_amd_memory_pool_get_info(
+      dst_pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE, &dst_alloc_size);
+  if (err != HSA_STATUS_SUCCESS) return err;
+  err = hsa_agent_get_info(dst_agent, HSA_AGENT_INFO_DEVICE, &dst_type);
+  if (err != HSA_STATUS_SUCCESS) return err;
+  if (dst_alloc_size <= kSmallGpuAlloc && dst_type == HSA_DEVICE_TYPE_GPU) {
+    err = hsa_agent_get_info(dst_agent,
+                             (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
+                             &dst_alloc_size);
+    if (err != HSA_STATUS_SUCCESS) return err;
+  }
+
+  const size_t max_alloc_size =
+      (src_alloc_size < dst_alloc_size) ? src_alloc_size : dst_alloc_size;
+  const size_t max_trans_size = t->max_size * 1024;
+  size_t limit =
+      (dst_alloc_size <= kSmallGpuAlloc && dst_type == HSA_DEVICE_TYPE_GPU)
+          ? std::min(max_alloc_size / 3, max_trans_size)
+          : std::min(max_alloc_size / 2, max_trans_size);
+
+  // ALLOC_MAX_SIZE on the system pool is a per-request ceiling: one allocate
+  // larger than it fails, and outstanding allocations are not subtracted.
+  // This transaction still owns every host buffer together, so divide by
+  // that count (two staging buffers, plus the CPU-pool buffer on H2D/D2H).
+  size_t sys_alloc_size = 0;
+  err = hsa_amd_memory_pool_get_info(
+      sys_pool_, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE, &sys_alloc_size);
+  if (err != HSA_STATUS_SUCCESS) return err;
+  size_t host_buffers = 2;
+  if (src_type == HSA_DEVICE_TYPE_CPU) ++host_buffers;
+  if (dst_type == HSA_DEVICE_TYPE_CPU) ++host_buffers;
+  *size = std::min(limit, sys_alloc_size / host_buffers);
+  return HSA_STATUS_SUCCESS;
+}
+
 void MemoryAsyncCopy::RunBenchmarkWithVerification(Transaction *t) {
   hsa_status_t err;
-  void* ptr_src;
-  void* ptr_dst;
-  size_t src_alloc_size;
-  size_t dst_alloc_size;
-  size_t max_alloc_size;
-  size_t size;
-  hsa_device_type_t ag_type;
-
-
-  size_t max_trans_size = t->max_size * 1024;
+  void* ptr_src = nullptr;
+  void* ptr_dst = nullptr;
+  size_t size = 0;
 
   hsa_amd_memory_pool_t src_pool =  pool_info_[t->src]->pool_;
   hsa_agent_t dst_agent = pool_info_[t->dst]->owner_agent_info()->agent();
@@ -286,57 +351,66 @@ void MemoryAsyncCopy::RunBenchmarkWithVerification(Transaction *t) {
 
   PrintTransactionType(t);
 
-  err = hsa_amd_memory_pool_get_info(src_pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE,
-                                     &src_alloc_size);
+  err = BenchmarkAllocLimit(t, &size);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-
-  err = hsa_agent_get_info(src_agent, HSA_AGENT_INFO_DEVICE, &ag_type);
-  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-
-  if (src_alloc_size <= 536870912 && ag_type == HSA_DEVICE_TYPE_GPU) {
-    err = hsa_agent_get_info(src_agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
-                             &src_alloc_size);
-    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  if (size == 0) {
+    std::cout << "Skipping: host pool cannot hold this copy." << std::endl;
+    return;
   }
 
-  err = hsa_amd_memory_pool_get_info(dst_pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE,
-                                     &dst_alloc_size);
-  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  const bool src_is_cpu =
+      pool_info_[t->src]->owner_agent_info()->device_type() == HSA_DEVICE_TYPE_CPU;
+  const bool dst_is_cpu =
+      pool_info_[t->dst]->owner_agent_info()->device_type() == HSA_DEVICE_TYPE_CPU;
 
-  err = hsa_agent_get_info(dst_agent, HSA_AGENT_INFO_DEVICE, &ag_type);
-  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-
-  if (dst_alloc_size <= 536870912 && ag_type == HSA_DEVICE_TYPE_GPU) {
-    err = hsa_agent_get_info(dst_agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
-                             &dst_alloc_size);
-    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  void* allocated = nullptr;
+  err = hsa_amd_memory_pool_allocate(src_pool, size, 0, &allocated);
+  if (src_is_cpu && HostPoolShort(err)) {
+    std::cout << "Skipping: host pool cannot allocate " << size
+              << " bytes." << std::endl;
+    return;
   }
-
-  max_alloc_size = (src_alloc_size < dst_alloc_size) ? src_alloc_size: dst_alloc_size;
-
-  if (dst_alloc_size <= 536870912 && ag_type == HSA_DEVICE_TYPE_GPU)
-    size = (max_alloc_size/3 <= max_trans_size) ? max_alloc_size/3: max_trans_size;
-  else
-    size = (max_alloc_size/2 <= max_trans_size) ? max_alloc_size/2: max_trans_size;
-
-  err = hsa_amd_memory_pool_allocate(src_pool, size, 0,
-				      &ptr_src);
   ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+  ptr_src = allocated;
 
-  err = hsa_amd_memory_pool_allocate(dst_pool, size, 0,
-				      &ptr_dst);
+  allocated = nullptr;
+  err = hsa_amd_memory_pool_allocate(dst_pool, size, 0, &allocated);
+  if (dst_is_cpu && HostPoolShort(err)) {
+    std::cout << "Skipping: host pool cannot allocate " << size
+              << " bytes." << std::endl;
+    ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(ptr_src));
+    return;
+  }
   ASSERT_EQ(HSA_STATUS_SUCCESS, err);
-
+  ptr_dst = allocated;
 
   // rocrtst::CommonCleanUp data
-  void* host_ptr_src = NULL;
-  void* host_ptr_dst = NULL;
-  err = hsa_amd_memory_pool_allocate(sys_pool_, size, 0,
-                                     reinterpret_cast<void**>(&host_ptr_src));
+  void* host_ptr_src = nullptr;
+  void* host_ptr_dst = nullptr;
+  allocated = nullptr;
+  err = hsa_amd_memory_pool_allocate(sys_pool_, size, 0, &allocated);
+  if (HostPoolShort(err)) {
+    std::cout << "Skipping: host pool cannot allocate " << size
+              << " bytes." << std::endl;
+    ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(ptr_src));
+    ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(ptr_dst));
+    return;
+  }
   ASSERT_EQ(HSA_STATUS_SUCCESS, err);
-  err = hsa_amd_memory_pool_allocate(sys_pool_, size, 0,
-                                     reinterpret_cast<void**>(&host_ptr_dst));
+  host_ptr_src = allocated;
+
+  allocated = nullptr;
+  err = hsa_amd_memory_pool_allocate(sys_pool_, size, 0, &allocated);
+  if (HostPoolShort(err)) {
+    std::cout << "Skipping: host pool cannot allocate " << size
+              << " bytes." << std::endl;
+    ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(ptr_src));
+    ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(ptr_dst));
+    ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(host_ptr_src));
+    return;
+  }
   ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+  host_ptr_dst = allocated;
 
   err = hsa_amd_memory_fill(host_ptr_src, 1, size/sizeof(uint32_t));
   ASSERT_EQ(HSA_STATUS_SUCCESS, err);
@@ -498,7 +572,12 @@ void MemoryAsyncCopy::DisplayResults(void) const {
   TestBase::DisplayResults();
   hsa_status_t err;
   for (Transaction t : tran_) {
-    DisplayBenchmark(&t);
+    // skip_benchmark_run_ means Run() never populated benchmark_copy_time,
+    // so printing it here would read as "Skipped" rather than reflecting
+    // that this test does not run the benchmark loop at all.
+    if (!skip_benchmark_run_) {
+      DisplayBenchmark(&t);
+    }
     err = hsa_signal_destroy(t.signal);
     ASSERT_EQ(HSA_STATUS_SUCCESS, err);
 
@@ -511,26 +590,10 @@ void MemoryAsyncCopy::DisplayResults(void) const {
 
 void MemoryAsyncCopy::DisplayBenchmark(Transaction *t) const {
   hsa_status_t err;
-  size_t src_alloc_size;
-  size_t dst_alloc_size;
-  size_t max_alloc_size;
-  size_t size;
+  size_t size = 0;
 
-  size_t max_trans_size = t->max_size * 1024;
-  hsa_amd_memory_pool_t src_pool =  pool_info_[t->src]->pool_;
-  hsa_amd_memory_pool_t dst_pool = pool_info_[t->dst]->pool_;
-
-  err = hsa_amd_memory_pool_get_info(src_pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE,
-                                     &src_alloc_size);
+  err = BenchmarkAllocLimit(t, &size);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-
-  err = hsa_amd_memory_pool_get_info(dst_pool, HSA_AMD_MEMORY_POOL_INFO_ALLOC_MAX_SIZE,
-                                     &dst_alloc_size);
-  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-
-  max_alloc_size = (src_alloc_size < dst_alloc_size) ? src_alloc_size: dst_alloc_size;
-
-  size = (max_alloc_size/2 <= max_trans_size) ? max_alloc_size/2: max_trans_size;
 
   printf("=========================== PATH: From Pool %d To Pool %d (",
                                                               t->src, t->dst);
@@ -585,8 +648,10 @@ void MemoryAsyncCopy::DisplayBenchmark(Transaction *t) const {
       "          Min Time(us)          Peak BW(GB/s)\n");
 
   for (int i = 0; i < Granularities.size(); i++) {
-    if (Granularities[i].Size > size) {
-      printf("Notice: Data Size >= %s is skipped due to hard limit of 1/2 vram size \n\n", Granularities[i].Str);
+    if (static_cast<size_t>(i) >= t->benchmark_copy_time->size() ||
+        Granularities[i].Size > size) {
+      printf("Notice: Data Size >= %s is skipped due to the allocation limit\n\n",
+             Granularities[i].Str);
       break;
     }
 
@@ -603,19 +668,6 @@ void MemoryAsyncCopy::DisplayBenchmark(Transaction *t) const {
 }
 
 void MemoryAsyncCopy::Close() {
-  if (cpu_hwl_numa_nodeset_ != nullptr) {
-    hwloc_bitmap_free(cpu_hwl_numa_nodeset_);
-    cpu_hwl_numa_nodeset_ = nullptr;
-  }
-  hwloc_topology_destroy(topology_);
-
-  // hwloc hack - hwloc uses OpenCL which loads ROCr.  As OpenCL does not have a shutdown routine it
-  // can not free HSA state.  This will leak resources but is the only option short of isolating
-  // hwloc in it's own process.
-  while (hsa_shut_down() == HSA_STATUS_SUCCESS)
-    ;
-  hsa_init();
-
   TestBase::Close();
 }
 
@@ -676,6 +728,30 @@ static hsa_status_t GetPoolInfo(hsa_amd_memory_pool_t pool, void* data) {
   return HSA_STATUS_SUCCESS;
 }
 
+// Return the OS NUMA node that a PCI device is attached to, as reported by
+// sysfs (/sys/bus/pci/devices/<domain:bus:device.function>/numa_node). Returns
+// -1 when the affinity is unknown, matching the kernel convention on systems
+// without NUMA information. This replaces the hwloc PCI-ancestor NUMA lookup.
+static int ReadPciDeviceNumaNode(uint32_t domain, uint8_t bus, uint8_t device,
+                                 uint8_t function) {
+  char path[64];
+  snprintf(path, sizeof(path),
+           "/sys/bus/pci/devices/%04x:%02x:%02x.%x/numa_node",
+           domain, bus, device, function);
+
+  FILE* f = fopen(path, "r");
+  if (f == nullptr) {
+    return -1;
+  }
+
+  int node = -1;
+  if (fscanf(f, "%d", &node) != 1) {
+    node = -1;
+  }
+  fclose(f);
+  return node;
+}
+
 static hsa_status_t GetGPUAgents(hsa_agent_t agent, void* data) {
   hsa_status_t err;
   MemoryAsyncCopy* ptr = reinterpret_cast<MemoryAsyncCopy*>(data);
@@ -712,38 +788,38 @@ static hsa_status_t GetGPUAgents(hsa_agent_t agent, void* data) {
         name2, bus, device, function, name);
   }
 
-  uint32_t pci_domain_id = 0;
-  err = hsa_agent_get_info(agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_DOMAIN, &pci_domain_id);
-  RET_IF_HSA_ERR(err);
-
   bool is_dxg = false;
   int fd = open("/dev/dxg", O_RDWR);
   if (fd >= 0) {
     close(fd);
     is_dxg = true;
   }
-  hwloc_obj_t gpu_numa_node = nullptr;
+
+  // Determine the GPU's OS NUMA node from the NUMA node its PCI device is
+  // attached to. HSA_AGENT_INFO_NODE returns the KFD topology node id, which is
+  // unique per agent, so a CPU and a GPU never share it and it cannot be used
+  // to test locality. The GPU's PCI numa_node, compared against the CPU agent's
+  // NUMA node below, is a real local-vs-remote test.
+  uint32_t gpu_numa_node_id = MemoryAsyncCopy::kUnknownNumaNode;
   if ((agent_bdf_id != kDtifBdfId) && !is_dxg) {
-    hwloc_obj_t gpu_hwl_dev;
-    gpu_hwl_dev = hwloc_get_pcidev_by_busid(ptr->topology(), pci_domain_id, bus, device,
-                                                                      function);
+    uint32_t pci_domain_id = 0;
+    err = hsa_agent_get_info(agent,
+                (hsa_agent_info_t)HSA_AMD_AGENT_INFO_DOMAIN, &pci_domain_id);
+    RET_IF_HSA_ERR(err);
 
-    if (gpu_hwl_dev == nullptr) {
-      return HSA_STATUS_ERROR;
+    int gpu_os_numa =
+        ReadPciDeviceNumaNode(pci_domain_id, bus, device, function);
+    if (gpu_os_numa >= 0) {
+      gpu_numa_node_id = static_cast<uint32_t>(gpu_os_numa);
     }
-
-    gpu_numa_node = hwloc_get_ancestor_obj_by_type(ptr->topology(),
-                                              HWLOC_OBJ_NUMANODE, gpu_hwl_dev);
   }
 
-  if (gpu_numa_node != nullptr) {
-    char s1[256], s2[256];
-    hwloc_bitmap_snprintf(s1, sizeof(s1), gpu_numa_node->nodeset);
-    hwloc_bitmap_snprintf(s2, sizeof(s2), ptr->cpu_hwl_numa_nodeset());
-    printf("gpu nodeset: %s\n", s1);
-    printf("cpu nodeset: %s\n", s2);
-    if (!hwloc_bitmap_isequal(gpu_numa_node->nodeset,
-                                              ptr->cpu_hwl_numa_nodeset())) {
+  if (gpu_numa_node_id != MemoryAsyncCopy::kUnknownNumaNode) {
+    if (ptr->verbosity() >= MemoryAsyncCopy::VERBOSE_STANDARD) {
+      printf("gpu numa node: %u\n", gpu_numa_node_id);
+      printf("cpu numa node: %u\n", ptr->cpu_numa_node_id());
+    }
+    if (gpu_numa_node_id != ptr->cpu_numa_node_id()) {
       if (ptr->gpu_remote_agent().handle == 0) {
         ptr->set_gpu_remote_agent(agent);
       }
@@ -768,19 +844,13 @@ static hsa_status_t GetGPUAgents(hsa_agent_t agent, void* data) {
         return HSA_STATUS_SUCCESS;
       }
     }
-
-    if (!hwloc_bitmap_isequal(gpu_numa_node->nodeset,
-                                               ptr->cpu_hwl_numa_nodeset())) {
-      std::cout << "ASSERT: Unexpected unequal nodesets" << std::endl;
-      return HSA_STATUS_ERROR;
-    }
   } else if (ptr->verbosity() >= MemoryAsyncCopy::VERBOSE_STANDARD) {
     std::cout << "Only 1 NUMA node found.\n" << std::endl;
   }
 
   if (ptr->gpu_local_agent1().handle != 0) {
     if (ptr->gpu_local_agent2().handle != 0) {
-      if (gpu_numa_node == nullptr) {
+      if (gpu_numa_node_id == MemoryAsyncCopy::kUnknownNumaNode) {
         return HSA_STATUS_INFO_BREAK;
       } else if (ptr->gpu_remote_agent().handle == 0) {
         return HSA_STATUS_SUCCESS;
@@ -790,7 +860,7 @@ static hsa_status_t GetGPUAgents(hsa_agent_t agent, void* data) {
     } else {
       ptr->set_gpu_local_agent2(agent);
       if (ptr->gpu_remote_agent().handle == 0) {
-        return (gpu_numa_node == nullptr ?
+        return (gpu_numa_node_id == MemoryAsyncCopy::kUnknownNumaNode ?
                   HSA_STATUS_INFO_BREAK : HSA_STATUS_SUCCESS);
       } else {
         return HSA_STATUS_INFO_BREAK;
@@ -803,11 +873,101 @@ static hsa_status_t GetGPUAgents(hsa_agent_t agent, void* data) {
   return HSA_STATUS_SUCCESS;
 }
 
+static hsa_status_t GetSimpleGPUAgents(hsa_agent_t agent, void* data) {
+  hsa_status_t err;
+  MemoryAsyncCopy* ptr = reinterpret_cast<MemoryAsyncCopy*>(data);
+
+  hsa_device_type_t device_type;
+  err = hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &device_type);
+  RET_IF_HSA_ERR(err);
+
+  if (device_type != HSA_DEVICE_TYPE_GPU) {
+    return HSA_STATUS_SUCCESS;
+  }
+
+  if (ptr->gpu_local_agent1().handle == 0) {
+    ptr->set_gpu_local_agent1(agent);
+    return HSA_STATUS_SUCCESS;
+  }
+
+  if (ptr->gpu_local_agent2().handle == 0) {
+    ptr->set_gpu_local_agent2(agent);
+    return HSA_STATUS_SUCCESS;
+  }
+
+  if (ptr->gpu_remote_agent().handle == 0) {
+    ptr->set_gpu_remote_agent(agent);
+  }
+
+  return HSA_STATUS_INFO_BREAK;
+}
+
+static hsa_status_t FinalizeAgentTopology(MemoryAsyncCopy* ptr, void* data) {
+  hsa_status_t err;
+
+  auto add_agent = [&](hsa_agent_t ag, hsa_device_type_t dev_type, bool remote) {
+    if (ag.handle == 0) {
+      return;
+    }
+    ptr->agent_info()->push_back(
+        new AgentInfo(ag, ptr->agent_index(), dev_type, remote));
+
+    NodeInfo node;
+    node.agent = *ptr->agent_info()->back();
+    ptr->node_info()->push_back(node);
+
+    err = hsa_amd_agent_iterate_memory_pools(ag, GetPoolInfo, data);
+    ptr->set_agent_index(ptr->agent_index() + 1);
+  };
+
+  add_agent(ptr->cpu_agent(), HSA_DEVICE_TYPE_CPU, false);
+  add_agent(ptr->gpu_local_agent1(), HSA_DEVICE_TYPE_GPU, false);
+  add_agent(ptr->gpu_local_agent2(), HSA_DEVICE_TYPE_GPU, false);
+  add_agent(ptr->gpu_remote_agent(), HSA_DEVICE_TYPE_GPU, true);
+
+  return HSA_STATUS_INFO_BREAK;
+}
+
+static hsa_status_t GetSimpleAgentInfo(hsa_agent_t agent, void* data) {
+  MemoryAsyncCopy* ptr = reinterpret_cast<MemoryAsyncCopy*>(data);
+  hsa_status_t err;
+
+  if (ptr->cpu_agent().handle != 0) {
+    return HSA_STATUS_ERROR;
+  }
+
+  hsa_device_type_t device_type;
+  err = hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &device_type);
+  RET_IF_HSA_ERR(err);
+
+  if (device_type != HSA_DEVICE_TYPE_CPU) {
+    return HSA_STATUS_SUCCESS;
+  }
+
+  ptr->set_cpu_agent(agent);
+
+  uint32_t cpu_numa_node_id;
+  err = hsa_agent_get_info(ptr->cpu_agent(), HSA_AGENT_INFO_NODE,
+                           &cpu_numa_node_id);
+  RET_IF_HSA_ERR(err);
+  ptr->set_cpu_numa_node_id(cpu_numa_node_id);
+
+  err = hsa_iterate_agents(GetSimpleGPUAgents, data);
+  if (err != HSA_STATUS_INFO_BREAK && err != HSA_STATUS_SUCCESS) {
+    return err;
+  }
+
+  if (ptr->gpu_local_agent1().handle == 0) {
+    return HSA_STATUS_SUCCESS;
+  }
+
+  return FinalizeAgentTopology(ptr, data);
+}
+
 static hsa_status_t GetAgentInfo(hsa_agent_t agent, void* data) {
   MemoryAsyncCopy* ptr = reinterpret_cast<MemoryAsyncCopy*>(data);
 
   hsa_status_t err;
-  int ret;
 
   if (ptr->cpu_agent().handle != 0) {
     return HSA_STATUS_SUCCESS;  // Already found CPU agent, skip remaining agents
@@ -825,29 +985,17 @@ static hsa_status_t GetAgentInfo(hsa_agent_t agent, void* data) {
   }
 
   ptr->set_cpu_agent(agent);
+  // For a CPU agent the KFD topology node id returned by HSA_AGENT_INFO_NODE
+  // corresponds to its OS NUMA node (KFD enumerates CPU NUMA nodes first, with
+  // matching indices), so it is comparable against a GPU's PCI numa_node in
+  // GetGPUAgents. This mirrors the assumption the previous hwloc code made.
   uint32_t cpu_numa_node_id;
-  //  hwloc_obj_t cpu_numa;
-  hwloc_nodeset_t cpu_nodeset;
 
   err = hsa_agent_get_info(ptr->cpu_agent(), HSA_AGENT_INFO_NODE,
                                                            &cpu_numa_node_id);
   RET_IF_HSA_ERR(err);
 
-  struct bitmask *numa_node_mask = numa_allocate_nodemask();
-  cpu_nodeset = hwloc_bitmap_alloc();
-
-  numa_bitmask_setbit(numa_node_mask, cpu_numa_node_id);
-
-  ret = hwloc_nodeset_from_linux_libnuma_bitmask(ptr->topology(),
-      cpu_nodeset, numa_node_mask);
-  numa_free_nodemask(numa_node_mask);
-
-  if (ret == -1) {
-    hwloc_bitmap_free(cpu_nodeset);
-    return HSA_STATUS_ERROR;
-  }
-
-  ptr->set_cpu_hwl_numa_nodeset(cpu_nodeset);
+  ptr->set_cpu_numa_node_id(cpu_numa_node_id);
 
   err = hsa_iterate_agents(GetGPUAgents, data);
 
@@ -856,8 +1004,7 @@ static hsa_status_t GetAgentInfo(hsa_agent_t agent, void* data) {
   }
 
   if (ptr->gpu_local_agent1().handle == 0) {
-    hwloc_bitmap_free(ptr->cpu_hwl_numa_nodeset());
-    ptr->set_cpu_hwl_numa_nodeset(nullptr);
+    ptr->set_cpu_numa_node_id(MemoryAsyncCopy::kUnknownNumaNode);
 
     if (ptr->gpu_local_agent2().handle != 0) {
       std::cout << "Unexpected value set for gpu_local_agent2" << std::endl;
@@ -872,45 +1019,41 @@ static hsa_status_t GetAgentInfo(hsa_agent_t agent, void* data) {
     ptr->set_gpu_remote_agent(t);
     return HSA_STATUS_SUCCESS;
   }
-  auto add_agent = [&](hsa_agent_t ag, hsa_device_type_t dev_type,
-                                                                bool remote) {
-    if (ag.handle == 0) {
-      return;
-    }
-    ptr->agent_info()->push_back(
-            new AgentInfo(ag, ptr->agent_index(), dev_type, remote));
-
-    // Contruct a new NodeInfo structure and push back to agent_info_
-    NodeInfo node;
-    node.agent = *ptr->agent_info()->back();
-    ptr->node_info()->push_back(node);
-
-    err = hsa_amd_agent_iterate_memory_pools(ag, GetPoolInfo, data);
-    ptr->set_agent_index(ptr->agent_index() + 1);
-  };
-
-  add_agent(ptr->cpu_agent(), HSA_DEVICE_TYPE_CPU, false);
-  add_agent(ptr->gpu_local_agent1(), HSA_DEVICE_TYPE_GPU, false);
-  add_agent(ptr->gpu_local_agent2(), HSA_DEVICE_TYPE_GPU, false);
-  add_agent(ptr->gpu_remote_agent(), HSA_DEVICE_TYPE_GPU, true);
-
-  return HSA_STATUS_INFO_BREAK;
+  return FinalizeAgentTopology(ptr, data);
 }
 
 void MemoryAsyncCopy::FindTopology() {
   hsa_status_t err;
 
-  hwloc_topology_set_flags(topology_, HWLOC_TOPOLOGY_FLAG_WHOLE_SYSTEM |
-                                         HWLOC_TOPOLOGY_FLAG_IO_DEVICES);
-
-  hwloc_topology_load(topology_);
-
   err = hsa_iterate_agents(GetAgentInfo, this);
 
   if (gpu_local_agent1_.handle == 0) {
-    std::cout << "**** No GPU found in same NUMA node as a CPU ****"
-                                                                 << std::endl;
+    if (verbosity() >= VERBOSE_STANDARD) {
+      std::cout << "**** No GPU found in same NUMA node as a CPU; "
+                   "falling back to simple topology ****" << std::endl;
+    }
+
+    cpu_agent_.handle = 0;
+    gpu_local_agent1_.handle = 0;
+    gpu_local_agent2_.handle = 0;
+    gpu_remote_agent_.handle = 0;
+    cpu_numa_node_id_ = kUnknownNumaNode;
+    agent_index_ = 0;
+    pool_index_ = 0;
+
+    for (PoolInfo* p : pool_info_) {
+      delete p;
+    }
+    pool_info_.clear();
+    for (AgentInfo* a : agent_info_) {
+      delete a;
+    }
+    agent_info_.clear();
+    node_info_.clear();
+
+    err = hsa_iterate_agents(GetSimpleAgentInfo, this);
   }
+
   ASSERT_EQ(HSA_STATUS_INFO_BREAK, err);
 
   FindSystemPool();
@@ -995,7 +1138,6 @@ void MemoryAsyncCopy::PrintTopology(void) {
     // Print agent info
     std::cout << std::endl;
     std::cout << "Agent #" << node.agent.index_ << ":" << std::endl;
-
     if (HSA_DEVICE_TYPE_CPU == node.agent.device_type())
       std::cout << "Agent Device Type:                             CPU"
                 << std::endl;
@@ -1015,6 +1157,347 @@ void MemoryAsyncCopy::PrintTopology(void) {
                 << node.pool.at(j).is_fine_grained_ << std::endl;
     }
   }
+}
+
+// =============================================================================
+// Concurrent/Multi-threaded Async Copy Tests
+// =============================================================================
+
+// Performs async copy iterations on a transaction
+// This is designed to be called from multiple threads concurrently
+hsa_status_t PerformAsyncCopyIterations(
+    MemoryAsyncCopy* test,
+    Transaction* trans,
+    void* src_buffer,
+    void* dst_buffer,
+    size_t copy_size,
+    int iterations) {
+
+  hsa_status_t status;
+  hsa_signal_t signal;
+
+  status = hsa_signal_create(1, 0, nullptr, &signal);
+  if (status != HSA_STATUS_SUCCESS) return status;
+
+  // Get pools and agents from transaction
+  hsa_amd_memory_pool_t src_pool = test->pool_info()->at(trans->src)->pool_;
+  hsa_amd_memory_pool_t dst_pool = test->pool_info()->at(trans->dst)->pool_;
+  hsa_agent_t src_agent = test->pool_info()->at(trans->src)->owner_agent_info()->agent();
+  hsa_agent_t dst_agent = test->pool_info()->at(trans->dst)->owner_agent_info()->agent();
+
+  // Acquire access - prefer GPU agent
+  hsa_agent_t* copy_agent = test->AcquireAsyncCopyAccess(
+      dst_buffer, dst_pool, &dst_agent,
+      src_buffer, src_pool, &src_agent);
+
+  if (copy_agent == nullptr) {
+    hsa_signal_destroy(signal);
+    return HSA_STATUS_ERROR;
+  }
+
+  // Perform the copy iterations
+  for (int i = 0; i < iterations; i++) {
+    hsa_signal_store_screlease(signal, 1);
+
+    status = hsa_amd_memory_async_copy(
+        dst_buffer,
+        *copy_agent,
+        src_buffer,
+        *copy_agent,
+        copy_size,
+        0,
+        nullptr,
+        signal);
+
+    if (status != HSA_STATUS_SUCCESS) {
+      hsa_signal_destroy(signal);
+      return status;
+    }
+
+    hsa_signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_LT, 1,
+                               UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
+  }
+
+  hsa_signal_destroy(signal);
+  return HSA_STATUS_SUCCESS;
+}
+
+void MemoryAsyncCopy::TestConcurrentAsyncCopy() {
+  static const int kNumThreads = 100;
+  static const int kCopiesPerThread = 1000;
+  static const size_t kCopySizes[] = {
+    4 * 1024,     // 4 KB
+    8 * 1024,     // 8 KB
+    16 * 1024,    // 16 KB
+    32 * 1024,    // 32 KB
+    64 * 1024,    // 64 KB
+    128 * 1024,   // 128 KB
+    256 * 1024    // 256 KB
+  };
+  static const int kNumCopySizes = sizeof(kCopySizes) / sizeof(kCopySizes[0]);
+
+  std::cout << "\n*** Concurrent Async Copy Test (TSAN) ***\n";
+  std::cout << "Spawning " << kNumThreads << " threads performing concurrent async copies\n";
+  std::cout << "to stress-test SDMA engine allocation and doorbell contention.\n\n";
+
+  // Ensure we have transactions set up
+  if (tran_.empty()) {
+    std::cout << "No transactions available. Run SetUp() first.\n";
+    return;
+  }
+
+  // Find H2D and D2H transactions to test
+  Transaction* h2d_trans = nullptr;
+  Transaction* d2h_trans = nullptr;
+
+  for (auto& t : tran_) {
+    if (t.type == H2D && h2d_trans == nullptr) {
+      h2d_trans = &t;
+      std::cout << "Found H2D path: Pool " << t.src << " -> Pool " << t.dst << "\n";
+    } else if (t.type == D2H && d2h_trans == nullptr) {
+      d2h_trans = &t;
+      std::cout << "Found D2H path: Pool " << t.src << " -> Pool " << t.dst << "\n";
+    }
+  }
+
+  if (h2d_trans == nullptr && d2h_trans == nullptr) {
+    std::cout << "No H2D or D2H transactions found. Skipping test.\n";
+    return;
+  }
+
+  // Thread context structure
+  struct ThreadContext {
+    MemoryAsyncCopy* test;
+    int thread_id;
+    Transaction* transaction;
+    void* src_buffer;
+    void* dst_buffer;
+    size_t copy_size;
+    int iterations;
+    std::atomic<int>* error_count;
+  };
+
+  std::atomic<int> error_count(0);
+  std::vector<pthread_t> threads(kNumThreads);
+  std::vector<ThreadContext> contexts(kNumThreads);
+
+  // Worker lambda - calls PerformAsyncCopyIterations
+  auto worker = [](void* arg) -> void* {
+    ThreadContext* ctx = reinterpret_cast<ThreadContext*>(arg);
+
+    hsa_status_t status = PerformAsyncCopyIterations(
+        ctx->test,
+        ctx->transaction,
+        ctx->src_buffer,
+        ctx->dst_buffer,
+        ctx->copy_size,
+        ctx->iterations);
+
+    if (status != HSA_STATUS_SUCCESS) {
+      ctx->error_count->fetch_add(1, std::memory_order_relaxed);
+    }
+    return nullptr;
+  };
+
+  // Allocate buffers for each thread
+  size_t max_size = kCopySizes[kNumCopySizes - 1];
+  for (int i = 0; i < kNumThreads; i++) {
+    contexts[i].test = this;
+    contexts[i].thread_id = i;
+    // Alternate between H2D and D2H transactions
+    contexts[i].transaction = (i % 2 == 0 && h2d_trans) ? h2d_trans : d2h_trans;
+    if (contexts[i].transaction == nullptr) {
+      contexts[i].transaction = h2d_trans ? h2d_trans : d2h_trans;
+    }
+    contexts[i].iterations = kCopiesPerThread;
+    contexts[i].error_count = &error_count;
+    // Vary copy size across threads
+    contexts[i].copy_size = kCopySizes[(i * kCopiesPerThread) % kNumCopySizes];
+
+    hsa_amd_memory_pool_t src_pool = pool_info_[contexts[i].transaction->src]->pool_;
+    hsa_amd_memory_pool_t dst_pool = pool_info_[contexts[i].transaction->dst]->pool_;
+
+    hsa_status_t err = hsa_amd_memory_pool_allocate(src_pool, max_size, 0,
+                                                     &contexts[i].src_buffer);
+    ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+
+    err = hsa_amd_memory_pool_allocate(dst_pool, max_size, 0,
+                                        &contexts[i].dst_buffer);
+    ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+
+    // Grant access if needed
+    hsa_agent_t src_agent = pool_info_[contexts[i].transaction->src]->owner_agent_info()->agent();
+    hsa_agent_t dst_agent = pool_info_[contexts[i].transaction->dst]->owner_agent_info()->agent();
+
+    AcquireAccess(src_agent, dst_pool, contexts[i].dst_buffer);
+    AcquireAccess(dst_agent, src_pool, contexts[i].src_buffer);
+  }
+
+  std::cout << "Launching " << kNumThreads << " threads with "
+            << kCopiesPerThread << " copies each...\n";
+  std::cout << "Total async copy operations: " << (kNumThreads * kCopiesPerThread) << "\n";
+  std::cout << "Copy sizes vary from 4KB to 256KB\n";
+
+  // Create threads - this is where TSAN races occur
+  int created_count = 0;
+  for (int i = 0; i < kNumThreads; i++) {
+    int rc = pthread_create(&threads[i], nullptr, worker, &contexts[i]);
+    if (rc != 0) {
+      EXPECT_EQ(0, rc);
+      break;
+    }
+    created_count++;
+  }
+
+  // Wait for only the threads that were actually created
+  for (int i = 0; i < created_count; i++) {
+    pthread_join(threads[i], nullptr);
+  }
+
+  std::cout << "All threads completed.\n";
+
+  // Cleanup before the fatal assertion, so a failure does not leak the buffers.
+  for (int i = 0; i < kNumThreads; i++) {
+    hsa_amd_memory_pool_free(contexts[i].src_buffer);
+    hsa_amd_memory_pool_free(contexts[i].dst_buffer);
+  }
+
+  ASSERT_EQ(0, error_count.load()) << "Errors occurred during concurrent copies";
+
+  std::cout << "Concurrent async copy test: PASSED\n";
+  std::cout << "\nExpected TSAN findings (before runtime fix):\n";
+  std::cout << "  - Race on sdma_blit_used_mask_ (amd_gpu_agent.cpp:2292)\n";
+  std::cout << "  - Race on *queue_wptr_ (blit_sdma.cpp:1300)\n";
+}
+
+void MemoryAsyncCopy::TestMultiGpuP2P() {
+  static const int kNumThreads = 20;
+  static const int kCopiesPerThread = 500;
+  static const size_t kCopySize = 4 * 1024;  // 4KB
+
+  std::cout << "\n*** Multi-GPU P2P Concurrent Test (TSAN) ***\n";
+  std::cout << "Spawning " << kNumThreads << " threads performing concurrent P2P copies\n";
+  std::cout << "to test PCIe P2P bandwidth and SDMA engine sharing between GPUs.\n\n";
+
+  // Find P2P transaction
+  Transaction* p2p_trans = nullptr;
+  for (auto& t : tran_) {
+    if (t.type == P2P) {
+      p2p_trans = &t;
+      std::cout << "Found P2P path: Pool " << t.src << " -> Pool " << t.dst << "\n";
+      break;
+    }
+  }
+
+  if (p2p_trans == nullptr) {
+    std::cout << "P2P transaction not found (requires 2+ GPUs in same NUMA node).\n";
+    std::cout << "Skipping test.\n";
+    return;
+  }
+
+  // Thread context structure
+  struct ThreadContext {
+    MemoryAsyncCopy* test;
+    int thread_id;
+    Transaction* transaction;
+    void* src_buffer;
+    void* dst_buffer;
+    size_t copy_size;
+    int iterations;
+    std::atomic<int>* error_count;
+  };
+
+  std::atomic<int> error_count(0);
+  std::vector<pthread_t> threads(kNumThreads);
+  std::vector<ThreadContext> contexts(kNumThreads);
+
+  // Worker lambda - calls PerformAsyncCopyIterations
+  auto worker = [](void* arg) -> void* {
+    ThreadContext* ctx = reinterpret_cast<ThreadContext*>(arg);
+
+    hsa_status_t status = PerformAsyncCopyIterations(
+        ctx->test,
+        ctx->transaction,
+        ctx->src_buffer,
+        ctx->dst_buffer,
+        ctx->copy_size,
+        ctx->iterations);
+
+    if (status != HSA_STATUS_SUCCESS) {
+      ctx->error_count->fetch_add(1, std::memory_order_relaxed);
+    }
+    return nullptr;
+  };
+
+  // Allocate buffers for each thread
+  for (int i = 0; i < kNumThreads; i++) {
+    contexts[i].test = this;
+    contexts[i].thread_id = i;
+    contexts[i].transaction = p2p_trans;
+    contexts[i].iterations = kCopiesPerThread;
+    contexts[i].error_count = &error_count;
+    contexts[i].copy_size = kCopySize;
+
+    hsa_amd_memory_pool_t src_pool = pool_info_[p2p_trans->src]->pool_;
+    hsa_amd_memory_pool_t dst_pool = pool_info_[p2p_trans->dst]->pool_;
+
+    hsa_status_t err = hsa_amd_memory_pool_allocate(src_pool, kCopySize, 0,
+                                                     &contexts[i].src_buffer);
+    ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+
+    err = hsa_amd_memory_pool_allocate(dst_pool, kCopySize, 0,
+                                        &contexts[i].dst_buffer);
+    ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+
+    // Grant P2P access between both GPUs
+    hsa_agent_t src_agent = pool_info_[p2p_trans->src]->owner_agent_info()->agent();
+    hsa_agent_t dst_agent = pool_info_[p2p_trans->dst]->owner_agent_info()->agent();
+    hsa_agent_t agents[] = {src_agent, dst_agent};
+
+    err = hsa_amd_agents_allow_access(2, agents, nullptr, contexts[i].src_buffer);
+    ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+
+    err = hsa_amd_agents_allow_access(2, agents, nullptr, contexts[i].dst_buffer);
+    ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+  }
+
+  std::cout << "Launching " << kNumThreads << " threads with "
+            << kCopiesPerThread << " P2P copies each...\n";
+  std::cout << "Total P2P operations: " << (kNumThreads * kCopiesPerThread) << "\n";
+  std::cout << "Copy size: " << (kCopySize / 1024) << " KB\n";
+
+  // Create threads - this is where TSAN races occur
+  int created_count = 0;
+  for (int i = 0; i < kNumThreads; i++) {
+    int rc = pthread_create(&threads[i], nullptr, worker, &contexts[i]);
+    if (rc != 0) {
+      EXPECT_EQ(0, rc);
+      break;
+    }
+    created_count++;
+  }
+
+  // Wait for only the threads that were actually created
+  for (int i = 0; i < created_count; i++) {
+    pthread_join(threads[i], nullptr);
+  }
+
+  std::cout << "All P2P threads completed.\n";
+
+  // Cleanup before the fatal assertion, so a failure does not leak the buffers.
+  for (int i = 0; i < kNumThreads; i++) {
+    hsa_amd_memory_pool_free(contexts[i].src_buffer);
+    hsa_amd_memory_pool_free(contexts[i].dst_buffer);
+  }
+
+  ASSERT_EQ(0, error_count.load()) << "Errors occurred during P2P copies";
+
+  std::cout << "Multi-GPU P2P test: PASSED\n";
+  std::cout << "\nThis tests:\n";
+  std::cout << "  - PCIe P2P bandwidth under contention\n";
+  std::cout << "  - SDMA engine sharing between GPUs\n";
+  std::cout << "  - Cross-GPU SDMA bitmask isolation\n";
+  std::cout << "  - P2P memory access race conditions\n";
 }
 
 #undef RET_IF_HSA_ERR

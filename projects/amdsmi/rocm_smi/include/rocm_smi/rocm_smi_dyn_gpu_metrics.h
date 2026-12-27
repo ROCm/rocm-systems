@@ -1,24 +1,6 @@
-/*
- * Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
- */
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #ifndef ROCM_SMI_ROCM_SMI_DYN_GPU_METRICS_H_
 #define ROCM_SMI_ROCM_SMI_DYN_GPU_METRICS_H_
 
@@ -211,6 +193,9 @@ enum class AMDGpuMetricAttributeId_t {
   SYSTEM_TEMP_OAM_4_5_6_7_3V3_VR,
   SYSTEM_TEMP_IBC_HSC,
   SYSTEM_TEMP_IBC,
+  XGMI_READ_BANDWIDTH_ACC,
+  XGMI_WRITE_BANDWIDTH_ACC,
+  REVISION,
   MAX,
 };
 
@@ -318,6 +303,11 @@ static const auto AMDGpuMetricAttributeIdToString = AMDGpuMetricAttributeIdTrans
      {"TEMPERATURE_AID", "AID (Active Interposer Die) temperature"}},
     {AMDGpuMetricAttributeId_t::TEMPERATURE_XCD,
      {"TEMPERATURE_XCD", "XCD (Accelerator Compute Die) temperature"}},
+    {AMDGpuMetricAttributeId_t::XGMI_READ_BANDWIDTH_ACC,
+     {"XGMI_READ_BANDWIDTH_ACC", "Accumulator for XGMI read bandwidth"}},
+    {AMDGpuMetricAttributeId_t::XGMI_WRITE_BANDWIDTH_ACC,
+     {"XGMI_WRITE_BANDWIDTH_ACC", "Accumulator for XGMI write bandwidth"}},
+    {AMDGpuMetricAttributeId_t::REVISION, {"REVISION", "Revision of the metrics table"}},
 };
 
 /*
@@ -1175,6 +1165,26 @@ static const auto AMDGpuMetricsBaseSchema = details::AMDGpuMetricSchemaMapType_t
              details::AMDGpuMetricAttributeType_t::TYPE_UINT16,
              details::AMDGpuMetricUnitType_t::CELSIUS),
          static_cast<details::AMDGpuMetricAttributeValue_t>(0)}},
+
+    {details::AMDGpuMetricAttributeId_t::XGMI_READ_BANDWIDTH_ACC,
+     details::AMDGpuMetricAttributeData_t{
+         details::AMDGpuMetricAttributeInstance_t(
+             "XGMI Read Bandwidth Accumulator",
+             "Sum of the XGMI read bandwidth in GB/s, added once per accumulation tick",
+             details::AMDGpuMetricAttributeId_t::XGMI_READ_BANDWIDTH_ACC,
+             details::AMDGpuMetricAttributeType_t::TYPE_UINT64,
+             details::AMDGpuMetricUnitType_t::GIGABYTE_PER_SECOND_ACCUMULATOR),
+         static_cast<details::AMDGpuMetricAttributeValue_t>(0)}},
+
+    {details::AMDGpuMetricAttributeId_t::XGMI_WRITE_BANDWIDTH_ACC,
+     details::AMDGpuMetricAttributeData_t{
+         details::AMDGpuMetricAttributeInstance_t(
+             "XGMI Write Bandwidth Accumulator",
+             "Sum of the XGMI write bandwidth in GB/s, added once per accumulation tick",
+             details::AMDGpuMetricAttributeId_t::XGMI_WRITE_BANDWIDTH_ACC,
+             details::AMDGpuMetricAttributeType_t::TYPE_UINT64,
+             details::AMDGpuMetricUnitType_t::GIGABYTE_PER_SECOND_ACCUMULATOR),
+         static_cast<details::AMDGpuMetricAttributeValue_t>(0)}},
 };
 
 using AMDGpuDynamicMetricsOffsetMap_t = std::map<std::uint64_t, std::uint32_t>;
@@ -1219,30 +1229,6 @@ class AMDGpuDynamicMetrics_t {
   auto get_header() const noexcept -> const details::AMDGpuDynamicMetricsHeader_v1_t& {
     return m_header;
   }
-
-  /*
-   *  The Cursor here, is a helper class to help with navigation within the dynamic metrics data
-   *  based on the data offsets
-   *
-   */
-  class AMDGpuDynamicMetricsCursor_t {
-   public:
-    AMDGpuDynamicMetricsCursor_t(const AMDGpuDynamicMetrics_t& metrics_data,
-                                 std::uint64_t start_offset = 0)
-        : m_metrics(metrics_data),
-          m_current_offset(start_offset),
-          m_read_lock(metrics_data.m_mutex) {
-      m_current_metric_attribute = m_metrics.m_dynamic_metrics_data_offsets.lower_bound(0);
-    }
-
-    ~AMDGpuDynamicMetricsCursor_t() = default;
-
-   private:
-    const AMDGpuDynamicMetrics_t& m_metrics;
-    std::uint64_t m_current_offset{0};
-    AMDGpuDynamicMetricsOffsetIt_t m_current_metric_attribute;
-    mutable std::shared_lock<std::shared_mutex> m_read_lock;
-  };
 
  private:
   std::string m_metric_source_file_path{};

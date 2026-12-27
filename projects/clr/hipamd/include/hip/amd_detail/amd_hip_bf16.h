@@ -90,6 +90,30 @@
 #ifndef _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_BF16_H_
 #define _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_BF16_H_
 
+#if defined(__cplusplus)
+#define __HIP_BF16_RAW_ALIGN(x) alignas(x)
+#else
+#define __HIP_BF16_RAW_ALIGN(x) __attribute__((aligned(x)))
+#endif
+/**
+ * \ingroup HIP_INTRINSIC_BFLOAT16_RAW
+ * \brief represents raw bfloat16 type
+ */
+typedef struct __HIP_BF16_RAW_ALIGN(2) {
+  unsigned short x;
+} __hip_bfloat16_raw;
+/**
+ * \ingroup HIP_INTRINSIC_BFLOAT162_RAW
+ * \brief represents raw bfloat16x2 vector type
+ */
+typedef struct __HIP_BF16_RAW_ALIGN(4) {
+  unsigned short x;
+  unsigned short y;
+} __hip_bfloat162_raw;
+#undef __HIP_BF16_RAW_ALIGN
+
+#if defined(__cplusplus)
+
 #if !defined(__HIPCC_RTC__)
 #include <hip/amd_detail/amd_hip_common.h>
 #include "amd_hip_vector_types.h"  // float2 etc
@@ -137,24 +161,7 @@ static_assert(sizeof(unsigned short) == 2, "size of unsigned short should be 2 b
 static_assert(sizeof(__bf16) == sizeof(unsigned short));
 
 /**
- * \ingroup HIP_INTRINSIC_BFLOAT16_RAW
- * \brief represents raw bfloat16 type
- */
-typedef struct __attribute__((aligned(2))) {
-  unsigned short x;
-} __hip_bfloat16_raw;
-
-/**
- * \ingroup HIP_INTRINSIC_BFLOAT162_RAW
- * \brief represents raw bfloat16x2 vector type
- */
-typedef struct __attribute__((aligned(4))) {
-  unsigned short x;
-  unsigned short y;
-} __hip_bfloat162_raw;
-
-/**
- * \defgroup HIP_INTRINSIC_BFLOAT16_STRUCT
+ * \defgroup HIP_INTRINSIC_BFLOAT16_STRUCT Bfloat16 Struct
  * \ingroup HIP_INTRINSIC_BFLOAT16
  * \brief Struct to represent a 16 bit brain floating point number.
  * @{
@@ -327,7 +334,7 @@ typedef __bf16 __bf16_2 __attribute__((vector_size(sizeof(__bf16) * 2)));
 #endif
 
 /**
- * \defgroup HIP_INTRINSIC_BFLOAT162_STRUCT
+ * \defgroup HIP_INTRINSIC_BFLOAT162_STRUCT Bfloat162 Struct
  * \ingroup HIP_INTRINSIC_BFLOAT16
  * \brief Struct to represent a two 16 bit brain floating point number.
  * @{
@@ -1305,12 +1312,7 @@ __BF16_HOST_DEVICE_STATIC__ bool __hneu(const __hip_bfloat16 a, const __hip_bflo
  * \brief Compare two bfloat162 values - return max
  */
 __BF16_HOST_DEVICE_STATIC__ __hip_bfloat16 __hmax(const __hip_bfloat16 a, const __hip_bfloat16 b) {
-  auto a_nan = __hisnan(a), b_nan = __hisnan(b);
-  if (a_nan || b_nan) {
-    if (a_nan && b_nan) return HIPRT_NAN_BF16;  // return canonical NaN
-    return a_nan ? b : a;
-  }
-  return (__bf16)a > (__bf16)b ? a : b;
+  return __builtin_elementwise_maximumnum((__bf16)a, (__bf16)b);
 }
 
 /**
@@ -1318,12 +1320,7 @@ __BF16_HOST_DEVICE_STATIC__ __hip_bfloat16 __hmax(const __hip_bfloat16 a, const 
  * \brief Compare two bfloat162 values - return min
  */
 __BF16_HOST_DEVICE_STATIC__ __hip_bfloat16 __hmin(const __hip_bfloat16 a, const __hip_bfloat16 b) {
-  auto a_nan = __hisnan(a), b_nan = __hisnan(b);
-  if (a_nan || b_nan) {
-    if (a_nan && b_nan) return HIPRT_NAN_BF16;  // return canonical NaN
-    return a_nan ? b : a;
-  }
-  return (__bf16)a < (__bf16)b ? a : b;
+  return __builtin_elementwise_minimumnum((__bf16)a, (__bf16)b);
 }
 
 /**
@@ -1457,10 +1454,10 @@ __BF16_HOST_DEVICE_STATIC__ bool __hbne2(const __hip_bfloat162 a, const __hip_bf
 
 /**
  * \ingroup HIP_INTRINSIC_BFLOAT162_COMP
- * \brief Check for a != b
+ * \brief Check for a != b - unordered
  */
 __BF16_HOST_DEVICE_STATIC__ bool __hbneu2(const __hip_bfloat162 a, const __hip_bfloat162 b) {
-  return __hneu(a.x, b.x) || __hneu(a.y, b.y);
+  return __hneu(a.x, b.x) && __hneu(a.y, b.y);
 }
 
 /**
@@ -1490,7 +1487,7 @@ __BF16_HOST_DEVICE_STATIC__ __hip_bfloat162 __hge2(const __hip_bfloat162 a,
 __BF16_HOST_DEVICE_STATIC__ __hip_bfloat162 __hgt2(const __hip_bfloat162 a,
                                                    const __hip_bfloat162 b) {
   return __hip_bfloat162{{__hgt(a.x, b.x) ? HIPRT_ONE_BF16 : HIPRT_ZERO_BF16},
-                         {__hgt(a.y, b.y) ? HIPRT_ONE_BF16 : HIPRT_ONE_BF16}};
+                         {__hgt(a.y, b.y) ? HIPRT_ONE_BF16 : HIPRT_ZERO_BF16}};
 }
 
 /**
@@ -1499,7 +1496,7 @@ __BF16_HOST_DEVICE_STATIC__ __hip_bfloat162 __hgt2(const __hip_bfloat162 a,
  */
 __BF16_HOST_DEVICE_STATIC__ __hip_bfloat162 __hisnan2(const __hip_bfloat162 a) {
   return __hip_bfloat162{{__hisnan(a.x) ? HIPRT_ONE_BF16 : HIPRT_ZERO_BF16},
-                         {__hisnan(a.y) ? HIPRT_ONE_BF16 : HIPRT_ONE_BF16}};
+                         {__hisnan(a.y) ? HIPRT_ONE_BF16 : HIPRT_ZERO_BF16}};
 }
 
 /**
@@ -1620,8 +1617,7 @@ __BF16_HOST_DEVICE_STATIC__ bool operator!=(const __hip_bfloat162& l, const __hi
  * \brief Operator to perform a less than on two __hip_bfloat16 numbers
  */
 __BF16_HOST_DEVICE_STATIC__ bool operator<(const __hip_bfloat162& l, const __hip_bfloat162& r) {
-  float2 fl = l, fr = r;
-  return fl.x < fr.x && fl.x < fr.y;
+  return __hblt2(l, r);
 }
 
 /**
@@ -1629,8 +1625,7 @@ __BF16_HOST_DEVICE_STATIC__ bool operator<(const __hip_bfloat162& l, const __hip
  * \brief Operator to perform a less than equal on two __hip_bfloat16 numbers
  */
 __BF16_HOST_DEVICE_STATIC__ bool operator<=(const __hip_bfloat162& l, const __hip_bfloat162& r) {
-  float2 fl = l, fr = r;
-  return fl.x <= fr.x && fl.x <= fr.y;
+  return __hble2(l, r);
 }
 
 /**
@@ -1638,8 +1633,7 @@ __BF16_HOST_DEVICE_STATIC__ bool operator<=(const __hip_bfloat162& l, const __hi
  * \brief Operator to perform a greater than on two __hip_bfloat16 numbers
  */
 __BF16_HOST_DEVICE_STATIC__ bool operator>(const __hip_bfloat162& l, const __hip_bfloat162& r) {
-  float2 fl = l, fr = r;
-  return fl.x > fr.x && fl.x > fr.y;
+  return __hbgt2(l, r);
 }
 
 /**
@@ -1647,8 +1641,7 @@ __BF16_HOST_DEVICE_STATIC__ bool operator>(const __hip_bfloat162& l, const __hip
  * \brief Operator to perform a greater than equal on two __hip_bfloat16 numbers
  */
 __BF16_HOST_DEVICE_STATIC__ bool operator>=(const __hip_bfloat162& l, const __hip_bfloat162& r) {
-  float2 fl = l, fr = r;
-  return fl.x >= fr.x && fl.x >= fr.y;
+  return __hbge2(l, r);
 }
 
 #if defined(__clang__) && defined(__HIP__)
@@ -1664,9 +1657,12 @@ __BF16_DEVICE_STATIC__ __hip_bfloat16 hceil(const __hip_bfloat16 h) {
  * \ingroup HIP_INTRINSIC_BFLOAT16_MATH
  * \brief Calculate cosine of bfloat16
  */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __BF16_DEVICE_STATIC__ __hip_bfloat16 hcos(const __hip_bfloat16 h) {
   return __float2bfloat16(__ocml_cos_f32(__bfloat162float(h)));
 }
+#pragma clang diagnostic pop
 
 /**
  * \ingroup HIP_INTRINSIC_BFLOAT16_MATH
@@ -1746,17 +1742,23 @@ __BF16_DEVICE_STATIC__ __hip_bfloat16 hrint(const __hip_bfloat16 h) {
  * \ingroup HIP_INTRINSIC_BFLOAT16_MATH
  * \brief Reciprocal square root
  */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __BF16_DEVICE_STATIC__ __hip_bfloat16 hrsqrt(const __hip_bfloat16 h) {
   return __float2bfloat16(__ocml_rsqrt_f32(__bfloat162float(h)));
 }
+#pragma clang diagnostic pop
 
 /**
  * \ingroup HIP_INTRINSIC_BFLOAT16_MATH
  * \brief Calculate sin of bfloat16
  */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __BF16_DEVICE_STATIC__ __hip_bfloat16 hsin(const __hip_bfloat16 h) {
   return __float2bfloat16(__ocml_sin_f32(__bfloat162float(h)));
 }
+#pragma clang diagnostic pop
 
 /**
  * \ingroup HIP_INTRINSIC_BFLOAT16_MATH
@@ -1953,12 +1955,12 @@ __BF16_DEVICE_STATIC__ __hip_bfloat162 unsafeAtomicAdd(__hip_bfloat162* address,
   };
   u_hold old_val, new_val;
   old_val.u32 =
-      __hip_atomic_load((unsigned int*)address, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+      __scoped_atomic_load_n((unsigned int*)address, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
   do {
     new_val.h2r = __hadd2(old_val.h2r, value);
-  } while (!__hip_atomic_compare_exchange_strong((unsigned int*)address, &old_val.u32, new_val.u32,
-                                                 __ATOMIC_RELAXED, __ATOMIC_RELAXED,
-                                                 __HIP_MEMORY_SCOPE_AGENT));
+  } while (!__scoped_atomic_compare_exchange_n((unsigned int*)address, &old_val.u32, new_val.u32, 0,
+                                               __ATOMIC_RELAXED, __ATOMIC_RELAXED,
+                                               __MEMORY_SCOPE_DEVICE));
   return old_val.h2r;
 #endif
 }
@@ -1992,4 +1994,5 @@ __BF16_DEVICE_STATIC__ __hip_bfloat16 unsafeAtomicAdd(__hip_bfloat16* address,
 #endif
 #endif
 #pragma pop_macro("MAYBE_UNDEF")
+#endif  // defined(__cplusplus)
 #endif

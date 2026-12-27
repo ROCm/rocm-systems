@@ -6,12 +6,16 @@
 
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 
+#include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
+#include "rocjitsu/kmd/linux/libc_passthrough.h"
+#include "rocjitsu/kmd/linux/memory_backing.h"
+#include "rocjitsu/vm/amdgpu/hsa_clock.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
 RJ_DIAGNOSTIC_IGNORE_PEDANTIC
-#include "linux/uapi/kfd_ioctl.h"
+#include "uapi/linux/kfd_ioctl.h"
 RJ_DIAGNOSTIC_POP
 
 #include <cerrno>
@@ -22,6 +26,24 @@ RJ_DIAGNOSTIC_POP
 
 namespace rocjitsu {
 
+void *LinuxKfd::mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags,
+                                                     int fd, off_t offset) {
+  const bool file = !(flags & MAP_ANONYMOUS);
+  UniqueDriverFd pin(file ? host_call(libc_passthrough().fcntl, ::fcntl, fd, F_DUPFD_CLOEXEC, 0)
+                          : -1);
+  if (file && pin.get() < 0) {
+    return MAP_FAILED;
+  }
+  const auto extent = fixed_mapping_extent(length, flags, pin.get());
+  if (!extent) {
+    return MAP_FAILED;
+  }
+  return replace_client_views(addr, *extent, [&] {
+    auto lock = host_mapping_lock().lock_exclusive();
+    return map_memory_backing(addr, length, prot, flags, pin.get(), offset);
+  });
+}
+
 namespace {
 
 constexpr std::string_view kKfdTopologyPrefix = "/sys/devices/virtual/kfd/kfd/topology";
@@ -29,40 +51,49 @@ constexpr std::string_view kKfdTopologyAltPrefix = "/sys/class/kfd/kfd/topology"
 constexpr std::string_view kDrmSysfsPrefix = "/sys/class/drm";
 constexpr std::string_view kDrmRenderPrefix = "/sys/class/drm/renderD";
 constexpr std::string_view kSysDevCharPrefix = "/sys/dev/char/";
+// The shared UAPI describes 1.19, but the simulator does not implement
+// metadata-ring queue creation. Advertise the last supported minor version.
+constexpr uint32_t kImplementedKfdIoctlMinorVersion = 18;
 
 } // namespace
 
 std::string LinuxKfd::redirect_sysfs_root_path(const char *path, const std::string &topology_path,
                                                const std::string &drm_path) {
-  if (!path)
+  if (!path) {
     return {};
+  }
 
   std::string_view sv(path);
   if (!topology_path.empty()) {
-    if (sv.starts_with(kKfdTopologyPrefix))
+    if (sv.starts_with(kKfdTopologyPrefix)) {
       return topology_path + std::string(sv.substr(kKfdTopologyPrefix.size()));
-    if (sv.starts_with(kKfdTopologyAltPrefix))
+    }
+    if (sv.starts_with(kKfdTopologyAltPrefix)) {
       return topology_path + std::string(sv.substr(kKfdTopologyAltPrefix.size()));
+    }
   }
 
-  if (!drm_path.empty() && sv.starts_with(kDrmSysfsPrefix))
+  if (!drm_path.empty() && sv.starts_with(kDrmSysfsPrefix)) {
     return drm_path + std::string(sv.substr(kDrmSysfsPrefix.size()));
+  }
 
   return {};
 }
 
 bool LinuxKfd::parse_drm_render_path(std::string_view path, uint32_t *minor,
                                      std::string_view *suffix) {
-  if (!minor || !suffix || !path.starts_with(kDrmRenderPrefix))
+  if (!minor || !suffix || !path.starts_with(kDrmRenderPrefix)) {
     return false;
+  }
 
   auto rest = path.substr(kDrmRenderPrefix.size());
   auto slash = rest.find('/');
   auto number = slash == std::string_view::npos ? rest : rest.substr(0, slash);
   uint32_t parsed = 0;
   auto [ptr, err] = std::from_chars(number.data(), number.data() + number.size(), parsed);
-  if (err != std::errc{} || ptr != number.data() + number.size())
+  if (err != std::errc{} || ptr != number.data() + number.size()) {
     return false;
+  }
 
   *minor = parsed;
   *suffix = slash == std::string_view::npos ? std::string_view{} : rest.substr(slash);
@@ -71,26 +102,30 @@ bool LinuxKfd::parse_drm_render_path(std::string_view path, uint32_t *minor,
 
 bool LinuxKfd::parse_sys_dev_drm_render_path(std::string_view path, uint32_t *minor,
                                              std::string_view *suffix) {
-  if (!minor || !suffix || !path.starts_with(kSysDevCharPrefix))
+  if (!minor || !suffix || !path.starts_with(kSysDevCharPrefix)) {
     return false;
+  }
 
   auto rest = path.substr(kSysDevCharPrefix.size());
   auto colon = rest.find(':');
-  if (colon == std::string_view::npos)
+  if (colon == std::string_view::npos) {
     return false;
+  }
 
   uint32_t major = 0;
   auto [major_ptr, major_err] = std::from_chars(rest.data(), rest.data() + colon, major);
-  if (major_err != std::errc{} || major_ptr != rest.data() + colon || major != 226)
+  if (major_err != std::errc{} || major_ptr != rest.data() + colon || major != 226) {
     return false;
+  }
 
   auto after_colon = rest.substr(colon + 1);
   auto slash = after_colon.find('/');
   auto number = slash == std::string_view::npos ? after_colon : after_colon.substr(0, slash);
   uint32_t parsed = 0;
   auto [ptr, err] = std::from_chars(number.data(), number.data() + number.size(), parsed);
-  if (err != std::errc{} || ptr != number.data() + number.size())
+  if (err != std::errc{} || ptr != number.data() + number.size()) {
     return false;
+  }
 
   *minor = parsed;
   *suffix = slash == std::string_view::npos ? std::string_view{} : after_colon.substr(slash);
@@ -119,6 +154,8 @@ const char *LinuxKfd::ioctl_name(unsigned long request) {
     return "CREATE_QUEUE";
   case AMDKFD_IOC_UPDATE_QUEUE:
     return "UPDATE_QUEUE";
+  case AMDKFD_IOC_SET_CU_MASK:
+    return "SET_CU_MASK";
   case AMDKFD_IOC_DESTROY_QUEUE:
     return "DESTROY_QUEUE";
   case AMDKFD_IOC_CREATE_EVENT:
@@ -163,26 +200,24 @@ int LinuxKfd::fill_get_version_ioctl(void *arg) {
     return -1;
   }
   args->major_version = KFD_IOCTL_MAJOR_VERSION;
-  args->minor_version = KFD_IOCTL_MINOR_VERSION;
+  args->minor_version = kImplementedKfdIoctlMinorVersion;
   return 0;
 }
 
 int LinuxKfd::get_clock_counters_ioctl(void *arg) { return fill_get_clock_counters_ioctl(arg); }
 
-int LinuxKfd::fill_get_clock_counters_ioctl(void *arg) {
+int LinuxKfd::fill_get_clock_counters_ioctl(void *arg, uint32_t frequency_mhz) {
   auto *args = static_cast<kfd_ioctl_get_clock_counters_args *>(arg);
   if (!args) {
     errno = EINVAL;
     return -1;
   }
 
-  auto now = std::chrono::steady_clock::now().time_since_epoch();
-  uint64_t ns =
-      static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+  const uint64_t ns = amdgpu::hsa_system_timestamp();
   args->system_clock_freq = 1000000000ULL;
   args->system_clock_counter = ns;
   args->cpu_clock_counter = ns;
-  args->gpu_clock_counter = ns;
+  args->gpu_clock_counter = amdgpu::gpu_clock_from_ns(ns, frequency_mhz);
   return 0;
 }
 

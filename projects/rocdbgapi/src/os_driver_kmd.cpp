@@ -101,7 +101,7 @@ kmd_exception (os_exception_code_t ec_code)
   switch (ec_code)
     {
     case os_exception_code_t::none:
-      return KMD_DBGR_EXCP_QUEUE_WAVE_NONE;
+      return static_cast<KMD_DBGR_EXCEPTIONS> (0);
     case os_exception_code_t::queue_wave_abort:
       return KMD_DBGR_EXCP_QUEUE_WAVE_ABORT;
     case os_exception_code_t::queue_wave_trap:
@@ -158,8 +158,6 @@ os_exception_code (KMD_DBGR_EXCEPTIONS code)
 {
   switch (code)
     {
-    case KMD_DBGR_EXCP_QUEUE_WAVE_NONE:
-      return os_exception_code_t::none;
     case KMD_DBGR_EXCP_QUEUE_WAVE_ABORT:
       return os_exception_code_t::queue_wave_abort;
     case KMD_DBGR_EXCP_QUEUE_WAVE_TRAP:
@@ -659,8 +657,9 @@ to_string (KMDDBGRIF_DBGR_CMDS_OUTPUT o)
                             o.getRuntimeInfoOut.rocRuntimeInfo.ttmpSetup);
 
     case KMD_DBGR_CMD_OP_ENABLE_TRAPS_FOR_EXCEPTIONS:
-      return string_printf ("{.trapSupportMask=%ld}",
-                            o.enableTrapsForExceptionsOut.trapSupportMask);
+      return string_printf ("{.trapSupportMask=%ld, .prevTrapEnabledMask=%ld}",
+                            o.enableTrapsForExceptionsOut.trapSupportMask,
+                            o.enableTrapsForExceptionsOut.prevTrapEnabledMask);
 
     case KMD_DBGR_CMD_OP_GET_EXCEPTIONS:
       return string_printf (
@@ -820,7 +819,7 @@ struct agent_t
   agent_handle_t handle;
 
   /* The KMD version this agent is running.  */
-  version_t kmd_version;
+  version_t kmd_version{ 0, 0 };
 };
 
 struct queue_handle_t
@@ -891,6 +890,31 @@ nt_status_to_dbgapi_status (NTSTATUS status)
     case STATUS_UNSUCCESSFUL:
     default:
       return AMD_DBGAPI_STATUS_ERROR;
+    }
+}
+
+static NTSTATUS
+lhescape_code_to_ntstatus (ULONG code)
+{
+  switch (code)
+    {
+    case LHESCAPE_OK:
+      return STATUS_SUCCESS;
+    case LHESCAPE_NOTSUPPORTED:
+      return STATUS_NOT_SUPPORTED;
+    case LHESCAPE_PROCESS_NOT_FOUND:
+      return STATUS_DRIVER_PROCESS_TERMINATED;
+    case LHESCAPE_RESOURCE_IN_USE:
+      return STATUS_RESOURCE_IN_USE;
+    case LHESCAPE_NO_MEMORY:
+      return STATUS_NO_MEMORY;
+    case LHESCAPE_INVALID_PARAMETER:
+      return STATUS_INVALID_PARAMETER;
+    case LHESCAPE_RETRY:
+      return STATUS_RETRY;
+    case LHESCAPE_ERROR:
+    default:
+      return STATUS_UNSUCCESSFUL;
     }
 }
 
@@ -1206,21 +1230,34 @@ kmd_driver_t::init_adapter (D3DKMT_HANDLE adapter)
         warning ("D3DKMTDestroyDevice failed");
     });
 
-  PROXY_ADAPTER_INFO proxy_info{};
+  D3DKMT_PHYSICAL_ADAPTER_COUNT count{};
   D3DKMT_QUERYADAPTERINFO query_info{};
-  query_info.Type = KMTQAITYPE_UMDRIVERPRIVATE;
-  query_info.pPrivateDriverData = &proxy_info;
-  query_info.PrivateDriverDataSize = sizeof (proxy_info);
+  query_info.Type = KMTQAITYPE_PHYSICALADAPTERCOUNT;
+  query_info.pPrivateDriverData = &count;
+  query_info.PrivateDriverDataSize = sizeof (count);
   query_info.hAdapter = adapter;
 
   if (m_d3d.api.query_adapter_info (&query_info) != STATUS_SUCCESS)
     return AMD_DBGAPI_STATUS_ERROR_NOT_SUPPORTED;
 
   bool use_adapter = false;
-  for (size_t chain_id = 0; chain_id < proxy_info.numChainedGpus; ++chain_id)
+  for (UINT chain_id = 0; chain_id < count.Count; ++chain_id)
     {
-      static constexpr uint16_t PCIE_VENSOR_ID_AMD = 0x1002;
-      if (proxy_info.VendorID[chain_id] == PCIE_VENSOR_ID_AMD)
+      static constexpr uint16_t PCIE_VENDOR_ID_AMD = 0x1002;
+
+      D3DKMT_QUERY_DEVICE_IDS device_ids {};
+      device_ids.PhysicalAdapterIndex = chain_id;
+
+      D3DKMT_QUERYADAPTERINFO phys_query_info{};
+      phys_query_info.Type = KMTQAITYPE_PHYSICALADAPTERDEVICEIDS;
+      phys_query_info.pPrivateDriverData = &device_ids;
+      phys_query_info.PrivateDriverDataSize = sizeof (device_ids);
+      phys_query_info.hAdapter = adapter;
+
+      if (m_d3d.api.query_adapter_info (&phys_query_info) != STATUS_SUCCESS)
+        return AMD_DBGAPI_STATUS_ERROR_NOT_SUPPORTED;
+
+      if (device_ids.DeviceIds.VendorID == PCIE_VENDOR_ID_AMD)
         {
           kmd::agent_t agent{ { adapter, create_device.hDevice, chain_id },
                               {} };
@@ -1229,23 +1266,16 @@ kmd_driver_t::init_adapter (D3DKMT_HANDLE adapter)
           cmd.Input.cmd = KMD_DBGR_CMD_OP_GET_TRAP_VERSION;
 
           if (auto status = send_escape (agent, cmd, false);
-              status != STATUS_SUCCESS)
+              status == STATUS_SUCCESS)
             {
-              warning ("failed to retrieve AMDGPU driver's version for %s: %s",
-                       to_string (agent.handle).c_str (),
-                       to_string (status).c_str ());
+              agent.kmd_version
+                = { cmd.Output.getTrapVersionOut.majorVersion,
+                    cmd.Output.getTrapVersionOut.minorVersion };
 
-              /* This version will fail the check_version() validation
-                 later.  */
-              agent.kmd_version = { 0, 0 };
+              use_adapter = true;
+              destroy_device.release ();
+              m_agents.push_back (agent);
             }
-          else
-            agent.kmd_version = { cmd.Output.getTrapVersionOut.majorVersion,
-                                  cmd.Output.getTrapVersionOut.minorVersion };
-
-          use_adapter = true;
-          destroy_device.release ();
-          m_agents.push_back (agent);
         }
     }
 
@@ -1299,6 +1329,15 @@ kmd_driver_t::send_escape (const kmd::agent_t &agent, KMDDBGRIF_DBGR_CMDS &arg,
   auto status = m_d3d.api.escape (&escape_info);
 
   arg = payload.dbgcmd;
+
+  /* Starting version 2.0, KMD returns an escape code through the header.  The
+     status returned is always success, unless the escape call is not
+     supported.  In this case, do not inspect the header.  The agent version
+     must always be set through a first escape call (which may not return an
+     error using the header).  */
+  if (agent.kmd_version >= kmd::version_t{ 2, 0 } && status == STATUS_SUCCESS)
+    status = lhescape_code_to_ntstatus (arg.Header.ulEscapeReturnCode);
+
   return status;
 
   TRACE_DRIVER_END (param_out (arg.Output));
@@ -1308,7 +1347,7 @@ amd_dbgapi_status_t
 kmd_driver_t::check_version () const
 {
   constexpr kmd::version_t min_version = { 1, 0 };
-  constexpr kmd::version_t max_version = { 2, 0 };
+  constexpr kmd::version_t max_version = { 3, 0 };
 
   for (const auto &agent : m_agents)
     {
@@ -1321,6 +1360,14 @@ kmd_driver_t::check_version () const
                    max_version.second);
           return AMD_DBGAPI_STATUS_ERROR_RESTRICTION;
         }
+    }
+
+  /* Multi-GPU configurations are not supported on Windows.  */
+  if (m_agents.size () > 1)
+    {
+      warning ("Multi-AMDGPU configurations are not supported for debugging "
+	       "(%zu AMD GPUs detected)", m_agents.size ());
+      return AMD_DBGAPI_STATUS_ERROR_RESTRICTION;
     }
 
   return AMD_DBGAPI_STATUS_SUCCESS;
@@ -1457,7 +1504,7 @@ kmd_driver_t::enable_debug (os_exception_mask_t exceptions_reported,
 
   dbgapi_assert (!is_debug_enabled () && "debug is already enabled");
 
-  std::vector<const kmd::agent_t *> activated (m_agents.size ());
+  std::vector<const kmd::agent_t *> activated;
   auto rollback = utils::make_scope_exit (
     [&activated, this] ()
     {
@@ -2063,9 +2110,21 @@ kmd_driver_t::set_wave_launch_trap_override (
         return nt_status_to_dbgapi_status (status);
 
       /* TODO, what to do?.  */
-      if (previous_value != nullptr)
-        *previous_value = static_cast<os_wave_launch_trap_mask_t> (
-          cmd.Output.enableTrapsForExceptionsOut.trapSupportMask);
+      if (agent.kmd_version < kmd::version_t{ 2, 0 })
+        {
+          if (previous_value != nullptr)
+            *previous_value = static_cast<os_wave_launch_trap_mask_t> (
+              cmd.Output.enableTrapsForExceptionsOut.trapSupportMask);
+        }
+      else
+        {
+          if (previous_value != nullptr)
+            *previous_value = static_cast<os_wave_launch_trap_mask_t> (
+              cmd.Output.enableTrapsForExceptionsOut.prevTrapEnabledMask);
+          if (supported_mask != nullptr)
+            *supported_mask = static_cast<os_wave_launch_trap_mask_t> (
+              cmd.Output.enableTrapsForExceptionsOut.trapSupportMask);
+        }
     }
   return AMD_DBGAPI_STATUS_SUCCESS;
   TRACE_DRIVER_END (make_ref (param_out (previous_value)),
@@ -2141,11 +2200,25 @@ kmd_driver_t::xfer_host_memory_partial (host_address_t address, void *read,
   if ((read == nullptr) == (write == nullptr))
     return AMD_DBGAPI_STATUS_ERROR_INVALID_ARGUMENT;
 
+  /* Compute the exact query size.  ReadProcessMemory and WriteProcessMemory
+     require that all the region must be accessible, clamp the request if
+     necessary.  */
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (::VirtualQueryEx (m_inferior_handle, (LPCVOID)(uintptr_t)address, &mbi,
+                        sizeof (mbi))
+      == 0)
+    return AMD_DBGAPI_STATUS_ERROR_MEMORY_ACCESS;
+
+  auto region_end
+    = reinterpret_cast<uintptr_t> (mbi.BaseAddress) + mbi.RegionSize;
+  size_t max_size
+    = std::min (*size, region_end - static_cast<uint64_t> (address));
+
   if (((read != nullptr)
          ? ::ReadProcessMemory (m_inferior_handle, (LPCVOID)(uintptr_t)address,
-                                read, *size, &processed_size)
+                                read, max_size, &processed_size)
          : ::WriteProcessMemory (m_inferior_handle, (LPVOID)(uintptr_t)address,
-                                 write, *size, &processed_size))
+                                 write, max_size, &processed_size))
       != 0)
     {
       *size = processed_size;

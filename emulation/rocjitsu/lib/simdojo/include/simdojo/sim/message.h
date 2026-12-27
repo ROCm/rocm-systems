@@ -4,15 +4,17 @@
 /// @file message.h
 /// @brief Message types and queues for inter-component communication over links.
 
-#ifndef SIMDOJO_SIM_MESSAGE_H_
-#define SIMDOJO_SIM_MESSAGE_H_
+#pragma once
 
 #include "simdojo/sim/sim_types.h"
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -24,12 +26,24 @@ enum class MessageOp : uint8_t {
   READ,     ///< Memory read request.
   WRITE,    ///< Memory write request.
   RESPONSE, ///< Memory read/write response.
+  ATOMIC,   ///< Indivisible memory mutation request.
+};
+
+/// @brief Mutation carried by a synchronous functional atomic request.
+using MemoryAtomicMutation = std::function<void(std::span<std::byte>)>;
+
+/// @brief Completion status for a synchronous functional-mode request.
+enum class MessageStatus : uint8_t {
+  Complete,
+  Unavailable,
+  Faulted,
+  Malformed,
 };
 
 /// @brief Common header for all messages sent over links.
 struct MessageHeader {
   Tick timestamp =
-      TICK_MAX;     ///< Simulation tick when the message was sent (TICK_MAX = not yet stamped).
+      kMaxTick;     ///< Simulation tick when the message was sent (kMaxTick = not yet stamped).
   Tick latency = 0; ///< Propagation delay set by the link.
   uint32_t size_bytes = 0;        ///< Payload size in bytes (for bandwidth modeling).
   PortID src_port = 0;            ///< Source port identifier.
@@ -39,6 +53,9 @@ struct MessageHeader {
   MessageOp op = MessageOp::NONE; ///< Operation type.
   uint8_t mtype = 0;              ///< Memory type (Mtype enum, unused for non-memory ops).
   uint32_t vmid = 0;              ///< VMID for address translation in daemon mode.
+  /// Optional caller-owned completion sink. Its lifetime follows the payload:
+  /// both must remain valid until a functional request returns.
+  MessageStatus *completion_status = nullptr;
 };
 
 /// @brief Simulation message sent over links between components.
@@ -117,10 +134,11 @@ public:
   /// @retval true Message was enqueued successfully.
   /// @retval false Queue is full; message was not enqueued.
   bool push(std::unique_ptr<Message> msg) {
-    if (entries_.size() >= capacity_)
+    if (entries_.size() >= capacity_) {
       return false;
+    }
     entries_.push_back(std::move(msg));
-    std::push_heap(entries_.begin(), entries_.end(), ptr_greater);
+    std::ranges::push_heap(entries_, ptr_greater);
     return true;
   }
 
@@ -128,7 +146,7 @@ public:
   /// @returns The message with the smallest arrival tick.
   std::unique_ptr<Message> pop() {
     assert(!entries_.empty());
-    std::pop_heap(entries_.begin(), entries_.end(), ptr_greater);
+    std::ranges::pop_heap(entries_, ptr_greater);
     auto msg = std::move(entries_.back());
     entries_.pop_back();
     return msg;
@@ -157,9 +175,9 @@ public:
   size_t capacity() const { return capacity_; }
 
   /// @brief Return the arrival tick of the earliest message.
-  /// @returns Arrival tick, or TICK_MAX if empty.
+  /// @returns Arrival tick, or kMaxTick if empty.
   Tick next_message_time() const {
-    return entries_.empty() ? TICK_MAX : entries_.front()->arrival_tick();
+    return entries_.empty() ? kMaxTick : entries_.front()->arrival_tick();
   }
 
 private:
@@ -172,5 +190,3 @@ private:
 };
 
 } // namespace simdojo
-
-#endif // SIMDOJO_SIM_MESSAGE_H_

@@ -25,6 +25,13 @@ library](./amdsmi-cpp-lib) is recommended as a robust data source.
 
 Refer to the [installation instructions](../install/install.md).
 
+```{note}
+CPU commands (`amd-smi static --smu`, `amd-smi metric --cpu-*`, etc.) require
+the `amd_hsmp` kernel module (with HSMP enabled in BIOS). Without it, CPU
+discovery is skipped (non-fatal). GPU and NIC functionality is unaffected. See
+{ref}`install_amdgpu_driver` for more information.
+```
+
 ## Get started
 
 The `amd-smi` command provides system management and monitoring capabilities for
@@ -38,7 +45,7 @@ When run with `--help`, it reports the available subcommands:
 ~$ amd-smi --help
 usage: amd-smi [-h] [--rocm-smi]  ...
 
-AMD System Management Interface | Version: 27.0.0 | ROCm version: 7.14.0 | Platform: Linux Baremetal
+AMD System Management Interface | Version: 27.3.0 | ROCm version: 10.3.0 | Platform: Linux Baremetal
 
 options:
   -h, --help          show this help message and exit
@@ -74,7 +81,7 @@ amd-smi --rocm-smi
 ```
 
 ```{note}
-For command-specific help, use `amd-smi [command] --help` for see more detailed
+For command-specific help, use `amd-smi [command] --help` to see more detailed
 usage information. See [Commands](#cmds).
 
 For more detailed version information, use `amd-smi version`.
@@ -83,7 +90,17 @@ To display GPU information in the legacy ROCm-SMI format, use `amd-smi --rocm-sm
 See [ROCm-SMI compatibility mode](#cli-ex-rocm-smi).
 ```
 
-Environment variables:
+### Selecting devices
+
+`--gpu`, `--cpu`, `--core`, and `--nic` accept space-separated or repeated
+selections without duplicates, preserving first-selected order (`--gpu 2 --gpu all`
+reports GPU 2 first). Comma-separated lists such as `--gpu=0,1` aren't supported.
+Repeating an option adds devices rather than narrowing an earlier selection, so
+`--gpu all --gpu 0` selects every GPU, including for `set` and `reset`.
+In `amd-smi set`, one value applies to every selected device; run separate commands
+for different values.
+
+### Environment variables
 
 You can set one or more variables in front of any `amd-smi` invocation. For example:
 
@@ -107,7 +124,25 @@ details for usage.
 (cmd-list)=
 ### amd-smi list
 
-Lists GPU information.
+Lists GPU information, including the CUID and its provenance.
+
+`--gpu 2 --gpu all` keeps GPU 2 first; `--gpu 2 all` uses device enumeration order.
+
+#### CUID identity and compatibility
+
+The `uuid` field (human-readable/JSON) and `gpu_uuid` column (CSV) report the
+legacy GPU UUID, or `N/A`; they never contain a CUID. The CUID fields below
+follow all existing list fields, including those selected by `--enumeration`.
+
+Field | Meaning
+---|---
+`cuid` | The CUID, or `N/A`; never contains a legacy UUID
+`source` | `LIBRARY` (every CUID in this release), `DRIVER`, or `UNKNOWN`, from the CUID API
+`temporary` | Whether the CUID is temporary: node-local, and changed by a new machine-id, a move to another slot or a compute-mode change, so not for an asset database. Boolean `true`/`false` in JSON, `True`/`False` in CSV, or the string `unknown`; unknown is not false. Every CUID in this release is temporary
+`cuid_metadata_status` | `available`, `partial`, `unsupported` (the library predates the call), `not_supported` (no CUID for this handle; the other CUID fields read `N/A`), `invalid_value`, or `amdsmi_error_<numeric status>`; preserves metadata failures even when an identifier remains available
+
+If the CUID info API fails, the CUID-only API is tried, so a metadata failure
+alone does not hide a readable CUID.
 
 ```{note}
 `amd-smi list -e` is useful for mapping physical-to-logical GPU IDs.
@@ -123,7 +158,7 @@ usage: amd-smi list [-h] [--json | --csv] [--file FILE] [--loglevel LEVEL]
                     [-g GPU [GPU ...] | -U CPU [CPU ...] | -O CORE [CORE ...]]
 
 Lists all detected devices on the system.
-Lists the BDF, UUID, KFD_ID, NODE_ID, and Partition ID for each GPU and/or CPUs.
+Lists the BDF, UUID, KFD_ID, NODE_ID, Partition ID and CUID for each GPU and/or CPUs.
 In virtualization environments, it can also list VFs associated to each
 GPU with some basic information for each VF.
 
@@ -133,11 +168,11 @@ List Arguments:
                                Includes CARD, RENDER, HSA_ID, HIP_ID, HIP_UUID, and OAM_ID.
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, or UUID from the possible choices:
-                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                              all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -163,11 +198,36 @@ Command Modifiers:
 Gets static information about the specified GPU. See the [sample
 output](#cli-ex-static) for `amd-smi static`.
 
+`amd-smi static --cuid` adds a per-GPU `cuid` block with `cuid`,
+`component_type`, `source`, `temporary` and `cuid_metadata_status`.
+`component_type` is `GPU`, `UNKNOWN` when the CUID metadata could not be
+read, or `N/A` when there is no CUID; the other fields have the semantics
+described under [`amd-smi list`](#cmd-list). It does not fall back to a
+legacy UUID.
+
+Every temporary CUID needs a machine-id. Without a valid `/etc/machine-id` (or
+`/var/lib/dbus/machine-id` when `/etc/machine-id` does not exist), every CUID
+field reads `N/A` with `cuid_metadata_status` `not_supported`, and
+`amd-smi node --cuid` lists no components. A container with its own machine-id
+gets its own CUIDs; bind-mount the host's `/etc/machine-id` read-only to get
+the host's.
+
+On a GPU in SPX the handle reports the whole GPU's CUID. In DPX and above,
+on a partition-capable GPU such as an MI300-series GPU, each GPU handle is a
+compute partition and reports that partition's own CUID, never the whole
+GPU's. A partition whose UnitID cannot be determined, for example because KFD
+is not loaded, reads `N/A` with `cuid_metadata_status` `not_supported`.
+
+For every component on the node, not only GPUs, use
+[`amd-smi node --cuid`](#cmd-node).
+
 ```shell-session
 ~$ amd-smi static --help
-usage: amd-smi static [-h] [-g GPU [GPU ...] | -U CPU [CPU ...]] [-a] [-b] [-V] [-d] [-v]
-                      [-c] [-B] [-R] [-r] [-p] [-l] [-P] [-x] [-u] [-s] [-i]
-                      [--json | --csv] [--file FILE] [--loglevel LEVEL]
+usage: amd-smi static [-h] [-a] [-b] [-I] [-d] [-v] [-c] [-B] [-R] [-r] [-C [CLOCK ...]]
+                      [-Y] [-p] [-m] [-A] [-l] [-P] [-x] [-o] [-u]
+                      [-S] [-s] [-i] [-g GPU [GPU ...]
+                      | -U CPU [CPU ...]] [--json | --csv] [--file FILE] [--overwrite]
+                      [--append] [--loglevel LEVEL]
 
 If no GPU is specified, returns static information for all GPUs on the system.
 If no static argument is provided, all static information will be displayed.
@@ -176,32 +236,47 @@ Static Arguments:
   -h, --help               show this help message and exit
   -a, --asic               All asic information
   -b, --bus                All bus information
-  -I, --ifwi               All video bios\IFWI information (if available)
-  -d, --driver             Displays driver version
+  -I, --ifwi               All video bios/IFWI information (if available)
+  -d, --driver             Displays driver version and package
   -v, --vram               All vram information
   -c, --cache              All cache information
   -B, --board              All board information
   -R, --process-isolation  The process isolation status
   -r, --ras                Displays RAS features information;
                                 Sudo may be required for some features
+  -Y, --cuid               Component Unified ID: the CUID, its component type, which layer answered,
+                           and whether it is temporary.
+                           Not part of the default `amd-smi static` output; ask for it.
   -C, --clock [CLOCK ...]  Show one or more valid clock frequency levels. Available options:
                                 SYS, DF, DCEF, SOC, MEM, VCLK0, VCLK1, DCLK0, DCLK1, ALL
-  -p, --partition          Partition information
+  -p, --partition          Partition information:
+                                No longer available in default output.
+                                Argument is required to display.
+                                Ex. `amd-smi static -p` or use
+                                `amd-smi partition -c -m`/`sudo amd-smi partition -a`
+  -m, --mem-carveout       Display VRAM carveout memory options and current setting.
+                                Only supported on some APUs.
+  -A, --ampp               Display AMPP (amdsmi power profile) recipe table: per-profile
+                                version/active/writable/configured state and per-field
+                                name/unit/value/min/max.
   -l, --limit              All limit metric values (i.e. power and thermal limits)
   -P, --soc-pstate         The available soc pstate policy
   -x, --xgmi-plpd          The available XGMI per-link power down policy
+  -o, --profile            Display current and available power profiles
   -u, --numa               All numa node information
+  -S, --power-stabilization
+                                Power Stabilization status (HAWK dummy-compute insertion and Ramp Management)
 
 CPU Arguments:
   -s, --smu                All SMU FW information
   -i, --interface-ver      Displays hsmp interface version
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, or UUID from the possible choices:
-                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                              all | Selects all devices
   -U, --cpu CPU [CPU ...]  Select a CPU ID from the possible choices:
                            ID: 0
@@ -211,11 +286,13 @@ Device Arguments:
                              all | Selects all devices
 
 Command Modifiers:
-  --json                       Displays output in JSON format (human readable by default).
-  --csv                        Displays output in CSV format (human readable by default).
-  --file FILE                  Saves output into a file on the provided path (stdout by default).
-  --loglevel LEVEL             Set the logging level from the possible choices:
-                                DEBUG, INFO, WARNING, ERROR, CRITICAL
+  --json                   Displays output in JSON format
+  --csv                    Displays output in CSV format
+  --file FILE              Saves output into a file on the provided path
+  --overwrite              Overwrite the file
+  --append                 Append to the file
+  --loglevel LEVEL         Set the logging level from the possible choices:
+                               DEBUG, INFO, WARNING, ERROR, CRITICAL
 ```
 
 (cmd-firmware)=
@@ -235,11 +312,11 @@ Firmware Arguments:
   -f, --ucode-list, --fw-list  All FW list information
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]      Select a GPU ID, BDF, or UUID from the possible choices:
-                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]      Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                  all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -279,11 +356,11 @@ Bad Pages Arguments:
   -u, --un-res             Displays unreservable pages
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, or UUID from the possible choices:
-                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                              all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -322,7 +399,7 @@ usage: amd-smi metric [-h] [-g GPU [GPU ...] | -U CPU [CPU ...] | -O CORE [CORE 
                       [--cpu-dimm-pow-consumption DIMM_ADDR]
                       [--cpu-dimm-thermal-sensor DIMM_ADDR] [--core-boost-limit]
                       [--core-curr-active-freq-core-limit] [--core-energy]
-                      [--json | --csv] [--file FILE] [--loglevel LEVEL]
+                      [--json | --csv] [--file FILE] [--loglevel LEVEL] [--show-unsupported]
 
 If no GPU is specified, returns metric information for all GPUs on the system.
 If no metric argument is provided, all metric information will be displayed.
@@ -402,11 +479,11 @@ CPU Core Arguments:
   --core-eff-floor-limit                    Get effective floor limit frequency for the selected core (MHz)
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]      Select a GPU ID, BDF, or UUID from the possible choices:
-                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]      Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                  all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -424,7 +501,68 @@ Command Modifiers:
   --file FILE                               Saves output into a file on the provided path (stdout by default).
   --loglevel LEVEL                          Set the logging level from the possible choices:
                                                 DEBUG, INFO, WARNING, ERROR, CRITICAL
+  --show-unsupported                        Print every field, including the ones the GPU's gpu_metrics
+                                                table version cannot carry and which are omitted by default;
+                                                affects human-readable output only, since --json and --csv
+                                                always print every field
 ```
+
+The `gpu_metrics` table the driver exposes has a version, and each version
+carries a different set of fields. Fields the detected version cannot carry are
+omitted from human-readable output. Pass `--show-unsupported` to print them as
+`N/A` instead, which restores the output of earlier releases.
+
+`--json` and `--csv` are never filtered. They are consumed by scripts, so they
+keep emitting every field, the `N/A` ones included, and their key and column
+sets are unchanged from earlier releases. `--show-unsupported` is accepted
+alongside them and has no effect.
+
+This is scoped to the metrics table version, not to what the ASIC supports. Only
+fields whose sole sources are the metrics blobs are eligible, such as the
+`hbm_stacks`, `mid`, `aid` and `xcd` temperature arrays and the `uclk_aid` and
+`socclks_mid` clock arrays. Anything the CLI can also read from hwmon or sysfs is
+always printed: the `edge`, `hotspot` and `mem` temperature sensors, the fan
+section, the voltages, and the `gfx_N`, `vclk_N`, `dclk_N`, `mem_N` and
+`socclk_N` clock slots. A field the version *does* carry but the ASIC or driver
+leaves unpopulated also still prints `N/A`.
+
+Filtering never removes a field that reports a value, and it suppresses nothing
+at all when the metrics version is unrecognized or its header cannot be read.
+
+A section named on the command line is never emptied by filtering. Plain
+`amd-smi metric` prints every section, so a section the version can populate
+nothing of is dropped entirely; on a metrics v1.3 GPU that removes the whole
+`throttle` section. Asking for that section by name instead, as in `amd-smi
+metric --throttle`, prints it in full rather than answering with silence. A named
+section that is only partly suppressed is still filtered, so `amd-smi metric
+--usage` on a v1.9 GPU still omits `jpeg_activity`.
+
+`--partition` scopes the data rather than naming a section, so it protects
+nothing and `amd-smi metric --partition` filters exactly like plain `amd-smi
+metric`.
+
+#### NIC metrics
+
+`amd-smi metric --nic` reports NICs instead of GPUs. A bare `--nic` selects every NIC, or pass an
+ID, BDF or UUID. Each NIC shows a `TYPE` field (`AINIC`, `UALoE` or the vendor name, `N/A` when
+the type is unknown) next to its health state and port split.
+
+| Argument | Output |
+|---|---|
+| `--port [idx]` | Standard per-port counters. A bare `--port` shows every port. |
+| `--port [idx] --extended` | The catalogued vendor counters as well. `--extended` requires `--port`. |
+| `--rdma [idx]` | RDMA hardware counters per RDMA port. The index counts the NIC's RDMA ports from 0, across its RDMA devices. `static --nic` lists them. |
+| `--sensors` | Every temperature, voltage and power sensor of the NIC with its limits and alarm flags. |
+
+```shell-session
+~$ sudo amd-smi metric --nic 0 --port 0 --extended
+~$ sudo amd-smi metric --nic 0 --rdma --json
+~$ sudo amd-smi metric --nic 0 --sensors
+```
+
+`--port`, `--rdma` and `--sensors` are rejected without `--nic`. With `--nic`, the GPU and CPU
+metric arguments and the watch arguments (`--watch`, `--watch_time`, `--iterations`) are rejected
+too, because the NIC path prints once and never reads them.
 
 (cmd-process)=
 ### amd-smi process
@@ -457,11 +595,11 @@ Watch Arguments:
   -i, --iterations ITERATIONS  The total number of ITERATIONS to repeat the command
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]      Select a GPU ID, BDF, or UUID from the possible choices:
-                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]      Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                  all | Selects all devices
   -U, --cpu CPU [CPU ...]      Select a CPU ID from the possible choices:
                                ID: 0
@@ -497,11 +635,11 @@ Event Arguments:
   -h, --help                  show this help message and exit
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, or UUID from the possible choices:
-                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                 all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -548,11 +686,11 @@ Topology arguments:
   -z, --bi-dir             Display P2P bi-directional link capability between nodes
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, or UUID from the possible choices:
-                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                 all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -611,7 +749,7 @@ Set options for specified devices.
 ~$ amd-smi set --help
 usage: amd-smi set [-h] (-g GPU [GPU ...] | -U CPU [CPU ...] | -O CORE [CORE ...]) [-f %]
                    [-l LEVEL] [-P SETPROFILE] [-d SCLKMAX] [-C PARTITION] [-M PARTITION]
-                   [-a MODE] [-o WATTS] [-p POLICY_ID] [-x POLICY_ID] [-R STATUS]
+                   [-a MODE] [-o WATTS] [-p POLICY_ID] [-x POLICY_ID] [-R STATUS] [-n WATTS]
                    [--cpu-pwr-limit PWR_LIMIT] [--cpu-xgmi-link-width MIN_WIDTH MAX_WIDTH]
                    [--cpu-lclk-dpm-level NBIOID MIN_DPM MAX_DPM] [--cpu-pwr-eff-mode MODE [UTIL PPT_LIMIT]]
                    [--cpu-gmi3-link-width MIN_LW MAX_LW] [--cpu-pcie-link-rate LINK_RATE]
@@ -623,6 +761,7 @@ usage: amd-smi set [-h] (-g GPU [GPU ...] | -U CPU [CPU ...] | -O CORE [CORE ...
                    [--cpu-floor-limit FLOOR_LIMIT] [--cpu-msr-floor-limit MSR_FLOOR_LIMIT]
                    [--core-floor-limit FLOOR_LIMIT] [--core-msr-floor-limit MSR_FLOOR_LIMIT]
                    [--cpu-dimm-sb-reg DIMM_ADDR LID REG_OFFSET REG_SPACE WRITE_DATA] [--cpu-sdps-limit SDPS_LIMIT]
+                   [-A PROFILE_NAME] [--ampp-configure PROFILE_NAME [KEY=VALUE ...]]
 
 If no GPU is specified, will select all GPUs on the system.
 A set argument must be provided; Multiple set arguments are accepted.
@@ -642,8 +781,10 @@ Set Arguments:
                                               Set one of the following the accelerator TYPE or profile INDEX:
                                                 N/A.
                                                 Use `sudo amd-smi partition --accelerator` to find acceptable values.
-  -M, --memory-partition PARTITION            Set one of the following the memory partition modes:
+  -M, --memory-partition PARTITION            Set one of the following memory partition modes:
                                                 NPS1, NPS2, NPS4, NPS8
+                                                The mode applies at the next driver reload.
+                                                Setting the current mode cancels a pending change.
   -a, --compute-partition-mem-alloc-mode MODE Set compute partition memory allocation mode (requires sudo):
                                                 CAPPING - each XCP is capped to an even share of partition memory
                                                 ALL     - each XCP may use the full partition memory
@@ -661,6 +802,39 @@ Set Arguments:
   -R, --process-isolation STATUS              Enable or disable the GPU process isolation on a per partition basis: 0 for disable and 1 for enable.
   --ptl-status STATUS                         Enable or disable the PTL on a GPU processor: 0 for disable and 1 for enable
   --ptl-format FRMT1,FRMT2                    Set the PTL format on a GPU processor. For example, --ptl-format I8,F32
+  -A, --ampp-activate PROFILE_NAME            Activate an AMPP (amdsmi power profile) by name.
+                                                Use `amd-smi static --ampp` to see available profiles.
+  --ampp-configure PROFILE_NAME KEY=VALUE [KEY=VALUE ...]
+                                               Configure an AMPP (amdsmi power profile) custom slot by staging one or
+                                                more KEY=VALUE fields, then committing them.
+                                                Use `amd-smi static --ampp` to see writable profiles.
+                                                KEY is matched case-insensitively; it may be the driver's raw field name or, for the few
+                                                fields relabeled by `amd-smi static --ampp`, the name shown in that command's human-readable
+                                                output (`--ampp --json` always shows the raw name).
+                                                Example: --ampp-configure profile_2 PPT0_Limit=300
+                                                Alternatively, pass @<path> to restore every writable profile found
+                                                in a JSON file (as produced by `amd-smi static --ampp --json`).
+                                                Example: --ampp-configure @profiles.json
+  --node-balancing-mode {POWER_BALANCING,FREQUENCY_BALANCING}
+                                                Set NPM balancing mode: POWER_BALANCING or FREQUENCY_BALANCING.
+                                                This is a system-wide setting, not per-GPU.
+  -n, --node-power-limit WATTS                Set the node-level (NPM) power limit in watts.
+                                                This is a node-wide setting, not per-GPU.
+                                                Max node power limit: 6000 W
+  -s, --power-stabilization-configure KEY=VALUE [KEY=VALUE ...] | @PATH
+                                                Configure Power Stabilization (HAWK dummy-compute insertion and Ramp Management).
+                                                Accepts one or more space/comma-separated KEY=VALUE pairs (enable, power_floor,
+                                                delay, insertion_priority, ramp_enable, ramp_max_ramp_up_rate,
+                                                ramp_max_ramp_down_rate, ramp_min_time_at_power_floor, ramp_stop_delay), or a
+                                                single @<path> argument pointing to a JSON file matching the
+                                                `static --power-stabilization --json` output.
+                                                enable/ramp_enable accept on/off/true/false/1/0; insertion_priority accepts a
+                                                name (OPPORTUNISTIC, GUARANTEED, DYNAMIC) or its integer value; the rest,
+                                                including ramp_max_ramp_up_rate/ramp_max_ramp_down_rate, are integers.
+                                                ramp_max_ramp_up_rate/ramp_max_ramp_down_rate are in tenths of
+                                                %PL/sec (1000 disables ramp management).
+                                                Example: enable=on power_floor=70 insertion_priority=GUARANTEED ramp_max_ramp_up_rate=5
+                                                Each key is applied in order; processing stops at the first failure.
 
 CPU Arguments:
   --cpu-pwr-limit PWR_LIMIT                                      Set power limit for the given socket. Input parameter is power limit value.
@@ -693,11 +867,11 @@ CPU Core Arguments:
   --core-boost-limit BOOST_LIMIT                                 Sets the boost limit for the given core. Input parameter is core BOOST_LIMIT value
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]                      Select a GPU ID, BDF, or UUID from the possible choices:
-                                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]                      Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                                  all | Selects all devices
   -U, --cpu CPU [CPU ...]                                        Select a CPU ID from the possible choices:
                                                                  ID: 0
@@ -723,6 +897,9 @@ Command Modifiers:
 Reset options for specified devices.
 
 ```{warning}
+
+* Repeated GPU options combine: `amd-smi reset --gpureset -g all -g 0`
+  resets every GPU, not just GPU 0. Remove `-g all` to target only GPU 0.
 
 * On systems with XGMI/Infinity Fabric (for example, AMD Instinct MI Series), resetting one
   GPU resets all GPUs in the same XGMI hive. Use `amd-smi xgmi` or `amd-smi topology` to find the XGMI link connected GPUs or check `/sys/class/drm/card*/device/xgmi_info/xgmi_hive_id` to identify GPUs having the same hive id, before issuing a reset.
@@ -752,7 +929,9 @@ Requires 'sudo' privileges.
 
 Reset Arguments:
   -h, --help               show this help message and exit
-  -G, --gpureset           Reset the specified GPU
+  -G, --gpureset           Reset the specified GPU. If it is in an XGMI hive with other GPUs,
+                           the whole hive is reset, so you are asked to confirm before any
+                           GPU is reset.
   -c, --clocks             Reset clocks and overdrive to default
   -f, --fans               Reset fans to automatic (driver) control
   -p, --profile            Reset power profile back to default
@@ -762,11 +941,11 @@ Reset Arguments:
   -l, --clean-local-data   Clean up local data in LDS/GPRs on a per partition basis
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, or UUID from the possible choices:
-                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                 all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -824,11 +1003,11 @@ Watch Arguments:
   -i, --iterations ITERATIONS  The total number of ITERATIONS to repeat the command
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]      Select a GPU ID, BDF, or UUID from the possible choices:
-                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]      Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                               ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                               ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                  all | Selects all devices
   -U, --cpu CPU [CPU ...]      Select a CPU ID from the possible choices:
                                ID: 0
@@ -867,11 +1046,11 @@ XGMI arguments:
   -l, --link-status        XGMI Link Status information
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, or UUID from the possible choices:
-                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                 all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -911,11 +1090,11 @@ Partition arguments:
   -a, --accelerator        display accelerator partition information
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, or UUID from the possible choices:
-                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                              all | Selects all devices
 
 Command Modifiers:
@@ -958,11 +1137,11 @@ AFID Arguments:
   --cper-file CPER_FILE               Full path of a retrieved CPER record file to generate the AFID
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, or UUID from the possible choices:
-                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]     Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                              ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                              ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                                 all | Selects all devices
   -U, --cpu CPU [CPU ...]     Select a CPU ID from the possible choices:
                               ID: 0
@@ -994,7 +1173,7 @@ not supported.
 
 ```shell-session
 ~$ amd-smi fabric --help
-usage: amd-smi fabric [-h] [-t] [-i] [-g GPU [GPU ...]] [--json | --csv]
+usage: amd-smi fabric [-h] [-t] [-T] [-g GPU [GPU ...]] [--json | --csv]
                       [--file FILE] [--loglevel LEVEL]
 
 If no GPU is specified, returns information for all GPUs on the system.
@@ -1002,15 +1181,15 @@ If no fabric argument is provided, all fabric information will be displayed.
 
 Fabric arguments:
   -h, --help               show this help message and exit
-  -t, --topology           Display fabric topology data (counters per category, instance, and item)
-  -i, --info               Display fabric device configuration (BDF, bandwidth, latency, vPoD/pPoD, accelerator state)
+  -t, --topology           Display fabric device configuration (BDF, bandwidth, latency, vPoD/pPoD, accelerator state)
+  -T, --telemetry          Display fabric telemetry data (counters per category, instance, and item)
 
 Device Arguments:
-  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, or UUID from the possible choices:
-                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+  -g, --gpu GPU [GPU ...]  Select a GPU ID, BDF, UUID or CUID from the possible choices:
+                           ID: 0 | BDF: 0000:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 1 | BDF: 0001:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 2 | BDF: 0002:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+                           ID: 3 | BDF: 0003:01:00.0 | UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX | CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
                              all | Selects all devices
 
 Command Modifiers:
@@ -1019,6 +1198,124 @@ Command Modifiers:
   --file FILE              Saves output into a file on the provided path (stdout by default).
   --loglevel LEVEL         Set the logging level from the possible choices:
                              DEBUG, INFO, WARNING, ERROR, CRITICAL
+```
+
+(cmd-node)=
+
+### amd-smi node
+
+Gets power and baseboard information for the node. Returns information for
+node 0 on the system. If no node argument is provided, all node
+information except CUIDs will be displayed.
+
+```shell-session
+~$ amd-smi node --help
+usage: amd-smi node [-h] [-p] [-b] [-G] [-T] [-Y] [--json | --csv] [--file FILE]
+                     [--loglevel LEVEL]
+
+Node arguments:
+  -h, --help                    show this help message and exit
+  -p, --power-management        Displays power management information
+  -b, --base-board-temps        Displays baseboard temperatures
+  -G, --gtt                     Displays GTT (shared GPU memory) size
+  -T, --tray                    Displays compute tray type and accelerator count
+  -Y, --cuid                    Lists the CUID of every component on the node: the platform, CPU
+                                packages, GPUs, NPUs and NICs. Every CUID is temporary.
+
+Command Modifiers:
+  --json                        Displays output in JSON format (human readable by default).
+  --csv                         Displays output in CSV format (human readable by default).
+  --file FILE                   Saves output into a file on the provided path (stdout by default).
+  --loglevel LEVEL              Set the logging level from the possible choices:
+                                   DEBUG, INFO, WARNING, ERROR, CRITICAL
+```
+
+Board and baseboard temperatures that use the newer sensor layout, and `GPUBOARD_VDDIO_HBM_B`/`D`
+on tables of the older layout, report as not supported when
+`RSMI_DISABLE_REVISIONED_BOARD_TEMPS=1` is set in the environment. The same applies to the board
+temperatures in `amd-smi metric` and `amd-smi monitor`. The newer layout renumbers sensor IDs, so
+falling back to the older map would mislabel readings; `VDDIO_HBM_B`/`D` are exposed only via the
+revisioned support.
+
+This example shows `amd-smi node --tray` output on a system with a UALoE
+session active:
+
+```shell-session
+~$ amd-smi node --tray
+NODE:
+    TRAY:
+        MAX_ACC_PER_TRAY: 8
+        TRAY_TYPE: HELIOS_P
+```
+
+On systems without UALoE hardware/session, `amdsmi_get_tray_info()` returns
+`AMDSMI_STATUS_NOT_SUPPORTED`, and both fields report `N/A` (also under the
+`tray`/`max_acc_per_tray`/`tray_type` keys in `--json`/`--csv`):
+
+```shell-session
+~$ amd-smi node --tray
+NODE:
+    TRAY:
+        MAX_ACC_PER_TRAY: N/A
+        TRAY_TYPE: N/A
+```
+
+`amd-smi node --power-management` includes `BALANCING_MODE`, the NPM
+balancing mode (`POWER_BALANCING`, the default, or `FREQUENCY_BALANCING`).
+This field reads `N/A` when the underlying value is missing or unreadable,
+not when NPM is disabled (see `STATUS` for enablement). Use
+`amd-smi set --node-balancing-mode {POWER_BALANCING,FREQUENCY_BALANCING}` to
+change it (AMD-SMI-only; not exposed via BMC Redfish/APML).
+
+It also includes `SUPPORTED_BALANCING_MODES`, the balancing modes supported by
+this node's platform/ASIC (e.g. `POWER_BALANCING, FREQUENCY_BALANCING`),
+independent of current NPM enablement. `amd-smi set --node-balancing-mode`
+returns `AMDSMI_STATUS_SETTING_UNAVAILABLE` with a message naming the
+requested mode if it is absent from this set, distinct from
+`AMDSMI_STATUS_NOT_SUPPORTED`'s "NPM is disabled on this node" message.
+
+`amd-smi node --cuid` lists every component that has a CUID, whether or not
+amd-smi manages it: the platform, each CPU package, each AMD GPU, each AMD
+NPU, and each network PCI function, with or without a network interface. Components are named by type and position (`CPU 0`, `GPU 1`);
+`GPU n` here counts CUID components, not amd-smi GPU indexes, so match on
+`bdf`. Each has `cuid`, `component_type`, `source`, `temporary`, `bdf` and
+`device_path`. Every CUID is temporary (`TEMPORARY: True`), and each GPU
+partition in DPX and above is listed beside its GPU. Each NIC function has its
+own CUID; its UnitID is its PCI function number. `--csv` gives one row per
+component.
+
+```shell-session
+~$ amd-smi node --cuid
+NODE:
+    CUID:
+        PLATFORM:
+            CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+            COMPONENT_TYPE: PLATFORM
+            SOURCE: LIBRARY
+            TEMPORARY: True
+            BDF: N/A
+            DEVICE_PATH: N/A
+        CPU 0:
+            CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+            COMPONENT_TYPE: CPU
+            SOURCE: LIBRARY
+            TEMPORARY: True
+            BDF: N/A
+            DEVICE_PATH: /sys/devices/system/cpu/cpu0
+        GPU 0:
+            CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+            COMPONENT_TYPE: GPU
+            SOURCE: LIBRARY
+            TEMPORARY: True
+            BDF: 0000:03:00.0
+            DEVICE_PATH: /sys/class/drm/renderD129
+        NIC 0:
+            CUID: XXXXXXXX-XXXX-8XXX-XXXX-XXXXXXXXXXXX
+            COMPONENT_TYPE: NIC
+            SOURCE: LIBRARY
+            TEMPORARY: True
+            BDF: 0000:69:00.0
+            DEVICE_PATH: /sys/class/net/eno1
 ```
 
 ## Interpreting the output
@@ -1037,9 +1334,10 @@ information, GPU status, and running processes.
 ```bash
 ~$ amd-smi
 +------------------------------------------------------------------------------+
-| AMD-SMI            27.0.0                                                    |
-| amdgpu Version:    6.19.4                                                    |
-| ROCm Version:      7.14.0                                                    |
+| AMD-SMI            27.3.0                                                    |
+| amdgpu Version:    6.19.14.31400000-2370381                                  |
+| amdgpu Package:    amdgpu-dkms                                               |
+| ROCm Version:      10.3.0                                                    |
 | Platform:          Linux Baremetal                                           |
 |-------------------------------------+----------------------------------------|
 | BDF                        GPU-Name | Mem-Uti   Temp   UEC       Power-Usage |
@@ -1067,8 +1365,9 @@ information, GPU status, and running processes.
 
 The default output includes the following sections:
 
-- **Version header**: AMD-SMI version, amdgpu driver version, ROCm version,
-  and platform information.
+- **Version header**: AMD-SMI version, amdgpu driver version with its package
+  build, the installed driver package that matches the driver, ROCm version, and
+  platform information. See [About the amdgpu version](#cli-amdgpu-version).
 - **GPU table** (first row per GPU): BDF address, GPU market name, OAM ID,
   memory utilization, hotspot temperature, uncorrectable ECC error count, and
   current/maximum power usage.
@@ -1076,7 +1375,9 @@ The default output includes the following sections:
   partition mode (compute/memory), GFX utilization, fan speed, and VRAM usage.
 - **Process table**: Lists all running GPU processes with GPU ID, PID, process
   name, GTT memory, VRAM memory, total memory usage, compute unit occupancy
-  percentage, and SDMA usage.
+  percentage, and SDMA usage, then a `GPU <n>: [<status>] Unable to get the
+  process list` row for each GPU whose processes cannot be read. It shows
+  `No running processes found` when there is neither.
 
 ```{note}
 Process Name may require elevated permissions. If running without `sudo`,
@@ -1141,6 +1442,56 @@ Memory) is automatically detected based on the first available sensor.
   which handles current and future versions, so releases from 7.13 onward are no
   longer affected by this mismatch.)
 
+**Empty Section**: In human-readable output, `N/A` on a section header rather than a
+field means the section has no entries. For example, `RDMA_DEVICES: N/A` under an
+AI-NIC means the NIC reported no RDMA device, which is what you see when `ionic` is
+bound but `ionic_rdma` is not loaded. A header also reads `N/A` when the section's
+query failed and the whole section was replaced by `N/A` rather than left empty, which
+is what `NIC`, `SMU`, and `IFWI` in `amd-smi static` and `FW_LIST` in `amd-smi firmware`
+do. JSON output represents an empty section as an empty object. CSV drops the section's
+columns when no device in the run reports it, and fills them with `N/A` when only some
+do.
+
+(cli-amdgpu-version)=
+### About the amdgpu version
+
+`amd-smi`, `amd-smi version`, and `amd-smi static --driver` report the amdgpu
+driver version as `<module version>-<build>`, for example
+`6.19.14.31400000-2370381`.
+
+| Part | Example | Source |
+|---|---|---|
+| Module version | `6.19.14.31400000` | `/sys/module/amdgpu/version`: the base kernel version of the amdgpu source (`6.19.14`), then the amdgpu release |
+| Build | `2370381` | The `amdgpu-dkms` package installed for the running kernel, or else its `amdgpu-kmod` RPM |
+
+The build is added only when the package has the same base kernel version as
+the loaded driver. The match is by version: amd-smi does not check that the
+driver was installed from that package. A driver with a module version and no
+such package shows its module version alone. A driver without a module version,
+such as the amdgpu driver included in the kernel, shows `N/A` in
+`amd-smi version` and `amd-smi static --driver`, and the `amd-smi` header shows
+the OS kernel version in its place. An `amdgpu-kmod` driver has a three-part
+module version, so its version reads like `6.16.13-2412345`.
+
+The build is read from the installed package. After a package upgrade it is the
+build of the loaded driver only once the driver has been reloaded, for example
+by a restart.
+
+The package the build was read from is reported next to the version:
+
+| Command | Human-readable | JSON keys |
+|---|---|---|
+| `amd-smi` | `amdgpu Package: amdgpu-dkms` | With `amd-smi default --json`: `driver_full_version`, `driver_package` in `version_info`, `amdgpu version` |
+| `amd-smi version` | `amdgpu package: amdgpu-dkms` | `amdgpu_version`, `amdgpu_package` |
+| `amd-smi static --driver` | `PACKAGE: amdgpu-dkms` | `version`, `package` in `driver` |
+
+Human-readable output leaves the package out when there is none. The JSON and
+CSV output of `amd-smi version` and `amd-smi static --driver` always carry the
+key and report `N/A`. A container usually cannot see the host's DKMS tree or
+RPM database, so there the version has no build and the package is `N/A`. The
+same is shown with a `libamd_smi.so` that predates
+`amdsmi_get_gpu_driver_info_v2()`, also when a matching package is installed.
+
 (cli-ex-static)=
 ### Example output from amd-smi static
 
@@ -1164,8 +1515,11 @@ GPU: 0
         DEVICE_ID: 0x74a0
         SUBSYSTEM_ID: 0x74a0
         REV_ID: 0x00
+        CHIP_REV_ID: 0x01
+        EXTERNAL_REV_ID: 0x47
         ASIC_SERIAL: 0xXXXXXXXXXXXXXXXX
         OAM_ID: 0
+        PHYSICAL_ACC_ID: 0
         NUM_COMPUTE_UNITS: 228
         TARGET_GRAPHICS_VERSION: gfx942
         FLAGS: 17
@@ -1200,8 +1554,9 @@ GPU: 0
         PTL_FORMAT: N/A
     DRIVER:
         NAME: amdgpu
-        VERSION: 6.19.4
+        VERSION: 6.19.14.31400000-2370381
         OS_KERNEL_VERSION: 5.15.0-generic
+        PACKAGE: amdgpu-dkms
     BOARD:
         MODEL_NUMBER: N/A
         PRODUCT_SERIAL: N/A
@@ -1271,47 +1626,61 @@ GPU: 0
         MAX_BANDWIDTH: 5325 GB/s
     CACHE_INFO:
         CACHE_0:
+            CACHE_ACRONYM: L1D
             CACHE_PROPERTIES: DATA_CACHE, SIMD_CACHE
             CACHE_SIZE: 32 KB
             CACHE_LEVEL: 1
             MAX_NUM_CU_SHARED: 1
             NUM_CACHE_INSTANCE: 228
+            TOTAL_CACHE_SIZE: 7296 KB
         CACHE_1:
+            CACHE_ACRONYM: L1I
             CACHE_PROPERTIES: INST_CACHE, SIMD_CACHE
             CACHE_SIZE: 64 KB
             CACHE_LEVEL: 1
             MAX_NUM_CU_SHARED: 2
             NUM_CACHE_INSTANCE: 108
+            TOTAL_CACHE_SIZE: 6912 KB
         CACHE_2:
+            CACHE_ACRONYM: L1I
             CACHE_PROPERTIES: INST_CACHE, SIMD_CACHE
             CACHE_SIZE: 64 KB
             CACHE_LEVEL: 1
             MAX_NUM_CU_SHARED: 1
             NUM_CACHE_INSTANCE: 12
+            TOTAL_CACHE_SIZE: 768 KB
         CACHE_3:
+            CACHE_ACRONYM: L1D
             CACHE_PROPERTIES: DATA_CACHE, SIMD_CACHE
             CACHE_SIZE: 16 KB
             CACHE_LEVEL: 1
             MAX_NUM_CU_SHARED: 2
             NUM_CACHE_INSTANCE: 108
+            TOTAL_CACHE_SIZE: 1728 KB
         CACHE_4:
+            CACHE_ACRONYM: L1D
             CACHE_PROPERTIES: DATA_CACHE, SIMD_CACHE
             CACHE_SIZE: 16 KB
             CACHE_LEVEL: 1
             MAX_NUM_CU_SHARED: 1
             NUM_CACHE_INSTANCE: 12
+            TOTAL_CACHE_SIZE: 192 KB
         CACHE_5:
+            CACHE_ACRONYM: L2
             CACHE_PROPERTIES: DATA_CACHE, SIMD_CACHE
             CACHE_SIZE: 4096 KB
             CACHE_LEVEL: 2
             MAX_NUM_CU_SHARED: 228
             NUM_CACHE_INSTANCE: 1
+            TOTAL_CACHE_SIZE: 4096 KB
         CACHE_6:
+            CACHE_ACRONYM: L3
             CACHE_PROPERTIES: DATA_CACHE, SIMD_CACHE
             CACHE_SIZE: 262144 KB
             CACHE_LEVEL: 3
             MAX_NUM_CU_SHARED: 228
             NUM_CACHE_INSTANCE: 1
+            TOTAL_CACHE_SIZE: 262144 KB
     MEM_CARVEOUT: N/A (UMA carveout is not supported on this ASIC/VBIOS)
     CLOCK:
         SYS:
@@ -1374,7 +1743,7 @@ GPU: 0
             GTT_MEM: 128.0 MB
             CPU_MEM: 0.0 B
             VRAM_MEM: 4.0 GB
-        MEM: 4.13 GB
+        MEM_USAGE: 4.13 GB
         USAGE:
             GFX: 52345678 ns
             ENC: 0 ns
@@ -1394,6 +1763,42 @@ amd-smi process --gpu 0
 amd-smi process --pid 12345
 amd-smi process --name python3
 ```
+
+In a container that does not share the host's PID namespace (for example, one
+started without `docker run --pid=host`), `amd-smi process` lists only the
+container's processes, by their PIDs in the container, and `--pid` takes such a
+PID. The driver reports `CU_OCCUPANCY`, `EVICTED_TIME` and `SDMA_USAGE` by host
+PID only, so they show `N/A` there. Other users' processes are listed only when
+`amd-smi` has the `CAP_SYS_PTRACE` capability, as in a privileged container.
+Share the host's PID namespace to see host processes and these values.
+
+If the processes of a GPU cannot be read, `amd-smi process` shows
+`[<status>] Unable to get the process list` for that GPU, where `<status>` names
+the library status, such as `AMDSMI_STATUS_RETRY`. It still lists the other
+GPUs' processes and exits with that status's code, or with 204 when GPUs fail
+with different statuses. Without `--sort-by-pid`, the command instead stops
+with an error and lists no processes when only one GPU is queried (with
+`--gpu`, or because it is the only one) or when the status is
+`AMDSMI_STATUS_NO_PERM`. With `--sort-by-pid`, a GPU whose list cannot be read
+is left out of the output, with no message on the terminal, and the command
+fails with the first such GPU's status only when no GPU's list can be read.
+Without `--sort-by-pid`, `amd-smi monitor --process` instead shows that text in
+the process row of each such GPU, keeps that GPU's other values and the other
+GPUs, and sets its exit code as `amd-smi process` does; with one GPU it carries
+on, where `amd-smi process` stops. With several GPUs and `--sort-by-pid`, it
+leaves such a GPU out as `amd-smi process` does, and where no GPU's list can be
+read, it shows that text as the table's only row and sets its exit code, where
+`amd-smi process` fails. Wherever it would show that text,
+`AMDSMI_STATUS_NO_PERM` stops it with an error.
+`amd-smi` with no subcommand shows `GPU <n>: [<status>] Unable to get the
+process list` as a row of its process table, after the other GPUs' processes,
+and still shows the GPU table, on `AMDSMI_STATUS_NO_PERM` too. It also prints
+`[<status>] Unable to get the process list for GPU <n>` to standard error and
+exits with that status's code, or with 204 when GPUs fail with different
+statuses, except for `AMDSMI_STATUS_NOT_SUPPORTED` (listing processes is not
+supported, as under WSL, without `/proc`, or where a seccomp profile refuses a
+call it needs), which only the table row shows. Its JSON and CSV output list no
+processes for such a GPU.
 
 Use the `--general` flag to display only pid, process name, and memory usage, or
 `--engine` flag to display engine usage:
@@ -1431,22 +1836,25 @@ GPU  XCP  POWER   GPU_T   MEM_T   GFX_CLK   GFX%   MEM%   ENC%   DEC%       GTT_
 The final memory column is chosen dynamically per device. On APUs (such as the
 MI300A above), the tool reports the larger of the VRAM and GTT pools, so the
 column header reads `GTT_USAGE`. On discrete GPUs it reports the dedicated VRAM
-pool, so the header reads `VRAM_USAGE`. The example below is from a discrete
-MI300X in `CPX`/`NPS4` mode; only the primary XCP of each partition reports
-per-engine sensors, while the other XCPs share the physical device and report
-`N/A` for those fields:
+pool, so the header reads `VRAM_USAGE`.
+
+On a GPU split into compute partitions, each partition is listed as a GPU of its
+own, with its index within the GPU under `XCP`. Only the first partition of each
+GPU reports power, temperatures and clocks; the other partitions report `N/A`
+for those fields. When the driver provides partition metrics, `GFX%` is each
+partition's own GFX activity; without them, the first partition shows the whole
+GPU's and the others `N/A`. The example below is from an MI300A in `TPX` mode,
+with three partitions per GPU:
 
 ```bash
-~$ amd-smi monitor
-GPU  XCP  POWER   GPU_T   MEM_T   GFX_CLK   GFX%   MEM%   ENC%   DEC%      VRAM_USAGE
-  0    0  183 W   49 °C   48 °C  1427 MHz    0 %    0 %    N/A    0 %    0.3/192.0 GB
-  1    1    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  2    2    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  3    3    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  4    0  182 W   50 °C   46 °C  1423 MHz    0 %    0 %    N/A    0 %    0.3/192.0 GB
-  5    1    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  6    2    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  7    3    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
+~$ amd-smi monitor -p -t -u
+GPU  XCP  POWER  PWR_CAP   GPU_T   MEM_T   GFX_CLK   GFX%
+  0    0  132 W    550 W   37 °C   32 °C   159 MHz    2 %
+  1    1    N/A      N/A     N/A     N/A       N/A    2 %
+  2    2    N/A      N/A     N/A     N/A       N/A    2 %
+  3    0   78 W    550 W   38 °C   33 °C   190 MHz    2 %
+  4    1    N/A      N/A     N/A     N/A       N/A    2 %
+  5    2    N/A      N/A     N/A     N/A       N/A    2 %
 ...
 ```
 
@@ -1586,17 +1994,36 @@ users inspect and tune the BIOS VRAM carveout and the TTM `pages_limit`
 (shared GTT) respectively. Both features talk directly to kernel UAPI
 interfaces (sysfs / modprobe.d) and do **not** require libdrm.
 
+`amd-smi node -p` / `amd-smi node --power-management` also reports a
+`CURRENT_NODE_POWER` line alongside the existing `LIMIT`/`STATUS`/`THRESHOLD`
+fields: the current (instantaneous) node power draw in watts, read once per
+node rather than once per GPU. Use `amd-smi set -n WATTS` /
+`amd-smi set --node-power-limit WATTS` to change the node-level power limit
+(also a node-wide, not per-GPU, setting):
+
+```shell-session
+~$ amd-smi node -p
+NODE:
+    POWER_MANAGEMENT:
+        LIMIT: 6000 W
+        STATUS: ENABLED
+        THRESHOLD: N/A W
+        CURRENT_NODE_POWER: 5800 W
+```
+
 ### Supported ASICs
 
 | Feature | Hardware | Status |
 |---|---|---|
-| `--mem-carveout` (UMA carveout) | Strix and later APUs (gfx1150, gfx1151, gfx1152) whose VBIOS exposes ATCS 0xA | Supported |
+| `--mem-carveout` (UMA carveout) | Strix and later APUs (gfx1150, gfx1151, gfx1152) whose VBIOS exposes ATCS 0xA | Supported (amdgpu sysfs node) |
+| `--mem-carveout` (UMA carveout) | UEFI-HII APU platforms (e.g. HP ZBook Ultra G1a, Z2 Mini G1a) that expose the carveout through fwupd | Supported (via the fwupd daemon) |
 | `--mem-carveout` (UMA carveout) | Radeon dGPUs, Instinct MI-series (MI100, MI200, MI300, MI300A) | Not supported — reported as `MEM_CARVEOUT: N/A (UMA carveout is not supported on this ASIC/VBIOS)` |
 | `--gtt` (TTM `pages_limit`) | Any amdgpu system, including Instinct MI300A (`amdttm` / `amd-ttm`) and Ryzen APUs (`ttm`) | Supported |
 
 ### Prerequisites
 
 - **UMA carveout:** Linux kernel >= 7.0 (upstream commit [`685b711`](https://github.com/torvalds/linux/commit/685b711); some distros backport it to earlier kernels), an APU VBIOS that advertises ATCS 0xA + IGP info table v2.3, root, and a reboot after changing the index.
+- **UMA carveout (UEFI-HII platforms, via fwupd):**AMD SMI library reads and writes the carveout through the fwupd daemon's D-Bus BIOS-settings interface. Reading needs fwupd >= 1.8.4; writing needs fwupd >= 2.1.1 (Ubuntu 26.04+). PolicyKit brokers authorization (no explicit `sudo`) for writes, and a reboot applies the new size.
 - **GTT (TTM `pages_limit`):** root (to write `/etc/modprobe.d/<module>.conf`), optionally `dracut` (the tool will rebuild the initramfs automatically when `dracut` is present), and a reboot to apply the new limit. amd-smi auto-detects the TTM kernel module name (`ttm`, `amdttm`, or `amd-ttm`) and writes the matching `.conf`.
 
 ### Troubleshooting: `MEM_CARVEOUT: N/A`
@@ -1609,5 +2036,213 @@ prints
 MEM_CARVEOUT: N/A (UMA carveout is not supported on this ASIC/VBIOS)
 ```
 
-This is expected. Use `amd-smi node --gtt` / `amd-smi set --gtt` to tune
-shared GPU memory on those platforms instead.
+On UEFI-HII APU platforms the same knob may still be reachable through fwupd; see
+the fwupd prerequisite above.
+
+This is expected on platforms with no carveout interface. Use `amd-smi node --gtt` /
+`amd-smi set --gtt` to tune shared GPU memory on those platforms instead.
+
+## AMPP: power profile activation and configuration
+
+`amd-smi static --ampp` / `amd-smi set --ampp-activate PROFILE_NAME` /
+`amd-smi set --ampp-configure PROFILE_NAME KEY=VALUE ...` let users inspect,
+activate, and (for writable custom slots) configure AMPP (amdsmi power
+profile) recipes -- predefined power/performance settings exposed by the
+driver under the kernel UAPI sysfs tree
+`/sys/class/drm/<device>/device/app_modes/` (not libdrm). Profiles, fields,
+and units are all dynamically enumerated at runtime; amd-smi does not assume
+a fixed profile count or field set. This is unrelated to the legacy
+`amd-smi set --profile` (power profile preset-mask) command.
+
+`amd-smi static --ampp` displays the tree-wide `app_modes/profile_abi`
+version once, followed by a `PROFILE`/`ACTIVE`/`WRITABLE`/`CONFIGURED` block
+per profile. Configured profiles also list a `FIELDS` block with each
+field's name, unit, current value, and (when published by the driver)
+guidance-only min/max bounds. A small, known set of fields instead replaces
+the unit and min/max bounds with a decoded value legend when the current
+value has a known label (e.g. `BOOST_MODE: 1 (0=No Boost, 1=Boost)`); any
+other value keeps the normal rendering. Some of those fields are also shown
+under a relabeled name (e.g. `NODE_POWER_MANAGEMENT_BALANCING_MODE`, labeled
+from the driver's `node_power_balancing_mode`). A separate field is relabeled
+only, without decoding its value (`NODE_POWER_MANAGEMENT_LIMIT`, keeping its
+normal unit/bounds rendering). This decoding/relabeling is human-readable
+output only; `--ampp --json` always shows each field's raw driver name,
+value, unit, and bounds, undecoded.
+
+```shell-session
+~$ amd-smi static --gpu 0 --ampp
+GPU: 0
+    AMPP:
+        VERSION: 1.0
+        PROFILE: profile_0
+            ACTIVE: true
+            WRITABLE: false
+            CONFIGURED: true
+            FIELDS:
+                PPT0_LIMIT: 500 W (min=100, max=700)
+                MAXGFXCLKFREQ: 2100 MHz (min=500, max=2200)
+                BOOST_MODE: 1 (0=No Boost, 1=Boost)
+                NODE_POWER_MANAGEMENT_LIMIT: 16000 W (min=8000, max=16000)
+        PROFILE: profile_6
+            ACTIVE: false
+            WRITABLE: true
+            CONFIGURED: false
+```
+
+```shell-session
+~$ sudo amd-smi set --ampp-activate profile_2
+```
+
+```shell-session
+~$ sudo amd-smi set --ampp-configure profile_5 PPT0_Limit=300
+```
+
+Field names are opaque strings taken verbatim from the driver, matched
+case-insensitively -- `KEY` above may use any casing, including the
+upper-cased form the human-readable `FIELDS` block displays (e.g.
+`PPT0_LIMIT`), even though the driver's own name for that field is
+typically lowercase (`ppt0_limit`) on disk. A small set of fields are
+relabeled in the `FIELDS` block for readability (e.g. the driver's
+`node_power_limit` is displayed as `NODE_POWER_MANAGEMENT_LIMIT`); for
+these, `KEY` may be either the driver's original name or that displayed
+name; `static --ampp --json` always shows the raw name.
+
+`--ampp-configure` also accepts `@<path>` in place of `PROFILE_NAME
+KEY=VALUE ...`, restoring every writable profile with staged fields found in
+a JSON file for the current GPU in one call. The file must be shaped like
+`amd-smi static --ampp --json`'s output: a top-level `"gpu_data"` list of
+per-GPU objects, each identified by an integer `"gpu"` index and containing
+an `"ampp"."profiles"` list. The path must be a regular file (not a symlink,
+so not `/dev/stdin`) no larger than 1 MiB. Each field's `"name"` is normally
+the driver's raw name (as `static --ampp --json` emits it), but a renamed
+field's displayed name is also accepted, in case the file was hand-edited
+from the human-readable view; `"value"` stays raw/undecoded either way.
+
+```shell-session
+~$ sudo amd-smi static --ampp --json --file profiles.json
+~$ sudo amd-smi set --gpu 0 --ampp-configure @profiles.json
+```
+
+Profiles are restored one at a time and independently: a failure on one
+profile (for example, a malformed `fields` entry, or the driver rejecting a
+value) is reported per-profile and does not stop the remaining profiles in
+the file from being applied, nor roll back ones already applied. The one
+exception is a permission error (not run with `sudo`), which aborts the
+whole `--ampp-configure @<path>` call immediately instead of continuing to
+the remaining profiles.
+
+### Prerequisites
+
+- Requires a driver build that publishes `app_modes/` under
+  `/sys/class/drm/<device>/device/`; on ASICs/VBIOS combinations that do not
+  publish it, `amd-smi static --ampp` reports
+  `N/A (AMPP is not supported on this ASIC/VBIOS)`.
+- `amd-smi set --ampp-activate` / `--ampp-configure` require root/`CAP_SYS_ADMIN`.
+- `--ampp-configure` may only target a slot listed in
+  `app_modes/config/writable_profile_mask`; use `amd-smi static --ampp` first to
+  find writable profiles and their field names.
+
+## Power Stabilization: HAWK insertion and Ramp Management
+
+`amd-smi static --power-stabilization` / `amd-smi set
+--power-stabilization-configure KEY=VALUE ...` let users inspect and
+configure Power Stabilization -- HAWK dummy-compute insertion plus Ramp
+Management -- settings exposed by the driver under the kernel UAPI sysfs
+tree `/sys/class/drm/<device>/device/power_stabilization/` (not libdrm).
+
+```shell-session
+~$ amd-smi static --gpu 0 --power-stabilization
+GPU: 0
+    POWER_STABILIZATION:
+        HOST_CONTROL_ENABLED: False
+        ENABLED: True
+        POWER_FLOOR: 20 %
+        DELAY: 50 ms
+        INSERTION_PRIORITY: GUARANTEED
+        RAMP_ENABLED: True
+        RAMP_MAX_RAMP_UP_RATE: 10 tenths of %PL/sec
+        RAMP_MAX_RAMP_DOWN_RATE: 15 tenths of %PL/sec
+        RAMP_MIN_TIME_AT_POWER_FLOOR: 5 sec
+        RAMP_STOP_DELAY: 2 sec
+```
+
+```shell-session
+~$ sudo amd-smi set --gpu 0 --power-stabilization-configure enable=1,power_floor=25
+```
+
+`--power-stabilization-configure` also accepts `@<path>` in place of `KEY=VALUE
+...`, restoring every settable field from an `amd-smi static
+--power-stabilization --json`-shaped file's entry for the current GPU in one
+call. As with `--ampp-configure @<path>`, the file must be a regular file (not
+a symlink, so not `/dev/stdin`) no larger than 1 MiB:
+
+```shell-session
+~$ sudo amd-smi static --gpu 0 --power-stabilization --json --file ps.json
+~$ sudo amd-smi set --gpu 0 --power-stabilization-configure @ps.json
+```
+
+KEY | Accepted values
+---|---
+`enable` | `0`/`1`, `on`/`off`, `true`/`false`
+`power_floor` | Integer, % of power limit (0-100)
+`delay` | Integer, milliseconds
+`insertion_priority` | `OPPORTUNISTIC`, `GUARANTEED`, `DYNAMIC` (by name), or the integer value
+`ramp_enable` | `0`/`1`, `on`/`off`, `true`/`false`
+`ramp_max_ramp_up_rate` | Integer, tenths of %PL/sec (1000 disables ramp-up management)
+`ramp_max_ramp_down_rate` | Integer, tenths of %PL/sec (1000 disables ramp-down management)
+`ramp_min_time_at_power_floor` | Integer, seconds
+`ramp_stop_delay` | Integer, seconds
+
+`host_control` is read-only and has no settable KEY; it is not one of the
+nine keys above.
+
+Parameters are applied one at a time, in the order given, and the driver
+performs no rollback: a failure on any `KEY=VALUE` pair stops the whole
+`--power-stabilization-configure` call immediately, leaving parameters
+applied before the failure in place and parameters after it untouched.
+
+`host_control` is handled asymmetrically between the two forms: the inline
+`KEY=VALUE` form rejects a `host_control=...` token outright (it is
+read-only), while the `@<path>` replay form -- built to round-trip a `static
+--json` dump, which always includes `host_control_enabled` -- silently skips
+that one field instead of failing the whole file.
+
+The `@<path>` form also emits an extra summary line the inline form does not,
+for example `Applied 9/9 parameters from 'ps.json'`, so an automated caller
+can tell a partial restore from a complete one without counting the
+per-field lines itself.
+
+### NPM coordination
+
+When NPM (Node-level Power Management) coordination is active on a node,
+every Power Stabilization / Ramp Management parameter becomes node-wide
+rather than per-GPU. `amd-smi set --power-stabilization-configure` still
+takes a plain `--gpu N` -- writing against a non-primary GPU is not
+rejected, since the caller may want the value to take effect once NPM is no
+longer active for that GPU. Instead, the CLI prints a note alongside the
+normal per-field result: an informational note when `--gpu` already targets
+the node's primary GPU (OAM ID 0), or a warning naming the equivalent
+primary-GPU command otherwise.
+
+```shell-session
+~$ sudo amd-smi set --gpu 0 --power-stabilization-configure power_floor=25
+GPU: 0
+POWER_STABILIZATION_CONFIGURE: [INFO] NPM is enabled; this setting applies node-wide, not just to this GPU.
+POWER_STABILIZATION_CONFIGURE: power_floor=25: success
+```
+
+```shell-session
+~$ sudo amd-smi set --gpu 5 --power-stabilization-configure power_floor=25
+GPU: 5
+POWER_STABILIZATION_CONFIGURE: [WARNING] power_stabilization is node-wide while NPM is enabled; this write only reflects this GPU's own node state. To configure the node, use its primary GPU instead: 'amd-smi set --gpu 0 --power-stabilization-configure power_floor=25'
+POWER_STABILIZATION_CONFIGURE: power_floor=25: success
+```
+
+The primary GPU is resolved once at CLI startup from whichever device first
+yields a node handle, the same assumption `--node-power-limit`/
+`--node-balancing-mode` make.
+
+### Prerequisites
+
+- Bare-metal Linux only; not available on multi-VF devices.
+- `amd-smi set --power-stabilization-configure` requires root/`CAP_SYS_ADMIN`.

@@ -1,16 +1,15 @@
 # Use a base image
-FROM ubuntu:22.04
+FROM ubuntu:24.04
 
 # Update package list and install prerequisites
 RUN apt-get update && apt-get install -y \
-    curl software-properties-common cmake locales git \
-    && add-apt-repository ppa:deadsnakes/ppa \
-    && apt-get update
+    curl cmake locales git
 
 # Generate the desired locale
 RUN locale-gen en_US.UTF-8
 
-# Install Python 3.12 and pip (use non-interactive to avoid timezone prompt)
+# Install Python 3.12, the Ubuntu 24.04 default, and pip (use non-interactive to
+# avoid timezone prompt)
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y python3.12 python3.12-venv python3.12-dev python3-pip libsqlite3-dev
 
 # Install ROCm from the multi-arch nightly index. GFX_ARCH selects which GPU
@@ -18,13 +17,13 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y python3.12 python3.12-venv
 # use "all" for every arch). Available extras:
 #   https://github.com/ROCm/TheRock/blob/main/RELEASES.md#supported-python-device--install-extras
 # Pin a dated nightly via ROCM_VERSION for reproducibility; bump it manually to
-# update. Browse available versions at https://rocm.nightlies.amd.com/whl-multi-arch/rocm/
+# update. Browse available versions at https://nightly.repo.amd.com/rocm/core/whl-next/rocm/
 ARG ROCM_VERSION=<rocm_version>
 ARG GFX_ARCH=<gfx_arch>
 RUN rm -rf /rocm-venv && python3.12 -m venv /rocm-venv && \
     /rocm-venv/bin/pip install --upgrade pip && \
     /rocm-venv/bin/pip install \
-        --index-url https://rocm.nightlies.amd.com/whl-multi-arch/ \
+        --index-url https://nightly.repo.amd.com/rocm/core/whl-next/ \
         "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}"
 
 # Expand the devel tree and link the per-GPU device kernels (.kpack) into it.

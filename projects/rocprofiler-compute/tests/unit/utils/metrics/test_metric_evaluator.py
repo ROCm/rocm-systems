@@ -13,7 +13,7 @@ from utils.metrics.expression import (
     build_eval_string,
     update_denominator_string,
 )
-from utils.metrics.metric_evaluator import MetricEvaluator
+from utils.metrics.metric_evaluator import MetricEvaluator, counter_table_index
 from utils.utils_analysis import add_unit_counter
 from utils.utils_counter_defs import SUPPORTED_DENOM, UNIT_COUNTER
 
@@ -33,6 +33,36 @@ class TestMetricEvaluator:
             result = evaluator.eval_expression(expr)
         assert result == "N/A"
         assert mock_warning.called
+
+    def test_eval_expression_reports_na_at_debug_level(self):
+        """A result of NaN is reported as debug, not as a warning."""
+        metric_evaluator = MetricEvaluator({}, {}, {})
+        with patch("builtins.eval") as mock_eval, patch("builtins.compile"), patch(
+            "utils.metrics.metric_evaluator.console_warning"
+        ) as mock_warning, patch(
+            "utils.metrics.metric_evaluator.console_debug"
+        ) as mock_debug:
+            mock_eval.return_value = np.nan
+            assert metric_evaluator.eval_expression("Mock Metric") == "N/A"
+
+        mock_warning.assert_not_called()
+        debug_msgs = [call.args[0] for call in mock_debug.call_args_list]
+        assert any("evaluated to N/A" in msg for msg in debug_msgs), (
+            f"Expected an N/A message at debug level, got {debug_msgs}"
+        )
+
+    def test_eval_expression_failure_message_names_the_exception_type(self):
+        """A failed expression is reported with the exception type."""
+        metric_evaluator = MetricEvaluator({}, {}, {})
+        with patch("builtins.eval") as mock_eval, patch("builtins.compile"), patch(
+            "utils.metrics.metric_evaluator.console_warning"
+        ) as mock_warning:
+            mock_eval.side_effect = KeyError("TCC_TAG_STALL_sum")
+            assert metric_evaluator.eval_expression("Mock Metric") == "N/A"
+
+        warning_msgs = [call.args[0] for call in mock_warning.call_args_list]
+        assert len(warning_msgs) == 1, f"Expected one warning, got {warning_msgs}"
+        assert "KeyError: 'TCC_TAG_STALL_sum'" in warning_msgs[0]
 
     def test_eval_expression_returns_na_when_eval_returns_none(self):
         """eval_expression returns 'N/A' when the evaluated expression yields None."""
@@ -348,3 +378,26 @@ class TestMetricEvaluator:
         maximum = evaluate(max_eq)
         assert minimum < maximum  # varied data keeps the bound non-trivial
         assert minimum <= avg <= maximum
+
+
+@pytest.mark.parametrize(
+    ("eval_string", "expected"),
+    [
+        ("raw_pmc_df['SQ_BUSY_CYCLES'] / raw_pmc_df['SQ_WAVES']", 1),
+        ("raw_pmc_df['SQ_BUSY_CYCLES'] / ammolite__GRBM_GUI_ACTIVE_PER_XCD", 2),
+        ("raw_pmc_df['TA_BUSY']", 3),
+        (None, 3),
+    ],
+    ids=["direct_counters", "built_in_counters", "no_pass", "not_an_expression"],
+)
+def test_counter_table_index(eval_string, expected):
+    """The first pass table with every column wins; the merged table is last."""
+    tables = [
+        pd.DataFrame(columns=["SQ_WAVES"]),
+        pd.DataFrame(columns=["SQ_WAVES", "SQ_BUSY_CYCLES"]),
+        pd.DataFrame(columns=["SQ_BUSY_CYCLES", "GRBM_GUI_ACTIVE"]),
+        pd.DataFrame(columns=["SQ_WAVES", "SQ_BUSY_CYCLES", "GRBM_GUI_ACTIVE"]),
+    ]
+    build_in_vars = {"GRBM_GUI_ACTIVE_PER_XCD": "GRBM_GUI_ACTIVE / $num_xcd"}
+
+    assert counter_table_index(eval_string, tables, build_in_vars) == expected

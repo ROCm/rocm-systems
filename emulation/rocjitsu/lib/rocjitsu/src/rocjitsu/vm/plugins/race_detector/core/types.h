@@ -6,7 +6,9 @@
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/dim3d.h"
 #include <algorithm>
+#include <compare>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu::plugins::race_detector {
@@ -22,17 +24,10 @@ struct WaveId {
   bool operator<(WaveId o) const { return value < o.value; }
 };
 
-/// Number of lanes per wave (32 for RDNA, 64 for CDNA).
-/// Implicitly convertible to int for use in arithmetic and loop bounds.
-struct WaveSize {
-  int value;
-  operator int() const { return value; }
-};
-
 /// Identifies a memory event within a workgroup. Each memory instruction
 /// (LDS read/write, global load/store) creates an event via
 /// RaceDetector::allocateEventId(). The event ID is used to track the event
-/// through its lifecycle: registration, s_waitcnt completion, and barrier
+/// through its lifecycle: registration, wave-local completion, and barrier
 /// retirement. Strongly typed to prevent accidental mixing with wave IDs,
 /// register indices, or byte addresses.
 struct EventId {
@@ -46,8 +41,46 @@ struct EventId {
   bool operator<(EventId o) const { return value < o.value; }
 };
 
+/// Identifies one round of one barrier within a workgroup: the signals counted
+/// between two completions. Waves release into a round when they signal it and
+/// acquire it when they pass the wait it released.
+struct BarrierRoundId {
+  uint8_t barrier = 0;     ///< The simulator's completion bit for the barrier.
+  uint32_t namedId = 0;    ///< Named barrier ID, or 0.
+  uint64_t generation = 0; ///< Distinguishes successive rounds of one barrier.
+
+  auto operator<=>(const BarrierRoundId &) const = default;
+};
+
+/// An LDS barrier cell is one 64-bit LDS word (CDNA5 ISA 11.2.2, Table 70).
+inline constexpr int kBarrierCellBytes = 8;
+
+/// How a wave arrived at an LDS barrier cell (CDNA5 ISA 11.2.2), which
+/// determines the pending operations the arrival is ordered after. Mirrors
+/// amdgpu::LdsBarrierArrivalObservation::Source.
+enum class BarrierCellArrival {
+  /// ds_atomic_barrier_arrive_rtn_b64: in order with the wave's DS operations
+  /// and the LDS lanes of its FLAT operations (CDNA5 ISA 5.7.1.3, 5.7.1.4). It
+  /// returns the cell as it was before the arrival (CDNA5 ISA 11.2.2, "returns
+  /// pre-op barrier value"), so it also reads it.
+  Ds,
+  /// ds_atomic_async_barrier_arrive_b64: in order with the wave's async loads
+  /// to LDS (CDNA5 ISA 10.8).
+  Async,
+  /// The arrival a tensor DMA descriptor requests, sent when the transfer
+  /// completes (CDNA5 ISA 10.11.3).
+  Tensor,
+};
+
+/// A contiguous run of LDS bytes, for events described by byte ranges rather
+/// than per-lane addresses.
+struct LdsByteRange {
+  uint32_t address = 0; ///< Absolute CU LDS byte address.
+  uint32_t bytes = 0;
+};
+
 inline void removeFromUnorderedList(std::vector<EventId> &list, EventId eventId) {
-  auto it = std::find(list.begin(), list.end(), eventId);
+  auto it = std::ranges::find(list, eventId);
   if (it != list.end()) {
     std::swap(*it, list.back());
     list.pop_back();
@@ -57,50 +90,55 @@ inline void removeFromUnorderedList(std::vector<EventId> &list, EventId eventId)
 /// Status of a memory event in the race detection lifecycle.
 enum class EventStatus {
   ACTIVE,        // Pending; in flight.
-  WAVE_COMPLETE, // Owning-wave wait passed; retained until retirement if needed.
+  WAVE_COMPLETE, // Owning-wave wait passed; LDS evidence is retained for peer waves.
   RETIRED        // Fully retired; no longer referenced.
+};
+
+/// Kind of LDS hazard, named by the earlier access and then the current one.
+enum class LdsHazard : uint8_t {
+  ReadAfterWrite,  ///< The current access reads bytes of an unordered write.
+  WriteAfterRead,  ///< The current access writes bytes of an unordered read.
+  WriteAfterWrite, ///< The current access writes bytes of an unordered write.
 };
 
 /// Describes a detected race condition. Used by the race detection layer
 /// to report violations without depending on any exception type.
 struct RaceViolation {
-  enum class Space { VGPR, SGPR, LDS };
-  Space space;
-  int index;    ///< Register index (VGPR/SGPR) or byte address (LDS).
+  int index;    ///< Conflicting LDS byte address.
   int wave;     ///< Wave that triggered the violation.
-  int lane;     ///< Lane within the wave, or -1 for scalar.
+  int lane;     ///< Lane within the wave, or -1 for no lane (scalar or tensor DMA).
   bool isWrite; ///< True if the violating access was a write.
+  LdsHazard hazard;
   Dim3d workgroupId;
   EventId conflictingEvent; ///< Exact pending memory event that caused the violation.
 
-  RaceViolation(Space space, int index, int wave, int lane, bool isWrite, Dim3d workgroupId,
+  bool conflictsWithSrc2Read = false; ///< The conflicting bytes are the LDS source operand.
+  /// The conflicting bytes are the barrier cell a tensor transfer arrives at.
+  bool conflictsWithBarrierArrive = false;
+
+  RaceViolation(int index, int wave, int lane, bool isWrite, LdsHazard hazard, Dim3d workgroupId,
                 EventId conflictingEvent)
-      : space(space), index(index), wave(wave), lane(lane), isWrite(isWrite),
+      : index(index), wave(wave), lane(lane), isWrite(isWrite), hazard(hazard),
         workgroupId(workgroupId), conflictingEvent(conflictingEvent) {}
 };
 
-/// Pending memory event data dispatched to WaveRaceState by the plugin adapter.
-struct PendingMemoryEvent {
-  uint64_t pc;
-  MemoryEventType type;
-  std::vector<uint32_t> registers;
-  uint64_t execMask;
-  int waveSize;
-  uint8_t byteMask = 0xF;
-  // LDS events:
-  std::vector<uint32_t> laneBaseAddresses;
-  int bytesPerLane = 0;
-  // Dual-offset LDS events:
-  bool isDualOffset = false;
-  int32_t offset0 = 0;
-  int32_t offset1 = 0;
+struct WaitCounterUpdate {
+  amdgpu::WaitCounterType type;
+  int threshold;
 };
 
-/// Pending wait count data written by the s_waitcnt executor. Dispatched to
-/// WaveRaceState by Workgroup::run after tryExecute returns.
+/// Counter thresholds changed by one wait instruction. A wait can update one
+/// or more counters; counters absent from this list retain their prior state.
 struct PendingWaitCount {
-  int vmcnt = -1;
-  int lgkmcnt = -1;
+  void add(amdgpu::WaitCounterType type, int threshold) {
+    if (threshold >= 0) {
+      updates.push_back({type, threshold});
+    }
+  }
+
+  [[nodiscard]] bool empty() const { return updates.empty(); }
+
+  std::vector<WaitCounterUpdate> updates;
 };
 
 } // namespace rocjitsu::plugins::race_detector

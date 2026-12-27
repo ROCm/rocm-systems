@@ -114,7 +114,13 @@ amd_intercept_marker_handler_callback(const struct amd_aql_intercept_marker_s* p
     dispatch_pkt.dispatch_id    = packet->user_data[2];
 
     auto* parser = pcs_session->parser.get();
-    if(parser->shouldFlipRocrBuffer(dispatch_pkt))
+    // No samples can reference a reused slot before the first start attempt.
+    // Always track dispatches so sampling can start mid-kernel.
+    // Known benign race: a start() overlapping this check can skip the flush for one
+    // wrapped slot whose previous kernel is still in flight (~queue_size dispatches old);
+    // worst case is one mis-attributed sample.
+    if(pcs_session->sampling_ever_started.load(std::memory_order_acquire) &&
+       parser->shouldFlipRocrBuffer(dispatch_pkt))
     {
         rocprofiler::hsa::get_table().pc_sampling_ext_->hsa_ven_amd_pcs_flush_fn(
             pcs_session->hsa_pc_sampling);
@@ -123,20 +129,26 @@ amd_intercept_marker_handler_callback(const struct amd_aql_intercept_marker_s* p
     parser->newDispatch(dispatch_pkt);
 }
 
+}  // namespace
+
 /**
- * Callback called by HSA interceptor when the kernel has completed.
+ * Called when the kernel has completed, from ROCr's async signal handler thread -- not from
+ * the queue write interceptor. hsa::AsyncSignalHandler (see hsa/queue.cpp), registered with
+ * hsa_amd_signal_async_handler, invokes pc_sampling::kernel_dispatch_phase_exit_hook (see
+ * pc_sampling/queue_hooks.cpp), which forwards here. Declared in hsa_adapter.hpp so it lives
+ * outside the anonymous namespace.
  */
 void
 kernel_completion_cb(const rocprofiler_agent_t* rocp_agent,
-                     rocprofiler::hsa::rocprofiler_packet& /*kernel_pkt*/,
+                     const rocprofiler::hsa::rocprofiler_packet& /*kernel_pkt*/,
                      const rocprofiler::hsa::queue_info_session_t& session)
 {
     // No internal correlation IDs, meaning there is no need to call CID manager.
     if(!session.correlation_id) return;
 
-    // Check if the PC sampling service is configured on this agent.
-    if(!is_pc_sample_service_configured(rocp_agent->id)) return;
-
+    // The exit hook forwards only dispatches that acquired a PC-sampling reference. The global
+    // map retains agent sessions through detach. Any future teardown must drain those dispatches
+    // and retire their references before removing the session.
     auto* agent_session = get_agent_session(rocp_agent->id);
     ROCP_FATAL_IF(agent_session == nullptr)
         << "No PC sampling sessions configured for the agent where kernel completion "
@@ -145,6 +157,8 @@ kernel_completion_cb(const rocprofiler_agent_t* rocp_agent,
     agent_session->cid_manager->cid_async_activity_completed(session.correlation_id);
 }
 
+namespace
+{
 void
 data_ready_callback(void*                                client_callback_data,
                     size_t                               data_size,
@@ -259,6 +273,9 @@ pc_sampling_service_start(context::pc_sampling_service* service)
         // Please check `pc_sampling_service_finish_configuration` for more information.
         if(!agent_session->hsa_agent.has_value()) continue;
 
+        // Enable collision checks before ROCr can produce the first sample. Intentionally set
+        // even if the start below fails: a concurrent caller may have started sampling.
+        agent_session->sampling_ever_started.store(true, std::memory_order_release);
         if(pc_sampling_table_->hsa_ven_amd_pcs_start_fn(agent_session->hsa_pc_sampling) !=
            HSA_STATUS_SUCCESS)
         {
@@ -345,34 +362,11 @@ pc_sampling_service_finish_configuration(context::pc_sampling_service* service)
         }
     }
 
-    using external_corr_id_map_t = ::rocprofiler::hsa::queue_info_session_t::external_corr_id_map_t;
-
-    // Register callbacks for the HSA's queue interceptor.
-    // TODO: should we store callback ID in the service?
-    rocprofiler::hsa::get_queue_controller()->add_callback(
-        std::nullopt,
-        ::rocprofiler::hsa::queue_callbacks_t{
-            .batch_packets = []() { return true; },
-            .write_interceptor =
-                [](const rocprofiler::hsa::Queue&,
-                   const rocprofiler::hsa::rocprofiler_packet&,
-                   rocprofiler_kernel_id_t /*kernel_id*/,
-                   rocprofiler_dispatch_id_t /*dispatch_id*/,
-                   rocprofiler_user_data_t*,
-                   const external_corr_id_map_t&,
-                   const context::correlation_id*) {
-                    return rocprofiler::hsa::write_packet_t{nullptr, false};
-                },
-            // Completion CB
-            .signal_completion =
-                [](const rocprofiler::hsa::Queue&                           q,
-                   rocprofiler::hsa::rocprofiler_packet                     kern_pkt,
-                   std::shared_ptr<rocprofiler::hsa::queue_info_session_t>& session,
-                   rocprofiler::hsa::packet_data_t& /*packet*/,
-                   rocprofiler::hsa::inst_pkt_t&,
-                   kernel_dispatch::profiling_time) {
-                    kernel_completion_cb(q.get_agent().get_rocp_agent(), kern_pkt, *session);
-                }});
+    // PC sampling no longer registers a per-queue callback with the HSA queue controller. Kernel
+    // completion is delivered explicitly via pc_sampling::kernel_dispatch_phase_exit_hook, called
+    // from the HSA async signal handler (see hsa/queue.cpp). The marker packet is still injected
+    // directly in the write interceptor, gated by is_pc_sample_service_configured, and its
+    // dispatch-time reference ownership is recorded with the intercepted packet.
 }
 
 rocprofiler_status_t

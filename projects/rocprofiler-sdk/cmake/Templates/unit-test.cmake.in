@@ -16,6 +16,7 @@ set(_DISABLED "@RAUT_DISABLED@")
 set(_ENVIRONMENT "@RAUT_ENVIRONMENT@")
 set(_PREFIX "@RAUT_TEST_PREFIX@")
 set(_RESOURCE_LOCK "@RAUT_RESOURCE_LOCK@")
+set(_INSTALLED_METRICS_PATH "@RAUT_INSTALLED_METRICS_PATH@")
 
 function(rocprofiler_sdk_update_unit_test_environment _VAR _NAME)
     set(_UPD) # temporary variable to hold updated list
@@ -27,12 +28,35 @@ function(rocprofiler_sdk_update_unit_test_environment _VAR _NAME)
         endif()
     endforeach()
     # propagate to parent scope
-    set(${_VAR} "${_UPD}" PARENT_SCOPE)
+    set(${_VAR}
+        "${_UPD}"
+        PARENT_SCOPE)
 endfunction()
 
-rocprofiler_sdk_update_unit_test_environment(_ENVIRONMENT "LD_LIBRARY_PATH" "$ENV{LD_LIBRARY_PATH}")
+if(_INSTALLED_METRICS_PATH)
+    # This file is installed as <prefix>/share/rocprofiler-sdk/tests/unit-tests/<name>.cmake.
+    # The share directory with config.yaml is two levels up, in the installation the
+    # tests are configured from.
+    get_filename_component(_INSTALLED_SHARE_DIR "${CMAKE_CURRENT_LIST_DIR}/../.."
+                           ABSOLUTE)
+    list(APPEND _ENVIRONMENT "ROCPROFILER_METRICS_PATH=${_INSTALLED_SHARE_DIR}")
+endif()
+
+rocprofiler_sdk_update_unit_test_environment(_ENVIRONMENT "LD_LIBRARY_PATH"
+                                             "$ENV{LD_LIBRARY_PATH}")
 rocprofiler_sdk_update_unit_test_environment(_ENVIRONMENT "ROCPROFILER_METRICS_PATH"
                                              "$ENV{ROCPROFILER_METRICS_PATH}")
+
+# This file is installed at
+# <prefix>/share/rocprofiler-sdk/tests/unit-tests/<target>.cmake. The baked
+# ROCPROFILER_METRICS_PATH points at the build tree, which is not there when the installed
+# tests run. config.yaml lives two directories above this file.
+get_filename_component(_ROCPROF_UNIT_TEST_SHARE "${CMAKE_CURRENT_LIST_DIR}/../.."
+                       ABSOLUTE)
+if(EXISTS "${_ROCPROF_UNIT_TEST_SHARE}/config.yaml")
+    rocprofiler_sdk_update_unit_test_environment(_ENVIRONMENT "ROCPROFILER_METRICS_PATH"
+                                                 "${_ROCPROF_UNIT_TEST_SHARE}")
+endif()
 
 # test sources are in a subfolder
 set(_TEST_SOURCES)
@@ -63,21 +87,30 @@ set_tests_properties(
                "${_ENVIRONMENT}")
 
 if(_DISABLED)
-    set_tests_properties(
-        ${@RAUT_TARGET@_TESTS}
-        PROPERTIES DISABLED "${_DISABLED}")
+    set_tests_properties(${@RAUT_TARGET@_TESTS} PROPERTIES DISABLED "${_DISABLED}")
 endif()
 
 if(_RESOURCE_LOCK)
-    set_tests_properties(
-        ${@RAUT_TARGET@_TESTS}
-        PROPERTIES RESOURCE_LOCK "${_RESOURCE_LOCK}")
+    set_tests_properties(${@RAUT_TARGET@_TESTS} PROPERTIES RESOURCE_LOCK
+                                                           "${_RESOURCE_LOCK}")
 endif()
 
 # Disable specific tests
 set(_DISABLE_TESTS "@RAUT_DISABLE_TESTS@")
 if(_DISABLE_TESTS)
-    set_tests_properties(
-        ${_DISABLE_TESTS}
-        PROPERTIES DISABLED ON)
+    set_tests_properties(${_DISABLE_TESTS} PROPERTIES DISABLED ON)
 endif()
+
+set(_SPM_TESTS @RAUT_SPM_TESTS@)
+foreach(_spm_test IN LISTS _SPM_TESTS)
+    if(_spm_test)
+        get_property(
+            _labels
+            TEST ${_spm_test}
+            PROPERTY LABELS)
+        if(NOT "spm" IN_LIST _labels)
+            list(APPEND _labels "spm")
+            set_tests_properties(${_spm_test} PROPERTIES LABELS "${_labels}")
+        endif()
+    endif()
+endforeach()

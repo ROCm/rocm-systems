@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/operand.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <array>
 
@@ -14,12 +15,38 @@ namespace rocjitsu {
 namespace rdna3_5 {
 namespace {
 
+// Keep the delegate checks shared across all instruction callbacks.
+bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {
+  for (int i = 0; i < instruction.num_src_operands(); ++i) {
+    if (!instruction.src_operand(i)->execution_backend_available()) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::MissingExecutionBackend);
+      return false;
+    }
+  }
+  for (int i = 0; i < instruction.num_dst_operands(); ++i) {
+    if (!instruction.dst_operand(i)->execution_backend_available()) {
+      wf.report_instruction_execution_error(
+          amdgpu::InstructionExecutionError::MissingExecutionBackend);
+      return false;
+    }
+  }
+  return true;
+}
+
 template <typename Derived> void execute_with_backend(Instruction &instruction, void *context) {
+  auto &wf = *static_cast<Isa::Context *>(context);
+  // Decode captures immutable operands and this callback under the
+  // same backend scope. Only scoped delegates installed on this
+  // execution thread can introduce a different operand backend.
+  if (ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)) {
+    return;
+  }
   // execute_impl may construct temporary operands (for example,
   // indexed SOP1/VOP1 sources). Re-enter the ISA scope so those
   // operands capture the same backend as decode-time operands.
   ScopedIsaExecutionBackend scope(&execution_backend());
-  static_cast<Derived &>(instruction).execute_impl(*static_cast<Isa::Context *>(context));
+  static_cast<Derived &>(instruction).execute_impl(wf);
 }
 
 constexpr size_t kInstructionCallbackCount = static_cast<size_t>(InstructionExecutionId::Count);
@@ -1268,12 +1295,6 @@ constexpr InstructionCallbackTable kInstructionCallbacks{{
     &execute_with_backend<BufferStoreD16HiFormatXMubuf>,
     &execute_with_backend<BufferGl0InvMubuf>,
     &execute_with_backend<BufferGl1InvMubuf>,
-    &execute_with_backend<BufferLoadLdsU8Mubuf>,
-    &execute_with_backend<BufferLoadLdsI8Mubuf>,
-    &execute_with_backend<BufferLoadLdsU16Mubuf>,
-    &execute_with_backend<BufferLoadLdsI16Mubuf>,
-    &execute_with_backend<BufferLoadLdsB32Mubuf>,
-    &execute_with_backend<BufferLoadLdsFormatXMubuf>,
     &execute_with_backend<BufferAtomicSwapB32Mubuf>,
     &execute_with_backend<BufferAtomicCmpswapB32Mubuf>,
     &execute_with_backend<BufferAtomicAddU32Mubuf>,
@@ -1458,6 +1479,9 @@ constexpr InstructionCallbackTable kInstructionCallbacks{{
     &execute_with_backend<FlatAtomicMinF32Flat>,
     &execute_with_backend<FlatAtomicMaxF32Flat>,
     &execute_with_backend<FlatAtomicAddF32Flat>,
+    &execute_with_backend<GlobalLoadAddtidB32Flat>,
+    &execute_with_backend<GlobalStoreAddtidB32Flat>,
+    &execute_with_backend<GlobalAtomicCsubU32Flat>,
 }};
 
 } // namespace

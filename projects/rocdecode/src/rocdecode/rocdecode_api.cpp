@@ -33,6 +33,11 @@ namespace rocdecode {
 rocDecStatus ROCDECAPI
 rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(decoder_handle) + ", " + RocDecFmtPtr(decoder_create_info));
+    // A failed create returns NULL in *decoder_handle. Clearing it first covers every failure below, so a caller that
+    // destroys the handle after a failed create can't destroy a stale handle left in its variable.
+    if (decoder_handle != nullptr) {
+        *decoder_handle = nullptr;
+    }
     if (decoder_handle == nullptr || decoder_create_info == nullptr) {
         CriticalLog(g_rocdec_logger, "Null pointer");
         FunctionExitLog(g_rocdec_logger);
@@ -47,8 +52,29 @@ rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *d
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_INITIALIZED;
     }
+    rocDecStatus ret = ROCDEC_SUCCESS;
+    try {
+        // Construct the VaContext singleton (which loads the VA-API libraries and can throw) before
+        // InitializeDecoder, so a loader failure is caught below and the create returns
+        // ROCDEC_NOT_INITIALIZED with no handle, ahead of any error that InitializeDecoder would report
+        // for decoder_create_info.
+        VaContext::GetInstance();
+        ret = static_cast<DecHandle *>(handle)->roc_decoder_->InitializeDecoder();
+    }
+    catch(const std::exception& e) {
+        CriticalLog(g_rocdec_logger, "Error: Failed to initialize VA-API, " + ROCDEC_STR(e.what()));
+        delete static_cast<DecHandle *>(handle);
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_INITIALIZED;
+    }
+    if (ret != ROCDEC_SUCCESS) {
+        // A failed create returns no handle, so the caller has nothing to destroy. Free what InitializeDecoder
+        // allocated before it failed, such as the VA display and surfaces, here.
+        delete static_cast<DecHandle *>(handle);
+        FunctionExitLog(g_rocdec_logger);
+        return ret;
+    }
     *decoder_handle = handle;
-    rocDecStatus ret = static_cast<DecHandle *>(handle)->roc_decoder_->InitializeDecoder();
     FunctionExitLog(g_rocdec_logger);
     return ret;
 }
@@ -84,9 +110,17 @@ rocDecGetDecoderCaps(RocdecDecodeCaps *pdc) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
-    VaContext& va_ctx = VaContext::GetInstance();
     rocDecStatus ret = ROCDEC_SUCCESS;
-    if ((ret = va_ctx.CheckDecCapForCodecType(pdc)) != ROCDEC_SUCCESS) {
+    try {
+        // Constructs the VaContext singleton on first use, which loads the VA-API libraries and can throw.
+        ret = VaContext::GetInstance().CheckDecCapForCodecType(pdc);
+    }
+    catch(const std::exception& e) {
+        CriticalLog(g_rocdec_logger, "Error: Failed to initialize VA-API, " + ROCDEC_STR(e.what()));
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_INITIALIZED;
+    }
+    if (ret != ROCDEC_SUCCESS) {
         CriticalLog(g_rocdec_logger, "Error: Failed to obtain decoder capabilities from driver.");
         FunctionExitLog(g_rocdec_logger);
         return ret;
@@ -153,8 +187,8 @@ rocDecGetDecodeStatus(rocDecDecoderHandle decoder_handle, int pic_idx, RocdecDec
 
 /*********************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecReconfigureDecoder(rocDecDecoderHandle decoder_handle, RocdecReconfigureDecoderInfo *reconfig_params)
-//! Used to reuse single decoder for multiple clips. Currently supports resolution change, resize params
-//! params, target area params change for same codec. Must be called during RocdecParserParams::pfn_sequence_callback
+//! Used to reuse single decoder for multiple clips. Currently supports resolution change and display area change
+//! for same codec. Must be called during RocdecParserParams::pfn_sequence_callback
 /*********************************************************************************************************/
 rocDecStatus ROCDECAPI
 rocDecReconfigureDecoder(rocDecDecoderHandle decoder_handle, RocdecReconfigureDecoderInfo *reconfig_params) {
@@ -181,7 +215,7 @@ rocDecReconfigureDecoder(rocDecDecoderHandle decoder_handle, RocdecReconfigureDe
 /************************************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecGetVideoFrame(rocDecDecoderHandle decoder_handle, int pic_idx, unsigned int *dev_mem_ptr,
 //!         unsigned int *horizontal_pitch, RocdecProcParams *vid_postproc_params);
-//! Post-process and map video frame corresponding to pic_idx for use in HIP. Returns HIP device pointer and associated
+//! Map video frame corresponding to pic_idx for use in HIP. Returns HIP device pointer and associated
 //! pitch(horizontal stride) of the video frame. Returns device memory pointers for each plane (Y, U and V) separately.
 //! Please note that this API is a blocking call. If the video frame associated with the pic_idx is not ready, the call
 //! will wait for the decoding to complete before mapping the video frame for use in HIP.
@@ -219,6 +253,9 @@ const char* ROCDECAPI rocDecGetErrorName(rocDecStatus rocdec_status) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(rocdec_status));
     const char* name;
     switch (rocdec_status) {
+        case ROCDEC_SUCCESS:
+            name = "ROCDEC_SUCCESS";
+            break;
         case ROCDEC_DEVICE_INVALID:
             name = "ROCDEC_DEVICE_INVALID";
             break;

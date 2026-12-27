@@ -53,16 +53,20 @@ int GetGcnArchName(int deviceId, char* out) {
   return 0;
 }
 
-double GetDeviceWallClockRateInKhz(int deviceId) {
-  char gcn[256];
-  GetGcnArchName(deviceId, gcn);
-  if (strncmp("gfx942", gcn, 6) == 0) return 1.0E5;
-  else if (strncmp("gfx950", gcn, 6) == 0) return 1.0E5;
-  else if (strncmp("gfx1250", gcn, 7) == 0) return 1.0E5;
-  else return 2.5E4;
+int GetDeviceWallClockRateInKhz(int deviceId) {
+  int rateKHz = 0;
+  if (hipDeviceGetAttribute(&rateKHz, hipDeviceAttributeWallClockRate, deviceId) != hipSuccess) {
+    // Clear the failed query so that a caller's next hipGetLastError() does not report it.
+    (void)hipGetLastError();
+    return 0;
+  }
+  return rateKHz > 0 ? rateKHz : 0;
 }
-
+/**
+ * prefix comparison
+ */
 bool IsArchMatch(char const* arch, char const* target) {
   // helper function to reduce clutter in code elsewhere.  Returns true on match.
+  if (arch == nullptr || target == nullptr) return false;
   return (strncmp(arch, target, strlen(target)) == 0);
 }

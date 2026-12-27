@@ -98,11 +98,26 @@ void PcsRuntime::DestroySingleton() {
     return;
   }
 
+  instance->StopActiveSessions();
+
   get_instance().store(NULL, std::memory_order_release);
   delete instance;
 }
 
 void ReleasePcSamplingRsrcs() { PcsRuntime::DestroySingleton(); }
+
+void PcsRuntime::StopActiveSessions() {
+  std::lock_guard<std::mutex> lock(pc_sampling_lock_);
+  for (auto& entry : pc_sampling_) {
+    PcSamplingSession& session = entry.second;
+    if (!session.isActive()) continue;
+
+    AMD::GpuAgentInt* gpu_agent = static_cast<AMD::GpuAgentInt*>(session.agent);
+    if (gpu_agent->PcSamplingStop(session) != HSA_STATUS_SUCCESS) {
+      debug_warning(false && "PcSamplingStop failed during teardown");
+    }
+  }
+}
 
 bool PcsRuntime::SessionsActive() const {
   return pc_sampling_.size() > 0;
@@ -168,8 +183,11 @@ void PcsRuntime::PcSamplingSession::GetHsaKmtSamplingInfo(HsaPcSamplingInfo* sam
 }
 
 hsa_status_t PcSamplingDataCopyCallback(void* _session, size_t bytes_to_copy, void* destination) {
+  // assert() is compiled out under NDEBUG, so these were unchecked in a release
+  // build and a null destination reached memcpy() inside DataCopyCallback.
   assert(_session);
   assert(destination);
+  if (_session == nullptr || destination == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   PcsRuntime::PcSamplingSession* session =
       reinterpret_cast<PcsRuntime::PcSamplingSession*>(_session);

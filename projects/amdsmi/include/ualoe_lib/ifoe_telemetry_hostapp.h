@@ -58,6 +58,14 @@
  * Port instance, for example the Network Port status
  */
 #define IFOE_TELEM_CAT_DERIVED_NETPORT 0x6
+/* enum: Debug telemetry associated with the IFoE data path. Telemetry in this
+ * category is defined per IFoE Station.
+ */
+#define IFOE_TELEM_CAT_IFOE_DEBUG 0x7
+/* enum: Telemetry associated with the ethernet PHYs. Telemetry in this
+ * category is defined as a dataset per Serdes lane.
+ */
+#define IFOE_TELEM_CAT_PHY 0x8
 
 /* IFOE_TELEM_LINK_STATUS structuredef: Flags indicating the IFoE logical link
  * status. The flags defined here apply to the telemetry data for
@@ -316,6 +324,80 @@
  * interface
  */
 #define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RD_RSP_CREDIT_RELEASED 0x23
+/* enum: Count of request cycles when the reserved buffer pool is full for lane
+ * 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_REQ_RESERVED_FULL_LANE0 0x24
+/* enum: Count of request cycles when the reserved buffer pool is full for lane
+ * 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_REQ_RESERVED_FULL_LANE1 0x25
+/* enum: Count of response cycles when the reserved buffer pool is full for
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RSP_RESERVED_FULL_LANE0 0x26
+/* enum: Count of response cycles when the reserved buffer pool is full for
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RSP_RESERVED_FULL_LANE1 0x27
+/* enum: Count of request parcel beats consuming reserved buffer credits for
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_REQ_POOL0_RESERVED_CONSUMED 0x28
+/* enum: Count of request parcel beats consuming reserved buffer credits for
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_REQ_POOL1_RESERVED_CONSUMED 0x29
+/* enum: Count of response parcel beats consuming reserved buffer credits for
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RSP_POOL0_RESERVED_CONSUMED 0x2a
+/* enum: Count of response parcel beats consuming reserved buffer credits for
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RSP_POOL1_RESERVED_CONSUMED 0x2b
+/* enum: Count of request parcel beats consuming common buffer credits for lane
+ * 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_REQ_POOL0_COMMON_CONSUMED 0x2c
+/* enum: Count of request parcel beats consuming common buffer credits for lane
+ * 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_REQ_POOL1_COMMON_CONSUMED 0x2d
+/* enum: Count of response parcel beats consuming common buffer credits for
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RSP_POOL0_COMMON_CONSUMED 0x2e
+/* enum: Count of response parcel beats consuming common buffer credits for
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RSP_POOL1_COMMON_CONSUMED 0x2f
+/* enum: Count of request parcel beats consuming fallback buffer credits for
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_REQ_POOL0_FALLBACK_CONSUMED 0x30
+/* enum: Count of request parcel beats consuming fallback buffer credits for
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_REQ_POOL1_FALLBACK_CONSUMED 0x31
+/* enum: Count of response parcel beats consuming fallback buffer credits for
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RSP_POOL0_FALLBACK_CONSUMED 0x32
+/* enum: Count of response parcel beats consuming fallback buffer credits for
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RSP_POOL1_FALLBACK_CONSUMED 0x33
+/* enum: Count of read requests processed by the SDP transmit packer. */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RD_REQ_PCL 0x34
+/* enum: Count of requests carrying data processed by the SDP transmit packer.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_ORIG_DATA_PCL 0x35
+/* enum: Count of write responses processed by the SDP transmit packer. */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_WR_RSP_PCL 0x36
+/* enum: Count of terminal read responses processed by the SDP transmit packer.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RD_RSP_PCL 0x37
 /* enum: Request free block return delayed */
 #define IFOE_TELEM_ID_IFOE_WENG_BSTATE_FREE_BLK_DELAY_REQ 0x1001
 /* enum: Response free block return delayed */
@@ -344,7 +426,7 @@
 #define IFOE_TELEM_ID_IFOE_WENG_OP_SDP_PKT_OPEN_REQ 0x100d
 /* enum: Response stream packets opened */
 #define IFOE_TELEM_ID_IFOE_WENG_OP_SDP_PKT_OPEN_RES 0x100e
-/* enum: Request packets payload terminated in 8 byte granules */
+/* enum: Request packets payload teminated in 8 byte granules */
 #define IFOE_TELEM_ID_IFOE_WENG_EVICTION_PAYLOAD_REQ 0x100f
 /* enum: Response packets payload terminated in 8 byte granules */
 #define IFOE_TELEM_ID_IFOE_WENG_EVICTION_PAYLOAD_RES 0x1010
@@ -394,6 +476,192 @@
 #define IFOE_TELEM_ID_IFOE_RENG_FREE_PKT_OUT 0x1022
 /* enum: Number of Read Engine freed blocks */
 #define IFOE_TELEM_ID_IFOE_RENG_FREE_BLK_OUT 0x1023
+/* enum: Count of delayed write-engine free-block returns. */
+#define IFOE_TELEM_ID_IFOE_WENG_FREE_BLK_DELAY 0x1024
+/* enum: Number of blocks in use for lane 0 request. */
+#define IFOE_TELEM_ID_IFOE_WENG_BLK_USED_LANE0_REQ 0x1025
+/* enum: Number of blocks in use for lane 0 response. */
+#define IFOE_TELEM_ID_IFOE_WENG_BLK_USED_LANE0_RES 0x1026
+/* enum: Number of blocks in use for lane 1 request. */
+#define IFOE_TELEM_ID_IFOE_WENG_BLK_USED_LANE1_REQ 0x1027
+/* enum: Number of blocks in use for lane 1 response. */
+#define IFOE_TELEM_ID_IFOE_WENG_BLK_USED_LANE1_RES 0x1028
+/* enum: Count of request packets terminated at the MTU threshold in write-
+ * engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_MTU_LANE0_REQ 0x1029
+/* enum: Count of response packets terminated at the MTU threshold in write-
+ * engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_MTU_LANE0_RES 0x102a
+/* enum: Count of request packets terminated at the MTU threshold in write-
+ * engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_MTU_LANE1_REQ 0x102b
+/* enum: Count of response packets terminated at the MTU threshold in write-
+ * engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_MTU_LANE1_RES 0x102c
+/* enum: Count of request packets terminated by forced SDP messages in write-
+ * engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_FORCE_LANE0_REQ 0x102d
+/* enum: Count of response packets terminated by forced SDP messages in write-
+ * engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_FORCE_LANE0_RES 0x102e
+/* enum: Count of request packets terminated by forced SDP messages in write-
+ * engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_FORCE_LANE1_REQ 0x102f
+/* enum: Count of response packets terminated by forced SDP messages in write-
+ * engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_FORCE_LANE1_RES 0x1030
+/* enum: Count of request packets terminated by timer expiry in write-engine
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_EXPIRE_LANE0_REQ 0x1031
+/* enum: Count of response packets terminated by timer expiry in write-engine
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_EXPIRE_LANE0_RES 0x1032
+/* enum: Count of request packets terminated by timer expiry in write-engine
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_EXPIRE_LANE1_REQ 0x1033
+/* enum: Count of response packets terminated by timer expiry in write-engine
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_EXPIRE_LANE1_RES 0x1034
+/* enum: Count of request terminated-packet payload in eight-byte granules in
+ * write-engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PAYLOAD_LANE0_REQ 0x1035
+/* enum: Count of response terminated-packet payload in eight-byte granules in
+ * write-engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PAYLOAD_LANE0_RES 0x1036
+/* enum: Count of request terminated-packet payload in eight-byte granules in
+ * write-engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PAYLOAD_LANE1_REQ 0x1037
+/* enum: Count of response terminated-packet payload in eight-byte granules in
+ * write-engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PAYLOAD_LANE1_RES 0x1038
+/* enum: Count of request MTU packets delayed by hold logic in write-engine
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_MTU_HOLD_LANE0_REQ 0x1039
+/* enum: Count of response MTU packets delayed by hold logic in write-engine
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_MTU_HOLD_LANE0_RES 0x103a
+/* enum: Count of request MTU packets delayed by hold logic in write-engine
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_MTU_HOLD_LANE1_REQ 0x103b
+/* enum: Count of response MTU packets delayed by hold logic in write-engine
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_MTU_HOLD_LANE1_RES 0x103c
+/* enum: Count of request non-MTU packets delayed by hold logic in write-engine
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_HOLD_LANE0_REQ 0x103d
+/* enum: Count of response non-MTU packets delayed by hold logic in write-
+ * engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_HOLD_LANE0_RES 0x103e
+/* enum: Count of request non-MTU packets delayed by hold logic in write-engine
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_HOLD_LANE1_REQ 0x103f
+/* enum: Count of response non-MTU packets delayed by hold logic in write-
+ * engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_HOLD_LANE1_RES 0x1040
+/* enum: Count of request forced packets delayed by chaining in write-engine
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_FORCE_CHAIN_LANE0_REQ 0x1041
+/* enum: Count of response forced packets delayed by chaining in write-engine
+ * lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_FORCE_CHAIN_LANE0_RES 0x1042
+/* enum: Count of request forced packets delayed by chaining in write-engine
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_FORCE_CHAIN_LANE1_REQ 0x1043
+/* enum: Count of response forced packets delayed by chaining in write-engine
+ * lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_FORCE_CHAIN_LANE1_RES 0x1044
+/* enum: Count of request packets delayed by chaining in write-engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_CHAIN_LANE0_REQ 0x1045
+/* enum: Count of response packets delayed by chaining in write-engine lane 0.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_CHAIN_LANE0_RES 0x1046
+/* enum: Count of request packets delayed by chaining in write-engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_CHAIN_LANE1_REQ 0x1047
+/* enum: Count of response packets delayed by chaining in write-engine lane 1.
+ */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_CHAIN_LANE1_RES 0x1048
+/* enum: Number of pending open request packets in lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PEND_LANE0_REQ 0x1049
+/* enum: Number of pending open response packets in lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PEND_LANE0_RES 0x104a
+/* enum: Number of pending open request packets in lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PEND_LANE1_REQ 0x104b
+/* enum: Number of pending open response packets in lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PEND_LANE1_RES 0x104c
+/* enum: Pending open request payload in eight-byte granules for lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PEND_PAYLOAD_LANE0_REQ 0x104d
+/* enum: Pending open response payload in eight-byte granules for lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PEND_PAYLOAD_LANE0_RES 0x104e
+/* enum: Pending open request payload in eight-byte granules for lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PEND_PAYLOAD_LANE1_REQ 0x104f
+/* enum: Pending open response payload in eight-byte granules for lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_PKT_PEND_PAYLOAD_LANE1_RES 0x1050
+/* enum: Maximum concurrently chained request streams. */
+#define IFOE_TELEM_ID_IFOE_WENG_CHAIN_MAX_REQ 0x1051
+/* enum: Maximum concurrently chained response streams. */
+#define IFOE_TELEM_ID_IFOE_WENG_CHAIN_MAX_RES 0x1052
+/* enum: Count of request SDP messages in write-engine lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_LANE0_REQ 0x1053
+/* enum: Count of response SDP messages in write-engine lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_LANE0_RES 0x1054
+/* enum: Count of request SDP messages in write-engine lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_LANE1_REQ 0x1055
+/* enum: Count of response SDP messages in write-engine lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_LANE1_RES 0x1056
+/* enum: Count of request forced SDP messages in write-engine lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_FORCE_LANE0_REQ 0x1057
+/* enum: Count of response forced SDP messages in write-engine lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_FORCE_LANE0_RES 0x1058
+/* enum: Count of request forced SDP messages in write-engine lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_FORCE_LANE1_REQ 0x1059
+/* enum: Count of response forced SDP messages in write-engine lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_FORCE_LANE1_RES 0x105a
+/* enum: Count of request chained SDP messages in write-engine lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_CHAIN_LANE0_REQ 0x105b
+/* enum: Count of response chained SDP messages in write-engine lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_CHAIN_LANE0_RES 0x105c
+/* enum: Count of request chained SDP messages in write-engine lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_CHAIN_LANE1_REQ 0x105d
+/* enum: Count of response chained SDP messages in write-engine lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_CHAIN_LANE1_RES 0x105e
+/* enum: Count of request SDP message words in write-engine lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_WORD_LANE0_REQ 0x105f
+/* enum: Count of response SDP message words in write-engine lane 0. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_WORD_LANE0_RES 0x1060
+/* enum: Count of request SDP message words in write-engine lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_WORD_LANE1_REQ 0x1061
+/* enum: Count of response SDP message words in write-engine lane 1. */
+#define IFOE_TELEM_ID_IFOE_WENG_SDP_WORD_LANE1_RES 0x1062
 /* enum: Count of the number of xrsec egress packets for network port 0 */
 #define IFOE_TELEM_ID_IFOE_TX_ENCAP_PKT_EGRESS_XRSEC_NPORT_0 0x2001
 /* enum: Count of the number of xrsec egress packets for network port 1 */
@@ -471,6 +739,54 @@
  * && ready=0)
  */
 #define IFOE_TELEM_ID_IFOE_TX_ENCAP_STALL_CNTXT_INGRESS 0x2016
+/* enum: Count of total bytes sent to XRSEC on network port 0. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_TOTAL_BYTES_PORT_0 0x2017
+/* enum: Count of total bytes sent to XRSEC on network port 1. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_TOTAL_BYTES_PORT_1 0x2018
+/* enum: Count of total bytes sent to XRSEC on network port 2. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_TOTAL_BYTES_PORT_2 0x2019
+/* enum: Count of total bytes sent to XRSEC on network port 3. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_TOTAL_BYTES_PORT_3 0x201a
+/* enum: Count of egress valid cycles to XRSEC on network port 0. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_VALID_CYCLES_PORT_0 0x201b
+/* enum: Count of egress valid cycles to XRSEC on network port 1. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_VALID_CYCLES_PORT_1 0x201c
+/* enum: Count of egress valid cycles to XRSEC on network port 2. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_VALID_CYCLES_PORT_2 0x201d
+/* enum: Count of egress valid cycles to XRSEC on network port 3. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_VALID_CYCLES_PORT_3 0x201e
+/* enum: Count of ingress packets from EX on network port 0. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_EX_INGRESS_PACKETS_PORT_0 0x201f
+/* enum: Count of ingress packets from EX on network port 1. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_EX_INGRESS_PACKETS_PORT_1 0x2020
+/* enum: Count of ingress packets from EX on network port 2. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_EX_INGRESS_PACKETS_PORT_2 0x2021
+/* enum: Count of ingress packets from EX on network port 3. */
+#define IFOE_TELEM_ID_IFOE_TX_ENCAP_EX_INGRESS_PACKETS_PORT_3 0x2022
+/* enum: Count of requests received from XRSEC on network port 0. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_REQ_VLD_PORT0 0x2023
+/* enum: Count of requests received from XRSEC on network port 1. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_REQ_VLD_PORT1 0x2024
+/* enum: Count of requests received from XRSEC on network port 2. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_REQ_VLD_PORT2 0x2025
+/* enum: Count of requests received from XRSEC on network port 3. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_REQ_VLD_PORT3 0x2026
+/* enum: Count of ACK-only packets sent to XRSEC on network port 0. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_PKT_ACK_PORT0 0x2027
+/* enum: Count of ACK-only packets sent to XRSEC on network port 1. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_PKT_ACK_PORT1 0x2028
+/* enum: Count of ACK-only packets sent to XRSEC on network port 2. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_PKT_ACK_PORT2 0x2029
+/* enum: Count of ACK-only packets sent to XRSEC on network port 3. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_PKT_ACK_PORT3 0x202a
+/* enum: Count of CC packets sent to XRSEC on network port 0. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_PKT_CC_PORT0 0x202b
+/* enum: Count of CC packets sent to XRSEC on network port 1. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_PKT_CC_PORT1 0x202c
+/* enum: Count of CC packets sent to XRSEC on network port 2. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_PKT_CC_PORT2 0x202d
+/* enum: Count of CC packets sent to XRSEC on network port 3. */
+#define IFOE_TELEM_ID_IFOE_ENCAP_XRSEC_PKT_CC_PORT3 0x202e
 /* enum: Number of streams in INACTIVE state */
 #define IFOE_TELEM_ID_IFOE_TX_SCHED_INACTIVE_STREAMS 0x3001
 /* enum: Number of streams in ACTIVE state */
@@ -527,6 +843,40 @@
 #define IFOE_TELEM_ID_IFOE_TX_SCHED_ACTIVE_TX_ACK_RES_STREAMS 0x3019
 /* enum: Number of active RXACK packets */
 #define IFOE_TELEM_ID_IFOE_TX_SCHED_ACTIVE_RX_ACK_PKTS 0x301a
+/* enum: Number of streams in the stopped state. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_STOPPED_STREAMS 0x301b
+/* enum: Number of req packets queued for virtual channel 0 on port 0. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_0_VC0_REQ 0x301c
+/* enum: Number of rsp packets queued for virtual channel 0 on port 0. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_0_VC0_RSP 0x301d
+/* enum: Number of req packets queued for virtual channel 1 on port 0. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_0_VC1_REQ 0x301e
+/* enum: Number of rsp packets queued for virtual channel 1 on port 0. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_0_VC1_RSP 0x301f
+/* enum: Number of req packets queued for virtual channel 0 on port 1. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_1_VC0_REQ 0x3020
+/* enum: Number of rsp packets queued for virtual channel 0 on port 1. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_1_VC0_RSP 0x3021
+/* enum: Number of req packets queued for virtual channel 1 on port 1. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_1_VC1_REQ 0x3022
+/* enum: Number of rsp packets queued for virtual channel 1 on port 1. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_1_VC1_RSP 0x3023
+/* enum: Number of req packets queued for virtual channel 0 on port 2. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_2_VC0_REQ 0x3024
+/* enum: Number of rsp packets queued for virtual channel 0 on port 2. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_2_VC0_RSP 0x3025
+/* enum: Number of req packets queued for virtual channel 1 on port 2. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_2_VC1_REQ 0x3026
+/* enum: Number of rsp packets queued for virtual channel 1 on port 2. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_2_VC1_RSP 0x3027
+/* enum: Number of req packets queued for virtual channel 0 on port 3. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_3_VC0_REQ 0x3028
+/* enum: Number of rsp packets queued for virtual channel 0 on port 3. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_3_VC0_RSP 0x3029
+/* enum: Number of req packets queued for virtual channel 1 on port 3. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_3_VC1_REQ 0x302a
+/* enum: Number of rsp packets queued for virtual channel 1 on port 3. */
+#define IFOE_TELEM_ID_IFOE_TX_SCHED_PACKETS_PORT_3_VC1_RSP 0x302b
 /* enum: Count of the number of XRSEC ingress packets for network port 0 */
 #define IFOE_TELEM_ID_IFOE_RX_DECAP_PKT_XRSEC_INGRESS_NPORT_0 0x4001
 /* enum: Count of the number of XRSEC ingress packets for network port 1 */
@@ -626,6 +976,54 @@
 #define IFOE_TELEM_ID_IFOE_RX_DECAP_DROPPED_PKTS 0x401c
 /* enum: Init busy signal for sequence number RAM */
 #define IFOE_TELEM_ID_IFOE_RX_DECAP_INIT_BUSY 0x401d
+/* enum: Count of valid ingress segments on network port 0. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_VALID_INGRESS_SEGMENTS_PORT_0 0x401e
+/* enum: Count of valid ingress segments on network port 1. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_VALID_INGRESS_SEGMENTS_PORT_1 0x401f
+/* enum: Count of valid ingress segments on network port 2. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_VALID_INGRESS_SEGMENTS_PORT_2 0x4020
+/* enum: Count of valid ingress segments on network port 3. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_VALID_INGRESS_SEGMENTS_PORT_3 0x4021
+/* enum: Count of dropped packets on network port 0. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_DROPPED_PACKETS_PORT_0 0x4022
+/* enum: Count of dropped packets on network port 1. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_DROPPED_PACKETS_PORT_1 0x4023
+/* enum: Count of dropped packets on network port 2. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_DROPPED_PACKETS_PORT_2 0x4024
+/* enum: Count of dropped packets on network port 3. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_DROPPED_PACKETS_PORT_3 0x4025
+/* enum: Count of ACK-only ingress packets on network port 0. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_ACK_ONLY_PKT_INGRESS_NPORT_0 0x4026
+/* enum: Count of ACK-only ingress packets on network port 1. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_ACK_ONLY_PKT_INGRESS_NPORT_1 0x4027
+/* enum: Count of ACK-only ingress packets on network port 2. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_ACK_ONLY_PKT_INGRESS_NPORT_2 0x4028
+/* enum: Count of ACK-only ingress packets on network port 3. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_ACK_ONLY_PKT_INGRESS_NPORT_3 0x4029
+/* enum: Count of egress packets on network port 0. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_EGRESS_PACKETS_PORT_0 0x402a
+/* enum: Count of egress packets on network port 1. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_EGRESS_PACKETS_PORT_1 0x402b
+/* enum: Count of egress packets on network port 2. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_EGRESS_PACKETS_PORT_2 0x402c
+/* enum: Count of egress packets on network port 3. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_EGRESS_PACKETS_PORT_3 0x402d
+/* enum: Count of valid egress segments on network port 0. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_VALID_EGRESS_SEGMENTS_PORT_0 0x402e
+/* enum: Count of valid egress segments on network port 1. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_VALID_EGRESS_SEGMENTS_PORT_1 0x402f
+/* enum: Count of valid egress segments on network port 2. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_VALID_EGRESS_SEGMENTS_PORT_2 0x4030
+/* enum: Count of valid egress segments on network port 3. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_VALID_EGRESS_SEGMENTS_PORT_3 0x4031
+/* enum: Count of egress credits on network port 0. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_EGRESS_CREDITS_PORT_0 0x4032
+/* enum: Count of egress credits on network port 1. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_EGRESS_CREDITS_PORT_1 0x4033
+/* enum: Count of egress credits on network port 2. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_EGRESS_CREDITS_PORT_2 0x4034
+/* enum: Count of egress credits on network port 3. */
+#define IFOE_TELEM_ID_IFOE_RX_DECAP_EGRESS_CREDITS_PORT_3 0x4035
 /* enum: Live count of total network Request credits consumed. This is an
  * accumulation of the payload credits plus overhead based on packets received
  * by RX1.
@@ -707,6 +1105,154 @@
  * request being received
  */
 #define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RETAG_FREED 0x5014
+/* enum: Count of cycles with request parcels stalled by OrigReq credit
+ * starvation.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_REQ_CREDIT_CYCLES_STALLED 0x5015
+/* enum: Count of cycles with request parcels stalled by OrigData credit
+ * starvation.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_DATA_CREDIT_CYCLES_STALLED 0x5016
+/* enum: Count of cycles with read-response parcels stalled by RdRsp credit
+ * starvation.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_CREDIT_CYCLES_STALLED 0x5017
+/* enum: Count of cycles with write-response parcels stalled by WrRsp credit
+ * starvation.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_CREDIT_CYCLES_STALLED 0x5018
+/* enum: Count of cycles with parcels stalled because virtual-channel 0 retags
+ * are unavailable.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_VC0_RETAG_STALLED 0x5019
+/* enum: Count of cycles with parcels stalled because virtual-channel 1 retags
+ * are unavailable.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_VC1_RETAG_STALLED 0x501a
+/* enum: Count of retags used for virtual channel 0. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_VC0_RETAG_USED 0x501b
+/* enum: Count of retags freed for virtual channel 0. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_VC0_RETAG_FREED 0x501c
+/* enum: Count of retags used for virtual channel 1. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_VC1_RETAG_USED 0x501d
+/* enum: Count of retags freed for virtual channel 1. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_VC1_RETAG_FREED 0x501e
+/* enum: Count of write requests processed for virtual channel 0 on port 0. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRREQ_PCL_CNT0 0x501f
+/* enum: Count of read requests processed for virtual channel 0 on port 0. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDREQ_PCL_CNT0 0x5020
+/* enum: Count of atomic requests processed for virtual channel 0 on port 0. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_ATOMIC_PCL_CNT0 0x5021
+/* enum: Count of write-response parcels processed for virtual channel 0 on
+ * port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_PCL_CNT0 0x5022
+/* enum: Count of read-response parcels processed for virtual channel 0 on port
+ * 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_PCL_CNT0 0x5023
+/* enum: Count of write requests processed for virtual channel 1 on port 0. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRREQ_PCL_CNT1 0x5024
+/* enum: Count of read requests processed for virtual channel 1 on port 0. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDREQ_PCL_CNT1 0x5025
+/* enum: Count of atomic requests processed for virtual channel 1 on port 0. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_ATOMIC_PCL_CNT1 0x5026
+/* enum: Count of write-response parcels processed for virtual channel 1 on
+ * port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_PCL_CNT1 0x5027
+/* enum: Count of read-response parcels processed for virtual channel 1 on port
+ * 0.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_PCL_CNT1 0x5028
+/* enum: Count of write requests processed for virtual channel 0 on port 1. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRREQ_PCL_CNT2 0x5029
+/* enum: Count of read requests processed for virtual channel 0 on port 1. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDREQ_PCL_CNT2 0x502a
+/* enum: Count of atomic requests processed for virtual channel 0 on port 1. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_ATOMIC_PCL_CNT2 0x502b
+/* enum: Count of write-response parcels processed for virtual channel 0 on
+ * port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_PCL_CNT2 0x502c
+/* enum: Count of read-response parcels processed for virtual channel 0 on port
+ * 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_PCL_CNT2 0x502d
+/* enum: Count of write requests processed for virtual channel 1 on port 1. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRREQ_PCL_CNT3 0x502e
+/* enum: Count of read requests processed for virtual channel 1 on port 1. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDREQ_PCL_CNT3 0x502f
+/* enum: Count of atomic requests processed for virtual channel 1 on port 1. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_ATOMIC_PCL_CNT3 0x5030
+/* enum: Count of write-response parcels processed for virtual channel 1 on
+ * port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_PCL_CNT3 0x5031
+/* enum: Count of read-response parcels processed for virtual channel 1 on port
+ * 1.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_PCL_CNT3 0x5032
+/* enum: Count of write requests processed for virtual channel 0 on port 2. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRREQ_PCL_CNT4 0x5033
+/* enum: Count of read requests processed for virtual channel 0 on port 2. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDREQ_PCL_CNT4 0x5034
+/* enum: Count of atomic requests processed for virtual channel 0 on port 2. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_ATOMIC_PCL_CNT4 0x5035
+/* enum: Count of write-response parcels processed for virtual channel 0 on
+ * port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_PCL_CNT4 0x5036
+/* enum: Count of read-response parcels processed for virtual channel 0 on port
+ * 2.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_PCL_CNT4 0x5037
+/* enum: Count of write requests processed for virtual channel 1 on port 2. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRREQ_PCL_CNT5 0x5038
+/* enum: Count of read requests processed for virtual channel 1 on port 2. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDREQ_PCL_CNT5 0x5039
+/* enum: Count of atomic requests processed for virtual channel 1 on port 2. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_ATOMIC_PCL_CNT5 0x503a
+/* enum: Count of write-response parcels processed for virtual channel 1 on
+ * port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_PCL_CNT5 0x503b
+/* enum: Count of read-response parcels processed for virtual channel 1 on port
+ * 2.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_PCL_CNT5 0x503c
+/* enum: Count of write requests processed for virtual channel 0 on port 3. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRREQ_PCL_CNT6 0x503d
+/* enum: Count of read requests processed for virtual channel 0 on port 3. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDREQ_PCL_CNT6 0x503e
+/* enum: Count of atomic requests processed for virtual channel 0 on port 3. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_ATOMIC_PCL_CNT6 0x503f
+/* enum: Count of write-response parcels processed for virtual channel 0 on
+ * port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_PCL_CNT6 0x5040
+/* enum: Count of read-response parcels processed for virtual channel 0 on port
+ * 3.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_PCL_CNT6 0x5041
+/* enum: Count of write requests processed for virtual channel 1 on port 3. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRREQ_PCL_CNT7 0x5042
+/* enum: Count of read requests processed for virtual channel 1 on port 3. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDREQ_PCL_CNT7 0x5043
+/* enum: Count of atomic requests processed for virtual channel 1 on port 3. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_ATOMIC_PCL_CNT7 0x5044
+/* enum: Count of write-response parcels processed for virtual channel 1 on
+ * port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_WRRSP_PCL_CNT7 0x5045
+/* enum: Count of read-response parcels processed for virtual channel 1 on port
+ * 3.
+ */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_RDRSP_PCL_CNT7 0x5046
+/* enum: Count of cycles with read-response parcel credit starvation. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_SDP_RDRSP_ARB_CREDIT_LEAK 0x5047
+/* enum: Count of cycles with write-response parcel credit starvation. */
+#define IFOE_TELEM_ID_IFOE_SDP_RX_UNPACK_SDP_WRRSP_ARB_CREDIT_LEAK 0x5048
 /* enum: *** Telemetry IDs for the EX switch *** Count of non-IFoE packets read
  * by firmware
  */
@@ -766,6 +1312,194 @@
  * error.
  */
 #define IFOE_TELEM_ID_CRYPTO_RX_TOTAL_ERROR_PKTS 0x2001007
+/* enum: Count of bytes into ingress of TX encryption core for network port 0
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_INGRESS_BYTES_NPORT_0 0x2002001
+/* enum: Count of bytes into ingress of TX encryption core for network port 1
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_INGRESS_BYTES_NPORT_1 0x2002002
+/* enum: Count of bytes into ingress of TX encryption core for network port 2
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_INGRESS_BYTES_NPORT_2 0x2002003
+/* enum: Count of bytes into ingress of TX encryption core for network port 3
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_INGRESS_BYTES_NPORT_3 0x2002004
+/* enum: Count of packets into ingress of TX encryption core for network port 0
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_INGRESS_PKTS_NPORT_0 0x2002005
+/* enum: Count of packets into ingress of TX encryption core for network port 1
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_INGRESS_PKTS_NPORT_1 0x2002006
+/* enum: Count of packets into ingress of TX encryption core for network port 2
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_INGRESS_PKTS_NPORT_2 0x2002007
+/* enum: Count of packets into ingress of TX encryption core for network port 3
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_INGRESS_PKTS_NPORT_3 0x2002008
+/* enum: Count of bytes out of egress of TX encryption core for network port 0
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_EGRESS_BYTES_NPORT_0 0x2002009
+/* enum: Count of bytes out of egress of TX encryption core for network port 1
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_EGRESS_BYTES_NPORT_1 0x200200a
+/* enum: Count of bytes out of egress of TX encryption core for network port 2
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_EGRESS_BYTES_NPORT_2 0x200200b
+/* enum: Count of bytes out of egress of TX encryption core for network port 3
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_EGRESS_BYTES_NPORT_3 0x200200c
+/* enum: Count of packets out of egress of TX encryption core for network port
+ * 0
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_EGRESS_PKTS_NPORT_0 0x200200d
+/* enum: Count of packets out of egress of TX encryption core for network port
+ * 1
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_EGRESS_PKTS_NPORT_1 0x200200e
+/* enum: Count of packets out of egress of TX encryption core for network port
+ * 2
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_EGRESS_PKTS_NPORT_2 0x200200f
+/* enum: Count of packets out of egress of TX encryption core for network port
+ * 3
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_EGRESS_PKTS_NPORT_3 0x2002010
+/* enum: Count of bytes into ingress of RX decryption core for network port 0
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_INGRESS_BYTES_NPORT_0 0x2002011
+/* enum: Count of bytes into ingress of RX decryption core for network port 1
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_INGRESS_BYTES_NPORT_1 0x2002012
+/* enum: Count of bytes into ingress of RX decryption core for network port 2
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_INGRESS_BYTES_NPORT_2 0x2002013
+/* enum: Count of bytes into ingress of RX decryption core for network port 3
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_INGRESS_BYTES_NPORT_3 0x2002014
+/* enum: Count of packets into ingress of RX decryption core for network port 0
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_INGRESS_PKTS_NPORT_0 0x2002015
+/* enum: Count of packets into ingress of RX decryption core for network port 1
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_INGRESS_PKTS_NPORT_1 0x2002016
+/* enum: Count of packets into ingress of RX decryption core for network port 2
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_INGRESS_PKTS_NPORT_2 0x2002017
+/* enum: Count of packets into ingress of RX decryption core for network port 3
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_INGRESS_PKTS_NPORT_3 0x2002018
+/* enum: Count of bytes out of egress of RX decryption core for network port 0
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_EGRESS_BYTES_NPORT_0 0x2002019
+/* enum: Count of bytes out of egress of RX decryption core for network port 1
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_EGRESS_BYTES_NPORT_1 0x200201a
+/* enum: Count of bytes out of egress of RX decryption core for network port 2
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_EGRESS_BYTES_NPORT_2 0x200201b
+/* enum: Count of bytes out of egress of RX decryption core for network port 3
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_EGRESS_BYTES_NPORT_3 0x200201c
+/* enum: Count of packets out of egress of RX decryption core for network port
+ * 0
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_EGRESS_PKTS_NPORT_0 0x200201d
+/* enum: Count of packets out of egress of RX decryption core for network port
+ * 1
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_EGRESS_PKTS_NPORT_1 0x200201e
+/* enum: Count of packets out of egress of RX decryption core for network port
+ * 2
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_EGRESS_PKTS_NPORT_2 0x200201f
+/* enum: Count of packets out of egress of RX decryption core for network port
+ * 3
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_EGRESS_PKTS_NPORT_3 0x2002020
+/* enum: Payload bytes of IFoE packets encrypted for network port 0 */
+#define IFOE_TELEM_ID_CRYPTO_TX_ENCRYPTED_BYTES_NPORT_0 0x2003001
+/* enum: Payload bytes of IFoE packets encrypted for network port 1 */
+#define IFOE_TELEM_ID_CRYPTO_TX_ENCRYPTED_BYTES_NPORT_1 0x2003002
+/* enum: Payload bytes of IFoE packets encrypted for network port 2 */
+#define IFOE_TELEM_ID_CRYPTO_TX_ENCRYPTED_BYTES_NPORT_2 0x2003003
+/* enum: Payload bytes of IFoE packets encrypted for network port 3 */
+#define IFOE_TELEM_ID_CRYPTO_TX_ENCRYPTED_BYTES_NPORT_3 0x2003004
+/* enum: Number of good IFoE packets encrypted for network port 0 */
+#define IFOE_TELEM_ID_CRYPTO_TX_ENCRYPTED_PKTS_NPORT_0 0x2003005
+/* enum: Number of good IFoE packets encrypted for network port 1 */
+#define IFOE_TELEM_ID_CRYPTO_TX_ENCRYPTED_PKTS_NPORT_1 0x2003006
+/* enum: Number of good IFoE packets encrypted for network port 2 */
+#define IFOE_TELEM_ID_CRYPTO_TX_ENCRYPTED_PKTS_NPORT_2 0x2003007
+/* enum: Number of good IFoE packets encrypted for network port 3 */
+#define IFOE_TELEM_ID_CRYPTO_TX_ENCRYPTED_PKTS_NPORT_3 0x2003008
+/* enum: Number of IFoE packets processed for network port 0 containing an EOP
+ * error
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_ERROR_PKTS_NPORT_0 0x2003009
+/* enum: Number of IFoE packets processed for network port 1 containing an EOP
+ * error
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_ERROR_PKTS_NPORT_1 0x200300a
+/* enum: Number of IFoE packets processed for network port 2 containing an EOP
+ * error
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_ERROR_PKTS_NPORT_2 0x200300b
+/* enum: Number of IFoE packets processed for network port 3 containing an EOP
+ * error
+ */
+#define IFOE_TELEM_ID_CRYPTO_TX_ERROR_PKTS_NPORT_3 0x200300c
+/* enum: Payload bytes of IFoE packets decrypted for network port 0 */
+#define IFOE_TELEM_ID_CRYPTO_RX_DECRYPTED_BYTES_NPORT_0 0x200300d
+/* enum: Payload bytes of IFoE packets decrypted for network port 1 */
+#define IFOE_TELEM_ID_CRYPTO_RX_DECRYPTED_BYTES_NPORT_1 0x200300e
+/* enum: Payload bytes of IFoE packets decrypted for network port 2 */
+#define IFOE_TELEM_ID_CRYPTO_RX_DECRYPTED_BYTES_NPORT_2 0x200300f
+/* enum: Payload bytes of IFoE packets decrypted for network port 3 */
+#define IFOE_TELEM_ID_CRYPTO_RX_DECRYPTED_BYTES_NPORT_3 0x2003010
+/* enum: Number of good IFoE packets decrypted for network port 0 */
+#define IFOE_TELEM_ID_CRYPTO_RX_DECRYPTED_PKTS_NPORT_0 0x2003011
+/* enum: Number of good IFoE packets decrypted for network port 1 */
+#define IFOE_TELEM_ID_CRYPTO_RX_DECRYPTED_PKTS_NPORT_1 0x2003012
+/* enum: Number of good IFoE packets decrypted for network port 2 */
+#define IFOE_TELEM_ID_CRYPTO_RX_DECRYPTED_PKTS_NPORT_2 0x2003013
+/* enum: Number of good IFoE packets decrypted for network port 3 */
+#define IFOE_TELEM_ID_CRYPTO_RX_DECRYPTED_PKTS_NPORT_3 0x2003014
+/* enum: Number of IFoE packets processed for network port 0 that failed
+ * validation due to either an ICV check failure, a framing error or an EOP
+ * error
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_BAD_PKTS_NPORT_0 0x2003015
+/* enum: Number of IFoE packets processed for network port 1 that failed
+ * validation due to either an ICV check failure, a framing error or an EOP
+ * error
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_BAD_PKTS_NPORT_1 0x2003016
+/* enum: Number of IFoE packets processed for network port 2 that failed
+ * validation due to either an ICV check failure, a framing error or an EOP
+ * error
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_BAD_PKTS_NPORT_2 0x2003017
+/* enum: Number of IFoE packets processed for network port 3 that failed
+ * validation due to either an ICV check failure, a framing error or an EOP
+ * error
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_BAD_PKTS_NPORT_3 0x2003018
+/* enum: Number of IFoE packets processed for network port 0 containing a
+ * framing or EOP error
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_ERROR_PKTS_NPORT_0 0x2003019
+/* enum: Number of IFoE packets processed for network port 1 containing a
+ * framing or EOP error
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_ERROR_PKTS_NPORT_1 0x200301a
+/* enum: Number of IFoE packets processed for network port 2 containing a
+ * framing or EOP error
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_ERROR_PKTS_NPORT_2 0x200301b
+/* enum: Number of IFoE packets processed for network port 3 containing a
+ * framing or EOP error
+ */
+#define IFOE_TELEM_ID_CRYPTO_RX_ERROR_PKTS_NPORT_3 0x200301c
 /* enum: *** Telemetry IDs for the priority flow control block *** Total number
  * of Global Pause packets transmitted
  */
@@ -879,7 +1613,7 @@
 #define IFOE_TELEM_ID_PFC_REQ_Q_RX_TOTAL_PACKETS 0x3003003
 /* enum: Number of packets dropped for IFoE Request RX queue */
 #define IFOE_TELEM_ID_PFC_REQ_Q_RX_DROPPED_PACKETS 0x3003004
-/* enum: Total number of truncated packets received for IFoE Request RX queue
+/* enum: Total number of truncated packets received fpr IFoE Request RX queue
  */
 #define IFOE_TELEM_ID_PFC_REQ_Q_RX_TRUNCATED_PACKETS 0x3003005
 /* enum: Count of time XOFF was applied for IFoE Request RX queue */
@@ -1403,9 +2137,9 @@
 #define IFOE_TELEM_ID_NETPORT_LINK_DOWN_TIME 0x6000008
 /* enum: Count of number of FEC codewords with no symbol errors. To support
  * creation of a FEC histogram, telemetry is provided of the number of symbol
- * errors in each codeword. The values reported at the number of symbol errors
- * between snapshots. Host software can accumulate the data over longer periods
- * of time as required.
+ * errors in each codeword. The reported number of codewords are accumulated
+ * values. Host could compare with previous readings to determine the number of
+ * codewords with a given number of symbol errors during a time interval.
  */
 #define IFOE_TELEM_ID_NETPORT_FEC_CW_SYMBOL_ERRS_0 0x6001001
 /* enum: Count of number of FEC codewords with 1 symbol error */
@@ -1442,5 +2176,755 @@
  * symbol errors (>15)
  */
 #define IFOE_TELEM_ID_NETPORT_FEC_CW_SYMBOL_ERRS_UNCORRECTABLE 0x6001011
+/* enum: Total count of packets that were received from the network but
+ * silently dropped (by firmware). This is the sum of all drop counters below.
+ */
+#define IFOE_TELEM_ID_NETPORT_RX_DROP_TOTAL 0x6002001
+/* enum: Count of packets dropped due to a mismatch between the destination MAC
+ * address and the local accelerator MAC. Excluding broadcast or multicast
+ * addresses.
+ */
+#define IFOE_TELEM_ID_NETPORT_RX_DROP_MAC_FILTERED 0x6002002
+/* enum: Count of packets dropped due to no available host RX descriptor to
+ * deliver the packet into.
+ */
+#define IFOE_TELEM_ID_NETPORT_RX_DROP_NO_DESCRIPTOR 0x6002003
+/* enum: Count of packets dropped due to the DMA transfer of the packet to host
+ * memory failing.
+ */
+#define IFOE_TELEM_ID_NETPORT_RX_DROP_DMA_ERROR 0x6002004
+/* enum: Count of control packets (e.g. IFoE ping) dropped by firmware because
+ * they were malformed, unaddressed to this accelerator or otherwise failed
+ * validation.
+ */
+#define IFOE_TELEM_ID_NETPORT_RX_DROP_INVALID 0x6002005
+/* enum: *** Telemetry IDs for the IFoE debug datapath *** Number of packets
+ * queued by perfmon instance 0
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_PACKETS_QUEUED 0x7001001
+/* enum: Number of packets sent by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_PACKETS_SENT 0x7001002
+/* enum: Number of packets resent by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_PACKETS_RESENT 0x7001003
+/* enum: Number of packets freed by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_PACKETS_FREED 0x7001004
+/* enum: Number of granules queued by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_GRANULES_QUEUED 0x7001005
+/* enum: Number of granules sent by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_GRANULES_SENT 0x7001006
+/* enum: Number of granules resent by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_GRANULES_RESENT 0x7001007
+/* enum: Number of granules freed by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_GRANULES_FREED 0x7001008
+/* enum: Number of pure ACK packets sent by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_PACKETS_PURE_ACK 0x7001009
+/* enum: Number of TXNAKs observed by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_TXNAKS 0x700100a
+/* enum: Number of TXACK timer elapses observed by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_TXACK_ELAPSES 0x700100b
+/* enum: Number of RXNAKs observed by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_RXNAKS 0x700100c
+/* enum: Number of RXACK timer elapses observed by perfmon instance 0 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_RXACK_ELAPSES 0x700100d
+/* enum: Mean number of packets in-flight measured by perfmon instance 0, in
+ * fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_MEAN_PACKETS_INFLIGHT 0x700100e
+/* enum: Mean number of granules in-flight measured by perfmon instance 0, in
+ * fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_MEAN_GRANULES_INFLIGHT 0x700100f
+/* enum: Mean send latency in cycles measured by perfmon instance 0, in fixed-
+ * point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_MEAN_SEND_LATENCY 0x7001010
+/* enum: Mean absolute deviation of send latency in cycles measured by perfmon
+ * instance 0, in fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_MAD_SEND_LATENCY 0x7001011
+/* enum: Mean free latency in cycles measured by perfmon instance 0, in fixed-
+ * point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_MEAN_FREE_LATENCY 0x7001012
+/* enum: Mean absolute deviation of free latency in cycles measured by perfmon
+ * instance 0, in fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON0_MAD_FREE_LATENCY 0x7001013
+/* enum: Number of packets queued by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_PACKETS_QUEUED 0x7002001
+/* enum: Number of packets sent by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_PACKETS_SENT 0x7002002
+/* enum: Number of packets resent by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_PACKETS_RESENT 0x7002003
+/* enum: Number of packets freed by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_PACKETS_FREED 0x7002004
+/* enum: Number of granules queued by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_GRANULES_QUEUED 0x7002005
+/* enum: Number of granules sent by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_GRANULES_SENT 0x7002006
+/* enum: Number of granules resent by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_GRANULES_RESENT 0x7002007
+/* enum: Number of granules freed by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_GRANULES_FREED 0x7002008
+/* enum: Number of pure ACK packets sent by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_PACKETS_PURE_ACK 0x7002009
+/* enum: Number of TXNAKs observed by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_TXNAKS 0x700200a
+/* enum: Number of TXACK timer elapses observed by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_TXACK_ELAPSES 0x700200b
+/* enum: Number of RXNAKs observed by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_RXNAKS 0x700200c
+/* enum: Number of RXACK timer elapses observed by perfmon instance 1 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_RXACK_ELAPSES 0x700200d
+/* enum: Mean number of packets in-flight measured by perfmon instance 1, in
+ * fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_MEAN_PACKETS_INFLIGHT 0x700200e
+/* enum: Mean number of granules in-flight measured by perfmon instance 1, in
+ * fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_MEAN_GRANULES_INFLIGHT 0x700200f
+/* enum: Mean send latency in cycles measured by perfmon instance 1, in fixed-
+ * point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_MEAN_SEND_LATENCY 0x7002010
+/* enum: Mean absolute deviation of send latency in cycles measured by perfmon
+ * instance 1, in fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_MAD_SEND_LATENCY 0x7002011
+/* enum: Mean free latency in cycles measured by perfmon instance 1, in fixed-
+ * point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_MEAN_FREE_LATENCY 0x7002012
+/* enum: Mean absolute deviation of free latency in cycles measured by perfmon
+ * instance 1, in fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON1_MAD_FREE_LATENCY 0x7002013
+/* enum: Number of packets queued by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_PACKETS_QUEUED 0x7003001
+/* enum: Number of packets sent by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_PACKETS_SENT 0x7003002
+/* enum: Number of packets resent by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_PACKETS_RESENT 0x7003003
+/* enum: Number of packets freed by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_PACKETS_FREED 0x7003004
+/* enum: Number of granules queued by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_GRANULES_QUEUED 0x7003005
+/* enum: Number of granules sent by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_GRANULES_SENT 0x7003006
+/* enum: Number of granules resent by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_GRANULES_RESENT 0x7003007
+/* enum: Number of granules freed by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_GRANULES_FREED 0x7003008
+/* enum: Number of pure ACK packets sent by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_PACKETS_PURE_ACK 0x7003009
+/* enum: Number of TXNAKs observed by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_TXNAKS 0x700300a
+/* enum: Number of TXACK timer elapses observed by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_TXACK_ELAPSES 0x700300b
+/* enum: Number of RXNAKs observed by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_RXNAKS 0x700300c
+/* enum: Number of RXACK timer elapses observed by perfmon instance 2 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_RXACK_ELAPSES 0x700300d
+/* enum: Mean number of packets in-flight measured by perfmon instance 2, in
+ * fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_MEAN_PACKETS_INFLIGHT 0x700300e
+/* enum: Mean number of granules in-flight measured by perfmon instance 2, in
+ * fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_MEAN_GRANULES_INFLIGHT 0x700300f
+/* enum: Mean send latency in cycles measured by perfmon instance 2, in fixed-
+ * point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_MEAN_SEND_LATENCY 0x7003010
+/* enum: Mean absolute deviation of send latency in cycles measured by perfmon
+ * instance 2, in fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_MAD_SEND_LATENCY 0x7003011
+/* enum: Mean free latency in cycles measured by perfmon instance 2, in fixed-
+ * point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_MEAN_FREE_LATENCY 0x7003012
+/* enum: Mean absolute deviation of free latency in cycles measured by perfmon
+ * instance 2, in fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON2_MAD_FREE_LATENCY 0x7003013
+/* enum: Number of packets queued by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_PACKETS_QUEUED 0x7004001
+/* enum: Number of packets sent by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_PACKETS_SENT 0x7004002
+/* enum: Number of packets resent by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_PACKETS_RESENT 0x7004003
+/* enum: Number of packets freed by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_PACKETS_FREED 0x7004004
+/* enum: Number of granules queued by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_GRANULES_QUEUED 0x7004005
+/* enum: Number of granules sent by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_GRANULES_SENT 0x7004006
+/* enum: Number of granules resent by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_GRANULES_RESENT 0x7004007
+/* enum: Number of granules freed by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_GRANULES_FREED 0x7004008
+/* enum: Number of pure ACK packets sent by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_PACKETS_PURE_ACK 0x7004009
+/* enum: Number of TXNAKs observed by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_TXNAKS 0x700400a
+/* enum: Number of TXACK timer elapses observed by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_TXACK_ELAPSES 0x700400b
+/* enum: Number of RXNAKs observed by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_RXNAKS 0x700400c
+/* enum: Number of RXACK timer elapses observed by perfmon instance 3 */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_RXACK_ELAPSES 0x700400d
+/* enum: Mean number of packets in-flight measured by perfmon instance 3, in
+ * fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_MEAN_PACKETS_INFLIGHT 0x700400e
+/* enum: Mean number of granules in-flight measured by perfmon instance 3, in
+ * fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_MEAN_GRANULES_INFLIGHT 0x700400f
+/* enum: Mean send latency in cycles measured by perfmon instance 3, in fixed-
+ * point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_MEAN_SEND_LATENCY 0x7004010
+/* enum: Mean absolute deviation of send latency in cycles measured by perfmon
+ * instance 3, in fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_MAD_SEND_LATENCY 0x7004011
+/* enum: Mean free latency in cycles measured by perfmon instance 3, in fixed-
+ * point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_MEAN_FREE_LATENCY 0x7004012
+/* enum: Mean absolute deviation of free latency in cycles measured by perfmon
+ * instance 3, in fixed-point format with 8 fractional bits
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PERFMON3_MAD_FREE_LATENCY 0x7004013
+/* enum: *** RX SOP error flags and SEEN counters *** Raw SOP error flags
+ * register. Each bit corresponds to a sticky error condition detected at SOP.
+ * Bit definitions match STA_RX_DECAP_SOP_ERROR_FLAGS in the hardware register
+ * map.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SOP_ERROR_FLAGS 0x7005001
+/* enum: Count of times firmware has observed the bad IPv4 protocol field
+ * sticky bit set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_IPV4_PROTOCOL_SEEN 0x7005002
+/* enum: Count of times firmware has observed the bad IPv4 IHL field sticky bit
+ * set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_IPV4_IHL_SEEN 0x7005003
+/* enum: Count of times firmware has observed the bad sequence number sticky
+ * bit set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_SEQ_NUM_SEEN 0x7005004
+/* enum: Count of times firmware has observed the bad destination address
+ * sticky bit set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_DST_ADDR_SEEN 0x7005005
+/* enum: Count of times firmware has observed the zero length payload with no
+ * ACKs sticky bit set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_LEN_ZERO_NO_ACKS_SEEN 0x7005006
+/* enum: Count of times firmware has observed the request packet carrying ACKs
+ * sticky bit set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_REQ_HAS_ACKS_SEEN 0x7005007
+/* enum: Count of times firmware has observed the packet length above threshold
+ * sticky bit set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_LEN_ABOVE_THRESH_SEEN 0x7005008
+/* enum: Count of times firmware has observed the bad destination ID sticky bit
+ * set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_DEST_ID_SEEN 0x7005009
+/* enum: Count of times firmware has observed the bad stream ID sticky bit set
+ * at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_STRM_ID_SEEN 0x700500a
+/* enum: Count of times firmware has observed the bad security status sticky
+ * bit set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_SEC_SOP_STATUS_SEEN 0x700500b
+/* enum: Count of times firmware has observed the bad VLAN ID sticky bit set at
+ * SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_VID_SEEN 0x700500c
+/* enum: Count of times firmware has observed the bad EtherType sticky bit set
+ * at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_ETH_TYPE_SEEN 0x700500d
+/* enum: Count of times firmware has observed the disabled stream ID sticky bit
+ * set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_STRM_ID_DISABLED_SEEN 0x700500e
+/* enum: Count of times firmware has observed the RX disabled sticky bit set at
+ * SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_RX_DISABLED_SEEN 0x700500f
+/* enum: Count of times firmware has observed the bad PFC queue ID sticky bit
+ * set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PFC_QID_SEEN 0x7005010
+/* enum: Count of times firmware has observed the duplicate packet sticky bit
+ * set at SOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_DUPLICATE_PACKET_SEEN 0x7005011
+/* enum: *** RX EOP error flags and SEEN counters *** Raw EOP error flags
+ * register. Each bit corresponds to a sticky error condition detected at EOP.
+ * Bit definitions match STA_RX_DECAP_EOP_ERROR_FLAGS in the hardware register
+ * map.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_EOP_ERROR_FLAGS 0x7006001
+/* enum: Count of times firmware has observed the bad CRC sticky bit set at EOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_EOP_BAD_CRC_SEEN 0x7006002
+/* enum: Count of times firmware has observed the bad EOP status sticky bit set
+ * at EOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_EOP_BAD_EOP_STATUS_SEEN 0x7006003
+/* enum: Count of times firmware has observed the EOP error flag sticky bit set
+ * at EOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_EOP_ERROR_FLAG_SEEN 0x7006004
+/* enum: Count of times firmware has observed the loss detection sticky bit set
+ * at EOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_LOSS_DETECTION_SEEN 0x7006005
+/* enum: Count of times firmware has observed the padding bytes error sticky
+ * bit set at EOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PADDING_BYTES_ERROR_SEEN 0x7006006
+/* enum: Count of times firmware has observed the strong replay fail sticky bit
+ * set at EOP
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_STRONG_REPLAY_FAIL_SEEN 0x7006007
+/* enum: Count of packets dropped due to configuration errors */
+#define IFOE_TELEM_ID_IFOE_DEBUG_PKT_CFG_ERRORS 0x7007001
+/* enum: Count of IFoE header errors detected */
+#define IFOE_TELEM_ID_IFOE_DEBUG_IFOE_HDR_ERRORS 0x7007002
+/* enum: Count of SOP security errors detected */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SOP_SEC_ERRORS 0x7007003
+/* enum: Count of EOP security errors detected */
+#define IFOE_TELEM_ID_IFOE_DEBUG_EOP_SEC_ERRORS 0x7007004
+/* enum: Count of destination address errors detected */
+#define IFOE_TELEM_ID_IFOE_DEBUG_DST_ADDR_ERRORS 0x7007005
+/* enum: Count of sequence number errors detected */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SEQ_NUM_ERRORS 0x7007006
+/* enum: Count of loss detection events reported */
+#define IFOE_TELEM_ID_IFOE_DEBUG_LOSS_DETECTION_COUNT 0x7007007
+/* enum: Count of CRC errors detected */
+#define IFOE_TELEM_ID_IFOE_DEBUG_CRC_ERRORS 0x7007008
+/* enum: *** Bad packet capture telemetry IDs *** Snapshot of the most recent
+ * packet that latched one of the IFOE_DEBUG_SOP_ERROR_FLAGS /
+ * IFOE_DEBUG_EOP_ERROR_FLAGS sticky bits above. Config error flag captured
+ * from the most recent bad packet
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_CONFIG_ERROR 0x7008001
+/* enum: Metadata fields captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_METADATA 0x7008002
+/* enum: Ethernet header word 0 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_ETH_HDR_0 0x7008003
+/* enum: Ethernet header word 1 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_ETH_HDR_1 0x7008004
+/* enum: Ethernet header word 2 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_ETH_HDR_2 0x7008005
+/* enum: Ethernet header word 3 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_ETH_HDR_3 0x7008006
+/* enum: VLAN fields captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_VLAN 0x7008007
+/* enum: IPv4 header word 0 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_IPV4_HDR_0 0x7008008
+/* enum: IPv4 header word 1 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_IPV4_HDR_1 0x7008009
+/* enum: IPv4 header word 2 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_IPV4_HDR_2 0x700800a
+/* enum: IPv4 header word 3 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_IPV4_HDR_3 0x700800b
+/* enum: IPv4 header word 4 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_IPV4_HDR_4 0x700800c
+/* enum: IFoE header word 0 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_IFOE_HDR_0 0x700800d
+/* enum: IFoE header word 1 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_IFOE_HDR_1 0x700800e
+/* enum: IFoE header word 2 captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_IFOE_HDR_2 0x700800f
+/* enum: ICV LSB captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_ICV_LSB 0x7008010
+/* enum: ICV MSB captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_ICV_MSB 0x7008011
+/* enum: CRC LSB captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_CRC_LSB 0x7008012
+/* enum: CRC MSB captured from the most recent bad packet */
+#define IFOE_TELEM_ID_IFOE_DEBUG_BAD_PKT_CRC_MSB 0x7008013
+/* enum: Sticky bit set when a TX configuration error is detected */
+#define IFOE_TELEM_ID_IFOE_DEBUG_TX_CONFIG_ERROR 0x7009001
+/* enum: Count of TX packet headers generated */
+#define IFOE_TELEM_ID_IFOE_DEBUG_TX_HDR 0x7009002
+/* enum: Count of TX packet CRCs generated */
+#define IFOE_TELEM_ID_IFOE_DEBUG_TX_CRC 0x7009003
+/* enum: Live request reserved-pool occupied-block count for lane 0. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_REQ_RESERVED_POOL_LANE0_OCCUPIED_BLOCKS 0x700a001
+/* enum: Live request common-pool occupied-block count for lane 0. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_REQ_ALLOCATED_POOL_LANE0_OCCUPIED_BLOCKS 0x700a002
+/* enum: Live request reserved-pool occupied-block count for lane 1. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_REQ_RESERVED_POOL_LANE1_OCCUPIED_BLOCKS 0x700a003
+/* enum: Live request common-pool occupied-block count for lane 1. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_REQ_ALLOCATED_POOL_LANE1_OCCUPIED_BLOCKS 0x700a004
+/* enum: Live response reserved-pool occupied-block count for lane 0. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_RSP_RESERVED_POOL_LANE0_OCCUPIED_BLOCKS 0x700a005
+/* enum: Live response common-pool occupied-block count for lane 0. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_RSP_ALLOCATED_POOL_LANE0_OCCUPIED_BLOCKS 0x700a006
+/* enum: Live response reserved-pool occupied-block count for lane 1. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_RSP_RESERVED_POOL_LANE1_OCCUPIED_BLOCKS 0x700a007
+/* enum: Live response common-pool occupied-block count for lane 1. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_RSP_ALLOCATED_POOL_LANE1_OCCUPIED_BLOCKS 0x700a008
+/* enum: Live credits consumed on the request SDP interface. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_REQ_CREDITS_CONSUMED 0x700a009
+/* enum: Live credits released on the request SDP interface. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_REQ_CREDITS_RELEASED 0x700a00a
+/* enum: Live credits consumed on the originator-data SDP interface. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_ORIG_DATA_CREDITS_CONSUMED 0x700a00b
+/* enum: Live credits released on the originator-data SDP interface. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_ORIG_DATA_CREDITS_RELEASED 0x700a00c
+/* enum: Live credits consumed on the write-response SDP interface. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_WR_RSP_CREDITS_CONSUMED 0x700a00d
+/* enum: Live credits released on the write-response SDP interface. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_WR_RSP_CREDITS_RELEASED 0x700a00e
+/* enum: Live credits consumed on the read-response SDP interface. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_RD_RSP_CREDITS_CONSUMED 0x700a00f
+/* enum: Live credits released on the read-response SDP interface. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_TX_PACK_RD_RSP_CREDITS_RELEASED 0x700a010
+/* enum: Live write-engine stream-state initialization status. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_WENG_INIT_BUSY_STREAM_STATE 0x700b001
+/* enum: Live write-engine free-controller initialization status. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_WENG_INIT_BUSY_FREE_CONTROLLER 0x700b002
+/* enum: Live receive-decap sequence-number RAM initialization status. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_RX_DECAP_INIT_BUSY 0x700c001
+/* enum: Live request network credits consumed for virtual channel 0 on port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_TOTAL_CREDITS_CONSUMED_PORT_0_VC0 0x700d001
+/* enum: Live request payload credits returned for virtual channel 0 on port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_PAYLOAD_CREDITS_RETURNED_PORT_0_VC0 0x700d002
+/* enum: Live request excess credits returned for virtual channel 0 on port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_EXCESS_CREDITS_RETURNED_PORT_0_VC0 0x700d003
+/* enum: Live response network credits consumed for virtual channel 0 on port
+ * 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_TOTAL_CREDITS_CONSUMED_PORT_0_VC0 0x700d004
+/* enum: Live response payload credits returned for virtual channel 0 on port
+ * 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_PAYLOAD_CREDITS_RETURNED_PORT_0_VC0 0x700d005
+/* enum: Live response excess credits returned for virtual channel 0 on port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_EXCESS_CREDITS_RETURNED_PORT_0_VC0 0x700d006
+/* enum: Live request network credits consumed for virtual channel 1 on port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_TOTAL_CREDITS_CONSUMED_PORT_0_VC1 0x700d007
+/* enum: Live request payload credits returned for virtual channel 1 on port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_PAYLOAD_CREDITS_RETURNED_PORT_0_VC1 0x700d008
+/* enum: Live request excess credits returned for virtual channel 1 on port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_EXCESS_CREDITS_RETURNED_PORT_0_VC1 0x700d009
+/* enum: Live response network credits consumed for virtual channel 1 on port
+ * 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_TOTAL_CREDITS_CONSUMED_PORT_0_VC1 0x700d00a
+/* enum: Live response payload credits returned for virtual channel 1 on port
+ * 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_PAYLOAD_CREDITS_RETURNED_PORT_0_VC1 0x700d00b
+/* enum: Live response excess credits returned for virtual channel 1 on port 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_EXCESS_CREDITS_RETURNED_PORT_0_VC1 0x700d00c
+/* enum: Live request network credits consumed for virtual channel 0 on port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_TOTAL_CREDITS_CONSUMED_PORT_1_VC0 0x700d00d
+/* enum: Live request payload credits returned for virtual channel 0 on port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_PAYLOAD_CREDITS_RETURNED_PORT_1_VC0 0x700d00e
+/* enum: Live request excess credits returned for virtual channel 0 on port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_EXCESS_CREDITS_RETURNED_PORT_1_VC0 0x700d00f
+/* enum: Live response network credits consumed for virtual channel 0 on port
+ * 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_TOTAL_CREDITS_CONSUMED_PORT_1_VC0 0x700d010
+/* enum: Live response payload credits returned for virtual channel 0 on port
+ * 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_PAYLOAD_CREDITS_RETURNED_PORT_1_VC0 0x700d011
+/* enum: Live response excess credits returned for virtual channel 0 on port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_EXCESS_CREDITS_RETURNED_PORT_1_VC0 0x700d012
+/* enum: Live request network credits consumed for virtual channel 1 on port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_TOTAL_CREDITS_CONSUMED_PORT_1_VC1 0x700d013
+/* enum: Live request payload credits returned for virtual channel 1 on port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_PAYLOAD_CREDITS_RETURNED_PORT_1_VC1 0x700d014
+/* enum: Live request excess credits returned for virtual channel 1 on port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_EXCESS_CREDITS_RETURNED_PORT_1_VC1 0x700d015
+/* enum: Live response network credits consumed for virtual channel 1 on port
+ * 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_TOTAL_CREDITS_CONSUMED_PORT_1_VC1 0x700d016
+/* enum: Live response payload credits returned for virtual channel 1 on port
+ * 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_PAYLOAD_CREDITS_RETURNED_PORT_1_VC1 0x700d017
+/* enum: Live response excess credits returned for virtual channel 1 on port 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_EXCESS_CREDITS_RETURNED_PORT_1_VC1 0x700d018
+/* enum: Live request network credits consumed for virtual channel 0 on port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_TOTAL_CREDITS_CONSUMED_PORT_2_VC0 0x700d019
+/* enum: Live request payload credits returned for virtual channel 0 on port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_PAYLOAD_CREDITS_RETURNED_PORT_2_VC0 0x700d01a
+/* enum: Live request excess credits returned for virtual channel 0 on port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_EXCESS_CREDITS_RETURNED_PORT_2_VC0 0x700d01b
+/* enum: Live response network credits consumed for virtual channel 0 on port
+ * 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_TOTAL_CREDITS_CONSUMED_PORT_2_VC0 0x700d01c
+/* enum: Live response payload credits returned for virtual channel 0 on port
+ * 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_PAYLOAD_CREDITS_RETURNED_PORT_2_VC0 0x700d01d
+/* enum: Live response excess credits returned for virtual channel 0 on port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_EXCESS_CREDITS_RETURNED_PORT_2_VC0 0x700d01e
+/* enum: Live request network credits consumed for virtual channel 1 on port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_TOTAL_CREDITS_CONSUMED_PORT_2_VC1 0x700d01f
+/* enum: Live request payload credits returned for virtual channel 1 on port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_PAYLOAD_CREDITS_RETURNED_PORT_2_VC1 0x700d020
+/* enum: Live request excess credits returned for virtual channel 1 on port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_EXCESS_CREDITS_RETURNED_PORT_2_VC1 0x700d021
+/* enum: Live response network credits consumed for virtual channel 1 on port
+ * 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_TOTAL_CREDITS_CONSUMED_PORT_2_VC1 0x700d022
+/* enum: Live response payload credits returned for virtual channel 1 on port
+ * 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_PAYLOAD_CREDITS_RETURNED_PORT_2_VC1 0x700d023
+/* enum: Live response excess credits returned for virtual channel 1 on port 2.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_EXCESS_CREDITS_RETURNED_PORT_2_VC1 0x700d024
+/* enum: Live request network credits consumed for virtual channel 0 on port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_TOTAL_CREDITS_CONSUMED_PORT_3_VC0 0x700d025
+/* enum: Live request payload credits returned for virtual channel 0 on port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_PAYLOAD_CREDITS_RETURNED_PORT_3_VC0 0x700d026
+/* enum: Live request excess credits returned for virtual channel 0 on port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_EXCESS_CREDITS_RETURNED_PORT_3_VC0 0x700d027
+/* enum: Live response network credits consumed for virtual channel 0 on port
+ * 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_TOTAL_CREDITS_CONSUMED_PORT_3_VC0 0x700d028
+/* enum: Live response payload credits returned for virtual channel 0 on port
+ * 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_PAYLOAD_CREDITS_RETURNED_PORT_3_VC0 0x700d029
+/* enum: Live response excess credits returned for virtual channel 0 on port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_EXCESS_CREDITS_RETURNED_PORT_3_VC0 0x700d02a
+/* enum: Live request network credits consumed for virtual channel 1 on port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_TOTAL_CREDITS_CONSUMED_PORT_3_VC1 0x700d02b
+/* enum: Live request payload credits returned for virtual channel 1 on port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_PAYLOAD_CREDITS_RETURNED_PORT_3_VC1 0x700d02c
+/* enum: Live request excess credits returned for virtual channel 1 on port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_EXCESS_CREDITS_RETURNED_PORT_3_VC1 0x700d02d
+/* enum: Live response network credits consumed for virtual channel 1 on port
+ * 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_TOTAL_CREDITS_CONSUMED_PORT_3_VC1 0x700d02e
+/* enum: Live response payload credits returned for virtual channel 1 on port
+ * 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_PAYLOAD_CREDITS_RETURNED_PORT_3_VC1 0x700d02f
+/* enum: Live response excess credits returned for virtual channel 1 on port 3.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RSP_EXCESS_CREDITS_RETURNED_PORT_3_VC1 0x700d030
+/* enum: Live count of OrigReq beats written to the SDP output buffer for
+ * hardware repeat 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_CREDITS_CONSUMED_REPEAT0 0x700d031
+/* enum: Live count of credits returned on the OrigReq SDP interface for
+ * hardware repeat 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_CREDITS_RETURNED_REPEAT0 0x700d032
+/* enum: Live count of OrigData beats written to the SDP output buffer for
+ * hardware repeat 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_ORIGDATA_CREDITS_CONSUMED_REPEAT0 0x700d033
+/* enum: Live count of credits returned on the OrigData SDP interface for
+ * hardware repeat 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_ORIGDATA_CREDITS_RETURNED_REPEAT0 0x700d034
+/* enum: Live count of WrRsp beats written to the SDP output buffer for
+ * hardware repeat 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_WRRSP_CREDITS_CONSUMED_REPEAT0 0x700d035
+/* enum: Live count of credits returned on the WrRsp SDP interface for hardware
+ * repeat 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_WRRSP_CREDITS_RETURNED_REPEAT0 0x700d036
+/* enum: Live count of RdRsp beats written to the SDP output buffer for
+ * hardware repeat 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RDRSP_CREDITS_CONSUMED_REPEAT0 0x700d037
+/* enum: Live count of credits returned on the RdRsp SDP interface for hardware
+ * repeat 0.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RDRSP_CREDITS_RETURNED_REPEAT0 0x700d038
+/* enum: Live count of OrigReq beats written to the SDP output buffer for
+ * hardware repeat 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_CREDITS_CONSUMED_REPEAT1 0x700d039
+/* enum: Live count of credits returned on the OrigReq SDP interface for
+ * hardware repeat 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_REQ_CREDITS_RETURNED_REPEAT1 0x700d03a
+/* enum: Live count of OrigData beats written to the SDP output buffer for
+ * hardware repeat 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_ORIGDATA_CREDITS_CONSUMED_REPEAT1 0x700d03b
+/* enum: Live count of credits returned on the OrigData SDP interface for
+ * hardware repeat 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_ORIGDATA_CREDITS_RETURNED_REPEAT1 0x700d03c
+/* enum: Live count of WrRsp beats written to the SDP output buffer for
+ * hardware repeat 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_WRRSP_CREDITS_CONSUMED_REPEAT1 0x700d03d
+/* enum: Live count of credits returned on the WrRsp SDP interface for hardware
+ * repeat 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_WRRSP_CREDITS_RETURNED_REPEAT1 0x700d03e
+/* enum: Live count of RdRsp beats written to the SDP output buffer for
+ * hardware repeat 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RDRSP_CREDITS_CONSUMED_REPEAT1 0x700d03f
+/* enum: Live count of credits returned on the RdRsp SDP interface for hardware
+ * repeat 1.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_SDP_RX_UNPACK_RDRSP_CREDITS_RETURNED_REPEAT1 0x700d040
+/* enum: Count of RX packets dropped due to HBM pool exhaustion in the inter-
+ * MID bounce path.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_INTER_MID_RX_DROP_HBM 0x700e001
+/* enum: Count of RX packets dropped due to a DMA failure in the inter-MID
+ * bounce path. Reserved; not reported by firmware as DMA failures are surfaced
+ * via DTB error events instead.
+ */
+#define IFOE_TELEM_ID_IFOE_DEBUG_INTER_MID_RX_DROP_DMA 0x700e002
+/* enum: Count of RX packets dropped due to a NACK from the destination MID. */
+#define IFOE_TELEM_ID_IFOE_DEBUG_INTER_MID_RX_DROP_NACK 0x700e003
+/* enum: TX differential amplitude control (txdiffctrl_sa) */
+#define IFOE_TELEM_ID_PHY_TXDIFFCTRL_SA 0x8000001
+/* enum: TX pre-emphasis pre-cursor tap 1 (txemppre_sa) */
+#define IFOE_TELEM_ID_PHY_TXEMPPRE_SA 0x8000002
+/* enum: TX main cursor amplitude (txempmain_sa) */
+#define IFOE_TELEM_ID_PHY_TXEMPMAIN_SA 0x8000003
+/* enum: TX post-cursor tap amplitude (txemppos_sa) */
+#define IFOE_TELEM_ID_PHY_TXEMPPOS_SA 0x8000004
+/* enum: TX pre-emphasis pre-cursor tap 2 (txemppre2_sa) */
+#define IFOE_TELEM_ID_PHY_TXEMPPRE2_SA 0x8000005
+/* enum: TX pre-emphasis pre-cursor tap 3 (txemppre3_sa) */
+#define IFOE_TELEM_ID_PHY_TXEMPPRE3_SA 0x8000006
+/* enum: RX FFE pre-tap 8 (hm08_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_PRE_TAP_08_DAC 0x8000007
+/* enum: RX FFE pre-tap 7 (hm07_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_PRE_TAP_07_DAC 0x8000008
+/* enum: RX FFE pre-tap 6 (hm06_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_PRE_TAP_06_DAC 0x8000009
+/* enum: RX FFE pre-tap 5 (hm05_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_PRE_TAP_05_DAC 0x800000a
+/* enum: RX FFE pre-tap 4 (hm04_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_PRE_TAP_04_DAC 0x800000b
+/* enum: RX FFE pre-tap 3 (hm03_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_PRE_TAP_03_DAC 0x800000c
+/* enum: RX FFE pre-tap 2 (hm02_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_PRE_TAP_02_DAC 0x800000d
+/* enum: RX FFE pre-tap 1 (hm01_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_PRE_TAP_01_DAC 0x800000e
+/* enum: RX DFE H1 DAC value */
+#define IFOE_TELEM_ID_PHY_H1_DAC 0x800000f
+/* enum: RX FFE post-tap 1 (hp01_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_01_DAC 0x8000010
+/* enum: RX FFE post-tap 2 (hp02_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_02_DAC 0x8000011
+/* enum: RX FFE post-tap 3 (hp03_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_03_DAC 0x8000012
+/* enum: RX FFE post-tap 4 (hp04_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_04_DAC 0x8000013
+/* enum: RX FFE post-tap 5 (hp05_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_05_DAC 0x8000014
+/* enum: RX FFE post-tap 6 (hp06_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_06_DAC 0x8000015
+/* enum: RX FFE post-tap 7 (hp07_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_07_DAC 0x8000016
+/* enum: RX FFE post-tap 8 (hp08_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_08_DAC 0x8000017
+/* enum: RX FFE post-tap 9 (hp09_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_09_DAC 0x8000018
+/* enum: RX FFE post-tap 10 (hp10_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_10_DAC 0x8000019
+/* enum: RX FFE post-tap 11 (hp11_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_11_DAC 0x800001a
+/* enum: RX FFE post-tap 12 (hp12_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_12_DAC 0x800001b
+/* enum: RX FFE post-tap 13 (hp13_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_13_DAC 0x800001c
+/* enum: RX FFE post-tap 14 (hp14_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_14_DAC 0x800001d
+/* enum: RX FFE post-tap 15 (hp15_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_POST_TAP_15_DAC 0x800001e
+/* enum: RX FFE floating tap 1 (hf01_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_01_DAC 0x800001f
+/* enum: RX FFE floating tap 2 (hf02_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_02_DAC 0x8000020
+/* enum: RX FFE floating tap 3 (hf03_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_03_DAC 0x8000021
+/* enum: RX FFE floating tap 4 (hf04_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_04_DAC 0x8000022
+/* enum: RX FFE floating tap 5 (hf05_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_05_DAC 0x8000023
+/* enum: RX FFE floating tap 6 (hf06_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_06_DAC 0x8000024
+/* enum: RX FFE floating tap 7 (hf07_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_07_DAC 0x8000025
+/* enum: RX FFE floating tap 8 (hf08_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_08_DAC 0x8000026
+/* enum: RX FFE floating tap 9 (hf09_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_09_DAC 0x8000027
+/* enum: RX FFE floating tap 10 (hf10_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_10_DAC 0x8000028
+/* enum: RX FFE floating tap 11 (hf11_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_11_DAC 0x8000029
+/* enum: RX FFE floating tap 12 (hf12_dac) */
+#define IFOE_TELEM_ID_PHY_FFE_FLOAT_TAP_12_DAC 0x800002a
+/* enum: RX CTLE low-frequency peak (kl_dac) */
+#define IFOE_TELEM_ID_PHY_LO_PEAK 0x800002b
+/* enum: RX CTLE high-frequency peak (kh_dac) */
+#define IFOE_TELEM_ID_PHY_HI_PEAK 0x800002c
+/* enum: RX CTLE automatic gain control (agc_dac) */
+#define IFOE_TELEM_ID_PHY_GC_DAC 0x800002d
 #define IFOE_TELEM_ID_ID_LBN 0
 #define IFOE_TELEM_ID_ID_WIDTH 64

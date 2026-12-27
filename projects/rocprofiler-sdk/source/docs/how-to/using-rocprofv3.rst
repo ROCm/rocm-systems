@@ -26,6 +26,12 @@ Before tracing or profiling your HIP application using ``rocprofv3``, build it u
    cmake -B <build-directory> <source-directory> -DCMAKE_PREFIX_PATH=/opt/rocm
    cmake --build <build-directory> --target all --parallel <N>
 
+Process creation
+----------------
+
+Profiling a child that continues after ``fork()`` without ``exec()`` is unsupported. Use
+``fork()`` followed by ``exec()`` or a spawn operation to profile a new child process.
+
 .. _gpu-performance-level:
 
 Setting GPU performance level for PMC profiling
@@ -37,6 +43,14 @@ the perfmon clock is gated off, which prevents performance counters from functio
 
 This is a hardware feature enablement requirement. Without it, PMC profiling on these GPUs produces no meaningful counter
 data in some GPU hardware blocks.
+
+.. note::
+
+  This manual step is only needed on older Linux kernels. Starting with KFD profiler interface version
+  2, the kernel driver forces the perfmon clock on for the duration of the device lock held during PMC
+  profiling, and releases it when the lock is released or the process exits. On a kernel that reports
+  this version or newer, ``rocprofv3`` skips the ``power_dpm_force_performance_level`` check entirely
+  and no manual configuration is required.
 
 There are two ways to configure the GPU performance level:
 
@@ -612,6 +626,18 @@ The conversion generates a ``rocshmem_api_trace.csv`` file. Here are its content
 
 Perfetto will also show rocSHMEM API arguments. Pointers will not be dereferenced and only the address will be displayed.
 
+HIP event trace
+++++++++++++++++
+
+HIP event tracing captures GPU-side barrier packets produced by ``hipEventRecord`` and ``hipStreamWaitEvent``. Each record includes the operation type, the ``hipEvent_t`` handle, the queue where the barrier executed, and (for cross-stream waits) the source queue where the event was originally recorded. This enables visibility into cross-stream synchronization dependencies at the GPU level.
+
+.. code-block:: shell
+
+    rocprofv3 --hip-event-trace -- <application_path>
+    rocpd convert -i <output-file>_results.db --output-format csv
+
+HIP event records are emitted to the JSON and ``rocpd`` output formats. Use ``rocpd convert`` to produce CSV or Perfetto output from the database. ``--hip-event-trace`` is automatically enabled by ``--hip-trace`` and ``--hip-runtime-trace``.
+
 hipFILE trace
 +++++++++++++
 
@@ -1149,6 +1175,41 @@ In multi-pass counter collection, each pass generates its output in a separate `
 
    - Each pass runs the application from start to finish.
 
+Kernel replay (beta)
+++++++++++++++++++++
+
+By default, multiple ``--pmc`` groups are collected using *application replay*: the application is re-run from start to finish once per counter group (as described in the preceding section). ``--replay-mode kernel --kernel-replay-beta-enabled`` switches to *kernel replay* instead, collecting all ``--pmc`` groups within a **single** application run. Each kernel dispatch is replayed once per counter group in-process. Before replay, rocprofv3 snapshots every tracked coarse-grained device allocation owned by that agent, plus discovered module-scope device variables, and restores that snapshot between passes so every group observes identical captured inputs.
+
+This is useful when re-running the whole application per group is expensive or non-deterministic. Without ``--replay-mode kernel``, multiple ``--pmc`` groups use application replay as usual.
+
+Because capture is per-agent rather than per-kernel -- replay makes no attempt to determine which allocations a kernel actually reaches -- host memory use during a replayed dispatch is proportional to the agent's entire tracked device footprint, and both the initial snapshot and every restore between passes scale with it.
+
+.. code-block:: shell
+
+   rocprofv3 --pmc SQ_WAVES GRBM_COUNT --pmc GRBM_GUI_ACTIVE --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
+
+The preceding command collects both counter groups in a single run of ``<application_path>``, replaying each dispatch once per group instead of running the application twice.
+
+.. note::
+
+   - ``--replay-mode kernel`` requires ``--pmc`` and ``--kernel-replay-beta-enabled``. The reverse also holds when no input-file job selects kernel replay: ``--kernel-replay-beta-enabled`` acknowledges the beta but does not select kernel replay, so passing it without ``--replay-mode kernel`` is rejected rather than ignored.
+
+   - ``--replay-mode kernel`` collects counters only. It cannot be combined with ``--att``, PC sampling, or ``--spm``, and rocprofv3 rejects those combinations. Counter groups are the only thing that changes from one pass to the next, so any other service would stay enabled across all of the passes and report every kernel once per pass. Collect them in a separate run. Tool authors who need per-pass control over other services can get it through the SDK; see :ref:`using-kernel-replay`.
+
+   - This feature is in beta. The flags, the SDK API, and the output schema may change.
+
+   - There is no ``--kernel-replay-passes`` flag. The number of passes is the number of ``--pmc`` groups collectable on the dispatch's GPU agent.
+
+   - JSON counter records include a ``replay_pass`` field. CSV ``counter_collection.csv`` does **not** add a ``Replay_Pass`` column; passes of a dispatch share ``Dispatch_Id`` and are distinguished by ``Counter_Name``.
+
+   - Only tracked coarse-grained device allocations and HSA-visible module-scope ``__device__`` / ``__constant__`` variables are restored; internal or static state not exposed as symbols is not restored. Argument-memory checks are best effort. Detected unsupported memory or failed required replay checks cause the dispatch to run once without replay. Snapshot is a full in-memory copy; dirty-page hashing is not implemented. See :ref:`using-kernel-replay` for limitations.
+
+   - HIP graph launches are not replayed (warn once, run once).
+
+   - Only single-packet, single-dispatch submissions are replayed. A multi-packet submission runs once without replay and warns once.
+
+For usage, limitations, and when to prefer application replay, see :ref:`using-kernel-replay-rocprofv3`. Tool authors should see :ref:`using-kernel-replay` and :ref:`kernel-replay-sdk-api`.
+
 .. _extra-counters:
 
 Extra counters
@@ -1422,7 +1483,7 @@ The following table lists the various fields or the columns in the output CSV fi
                <td>Identifies HIP stream ID to which kernel or memory copy operation was submitted. Defaults to 0 if the hip-stream-display option is not enabled</td>
             </tr>
             <tr>
-               <th rowspan="8">Kernel information</th>
+               <th rowspan="9">Kernel information</th>
                <td>Grid_Size</td>
                <td>The total number of work-items (or, threads) launched as a part of the kernel dispatch. In HIP, this is equivalent to the total grid size multiplied by the total workgroup (or, block) size.</td>
             </tr>
@@ -1453,6 +1514,10 @@ The following table lists the various fields or the columns in the output CSV fi
             <tr>
                <td>Group_Segment_Size</td>
                <td>The group segment memory required by a workgroup in bytes. This does not include any dynamically allocated group segment memory that may be added when the kernel is dispatched.</td>
+            </tr>
+            <tr>
+               <td>Pipe_Id</td>
+               <td>Hardware pipe the kernel ran on (the pipe its completion was reported on), counted from 0. -1 unless the dispatch completed through KFD dispatch-log signal-less completion (ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS). Only present in CSV converted from a rocpd database of schema 3.1.1 or later; direct rocprofv3 CSV output does not carry it.</td>
             </tr>
             <tr>
                <th rowspan="5">Resource usage</th>
@@ -1596,9 +1661,9 @@ Here are the properties of the JSON output schema:
             - **max_engine_clk_fcompute** `(integer)`: Maximum engine clock for F compute.
             - **sdma_fw_version** `(object)`: SDMA firmware version.
                - **uCodeSDMA** `(integer, required)`: SDMA microcode version.
-               - **uCodeRes** `(integer, required)`: Reserved microcode version.
+               - **uCodeRes** `(integer, required)`: Full 16-bit compute (MEC) microcode version.
             - **fw_version** `(object)`: Firmware version.
-               - **uCode** `(integer, required)`: Microcode version.
+               - **uCode** `(integer, required)`: Low 10 bits of the compute microcode version.
                - **Major** `(integer, required)`: Major version.
                - **Minor** `(integer, required)`: Minor version.
                - **Stepping** `(integer, required)`: Stepping version.
@@ -1796,6 +1861,7 @@ Here are the properties of the JSON output schema:
                      - **x** *(integer, required)*: X dimension.
                      - **y** *(integer, required)*: Y dimension.
                      - **z** *(integer, required)*: Z dimension.
+               - **pipe_id** *(integer, required)*: Hardware pipe the kernel ran on (the pipe its completion was reported on), counted from 0. -1 unless the dispatch completed through KFD dispatch-log signal-less completion (``ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS``).
          - **hip_api** *(array)*: HIP API records.
             - **Items** *(object)*
                - **size** *(integer, required)*: Size of the HIP API record.

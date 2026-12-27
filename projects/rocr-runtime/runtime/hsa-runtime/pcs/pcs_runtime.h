@@ -72,7 +72,8 @@ class PcsRuntime {
 
   class PcSamplingSession {
    public:
-    PcSamplingSession() : agent(NULL), thunkId_(0), active_(false){};
+    PcSamplingSession()
+        : agent(NULL), thunkId_(0), active_(false), valid_(false), sample_size_(0){};
     PcSamplingSession(core::Agent* agent, hsa_ven_amd_pcs_method_kind_t method,
                       hsa_ven_amd_pcs_units_t units, size_t interval, size_t latency,
                       size_t buffer_size, hsa_ven_amd_pcs_data_ready_callback_t data_ready_callback,
@@ -151,6 +152,11 @@ class PcsRuntime {
   hsa_status_t PcSamplingFlush(hsa_ven_amd_pcs_t handle);
 
  private:
+
+  // Ensures all sessions are stopped before Runtime::Unload() tears down mutexes
+  // that otherwise may still be held by the sessions.
+  void StopActiveSessions();
+
   /// @brief Initialize singleton object, must be called once.
   static PcsRuntime* CreateSingleton();
 

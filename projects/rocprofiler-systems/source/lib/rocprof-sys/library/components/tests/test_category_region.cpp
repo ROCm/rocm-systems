@@ -16,6 +16,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 
@@ -115,12 +116,6 @@ function_args_t
 parse(const std::string& serialized)
 {
     return process_arguments_string(serialized);
-}
-
-bool
-starts_with(const std::string& value, const std::string& prefix)
-{
-    return value.rfind(prefix, 0) == 0;
 }
 
 // A type that is ostream-streamable but has no fmt formatter, used to exercise the
@@ -320,11 +315,11 @@ TEST(category_region_serialization, serialize_annotation_args_variadic)
     ASSERT_EQ(args.size(), 2u);
 
     EXPECT_EQ(args[0].arg_number, 0u);
-    EXPECT_TRUE(starts_with(args[0].arg_name, "arg0-"));
+    EXPECT_TRUE(args[0].arg_name.starts_with("arg0-"));
     EXPECT_EQ(args[0].arg_value, "42");
 
     EXPECT_EQ(args[1].arg_number, 1u);
-    EXPECT_TRUE(starts_with(args[1].arg_name, "arg1-"));
+    EXPECT_TRUE(args[1].arg_name.starts_with("arg1-"));
     EXPECT_EQ(args[1].arg_type, "string");
     EXPECT_EQ(args[1].arg_value, "hello");
 }
@@ -353,9 +348,10 @@ TEST(category_region_serialization, serialize_return_arg)
 
 TEST(category_region_cache, entry_key_ordering)
 {
-    const entry_key a{ "aaa", "cat" };
-    const entry_key b{ "bbb", "cat" };  // differs by name
-    const entry_key c{ "aaa", "dog" };  // same name, differs by category
+    const entry_key a{ .name = "aaa", .category = "cat" };
+    const entry_key b{ .name = "bbb", .category = "cat" };  // differs by name
+    const entry_key c{ .name     = "aaa",
+                       .category = "dog" };  // same name, differs by category
 
     // different names are ordered by name
     EXPECT_TRUE(a < b);
@@ -366,7 +362,7 @@ TEST(category_region_cache, entry_key_ordering)
     EXPECT_FALSE(c < a);
 
     // fully equal keys: neither precedes the other
-    const entry_key a_copy{ "aaa", "cat" };
+    const entry_key a_copy{ .name = "aaa", .category = "cat" };
     EXPECT_FALSE(a < a_copy);
     EXPECT_FALSE(a_copy < a);
 }
@@ -379,12 +375,13 @@ TEST(category_region_cache, cache_start_pushes_pending_entry)
 {
     using category_t     = rocprofsys::category::host;
     const char*     name = "start_region";
-    const entry_key key{ name, rocprofsys::trait::name<category_t>::value };
+    const entry_key key{ .name     = name,
+                         .category = rocprofsys::trait::name<category_t>::value };
 
     map_name_to_args.clear();
     cache_start<category_t>(name, serialize_name_value_pairs("a", 1, "b", 2));
 
-    auto itr = map_name_to_args.find(key);
+    auto const itr = map_name_to_args.find(key);
     ASSERT_TRUE(itr != map_name_to_args.end());
     ASSERT_EQ(itr->second.size(), 1u);
 
@@ -415,11 +412,12 @@ TEST(category_region_cache, append_cache_args_adopts_first_batch_without_renumbe
 {
     using category_t     = rocprofsys::category::host;
     const char*     name = "adopt_region";
-    const entry_key key{ name, rocprofsys::trait::name<category_t>::value };
+    const entry_key key{ .name     = name,
+                         .category = rocprofsys::trait::name<category_t>::value };
 
     map_name_to_args.clear();
     // open entry that has no args yet (e.g. created by an argless start)
-    map_name_to_args[key].push_back(pending_cache_entry{ 0, {} });
+    map_name_to_args[key].push_back(pending_cache_entry{ .start_ts = 0, .args = {} });
 
     // the first batch into an empty entry is adopted verbatim (hot path): its 0-based
     // numbering is preserved and renumber_serialized_args is skipped
@@ -440,12 +438,13 @@ TEST(category_region_cache, append_cache_args_appends_and_renumbers)
 {
     using category_t     = rocprofsys::category::host;
     const char*     name = "append_region";
-    const entry_key key{ name, rocprofsys::trait::name<category_t>::value };
+    const entry_key key{ .name     = name,
+                         .category = rocprofsys::trait::name<category_t>::value };
 
     map_name_to_args.clear();
     // seed an open entry with one already-serialized arg (numbered 0)
     map_name_to_args[key].push_back(
-        pending_cache_entry{ 0, serialize_name_value_pairs("a", 1) });
+        pending_cache_entry{ .start_ts = 0, .args = serialize_name_value_pairs("a", 1) });
 
     // append two more args; their local numbering (0,1) must continue from 1 -> (1,2)
     append_cache_args<category_t>(name, serialize_name_value_pairs("b", 2, "c", 3));
@@ -470,7 +469,8 @@ TEST(category_region_cache, append_cache_args_noop_without_open_entry)
 {
     using category_t     = rocprofsys::category::host;
     const char*     name = "missing_region";
-    const entry_key key{ name, rocprofsys::trait::name<category_t>::value };
+    const entry_key key{ .name     = name,
+                         .category = rocprofsys::trait::name<category_t>::value };
 
     map_name_to_args.clear();
     // no open entry -> append is a no-op and must not create one
@@ -478,7 +478,7 @@ TEST(category_region_cache, append_cache_args_noop_without_open_entry)
     EXPECT_TRUE(map_name_to_args.find(key) == map_name_to_args.end());
 
     // empty args -> no-op even when an entry exists
-    map_name_to_args[key].push_back(pending_cache_entry{ 0, {} });
+    map_name_to_args[key].push_back(pending_cache_entry{ .start_ts = 0, .args = {} });
     append_cache_args<category_t>(name, std::string{});
     EXPECT_TRUE(map_name_to_args[key].back().args.empty());
     EXPECT_EQ(parse(map_name_to_args[key].back().args).size(), 0u);
@@ -490,14 +490,16 @@ TEST(category_region_cache, append_cache_args_drops_batch_when_existing_args_mal
 {
     using category_t     = rocprofsys::category::host;
     const char*     name = "malformed_region";
-    const entry_key key{ name, rocprofsys::trait::name<category_t>::value };
+    const entry_key key{ .name     = name,
+                         .category = rocprofsys::trait::name<category_t>::value };
 
     map_name_to_args.clear();
     // open entry whose existing args have a non-numeric leading idx field: the next
     // index cannot be determined, so a subsequent append must be dropped rather than
     // produce colliding indices.
     const std::string malformed = "bad;;string;;x;;1;;";
-    map_name_to_args[key].push_back(pending_cache_entry{ 0, malformed });
+    map_name_to_args[key].push_back(
+        pending_cache_entry{ .start_ts = 0, .args = malformed });
 
     append_cache_args<category_t>(name, serialize_name_value_pairs("b", 2));
 
@@ -518,11 +520,11 @@ TEST(category_region_cache, cache_start_keys_on_name_and_category)
     region_cache::instance().cache_start(name, "cat_b",
                                          serialize_name_value_pairs("b", 2));
 
-    const entry_key key_a{ name, "cat_a" };
-    const entry_key key_b{ name, "cat_b" };
+    const entry_key key_a{ .name = name, .category = "cat_a" };
+    const entry_key key_b{ .name = name, .category = "cat_b" };
 
-    auto itr_a = map_name_to_args.find(key_a);
-    auto itr_b = map_name_to_args.find(key_b);
+    auto const itr_a = map_name_to_args.find(key_a);
+    auto const itr_b = map_name_to_args.find(key_b);
     ASSERT_TRUE(itr_a != map_name_to_args.end());
     ASSERT_TRUE(itr_b != map_name_to_args.end());
 
@@ -554,11 +556,11 @@ TEST(category_region_cache, append_cache_args_is_scoped_to_category)
     region_cache::instance().append_cache_args(name, "cat_b",
                                                serialize_name_value_pairs("b", 2));
 
-    const entry_key key_a{ name, "cat_a" };
-    const entry_key key_b{ name, "cat_b" };
+    const entry_key key_a{ .name = name, .category = "cat_a" };
+    const entry_key key_b{ .name = name, .category = "cat_b" };
     EXPECT_TRUE(map_name_to_args.find(key_b) == map_name_to_args.end());
 
-    auto itr_a = map_name_to_args.find(key_a);
+    auto const itr_a = map_name_to_args.find(key_a);
     ASSERT_TRUE(itr_a != map_name_to_args.end());
     EXPECT_EQ(parse(itr_a->second.back().args).size(), 1u);
 
@@ -600,6 +602,8 @@ struct gmock_region_sink
 struct gmock_thread_metadata
 {
     MOCK_METHOD(std::uint64_t, resolve_current_thread, (), (const));
+    MOCK_METHOD(std::uint64_t, current_system_tid, (), (const));
+    MOCK_METHOD(void, register_thread, (std::uint64_t), (const));
 };
 
 namespace test_globals
@@ -631,9 +635,17 @@ struct mock_region_sink
 
 struct mock_thread_metadata_source
 {
-    std::uint64_t resolve_current_thread() const
+    [[nodiscard]] std::uint64_t resolve_current_thread() const
     {
         return test_globals::g_thread_meta_gmock->resolve_current_thread();
+    }
+    [[nodiscard]] std::uint64_t current_system_tid() const
+    {
+        return test_globals::g_thread_meta_gmock->current_system_tid();
+    }
+    void register_thread(std::uint64_t thread_id) const
+    {
+        test_globals::g_thread_meta_gmock->register_thread(thread_id);
     }
 };
 
@@ -677,15 +689,16 @@ TEST_F(category_region_policy_test, cache_start_records_injected_clock_without_e
     mocked_region_cache_t region;
 
     EXPECT_CALL(*test_globals::g_clock_gmock, now()).Times(1).WillOnce(Return(1234u));
-    // a push must not resolve the thread or emit a region
+    // a push only records the pending entry: it must not resolve the thread id or emit a
+    // region (thread-id resolution happens at stop/flush)
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread()).Times(0);
     EXPECT_CALL(*test_globals::g_region_sink_gmock, store_region(_, _, _, _, _, _))
         .Times(0);
 
     region.cache_start("region", "cat", serialize_name_value_pairs("a", 1));
 
-    const entry_key key{ "region", "cat" };
-    auto            itr = region.pending_entries().find(key);
+    const entry_key key{ .name = "region", .category = "cat" };
+    auto const      itr = region.pending_entries().find(key);
     ASSERT_TRUE(itr != region.pending_entries().end());
     ASSERT_EQ(itr->second.size(), 1u);
     EXPECT_EQ(itr->second.back().start_ts, 1234u);
@@ -763,14 +776,14 @@ TEST_F(category_region_policy_test, cache_stop_pops_only_the_innermost_frame)
     region.cache_stop("region", "cat");
 
     // the outer frame remains open with its original timestamp
-    const entry_key key{ "region", "cat" };
-    auto            itr = region.pending_entries().find(key);
+    const entry_key key{ .name = "region", .category = "cat" };
+    auto const      itr = region.pending_entries().find(key);
     ASSERT_TRUE(itr != region.pending_entries().end());
     ASSERT_EQ(itr->second.size(), 1u);
     EXPECT_EQ(itr->second.back().start_ts, 100u);
 }
 
-TEST_F(category_region_policy_test, cache_stop_emits_zero_thread_id_when_unresolved)
+TEST_F(category_region_policy_test, cache_stop_throws_when_thread_id_is_zero)
 {
     using ::testing::_;
     using ::testing::Return;
@@ -780,17 +793,15 @@ TEST_F(category_region_policy_test, cache_stop_emits_zero_thread_id_when_unresol
     EXPECT_CALL(*test_globals::g_clock_gmock, now())
         .WillOnce(Return(10u))
         .WillOnce(Return(20u));
-    // no thread info available -> resolve returns 0, which flows through to the sink
+    // thread id 0 would create a Perfetto track conflicting with the process track
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread())
         .Times(1)
         .WillOnce(Return(0u));
-    EXPECT_CALL(
-        *test_globals::g_region_sink_gmock,
-        store_region(0u, std::string{ "region" }, 10u, 20u, std::string{ "cat" }, _))
-        .Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock, store_region(_, _, _, _, _, _))
+        .Times(0);
 
     region.cache_start("region", "cat");
-    region.cache_stop("region", "cat");
+    EXPECT_THROW(region.cache_stop("region", "cat"), std::logic_error);
 }
 
 TEST_F(category_region_policy_test, cache_stop_forwards_serialized_args_to_sink)
@@ -833,8 +844,9 @@ TEST_F(category_region_policy_test, append_cache_args_touches_no_seams)
     EXPECT_CALL(*test_globals::g_region_sink_gmock, store_region(_, _, _, _, _, _))
         .Times(0);
 
-    const entry_key key{ "region", "cat" };
-    region.pending_entries()[key].push_back(pending_cache_entry{ 0, {} });
+    const entry_key key{ .name = "region", .category = "cat" };
+    region.pending_entries()[key].push_back(
+        pending_cache_entry{ .start_ts = 0, .args = {} });
     region.append_cache_args("region", "cat", serialize_name_value_pairs("a", 1));
 
     EXPECT_EQ(parse(region.pending_entries()[key].back().args).size(), 1u);
@@ -927,4 +939,284 @@ TEST_F(category_region_policy_test, flush_on_empty_map_emits_nothing)
     region.flush_pending_cached_entries();
 
     EXPECT_TRUE(region.pending_entries().empty());
+}
+
+// ---------------------------------------------------------------------------------------
+// policy-injected: flush_all_pending_cached_entries (cross-thread orphan drain)
+// ---------------------------------------------------------------------------------------
+
+TEST_F(category_region_policy_test, flush_all_drains_orphan_via_recorded_system_tid)
+{
+    using ::testing::_;
+    using ::testing::Return;
+
+    mocked_region_cache_t                    region;
+    mocked_region_cache_t::registry_handle_t handle{ &region };
+
+    // one start (start_ts 10) then the flush-all end_ts (999)
+    EXPECT_CALL(*test_globals::g_clock_gmock, now())
+        .WillOnce(Return(10u))
+        .WillOnce(Return(999u));
+    // An orphan must be attributed to the OS thread id recorded when its region was
+    // opened, NOT resolve_current_thread() (which would resolve the finalizing thread)
+    // and not a lookup that threads past the thread limit would fail
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread()).Times(0);
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
+        .Times(1)
+        .WillOnce(Return(42u));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(42u)).Times(1);
+    // never stopped -> emitted with the "[incomplete]" suffix
+    EXPECT_CALL(*test_globals::g_region_sink_gmock,
+                store_region(42u, std::string{ "orphan [incomplete]" }, 10u, 999u,
+                             std::string{ "cat" }, _))
+        .Times(1);
+
+    region.cache_start("orphan", "cat");
+    mocked_region_cache_t::flush_all_pending_cached_entries();
+
+    EXPECT_TRUE(region.pending_entries().empty());
+}
+
+TEST_F(category_region_policy_test, flush_all_skips_instance_without_open_regions)
+{
+    using ::testing::_;
+    using ::testing::Return;
+
+    mocked_region_cache_t                    region;
+    mocked_region_cache_t::registry_handle_t handle{ &region };
+
+    // only the flush-all end_ts; the instance never started a region, so it has no
+    // owner thread to look up or register
+    EXPECT_CALL(*test_globals::g_clock_gmock, now()).WillOnce(Return(999u));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid()).Times(0);
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(_)).Times(0);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock, store_region(_, _, _, _, _, _))
+        .Times(0);
+
+    EXPECT_NO_THROW(mocked_region_cache_t::flush_all_pending_cached_entries());
+}
+
+TEST_F(category_region_policy_test, flush_all_emits_one_incomplete_region_per_frame)
+{
+    using ::testing::_;
+    using ::testing::Return;
+
+    mocked_region_cache_t                    region;
+    mocked_region_cache_t::registry_handle_t handle{ &region };
+
+    // two nested pushes on one key, never popped (start_ts 1, 2); flush-all end_ts (100)
+    EXPECT_CALL(*test_globals::g_clock_gmock, now())
+        .WillOnce(Return(1u))
+        .WillOnce(Return(2u))
+        .WillOnce(Return(100u));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
+        .WillRepeatedly(Return(9u));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(9u)).Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock,
+                store_region(9u, std::string{ "rec [incomplete]" }, 1u, 100u,
+                             std::string{ "cat" }, _))
+        .Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock,
+                store_region(9u, std::string{ "rec [incomplete]" }, 2u, 100u,
+                             std::string{ "cat" }, _))
+        .Times(1);
+
+    region.cache_start("rec", "cat");
+    region.cache_start("rec", "cat");
+    mocked_region_cache_t::flush_all_pending_cached_entries();
+
+    EXPECT_TRUE(region.pending_entries().empty());
+}
+
+// ---------------------------------------------------------------------------------------
+// policy-injected: registry_handle_t hand-off of open frames when the thread exits
+// ---------------------------------------------------------------------------------------
+
+TEST_F(category_region_policy_test, handle_destruction_hands_open_frame_to_flush_all)
+{
+    using ::testing::_;
+    using ::testing::Return;
+
+    mocked_region_cache_t region;
+
+    constexpr auto k_tid        = 42u;
+    constexpr auto k_start_ts   = 10u;
+    constexpr auto k_handoff_ts = 999u;
+    constexpr auto k_flush_ts   = 2000u;
+
+    // start (10), the hand-off end_ts (999), then the flush-all (2000), which the
+    // handed-over frame must not use
+    EXPECT_CALL(*test_globals::g_clock_gmock, now())
+        .WillOnce(Return(k_start_ts))
+        .WillOnce(Return(k_handoff_ts))
+        .WillOnce(Return(k_flush_ts));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread()).Times(0);
+    // read when the region opens and again at the hand-off
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
+        .Times(2)
+        .WillRepeatedly(Return(k_tid));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid)).Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock,
+                store_region(k_tid, std::string{ "entry [incomplete]" }, k_start_ts,
+                             k_handoff_ts, std::string{ "cat" }, _))
+        .Times(1);
+
+    {
+        const mocked_region_cache_t::registry_handle_t handle{ &region };
+        region.cache_start("entry", "cat");
+    }
+    // The handle left the registry, so the frame is no longer reachable through the
+    // instance list. Without the hand-off the flush would drop it silently
+    EXPECT_TRUE(region.pending_entries().empty());
+
+    mocked_region_cache_t::flush_all_pending_cached_entries();
+}
+
+TEST_F(category_region_policy_test, handle_destruction_without_open_frames_emits_nothing)
+{
+    using ::testing::_;
+
+    mocked_region_cache_t region;
+
+    EXPECT_CALL(*test_globals::g_clock_gmock, now())
+        .WillRepeatedly(::testing::Return(1u));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid()).Times(0);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock, store_region(_, _, _, _, _, _))
+        .Times(0);
+
+    {
+        const mocked_region_cache_t::registry_handle_t handle{ &region };
+    }
+
+    mocked_region_cache_t::flush_all_pending_cached_entries();
+}
+
+TEST_F(category_region_policy_test, handed_over_frames_are_emitted_only_once)
+{
+    using ::testing::_;
+    using ::testing::Return;
+
+    mocked_region_cache_t region;
+
+    constexpr auto k_tid      = 7u;
+    constexpr auto k_start_ts = 5u;
+    constexpr auto k_end_ts   = 50u;
+
+    EXPECT_CALL(*test_globals::g_clock_gmock, now())
+        .WillOnce(Return(k_start_ts))
+        .WillRepeatedly(Return(k_end_ts));
+    // read when the region opens and again at the hand-off
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
+        .Times(2)
+        .WillRepeatedly(Return(k_tid));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid)).Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock,
+                store_region(k_tid, std::string{ "once [incomplete]" }, k_start_ts,
+                             k_end_ts, std::string{ "cat" }, _))
+        .Times(1);
+
+    {
+        const mocked_region_cache_t::registry_handle_t handle{ &region };
+        region.cache_start("once", "cat");
+    }
+
+    mocked_region_cache_t::flush_all_pending_cached_entries();
+    // the second flush must not emit the same frame again
+    mocked_region_cache_t::flush_all_pending_cached_entries();
+}
+
+TEST_F(category_region_policy_test, frames_of_an_exited_thread_keep_that_threads_id)
+{
+    using ::testing::_;
+    using ::testing::Return;
+
+    std::thread::id worker_tid = {};
+
+    constexpr auto k_tid        = 77u;
+    constexpr auto k_start_ts   = 20u;
+    constexpr auto k_handoff_ts = 2000u;
+    constexpr auto k_flush_ts   = 3000u;
+
+    // start (20) and hand-off (2000) on the worker, then the flush-all (3000)
+    EXPECT_CALL(*test_globals::g_clock_gmock, now())
+        .WillOnce(Return(k_start_ts))
+        .WillOnce(Return(k_handoff_ts))
+        .WillOnce(Return(k_flush_ts));
+    // the frame belongs to the worker, not to the thread that finalizes
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread()).Times(0);
+    // read when the region opens and again at the hand-off
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
+        .Times(2)
+        .WillRepeatedly(Return(k_tid));
+
+    std::thread worker{ [&worker_tid] {
+        mocked_region_cache_t region;
+        const mocked_region_cache_t::registry_handle_t handle{ &region };
+        worker_tid = std::this_thread::get_id();
+        region.cache_start("worker-frame", "cat");
+    } };
+    worker.join();
+
+    ASSERT_NE(worker_tid, std::thread::id{});
+    // a later thread may reuse the worker's std::thread::id, so the flush must not
+    // resolve it
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid)).Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock,
+                store_region(k_tid, std::string{ "worker-frame [incomplete]" },
+                             k_start_ts, k_handoff_ts, std::string{ "cat" }, _))
+        .Times(1);
+
+    mocked_region_cache_t::flush_all_pending_cached_entries();
+}
+
+// Two workers run one after the other and each exits with an open frame. The second may
+// reuse the first one's std::thread::id, so each frame keeps the OS thread id read when
+// its region opened
+TEST_F(category_region_policy_test, sequential_workers_keep_their_own_system_tids)
+{
+    using ::testing::_;
+    using ::testing::Return;
+
+    constexpr auto k_tid_a        = 11u;
+    constexpr auto k_tid_b        = 22u;
+    constexpr auto k_a_start_ts   = 10u;
+    constexpr auto k_a_handoff_ts = 100u;
+    constexpr auto k_b_start_ts   = 150u;
+    constexpr auto k_b_handoff_ts = 300u;
+    constexpr auto k_flush_ts     = 999u;
+
+    // worker A: start 10, hand-off 100; worker B: start 150, hand-off 300; flush-all 999
+    EXPECT_CALL(*test_globals::g_clock_gmock, now())
+        .WillOnce(Return(k_a_start_ts))
+        .WillOnce(Return(k_a_handoff_ts))
+        .WillOnce(Return(k_b_start_ts))
+        .WillOnce(Return(k_b_handoff_ts))
+        .WillOnce(Return(k_flush_ts));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, current_system_tid())
+        .WillOnce(Return(k_tid_a))
+        .WillOnce(Return(k_tid_a))
+        .WillOnce(Return(k_tid_b))
+        .WillOnce(Return(k_tid_b));
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid_a)).Times(1);
+    EXPECT_CALL(*test_globals::g_thread_meta_gmock, register_thread(k_tid_b)).Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock,
+                store_region(k_tid_a, std::string{ "job-a [incomplete]" }, k_a_start_ts,
+                             k_a_handoff_ts, std::string{ "cat" }, _))
+        .Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock,
+                store_region(k_tid_b, std::string{ "job-b [incomplete]" }, k_b_start_ts,
+                             k_b_handoff_ts, std::string{ "cat" }, _))
+        .Times(1);
+
+    for(const auto* name : { "job-a", "job-b" })
+    {
+        std::thread worker{ [name] {
+            mocked_region_cache_t region;
+            const mocked_region_cache_t::registry_handle_t handle{ &region };
+            region.cache_start(name, "cat");
+        } };
+        worker.join();
+    }
+
+    mocked_region_cache_t::flush_all_pending_cached_entries();
 }

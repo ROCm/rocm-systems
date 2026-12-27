@@ -1,6 +1,6 @@
 // MIT License
 //
-// Copyright (c) 2023-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2023-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -106,7 +106,15 @@ allocate_buffer()
 
     // ensure buffer has thread to handle flushing it
     static auto _init_threads_once = std::once_flag{};
-    std::call_once(_init_threads_once, []() { internal_threading::initialize(); });
+    std::call_once(_init_threads_once, []() {
+        constexpr auto max_buffer_chunks_before_realloc = (1UL << 10);
+        // make sure that max_buffer_chunks_before_realloc * unique_buffer_vec_t::chunk_size buffers
+        // can be allocated before stable_vector needs to reallocate its internal chunk storage,
+        // which is a vector of chunks. As of this writing, this is 1024 * 16 = 16384 buffers, which
+        // should be sufficient for any use case of the profiler.
+        get_buffers()->reserve_chunks(max_buffer_chunks_before_realloc);
+        internal_threading::initialize();
+    });
 
     // ... allocate any internal space needed to handle another context ...
     auto _lk = std::unique_lock<std::mutex>{get_buffers_mutex()};
@@ -159,27 +167,9 @@ flush(rocprofiler_buffer_id_t buffer_id, bool wait)
 
     if(wait) task_group->wait();
 
-    auto idx = buff->buffer_idx++;
-    idx %= buff->buffers.size();
-
-    ROCP_INFO << fmt::format("executing buffer flush [id={}, index={}]...", buffer_id.handle, idx);
-
-    // buffer is currently being flushed or destroyed
-    if(buff->syncer.at(idx).test_and_set())
-    {
-        ROCP_INFO << fmt::format(
-            "waiting for buffer flush to complete [id={}, index={}]...", buffer_id.handle, idx);
-        if(!wait) return ROCPROFILER_STATUS_ERROR_BUFFER_BUSY;
-        while(buff->syncer.at(idx).test_and_set())
-        {
-            ROCP_TRACE << fmt::format(
-                "waiting for buffer flush to complete [id={}, index={}]...", buffer_id.handle, idx);
-            std::this_thread::yield();
-            std::this_thread::sleep_for(buff->sync_wait_usec);
-        }
-    }
-
-    auto _task = [buffer_id, idx, offset]() {
+    // Deliver one internal buffer's records to the tool callback and release its claim. Always
+    // runs on the buffer's callback thread.
+    auto _task = [buffer_id, offset](size_t idx) {
         ROCP_ERROR_IF(registration::get_fini_status() > 0)
             << "executing buffer (" << buffer_id.handle << ") flush task finalization!";
 
@@ -258,10 +248,50 @@ flush(rocprofiler_buffer_id_t buffer_id, bool wait)
         buff_v->syncer.at(idx).clear();
     };
 
-    task_group->exec(std::move(_task));
-    if(wait)
+    // A watermark flush drains the one internal buffer it rotates producers away from. A waiting
+    // flush drains every internal buffer, one at a time: the rotating index alone would let
+    // concurrent flushers each drain a buffer that does not hold their own caller's records.
+    const auto _size = buff->buffers.size();
+    const auto _beg  = wait ? size_t{0} : size_t{buff->buffer_idx++ % _size};
+    const auto _end  = wait ? _size : _beg + 1;
+
+    for(auto idx = _beg; idx < _end; ++idx)
     {
-        task_group->join();
+        // Move producers off the buffer about to be drained. Only one internal buffer is claimed
+        // at a time, so they always have another one to write into during the tool callback.
+        if(wait)
+        {
+            auto _cur = buff->buffer_idx.load();
+            while(_cur % _size == idx && !buff->buffer_idx.compare_exchange_weak(_cur, _cur + 1))
+            {}
+        }
+
+        ROCP_INFO << fmt::format(
+            "executing buffer flush [id={}, index={}]...", buffer_id.handle, idx);
+
+        // The claim is taken on the calling thread, never inside a task: the claim may be held by
+        // a flush whose task is still queued, and a task waiting on it would occupy the worker
+        // that task needs.
+        if(buff->syncer.at(idx).test_and_set())
+        {
+            ROCP_INFO << fmt::format(
+                "waiting for buffer flush to complete [id={}, index={}]...", buffer_id.handle, idx);
+            if(!wait) return ROCPROFILER_STATUS_ERROR_BUFFER_BUSY;
+            while(buff->syncer.at(idx).test_and_set())
+            {
+                ROCP_TRACE << fmt::format(
+                    "waiting for buffer flush to complete [id={}, index={}]...",
+                    buffer_id.handle,
+                    idx);
+                std::this_thread::yield();
+                std::this_thread::sleep_for(buff->sync_wait_usec);
+            }
+        }
+
+        task_group->exec([_task, idx]() { _task(idx); });
+
+        // Joined per internal buffer so that its claim is released before the next one is taken.
+        if(wait) task_group->join();
     }
 
     return ROCPROFILER_STATUS_SUCCESS;
@@ -337,10 +367,16 @@ rocprofiler_destroy_buffer(rocprofiler_buffer_id_t buffer_id)
 
     if(!buff) return ROCPROFILER_STATUS_ERROR_BUFFER_NOT_FOUND;
 
-    // buffer is currently being flushed or destroyed
-    for(auto& itr : buff->syncer)
+    // buffer is currently being flushed or destroyed. Release the halves already locked before
+    // returning BUSY so writers, flushes and a later destroy are not blocked forever.
+    for(size_t i = 0; i < buff->syncer.size(); ++i)
     {
-        if(itr.test_and_set()) return ROCPROFILER_STATUS_ERROR_BUFFER_BUSY;
+        if(buff->syncer.at(i).test_and_set())
+        {
+            for(size_t j = 0; j < i; ++j)
+                buff->syncer.at(j).clear();
+            return ROCPROFILER_STATUS_ERROR_BUFFER_BUSY;
+        }
     }
 
     for(auto& itr : buff->buffers)

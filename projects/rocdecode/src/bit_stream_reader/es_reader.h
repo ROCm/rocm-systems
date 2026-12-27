@@ -31,7 +31,7 @@ THE SOFTWARE.
 #define BS_RING_SIZE (16 * 1024 * 1024)
 #define INIT_PIC_DATA_SIZE (2 * 1024 * 1024)
 
-enum {
+enum StreamFileType {
     kStreamTypeUnsupported = -1,
     kStreamTypeAvcElementary = 0,
     kStreamTypeHevcElementary,
@@ -39,7 +39,7 @@ enum {
     kStreamTypeAv1Ivf,
     kStreamTypeVp9Ivf,
     kStreamTypeNumSupported
-} StreamFileType;
+};
 
 #define STREAM_PROBE_SIZE 2 * 1024
 #define STREAM_TYPE_SCORE_THRESHOLD 50
@@ -59,7 +59,8 @@ class RocVideoESParser {
         /*! \brief Function to retrieve the bitstream of a picture
          * \param [out] p_pic_data Pointer to the picture data
          * \param [out] pic_size Size of the picture in bytes
-         * \param [out] pts Presentation time stamp
+         * \param [out] pts Presentation time stamp. Taken from the IVF frame header for IVF input; 0 for elementary
+         *                  streams, which carry no time stamps.
          */
         int GetPicData(uint8_t **p_pic_data, int *pic_size, int64_t *pts);
 
@@ -116,8 +117,9 @@ class RocVideoESParser {
         /*! \brief Function to retrieve the bitstream of a frame from IVF container
          * \param [out] p_pic_data Pointer to the picture data
          * \param [out] pic_size Size of the picture in bytes
+         * \param [out] pts Presentation time stamp from the IVF frame header
          */
-        int GetPicDataIvf(uint8_t **p_pic_data, int *pic_size);
+        int GetPicDataIvf(uint8_t **p_pic_data, int *pic_size, int64_t *pts);
 
         /*! \brief Function to read bitstream from file and fill into the ring buffer.
         * \return Number of bytes read from file.
@@ -242,7 +244,9 @@ class RocVideoESParser {
         * \param [in] p_stream Bit stream pointer
         * \param [in] bit_offset Starting bit offset
         * \param [out] bit_offset Updated bit offset
-        * \return The unsigned value
+        * \param [in] end_bit Bit offset of the end of the data; nothing at or past it is read
+        * \param [out] value The unsigned value
+        * \return true if success, false if the code is truncated by end_bit
         */
-        uint32_t ReadUVLC(const uint8_t *p_stream, size_t &bit_offset);
+        bool ReadUVLC(const uint8_t *p_stream, size_t &bit_offset, size_t end_bit, uint32_t &value);
 };

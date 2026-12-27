@@ -4,17 +4,13 @@
  */
 
 #ifdef __HIP_PLATFORM_AMD__
-#include "backend/asyncop-fallback.h"
-#include "backend/memcpy-kernel.h"
-#include "buffer.h"
 #include "configuration.h"
 #include "context.h"
 #include "hip.h"
-#include "io.h"
-#include "state.h"
-#include "stream.h"
 #endif
 
+#include "ais-capability.h"
+#include "hipfile-data-ops.h"
 #include "hipfile-literals.h"
 #include "hipfile-warnings.h"
 #include "hipfile.h"
@@ -22,19 +18,17 @@
 #include "test-options.h"
 
 #include <array>
-#include <cassert>
+#include <cerrno>
 #include <cstdint>
 #include <cstddef>
-#include <cstring>
 #include <fcntl.h>
+#include <format>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
-#include <memory>
-#include <sstream>
 #include <string>
 #include <sys/types.h>
+#include <system_error>
 #include <tuple>
-#include <variant>
 #include <vector>
 #include <unistd.h>
 
@@ -57,371 +51,6 @@ struct AsyncIoFunction {
 static std::array<AsyncIoFunction, 2> asyncIOFns{
     {{hipFileReadAsync, "hipFileReadAsync"}, {hipFileWriteAsync, "hipFileWriteAsync"}}};
 HIPFILE_WARN_NO_EXIT_DTOR_ON
-
-struct ScopedHipStream {
-    ScopedHipStream()
-    {
-        assert(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking) == hipSuccess);
-    }
-    ~ScopedHipStream()
-    {
-        assert(hipStreamDestroy(stream_) == hipSuccess);
-    }
-    hipStream_t stream() const
-    {
-        return stream_;
-    }
-
-private:
-    hipStream_t stream_;
-};
-
-struct HipFileDataOps {
-    static bool isGpuMemory(void *mem)
-    {
-        hipPointerAttribute_t attrs;
-        hipError_t            err = hipPointerGetAttributes(&attrs, mem);
-
-#ifdef __HIP_PLATFORM_NVIDIA__
-        // NVIDIA doesn't support pointers allocated outside of runtime
-        if (err == hipErrorInvalidValue) {
-            return false;
-        }
-#endif
-        assert(err == hipSuccess);
-        return attrs.type == hipMemoryTypeDevice;
-    }
-
-    static std::vector<uint8_t> copyGpuMemory(void *gpu_mem, hoff_t gpu_mem_offset, size_t region_size)
-    {
-        std::vector<uint8_t> mem_region(region_size);
-        assert(hipMemcpyAsync(mem_region.data(),
-                              reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(gpu_mem) +
-                                                       static_cast<size_t>(gpu_mem_offset)),
-                              region_size, hipMemcpyDeviceToHost, staticHipStream()) == hipSuccess);
-        assert(hipStreamSynchronize(staticHipStream()) == hipSuccess);
-        return mem_region;
-    }
-
-    static void assertMemoryRegionsMatch(void *mem1, hoff_t mem1_offset, void *mem2, hoff_t mem2_offset,
-                                         size_t region_size)
-    {
-        std::vector<uint8_t> mem1_v;
-        std::vector<uint8_t> mem2_v;
-        assert(mem1_offset >= 0);
-        assert(mem2_offset >= 0);
-        if (isGpuMemory(mem1)) {
-            mem1_v = copyGpuMemory(mem1, mem1_offset, region_size);
-            mem1   = mem1_v.data();
-        }
-        else {
-            mem1 = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem1) +
-                                            static_cast<uintptr_t>(mem1_offset));
-        }
-        if (isGpuMemory(mem2)) {
-            mem2_v = copyGpuMemory(mem2, mem2_offset, region_size);
-            mem2   = mem2_v.data();
-        }
-        else {
-            mem2 = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem2) +
-                                            static_cast<uintptr_t>(mem2_offset));
-        }
-        assert(std::memcmp(mem1, mem2, region_size) == 0);
-    }
-
-    static void assertFileAndMemoryRegionsMatch(void *mem, hoff_t mem_offset, int fd, hoff_t fd_offset,
-                                                size_t region_size)
-    {
-        assert(fd_offset >= 0);
-        auto file_region = std::vector<uint8_t>(region_size);
-
-        ssize_t rv = pread(fd, file_region.data(), region_size, fd_offset);
-        assert(rv > 0 && static_cast<size_t>(rv) == region_size);
-
-        assertMemoryRegionsMatch(file_region.data(), 0, mem, mem_offset, region_size);
-    }
-
-    static void assertZeroedMemRegion(void *mem, hoff_t mem_offset, size_t region_size)
-    {
-        std::vector<uint8_t> mem_v;
-        assert(mem_offset >= 0);
-        if (isGpuMemory(mem)) {
-            mem_v = copyGpuMemory(mem, mem_offset, region_size);
-            mem   = mem_v.data();
-        }
-        else {
-            mem = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem) +
-                                           static_cast<uintptr_t>(mem_offset));
-        }
-        for (size_t i = 0; i < region_size; ++i) {
-            assert(reinterpret_cast<uint8_t *>(mem)[i] == 0);
-        }
-    }
-
-    static void assertZeroedFileRegion(int fd, hoff_t fd_offset, size_t region_size)
-    {
-        assert(fd_offset >= 0);
-        auto    file_region = std::vector<uint8_t>(region_size);
-        ssize_t rv          = pread(fd, file_region.data(), region_size, fd_offset);
-        assert(rv > 0 && static_cast<size_t>(rv) == region_size);
-        for (size_t i = 0; i < region_size; ++i) {
-            assert(file_region.data()[i] == 0);
-        }
-    }
-
-    static void randomizeMemoryRegion(void *mem, hoff_t offset, size_t region_size)
-    {
-        ssize_t rv;
-        int     rand_fd = open("/dev/urandom", O_RDONLY);
-        assert(rand_fd != -1);
-        if (isGpuMemory(mem)) {
-            std::vector<uint8_t> mem_v(region_size);
-            rv = read(rand_fd, mem_v.data(), region_size);
-            assert(rv > 0 && static_cast<size_t>(rv) == region_size);
-            assert(
-                hipMemcpyAsync(
-                    reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem) + static_cast<size_t>(offset)),
-                    mem_v.data(), region_size, hipMemcpyHostToDevice, staticHipStream()) == hipSuccess);
-            assert(hipStreamSynchronize(staticHipStream()) == hipSuccess);
-        }
-        else {
-            rv =
-                read(rand_fd,
-                     reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem) + static_cast<size_t>(offset)),
-                     region_size);
-            assert(rv > 0 && static_cast<size_t>(rv) == region_size);
-        }
-        assert(close(rand_fd) == 0);
-    }
-
-    static void zeroMemoryRegion(void *mem, hoff_t offset, size_t region_size)
-    {
-        if (isGpuMemory(mem)) {
-            assert(hipMemsetAsync(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem) +
-                                                           static_cast<size_t>(offset)),
-                                  0, region_size, staticHipStream()) == hipSuccess);
-            assert(hipStreamSynchronize(staticHipStream()) == hipSuccess);
-        }
-        else {
-            memset(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem) + static_cast<size_t>(offset)),
-                   0, region_size);
-        }
-    }
-
-    static void zeroFileRegion(int fd, size_t size, hoff_t offset = 0)
-    {
-        auto    vec = std::vector<uint8_t>(size, 0);
-        ssize_t rv  = pwrite(fd, vec.data(), size, offset);
-        assert(rv > 0 && static_cast<size_t>(rv) == size);
-    }
-
-    static void randomizeFileRegion(int fd, size_t size, hoff_t offset = 0)
-    {
-        auto vec = std::vector<uint8_t>(size, 0);
-        randomizeMemoryRegion(vec.data(), 0, size);
-        ssize_t rv = pwrite(fd, vec.data(), size, offset);
-        assert(rv > 0 && static_cast<size_t>(rv) == size);
-    }
-
-    static hipStream_t staticHipStream()
-    {
-        HIPFILE_WARN_NO_EXIT_DTOR_OFF
-        static ScopedHipStream s;
-        HIPFILE_WARN_NO_EXIT_DTOR_ON
-        return s.stream();
-    }
-};
-
-#ifdef __HIP_PLATFORM_AMD__
-class HipAsyncMemcpyKernel : public ::testing::Test {
-public:
-    HipAsyncMemcpyKernel() : tf{test_env.ais_capable_dir}
-    {
-    }
-    void SetUp() override
-    {
-        ASSERT_EQ(hipFileDriverOpen(), HIPFILE_SUCCESS);
-        ASSERT_EQ(hipMalloc(&dev_ptr, buffer_size), hipSuccess);
-        ASSERT_EQ(hipFileBufRegister(dev_ptr, buffer_size, 0), HIPFILE_SUCCESS);
-        hipFileDescr_t d{hipFileHandleTypeOpaqueFD, {tf.fd}, nullptr};
-        ASSERT_EQ(hipFileHandleRegister(&fh, &d), HIPFILE_SUCCESS);
-        ASSERT_EQ(hipStreamCreateWithFlags(&hip_stream, hipStreamNonBlocking), hipSuccess);
-        ASSERT_EQ(hipFileStreamRegister(hip_stream, 0xf), HIPFILE_SUCCESS);
-        auto [_file, _buffer, _stream] =
-            Context<DriverState>::get()->getFileBufferAndStream(fh, dev_ptr, hip_stream);
-        file              = _file;
-        buffer            = _buffer;
-        stream            = _stream;
-        op                = std::shared_ptr<AsyncOpFallback>(new AsyncOpFallback(
-            io_type, file, buffer, stream, &io_size, &file_offset, &buffer_offset, &bytes_transferred));
-        bytes_transferred = static_cast<ssize_t>(io_size);
-        if (io_type == IoType::Read) {
-            // For a read, bytes_transferred_internal needs to be set to simulate that the read from disk
-            // occurred. We fill the source (CPU bounce buffer) with random data and memset the destination
-            // (GPU buffer) to zero.
-            HipFileDataOps::randomizeMemoryRegion(op->bounceBufferHostPtr(), 0, io_size);
-            op->bytes_transferred_internal = static_cast<ssize_t>(io_size);
-            ASSERT_EQ(hipMemset(op->gpu_buffer, 0, buffer_size), hipSuccess);
-            ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
-        }
-        else {
-            // For a write, we fill the source (GPU bounce buffer) with random data and memset the destination
-            // (CPU bounce buffer) to zero.
-            HipFileDataOps::randomizeMemoryRegion(op->gpu_buffer, 0, buffer_size);
-            memset(op->bounceBufferHostPtr(), 0, io_size);
-        }
-        op_dev_ptr            = op->devPtr();
-        kernel_args[0]        = {&op_dev_ptr};
-        max_threads_per_block = Context<Hip>::get()->hipDeviceGetAttribute(
-            hipDeviceAttributeMaxThreadsPerBlock, buffer->getGpuId());
-    }
-    void TearDown() override
-    {
-        ASSERT_EQ(hipFileStreamDeregister(hip_stream), HIPFILE_SUCCESS);
-        ASSERT_EQ(hipStreamDestroy(hip_stream), hipSuccess);
-        ASSERT_EQ(hipFree(dev_ptr), hipSuccess);
-    }
-    void                            *dev_ptr{};
-    Tmpfile                          tf;
-    hipFileHandle_t                  fh{};
-    IoType                           io_type           = IoType::Read;
-    size_t                           file_size         = 4_KiB;
-    size_t                           buffer_size       = 4_KiB;
-    size_t                           io_size           = 4_KiB;
-    hoff_t                           file_offset       = 0;
-    hoff_t                           buffer_offset     = 0;
-    ssize_t                          bytes_transferred = 0;
-    hipStream_t                      hip_stream{};
-    std::shared_ptr<IFile>           file;
-    std::shared_ptr<IBuffer>         buffer;
-    std::shared_ptr<IStream>         stream;
-    std::shared_ptr<AsyncOpFallback> op;
-    void                            *op_dev_ptr{};
-    void                            *kernel_args[1]{};
-    int                              max_threads_per_block = 0;
-};
-
-TEST_F(HipAsyncMemcpyKernel, unfixedSizeReturnsInval)
-{
-    op->size = &io_size;
-    Context<Hip>::get()->hipLaunchKernel(reinterpret_cast<void *>(hipFileMemcpyKernel), dim3(1),
-                                         dim3(static_cast<uint32_t>(max_threads_per_block)), kernel_args, 0,
-                                         op->stream->getHipStream());
-    Context<Hip>::get()->hipStreamSynchronize(op->stream->getHipStream());
-    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInvalidValue);
-}
-
-TEST_F(HipAsyncMemcpyKernel, unfixedBufferOffsetReturnsInval)
-{
-    op->buffer_offset = &buffer_offset;
-    Context<Hip>::get()->hipLaunchKernel(reinterpret_cast<void *>(hipFileMemcpyKernel), dim3(1),
-                                         dim3(static_cast<uint32_t>(max_threads_per_block)), kernel_args, 0,
-                                         op->stream->getHipStream());
-    Context<Hip>::get()->hipStreamSynchronize(op->stream->getHipStream());
-    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInvalidValue);
-}
-
-TEST_F(HipAsyncMemcpyKernel, nullCpuBufferDevPointerReturnsInval)
-{
-    op->bounce_buffer_dev_ptr = nullptr;
-    Context<Hip>::get()->hipLaunchKernel(reinterpret_cast<void *>(hipFileMemcpyKernel), dim3(1),
-                                         dim3(static_cast<uint32_t>(max_threads_per_block)), kernel_args, 0,
-                                         op->stream->getHipStream());
-    Context<Hip>::get()->hipStreamSynchronize(op->stream->getHipStream());
-    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInvalidValue);
-}
-
-struct AsyncMemcpyKernelTestParams {
-    IoType  io_type;
-    size_t  file_size;
-    size_t  buffer_size;
-    size_t  io_size;
-    hoff_t  file_offset;
-    hoff_t  buffer_offset;
-    ssize_t bytes_transferred_start;
-    ssize_t bytes_transferred_result;
-};
-
-class HipAsyncMemcpyKernelWithParams : public HipAsyncMemcpyKernel,
-                                       public ::testing::WithParamInterface<AsyncMemcpyKernelTestParams> {
-public:
-    void SetUp() override
-    {
-        auto [_io_type, _file_size, _buffer_size, _io_size, _file_offset, _buffer_offset,
-              _bytes_transferred_start, _bytes_transferred_result] = GetParam();
-        io_type                                                    = _io_type;
-        file_size                                                  = _file_size;
-        buffer_size                                                = _buffer_size;
-        io_size                                                    = _io_size;
-        file_offset                                                = _file_offset;
-        buffer_offset                                              = _buffer_offset;
-        bytes_transferred_start                                    = _bytes_transferred_start;
-        bytes_transferred_result                                   = _bytes_transferred_result;
-        HipAsyncMemcpyKernel::SetUp();
-        op->bytes_transferred_internal = bytes_transferred_start;
-    }
-    void TearDown() override
-    {
-        HipAsyncMemcpyKernel::TearDown();
-    }
-    ssize_t bytes_transferred_start;
-    ssize_t bytes_transferred_result;
-};
-
-TEST_P(HipAsyncMemcpyKernelWithParams, verifyIoRegions)
-{
-    Context<Hip>::get()->hipLaunchKernel(reinterpret_cast<void *>(hipFileMemcpyKernel), dim3(1),
-                                         dim3(static_cast<uint32_t>(max_threads_per_block)), kernel_args, 0,
-                                         op->stream->getHipStream());
-    Context<Hip>::get()->hipStreamSynchronize(op->stream->getHipStream());
-    ASSERT_EQ(op->bytes_transferred_internal, bytes_transferred_result);
-    if (op->bytes_transferred_internal > 0) {
-        if (io_type == IoType::Read) {
-            HipFileDataOps::assertZeroedMemRegion(op->gpu_buffer, 0, static_cast<size_t>(buffer_offset));
-        }
-        HipFileDataOps::assertMemoryRegionsMatch(op->bounceBufferHostPtr(), 0, op->gpu_buffer, buffer_offset,
-                                                 static_cast<size_t>(op->bytes_transferred_internal));
-        if (io_type == IoType::Read) {
-            size_t end_length = buffer_size - (static_cast<size_t>(buffer_offset) +
-                                               static_cast<size_t>(op->bytes_transferred_internal));
-            HipFileDataOps::assertZeroedMemRegion(op->gpu_buffer,
-                                                  buffer_offset + op->bytes_transferred_internal, end_length);
-        }
-    }
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    HipAsyncMemcpyKernelSuite, HipAsyncMemcpyKernelWithParams,
-    testing::Values(
-        AsyncMemcpyKernelTestParams{IoType::Read, 1_MiB, 1_MiB, 1_MiB, 0, 0, 1_MiB, 1_MiB},
-        AsyncMemcpyKernelTestParams{IoType::Write, 1_MiB, 1_MiB, 1_MiB, 0, 0, 1_MiB, 1_MiB},
-        AsyncMemcpyKernelTestParams{IoType::Read, 1_MiB, 1_MiB, 1_MiB - 8_KiB, 0, 4_KiB, 1_MiB - 8_KiB,
-                                    1_MiB - 8_KiB},
-        AsyncMemcpyKernelTestParams{IoType::Write, 1_MiB, 1_MiB, 1_MiB - 8_KiB, 0, 4_KiB, 1_MiB - 8_KiB,
-                                    1_MiB - 8_KiB},
-        AsyncMemcpyKernelTestParams{IoType::Read, 1_MiB, 1_MiB, 1_MiB - 1, 0, 0, 1_MiB - 1, 1_MiB - 1},
-        AsyncMemcpyKernelTestParams{IoType::Write, 1_MiB, 1_MiB, 1_MiB - 1, 0, 0, 1_MiB - 1, 1_MiB - 1},
-        AsyncMemcpyKernelTestParams{IoType::Read, 1_MiB, 1_MiB, 1_MiB - 1, 0, 1, 1_MiB - 1, 1_MiB - 1},
-        AsyncMemcpyKernelTestParams{IoType::Write, 1_MiB, 1_MiB, 1_MiB - 1, 0, 1, 1_MiB - 1, 1_MiB - 1},
-        AsyncMemcpyKernelTestParams{IoType::Read, 1_MiB, 1_MiB, 1_MiB - 2, 0, 1, 1_MiB - 2, 1_MiB - 2},
-        AsyncMemcpyKernelTestParams{IoType::Write, 1_MiB, 1_MiB, 1_MiB - 2, 0, 1, 1_MiB - 2, 1_MiB - 2},
-        AsyncMemcpyKernelTestParams{IoType::Read, 1_MiB, 1_MiB, 1_MiB, 0, 0, 512_KiB, 512_KiB}),
-    [](const testing::TestParamInfo<HipAsyncMemcpyKernelWithParams::ParamType> &param_info) {
-        auto params = param_info.param;
-
-        std::stringstream label;
-        if (params.io_type == IoType::Read) {
-            label << "read";
-        }
-        else {
-            label << "write";
-        }
-        label << "_" << params.file_size << "_" << params.buffer_size << "_" << params.io_size << "_"
-              << params.file_offset << "_" << params.buffer_offset << "_" << params.bytes_transferred_start
-              << "_" << params.bytes_transferred_result;
-        return label.str();
-    });
-#endif
 
 class HipAsync : public ::testing::Test {
 public:
@@ -460,7 +89,7 @@ public:
     void SetUp() override
     {
         HipAsync::SetUp();
-        HipFileDataOps::zeroFileRegion(tf.fd, file_size);
+        HipFileDataOps::zeroMemoryRegion(dev_ptr, 0, buffer_size);
         ASSERT_EQ(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), hipSuccess);
         ASSERT_EQ(hipFileStreamRegister(stream, 0xf), HIPFILE_SUCCESS);
     }
@@ -483,6 +112,7 @@ TEST_F(HipAsyncStreamFixed, readRegionPastEndOfFile)
     HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset,
                                                     file_size - 4_KiB);
     ASSERT_EQ(bytes_transferred, file_size - 4_KiB);
+    HipFileDataOps::assertZeroedMemRegion(dev_ptr, static_cast<hoff_t>(file_size - 4_KiB), 4_KiB);
 }
 
 class HipAsyncReadWriteStreamFixedWithParams : public HipAsync,
@@ -705,6 +335,7 @@ TEST_P(HipAsyncReadWriteParamsUnchanged, zeroSized)
     bytes_transferred = 1;
     ASSERT_EQ(io_op(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
               HIPFILE_SUCCESS);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
     ASSERT_EQ(bytes_transferred, 0);
 }
 
@@ -770,8 +401,57 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<HipAsyncReadWriteParamsUnchanged::ParamType> &param_info) {
         auto params = param_info.param;
         auto flags  = std::get<1>(params) | std::get<2>(params) | std::get<3>(params);
-        return std::get<0>(param_info.param).name + "_" + std::to_string(flags);
+        return std::format("{}_{}", std::get<0>(param_info.param).name, flags);
     });
+
+// HIPFILE_FORCE_BLOCKING_ASYNC (a HIPFILE_TESTING-only hook) makes a stream take the blocking
+// host-function async path even on hardware that supports stream wait values, so the fallback path
+// is exercised here instead of only on devices that lack wait-value support. The variable is read in
+// the stream constructor, so it must be set before hipFileStreamRegister.
+class HipAsyncForcedBlocking : public HipAsync, public ::testing::WithParamInterface<AsyncIoFunction> {
+public:
+    void SetUp() override
+    {
+        HipAsync::SetUp();
+        io_op = GetParam().function;
+        name  = GetParam().name;
+        if (name == "hipFileReadAsync") {
+            HipFileDataOps::zeroMemoryRegion(dev_ptr, 0, buffer_size);
+            HipFileDataOps::randomizeFileRegion(tf.fd, file_size);
+        }
+        else {
+            HipFileDataOps::zeroFileRegion(tf.fd, file_size);
+            HipFileDataOps::randomizeMemoryRegion(dev_ptr, 0, buffer_size);
+        }
+        ASSERT_EQ(setenv("HIPFILE_FORCE_BLOCKING_ASYNC", "1", 1), 0);
+        ASSERT_EQ(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), hipSuccess);
+        ASSERT_EQ(hipFileStreamRegister(stream, 0), HIPFILE_SUCCESS);
+    }
+    void TearDown() override
+    {
+        ASSERT_EQ(hipFileStreamDeregister(stream), HIPFILE_SUCCESS);
+        ASSERT_EQ(hipStreamDestroy(stream), hipSuccess);
+        ASSERT_EQ(unsetenv("HIPFILE_FORCE_BLOCKING_ASYNC"), 0);
+        HipAsync::TearDown();
+    }
+    hipFileError_t (*io_op)(hipFileHandle_t, void *, size_t *, hoff_t *, hoff_t *, ssize_t *, hipStream_t);
+    std::string name;
+    hipStream_t stream;
+};
+
+TEST_P(HipAsyncForcedBlocking, transfersCorrectlyOnBlockingPath)
+{
+    ASSERT_EQ(io_op(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
+              HIPFILE_SUCCESS);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    ASSERT_EQ(bytes_transferred, io_size);
+    HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset, io_size);
+}
+
+INSTANTIATE_TEST_SUITE_P(HipAsyncBlocking, HipAsyncForcedBlocking, ::testing::ValuesIn(asyncIOFns),
+                         [](const testing::TestParamInfo<HipAsyncForcedBlocking::ParamType> &param_info) {
+                             return param_info.param.name;
+                         });
 
 #ifdef __HIP_PLATFORM_AMD__
 
@@ -1049,6 +729,210 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<HipAsyncStreamUnfixedPausedReadWrite::ParamType> &param_info) {
         return param_info.param.name;
     });
+
+// Async IO on a stream that was never registered; hipFile runs the transfer transiently, without
+// registering the stream.
+class HipAsyncUnregisteredStream : public HipAsync, public ::testing::WithParamInterface<AsyncIoFunction> {
+public:
+    void SetUp() override
+    {
+        HipAsync::SetUp();
+        io_op = GetParam().function;
+        name  = GetParam().name;
+        if (name == "hipFileReadAsync") {
+            HipFileDataOps::zeroMemoryRegion(dev_ptr, 0, buffer_size);
+            HipFileDataOps::randomizeFileRegion(tf.fd, file_size);
+        }
+        else {
+            HipFileDataOps::zeroFileRegion(tf.fd, file_size);
+            HipFileDataOps::randomizeMemoryRegion(dev_ptr, 0, buffer_size);
+        }
+        ASSERT_EQ(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), hipSuccess);
+    }
+    void TearDown() override
+    {
+        // The stream was never registered, so there is nothing to deregister; deregistering it reports
+        // that it isn't registered. Destroying it directly is safe.
+        ASSERT_EQ(hipFileStreamDeregister(stream), HipFileOpError(hipFileInvalidValue));
+        ASSERT_EQ(hipStreamDestroy(stream), hipSuccess);
+        HipAsync::TearDown();
+    }
+    hipFileError_t (*io_op)(hipFileHandle_t, void *, size_t *, hoff_t *, hoff_t *, ssize_t *, hipStream_t);
+    std::string name;
+    hipStream_t stream;
+};
+
+TEST_P(HipAsyncUnregisteredStream, roundTrip)
+{
+    ASSERT_EQ(io_op(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
+              HIPFILE_SUCCESS);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    ASSERT_EQ(bytes_transferred, io_size);
+    HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset, io_size);
+}
+
+// The app holds the stream on its own wait value while it queues work, then releases it. Submitting
+// must not wait for the stream, or the app would never get to release it.
+TEST_P(HipAsyncUnregisteredStream, submitWhileStreamIsHeld)
+{
+    int attr = 0;
+    ASSERT_EQ(hipDeviceGetAttribute(&attr, hipDeviceAttributeCanUseStreamWaitValue, 0), hipSuccess);
+    ASSERT_EQ(attr, 1);
+    uint64_t *gate{};
+    uint64_t  value{0};
+    ASSERT_EQ(
+        hipExtMallocWithFlags(reinterpret_cast<void **>(&gate), sizeof(uint64_t), hipMallocSignalMemory),
+        hipSuccess);
+    ASSERT_EQ(hipMemcpy(gate, &value, sizeof(uint64_t), hipMemcpyHostToDevice), hipSuccess);
+    ASSERT_EQ(hipStreamWaitValue64(stream, gate, 1, hipStreamWaitValueEq), hipSuccess);
+
+    ASSERT_EQ(io_op(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
+              HIPFILE_SUCCESS);
+    value = 1;
+    ASSERT_EQ(hipMemcpy(gate, &value, sizeof(uint64_t), hipMemcpyHostToDevice), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    ASSERT_EQ(bytes_transferred, io_size);
+    HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset, io_size);
+    ASSERT_EQ(hipFree(gate), hipSuccess);
+}
+
+INSTANTIATE_TEST_SUITE_P(HipAsyncUnregistered, HipAsyncUnregisteredStream, ::testing::ValuesIn(asyncIOFns),
+                         [](const testing::TestParamInfo<HipAsyncUnregisteredStream::ParamType> &param_info) {
+                             return param_info.param.name;
+                         });
+
+// The greatest priority is reserved for the fallback path's bounce streams.
+TEST_F(HipAsync, reservedPriorityStreamIsRejected)
+{
+    int least{};
+    int greatest{};
+    ASSERT_EQ(hipDeviceGetStreamPriorityRange(&least, &greatest), hipSuccess);
+    if (least == greatest) {
+        GTEST_SKIP() << "Device has a single stream priority";
+    }
+    hipStream_t stream{};
+    ASSERT_EQ(hipStreamCreateWithPriority(&stream, hipStreamNonBlocking, greatest), hipSuccess);
+
+    EXPECT_EQ(hipFileStreamRegister(stream, 0), HipFileOpError(hipFileInvalidValue));
+    for (const auto &fn : asyncIOFns) {
+        EXPECT_EQ(
+            fn.function(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
+            HipFileOpError(hipFileAsyncNotSupported))
+            << fn.name;
+    }
+    EXPECT_EQ(hipFileStreamDeregister(stream), HipFileOpError(hipFileInvalidValue));
+    ASSERT_EQ(hipStreamDestroy(stream), hipSuccess);
+}
+
+// Overrides only the fastpath AIS entry points to throw, so a fastpath async IO that is otherwise
+// selected fails at stream-execution time. Every other HIP call inherits the real implementation, so
+// the fallback path runs for real.
+struct FaultInjectingHip : public Hip {
+    int errno_to_throw;
+    explicit FaultInjectingHip(int e) : errno_to_throw{e}
+    {
+    }
+    [[noreturn]] uint64_t hipAmdFileRead(hipAmdFileHandle_t, void *, uint64_t, int64_t) const override
+    {
+        throw std::system_error(errno_to_throw, std::generic_category());
+    }
+    [[noreturn]] uint64_t hipAmdFileWrite(hipAmdFileHandle_t, void *, uint64_t, int64_t) const override
+    {
+        throw std::system_error(errno_to_throw, std::generic_category());
+    }
+};
+
+// Exercises async backend failover end-to-end. Both backends are enabled so the fastpath is selected
+// (score 100) and the fallback is registered and eligible. A fault injected into the fastpath IO then
+// determines, at stream-execution time, whether the fallback engages. The AIS gate guarantees the
+// fastpath is actually the selected backend, so these results are attributable to failover.
+class HipAsyncFailover : public HipAsync, public ::testing::WithParamInterface<AsyncIoFunction> {
+public:
+    void SetUp() override
+    {
+        HipAsync::SetUp();
+        io_op = GetParam().function;
+        name  = GetParam().name;
+
+        Context<Configuration>::get()->fastpath(true);
+        Context<Configuration>::get()->fallback(true);
+
+        if (name == "hipFileReadAsync") {
+            HipFileDataOps::zeroMemoryRegion(dev_ptr, 0, buffer_size);
+            HipFileDataOps::randomizeFileRegion(tf.fd, file_size);
+        }
+        else {
+            HipFileDataOps::zeroFileRegion(tf.fd, file_size);
+            HipFileDataOps::randomizeMemoryRegion(dev_ptr, 0, buffer_size);
+        }
+
+        ASSERT_EQ(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), hipSuccess);
+        ASSERT_EQ(hipFileStreamRegister(stream, 0xf), HIPFILE_SUCCESS);
+
+        // Failover is only meaningful where the fastpath is actually selected and functional. Gate last so
+        // TearDown's stream cleanup remains valid when the test is skipped.
+        hipFile::test::AisCapability ais_capability{test_env.allow_skip_fastpath};
+        switch (ais_capability.populate(fh, dev_ptr)) {
+            case hipFile::test::AisCapability::GateDecision::Run:
+                break;
+            case hipFile::test::AisCapability::GateDecision::Skip:
+                // Keep this marker synchronized with test/CMakeLists.txt SKIP_REGULAR_EXPRESSION.
+                GTEST_SKIP() << "fastpath not available in this environment\n" << ais_capability.report();
+            case hipFile::test::AisCapability::GateDecision::Fail:
+                FAIL() << "Fastpath Validation Failed!\n"
+                       << ais_capability.report() << "\n"
+                       << ais_capability.skipHint();
+            default:
+                break;
+        }
+    }
+    void TearDown() override
+    {
+        ASSERT_EQ(hipFileStreamDeregister(stream), HIPFILE_SUCCESS);
+        ASSERT_EQ(hipStreamDestroy(stream), hipSuccess);
+        Context<Configuration>::get()->fastpath(true);
+        Context<Configuration>::get()->fallback(true);
+        HipAsync::TearDown();
+    }
+    hipFileError_t (*io_op)(hipFileHandle_t, void *, size_t *, hoff_t *, hoff_t *, ssize_t *, hipStream_t);
+    std::string name;
+    hipStream_t stream;
+};
+
+// A fallback-eligible fastpath failure (ENODEV) diverts the IO to the fallback, which completes it.
+TEST_P(HipAsyncFailover, eligibleFaultEngagesFallback)
+{
+    FaultInjectingHip    fault{ENODEV};
+    ContextOverride<Hip> guard{&fault};
+    ASSERT_EQ(io_op(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
+              HIPFILE_SUCCESS);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    ASSERT_EQ(bytes_transferred, io_size);
+    HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset, io_size);
+}
+
+// A non-eligible fastpath failure (EIO) is not retried; the destination is left untouched and the
+// fastpath error surfaces through bytes_transferred.
+TEST_P(HipAsyncFailover, ineligibleFaultSkipsFallback)
+{
+    FaultInjectingHip    fault{EIO};
+    ContextOverride<Hip> guard{&fault};
+    ASSERT_EQ(io_op(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
+              HIPFILE_SUCCESS);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    ASSERT_EQ(bytes_transferred, -hipFileInternalError);
+    if (name == "hipFileReadAsync") {
+        HipFileDataOps::assertZeroedMemRegion(dev_ptr, 0, io_size);
+    }
+    else {
+        HipFileDataOps::assertZeroedFileRegion(tf.fd, 0, io_size);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(HipAsyncFailoverSuite, HipAsyncFailover, ::testing::ValuesIn(asyncIOFns),
+                         [](const testing::TestParamInfo<HipAsyncFailover::ParamType> &param_info) {
+                             return param_info.param.name;
+                         });
 
 #endif
 

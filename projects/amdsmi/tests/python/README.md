@@ -20,6 +20,7 @@ For the broader design rationale (C++ + Python), see the test design guide:
 - [Examples](#examples)
 - [Interpreting the output](#interpreting-the-output)
 - [Execution flow](#execution-flow)
+- [Tests that write CPU state](#tests-that-write-cpu-state)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -33,10 +34,10 @@ tests/python/
 ├── cli_unit_test.py        # runner: discovers cli/         (drives amd-smi CLI)
 ├── common/                 # shared runner + helpers (common.py, runcmd.py)
 ├── unit/                   # pure-logic tests
-│   ├── system/             #   test_bdf.py, test_check_res.py
-│   └── gpu/                #   apu_metrics, gfx_activity_silence, ...
+│   ├── system/             #   test_bdf.py, test_check_res.py, NIC tests (test_*nic*.py)
+│   └── gpu/                #   apu_metrics, ...
 ├── functional/             # hardware tests (require a live device + root)
-│   ├── gpu/  cpu/  nic/  ifoe/  system/
+│   ├── gpu/  cpu/  ifoe/  system/
 └── cli/                    # exercise the installed `amd-smi` binary
 ```
 
@@ -213,7 +214,7 @@ Legend: . = pass, s = skipped, F = fail, E = error
 
 [----------] 40 tests ran. (512 ms total)
 [  PASSED  ] 38 tests.
-[  FAILED  ] 1 test, listed below:
+[  FAILED  ] 1 failure, listed below:
 [  FAILED  ] TestPower.test_power_cap
 [  SKIPPED ] 1 test, listed below:
 [  SKIPPED ] TestOverdrive.test_overdrive_write
@@ -237,7 +238,10 @@ prints one character per test:
 
 - `[----------] N tests ran. (X ms total)` — total count and wall-clock time.
 - `[  PASSED  ] N tests.` — count that passed.
-- `[  FAILED  ] ...` — one line per failing test, listed by `Class.method`.
+- `[  FAILED  ] ...` — one line per failure, listed by `Class.method`. Counted in
+  failures rather than tests: one test can report several (a cleanup failing
+  after the body, or one per `subTest`), and class-level `setUpClass` /
+  `tearDownClass` errors appear here without being tests at all.
   Errors and unexpected `@expectedFailure` successes are counted here too.
 - `[  SKIPPED ] ...` — one line per skipped test.
 
@@ -286,6 +290,27 @@ sequenceDiagram
     G-->>U: GTest summary block
     C-->>U: exit 0 (pass) / 1 (fail)
 ```
+
+---
+
+## Tests that write CPU state
+
+A functional or CLI test class that calls a CPU setter (`amdsmi_set_cpu_*`,
+`amdsmi_cpu_apb_*`) must call `self.common.save_cpu_state(self)` in `setUp`, after
+the library is initialized, and `self.common.restore_cpu_state()` in `tearDown`,
+before `amdsmi_shut_down()`. `unit/system/test_cpu_state_restore_guard.py` enforces
+this. CLI classes initialize the library only in `setUpClass`, so one that writes
+CPU state must also initialize it in `setUp`.
+
+The restored settings are `CPU_STATE_ENTRIES` in `common/common.py`. A setting
+that does not return to its saved value fails the test with a `RESTORE FAILED`
+line. When a test starts writing a setting that has a getter, add an entry.
+
+Not restored: settings without a getter (socket boost limit, DF P-state range,
+GMI3 and xGMI link width, PCIe link rate, APB), LCLK DPM levels on NBIOs other
+than 0, and power-efficiency mode outside family 1Ah model 50h-5Fh. On
+multi-socket hosts, core boost limits on sockets other than 0 need the library
+fix for CPU core routing.
 
 ---
 

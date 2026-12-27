@@ -10,8 +10,14 @@ Tile routines
 
 .. note::
 
-   The tile API is currently only supported with the **IPC backend**. Attempting to
-   use these routines with other backends results in an error.
+   The tile API is supported with the **IPC** and **GDA** backends. Attempting to
+   use these routines with the **reverse-offload (RO) backend** results in an error.
+
+.. note::
+
+   Tensors of rank **1 through 4** are supported (``ndim`` = 1, 2, 3, or 4)
+   for both the **IPC** and **GDA** backends. Tensors with rank greater than 4
+   are not supported and will return ``ROCSHMEM_ERROR``.
 
 The tile API provides tensor-aware data movement and collective operations that
 operate on multi-dimensional sub-regions (tiles) of symmetric-heap tensors.
@@ -24,6 +30,18 @@ Each function is available in three execution granularities:
 Context variants (``rocshmem_ctx_tile_*``) accept an explicit ``rocshmem_ctx_t``;
 non-context variants use the default context. All collective operations — context
 and non-context alike — take an explicit ``rocshmem_team_t`` parameter.
+
+Device code that uses the tile API must include ``rocshmem_device.hpp`` in
+addition to ``rocshmem.hpp``. This header provides the template wrappers that
+forward to the precompiled bitcode implementations, and it is only meaningful
+during device compilation:
+
+.. code-block:: cpp
+
+  #include <rocshmem/rocshmem.hpp>
+  #ifdef __HIP_DEVICE_COMPILE__
+  #include <rocshmem/rocshmem_device.hpp>
+  #endif
 
 All functions are templated on the tensor and coordinate types:
 
@@ -130,6 +148,81 @@ ROCSHMEM_TILE_BROADCAST
 
 **Description:**
 Broadcasts the tile region ``[start_coord, boundary)`` from the root PE's ``src``
-tensor to all other PEs' ``dst`` tensors in the team.
+tensor to every PE's ``dst`` tensor in the team, including the root's own ``dst``
+(when ``dst`` and ``src`` are different buffers on the root).
 
+-------------------------------
+Reduction routines
+-------------------------------
 
+ROCSHMEM_TILE_SUM_REDUCE
+-------------------------
+
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_sum_reduce(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_sum_reduce_wave(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_sum_reduce_wg(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_sum_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_sum_reduce_wave(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_sum_reduce_wg(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+
+  :param ctx:         Context with which to perform this operation.
+  :param team:        The team participating in the collective.
+  :param dst:         Destination tensor. Must reside on the symmetric heap.
+  :param src:         Source tensor. Must reside on the symmetric heap.
+  :param start_coord: Starting coordinates of the tile.
+  :param boundary:    Boundary coordinates of the tile (exclusive upper bound per dimension).
+  :param root:        Root PE (relative to team) that holds the reduction result.
+  :param flags:       Operation flags (reserved, pass 0).
+  :returns:           Zero on success, nonzero on failure.
+
+**Description:**
+Performs an element-wise sum reduction over the tile region ``[start_coord, boundary)``
+across all PEs in the team. The result is written to ``dst`` on every PE.
+
+ROCSHMEM_TILE_MAX_REDUCE
+-------------------------
+
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_max_reduce(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_max_reduce_wave(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_max_reduce_wg(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_max_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_max_reduce_wave(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_max_reduce_wg(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+
+  :param ctx:         Context with which to perform this operation.
+  :param team:        The team participating in the collective.
+  :param dst:         Destination tensor. Must reside on the symmetric heap.
+  :param src:         Source tensor. Must reside on the symmetric heap.
+  :param start_coord: Starting coordinates of the tile.
+  :param boundary:    Boundary coordinates of the tile (exclusive upper bound per dimension).
+  :param root:        Root PE (relative to team) that holds the reduction result.
+  :param flags:       Operation flags (reserved, pass 0).
+  :returns:           Zero on success, nonzero on failure.
+
+**Description:**
+Performs an element-wise maximum reduction over the tile region ``[start_coord, boundary)``
+across all PEs in the team. The result is written to ``dst`` on every PE.
+
+ROCSHMEM_TILE_MIN_REDUCE
+-------------------------
+
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_min_reduce(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_min_reduce_wave(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_tile_min_reduce_wg(rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_min_reduce(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_min_reduce_wave(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+.. cpp:function:: template<typename dst_tensor_t, typename src_tensor_t, typename tuple_t> __device__ int rocshmem_ctx_tile_min_reduce_wg(rocshmem_ctx_t ctx, rocshmem_team_t team, dst_tensor_t dst, const src_tensor_t src, tuple_t start_coord, tuple_t boundary, int root, uint64_t flags)
+
+  :param ctx:         Context with which to perform this operation.
+  :param team:        The team participating in the collective.
+  :param dst:         Destination tensor. Must reside on the symmetric heap.
+  :param src:         Source tensor. Must reside on the symmetric heap.
+  :param start_coord: Starting coordinates of the tile.
+  :param boundary:    Boundary coordinates of the tile (exclusive upper bound per dimension).
+  :param root:        Root PE (relative to team) that holds the reduction result.
+  :param flags:       Operation flags (reserved, pass 0).
+  :returns:           Zero on success, nonzero on failure.
+
+**Description:**
+Performs an element-wise minimum reduction over the tile region ``[start_coord, boundary)``
+across all PEs in the team. The result is written to ``dst`` on every PE.

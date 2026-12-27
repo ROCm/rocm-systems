@@ -16,7 +16,7 @@
 #       ROCRTST_BLD_BITS=32 or ROCRTST_BLD_BITS=64
 #
 #   4) Set TARGET_DEVICES to indicate gpu types for kernel
-#      builds (e.g., "gfx803;gfx900; ...")
+#      builds (e.g., "gfx900;gfx942; ...")
 #
 #   Building rocrtst Suite
 #
@@ -109,10 +109,10 @@ else()
   set (CPACK_RPM_PACKAGE_REQUIRES "rocm-core,hsa-rocr-static-devel")
 endif()
 
-set(DEFAULT_TARGETS "gfx700;gfx701;gfx702;gfx801;gfx802;gfx803;gfx805;gfx810"
-                    "gfx900;gfx902;gfx904;gfx906;gfx908;gfx909;gfx90a;gfx90c;gfx942;gfx950"
+set(DEFAULT_TARGETS "gfx900;gfx902;gfx904;gfx906;gfx908;gfx909;gfx90a;gfx90c;gfx942;gfx950"
                     "gfx1010;gfx1011;gfx1012;gfx1013;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036"
-                    "gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1200;gfx1201;gfx1250;gfx1251")
+                    "gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1170;gfx1171;gfx1200;gfx1201;gfx1250;gfx1251"
+                    "gfx1310")
 
 #
 # Currently support for Windows platform is not present
@@ -330,7 +330,7 @@ if(NOT DEFINED TARGET_DEVICES OR TARGET_DEVICES STREQUAL "")
     set(TARGET_DEVICES ${AMDGPU_TARGETS})
   else()
     message("No target devices provided on command line")
-    message("  e.g., cmake -DTARGET_DEVICES=\"gfx803;gfx900;gfx...\" ..")
+    message("  e.g., cmake -DTARGET_DEVICES=\"gfx900;gfx942;gfx...\" ..")
     message("  Using default target of ${DEFAULT_TARGETS}")
     list(APPEND TARGET_DEVICES ${DEFAULT_TARGETS})
   endif()
@@ -408,6 +408,25 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-unused")
 # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pedantic")
 
+# ThreadSanitizer flags
+# Check both CMake variables and environment variables
+if(THREAD_SANITIZER OR THEROCK_SANITIZER STREQUAL "TSAN" OR
+   DEFINED ENV{THREAD_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "TSAN")
+  # -Wno-tsan is only needed for GCC, as clang has no -Wtsan warning
+  if(CMAKE_COMPILER_IS_GNUCXX)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=thread -g -O1 -Wno-tsan")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=thread -g -O1 -Wno-tsan")
+  else()
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=thread -g -O1")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=thread -g -O1")
+  endif()
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=thread")
+  message(STATUS "ThreadSanitizer (TSAN) enabled for rocrtst")
+
+  # TSAN options at runtime can be set via TSAN_OPTIONS environment variable
+  # Example: export TSAN_OPTIONS="halt_on_error=0:history_size=7:second_deadlock_stack=1"
+endif()
+
 #
 # Add compiler flags to include symbol information for debug builds
 #
@@ -456,14 +475,19 @@ aux_source_directory(${ROCRTST_ROOT}/suites/test_common testCommonSources)
 set(ENABLE_COPY_NUMA OFF CACHE BOOL "Build Memory_Async_Copy_NUMA test" FORCE)
 list(FILTER performanceSources EXCLUDE REGEX ".*memory_async_copy_numa\\.cc$")
 
-# Optional: enable hwloc membind nodeset call in NUMA test
-set(ENABLE_COPY_NUMA_MEMBIND_NODESET OFF CACHE BOOL "Enable hwloc membind nodeset in NUMA test")
+# Optional: enable libnuma membind call in NUMA test
+set(ENABLE_COPY_NUMA_MEMBIND_NODESET OFF CACHE BOOL "Enable libnuma membind in NUMA test")
 
 # Header file include path
 
 include_directories(${ROCRTST_ROOT})
 include_directories(${ROCRTST_ROOT}/gtest/include)
-include_directories(${ROCRTST_ROOT}/thirdparty/include/)
+
+# kfd_ioctl.h bundled with libhsakmt, matching the KFD ABI ROCr is built against
+if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+  include_directories(${ROCRTST_ROOT}/../libhsakmt/include
+                      ${ROCRTST_ROOT}/../libhsakmt/include/hsakmt/linux)
+endif()
 
 # Custom command set for code objects.
 set (HSACO_TARG_LIST "")
@@ -598,6 +622,16 @@ set(BITCODE_LIBS "${COMMON_BITCODE_LIBS}")
 set(CL_FILE_LIST "${KERNELS_DIR}/trap_handler_test_kernels.cl")
 build_sample_for_devices("trap_handler_test")
 
+# Self-modifying code. Built only for the targets the test runs on (see
+# IsSupportedTarget in suites/functional/self_modifying_code.cc).
+set(BITCODE_LIBS "${COMMON_BITCODE_LIBS}")
+set(CL_FILE_LIST "${KERNELS_DIR}/self_modifying_code_kernels.cl")
+foreach(t ${TARGET_DEVICES})
+  if(t MATCHES "^gfx125")
+    build_kernel(self_modifying_code ${t})
+  endif()
+endforeach()
+
 # Configure RPATH settings before creating executable target
 set(CMAKE_BUILD_WITH_INSTALL_RPATH OFF)
 set(CMAKE_SKIP_BUILD_RPATH FALSE)
@@ -698,204 +732,27 @@ if(COMPILER_HAS_ASAN AND (CMAKE_CXX_FLAGS MATCHES "-fsanitize=address" OR CMAKE_
   message(STATUS "AddressSanitizer detected - defining ROCRTST_ASAN")
 endif()
 
-# Find hwloc library
-set(HAVE_HWLOC FALSE)
-set(HWLOC_TARGET "")
-
-# First priority: Try to find hwloc via CMake package (from TheRock sysdeps)
-find_package(hwloc QUIET CONFIG)
-if(hwloc_FOUND AND TARGET hwloc::hwloc)
-  set(HWLOC_TARGET hwloc::hwloc)
-  set(HAVE_HWLOC TRUE)
-  message(STATUS "Found hwloc via CMake package (TheRock sysdeps)")
+# Detect ThreadSanitizer and define ROCRTST_TSAN
+# Note: CMAKE_REQUIRED_LINK_OPTIONS must be set because check_cxx_compiler_flag
+# only adds the flag during compilation, not linking. Without this, the test
+# fails with "undefined reference to __tsan_init"
+set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=thread")
+check_cxx_compiler_flag("-fsanitize=thread" COMPILER_HAS_TSAN)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+if(COMPILER_HAS_TSAN AND (CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread" OR CMAKE_C_FLAGS MATCHES "-fsanitize=thread"))
+  target_compile_definitions(${ROCRTST} PRIVATE ROCRTST_TSAN=1)
+  message(STATUS "ThreadSanitizer detected - defining ROCRTST_TSAN")
 endif()
-
-# Second priority: Try pkg-config
-if(NOT HAVE_HWLOC AND PKG_CONFIG_FOUND)
-  pkg_check_modules(HWLOC_PC hwloc)
-  if(HWLOC_PC_FOUND)
-    # Try to find the actual library file for SHARED IMPORTED target
-    find_library(HWLOC_LIBRARY_FILE
-      NAMES hwloc
-      HINTS ${HWLOC_PC_LIBRARY_DIRS}
-      NO_DEFAULT_PATH
-    )
-
-    if(HWLOC_LIBRARY_FILE)
-      # Create SHARED IMPORTED target for proper RPATH handling
-      add_library(hwloc_imported SHARED IMPORTED)
-      set_target_properties(hwloc_imported PROPERTIES
-        IMPORTED_LOCATION "${HWLOC_LIBRARY_FILE}"
-        INTERFACE_INCLUDE_DIRECTORIES "${HWLOC_PC_INCLUDE_DIRS}"
-      )
-      set(HWLOC_TARGET hwloc_imported)
-      set(HAVE_HWLOC TRUE)
-      message(STATUS "Found hwloc via pkg-config (SHARED): ${HWLOC_LIBRARY_FILE}")
-      message(STATUS "  Include dirs: ${HWLOC_PC_INCLUDE_DIRS}")
-      message(STATUS "  Library dirs: ${HWLOC_PC_LIBRARY_DIRS}")
-    endif()
-  endif()
-endif()
-
-if(NOT HAVE_HWLOC)
-  # Fallback: Search in thirdparty (may have symbol version incompatibilities with TheRock's numa)
-  find_library(HWLOC_LIBRARY
-    NAMES hwloc
-    HINTS ${ROCRTST_ROOT}/thirdparty/lib
-    PATH_SUFFIXES lib lib64
-    NO_DEFAULT_PATH
-  )
-
-  # If not found, try versioned library directly (e.g., libhwloc.so.5)
-  if(NOT HWLOC_LIBRARY)
-    find_file(HWLOC_LIBRARY
-      NAMES libhwloc.so.5 libhwloc.so.15
-      HINTS ${ROCRTST_ROOT}/thirdparty/lib
-      PATH_SUFFIXES lib lib64
-      NO_DEFAULT_PATH
-    )
-  endif()
-
-  if(HWLOC_LIBRARY)
-    add_library(hwloc_imported SHARED IMPORTED)
-    set_target_properties(hwloc_imported PROPERTIES
-      IMPORTED_LOCATION "${HWLOC_LIBRARY}"
-    )
-    set(HWLOC_TARGET hwloc_imported)
-    set(HAVE_HWLOC TRUE)
-    message(STATUS "Found hwloc library (fallback): ${HWLOC_LIBRARY}")
-    message(WARNING "Using pre-built hwloc from thirdparty/lib - may have symbol version incompatibilities with TheRock's numa")
-  else()
-    message(FATAL_ERROR "hwloc library not found. Install libhwloc-dev (Debian/Ubuntu) or hwloc-devel (RHEL/CentOS) or add hwloc as a TheRock dependency")
-  endif()
-endif()
-
-# Add HAVE_HWLOC compile definition
-target_compile_definitions(${ROCRTST} PRIVATE HAVE_HWLOC=$<BOOL:${HAVE_HWLOC}>)
 
 # Link libraries - CMake will automatically handle RPATH for imported targets
 target_link_libraries(${ROCRTST} ${ROCRTST_LIBS} ${YAML_CPP_TARGET} c stdc++ dl pthread rt)
 if(HAVE_NUMA)
   target_link_libraries(${ROCRTST} ${NUMA_TARGET})
 endif()
-if(HAVE_HWLOC)
-  target_link_libraries(${ROCRTST} ${HWLOC_TARGET})
-endif()
 
 enable_testing()
 
 get_filename_component(HSA_RUNTIME_ROOT "${ROCRTST_ROOT}/../runtime/hsa-runtime" ABSOLUTE)
-set(HOTSWAP_TEST_ROOT "${ROCRTST_ROOT}/suites/functional/hotswap")
-
-# Keep COMGR out of rocrtst link/package dependencies. These optional build
-# runpaths only let the hotswap tests exercise ROCR's lazy dlopen path locally.
-set(HOTSWAP_BUILD_RPATH "")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set(HOTSWAP_COMGR_WITHOUT_OPTIONS "")
-  set(HOTSWAP_SYMBOL_TOOL "${CMAKE_NM}")
-  if(NOT HOTSWAP_SYMBOL_TOOL)
-    find_program(HOTSWAP_SYMBOL_TOOL NAMES llvm-nm nm HINTS ${LLVM_TOOLS_BINARY_DIR})
-  endif()
-
-  foreach(_prefix IN LISTS CMAKE_PREFIX_PATH)
-    foreach(_libdir IN ITEMS lib lib64 tools/comgr/lib)
-      foreach(_comgr_name IN ITEMS libamd_comgr.so.3 libamd_comgr.so)
-        set(_comgr_library "${_prefix}/${_libdir}/${_comgr_name}")
-        if(HOTSWAP_SYMBOL_TOOL AND EXISTS "${_comgr_library}")
-          execute_process(
-            COMMAND "${HOTSWAP_SYMBOL_TOOL}" -D "${_comgr_library}"
-            RESULT_VARIABLE _comgr_symbol_result
-            OUTPUT_VARIABLE _comgr_symbols
-            ERROR_QUIET)
-          if(_comgr_symbol_result EQUAL 0 AND
-             _comgr_symbols MATCHES "amd_comgr_hotswap_rewrite_with_options")
-            list(APPEND HOTSWAP_BUILD_RPATH "${_prefix}/${_libdir}")
-            break()
-          elseif(_comgr_symbol_result EQUAL 0 AND
-                 _comgr_symbols MATCHES "amd_comgr_hotswap_rewrite")
-            list(APPEND HOTSWAP_COMGR_WITHOUT_OPTIONS "${_comgr_library}")
-          endif()
-        endif()
-      endforeach()
-    endforeach()
-  endforeach()
-  list(REMOVE_DUPLICATES HOTSWAP_BUILD_RPATH)
-  list(REMOVE_DUPLICATES HOTSWAP_COMGR_WITHOUT_OPTIONS)
-  if(NOT HOTSWAP_BUILD_RPATH AND HOTSWAP_COMGR_WITHOUT_OPTIONS)
-    message(WARNING
-      "Found COMGR without amd_comgr_hotswap_rewrite_with_options: "
-      "${HOTSWAP_COMGR_WITHOUT_OPTIONS}. hotswap_rewrite requires a "
-      "ROCm/llvm-project#3008-capable COMGR for local test RPATH setup.")
-  endif()
-endif()
-
-set(HOTSWAP_GFX1250_ASM "${HOTSWAP_TEST_ROOT}/fixtures/gfx1250_min.s")
-set(HOTSWAP_GFX1250_HSACO "${PROJECT_BINARY_DIR}/gfx1250_min.hsaco")
-set(HOTSWAP_GFX1250_HSACO_HDR "${PROJECT_BINARY_DIR}/gfx1250_min_hsaco.h")
-set(HOTSWAP_GENERATE_HSACO_HDR
-    "${HOTSWAP_TEST_ROOT}/fixtures/generate_hsaco_header.cmake")
-
-add_custom_command(
-  OUTPUT "${HOTSWAP_GFX1250_HSACO}"
-  COMMAND ${CLANG}
-          -x assembler
-          -target amdgcn-amd-amdhsa
-          -mcpu=gfx1250
-          -o "${HOTSWAP_GFX1250_HSACO}"
-          "${HOTSWAP_GFX1250_ASM}"
-  DEPENDS "${HOTSWAP_GFX1250_ASM}" ${CLANG}
-  COMMENT "BUILDING ${HOTSWAP_GFX1250_HSACO}"
-  VERBATIM)
-
-add_custom_command(
-  OUTPUT "${HOTSWAP_GFX1250_HSACO_HDR}"
-  COMMAND ${CMAKE_COMMAND}
-          -DINPUT=${HOTSWAP_GFX1250_HSACO}
-          -DOUTPUT=${HOTSWAP_GFX1250_HSACO_HDR}
-          -P "${HOTSWAP_GENERATE_HSACO_HDR}"
-  DEPENDS "${HOTSWAP_GFX1250_HSACO}" "${HOTSWAP_GENERATE_HSACO_HDR}"
-  COMMENT "GENERATING ${HOTSWAP_GFX1250_HSACO_HDR}"
-  VERBATIM)
-
-add_custom_target(hotswap_gfx1250_fixture DEPENDS "${HOTSWAP_GFX1250_HSACO_HDR}")
-
-add_executable(hotswap_gfx_query
-  ${HOTSWAP_TEST_ROOT}/hotswap_gfx_query_test.cc
-  ${HSA_RUNTIME_ROOT}/core/runtime/hotswap_gfx_query.cpp)
-target_include_directories(hotswap_gfx_query PRIVATE
-  ${HSA_RUNTIME_ROOT}
-  ${ROCRTST_ROOT}/gtest/include)
-target_link_libraries(hotswap_gfx_query ${GOOGLE_TEST_FRWK_NAME} pthread)
-add_test(NAME hotswap_gfx_query COMMAND hotswap_gfx_query)
-set_tests_properties(hotswap_gfx_query PROPERTIES
-  LABELS "quick;standard;pr;pre-commit;hotswap"
-  TIMEOUT 60)
-
-add_executable(hotswap_rewrite
-  ${HOTSWAP_TEST_ROOT}/hotswap_rewrite_test.cc
-  ${HSA_RUNTIME_ROOT}/core/runtime/hotswap.cpp
-  ${HSA_RUNTIME_ROOT}/core/runtime/hotswap_gfx_query.cpp
-  "${HOTSWAP_GFX1250_HSACO_HDR}")
-add_dependencies(hotswap_rewrite hotswap_gfx1250_fixture)
-target_include_directories(hotswap_rewrite PRIVATE
-  ${HSA_RUNTIME_ROOT}
-  ${PROJECT_BINARY_DIR}
-  ${ROCRTST_ROOT}/gtest/include)
-target_compile_definitions(hotswap_rewrite PRIVATE ROCR_HOTSWAP_TESTING)
-target_link_libraries(hotswap_rewrite ${GOOGLE_TEST_FRWK_NAME} ${CMAKE_DL_LIBS} pthread)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set_target_properties(hotswap_rewrite PROPERTIES
-    LINK_FLAGS "-Wl,--enable-new-dtags"
-    INSTALL_RPATH "$ORIGIN/../lib;$ORIGIN/../lib64")
-  if(HOTSWAP_BUILD_RPATH)
-    set_property(TARGET hotswap_rewrite PROPERTY
-      BUILD_RPATH "${HOTSWAP_BUILD_RPATH}")
-  endif()
-endif()
-add_test(NAME hotswap_rewrite COMMAND hotswap_rewrite)
-set_tests_properties(hotswap_rewrite PROPERTIES
-  LABELS "quick;standard;pr;pre-commit;hotswap"
-  TIMEOUT 120)
 
 # GPU-free InterceptQueue retry/overflow slot-accounting logic unit tests. These exercise
 # the pure header logic in hsa-runtime's core/inc/intercept_queue_logic.h + GoogleTest, so
@@ -920,7 +777,7 @@ add_custom_target(rocrtst_kernels ALL DEPENDS ${HSACO_TARG_LIST})
 add_custom_target(rocrtst_links ALL DEPENDS ${ROCRTST_LINKS_LIST} )
 
 # CMake automatically sets RPATH for linked libraries when CMAKE_INSTALL_RPATH_USE_LINK_PATH is TRUE
-# This works for SHARED IMPORTED targets (numa, hwloc) found via pkg-config
+# This works for SHARED IMPORTED targets (numa) found via pkg-config
 set_target_properties(${ROCRTST} PROPERTIES
   LINK_FLAGS "-Wl,--enable-new-dtags"
   INSTALL_RPATH "$ORIGIN/../lib/rocrtst/lib;$ORIGIN/../lib/rocm_sysdeps/lib"
@@ -932,14 +789,12 @@ install(TARGETS ${ROCRTST}
         LIBRARY DESTINATION lib
         RUNTIME DESTINATION bin)
 
-install(TARGETS hotswap_gfx_query hotswap_rewrite intercept_queue_logic_test
+install(TARGETS intercept_queue_logic_test
         RUNTIME DESTINATION bin)
 
 # Install platform configuration file
 install(FILES ${ROCRTST_ROOT}/config/platform_config.yaml
         DESTINATION share/rocrtst)
-
-install ( DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../thirdparty/lib DESTINATION lib/rocrtst )
 
 # ROCm Systems root (for shared/ctest and other shared resources)
 if(NOT ROCM_SYSTEMS_ROOT)
@@ -985,10 +840,6 @@ if(EXISTS "${TEST_CATEGORIES_CMAKE}" AND EXISTS "${TEST_CATEGORIES_YAML}")
         APPEND
         "${INSTALL_TEST_FILE}"
         "\n"
-        "add_test(hotswap_gfx_query \"../hotswap_gfx_query\")\n"
-        "set_tests_properties(hotswap_gfx_query PROPERTIES LABELS \"quick;standard;pr;pre-commit;hotswap\" TIMEOUT 60)\n\n"
-        "add_test(hotswap_rewrite \"../hotswap_rewrite\")\n"
-        "set_tests_properties(hotswap_rewrite PROPERTIES LABELS \"quick;standard;pr;pre-commit;hotswap\" TIMEOUT 120)\n\n"
         "add_test(intercept_queue_logic_test \"../intercept_queue_logic_test\")\n"
         "set_tests_properties(intercept_queue_logic_test PROPERTIES LABELS \"quick;standard;pr;pre-commit\" TIMEOUT 60)\n\n"
     )

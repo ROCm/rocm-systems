@@ -1,6 +1,6 @@
 // MIT License
 //
-// Copyright (c) 2023-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2023-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -448,6 +448,7 @@ save(ArchiveT& ar, rocprofiler_callback_tracing_kernel_dispatch_data_t data)
     ROCP_SDK_SAVE_DATA_FIELD(start_timestamp);
     ROCP_SDK_SAVE_DATA_FIELD(end_timestamp);
     ROCP_SDK_SAVE_DATA_FIELD(dispatch_info);
+    ROCP_SDK_SAVE_DATA_FIELD(pipe_id);
 }
 
 template <typename ArchiveT>
@@ -826,6 +827,7 @@ save(ArchiveT& ar, rocprofiler_buffer_tracing_kernel_dispatch_record_t data)
     ROCP_SDK_SAVE_DATA_FIELD(start_timestamp);
     ROCP_SDK_SAVE_DATA_FIELD(end_timestamp);
     ROCP_SDK_SAVE_DATA_FIELD(dispatch_info);
+    ROCP_SDK_SAVE_DATA_FIELD(pipe_id);
 }
 
 template <typename ArchiveT>
@@ -875,6 +877,36 @@ save(ArchiveT& ar, rocprofiler_buffer_tracing_memory_allocation_record_t data)
     ROCP_SDK_SAVE_DATA_FIELD(agent_id);
     ROCP_SDK_SAVE_VALUE("address", rocprofiler::sdk::utility::as_hex(data.address.handle, 16));
     ROCP_SDK_SAVE_DATA_FIELD(allocation_size);
+}
+
+template <typename ArchiveT>
+void
+save(ArchiveT& ar, rocprofiler_callback_tracing_hip_event_data_t data)
+{
+    ROCP_SDK_SAVE_DATA_FIELD(size);
+    ROCP_SDK_SAVE_DATA_FIELD(start_timestamp);
+    ROCP_SDK_SAVE_DATA_FIELD(end_timestamp);
+    ROCP_SDK_SAVE_DATA_FIELD(agent_id);
+    ROCP_SDK_SAVE_DATA_FIELD(queue_id);
+    ROCP_SDK_SAVE_DATA_FIELD(hip_event_handle);
+    ROCP_SDK_SAVE_DATA_FIELD(source_queue_id);
+}
+
+template <typename ArchiveT>
+void
+save(ArchiveT& ar, rocprofiler_buffer_tracing_hip_event_record_t data)
+{
+    ROCP_SDK_SAVE_DATA_FIELD(size);
+    ROCP_SDK_SAVE_DATA_FIELD(kind);
+    ROCP_SDK_SAVE_DATA_FIELD(operation);
+    ROCP_SDK_SAVE_DATA_FIELD(thread_id);
+    ROCP_SDK_SAVE_DATA_FIELD(correlation_id);
+    ROCP_SDK_SAVE_DATA_FIELD(start_timestamp);
+    ROCP_SDK_SAVE_DATA_FIELD(end_timestamp);
+    ROCP_SDK_SAVE_DATA_FIELD(agent_id);
+    ROCP_SDK_SAVE_DATA_FIELD(queue_id);
+    ROCP_SDK_SAVE_DATA_FIELD(hip_event_handle);
+    ROCP_SDK_SAVE_DATA_FIELD(source_queue_id);
 }
 
 template <typename ArchiveT>
@@ -1084,7 +1116,12 @@ void
 save(ArchiveT& ar, HSA_ENGINE_VERSION data)
 {
     ROCP_SDK_SAVE_DATA_BITFIELD("uCodeSDMA", uCodeSDMA);
+    // The JSON key stays "uCodeRes". Newer hsakmt headers call the field uCodeCompute.
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    ROCP_SDK_SAVE_DATA_BITFIELD("uCodeRes", uCodeCompute);
+#else
     ROCP_SDK_SAVE_DATA_BITFIELD("uCodeRes", uCodeRes);
+#endif
 }
 
 template <typename ArchiveT>

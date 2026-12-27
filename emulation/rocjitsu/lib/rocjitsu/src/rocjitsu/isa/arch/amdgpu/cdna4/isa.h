@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/decoder.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/cdna_isa_base.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 
 #include <cstdint>
@@ -31,6 +32,7 @@ namespace cdna4 {
 /// StatusReg uses the shared `amdgpu::CdnaStatusReg` layout including
 /// COND_DBG_USER and COND_DBG_SYS (both active on CDNA3/4 hardware).
 struct Isa : amdgpu::CdnaIsaBase {
+  static constexpr uint32_t ASYNC_MMA_WAVE_SIZE = 64; ///< Async MMA adapter wave size.
   static constexpr uint32_t MAX_ACC_VGPRS_PER_WF =
       256;                               ///< Unified AccVGPR file (src encoding alias at 768).
   static constexpr bool SRAM_ECC = true; ///< gfx950 has SRAM ECC.
@@ -40,17 +42,14 @@ struct Isa : amdgpu::CdnaIsaBase {
   using OperandType = cdna4::OperandType;
   using StatusReg = amdgpu::CdnaStatusReg;
 
-  // SIMD fast-path traits — consumed by AmdgpuIsaOperand<Isa> in
-  // rocjitsu/isa/isa_operand_simd_inl.h. Definitions live in this arch's
-  // operand.cpp; bodies forward to the anonymous-namespace helpers.
+  // Classify decoded operands for direct VGPR and bulk lane access.
   static std::optional<uint32_t> resolved_vgpr_offset(OperandType opr_type, int ev);
-  static bool simd_capable_value(OperandType opr_type, int ev);
-  static uint32_t simd_broadcast_value(const amdgpu::Wavefront &wf, OperandType opr_type, int ev);
+  static bool supports_bulk_access_value(OperandType opr_type, int ev);
 };
 
 } // namespace cdna4
 
-template <> struct IsaTrait<ROCJITSU_CODE_ARCH_CDNA4> {
+template <> struct IsaTrait<rocjitsu::IsaFamily::Cdna4> {
   using type = cdna4::Isa;
 };
 

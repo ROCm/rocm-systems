@@ -7,12 +7,12 @@
 # changed generated sources through the active virtual environment.
 #
 # Usage:
-#   ./scripts/generate-amdisa.sh /path/to/amdgpu_isa_gfx1250.xml
+#   ./scripts/generate-amdisa.sh
 
 set -Eeuo pipefail
 
 usage() {
-  printf 'usage: %s CDNA5_ISA_XML\n' "$(basename "$0")"
+  printf 'usage: %s\n' "$(basename "$0")"
 }
 
 log() {
@@ -28,7 +28,7 @@ if (($# == 1)) && [[ "$1" == "-h" || "$1" == "--help" ]]; then
   usage
   exit 0
 fi
-if (($# != 1)); then
+if (($# != 0)); then
   usage >&2
   exit 2
 fi
@@ -39,7 +39,10 @@ repo="$(git -C "$script_dir" rev-parse --show-toplevel)" \
   || die "could not find repository root from $script_dir"
 repo="$(cd "$repo" && pwd -P)"
 isa_xml="$repo/shared/machine-readable-isa/isa"
-cdna5_xml="$1"
+cdna5_delta="$isa_xml/amdgpu_isa_cdna5_gfx1251_delta.xml"
+cdna5_provenance="$isa_xml/amdgpu_isa_cdna5_gfx1251_provenance.json"
+cdna5_provenance_verifier="$isa_xml/verify_amdgpu_isa_cdna5_gfx1251_delta.py"
+cdna5_variants="$isa_xml/amdgpu_isa_cdna5_variants.json"
 isa_out="$rocjitsu/lib/rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated"
 dbt_out="$rocjitsu/lib/rocjitsu/src/rocjitsu/code/dbt/generated"
 
@@ -79,8 +82,7 @@ isa_entries=(
   "rdna3:$isa_xml/amdgpu_isa_rdna3.xml"
   "rdna3_5:$isa_xml/amdgpu_isa_rdna3_5.xml"
   "rdna4:$isa_xml/amdgpu_isa_rdna4.xml"
-  # CDNA5 retains gfx1250 as its MR ISA and logical architecture key.
-  "gfx1250:$cdna5_xml"
+  "cdna5:$isa_xml/amdgpu_isa_cdna5.xml"
 )
 
 for dir in "$repo" "$rocjitsu" "$isa_out" "$dbt_out" "$venv"; do
@@ -92,27 +94,49 @@ done
 for entry in "${isa_entries[@]}"; do
   [[ -f "${entry#*:}" ]] || die "ISA XML not found: ${entry#*:}"
 done
+for input in "$cdna5_delta" "$cdna5_provenance" "$cdna5_provenance_verifier" \
+  "$cdna5_variants"; do
+  [[ -f "$input" ]] || die "CDNA5 extension input not found: $input"
+done
 
 export PATH="$venv/bin:$PATH"
 export PYTHONPATH="$rocjitsu/lib/python${PYTHONPATH:+:$PYTHONPATH}"
 
+log "Verify CDNA5 gfx1251 public provenance"
+"$python" "$cdna5_provenance_verifier" --manifest "$cdna5_provenance"
+
+# Generate and format in a private tree so byte-identical outputs retain their timestamps.
+# Keeping the tree under ROCjitsu also lets clang-format inherit the project style.
+stage="$(mktemp -d "$rocjitsu/.amdisa.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+source_root="$rocjitsu/lib/rocjitsu/src"
+"$python" "$script_dir/amdisa-output.py" stage "$source_root" "$stage"
+
 log "Running amdisa generator"
 "$python" -m amdisa \
-  --multi "${isa_entries[@]}" \
-  --isa-output "$isa_out" \
-  --dbt-output "$dbt_out"
-
-isa_rel="${isa_out#"$repo/"}"
-dbt_rel="${dbt_out#"$repo/"}"
+  "${isa_entries[@]}" \
+  --isa-additions "cdna1:$isa_xml/amdgpu_isa_cdna1_legacy_math.xml" \
+  --isa-additions "cdna1:$isa_xml/amdgpu_isa_cdna1_ds_src2.xml" \
+  --isa-additions "cdna2:$isa_xml/amdgpu_isa_cdna2_legacy_math.xml" \
+  --isa-additions "cdna3:$isa_xml/amdgpu_isa_cdna3_legacy_math.xml" \
+  --isa-additions "cdna4:$isa_xml/amdgpu_isa_cdna4_legacy_math.xml" \
+  --isa-additions "rdna2:$isa_xml/amdgpu_isa_rdna2_atc_probe.xml" \
+  --isa-additions "rdna4:$isa_xml/amdgpu_isa_rdna4_barrier_state.xml" \
+  --isa-additions "cdna5:$cdna5_delta" \
+  --isa-variants "cdna5:$cdna5_variants" \
+  --isa-output "$stage/${isa_out#"$source_root/"}" \
+  --regenerate-operations \
+  --include-root "$stage" \
+  --dbt-output "$stage/${dbt_out#"$source_root/"}"
 
 log "Formatting generated files"
-generated_files="$(
-  git -C "$repo" ls-files -mo --exclude-standard -- "$isa_rel" "$dbt_rel"
-)"
+# Compare raw output against the checked-out files before invoking the pinned hook.
+# The pre-commit file filters select supported C/C++ extensions.
+"$python" "$script_dir/amdisa-output.py" format "$source_root" "$stage" > "$stage/format-files"
 format_files=()
-if [[ -n "$generated_files" ]]; then
-  mapfile -t format_files <<<"$generated_files"
-fi
+while IFS= read -r -d '' staged; do
+  format_files+=("${staged#"$repo/"}")
+done < "$stage/format-files"
 if ((${#format_files[@]} > 0)); then
   (
     cd "$repo"
@@ -126,3 +150,5 @@ if ((${#format_files[@]} > 0)); then
 else
   printf '  no changed generated files to format\n'
 fi
+
+"$python" "$script_dir/amdisa-output.py" publish "$source_root" "$stage"

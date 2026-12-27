@@ -112,6 +112,7 @@ class MemoryRegion : public Checked<0x9C961F19EE175BB3> {
     AllocateExecutableBlitKernelObject = (1 << 12),
     AllocateQueueObject = (1 << 13),  // Allocates AQL queue object, KMD requires physical access for the fence update
     AllocateCodeObject = (1 << 14),
+    AllocateSignalArena = (1 << 15),  // Signal batch arena in a block shared with other arenas
   };
 
   typedef uint32_t AllocateFlags;

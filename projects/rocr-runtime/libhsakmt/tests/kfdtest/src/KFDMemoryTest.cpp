@@ -37,7 +37,7 @@
 #include "PM4Packet.hpp"
 #include "SDMAQueue.hpp"
 #include "SDMAPacket.hpp"
-#include "hsakmt/linux/kfd_ioctl.h"
+#include "kfd_ioctl.h"
 
 /* Captures user specified time (seconds) to sleep */
 extern unsigned int g_SleepTime;
@@ -629,7 +629,11 @@ void KFDMemoryTest::FlatScratchAccess(int gpuNode) {
 
         for (unsigned int bank = 0; bank < pNodeProperties->NumMemoryBanks; bank++) {
             if (memoryProperties[bank].HeapType == HSA_HEAPTYPE_GPU_SCRATCH) {
-                int numWaves = pNodeProperties->NumShaderBanks;  // WAVES must be >= # SE
+                int numWaves = m_FamilyId >= FAMILY_GFX13 ? // WAVES must be >= # CU per SE, use # CU per GPU here
+                               pNodeProperties->NumShaderBanks *
+                               pNodeProperties->NumArrays *
+                               pNodeProperties->NumCUPerArray :
+                               pNodeProperties->NumShaderBanks;  // WAVES must be >= # SE
                 int waveSize = 1;  // Amount of space used by each wave in units of 256 dwords
 
                 PM4Queue queue;
@@ -781,9 +785,11 @@ void KFDMemoryTest::SearchLargestBuffer(int allocNode, const HsaMemFlags &memFla
  */
 void KFDMemoryTest::LargestSysBufferTest(int gpuNode) {
 
+    /* Integrated flag is the authoritative APU indicator (hsakmt_is_dgpu()
+     * misreports on APUs like gfx1151 where CPU/GPU are separate nodes). */
     const HsaNodeProperties *pNodeProps = m_NodeInfo.GetNodeProperties(gpuNode);
-    if (pNodeProps && pNodeProps->Integrated) {
-        LOG() << "Skipping test on APU." << std::endl;
+    if ((pNodeProps && pNodeProps->Integrated) || !hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: Running on APU fails and locks the system." << std::endl;
         return;
     }
 
@@ -823,9 +829,11 @@ TEST_F(KFDMemoryTest, LargestSysBufferTest) {
 
 void KFDMemoryTest::LargestVramBufferTest(int gpuNode) {
 
+    /* Integrated flag is the authoritative APU indicator (hsakmt_is_dgpu()
+     * misreports on APUs like gfx1151 where CPU/GPU are separate nodes). */
     const HsaNodeProperties *pNodeProps = m_NodeInfo.GetNodeProperties(gpuNode);
-    if (pNodeProps && pNodeProps->Integrated) {
-        LOG() << "Skipping test on APU." << std::endl;
+    if ((pNodeProps && pNodeProps->Integrated) || !hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: Running on APU fails and locks the system." << std::endl;
         return;
     }
 
@@ -874,9 +882,11 @@ TEST_F(KFDMemoryTest, LargestVramBufferTest) {
  */
 void KFDMemoryTest::BigSysBufferStressTest(int gpuNode) {
 
+    /* Integrated flag is the authoritative APU indicator (hsakmt_is_dgpu()
+     * misreports on APUs like gfx1151 where CPU/GPU are separate nodes). */
     const HsaNodeProperties *pNodeProps = m_NodeInfo.GetNodeProperties(gpuNode);
-    if (pNodeProps && pNodeProps->Integrated) {
-        LOG() << "Skipping test on APU." << std::endl;
+    if ((pNodeProps && pNodeProps->Integrated) || !hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: Running on APU fails and locks the system." << std::endl;
         return;
     }
 

@@ -8,12 +8,20 @@
 #define ROCJITSU_KMD_LINUX_SYSFS_H_
 
 #include "rocjitsu/config/kfd_device_config.h"
+#include "rocjitsu/config/pci_device_config.h"
+#include "rocjitsu/kmd/linux/memory_backing.h"
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace rocjitsu {
+
+/// Best-effort cleanup of a generated tree. Traversal pins directory
+/// descriptors against application replacement and never follows symlinks.
+void remove_generated_tree(const std::string &path);
+void retry_generated_tree_cleanup();
+std::string make_guest_topology_dir();
 
 /// @brief Generates a sysfs-compatible KFD topology directory for ROCR discovery.
 ///
@@ -25,11 +33,14 @@ namespace rocjitsu {
 /// require HSA_MODEL_LIB).
 class Sysfs {
 public:
+  enum class PeerLinks { None, LegacyXgmi, Pcie };
+
   /// @brief GPU configuration for sysfs topology generation.
   struct GpuInfo {
     // Identification
     uint32_t gpu_id = 0;
     uint32_t gfx_target_version = 0;
+    [[nodiscard]] uint32_t clock_frequency_mhz() const;
     uint32_t vendor_id = 0x1002; // AMD
     uint32_t device_id = 0;
     uint32_t family_id = 0;
@@ -41,6 +52,7 @@ public:
     uint32_t revision_id = 0;
     uint32_t pci_revision_id = 0;
     std::string marketing_name;
+    std::vector<config::DeviceIpVersion> ip_versions;
 
     // Compute unit organization
     uint32_t simd_count = 0;
@@ -57,6 +69,9 @@ public:
 
     // Memory
     uint64_t local_mem_size = 0;
+    uint64_t visible_vram_size = 0;  ///< CPU-visible VRAM; an explicit PCI aperture can limit it.
+    uint32_t control_stack_size = 0; ///< Control stack bytes per XCC.
+    uint32_t context_save_size = 0;  ///< Context save area bytes per XCC.
     uint32_t vram_type = 6;
     uint32_t lds_size_kb = 64;
     uint32_t mem_width = 4096;   // HBM interface width in bits
@@ -71,12 +86,14 @@ public:
     uint32_t l2_assoc = 16;
 
     // Engines and queues
-    uint32_t num_sdma_engines = 2;
+    uint32_t num_sdma_engines = 0;
     uint32_t num_sdma_xgmi_engines = 0;
+    uint32_t num_sdma_queues_per_engine = 0;
     uint32_t num_cp_queues = 128;
     uint32_t max_engine_clk_fcompute = 2100; // MHz
 
     // Capability flags
+    bool backend_debugging = true;
     uint32_t capability = 0; // 0 = auto-compute from defaults
     uint32_t capability2 = 0;
     uint64_t debug_prop = 0;
@@ -109,9 +126,8 @@ public:
     /// recovers NumShaderBanks as array_count / simd_arrays_per_engine and
     /// rocdbgapi recovers the engine count as
     /// array_count * num_xcc / simd_arrays_per_engine, so both invert this
-    /// product to get num_shader_engines back. Deriving it here keeps the
-    /// configs stating the geometry they model -- an MI350X XCD has four
-    /// shader engines of two arrays, so num_shader_engines is 4, not 8.
+    /// product to get num_shader_engines back. Deriving the array count from
+    /// the configured geometry keeps these representations consistent.
     uint32_t array_count_per_xcc() const {
       return num_shader_engines * effective_arrays_per_engine();
     }
@@ -132,10 +148,12 @@ public:
 
   /// @brief Generate the sysfs topology directory for multiple GPUs.
   /// @param gpus Per-GPU configurations. Each gets its own topology node.
-  std::string generate(const std::vector<GpuInfo> &gpus);
+  /// @param peers Discovery policy for all pairs of GPUs in this node.
+  std::string generate(const std::vector<GpuInfo> &gpus, PeerLinks peers = PeerLinks::LegacyXgmi);
 
   /// @brief Get the generated KFD topology path (empty if not yet generated).
   const std::string &path() const { return topology_dir_; }
+  bool metadata_limited() const { return metadata_limited_; }
 
   /// @brief Get the generated DRM sysfs path (empty if not yet generated).
   const std::string &drm_path() const { return drm_dir_; }
@@ -149,26 +167,28 @@ public:
   /// @brief Remove the generated directories.
   void cleanup();
 
-  /// @brief Drop ownership of inherited paths without removing them.
-  void release_after_fork();
-
 private:
   std::string topology_dir_;
   std::string drm_dir_;
   GpuInfo gpu_info_{};
+  std::vector<BackingFile> pending_files_;
+  bool generation_failed_ = false;
+  bool metadata_limited_ = false;
 
-  void write_file(const std::string &path, const std::string &content);
+  void queue_file(const std::string &path, const std::string &content);
   void make_dir(const std::string &path);
   void write_generation_id();
   void write_system_properties(uint32_t num_devices);
   void write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links);
   void write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, const GpuInfo &gpu,
-                      uint32_t total_gpus);
+                      uint32_t total_gpus, PeerLinks peers);
   void write_drm_tree(const std::vector<GpuInfo> &gpus);
 };
 
 /// @brief Convert a parsed KFD device config into generated sysfs GPU metadata.
-Sysfs::GpuInfo gpu_info_from_config(const config::KfdDeviceConfig &dev, uint32_t num_xcc);
+Sysfs::GpuInfo gpu_info_from_config(const config::KfdDeviceConfig &dev, uint32_t num_xcc,
+                                    const config::PciDeviceConfig &pci = {},
+                                    bool publish_peer_links = true);
 
 } // namespace rocjitsu
 

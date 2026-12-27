@@ -19,7 +19,7 @@
 # THE SOFTWARE.
 
 from datetime import datetime
-from subprocess import Popen, PIPE
+from subprocess import Popen, PIPE, STDOUT
 import argparse
 import os
 import shutil
@@ -32,13 +32,30 @@ from pathlib import Path
 __license__ = "MIT"
 __version__ = "1.0"
 __status__ = "Shipping"
-            
+
+
+def run_and_log(cmd, logFilePath):
+    # Portable replacement for '| tee -a': stream the output line by line so
+    # progress stays visible during long runs, while appending it to the log.
+    # cmd is an argument list launched without a shell, so paths holding spaces
+    # or shell metacharacters reach the sample unmangled.
+    # universal_newlines (not the 3.7+ 'text' alias) keeps this working on the
+    # python3 3.6 that ships with SLES 15 and RHEL 8.
+    with open(logFilePath, 'a') as logf:
+        p = Popen(cmd, shell=False, stdout=PIPE, stderr=STDOUT, universal_newlines=True)
+        for line in p.stdout:
+            print(line, end='')
+            logf.write(line)
+        p.wait()
+    return p.returncode
+
+
 # Import arguments
 parser = argparse.ArgumentParser()
 parser.add_argument('--rocDecode_directory',   type=str, default='',
                     help='The rocDecode Directory - required')
 parser.add_argument('--videodecode_exe',   type=str, default='',
-                    help='Video decode sample app exe - optional')
+                    help='Video decode sample app exe - optional. If omitted, the sample is looked up under <rocDecode_directory>/samples/videoDecode/build (on Windows, the Release config). Pass this explicitly to run a Debug build or an exe from another location.')
 parser.add_argument('--gpu_device_id',      type=int, default=0,
                     help='The GPU device ID that will be used to run the test on it - optional (default:0 [range:0 - N-1] N = total number of available GPUs on a machine)')
 parser.add_argument('--files_directory',    type=str, default='',
@@ -47,6 +64,9 @@ parser.add_argument('--results_directory',    type=str, default='',
                     help='The path to a directory to store results - optional')
 parser.add_argument('--use_ffmpeg_demuxer',   type=int, default=1,
                     help='Indicator to use FFMPEG demuxer - optional (default:1). If set to 0, built-in bitstream reader is used.')
+# 3 (not mapped / decode only) is excluded: no frame is returned, so there is nothing to compare against the reference MD5.
+parser.add_argument('--mem_type',   type=int, default=None, choices=[0, 1, 2],
+                    help='Output surface memory type passed to the sample as -m - optional (default: the sample\'s own default, 0) [0: device internal, 1: device copied, 2: host copied]')
 
 args = parser.parse_args()
 
@@ -56,6 +76,7 @@ filesDir = args.files_directory
 videoDecodeEXE = args.videodecode_exe
 resultsDir = args.results_directory
 useFFDemuxer = args.use_ffmpeg_demuxer
+memType = args.mem_type
 
 if useFFDemuxer == 1:
     bsReaderOption = ''
@@ -67,7 +88,10 @@ print("\nrunrocDecodeTests V"+__version__+"\n")
 # rocDecode Application
 scriptPath = os.path.dirname(os.path.realpath(__file__))
 if videoDecodeEXE == '':
-    rocDecode_exe = rocDecodeDirectory+'/samples/videoDecode/build/videodecode'
+    if platform.system() != 'Windows':
+        rocDecode_exe = rocDecodeDirectory+'/samples/videoDecode/build/videodecode'
+    else:
+        rocDecode_exe = rocDecodeDirectory+'/samples/videoDecode/build/Release/videodecode.exe'
 else:
     rocDecode_exe = videoDecodeEXE
 if resultsDir == '':
@@ -76,11 +100,14 @@ else:
     resultsPath = resultsDir+'/rocDecode_videoDecode_results'
 
 run_rocDecode_app = os.path.abspath(rocDecode_exe)
-os.system('(mkdir -p ' +  resultsPath + ')')
+os.makedirs(resultsPath, exist_ok=True)
 if(os.path.isfile(run_rocDecode_app)):
     print("STATUS: rocDecode path - "+run_rocDecode_app+"\n")
+    if memType is not None:
+        print("STATUS: output surface memory type - "+str(memType)+"\n")
 else:
-    print("\nERROR: rocDecode Executable Not Found\n")
+    print("\nERROR: rocDecode Executable Not Found - "+run_rocDecode_app)
+    print("Build the sample first, or pass --videodecode_exe to point at it.\n")
     exit()
 
 if os.path.exists(filesDir) and not os.path.isfile(filesDir):
@@ -116,7 +143,14 @@ if streamListSize != md5ListSize:
 for i in range(streamListSize):
     streamFilePath = streamFileDir + streamFileList[i]
     md5FilePath = md5FileDir + md5FileList[i]
-    os.system(run_rocDecode_app +' -i ' + streamFilePath + ' ' + bsReaderOption + ' -md5_check ' + md5FilePath + ' -d ' + str(gpuDeviceID) + ' | tee -a ' + resultsPath + '/rocDecode_output.log')
+    cmd = [run_rocDecode_app, '-i', streamFilePath]
+    if bsReaderOption:
+        cmd.append(bsReaderOption)
+    cmd += ['-md5_check', md5FilePath, '-d', str(gpuDeviceID)]
+    if memType is not None:
+        cmd += ['-m', str(memType)]
+    logFilePath = resultsPath + '/rocDecode_output.log'
+    run_and_log(cmd, logFilePath)
     print("======================================================================================\n")
 
 fileString = 'Input file'

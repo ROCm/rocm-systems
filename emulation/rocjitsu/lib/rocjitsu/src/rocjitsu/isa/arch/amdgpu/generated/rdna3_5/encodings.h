@@ -383,6 +383,7 @@ public:
   bool default_encoding();
   using OpEncoding = SoppMachineInst;
   const OpEncoding inst_;
+  std::array<uint32_t, 2> raw_words_{};
 };
 
 class Sopk : public IsaInstruction<Isa> {
@@ -414,7 +415,19 @@ public:
 class Smem : public IsaInstruction<Isa> {
 public:
   Smem(std::string_view mnemonic, const SmemMachineInst *inst, ExecuteFn exec_fn);
-  void build_modifiers(std::string &out) const override;
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    if (inst->soffset != OPR_SMEM_OFFSET_NULL && inst->soffset != 0x7f && inst->offset) {
+      out += " offset:" + std::to_string(inst->offset);
+    }
+    if (inst->glc) {
+      out += " glc";
+    }
+    if (inst->dlc) {
+      out += " dlc";
+    }
+  }
   using OpEncoding = SmemMachineInst;
   const OpEncoding inst_;
 };
@@ -422,11 +435,62 @@ public:
 class Vop1 : public IsaInstruction<Isa> {
 public:
   Vop1(std::string_view mnemonic, const Vop1MachineInst *inst, ExecuteFn exec_fn);
+  bool supports_dpp_opcode() const;
+  bool has_encoded_dpp() const;
+  bool has_encoded_dpp8() const;
+  void append_mnemonic(std::string &out) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    if (has_encoded_dpp()) {
+      modifiers.dpp = true;
+      modifiers.control = dpp_ctrl_;
+      modifiers.row_mask = dpp_row_mask_;
+      modifiers.bank_mask = dpp_bank_mask_;
+      modifiers.bound_ctrl = dpp_bound_ctrl_;
+      modifiers.fi = dpp_fi_;
+      modifiers.inactive_uses_bound_ctrl = true;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+    if (has_encoded_dpp8()) {
+      modifiers.dpp8 = true;
+      modifiers.control = dpp8_lane_sel_;
+      modifiers.fi = dpp_fi_;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+  }
   bool has_encoded_literal32() const;
-  void build_modifiers(std::string &out) const override;
+  void build_modifiers(std::string &out) const override {
+    if (has_encoded_dpp()) {
+      amdgpu::dpp::append_dpp16_disassembly(out, dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                                            dpp_bound_ctrl_, dpp_fi_, true,
+                                            amdgpu::dpp::DppCtrlDialect::Gfx10Plus);
+    }
+    if (has_encoded_dpp8()) {
+      amdgpu::dpp::append_dpp8_disassembly(out, dpp8_lane_sel_, dpp_fi_);
+    }
+  }
   void implicit_uses(RegisterSet &uses) const override;
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
+      out += "-";
+    }
+    if (absolute) {
+      out += "|";
+    }
+    Instruction::append_src_operand(out, operand_index);
+    if (absolute) {
+      out += "|";
+    }
+  }
   bool default_encoding();
   bool has_lit();
+  bool has_dpp8();
+  bool has_dpp16();
   using OpEncoding = Vop1MachineInst;
   const OpEncoding inst_;
   std::array<uint32_t, 2> raw_words_{};
@@ -436,8 +500,7 @@ public:
   uint32_t dpp_bound_ctrl_ = 0;
   uint32_t dpp_fi_ = 1;
   uint32_t dpp8_lane_sel_ = 0;
-  std::unique_ptr<StagedOperand> dpp_src0_;
-  std::unique_ptr<StagedOperand> dpp_src1_;
+  amdgpu::dpp::SourceModifiers dpp_modifiers_;
   uint32_t sdwa_src0_sel_ = amdgpu::sdwa::DWORD;
   bool sdwa_src0_sext_ = false;
   bool sdwa_src0_neg_ = false;
@@ -454,10 +517,61 @@ public:
 class Vopc : public IsaInstruction<Isa> {
 public:
   Vopc(std::string_view mnemonic, const VopcMachineInst *inst, ExecuteFn exec_fn);
+  bool supports_dpp_opcode() const;
+  bool has_encoded_dpp() const;
+  bool has_encoded_dpp8() const;
+  void append_mnemonic(std::string &out) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    if (has_encoded_dpp()) {
+      modifiers.dpp = true;
+      modifiers.control = dpp_ctrl_;
+      modifiers.row_mask = dpp_row_mask_;
+      modifiers.bank_mask = dpp_bank_mask_;
+      modifiers.bound_ctrl = dpp_bound_ctrl_;
+      modifiers.fi = dpp_fi_;
+      modifiers.inactive_uses_bound_ctrl = true;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+    if (has_encoded_dpp8()) {
+      modifiers.dpp8 = true;
+      modifiers.control = dpp8_lane_sel_;
+      modifiers.fi = dpp_fi_;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+  }
   bool has_encoded_literal32() const;
-  void build_modifiers(std::string &out) const override;
+  void build_modifiers(std::string &out) const override {
+    if (has_encoded_dpp()) {
+      amdgpu::dpp::append_dpp16_disassembly(out, dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                                            dpp_bound_ctrl_, dpp_fi_, true,
+                                            amdgpu::dpp::DppCtrlDialect::Gfx10Plus);
+    }
+    if (has_encoded_dpp8()) {
+      amdgpu::dpp::append_dpp8_disassembly(out, dpp8_lane_sel_, dpp_fi_);
+    }
+  }
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
+      out += "-";
+    }
+    if (absolute) {
+      out += "|";
+    }
+    Instruction::append_src_operand(out, operand_index);
+    if (absolute) {
+      out += "|";
+    }
+  }
   bool default_encoding();
   bool has_lit();
+  bool has_dpp8();
+  bool has_dpp16();
   using OpEncoding = VopcMachineInst;
   const OpEncoding inst_;
   std::array<uint32_t, 2> raw_words_{};
@@ -467,8 +581,7 @@ public:
   uint32_t dpp_bound_ctrl_ = 0;
   uint32_t dpp_fi_ = 1;
   uint32_t dpp8_lane_sel_ = 0;
-  std::unique_ptr<StagedOperand> dpp_src0_;
-  std::unique_ptr<StagedOperand> dpp_src1_;
+  amdgpu::dpp::SourceModifiers dpp_modifiers_;
   uint32_t sdwa_src0_sel_ = amdgpu::sdwa::DWORD;
   bool sdwa_src0_sext_ = false;
   bool sdwa_src0_neg_ = false;
@@ -484,11 +597,62 @@ public:
 class Vop2 : public IsaInstruction<Isa> {
 public:
   Vop2(std::string_view mnemonic, const Vop2MachineInst *inst, ExecuteFn exec_fn);
+  bool supports_dpp_opcode() const;
+  bool has_encoded_dpp() const;
+  bool has_encoded_dpp8() const;
+  void append_mnemonic(std::string &out) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    if (has_encoded_dpp()) {
+      modifiers.dpp = true;
+      modifiers.control = dpp_ctrl_;
+      modifiers.row_mask = dpp_row_mask_;
+      modifiers.bank_mask = dpp_bank_mask_;
+      modifiers.bound_ctrl = dpp_bound_ctrl_;
+      modifiers.fi = dpp_fi_;
+      modifiers.inactive_uses_bound_ctrl = true;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+    if (has_encoded_dpp8()) {
+      modifiers.dpp8 = true;
+      modifiers.control = dpp8_lane_sel_;
+      modifiers.fi = dpp_fi_;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+  }
   bool has_encoded_literal32() const;
-  void build_modifiers(std::string &out) const override;
+  void build_modifiers(std::string &out) const override {
+    if (has_encoded_dpp()) {
+      amdgpu::dpp::append_dpp16_disassembly(out, dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                                            dpp_bound_ctrl_, dpp_fi_, true,
+                                            amdgpu::dpp::DppCtrlDialect::Gfx10Plus);
+    }
+    if (has_encoded_dpp8()) {
+      amdgpu::dpp::append_dpp8_disassembly(out, dpp8_lane_sel_, dpp_fi_);
+    }
+  }
   void implicit_uses(RegisterSet &uses) const override;
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
+      out += "-";
+    }
+    if (absolute) {
+      out += "|";
+    }
+    Instruction::append_src_operand(out, operand_index);
+    if (absolute) {
+      out += "|";
+    }
+  }
   bool default_encoding();
   bool has_lit();
+  bool has_dpp8();
+  bool has_dpp16();
   bool hasImpliedLiteral();
   using OpEncoding = Vop2MachineInst;
   const OpEncoding inst_;
@@ -500,8 +664,7 @@ public:
   uint32_t dpp_bound_ctrl_ = 0;
   uint32_t dpp_fi_ = 1;
   uint32_t dpp8_lane_sel_ = 0;
-  std::unique_ptr<StagedOperand> dpp_src0_;
-  std::unique_ptr<StagedOperand> dpp_src1_;
+  amdgpu::dpp::SourceModifiers dpp_modifiers_;
   uint32_t sdwa_src0_sel_ = amdgpu::sdwa::DWORD;
   bool sdwa_src0_sext_ = false;
   bool sdwa_src0_neg_ = false;
@@ -518,18 +681,80 @@ public:
 class Vop3 : public IsaInstruction<Isa> {
 public:
   Vop3(std::string_view mnemonic, const Vop3MachineInst *inst, ExecuteFn exec_fn);
+  bool supports_dpp_opcode() const;
+  bool has_encoded_dpp() const;
+  bool has_encoded_dpp8() const;
+  void append_mnemonic(std::string &out) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    if (has_encoded_dpp()) {
+      modifiers.dpp = true;
+      modifiers.control = dpp_ctrl_;
+      modifiers.row_mask = dpp_row_mask_;
+      modifiers.bank_mask = dpp_bank_mask_;
+      modifiers.bound_ctrl = dpp_bound_ctrl_;
+      modifiers.fi = dpp_fi_;
+      modifiers.inactive_uses_bound_ctrl = true;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+    if (has_encoded_dpp8()) {
+      modifiers.dpp8 = true;
+      modifiers.control = dpp8_lane_sel_;
+      modifiers.fi = dpp_fi_;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+  }
+  bool displays_vop3_op_sel() const;
+  uint32_t vop3_encoded_source_count() const;
+  int32_t vop3_encoded_source_index(uint8_t operand_index) const;
   bool has_encoded_literal32() const;
   static Result validate_encoding([[maybe_unused]] std::string_view mnemonic,
                                   const Vop3MachineInst *inst,
                                   const util::DiagnosticEmitter &emit_error) {
     const auto &inst_ = *inst;
     if ((inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0)) &&
-        (inst_.src0 == 255 || inst_.src1 == 255 || inst_.src2 == 255)) [[unlikely]]
+        (inst_.src0 == 255 || inst_.src1 == 255 || inst_.src2 == 255)) [[unlikely]] {
       return emit_error.emit() << "DPP and literal operands cannot be combined";
+    }
     return Result::success();
   }
-  void build_modifiers(std::string &out) const override;
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    amdgpu::vop::append_vop3_disassembly(out, inst->op_sel, inst->clamp, inst->omod,
+                                         vop3_encoded_source_count(), displays_vop3_op_sel());
+    if (has_encoded_dpp()) {
+      amdgpu::dpp::append_dpp16_disassembly(out, dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                                            dpp_bound_ctrl_, dpp_fi_, true,
+                                            amdgpu::dpp::DppCtrlDialect::Gfx10Plus);
+    }
+    if (has_encoded_dpp8()) {
+      amdgpu::dpp::append_dpp8_disassembly(out, dpp8_lane_sel_, dpp_fi_);
+    }
+  }
   void implicit_uses(RegisterSet &uses) const override;
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const ::rocjitsu::Operand *operand = src_operands_[operand_index];
+    const int32_t modifier_index = vop3_encoded_source_index(operand_index);
+    const auto reg = operand->to_register_ref();
+    const bool half_width = modifier_index >= 0 && true && operand->size_bits() == 16 && reg &&
+                            reg->cls == RegClass::VGPR;
+    if (modifier_index < 0) {
+      out += operand->name();
+      return;
+    }
+    amdgpu::vop::append_vop3_operand(out, operand->name(), (inst_.abs >> modifier_index) & 1,
+                                     (inst_.neg >> modifier_index) & 1, half_width,
+                                     (inst_.op_sel >> modifier_index) & 1);
+  }
+  void append_dst_operand(std::string &out, uint8_t operand_index) const override {
+    const ::rocjitsu::Operand *operand = dst_operands_[operand_index];
+    const auto reg = operand->to_register_ref();
+    const bool half_width = true && operand->size_bits() == 16 && reg && reg->cls == RegClass::VGPR;
+    amdgpu::vop::append_vop3_operand(out, operand->name(), false, false, half_width,
+                                     (inst_.op_sel >> 3) & 1);
+  }
   bool has_lit_0();
   bool has_lit_1();
   bool has_lit_0_has_lit_1();
@@ -537,6 +762,8 @@ public:
   bool has_lit_0_has_lit_2();
   bool has_lit_1_has_lit_2();
   bool has_lit_0_has_lit_1_has_lit_2();
+  bool has_dpp8();
+  bool has_dpp16();
   using OpEncoding = Vop3MachineInst;
   const OpEncoding inst_;
   std::array<uint32_t, 3> raw_words_{};
@@ -546,24 +773,92 @@ public:
   uint32_t dpp_bound_ctrl_ = 0;
   uint32_t dpp_fi_ = 1;
   uint32_t dpp8_lane_sel_ = 0;
-  std::unique_ptr<StagedOperand> dpp_src0_;
-  std::unique_ptr<StagedOperand> dpp_src1_;
 };
 
 class Vop3p : public IsaInstruction<Isa> {
 public:
   Vop3p(std::string_view mnemonic, const Vop3pMachineInst *inst, ExecuteFn exec_fn);
+  bool supports_dpp_opcode() const;
+  bool has_encoded_dpp() const;
+  bool has_encoded_dpp8() const;
+  void append_mnemonic(std::string &out) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    if (has_encoded_dpp()) {
+      modifiers.dpp = true;
+      modifiers.control = dpp_ctrl_;
+      modifiers.row_mask = dpp_row_mask_;
+      modifiers.bank_mask = dpp_bank_mask_;
+      modifiers.bound_ctrl = dpp_bound_ctrl_;
+      modifiers.fi = dpp_fi_;
+      modifiers.inactive_uses_bound_ctrl = true;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+    if (has_encoded_dpp8()) {
+      modifiers.dpp8 = true;
+      modifiers.control = dpp8_lane_sel_;
+      modifiers.fi = dpp_fi_;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+  }
+  bool uses_vop3p_absolute_source_syntax() const;
+  uint32_t vop3p_encoded_source_count() const;
   bool has_encoded_literal32() const;
   static Result validate_encoding([[maybe_unused]] std::string_view mnemonic,
                                   const Vop3pMachineInst *inst,
                                   const util::DiagnosticEmitter &emit_error) {
     const auto &inst_ = *inst;
     if ((inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0)) &&
-        (inst_.src0 == 255 || inst_.src1 == 255 || inst_.src2 == 255)) [[unlikely]]
+        (inst_.src0 == 255 || inst_.src1 == 255 || inst_.src2 == 255)) [[unlikely]] {
       return emit_error.emit() << "DPP and literal operands cannot be combined";
+    }
     return Result::success();
   }
-  void build_modifiers(std::string &out) const override;
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const Operand *operand = src_operands_[operand_index];
+    if (!uses_vop3p_absolute_source_syntax() || operand_index >= 3) {
+      Instruction::append_src_operand(out, operand_index);
+      return;
+    }
+    if ((inst_.neg >> operand_index) & 1u) {
+      out += '-';
+    }
+    const bool absolute = ((inst_.neg_hi >> operand_index) & 1u) != 0;
+    if (absolute) {
+      out += '|';
+    }
+    const uint32_t selector =
+        operand_index == 0 ? inst_.src0 : (operand_index == 1 ? inst_.src1 : inst_.src2);
+    if (selector == 255) {
+      out += "lit(";
+      out += operand->name();
+      out += ')';
+    } else {
+      out += operand->name();
+    }
+    if (absolute) {
+      out += '|';
+    }
+  }
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    amdgpu::vop::append_vop3p_disassembly(
+        out, inst->op_sel, inst->op_sel_hi | (inst->op_sel_hi_2 << 2),
+        uses_vop3p_absolute_source_syntax() ? 0 : inst->neg,
+        uses_vop3p_absolute_source_syntax() ? 0 : inst->neg_hi, inst->clamp,
+        uses_vop3p_absolute_source_syntax() ? 3 : (vop3p_encoded_source_count()),
+        uses_vop3p_absolute_source_syntax() ? false : (inst_.op <= 19 || inst_.op == 26));
+    if (has_encoded_dpp()) {
+      amdgpu::dpp::append_dpp16_disassembly(out, dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                                            dpp_bound_ctrl_, dpp_fi_, true,
+                                            amdgpu::dpp::DppCtrlDialect::Gfx10Plus);
+    }
+    if (has_encoded_dpp8()) {
+      amdgpu::dpp::append_dpp8_disassembly(out, dpp8_lane_sel_, dpp_fi_);
+    }
+  }
   void implicit_uses(RegisterSet &uses) const override;
   bool has_lit_0();
   bool has_lit_1();
@@ -572,6 +867,8 @@ public:
   bool has_lit_0_has_lit_2();
   bool has_lit_1_has_lit_2();
   bool has_lit_0_has_lit_1_has_lit_2();
+  bool has_dpp8();
+  bool has_dpp16();
   using OpEncoding = Vop3pMachineInst;
   const OpEncoding inst_;
   std::array<uint32_t, 3> raw_words_{};
@@ -581,8 +878,6 @@ public:
   uint32_t dpp_bound_ctrl_ = 0;
   uint32_t dpp_fi_ = 1;
   uint32_t dpp8_lane_sel_ = 0;
-  std::unique_ptr<StagedOperand> dpp_src0_;
-  std::unique_ptr<StagedOperand> dpp_src1_;
 };
 
 class Vinterp : public IsaInstruction<Isa> {
@@ -598,11 +893,33 @@ public:
   bool default_encoding();
   using OpEncoding = LdsdirMachineInst;
   const OpEncoding inst_;
+  std::array<uint32_t, 2> raw_words_{};
 };
 
 class Ds : public IsaInstruction<Isa> {
 public:
   Ds(std::string_view mnemonic, const DsMachineInst *inst, ExecuteFn exec_fn);
+  bool uses_split_ds_offsets() const;
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    if (uses_split_ds_offsets()) {
+      if (inst->offset0) {
+        out += " offset0:" + std::to_string(inst->offset0);
+      }
+      if (inst->offset1) {
+        out += " offset1:" + std::to_string(inst->offset1);
+      }
+    } else {
+      const uint32_t offset = inst->offset0 | (inst->offset1 << 8);
+      if (offset) {
+        out += " offset:" + std::to_string(offset);
+      }
+    }
+    if (inst->gds) {
+      out += " gds";
+    }
+  }
   using OpEncoding = DsMachineInst;
   const OpEncoding inst_;
 };
@@ -610,7 +927,31 @@ public:
 class Mubuf : public IsaInstruction<Isa> {
 public:
   Mubuf(std::string_view mnemonic, const MubufMachineInst *inst, ExecuteFn exec_fn);
-  void build_modifiers(std::string &out) const override;
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    if (inst->offen) {
+      out += " offen";
+    }
+    if (inst->idxen) {
+      out += " idxen";
+    }
+    if (inst->offset) {
+      out += " offset:" + std::to_string(inst->offset);
+    }
+    if (inst->glc) {
+      out += " glc";
+    }
+    if (inst->dlc) {
+      out += " dlc";
+    }
+    if (inst->slc) {
+      out += " slc";
+    }
+    if (inst->tfe && (flags_ & CONDITIONAL_LAST_VGPR_DEF)) {
+      out += " tfe";
+    }
+  }
   using OpEncoding = MubufMachineInst;
   const OpEncoding inst_;
 };
@@ -618,7 +959,28 @@ public:
 class Mtbuf : public IsaInstruction<Isa> {
 public:
   Mtbuf(std::string_view mnemonic, const MtbufMachineInst *inst, ExecuteFn exec_fn);
-  void build_modifiers(std::string &out) const override;
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    if (inst->offen) {
+      out += " offen";
+    }
+    if (inst->offset) {
+      out += " offset:" + std::to_string(inst->offset);
+    }
+    if (inst->glc) {
+      out += " glc";
+    }
+    if (inst->dlc) {
+      out += " dlc";
+    }
+    if (inst->slc) {
+      out += " slc";
+    }
+    if (inst->tfe && (flags_ & CONDITIONAL_LAST_VGPR_DEF)) {
+      out += " tfe";
+    }
+  }
   using OpEncoding = MtbufMachineInst;
   const OpEncoding inst_;
 };
@@ -626,9 +988,125 @@ public:
 class Mimg : public IsaInstruction<Isa> {
 public:
   Mimg(std::string_view mnemonic, const MimgMachineInst *inst, ExecuteFn exec_fn);
+  bool omits_gfx11_mimg_dim_dmask() const;
+  uint32_t gfx11_mimg_nsa_group_width(uint32_t index, uint32_t vaddr_words) const;
+  std::string full_image_resource_name() const;
+  bool should_print_dst_operand(uint8_t operand_index) const override {
+    // Image atomics have one encoded VDATA tuple, printed as a source.
+    return amdgpu_memory_kind() != amdgpu::MemoryKind::Atomic &&
+           Instruction::should_print_dst_operand(operand_index);
+  }
+  void capture_nsa_words(const MachineInst *inst, const Operand *vaddr);
+  std::string image_vdata_name(int bits) const;
+  bool should_print_src_operand(uint8_t index) const override {
+    // Keep the encoded VDATA operand visible for an illegal zero mask.
+    return (index == 0 && mnemonic_.starts_with("image_atomic_")) ||
+           Instruction::should_print_src_operand(index);
+  }
+  void append_dst_operand(std::string &out, uint8_t index) const override {
+    const auto *operand = dst_operands_[index];
+    const bool status = flags_ & (CONDITIONAL_LAST_VGPR_DEF | INCLUDES_UNWRITTEN_LAST_VGPR);
+    if (operand->is_vgpr() && !omits_gfx11_mimg_dim_dmask() && status != bool(inst_.tfe)) {
+      out += image_vdata_name(operand->size_bits() + 32 * (int(inst_.tfe) - int(status)));
+    } else {
+      Instruction::append_dst_operand(out, index);
+    }
+  }
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const ::rocjitsu::Operand *operand = src_operands_[operand_index];
+    if (operand_index == 0 && !operand->size_bits() && mnemonic_.starts_with("image_atomic_")) {
+      // LLVM spells at least two registers for CMPSWAP or a TFE tuple.
+      out += image_vdata_name(inst_.tfe || mnemonic_ == "image_atomic_cmpswap" ? 64 : 32);
+      return;
+    }
+    if (inst_.tfe && operand_index == 0 && operand->is_vgpr() && operand != nsa_vaddr_operand_) {
+      // Store and atomic payloads never consume the spelled TFE slot.
+      out += image_vdata_name(operand->size_bits() + 32);
+      return;
+    }
+    // LLVM spells regular T# operands with eight SGPRs even in R128 mode.
+    if (inst_.r128 && !omits_gfx11_mimg_dim_dmask() && operand_index &&
+        src_operands_[operand_index - 1] == nsa_vaddr_operand_) {
+      out += full_image_resource_name();
+      return;
+    }
+    if (!inst_.nsa || operand != nsa_vaddr_operand_) {
+      Instruction::append_src_operand(out, operand_index);
+      return;
+    }
+    const uint32_t vaddr_words = (operand->size_bits() + 31) / 32;
+    out += "[";
+    uint32_t consumed_words = 0;
+    for (uint32_t index = 0; index < 5 && consumed_words < vaddr_words; ++index) {
+      const uint32_t group_words = gfx11_mimg_nsa_group_width(index, vaddr_words);
+      if (group_words == 0) {
+        break;
+      }
+      if (index != 0) {
+        out += ", ";
+      }
+      const uint32_t selector =
+          index == 0 ? inst_.vaddr : (raw_words_[2] >> ((index - 1) * 8)) & 0xffu;
+      if (group_words > 1) {
+        out += "v[" + std::to_string(selector) + ":";
+        out += std::to_string(selector + group_words - 1) + "]";
+      } else {
+        out += "v" + std::to_string(selector);
+      }
+      consumed_words += group_words;
+    }
+    out += "]";
+  }
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    if (!omits_gfx11_mimg_dim_dmask()) {
+      out += " dmask:0x";
+      out += "0123456789abcdef"[inst->dmask & 0xfu];
+    }
+    if (!omits_gfx11_mimg_dim_dmask()) {
+      static constexpr std::string_view dims[] = {
+          "1D", "2D", "3D", "CUBE", "1D_ARRAY", "2D_ARRAY", "2D_MSAA", "2D_MSAA_ARRAY"};
+      out += " dim:SQ_RSRC_IMG_";
+      out += dims[inst->dim & 7u];
+    }
+    if (!omits_gfx11_mimg_dim_dmask()) {
+      if (inst->unorm) {
+        out += " unorm";
+      }
+      if (inst->glc) {
+        out += " glc";
+      }
+      if (inst->slc) {
+        out += " slc";
+      }
+      if (inst->dlc) {
+        out += " dlc";
+      }
+      if (inst->r128) {
+        out += " r128";
+      }
+    }
+    if (inst->a16) {
+      out += " a16";
+    }
+    if (!omits_gfx11_mimg_dim_dmask()) {
+      if (inst->tfe) {
+        out += " tfe";
+      }
+      if (inst->lwe) {
+        out += " lwe";
+      }
+      if (inst->d16) {
+        out += " d16";
+      }
+    }
+  }
   bool has_nsa();
   using OpEncoding = MimgMachineInst;
   const OpEncoding inst_;
+  std::array<uint32_t, 3> raw_words_{};
+  const Operand *nsa_vaddr_operand_ = nullptr;
 };
 
 class Exp : public IsaInstruction<Isa> {
@@ -641,7 +1119,37 @@ public:
 class Flat : public IsaInstruction<Isa> {
 public:
   Flat(std::string_view mnemonic, const FlatMachineInst *inst, ExecuteFn exec_fn);
-  void build_modifiers(std::string &out) const override;
+  static Result validate_encoding([[maybe_unused]] std::string_view mnemonic,
+                                  const FlatMachineInst *inst,
+                                  const util::DiagnosticEmitter &emit_error) {
+    const auto &inst_ = *inst;
+    static constexpr uint8_t segment_masks[128] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+        7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5,
+        5, 5, 5, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+        0, 0, 5, 5, 5, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    if (!(segment_masks[inst_.op] & (1u << inst_.seg))) [[unlikely]] {
+      return emit_error.emit() << mnemonic << " has an invalid segment";
+    }
+    return Result::success();
+  }
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    if (inst->offset) {
+      out += " offset:" + std::to_string(inst->offset);
+    }
+    if (inst->glc) {
+      out += " glc";
+    }
+    if (inst->dlc) {
+      out += " dlc";
+    }
+    if (inst->slc) {
+      out += " slc";
+    }
+  }
   void implicit_uses(RegisterSet &uses) const override;
   using OpEncoding = FlatMachineInst;
   const OpEncoding inst_;
@@ -651,18 +1159,79 @@ public:
 class Vop3SdstEnc : public IsaInstruction<Isa> {
 public:
   Vop3SdstEnc(std::string_view mnemonic, const Vop3SdstEncMachineInst *inst, ExecuteFn exec_fn);
+  bool supports_dpp_opcode() const;
+  bool has_encoded_dpp() const;
+  bool has_encoded_dpp8() const;
+  void append_mnemonic(std::string &out) const override;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    if (has_encoded_dpp()) {
+      modifiers.dpp = true;
+      modifiers.control = dpp_ctrl_;
+      modifiers.row_mask = dpp_row_mask_;
+      modifiers.bank_mask = dpp_bank_mask_;
+      modifiers.bound_ctrl = dpp_bound_ctrl_;
+      modifiers.fi = dpp_fi_;
+      modifiers.inactive_uses_bound_ctrl = true;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+    if (has_encoded_dpp8()) {
+      modifiers.dpp8 = true;
+      modifiers.control = dpp8_lane_sel_;
+      modifiers.fi = dpp_fi_;
+      modifiers.src0 = src_operand(0);
+      return;
+    }
+  }
+  uint32_t vop3_encoded_source_count() const;
+  int32_t vop3_encoded_source_index(uint8_t operand_index) const;
   bool has_encoded_literal32() const;
   static Result validate_encoding([[maybe_unused]] std::string_view mnemonic,
                                   const Vop3SdstEncMachineInst *inst,
                                   const util::DiagnosticEmitter &emit_error) {
     const auto &inst_ = *inst;
     if ((inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0)) &&
-        (inst_.src0 == 255 || inst_.src1 == 255 || inst_.src2 == 255)) [[unlikely]]
+        (inst_.src0 == 255 || inst_.src1 == 255 || inst_.src2 == 255)) [[unlikely]] {
       return emit_error.emit() << "DPP and literal operands cannot be combined";
+    }
     return Result::success();
   }
-  void build_modifiers(std::string &out) const override;
+  void build_modifiers(std::string &out) const override {
+    auto *inst = &inst_;
+    (void)inst;
+    amdgpu::vop::append_vop3_disassembly(out, 0, inst->clamp, inst->omod,
+                                         vop3_encoded_source_count(), false);
+    if (has_encoded_dpp()) {
+      amdgpu::dpp::append_dpp16_disassembly(out, dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                                            dpp_bound_ctrl_, dpp_fi_, true,
+                                            amdgpu::dpp::DppCtrlDialect::Gfx10Plus);
+    }
+    if (has_encoded_dpp8()) {
+      amdgpu::dpp::append_dpp8_disassembly(out, dpp8_lane_sel_, dpp_fi_);
+    }
+  }
   void implicit_uses(RegisterSet &uses) const override;
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const ::rocjitsu::Operand *operand = src_operands_[operand_index];
+    const int32_t modifier_index = vop3_encoded_source_index(operand_index);
+    const auto reg = operand->to_register_ref();
+    const bool half_width = modifier_index >= 0 && false && operand->size_bits() == 16 && reg &&
+                            reg->cls == RegClass::VGPR;
+    if (modifier_index < 0) {
+      out += operand->name();
+      return;
+    }
+    amdgpu::vop::append_vop3_operand(out, operand->name(), (0 >> modifier_index) & 1,
+                                     (inst_.neg >> modifier_index) & 1, half_width,
+                                     (0 >> modifier_index) & 1);
+  }
+  void append_dst_operand(std::string &out, uint8_t operand_index) const override {
+    const ::rocjitsu::Operand *operand = dst_operands_[operand_index];
+    const auto reg = operand->to_register_ref();
+    const bool half_width =
+        false && operand->size_bits() == 16 && reg && reg->cls == RegClass::VGPR;
+    amdgpu::vop::append_vop3_operand(out, operand->name(), false, false, half_width, (0 >> 3) & 1);
+  }
   bool has_lit_0();
   bool has_lit_1();
   bool has_lit_0_has_lit_1();
@@ -670,6 +1239,8 @@ public:
   bool has_lit_0_has_lit_2();
   bool has_lit_1_has_lit_2();
   bool has_lit_0_has_lit_1_has_lit_2();
+  bool has_dpp8();
+  bool has_dpp16();
   using OpEncoding = Vop3SdstEncMachineInst;
   const OpEncoding inst_;
   std::array<uint32_t, 3> raw_words_{};
@@ -679,8 +1250,6 @@ public:
   uint32_t dpp_bound_ctrl_ = 0;
   uint32_t dpp_fi_ = 1;
   uint32_t dpp8_lane_sel_ = 0;
-  std::unique_ptr<StagedOperand> dpp_src0_;
-  std::unique_ptr<StagedOperand> dpp_src1_;
 };
 
 } // namespace rdna3_5

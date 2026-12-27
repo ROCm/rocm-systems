@@ -57,12 +57,6 @@
 #define NCCL_EXTERN_C
 #endif
 
-#ifdef __clang_llvm_bitcode_lib__
-#define NCCL_IR_EXTERN_C extern "C"
-#else
-#define NCCL_IR_EXTERN_C
-#endif
-
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -460,9 +454,11 @@ NCCL_DEVICE_INLINE unsigned int lanemask_lt() {
 #endif
 
 #if NCCL_DEVICE_COMPILE
+#define NCCL_DEVICE_LOADCONST_USE_LDG 0
+
 // Load anything, but cache like its constant memory.
 template <typename T>
-NCCL_DEVICE_INLINE T loadConst(T const* p) {
+NCCL_DEVICE_INLINE T loadConstLdg(T const* p) {
   if (alignof(T) == 1) {
     union {
       uint8_t part[sizeof(T)];
@@ -500,7 +496,19 @@ NCCL_DEVICE_INLINE T loadConst(T const* p) {
     return ret;
   }
 }
+
+// [RCCL] Upstream selects ordinary dereference loads only for CUDA versions affected by the
+// __ldg/acquire-fence regression; RCCL has no such version gate and always uses plain loads
+// (NCCL_DEVICE_LOADCONST_USE_LDG is fixed to 0 above).
+template <typename T>
+NCCL_DEVICE_INLINE T loadConst(T const* p) {
+#if NCCL_DEVICE_LOADCONST_USE_LDG
+  return loadConstLdg(p);
+#else
+  return *p;
 #endif
+}
+#endif // NCCL_DEVICE_COMPILE
 
 ////////////////////////////////////////////////////////////////////////////////
 // Optional<T>: Holds a T that may or may not be constructed. An Optional

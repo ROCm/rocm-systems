@@ -5,7 +5,6 @@
 
 #include "common/defines.h"
 #include "core/common.hpp"
-#include "core/exception.hpp"
 
 #include <timemory/hash/types.hpp>
 #include <timemory/mpl/concepts.hpp>
@@ -23,9 +22,7 @@
 #include <tuple>
 #include <variant>
 
-namespace rocprofsys
-{
-namespace binary
+namespace rocprofsys::binary
 {
 namespace procfs = ::tim::procfs;  // NOLINT
 
@@ -38,5 +35,4 @@ struct scope_filter;
 struct symbol;
 struct dwarf_entry;
 struct binary_info;
-}  // namespace binary
-}  // namespace rocprofsys
+}  // namespace rocprofsys::binary

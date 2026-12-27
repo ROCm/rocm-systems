@@ -5,14 +5,19 @@
 
 #pragma once
 
+#include <atomic>
 #include <optional>
 
 namespace hipFile {
 
 class Configuration {
 
-    std::optional<bool> m_fastpath_override;
-    std::optional<bool> m_fallback_override;
+    // Atomic since a backend can be enabled or disabled from one thread while
+    // other threads read its flag. This does not prevent stale reads, but it
+    // does prevent a torn read while the flag is being written.
+    std::atomic<std::optional<bool>> m_fastpath_override;
+    std::atomic<std::optional<bool>> m_fallback_override;
+    std::atomic<std::optional<bool>> m_host_override;
 
 public:
     virtual ~Configuration() = default;
@@ -23,8 +28,9 @@ public:
 
     /// @brief Override fastpath backend enablement.
     ///
-    /// If hipAmdFileRead/hipAmdFileWrite are not available fastpath() will
-    /// return false even if fastpath(true) is called.
+    /// If hipAmdFileRead/hipAmdFileWrite are not available, or ROCr is running
+    /// on WSL2 (/dev/dxg), fastpath() will return false even if fastpath(true)
+    /// is called.
     virtual void fastpath(bool enabled) noexcept;
 
     /// @brief Checks if the fallback backend is enabled
@@ -42,6 +48,17 @@ public:
     /// @return true if unsupported file systems are allowed, false if only supported file systems are
     /// permitted (default)
     virtual bool unsupportedFileSystems() const noexcept;
+
+    /// @brief Checks if the host backend is enabled
+    /// @return true if the host backend is enabled, false otherwise
+    virtual bool host() const noexcept;
+
+    /// @brief Override host backend enablement
+    virtual void host(bool enabled) noexcept;
+
+    /// @brief Gets the size of the device stream pool
+    /// @return the size of the device stream pool in bytes
+    virtual size_t deviceStreamPoolSize() const noexcept;
 };
 
 }

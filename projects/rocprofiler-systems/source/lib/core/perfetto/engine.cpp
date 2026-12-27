@@ -7,7 +7,6 @@
 
 #include "core/config.hpp"
 #include "core/perfetto/category_registry.hpp"
-#include "core/perfetto/session_backend.hpp"
 #include "logger/debug.hpp"
 
 #include <atomic>
@@ -81,9 +80,15 @@ public:
 
     static void OnTracePacket(InterceptorContext context)
     {
-        auto& tls = context.GetThreadLocalState();
-        if(tls.engine == nullptr || tls.collect == nullptr) return;
-        if(tls.pid < 0) return;  // emitter never called set_emitting_pid
+        auto const& tls = context.GetThreadLocalState();
+        if(tls.engine == nullptr || tls.collect == nullptr)
+        {
+            return;
+        }
+        if(tls.pid < 0)
+        {
+            return;  // emitter never called set_emitting_pid
+        }
 
         // Primary safety: parser threads join via post_processor::run_multithreaded
         // before cached_perfetto_session destructs the engine. The reload below
@@ -91,7 +96,10 @@ public:
         // different engine since this thread's TLS cached the pointer, refuse
         // the dereference so a hypothetical TLS-cache-outlives-engine race
         // degrades into a dropped packet rather than UAF.
-        if(g_active_cached_engine.load(std::memory_order_acquire) != tls.engine) return;
+        if(g_active_cached_engine.load(std::memory_order_acquire) != tls.engine)
+        {
+            return;
+        }
 
         tls.collect(tls.engine, tls.pid, context.packet_data.data,
                     context.packet_data.size);
@@ -137,7 +145,9 @@ make_tracing_error_callback()
 {
     return [](::perfetto::TracingError err) {
         if(err.code == ::perfetto::TracingError::kTracingFailed)
+        {
             LOG_WARNING("Perfetto encountered a tracing error: {}", err.message);
+        }
     };
 }
 
@@ -150,6 +160,16 @@ build_engine_config_from_settings()
     engine_config out{};
 
     out.buffer_size_kb = static_cast<std::uint32_t>(config::get_perfetto_buffer_size());
+    if(out.buffer_size_kb == 0)
+    {
+        // Perfetto rejects a zero-sized buffer and the blocking flush/stop at
+        // finalize then never returns.
+        constexpr std::uint32_t default_buffer_size_kb = 1024000;
+        LOG_WARNING("ROCPROFSYS_PERFETTO_BUFFER_SIZE_KB=0 is invalid. Using the default "
+                    "of {} KB",
+                    default_buffer_size_kb);
+        out.buffer_size_kb = default_buffer_size_kb;
+    }
     out.shmem_size_hint_kb =
         static_cast<std::uint32_t>(config::get_perfetto_shmem_size_hint());
     out.flush_period_ms = config::get_perfetto_flush_period();
@@ -160,11 +180,17 @@ build_engine_config_from_settings()
 
     const auto& backend = config::get_perfetto_backend();
     if(backend == "system")
+    {
         out.backend = engine_config::backend_t::system;
+    }
     else if(backend == "all")
+    {
         out.backend = engine_config::backend_t::all;
+    }
     else
+    {
         out.backend = engine_config::backend_t::inprocess;
+    }
 
     const auto& disabled = config::get_disabled_categories();
     out.disabled_categories.assign(disabled.begin(), disabled.end());
@@ -173,18 +199,6 @@ build_engine_config_from_settings()
         !config::output_filtering::is_log_output_enabled_for_current_mpi_rank();
 
     return out;
-}
-
-std::unique_ptr<::perfetto::TracingSession>
-session_backend::new_trace() const
-{
-    return ::perfetto::Tracing::NewTrace();
-}
-
-void
-session_backend::flush_track_events() const
-{
-    ::perfetto::TrackEvent::Flush();
 }
 
 void
@@ -210,7 +224,10 @@ clear_active_cached_engine(void* expected, void** observed) noexcept
     {
         g_active_cached_collect.store(nullptr, std::memory_order_release);
     }
-    if(observed != nullptr) *observed = local_expected;
+    if(observed != nullptr)
+    {
+        *observed = local_expected;
+    }
     return cleared;
 }
 
@@ -224,12 +241,18 @@ perfetto_sdk_backend::init_sdk(const engine_config& cfg) const
         args.shmem_size_hint_kb = cfg.shmem_size_hint_kb;
 
         if(cfg.backend != engine_config::backend_t::inprocess)
+        {
             args.backends |= ::perfetto::kSystemBackend;
+        }
         if(cfg.backend != engine_config::backend_t::system)
+        {
             args.backends |= ::perfetto::kInProcessBackend;
+        }
 
         if(cfg.suppress_sdk_log_output)
+        {
             args.log_message_callback = [](::perfetto::base::LogMessageCallbackArgs) {};
+        }
 
         ::perfetto::Tracing::Initialize(args);
         ::perfetto::TrackEvent::Register();
@@ -238,8 +261,8 @@ perfetto_sdk_backend::init_sdk(const engine_config& cfg) const
     // Interceptor registration lives OUTSIDE the SDK-init call_once: the
     // SDK's TracingMuxerImpl::RegisterInterceptor is idempotent (it
     // returns early when the name already exists), but our call_once
-    // would otherwise prevent a second engine instance (e.g. cached
-    // mode after a live engine already initialized the SDK) from ever
+    // would otherwise prevent a second engine instance (e.g. one
+    // created after another engine already initialized the SDK) from ever
     // requesting registration. Calling Register() per engine.init_sdk()
     // is cheap and guarantees the interceptor is available regardless
     // of which engine instance was first.
@@ -251,19 +274,24 @@ perfetto_sdk_backend::init_sdk(const engine_config& cfg) const
 perfetto_sdk_backend::session_ptr
 perfetto_sdk_backend::start_cached_session(const engine_config& cfg) const
 {
-    auto            trace_cfg = make_trace_config(cfg);
-    session_backend backend{};
-    auto            session =
-        start_tracing_session(backend, trace_cfg, -1, make_tracing_error_callback());
+    auto const trace_cfg = make_trace_config(cfg);
+    auto       session   = ::perfetto::Tracing::NewTrace();
+    session->SetOnErrorCallback(make_tracing_error_callback());
+    session->Setup(trace_cfg, -1);
+    session->StartBlocking();
     return session_ptr{ session.release() };
 }
 
 void
 perfetto_sdk_backend::flush_and_stop(session_ptr& session) const
 {
-    if(!session) return;
-    session_backend backend{};
-    rocprofsys::core::flush_and_stop_session(backend, *session);
+    if(!session)
+    {
+        return;
+    }
+    ::perfetto::TrackEvent::Flush();
+    session->FlushBlocking();
+    session->StopBlocking();
 }
 
 void
@@ -275,9 +303,11 @@ set_emitting_pid(int pid) noexcept
         const std::lock_guard<std::mutex> lk{ g_pid_owner_mutex };
         if(t_emitting_pid >= 0)
         {
-            auto it = g_pid_owner_tids.find(t_emitting_pid);
+            auto const it = g_pid_owner_tids.find(t_emitting_pid);
             if(it != g_pid_owner_tids.end() && it->second == self)
+            {
                 g_pid_owner_tids.erase(it);
+            }
         }
         if(pid >= 0)
         {
@@ -307,3 +337,5 @@ get_emitting_pid() noexcept
 template class basic_cached_perfetto_engine<perfetto_sdk_backend>;
 
 }  // namespace rocprofsys::core
+
+PERFETTO_TRACK_EVENT_STATIC_STORAGE();

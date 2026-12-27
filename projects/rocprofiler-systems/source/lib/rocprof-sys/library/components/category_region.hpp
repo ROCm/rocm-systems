@@ -3,25 +3,32 @@
 
 #pragma once
 
+#include "common/clocks.hpp"
 #include "common/defines.h"
+#include "common/static_object.hpp"
 #include "core/common_types.hpp"
 #include "core/config.hpp"
 #include "core/demangler.hpp"
 #include "core/state.hpp"
 #include "core/timemory.hpp"
 #include "core/trace_cache/cache_manager.hpp"
+#include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "library/causal/data.hpp"
 #include "library/runtime.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
-#include "library/tracing/annotation.hpp"
 #include <cstdint>
 
+#include <algorithm>
 #include <charconv>
 #include <concepts>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <sys/syscall.h>
 #include <system_error>
 #include <thread>
 #include <timemory/components/gotcha/backends.hpp>
@@ -30,21 +37,20 @@
 #include <timemory/mpl/types.hpp>
 #include <timemory/utility/types.hpp>
 #include <tuple>
+#include <unistd.h>
 #include <vector>
 
 #include "logger/debug.hpp"
 
-#include <spdlog/fmt/ostr.h>
-#include <spdlog/fmt/ranges.h>
+#include <fmt/ostream.h>
+#include <fmt/ranges.h>
 
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 
-namespace rocprofsys
-{
-namespace utility
+namespace rocprofsys::utility
 {
 
 struct entry_key
@@ -68,7 +74,7 @@ using timestamp_t = std::uint64_t;
 struct pending_cache_entry
 {
     timestamp_t start_ts = 0;
-    std::string args     = {};
+    std::string args;
 };
 
 // A type qualifies as a trace-cache argument "name" slot when it is string-like
@@ -86,12 +92,9 @@ inline constexpr std::size_t delims_to_last_record = fields_per_record + 1;
 // Each renumbered idx field can grow by a few digits
 inline constexpr std::size_t renumber_growth_slack = 16;
 
-struct wall_clock_source
+struct timeline_clock_source
 {
-    timestamp_t now() const
-    {
-        return static_cast<timestamp_t>(rocprofsys::comp::wall_clock::record());
-    }
+    [[nodiscard]] timestamp_t now() const { return clocks::timeline::now_ns(); }
 };
 
 struct trace_cache_region_sink
@@ -114,24 +117,50 @@ struct thread_metadata_source
     // Reads the current thread's system_value and registers its metadata
     std::uint64_t resolve_current_thread() const
     {
-        std::uint64_t thread_id = 0;
-
         const auto& extended_info =
             rocprofsys::thread_info::get(std::this_thread::get_id());
         if(extended_info.has_value() && extended_info->index_data.has_value())
         {
-            constexpr size_t UNKNOWN_TIME = 0;
-            thread_id                     = extended_info->index_data->system_value;
-            rocprofsys::trace_cache::get_metadata_registry().add_thread_info(
-                { getppid(), getpid(), thread_id, UNKNOWN_TIME, UNKNOWN_TIME, "{}" });
+            const auto thread_id =
+                static_cast<std::uint64_t>(extended_info->index_data->system_value);
+            register_thread(thread_id);
+            return thread_id;
         }
+
+        // Threads past the thread limit have no thread_info. Tid 0 would make Perfetto
+        // report a track conflicting with the process track, so use the OS thread id
+        const auto thread_id = current_system_tid();
+        register_thread(thread_id);
         return thread_id;
+    }
+
+    // The calling thread's OS thread id. Needs no thread_info, so it is safe to call
+    // from a thread-local destructor
+    [[nodiscard]] std::uint64_t current_system_tid() const
+    {
+        return static_cast<std::uint64_t>(syscall(SYS_gettid));
+    }
+
+    // Registers the metadata of the thread with the given OS thread id
+    void register_thread(std::uint64_t thread_id) const
+    {
+        constexpr size_t k_unknown_time = 0;
+        rocprofsys::trace_cache::get_metadata_registry().ensure_thread(
+            thread_id, [thread_id] {
+                return rocprofsys::trace_cache::info::thread{ .parent_process_id =
+                                                                  getppid(),
+                                                              .process_id = getpid(),
+                                                              .thread_id  = thread_id,
+                                                              .start   = k_unknown_time,
+                                                              .end     = k_unknown_time,
+                                                              .extdata = "{}" };
+            });
     }
 };
 
 struct real_region_policy
 {
-    using clock_type           = wall_clock_source;
+    using clock_type           = timeline_clock_source;
     using region_sink_type     = trace_cache_region_sink;
     using thread_metadata_type = thread_metadata_source;
 };
@@ -140,9 +169,76 @@ struct real_region_policy
 template <typename Policy = real_region_policy>
 struct category_region
 {
+    // Frames a thread still had open when it exited. They are handed to the registry so
+    // the finalization flush can still emit them. The owner's OS thread id and the
+    // hand-off time are recorded while the owner is alive, because a std::thread::id can
+    // be reused by a later thread
+    struct orphaned_entries
+    {
+        std::uint64_t                                         system_tid = 0;
+        timestamp_t                                           handoff_ts = 0;
+        std::map<entry_key, std::vector<pending_cache_entry>> entries;
+    };
+
+    // Global directory of every thread's category_region instance, so finalization can
+    // drain threads other than the caller. Never destroyed so the thread-local handles
+    // that deregister at process exit can never touch a freed registry
+    struct registry_t
+    {
+        std::vector<category_region*> instances = {};
+        std::vector<orphaned_entries> orphaned  = {};
+        std::mutex                    mutex;
+
+        static registry_t& instance()
+        {
+            // registry_t is used as the context type so that every translation unit
+            // including this header shares a single registry
+            static auto*& registry =
+                common::static_object<registry_t, registry_t>::construct(
+                    common::do_not_destroy{});
+            return *registry;
+        }
+    };
+
+    // Registers the owning thread's instance on first use and removes it on thread exit
+    struct registry_handle_t
+    {
+        explicit registry_handle_t(category_region* owner)
+        : self{ owner }
+        {
+            auto&                       registry = registry_t::instance();
+            std::lock_guard<std::mutex> lock{ registry.mutex };
+            registry.instances.push_back(self);
+        }
+
+        ~registry_handle_t()
+        {
+            auto&                       registry = registry_t::instance();
+            std::lock_guard<std::mutex> lock{ registry.mutex };
+            // A thread's thread-local destructors can run before the process-wide
+            // finalization, for example when main() ends with a tail call and is
+            // finalized from a thread-local destructor. Once this thread leaves the
+            // registry the flush can no longer see its open frames, such as the
+            // program-entry frame of main(), so hand them over first
+            if(auto orphan = self->take_pending_entries(); !orphan.entries.empty())
+            {
+                registry.orphaned.push_back(std::move(orphan));
+            }
+            std::erase(registry.instances, self);
+        }
+
+        registry_handle_t(const registry_handle_t&)            = delete;
+        registry_handle_t& operator=(const registry_handle_t&) = delete;
+
+        category_region* self = nullptr;
+    };
+
     static category_region& instance()
     {
         thread_local category_region inst;
+        // Registers this thread's instance so a cross-thread finalization flush can reach
+        // it, and removes it again when the thread exits
+        thread_local registry_handle_t handle{ &inst };
         return inst;
     }
 
@@ -222,7 +318,7 @@ struct category_region
     template <typename... Args>
     static std::string serialize_name_value_pairs(Args&&... args)
     {
-        auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+        auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
         if constexpr(has_trace_cache_arg_pairs_v<Args...>)
         {
@@ -279,7 +375,10 @@ struct category_region
     // Returns std::nullopt when the wire string is malformed
     static std::optional<std::uint32_t> next_arg_index(const std::string& args_str)
     {
-        if(args_str.empty()) return 0u;
+        if(args_str.empty())
+        {
+            return 0u;
+        }
 
         constexpr std::string_view delim = rocprofsys::ARG_DELIMITER;
 
@@ -290,13 +389,19 @@ struct category_region
         for(std::size_t i = 0; i < delims_to_last_record; ++i)
         {
             const std::size_t p = args_str.rfind(delim, search_end);
-            if(p == std::string::npos) break;
+            if(p == std::string::npos)
+            {
+                break;
+            }
             if(i == fields_per_record)
             {
                 record_start = p + delim.size();
                 break;
             }
-            if(p == 0) break;
+            if(p == 0)
+            {
+                break;
+            }
             search_end = p - 1;
         }
 
@@ -319,7 +424,7 @@ struct category_region
     template <typename... Args>
     static std::string serialize_annotation_args(Args&&... args)
     {
-        auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+        auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
         std::string   args_str = {};
         std::uint32_t idx      = 0;
@@ -337,7 +442,7 @@ struct category_region
     template <typename T>
     static std::string serialize_return_arg(T&& value)
     {
-        auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+        auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
         std::string args_str = {};
         append_serialized_arg(args_str, 0, "return", std::forward<T>(value));
@@ -353,18 +458,26 @@ struct category_region
     void cache_start(const char* name, std::string_view category,
                      std::string args_str = {})
     {
-        const auto start_ts = clock_.now();
-        map_name_to_args[entry_key{ name, std::string{ category } }].push_back(
-            pending_cache_entry{ start_ts, std::move(args_str) });
+        const auto                  start_ts = clock_.now();
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        // Record the owner's OS thread id at push time in case no end is received.
+        // Threads past the thread limit have no thread_info to resolve it from later
+        owner_system_tid_ = thread_meta_.current_system_tid();
+        map_name_to_args[entry_key{ .name = name, .category = std::string{ category } }]
+            .push_back(pending_cache_entry{ start_ts, std::move(args_str) });
     }
 
     void append_cache_args(const char* name, std::string_view category,
                            std::string args_str)
     {
-        if(args_str.empty()) return;
+        if(args_str.empty())
+        {
+            return;
+        }
 
-        auto key = entry_key{ name, std::string{ category } };
-        auto itr = map_name_to_args.find(key);
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        auto const key = entry_key{ .name = name, .category = std::string{ category } };
+        auto const itr = map_name_to_args.find(key);
         if(itr != map_name_to_args.end() && !itr->second.empty())
         {
             auto& entry = itr->second.back();
@@ -376,23 +489,30 @@ struct category_region
             {
                 const auto next_idx = next_arg_index(entry.args);
                 // Existing args are malformed: drop this batch
-                if(!next_idx) return;
+                if(!next_idx)
+                {
+                    return;
+                }
 
                 renumber_serialized_args(args_str, *next_idx);
-                entry.args += std::move(args_str);
+                entry.args += args_str;
             }
         }
     }
 
     void cache_stop(const char* name, std::string_view category)
     {
-        const entry_key key{ name, std::string{ category } };
-        auto            x = map_name_to_args.find(key);
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        const entry_key key{ .name = name, .category = std::string{ category } };
+        auto const      x = map_name_to_args.find(key);
         if(x != map_name_to_args.end() && !x->second.empty())
         {
-            auto entry = std::move(x->second.back());
+            auto const entry = std::move(x->second.back());
             x->second.pop_back();
-            if(x->second.empty()) map_name_to_args.erase(x);
+            if(x->second.empty())
+            {
+                map_name_to_args.erase(x);
+            }
 
             const auto          end_ts    = clock_.now();
             const std::uint64_t thread_id = thread_meta_.resolve_current_thread();
@@ -409,8 +529,9 @@ struct category_region
     /// never popped still produce one region per outstanding push.
     void flush_pending_cached_entries()
     {
-        const auto          end_ts    = clock_.now();
-        const std::uint64_t thread_id = thread_meta_.resolve_current_thread();
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        const auto                  end_ts    = clock_.now();
+        const std::uint64_t         thread_id = thread_meta_.resolve_current_thread();
 
         for(const auto& [key, entry_stack] : map_name_to_args)
         {
@@ -423,42 +544,130 @@ struct category_region
         map_name_to_args.clear();
     }
 
+    /// Drains every registered thread's outstanding frames during finalization. Each
+    /// orphaned push is emitted with a synthetic end timestamp and tagged "[incomplete]"
+    /// (excluding the main thread's program-entry frame, which is open by design).
+    static void flush_all_pending_cached_entries()
+    {
+        const auto end_ts = typename Policy::clock_type{}.now();
+
+        auto&                       registry = registry_t::instance();
+        std::lock_guard<std::mutex> lock{ registry.mutex };
+        for(auto* instance : registry.instances)
+        {
+            if(instance != nullptr)
+            {
+                instance->flush_pending_incomplete(end_ts);
+            }
+        }
+
+        // Frames of threads that already exited, which end at their hand-off
+        const typename Policy::region_sink_type     sink{};
+        const typename Policy::thread_metadata_type thread_meta{};
+        for(const auto& orphan : registry.orphaned)
+        {
+            thread_meta.register_thread(orphan.system_tid);
+            emit_incomplete(sink, orphan.system_tid, orphan.entries, orphan.handoff_ts);
+        }
+        registry.orphaned.clear();
+    }
+
 private:
     void cache_region(std::uint64_t thread_id, const std::string& name,
                       std::uint64_t start_ts, std::uint64_t end_ts,
                       const std::string& category, const std::string& args_str = {})
     {
+        if(thread_id == 0)
+        {
+            throw std::logic_error(fmt::format(
+                "category_region: region '{}' of category '{}' has thread id 0", name,
+                category));
+        }
         sink_.store_region(thread_id, name.c_str(), start_ts, end_ts, category.c_str(),
                            args_str.c_str());
     }
 
-    typename Policy::clock_type                           clock_{};
-    typename Policy::region_sink_type                     sink_{};
-    typename Policy::thread_metadata_type                 thread_meta_{};
-    std::map<entry_key, std::vector<pending_cache_entry>> map_name_to_args{};
+    // Moves this thread's outstanding frames out, leaving the map empty. Used when the
+    // owning thread exits, so guards the map with mutex_
+    orphaned_entries take_pending_entries()
+    {
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        if(map_name_to_args.empty())
+        {
+            return {};
+        }
+        auto orphan = orphaned_entries{ thread_meta_.current_system_tid(), clock_.now(),
+                                        std::move(map_name_to_args) };
+        map_name_to_args.clear();
+        return orphan;
+    }
+
+    // Emits outstanding frames with the "[incomplete]" suffix, except the program-entry
+    // frame (named after the executable), which is open by design
+    static void emit_incomplete(
+        const Policy::region_sink_type& sink, std::uint64_t thread_id,
+        const std::map<entry_key, std::vector<pending_cache_entry>>& entries,
+        timestamp_t                                                  end_ts)
+    {
+        if(thread_id == 0)
+        {
+            throw std::logic_error("category_region: incomplete frames have thread id 0");
+        }
+
+        static constexpr std::string_view incomplete_suffix{ "incomplete" };
+        const auto&                       exe_name = rocprofsys::config::get_exe_name();
+
+        for(const auto& [key, entry_stack] : entries)
+        {
+            const auto name = (key.name == exe_name)
+                                  ? key.name
+                                  : fmt::format("{} [{}]", key.name, incomplete_suffix);
+            for(const auto& entry : entry_stack)
+            {
+                sink.store_region(thread_id, name.c_str(), entry.start_ts, end_ts,
+                                  key.category.c_str(), entry.args.c_str());
+            }
+        }
+    }
+
+    // Emits this thread's outstanding frames. May run from a different (finalizing)
+    // thread, so it guards the map with mutex_
+    void flush_pending_incomplete(timestamp_t end_ts)
+    {
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        // An instance that never opened a region has no owner thread
+        if(map_name_to_args.empty())
+        {
+            return;
+        }
+        thread_meta_.register_thread(owner_system_tid_);
+        emit_incomplete(sink_, owner_system_tid_, map_name_to_args, end_ts);
+        map_name_to_args.clear();
+    }
+
+    Policy::clock_type                                    clock_{};
+    Policy::region_sink_type                              sink_{};
+    Policy::thread_metadata_type                          thread_meta_{};
+    std::map<entry_key, std::vector<pending_cache_entry>> map_name_to_args;
+    std::mutex                                            mutex_;
+    std::uint64_t                                         owner_system_tid_{};
 };
 
-}  // namespace utility
-}  // namespace rocprofsys
+}  // namespace rocprofsys::utility
 
-namespace tim
-{
-namespace quirk
+namespace tim::quirk
 {
 struct causal : concepts::quirk_type
 {};
 
-struct perfetto : concepts::quirk_type
+struct cache_only : concepts::quirk_type
 {};
 
 struct timemory : concepts::quirk_type
 {};
-}  // namespace quirk
-}  // namespace tim
+}  // namespace tim::quirk
 
-namespace rocprofsys
-{
-namespace component
+namespace rocprofsys::component
 {
 using tim::is_one_of;
 using tim::type_list;
@@ -556,24 +765,41 @@ category_region<CategoryT>::start_impl(std::string_view name, std::string cache_
                                        Args&&... args)
 {
     // skip if category is disabled
-    if(tracing::category_push_disabled<CategoryT>()) return;
+    if(tracing::category_push_disabled<CategoryT>())
+    {
+        return;
+    }
 
     // unconditionally return if thread is disabled or finalized
-    if(state::thread::get() == state::thread::Disabled) return;
-    if(state::process::get() >= state::process::Finalized) return;
+    if(state::thread::get() == state::thread::Disabled)
+    {
+        return;
+    }
+    if(state::process::get() >= state::process::Finalized)
+    {
+        return;
+    }
 
-    if(name.empty()) return;
+    if(name.empty())
+    {
+        return;
+    }
 
-    auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+    auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
     // the expectation here is that if the state is not active then the call
     // to rocprofsys_init_tooling_hidden will activate all the appropriate
     // tooling one time and as it exits set it to active and return true.
     if(state::process::get() != state::process::Active &&
        !rocprofsys_init_tooling_hidden())
+    {
         return;
+    }
 
-    if(get_thread_status() == state::thread::Disabled) return;
+    if(get_thread_status() == state::thread::Disabled)
+    {
+        return;
+    }
 
     // Gotcha starts pass the region name followed by ("arg-name", value) pairs.
     // Serialize those pairs into the trace-cache wire format
@@ -585,9 +811,6 @@ category_region<CategoryT>::start_impl(std::string_view name, std::string cache_
 
     constexpr bool _ct_use_timemory =
         (sizeof...(OptsT) == 0 || is_one_of<quirk::timemory, type_list<OptsT...>>::value);
-
-    constexpr bool _ct_use_perfetto =
-        (sizeof...(OptsT) == 0 || is_one_of<quirk::perfetto, type_list<OptsT...>>::value);
 
     constexpr bool _ct_use_causal =
         (sizeof...(OptsT) == 0 || is_one_of<quirk::causal, type_list<OptsT...>>::value);
@@ -604,30 +827,29 @@ category_region<CategoryT>::start_impl(std::string_view name, std::string cache_
         ++tracing::push_count();
     }
 
-    auto _hash = tim::add_hash_id(name);
-    name       = tim::get_hash_identifier_fast(_hash);
+    auto const _hash = tim::add_hash_id(name);
+    name             = tim::get_hash_identifier_fast(_hash);
 
     if constexpr(_ct_use_causal)
     {
         if constexpr(!is_one_of<CategoryT, causal_throughput_categories_t>::value)
         {
-            if(get_use_causal()) causal::push_progress_point(name);
+            if(get_use_causal())
+            {
+                causal::push_progress_point(name);
+            }
         }
     }
+
+    // let the matching pop through if the trace window closes before it, including
+    // when timemory is off and push_timemory() does not run
+    tracing::thread_has_pushed<CategoryT>() = true;
 
     if constexpr(_ct_use_timemory)
     {
         if(get_use_timemory())
         {
             tracing::push_timemory(CategoryT{}, name, std::forward<Args>(args)...);
-        }
-    }
-
-    if constexpr(_ct_use_perfetto)
-    {
-        if(get_use_perfetto())
-        {
-            tracing::push_perfetto(CategoryT{}, name.data(), std::forward<Args>(args)...);
         }
     }
 
@@ -653,12 +875,15 @@ void
 category_region<CategoryT>::append_cache_args(std::string_view name,
                                               std::string      serialized_args)
 {
-    if(name.empty() || serialized_args.empty()) return;
+    if(name.empty() || serialized_args.empty())
+    {
+        return;
+    }
 
-    auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+    auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
-    auto _hash = tim::add_hash_id(name);
-    name       = tim::get_hash_identifier_fast(_hash);
+    auto const _hash = tim::add_hash_id(name);
+    name             = tim::get_hash_identifier_fast(_hash);
     region_cache::instance().append_cache_args(name.data(), category_name,
                                                std::move(serialized_args));
 }
@@ -669,17 +894,20 @@ void
 category_region<CategoryT>::stop(std::string_view name, Args&&... args)
 {
     // skip if category is disabled
-    if(tracing::category_pop_disabled<CategoryT>()) return;
+    if(tracing::category_pop_disabled<CategoryT>())
+    {
+        return;
+    }
 
-    if(state::thread::get() == state::thread::Disabled) return;
+    if(state::thread::get() == state::thread::Disabled)
+    {
+        return;
+    }
 
-    auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+    auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
     constexpr bool _ct_use_timemory =
         (sizeof...(OptsT) == 0 || is_one_of<quirk::timemory, type_list<OptsT...>>::value);
-
-    constexpr bool _ct_use_perfetto =
-        (sizeof...(OptsT) == 0 || is_one_of<quirk::perfetto, type_list<OptsT...>>::value);
 
     constexpr bool _ct_use_causal =
         (sizeof...(OptsT) == 0 || is_one_of<quirk::causal, type_list<OptsT...>>::value);
@@ -699,15 +927,6 @@ category_region<CategoryT>::stop(std::string_view name, Args&&... args)
             ++tracing::pop_count();
         }
 
-        if constexpr(_ct_use_perfetto)
-        {
-            if(get_use_perfetto())
-            {
-                tracing::pop_perfetto(CategoryT{}, name.data(),
-                                      std::forward<Args>(args)...);
-            }
-        }
-
         if constexpr(_ct_use_timemory)
         {
             if(get_use_timemory())
@@ -720,11 +939,17 @@ category_region<CategoryT>::stop(std::string_view name, Args&&... args)
         {
             if constexpr(is_one_of<CategoryT, causal_throughput_categories_t>::value)
             {
-                if(get_use_causal()) causal::mark_progress_point(name);
+                if(get_use_causal())
+                {
+                    causal::mark_progress_point(name);
+                }
             }
             else
             {
-                if(get_use_causal()) causal::pop_progress_point(name);
+                if(get_use_causal())
+                {
+                    causal::pop_progress_point(name);
+                }
             }
         }
 
@@ -745,22 +970,33 @@ category_region<CategoryT>::mark(std::string_view name, Args&&...)
     constexpr bool _ct_use_causal =
         (sizeof...(OptsT) == 0 || is_one_of<quirk::causal, type_list<OptsT...>>::value);
 
-    if constexpr(!_ct_use_causal) return;
+    if constexpr(!_ct_use_causal)
+    {
+        return;
+    }
 
     // skip if category is disabled
-    if(tracing::category_mark_disabled<CategoryT>()) return;
+    if(tracing::category_mark_disabled<CategoryT>())
+    {
+        return;
+    }
 
     // the expectation here is that if the state is not active then the call
     // to rocprofsys_init_tooling_hidden will activate all the appropriate
     // tooling one time and as it exits set it to active and return true.
     if(state::process::get() != state::process::Active &&
        !rocprofsys_init_tooling_hidden())
+    {
         return;
+    }
 
     // unconditionally return if thread is disabled or finalized
-    if(state::thread::get() >= state::thread::Completed) return;
+    if(state::thread::get() >= state::thread::Completed)
+    {
+        return;
+    }
 
-    auto _thread_state_guard = state::thread::scoped(state::thread::Internal);
+    auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
     if(get_use_causal())
     {
@@ -781,20 +1017,11 @@ void
 category_region<CategoryT>::audit(const gotcha_data_t& _data, audit::incoming,
                                   Args&&... _args)
 {
-    start<OptsT...>(_data.tool_id.c_str(), [&](::perfetto::EventContext ctx) {
-        if(config::get_perfetto_annotations())
-        {
-            std::int64_t _n = 0;
-            (tracing::add_perfetto_annotation(
-                 ctx, rocprofsys::utility::demangle<std::remove_reference_t<Args>>(),
-                 _args, _n++),
-             ...);
-        }
-    });
+    start<OptsT...>(_data.tool_id);
 
     if constexpr(sizeof...(Args) > 0)
     {
-        append_cache_args(_data.tool_id.c_str(),
+        append_cache_args(_data.tool_id,
                           region_cache::serialize_annotation_args(_args...));
     }
 }
@@ -807,16 +1034,10 @@ category_region<CategoryT>::audit(const gotcha_data_t& _data, audit::outgoing,
 {
     if constexpr(sizeof...(Args) > 0)
     {
-        append_cache_args(_data.tool_id.c_str(),
-                          region_cache::serialize_return_arg(_args...));
+        append_cache_args(_data.tool_id, region_cache::serialize_return_arg(_args...));
     }
 
-    stop<OptsT...>(_data.tool_id.c_str(), [&](::perfetto::EventContext ctx) {
-        if(config::get_perfetto_annotations())
-            tracing::add_perfetto_annotation(
-                ctx, "return",
-                fmt::format("{}", fmt::join(std::forward_as_tuple(_args...), ", ")));
-    });
+    stop<OptsT...>(_data.tool_id);
 }
 
 template <typename CategoryT>
@@ -825,16 +1046,7 @@ void
 category_region<CategoryT>::audit(std::string_view _name, audit::incoming,
                                   Args&&... _args)
 {
-    start<OptsT...>(_name.data(), [&](::perfetto::EventContext ctx) {
-        if(config::get_perfetto_annotations())
-        {
-            std::int64_t _n = 0;
-            (tracing::add_perfetto_annotation(
-                 ctx, rocprofsys::utility::demangle<std::remove_reference_t<Args>>(),
-                 _args, _n++),
-             ...);
-        }
-    });
+    start<OptsT...>(_name.data());
 
     if constexpr(sizeof...(Args) > 0)
     {
@@ -854,12 +1066,7 @@ category_region<CategoryT>::audit(std::string_view _name, audit::outgoing,
         append_cache_args(_name.data(), region_cache::serialize_return_arg(_args...));
     }
 
-    stop<OptsT...>(_name.data(), [&](::perfetto::EventContext ctx) {
-        if(config::get_perfetto_annotations())
-            tracing::add_perfetto_annotation(
-                ctx, "return",
-                fmt::format("{}", fmt::join(std::forward_as_tuple(_args...), ", ")));
-    });
+    stop<OptsT...>(_name.data());
 }
 
 template <typename CategoryT>
@@ -881,21 +1088,30 @@ struct local_category_region : comp::base<local_category_region<CategoryT>, void
     template <typename... OptsT, typename... Args>
     auto start(Args&&... args)
     {
-        if(m_prefix.empty()) return;
+        if(m_prefix.empty())
+        {
+            return;
+        }
         return impl_type::template start<OptsT...>(m_prefix, std::forward<Args>(args)...);
     }
 
     template <typename... OptsT, typename... Args>
     auto stop(Args&&... args)
     {
-        if(m_prefix.empty()) return;
+        if(m_prefix.empty())
+        {
+            return;
+        }
         return impl_type::template stop<OptsT...>(m_prefix, std::forward<Args>(args)...);
     }
 
     template <typename... OptsT, typename... Args>
     auto mark(Args&&... args)
     {
-        if(m_prefix.empty()) return;
+        if(m_prefix.empty())
+        {
+            return;
+        }
         return impl_type::template mark<OptsT...>(m_prefix, std::forward<Args>(args)...);
     }
 
@@ -904,14 +1120,20 @@ struct local_category_region : comp::base<local_category_region<CategoryT>, void
         -> decltype(impl_type::template audit<OptsT...>(std::declval<std::string_view>(),
                                                         std::forward<Args>(args)...))
     {
-        if(m_prefix.empty()) return;
+        if(m_prefix.empty())
+        {
+            return;
+        }
         return impl_type::template audit<OptsT...>(m_prefix, std::forward<Args>(args)...);
     }
 
     template <typename... OptsT, typename... Args>
     auto audit(quirk::config<OptsT...>, Args&&... args)
     {
-        if(m_prefix.empty()) return;
+        if(m_prefix.empty())
+        {
+            return;
+        }
         return impl_type::template audit<OptsT...>(quirk::config<OptsT...>{}, m_prefix,
                                                    std::forward<Args>(args)...);
     }
@@ -919,7 +1141,6 @@ struct local_category_region : comp::base<local_category_region<CategoryT>, void
     void set_prefix(std::string_view _v) { m_prefix = _v; }
 
 private:
-    std::string_view m_prefix = {};
+    std::string_view m_prefix;
 };
-}  // namespace component
-}  // namespace rocprofsys
+}  // namespace rocprofsys::component

@@ -23,10 +23,11 @@
 # Misc local working artifacts
 *.swp
 .vscode
-build
+/build*/
 third_party
 Testing
 tmp
+/stats/
 .cache
 CMakePresets.json
 
@@ -42,3 +43,7 @@ __pycache__
 .claude
 .codex
 .agents
+
+# Local website settings
+/website/**/*.local
+/website/**/.DS_Store

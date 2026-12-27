@@ -9,10 +9,9 @@
 ///        basic_block_list_create) accepts each target by exercising the
 ///        provider-selected target registry in rj_code.cpp.
 ///
-/// Covers the only currently supported targets (gfx90a, gfx942, gfx950,
-/// gfx1200, gfx1201, gfx1250) plus an unknown-machine-flag case to guard the
-/// INVALID sentinel and prevent a future edit from silently aliasing one target
-/// onto another.
+/// Covers the registered AMDGPU targets plus an unknown-machine-flag case to
+/// guard the INVALID sentinel and prevent a future edit from silently aliasing
+/// one target onto another.
 
 // \NPI new GPU: extend these tests with its provider-owned MACH/triple binding.
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -20,6 +19,7 @@
 #include "rocjitsu/code/kernel_symbol.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/decoder.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "scoped_temp.h"
 
 #include <gtest/gtest.h>
@@ -27,7 +27,6 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
-#include <string>
 #include <string_view>
 #include <vector>
 
@@ -133,8 +132,10 @@ void expect_machine_flag_maps_to_target(uint32_t mach_flag, rj_code_target_id_t 
 void expect_c_api_accepts_target(uint32_t mach_flag, rj_code_target_id_t target) {
   auto image = make_minimal_amdgpu_elf(mach_flag);
 
-  test::ScopedTempFile file("rj-code-object-target-id-");
-  file.write(std::string_view(reinterpret_cast<const char *>(image.data()), image.size()));
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rj-code-object-target-id-"));
+  ASSERT_TRUE(
+      file.write(std::string_view(reinterpret_cast<const char *>(image.data()), image.size())));
 
   rj_code_executable_t *exec = nullptr;
   ASSERT_EQ(rj_code_executable_create(file.path().c_str(), &exec), ROCJITSU_STATUS_SUCCESS);
@@ -150,7 +151,7 @@ void expect_c_api_accepts_target(uint32_t mach_flag, rj_code_target_id_t target)
   // The returned code-object handle must keep its executable storage alive.
   rj_code_executable_destroy(exec);
 
-  auto pooled_decoder = Decoder::create(ROCJITSU_CODE_ARCH_CDNA3);
+  auto pooled_decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
   ASSERT_NE(pooled_decoder, nullptr);
   pooled_decoder->enable_pool();
 
@@ -187,6 +188,99 @@ void expect_c_api_accepts_target(uint32_t mach_flag, rj_code_target_id_t target)
   rj_code_object_release(obj);
 }
 
+[[nodiscard]] testing::AssertionResult
+c_api_instruction_list_status(rj_status_t &output, uint32_t mach_flag, rj_code_target_id_t target,
+                              std::array<uint32_t, 2> words) {
+  const auto image = make_minimal_amdgpu_elf(mach_flag, words);
+  test::ScopedTempFile file;
+  const testing::AssertionResult initialized = file.initialize("rj-code-object-target-cache-");
+  if (!initialized) {
+    return initialized;
+  }
+  const testing::AssertionResult written =
+      file.write(std::string_view(reinterpret_cast<const char *>(image.data()), image.size()));
+  if (!written) {
+    return written;
+  }
+
+  rj_code_executable_t *exec = nullptr;
+  const rj_status_t created = rj_code_executable_create(file.path().c_str(), &exec);
+  if (created != ROCJITSU_STATUS_SUCCESS || exec == nullptr) {
+    return testing::AssertionFailure() << "Failed to create executable: " << created;
+  }
+  rj_code_object_t *obj = nullptr;
+  const rj_status_t loaded = rj_code_executable_get_code_object(exec, target, 0, &obj);
+  if (loaded != ROCJITSU_STATUS_SUCCESS || obj == nullptr) {
+    rj_code_executable_destroy(exec);
+    return testing::AssertionFailure() << "Failed to get code object: " << loaded;
+  }
+  rj_code_executable_destroy(exec);
+
+  rj_code_inst_list_t *instructions = nullptr;
+  const rj_status_t status = rj_code_inst_list_create(obj, target, &instructions);
+  if (instructions != nullptr) {
+    rj_code_inst_list_destroy(instructions);
+  }
+  rj_code_object_destroy(obj);
+  rj_code_object_release(obj);
+  output = status;
+  return testing::AssertionSuccess();
+}
+
+struct CApiListStatuses {
+  rj_status_t instructions;
+  rj_status_t basic_blocks;
+};
+
+[[nodiscard]] testing::AssertionResult c_api_list_statuses(CApiListStatuses &output,
+                                                           uint32_t mach_flag,
+                                                           rj_code_target_id_t object_target,
+                                                           rj_code_target_id_t decoder_target) {
+  const auto image = make_minimal_amdgpu_elf(mach_flag);
+  test::ScopedTempFile file;
+  if (testing::AssertionResult result = file.initialize("rj-code-object-target-mismatch-");
+      !result) {
+    return result;
+  }
+  if (testing::AssertionResult result =
+          file.write(std::string_view(reinterpret_cast<const char *>(image.data()), image.size()));
+      !result) {
+    return result;
+  }
+
+  rj_code_executable_t *exec = nullptr;
+  const rj_status_t created = rj_code_executable_create(file.path().c_str(), &exec);
+  if (created != ROCJITSU_STATUS_SUCCESS || exec == nullptr) {
+    return testing::AssertionFailure() << "Failed to create executable: " << created;
+  }
+
+  rj_code_object_t *obj = nullptr;
+  const rj_status_t loaded = rj_code_executable_get_code_object(exec, object_target, 0, &obj);
+  if (loaded != ROCJITSU_STATUS_SUCCESS || obj == nullptr) {
+    rj_code_executable_destroy(exec);
+    return testing::AssertionFailure() << "Failed to get code object: " << loaded;
+  }
+
+  rj_code_inst_list_t *instructions = nullptr;
+  const rj_status_t instruction_status =
+      rj_code_inst_list_create(obj, decoder_target, &instructions);
+  if (instructions != nullptr) {
+    rj_code_inst_list_destroy(instructions);
+  }
+
+  rj_code_basic_block_list_t *blocks = nullptr;
+  const rj_status_t block_status = rj_code_basic_block_list_create(obj, decoder_target, &blocks);
+  if (blocks != nullptr) {
+    rj_code_basic_block_list_destroy(blocks);
+  }
+
+  rj_code_object_destroy(obj);
+  rj_code_object_release(obj);
+  rj_code_executable_destroy(exec);
+  output = {instruction_status, block_status};
+  return testing::AssertionSuccess();
+}
+
 //==============================================================================
 // Machine flag -> target_id (one test per supported target)
 //==============================================================================
@@ -213,6 +307,62 @@ TEST(GfxCodeObjectTargets, LoadsGfx1201FromMachineFlags) {
 
 TEST(GfxCodeObjectTargets, LoadsGfx1250FromMachineFlags) {
   expect_machine_flag_maps_to_target(EF_AMDGPU_MACH_AMDGCN_GFX1250, ROCJITSU_CODE_TARGET_GFX1250);
+}
+
+TEST(GfxCodeObjectTargets, LoadsGfx1251FromMachineFlags) {
+  expect_machine_flag_maps_to_target(EF_AMDGPU_MACH_AMDGCN_GFX1251, ROCJITSU_CODE_TARGET_GFX1251);
+}
+
+TEST(GfxCodeObjectTargets, LoadsGfx1100FromMachineFlags) {
+  expect_machine_flag_maps_to_target(EF_AMDGPU_MACH_AMDGCN_GFX1100, ROCJITSU_CODE_TARGET_GFX1100);
+}
+
+TEST(GfxCodeObjectTargets, AddedConcreteTargetsSupportCodeObjectApis) {
+  constexpr std::array targets{
+      std::pair{EF_AMDGPU_MACH_AMDGCN_GFX908, ROCJITSU_CODE_TARGET_GFX908},
+      std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1010, ROCJITSU_CODE_TARGET_GFX1010},
+      std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1030, ROCJITSU_CODE_TARGET_GFX1030},
+      std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1150, ROCJITSU_CODE_TARGET_GFX1150},
+  };
+  for (const auto &[machine, target] : targets) {
+    SCOPED_TRACE(machine);
+    expect_machine_flag_maps_to_target(machine, target);
+    expect_c_api_accepts_target(machine, target);
+  }
+}
+
+TEST(GfxCodeObjectTargets, LoadsGfx1100FromHipFatbinMetadata) {
+  const std::vector<uint8_t> image = make_minimal_amdgpu_elf(EF_AMDGPU_MACH_AMDGCN_GFX1100);
+  const AmdGpuCodeObject object(image.data(), image.size(), "hip", "gfx1100");
+  ASSERT_TRUE(object.is_valid());
+  EXPECT_EQ(object.target_id(), ROCJITSU_CODE_TARGET_GFX1100);
+
+  const AmdGpuCodeObject mismatched(image.data(), image.size(), "hip", "gfx1201");
+  EXPECT_FALSE(mismatched.is_valid());
+}
+
+TEST(GfxCodeObjectTargets, FatbinMetadataRequiresMatchingConcreteTargetIdentity) {
+  const auto gfx1250 = make_minimal_amdgpu_elf(EF_AMDGPU_MACH_AMDGCN_GFX1250);
+  const auto gfx1251 = make_minimal_amdgpu_elf(EF_AMDGPU_MACH_AMDGCN_GFX1251);
+
+  AmdGpuCodeObject matching(gfx1251.data(), gfx1251.size(), "hip", "gfx1251");
+  ASSERT_TRUE(matching.is_valid());
+  EXPECT_EQ(matching.target_id(), ROCJITSU_CODE_TARGET_GFX1251);
+
+  AmdGpuCodeObject gfx1250_as_gfx1251(gfx1250.data(), gfx1250.size(), "hip", "gfx1251");
+  EXPECT_FALSE(gfx1250_as_gfx1251.is_valid());
+
+  AmdGpuCodeObject gfx1251_as_gfx1250(gfx1251.data(), gfx1251.size(), "hip", "gfx1250");
+  EXPECT_FALSE(gfx1251_as_gfx1250.is_valid());
+
+  const auto unknown = make_minimal_amdgpu_elf(/*mach_flag=*/0x1234);
+  AmdGpuCodeObject legacy_fallback(unknown.data(), unknown.size(), "hip", "gfx1250");
+  ASSERT_TRUE(legacy_fallback.is_valid());
+  EXPECT_EQ(legacy_fallback.target_id(), ROCJITSU_CODE_TARGET_GFX1250);
+
+  AmdGpuCodeObject elf_fallback(gfx1251.data(), gfx1251.size(), "hip", "gfx9999");
+  ASSERT_TRUE(elf_fallback.is_valid());
+  EXPECT_EQ(elf_fallback.target_id(), ROCJITSU_CODE_TARGET_GFX1251);
 }
 
 // Machine flags outside the supported set must surface as
@@ -244,6 +394,10 @@ TEST(GfxCodeObjectTargets, CApiAcceptsGfx950ForBasicBlockList) {
   expect_c_api_accepts_target(EF_AMDGPU_MACH_AMDGCN_GFX950, ROCJITSU_CODE_TARGET_GFX950);
 }
 
+TEST(GfxCodeObjectTargets, CApiAcceptsGfx1100ForBasicBlockList) {
+  expect_c_api_accepts_target(EF_AMDGPU_MACH_AMDGCN_GFX1100, ROCJITSU_CODE_TARGET_GFX1100);
+}
+
 TEST(GfxCodeObjectTargets, CApiAcceptsGfx1200ForBasicBlockList) {
   expect_c_api_accepts_target(EF_AMDGPU_MACH_AMDGCN_GFX1200, ROCJITSU_CODE_TARGET_GFX1200);
 }
@@ -256,6 +410,60 @@ TEST(GfxCodeObjectTargets, CApiAcceptsGfx1250ForBasicBlockList) {
   expect_c_api_accepts_target(EF_AMDGPU_MACH_AMDGCN_GFX1250, ROCJITSU_CODE_TARGET_GFX1250);
 }
 
+TEST(GfxCodeObjectTargets, CApiAcceptsGfx1251ForBasicBlockList) {
+  expect_c_api_accepts_target(EF_AMDGPU_MACH_AMDGCN_GFX1251, ROCJITSU_CODE_TARGET_GFX1251);
+}
+
+TEST(GfxCodeObjectTargets, CApiListDecodingKeepsGfx1250AndGfx1251Distinct) {
+  constexpr std::array<uint32_t, 2> kGfx1251PackedAdd = {
+      0xCC4B4004u,
+      0x1A021908u,
+  };
+
+  // Concrete target features must remain distinct even though both targets
+  // use the same CDNA5 decoder implementation.
+  rj_status_t status{};
+  ASSERT_TRUE(c_api_instruction_list_status(status, EF_AMDGPU_MACH_AMDGCN_GFX1251,
+                                            ROCJITSU_CODE_TARGET_GFX1251, kGfx1251PackedAdd));
+  EXPECT_EQ(status, ROCJITSU_STATUS_SUCCESS);
+  ASSERT_TRUE(c_api_instruction_list_status(status, EF_AMDGPU_MACH_AMDGCN_GFX1250,
+                                            ROCJITSU_CODE_TARGET_GFX1250, kGfx1251PackedAdd));
+  EXPECT_EQ(status, ROCJITSU_STATUS_ERROR);
+}
+
+TEST(GfxCodeObjectTargets, CApiRejectsConcreteTargetMismatchForBothListBuilders) {
+  CApiListStatuses gfx1250_as_gfx1251{};
+  ASSERT_TRUE(c_api_list_statuses(gfx1250_as_gfx1251, EF_AMDGPU_MACH_AMDGCN_GFX1250,
+                                  ROCJITSU_CODE_TARGET_GFX1250, ROCJITSU_CODE_TARGET_GFX1251));
+  EXPECT_EQ(gfx1250_as_gfx1251.instructions, ROCJITSU_STATUS_INVALID_ARGUMENT);
+  EXPECT_EQ(gfx1250_as_gfx1251.basic_blocks, ROCJITSU_STATUS_INVALID_ARGUMENT);
+
+  CApiListStatuses gfx1251_as_gfx1250{};
+  ASSERT_TRUE(c_api_list_statuses(gfx1251_as_gfx1250, EF_AMDGPU_MACH_AMDGCN_GFX1251,
+                                  ROCJITSU_CODE_TARGET_GFX1251, ROCJITSU_CODE_TARGET_GFX1250));
+  EXPECT_EQ(gfx1251_as_gfx1250.instructions, ROCJITSU_STATUS_INVALID_ARGUMENT);
+  EXPECT_EQ(gfx1251_as_gfx1250.basic_blocks, ROCJITSU_STATUS_INVALID_ARGUMENT);
+
+  CApiListStatuses matching{};
+  ASSERT_TRUE(c_api_list_statuses(matching, EF_AMDGPU_MACH_AMDGCN_GFX1251,
+                                  ROCJITSU_CODE_TARGET_GFX1251, ROCJITSU_CODE_TARGET_GFX1251));
+  EXPECT_EQ(matching.instructions, ROCJITSU_STATUS_SUCCESS);
+  EXPECT_EQ(matching.basic_blocks, ROCJITSU_STATUS_SUCCESS);
+
+  CApiListStatuses legacy_fallback{};
+  ASSERT_TRUE(c_api_list_statuses(legacy_fallback,
+                                  /*mach_flag=*/0x1234, ROCJITSU_CODE_TARGET_INVALID,
+                                  ROCJITSU_CODE_TARGET_GFX1250));
+  EXPECT_EQ(legacy_fallback.instructions, ROCJITSU_STATUS_SUCCESS);
+  EXPECT_EQ(legacy_fallback.basic_blocks, ROCJITSU_STATUS_SUCCESS);
+
+  CApiListStatuses non_gpu{};
+  ASSERT_TRUE(c_api_list_statuses(non_gpu, /*mach_flag=*/0x1234, ROCJITSU_CODE_TARGET_INVALID,
+                                  ROCJITSU_CODE_TARGET_RV64I));
+  EXPECT_EQ(non_gpu.instructions, ROCJITSU_STATUS_INVALID_ARGUMENT);
+  EXPECT_EQ(non_gpu.basic_blocks, ROCJITSU_STATUS_INVALID_ARGUMENT);
+}
+
 TEST(GfxCodeObjectTargets, CApiContainsInvalidInstructionFromListBuilders) {
   constexpr std::array<uint32_t, 2> invalid_vopd = {
       (0x32u << 26) | (12u << 22) | (8u << 17), // Opcode 12 is not an X op.
@@ -263,8 +471,10 @@ TEST(GfxCodeObjectTargets, CApiContainsInvalidInstructionFromListBuilders) {
   };
   auto image = make_minimal_amdgpu_elf(EF_AMDGPU_MACH_AMDGCN_GFX1250, invalid_vopd);
 
-  test::ScopedTempFile file("rj-code-object-invalid-inst-");
-  file.write(std::string_view(reinterpret_cast<const char *>(image.data()), image.size()));
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rj-code-object-invalid-inst-"));
+  ASSERT_TRUE(
+      file.write(std::string_view(reinterpret_cast<const char *>(image.data()), image.size())));
 
   rj_code_executable_t *exec = nullptr;
   ASSERT_EQ(rj_code_executable_create(file.path().c_str(), &exec), ROCJITSU_STATUS_SUCCESS);

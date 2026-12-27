@@ -147,9 +147,11 @@ typedef enum {
     ROCDEC_PKT_TIMESTAMP = 0x02,     /**< Timestamp is valid                                                            */
     ROCDEC_PKT_DISCONTINUITY = 0x04, /**< Set when a discontinuity has to be signalled                                  */
     ROCDEC_PKT_ENDOFPICTURE = 0x08,  /**< Set when the packet contains exactly one frame or one field                   */
-    ROCDEC_PKT_NOTIFY_EOS = 0x10,    /**< If this flag is set along with ROCDEC_PKT_ENDOFSTREAM, an additional (dummy)
-                                            display callback will be invoked with null value of ROCDECPARSERDISPINFO which
-                                            should be interpreted as end of the stream.                                   */
+    ROCDEC_PKT_NOTIFY_EOS = 0x10,    /**< If this flag is set along with ROCDEC_PKT_ENDOFSTREAM in a packet passed to
+                                            rocDecParseVideoData(), an additional (dummy) display callback will be invoked
+                                            with a NULL RocdecParserDispInfo pointer after the last picture, which should be
+                                            interpreted as end of the stream. It is not invoked if parsing the packet or
+                                            flushing the remaining pictures fails.                                        */
 } RocdecVideoPacketFlags;
 
 /*****************************************************************************/
@@ -266,30 +268,28 @@ typedef struct _RocdecParserParams {
     RocdecVideoFormatEx *ext_video_info;          /**< IN: [Optional] sequence header data from system layer                   */
 } RocdecParserParams;
 
-/************************************************************************************************/
-//! \ingroup group_rocparser
-//! \fn rocDecodeStatus ROCDECAPI rocDecCreateVideoParser(RocdecVideoParser *parser_handle, RocdecParserParams *params)
-//! Create video parser object and initialize
-/************************************************************************************************/
+/**
+ * \ingroup group_rocparser
+ * \brief Create video parser object and initialize
+ */
 extern rocDecStatus ROCDECAPI rocDecCreateVideoParser(RocdecVideoParser *parser_handle, RocdecParserParams *params);
 
-/************************************************************************************************/
-//! \ingroup group_rocparser
-//! \fn rocDecodeStatus ROCDECAPI rocDecParseVideoData(RocdecVideoParser parser_handle, RocdecSourceDataPacket *packet)
-//! Parse the video data from source data packet in pPacket
-//! Extracts parameter sets like SPS, PPS, bitstream etc. from pPacket and
-//! calls back pfn_decode_picture with RocdecPicParams data for kicking of HW decoding
-//! calls back pfn_sequence_callback with RocdecVideoFormat data for initial sequence header or when
-//! the decoder encounters a video format change
-//! calls back pfn_display_picture with RocdecParserDispInfo data to display a video frame
-/************************************************************************************************/
+/**
+ * \ingroup group_rocparser
+ * \brief Parse the video data from source data packet in pPacket
+ *
+ * Extracts parameter sets like SPS, PPS, bitstream etc. from pPacket and
+ * calls back pfn_decode_picture with RocdecPicParams data for kicking of HW decoding
+ * calls back pfn_sequence_callback with RocdecVideoFormat data for initial sequence header or when
+ * the decoder encounters a video format change
+ * calls back pfn_display_picture with RocdecParserDispInfo data to display a video frame
+ */
 extern rocDecStatus ROCDECAPI rocDecParseVideoData(RocdecVideoParser parser_handle, RocdecSourceDataPacket *packet);
 
-/************************************************************************************************/
-//! \ingroup group_rocparser
-//! \fn rocDecStatus ROCDECAPI rocDecDestroyVideoParser(RocdecVideoParser parser_handle)
-//! Destroy the video parser object
-/************************************************************************************************/
+/**
+ * \ingroup group_rocparser
+ * \brief Destroy the video parser object
+ */
 extern rocDecStatus ROCDECAPI rocDecDestroyVideoParser(RocdecVideoParser parser_handle);
 
 #if defined(__cplusplus)

@@ -9,6 +9,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rdna_isa_base.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "util/bitfield.h"
 
@@ -64,6 +65,7 @@ public:
 
 /// @brief gfx1250 ISA traits.
 struct Isa : amdgpu::RdnaIsaBase {
+  static constexpr uint32_t ASYNC_MMA_WAVE_SIZE = 32; ///< Async MMA adapter wave size.
   using Decoder = rocjitsu::cdna5::Decoder;
   using MachineInst = rocjitsu::cdna5::MachineInst;
   using OperandType = rocjitsu::cdna5::OperandType;
@@ -71,25 +73,25 @@ struct Isa : amdgpu::RdnaIsaBase {
 
   static constexpr uint32_t WF_SIZE_MAX = 32; ///< gfx1250 is Wave32-only.
   static constexpr uint32_t MAX_WF_SLOTS = 64;
-  // gfx1250 uses the RDNA base decoder shape, but its MODE[27] enables VGPR
-  // high-bank indexing rather than RDNA4 DISABLE_PERF.
-  static constexpr bool MODE_HAS_GPR_IDX_EN = true;
+  static constexpr bool SRAM_ECC = true; ///< gfx1250 enables SRAM ECC.
+  // CDNA5 MODE[27] is DISABLE_PERF. High-bank VGPR selection is controlled
+  // independently by the documented VGPR-MSB fields.
+  static constexpr bool MODE_HAS_GPR_IDX_EN = false;
   static constexpr uint32_t MAX_ADDRESSABLE_VGPRS_PER_WF =
-      isa_properties(ROCJITSU_CODE_ARCH_GFX1250).max_addressable_vgprs_per_wf;
+      isa_properties(rocjitsu::IsaFamily::Cdna5).max_addressable_vgprs_per_wf;
 
   static std::optional<uint32_t> resolved_vgpr_offset(OperandType opr_type, int ev);
   static std::optional<uint32_t> resolved_vgpr_offset(const amdgpu::Wavefront &wf,
                                                       OperandType opr_type, int ev,
                                                       amdgpu::VgprMsbRole role);
-  static bool simd_capable_value(OperandType opr_type, int ev);
-  static uint32_t simd_broadcast_value(const amdgpu::Wavefront &wf, OperandType opr_type, int ev);
+  static bool supports_bulk_access_value(OperandType opr_type, int ev);
 };
 
 } // namespace rocjitsu::cdna5
 
 namespace rocjitsu {
 
-template <> struct IsaTrait<ROCJITSU_CODE_ARCH_GFX1250> {
+template <> struct IsaTrait<rocjitsu::IsaFamily::Cdna5> {
   using type = cdna5::Isa;
 };
 

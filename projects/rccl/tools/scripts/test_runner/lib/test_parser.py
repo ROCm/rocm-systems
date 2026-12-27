@@ -82,6 +82,15 @@ Examples:
             help="gtest-style glob filter on suite names: ':' = OR, '*' = wildcard, '-' prefix = exclude, case-sensitive (e.g. 'CE*' runs all CE suites; '*:-NET*' runs all except NET)"
         )
         self.parser.add_argument(
+            '--scope',
+            type=str,
+            default='all',
+            choices=['all', 'nightly', 'smoke'],
+            help="Select the suite scope from the config: 'smoke' runs only suites "
+                 "marked \"smoke\": true; 'all' (the default) or 'nightly' run all "
+                 "enabled suites. Combine with --suite-name to narrow further."
+        )
+        self.parser.add_argument(
             '--no-build',
             action='store_true',
             help="Skip build step and use existing build artifacts"
@@ -94,7 +103,17 @@ Examples:
         self.parser.add_argument(
             '--coverage-report',
             action='store_true',
-            help="Generate code coverage report from profraw files"
+            help="Generate code coverage report; includes device coverage on "
+                 "ROCm 7.15+ and falls back to host-only on older releases"
+        )
+        self.parser.add_argument(
+            '--host-coverage-lcov',
+            type=str,
+            default=None,
+            help="lcov tracefile holding the host-only tests' coverage, as written by "
+                 "rccl-UnitTestsHostAll (host-coverage.lcov). Unioned into the coverage "
+                 "report so it covers the host tree too. Defaults to "
+                 "test/host/build/coverage/host-coverage.lcov when that file exists"
         )
         self.parser.add_argument(
             '--build-dir',
@@ -190,6 +209,29 @@ Examples:
             type=int,
             default=10,
             help="PostgreSQL connect + statement timeout in seconds for --db-push (default: 10)."
+        )
+        self.parser.add_argument(
+            '--report',
+            type=str,
+            default='',
+            metavar='OUTPUT.HTML',
+            help="Generate a self-contained HTML report at the given path after the run "
+                 "completes. Requires --emit-results (the report reads run.json + tests.jsonl "
+                 "from the emitted run directory). Combines with --report-mode and --report-bkc."
+        )
+        self.parser.add_argument(
+            '--report-mode',
+            type=str,
+            default='SPX',
+            choices=['SPX', 'DPX'],
+            help="Hardware mode for the HTML report: SPX (single package, 1 node) or "
+                 "DPX (dual package, 2+ nodes). Default: SPX."
+        )
+        self.parser.add_argument(
+            '--report-bkc',
+            type=str,
+            default='',
+            help="BKC/firmware version string to embed in the HTML report."
         )
 
     def parse_arguments(self):

@@ -4,30 +4,35 @@
 #include "api.hpp"
 
 #include "logger/debug.hpp"
+#include "rocprofiler-systems/annotation.h"
+#include "rocprofiler-systems/categories.h"
 #include <exception>
-#include <stdexcept>
 
 extern "C" void
 rocprofsys_push_trace(const char* _name)
 {
+    if(_name == nullptr) return;
     rocprofsys_push_trace_hidden(_name);
 }
 
 extern "C" void
 rocprofsys_push_trace_with_args(const char* _name, const char* _serialized_args)
 {
+    if(_name == nullptr) return;
     rocprofsys_push_trace_with_args_hidden(_name, _serialized_args);
 }
 
 extern "C" void
 rocprofsys_pop_trace(const char* _name)
 {
+    if(_name == nullptr) return;
     rocprofsys_pop_trace_hidden(_name);
 }
 
 extern "C" int
 rocprofsys_push_region(const char* _name)
 {
+    if(_name == nullptr) return -1;
     try
     {
         rocprofsys_push_region_hidden(_name);
@@ -42,6 +47,7 @@ rocprofsys_push_region(const char* _name)
 extern "C" int
 rocprofsys_pop_region(const char* _name)
 {
+    if(_name == nullptr) return -1;
     try
     {
         rocprofsys_pop_region_hidden(_name);
@@ -58,6 +64,7 @@ rocprofsys_push_category_region(rocprofsys_category_t _category, const char* _na
                                 rocprofsys_annotation_t* _annotations,
                                 size_t                   _annotation_count)
 {
+    if(_name == nullptr) return -1;
     try
     {
         rocprofsys_push_category_region_hidden(_category, _name, _annotations,
@@ -75,6 +82,7 @@ rocprofsys_pop_category_region(rocprofsys_category_t _category, const char* _nam
                                rocprofsys_annotation_t* _annotations,
                                size_t                   _annotation_count)
 {
+    if(_name == nullptr) return -1;
     try
     {
         rocprofsys_pop_category_region_hidden(_category, _name, _annotations,
@@ -87,9 +95,46 @@ rocprofsys_pop_category_region(rocprofsys_category_t _category, const char* _nam
     return 0;
 }
 
+extern "C" int
+rocprofsys_push_category_region_python(const char*              _name,
+                                       rocprofsys_annotation_t* _annotations,
+                                       size_t                   _annotation_count)
+{
+    if(_name == nullptr) return -1;
+    try
+    {
+        rocprofsys_push_category_region_python_hidden(_name, _annotations,
+                                                      _annotation_count);
+    } catch(std::exception& _err)
+    {
+        LOG_WARNING("Exception caught: {}", _err.what());
+        return -1;
+    }
+    return 0;
+}
+
+extern "C" int
+rocprofsys_pop_category_region_python(const char*              _name,
+                                      rocprofsys_annotation_t* _annotations,
+                                      size_t                   _annotation_count)
+{
+    if(_name == nullptr) return -1;
+    try
+    {
+        rocprofsys_pop_category_region_python_hidden(_name, _annotations,
+                                                     _annotation_count);
+    } catch(std::exception& _err)
+    {
+        LOG_WARNING("Exception caught: {}", _err.what());
+        return -1;
+    }
+    return 0;
+}
+
 extern "C" void
 rocprofsys_progress(const char* _name)
 {
+    if(_name == nullptr) return;
     rocprofsys_progress_hidden(_name);
 }
 
@@ -97,6 +142,7 @@ extern "C" void
 rocprofsys_annotated_progress(const char* _name, rocprofsys_annotation_t* _annotations,
                               size_t _annotation_count)
 {
+    if(_name == nullptr) return;
     rocprofsys_annotated_progress_hidden(_name, _annotations, _annotation_count);
 }
 

@@ -20,6 +20,7 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | GTest case | API / group |
 |------------|-------------|
 | `A_GetPeerPointerTeam` | `ncclGetPeerPointerTeam` — 20 pointer-arithmetic cases |
+| `A2_SessionSizeGetters` | `ncclLsaBarrierSession_C_size`, `ncclGinBarrierSession_C_size`, `ncclBarrierSession_C_size` match the session struct sizes |
 | `B1_CoopInitThread` | `ncclCoopAnyInitThread` + `ncclCoopSize/ThreadRank/NumThreads` |
 | `B2_CoopInitWarp` | `ncclCoopAnyInitWarp` + accessors |
 | `B3a_…/B3b_…/B3c_…/B3d_CoopInitLanes_*` | `ncclCoopAnyInitLanes` — full/sparse/single-bit/lane-63 masks |
@@ -27,7 +28,9 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `B5_CoopInitCta` | `ncclCoopAnyInitCta` — block sizes 64 and 128 |
 | `B6_CoopSync` | `ncclCoopSync` — all five coop types |
 | `B7a_LsaBarrierSessionStructural` | `ncclLsaBarrierSession_C` sizeof / alignment |
-| `B7b_LsaBarrierSessionRuntime` | `ncclLsaBarrierSession{Init,Arrive,Wait,Sync}` — **SKIP** (require a live `ncclDevComm`) |
+| `B7b_LsaBarrierSessionRuntime` | multi-rank `ncclLsaBarrierSession{Init,Arrive,Wait,Sync}` — **SKIP** (require a live `ncclDevComm`) |
+| `B7c_LsaBarrierSessionDestroyPersistsEpoch` | `ncclLsaBarrierSession{Init,Sync,Destroy}` on a one-rank stand-in `ncclDevComm` — Destroy persists the epoch the next session starts from |
+| `B7d_LsaBarrierSessionDestroyMultiThreadCoop` | B7c with a warp coop and a CTA coop — every thread sees the persisted epoch when Destroy returns |
 
 ## Prerequisites
 
@@ -35,11 +38,11 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 2. **RCCL CMake build** run at least once to populate the hipify-staged headers
    and generate `nccl.h` / `rccl.h`:
    ```bash
-   cmake -B build/release -DEMIT_LLVM_IR=ON -DBITCODE_LIB_ARCH=<arch> .
+   cmake -B build/release -DNCCL_EMIT_LLVM_IR=ON -DBITCODE_LIB_ARCH=<arch> .
    cmake --build build/release
    ```
 3. **`librccl_device.bc`** present at `build/release/lib/librccl_device.bc`
-   (built by the `llvm_ir` CMake target, enabled by `-DEMIT_LLVM_IR=ON`).
+   (built by the `llvm_ir` CMake target, enabled by `-DNCCL_EMIT_LLVM_IR=ON`).
 
 ## Running
 

@@ -160,6 +160,8 @@ class SCbranchIForkSopk : public Sopk {
 public:
   SCbranchIForkSopk(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  std::optional<int64_t> branch_offset_bytes() const override;
+  void implicit_defs(RegisterSet &defs) const override;
   Operand sdst;
   Operand simm16;
 };
@@ -176,6 +178,7 @@ class SSetregB32Sopk : public Sopk {
 public:
   SSetregB32Sopk(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void implicit_uses(RegisterSet &uses) const override;
   Operand simm16;
   Operand sdst;
 };
@@ -184,6 +187,7 @@ class SSetregImm32B32Sopk : public Sopk {
 public:
   SSetregImm32B32Sopk(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void implicit_uses(RegisterSet &uses) const override;
   Operand simm16;
   Operand simm32;
 };

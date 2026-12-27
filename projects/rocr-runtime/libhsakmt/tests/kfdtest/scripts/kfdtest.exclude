@@ -40,14 +40,23 @@ FILTER[core]=\
 # using wallclock to measure performance is always risky, there are just too many ASICs
 # where this test is failing. Ideally we'll get better CU Masking coverage via rocrtst
 #
+# These CU Masking tests are excluded on all ASICs by default (via BLACKLIST_ALL_ASICS).
+# ASICs where they are expected to pass (e.g. gfx1250) use BLACKLIST_ALL_ASICS_NO_CU_MASK
+# instead, so the tests are still executed for those profiles.
+CU_MASKING_BLACKLIST=\
+"KFDQMTest.BasicCuMaskingLinear:"\
+"KFDQMTest.BasicCuMaskingEven"
+
 # The CheckZeroInitializationVram test is no longer expected to pass as KFD no longer
 # clears memory at allocation time.
+#
+# KFDUALinkTest.WriteExporterReadImporterLoopback requires the GPU to be configured in
+# UALink loopback mode, so it is only run explicitly.
 PERMANENT_BLACKLIST_ALL_ASICS=\
 "-${FILTER[pm]}:"\
-"KFDQMTest.BasicCuMaskingLinear:"\
-"KFDQMTest.BasicCuMaskingEven:"\
 "RDMATest.GPUDirect:"\
-"KFDLocalMemoryTest.CheckZeroInitializationVram"
+"KFDLocalMemoryTest.CheckZeroInitializationVram:"\
+"KFDUALinkTest.WriteExporterReadImporterLoopback/*"
 
 # This is the temporary blacklist for all ASICs. This is to be used when a test is failing consistently
 # on every ASIC (Kaveri, Carrizo, Hawaii, Tonga, Fiji, Polaris10, Polaris11 and Vega10 .
@@ -74,9 +83,15 @@ TEMPORARY_BLACKLIST_ALL_ASICS=\
 "KFDDBGTest.SuspendQueues:"\
 "KFDDBGTest.HitAddressWatch"
 
-BLACKLIST_ALL_ASICS=\
+# Base all-ASIC blacklist without the CU masking tests. Profiles for ASICs that are
+# expected to pass CU masking (e.g. gfx1250) build on this instead of BLACKLIST_ALL_ASICS.
+BLACKLIST_ALL_ASICS_NO_CU_MASK=\
 "$PERMANENT_BLACKLIST_ALL_ASICS:"\
 "$TEMPORARY_BLACKLIST_ALL_ASICS"
+
+BLACKLIST_ALL_ASICS=\
+"$BLACKLIST_ALL_ASICS_NO_CU_MASK:"\
+"$CU_MASKING_BLACKLIST"
 
 # SDMA-based tests (KFDIPCTest.BasicTest, KFDQM.*Sdma*, KFDMemoryTest.MMBench) are all
 # disabled on non-Hawaii due to SDMA instability - SWDEV-101666
@@ -132,6 +147,13 @@ BLACKLIST_GFX12=\
 "KFDMemoryTest.BigSysBufferStressTest:"\
 "KFDGWSTest.*"
 
+BLACKLIST_GFX13=\
+"KFDQMTest.CreateAqlCpQueue:"\
+"KFDPerfCountersTest.*:"\
+"KFDMemoryTest.FlatScratchAccess:"\
+"KFDMemoryTest.BigSysBufferStressTest:"\
+"KFDGWSTest.*"
+
 # KFDQMTest.CpuWriteCoherence fails. 0 dwordsAvailable (KFD-338)
 # KFDMemoryTest.MemoryRegister fails on SDMA queue creation (KFD-337)
 FILTER[kaveri]=\
@@ -162,7 +184,7 @@ FILTER[carrizo]=\
 FILTER[tonga]=\
 "$BLACKLIST_ALL_ASICS:"\
 "$SDMA_BLACKLIST:"\
-"KFDCWSRTest.BasicTest:"\
+"KFDCWSRTest.BasicTest/*:"\
 "KFDPerfCountersTest.*:"\
 "KFDQMTest.OverSubscribeCpQueues"
 
@@ -189,8 +211,6 @@ FILTER[polaris12]=\
 FILTER[vega10]=\
 "$BLACKLIST_ALL_ASICS:"\
 "KFDIPCTest.BasicTest:"\
-"KFDIPCTest.CMABasicTest:"\
-"KFDIPCTest.CrossMemoryAttachTest:"\
 "KFDQMTest.AllSdmaQueues"
 
 FILTER[vega12]=\
@@ -208,27 +228,27 @@ FILTER[raven_dgpuFallback]=\
 "$SDMA_BLACKLIST:"\
 "KFDEvictTest.*:"\
 "KFDMemoryTest.MemoryRegister:"\
-"KFDSVMRangeTest.BasicSystemMemTest:"\
-"KFDSVMRangeTest.BasicVramTest:"\
-"KFDSVMRangeTest.EvictSystemRangeTest:"\
-"KFDSVMRangeTest.PartialUnmapSysMemTest:"\
-"KFDSVMRangeTest.MigrateTest:"\
-"KFDSVMRangeTest.MigratePolicyTest:"\
-"KFDSVMRangeTest.MigrateGranularityTest:"\
-"KFDSVMRangeTest.MigrateLargeBufTest:"\
-"KFDSVMRangeTest.MultiThreadMigrationTest:"\
-"KFDSVMRangeTest.MigrateAccessInPlaceTest:"\
-"KFDSVMEvictTest.QueueTest"
+"KFDSVMRangeTest.BasicSystemMemTest/*:"\
+"KFDSVMRangeTest.BasicVramTest/*:"\
+"KFDSVMRangeTest.EvictSystemRangeTest/*:"\
+"KFDSVMRangeTest.PartialUnmapSysMemTest/*:"\
+"KFDSVMRangeTest.MigrateTest/*:"\
+"KFDSVMRangeTest.MigratePolicyTest/*:"\
+"KFDSVMRangeTest.MigrateGranularityTest/*:"\
+"KFDSVMRangeTest.MigrateLargeBufTest/*:"\
+"KFDSVMRangeTest.MultiThreadMigrationTest/*:"\
+"KFDSVMRangeTest.MigrateAccessInPlaceTest/*:"\
+"KFDSVMEvictTest.QueueTest/*"
 
 FILTER[raven]=\
 "$BLACKLIST_ALL_ASICS:"\
 "$SDMA_BLACKLIST:"\
 "KFDEvictTest.*:"\
-"KFDSVMRangeTest.EvictSystemRangeTest:"\
-"KFDSVMRangeTest.PartialUnmapSysMemTest:"\
-"KFDSVMRangeTest.PrefetchTest:"\
-"KFDSVMRangeTest.MultiThreadMigrationTest:"\
-"KFDSVMEvictTest.QueueTest:"\
+"KFDSVMRangeTest.EvictSystemRangeTest/*:"\
+"KFDSVMRangeTest.PartialUnmapSysMemTest/*:"\
+"KFDSVMRangeTest.PrefetchTest/*:"\
+"KFDSVMRangeTest.MultiThreadMigrationTest/*:"\
+"KFDSVMEvictTest.QueueTest/*:"\
 "KFDQMTest.MultipleCpQueuesStressDispatch"
 
 FILTER[renoir]=\
@@ -324,6 +344,14 @@ FILTER[gfx1153]=\
 "$BLACKLIST_ALL_ASICS:"\
 "$BLACKLIST_GFX11"
 
+FILTER[gfx1170]=\
+"$BLACKLIST_ALL_ASICS:"\
+"$BLACKLIST_GFX11"
+
+FILTER[gfx1171]=\
+"$BLACKLIST_ALL_ASICS:"\
+"$BLACKLIST_GFX11"
+
 FILTER[gfx1036]=\
 "$BLACKLIST_ALL_ASICS:"\
 "$BLACKLIST_GFX10_NV2X"
@@ -356,10 +384,9 @@ FILTER[gfx1201]=\
 "$BLACKLIST_GFX12"
 
 FILTER[gfx1250]=\
-"$BLACKLIST_ALL_ASICS:"\
+"$BLACKLIST_ALL_ASICS_NO_CU_MASK:"\
 "$BLACKLIST_GFX12:"\
 "KFDEventTest.SignalInvalidEvent:"\
-"KFDQMTest.ExtendedCuMasking:"\
 "KFDQMTest.MultipleCpQueuesStressDispatch:"\
 "KFDCWSRTest.InternalRegTest:"\
 "KFDEvictTest.QueueTest:"\
@@ -367,8 +394,24 @@ FILTER[gfx1250]=\
 "KFDRASTest.*:"\
 "KFDExceptionTest.AddressFault:"\
 "KFDQMTest.GpuMemCopyTest:"\
-"KFDDBGTest.HitTrapOnWaveStartEndEvent:"\
-"KFDNegativeTest.*"
+"KFDDBGTest.HitTrapOnWaveStartEndEvent"
+
+FILTER[gfx1251]=\
+"$BLACKLIST_ALL_ASICS_NO_CU_MASK:"\
+"$BLACKLIST_GFX12:"\
+"KFDEventTest.SignalInvalidEvent:"\
+"KFDQMTest.MultipleCpQueuesStressDispatch:"\
+"KFDCWSRTest.InternalRegTest:"\
+"KFDEvictTest.QueueTest:"\
+"KFDEvictTest.BasicTest:"\
+"KFDRASTest.*:"\
+"KFDExceptionTest.AddressFault:"\
+"KFDQMTest.GpuMemCopyTest:"\
+"KFDDBGTest.HitTrapOnWaveStartEndEvent"
+
+FILTER[gfx1310]=\
+"$BLACKLIST_ALL_ASICS:"\
+"$BLACKLIST_GFX13"
 
 FILTER[RHEL9]=\
 "$BLACKLIST_ALL_ASICS:"\

@@ -27,6 +27,12 @@ RocVideoDecoder::RocVideoDecoder(int device_id, OutputSurfaceMemoryType out_mem_
               device_id_{device_id}, out_mem_type_(out_mem_type), codec_id_(codec), b_force_zero_latency_(force_zero_latency), 
               b_extract_sei_message_(extract_user_sei_Message), disp_delay_(disp_delay), max_width_ (max_width), max_height_(max_height) {
 
+    // Check before the SEI file, HIP stream and parser are created: the destructor doesn't run if the
+    // constructor throws. The FFMpegVideoDecoder constructor relies on this check too.
+    int mem_type = static_cast<int>(out_mem_type);
+    if (mem_type < OUT_SURFACE_MEM_DEV_INTERNAL || mem_type > OUT_SURFACE_MEM_NOT_MAPPED) {
+        ROCDEC_THROW("Invalid output surface memory type: " + ROCVIDEODEC_TOSTR(mem_type), ROCDEC_INVALID_PARAMETER);
+    }
     if (p_crop_rect) crop_rect_ = *p_crop_rect;
     if (b_extract_sei_message_) {
         fp_sei_ = fopen("rocdec_sei_message.txt", "wb");
@@ -306,15 +312,12 @@ int RocVideoDecoder::HandleVideoSequence(RocdecVideoFormat *p_video_format) {
     byte_per_pixel_ = bitdepth_minus_8_ > 0 ? 2 : 1;
 
     // Set the output surface format same as chroma format
-    if (video_chroma_format_ == rocDecVideoChromaFormat_420 || rocDecVideoChromaFormat_Monochrome)
-        video_surface_format_ = bitdepth_minus_8_ ? rocDecVideoSurfaceFormat_P016 : rocDecVideoSurfaceFormat_NV12;
-    else if (video_chroma_format_ == rocDecVideoChromaFormat_444)
-        video_surface_format_ = bitdepth_minus_8_ ? rocDecVideoSurfaceFormat_YUV444_16Bit : rocDecVideoSurfaceFormat_YUV444;
-    else if (video_chroma_format_ == rocDecVideoChromaFormat_422)
-        video_surface_format_ = bitdepth_minus_8_ ? rocDecVideoSurfaceFormat_YUV422_16Bit : rocDecVideoSurfaceFormat_YUV422;
+    video_surface_format_ = SelectSurfaceFormat(video_chroma_format_, bitdepth_minus_8_);
 
-    // Check if output format supported. If not, check fallback options
-    if (!(decode_caps.output_format_mask & (1 << video_surface_format_))){
+    // Check if output format supported. If not, check fallback options.
+    // Native is a sentinel, not a bit position (rocdecode.h): treat as unsupported.
+    if (video_surface_format_ == rocDecVideoSurfaceFormat_Native ||
+        !(decode_caps.output_format_mask & (1 << video_surface_format_))){
         if (decode_caps.output_format_mask & (1 << rocDecVideoSurfaceFormat_NV12))
             video_surface_format_ = rocDecVideoSurfaceFormat_NV12;
         else if (decode_caps.output_format_mask & (1 << rocDecVideoSurfaceFormat_P016))
@@ -340,7 +343,7 @@ int RocVideoDecoder::HandleVideoSequence(RocdecVideoFormat *p_video_format) {
     // AV1 has max width/height of sequence in sequence header
     if (codec_id_ == rocDecVideoCodec_AV1 && p_video_format->seqhdr_data_length > 0) {
         // dont overwrite if it is already set from cmdline or reconfig.txt
-        if (!(max_width_ > p_video_format->coded_width || max_height_ > p_video_format->coded_height)) {
+        if (!(max_width_ > static_cast<int>(p_video_format->coded_width) || max_height_ > static_cast<int>(p_video_format->coded_height))) {
             RocdecVideoFormatEx *vidFormatEx = (RocdecVideoFormatEx *)p_video_format;
             max_width_ = vidFormatEx->max_width;
             max_height_ = vidFormatEx->max_height;
@@ -501,6 +504,13 @@ int RocVideoDecoder::ReconfigureDecoder(RocdecVideoFormat *p_video_format) {
     if (!is_decode_res_changed && !is_display_rect_changed && !is_bit_depth_changed && !is_dec_surface_num_changed && !b_force_recofig_flush_) {
         return 1;
     }
+    // NOT_MAPPED pictures have no frame for the flush callback to drain, so count the ones
+    // displayed but not yet returned as flushed here; the count is reset below. Only a real
+    // reconfigure gets here, so a repeated, unchanged sequence header leaves them for DecodeFrame.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        num_frames_flushed_during_reconfig_ += output_frame_cnt_;
+        output_frame_cnt_ = 0;
+    }
 
     // clear the existing output buffers of different size
     // note that app lose the remaining frames in the vp_frames/vp_frames_q in case application didn't set p_fn_reconfigure_flush_ callback
@@ -524,7 +534,7 @@ int RocVideoDecoder::ReconfigureDecoder(RocdecVideoFormat *p_video_format) {
             vp_frames_.pop_back();
         }
     }
-    output_frame_cnt_ = 0;     // reset frame_count
+    output_frame_cnt_ = 0, output_frame_cnt_ret_ = 0;     // reset frame counts
     if (is_decode_res_changed) {
         coded_width_ = p_video_format->coded_width;
         coded_height_ = p_video_format->coded_height;
@@ -550,22 +560,18 @@ int RocVideoDecoder::ReconfigureDecoder(RocdecVideoFormat *p_video_format) {
         byte_per_pixel_ = bitdepth_minus_8_ > 0 ? 2 : 1;
     
         // Set the output surface format same as chroma format
-        if (video_chroma_format_ == rocDecVideoChromaFormat_420 || video_chroma_format_ == rocDecVideoChromaFormat_Monochrome)
-            video_surface_format_ = bitdepth_minus_8_ ? rocDecVideoSurfaceFormat_P016 : rocDecVideoSurfaceFormat_NV12;
-        else if (video_chroma_format_ == rocDecVideoChromaFormat_444)
-            video_surface_format_ = bitdepth_minus_8_ ? rocDecVideoSurfaceFormat_YUV444_16Bit : rocDecVideoSurfaceFormat_YUV444;
-        else if (video_chroma_format_ == rocDecVideoChromaFormat_422)
-            video_surface_format_ = bitdepth_minus_8_ ? rocDecVideoSurfaceFormat_YUV422_16Bit : rocDecVideoSurfaceFormat_YUV422;
+        video_surface_format_ = SelectSurfaceFormat(video_chroma_format_, bitdepth_minus_8_);
     }
 
     num_decode_surfaces_ = p_video_format->min_num_decode_surfaces;
 
-    if (p_video_format->reconfig_options == ROCDEC_RECONFIG_NEW_SURFACES) {
-        if (out_mem_type_ == OUT_SURFACE_MEM_DEV_INTERNAL || out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+    if (out_mem_type_ == OUT_SURFACE_MEM_DEV_INTERNAL || out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        if (p_video_format->reconfig_options == ROCDEC_RECONFIG_NEW_SURFACES) {
             GetSurfaceStrideInternal(video_surface_format_, coded_width_, coded_height_, &surface_stride_, &surface_vstride_);
-        } else {
-            surface_stride_ = target_width_ * byte_per_pixel_;
         }
+    } else {
+        // copied frames are packed at the target width, so the pitch changes even when the decode surfaces are kept
+        surface_stride_ = target_width_ * byte_per_pixel_;
     }
     chroma_height_ = static_cast<int>(ceil(target_height_ * GetChromaHeightFactor(video_surface_format_)));
     num_chroma_planes_ = GetChromaPlaneCount(video_surface_format_);
@@ -699,6 +705,12 @@ int RocVideoDecoder::HandlePictureDecode(RocdecPicParams *pPicParams) {
  * @return int 0:fail 1: success
  */
 int RocVideoDecoder::HandlePictureDisplay(RocdecParserDispInfo *pDispInfo) {
+    // DecodeFrame() passes the caller's packet flags to the parser. When this is the parser's display callback and
+    // those flags include ROCDEC_PKT_NOTIFY_EOS, the parser calls it once more at the end of the stream with a NULL
+    // pDispInfo. There is no picture to output for that call.
+    if (pDispInfo == nullptr) {
+        return 1;
+    }
     RocdecProcParams video_proc_params = {};
     video_proc_params.progressive_frame = pDispInfo->progressive_frame;
     video_proc_params.top_field_first = pDispInfo->top_field_first;
@@ -749,7 +761,7 @@ int RocVideoDecoder::HandlePictureDisplay(RocdecParserDispInfo *pDispInfo) {
             output_frame_cnt_++;
         } else {
             // copy the decoded surface info device or host
-            uint8_t *p_dec_frame = nullptr;
+            uint8_t *p_dec_frame_ptr = nullptr;
             {
                 std::lock_guard<std::mutex> lock(mtx_vp_frame_);
                 // if not enough frames in stock, allocate
@@ -763,55 +775,37 @@ int RocVideoDecoder::HandlePictureDisplay(RocdecParserDispInfo *pDispInfo) {
                         // Pinned host memory is used to give better performance for async Device→Host DMA copies.
                         HIP_API_CALL(hipHostMalloc((void **)&dec_frame.frame_ptr, GetFrameSize(), hipHostMallocDefault));
                     }
-                    dec_frame.pts = pDispInfo->pts;
-                    dec_frame.picture_index = pDispInfo->picture_index;
                     vp_frames_.push_back(dec_frame);
                 }
-                p_dec_frame = vp_frames_[output_frame_cnt_ - 1].frame_ptr;
+                vp_frames_[output_frame_cnt_ - 1].pts = pDispInfo->pts;
+                vp_frames_[output_frame_cnt_ - 1].picture_index = pDispInfo->picture_index;
+                p_dec_frame_ptr = vp_frames_[output_frame_cnt_ - 1].frame_ptr;
             }
             // Copy luma data
             int dst_pitch = disp_width_ * byte_per_pixel_;
-            uint8_t *p_src_ptr_y = static_cast<uint8_t *>(src_dev_ptr[0]) + (disp_rect_.top + crop_rect_.top) * src_pitch[0] + (disp_rect_.left + crop_rect_.left) * byte_per_pixel_;
-            if (out_mem_type_ == OUT_SURFACE_MEM_DEV_COPIED) {
-                if (src_pitch[0] == dst_pitch) {
-                    int luma_size = src_pitch[0] * coded_height_;
-                    HIP_API_CALL(hipMemcpyDtoDAsync(p_dec_frame, p_src_ptr_y, luma_size, hip_stream_));
+            hipMemcpyKind copy_kind = (out_mem_type_ == OUT_SURFACE_MEM_DEV_COPIED) ? hipMemcpyDeviceToDevice : hipMemcpyDeviceToHost;
+            // when the src and dst pitches match, the plane is contiguous and a 1D copy can be used; otherwise use 2D copy to copy an ROI
+            auto copy_plane = [&](uint8_t *p_dst, const uint8_t *p_src, uint32_t plane_src_pitch, int height) {
+                if (plane_src_pitch == static_cast<uint32_t>(dst_pitch)) {
+                    HIP_API_CALL(hipMemcpyAsync(p_dst, p_src, static_cast<size_t>(dst_pitch) * height, copy_kind, hip_stream_));
                 } else {
-                    // use 2d copy to copy an ROI
-                    HIP_API_CALL(hipMemcpy2DAsync(p_dec_frame, dst_pitch, p_src_ptr_y, src_pitch[0], dst_pitch, disp_height_, hipMemcpyDeviceToDevice, hip_stream_));
+                    HIP_API_CALL(hipMemcpy2DAsync(p_dst, dst_pitch, p_src, plane_src_pitch, dst_pitch, height, copy_kind, hip_stream_));
                 }
-            } else
-                HIP_API_CALL(hipMemcpy2DAsync(p_dec_frame, dst_pitch, p_src_ptr_y, src_pitch[0], dst_pitch, disp_height_, hipMemcpyDeviceToHost, hip_stream_));
+            };
+            uint8_t *p_src_ptr_y = static_cast<uint8_t *>(src_dev_ptr[0]) + (disp_rect_.top + crop_rect_.top) * src_pitch[0] + (disp_rect_.left + crop_rect_.left) * byte_per_pixel_;
+            copy_plane(p_dec_frame_ptr, p_src_ptr_y, src_pitch[0], disp_height_);
 
             // Copy chroma plane ( )
             // rocDec output gives pointer to luma and chroma pointers separated for the decoded frame
-            uint8_t *p_frame_uv = p_dec_frame + dst_pitch * disp_height_;
+            uint8_t *p_frame_uv = p_dec_frame_ptr + dst_pitch * disp_height_;
             uint8_t *p_src_ptr_uv = (num_chroma_planes_ == 1) ? static_cast<uint8_t *>(src_dev_ptr[1]) + ((disp_rect_.top + crop_rect_.top) >> 1) * src_pitch[1] + (disp_rect_.left + crop_rect_.left) * byte_per_pixel_ :
             static_cast<uint8_t *>(src_dev_ptr[1]) + (disp_rect_.top + crop_rect_.top) * src_pitch[1] + (disp_rect_.left + crop_rect_.left) * byte_per_pixel_;
-            if (out_mem_type_ == OUT_SURFACE_MEM_DEV_COPIED) {
-                if (src_pitch[1] == dst_pitch) {
-                    int chroma_size = chroma_height_ * dst_pitch;
-                    HIP_API_CALL(hipMemcpyDtoDAsync(p_frame_uv, p_src_ptr_uv, chroma_size, hip_stream_));
-                } else {
-                    // use 2d copy to copy an ROI
-                    HIP_API_CALL(hipMemcpy2DAsync(p_frame_uv, dst_pitch, p_src_ptr_uv, src_pitch[1], dst_pitch, chroma_height_, hipMemcpyDeviceToDevice, hip_stream_));
-                }
-            } else
-                HIP_API_CALL(hipMemcpy2DAsync(p_frame_uv, dst_pitch, p_src_ptr_uv, src_pitch[1], dst_pitch, chroma_height_, hipMemcpyDeviceToHost, hip_stream_));
+            copy_plane(p_frame_uv, p_src_ptr_uv, src_pitch[1], chroma_height_);
 
             if (num_chroma_planes_ == 2) {
-                uint8_t *p_frame_v = p_dec_frame + dst_pitch * (disp_height_ + chroma_height_);
+                uint8_t *p_frame_v = p_dec_frame_ptr + dst_pitch * (disp_height_ + chroma_height_);
                 uint8_t *p_src_ptr_v = static_cast<uint8_t *>(src_dev_ptr[2]) + (disp_rect_.top + crop_rect_.top) * src_pitch[2] + (disp_rect_.left + crop_rect_.left) * byte_per_pixel_;
-                if (out_mem_type_ == OUT_SURFACE_MEM_DEV_COPIED) {
-                    if (src_pitch[2] == dst_pitch) {
-                        int chroma_size = chroma_height_ * dst_pitch;
-                        HIP_API_CALL(hipMemcpyDtoDAsync(p_frame_v, p_src_ptr_v, chroma_size, hip_stream_));
-                    } else {
-                        // use 2d copy to copy an ROI
-                        HIP_API_CALL(hipMemcpy2DAsync(p_frame_v, dst_pitch, p_src_ptr_v, src_pitch[2], dst_pitch, chroma_height_, hipMemcpyDeviceToDevice, hip_stream_));
-                    }
-                } else
-                    HIP_API_CALL(hipMemcpy2DAsync(p_frame_v, dst_pitch, p_src_ptr_v, src_pitch[2], dst_pitch, chroma_height_, hipMemcpyDeviceToHost, hip_stream_));
+                copy_plane(p_frame_v, p_src_ptr_v, src_pitch[2], chroma_height_);
             }
 
             HIP_API_CALL(hipStreamSynchronize(hip_stream_));
@@ -864,7 +858,7 @@ int RocVideoDecoder::DecodeFrame(const uint8_t *data, size_t size, int pkt_flags
     decoded_pic_cnt_ = 0;
     RocdecSourceDataPacket packet = { 0 };
     packet.payload = data;
-    packet.payload_size = size;
+    packet.payload_size = static_cast<uint32_t>(size);
     packet.flags = pkt_flags | ROCDEC_PKT_TIMESTAMP;
     packet.pts = pts;
     if (!data || size == 0) {
@@ -876,10 +870,21 @@ int RocVideoDecoder::DecodeFrame(const uint8_t *data, size_t size, int pkt_flags
     if (num_decoded_pics) {
         *num_decoded_pics = decoded_pic_cnt_;
     }
-    return output_frame_cnt_;
+    int num_output = output_frame_cnt_;
+    // NOT_MAPPED keeps only this count and GetFrame never consumes it, so clear it once returned;
+    // otherwise a later FlushAndReconfigure would count these pictures as flushed again.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        output_frame_cnt_ = 0;
+    }
+    return num_output;
 }
 
 uint8_t* RocVideoDecoder::GetFrame(int64_t *pts) {
+    // NOT_MAPPED keeps no frames, only a count, which DecodeFrame returns; don't consume it here,
+    // or a reconfigure flush callback calling GetFrame would drop a picture from the count.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        return nullptr;
+    }
     if (output_frame_cnt_ > 0) {
         std::lock_guard<std::mutex> lock(mtx_vp_frame_);
         output_frame_cnt_--;
@@ -887,9 +892,12 @@ uint8_t* RocVideoDecoder::GetFrame(int64_t *pts) {
             DecFrameBuffer *fb = &vp_frames_q_.front();
             if (pts) *pts = fb->pts;
             return fb->frame_ptr;
-        } else if (vp_frames_.size() > 0){
-            if (pts) *pts = vp_frames_[output_frame_cnt_ret_].pts;
-            return vp_frames_[output_frame_cnt_ret_++].frame_ptr;
+        } else if (output_frame_cnt_ret_ < static_cast<int>(vp_frames_.size())) {
+            DecFrameBuffer *fb = &vp_frames_[output_frame_cnt_ret_++];
+            // once every pending frame has been returned (e.g. by a reconfigure flush), the next display callback refills vp_frames_ from index 0
+            if (output_frame_cnt_ == 0) output_frame_cnt_ret_ = 0;
+            if (pts) *pts = fb->pts;
+            return fb->frame_ptr;
         }
     }
     return nullptr;
@@ -908,18 +916,9 @@ uint8_t* RocVideoDecoder::GetFrame(int64_t *pts) {
 bool RocVideoDecoder::ReleaseFrame(int64_t pTimestamp, bool b_flushing) {
     if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED)
         return true;    // nothing to do
-    if (out_mem_type_ != OUT_SURFACE_MEM_DEV_INTERNAL) {
-        if (!b_flushing)  // if not flushing the buffers are reused, so keep them
-            return true;            // nothing to do
-        else {
-            DecFrameBuffer *fb = &vp_frames_[0];
-            if (pTimestamp != fb->pts) {
-                RocVideoDecCriticalLog("Decoded frame released out of order");
-                return false;
-            }
-            vp_frames_.erase(vp_frames_.begin());     // get rid of the frames from the framestore
-        }
-    }
+    // the copied-frame buffers in vp_frames_ are reused, also when flushing; ReconfigureDecoder frees them when the output size changes
+    if (out_mem_type_ != OUT_SURFACE_MEM_DEV_INTERNAL)
+        return true;
     // only needed when using internal mapped buffer
     if (!vp_frames_q_.empty()) {
         std::lock_guard<std::mutex> lock(mtx_vp_frame_);
@@ -1020,7 +1019,7 @@ void RocVideoDecoder::SaveFrameToFile(std::string output_file_name, void *surf_m
             } else {
                 uint32_t width = surf_info->output_width * surf_info->bytes_per_pixel;
                 if (surf_info->bit_depth <= 16) {
-                    for (int i = 0; i < surf_info->output_height; i++) {
+                    for (uint32_t i = 0; i < surf_info->output_height; i++) {
                         fwrite(tmp_hst_ptr, 1, width, fp_out_);
                         tmp_hst_ptr += output_stride;
                     }
@@ -1030,7 +1029,7 @@ void RocVideoDecoder::SaveFrameToFile(std::string output_file_name, void *surf_m
                         uv_hst_ptr += (num_chroma_planes_ == 1) ? (((disp_rect_.top + crop_rect_.top) >> 1) * surf_info->output_pitch) + ((disp_rect_.left + crop_rect_.left) * surf_info->bytes_per_pixel):
                         ((disp_rect_.top + crop_rect_.top) * surf_info->output_pitch) + ((disp_rect_.left + crop_rect_.left) * surf_info->bytes_per_pixel);
                     }
-                    for (int i = 0; i < chroma_height_; i++) {
+                    for (uint32_t i = 0; i < static_cast<uint32_t>(chroma_height_); i++) {
                         fwrite(uv_hst_ptr, 1, width, fp_out_);
                         uv_hst_ptr += output_stride;
                     }
@@ -1039,7 +1038,7 @@ void RocVideoDecoder::SaveFrameToFile(std::string output_file_name, void *surf_m
                         if (surf_info->mem_type == OUT_SURFACE_MEM_DEV_INTERNAL) {
                             uv_hst_ptr += ((disp_rect_.top + crop_rect_.top) * surf_info->output_pitch) + ((disp_rect_.left + crop_rect_.left) * surf_info->bytes_per_pixel);
                         }
-                        for (int i = 0; i < chroma_height_; i++) {
+                        for (uint32_t i = 0; i < static_cast<uint32_t>(chroma_height_); i++) {
                             fwrite(uv_hst_ptr, 1, width, fp_out_);
                             uv_hst_ptr += output_stride;
                         }
@@ -1097,12 +1096,12 @@ bool RocVideoDecoder::InitHIP(int device_id) {
     return true;
 }
 
-std::chrono::_V2::system_clock::time_point RocVideoDecoder::StartTimer() {
-    return std::chrono::_V2::system_clock::now();
+std::chrono::system_clock::time_point RocVideoDecoder::StartTimer() {
+    return std::chrono::system_clock::now();
 }
 
-double RocVideoDecoder::StopTimer(const std::chrono::_V2::system_clock::time_point &start_time) {
-    return std::chrono::duration<double, std::milli>(std::chrono::_V2::system_clock::now() - start_time).count();
+double RocVideoDecoder::StopTimer(const std::chrono::system_clock::time_point &start_time) {
+    return std::chrono::duration<double, std::milli>(std::chrono::system_clock::now() - start_time).count();
 }
 
 bool RocVideoDecoder::CodecSupported(int device_id, rocDecVideoCodec codec_id, uint32_t bit_depth) {
@@ -1111,11 +1110,13 @@ bool RocVideoDecoder::CodecSupported(int device_id, rocDecVideoCodec codec_id, u
     decode_caps.codec_type = codec_id;
     decode_caps.chroma_format = rocDecVideoChromaFormat_420;
     decode_caps.bit_depth_minus_8 = bit_depth - 8;
-    if((rocDecGetDecoderCaps(&decode_caps) != ROCDEC_SUCCESS) || !decode_caps.is_supported) {
-        return false;
-    } else {
-        return true;
+    // A failed query means the decode stack is unusable, not that the codec is unsupported; throw so callers don't
+    // mistake it for a reason to skip.
+    rocDecStatus status = rocDecGetDecoderCaps(&decode_caps);
+    if (status != ROCDEC_SUCCESS) {
+        ROCDEC_THROW("Decode capability query failed: " + std::string(rocDecGetErrorName(status)), status);
     }
+    return decode_caps.is_supported != 0;
 }
 
 void RocVideoDecoder::WaitForDecodeCompletion() {

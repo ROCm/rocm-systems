@@ -4,19 +4,74 @@
 rj_add_object_library(rocjitsu_isa
     decoder.cpp
     execution_backend.cpp
+    isa_family.cpp
     operand.cpp
-    register_set.cpp
     rj_decode.cpp
     target_registry.cpp
 )
 
-set(RJ_AMDGPU_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/arch/amdgpu/generated")
+rj_add_object_library(
+    rocjitsu_wait_counter_policy
+    arch/amdgpu/shared/wait_counter_policy.cpp
+)
+
+# Only x86 ELF models need an assembly object. Other architectures still
+# carry their own linker properties (e.g. AArch64 BTI) on C++-only links.
+# The per-target code model and ABI are checked when preprocessing the .S.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles(
+    "#if !defined(__ELF__) || !(defined(__GNUC__) || defined(__clang__)) || !(defined(__x86_64__) || defined(__i386__))
+     #error GNU-compatible x86 ELF assembler is unavailable
+     #endif
+     int main() {}"
+    RJ_HAVE_X86_ELF_ASSEMBLER
+)
 
 function(rj_add_split_amdgpu_isa_library arch)
-    set(_target rocjitsu_isa_${arch})
-    set(_generated_dir "${RJ_AMDGPU_GENERATED_DIR}/${arch}")
+    set(options NO_BUILTIN)
+    set(one_value_args GENERATED_ROOT INCLUDE_BASE)
+    cmake_parse_arguments(ARG "${options}" "${one_value_args}" "" ${ARGN})
 
-    file(GLOB _model_sources CONFIGURE_DEPENDS "${_generated_dir}/*.cpp")
+    file(
+        RELATIVE_PATH
+        _provider_header_dir
+        "${ROCJITSU_SRC_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+
+    if(ARG_GENERATED_ROOT)
+        set(_generated_root "${ARG_GENERATED_ROOT}")
+    else()
+        set(_generated_root "${CMAKE_CURRENT_SOURCE_DIR}/../generated")
+    endif()
+    if(ARG_INCLUDE_BASE)
+        set(_provider_header_dir "${ARG_INCLUDE_BASE}/${arch}")
+    endif()
+
+    set(_target rocjitsu_isa_${arch})
+    set(_generated_dir "${_generated_root}/${arch}")
+
+    set(_model_patterns "${_generated_dir}/*.cpp")
+    # Preprocess the assembly with the decoder's C++ target and code-model
+    # options, including those supplied by the parent project or toolchain.
+    if(RJ_HAVE_X86_ELF_ASSEMBLER)
+        set(_tables "${_generated_dir}/decode_tables.S")
+        set_source_files_properties(
+            "${_tables}"
+            PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;assembler-with-cpp"
+        )
+        # Clang forwards the target's C++ flags to its assembler driver.
+        # Options such as -stdlib=libc++ apply only to the C++ sources.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|IntelLLVM")
+            set_property(
+                SOURCE "${_tables}"
+                APPEND
+                PROPERTY COMPILE_OPTIONS -Wno-unused-command-line-argument
+            )
+        endif()
+        list(APPEND _model_patterns "${_tables}")
+    endif()
+    file(GLOB _model_sources CONFIGURE_DEPENDS ${_model_patterns})
     list(FILTER _model_sources EXCLUDE REGEX "_exec.*\\.cpp$")
     list(APPEND _model_sources model_target_provider.cpp)
     list(SORT _model_sources)
@@ -31,6 +86,9 @@ function(rj_add_split_amdgpu_isa_library arch)
 
     rj_add_object_library(${_target}_model ${_model_sources})
     rj_add_object_library(${_target}_exec ${_execution_sources})
+    # Profiles choose which instructions call rj-arith. Keep the dependency available
+    # to execution targets without duplicating that architecture policy in CMake.
+    target_link_libraries(${_target}_exec PUBLIC rj_arith)
 
     add_library(${_target} INTERFACE)
     target_sources(
@@ -41,20 +99,29 @@ function(rj_add_split_amdgpu_isa_library arch)
     )
     target_link_libraries(${_target} INTERFACE ${_target}_model ${_target}_exec)
 
-    rj_add_isa_target_provider(
-        ${_target}
-        HEADER rocjitsu/isa/arch/amdgpu/${arch}/target_provider.h
-        BUILTIN
-    )
+    if(ARG_NO_BUILTIN)
+        rj_add_isa_target_provider(
+            ${_target}
+            HEADER ${_provider_header_dir}/target_provider.h
+        )
+    else()
+        rj_add_isa_target_provider(
+            ${_target}
+            HEADER ${_provider_header_dir}/target_provider.h
+            BUILTIN
+        )
+    endif()
     rj_add_isa_target_provider(
         ${_target}_model
-        HEADER rocjitsu/isa/arch/amdgpu/${arch}/model_target_provider.h
+        HEADER ${_provider_header_dir}/model_target_provider.h
     )
-    set_property(
-        GLOBAL
-        APPEND
-        PROPERTY RJ_BUILTIN_AMDGPU_ISA_MODEL_PROVIDERS ${_target}_model
-    )
+    if(NOT ARG_NO_BUILTIN)
+        set_property(
+            GLOBAL
+            APPEND
+            PROPERTY RJ_BUILTIN_AMDGPU_ISA_MODEL_PROVIDERS ${_target}_model
+        )
+    endif()
 endfunction()
 
 add_subdirectory(arch/amdgpu/cdna1)

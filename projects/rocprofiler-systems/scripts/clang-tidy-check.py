@@ -11,6 +11,8 @@ changed lines of each affected file, then prints which files/lines were
 checked and which clang-tidy checks fired (with locations and messages).
 """
 
+from __future__ import annotations
+
 import argparse
 import concurrent.futures
 import os
@@ -26,13 +28,16 @@ DIFF_FILE_RE = re.compile(r'^\+\+\+\ "?b/([^ \t\n"]*)')
 DIFF_HUNK_RE = re.compile(r"^@@.*\+(\d+)(,(\d+))?")
 DIAGNOSTIC_RE = re.compile(r"^(.*):(\d+):(\d+): (warning|error): (.*) \[([\w,.\-]+)\]$")
 
+# `--base merge-base` selects the point where the current branch diverged from this ref.
+MERGE_BASE_SELECTOR = "merge-base"
+BASE_REF = "origin/develop"
+
 _ANSI = {
     "reset": "\033[0m",
     "bold": "\033[1m",
     "red": "\033[31m",
     "yellow": "\033[33m",
     "green": "\033[32m",
-    "cyan": "\033[36m",
 }
 
 
@@ -73,6 +78,27 @@ def in_line_ranges(line: int, ranges: list[tuple[int, int]]) -> bool:
     return any(start <= line <= end for start, end in ranges)
 
 
+def classify_diagnostic(diagnostic: Diagnostic, changed_file: ChangedFile) -> str | None:
+    """Classify `diagnostic` as belonging to `changed_file`, or not at all.
+
+    clang-tidy analyzes the whole translation unit, so scanning one file can
+    also emit diagnostics located in headers it includes (per
+    HeaderFilterRegex in .clang-tidy). Those are a different file's concern
+    and are picked up when that file is scanned instead, so only diagnostics
+    actually located in `changed_file.path` are classified here.
+
+    Returns "in_diff", "preexisting", or None if the diagnostic is in a
+    different file.
+    """
+    if os.path.normpath(diagnostic.file) != os.path.normpath(changed_file.path):
+        return None
+    return (
+        "in_diff"
+        if in_line_ranges(diagnostic.line, changed_file.line_ranges)
+        else "preexisting"
+    )
+
+
 def _git(git_args: list[str], cwd: str | None = None) -> str:
     """Run a git command, returning stdout; exit with git's own error on failure.
 
@@ -106,15 +132,23 @@ def get_repo_root() -> str:
     return _git(["rev-parse", "--show-toplevel"]).strip()
 
 
-def get_diff_changed_files(repo_root: str, base: str | None) -> dict[str, ChangedFile]:
+def get_merge_base() -> str:
+    """Return the SHA where the current branch diverged from BASE_REF."""
+    return _git(["merge-base", "HEAD", BASE_REF]).strip()
+
+
+def resolve_base(base: str) -> str:
+    """Resolve the `merge-base` selector to a SHA; any other value is used as-is."""
+    return get_merge_base() if base == MERGE_BASE_SELECTOR else base
+
+
+def get_diff_changed_files(repo_root: str, base: str) -> dict[str, ChangedFile]:
     """Parse a git diff into per-file changed line ranges.
 
-    Diffs `base` (or HEAD, by default) against the working tree, so the
-    result covers committed changes since `base` plus any staged/unstaged
-    changes on top, in one pass.
+    Diffs `base` against the working tree, so the result covers committed
+    changes since `base` plus any staged/unstaged changes on top, in one pass.
     """
-    ref = base or "HEAD"
-    diff = _git(["diff", "--no-color", "-U0", ref], cwd=repo_root)
+    diff = _git(["diff", "--no-color", "-U0", base], cwd=repo_root)
 
     changed: dict[str, ChangedFile] = {}
     current_path: str | None = None
@@ -169,7 +203,7 @@ def get_untracked_changed_files(repo_root: str) -> dict[str, ChangedFile]:
     return untracked
 
 
-def get_changed_files(repo_root: str, base: str | None) -> list[ChangedFile]:
+def get_changed_files(repo_root: str, base: str) -> list[ChangedFile]:
     """Return changed files: committed/staged/unstaged diff plus new files."""
     changed = get_diff_changed_files(repo_root, base)
     changed.update(get_untracked_changed_files(repo_root))
@@ -223,9 +257,9 @@ def run_clang_tidy(
     return proc.stdout + proc.stderr, True
 
 
-def get_enabled_checks(args: argparse.Namespace, sample_file: str) -> list[str]:
-    """Resolve the effective check list clang-tidy will apply to `sample_file`."""
-    result = _clang_tidy(args, "-list-checks", sample_file)
+def has_enabled_checks(args: argparse.Namespace) -> bool:
+    """Report whether clang-tidy will apply at least one check."""
+    result = _clang_tidy(args, "-list-checks")
 
     if result.returncode != 0:
         detail = result.stderr.strip() or "clang-tidy -list-checks failed"
@@ -233,27 +267,17 @@ def get_enabled_checks(args: argparse.Namespace, sample_file: str) -> list[str]:
             _color(f"warning: could not resolve check list: {detail}", "yellow"),
             file=sys.stderr,
         )
-        return []
+        return False
 
-    checks = []
     in_list = False
     for line in result.stdout.splitlines():
         stripped = line.strip()
         if stripped == "Enabled checks:":
             in_list = True
             continue
-        if in_list:
-            if not stripped:
-                break
-            checks.append(stripped)
-    return checks
-
-
-def print_enabled_checks(checks: list[str]) -> None:
-    print(_color(f"Rules to apply ({len(checks)}):", "bold"))
-    for check in checks:
-        print(f"  {_color(check, 'cyan')}")
-    print()
+        if in_list and stripped:
+            return True
+    return False
 
 
 def print_changed_files(changed_files: list[ChangedFile]) -> None:
@@ -291,6 +315,7 @@ def print_rule_diagnostics(
     print(_color(title, "bold"))
     if not rule_diagnostics:
         print(f"  {_color('No issues found.', 'green')}")
+        print()
         return
     for check_name, diagnostics in sorted(
         rule_diagnostics.items(), key=lambda kv: len(kv[1]), reverse=True
@@ -300,6 +325,20 @@ def print_rule_diagnostics(
             location = f"{diagnostic.file}:{diagnostic.line}:{diagnostic.col}"
             color = "red" if diagnostic.severity == "error" else "yellow"
             print(f"        {_color(location, color)}: {diagnostic.message}")
+    print()
+
+
+def print_timed_out_files(paths: list[str], timeout: float | None) -> None:
+    """Report files clang-tidy could not finish, which make the run fail."""
+    if not paths:
+        return
+    print(_color(f"Timed out after {timeout}s ({len(paths)}):", "bold"))
+    for path in paths:
+        print(f"  {_color(path, 'red')}")
+    print(
+        "  These files were not fully checked, so the run is reported as "
+        "failed; raise --timeout to give them more time."
+    )
     print()
 
 
@@ -336,12 +375,22 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--base",
-        default=None,
+        default="HEAD",
         help=(
-            "Diff against this ref instead of HEAD, e.g. origin/develop. "
+            "Diff against this ref (default: %(default)s). "
+            f"Use '{MERGE_BASE_SELECTOR}' for the point where this "
+            f"branch diverged from {BASE_REF}, or pass any ref/SHA. "
             "Covers committed changes since the ref plus any "
-            "staged/unstaged changes on top."
+            "staged/unstaged changes on top. "
+            f"'{MERGE_BASE_SELECTOR}' reads the local '{BASE_REF}' without "
+            "fetching, so run `git fetch` first; for stacked or fork-based "
+            "branches, pass the correct base ref/SHA explicitly."
         ),
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print pre-existing issues outside the diff (default: suppress)",
     )
     return parser.parse_args()
 
@@ -350,27 +399,25 @@ def main() -> int:
     """Run clang-tidy over changed files and print the results; return an exit code."""
     args = parse_args()
     repo_root = get_repo_root()
+    base = resolve_base(args.base)
+    print(f"Checking changes since base commit: {base}")
 
-    changed_files = get_changed_files(repo_root, args.base)
+    changed_files = get_changed_files(repo_root, base)
     if not changed_files:
         print("No relevant changes found.")
         return 0
 
-    sample_file = os.path.join(repo_root, changed_files[0].path)
-    enabled_checks = get_enabled_checks(args, sample_file)
-
-    if not enabled_checks:
+    if not has_enabled_checks(args):
         print("No checks enabled.")
         return 0
 
-    print_enabled_checks(enabled_checks)
     print_changed_files(changed_files)
 
     print(f"Running clang-tidy on {len(changed_files)} files ...")
 
     rule_diagnostics: dict[str, list[Diagnostic]] = {}
     preexisting_rule_diagnostics: dict[str, list[Diagnostic]] = {}
-    any_timed_out = False
+    timed_out_files: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {
             pool.submit(
@@ -384,23 +431,29 @@ def main() -> int:
         for future in concurrent.futures.as_completed(futures):
             changed_file = futures[future]
             output, succeeded = future.result()
-            any_timed_out = any_timed_out or not succeeded
+            if not succeeded:
+                timed_out_files.append(changed_file.path)
 
             for diagnostic in parse_diagnostics(output, repo_root):
+                classification = classify_diagnostic(diagnostic, changed_file)
+                if classification is None:
+                    continue
                 target = (
                     rule_diagnostics
-                    if in_line_ranges(diagnostic.line, changed_file.line_ranges)
+                    if classification == "in_diff"
                     else preexisting_rule_diagnostics
                 )
                 for check_name in diagnostic.checks:
                     target.setdefault(check_name, []).append(diagnostic)
 
     print_rule_diagnostics("Detected clang-tidy rules (in this diff):", rule_diagnostics)
-    print_rule_diagnostics(
-        "Pre-existing issues (outside this diff):", preexisting_rule_diagnostics
-    )
+    if args.verbose:
+        print_rule_diagnostics(
+            "Pre-existing issues (outside this diff):", preexisting_rule_diagnostics
+        )
+    print_timed_out_files(timed_out_files, args.timeout)
 
-    return 1 if rule_diagnostics or any_timed_out else 0
+    return 1 if rule_diagnostics or timed_out_files else 0
 
 
 if __name__ == "__main__":

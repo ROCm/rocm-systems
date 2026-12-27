@@ -63,8 +63,9 @@ namespace gfx9
 class gfx9_cntx_prim
 {
 public:
-    static const uint32_t     GFXIP_LEVEL          = 9;
-    static const uint32_t     NUMBER_OF_BLOCKS     = LastCounterBlockId + 1;
+    static const uint32_t     GFXIP_LEVEL                    = 9;
+    static const bool         SPM_DELAY_PROGRAMMING_REQUIRED = true;
+    static const uint32_t     NUMBER_OF_BLOCKS               = LastCounterBlockId + 1;
     static constexpr Register GRBM_GFX_INDEX_ADDR  = REG_32B_ADDR(GC, 0, regGRBM_GFX_INDEX);
     static constexpr Register GRBMA_GFX_INDEX_ADDR = REG_32B_NULL;
     static constexpr Register COMPUTE_PERFCOUNT_ENABLE_ADDR =
@@ -78,9 +79,11 @@ public:
     static const uint32_t MC_PERFCOUNTER_RSLT_CNTL__CLEAR_ALL_MASK_PRM  = 0x02000000L;
 
     static constexpr Register SPI_SQG_EVENT_CTL_ADDR{};
+    static constexpr Register SPI_CONFIG_CNTL_ADDR = REG_32B_ADDR(GC, 0, regSPI_CONFIG_CNTL);
     static constexpr Register SQ_PERFCOUNTER_CTRL_ADDR =
         REG_32B_ADDR(GC, 0, regSQ_PERFCOUNTER_CTRL);
     static constexpr Register SQ_PERFCOUNTER_CTRL2_ADDR{};
+    static constexpr Register SQG_PERFCOUNTER_CTRL2_ADDR{};
     static constexpr Register COMPUTE_THREAD_TRACE_ENABLE_ADDR{};
     static constexpr Register SQ_PERFCOUNTER_MASK_ADDR =
         REG_32B_ADDR(GC, 0, regSQ_PERFCOUNTER_MASK);
@@ -118,12 +121,7 @@ public:
     static constexpr Register SQ_THREAD_TRACE_WPTR_ADDR =
         REG_32B_ADDR(GC, 0, regSQ_THREAD_TRACE_WPTR);
     static constexpr Register SQ_THREAD_TRACE_STATUS2_ADDR{};
-    static constexpr Register SQ_THREAD_TRACE_STATUS_OFFSET = []() {
-        Register reg = REG_32B_ADDR(GC, 0, regSQ_THREAD_TRACE_STATUS);
-        reg.offset -= UCONFIG_SPACE_START;
-        return reg;
-    }();
-    static const uint32_t TT_BUFF_ALIGN_SHIFT = 12;
+    static const uint32_t     TT_BUFF_ALIGN_SHIFT = 12;
 
     static const uint32_t SDMA_COUNTER_BLOCK_NUM_INSTANCES = SdmaCounterBlockMaxInstances;
     static const uint32_t UMC_COUNTER_BLOCK_NUM_INSTANCES  = UmcCounterBlockMaxInstances;
@@ -139,6 +137,7 @@ public:
         REG_32B_ADDR(GC, 0, regRLC_SPM_PERFMON_RING_SIZE);
     static constexpr Register RLC_SPM_PERFMON_SEGMENT_SIZE__ADDR =
         REG_32B_ADDR(GC, 0, regRLC_SPM_PERFMON_SEGMENT_SIZE);
+    static constexpr Register RLC_SPM_SAMPLE_CNT__ADDR = REG_32B_NULL;
     static constexpr Register RLC_SPM_PERFMON_SEGMENT_SIZE_CORE1__ADDR =
         REG_32B_ADDR(GC, 0, regRLC_SPM_PERFMON_SEGMENT_SIZE_CORE1);
     static constexpr Register RLC_SPM_GLOBAL_MUXSEL_ADDR__ADDR =
@@ -299,6 +298,11 @@ public:
         return 0;
     }
 
+    static uint32_t decode_spm_instance_index(const GpuBlockInfo*, uint32_t block_index)
+    {
+        return block_index;
+    }
+
     // CP_PERFMON_CNTL value to reset counters
     static uint32_t cp_perfmon_cntl_reset_value()
     {
@@ -356,7 +360,7 @@ public:
             SET_REG_FIELD_BITS(SQ_PERFCOUNTER0_SELECT, PERF_SEL, counter_des.id);
         return sq_perfcounter0_select;
     }
-    static uint32_t sq_spm_select_value(const counter_des_t& counter_des)
+    static uint32_t sq_spm_select_value(const counter_des_t& counter_des, const uint32_t&)
     {
         uint32_t sq_perfcounter0_select =
             SET_REG_FIELD_BITS(SQ_PERFCOUNTER0_SELECT, SIMD_MASK, 0xF) |
@@ -593,7 +597,7 @@ public:
         return 0;
     }
 
-    static uint32_t rlc_spm_perfmon_cntl_value(const uint32_t& sampling_rate)
+    static uint32_t rlc_spm_perfmon_cntl_value(const uint32_t& sampling_rate, const uint32_t&)
     {
         const uint32_t ring_mode = 3;  // Stall and send Interrupt
         uint32_t       rlc_spm_perfmon_cntl =
@@ -602,7 +606,8 @@ public:
         return rlc_spm_perfmon_cntl;
     }
     static uint32_t rlc_spm_perfmon_segment_size_value(const uint32_t& global_count,
-                                                       const uint32_t& se_count)
+                                                       const uint32_t& se_count,
+                                                       const uint32_t&)
     {
         const uint32_t global_nlines = global_count;
         const uint32_t se_nlines     = se_count;
@@ -630,14 +635,11 @@ public:
         return rlc_spm_perfmon_segment_size_core1;
     }
 
-    // Enable Thread Trace for all VM Id's
-    // Enable all of the SIMD's of the compute unit
-    // Enable Compute Unit (CU) at index Zero to be used for fine-grained data
-    // Enable Shader Array (SH) at index Zero to be used for fine-grained data
-    //
-    // @note: Not enabling REG_STALL_EN, SPI_STALL_EN and SQ_STALL_EN bits. They
-    // are useful if we wish to program buffer throttling.
-    //
+    // Builds the SQ_THREAD_TRACE_MASK value.
+    //   simd:     bitmask of the SIMDs to trace. The gfx9 decoder header reports this same mask.
+    //   targetCu: the CU that gets detailed (fine-grained) tracing.
+    //   vmIdMask: which VMIDs to trace.
+    // The SQ, SPI and register stall bits are always set.
     static uint32_t sqtt_mask_value(uint32_t targetCu, uint32_t simd, uint32_t vmIdMask)
     {
         uint32_t sq_thread_trace_mask =
@@ -676,7 +678,7 @@ public:
     static const uint32_t SQTT_TOKEN_ISSUE       = 1 << 13;
     static const uint32_t SQTT_TOKEN_REG_CS_PRIV = 1 << 15;
 
-    static uint32_t sqtt_token_mask_on_value(bool)
+    static uint32_t sqtt_token_mask_on_value(bool, bool)
     {
         uint32_t sq_thread_trace_token_mask;
         uint32_t sq_thread_trace_token_mask_token_mask =
@@ -799,6 +801,16 @@ public:
 
     static uint32_t spi_sqg_event_ctl(bool enableSqgEvents) { return 0; }
 
+    static uint32_t spi_config_cntl_value(bool enableSqgEvents)
+    {
+        uint32_t spi_config_cntl =
+            SET_REG_FIELD_BITS(SPI_CONFIG_CNTL, GPR_WRITE_PRIORITY, 0x2c688) |
+            SET_REG_FIELD_BITS(SPI_CONFIG_CNTL, EXP_PRIORITY_ORDER, 3) |
+            SET_REG_FIELD_BITS(SPI_CONFIG_CNTL, ENABLE_SQG_TOP_EVENTS, enableSqgEvents) |
+            SET_REG_FIELD_BITS(SPI_CONFIG_CNTL, ENABLE_SQG_BOP_EVENTS, enableSqgEvents);
+        return spi_config_cntl;
+    }
+
     static uint32_t sqtt_zero_size_value() { return 0; }
 
     // Thread trace ctrl register value
@@ -809,7 +821,7 @@ public:
     }
 
     // SPM primitives
-    static uint16_t spm_timestamp_muxsel() { return 0xF0F0; }
+    static uint16_t spm_timestamp_muxsel(uint16_t) { return 0xF0F0; }
 
     enum ESQTT_STATUS_MASK
     {
@@ -832,6 +844,8 @@ public:
         const uint32_t NUM_PIPES = 8;
         return (1u << NUM_PIPES) - 1;
     }
+
+    static uint32_t sqtt_finish_done_mask() { return SQ_THREAD_TRACE_STATUS__FINISH_DONE_MASK; }
 };
 
 }  // namespace gfx9

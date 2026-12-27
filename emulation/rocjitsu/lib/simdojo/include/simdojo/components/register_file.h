@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -26,8 +27,40 @@ namespace simdojo {
 
 /// @brief Backing-store layout for a physical register file.
 enum class RegisterFileStorage {
-  CONTIGUOUS,    ///< Contiguous storage used by the small scalar register file.
+  CONTIGUOUS,    ///< Contiguous, eagerly initialized register storage.
   SOFTWARE_LAZY, ///< Portable chunk storage allocated on first mutable access.
+};
+
+/// Borrow the live chunk table of a lazy register file without its capacity parameter.
+/// The table address stays fixed from initialization through destruction. Register
+/// pointers returned from it have the same allocation lifetime as operator[].
+template <typename RegType> class MaterializedRegisters {
+public:
+  static constexpr uint32_t registers_per_chunk =
+      static_cast<uint32_t>(std::max<size_t>(1, 4096 / sizeof(RegType)));
+
+  // A wave32 span of 32-bit elements occupies exactly two 64-byte cache
+  // lines when the register storage starts on a cache-line boundary.
+  struct alignas(std::max<size_t>(64, alignof(RegType))) Chunk {
+    std::array<RegType, registers_per_chunk> registers{};
+  };
+
+  MaterializedRegisters() = default;
+  explicit MaterializedRegisters(std::unique_ptr<Chunk> *chunks) : chunks_(chunks) {}
+
+  /// Look up one allocated register without materializing an absent chunk.
+  RegType *find(uint32_t idx) {
+    auto *chunk = chunks_[idx / registers_per_chunk].get();
+    return chunk ? &chunk->registers[idx % registers_per_chunk] : nullptr;
+  }
+
+  const RegType *find(uint32_t idx) const {
+    auto *chunk = chunks_[idx / registers_per_chunk].get();
+    return chunk ? &chunk->registers[idx % registers_per_chunk] : nullptr;
+  }
+
+private:
+  std::unique_ptr<Chunk> *chunks_ = nullptr;
 };
 
 namespace detail {
@@ -37,33 +70,37 @@ public:
   void init(uint32_t count) { data_.assign(count, RegType{}); }
 
   void reset(uint32_t base, uint32_t count) {
-    std::fill(data_.begin() + base, data_.begin() + base + count, RegType{});
+    std::ranges::fill(data_.begin() + base, data_.begin() + base + count, RegType{});
   }
 
   RegType &operator[](uint32_t idx) { return data_[idx]; }
   const RegType &operator[](uint32_t idx) const { return data_[idx]; }
 
   template <typename Function> void for_each(uint32_t base, uint32_t count, Function &&function) {
-    for (uint32_t idx = base; idx < base + count; ++idx)
+    for (uint32_t idx = base; idx < base + count; ++idx) {
       function(data_[idx]);
+    }
   }
 
   template <typename Function>
   void for_each(uint32_t base, uint32_t count, Function &&function) const {
-    for (uint32_t idx = base; idx < base + count; ++idx)
+    for (uint32_t idx = base; idx < base + count; ++idx) {
       function(data_[idx]);
+    }
   }
 
   void copy_to(uint32_t base, std::span<std::byte> destination) const {
-    if (destination.empty())
+    if (destination.empty()) {
       return;
+    }
     std::memcpy(destination.data(), reinterpret_cast<const std::byte *>(data_.data() + base),
                 destination.size());
   }
 
   void copy_from(uint32_t base, std::span<const std::byte> source) {
-    if (source.empty())
+    if (source.empty()) {
       return;
+    }
     std::memcpy(reinterpret_cast<std::byte *>(data_.data() + base), source.data(), source.size());
   }
 
@@ -84,9 +121,11 @@ private:
 /// allocating. Mutable access materializes and zero-initializes the containing
 /// chunk. The storage retains CU-global register indices but deliberately does
 /// not expose a single contiguous pointer spanning multiple chunks.
+///
+/// @tparam MaxRegisters Maximum logical register count for fixed-capacity storage,
+/// or zero to size the chunk table at initialization.
 template <typename RegType, size_t MaxRegisters> class SoftwareLazyRegisterStorage {
 public:
-  static_assert(MaxRegisters > 0);
   static_assert(std::is_trivially_copyable_v<RegType>);
   static_assert(std::is_trivially_destructible_v<RegType>);
 
@@ -98,24 +137,31 @@ public:
 
   void init(uint32_t count) {
     assert(total_regs_ == 0 && "SoftwareLazyRegisterStorage already initialized");
-    assert(count <= MaxRegisters && "register count exceeds lazy storage capacity");
-    if (count > MaxRegisters)
-      std::abort();
+    if constexpr (MaxRegisters == 0) {
+      chunks_.resize((static_cast<size_t>(count) + REGS_PER_CHUNK - 1) / REGS_PER_CHUNK);
+    } else {
+      assert(count <= MaxRegisters && "register count exceeds lazy storage capacity");
+      if (count > MaxRegisters) {
+        std::abort();
+      }
+    }
     total_regs_ = count;
   }
 
   void reset(uint32_t base, uint32_t count) {
     assert(base <= total_regs_ && count <= total_regs_ - base && "range exceeds storage");
-    if (count == 0)
+    if (count == 0) {
       return;
+    }
 
     const size_t first_chunk = base / REGS_PER_CHUNK;
     const size_t last_chunk = (static_cast<size_t>(base) + count - 1) / REGS_PER_CHUNK;
     const size_t range_end = static_cast<size_t>(base) + count;
     for (size_t chunk_idx = first_chunk; chunk_idx <= last_chunk; ++chunk_idx) {
       auto &chunk = chunks_[chunk_idx];
-      if (!chunk)
+      if (!chunk) {
         continue;
+      }
 
       const size_t chunk_base = chunk_idx * REGS_PER_CHUNK;
       const size_t valid_chunk_end =
@@ -123,11 +169,18 @@ public:
       const size_t clear_begin = std::max(static_cast<size_t>(base), chunk_base);
       const size_t clear_end = std::min(range_end, valid_chunk_end);
       if (clear_begin == chunk_base && clear_end == valid_chunk_end) {
-        chunk.reset();
+        // Clear reusable chunks while still local to the worker retiring
+        // the wave. Excess chunks release their allocations immediately.
+        if (spare_count_ < spares_.size()) {
+          std::ranges::fill(chunk->registers, RegType{});
+          spares_[spare_count_++] = std::move(chunk);
+        } else {
+          chunk.reset();
+        }
       } else {
-        std::fill(chunk->registers.begin() + static_cast<ptrdiff_t>(clear_begin - chunk_base),
-                  chunk->registers.begin() + static_cast<ptrdiff_t>(clear_end - chunk_base),
-                  RegType{});
+        std::ranges::fill(
+            chunk->registers.begin() + static_cast<ptrdiff_t>(clear_begin - chunk_base),
+            chunk->registers.begin() + static_cast<ptrdiff_t>(clear_end - chunk_base), RegType{});
       }
     }
   }
@@ -136,28 +189,34 @@ public:
     return count % REGS_PER_CHUNK == 0;
   }
 
+  MaterializedRegisters<RegType> materialized_registers() {
+    return MaterializedRegisters<RegType>(chunks_.data());
+  }
+
   [[nodiscard]] static constexpr uint32_t registers_per_chunk() noexcept { return REGS_PER_CHUNK; }
 
   /// @brief Count chunks with materialized register storage.
-  /// @returns Number of currently materialized chunks.
+  /// @returns Number of currently materialized chunks, excluding retained spares.
   [[nodiscard]] size_t materialized_chunk_count() const noexcept {
-    return static_cast<size_t>(std::count_if(chunks_.begin(), chunks_.end(),
-                                             [](const auto &chunk) { return chunk != nullptr; }));
+    return static_cast<size_t>(
+        std::ranges::count_if(chunks_, [](const auto &chunk) { return chunk != nullptr; }));
   }
 
   RegType &operator[](uint32_t idx) {
     assert(idx < total_regs_);
     auto &chunk = chunks_[idx / REGS_PER_CHUNK];
-    if (!chunk)
-      chunk = std::make_unique<Chunk>();
+    if (!chunk) {
+      chunk = acquire_chunk();
+    }
     return chunk->registers[idx % REGS_PER_CHUNK];
   }
 
   const RegType &operator[](uint32_t idx) const {
     assert(idx < total_regs_);
     const auto &chunk = chunks_[idx / REGS_PER_CHUNK];
-    if (!chunk)
+    if (!chunk) {
       return zero_register_;
+    }
     return chunk->registers[idx % REGS_PER_CHUNK];
   }
 
@@ -169,11 +228,13 @@ public:
       const size_t chunk_end = local_idx + chunk_count;
 
       auto &chunk = chunks_[chunk_idx];
-      if (!chunk)
-        chunk = std::make_unique<Chunk>();
+      if (!chunk) {
+        chunk = acquire_chunk();
+      }
 
-      for (; local_idx < chunk_end; ++local_idx)
+      for (; local_idx < chunk_end; ++local_idx) {
         function(chunk->registers[local_idx]);
+      }
       count -= chunk_count;
       ++chunk_idx;
       local_idx = 0;
@@ -190,11 +251,13 @@ public:
 
       const auto &chunk = chunks_[chunk_idx];
       if (chunk) {
-        for (; local_idx < chunk_end; ++local_idx)
+        for (; local_idx < chunk_end; ++local_idx) {
           function(chunk->registers[local_idx]);
+        }
       } else {
-        for (; local_idx < chunk_end; ++local_idx)
+        for (; local_idx < chunk_end; ++local_idx) {
           function(zero_register_);
+        }
       }
       count -= chunk_count;
       ++chunk_idx;
@@ -221,8 +284,9 @@ public:
         base, source.size(),
         [&](size_t chunk_idx, size_t chunk_offset, size_t run_size, size_t source_offset) {
           auto &chunk = chunks_[chunk_idx];
-          if (!chunk)
-            chunk = std::make_unique<Chunk>();
+          if (!chunk) {
+            chunk = acquire_chunk();
+          }
           auto *destination = reinterpret_cast<std::byte *>(chunk->registers.data());
           std::memcpy(destination + chunk_offset, source.data() + source_offset, run_size);
         });
@@ -235,26 +299,34 @@ public:
         base, source.size(),
         [&](size_t chunk_idx, size_t chunk_offset, size_t run_size, size_t source_offset) {
           const auto run = source.subspan(source_offset, run_size);
-          if (std::all_of(run.begin(), run.end(),
-                          [](std::byte value) { return value == std::byte{}; }))
+          if (std::ranges::all_of(run, [](std::byte value) { return value == std::byte{}; })) {
             return;
+          }
           auto &chunk = chunks_[chunk_idx];
-          if (!chunk)
-            chunk = std::make_unique<Chunk>();
+          if (!chunk) {
+            chunk = acquire_chunk();
+          }
           auto *destination = reinterpret_cast<std::byte *>(chunk->registers.data());
           std::memcpy(destination + chunk_offset, run.data(), run.size());
         });
   }
 
 private:
-  static constexpr size_t TARGET_CHUNK_BYTES = 4096;
-  static constexpr uint32_t REGS_PER_CHUNK =
-      static_cast<uint32_t>(std::max<size_t>(1, TARGET_CHUNK_BYTES / sizeof(RegType)));
+  using Chunk = MaterializedRegisters<RegType>::Chunk;
+  static constexpr uint32_t REGS_PER_CHUNK = MaterializedRegisters<RegType>::registers_per_chunk;
   static constexpr size_t MAX_CHUNKS = (MaxRegisters + REGS_PER_CHUNK - 1) / REGS_PER_CHUNK;
 
-  struct Chunk {
-    std::array<RegType, REGS_PER_CHUNK> registers{};
-  };
+  std::unique_ptr<Chunk> acquire_chunk() {
+    if (spare_count_ == 0) {
+      return std::make_unique<Chunk>();
+    }
+    return std::move(spares_[--spare_count_]);
+  }
+
+  // Allow the command processor to initialize work-item IDs for 32 wave
+  // slots using one spare 4 KiB VGPR chunk per slot.
+  std::array<std::unique_ptr<Chunk>, (128 * 1024) / sizeof(Chunk)> spares_{};
+  size_t spare_count_ = 0;
 
   template <typename Function>
   static void visit_byte_runs(uint32_t base, size_t byte_count, Function &&function) {
@@ -271,8 +343,10 @@ private:
     }
   }
 
-  inline static const RegType zero_register_{};
-  std::array<std::unique_ptr<Chunk>, MAX_CHUNKS> chunks_{};
+  alignas(Chunk) inline static const RegType zero_register_{};
+  std::conditional_t<MaxRegisters == 0, std::vector<std::unique_ptr<Chunk>>,
+                     std::array<std::unique_ptr<Chunk>, MAX_CHUNKS>>
+      chunks_{};
   uint32_t total_regs_ = 0;
 };
 
@@ -302,7 +376,8 @@ using RegisterStorage = std::conditional_t<Storage == RegisterFileStorage::CONTI
 ///
 /// @tparam RegType Register element type (default: uint32_t).
 /// @tparam Storage Backing-store layout (default: contiguous storage).
-/// @tparam MaxRegisters Maximum logical register count for fixed-capacity storage.
+/// @tparam MaxRegisters Maximum logical register count for fixed-capacity storage,
+/// or zero to size the backing storage at initialization.
 template <typename RegType = uint32_t,
           RegisterFileStorage Storage = RegisterFileStorage::CONTIGUOUS, size_t MaxRegisters = 0>
 class RegisterFile : public Component {
@@ -319,51 +394,69 @@ public:
     data_.init(total_regs);
     uint32_t num_blocks = (regs_per_block > 0) ? (total_regs / regs_per_block) : 0;
     free_blocks_.assign(num_blocks, true);
+    free_block_count_ = num_blocks;
     needs_reset_.assign(num_blocks, false);
   }
 
   /// @brief Try to allocate a contiguous block of registers.
   /// @param count Number of registers needed (must be <= regs_per_block).
-  /// @returns Base register index, or -1 if no free block.
+  /// @param block Optional fixed block ordinal, for restoring a physical allocation.
+  /// @returns Base register index, or -1 if the requested allocation is unavailable.
   /// @post On success, every register in the returned allocation block is zero.
-  int32_t allocate(uint32_t count) {
-    if (count == 0 || regs_per_block_ == 0)
+  int32_t allocate(uint32_t count, std::optional<uint32_t> block = std::nullopt) {
+    if (count == 0 || regs_per_block_ == 0 || free_block_count_ == 0) {
       return -1;
+    }
     assert(count <= regs_per_block_ && "requested register count exceeds block size");
-    for (size_t i = 0; i < free_blocks_.size(); ++i) {
-      if (free_blocks_[i]) {
-        free_blocks_[i] = false;
-        uint32_t base = static_cast<uint32_t>(i * regs_per_block_);
-        if (needs_reset_[i]) {
-          data_.reset(base, regs_per_block_);
-          needs_reset_[i] = false;
-        }
-        return static_cast<int32_t>(base);
+    uint32_t i = block.value_or(first_candidate_);
+    if (!block) {
+      // Fixed placements and out-of-order retirements can leave occupied
+      // blocks above the known occupied prefix.
+      while (i < free_blocks_.size() && !free_blocks_[i]) {
+        ++i;
       }
     }
-    return -1;
+    if (i >= free_blocks_.size() || !free_blocks_[i]) {
+      return -1;
+    }
+    if (!block || i == first_candidate_) {
+      first_candidate_ = i + 1;
+    }
+    free_blocks_[i] = false;
+    --free_block_count_;
+    const auto base = static_cast<uint32_t>(i * regs_per_block_);
+    if (needs_reset_[i]) {
+      data_.reset(base, regs_per_block_);
+      needs_reset_[i] = false;
+    }
+    return static_cast<int32_t>(base);
   }
 
   /// @brief Free a previously allocated block.
   /// @param base Base register index returned by allocate().
   void free(uint32_t base) {
-    if (regs_per_block_ == 0)
+    if (regs_per_block_ == 0) {
       return;
-    if (base % regs_per_block_ != 0)
+    }
+    if (base % regs_per_block_ != 0) {
       return;
+    }
     uint32_t block = base / regs_per_block_;
-    if (block >= free_blocks_.size())
+    if (block >= free_blocks_.size()) {
       return;
+    }
     assert(!free_blocks_[block] && "double-free of register block");
     free_blocks_[block] = true;
+    ++free_block_count_;
+    first_candidate_ = std::min(first_candidate_, block);
     if constexpr (Storage == RegisterFileStorage::SOFTWARE_LAZY) {
-      // Immediately restore the retired block's zero state and release wholly
-      // covered chunks. Layouts whose blocks share chunks receive one final
-      // whole-file reset so their boundary chunks can also be released.
+      // Immediately restore the retired block's logical zero state. Wholly
+      // covered chunks become absent and may be retained for reuse.
+      // Layouts whose blocks share chunks receive one final whole-file reset
+      // so their boundary chunks can also be reclaimed.
       const bool independently_reclaimable = data_.can_reclaim_independently(regs_per_block_);
       const bool all_blocks_free =
-          !independently_reclaimable && std::all_of(free_blocks_.begin(), free_blocks_.end(),
-                                                    [](bool is_free) { return is_free; });
+          !independently_reclaimable && free_block_count_ == free_blocks_.size();
       if (all_blocks_free) {
         data_.reset(0, total_regs_);
       } else {
@@ -472,16 +565,17 @@ public:
 
   /// @brief Count the number of free allocation blocks.
   /// @returns Number of blocks available for allocation.
-  uint32_t free_block_count() const {
-    uint32_t count = 0;
-    for (bool b : free_blocks_)
-      if (b)
-        ++count;
-    return count;
+  uint32_t free_block_count() const { return free_block_count_; }
+
+  /// Borrow a lookup into the live chunk table after initialization.
+  [[nodiscard]] MaterializedRegisters<RegType> materialized_registers()
+    requires(Storage == RegisterFileStorage::SOFTWARE_LAZY)
+  {
+    return data_.materialized_registers();
   }
 
   /// @brief Count chunks with materialized backing storage.
-  /// @returns Number of currently materialized chunks.
+  /// @returns Number of currently materialized chunks, excluding retained spares.
   [[nodiscard]] size_t materialized_chunk_count() const
     requires requires(const detail::RegisterStorage<RegType, Storage, MaxRegisters> &storage) {
       storage.materialized_chunk_count();
@@ -493,19 +587,22 @@ public:
 private:
   void assert_allocated_range(uint32_t base, uint32_t count) const {
     assert(base <= total_regs_ && count <= total_regs_ - base && "range exceeds register file");
-    if (count == 0)
+    if (count == 0) {
       return;
+    }
     assert(regs_per_block_ != 0);
     const size_t first_block = base / regs_per_block_;
     const size_t last_block = (static_cast<size_t>(base) + count - 1) / regs_per_block_;
-    for (size_t block = first_block; block <= last_block; ++block)
+    for (size_t block = first_block; block <= last_block; ++block) {
       assert(block < free_blocks_.size() && !free_blocks_[block] &&
              "range includes a free register block");
+    }
   }
 
   bool is_allocated(uint32_t idx) const {
-    if (regs_per_block_ == 0)
+    if (regs_per_block_ == 0) {
       return false;
+    }
     const size_t block = idx / regs_per_block_;
     return block < free_blocks_.size() && !free_blocks_[block];
   }
@@ -514,6 +611,8 @@ private:
   uint32_t total_regs_ = 0;                                      ///< Total registers.
   uint32_t regs_per_block_ = 0;                                  ///< Registers per block.
   std::vector<bool> free_blocks_; ///< One bit per block (true = free).
+  uint32_t free_block_count_ = 0;
+  uint32_t first_candidate_ = 0;  ///< Every block below this index is allocated.
   std::vector<bool> needs_reset_; ///< Blocks dirtied by prior allocation.
 };
 

@@ -10,128 +10,163 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna1/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna1 {
 
-class DsAddU32Ds : public Ds {
+enum class InstructionExecutionId : size_t;
+
+class DsAddrData0DsmemDsmemInOperands : public Ds {
+protected:
+  DsAddrData0DsmemDsmemInOperands(std::in_place_index_t<0>, std::string_view mnemonic,
+                                  const MachineInst *inst, InstructionExecutionId id);
+  DsAddrData0DsmemDsmemInOperands(std::in_place_index_t<1>, std::string_view mnemonic,
+                                  const MachineInst *inst, InstructionExecutionId id);
+
+public:
+  Operand addr;
+  Operand data0;
+  Operand dsmem;
+  Operand dsmem_in;
+};
+
+class DsAddrDsmemDsmemOutDsmemInOperands : public Ds {
+protected:
+  DsAddrDsmemDsmemOutDsmemInOperands(std::in_place_index_t<0>, std::string_view mnemonic,
+                                     const MachineInst *inst, InstructionExecutionId id);
+  DsAddrDsmemDsmemOutDsmemInOperands(std::in_place_index_t<1>, std::string_view mnemonic,
+                                     const MachineInst *inst, InstructionExecutionId id);
+
+public:
+  Operand addr;
+  Operand dsmem;
+  Operand dsmem_out;
+  Operand dsmem_in;
+};
+
+class DsVdstAddrData0DsmemDsmemInOperands : public Ds {
+protected:
+  DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index_t<0>, std::string_view mnemonic,
+                                      const MachineInst *inst, InstructionExecutionId id);
+  DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index_t<1>, std::string_view mnemonic,
+                                      const MachineInst *inst, InstructionExecutionId id);
+
+public:
+  Operand vdst;
+  Operand addr;
+  Operand data0;
+  Operand dsmem;
+  Operand dsmem_in;
+};
+
+class DsAddU32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsAddU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsSubU32Ds : public Ds {
+class DsSubU32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsSubU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsRsubU32Ds : public Ds {
+class DsRsubU32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsRsubU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsIncU32Ds : public Ds {
+class DsIncU32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsIncU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsDecU32Ds : public Ds {
+class DsDecU32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsDecU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMinI32Ds : public Ds {
+class DsMinI32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMinI32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxI32Ds : public Ds {
+class DsMaxI32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMaxI32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMinU32Ds : public Ds {
+class DsMinU32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMinU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxU32Ds : public Ds {
+class DsMaxU32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMaxU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsAndB32Ds : public Ds {
+class DsAndB32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsAndB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsOrB32Ds : public Ds {
+class DsOrB32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsOrB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsXorB32Ds : public Ds {
+class DsXorB32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsXorB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsMskorB32Ds : public Ds {
@@ -149,6 +184,9 @@ class DsWriteB32Ds : public Ds {
 public:
   DsWriteB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand dsmem;
@@ -158,6 +196,13 @@ class DsWrite2B32Ds : public Ds {
 public:
   DsWrite2B32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
+  bool uses_data1() const { return inst_.offset0 != inst_.offset1; }
+  bool tracks_explicit_source(uint8_t index) const override {
+    return src_operand(index) != &data1 || uses_data1();
+  }
   Operand addr;
   Operand data0;
   Operand data1;
@@ -168,6 +213,13 @@ class DsWrite2st64B32Ds : public Ds {
 public:
   DsWrite2st64B32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
+  bool uses_data1() const { return inst_.offset0 != inst_.offset1; }
+  bool tracks_explicit_source(uint8_t index) const override {
+    return src_operand(index) != &data1 || uses_data1();
+  }
   Operand addr;
   Operand data0;
   Operand data1;
@@ -178,6 +230,9 @@ class DsCmpstB32Ds : public Ds {
 public:
   DsCmpstB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand data1;
@@ -189,6 +244,9 @@ class DsCmpstF32Ds : public Ds {
 public:
   DsCmpstF32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand data1;
@@ -196,24 +254,22 @@ public:
   Operand dsmem_in;
 };
 
-class DsMinF32Ds : public Ds {
+class DsMinF32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMinF32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxF32Ds : public Ds {
+class DsMaxF32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMaxF32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsNopDs : public Ds {
@@ -222,14 +278,13 @@ public:
   void execute_impl(amdgpu::Wavefront &wf);
 };
 
-class DsAddF32Ds : public Ds {
+class DsAddF32Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsAddF32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsWriteAddtidB32Ds : public Ds {
@@ -245,6 +300,9 @@ class DsWriteB8Ds : public Ds {
 public:
   DsWriteB8Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand dsmem;
@@ -254,141 +312,120 @@ class DsWriteB16Ds : public Ds {
 public:
   DsWriteB16Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand dsmem;
 };
 
-class DsAddRtnU32Ds : public Ds {
+class DsAddRtnU32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsAddRtnU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsSubRtnU32Ds : public Ds {
+class DsSubRtnU32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsSubRtnU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsRsubRtnU32Ds : public Ds {
+class DsRsubRtnU32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsRsubRtnU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsIncRtnU32Ds : public Ds {
+class DsIncRtnU32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsIncRtnU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsDecRtnU32Ds : public Ds {
+class DsDecRtnU32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsDecRtnU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMinRtnI32Ds : public Ds {
+class DsMinRtnI32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMinRtnI32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxRtnI32Ds : public Ds {
+class DsMaxRtnI32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMaxRtnI32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMinRtnU32Ds : public Ds {
+class DsMinRtnU32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMinRtnU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxRtnU32Ds : public Ds {
+class DsMaxRtnU32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMaxRtnU32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsAndRtnB32Ds : public Ds {
+class DsAndRtnB32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsAndRtnB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsOrRtnB32Ds : public Ds {
+class DsOrRtnB32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsOrRtnB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsXorRtnB32Ds : public Ds {
+class DsXorRtnB32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsXorRtnB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsMskorRtnB32Ds : public Ds {
@@ -403,21 +440,26 @@ public:
   Operand dsmem_in;
 };
 
-class DsWrxchgRtnB32Ds : public Ds {
+class DsWrxchgRtnB32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsWrxchgRtnB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsWrxchg2RtnB32Ds : public Ds {
 public:
   DsWrxchg2RtnB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
+  bool uses_data1() const { return inst_.offset0 != inst_.offset1; }
+  bool tracks_explicit_source(uint8_t index) const override {
+    return src_operand(index) != &data1 || uses_data1();
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -430,6 +472,13 @@ class DsWrxchg2st64RtnB32Ds : public Ds {
 public:
   DsWrxchg2st64RtnB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
+  bool uses_data1() const { return inst_.offset0 != inst_.offset1; }
+  bool tracks_explicit_source(uint8_t index) const override {
+    return src_operand(index) != &data1 || uses_data1();
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -442,6 +491,9 @@ class DsCmpstRtnB32Ds : public Ds {
 public:
   DsCmpstRtnB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -454,6 +506,9 @@ class DsCmpstRtnF32Ds : public Ds {
 public:
   DsCmpstRtnF32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -462,32 +517,31 @@ public:
   Operand dsmem_in;
 };
 
-class DsMinRtnF32Ds : public Ds {
+class DsMinRtnF32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMinRtnF32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxRtnF32Ds : public Ds {
+class DsMaxRtnF32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMaxRtnF32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsWrapRtnB32Ds : public Ds {
 public:
   DsWrapRtnB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -496,15 +550,13 @@ public:
   Operand dsmem_in;
 };
 
-class DsAddRtnF32Ds : public Ds {
+class DsAddRtnF32Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsAddRtnF32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsReadB32Ds : public Ds {
@@ -574,6 +626,11 @@ class DsSwizzleB32Ds : public Ds {
 public:
   DsSwizzleB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.ds_permutation = amdgpu::DsPermutation::Swizzle;
+    modifiers.ds_offset = inst_.offset0 | (inst_.offset1 << 8);
+    modifiers.src0 = &addr;
+  }
   Operand vdst;
   Operand addr;
 };
@@ -582,6 +639,12 @@ class DsPermuteB32Ds : public Ds {
 public:
   DsPermuteB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.ds_permutation = amdgpu::DsPermutation::Permute;
+    modifiers.ds_offset = inst_.offset0 | (inst_.offset1 << 8);
+    modifiers.src0 = &data0;
+    modifiers.src1 = &addr;
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -591,129 +654,123 @@ class DsBpermuteB32Ds : public Ds {
 public:
   DsBpermuteB32Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.ds_permutation = amdgpu::DsPermutation::Bpermute;
+    modifiers.ds_offset = inst_.offset0 | (inst_.offset1 << 8);
+    modifiers.src0 = &data0;
+    modifiers.src1 = &addr;
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
 };
 
-class DsAddU64Ds : public Ds {
+class DsAddU64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsAddU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsSubU64Ds : public Ds {
+class DsSubU64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsSubU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsRsubU64Ds : public Ds {
+class DsRsubU64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsRsubU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsIncU64Ds : public Ds {
+class DsIncU64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsIncU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsDecU64Ds : public Ds {
+class DsDecU64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsDecU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMinI64Ds : public Ds {
+class DsMinI64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMinI64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxI64Ds : public Ds {
+class DsMaxI64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMaxI64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMinU64Ds : public Ds {
+class DsMinU64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMinU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxU64Ds : public Ds {
+class DsMaxU64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMaxU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsAndB64Ds : public Ds {
+class DsAndB64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsAndB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsOrB64Ds : public Ds {
+class DsOrB64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsOrB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsXorB64Ds : public Ds {
+class DsXorB64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsXorB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsMskorB64Ds : public Ds {
@@ -731,6 +788,9 @@ class DsWriteB64Ds : public Ds {
 public:
   DsWriteB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand dsmem;
@@ -740,6 +800,13 @@ class DsWrite2B64Ds : public Ds {
 public:
   DsWrite2B64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
+  bool uses_data1() const { return inst_.offset0 != inst_.offset1; }
+  bool tracks_explicit_source(uint8_t index) const override {
+    return src_operand(index) != &data1 || uses_data1();
+  }
   Operand addr;
   Operand data0;
   Operand data1;
@@ -750,6 +817,13 @@ class DsWrite2st64B64Ds : public Ds {
 public:
   DsWrite2st64B64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
+  bool uses_data1() const { return inst_.offset0 != inst_.offset1; }
+  bool tracks_explicit_source(uint8_t index) const override {
+    return src_operand(index) != &data1 || uses_data1();
+  }
   Operand addr;
   Operand data0;
   Operand data1;
@@ -760,6 +834,9 @@ class DsCmpstB64Ds : public Ds {
 public:
   DsCmpstB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand data1;
@@ -771,6 +848,9 @@ class DsCmpstF64Ds : public Ds {
 public:
   DsCmpstF64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand data1;
@@ -778,30 +858,31 @@ public:
   Operand dsmem_in;
 };
 
-class DsMinF64Ds : public Ds {
+class DsMinF64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMinF64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxF64Ds : public Ds {
+class DsMaxF64Ds : public DsAddrData0DsmemDsmemInOperands {
 public:
   DsMaxF64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsWriteB8D16HiDs : public Ds {
 public:
   DsWriteB8D16HiDs(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand dsmem;
@@ -811,6 +892,9 @@ class DsWriteB16D16HiDs : public Ds {
 public:
   DsWriteB16D16HiDs(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand dsmem;
@@ -820,6 +904,9 @@ class DsReadU8D16Ds : public Ds {
 public:
   DsReadU8D16Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
@@ -830,6 +917,9 @@ class DsReadU8D16HiDs : public Ds {
 public:
   DsReadU8D16HiDs(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
@@ -840,6 +930,9 @@ class DsReadI8D16Ds : public Ds {
 public:
   DsReadI8D16Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
@@ -850,6 +943,9 @@ class DsReadI8D16HiDs : public Ds {
 public:
   DsReadI8D16HiDs(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
@@ -860,6 +956,9 @@ class DsReadU16D16Ds : public Ds {
 public:
   DsReadU16D16Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0x3;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
@@ -870,142 +969,121 @@ class DsReadU16D16HiDs : public Ds {
 public:
   DsReadU16D16HiDs(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.memory_result_bytes = modifiers.memory_result_last_bytes = 0xc;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   Operand vdst;
   Operand addr;
   Operand dsmem;
 };
 
-class DsAddRtnU64Ds : public Ds {
+class DsAddRtnU64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsAddRtnU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsSubRtnU64Ds : public Ds {
+class DsSubRtnU64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsSubRtnU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsRsubRtnU64Ds : public Ds {
+class DsRsubRtnU64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsRsubRtnU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsIncRtnU64Ds : public Ds {
+class DsIncRtnU64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsIncRtnU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsDecRtnU64Ds : public Ds {
+class DsDecRtnU64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsDecRtnU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMinRtnI64Ds : public Ds {
+class DsMinRtnI64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMinRtnI64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxRtnI64Ds : public Ds {
+class DsMaxRtnI64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMaxRtnI64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMinRtnU64Ds : public Ds {
+class DsMinRtnU64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMinRtnU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxRtnU64Ds : public Ds {
+class DsMaxRtnU64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMaxRtnU64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsAndRtnB64Ds : public Ds {
+class DsAndRtnB64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsAndRtnB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsOrRtnB64Ds : public Ds {
+class DsOrRtnB64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsOrRtnB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsXorRtnB64Ds : public Ds {
+class DsXorRtnB64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsXorRtnB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsMskorRtnB64Ds : public Ds {
@@ -1020,21 +1098,26 @@ public:
   Operand dsmem_in;
 };
 
-class DsWrxchgRtnB64Ds : public Ds {
+class DsWrxchgRtnB64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsWrxchgRtnB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsWrxchg2RtnB64Ds : public Ds {
 public:
   DsWrxchg2RtnB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
+  bool uses_data1() const { return inst_.offset0 != inst_.offset1; }
+  bool tracks_explicit_source(uint8_t index) const override {
+    return src_operand(index) != &data1 || uses_data1();
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -1047,6 +1130,13 @@ class DsWrxchg2st64RtnB64Ds : public Ds {
 public:
   DsWrxchg2st64RtnB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
+  bool uses_data1() const { return inst_.offset0 != inst_.offset1; }
+  bool tracks_explicit_source(uint8_t index) const override {
+    return src_operand(index) != &data1 || uses_data1();
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -1059,6 +1149,9 @@ class DsCmpstRtnB64Ds : public Ds {
 public:
   DsCmpstRtnB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -1071,6 +1164,9 @@ class DsCmpstRtnF64Ds : public Ds {
 public:
   DsCmpstRtnF64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand vdst;
   Operand addr;
   Operand data0;
@@ -1079,26 +1175,22 @@ public:
   Operand dsmem_in;
 };
 
-class DsMinRtnF64Ds : public Ds {
+class DsMinRtnF64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMinRtnF64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
-class DsMaxRtnF64Ds : public Ds {
+class DsMaxRtnF64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsMaxRtnF64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsReadB64Ds : public Ds {
@@ -1128,15 +1220,13 @@ public:
   Operand dsmem;
 };
 
-class DsCondxchg32RtnB64Ds : public Ds {
+class DsCondxchg32RtnB64Ds : public DsVdstAddrData0DsmemDsmemInOperands {
 public:
   DsCondxchg32RtnB64Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdst;
-  Operand addr;
-  Operand data0;
-  Operand dsmem;
-  Operand dsmem_in;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
 };
 
 class DsGwsSemaReleaseAllDs : public Ds {
@@ -1211,6 +1301,8 @@ public:
   void execute_impl(amdgpu::Wavefront &wf);
   Operand vdst;
   Operand addr;
+  Operand dsmem;
+  Operand dsmem_in;
   Operand m0;
 };
 
@@ -1218,6 +1310,9 @@ class DsWriteB96Ds : public Ds {
 public:
   DsWriteB96Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand dsmem;
@@ -1227,6 +1322,9 @@ class DsWriteB128Ds : public Ds {
 public:
   DsWriteB128Ds(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    amdgpu::ds_wordwise_register_modifiers(*this, modifiers);
+  }
   Operand addr;
   Operand data0;
   Operand dsmem;
@@ -1248,6 +1346,198 @@ public:
   Operand vdst;
   Operand addr;
   Operand dsmem;
+};
+
+class DsAddSrc2U32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsAddSrc2U32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsSubSrc2U32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsSubSrc2U32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsRsubSrc2U32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsRsubSrc2U32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsIncSrc2U32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsIncSrc2U32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsDecSrc2U32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsDecSrc2U32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMinSrc2I32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMinSrc2I32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMaxSrc2I32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMaxSrc2I32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMinSrc2U32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMinSrc2U32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMaxSrc2U32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMaxSrc2U32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsAndSrc2B32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsAndSrc2B32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsOrSrc2B32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsOrSrc2B32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsXorSrc2B32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsXorSrc2B32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsWriteSrc2B32Ds : public Ds {
+public:
+  DsWriteSrc2B32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+  Operand addr;
+  Operand dsmem;
+  Operand dsmem_out;
+};
+
+class DsMinSrc2F32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMinSrc2F32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMaxSrc2F32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMaxSrc2F32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsAddSrc2F32Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsAddSrc2F32Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsAddSrc2U64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsAddSrc2U64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsSubSrc2U64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsSubSrc2U64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsRsubSrc2U64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsRsubSrc2U64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsIncSrc2U64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsIncSrc2U64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsDecSrc2U64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsDecSrc2U64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMinSrc2I64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMinSrc2I64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMaxSrc2I64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMaxSrc2I64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMinSrc2U64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMinSrc2U64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMaxSrc2U64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMaxSrc2U64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsAndSrc2B64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsAndSrc2B64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsOrSrc2B64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsOrSrc2B64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsXorSrc2B64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsXorSrc2B64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsWriteSrc2B64Ds : public Ds {
+public:
+  DsWriteSrc2B64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+  Operand addr;
+  Operand dsmem;
+  Operand dsmem_out;
+};
+
+class DsMinSrc2F64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMinSrc2F64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+};
+
+class DsMaxSrc2F64Ds : public DsAddrDsmemDsmemOutDsmemInOperands {
+public:
+  DsMaxSrc2F64Ds(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
 };
 
 } // namespace cdna1

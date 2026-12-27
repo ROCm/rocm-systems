@@ -229,6 +229,8 @@ enum class InstructionExecutionId : size_t {
   SDcacheInvSmem,
   SMemtimeSmem,
   SMemrealtimeSmem,
+  SAtcProbeSmem,
+  SAtcProbeBufferSmem,
   VNopVop1,
   VMovB32Vop1,
   VReadfirstlaneB32Vop1,
@@ -1404,6 +1406,9 @@ enum class InstructionExecutionId : size_t {
   FlatAtomicFcmpswapX2Flat,
   FlatAtomicFminX2Flat,
   FlatAtomicFmaxX2Flat,
+  GlobalLoadDwordAddtidFlat,
+  GlobalStoreDwordAddtidFlat,
+  GlobalAtomicCsubFlat,
   Count,
 };
 

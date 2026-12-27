@@ -42,7 +42,7 @@ class RdciConfigSubSystem : public RdciSubSystem {
   } config_command_type_t;
 
  private:
-  void show_help() const;
+  void show_help() const override;
   void display_config_settings(rdc_config_setting_list_t& rdc_configs_list);
   rdc_status_t rdc_group_field_find(rdc_handle_t p_rdc_handle, const char* field_group_name,
                                     rdc_field_grp_t* out_field_group_id);

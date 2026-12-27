@@ -19,7 +19,7 @@ including:
 
 .. note::
 
-  * For AMD Ryzen™ / RDNA™ APUs (e.g. gfx115x/RDNA3.5), see :doc:`RDNA3 <../rdna/rdna-performance-model>`.
+  * For RDNA3.5 and RDNA4, see :doc:`RDNA3-RDNA4 <../rdna/rdna-performance-model>`.
 
   * For top-level metrics details on CDNA and RDNA architecture, see :doc:`../performance-model`.
 
@@ -34,7 +34,7 @@ The table provides key details and support available for the different CDNA arch
   :widths: 30 30 30 30 30
 
   +-----------------+-----------+---------------------------------+-------------------------------------+-------------------------+
-  |Architecture     |CDNA       |CDNA 2                           |CDNA 3                               |CDNA 4                   |
+  |Architecture     |CDNA       |CDNA2                            |CDNA3                                |CDNA4                    |
   +=================+===========+=================================+=====================================+=========================+
   |Chip packaging   |Single Die |Up to two graphics Compute Dies  |One logical processor with dozen     |Similar to CDNA3,        |
   |                 |           |(GCDs) into single package.      |chiplets, configurable with partition|Multi-Die chiplet, but   |
@@ -49,6 +49,12 @@ The table provides key details and support available for the different CDNA arch
   |Spatial partition|❌         |❌                               |Compute partition mode and           |Compute partition mode   |
   |mode             |           |                                 |Memory partition mode                |and Memory partition mode|
   +-----------------+-----------+---------------------------------+-------------------------------------+-------------------------+
+
+On CDNA3 and CDNA4 Instinct GPUs, compute and memory partition modes change how
+ROCm Compute Profiler normalizes kernel time, L2, and HBM peak metrics during
+analysis. See :doc:`compute-memory-partition` for how active modes affect
+reported metrics. For hardware configuration and mode selection, see the
+`MI300X GPU partitioning overview <https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/gpu-partitioning/mi300x/overview.html>`_.
 
 **Data type support**
 
@@ -175,7 +181,7 @@ to use ROCm Compute Profiler to optimize your code.
    where the exact product at hand is not relevant. For product details, see `AMD Instinct GPUs <https://www.amd.com/en/products/accelerators/instinct.html>`_.
 
    For a comparison of AMD Instinct GPU specifications, refer to
-   :doc:`Hardware specifications <rocm:reference/gpu-arch-specs>`.
+   :doc:`Hardware specifications <rocm:reference/gpu-specs>`.
 
 Hardware blocks
 ================

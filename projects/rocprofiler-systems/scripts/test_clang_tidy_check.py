@@ -35,7 +35,8 @@ def _args(**overrides) -> argparse.Namespace:
         "build_path": "/build",
         "jobs": 4,
         "timeout": None,
-        "base": None,
+        "base": "HEAD",
+        "verbose": False,
     }
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
@@ -79,6 +80,36 @@ def test_in_line_ranges(line, ranges, expected):
 
 
 # --------------------------------------------------------------------------- #
+# classify_diagnostic
+# --------------------------------------------------------------------------- #
+def _diagnostic(file: str, line: int) -> "ctc.Diagnostic":
+    return ctc.Diagnostic(
+        file=file, line=line, col=1, severity="warning", message="msg", checks=["c"]
+    )
+
+
+def test_classify_diagnostic_in_diff():
+    changed_file = ctc.ChangedFile("src/foo.cpp", [(10, 20)])
+    diagnostic = _diagnostic("src/foo.cpp", 15)
+    assert ctc.classify_diagnostic(diagnostic, changed_file) == "in_diff"
+
+
+def test_classify_diagnostic_preexisting_same_file_outside_diff():
+    changed_file = ctc.ChangedFile("src/foo.cpp", [(10, 20)])
+    diagnostic = _diagnostic("src/foo.cpp", 999)
+    assert ctc.classify_diagnostic(diagnostic, changed_file) == "preexisting"
+
+
+def test_classify_diagnostic_ignores_included_header():
+    # clang-tidy analyzes the whole translation unit; a diagnostic located in
+    # a header the changed file includes must not be attributed to it, even
+    # when the header's line number happens to fall inside the diff range.
+    changed_file = ctc.ChangedFile("src/foo.cpp", [(10, 20)])
+    diagnostic = _diagnostic("include/foo.hpp", 15)
+    assert ctc.classify_diagnostic(diagnostic, changed_file) is None
+
+
+# --------------------------------------------------------------------------- #
 # parse_diagnostics
 # --------------------------------------------------------------------------- #
 def test_parse_diagnostics_single():
@@ -115,8 +146,8 @@ def test_parse_diagnostics_ignores_fatal_error_line():
 def test_clang_tidy_command_without_checks(monkeypatch):
     run = _CaptureRun()
     monkeypatch.setattr(ctc.subprocess, "run", run)
-    ctc._clang_tidy(_args(checks=""), "-list-checks", "/f.cpp")
-    assert run.cmd == ["clang-tidy", "-p=/build", "-list-checks", "/f.cpp"]
+    ctc._clang_tidy(_args(checks=""), "-list-checks")
+    assert run.cmd == ["clang-tidy", "-p=/build", "-list-checks"]
     # check=False is behavioral: clang-tidy exits nonzero when it finds issues,
     # so check=True would raise on any file with diagnostics and break the tool.
     assert run.kwargs["check"] is False
@@ -167,9 +198,9 @@ def test_run_clang_tidy_timeout_returns_false(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# get_enabled_checks
+# has_enabled_checks
 # --------------------------------------------------------------------------- #
-def test_get_enabled_checks_parses_list(monkeypatch):
+def test_has_enabled_checks_true_when_list_populated(monkeypatch):
     out = (
         "Enabled checks:\n"
         "    misc-const-correctness\n"
@@ -180,18 +211,33 @@ def test_get_enabled_checks_parses_list(monkeypatch):
     monkeypatch.setattr(
         ctc, "_clang_tidy", lambda a, *e, timeout=None: _completed(list(e), 0, out, "")
     )
-    assert ctc.get_enabled_checks(_args(), "/f.cpp") == [
-        "misc-const-correctness",
-        "modernize-use-auto",
-    ]
+    assert ctc.has_enabled_checks(_args()) is True
 
 
-def test_get_enabled_checks_failure_warns_and_returns_empty(monkeypatch, capsys):
+def test_has_enabled_checks_failure_warns_and_returns_false(monkeypatch, capsys):
     monkeypatch.setattr(
         ctc, "_clang_tidy", lambda a, *e, timeout=None: _completed(list(e), 1, "", "boom")
     )
-    assert ctc.get_enabled_checks(_args(), "/f.cpp") == []
+    assert ctc.has_enabled_checks(_args()) is False
     assert "could not resolve check list" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# print_timed_out_files
+# --------------------------------------------------------------------------- #
+def test_print_timed_out_files_lists_each_file(capsys):
+    ctc.print_timed_out_files(["a.cpp", "b.cpp"], 600)
+    out = capsys.readouterr().out
+    # A timeout is otherwise a silent failure: it makes the run exit nonzero
+    # while the diff section still reports "No issues found."
+    assert "Timed out after 600s (2)" in out
+    assert "a.cpp" in out
+    assert "b.cpp" in out
+
+
+def test_print_timed_out_files_prints_nothing_when_empty(capsys):
+    ctc.print_timed_out_files([], 600)
+    assert capsys.readouterr().out == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -220,6 +266,69 @@ def test_git_failure_surfaces_stderr(monkeypatch):
         ctc._git(["rev-parse", "--show-toplevel"])
     # git's own stderr (the actionable safe.directory hint) must reach the user.
     assert "dubious ownership" in str(excinfo.value)
+
+
+# --------------------------------------------------------------------------- #
+# get_merge_base / resolve_base
+# --------------------------------------------------------------------------- #
+def test_get_merge_base_returns_merge_base_sha(monkeypatch):
+    calls = []
+
+    def fake_git(git_args, **_kwargs):
+        calls.append(git_args)
+        return "abc123\n"
+
+    monkeypatch.setattr(ctc, "_git", fake_git)
+    assert ctc.get_merge_base() == "abc123"
+    assert calls == [["merge-base", "HEAD", ctc.BASE_REF]]
+
+
+def test_get_merge_base_failure_exits_instead_of_falling_back(monkeypatch):
+    # An explicit `--base merge-base` must not silently degrade to HEAD: a failing
+    # `git merge-base` has to reach the user as git's own error.
+    commands = []
+
+    def boom(cmd, **_kwargs):
+        commands.append(cmd)
+        raise subprocess.CalledProcessError(
+            returncode=128,
+            cmd=cmd,
+            stderr="fatal: Not a valid object name origin/develop",
+        )
+
+    monkeypatch.setattr(ctc.subprocess, "run", boom)
+    with pytest.raises(SystemExit) as excinfo:
+        ctc.get_merge_base()
+    assert "Not a valid object name origin/develop" in str(excinfo.value)
+    assert commands == [["git", "merge-base", "HEAD", ctc.BASE_REF]]
+
+
+def test_resolve_base_merge_base_selector_resolves_to_merge_base(monkeypatch):
+    monkeypatch.setattr(ctc, "get_merge_base", lambda: "abc123")
+    assert ctc.resolve_base("merge-base") == "abc123"
+
+
+@pytest.mark.parametrize("base", ["HEAD", "origin/release", "deadbeef"])
+def test_resolve_base_other_values_pass_through(monkeypatch, base):
+    def fail():
+        raise AssertionError("git must not be called")
+
+    monkeypatch.setattr(ctc, "get_merge_base", fail)
+    assert ctc.resolve_base(base) == base
+
+
+# --------------------------------------------------------------------------- #
+# parse_args  (--base)
+# --------------------------------------------------------------------------- #
+def test_parse_args_base_defaults_to_head(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["prog", "--build-path", "/build"])
+    assert ctc.parse_args().base == "HEAD"
+
+
+@pytest.mark.parametrize("base", ["merge-base", "origin/release", "deadbeef"])
+def test_parse_args_explicit_base_is_kept_verbatim(monkeypatch, base):
+    monkeypatch.setattr(sys, "argv", ["prog", "--build-path", "/build", "--base", base])
+    assert ctc.parse_args().base == base
 
 
 # --------------------------------------------------------------------------- #
@@ -253,10 +362,22 @@ def test_get_diff_changed_files_parses_ranges_and_filters(monkeypatch):
     assert changed["src/foo.cpp"].line_ranges == [(11, 13)]
 
 
+def test_get_diff_changed_files_diffs_against_given_base(monkeypatch):
+    calls = []
+
+    def fake_git(git_args, cwd=None):
+        calls.append(git_args)
+        return ""
+
+    monkeypatch.setattr(ctc, "_git", fake_git)
+    ctc.get_diff_changed_files("/repo", "origin/release")
+    assert calls == [["diff", "--no-color", "-U0", "origin/release"]]
+
+
 def test_get_diff_changed_files_skips_missing_files(monkeypatch):
     monkeypatch.setattr(ctc, "_git", lambda git_args, cwd=None: _DIFF)
     monkeypatch.setattr(ctc.os.path, "isfile", lambda p: False)
-    assert ctc.get_diff_changed_files("/repo", None) == {}
+    assert ctc.get_diff_changed_files("/repo", "HEAD") == {}
 
 
 def test_get_diff_changed_files_single_line_hunk(monkeypatch):
@@ -271,7 +392,7 @@ def test_get_diff_changed_files_single_line_hunk(monkeypatch):
     )
     monkeypatch.setattr(ctc, "_git", lambda git_args, cwd=None: diff)
     monkeypatch.setattr(ctc.os.path, "isfile", lambda p: True)
-    changed = ctc.get_diff_changed_files("/repo", None)
+    changed = ctc.get_diff_changed_files("/repo", "HEAD")
     assert changed["x.cpp"].line_ranges == [(7, 7)]
 
 
@@ -305,11 +426,98 @@ def test_get_changed_files_untracked_overrides_diff_on_same_path(monkeypatch):
     monkeypatch.setattr(
         ctc, "get_untracked_changed_files", lambda repo: {"a.cpp": untracked_version}
     )
-    result = {cf.path: cf for cf in ctc.get_changed_files("/repo", None)}
+    result = {cf.path: cf for cf in ctc.get_changed_files("/repo", "HEAD")}
     assert set(result) == {"a.cpp", "b.cpp"}
     # untracked entry wins for the shared path (dict.update override semantic)
     assert result["a.cpp"] is untracked_version
     assert result["b.cpp"] is other
+
+
+# --------------------------------------------------------------------------- #
+# main  (--verbose)
+# --------------------------------------------------------------------------- #
+_MIXED_DIAGNOSTICS_OUTPUT = (
+    "/repo/src/foo.cpp:15:1: warning: in diff [check-a]\n"
+    "/repo/src/foo.cpp:99:1: warning: preexisting [check-b]\n"
+)
+_PREEXISTING_ONLY_OUTPUT = "/repo/src/foo.cpp:99:1: warning: preexisting [check-b]\n"
+
+
+def _run_main_with_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, *, verbose: bool, clang_tidy_output: str
+) -> int:
+    """Drive main() with one changed file and mocked clang-tidy output."""
+    changed_file = ctc.ChangedFile("src/foo.cpp", [(10, 20)])
+    monkeypatch.setattr(ctc, "get_repo_root", lambda: "/repo")
+    monkeypatch.setattr(ctc, "get_changed_files", lambda repo, base: [changed_file])
+    monkeypatch.setattr(ctc, "has_enabled_checks", lambda args: True)
+    monkeypatch.setattr(
+        ctc,
+        "run_clang_tidy",
+        lambda args, file_path, timeout: (clang_tidy_output, True),
+    )
+    monkeypatch.setattr(
+        ctc,
+        "parse_args",
+        lambda: _args(build_path="/build", verbose=verbose),
+    )
+    return ctc.main()
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_main_gates_preexisting_diagnostics_on_verbose(monkeypatch, capsys, verbose):
+    assert (
+        _run_main_with_diagnostics(
+            monkeypatch, verbose=verbose, clang_tidy_output=_MIXED_DIAGNOSTICS_OUTPUT
+        )
+        == 1
+    )
+    out = capsys.readouterr().out
+    assert "Detected clang-tidy rules (in this diff):" in out
+    assert "check-a" in out
+    assert ("Pre-existing issues (outside this diff):" in out) is verbose
+    assert ("check-b" in out) is verbose
+
+
+def test_main_prints_base(monkeypatch, capsys):
+    changed_file = ctc.ChangedFile("src/foo.cpp", [(10, 20)])
+    monkeypatch.setattr(ctc, "get_repo_root", lambda: "/repo")
+    monkeypatch.setattr(ctc, "get_changed_files", lambda repo, base: [changed_file])
+    monkeypatch.setattr(ctc, "has_enabled_checks", lambda args: True)
+    monkeypatch.setattr(ctc, "run_clang_tidy", lambda a, f, t: ("", True))
+    monkeypatch.setattr(ctc, "parse_args", lambda: _args(base="abc123"))
+    assert ctc.main() == 0
+    assert "Checking changes since base commit: abc123" in capsys.readouterr().out
+
+
+def test_main_merge_base_selector_passes_resolved_sha(monkeypatch, capsys):
+    changed_file = ctc.ChangedFile("src/foo.cpp", [(10, 20)])
+    seen = []
+    monkeypatch.setattr(ctc, "get_repo_root", lambda: "/repo")
+    monkeypatch.setattr(ctc, "get_merge_base", lambda: "merge123")
+    monkeypatch.setattr(
+        ctc, "get_changed_files", lambda repo, base: seen.append(base) or [changed_file]
+    )
+    monkeypatch.setattr(ctc, "has_enabled_checks", lambda args: True)
+    monkeypatch.setattr(ctc, "run_clang_tidy", lambda a, f, t: ("", True))
+    monkeypatch.setattr(ctc, "parse_args", lambda: _args(base="merge-base"))
+    assert ctc.main() == 0
+    assert seen == ["merge123"]
+    assert "base commit: merge123" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_main_preexisting_only_does_not_fail_run(monkeypatch, capsys, verbose):
+    # A pre-existing-only diagnostic must never flip the exit code: --verbose
+    # only changes what's printed, not what makes the run pass or fail.
+    assert (
+        _run_main_with_diagnostics(
+            monkeypatch, verbose=verbose, clang_tidy_output=_PREEXISTING_ONLY_OUTPUT
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert ("check-b" in out) is verbose
 
 
 if __name__ == "__main__":

@@ -34,10 +34,11 @@ sudo python3 projects/amdsmi/tests/amdsmi_build/run_amdsmi_build.py \
 
 | Flag | What it does |
 |---|---|
-| *(no flags)* | Autodetect distro, build, package, install, verify |
+| *(no flags)* | Autodetect distro, build, package, install, verify (the verification mode follows the host, see `--verify-mode`) |
 | `--no-autodetect` | Disable `/etc/os-release` parsing |
 | `--skip-build` | Reuse existing `build/` directory |
 | `--skip-install` | Build + package only |
+| `--verify-mode auto\|full\|no-gpu` | How to verify the install. The checks that need no driver always run (library dependencies, `amd-smi --help`, the module import; `--help` exiting 206 without the driver is accepted). `full` adds `amd-smi version` and `amdsmi_init()`, `no-gpu` stops before them, `auto` (default) picks `full` when an AMD GPU is on the PCI bus and not bound to another driver. Exit code 206 does not tell a missing driver from a library init failure. The mode that ran is written to `install_result.txt`. CI passes `full` |
 | `--build-type Release\|Debug` | CMake build type |
 | `--jobs N` | Parallel build jobs |
 | `--retries N` | Retry transient steps |
@@ -47,14 +48,13 @@ sudo python3 projects/amdsmi/tests/amdsmi_build/run_amdsmi_build.py \
 | `--package-manager apt\|dnf\|zypper` | Force package manager |
 | `--package-format deb\|rpm` | Force package format |
 | `--qa-rpaths` | RHEL 10 / AlmaLinux 8 RPM builds |
-| `--debian10-sources` | Rewrite apt sources for archived Debian 10 |
 | `--skip-setuptools-upgrade` | Skip pip/setuptools/wheel upgrade |
 | `--install-more-itertools` | Install `more_itertools` (AzureLinux 3) |
 | `summarize <results-dir>` | (subcommand) Render the CI step summary |
 
 ## Supported distros
 
-Ubuntu 20 / 22 / 24 · Debian 10 · RHEL 8 / 9 / 10 · AlmaLinux 8 ·
+Ubuntu 20 / 22 / 24 · Debian 12 / 13 · RHEL 8 / 9 / 10 · AlmaLinux 8 ·
 AzureLinux 3 · SLES 15.x
 
 Run with `--help` for the full flag list.

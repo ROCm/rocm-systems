@@ -5,6 +5,9 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <mutex>
 #include <poll.h>
@@ -13,7 +16,13 @@
 #include "alloc.h"
 #include "checks.h"
 #include "comm.h"
+#include "diagnostics_log.h"
+#include "diagnostics.h"
+#include "diagnostics_checks.h"
+#include "diagnostics_checks_common.h"
 #include "nccl.h"
+#include "param/param.h"
+#include "profiler.h"
 #include "utils.h"
 #include "ras_internal.h"
 #include "os.h"
@@ -22,7 +31,8 @@
 // Type of a notification from a local NCCL thread.
 typedef enum {
   RAS_ADD_RANKS = 0,
-  RAS_TERMINATE = 1
+  RAS_TERMINATE = 1,
+  RAS_RUN_DIAG = 2
 } rasNotificationType;
 
 // Used for communication from local NCCL threads to the RAS thread.
@@ -33,6 +43,9 @@ struct rasNotification {
       struct rasRankInit* ranks;
       int nranks;
     } addRanks;
+    struct {
+      struct rasDiagnosticsContext ctx;
+    } runDiag;
   };
 };
 static_assert(sizeof(struct rasNotification) <= PIPE_BUF, "The rasNotification structure is too large");
@@ -65,6 +78,10 @@ struct ncclComm** ncclComms = nullptr;
 int nNcclComms = 0;
 bool ncclCommsSorted = false; // Whether the array is currently sorted. We sort by the comms' commHash and rank.
 
+// A communicator's wait deadline and completion flag are shared with the RAS thread.
+static std::mutex rasDiagInitMutex;
+static std::condition_variable rasDiagInitCond;
+
 static ncclResult_t rasLocalNotify(const struct rasNotification* msg);
 static ncclResult_t rasLocalHandle(bool* terminate);
 static void rasThreadCleanup();
@@ -77,7 +94,9 @@ static void* rasThreadMain(void*);
 
 static void rasTerminate();
 
-NCCL_PARAM(RasTimeoutFactor, "RAS_TIMEOUT_FACTOR", 1);
+// enable to run passive RAS diagnostics
+NCCL_PARAM(RasDiagnostics, "RUN_RAS_DIAGNOSTICS", 0);
+NCCL_PARAM(RasEnable, "RAS_ENABLE", 1);
 
 //////////////////////////////////////////////////
 // Functions invoked from regular NCCL threads. //
@@ -100,11 +119,15 @@ ncclResult_t ncclRasCommInit(struct ncclComm* comm, struct rasRankInit* myRank) 
                                    /*abortFlag*/ nullptr, /*asyncFlag*/ 1),
                     ret, fail);
       NCCLCHECKGOTO(ncclSocketListen(&rasNetListeningSocket), ret, fail);
-      INFO(NCCL_RAS, "RAS network listening socket at %s", ncclSocketToString(&rasNetListeningSocket.addr, rasLine));
+      INFO(NCCL_RAS, "RAS network listening socket at %s",
+           ncclSocketToString(&rasNetListeningSocket.addr, rasLine, sizeof(rasLine)));
 
       (void)rasClientInitSocket();
 
       NCCLCHECKGOTO(ncclOsSocketPairCreate(rasNotificationPipe), ret, fail);
+
+      rasDiagnosticsInit();
+      if (ncclParamRasDiagnostics()) rasDiagnosticsGpuInit();
 
       rasThread = std::thread(rasThreadMain, nullptr);
       ncclSetThreadName(rasThread, "NCCL RAS");
@@ -181,6 +204,92 @@ ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
   return ncclSuccess;
 }
 
+// [RCCL] The request may already have reached this process while bootstrap was broadcasting its status.
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm) {
+  std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+  if (!comm->rasInitDiagFinished) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto deadline = now + std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT);
+    comm->rasInitDiagDeliveryDeadline =
+      std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_DELIVERY_GRACE_MS)).time_since_epoch().count();
+    comm->rasInitDiagDeadline = deadline.time_since_epoch().count();
+  }
+}
+
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
+  using Clock = std::chrono::steady_clock;
+  std::unique_lock<std::mutex> lock(rasDiagInitMutex);
+  if (!comm->rasInitDiagDeadline) return;
+  while (!comm->rasInitDiagFinished) {
+    const auto deadline = Clock::time_point(
+      Clock::duration(comm->rasInitDiagReceived ? comm->rasInitDiagDeadline : comm->rasInitDiagDeliveryDeadline));
+    if (comm->abortFlag && COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) return;
+    auto now = Clock::now();
+    if (now >= deadline) {
+      INFO(NCCL_RAS, "RAS init-time diagnostics timed out %s for comm 0x%lx",
+           comm->rasInitDiagReceived ? "waiting for the diagnostics response or report" : "waiting for delivery",
+           (unsigned long)comm->commHash);
+      return;
+    }
+    rasDiagInitCond.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_ABORT_POLL_MS)));
+  }
+}
+
+static void rasDiagInitUpdate(const struct rasCommId& filter, uint32_t generation, bool finished) {
+  struct rasDiagnosticsContext ctx = {};
+  ctx.hasCommFilter = true;
+  ctx.commFilter = filter;
+  ctx.generation = generation;
+  {
+    std::lock_guard<std::mutex> commsLock(ncclCommsMutex);
+    std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+    for (int i = 0; i < nNcclComms; ++i) {
+      auto* comm = ncclComms[i];
+      if (!comm || !COMPILER_ATOMIC_LOAD(&comm->peerInfoValid, std::memory_order_acquire)) continue;
+      if (rasDiagnosticsCommMatchesContext(&ctx, comm)) {
+        comm->rasInitDiagReceived = true;
+        if (finished) comm->rasInitDiagFinished = true;
+      }
+    }
+  }
+  rasDiagInitCond.notify_all();
+}
+
+void rasDiagInitReceived(const struct rasCommId& filter, uint32_t generation) {
+  rasDiagInitUpdate(filter, generation, false);
+}
+
+void rasDiagInitFinished(const struct rasCommId& filter, uint32_t generation) {
+  rasDiagInitUpdate(filter, generation, true);
+}
+
+// Requests the RAS thread to run RAS diagnostics for this communicator.
+ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) {
+  struct rasNotification msg;
+  ncclResult_t ret = ncclSuccess;
+
+  if (ncclParamRasEnable() != 1) {
+    DIAG_PRINT("NCCL DIAG INFO RAS diagnostics skipped: NCCL_RAS_ENABLE=0");
+    return ncclSuccess;
+  }
+
+  memset(&msg, '\0', sizeof(msg));
+  msg.type = RAS_RUN_DIAG;
+  ret = rasDiagnosticsContextInit(&msg.runDiag.ctx, comm);
+  if (ret == ncclSuccess) {
+    if (comm != nullptr && comm->rank == 0) DIAG_PRINT("NCCL DIAG === RAS Diagnostics ===");
+    ret = rasLocalNotify(&msg);
+  }
+  if (ret != ncclSuccess) {
+    if (comm != nullptr) {
+      INFO(NCCL_RAS, "RAS diagnostics trigger returned %d for comm 0x%lx", ret, comm->commHash);
+    } else {
+      INFO(NCCL_RAS, "RAS diagnostics trigger returned %d", ret);
+    }
+  }
+  return ret;
+}
+
 // Internal function running on regular NCCL threads -- asynchronously notifies the RAS thread.
 static ncclResult_t rasLocalNotify(const struct rasNotification* msg) {
   if (!rasInitialized) return ncclSuccess;
@@ -219,6 +328,9 @@ static ncclResult_t rasLocalHandle(bool* terminate) {
   if (msg.type == RAS_ADD_RANKS) {
     (void)rasLocalHandleAddRanks(msg.addRanks.ranks, msg.addRanks.nranks);
     // Not great if the above fails, but it shouldn't be critical; better to keep going.
+  } else if (msg.type == RAS_RUN_DIAG) {
+    ncclResult_t ret = rasLocalHandleRunDiag(&msg.runDiag.ctx);
+    if (ret != ncclSuccess) INFO(NCCL_RAS, "RAS diagnostics returned %d", ret);
   } else if (msg.type == RAS_TERMINATE) {
     INFO(NCCL_RAS, "RAS handling local termination request");
     *terminate = true;
@@ -280,7 +392,7 @@ ncclResult_t rasMsgAlloc(struct rasMsg** msg, size_t msgLen) {
 // for received ones.
 void rasMsgFree(struct rasMsg* msg) {
   if (msg) {
-    struct rasMsgMeta* meta = (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+    struct rasMsgMeta* meta = rasMsgMetadata(msg);
     free(meta);
   }
 }
@@ -288,7 +400,7 @@ void rasMsgFree(struct rasMsg* msg) {
 // Enqueues a message for sending down a RAS connection.
 void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t msgLen, bool front) {
   // Get to the metadata of this message.
-  struct rasMsgMeta* meta = (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+  struct rasMsgMeta* meta = rasMsgMetadata(msg);
   bool ready = false;
 
   meta->enqueueTime = clockNano();
@@ -310,16 +422,30 @@ void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t ms
     INFO(NCCL_RAS,
          "RAS enqueued message type %d on a non-ready connection with %s "
          "(experiencingDelays %d, startRetryTime %.2fs, socket status %d)",
-         msg->type, ncclSocketToString(&conn->addr, rasLine), conn->experiencingDelays,
-         (conn->startRetryTime ? (clockNano() - conn->startRetryTime) / 1e9 : 0.0),
+         msg->type, ncclSocketToString(&conn->addr, rasLine, sizeof(rasLine)), conn->experiencingDelays,
+         (conn->startRetryTime ? (double)(clockNano() - conn->startRetryTime) / CLOCK_UNITS_PER_SEC : 0.0),
          (conn->sock ? conn->sock->status : -1));
   }
 }
 
+// [RCCL] Sends whatever part of the queued messages the socket accepts now, without waiting for the next poll.
+// Errors and closed connections are left to the event loop, which still has POLLOUT armed and handles them as usual.
+void rasConnFlushMsgs(struct rasConnection* conn) {
+  bool closed = false;
+  bool allSent = false;
+  if (conn->sock == nullptr || conn->sock->status != RAS_SOCK_READY) return;
+  auto* head = ncclIntruQueueHead(&conn->sendQ);
+  const auto offset = head ? head->offset : 0;
+  if (rasConnSendMsg(conn, &closed, &allSent) != ncclSuccess || closed) return;
+  if (head && (ncclIntruQueueHead(&conn->sendQ) != head || head->offset != offset))
+    conn->sock->lastSendTime = clockNano();
+  if (allSent) rasPfds[conn->sock->pfd].events &= ~POLLOUT;
+}
+
 // Attempts to send the queued RAS messages to another RAS thread.
-ncclResult_t rasConnSendMsg(struct rasConnection* conn, int* closed, bool* allSent) {
+ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allSent) {
   struct rasMsgMeta* meta;
-  *closed = 0;
+  *closed = false;
   while ((meta = ncclIntruQueueHead(&conn->sendQ)) != nullptr) {
     if (conn->sock->status == RAS_SOCK_HANDSHAKE && meta->msg.type != RAS_MSG_CONNINIT) {
       // We don't send anything beyond the handshake at this point.
@@ -339,6 +465,7 @@ ncclResult_t rasConnSendMsg(struct rasConnection* conn, int* closed, bool* allSe
     if (*closed) return ncclSuccess;
     if (meta->offset < meta->length + sizeof(meta->length)) break;
     ncclIntruQueueDequeue(&conn->sendQ);
+    if (meta->initDiag.hasCommFilter) rasDiagInitFinished(meta->initDiag.commFilter, meta->initDiag.generation);
     free(meta);
   }
 
@@ -347,20 +474,79 @@ ncclResult_t rasConnSendMsg(struct rasConnection* conn, int* closed, bool* allSe
   return ncclSuccess;
 }
 
+// Extends wantLength by a variable-length tail of count elements, rejecting a negative count supplied by the peer
+// as well as any arithmetic overflow.
+static ncclResult_t rasMsgAddTailLength(size_t* wantLength, int count, size_t eleSize) {
+  if (count < 0) return ncclRemoteError;
+  if ((size_t)count > (SIZE_MAX - *wantLength) / eleSize) return ncclRemoteError;
+  *wantLength += (size_t)count * eleSize;
+  return ncclSuccess;
+}
+
+static ncclResult_t rasMsgCheckBodyLength(const struct rasMsg* msg, int recvLength) {
+  rasCollectiveType collType = RAS_MSG_NONE;
+  if (msg->type == RAS_MSG_COLLREQ) {
+    // The collective type determines the length, so it must itself be within what we received before we may read it.
+    if ((size_t)recvLength < offsetof(struct rasMsg, collReq) + offsetof(struct rasCollRequest, type) +
+                             sizeof(collType))
+      return ncclRemoteError;
+    collType = msg->collReq.type;
+  }
+  // A zero length means an unrecognized type; rasMsgHandle rejects those, so leave that diagnosis to it.
+  size_t wantLength = rasMsgLength(msg->type, collType);
+  if (wantLength == 0) return ncclSuccess;
+  if ((size_t)recvLength < wantLength) return ncclRemoteError;
+
+  // The fixed part is all there, so the element counts it holds can be read.  They are peer-supplied, so the
+  // variable-length tails they describe must fit in what we received before the handlers may index into them.
+  if (msg->type == RAS_MSG_PEERSUPDATE) {
+    NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->peersUpdate.nPeers, sizeof(msg->peersUpdate.peers[0])));
+    NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->peersUpdate.nDeadPeers, sizeof(union ncclSocketAddress)));
+  } else if (msg->type == RAS_MSG_COLLREQ && collType == RAS_COLL_COMMS) {
+    NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->collReq.comms.nSkipMissingRanksComms,
+                                  sizeof(msg->collReq.comms.skipMissingRanksComms[0])));
+  } else if (msg->type == RAS_MSG_COLLRESP) {
+    NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->collResp.nPeers, sizeof(msg->collResp.peers[0])));
+    if (msg->collResp.nData < 0) return ncclRemoteError;
+    if (msg->collResp.nData > 0) {
+      // The sender aligns the data that follows the peers array (see rasConnSendCollResp).
+      ALIGN_SIZE(wantLength, alignof(int64_t));
+      NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->collResp.nData, 1));
+    }
+  }
+  if ((size_t)recvLength < wantLength) return ncclRemoteError;
+  return ncclSuccess;
+}
+
 // Attempts to receive a message through a RAS socket.
-ncclResult_t rasMsgRecv(struct rasSocket* sock, struct rasMsg** msg, int* closed) {
-  *closed = 0;
+ncclResult_t rasMsgRecv(struct rasSocket* sock, struct rasMsg** msg, bool* closed) {
+  *closed = false;
   if (sock->recvOffset < sizeof(sock->recvLength)) {
     // Receive the length of the message.
     NCCLCHECK(ncclSocketProgress(NCCL_SOCKET_RECV, &sock->sock, &sock->recvLength, sizeof(sock->recvLength),
                                  &sock->recvOffset, closed));
     if (*closed || sock->recvOffset < sizeof(sock->recvLength)) return ncclSuccess;
+    if (sock->recvLength < RAS_MSG_MINLEN || sock->recvLength > RAS_MSG_MAXLEN) {
+      INFO(NCCL_RAS, "RAS received an out-of-range message length (%d) from %s", sock->recvLength,
+           ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)));
+      sock->recvOffset = sock->recvLength = 0;
+      return ncclRemoteError;
+    }
     NCCLCHECK(ncclCallocQuiet((char**)&sock->recvMsg, sock->recvLength));
   }
   // Receive the body of the message.
   NCCLCHECK(ncclSocketProgress(NCCL_SOCKET_RECV, &sock->sock, ((char*)sock->recvMsg) - sizeof(sock->recvLength),
                                sock->recvLength + sizeof(sock->recvLength), &sock->recvOffset, closed));
   if (*closed || sock->recvOffset < sock->recvLength + sizeof(sock->recvLength)) return ncclSuccess;
+
+  if (rasMsgCheckBodyLength(sock->recvMsg, sock->recvLength) != ncclSuccess) {
+    INFO(NCCL_RAS, "RAS received a message of type %d that is too short (%d) from %s", sock->recvMsg->type,
+         sock->recvLength, ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)));
+    free(sock->recvMsg);
+    sock->recvMsg = nullptr;
+    sock->recvOffset = sock->recvLength = 0;
+    return ncclRemoteError;
+  }
 
   *msg = sock->recvMsg;
   sock->recvMsg = nullptr;
@@ -388,7 +574,8 @@ ncclResult_t rasMsgHandle(struct rasMsg* msg, struct rasSocket* sock) {
   } else if (msg->type == RAS_MSG_COLLRESP) {
     NCCLCHECK(rasMsgHandleCollResp(msg, sock));
   } else {
-    WARN("RAS received unknown message type (%d) from %s", msg->type, ncclSocketToString(&sock->sock.addr, rasLine));
+    WARN("RAS received unknown message type (%d) from %s", msg->type,
+         ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)));
     return ncclInternalError;
   }
 
@@ -406,14 +593,15 @@ static ncclResult_t rasMsgHandleConnInit(const struct rasMsg* msg, struct rasSoc
   char versionLocal[16], versionRemote[16];
 
   INFO(NCCL_RAS, "RAS handling connInit from %s (version %s, listeningAddr %s, peersHash 0x%lx, deadPeersHash 0x%lx)",
-       ncclSocketToString(&sock->sock.addr, rasLine),
+       ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)),
        ncclVersionToString(msg->connInit.ncclVersion, versionRemote, sizeof(versionRemote)),
-       ncclSocketToString(&msg->connInit.listeningAddr, line), msg->connInit.peersHash, msg->connInit.deadPeersHash);
+       ncclSocketToString(&msg->connInit.listeningAddr, line, sizeof(line)), msg->connInit.peersHash,
+       msg->connInit.deadPeersHash);
 
   if (msg->connInit.ncclVersion != NCCL_VERSION_CODE) {
     // Close any such sockets immediately!  This is basically unrecoverable...
     WARN("NCCL version mismatch with remote peer %s (local: %s, remote %s)",
-         ncclSocketToString(&sock->sock.addr, rasLine),
+         ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)),
          ncclVersionToString(NCCL_VERSION_CODE, versionLocal, sizeof(versionLocal)),
          ncclVersionToString(msg->connInit.ncclVersion, versionRemote, sizeof(versionRemote)));
     rasNetSendNack(sock);
@@ -425,7 +613,7 @@ static ncclResult_t rasMsgHandleConnInit(const struct rasMsg* msg, struct rasSoc
   if (rasPeerIsDead(&msg->connInit.listeningAddr)) {
     // A peer long declared dead is suddenly alive again?!
     INFO(NCCL_RAS, "RAS connection from peer %s that is considered dead!",
-         ncclSocketToString(&msg->connInit.listeningAddr, rasLine));
+         ncclSocketToString(&msg->connInit.listeningAddr, rasLine, sizeof(rasLine)));
     rasNetSendNack(sock);
     rasSocketTerminate(sock, /*finalize*/ true);
     goto exit;
@@ -437,11 +625,11 @@ static ncclResult_t rasMsgHandleConnInit(const struct rasMsg* msg, struct rasSoc
     INFO(NCCL_RAS,
          "RAS found a matching existing connection (sendQ %sempty, experiencingDelays %d, startRetryTime %.2fs)",
          (ncclIntruQueueEmpty(&conn->sendQ) ? "" : "not "), conn->experiencingDelays,
-         (conn->startRetryTime ? (clockNano() - conn->startRetryTime) / 1e9 : 0.0));
+         (conn->startRetryTime ? (double)(clockNano() - conn->startRetryTime) / CLOCK_UNITS_PER_SEC : 0.0));
 
     if (conn->sock) {
       INFO(NCCL_RAS, "RAS found an alternative existing socket (status %d, createTime %.2fs)", conn->sock->status,
-           (clockNano() - conn->sock->createTime) / 1e9);
+           (double)(clockNano() - conn->sock->createTime) / CLOCK_UNITS_PER_SEC);
       // In general we prefer to keep the newer connection, but "newer" can be a relative term: we may have
       // a race where both sides attempt to establish a connection at roughly the same time, so the other side's
       // incoming connection ends up looking newer than the locally-initiated one -- for *both* of them.
@@ -512,8 +700,8 @@ exit:
 
 // Handles the second message sent over a RAS socket as part of the handshake.
 static ncclResult_t rasMsgHandleConnInitAck(const struct rasMsg* msg, struct rasSocket* sock) {
-  INFO(NCCL_RAS, "RAS handling connInitAck from %s (nack %d)", ncclSocketToString(&sock->sock.addr, rasLine),
-       msg->connInitAck.nack);
+  INFO(NCCL_RAS, "RAS handling connInitAck from %s (nack %d)",
+       ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)), msg->connInitAck.nack);
 
   if (msg->connInitAck.nack) {
     // The remote peer doesn't want to talk to us.  The easiest way to prevent it is by declaring it dead.
@@ -534,7 +722,8 @@ static ncclResult_t rasMsgHandleConnInitAck(const struct rasMsg* msg, struct ras
 
 // Handles the deadPeer broadcast.
 void rasMsgHandleBCDeadPeer(struct rasCollRequest** pReq, size_t* pReqLen, bool* pDone) {
-  INFO(NCCL_RAS, "RAS handling deadPeer (addr %s)", ncclSocketToString(&(*pReq)->deadPeer.addr, rasLine));
+  INFO(NCCL_RAS, "RAS handling deadPeer (addr %s)",
+       ncclSocketToString(&(*pReq)->deadPeer.addr, rasLine, sizeof(rasLine)));
 
   *pReqLen = rasCollDataLength(RAS_BC_DEADPEER);
   if (!rasPeerIsDead(&(*pReq)->deadPeer.addr)) {
@@ -548,6 +737,16 @@ void rasMsgHandleBCDeadPeer(struct rasCollRequest** pReq, size_t* pReqLen, bool*
   }
 }
 
+// Handles the profilerMask broadcast.
+void rasMsgHandleBCProfilerMask(struct rasCollRequest** pReq, size_t* pReqLen, bool* pDone) {
+  INFO(NCCL_RAS, "RAS handling profilerMask (mask 0x%x)", (*pReq)->profilerMask.eventMask);
+  *pReqLen = rasCollDataLength(RAS_BC_PROFILER_MASK);
+  ncclProfilerSetRasOverride((*pReq)->profilerMask.eventMask);
+  // A mask value has no "already known" terminal state, so keep propagating to every peer; the
+  // rootAddr/rootId history still bounds the broadcast.
+  *pDone = false;
+}
+
 // Attempts to immediately send a fatal NACK connInitAck response to a socket.  A bit of a hack (as it doesn't
 // follow our usual message queuing and polling convention) but, since this can be invoked only for newly opened
 // connections, and the message is tiny, it should be OK.  We can't use the regular path because the socket is
@@ -555,10 +754,10 @@ void rasMsgHandleBCDeadPeer(struct rasCollRequest** pReq, size_t* pReqLen, bool*
 static ncclResult_t rasNetSendNack(struct rasSocket* sock) {
   struct rasMsg msg;
   int length = rasMsgLength(RAS_MSG_CONNINITACK);
-  int closed = 0;
+  bool closed = false;
   int offset;
 
-  INFO(NCCL_RAS, "RAS sending NACK to %s", ncclSocketToString(&sock->sock.addr, rasLine));
+  INFO(NCCL_RAS, "RAS sending NACK to %s", ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)));
 
   memset(&msg, '\0', sizeof(msg));
   msg.type = RAS_MSG_CONNINITACK;
@@ -601,21 +800,22 @@ static void* rasThreadMain(void*) {
 
   // Main event loop of the RAS thread.
   for (int64_t nextWakeup = 0;;) {
-    int timeout, nEvents;
+    int timeoutMs, nEvents;
     int64_t now = clockNano();
     if (nextWakeup > 0) {
       // The "1" below helps avoid round-downs and especially zeroes.
-      if (nextWakeup > now) timeout = (nextWakeup - now) / (CLOCK_UNITS_PER_SEC / 1000) + 1;
-      else timeout = 1;
+      timeoutMs = std::max(nextWakeup - now, (int64_t)0) / (CLOCK_UNITS_PER_SEC / 1000) + 1;
     } else {
-      timeout = 1000; // 1 second.
+      timeoutMs = rasTimeoutFactorSec(1) * 1000;
     }
+    timeoutMs = std::min(timeoutMs, 1000); // At most 1 actual second.
 
-    nEvents = poll(rasPfds, nRasPfds, timeout);
+    nEvents = poll(rasPfds, nRasPfds, timeoutMs);
 
-    nextWakeup = clockNano() + CLOCK_UNITS_PER_SEC;
-    if (nEvents == -1 && errno != EINTR)
+    nextWakeup = clockNano() + rasTimeoutFactorNs(1); // 1 second (possibly stretched).
+    if (nEvents == -1 && errno != EINTR) {
       INFO(NCCL_RAS, "RAS continuing in spite of an unexpected error from poll: %s", strerror(errno));
+    }
 
     // Handle any poll-related events.
     for (int pollIdx = 0; pollIdx < nRasPfds && nEvents > 0; pollIdx++) {
