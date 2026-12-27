@@ -15574,6 +15574,22 @@ protected:
     wait_dscnt(0);
   }
 
+  /// Wave 0 stores to LDS tile `kTile`, waits, issues a flush and arrives at
+  /// barrier cell `kCell` without waiting again. If `peer_polls`, wave 1
+  /// polls the cell. Both waves pass a workgroup barrier and wave 0 copies
+  /// the tile.
+  void flush_handed_back_then_copy(bool peer_polls) {
+    ds_write(0, kTile);
+    wait_dscnt(0);
+    flush_or(0);
+    arrive(0, Source::DsAtomic);
+    if (peer_polls) {
+      poll(1);
+    }
+    barrier();
+    tensor_store(0, {{.address = kTile, .bytes = 16}});
+  }
+
   static constexpr uint32_t kFlushAddress = 0x3fc;
   static constexpr std::array<uint32_t, 6> kFlushAddresses{
       kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress};
@@ -15795,6 +15811,19 @@ TEST_F(LdsFlushTest, WaitedFlushHandedOffThroughABarrierCellCovers) {
 
 TEST_F(LdsFlushTest, StoreHandedOffThroughABarrierCellNeedsAFlush) {
   handoff_then_copy(/*flush=*/false, /*wait_before_the_copy=*/true);
+  EXPECT_EQ(reports(0), 1u);
+}
+
+// Wave 1 polls the phase that wave 0's arrival completed and passes it back
+// through a workgroup barrier, so wave 0's own flush covers its copy without
+// a DS wait.
+TEST_F(LdsFlushTest, FlushHandedBackThroughAWaveThatPolledCovers) {
+  flush_handed_back_then_copy(/*peer_polls=*/true);
+  EXPECT_EQ(reports(0), 0u);
+}
+
+TEST_F(LdsFlushTest, FlushNotPolledByAnotherWaveDoesNotCoverItsWavesCopy) {
+  flush_handed_back_then_copy(/*peer_polls=*/false);
   EXPECT_EQ(reports(0), 1u);
 }
 

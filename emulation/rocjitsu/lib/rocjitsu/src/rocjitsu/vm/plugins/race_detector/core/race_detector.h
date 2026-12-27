@@ -304,9 +304,9 @@ public:
 
   /// Whether the LDS access of `event` is ordered before an access by `accessor`.
   ///
-  /// For the wave that issued the access, it is ordered once a wait completes it; for another
-  /// wave, once a barrier or an LDS barrier cell orders it. A retired event is ordered for every
-  /// wave.
+  /// For the wave that issued the access, it is ordered once a wait completes it or the wave
+  /// acquires its handoff back; for another wave, once a barrier or an LDS barrier cell orders
+  /// it. A retired event is ordered for every wave.
   bool ldsAccessOrderedBefore(WaveId accessor, EventId event) const;
 
   /// The most waves a workgroup can have; barrier rounds keep a bit per wave.

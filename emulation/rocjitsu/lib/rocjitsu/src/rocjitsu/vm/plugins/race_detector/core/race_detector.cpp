@@ -404,10 +404,11 @@ bool RaceDetector::ldsAccessOrderedBefore(WaveId accessor, EventId eventId) cons
   if (!events_.contains(eventId) || events_.status(eventId) == EventStatus::RETIRED) {
     return true;
   }
-  if (events_.waveId(eventId) == accessor) {
-    return events_.ldsAccessComplete(eventId);
+  if (handedOffTo(accessor, eventId)) {
+    return true;
   }
-  return ordered(accessor, eventId) || handedOffTo(accessor, eventId);
+  return events_.waveId(eventId) == accessor ? events_.ldsAccessComplete(eventId)
+                                             : ordered(accessor, eventId);
 }
 
 bool RaceDetector::handedOffTo(WaveId accessor, EventId eventId) const {

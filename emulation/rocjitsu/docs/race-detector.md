@@ -385,9 +385,10 @@ cell. Otherwise the two accesses race.
 A flush by the writing wave is ordered after the wave's earlier
 writes; a flush by another wave needs a barrier or barrier cell between the
 write and the flush. A flush is ordered before a copy by the flushing wave once
-a DS wait completes it, and before a copy by another wave once a barrier or
-barrier cell orders it. A byte that a later write of the same wave overwrites is
-checked only against the later write.
+a DS wait completes it, or once another wave that read a barrier cell phase
+covering it passes that handoff back. It is ordered before a copy by another
+wave once a barrier or barrier cell orders it. A byte that a later write of the
+same wave overwrites is checked only against the later write.
 
 Suppose a barrier orders a DS store before a tensor store from the same bytes,
 but a second DS store to those bytes races with the tensor store. The race is
