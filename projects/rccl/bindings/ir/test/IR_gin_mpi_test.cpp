@@ -37,8 +37,11 @@
  *
  * Every case GTEST_SKIPs (rather than fails) when a prerequisite is absent so
  * the suite is safe on machines without GIN-capable hardware. If one rank
- * lacks a prerequisite, every rank skips. A device comm that fails to create
- * after those checks aborts the job: the other ranks may be waiting in it.
+ * lacks a prerequisite, every rank skips. A rank whose local setup fails makes
+ * every rank fail the test. Once the ranks have entered a collective step
+ * together (window registration, the device comm, a kernel that waits for
+ * every rank), an error on one rank aborts the job: the others would wait for
+ * it with no timeout.
  ************************************************************************/
 
 #include <mpi.h>
@@ -57,8 +60,12 @@
 #include <nccl_device_wrapper.h>
 
 /* -----------------------------------------------------------------------
- * Error-checking macros — fail the current assertion rather than abort the
- * whole MPI job, so one rank's HIP/NCCL error is still reported cleanly.
+ * Error-checking macros. HIP_ASSERT / NCCL_ASSERT fail the current test on
+ * this rank only, so use them only where no other rank can be waiting for this
+ * one. HIP_LOCAL / NCCL_LOCAL record a local setup error and clear `ok`;
+ * the test then fails on every rank through allRanksOk(). HIP_OR_ABORT /
+ * NCCL_OR_ABORT abort the job, for any step after the ranks entered a
+ * collective one together.
  * --------------------------------------------------------------------- */
 #define HIP_ASSERT(stmt)                                                     \
   do {                                                                       \
@@ -74,6 +81,41 @@
     ASSERT_EQ(_r, ncclSuccess)                                               \
         << "NCCL error " << (int)_r << " (" << ncclGetErrorString(_r)        \
         << ") at " << __FILE__ << ":" << __LINE__;                           \
+  } while (0)
+
+#define HIP_LOCAL(ok, stmt)                                                  \
+  do {                                                                       \
+    hipError_t _e = (stmt);                                                  \
+    if (_e != hipSuccess) {                                                  \
+      ADD_FAILURE() << "HIP error " << (int)_e << " (" << hipGetErrorName(_e) \
+                    << ") at " << __FILE__ << ":" << __LINE__;               \
+      (ok) = false;                                                          \
+    }                                                                        \
+  } while (0)
+
+#define NCCL_LOCAL(ok, stmt)                                                 \
+  do {                                                                       \
+    ncclResult_t _r = (stmt);                                                \
+    if (_r != ncclSuccess) {                                                 \
+      ADD_FAILURE() << "NCCL error " << (int)_r << " ("                      \
+                    << ncclGetErrorString(_r) << ") at " << __FILE__ << ":"  \
+                    << __LINE__;                                             \
+      (ok) = false;                                                          \
+    }                                                                        \
+  } while (0)
+
+#define HIP_OR_ABORT(stmt)                                                   \
+  do {                                                                       \
+    hipError_t _e = (stmt);                                                  \
+    if (_e != hipSuccess)                                                    \
+      abortJob("HIP", hipGetErrorString(_e), __FILE__, __LINE__);            \
+  } while (0)
+
+#define NCCL_OR_ABORT(stmt)                                                  \
+  do {                                                                       \
+    ncclResult_t _r = (stmt);                                                \
+    if (_r != ncclSuccess)                                                   \
+      abortJob("NCCL", ncclGetErrorString(_r), __FILE__, __LINE__);          \
   } while (0)
 
 /* Exported by librccl.so (src/include/rocmwrap.h). Must be declared at file
@@ -145,6 +187,19 @@ bool anyRankTrue(bool localValue) {
   int value = localValue ? 1 : 0;
   MPI_Allreduce(MPI_IN_PLACE, &value, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
   return value != 0;
+}
+
+/* True on every rank if `ok` is true on every rank. */
+bool allRanksOk(bool ok) { return !anyRankTrue(!ok); }
+
+[[noreturn]] void abortJob(const char* what, const char* error, const char* file, int line) {
+  int rank = -1;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  std::fprintf(stderr, "[rank %d] %s error at %s:%d: %s; aborting, since the other ranks may be waiting\n", rank,
+               what, file, line, error);
+  std::fflush(stderr);
+  MPI_Abort(MPI_COMM_WORLD, 1);
+  std::abort();
 }
 
 }  // namespace
@@ -303,6 +358,7 @@ constexpr size_t kBulkSrcOff = 4096, kBulkDstOff = 8192, kBulkBytes = 8 << 20;
 constexpr size_t kWinBytes = kBulkDstOff + kBulkBytes;
 constexpr size_t kPutSrcOff = 1024, kPutDstOff = 2048, kPutBytes = 512;
 constexpr size_t kValueDstOff = 256, kValueStride = 16;
+constexpr size_t kBadValueDstOff = kValueDstOff + 4 * kValueStride;  /* left at the fill: no valid size */
 constexpr unsigned long long kValue = 0x1122334455667788ull;
 
 struct GinDataPathOut {
@@ -361,6 +417,12 @@ __global__ void k_ir_gin_data_path_p(struct ncclDevComm devComm, ncclWindow_t sr
   for (int i = 0; i < 4; ++i)
     ncclGinPutValue_P(net, nRanks, rank, stride, next, dstWin, kValueDstOff + i * kValueStride, kValue,
                       /*size=*/1ull << i, /*isSignal=*/1, kSigValue, kInc, 0, &coop, kThread, kDevice);
+  /* A size other than 1, 2, 4 or 8 sends nothing: the host checks that these bytes keep their fill and that
+   * kSigValue counts only the four puts above. */
+  const unsigned long long badSizes[] = {0, 3, 16};
+  for (unsigned long long badSize : badSizes)
+    ncclGinPutValue_P(net, nRanks, rank, stride, next, dstWin, kBadValueDstOff, kValue, badSize,
+                      /*isSignal=*/1, kSigValue, kInc, 0, &coop, kThread, kDevice);
   ncclGinSignal_P(net, nRanks, rank, stride, next, /*isSignal=*/1, kSigAdd, kAdd, kSignalArg1, &coop, kThread,
                   kDevice);
 
@@ -411,6 +473,10 @@ __global__ void k_ir_gin_data_path_p(struct ncclDevComm devComm, ncclWindow_t sr
       for (int i = 0; i < kGinSignals; ++i) out->signalsReset[i] = ncclGinReadSignal_P(net, i, 64, kAcquire);
       for (int i = 0; i < kGinCounters; ++i) out->countersReset[i] = ncclGinReadCounter_P(net, i, 64, kAcquire);
     }
+  } else {
+    /* The run failed, but this rank's puts may still be reading its source:
+     * wait for them, so the host does not deregister and free it under them. */
+    ncclGinFlush_P(net, &coop, kAcquire);
   }
   ncclCoopSync(&coop);
 }
@@ -516,10 +582,10 @@ TEST_F(IRGinBarrierMPITest, C1_GinBarrierSession_TwoRanks) {
   makeGinDevComm();
 
   k_ir_gin_barrier<<<1, 32, 0, stream_>>>(kIters, devComm_);
-  HIP_ASSERT(hipGetLastError());
+  HIP_OR_ABORT(hipGetLastError());
   /* Kernel completion IS the assertion: Init + kIters Syncs across the ranks
    * over the GIN rail barrier all succeeded in lockstep. */
-  HIP_ASSERT(hipStreamSynchronize(stream_));
+  HIP_OR_ABORT(hipStreamSynchronize(stream_));
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
@@ -530,8 +596,8 @@ TEST_F(IRGinBarrierMPITest, C2_CompositeBarrierSession_TwoRanks) {
   makeGinDevComm();
 
   k_ir_composite_barrier<<<1, 32, 0, stream_>>>(kIters, devComm_);
-  HIP_ASSERT(hipGetLastError());
-  HIP_ASSERT(hipStreamSynchronize(stream_));
+  HIP_OR_ABORT(hipGetLastError());
+  HIP_OR_ABORT(hipStreamSynchronize(stream_));
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
@@ -540,40 +606,44 @@ TEST_F(IRGinBarrierMPITest, C2_CompositeBarrierSession_TwoRanks) {
  *      hybrid barrier with the Put fence
  * ==================================================================== */
 TEST_F(IRGinBarrierMPITest, C3_WorldBarrierSessionP_TwoRanks) {
-  makeGinDevComm();
-
   /* The last rank stalls kDelayMs before each of kIters syncs, so a rank whose
    * syncs wait spends about kIters * kDelayMs in them. Launch skew between the
    * ranks only moves that by the skew, so half of it is the bound. */
   constexpr long long kDelayMs = 10;
   int dev = 0, wallClockKHz = 0;
-  HIP_ASSERT(hipGetDevice(&dev));
-  HIP_ASSERT(hipDeviceGetAttribute(&wallClockKHz, hipDeviceAttributeWallClockRate, dev));
-  ASSERT_GT(wallClockKHz, 0);
-  const long long delayTicks = kDelayMs * wallClockKHz;
-  const bool slow = worldRank_ == worldSize_ - 1;
-
   int* dInfo = nullptr;
   long long* dElapsed = nullptr;
   unsigned long long* dDelta = nullptr;
-  HIP_ASSERT(hipMalloc(&dInfo, 4 * sizeof(int)));
-  HIP_ASSERT(hipMalloc(&dElapsed, sizeof(long long)));
-  HIP_ASSERT(hipMalloc(&dDelta, 2 * sizeof(unsigned long long)));
-  HIP_ASSERT(hipMemset(dInfo, 0xFF, 4 * sizeof(int)));
-  HIP_ASSERT(hipMemset(dElapsed, 0, sizeof(long long)));
-  HIP_ASSERT(hipMemset(dDelta, 0xFF, 2 * sizeof(unsigned long long)));
+  bool ok = true;
+  HIP_LOCAL(ok, hipGetDevice(&dev));
+  HIP_LOCAL(ok, hipDeviceGetAttribute(&wallClockKHz, hipDeviceAttributeWallClockRate, dev));
+  EXPECT_GT(wallClockKHz, 0);
+  ok = ok && wallClockKHz > 0;
+  HIP_LOCAL(ok, hipMalloc(&dInfo, 4 * sizeof(int)));
+  HIP_LOCAL(ok, hipMalloc(&dElapsed, sizeof(long long)));
+  HIP_LOCAL(ok, hipMalloc(&dDelta, 2 * sizeof(unsigned long long)));
+  if (ok) {
+    HIP_LOCAL(ok, hipMemset(dInfo, 0xFF, 4 * sizeof(int)));
+    HIP_LOCAL(ok, hipMemset(dElapsed, 0, sizeof(long long)));
+    HIP_LOCAL(ok, hipMemset(dDelta, 0xFF, 2 * sizeof(unsigned long long)));
+  }
+  ASSERT_TRUE(allRanksOk(ok)) << "a rank failed to set up (its errors are above)";
+  const long long delayTicks = kDelayMs * wallClockKHz;
+  const bool slow = worldRank_ == worldSize_ - 1;
+
+  makeGinDevComm();
   k_ir_world_barrier_p<<<1, 32, 0, stream_>>>(kIters, devComm_, dInfo, slow, delayTicks, dElapsed, dDelta);
-  HIP_ASSERT(hipGetLastError());
-  HIP_ASSERT(hipStreamSynchronize(stream_));
+  HIP_OR_ABORT(hipGetLastError());
+  HIP_OR_ABORT(hipStreamSynchronize(stream_));
   int info[4] = {};
   long long elapsedTicks = 0;
   unsigned long long delta[2] = {};
-  HIP_ASSERT(hipMemcpy(info, dInfo, sizeof info, hipMemcpyDeviceToHost));
-  HIP_ASSERT(hipMemcpy(&elapsedTicks, dElapsed, sizeof elapsedTicks, hipMemcpyDeviceToHost));
-  HIP_ASSERT(hipMemcpy(delta, dDelta, sizeof delta, hipMemcpyDeviceToHost));
-  HIP_ASSERT(hipFree(dInfo));
-  HIP_ASSERT(hipFree(dElapsed));
-  HIP_ASSERT(hipFree(dDelta));
+  HIP_OR_ABORT(hipMemcpy(info, dInfo, sizeof info, hipMemcpyDeviceToHost));
+  HIP_OR_ABORT(hipMemcpy(&elapsedTicks, dElapsed, sizeof elapsedTicks, hipMemcpyDeviceToHost));
+  HIP_OR_ABORT(hipMemcpy(delta, dDelta, sizeof delta, hipMemcpyDeviceToHost));
+  HIP_OR_ABORT(hipFree(dInfo));
+  HIP_OR_ABORT(hipFree(dElapsed));
+  HIP_OR_ABORT(hipFree(dDelta));
   MPI_Barrier(MPI_COMM_WORLD);
 
   EXPECT_EQ(info[0], 1) << "inner LSA barrier";
@@ -609,9 +679,11 @@ TEST_F(IRGinBarrierMPITest, C3_WorldBarrierSessionP_TwoRanks) {
 TEST_F(IRGinBarrierMPITest, C4_GinDataPathP_TwoRanks) {
   constexpr long long kDelayMs = 10, kTimeoutMs = 20000;
   int dev = 0, wallClockKHz = 0;
-  HIP_ASSERT(hipGetDevice(&dev));
-  HIP_ASSERT(hipDeviceGetAttribute(&wallClockKHz, hipDeviceAttributeWallClockRate, dev));
-  ASSERT_GT(wallClockKHz, 0);
+  bool ok = true;
+  HIP_LOCAL(ok, hipGetDevice(&dev));
+  HIP_LOCAL(ok, hipDeviceGetAttribute(&wallClockKHz, hipDeviceAttributeWallClockRate, dev));
+  EXPECT_GT(wallClockKHz, 0);
+  ok = ok && wallClockKHz > 0;
 
   /* Every rank's source holds its own pattern, so data from a wrong rank shows. */
   auto pattern = [](int rank, size_t i) { return (uint8_t)(1 + rank * 37 + i * 7 + (i >> 8) * 13); };
@@ -625,32 +697,35 @@ TEST_F(IRGinBarrierMPITest, C4_GinDataPathP_TwoRanks) {
 
   void *dSrc = nullptr, *dDst = nullptr;
   ncclWindow_t srcWin = nullptr, dstWin = nullptr;
-  NCCL_ASSERT(ncclMemAlloc(&dSrc, kWinBytes));
-  NCCL_ASSERT(ncclMemAlloc(&dDst, kWinBytes));
-  HIP_ASSERT(hipMemcpy(dSrc, src.data(), kWinBytes, hipMemcpyHostToDevice));
-  HIP_ASSERT(hipMemcpy(dDst, dst.data(), kWinBytes, hipMemcpyHostToDevice));
-  NCCL_ASSERT(ncclCommWindowRegister(comm_, dSrc, kWinBytes, &srcWin, NCCL_WIN_COLL_SYMMETRIC));
-  NCCL_ASSERT(ncclCommWindowRegister(comm_, dDst, kWinBytes, &dstWin, NCCL_WIN_COLL_SYMMETRIC));
-  makeGinDevComm(kGinSignals, kGinCounters);
-
   GinDataPathOut* dOut = nullptr;
   GinDataPathOut out;
-  HIP_ASSERT(hipMalloc(&dOut, sizeof out));
-  HIP_ASSERT(hipMemset(dOut, 0xFF, sizeof out));
+  NCCL_LOCAL(ok, ncclMemAlloc(&dSrc, kWinBytes));
+  NCCL_LOCAL(ok, ncclMemAlloc(&dDst, kWinBytes));
+  HIP_LOCAL(ok, hipMalloc(&dOut, sizeof out));
+  if (ok) {
+    HIP_LOCAL(ok, hipMemcpy(dSrc, src.data(), kWinBytes, hipMemcpyHostToDevice));
+    HIP_LOCAL(ok, hipMemcpy(dDst, dst.data(), kWinBytes, hipMemcpyHostToDevice));
+    HIP_LOCAL(ok, hipMemset(dOut, 0xFF, sizeof out));
+  }
+  ASSERT_TRUE(allRanksOk(ok)) << "a rank failed to set up (its errors are above)";
+
+  NCCL_OR_ABORT(ncclCommWindowRegister(comm_, dSrc, kWinBytes, &srcWin, NCCL_WIN_COLL_SYMMETRIC));
+  NCCL_OR_ABORT(ncclCommWindowRegister(comm_, dDst, kWinBytes, &dstWin, NCCL_WIN_COLL_SYMMETRIC));
+  makeGinDevComm(kGinSignals, kGinCounters);
   k_ir_gin_data_path_p<<<1, 32, 0, stream_>>>(devComm_, srcWin, dstWin, dOut, worldRank_ == worldSize_ - 1,
                                               kDelayMs * wallClockKHz, kTimeoutMs * wallClockKHz);
-  HIP_ASSERT(hipGetLastError());
-  HIP_ASSERT(hipStreamSynchronize(stream_));
+  HIP_OR_ABORT(hipGetLastError());
+  HIP_OR_ABORT(hipStreamSynchronize(stream_));
   MPI_Barrier(MPI_COMM_WORLD);
-  HIP_ASSERT(hipMemcpy(&out, dOut, sizeof out, hipMemcpyDeviceToHost));
-  HIP_ASSERT(hipMemcpy(dst.data(), dDst, kWinBytes, hipMemcpyDeviceToHost));
-  HIP_ASSERT(hipFree(dOut));
-  NCCL_ASSERT(ncclDevCommDestroy(comm_, &devComm_));
+  HIP_OR_ABORT(hipMemcpy(&out, dOut, sizeof out, hipMemcpyDeviceToHost));
+  HIP_OR_ABORT(hipMemcpy(dst.data(), dDst, kWinBytes, hipMemcpyDeviceToHost));
+  HIP_OR_ABORT(hipFree(dOut));
+  NCCL_OR_ABORT(ncclDevCommDestroy(comm_, &devComm_));
   devCommValid_ = false;
-  NCCL_ASSERT(ncclCommWindowDeregister(comm_, srcWin));
-  NCCL_ASSERT(ncclCommWindowDeregister(comm_, dstWin));
-  NCCL_ASSERT(ncclMemFree(dSrc));
-  NCCL_ASSERT(ncclMemFree(dDst));
+  NCCL_OR_ABORT(ncclCommWindowDeregister(comm_, srcWin));
+  NCCL_OR_ABORT(ncclCommWindowDeregister(comm_, dstWin));
+  NCCL_OR_ABORT(ncclMemFree(dSrc));
+  NCCL_OR_ABORT(ncclMemFree(dDst));
 
   const char* const contextShims[] = {"ncclGin_C_initRSM_P",       "ncclGin_C_connectionId_P",
                                       "ncclGin_C_contextId_P",     "ncclGin_C_ginHandle_P",

@@ -128,6 +128,7 @@ static __device__ inline void ncclGinPutValue(ncclGin_C* net, ncclTeam team, int
   (void)descriptor;
   auto const& g = static_cast<ncclGin const&>(*net);
   auto ra = ncclFlyRemote(net, isSignal, signalId, signalOp, signalOpArg);
+  // Any other size sends nothing: writing 8 bytes instead would overwrite the peer's memory past the value.
   switch (size) {
   case 1:
     g.putValue(team, peer, dstWin, dstOffset, (uint8_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease);
@@ -139,8 +140,9 @@ static __device__ inline void ncclGinPutValue(ncclGin_C* net, ncclTeam team, int
     g.putValue(team, peer, dstWin, dstOffset, (uint32_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease);
     break;
   case 8:
-  default:
     g.putValue(team, peer, dstWin, dstOffset, (uint64_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease);
+    break;
+  default:
     break;
   }
 }
@@ -566,10 +568,12 @@ NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(ncclGin_C* net, un
  * signal op as int. ncclTeam field order is {nRanks, rank, stride} per core.h:47.
  *
  * Scopes: 0=thread, 1=block, 2=device, 3=system (HIP's numbering, not
- * libcu++'s, where system is 0); any other value is system. Signal ops:
- * 0=inc, 1=add; any other value is inc.
+ * libcu++'s, where system is 0). An unknown givenRelease is thread and an
+ * unknown requiredRelease is system: both make the call fence, where the other
+ * way round (a given scope claimed as system) would skip the release fence.
+ * Signal ops: 0=inc, 1=add; any other value is inc.
  */
-static __device__ inline cuda::thread_scope ncclIrScope(int s) {
+static __device__ inline cuda::thread_scope ncclIrScope(int s, cuda::thread_scope unknown) {
   switch (s) {
   case 0:
     return cuda::thread_scope_thread;
@@ -577,9 +581,17 @@ static __device__ inline cuda::thread_scope ncclIrScope(int s) {
     return cuda::thread_scope_block;
   case 2:
     return cuda::thread_scope_device;
-  default:
+  case 3:
     return cuda::thread_scope_system;
+  default:
+    return unknown;
   }
+}
+static __device__ inline cuda::thread_scope ncclIrGivenScope(int s) {
+  return ncclIrScope(s, cuda::thread_scope_thread);
+}
+static __device__ inline cuda::thread_scope ncclIrRequiredScope(int s) {
+  return ncclIrScope(s, cuda::thread_scope_system);
 }
 
 static __device__ inline ncclGinSignalOp_t ncclIrSignalOp(int op) {
@@ -593,8 +605,8 @@ NCCL_IR_EXPORT void ncclGinPutValue_P(ncclGin_C* net, int teamNRanks, int teamRa
                                       int requiredRelease) {
   ncclGinPutValue(net, ncclIrTeam(teamNRanks, teamRank, teamStride), peer, dstWin, (size_t)dstOffset, (uint64_t)value,
                   (size_t)size, isSignal != 0, (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp),
-                  (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrScope(givenRelease),
-                  ncclIrScope(requiredRelease));
+                  (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrGivenScope(givenRelease),
+                  ncclIrRequiredScope(requiredRelease));
 }
 
 NCCL_IR_EXPORT void ncclGinPut_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
@@ -606,15 +618,15 @@ NCCL_IR_EXPORT void ncclGinPut_P(ncclGin_C* net, int teamNRanks, int teamRank, i
   ncclGinPut(net, ncclIrTeam(teamNRanks, teamRank, teamStride), peer, dstWin, (size_t)dstOffset, srcWin,
              (size_t)srcOffset, (size_t)bytes, isSignal != 0, (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp),
              (uint64_t)signalOpArg, isCounter != 0, (ncclGinCounter_t)counterId, *coop, false, nullptr,
-             ncclIrScope(givenRelease), ncclIrScope(requiredRelease));
+             ncclIrGivenScope(givenRelease), ncclIrRequiredScope(requiredRelease));
 }
 
 NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
                                     int isSignal, unsigned int signalId, int signalOp, unsigned long long signalOpArg,
                                     ncclCoopAny const* coop, int givenRelease, int requiredRelease) {
   ncclGinSignal(net, ncclIrTeam(teamNRanks, teamRank, teamStride), peer, isSignal != 0, (ncclGinSignal_t)signalId,
-                ncclIrSignalOp(signalOp), (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrScope(givenRelease),
-                ncclIrScope(requiredRelease));
+                ncclIrSignalOp(signalOp), (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrGivenScope(givenRelease),
+                ncclIrRequiredScope(requiredRelease));
 }
 
 /* Team accessors: a put needs the WORLD team, which the kernel cannot
