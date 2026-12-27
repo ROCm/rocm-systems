@@ -3460,6 +3460,25 @@ TEST(RaceDetector, BarrierCell_IssuerPassesOnOnlyTheHandoffItAcquired) {
   }
 }
 
+// The same relay through a ready cell instead of a workgroup barrier. Wave 0
+// polls its transfer's cell, then arrives at the ready cell that wave 1 polls.
+// Without wave 0's poll the ready cell carries nothing for the transfer.
+TEST(RaceDetector, BarrierCell_IssuerPassesOnItsHandoffThroughAReadyCell) {
+  for (const bool polls : {true, false}) {
+    SCOPED_TRACE(polls ? "polls" : "skips the poll");
+    RaceTestBuilder b = cellBuilder();
+    tensorLoad(b, 0, kX);
+    b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+    if (polls) {
+      pollCell(b, 0, kCell);
+    }
+    b.cellArrive(0, kOtherCell, Arrival::Ds, /*completes=*/true);
+    pollCell(b, 1, kOtherCell);
+    b.checkLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+    EXPECT_EQ(b.raceCount(), polls ? 0 : 1);
+  }
+}
+
 // The wave's own barrier signal does not carry its handoff, so with no wave
 // having acquired it the barrier orders nothing.
 TEST(RaceDetector, BarrierCell_BarrierAloneDoesNotHandBackATransfer) {
