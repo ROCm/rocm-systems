@@ -497,8 +497,9 @@ void *watch_lease(void *argument) {
         const uint32_t flags = request.export_flags();
         uint32_t gpu_id = request.export_gpu_id();
         auto matches = [&](const Region &existing) {
-          if (existing.allocation_flags != flags || (gpu_id && existing.export_gpu_id != gpu_id))
+          if (existing.allocation_flags != flags || (gpu_id && existing.export_gpu_id != gpu_id)) {
             return false;
+          }
           gpu_id = existing.export_gpu_id;
           return true;
         };

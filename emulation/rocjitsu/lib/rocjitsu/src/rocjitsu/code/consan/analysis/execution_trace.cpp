@@ -19,22 +19,25 @@ bool all_zero(std::span<const uint8_t> bytes) {
 
 void issue(ExecutionTraceExecution &result, std::string message) {
   ++result.integrity_events;
-  if (result.issues.size() < 8)
+  if (result.issues.size() < 8) {
     result.issues.push_back(std::move(message));
+  }
 }
 
 } // namespace
 
 FailureOr<ExecutionTraceResult>
 analyze_execution_trace_capture(const Capture &capture, util::DiagnosticEmitter diagnostic) {
-  if (validate_image_facts(capture.header.image, diagnostic).failed())
+  if (validate_image_facts(capture.header.image, diagnostic).failed()) {
     return Result::failure();
+  }
   const std::optional<ExecutionMode> mode =
       capture_execution_mode(capture.header.execution_conditions);
   if (selected_scope(capture.header.image) != ScopeKind::ExecutionTrace || !mode ||
       all_zero(capture.header.run_identity) ||
-      capture.executions.size() > CaptureLimits{}.executions)
+      capture.executions.size() > CaptureLimits{}.executions) {
     return diagnostic.emit() << "invalid execution-trace scope, conditions, identity or budget";
+  }
   ExecutionTraceResult result;
   result.run_identity = capture.header.run_identity;
   result.original = capture.header.image.original;
@@ -43,8 +46,9 @@ analyze_execution_trace_capture(const Capture &capture, util::DiagnosticEmitter 
   result.wave_size = capture.header.image.wave_size;
   result.transport_complete = !capture.executions.empty();
   for (const ImageEntryFacts &entry : capture.header.image.entries) {
-    if (!util::is_valid_utf8(entry.binding.name))
+    if (!util::is_valid_utf8(entry.binding.name)) {
       return diagnostic.emit() << "entry name is not valid UTF-8 for JSON output";
+    }
     result.entries.push_back(
         {.key = entry.key, .name = entry.binding.name, .disposition = entry.disposition});
   }
@@ -52,10 +56,12 @@ analyze_execution_trace_capture(const Capture &capture, util::DiagnosticEmitter 
   for (const CapturedExecution &execution : capture.executions) {
     const Manifest *facts = selected_manifest(capture.header.image, execution.entry_key);
     if (facts == nullptr || execution.serial != result.executions.size() + 1 ||
-        execution.storage_generation <= generations[execution.storage_slot])
+        execution.storage_generation <= generations[execution.storage_slot]) {
       return diagnostic.emit() << "invalid capture entry or execution identity";
-    if (validate_captured_execution(*facts, execution, *mode, diagnostic).failed())
+    }
+    if (validate_captured_execution(*facts, execution, *mode, diagnostic).failed()) {
       return Result::failure();
+    }
     generations[execution.storage_slot] = execution.storage_generation;
     const LaunchLayout layout =
         plan_launch(*facts, execution.dimensions, execution.group_bytes, execution.private_bytes)
@@ -75,8 +81,9 @@ analyze_execution_trace_capture(const Capture &capture, util::DiagnosticEmitter 
         wire::read_u32(report, wire::kReportSites) == 0 &&
         all_zero(report.subspan(wire::kReportReservedBegin,
                                 kReportHeaderBytes - wire::kReportReservedBegin));
-    if (!parent_valid)
+    if (!parent_valid) {
       issue(analyzed, "invalid_report_parent");
+    }
     const uint32_t waves_per_group =
         (execution.dimensions.workgroup[0] + facts->wave_size - 1) / facts->wave_size;
     for (uint32_t row_index = 0; row_index < layout.wave_count; ++row_index) {
@@ -98,8 +105,9 @@ analyze_execution_trace_capture(const Capture &capture, util::DiagnosticEmitter 
         ++analyzed.completed_rows;
         ++analyzed.entry_events;
         ++analyzed.exit_events;
-      } else if (!valid)
+      } else if (!valid) {
         issue(analyzed, "invalid_entry_exit_row_" + std::to_string(row_index));
+      }
     }
     result.expected_rows += analyzed.expected_rows;
     result.completed_rows += analyzed.completed_rows;
@@ -129,8 +137,9 @@ std::string render_execution_trace(const ExecutionTraceResult &result) {
       << ",\"entries\":[";
   bool first = true;
   for (const ExecutionTraceEntry &entry : result.entries) {
-    if (!first)
+    if (!first) {
       out << ',';
+    }
     first = false;
     out << "{\"entry_key\":" << entry.key << ",\"entry\":";
     write_json_string(out, entry.name);
@@ -141,8 +150,9 @@ std::string render_execution_trace(const ExecutionTraceResult &result) {
   out << "],\"executions\":[";
   first = true;
   for (const ExecutionTraceExecution &execution : result.executions) {
-    if (!first)
+    if (!first) {
       out << ',';
+    }
     first = false;
     out << "{\"serial\":" << execution.serial << ",\"entry_key\":" << execution.entry_key
         << ",\"entry\":";
@@ -157,8 +167,9 @@ std::string render_execution_trace(const ExecutionTraceResult &result) {
         << ",\"integrity_events\":" << execution.integrity_events << ",\"issues\":[";
     bool first_issue = true;
     for (const std::string &message : execution.issues) {
-      if (!first_issue)
+      if (!first_issue) {
         out << ',';
+      }
       first_issue = false;
       write_json_string(out, message);
     }

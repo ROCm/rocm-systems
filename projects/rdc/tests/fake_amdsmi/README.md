@@ -31,11 +31,12 @@ them grow.
 | --- | --- |
 | `RDC_FAKE_GPUS=N` | GPUs to simulate, 1 to 128 (default 4) |
 | `RDC_FAKE_PARTITIONS=P` | compute partitions per GPU, 1 to 8 (default: not partitionable) |
-| `RDC_FAKE_LISTED=L` | `amdsmi_get_processor_handles` lists the first `L` partitions of each GPU, 1 to `RDC_FAKE_PARTITIONS` (default all), as amd-smi does in a container that may open only some of a GPU's partitions; each GPU still reports `RDC_FAKE_PARTITIONS` partitions, and processor indexes still count every partition |
+| `RDC_FAKE_LISTED=L` | `amdsmi_get_processor_handles` lists `L` partitions of each GPU (the first `L` unless `RDC_FAKE_LISTED_FROM` is set), 1 to `RDC_FAKE_PARTITIONS` (default all), as amd-smi does in a container that may open only some of a GPU's partitions; each GPU still reports `RDC_FAKE_PARTITIONS` partitions, and processor indexes still count every partition |
+| `RDC_FAKE_LISTED_FROM=F` | the partitions `RDC_FAKE_LISTED` lists start at partition `F` of each GPU, 0 to `RDC_FAKE_PARTITIONS` - `RDC_FAKE_LISTED` (default 0), as in a container that opens partitions other than the first |
 | `RDC_FAKE_HIVES=H` | XGMI hives, 1 to 128; GPU `g` is in hive `g % H` (default 1) |
 | `RDC_FAKE_FAIL=rule,...` | `rule` is `api[@gpu][=status]` (`gpu` is the processor index, which counts partitions when `RDC_FAKE_PARTITIONS` is set): the call returns `status` (a number or an `AMDSMI_STATUS_*` name, default `AMDSMI_STATUS_UNKNOWN_ERROR`; anything else aborts). `api` `*` matches every call that takes a GPU. Calls without a GPU argument, such as `amdsmi_init`, match only rules without `@gpu`. |
 | `RDC_FAKE_POISON=1` | a failing call first fills its outputs with `0xA5` bytes, as a caller that ignores the status would read from a dirty stack |
-| `RDC_FAKE_SENTINEL=api[@gpu],...` | the call succeeds but reports what amd-smi reports for a value it cannot read: all bits set in `amdsmi_get_power_info`, `amdsmi_get_gpu_metrics_info` and `amdsmi_get_violation_status`; activities of `0xFFFF` in `amdsmi_get_gpu_activity`; `clk` = `UINT32_MAX` in `amdsmi_get_clock_info`; `current` = `UINT32_MAX` (no current level) in `amdsmi_get_clk_freq`; `oam_id` = `UINT32_MAX` (no OAM ID), and `device_id`, `num_of_compute_units` and `target_graphics_version` at their maximum, in `amdsmi_get_gpu_asic_info` |
+| `RDC_FAKE_SENTINEL=api[@gpu],...` | the call succeeds but reports what amd-smi reports for a value it cannot read: all bits set in `amdsmi_get_power_info`, `amdsmi_get_gpu_metrics_info`, `amdsmi_get_gpu_partition_metrics_info` (no XCC or decoder has a reading) and `amdsmi_get_violation_status`; activities of `0xFFFF` in `amdsmi_get_gpu_activity`; `clk` = `UINT32_MAX` in `amdsmi_get_clock_info`; `current` = `UINT32_MAX` (no current level) in `amdsmi_get_clk_freq`; `oam_id` = `UINT32_MAX` (no OAM ID), and `device_id`, `num_of_compute_units` and `target_graphics_version` at their maximum, in `amdsmi_get_gpu_asic_info`; `kfd_id`, `node_id` and `current_partition_id` at their maximum in `amdsmi_get_gpu_kfd_info` |
 | `RDC_FAKE_FAIL_ONCE=rule,...` | like `RDC_FAKE_FAIL`, but each rule fails only the first matching call |
 | `RDC_FAKE_UNFILLED=api[@gpu],...` | the call returns `AMDSMI_STATUS_SUCCESS` without writing its outputs, as a library that reports success but leaves a structure unset |
 | `RDC_FAKE_DELAY_MS=api[@gpu]=ms,...` | every matching call sleeps `ms` milliseconds (0 to 60000) first, whoever makes it |
@@ -54,7 +55,11 @@ them grow.
 | `RDC_FAKE_LONG_STRINGS=1` | `amdsmi_get_gpu_asic_info` fills the whole market name and ASIC serial buffers, with no NUL |
 | `RDC_FAKE_GFXCLK_HOLES=n` | the first `n` (0 to 8) `current_gfxclks` of `amdsmi_get_gpu_metrics_info` are not available (`UINT16_MAX`); the others hold the GPU's clock |
 | `RDC_FAKE_GFXCLKS=mhz,...` | `current_gfxclks` of `amdsmi_get_gpu_metrics_info` from the first, up to 8 values from 0 to 65535 (65535 is not available); the others are not available. It takes the place of `RDC_FAKE_GFXCLK_HOLES` |
+| `RDC_FAKE_XCC_BUSY=pct,...` | the busy percentage of each of every GPU's 8 XCCs, from the first, up to 8 values from 0 to 4294967295 (4294967295 is no reading); the others are as busy as the GPU's GFX activity. `amdsmi_get_gpu_partition_metrics_info` reports a partition's own XCCs: 8 / `RDC_FAKE_PARTITIONS` of them, in order |
+| `RDC_FAKE_VCN_BUSY=pct,...` | the busy percentage of each of every GPU's 4 decoders (VCNs), from the first, up to 4 values from 0 to 65535 (65535 is no reading); the others are as busy as the GPU's decoder activity. `amdsmi_get_gpu_partition_metrics_info` reports a partition's own decoders, those its decoder profile gives it, in order: 4 / `RDC_FAKE_PARTITIONS` of them, or past four partitions one that two partitions share |
+| `RDC_FAKE_XCP_STATS=layout` | where `amdsmi_get_gpu_metrics_info` reports the busy values of the XCCs and decoders (`RDC_FAKE_XCC_BUSY`, `RDC_FAKE_VCN_BUSY`) in `xcp_stats`: `gpu` puts all of a GPU's in `xcp_stats[0]`, as amd-smi reports gpu_metrics 1.9 and later; `partition` puts those of partition `p` in `xcp_stats[p]`, as in gpu_metrics 1.8 (default: no busy values there). The table's `common_header` says version 1.9 for `gpu` and 1.8 otherwise |
 | `RDC_FAKE_EVENT_WAIT_MS=ms` | upper bound for the event-notification wait (default 100), so `rdcd` stops promptly |
+| `RDC_FAKE_EVENT_HOLD=path` | an `amdsmi_get_gpu_event_notification` call that delivers `EVENTS` creates `path`, then, as amd-smi does, still waits for more events until its timeout ends (at most `RDC_FAKE_EVENT_WAIT_MS`) before it returns those it delivers |
 | `RDC_FAKE_LOG=path` | append `api gpu` for every call (`-1` for calls without a GPU), plus ` !` when a rule failed the call, except a call rejected for its processor handle (the source handle, in calls that take two) or because the library is not initialized; `amdsmi_init`, `amdsmi_get_lib_version` and `amdsmi_shut_down` are always logged |
 
 `RDC_FAKE_SENTINEL` also sets `vram_max_bandwidth` of `amdsmi_get_gpu_vram_info` and
@@ -75,11 +80,13 @@ A malformed rule (`FAIL`, `FAIL_ONCE`, `UNFILLED`, `DELAY_MS`, `SENTINEL`), a
 rule whose `@gpu` is not a simulated processor, a malformed or out-of-range
 value of `CPER_COUNT`, `CPER_LENGTH`, `CPER_BYTES`, `CPER_AFID`, `EVENTS`,
 `EVENT_MASKS`, `NUM_FREQ`, `PROCS`, `PROCS_GROW`, `COUNTER_RESET`,
-`VERSION_BUILD_NULL`, `LONG_STRINGS`, `GFXCLK_HOLES` or `GFXCLKS`,
+`VERSION_BUILD_NULL`, `LONG_STRINGS`, `GFXCLK_HOLES`, `GFXCLKS`, `XCC_BUSY`,
+`VCN_BUSY` or `XCP_STATS`,
 `COUNTER_RESET` without `ARM` and a `LOG` file that cannot be opened abort the
 process, so a typo in a value cannot turn into a test that passes without its
 fault. A rule for an API that nothing calls still never fires. `GPUS`,
-`PARTITIONS`, `LISTED`, `HIVES`, `POISON` and `EVENT_WAIT_MS` are clamped to their ranges.
+`PARTITIONS`, `LISTED`, `LISTED_FROM`, `HIVES`, `POISON` and `EVENT_WAIT_MS` are clamped to
+their ranges.
 
 `CPER_COUNT` past the caller's capacity, `count` in `EVENTS` past what the call
 wrote, `NUM_FREQ=0`, `VERSION_BUILD_NULL` and `LONG_STRINGS` break amd-smi's
@@ -95,7 +102,9 @@ reproduce is a hardening fix, not one users can hit with amd-smi.
 above from `RDC_FAKE_FAIL_ONCE` down to `RDC_FAKE_VERSION_BUILD_NULL`, and the
 handle rules below.
 [`tests/unit/test_field_values.cc`](../unit/test_field_values.cc) checks
-`RDC_FAKE_LONG_STRINGS` and `RDC_FAKE_GFXCLK_HOLES` before it uses them, and
+`RDC_FAKE_LONG_STRINGS`, `RDC_FAKE_GFXCLK_HOLES`, `RDC_FAKE_XCC_BUSY`,
+`RDC_FAKE_VCN_BUSY`, `RDC_FAKE_XCP_STATS` and `RDC_FAKE_LISTED_FROM` before it uses
+them, and
 uses `RDC_FAKE_GFXCLKS`, `RDC_FAKE_CPER_LENGTH`, `RDC_FAKE_CPER_BYTES` and
 `RDC_FAKE_CPER_AFID`;
 `test_fake_gpu_fake.py` checks that malformed values of these knobs abort.
