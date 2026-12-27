@@ -170,8 +170,9 @@ struct VacantOutput {
   int saved = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
   FILE *pending = nullptr;
   bool prepare() {
-    if (saved < 0 || fflush(stdout) != 0)
+    if (saved < 0 || fflush(stdout) != 0) {
       return false;
+    }
     pending = fdopen(STDOUT_FILENO, "w");
     return pending && setvbuf(pending, nullptr, _IOFBF, 4096) == 0 &&
            fputs("APP DATA", pending) >= 0 && close(STDOUT_FILENO) == 0;
@@ -280,8 +281,9 @@ void check_hidden_backing_after_dup(HiddenBacking kind, bool use_dup3) {
   if (low) {
     limit.rlim_cur = occupied.size();
     ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
-    for (int fd = 0; fd < static_cast<int>(occupied.size()); ++fd)
+    for (int fd = 0; fd < static_cast<int>(occupied.size()); ++fd) {
       occupied[fd] = syscall(SYS_fcntl, fd, F_GETFD) >= 0;
+    }
   }
   constexpr size_t kBytes = 4096;
   uint64_t offset = uint64_t{2} << 62;
@@ -322,8 +324,9 @@ void check_hidden_backing_after_dup(HiddenBacking kind, bool use_dup3) {
   EXPECT_EQ(errno, EBADF) << "driver ownership swallowed the replacement's close";
 
   ASSERT_EQ(use_dup3 ? dup3(source, target, O_CLOEXEC) : dup2(source, target), target);
-  if (use_dup3 && kind == HiddenBacking::Allocation)
+  if (use_dup3 && kind == HiddenBacking::Allocation) {
     check_vram_flush(kfd, true);
+  }
   // Doorbell views remain live until KFD teardown stops the poller.
   if (kind != HiddenBacking::Doorbell) {
     EXPECT_EQ(munmap(remapped, kBytes), 0);
@@ -417,12 +420,14 @@ TEST(InterposerDupTest, RedirectOverIdleDebuggerIdentityKeepsSessionLive) {
     const auto path = "/proc/self/fd/" + std::to_string(fd);
     char name[64]{};
     if (syscall(SYS_readlink, path.c_str(), name, sizeof(name) - 1) > 0 &&
-        std::strcmp(name, "anon_inode:[pidfd]") == 0)
+        std::strcmp(name, "anon_inode:[pidfd]") == 0) {
       identities.push_back(fd);
+    }
   }
   ASSERT_FALSE(identities.empty());
-  for (int fd : identities)
+  for (int fd : identities) {
     EXPECT_EQ(dup2(saved, fd), fd);
+  }
   args = {};
   args.pid = static_cast<uint32_t>(getpid());
   args.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
@@ -432,8 +437,9 @@ TEST(InterposerDupTest, RedirectOverIdleDebuggerIdentityKeepsSessionLive) {
   EXPECT_EQ(ioctl(kfd, AMDKFD_IOC_DBG_TRAP, &args), 0);
   EXPECT_EQ(close(kfd), 0);
   EXPECT_GE(fcntl(STDIN_FILENO, F_GETFD), 0);
-  for (int fd : identities)
+  for (int fd : identities) {
     EXPECT_EQ(close(fd), 0);
+  }
   EXPECT_EQ(close(saved), 0);
   EXPECT_EQ(close(notifier), 0);
 }
@@ -551,8 +557,9 @@ TEST(InterposerDupTest, BareRemapsPreserveDoorbellViews) {
     EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
     for (bool text : {false, true}) {
       std::thread([&] {
-        if (text)
+        if (text) {
           rocjitsu::test::set_syscall_error(SYS_ioctl, ENOTTY);
+        }
         auto *copy = static_cast<unsigned char *>(mremap(base, 0, 2 * page, MREMAP_MAYMOVE));
         ASSERT_NE(copy, MAP_FAILED);
         EXPECT_EQ(copy[page], 37);
@@ -1304,8 +1311,9 @@ TEST(InterposerDupTest, UnmarkedProcMapsAliasPreservesStreamFlagsAndPosition) {
   for (bool marked : {false, true}) {
     std::ofstream file(path);
     file << "\xC3\xA9";
-    if (marked)
+    if (marked) {
       file << "/memfd:rocjitsu_remote_kfd (deleted)";
+    }
     file.close();
     ASSERT_TRUE(file.good());
     FILE *f = fopen(("/proc/self/root" + path).c_str(), "re,ccs=UTF-8");
@@ -1392,8 +1400,9 @@ TEST(InterposerDupTest, ProcMapsScratchRecoversAfterGrowthFailure) {
   ASSERT_EQ(truncate(path.c_str(), (128U << 20) + 1), 0);
   const int fd = open(proc.c_str(), O_RDONLY | O_CLOEXEC);
   const int error = errno;
-  if (fd >= 0)
+  if (fd >= 0) {
     close(fd);
+  }
   EXPECT_EQ(fd, -1);
   EXPECT_EQ(error, ENOMEM);
   ASSERT_EQ(truncate(path.c_str(), input.st_size), 0);
@@ -1413,8 +1422,9 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
   // that is not a defect.
   const char *invocation_dir = getenv("ROCJITSU_INVOCATION_DIR");
   // The daemon fixture supplies its socket through the runtime directory.
-  if (!invocation_dir || !*invocation_dir)
+  if (!invocation_dir || !*invocation_dir) {
     invocation_dir = getenv("ROCJITSU_RUNTIME_DIR");
+  }
   if (invocation_dir == nullptr || *invocation_dir == '\0') {
     GTEST_SKIP() << "remote backend required";
   }
@@ -1464,8 +1474,9 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
         EXPECT_EQ(fcntl(fileno(maps), F_GETFL) & O_ACCMODE, O_RDONLY);
         std::string contents;
         char buf[4096];
-        while (auto n = fread(buf, 1, sizeof(buf), maps))
+        while (auto n = fread(buf, 1, sizeof(buf), maps)) {
           contents.append(buf, n);
+        }
         EXPECT_FALSE(contents.empty());
         EXPECT_EQ(contents.find(" /dev/kfd") != std::string::npos, marker);
         EXPECT_EQ(fclose(maps), 0);
@@ -1480,8 +1491,9 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
   limited_maps(false);
   limited_maps(false, false, long_task.c_str(), true);
   std::string dotted = "/proc/thread-self";
-  while (dotted.size() + 2 + sizeof("/maps") <= PATH_MAX)
+  while (dotted.size() + 2 + sizeof("/maps") <= PATH_MAX) {
     dotted += "/.";
+  }
   dotted += "/maps";
   limited_maps(false, false, dotted.c_str(), true);
   {
@@ -1493,8 +1505,9 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
     ASSERT_EQ(symlink(".", (dir.path() + "/" + part).c_str()), 0);
     std::string path = "/proc/thread-self/root" + dir.path();
     const std::string suffix = "/proc/thread-self/maps";
-    while (path.size() + part.size() + 3 + suffix.size() < PATH_MAX)
+    while (path.size() + part.size() + 3 + suffix.size() < PATH_MAX) {
       path += "/" + part;
+    }
     std::string root(PATH_MAX - 2 - suffix.size() - path.size(), 'y');
     ASSERT_EQ(symlink("/", (dir.path() + "/" + root).c_str()), 0);
     path += "/" + root + suffix;
@@ -1522,8 +1535,9 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
     std::ofstream(dir.path() + "/maps") << "/memfd:rocjitsu_remote_kfd (deleted)";
     ASSERT_EQ(symlink(".", (dir.path() + "/again").c_str()), 0);
     std::string path = "/proc/thread-self/root" + dir.path();
-    for (int n = 0; n < 39; ++n)
+    for (int n = 0; n < 39; ++n) {
       path += "/again";
+    }
     path += "/maps";
     const int saved = dup(STDIN_FILENO);
     ASSERT_GE(saved, 3);
@@ -1538,8 +1552,9 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
       const auto error = errno;
       EXPECT_EQ(fd, -1);
       EXPECT_EQ(error, ELOOP);
-      if (fd >= 0)
+      if (fd >= 0) {
         close(fd);
+      }
     }
     EXPECT_EQ(dup2(saved, STDIN_FILENO), STDIN_FILENO);
     EXPECT_EQ(close(saved), 0);
@@ -1568,8 +1583,9 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
     std::string contents((std::istreambuf_iterator<char>(maps)), std::istreambuf_iterator<char>());
     EXPECT_EQ(contents.find("rocjitsu_remote_kfd"), std::string::npos);
     const auto marker = contents.find("/dev/kfd");
-    if (marker == std::string::npos)
+    if (marker == std::string::npos) {
       return false;
+    }
     const size_t begin = contents.rfind('\n', marker) + 1;
     std::istringstream row(contents.substr(begin, marker - begin));
     std::string range, protection;
@@ -1824,10 +1840,11 @@ TEST(InterposerDupTest, RemoteRenderGrowthPreservesBacking) {
                   base);
       }
       std::thread([&] { EXPECT_EQ(base[0], 'a'); }).join();
-      if (direct)
+      if (direct) {
         EXPECT_EQ(close(file.dmabuf_fd), 0);
-      else
+      } else {
         EXPECT_EQ(base[span - page], 'b');
+      }
       EXPECT_EQ(munmap(base, span), 0);
       freed.handle = sparse.handle;
       EXPECT_EQ(ioctl(kfd, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), 0);
@@ -1979,10 +1996,11 @@ TEST(InterposerDupTest, RemoteRenderGrowthPreservesBacking) {
             EXPECT_EQ(errno, EAGAIN);
           }
         }
-      } else if (kind == Fmm)
+      } else if (kind == Fmm) {
         ASSERT_EQ(mmap(start, page, rw, anon | MAP_FIXED, -1, 0), start);
-      else
+      } else {
         ASSERT_EQ(mmap(host, 2 * page, rw, MAP_SHARED | MAP_FIXED, drm, alloc.mmap_offset), host);
+      }
       // A direct preview and one reached through growth must agree.
       ASSERT_EQ(mremap(start, clone ? 0 : page, 2 * page, MREMAP_MAYMOVE), MAP_FAILED);
       EXPECT_EQ(errno, EAGAIN);
@@ -2802,12 +2820,14 @@ TEST(InterposerDupTest, KfdOverwriteRaceKeepsRoutingConsistent) {
   std::barrier start(2);
   std::jthread writer([&] {
     start.arrive_and_wait();
-    for (int i = 0; i < 512; ++i)
+    for (int i = 0; i < 512; ++i) {
       EXPECT_EQ(dup2(i % 2 ? other : kfd, slot), slot);
+    }
   });
   start.arrive_and_wait();
-  for (int i = 0; i < 128; ++i)
+  for (int i = 0; i < 128; ++i) {
     EXPECT_TRUE(kfd_version_ok(slot));
+  }
   writer.join();
   EXPECT_EQ(close(other), 0);
   EXPECT_EQ(close(slot), 0);
@@ -2890,8 +2910,9 @@ TEST(InterposerDupTest, KfdOpenFallsBackWhenHighSlotsAreFull) {
   constexpr int high = 4096;
   rlimit saved{};
   ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
-  if (saved.rlim_max <= high)
+  if (saved.rlim_max <= high) {
     GTEST_SKIP() << "requires the preferred backing range";
+  }
   // First open may raise the soft limit. Lower both limits only in a fresh process.
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   ASSERT_EXIT(
@@ -2899,8 +2920,9 @@ TEST(InterposerDupTest, KfdOpenFallsBackWhenHighSlotsAreFull) {
         rlimit limited{};
         limited.rlim_cur = limited.rlim_max = high + 1;
         const int fd = open("/dev/null", O_RDONLY);
-        if (setrlimit(RLIMIT_NOFILE, &limited) != 0 || fcntl(fd, F_DUPFD_CLOEXEC, high) != high)
+        if (setrlimit(RLIMIT_NOFILE, &limited) != 0 || fcntl(fd, F_DUPFD_CLOEXEC, high) != high) {
           _exit(1);
+        }
         const int kfd = open_kfd();
         _exit(kfd >= 0 && kfd_version_ok(kfd) && close(kfd) == 0 ? 0 : 2);
       },
@@ -2940,8 +2962,9 @@ static void check_one_vacant_slot() {
   std::vector<int> fillers;
   for (;;) {
     const int fd = open("/dev/null", O_RDONLY);
-    if (fd < 0)
+    if (fd < 0) {
       break;
+    }
     fillers.push_back(fd);
   }
   ASSERT_EQ(errno, EMFILE);
@@ -2960,8 +2983,9 @@ static void check_one_vacant_slot() {
   ASSERT_EQ(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK), slot);
   EXPECT_FALSE(kfd_version_ok(slot));
   EXPECT_EQ(close(slot), 0);
-  for (int fd : fillers)
+  for (int fd : fillers) {
     EXPECT_EQ(close(fd), 0);
+  }
 }
 
 TEST(InterposerDupTest, OneVacantSlotPreservesKfdIdentity) {
@@ -3185,8 +3209,9 @@ public:
   void attach() { state_.store(open("/proc/thread-self/syscall", O_RDONLY | O_CLOEXEC)); }
 
   ~WorkerSyscall() {
-    if (int fd = state_.load(); fd >= 0)
+    if (int fd = state_.load(); fd >= 0) {
       close(fd);
+    }
   }
 
   // Return the first argument, e.g. the fd of a blocked connect.
@@ -3202,9 +3227,10 @@ public:
           unsigned long arg, path, flags;
           int fields = sscanf(data, "%ld %lx %lx %lx", &number, &arg, &path, &flags);
           if (fields >= 2 && number == expected &&
-              (!fifo ||
-               (fields == 4 && (flags & O_CLOEXEC) && !(flags & (O_PATH | O_CREAT | O_NONBLOCK)))))
+              (!fifo || (fields == 4 && (flags & O_CLOEXEC) &&
+                         !(flags & (O_PATH | O_CREAT | O_NONBLOCK))))) {
             return static_cast<long>(arg);
+          }
         }
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -3257,15 +3283,17 @@ void check_fifo_open_with_vacancy(bool (*has_marker)()) {
     int calls = 0;
     const int result = acquire(
         [](int fd, void *p) {
-          if (!(*static_cast<int *>(p))++)
+          if (!(*static_cast<int *>(p))++) {
             EXPECT_EQ(fd, STDIN_FILENO);
-          else
+          } else {
             EXPECT_GT(fd, STDERR_FILENO);
+          }
         },
         &calls);
     next(nullptr, nullptr);
-    if (reader.joinable())
+    if (reader.joinable()) {
       finish();
+    }
     EXPECT_EQ(calls, 2);
     EXPECT_GT(result, STDERR_FILENO);
     EXPECT_EQ(fcntl(STDIN_FILENO, F_GETFD), -1);
@@ -3276,8 +3304,9 @@ void check_fifo_open_with_vacancy(bool (*has_marker)()) {
 #ifdef RJ_TEST_ASAN
     // On glibc even standalone fopen("/dev/null", "r,ccs=UTF-8") and
     // fclose leak two conversion records. Exercise this mode in release.
-    if (api == Wide)
+    if (api == Wide) {
       continue;
+    }
 #endif
     WorkerSyscall state;
     std::barrier start(2);
@@ -3358,8 +3387,9 @@ void check_fifo_open_with_vacancy(bool (*has_marker)()) {
       export_args.handle = alloc.handle;
       const int exported = ioctl(kfd, AMDKFD_IOC_EXPORT_DMABUF, &export_args);
       EXPECT_EQ(exported, 0);
-      if (exported == 0)
+      if (exported == 0) {
         close(export_args.dmabuf_fd);
+      }
       if (!has_marker) { // GEM creation requires the local simulator.
         const int render = open_drm_render();
         EXPECT_GE(render, 0);
@@ -3436,8 +3466,9 @@ void check_fifo_open_with_vacancy(bool (*has_marker)()) {
     auto limited = occupied.original;
     limited.rlim_cur = std::min<rlim_t>(64, limited.rlim_cur);
     EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &limited), 0);
-    for (int fd; (fd = syscall(SYS_dup, input)) >= 0;)
+    for (int fd; (fd = syscall(SYS_dup, input)) >= 0;) {
       occupied.descriptors.push_back(fd);
+    }
     for (int i = 0; i < 1 + pipe_during_wait && !occupied.descriptors.empty(); ++i) {
       syscall(SYS_close, occupied.descriptors.back());
       occupied.descriptors.pop_back();
@@ -3464,8 +3495,9 @@ void check_fifo_open_with_vacancy(bool (*has_marker)()) {
     int peer = open(path.c_str(), O_RDWR | O_NONBLOCK);
     EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &occupied.original), 0);
     EXPECT_GE(peer, 0);
-    if (peer < 0)
+    if (peer < 0) {
       peer = open(path.c_str(), O_RDWR | O_NONBLOCK);
+    }
     reader.join();
     EXPECT_NE(fifo, nullptr);
     if (fifo) {
@@ -3493,8 +3525,9 @@ void check_fifo_open_with_vacancy(bool (*has_marker)()) {
   const int slot = redirected ? fileno(redirected) : -1;
   // Use the inherited number without relying on the returned FILE.
   const int status = system("printf F");
-  if (redirected)
+  if (redirected) {
     fclose(redirected);
+  }
   ASSERT_EQ(dup2(saved, STDOUT_FILENO), STDOUT_FILENO);
   EXPECT_EQ(slot, STDOUT_FILENO);
   EXPECT_EQ(status, 0);
@@ -3527,21 +3560,24 @@ void check_standard_stream_races() {
     std::jthread worker([&] {
       state.attach(); // Open the observer before creating the vacancy.
       phase.store(1);
-      while (phase.load() != 2)
+      while (phase.load() != 2) {
         std::this_thread::yield();
+      }
       EXPECT_EQ(fclose(stdin), EOF);
       EXPECT_EQ(errno, EBADF);
     });
-    while (!phase.load())
+    while (!phase.load()) {
       std::this_thread::yield();
+    }
     EXPECT_EQ(close(STDIN_FILENO), 0);
     phase.store(2);
     EXPECT_GE(state.wait_for(SYS_nanosleep), 0);
     // Delivery must not depend on the holder releasing the FILE.
     EXPECT_EQ(pthread_kill(worker.native_handle(), SIGUSR1), 0);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!notified.load() && std::chrono::steady_clock::now() < deadline)
+    while (!notified.load() && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     EXPECT_TRUE(notified.load());
     const int client = open_kfd();
     EXPECT_TRUE(kfd_version_ok(client));
@@ -3620,16 +3656,17 @@ void check_child_stream_close(bool socket_reuse, bool (*has_marker)(), const cha
   const int last = open_kfd();
   ASSERT_GE(last, 0);
   WorkerSyscall state;
-  if (socket_reuse)
+  if (socket_reuse) {
     flockfile(child);
-  else {
+  } else {
     ASSERT_EQ(dup2(last, slot), slot);
     ASSERT_EQ(close(last), 0);
   }
   int status = -1;
   std::jthread waiter([&] {
-    if (socket_reuse)
+    if (socket_reuse) {
       state.attach();
+    }
     status = pclose(child);
   });
   if (socket_reuse) {
@@ -3639,8 +3676,9 @@ void check_child_stream_close(bool socket_reuse, bool (*has_marker)(), const cha
     funlockfile(child);
   }
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (fcntl(slot, F_GETFD) >= 0 && std::chrono::steady_clock::now() < deadline)
+  while (fcntl(slot, F_GETFD) >= 0 && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
+  }
   const int peer = socket_reuse ? socket(AF_UNIX, SOCK_STREAM, 0) : -1;
   FILE *replacement = socket_reuse ? nullptr : fopen(path, "r");
   EXPECT_EQ(write(gate[1], "x\n", 2), 2);
@@ -3691,10 +3729,11 @@ TEST(InterposerDupTest, EventWaitAllowsThreadExitFromSignal) {
     const bool sleeping = state.wait_for(SYS_futex) >= 0;
     EXPECT_TRUE(sleeping);
     if (sleeping) {
-      if (cancel)
+      if (cancel) {
         EXPECT_EQ(pthread_cancel(waiter.native_handle()), 0);
-      else
+      } else {
         EXPECT_EQ(pthread_kill(waiter.native_handle(), SIGSYS), 0);
+      }
     }
     waiter.join();
     EXPECT_FALSE(returned);
@@ -3726,8 +3765,9 @@ void cancel_debugger_request(int listener) {
   const int peer = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
   rocjitsu::RpcHeader header{};
   if (peer < 0 || !rocjitsu::rpc_recv_exact(peer, &header, sizeof(header)) ||
-      header.opcode != rocjitsu::RPC_HANDSHAKE)
+      header.opcode != rocjitsu::RPC_HANDSHAKE) {
     _exit(3);
+  }
   rocjitsu::RpcHandshakeResponse reply{};
   reply.version = rocjitsu::kRpcProtocolVersion;
   header.payload_bytes = sizeof(reply);
@@ -3735,11 +3775,13 @@ void cancel_debugger_request(int listener) {
       !rocjitsu::rpc_send_exact(peer, &reply, sizeof(reply)) ||
       !rocjitsu::rpc_recv_exact(peer, &header, sizeof(header)) ||
       header.opcode != rocjitsu::RPC_IOCTL || state.wait_for(SYS_recvmsg) < 0 ||
-      pthread_cancel(worker.native_handle()) != 0)
+      pthread_cancel(worker.native_handle()) != 0) {
     _exit(4);
+  }
   worker.join();
-  for (;;)
+  for (;;) {
     pause();
+  }
 }
 
 // Withhold a single reply. Exit the retiring thread while the peer
@@ -3787,12 +3829,14 @@ static void check_daemon_retirement(int listener) {
     constexpr std::array<uint64_t, 2> addresses{0x2000000000ULL, 0x2000010000ULL};
     std::atomic<int> waiting_peer{-1};
     auto await = [&] {
-      if (arrived.try_acquire_for(std::chrono::seconds(5)))
+      if (arrived.try_acquire_for(std::chrono::seconds(5))) {
         return true;
+      }
       ADD_FAILURE() << "retirement did not reach the peer";
       resume.release();
-      if (int fd = waiting_peer.load(); fd >= 0)
+      if (int fd = waiting_peer.load(); fd >= 0) {
         shutdown(fd, SHUT_RDWR);
+      }
       return false;
     };
     auto serve = [&](Wait stop) {
@@ -3802,8 +3846,9 @@ static void check_daemon_retirement(int listener) {
         int fd;
         ~Peer() { EXPECT_EQ(close(fd), 0); }
       } connection{peer};
-      if (stop != Wait::None)
+      if (stop != Wait::None) {
         waiting_peer.store(peer);
+      }
       std::array<uint64_t, addresses.size()> unmapped{};
       size_t count = 0;
       rocjitsu::RpcHeader request{};
@@ -3829,20 +3874,23 @@ static void check_daemon_retirement(int listener) {
           rocjitsu::RpcHandshakeResponse hello{};
           hello.version = rocjitsu::kRpcProtocolVersion;
           reply(hello);
-          if (stop == Wait::StartupFailure)
+          if (stop == Wait::StartupFailure) {
             break; // Peer loss cannot turn a failed open into fatal disconnect.
+          }
         } else if (request.opcode == rocjitsu::RPC_IOCTL) {
           if (stop == Wait::Events) {
             kfd_ioctl_wait_events_args events{};
             events.wait_result = KFD_IOC_WAIT_RESULT_TIMEOUT;
             reply(events);
-            if (!count++)
+            if (!count++) {
               arrived.release();
+            }
             ASSERT_LT(count, 1000u);
             continue;
           }
-          if (stop == Wait::Ioctl)
+          if (stop == Wait::Ioctl) {
             hold();
+          }
           kfd_ioctl_get_version_args version{};
           version.major_version = KFD_IOCTL_MAJOR_VERSION;
           reply(version);
@@ -3853,8 +3901,9 @@ static void check_daemon_retirement(int listener) {
           rocjitsu::RpcGemVaRequest map{};
           ASSERT_EQ(request.payload_bytes, sizeof(map));
           std::memcpy(&map, body.data(), sizeof(map));
-          if (stop == Wait::Unmap && map.operation == rocjitsu::RPC_GEM_VA_UNMAP)
+          if (stop == Wait::Unmap && map.operation == rocjitsu::RPC_GEM_VA_UNMAP) {
             hold();
+          }
           if (last_unmap && map.operation == rocjitsu::RPC_GEM_VA_UNMAP) {
             // Both callers have exited. The retired socket must disconnect
             // even though we never send the unmap reply.
@@ -3893,8 +3942,9 @@ static void check_daemon_retirement(int listener) {
           break;
         }
       }
-      if (early)
+      if (early) {
         arrived.release();
+      }
     };
     std::jthread daemon(serve, wait == Wait::Share ? Wait::None : last_unmap ? Wait::Unmap : wait);
     if (wait == Wait::StartupFailure) {
@@ -3931,8 +3981,9 @@ static void check_daemon_retirement(int listener) {
       }
       auto interrupt = [&](int fd) {
         first = fd;
-        if (wait == Wait::Share)
+        if (wait == Wait::Share) {
           alias = dup(fd);
+        }
         if (wait == Wait::Events) {
           EXPECT_EQ(close(alias), 0);
         }
@@ -3941,8 +3992,9 @@ static void check_daemon_retirement(int listener) {
       auto open = [&] {
         next([](int fd, void *arg) { (*static_cast<decltype(interrupt) *>(arg))(fd); }, &interrupt);
         int fd = open_kfd();
-        if (fd >= 0)
+        if (fd >= 0) {
           close(fd);
+        }
       };
       pthread_t opener;
       ASSERT_EQ(pthread_create(
@@ -3986,9 +4038,11 @@ static void check_daemon_retirement(int listener) {
     const auto threads = [] {
       std::vector<int> ids;
       if (DIR *dir = opendir("/proc/self/task")) {
-        while (dirent *entry = readdir(dir))
-          if (int tid = std::atoi(entry->d_name); tid > 0)
+        while (dirent *entry = readdir(dir)) {
+          if (int tid = std::atoi(entry->d_name); tid > 0) {
             ids.push_back(tid);
+          }
+        }
         closedir(dir);
       }
       return ids;
@@ -4002,9 +4056,11 @@ static void check_daemon_retirement(int listener) {
     EXPECT_EQ(sigismember(&after, SIGUSR1), sigismember(&before, SIGUSR1));
     std::vector<int> workers;
     if (wait == Wait::Unmap) {
-      for (int tid : threads())
-        if (std::find(prior.begin(), prior.end(), tid) == prior.end())
+      for (int tid : threads()) {
+        if (std::find(prior.begin(), prior.end(), tid) == prior.end()) {
           workers.push_back(tid);
+        }
+      }
       EXPECT_EQ(workers.size(), 2u);
     }
     int target = kfd;
@@ -4014,8 +4070,9 @@ static void check_daemon_retirement(int listener) {
       if (pin) {
         EXPECT_EQ(close(kfd), 0);
       } else {
-        for (uint64_t address : addresses)
+        for (uint64_t address : addresses) {
           map_prime_for_retirement(target, address);
+        }
       }
     }
     const int ordinary = open("/dev/null", O_RDONLY);
@@ -4023,8 +4080,9 @@ static void check_daemon_retirement(int listener) {
     std::jthread query;
     if (wait == Wait::Ioctl) {
       query = std::jthread([&] { EXPECT_TRUE(kfd_version_ok(kfd)); });
-      if (!await())
+      if (!await()) {
         return;
+      }
     }
     auto retire = [&] {
       auto detach = +[](int, void *p) {
@@ -4073,8 +4131,9 @@ static void check_daemon_retirement(int listener) {
       struct stat info {};
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
       while (syscall(SYS_fstat, target, &info) == 0 && !S_ISCHR(info.st_mode) &&
-             std::chrono::steady_clock::now() < deadline)
+             std::chrono::steady_clock::now() < deadline) {
         std::this_thread::yield();
+      }
       EXPECT_TRUE(S_ISCHR(info.st_mode));
     } else if (!await()) {
       EXPECT_EQ(pthread_join(worker, nullptr), 0);
@@ -4101,11 +4160,12 @@ static void check_daemon_retirement(int listener) {
       for (int tid : workers) {
         std::ifstream status("/proc/self/task/" + std::to_string(tid) + "/status");
         uint64_t mask = 0;
-        for (std::string key; status >> key;)
+        for (std::string key; status >> key;) {
           if (key == "SigBlk:") {
             status >> std::hex >> mask;
             break;
           }
+        }
         EXPECT_NE(mask & (uint64_t{1} << (SIGUSR1 - 1)), 0u);
       }
       int fd = dup(ordinary);
@@ -4124,8 +4184,9 @@ static void check_daemon_retirement(int listener) {
                     &last),
                 0);
       const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (syscall(SYS_fcntl, last, F_GETFD) >= 0 && std::chrono::steady_clock::now() < until)
+      while (syscall(SYS_fcntl, last, F_GETFD) >= 0 && std::chrono::steady_clock::now() < until) {
         std::this_thread::yield();
+      }
       EXPECT_EQ(syscall(SYS_fcntl, last, F_GETFD), -1);
       EXPECT_EQ(pthread_kill(worker, wait == Wait::LastTrap ? SIGSYS : SIGUSR1), 0);
       clock_gettime(CLOCK_REALTIME, &deadline);
@@ -4138,8 +4199,9 @@ static void check_daemon_retirement(int listener) {
     if (joined != 0) {
       ASSERT_EQ(pthread_join(worker, nullptr), 0);
     }
-    if (query.joinable())
+    if (query.joinable()) {
       query.join();
+    }
     if (wait == Wait::Unmap) {
       EXPECT_TRUE(reaped.try_acquire_for(std::chrono::seconds(5)));
     }
@@ -4174,11 +4236,13 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
   ASSERT_EXIT(cancel_debugger_request(listener), ::testing::ExitedWithCode(EXIT_FAILURE),
               "daemon connection lost");
   auto client = [](void *arg) -> void * {
-    if (arg)
+    if (arg) {
       static_cast<WorkerSyscall *>(arg)->attach();
+    }
     const int fd = open_kfd();
-    if (fd >= 0)
+    if (fd >= 0) {
       close(fd);
+    }
     return nullptr;
   };
   auto cancel = [](pthread_t worker) {
@@ -4195,11 +4259,13 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
 
   auto original_socket = [](int pin) {
     struct stat original {};
-    if (pin < 0 || fstat(pin, &original) != 0)
+    if (pin < 0 || fstat(pin, &original) != 0) {
       return -1;
+    }
     DIR *dir = opendir("/proc/self/fd");
-    if (!dir)
+    if (!dir) {
       return -1;
+    }
     int result = -1;
     while (auto *entry = readdir(dir)) {
       const int fd = std::atoi(entry->d_name);
@@ -4318,8 +4384,9 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
       EXPECT_EQ(syscall(SYS_close, alias), 0);
       static_cast<std::atomic<int> *>(arg)->store(alias);
       const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
-      if (fd >= 0)
+      if (fd >= 0) {
         close(fd);
+      }
       return nullptr;
     };
     const bool recycle = wait == Wait::Reuse || wait == Wait::ReplacedReuse ||
@@ -4338,8 +4405,9 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
     rocjitsu::RpcHeader request{};
     ASSERT_TRUE(rocjitsu::rpc_recv_exact(peer, &request, sizeof(request)));
     ASSERT_EQ(request.opcode, rocjitsu::RPC_HANDSHAKE);
-    if (wait == Wait::ReplacedHandshake)
+    if (wait == Wait::ReplacedHandshake) {
       stale.store(original_socket(static_cast<int>(state.wait_for(SYS_recvmsg))));
+    }
     if (wait == Wait::Close || recycle) {
       rocjitsu::RpcHandshakeResponse response{};
       response.version = rocjitsu::kRpcProtocolVersion;
@@ -4392,8 +4460,9 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
       shutdown(peer, SHUT_RDWR);
       ASSERT_EQ(pthread_join(worker, nullptr), 0);
     }
-    for (FILE *stream : streams)
+    for (FILE *stream : streams) {
       EXPECT_EQ(fclose(stream), 0);
+    }
     for (int fd : pipes) {
       EXPECT_EQ(fcntl(fd, F_GETFD), FD_CLOEXEC);
       EXPECT_EQ(close(fd), 0);
@@ -4581,8 +4650,9 @@ static int eventfd_id(int fd) {
   std::ifstream info("/proc/self/fdinfo/" + std::to_string(fd));
   for (std::string key; info >> key;) {
     int value;
-    if (key == "eventfd-id:" && info >> value)
+    if (key == "eventfd-id:" && info >> value) {
       return value;
+    }
   }
   return -1;
 }
@@ -4617,8 +4687,9 @@ TEST(InterposerDupTest, ExitingPrivateRedirectChecksInstalledEvent) {
     // native metadata is safe to inspect under the private locks.
     struct stat file {};
     inspected = fstat(render, &file) == 0 && S_ISREG(file.st_mode);
-    if (install && syscall(SYS_dup2, source, target) != target)
+    if (install && syscall(SYS_dup2, source, target) != target) {
       inspected = 0;
+    }
     pthread_exit(PTHREAD_CANCELED);
   };
   sigemptyset(&action.sa_mask);
@@ -4654,8 +4725,9 @@ TEST(InterposerDupTest, ExitingPrivateRedirectChecksInstalledEvent) {
   const int copy = dup(target);
   ASSERT_GE(copy, 0);
   EXPECT_EQ(eventfd_id(copy), incoming);
-  for (int fd : {copy, kfd, target, source, render})
+  for (int fd : {copy, kfd, target, source, render}) {
     EXPECT_EQ(close(fd), 0);
+  }
 #else
   GTEST_SKIP() << "Trap uses x86-64 syscall numbers";
 #endif
@@ -4696,8 +4768,9 @@ TEST(InterposerDupTest, HandledSeccompTrapsReachCaller) {
       last_kfd = close(last_kfd) == -1 ? errno : 0;
       const int maps = open("/proc/self/maps", O_RDONLY);
       snapshot_error = maps < 0 ? errno : 0;
-      if (maps >= 0)
+      if (maps >= 0) {
         close(maps);
+      }
     }
     static_cast<ucontext_t *>(context)->uc_mcontext.gregs[REG_RAX] = -EREMOTEIO;
   };
@@ -4759,9 +4832,11 @@ TEST(InterposerDupTest, HandledSeccompTrapsReachCaller) {
     int anchor = -1;
     DIR *fds = opendir("/proc/self/fd");
     ASSERT_NE(fds, nullptr);
-    while (auto *entry = readdir(fds))
-      if (int fd = std::atoi(entry->d_name); fd != kfd && fd > anchor && eventfd_id(fd) == event)
+    while (auto *entry = readdir(fds)) {
+      if (int fd = std::atoi(entry->d_name); fd != kfd && fd > anchor && eventfd_id(fd) == event) {
         anchor = fd;
+      }
+    }
     closedir(fds);
     ASSERT_GE(anchor, 0);
     backing = 1;
@@ -4967,8 +5042,9 @@ TEST(InterposerDupTest, OrdinaryOpenCanReuseLingeringSlot) {
     std::jthread closer([&] {
       // With no cookie this also exercises slot reuse during an ordinary
       // file's slow flush. Keep the other case independent of open().
-      if (reuse != Reuse::Memfd)
+      if (reuse != Reuse::Memfd) {
         rocjitsu::test::set_syscall_error(SYS_getsockopt, EPERM);
+      }
       EXPECT_EQ(close(sock.sender), 0);
       done.store(true);
     });
@@ -5043,10 +5119,11 @@ struct ReuseSlot {
     EXPECT_EQ(reuse.open_file(), reuse.slot);
   }
   void arm(bool after_swap) {
-    if (after_swap)
+    if (after_swap) {
       hook([](int, void *arg) { static_cast<ReuseSlot *>(arg)->hook(replace, arg); }, this);
-    else
+    } else {
       hook(replace, this);
+    }
   }
 };
 
@@ -5090,8 +5167,9 @@ static void check_fixed_mapping_exit(int file) {
     });
     auto interrupt = [&] {
       gate.arrive_and_wait();
-      while (!entered.load())
+      while (!entered.load()) {
         std::this_thread::yield();
+      }
       EXPECT_NE(state.wait_for(SYS_futex), -1);
       EXPECT_EQ(pthread_kill(mapper.native_handle(), SIGSYS), 0);
     };
@@ -5147,8 +5225,9 @@ static void check_mapping_reuses_source() {
     borrow([](int fd, void *arg) { (*static_cast<decltype(hold) *>(arg))(fd); }, &hold);
     // Even a rejected KFD offset acquires and must retire its route.
     void *view = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, kfd, 0);
-    if (view != MAP_FAILED)
+    if (view != MAP_FAILED) {
       munmap(view, 4096);
+    }
     done.set_value();
   });
   mapped.arrive_and_wait();
@@ -5212,10 +5291,11 @@ TEST(InterposerDupTest, FreshDuplicatesPublishInAnyOrder) {
             hook([](int fd, void *arg) { (*static_cast<decltype(installed) *>(arg))(fd); },
                  &installed);
           };
-          if (input == primary)
+          if (input == primary) {
             arm();
-          else
+          } else {
             hook([](int, void *arg) { (*static_cast<decltype(arm) *>(arg))(); }, &arm);
+          }
           const int fd = dup(input);
           if (stage.fd < 0) {
             hook(nullptr, nullptr);
@@ -5229,8 +5309,9 @@ TEST(InterposerDupTest, FreshDuplicatesPublishInAnyOrder) {
         EXPECT_GE(input, 0);
       }
       for (int index : {1, 0}) {
-        if (index == 0 && !close_first)
+        if (index == 0 && !close_first) {
           continue;
+        }
         FILE *stream = fdopen(stages[index].fd, "r");
         EXPECT_NE(stream, nullptr);
         if (stream) {
@@ -5376,8 +5457,9 @@ TEST(InterposerDupTest, FixedDupTracksReusedSourceAndTarget) {
     };
     std::jthread redirect([&] {
       auto before = [&] {
-        if (close_before_publication)
+        if (close_before_publication) {
           on_fd(pause, &gate);
+        }
         pause(source, &gate);
       };
       on_fd([](int, void *arg) { (*static_cast<decltype(before) *>(arg))(); }, &before);
@@ -5402,8 +5484,9 @@ TEST(InterposerDupTest, FixedDupTracksReusedSourceAndTarget) {
       gate.arrive_and_wait();
       if (close_before_publication) {
         gate.arrive_and_wait();
-        if (render)
+        if (render) {
           check_render();
+        }
         // Both calls are still pending. Remove the only evidence at
         // the source and let its allocator publish first.
         FILE *replacement = slot >= 0 ? fdopen(slot, "r") : nullptr;
@@ -5426,11 +5509,12 @@ TEST(InterposerDupTest, FixedDupTracksReusedSourceAndTarget) {
       EXPECT_EQ(fcntl(kfd, F_DUPFD, from), from);
       observe_install();
     };
-    if (origin)
+    if (origin) {
       on_fd([](int, void *arg) { (*static_cast<decltype(replace_source) *>(arg))(); },
             &replace_source);
-    else
+    } else {
       observe_install();
+    }
     const int fresh = fcntl(from, F_DUPFD, source);
     if (!resumed) {
       on_fd(nullptr, nullptr);
@@ -5466,8 +5550,9 @@ TEST(InterposerDupTest, FixedDupTracksReusedSourceAndTarget) {
       on_fd(
           [](int fd, void *arg) {
             const auto &slot = *static_cast<ReuseSlot *>(arg);
-            if (slot.slot >= 0)
+            if (slot.slot >= 0) {
               ReuseSlot::replace(fd, arg);
+            }
             slot.hook(
                 [](int, void *) {
                   rocjitsu::test::set_syscall_error(SYS_fcntl, EIO, 1027 /* F_DUPFD_QUERY */);
@@ -5710,10 +5795,11 @@ TEST(InterposerDupTest, FixedDupPreservesInstalledSyncFile) {
       } reuse{hook, sync.fd, source_reused};
       hook([](int, void *arg) { static_cast<Reuse *>(arg)->hook(Reuse::after_swap, arg); }, &reuse);
       ASSERT_EQ(dup2(source, target), target);
-      if (source_reused)
+      if (source_reused) {
         EXPECT_TRUE(kfd_version_ok(source));
-      else
+      } else {
         EXPECT_EQ(close(sync.fd), 0);
+      }
       EXPECT_EQ(close(source), 0);
       sync.fd = target;
       sync.flags = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE;
@@ -5768,10 +5854,11 @@ TEST(InterposerDupTest, SocketPinSkipsPendingTarget) {
     int sockets[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
     Pin pin{on_fd, source, sockets[0]};
-    if (after)
+    if (after) {
       on_fd([](int, void *arg) { static_cast<Pin *>(arg)->hook(Pin::replace, arg); }, &pin);
-    else
+    } else {
       on_fd(Pin::replace, &pin);
+    }
     EXPECT_EQ(dup2(source, target), target);
     char byte;
     EXPECT_EQ(recv(sockets[1], &byte, 1, MSG_DONTWAIT), 0);
@@ -5781,8 +5868,9 @@ TEST(InterposerDupTest, SocketPinSkipsPendingTarget) {
     } else {
       EXPECT_EQ(close(target), 0);
     }
-    for (int fd : sockets)
+    for (int fd : sockets) {
       EXPECT_EQ(close(fd), 0);
+    }
   }
   EXPECT_EQ(close(source), 0);
 }
@@ -5857,13 +5945,15 @@ static void check_exit_during_close_probe(int target) {
   std::jthread closer([&] {
     state.attach();
     ready.store(true);
-    while (!start.load())
+    while (!start.load()) {
       std::this_thread::yield();
+    }
     (void)close(target);
     ADD_FAILURE() << "close returned";
   });
-  while (!ready.load())
+  while (!ready.load()) {
     std::this_thread::yield();
+  }
   auto interrupt = [&] {
     start.store(true);
     EXPECT_NE(state.wait_for(SYS_futex), -1);
@@ -5872,8 +5962,9 @@ static void check_exit_during_close_probe(int target) {
   };
   EXPECT_GE(
       acquire([](int, void *arg) { (*static_cast<decltype(interrupt) *>(arg))(); }, &interrupt), 0);
-  if (!start.load())
+  if (!start.load()) {
     interrupt();
+  }
 }
 
 static void check_exit_during_swap(bool fresh) {
@@ -5903,8 +5994,9 @@ static void check_exit_during_swap(bool fresh) {
     EXPECT_EQ(dup2(source, target), target);
   });
   pause.arrive_and_wait();
-  if (fresh)
+  if (fresh) {
     check_exit_during_close_probe(target);
+  }
   for (bool input : {false, true}) {
     WorkerSyscall state;
     bool returned = false;
@@ -6002,8 +6094,9 @@ TEST(InterposerFreshForkTest, ExitedWaitersAllowChildStartup) {
     borrowed.arrive_and_wait();
     auto interrupt = [&] {
       borrowed.arrive_and_wait();
-      while (!resumed.load())
+      while (!resumed.load()) {
         std::this_thread::yield();
+      }
       EXPECT_NE(blocked.wait_for(SYS_futex), -1);
       EXPECT_EQ(pthread_kill(waiter.native_handle(), SIGSYS), 0);
       waiter.join();
@@ -6029,10 +6122,11 @@ TEST(InterposerFreshForkTest, ExitedWaitersAllowChildStartup) {
       int target;
       static void interrupt(int fd, void *arg) {
         auto &self = *static_cast<Handoff *>(arg);
-        if (fd == self.target)
+        if (fd == self.target) {
           self.hook(interrupt, arg);
-        else
+        } else {
           raise(SIGSYS);
+        }
       }
     } handoff{on_fd, pair[0]};
     std::jthread([&] {
@@ -6117,8 +6211,9 @@ TEST(InterposerDupTest, Dup2WaitingForCloseDefersCancellation) {
   EXPECT_EQ(replacement.result.load(), -1);
   pause.arrive_and_wait();
   EXPECT_TRUE(sock.detached());
-  while (replacement.result.load() < 0 && std::chrono::steady_clock::now() < deadline)
+  while (replacement.result.load() < 0 && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
+  }
   EXPECT_EQ(replacement.result.load(), sock.sender);
   EXPECT_EQ(close(sock.peer), 0);
   closer.join();
@@ -6312,8 +6407,9 @@ TEST(InterposerDupTest, KfdOpenReplacesStaleDrmTracking) {
 static int open_kfd_with_backing(int &backing) {
   const auto on_start =
       reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_on_kfd_start"));
-  if (!on_start)
+  if (!on_start) {
     return -1;
+  }
   on_start([](int fd, void *arg) { *static_cast<int *>(arg) = fd; }, &backing);
   const int first = open_kfd();
   on_start(nullptr, nullptr);
@@ -6509,10 +6605,11 @@ TEST(InterposerDupTest, SyncMergeRechecksBothPendingReplacements) {
     }
     std::jthread replace(int source, int target, bool after = false) {
       std::jthread writer([=, this] {
-        if (after)
+        if (after) {
           hook([](int, void *arg) { static_cast<Pause *>(arg)->hook(stop, arg); }, this);
-        else
+        } else {
           hook(stop, this);
+        }
         EXPECT_EQ(dup2(source, target), target);
       });
       gate.arrive_and_wait();
@@ -6558,8 +6655,9 @@ TEST(InterposerDupTest, SyncMergeRechecksBothPendingReplacements) {
   secondary.gate.arrive_and_wait();
   second_dup.join();
   merger.join();
-  for (int fd : {ordinary, first, second, sync.fd, render})
+  for (int fd : {ordinary, first, second, sync.fd, render}) {
     EXPECT_EQ(close(fd), 0);
+  }
 }
 
 TEST(InterposerDupTest, SyncFilePublicationSurvivesConcurrentOpenAndReplacement) {
@@ -7159,8 +7257,9 @@ TEST(InterposerDupTest, PrimePublicationSurvivesKfdReuseAndRedirectedOpen) {
                    void *arg) { static_cast<Import *>(arg)->reuse.hook(Import::after_swap, arg); },
                 &race);
           const int result = dup2(source, target);
-          if (race.importer.joinable())
+          if (race.importer.joinable()) {
             race.importer.join();
+          }
           EXPECT_EQ(close(render), 0);
           if (via_kfd) {
             EXPECT_EQ(close(target), 0);
@@ -7365,8 +7464,9 @@ TEST(InterposerDupTest, RemoteOpenAvoidsPendingTargets) {
       sockaddr_un peer{};
       socklen_t length = sizeof(peer);
       if (getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &length) == 0 &&
-          peer.sun_family == AF_UNIX && std::string_view(peer.sun_path).ends_with("/daemon.sock"))
+          peer.sun_family == AF_UNIX && std::string_view(peer.sun_path).ends_with("/daemon.sock")) {
         connection = fd;
+      }
     }
     ASSERT_GE(connection, 3);
     EXPECT_EQ(dup2(saved_stdin, connection), connection);
@@ -7400,8 +7500,9 @@ TEST(InterposerDupTest, RemoteOpenAvoidsPendingTargets) {
       std::array<char, 4096> buffer{};
       std::string contents;
       ssize_t n;
-      while ((n = read(fd, buffer.data(), buffer.size())) > 0)
+      while ((n = read(fd, buffer.data(), buffer.size())) > 0) {
         contents.append(buffer.data(), static_cast<size_t>(n));
+      }
       EXPECT_EQ(n, 0);
       EXPECT_NE(contents.find("/dev/kfd"), std::string::npos);
       EXPECT_EQ(contents.find("rocjitsu_remote_kfd"), std::string::npos);
@@ -7580,8 +7681,9 @@ void check_closing_output() {
   enum CloseInput { Vacant, ReuseVacant, Replace, Release };
   for (const auto mode : {Vacant, ReuseVacant, Replace, Release}) {
     const bool absent = mode == Vacant || mode == ReuseVacant;
-    if (!allocated)
+    if (!allocated) {
       break;
+    }
     const int input = dup(STDIN_FILENO);
     ASSERT_GE(input, 0);
     const int null = open("/dev/null", O_RDONLY);
@@ -7621,8 +7723,9 @@ void check_closing_output() {
     }
     auto start_close = [&] {
       begin.arrive_and_wait();
-      while (!invoked)
+      while (!invoked) {
         std::this_thread::yield();
+      }
       return closer.wait_for(SYS_futex);
     };
     long waiting = -1;
@@ -7633,12 +7736,14 @@ void check_closing_output() {
       const auto rc =
           acquire([](int, void *arg) { (*static_cast<decltype(pause) *>(arg))(); }, &pause);
       EXPECT_GE(rc, 0);
-      if (rc < 0 && !invoked)
+      if (rc < 0 && !invoked) {
         begin.arrive_and_wait();
+      }
       const long registry = waiting;
       const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-      while (waiting == registry && std::chrono::steady_clock::now() < until)
+      while (waiting == registry && std::chrono::steady_clock::now() < until) {
         waiting = closer.wait_for(SYS_futex);
+      }
       EXPECT_NE(waiting, registry);
     } else {
       waiting = start_close();
@@ -7801,10 +7906,11 @@ void check_reused_child_slot(int kfd, ChildReuse kind, bool high = false) {
   FILE *child = popen(command.c_str(), "re");
   ASSERT_NE(child, nullptr);
   const int slot = fileno(child);
-  if (high)
+  if (high) {
     EXPECT_GE(slot, 3);
-  else
+  } else {
     EXPECT_EQ(slot, STDIN_FILENO);
+  }
   const bool duplicate = kind == ChildReuse::Duplicate;
   const int original = waiting || duplicate || kind == ChildReuse::OriginalPipe ? dup(slot) : -1;
   int sockets[2]{-1, -1};
@@ -7840,15 +7946,17 @@ void check_reused_child_slot(int kfd, ChildReuse kind, bool high = false) {
     reply.msg_hdr.msg_controllen = sizeof(received_control);
     reply.msg_hdr.msg_iov = &input_buffer;
     reply.msg_hdr.msg_iovlen = 1;
-    if (waiting)
+    if (waiting) {
       state.attach();
+    }
     int flags = waiting ? 0 : MSG_DONTWAIT;
     EXPECT_EQ(batch ? recvmmsg(sockets[1], &reply, 1, flags, nullptr)
                     : recvmsg(sockets[1], &reply.msg_hdr, flags),
               1);
     int received = -1;
-    if (auto *header = CMSG_FIRSTHDR(&reply.msg_hdr))
+    if (auto *header = CMSG_FIRSTHDR(&reply.msg_hdr)) {
       memcpy(&received, CMSG_DATA(header), sizeof(received));
+    }
     EXPECT_EQ(received, slot);
   };
   if (waiting) {
@@ -7865,15 +7973,17 @@ void check_reused_child_slot(int kfd, ChildReuse kind, bool high = false) {
         entered = true;
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (syscall(SYS_fcntl, STDIN_FILENO, F_GETFD) >= 0 &&
-               std::chrono::steady_clock::now() < until)
+               std::chrono::steady_clock::now() < until) {
           std::this_thread::yield();
+        }
       });
       const int fd = dup(original);
       EXPECT_EQ(fd, STDIN_FILENO);
       EXPECT_EQ(close(fd), 0);
     });
-    while (!entered)
+    while (!entered) {
       std::this_thread::yield();
+    }
   }
   // No spare fd is available to mark the closing pipe.
   std::optional<RestoreLimit> restore;
@@ -7889,8 +7999,9 @@ void check_reused_child_slot(int kfd, ChildReuse kind, bool high = false) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (!duplicate &&
          (message || high ? syscall(SYS_fcntl, slot, F_GETFD) : fcntl(slot, F_GETFD)) >= 0 &&
-         std::chrono::steady_clock::now() < deadline)
+         std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
+  }
   restore.reset();
   if (message) {
     // The caller observed no vacancy through the interposer.
@@ -7927,15 +8038,17 @@ void check_reused_child_slot(int kfd, ChildReuse kind, bool high = false) {
   }
   auto next = std::async(std::launch::async, [&] {
     auto allocate = [&] { return ioctl(kfd, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc); };
-    if (!high)
+    if (!high) {
       return allocate();
+    }
     // The source now belongs to this caller. An independent allocation
     // has to progress even with both pclose and dup2 still pending.
     int result = -1;
     auto during = [&] { result = allocate(); };
     const auto hook = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
-    if (!hook)
+    if (!hook) {
       return -1;
+    }
     hook([](int, void *arg) { (*static_cast<decltype(during) *>(arg))(); }, &during);
     EXPECT_EQ(dup2(slot, input), input);
     return result;
@@ -7944,17 +8057,20 @@ void check_reused_child_slot(int kfd, ChildReuse kind, bool high = false) {
   EXPECT_EQ(write(gate[1], "x\n", 2), 2);
   waiter.join();
   const int allocated = next.get();
-  for (int socket : sockets)
-    if (socket >= 0)
+  for (int socket : sockets) {
+    if (socket >= 0) {
       close(socket);
+    }
+  }
   EXPECT_EQ(completed, std::future_status::ready);
   if (original >= 0) {
     EXPECT_EQ(close(original), 0);
   }
-  if (high)
+  if (high) {
     EXPECT_EQ(close(slot), 0);
-  else
+  } else {
     EXPECT_EQ(dup2(input, STDIN_FILENO), STDIN_FILENO);
+  }
   EXPECT_EQ(close(input), 0);
   EXPECT_EQ(close(gate[0]), 0);
   EXPECT_EQ(close(gate[1]), 0);
@@ -7986,8 +8102,9 @@ void check_startup_during_native_fifo_wait(bool simulator) {
   start.arrive_and_wait();
   EXPECT_NE(state.wait_for(SYS_openat, true), -1);
   const int ordinary = open("/dev/null", O_RDWR);
-  if (ordinary >= 0)
+  if (ordinary >= 0) {
     close(ordinary);
+  }
   const int kfd = open_kfd();
   const int error = errno;
   const bool works = kfd >= 0 && kfd_version_ok(kfd);
@@ -7999,12 +8116,14 @@ void check_startup_during_native_fifo_wait(bool simulator) {
       void *view =
           mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, kfd, static_cast<off_t>(offset));
       EXPECT_NE(view, MAP_FAILED);
-      if (view != MAP_FAILED)
+      if (view != MAP_FAILED) {
         munmap(view, 8192);
+      }
     }
   }
-  if (kfd >= 0)
+  if (kfd >= 0) {
     close(kfd);
+  }
   EXPECT_EQ(dup2(out, STDOUT_FILENO), STDOUT_FILENO);
   const int peer = open(path.c_str(), O_RDWR | O_NONBLOCK);
   reader.join();
@@ -8012,8 +8131,9 @@ void check_startup_during_native_fifo_wait(bool simulator) {
   EXPECT_EQ(ordinary, STDOUT_FILENO);
   EXPECT_TRUE(works) << strerror(error);
   EXPECT_NE(fifo, nullptr);
-  if (fifo)
+  if (fifo) {
     fclose(fifo);
+  }
   close(peer);
   EXPECT_EQ(dup2(in, STDIN_FILENO), STDIN_FILENO);
   close(in);
@@ -8033,12 +8153,14 @@ TEST(InterposerDupTest, ProducersAvoidPendingTargets) {
   check_closing_output();
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
-  for (auto reuse :
-       {ChildReuse::OtherPipe, ChildReuse::OriginalPipe, ChildReuse::Rights, ChildReuse::Batch,
-        ChildReuse::Waiting, ChildReuse::WaitingBatch, ChildReuse::Released, ChildReuse::Duplicate})
+  for (auto reuse : {ChildReuse::OtherPipe, ChildReuse::OriginalPipe, ChildReuse::Rights,
+                     ChildReuse::Batch, ChildReuse::Waiting, ChildReuse::WaitingBatch,
+                     ChildReuse::Released, ChildReuse::Duplicate}) {
     check_reused_child_slot(kfd, reuse);
-  for (auto reuse : {ChildReuse::Waiting, ChildReuse::OtherPipe})
+  }
+  for (auto reuse : {ChildReuse::Waiting, ChildReuse::OtherPipe}) {
     check_reused_child_slot(kfd, reuse, true);
+  }
   {
     const int blank = open("/dev/null", O_WRONLY);
     ASSERT_GE(blank, 0);
@@ -9038,10 +9160,11 @@ TEST(InterposerDrmTest, DupRacingTheCloseOfAPrimeExportKeepsTheBoState) {
     auto race = [&](bool duplicate) {
       [[maybe_unused]] IgnoreFdRace ignore;
       start.arrive_and_wait();
-      if (duplicate)
+      if (duplicate) {
         copy = dup(prime.fd);
-      else
+      } else {
         close(prime.fd);
+      }
     };
     const bool worker_duplicates = attempt % 2 == 0;
     std::thread worker(race, worker_duplicates);
@@ -9616,10 +9739,11 @@ static void check_kfd_export_metadata(FdHook hook, bool reopen = false) {
       ASSERT_EQ(fclose(stream), 0);
     };
     auto before_swap = [&] {
-      if (reopen)
+      if (reopen) {
         hook([](int, void *arg) { (*static_cast<decltype(after_swap) *>(arg))(); }, &after_swap);
-      else
+      } else {
         tag();
+      }
     };
     hook([](int, void *arg) { (*static_cast<decltype(before_swap) *>(arg))(); }, &before_swap);
     ASSERT_EQ(dup2(dmabuf, target), target);
@@ -9708,8 +9832,9 @@ static void check_kfd_import_metadata(bool with_gem) {
     SCOPED_TRACE(static_cast<int>(path));
     KfdExport source;
     if (path == ImportPath::GemDmabuf) {
-      if (!with_gem)
+      if (!with_gem) {
         continue;
+      }
       drm_amdgpu_gem_create create{};
       create.in.bo_size = 4096;
       create.in.domains = AMDGPU_GEM_DOMAIN_VRAM;
@@ -10400,8 +10525,9 @@ protected:
         ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
         for (;;) {
           const int extra = static_cast<int>(syscall(SYS_dup, replacement));
-          if (extra < 0)
+          if (extra < 0) {
             break;
+          }
           guard.descriptors.push_back(extra);
         }
         ASSERT_EQ(errno, EMFILE);
@@ -12626,8 +12752,9 @@ TEST(InterposerDrmTest, ManifestDoesNotDelegateUnselectedRenderNode) {
   const int error = errno;
   EXPECT_EQ(unselected, -1);
   EXPECT_EQ(error, ENODEV);
-  if (unselected >= 0)
+  if (unselected >= 0) {
     close(unselected);
+  }
   EXPECT_EQ(close(selected), 0);
   EXPECT_EQ(close(kfd), 0);
 }
@@ -13527,8 +13654,9 @@ static auto interposer_ownership_hook() {
 
 static void check_child_ownership(bool (*owns)(), bool expected) {
   const pid_t child = fork();
-  if (!child)
+  if (!child) {
     _exit(owns() == expected ? 0 : 1);
+  }
   ASSERT_GT(child, 0);
   int status = 0;
   ASSERT_EQ(waitpid(child, &status, 0), child);
@@ -13572,8 +13700,9 @@ void check_fresh_fork_backends(bool concurrent_mappings) {
         drain.wait(false);
         // Resume during the next fork, or after it if this thread
         // missed the entire grace period.
-        while (!pending() && !finished.load())
+        while (!pending() && !finished.load()) {
           std::this_thread::yield();
+        }
       };
       arm([](bool (*pending)(), void *arg) { (*static_cast<decltype(pause) *>(arg))(pending); },
           &pause);
@@ -13628,13 +13757,15 @@ void check_fresh_fork_backends(bool concurrent_mappings) {
     if (concurrent_mappings && iteration != 0) {
       previous = fork();
       ASSERT_GE(previous, 0);
-      if (previous == 0)
+      if (previous == 0) {
         _exit(0);
+      }
     }
     const auto start = Clock::now();
     const pid_t child = fork();
-    if (child != 0 && iteration == 0)
+    if (child != 0 && iteration == 0) {
       finished.store(true);
+    }
     if (previous > 0 && child != 0) {
       int status = 0;
       EXPECT_EQ(waitpid(previous, &status, 0), previous);
@@ -13648,8 +13779,9 @@ void check_fresh_fork_backends(bool concurrent_mappings) {
       if (concurrent_mappings && !owns()) {
         // No admission can have timed out across this single fork if
         // the entire call took less than the grace period.
-        if (iteration == 0 && Clock::now() - start < std::chrono::milliseconds(100))
+        if (iteration == 0 && Clock::now() - start < std::chrono::milliseconds(100)) {
           _exit(16);
+        }
         const int kfd = open_kfd();
         _exit(kfd < 0 && errno == ENODEV ? 0 : 15);
       }
@@ -13668,8 +13800,9 @@ void check_fresh_fork_backends(bool concurrent_mappings) {
       }
       // A single-threaded fork may leave the stream list untouched.
       // A new thread must still be able to acquire it in the child.
-      if (!concurrent_mappings)
+      if (!concurrent_mappings) {
         std::thread([] { fflush(nullptr); }).join();
+      }
       const int kfd = open_kfd();
       if (kfd < 0 || !kfd_version_ok(kfd)) {
         _exit(12);
@@ -13775,8 +13908,9 @@ static void check_pending_alias_close(bool socket) {
   EXPECT_EQ(live.st_ino, before.st_ino);
   const pid_t child = fork();
   if (child == 0) {
-    if (owns())
+    if (owns()) {
       _exit(2);
+    }
     _exit(open_kfd() < 0 && errno == ENODEV ? 0 : 1);
   }
   gate.arrive_and_wait();
@@ -13970,10 +14104,11 @@ static void check_blocked_observer(ObserverWait where) {
         auto arm =
             reinterpret_cast<RemapHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_remap"));
         arm([](bool (*)(), void *arg) { (*static_cast<decltype(pause) *>(arg))(); }, &pause);
-      } else if (output || where == ObserverWait::Retirement || mapped)
+      } else if (output || where == ObserverWait::Retirement || mapped) {
         on_fd([](int, void *arg) { (*static_cast<decltype(pause) *>(arg))(); }, &pause);
-      else
+      } else {
         pause();
+      }
       if (mapping) {
         if (no_replace) {
           EXPECT_EQ(munmap(range, page), 0);
@@ -13985,12 +14120,14 @@ static void check_blocked_observer(ObserverWait where) {
         char *src = range + (-reinterpret_cast<uintptr_t>(range) % alignment);
         (void)mremap(src, 2 * page, page, 0);
       } else if (where == ObserverWait::Stream) {
-        if (auto *stream = fopen(marked.c_str(), "re"))
+        if (auto *stream = fopen(marked.c_str(), "re")) {
           fclose(stream);
+        }
       } else {
         const int fd = open(output ? marked.c_str() : "/proc/self/maps", O_RDONLY | O_CLOEXEC);
-        if (fd >= 0)
+        if (fd >= 0) {
           close(fd);
+        }
       }
       returned = true;
     });
@@ -14003,8 +14140,9 @@ static void check_blocked_observer(ObserverWait where) {
       EXPECT_EQ(mmap(range, page, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
                 range);
     }
-    if (output)
+    if (output) {
       check_child_ownership(owns, false);
+    }
   }
   WorkerSyscall reader;
   std::jthread reading([&] {
@@ -14014,13 +14152,15 @@ static void check_blocked_observer(ObserverWait where) {
   EXPECT_NE(reader.wait_for(SYS_openat, true), -1);
   if (waiting.joinable()) {
     gate.arrive_and_wait();
-    while (!resumed.load())
+    while (!resumed.load()) {
       std::this_thread::yield();
+    }
     EXPECT_NE(blocked.wait_for(SYS_futex), -1);
     EXPECT_EQ(pthread_kill(waiting.native_handle(), SIGSYS), 0);
     // Retirement cleanup needs the mutex held by the FIFO reader.
-    if (!mapping && where != ObserverWait::Retirement)
+    if (!mapping && where != ObserverWait::Retirement) {
       waiting.join();
+    }
   }
   const pid_t child = fork();
   if (!child) {
@@ -14030,8 +14170,9 @@ static void check_blocked_observer(ObserverWait where) {
   }
   ASSERT_GT(child, 0);
   reading.join();
-  if (waiting.joinable())
+  if (waiting.joinable()) {
     waiting.join();
+  }
   EXPECT_FALSE(returned);
   int status = 0;
   ASSERT_EQ(waitpid(child, &status, 0), child);
@@ -14041,9 +14182,11 @@ static void check_blocked_observer(ObserverWait where) {
     std::ifstream maps("/proc/self/maps");
     ASSERT_TRUE(maps.good());
     unsigned views = 0;
-    for (std::string line; std::getline(maps, line);)
-      if (line.find("/memfd:rocjitsu_exit_view ") != std::string::npos)
+    for (std::string line; std::getline(maps, line);) {
+      if (line.find("/memfd:rocjitsu_exit_view ") != std::string::npos) {
         ++views;
+      }
+    }
     EXPECT_TRUE(maps.eof());
     EXPECT_EQ(views, fixed && !no_replace ? 1u : 0u);
     if (no_replace) {
@@ -14084,23 +14227,27 @@ static void check_interrupted_mapping(bool shared) {
     resumed.store(true);
     void *view = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, file, 0);
     returned = true;
-    if (view != MAP_FAILED)
+    if (view != MAP_FAILED) {
       munmap(view, 4096);
+    }
   });
   auto interrupt = [&] {
     gate.arrive_and_wait();
-    while (!resumed.load())
+    while (!resumed.load()) {
       std::this_thread::yield();
+    }
     EXPECT_NE(blocked.wait_for(SYS_futex), -1);
     EXPECT_EQ(pthread_kill(mapping.native_handle(), SIGSYS), 0);
     // A competing writer need not release its lock. Once admitted,
     // the mapping drains all readers before delivering the signal.
-    if (!shared)
+    if (!shared) {
       mapping.join();
+    }
   };
   hold([](void *arg) { (*static_cast<decltype(interrupt) *>(arg))(); }, &interrupt);
-  if (shared)
+  if (shared) {
     mapping.join();
+  }
   EXPECT_FALSE(returned);
   // A fresh child has a new lock. Reacquire the parent's writer
   // as well to detect a shard stranded by the interrupted mapper.
@@ -14130,8 +14277,9 @@ static void check_fifo_open_interrupted_by_returning_handler() {
     blocked.attach();
     const int fd = open(("/proc/self/root" + fifo).c_str(), O_RDONLY | O_CLOEXEC);
     result.set_value(fd < 0 ? errno : 0);
-    if (fd >= 0)
+    if (fd >= 0) {
       close(fd);
+    }
   });
   EXPECT_NE(blocked.wait_for(SYS_openat), -1);
   EXPECT_EQ(pthread_kill(reader.native_handle(), SIGUSR1), 0);
@@ -14141,8 +14289,9 @@ static void check_fifo_open_interrupted_by_returning_handler() {
     const int writer = syscall(SYS_openat, AT_FDCWD, fifo.c_str(), O_RDWR | O_NONBLOCK, 0);
     EXPECT_GE(writer, 0);
     EXPECT_EQ(unlink(fifo.c_str()), 0);
-    if (writer >= 0)
+    if (writer >= 0) {
       syscall(SYS_close, writer);
+    }
   }
   reader.join();
   EXPECT_EQ(returned.get(), EINTR);
@@ -14310,8 +14459,9 @@ static void check_fork_during_flush(FlushReader mode) {
     if (!busy || buffered) {
       std::ofstream input(dir.path() + "/maps");
       input << "/memfd:rocjitsu_remote_kfd (deleted)\n";
-      if (buffered && !busy)
+      if (buffered && !busy) {
         input << std::string(4U << 20, ' ');
+      }
       input.close();
       ASSERT_TRUE(input.good());
     }
@@ -14352,8 +14502,9 @@ static void check_fork_during_flush(FlushReader mode) {
   };
   // Without statmount the syscall probe is an unknown file. Open
   // it only after the isolated worker has copied its table.
-  if (!isolated)
+  if (!isolated) {
     start_fork();
+  }
   // Use a new thread with a cold allocator cache. Start it before
   // ASan locks its thread registry and let it drain the pipe itself.
   std::barrier read_gate(2);
@@ -14382,8 +14533,9 @@ static void check_fork_during_flush(FlushReader mode) {
       };
       if (buffered) {
         // Pause with a full buffer and no live input descriptor.
-        if (busy_output)
+        if (busy_output) {
           blocked_output.attach();
+        }
         if (isolated) {
           // Stop after an isolated open but before the read. The worker
           // and expanded task path must survive the prepare deadline.
@@ -14409,11 +14561,13 @@ static void check_fork_during_flush(FlushReader mode) {
         pause();
       }
       read_maps = read(ends[0], bytes.data(), size) == size;
-      if (fd >= 0)
+      if (fd >= 0) {
         close(fd);
+      }
     });
-    if (buffered)
+    if (buffered) {
       read_gate.arrive_and_wait();
+    }
     if (busy) {
       opener = std::jthread([&] {
         blocked_open.attach();
@@ -14430,8 +14584,9 @@ static void check_fork_during_flush(FlushReader mode) {
       // Neither may wait on the runtime before the pipe is drained.
       const auto try_maps = [](const char *path) {
         const int fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0)
+        if (fd < 0) {
           return errno;
+        }
         close(fd);
         return 0;
       };
@@ -14441,8 +14596,9 @@ static void check_fork_during_flush(FlushReader mode) {
       read_maps = read(ends[0], bytes.data(), size) == size && read_maps;
     });
   }
-  if (isolated)
+  if (isolated) {
     start_fork();
+  }
   std::jthread flushing([&] {
     writer.attach();
     fflush(nullptr);
@@ -14452,15 +14608,18 @@ static void check_fork_during_flush(FlushReader mode) {
     // Enter snapshot creation before fork. Its registry wait must
     // notice the fork and let this reader drain the blocked flush.
     read_gate.arrive_and_wait();
-    while (!resumed.load())
+    while (!resumed.load()) {
       std::this_thread::yield();
+    }
     EXPECT_NE(blocked_output.wait_for(SYS_futex), -1);
   }
   gate.arrive_and_wait();
   // Wait past the private registry deadline for libc's stream lock.
-  if (buffered || busy)
-    while (!prepared.load())
+  if (buffered || busy) {
+    while (!prepared.load()) {
       std::this_thread::yield();
+    }
+  }
   const bool waiting = busy_output || parent.wait_for(SYS_futex) != -1;
   const auto redirect = [&] {
     if (failed_pins) {
@@ -14513,8 +14672,9 @@ static void check_fork_during_flush(FlushReader mode) {
   };
   std::future<int> reader;
   if (maps_reader.joinable()) {
-    if (!busy_output)
+    if (!busy_output) {
       read_gate.arrive_and_wait();
+    }
     maps_reader.join();
     EXPECT_TRUE(read_maps);
     EXPECT_EQ(marked_error, EAGAIN);
@@ -14528,8 +14688,9 @@ static void check_fork_during_flush(FlushReader mode) {
   }
   flushing.join();
   forking.join();
-  if (opener.joinable())
+  if (opener.joinable()) {
     opener.join();
+  }
   EXPECT_EQ(blocked, ends[1]);
   EXPECT_TRUE(waiting);
   if (reader.valid()) {
@@ -14557,8 +14718,9 @@ TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends
     bool first = true;
     do {
       void *page = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, file, 0);
-      if (std::exchange(first, false))
+      if (std::exchange(first, false)) {
         started.arrive_and_wait();
+      }
       ASSERT_NE(page, MAP_FAILED);
       EXPECT_EQ(munmap(page, 4096), 0);
     } while (!stop.stop_requested());
@@ -14570,8 +14732,9 @@ TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends
     alarm(10);
     const auto elapsed = std::chrono::steady_clock::now() - start;
     const int kfd = open_kfd();
-    if (kfd < 0)
+    if (kfd < 0) {
       _exit(errno == ENODEV && elapsed >= std::chrono::milliseconds(100) ? 0 : 1);
+    }
     _exit(kfd_version_ok(kfd) && close(kfd) == 0 ? 0 : 2);
   }
   mapper.request_stop();

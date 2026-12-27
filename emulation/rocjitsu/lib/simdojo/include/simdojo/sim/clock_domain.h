@@ -145,8 +145,9 @@ public:
   /// A positive latency takes at least one cycle. Exact half cycles round up.
   /// Use cycle_at_or_after() for an absolute arrival deadline.
   uint64_t latency_cycles(Tick duration) const {
-    if (duration == 0)
+    if (duration == 0) {
       return 0;
+    }
     const util::uint128_t scaled = util::uint128_t{duration} * frequency_;
     const auto n = static_cast<uint64_t>((scaled + TICKS_PER_SECOND / 2) / TICKS_PER_SECOND);
     return n == 0 ? 1 : n;

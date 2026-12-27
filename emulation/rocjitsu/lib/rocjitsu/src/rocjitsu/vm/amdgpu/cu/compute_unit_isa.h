@@ -63,8 +63,9 @@ create_compute_unit(std::string name, const ComputeUnitCore::Config &config, Gpu
                     L2Cache *l2, util::DiagnosticEmitter emit_error, BaseArgs &&...base_args) {
   static_assert(std::is_base_of_v<ExecComputeUnit<BaseComputeUnit::kExecMode>, BaseComputeUnit>,
                 "a compute unit's shell derives from ExecComputeUnit");
-  if (ComputeUnitCore::validate(config, emit_error).failed())
+  if (ComputeUnitCore::validate(config, emit_error).failed()) {
     return nullptr;
+  }
   std::unique_ptr<BaseComputeUnit> compute_unit;
   const util::Result result = with_compute_unit_isa(
       config.arch,

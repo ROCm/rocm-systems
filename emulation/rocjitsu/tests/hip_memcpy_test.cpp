@@ -148,8 +148,9 @@ TEST(HipMemcpyTest, RegisteredCopyDuringStandardClose) {
   ASSERT_NE(hook, nullptr);
   constexpr size_t bytes = 1024 * 1024;
   std::vector<uint32_t> source(bytes / sizeof(uint32_t)), target(source.size());
-  for (size_t i = 0; i != source.size(); ++i)
+  for (size_t i = 0; i != source.size(); ++i) {
     source[i] = static_cast<uint32_t>((i * 29) ^ (i >> 12));
+  }
   uint32_t *device = nullptr;
   HIP_ASSERT(hipMalloc(&device, bytes));
   HIP_ASSERT(hipMemcpy(device, source.data(), bytes, hipMemcpyHostToDevice));

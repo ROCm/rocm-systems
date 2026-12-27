@@ -118,9 +118,10 @@ TEST(Gfx1251DsAddress, ImplicitAddressOperationsDoNotAcquireAnAddressOperand) {
       ASSERT_NO_FATAL_FAILURE(test_support::expect_same_ds_operand(
           before.value()->src_operand(index), after.value()->src_operand(index)));
     }
-    for (int index = 0; index < before.value()->num_dst_operands(); ++index)
+    for (int index = 0; index < before.value()->num_dst_operands(); ++index) {
       ASSERT_NO_FATAL_FAILURE(test_support::expect_same_ds_operand(
           before.value()->dst_operand(index), after.value()->dst_operand(index)));
+    }
     EXPECT_FALSE(cdna5::replace_ds_b32_address(ROCJITSU_CODE_TARGET_GFX1251, fixture.source, 6));
   }
 }
