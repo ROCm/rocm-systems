@@ -151,9 +151,8 @@ class ScopedProcessorRegistration {
 // exist when constructed. Construct BEFORE locking a file down (e.g. via
 // FakeSysfsTree::SetPermissions()), not after, to keep IsAvailable() true
 // regardless of which privilege level the test binary runs under. See
-// docs/design/faking-external-interfaces.md's "Monitoring file operations
-// in tests" section for the full design, constraints, and alternatives
-// considered.
+// docs/design/faking-external-interfaces.md's "Counting file opens in tests"
+// section for its limits and the alternatives considered.
 class ScopedFileWatch {
  public:
   // event_mask is a bitwise-OR of IN_* flags (<sys/inotify.h>), e.g.

@@ -1969,6 +1969,9 @@ graph:
   Unit_hipGraphAddMemAllocNode_Negative_With_Cloneed_Graph:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddMemAllocNode_Positive_BackToBackLaunchAfterTrim:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddMemFreeNode_Negative_Params:
     <<: *level_default
     tags: [node]
@@ -2056,6 +2059,9 @@ graph:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAddNodeTypeChildGraph_Positive_Basic:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAddNodeTypeChildGraph_Positive_CloneIntoSelf:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAddNodeTypeMemcpy_Positive_Basic:
@@ -2380,3 +2386,12 @@ graph:
   Unit_hipGraphExecChildGraphNodeSetParams_NodeFromUnrelatedGraphRejected:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphOwnership:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphOwnershipNegative:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphNested:
+    <<: *level_default
+    tags: [node, child]

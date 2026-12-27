@@ -1396,7 +1396,11 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile_config(
     profile_config->profiles[i].num_partitions = modes.parts[i];
     profile_config->profiles[i].profile_index = i;
   }
-  // One XCC and one decoder resource profile per partition mode (8 XCCs, 4 decoders).
+  // One XCC, decoder, DMA and JPEG resource profile per partition mode (8 XCCs, 4 decoders,
+  // 16 DMA and 32 JPEG engines), and no video encoder, as on an MI300.
+  static_assert(
+      sizeof(PartitionModes::parts) / sizeof(uint32_t) * 4 <= AMDSMI_MAX_CP_PROFILE_RESOURCES,
+      "four resource profiles for each partition mode");
   uint32_t n = 0;
   for (uint32_t i = 0; i < modes.count; ++i) {
     auto& xcc = profile_config->resource_profiles[n++];
@@ -1409,6 +1413,16 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile_config(
     dec.resource_type = AMDSMI_ACCELERATOR_DECODER;
     dec.partition_resource = std::max(1u, 4 / modes.parts[i]);
     dec.num_partitions_share_resource = modes.parts[i] > 4 ? 2 : 1;
+    auto& dma = profile_config->resource_profiles[n++];
+    dma.profile_index = i;
+    dma.resource_type = AMDSMI_ACCELERATOR_DMA;
+    dma.partition_resource = 16 / modes.parts[i];
+    dma.num_partitions_share_resource = 1;
+    auto& jpeg = profile_config->resource_profiles[n++];
+    jpeg.profile_index = i;
+    jpeg.resource_type = AMDSMI_ACCELERATOR_JPEG;
+    jpeg.partition_resource = 32 / modes.parts[i];
+    jpeg.num_partitions_share_resource = 1;
   }
   profile_config->num_resource_profiles = n;
   return AMDSMI_STATUS_SUCCESS;
@@ -1708,6 +1722,14 @@ amdsmi_status_t amdsmi_get_afids_from_cper(char* cper_buffer, uint32_t buf_size,
 amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle processor_handle) {
   const FakeProc* p;
   return done(enter(__func__, processor_handle, &p));
+}
+
+// No fake GPU has a UALink sysfs directory, for which amd-smi answers NOT_SUPPORTED.
+amdsmi_status_t amdsmi_get_gpu_fabric_info(amdsmi_processor_handle processor_handle,
+                                           amdsmi_fabric_info_t* info) {
+  const FakeProc* p;
+  if (auto st = enter(__func__, processor_handle, &p, info)) return done(st);
+  return AMDSMI_STATUS_NOT_SUPPORTED;
 }
 
 #ifdef ENABLE_ESMI_LIB
