@@ -2713,8 +2713,8 @@ ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, st
     CUDACHECK(hipStreamWaitEvent(stream, comm->doneEvent, 0));
   }
 
-  // Capture never binds a fused stopEvent, so under capture nothing is offered and the epilogue
-  // records instead, exactly as the native general path does.
+  // Capture never binds a fused stopEvent, so under capture nothing is offered. The epilogue records
+  // nothing either, exactly as the native general path does.
   if (state->capturing) {
     NCCLCHECK(rcclAddonCaptureOrderBegin(comm, stream, state));
   } else if (state->doneEventOrdering) {
@@ -2739,20 +2739,20 @@ ncclResult_t rcclAddonLaunchEnd(struct ncclComm* comm, cudaStream_t stream,
                                 const struct rcclAddonLaunchState& state, ncclResult_t launchRes) {
   ncclResult_t result = launchRes;
   // A cleared field after an offer is the only sign that a kernel took the event and will record
-  // it. Anything else, capture included, still owes the record.
+  // it. Any other launch outside a capture still owes the record.
   const bool taken = state.eventOffered && comm->addonStopEvent == nullptr;
   comm->addonStopEvent = nullptr;
 
   if (result == ncclSuccess) {
-    if (state.doneEventOrdering && !taken) {
-      CUDACHECKGOTO(hipEventRecord(comm->doneEvent, stream), result, release);
+    if (state.doneEventOrdering && !state.capturing && !taken) {
+      NCCLCHECKGOTO(rcclRecordDoneEvent(comm, stream), result, release);
     }
     // lastStreamTag is what makes a later launch on another stream wait on doneEvent. Advance it
     // only when this launch recorded (or fused a record into) that event. With ordering disabled
     // the event does not cover this addon work, so leaving the tag alone keeps the next native
     // stream-change wait from blocking on an unrelated older record; the application must order
     // a native collective after this addon one itself.
-    if (state.doneEventOrdering) {
+    if (state.doneEventOrdering && !state.capturing) {
       comm->lastStreamTag = ncclStreamTag(stream);
     }
     if (state.capturing) {
@@ -2970,11 +2970,12 @@ ncclResult_t ncclLaunchPrepare(struct ncclComm* comm) {
       if (deviceStream != launchStream) {
         NCCLCHECKGOTO(ncclStreamWaitStream(launchStream, deviceStream, comm->sharedRes->scratchEvent), result, failure);
       }
-    } else if (comm->lastStreamTag != 0 &&
-               comm->lastStreamTag != ncclStreamTag(launchStream)) {
-      // Stream changed. Wait on doneEvent, recorded by ncclLaunchKernel on the previous launch
-      // stream; deviceStream is stale here because the fast path skips the Finish-side advance.
+    }
+    if (!persistent && comm->lastStreamTag != 0 && comm->lastStreamTag != ncclStreamTag(launchStream)) {
+      // Stream changed. Wait on doneEvent, which the previous immediate launch left behind its last operation;
+      // deviceStream may be stale here because the fast path skips the Finish-side advance.
       // Don't record it here — that stream may already be destroyed (ROCM-29677).
+      // Not under capture, as in rcclAddonLaunchBegin.
       CUDACHECKGOTO(hipStreamWaitEvent(launchStream, comm->doneEvent, 0), result, failure);
     }
 
@@ -3261,14 +3262,12 @@ ncclResult_t ncclLaunchKernel(struct ncclComm* comm, struct ncclKernelPlan* plan
   CUCHECKGOTO(cuLaunchKernel(fn, grid.x, grid.y, grid.z, block.x, block.y, block.z, smem, launchStream, nullptr, extra),
               ret, do_return);
   latency_profiler::collTraceRecordEndEvent(comm, plan, launchStream, std::move(event));
-  // Mirror the fast path. Deliberately not fused into the launch: this path also serves graph-captured plans, where
-  // a stopEvent is silently dropped (never bound), while hipEventRecord still does its stream-capture bookkeeping.
-#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  CUDACHECKGOTO(hipEventRecord(comm->doneEvent, launchStream), ret, do_return);
-#else
-  CUDACHECKGOTO(cudaEventRecord(comm->doneEvent, launchStream), ret, do_return);
-#endif
-  comm->lastStreamTag = ncclStreamTag(launchStream);
+  // Captured plans are ordered through deviceStream and leave doneEvent alone: a stream that waits on an event of an
+  // open capture joins that capture.
+  if (!plan->persistent) {
+    NCCLCHECKGOTO(rcclRecordDoneEvent(comm, launchStream), ret, do_return);
+    comm->lastStreamTag = ncclStreamTag(launchStream);
+  }
 
 do_return:
   NCCLCHECK(ncclProfilerStopKernelLaunchEvent(plan));

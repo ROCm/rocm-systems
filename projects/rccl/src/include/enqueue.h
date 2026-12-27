@@ -67,6 +67,22 @@ static inline int rcclPlanThreadsPerBlock(const struct ncclComm* comm, int nWarp
 // sentinel. See ncclComm::lastStreamTag.
 static inline uintptr_t ncclStreamTag(cudaStream_t s) { return (uintptr_t)s + 1; }
 
+// Puts comm->doneEvent behind everything queued on `stream`, for an immediate launch that does not end in a kernel
+// carrying it as its stop event.
+//
+// HIP remembers the stream of the last hipEventRecord and refuses waits on the event while that stream is capturing,
+// even if the record came first. The user may start a capture on `stream` at any time, so the final record goes on
+// deviceStream's live stream, which never captures. If that fails, the event still covers `stream`.
+//
+// liveStream is used without ncclStrongStreamAcquire: nothing here has to follow or precede a captured launch, and an
+// addon launch may run while another thread holds deviceStream for a communicator that shares it.
+static inline ncclResult_t rcclRecordDoneEvent(struct ncclComm* comm, cudaStream_t stream) {
+  cudaStream_t liveStream = comm->sharedRes->deviceStream.liveStream;
+  NCCLCHECK(ncclStreamWaitStream(liveStream, stream, comm->doneEvent));
+  CUDACHECK(cudaEventRecord(comm->doneEvent, liveStream));
+  return ncclSuccess;
+}
+
 // Addon backends launch onto the user's stream themselves instead of going through doLaunches, which is what
 // makes comm->cudaDev current and installs the cross-stream dependency. Bracket such a launch with these.
 //

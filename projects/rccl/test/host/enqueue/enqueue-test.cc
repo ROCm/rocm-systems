@@ -92,6 +92,21 @@ void ncclDevKernel_Generic_32(ncclDevKernelArgsDefaultStorage) {}
 ncclResult_t scheduleRmaTasksToPlan(struct ncclComm*, struct ncclKernelPlan*) { return ncclInternalError; }
 hipError_t hipLaunchHostFunc(hipStream_t, hipHostFn_t, void*) { return hipErrorInvalidValue; }
 
+// What ncclLaunchKernel calls around the launch itself.
+hipError_t hipGetFuncBySymbol(hipFunction_t* fn, const void*) {
+  *fn = nullptr;
+  return hipSuccess;
+}
+ncclResult_t ncclProfilerStartKernelLaunchEvent(struct ncclKernelPlan*, hipStream_t) { return ncclSuccess; }
+ncclResult_t ncclProfilerStopKernelLaunchEvent(struct ncclKernelPlan*) { return ncclSuccess; }
+namespace latency_profiler {
+std::unique_ptr<CollTraceEvent> collTraceAquireEventBaseline(ncclKernelPlan*, hipStream_t) { return nullptr; }
+ncclResult_t collTraceRecordStartEvent(ncclComm*, hipStream_t, CollTraceEvent*) { return ncclSuccess; }
+ncclResult_t collTraceRecordEndEvent(ncclComm*, ncclKernelPlan*, hipStream_t, std::unique_ptr<CollTraceEvent>) {
+  return ncclSuccess;
+}
+}  // namespace latency_profiler
+
 class EnqueueMicrotest : public ::testing::Test {
  protected:
   // Reset in BOTH, not just TearDown. TearDown alone leaves the first test

@@ -4271,13 +4271,13 @@ exit:
   // As ncclLaunchKernel does: CE copies may write peer DDA scratch, so teardown's
   // doneEvent wait and the next launch on another stream must cover them too. Also
   // on failure, since copies queued before the error may still be running.
-  if (comm->doneEvent != nullptr) {
-    cudaError_t recordErr = cudaEventRecord(comm->doneEvent, stream);
-    if (recordErr == cudaSuccess) {
+  if (comm->doneEvent != nullptr && !plan->persistent) {
+    ncclResult_t recordRes = rcclRecordDoneEvent(comm, stream);
+    if (recordRes == ncclSuccess) {
       comm->lastStreamTag = ncclStreamTag(stream);
     } else if (ret == ncclSuccess) {
-      WARN("ncclLaunchCeColl: doneEvent record failed (%s)", cudaGetErrorString(recordErr));
-      ret = ncclUnhandledCudaError;
+      WARN("ncclLaunchCeColl: doneEvent record failed");
+      ret = recordRes;
     }
   }
   // Stop CE collective profiling - always attempt if started, even on error

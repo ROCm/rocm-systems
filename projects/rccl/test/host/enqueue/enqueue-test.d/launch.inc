@@ -27,16 +27,20 @@
 
 namespace {
 // Opaque handles. Every HIP entry point this path reaches is faked, so nothing dereferences them.
-hipEvent_t const  kAddonDoneEvent = reinterpret_cast<hipEvent_t>(0xD0E);
-hipStream_t const kAddonStream    = reinterpret_cast<hipStream_t>(0x57A);
+hipEvent_t const  kAddonDoneEvent  = reinterpret_cast<hipEvent_t>(0xD0E);
+hipStream_t const kAddonStream     = reinterpret_cast<hipStream_t>(0x57A);
+hipStream_t const kAddonLiveStream = reinterpret_cast<hipStream_t>(0x11E);  // deviceStream outside a capture
 
 // ncclComm is far too large for the stack (see CostComm). cudaDev matches the seam's current
 // device, which keeps the prologue's hipSetDevice and the epilogue's restore out of the way.
 struct AddonComm {
   std::unique_ptr<ncclComm> comm{new ncclComm{}};
+  std::unique_ptr<ncclSharedResources> sharedRes{new ncclSharedResources{}};
   AddonComm() {
     comm->cudaDev   = g_currentDevice;
     comm->doneEvent = kAddonDoneEvent;
+    comm->sharedRes = sharedRes.get();
+    sharedRes->deviceStream.liveStream = kAddonLiveStream;
   }
   ncclComm* c() { return comm.get(); }
 };
@@ -60,28 +64,54 @@ ncclInfo MakeCollInfo(ncclComm* comm, hipStream_t stream) {
 }
 }  // namespace
 
-TEST_F(EnqueueMicrotest, AddonLaunch_NothingTookTheEvent_EpilogueRecordsIt) {
+// The record ends up on deviceStream: HIP refuses waits on an event last recorded on a stream that captures by now.
+TEST_F(EnqueueMicrotest, AddonLaunch_NothingTookTheEvent_EpilogueRecordsItOnTheDeviceStream) {
   AddonComm ac;
   ScopedHook notCapturing(g_cudaGetCapturingGraph,
                           [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
                             if (graph) *graph = ncclCudaGraphNone(mode);
                             return ncclSuccess;
                           });
-  hipEvent_t recordedEvent = nullptr;
-  hipStream_t recordedStream = nullptr;
+  std::vector<std::string> calls;
+  ScopedHook acquire(g_strongStreamAcquire, [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t*) {
+    return ncclInternalError;  // another thread may hold deviceStream
+  });
+  ScopedHook waitStream(g_ncclStreamWaitStream, [&](hipStream_t waiter, hipStream_t waited, hipEvent_t event) {
+    EXPECT_EQ(kAddonLiveStream, waiter);
+    EXPECT_EQ(kAddonStream, waited);
+    EXPECT_EQ(kAddonDoneEvent, event);
+    calls.push_back("wait");
+    return ncclSuccess;
+  });
   ScopedHook record(g_hipEventRecord, [&](hipEvent_t event, hipStream_t stream) {
-    recordedEvent = event;
-    recordedStream = stream;
+    EXPECT_EQ(kAddonDoneEvent, event);
+    EXPECT_EQ(kAddonLiveStream, stream);
+    calls.push_back("record");
     return hipSuccess;
   });
 
   struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
   EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
-  ASSERT_EQ(1, record.calls);
-  EXPECT_EQ(kAddonDoneEvent, recordedEvent);
-  EXPECT_EQ(kAddonStream, recordedStream);
+  EXPECT_EQ((std::vector<std::string>{"wait", "record"}), calls);
+  EXPECT_EQ(0, acquire.calls);
   EXPECT_EQ(ncclStreamTag(kAddonStream), ac.c()->lastStreamTag);
+}
+
+TEST_F(EnqueueMicrotest, AddonLaunch_EpilogueRecordFails_LeavesTheTag) {
+  AddonComm ac;
+  ScopedHook notCapturing(g_cudaGetCapturingGraph,
+                          [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+                            if (graph) *graph = ncclCudaGraphNone(mode);
+                            return ncclSuccess;
+                          });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
+
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_NE(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
+
+  EXPECT_EQ(1, record.calls);
+  EXPECT_EQ(0u, ac.c()->lastStreamTag);
 }
 
 TEST_F(EnqueueMicrotest, AddonLaunch_KernelTookTheEvent_EpilogueSkipsTheRecord) {
@@ -231,7 +261,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ForcedDoneEventOrdering_RecordsDoneEventWhe
   ScopedHook wait(g_hipStreamWaitEvent, [](hipStream_t, hipEvent_t, unsigned int) { return hipSuccess; });
   ScopedHook record(g_hipEventRecord, [](hipEvent_t event, hipStream_t stream) {
     EXPECT_EQ(kAddonDoneEvent, event);
-    EXPECT_EQ(kAddonStream, stream);
+    EXPECT_EQ(kAddonLiveStream, stream);
     return hipSuccess;
   });
 
@@ -365,18 +395,14 @@ TEST_F(EnqueueMicrotest, AddonLaunch_WithInfo_LaunchFailedLeavesOpCount) {
 
 namespace {
 hipStream_t const        kAddonDeviceStream = reinterpret_cast<hipStream_t>(0xD57);
-hipStream_t const        kAddonLiveStream   = reinterpret_cast<hipStream_t>(0x11E);
 hipEvent_t const         kAddonScratchEvent = reinterpret_cast<hipEvent_t>(0x5C8);
 hipEvent_t const         kAddonSerialEvent  = reinterpret_cast<hipEvent_t>(0x5E1);
 unsigned long long const kAddonGraphId      = 42;
 
 struct CapturingAddonComm : AddonComm {
-  std::unique_ptr<ncclSharedResources> sharedRes{new ncclSharedResources{}};
   explicit CapturingAddonComm(int graphStreamOrdering) {
     comm->config.graphStreamOrdering    = graphStreamOrdering;
-    comm->sharedRes                     = sharedRes.get();
     sharedRes->scratchEvent             = kAddonScratchEvent;
-    sharedRes->deviceStream.liveStream  = kAddonLiveStream;
     sharedRes->deviceStream.serialEvent = kAddonSerialEvent;
   }
 };
@@ -440,8 +466,9 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithStreamOrdering_JoinsTheDeviceSt
     return ncclSuccess;
   }));
 
-  EXPECT_EQ((std::vector<std::string>{"acquire", "wait", "launch", "recordDone", "advance", "release"}), calls);
+  EXPECT_EQ((std::vector<std::string>{"acquire", "wait", "launch", "advance", "release"}), calls);
   EXPECT_EQ(0, advanceToEvent.calls);
+  EXPECT_EQ(0u, ac.c()->lastStreamTag) << "doneEvent and its tag belong to launches outside a capture";
 }
 
 // RCCL_ADDON_DONE_EVENT_ORDERING=0 drops only the doneEvent record; the capture chain is still joined.
@@ -526,8 +553,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithoutStreamOrdering_WaitsOnAndRec
   EXPECT_TRUE(ac.c()->sharedRes->deviceStream.everCaptured);
 }
 
-TEST_F(EnqueueMicrotest, AddonLaunch_NotCapturing_LeavesTheDeviceStreamAlone) {
-  AddonComm ac;  // no sharedRes: touching the capture chain would crash, not just miscount
+TEST_F(EnqueueMicrotest, AddonLaunch_NotCapturingAndKernelTookTheEvent_LeavesTheDeviceStreamAlone) {
+  AddonComm ac;
   ScopedHook notCapturing(g_cudaGetCapturingGraph, [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
     if (graph) *graph = ncclCudaGraphNone(mode);
     return ncclSuccess;
@@ -542,7 +569,10 @@ TEST_F(EnqueueMicrotest, AddonLaunch_NotCapturing_LeavesTheDeviceStreamAlone) {
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
 
   struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
+    (void)rcclTakeAddonStopEvent(ac.c());
+    return ncclSuccess;
+  }));
 
   EXPECT_EQ(0, acquire.calls);
   EXPECT_EQ(0, release.calls);
@@ -598,6 +628,7 @@ const char* AddonStreamName(hipStream_t s) {
   if (s == kAddonStream) return "addon";
   if (s == kAddonLaunchOrderStream) return "launchOrder";
   if (s == kAddonDeviceStream) return "device";
+  if (s == kAddonLiveStream) return "live";
   if (s == kAddonGraphOrigin) return "origin";
   return "other";
 }
@@ -633,7 +664,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_NotCapturing_JoinsTheLaunchOr
                         return ncclSuccess;
                       });
   ScopedHook waitStream(g_ncclStreamWaitStream, [&](hipStream_t waiter, hipStream_t waited, hipEvent_t event) {
-    EXPECT_EQ(kAddonScratchEvent, event);
+    EXPECT_EQ(waiter == kAddonLiveStream ? kAddonDoneEvent : kAddonScratchEvent, event);
     calls.push_back(std::string("wait:") + AddonStreamName(waiter) + "<-" + AddonStreamName(waited));
     return ncclSuccess;
   });
@@ -658,8 +689,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_NotCapturing_JoinsTheLaunchOr
     return ncclSuccess;
   }));
 
-  EXPECT_EQ((std::vector<std::string>{"acquire:launchOrder", "wait:addon<-launchOrder", "launch", "recordDone:addon",
-                                      "recordScratch:addon", "wait:launchOrder<-Scratch", "release:launchOrder"}),
+  EXPECT_EQ((std::vector<std::string>{"acquire:launchOrder", "wait:addon<-launchOrder", "launch", "wait:live<-addon",
+                                      "recordDone:live", "recordScratch:addon", "wait:launchOrder<-Scratch", "release:launchOrder"}),
             calls);
   EXPECT_EQ(1, acquired.calls);
 }
@@ -726,7 +757,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_CapturedWithStreamOrdering_Jo
 
   // launchOrder is released before deviceStream, as in ncclLaunchFinish.
   EXPECT_EQ((std::vector<std::string>{"acquire:device", "wait:addon<-device", "acquire:launchOrder",
-                                      "wait:addon<-launchOrder", "launch", "recordDone:addon",
+                                      "wait:addon<-launchOrder", "launch",
                                       "advance:device<-addon", "recordScratch:addon", "wait:launchOrder<-Scratch",
                                       "release:launchOrder", "release:device"}),
             calls);
@@ -867,6 +898,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_EpilogueWaitFailed_StillRelea
   struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
   EXPECT_NE(ncclSuccess, rcclAddonLaunch(info, [&] {
     ++launches;
+    (void)rcclTakeAddonStopEvent(ac.c());
     return ncclSuccess;
   }));
 
@@ -892,7 +924,10 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrderUnset_LeavesTheLaunchOrderAlon
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
 
   struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
+    (void)rcclTakeAddonStopEvent(ac.c());
+    return ncclSuccess;
+  }));
 
   EXPECT_EQ(0, acquire.calls);
   EXPECT_EQ(0, release.calls);
@@ -986,6 +1021,178 @@ TEST_F(EnqueueMicrotest, LaunchFinish_CapturedTwoStreams_AdvancesDeviceStreamToT
   EXPECT_EQ(1, toEvent.calls);
   EXPECT_EQ(1, wait.calls);
   EXPECT_EQ(1, release.calls);
+}
+
+// ===========================================================================
+// ncclLaunchPrepare: a group on several streams must follow the previous launch. A single-stream launch
+// records doneEvent and leaves deviceStream behind, so waiting on deviceStream alone does not cover it.
+// ===========================================================================
+
+namespace {
+hipStream_t const kPrepareDeviceStream = reinterpret_cast<hipStream_t>(0xDE5);
+
+// One queued CE task gives ncclLaunchPrepare a plan without any channel scheduling.
+struct TwoStreamPrepare {
+  BatchPlanComm bp;
+  std::unique_ptr<ncclSharedResources> sharedRes{new ncclSharedResources{}};
+  ncclCudaStreamList streams[2] = {};
+  std::vector<std::pair<hipStream_t, hipEvent_t>> waits;
+  hipError_t doneEventWaitResult = hipSuccess;
+  TwoStreamPrepare() {
+    ncclComm* comm = bp.c();
+    comm->rank = 1;  // rank 0 also logs the CE plan
+    comm->config.graphStreamOrdering = 1;  // the production default
+    comm->doneEvent = kAddonDoneEvent;
+    comm->sharedRes = sharedRes.get();
+    sharedRes->scratchEvent = kAddonScratchEvent;
+    sharedRes->deviceStream.liveStream = kPrepareDeviceStream;
+    ncclTaskColl* task = ncclMemoryPoolAlloc<ncclTaskColl>(&comm->memPool_ncclTaskColl, &comm->memPermanent);
+    task->func = ncclFuncAllGather;
+    task->datatype = ncclInt8;
+    ncclIntruQueueEnqueue(&comm->planner.collCeTaskQueue, task);
+    streams[0].stream = kAddonStream;
+    streams[0].next = &streams[1];
+    streams[1].stream = kSecondUserStream;
+    comm->planner.streams = &streams[0];
+    comm->planner.numStreams = 2;
+    comm->planner.capturingGraph = ncclCudaGraphNone(comm->config.graphUsageMode);
+  }
+  ncclResult_t Run() {
+    ScopedHook acquire(g_strongStreamAcquire,
+                       [](struct ncclCudaGraph, struct ncclStrongStream*, bool, hipStream_t* workStream) {
+                         *workStream = kPrepareDeviceStream;
+                         return ncclSuccess;
+                       });
+    ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
+    ScopedHook wait(g_hipStreamWaitEvent, [this](hipStream_t stream, hipEvent_t event, unsigned int) {
+      waits.emplace_back(stream, event);
+      return event == kAddonDoneEvent ? doneEventWaitResult : hipSuccess;
+    });
+    return ncclLaunchPrepare(bp.c());
+  }
+  // One earlier kernel on `stream`, immediate or captured. Returns the streams that recorded doneEvent.
+  std::vector<hipStream_t> LaunchEarlier(hipStream_t stream, bool captured, int numStreams = 1) {
+    ncclKernelPlanner& planner = bp.c()->planner;
+    ncclCudaStreamList one = {};
+    one.stream = stream;
+    planner.streams = &one;
+    planner.numStreams = numStreams;
+    bp.c()->WarpSize = 64;
+    auto plan = std::make_unique<ncclKernelPlan>();
+    plan->threadPerBlock = 256;
+    plan->persistent = captured;
+    ScopedHook fused(g_hipExtModuleLaunchKernel,
+                     [](hipFunction_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, size_t, hipStream_t,
+                        void**, void**, hipEvent_t, hipEvent_t stopEvent, uint32_t) {
+                       EXPECT_EQ(kAddonDoneEvent, stopEvent);
+                       return hipSuccess;
+                     });
+    std::vector<hipStream_t> recorded;
+    ScopedHook plain(g_hipModuleLaunchKernel,
+                     [&](hipFunction_t, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int,
+                         unsigned int, unsigned int, hipStream_t, void**, void**) {
+                       EXPECT_TRUE(recorded.empty()) << "the record must follow the kernel";
+                       return hipSuccess;
+                     });
+    // As the real one.
+    ScopedHook waitStream(g_ncclStreamWaitStream, [](hipStream_t waiter, hipStream_t waited, hipEvent_t event) {
+      CUDACHECK(hipEventRecord(event, waited));
+      CUDACHECK(hipStreamWaitEvent(waiter, event, 0));
+      return ncclSuccess;
+    });
+    ScopedHook wait(g_hipStreamWaitEvent, [&](hipStream_t waiter, hipEvent_t event, unsigned int) {
+      EXPECT_EQ(kPrepareDeviceStream, waiter);
+      EXPECT_EQ(kAddonDoneEvent, event);
+      EXPECT_EQ((std::vector<hipStream_t>{stream}), recorded);
+      return hipSuccess;
+    });
+    ScopedHook record(g_hipEventRecord, [&](hipEvent_t event, hipStream_t on) {
+      EXPECT_EQ(kAddonDoneEvent, event);
+      recorded.push_back(on);
+      return hipSuccess;
+    });
+    EXPECT_EQ(ncclSuccess, ncclLaunchKernel(bp.c(), plan.get()));
+    const bool expectFused = !captured && numStreams == 1;
+    EXPECT_EQ(expectFused ? 1 : 0, fused.calls);
+    EXPECT_EQ(expectFused ? 0 : 1, plain.calls);
+    planner.streams = &streams[0];
+    planner.numStreams = 2;
+    return recorded;
+  }
+  int DoneEventWaits() {
+    return static_cast<int>(std::count(waits.begin(), waits.end(), std::make_pair(kAddonStream, kAddonDoneEvent)));
+  }
+};
+}  // namespace
+
+TEST_F(EnqueueMicrotest, LaunchPrepare_TwoStreamsAfterALaunchOnAThird_WaitsOnDoneEvent) {
+  TwoStreamPrepare tp;
+  tp.bp.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  ASSERT_EQ(ncclSuccess, tp.Run());
+  EXPECT_EQ(1, tp.DoneEventWaits());
+  EXPECT_EQ(2u, tp.waits.size()) << "the other wait joins the group's second stream";
+}
+
+TEST_F(EnqueueMicrotest, LaunchPrepare_TwoStreamsWithNoEarlierLaunchToFollow_SkipsDoneEvent) {
+  // 0: nothing launched yet, so doneEvent was never recorded. Same tag: the launch stream is already in order.
+  for (uintptr_t tag : {uintptr_t(0), ncclStreamTag(kAddonStream)}) {
+    TwoStreamPrepare tp;
+    tp.bp.c()->lastStreamTag = tag;
+    ASSERT_EQ(ncclSuccess, tp.Run());
+    EXPECT_EQ(0, tp.DoneEventWaits()) << "tag " << tag;
+    EXPECT_EQ(1u, tp.waits.size());
+  }
+}
+
+TEST_F(EnqueueMicrotest, LaunchPrepare_TwoStreamsUnderCapture_SkipsDoneEvent) {
+  // Waiting inside a capture on an event recorded outside it breaks capture isolation.
+  TwoStreamPrepare tp;
+  tp.bp.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  tp.bp.c()->planner.capturingGraph.graphId = kAddonGraphId;
+  // The plan reference is the last step of the prepare; failing it leaves nothing for the graph to free.
+  ScopedHook addDestructor(g_cudaGraphAddDestructor,
+                           [](struct ncclCudaGraph, hipHostFn_t, void*) { return ncclInternalError; });
+  EXPECT_EQ(ncclInternalError, tp.Run());
+  EXPECT_EQ(1, addDestructor.calls);
+  EXPECT_EQ(0, tp.DoneEventWaits());
+  EXPECT_EQ(1u, tp.waits.size());
+}
+
+// The capture may still be open, and a stream that waits on one of its events joins it.
+TEST_F(EnqueueMicrotest, LaunchPrepare_TwoStreamsAfterACapturedLaunch_SkipsDoneEvent) {
+  TwoStreamPrepare tp;
+  EXPECT_TRUE(tp.LaunchEarlier(kAddonPrevStream, /*captured=*/true).empty());
+  ASSERT_EQ(ncclSuccess, tp.Run());
+  EXPECT_EQ(0, tp.DoneEventWaits());
+  EXPECT_EQ(1u, tp.waits.size());
+}
+
+TEST_F(EnqueueMicrotest, LaunchPrepare_TwoStreamsAfterImmediateThenCaptured_WaitsOnTheImmediateLaunch) {
+  TwoStreamPrepare tp;
+  tp.LaunchEarlier(kAddonPrevStream, /*captured=*/false);
+  // On the group's own launch stream: a tag taken from the capture would drop the wait.
+  EXPECT_TRUE(tp.LaunchEarlier(kAddonStream, /*captured=*/true).empty());
+  EXPECT_EQ(ncclStreamTag(kAddonPrevStream), tp.bp.c()->lastStreamTag);
+  ASSERT_EQ(ncclSuccess, tp.Run());
+  EXPECT_EQ(1, tp.DoneEventWaits());
+}
+
+// A last record on the launch stream would tie doneEvent to it, and HIP refuses waits on it once that stream captures.
+TEST_F(EnqueueMicrotest, LaunchKernel_TwoStreams_RecordsDoneEventLastOnTheDeviceStream) {
+  TwoStreamPrepare tp;
+  EXPECT_EQ((std::vector<hipStream_t>{kAddonPrevStream, kPrepareDeviceStream}),
+            tp.LaunchEarlier(kAddonPrevStream, /*captured=*/false, /*numStreams=*/2));
+  EXPECT_EQ(ncclStreamTag(kAddonPrevStream), tp.bp.c()->lastStreamTag);
+  ASSERT_EQ(ncclSuccess, tp.Run());
+  EXPECT_EQ(1, tp.DoneEventWaits());
+}
+
+TEST_F(EnqueueMicrotest, LaunchPrepare_TwoStreamsDoneEventWaitFails_FailsTheLaunch) {
+  TwoStreamPrepare tp;
+  tp.bp.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  tp.doneEventWaitResult = hipErrorStreamCaptureIsolation;
+  EXPECT_NE(ncclSuccess, tp.Run());
+  EXPECT_EQ(1, tp.DoneEventWaits());
 }
 
 // ===========================================================================

@@ -166,7 +166,9 @@ class CeCollDoneEventMicrotest : public CeCollMicrotest {
   static constexpr uintptr_t kCopyStreamBase = 0x5300;
   static constexpr uintptr_t kCopyEventBase = 0x5400;
   hipStream_t const launchStream_ = reinterpret_cast<hipStream_t>(0x5100);
+  hipStream_t const deviceStream_ = reinterpret_cast<hipStream_t>(0x5180);
   hipEvent_t const doneEvent_ = reinterpret_cast<hipEvent_t>(0x5200);
+  std::unique_ptr<ncclSharedResources> sharedRes_{new ncclSharedResources{}};
   int lsaRankList_[1] = {0};
   uint32_t syncFlags_[2] = {};
   ncclDevrWindow syncWin_{};
@@ -206,9 +208,18 @@ class CeCollDoneEventMicrotest : public CeCollMicrotest {
         ops_.push_back({StreamOp::kWait, stream, event});
         return hipSuccess;
       }};
+  // As the real one.
+  ScopedHook<ncclResult_t(hipStream_t, hipStream_t, hipEvent_t)> waitStreamHook_{
+      g_ncclStreamWaitStream, [](hipStream_t waiter, hipStream_t waited, hipEvent_t event) {
+        CUDACHECK(hipEventRecord(event, waited));
+        CUDACHECK(hipStreamWaitEvent(waiter, event, 0));
+        return ncclSuccess;
+      }};
 
   void SetUp() override {
     CeCollMicrotest::SetUp();
+    sharedRes_->deviceStream.liveStream = deviceStream_;
+    comm_->sharedRes = sharedRes_.get();
     streams_.stream = launchStream_;
     comm_->planner.capturingGraph.graphId = ULLONG_MAX;  // not capturing
     comm_->doneEvent = doneEvent_;
@@ -233,13 +244,20 @@ class CeCollDoneEventMicrotest : public CeCollMicrotest {
       return op.kind == StreamOp::kRecord && op.event == doneEvent_;
     }));
   }
-  // doneEvent must be the last operation on the launch stream, so a wait on it covers every copy.
+  // The last three operations put doneEvent on deviceStream behind the launch stream, so a wait on it covers every copy
+  // and HIP does not refuse that wait once the launch stream starts a capture.
   void ExpectDoneEventRecordedLast() const {
-    ASSERT_FALSE(ops_.empty());
-    EXPECT_EQ(StreamOp::kRecord, ops_.back().kind);
-    EXPECT_EQ(doneEvent_, ops_.back().event);
-    EXPECT_EQ(launchStream_, ops_.back().stream);
-    EXPECT_EQ(1, DoneRecords());
+    ASSERT_GE(ops_.size(), 3u);
+    const StreamOp expected[] = {{StreamOp::kRecord, launchStream_, doneEvent_},
+                                 {StreamOp::kWait, deviceStream_, doneEvent_},
+                                 {StreamOp::kRecord, deviceStream_, doneEvent_}};
+    for (size_t i = 0; i < 3; i++) {
+      const StreamOp& op = ops_[ops_.size() - 3 + i];
+      EXPECT_EQ(expected[i].kind, op.kind) << i;
+      EXPECT_EQ(expected[i].event, op.event) << i;
+      EXPECT_EQ(expected[i].stream, op.stream) << i;
+    }
+    EXPECT_EQ(2, DoneRecords());
   }
 };
 
@@ -251,6 +269,19 @@ TEST_F(CeCollDoneEventMicrotest, LaunchSucceeds_RecordsDoneEventAndStreamTagLast
   EXPECT_GT(copies_, 0) << "the launch must reach the CE copy path";
   ExpectDoneEventRecordedLast();
   EXPECT_EQ(ncclStreamTag(launchStream_), comm_->lastStreamTag);
+}
+
+// Another stream that waited on an event of an open capture would join that capture.
+TEST_F(CeCollDoneEventMicrotest, CapturedLaunch_LeavesDoneEventToTheLastImmediateLaunch) {
+  plan_.persistent = true;
+  comm_->lastStreamTag = 7;
+  std::string log;
+
+  ASSERT_EQ(ncclSuccess, Launch(&log)) << log;
+
+  EXPECT_GT(copies_, 0) << "the launch must reach the CE copy path";
+  EXPECT_EQ(0, DoneRecords());
+  EXPECT_EQ(7u, comm_->lastStreamTag);
 }
 
 TEST_F(CeCollDoneEventMicrotest, LaunchFailsAfterQueuingCopies_StillRecordsDoneEventLast) {
