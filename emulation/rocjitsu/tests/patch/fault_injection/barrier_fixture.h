@@ -89,9 +89,11 @@ inline std::vector<uint8_t> make_barrier_elf_for_target(const DropTargetRow &row
   return image;
 }
 
+// The first member's cave follows .text and the s_endpgm guard after it, so its return branch
+// back to word 1 needs simm16 -32768, the limit; the second member's cave is one cave further.
 inline std::vector<uint8_t> make_out_of_range_second_member_elf() {
   constexpr IsaFamily arch = IsaFamily::Cdna5;
-  std::vector<uint32_t> words(32767, checked_encoding(build_s_nop(0, arch)));
+  std::vector<uint32_t> words(32766, checked_encoding(build_s_nop(0, arch)));
   words[0] = kSignal;
   words[1] = kWait;
   words.back() = checked_encoding(build_s_endpgm(arch));

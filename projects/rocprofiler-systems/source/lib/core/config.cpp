@@ -147,7 +147,7 @@ using utility::parse_numeric_range;
 enum class config_value_rule
 {
     boolean,
-    floating_point,
+    non_negative_floating_point,
     positive_floating_point,
     choice,
 };
@@ -165,7 +165,7 @@ struct config_value_validation
 // ROCPROFSYS_TRACE_DURATION=abc -> 0.0. If timemory callbacks become
 // unconditional and available before constructor parsing, the explicit env and
 // config-file validation paths can be removed.
-const auto k_strict_config_value_validations = std::array<config_value_validation, 6>{ {
+const auto k_strict_config_value_validations = std::array<config_value_validation, 8>{ {
     { .name        = env_vars::MODE,
       .rule        = config_value_rule::choice,
       .expectation = "one of the registered choices" },
@@ -177,11 +177,18 @@ const auto k_strict_config_value_validations = std::array<config_value_validatio
       .expectation =
           "a boolean value (0, non-zero integer, true, false, on, off, yes, no, "
           "y, n, t, f)" },
+    { .name        = env_vars::TRACE_DELAY,
+      .rule        = config_value_rule::non_negative_floating_point,
+      .expectation = "a non-negative finite floating-point value" },
     { .name        = env_vars::TRACE_DURATION,
-      .rule        = config_value_rule::floating_point,
-      .expectation = "a finite floating-point value" },
-    // Only validate positive ranges for settings without sentinel values.
-    // CPUTIME/REALTIME sampling frequencies intentionally default to -1.0.
+      .rule        = config_value_rule::non_negative_floating_point,
+      .expectation = "a non-negative finite floating-point value" },
+    // Only validate ranges for settings without sentinel values.
+    // CPUTIME/REALTIME sampling frequencies and delays intentionally default
+    // to -1.0, which falls back to SAMPLING_FREQ/SAMPLING_DELAY.
+    { .name        = env_vars::SAMPLING_DELAY,
+      .rule        = config_value_rule::non_negative_floating_point,
+      .expectation = "a non-negative finite floating-point value" },
     { .name        = env_vars::SAMPLING_FREQ,
       .rule        = config_value_rule::positive_floating_point,
       .expectation = "a positive finite floating-point value" },
@@ -315,10 +322,10 @@ validate_config_setting_value(std::string_view name, std::string_view raw_value,
         case config_value_rule::boolean:
             valid = is_valid_boolean_config_value(raw_value);
             break;
-        case config_value_rule::floating_point:
+        case config_value_rule::non_negative_floating_point:
         {
             auto parsed = 0.0;
-            valid       = parse_floating_point_config_value(raw_value, parsed);
+            valid = parse_floating_point_config_value(raw_value, parsed) && parsed >= 0.0;
             break;
         }
         case config_value_rule::positive_floating_point:
