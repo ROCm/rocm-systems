@@ -30,6 +30,11 @@ project(
     DESCRIPTION "ROCm GPU performance analysis SDK"
     HOMEPAGE_URL "https://github.com/ROCm/rocprofiler-sdk")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES
+                                          "^(x86_64|AMD64)$")
+    enable_language(ASM)
+endif()
+
 set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME "core")
 set(PACKAGE_NAME ${PROJECT_NAME})
 string(REPLACE "-" "_" PACKAGE_NAME_UNDERSCORED ${PACKAGE_NAME})

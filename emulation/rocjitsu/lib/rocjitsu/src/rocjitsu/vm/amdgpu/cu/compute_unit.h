@@ -651,8 +651,9 @@ public:
 
   /// @brief Select whether the CP continuation event owns functional execution.
   void set_pool_driven(bool value) {
-    if (!externally_driven())
+    if (!externally_driven()) {
       driver_ = value ? Driver::Pool : Driver::Local;
+    }
   }
   bool pool_driven() const { return driver_ != Driver::Local; }
   bool externally_driven() const { return driver_ == Driver::External; }
@@ -755,8 +756,9 @@ public:
 
   /// @brief Register the CP wakeup used when a pool-driven CU becomes runnable.
   void set_on_pool_ready(std::function<void()> cb) {
-    if (!externally_driven())
+    if (!externally_driven()) {
       on_pool_ready_ = std::move(cb);
+    }
   }
 
   /// Wake resident waves sleeping in the issuer's workgroup.
@@ -2077,6 +2079,7 @@ public:
     assert(decoder != nullptr);
     assert(!has_active_wfs());
     decoded_inst_cache_.clear();
+    tensor_memory_storage_ = {};
     scalar_memory_storage_ = {};
     vector_memory_storage_ = {};
     direct_alu_hints_ = false;
@@ -2277,8 +2280,9 @@ protected:
     }
     auto admission = std::make_unique<VgprAdmission>(capacity);
     admission->files.reserve(num_wf_slots());
-    for (uint32_t slot = 0; slot < num_wf_slots(); ++slot)
+    for (uint32_t slot = 0; slot < num_wf_slots(); ++slot) {
       admission->files.push_back(file_of_slot(slot));
+    }
     vgpr_admission_ = std::move(admission);
   }
 
@@ -2339,6 +2343,8 @@ protected:
     /// None was fetched and decoded, or VSKIP skipped it.
     NotIssued,
     Issued,
+    /// Normal synchronous retirement. The caller still owns the decoded instruction.
+    Retained,
   };
   struct InstructionVmSnapshot;
   static InstructionVmSnapshot *&instruction_snapshot_slot();
@@ -2361,14 +2367,23 @@ protected:
   template <bool EnableAsync>
   using MaybeAsyncWindowStorage =
       std::conditional_t<EnableAsync, AsyncInstructionWindowStorage *, NoAsyncWindow>;
+  inline bool ready_for_retained_issue(const Wavefront &wave) const;
   /// @brief Share ordinary instruction execution with the optional scoreboard adapter.
+  /// @param last_slot Advances to the last wave issued during a full retained step.
   /// @returns Whether an instruction issued, as for issue_instruction().
   /// @tparam RetainedSync The wave has a retained VM, no pending trap and no active debugger.
   template <bool EnableAsync, bool RetainedSync = false, bool Record = false>
   IssueOutcome issue_instruction_impl(Wavefront *wf, InstructionVmSnapshot *&snapshot_slot,
                                       MaybeAsyncWindow<EnableAsync> window = {},
                                       MaybeAsyncWindowStorage<EnableAsync> storage = {},
-                                      IssueRecord *record = nullptr);
+                                      IssueRecord *record = nullptr, uint32_t *last_slot = nullptr);
+  struct DecodedIssue;
+  enum class DecodedKind;
+  template <bool EnableAsync, DecodedKind Kind, bool Record>
+  IssueOutcome issue_decoded_instruction(Wavefront *wf, const DecodedIssue &issue,
+                                         MaybeAsyncWindow<EnableAsync> window,
+                                         MaybeAsyncWindowStorage<EnableAsync> storage,
+                                         IssueRecord *record);
   /// @brief Advance CU scheduling with compile-time selection of the issue adapter.
   /// @param selected_slots Slots whose running wave may issue; every slot by default.
   /// @param issued If set, receives the selected slots that issued an instruction.
@@ -2711,6 +2726,8 @@ protected:
   CuMemoryPipeline<GlobalMemPipeline> global_mem_pipeline_;
   CuMemoryPipeline<LocalMemPipeline> local_mem_pipeline_;
   TensorDmaPipeline tensor_dma_pipeline_;
+  /// One synchronous tensor payload shared across static decodes.
+  Instruction::RetiredStorage tensor_memory_storage_;
   std::function<void()> on_idle_;       ///< Callback invoked when CU becomes idle.
   std::function<void()> on_pool_ready_; ///< Callback that wakes the CP-owned pool driver.
   /// Callback told of the waves each barrier releases; see set_on_barrier_resolved().
@@ -2755,7 +2772,7 @@ protected:
   /// @details CU, VM and address-space identity prevent reuse across nested dispatches.
   struct InstructionVmSnapshot {
     ComputeUnitCore *compute_unit = nullptr;
-    WorkerDecodeCacheScope *worker_cache = nullptr;
+    WorkerDecodeCacheScope::Resident *worker_cache = nullptr;
     GpuVm *owner = nullptr;
     AddressSpaceHandle address_space{};
     uint32_t vmid = 0;

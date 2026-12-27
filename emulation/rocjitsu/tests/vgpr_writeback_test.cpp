@@ -38,8 +38,9 @@ uint64_t random_exec(std::mt19937_64 &rng, uint32_t wave) {
     break;
   case 5:
     exec = 0;
-    for (uint32_t n = 2 + rng() % 3; n; --n)
+    for (uint32_t n = 2 + rng() % 3; n; --n) {
       exec |= uint64_t{1} << (rng() % wave);
+    }
     break;
   default:
     break;
@@ -58,8 +59,9 @@ void reference_vector_complete(std::vector<uint32_t> &file, const std::vector<ui
   const uint32_t result_bytes = is_atomic ? elem_size : num_elems * elem_size;
   const uint32_t vgpr_count = std::max(1u, (result_bytes + 3u) / 4u);
   for (uint32_t lane = 0; lane < wf_size; ++lane) {
-    if (!(lane_mask & (1ULL << lane)))
+    if (!(lane_mask & (1ULL << lane))) {
       continue;
+    }
     for (uint32_t i = 0; i < vgpr_count; ++i) {
       uint32_t val = 0;
       const uint32_t data_offset = lane * stride + i * 4;
@@ -67,17 +69,19 @@ void reference_vector_complete(std::vector<uint32_t> &file, const std::vector<ui
           is_atomic ? std::min(elem_size - i * 4, 4u) : std::min(elem_size, 4u);
       std::memcpy(&val, &response[data_offset], copy_size);
       if (sign_extend && i == 0 && elem_size < 4) {
-        if (elem_size == 1)
+        if (elem_size == 1) {
           val = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(val)));
-        else if (elem_size == 2)
+        } else if (elem_size == 2) {
           val = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(val)));
+        }
       }
       uint32_t &dword = file[(i + 1) * 64 + lane];
       if (copy_size <= 2 && (d16_hi || d16_lo)) {
-        if (sram_ecc)
+        if (sram_ecc) {
           val = d16_hi ? val << 16 : val & 0xFFFF;
-        else
+        } else {
           val = d16_hi ? (dword & 0xFFFF) | (val << 16) : (dword & 0xFFFF0000) | (val & 0xFFFF);
+        }
       }
       dword = val;
     }
@@ -90,9 +94,9 @@ void reference_vector_complete(std::vector<uint32_t> &file, const std::vector<ui
 TEST(VgprWritebackTest, RuntimeFormatsMatchTheRoutedPerLaneLoop) {
   std::mt19937_64 rng(0x51d0c0de);
   uint32_t taken = 0;
-  for (const uint32_t elem_size : {1u, 2u, 3u, 4u, 8u, 12u, 16u})
-    for (uint32_t num_elems = 1; num_elems <= 5; ++num_elems)
-      for (const bool is_atomic : {false, true})
+  for (const uint32_t elem_size : {1u, 2u, 3u, 4u, 8u, 12u, 16u}) {
+    for (uint32_t num_elems = 1; num_elems <= 5; ++num_elems) {
+      for (const bool is_atomic : {false, true}) {
         for (uint32_t flags = 0; flags < 8; ++flags) {
           const bool sign_extend = flags & 1, d16_hi = flags & 2, d16_lo = flags & 4;
           const uint32_t result_elems = is_atomic ? 1 : num_elems;
@@ -114,17 +118,20 @@ TEST(VgprWritebackTest, RuntimeFormatsMatchTheRoutedPerLaneLoop) {
             const bool sram_ecc = rng() % 2;
             const uint64_t lanes = random_exec(rng, wave);
             std::vector<uint8_t> response(size_t{wave} * stride);
-            for (auto &b : response)
+            for (auto &b : response) {
               b = static_cast<uint8_t>(rng());
+            }
             std::vector<uint32_t> before((vgpr_count + 2) * 64);
-            for (auto &dword : before)
+            for (auto &dword : before) {
               dword = static_cast<uint32_t>(rng());
+            }
             std::vector<uint32_t> expected = before, actual = before;
             reference_vector_complete(expected, response, wave, lanes, elem_size, num_elems,
                                       is_atomic, sign_extend, d16_hi, d16_lo, sram_ecc);
             uint32_t *dst[4];
-            for (uint32_t r = 0; r < vgpr_count; ++r)
+            for (uint32_t r = 0; r < vgpr_count; ++r) {
               dst[r] = actual.data() + (r + 1) * 64;
+            }
             wb::write_back(rocjitsu::resolve_host_cpu_flags(), *format, dst, sram_ecc, wave, lanes,
                            response.data());
             ASSERT_EQ(actual, expected)
@@ -132,6 +139,9 @@ TEST(VgprWritebackTest, RuntimeFormatsMatchTheRoutedPerLaneLoop) {
                 << " flags " << flags << " wave " << wave << " iteration " << iteration;
           }
         }
+      }
+    }
+  }
   // Whole dwords up to b128, loads and atomics, and every narrow form.
   EXPECT_GT(taken, 100u);
 }
@@ -145,12 +155,14 @@ TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
   for (const uint32_t wave : {32u, 64u}) {
     const uint64_t full = wb::prefix(wave);
     std::vector<uint8_t> response(size_t{wave} * 4);
-    for (auto &b : response)
+    for (auto &b : response) {
       b = static_cast<uint8_t>(rng());
+    }
 
     std::vector<uint32_t> before(3 * 64);
-    for (auto &dword : before)
+    for (auto &dword : before) {
       dword = static_cast<uint32_t>(rng());
+    }
 
     std::vector<uint32_t> expected = before;
     reference_vector_complete(expected, response, wave, full, 4, 1, false, false, false, false,
@@ -184,17 +196,20 @@ TEST(VgprWritebackTest, FullWaveB32FastPathMatchesPartialAndMultiDwordPaths) {
       const wb::DstFormat fmt{.elem_size = 4, .num_elems = num_elems};
       const uint32_t stride = 4u * num_elems;
       std::vector<uint8_t> multi_resp(size_t{wave} * stride);
-      for (auto &b : multi_resp)
+      for (auto &b : multi_resp) {
         b = static_cast<uint8_t>(rng());
+      }
       std::vector<uint32_t> multi_before((num_elems + 2) * 64);
-      for (auto &dword : multi_before)
+      for (auto &dword : multi_before) {
         dword = static_cast<uint32_t>(rng());
+      }
       std::vector<uint32_t> multi_expected = multi_before, multi_actual = multi_before;
       reference_vector_complete(multi_expected, multi_resp, wave, full, 4, num_elems, false, false,
                                 false, false, false);
       uint32_t *multi_dst[4];
-      for (uint32_t r = 0; r < num_elems; ++r)
+      for (uint32_t r = 0; r < num_elems; ++r) {
         multi_dst[r] = multi_actual.data() + (r + 1) * 64;
+      }
       wb::write_back(rocjitsu::resolve_host_cpu_flags(), fmt, multi_dst, false, wave, full,
                      multi_resp.data());
       ASSERT_EQ(multi_actual, multi_expected) << "full-wave b" << (stride * 8) << " wave " << wave;

@@ -254,16 +254,20 @@ TEST(OlderNormalizedConversion, Arithmetic) {
                   semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
                   sample.form != Form::SuppressedDpp && !wave->dx10_clamp()) {
                 for (int lane = 0; lane < lanes; ++lane) {
-                  if (!(wave->exec() >> lane & 1))
+                  if (!(wave->exec() >> lane & 1)) {
                     continue;
+                  }
                   uint32_t raw = sgpr ? 0x3f801fff : a[dpp ? lane ^ 1 : lane];
-                  if (select_high)
+                  if (select_high) {
                     raw >>= 16;
+                  }
                   const uint16_t magnitude = uint16_t(raw) & 0x7fff;
-                  if (magnitude > 0x7c00 && !(magnitude & 0x0200))
+                  if (magnitude > 0x7c00 && !(magnitude & 0x0200)) {
                     expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
-                  if (magnitude && magnitude < 0x0400 && (wave->fp_denorm_mode_f16_f64() & 1))
+                  }
+                  if (magnitude && magnitude < 0x0400 && (wave->fp_denorm_mode_f16_f64() & 1)) {
                     expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+                  }
                 }
               }
               EXPECT_EQ(wave->trapsts(), expected_status);

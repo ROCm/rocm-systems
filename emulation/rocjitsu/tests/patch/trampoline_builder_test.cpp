@@ -1573,8 +1573,9 @@ TEST(TrampolineBuilderEmit, Cdna5SpacingPrecedesRegisterBackupsAndArguments) {
     TrampolinePlan plain = make_probe_plan(kArch);
     plain.force_full_exec = true;
     plain.register_saves = {{.cls = RegClass::VGPR, .source = 8, .destination = 40}};
-    if (arguments)
+    if (arguments) {
       plain.probe_args = {probe_arg_vgpr(8), probe_arg_imm(123)};
+    }
     TrampolinePlan spaced = plain;
     spaced.cdna5_valu_spacing = true;
     std::string error;
@@ -1594,8 +1595,9 @@ TEST(TrampolineBuilderEmit, Cdna5SpacingPrecedesRegisterBackupsAndArguments) {
     const std::vector<uint32_t>::const_iterator first = std::ranges::find(words, widen);
     ASSERT_NE(first, words.end());
     ASSERT_GE(words.end() - first, 10);
-    for (size_t index = 1; index <= 8; ++index)
+    for (size_t index = 1; index <= 8; ++index) {
       EXPECT_EQ(first[index], kVectorNop);
+    }
     EXPECT_EQ(first[9], build_v_mov_b32_src(40, 256 + 8, kArch).value());
   }
   TrampolinePlan wrong_target = make_probe_plan(rocjitsu::IsaFamily::Cdna4);
