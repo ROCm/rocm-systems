@@ -757,11 +757,14 @@ clock as barriers:
   dword, which holds the phase, acquires every phase of that cell that has
   completed, when the load issues. So does `ds_atomic_barrier_arrive_rtn_b64`,
   which returns the cell; `ds_atomic_async_barrier_arrive_b64` returns nothing
-  and acquires nothing. Issuing a returning arrival does not wait for that
-  wave's pending DS operations. A wave that reads the cell before a phase
-  completes acquires nothing from that phase, even from waves that have
-  already arrived. The detector credits a read of a completed phase even
-  if the program ignores the result or tests the wrong condition.
+  and acquires nothing. Issuing either read does not wait for the wave's own
+  pending DS operations, so it does not hand them back to that wave. The wave
+  needs `s_wait_dscnt`, or the handoff from another wave that read the
+  phase, before a tensor or async operation touches their bytes. A wave that
+  reads the cell before a phase completes acquires nothing from that phase,
+  even from waves that have already arrived. The detector credits a read of a
+  completed phase even if the program ignores the result or tests the wrong
+  condition.
 - **The cell itself.** An arrival updates the cell atomically, so it does not
   race with a read of the cell or with another arrival. It does race with a
   plain store to the cell that nothing orders, so the store that initializes a

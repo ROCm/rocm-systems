@@ -2623,6 +2623,21 @@ protected:
     return arrived(wave, source, cell, completes) || issue_raced;
   }
 
+  /// ds_atomic_barrier_arrive_rtn_b64 with an update of zero. It returns the
+  /// cell and leaves it unchanged, which the simulator still reports. Returns
+  /// whether it raced.
+  bool zero_update_arrive(int wave, uint32_t cell = kCell) {
+    const bool raced = issue_arrive(wave, Source::DsAtomic, cell);
+    const uint64_t state = lds_barrier_cell_init_state(1);
+    fixture.plugin_group_->onAmdgpuLdsBarrierArrived({.source = Source::DsAtomic,
+                                                      .cell_address = cell,
+                                                      .old_state = state,
+                                                      .new_state = state,
+                                                      .phase_completed = false},
+                                                     *waves[wave]);
+    return raced;
+  }
+
   /// How many times `needle` occurs in `text`.
   static int occurrences(std::string_view text, std::string_view needle) {
     int count = 0;
@@ -2683,6 +2698,53 @@ TEST_F(LdsBarrierCellRaceTest, RtnArriveDoesNotDrainTheIssuersDsRead) {
   EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
 }
 
+// A second returning arrive reads the cell when it issues and sees the phase
+// the first one completed. That does not wait for the DS read either.
+TEST_F(LdsBarrierCellRaceTest, SecondRtnArriveDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+TEST_F(LdsBarrierCellRaceTest, RtnArriveAfterAPeerCompletesThePhaseDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic, kCell, /*completes=*/false));
+  EXPECT_FALSE(arrive(1, Source::DsAtomic, kCell, /*completes=*/true));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+// A tensor store can copy the tile out of LDS before the DS write lands.
+TEST_F(LdsBarrierCellRaceTest, SecondRtnArriveDoesNotDrainTheIssuersDsWrite) {
+  EXPECT_FALSE(ds_write(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_TRUE(tensor_store(0, {{.address = kTile, .bytes = 4}}));
+}
+
+TEST_F(LdsBarrierCellRaceTest, LoadOfTheCellDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(ds_read(0, kCell));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+TEST_F(LdsBarrierCellRaceTest, ZeroUpdateArriveDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(zero_update_arrive(0));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
+TEST_F(LdsBarrierCellRaceTest, DscntWaitAfterTheArrivesDrainsTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  wait_dscnt(0, 0);
+  EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
 // The returning arrive reads the cell, so the wave whose arrival completes the
 // phase acquires it without a separate load.
 TEST_F(LdsBarrierCellRaceTest, RtnArriveThatCompletesThePhaseAcquiresIt) {
@@ -2738,6 +2800,16 @@ TEST_F(LdsBarrierCellRaceTest, AsyncArriveOrdersTheLoadForItsOwnWaveAfterAPoll) 
   EXPECT_FALSE(arrive(0, Source::AsyncDsAtomic));
   EXPECT_FALSE(poll(0));
   EXPECT_FALSE(ds_read(0, kTile));
+}
+
+// The plugin ignores the arrival report of an update of zero, so the wave
+// acquires the phase only through the read when the instruction issues.
+TEST_F(LdsBarrierCellRaceTest, ZeroUpdateArrivePollsTheWavesOwnTensorArrival) {
+  EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 16}}));
+  EXPECT_FALSE(arrived(0, Source::TensorDma, kCell, /*completes=*/true));
+  EXPECT_FALSE(zero_update_arrive(0));
+  wait_dscnt(0, 0);
+  EXPECT_FALSE(ds_read(0, kTile + 4));
 }
 
 // A tensor load, a TENSORcnt wait, then an async arrive: the arrive releases

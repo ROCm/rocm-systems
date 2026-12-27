@@ -78,6 +78,9 @@ namespace rocjitsu::plugins::race_detector {
 ///     on the handoffs it acquired in every subsequent release. Handoffs
 ///     order the LDS bytes without satisfying wait counters or retiring the
 ///     event. Retirement still uses the epoch in which the access completed.
+///     The exception is a wave's own DS accesses: reading the cell does not
+///     wait for them, so the wave acquires their handoff only from another
+///     wave.
 ///   - The arrival that rolls the cell's pending count under completes the
 ///     phase. A wave that reads the cell acquires every completed phase of
 ///     it, whether or not it then tests the phase.
@@ -276,8 +279,9 @@ public:
   void barrierCellArrived(WaveId wave, uint32_t address, BarrierCellArrival kind, bool completed);
 
   /// `wave` read the LDS bytes `accessed`: acquire every completed phase of
-  /// each barrier cell with a byte of its state dword among them. Does nothing
-  /// while no wave has arrived at a cell.
+  /// each barrier cell with a byte of its state dword among them, except the
+  /// handoff of `wave`'s own DS accesses. Does nothing while no wave has
+  /// arrived at a cell.
   void acquireBarrierCells(WaveId wave, const IntervalSet &accessed);
 
   /// Cells some wave has arrived at. A cell is kept for the life of the
@@ -423,6 +427,11 @@ private:
   static constexpr int kBarrierCellStateBytes = 4;
 
   BarrierCell &barrierCell(uint32_t address);
+
+  /// `wave` read the cell: acquire its completed phases, except the handoff
+  /// of `wave`'s own DS accesses. Issuing the read does not wait for them, so
+  /// the wave needs a DScnt wait, or the handoff from another wave.
+  void acquireCompletedPhases(WaveId wave, const BarrierCell &cell);
 
   // A clock has one section of waveCount() entries for the waves' epochs,
   // then one for their handoff epochs of each kind of LDS barrier arrival.

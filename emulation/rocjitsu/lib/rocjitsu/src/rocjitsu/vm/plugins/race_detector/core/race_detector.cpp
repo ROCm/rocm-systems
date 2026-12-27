@@ -463,14 +463,16 @@ void RaceDetector::barrierCellArrived(WaveId wave, uint32_t address, BarrierCell
     std::ranges::fill(cell.open, 0);
   }
   if (kind == BarrierCellArrival::Ds) {
-    // A returning arrival observes the phase, but issuing it does not wait
-    // for the wave's own DS operations. Keep their previous ordering.
-    refreshStaleCoverage();
-    uint32_t &ownDs = acquiredRow(wave)[index];
-    const uint32_t previous = ownDs;
-    acquire(wave, cell.done);
-    ownDs = previous;
+    acquireCompletedPhases(wave, cell);
   }
+}
+
+void RaceDetector::acquireCompletedPhases(WaveId wave, const BarrierCell &cell) {
+  refreshStaleCoverage();
+  uint32_t &ownDs = acquiredRow(wave)[handoffIndex(BarrierCellArrival::Ds, wave)];
+  const uint32_t previous = ownDs;
+  acquire(wave, cell.done);
+  ownDs = previous;
 }
 
 // A cell's address fits an int: the plugin reports only cells inside the LDS
@@ -482,8 +484,7 @@ void RaceDetector::acquireBarrierCells(WaveId wave, const IntervalSet &accessed)
     if (!accessed.overlapsRange(address, address + kBarrierCellStateBytes)) {
       continue;
     }
-    refreshStaleCoverage();
-    acquire(wave, cells_[index].done);
+    acquireCompletedPhases(wave, cells_[index]);
   }
 }
 

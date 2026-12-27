@@ -3287,6 +3287,16 @@ TEST(RaceDetector, BarrierCell_RtnArriveDoesNotWaitForItsOwnDsWrite) {
   expectOneLdsRace(b, /*wave=*/0, kX, /*isWrite=*/false);
 }
 
+// Nor does a later read of the cell that sees the completed phase.
+TEST(RaceDetector, BarrierCell_ReadingTheCellDoesNotWaitForItsOwnDsWrite) {
+  RaceTestBuilder b = cellBuilder();
+  dsWrite(b, 0);
+  b.cellArrive(0, kCell, Arrival::Ds, /*completes=*/true);
+  b.cellRead(0, kCell);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4, MemoryOrderClass::TENSOR);
+  expectOneLdsRace(b, /*wave=*/0, kX, /*isWrite=*/false);
+}
+
 // Tensor instructions "are unordered with respect to other types of memory
 // instructions" (CDNA5 ISA 10.11.1), so a DS arrival does not follow a pending
 // tensor load.
