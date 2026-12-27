@@ -434,7 +434,7 @@ struct SdmaQueueSingleProducerDeviceHandle : SdmaQueueDeviceHandle {
   // Single-producer submitPacket: no committedWptr serialization
   __device__ __forceinline__ void submitPacket([[maybe_unused]] uint64_t base,
                                                uint64_t pendingWptr) {
-    *wptr = pendingWptr;
+    __scoped_atomic_store_n(wptr, pendingWptr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
 #if defined(__GFX9__) || defined(__GFX10__) || defined(__GFX11__)
     __builtin_amdgcn_s_waitcnt(0);
 #else
@@ -442,7 +442,8 @@ struct SdmaQueueSingleProducerDeviceHandle : SdmaQueueDeviceHandle {
 #endif
     __builtin_amdgcn_wave_barrier();
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    *doorbell   = pendingWptr;
+    // System scope, as in the shared handle: on MI355X the engine never sees a plain store here.
+    __scoped_atomic_store_n(doorbell, pendingWptr, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
     maxWritePtr = pendingWptr;
   }
 #endif  // __HIPCC__ || __CUDACC__
