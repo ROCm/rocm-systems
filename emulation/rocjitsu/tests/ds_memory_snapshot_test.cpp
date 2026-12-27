@@ -549,6 +549,149 @@ TEST(DsMemorySnapshot, Cdna4DualOffsetsRespectAllocationAndCoincidentAddresses) 
   EXPECT_EQ(fx.cu->read_vgpr(base + 5, 0), 17u);
 }
 
+TEST(DsMemorySnapshot, B128LoadsCheckNeighboringHalfWavePayloadsBeforeWriteback) {
+  for (auto arch : {IsaFamily::Cdna5, IsaFamily::Rdna4}) {
+    SCOPED_TRACE(static_cast<int>(arch));
+    SnapshotFixture fx(32, arch, 64);
+    ASSERT_NE(fx.wf, nullptr);
+    auto &wf = *fx.wf;
+    auto &wait = wf.ensure_memory_wait_scoreboard();
+    wf.set_exec(UINT32_MAX);
+    wf.set_lds_base(128);
+    wf.set_lds_size(1024);
+    // The four destinations cross a backing chunk. The address aliases the
+    // second destination, and the displacement wraps before LDS relocation.
+    const auto words =
+        cdna5::build_vds(cdna5::kDsLoadB128Vds, {.offset0 = 37, .addr = 31, .vdst = 30});
+    constexpr uint64_t pc = 0x1000;
+    fx.memory.write32(pc, words[0]);
+    fx.memory.write32(pc + 4, words[1]);
+    const uint32_t reg = wf.vgpr_alloc().base + 30;
+    const auto value = [](uint32_t word, uint32_t lane) {
+      return lane == 31 ? 0x7f800001u + word : SnapshotFixture::word(word + 1, lane);
+    };
+    // Preserve lanes outside the wave when the physical backing holds 64.
+    const auto stored = fx.cu->vgpr_storage_lane_count();
+    for (uint32_t lane = 32; lane < stored; ++lane) {
+      for (uint32_t r = 0; r < 4; ++r) {
+        fx.cu->write_vgpr(reg + r, lane, value(r, lane));
+      }
+    }
+    for (bool adjacent : {true, false}) {
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        uint32_t offset = 64 * (lane % 16) + (lane < 16 ? 1 : 17);
+        if (!adjacent && lane == 31) {
+          offset += 4;
+        }
+        fx.cu->write_vgpr(reg + 1, lane, offset - 37);
+        for (uint32_t r = 0; r < 4; ++r) {
+          wf.lds().write32(wf.lds_base() + offset + 4 * r, value(r, lane));
+        }
+      }
+      wf.pc = pc;
+      fx.cu->step();
+      ASSERT_EQ(wf.pc, pc + 8);
+      EXPECT_TRUE(wf.wait_counters().empty());
+      EXPECT_EQ(wait.outstanding(WaitCounterKind::Ds), 1u);
+      wait.wait(WaitCounterKind::Ds, 0);
+      for (uint32_t lane = 0; lane < stored; ++lane) {
+        for (uint32_t r = 0; r < 4; ++r) {
+          EXPECT_EQ(fx.cu->read_vgpr_storage(reg + r, lane), value(r, lane));
+        }
+      }
+    }
+  }
+}
+
+TEST(DsMemorySnapshot, Cdna5DenseUnalignedLoadsSnapshotAliasedAddressesBeforeWriteback) {
+  SnapshotFixture fx(32, rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(fx.wf, nullptr);
+  constexpr uint32_t base = 128;
+  constexpr uint32_t stride = 17;
+  const auto words = cdna5::build_vds(cdna5::kDsLoadB128Vds, {.offset0 = 1, .addr = 5, .vdst = 4});
+  constexpr uint64_t pc = 0x1000;
+  fx.memory.write32(pc, words[0]);
+  fx.memory.write32(pc + 4, words[1]);
+  fx.wf->set_exec(UINT32_MAX);
+  fx.wf->ensure_memory_wait_scoreboard();
+  fx.wf->set_lds_base(base);
+  fx.wf->set_lds_size(8192);
+  const uint32_t reg = fx.wf->vgpr_alloc().base + 4;
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    fx.cu->write_vgpr(reg + 1, lane, lane * stride);
+    for (uint32_t r = 0; r < 4; ++r) {
+      fx.wf->lds().write32(base + 1 + lane * stride + r * 4, fx.word(r + 1, lane));
+    }
+  }
+
+  auto &lds = fx.wf->lds();
+  const auto boundary = static_cast<uint32_t>(lds.materialized_size_bytes());
+  ASSERT_LT(boundary, fx.wf->lds_size());
+  ASSERT_GT(boundary, base + 32 * stride + 16u);
+  // One payload crosses the materialized prefix in the last byte. Fill the
+  // prefix word to distinguish implicit trailing zeros from a skipped lane.
+  lds.write32(boundary - 4, UINT32_MAX);
+  for (bool crosses : {true, false}) {
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      fx.cu->write_vgpr(reg + 1, lane,
+                        crosses && lane == 19 ? boundary - base - 16 : lane * stride);
+    }
+    fx.wf->pc = pc;
+    fx.cu->step();
+    ASSERT_EQ(fx.wf->pc, pc + 8);
+    EXPECT_EQ(lds.materialized_size_bytes(), boundary);
+    auto *wait = fx.wf->memory_wait_scoreboard();
+    ASSERT_NE(wait, nullptr);
+    EXPECT_EQ(wait->outstanding(WaitCounterKind::Ds), 1u);
+    wait->wait(WaitCounterKind::Ds, 0);
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      for (uint32_t r = 0; r < 4; ++r) {
+        const uint32_t partial = r == 2 ? 0xff000000u : r == 3 ? 0x00ffffffu : 0;
+        EXPECT_EQ(fx.cu->read_vgpr_storage(reg + r, lane),
+                  crosses && lane == 19 ? partial : fx.word(r + 1, lane));
+      }
+    }
+  }
+}
+
+TEST(DsMemorySnapshot, FullWaveLoadPreservesSaturatingCounterEffects) {
+  for (const bool split : {false, true}) {
+    SnapshotFixture fx(split ? 32 : 64,
+                       split ? rocjitsu::IsaFamily::Cdna5 : rocjitsu::IsaFamily::Cdna4, 32);
+    ASSERT_NE(fx.wf, nullptr);
+    auto &wf = *fx.wf;
+    wf.set_exec(UINT64_MAX);
+    wf.set_lds_size(1024);
+    wf.lds().write32(0, 99);
+    wf.ensure_memory_wait_scoreboard();
+    wf.pc = 0x1000;
+    // Populate all four instructions before the first instruction-cache fill.
+    for (uint8_t dst = 1; dst <= 4; ++dst) {
+      const auto pc = wf.pc + 8 * (dst - 1);
+      const auto words = split ? cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 0, .vdst = dst})
+                               : cdna4::build_ds(cdna4::kDsReadB32Ds, {.addr = 0, .vdst = dst});
+      fx.memory.write32(pc, words[0]);
+      fx.memory.write32(pc + 4, words[1]);
+    }
+    uint8_t dst = 0;
+    for (const bool lgkm_full : {false, true}) {
+      for (const bool ds_full : {false, true}) {
+        ++dst;
+        const auto pc = wf.pc;
+        auto &counters = wf.wait_counters();
+        counters.lgkmcnt = lgkm_full ? WaitCounters::LGKMCNT_MAX : 9;
+        counters.dscnt = ds_full ? WaitCounters::DSCNT_MAX : 7;
+        fx.cu->step();
+        ASSERT_EQ(wf.pc, pc + 8);
+        EXPECT_EQ(wf.state(), WfState::RUNNING);
+        EXPECT_EQ(fx.cu->read_vgpr_storage(wf.vgpr_alloc().base + dst, 0), 99u);
+        EXPECT_EQ(counters.lgkmcnt, lgkm_full ? WaitCounters::LGKMCNT_MAX - 1 : 9);
+        EXPECT_EQ(counters.dscnt, ds_full ? WaitCounters::DSCNT_MAX - (split ? 1 : 0) : 7);
+      }
+    }
+  }
+}
+
 TEST(DsMemorySnapshot, Cdna5BankedAddressesWrapBeforeRelocation) {
   SnapshotFixture fx(32, rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(fx.wf, nullptr);
