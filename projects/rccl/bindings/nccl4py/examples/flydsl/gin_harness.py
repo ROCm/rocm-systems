@@ -1147,6 +1147,8 @@ def _worker(fn, rank, nranks, uid, backend, barrier, queue, kwargs, env):
         queue.put((rank, "ok", result))
     except GinUnavailable as e:
         queue.put((rank, "unavailable", str(e)))
+        # RCCL can refuse one rank alone (e.g. no free SDMA queue): the others must not wait at a barrier.
+        barrier.abort()
     except BaseException:  # noqa: BLE001 -- report every failure to the parent
         queue.put((rank, "error", traceback.format_exc()))
         barrier.abort()

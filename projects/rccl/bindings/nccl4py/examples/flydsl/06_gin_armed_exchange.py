@@ -64,15 +64,20 @@ def rank_main(rank, nranks, uid, backend, barrier, method, sizes, warmup, iters)
                              f"{method} skips --sizes up to {human(max(sizes))}")
     g = GinRank(rank, nranks, uid, nranks * max(sizes), backend)
     peers = g.exchange_peers()
+    opened = 0
     try:
         if mode in (EX_SEND, EX_MANY):
             for p in peers:
                 g.open_armed(p)
+                opened += 1
         elif mode == EX_GROUP:
             g.open_armed_group(peers)
-    except GinUnavailable:
+    except GinUnavailable as e:
         g.close()
-        raise
+        if mode == EX_GROUP:
+            raise
+        raise GinUnavailable(f"{e}\n(rank {rank}: {opened} of {len(peers)} armed channels were open "
+                             "when RCCL refused the next)") from e
     initiator = rank == 0
     hz = g.calibrate_clock() if initiator else None
     rows, bad = [], []

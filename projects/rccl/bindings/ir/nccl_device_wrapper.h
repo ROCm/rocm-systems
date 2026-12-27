@@ -502,24 +502,11 @@ NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank
                                     int isSignal, unsigned int signalId, int signalOp, unsigned long long signalOpArg,
                                     ncclCoopAny const* coop, int givenRelease, int requiredRelease);
 
-/* [RCCL] Experimental armed puts on the GIN Anvil SDMA backend, gfx1250 only
- * (nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h). `channel` is the
- * ncclGinAnvilArmedChannel_t that ncclGinAnvilArmedChannelCreate returned.
- * Post queues a put plus a SignalInc of `signalId` on the channel's peer and
- * returns its sequence number; Send releases the next posted put and returns
- * its sequence number; Done is nonzero once put `seq` has completed. Off
- * gfx1250, or in a bitcode built without the Anvil SDMA backend, Post and Send
- * return 0 and Done returns 0.
- *
- * SendMany sends the next posted put on each of `n` channels, read from the
- * device array `channels`, with one fence; unless `seqs` is null it stores the
- * sequence number sent on each (or 0) in `seqs[i]`, and it returns the number
- * sent. `group` is the ncclGinAnvilArmedGroup_t that
- * ncclGinAnvilArmedGroupCreate returned: GroupChannel returns member `i`, or
- * null, to post on as any channel; GroupSend sends the next round, one put on
- * every member, with one store, and returns the round or 0. Off gfx1250, or
- * without the Anvil SDMA backend, SendMany and GroupSend send nothing and
- * return 0. */
+/* [RCCL] Experimental armed puts, gfx1250 only: wrappers over the rcclGinArmed* functions in
+ * nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h, which documents them. `channel` and `group`
+ * are the handles ncclGinAnvilArmed{Channel,Group}Create returned; Post's signal is a SignalInc of
+ * `signalId`. Off gfx1250, or in a bitcode built without the Anvil SDMA backend, they send nothing
+ * and return 0 (GroupChannel: null; SendMany zeroes `seqs`). */
 NCCL_IR_EXPORT unsigned long long ncclGinArmedPost_P(ncclGin_C* net, void* channel, ncclWindow_t dstWin,
                                                     unsigned long long dstOffset, ncclWindow_t srcWin,
                                                     unsigned long long srcOffset, unsigned long long bytes,
