@@ -9948,8 +9948,9 @@ TEST(CApiTest, ClockedDispatchStaysEventDriven) {
   ASSERT_NE(cu->wf(0), nullptr);
   EXPECT_EQ(cu->wf(0)->trace_inst_count_, 0u);
   // The local clock must make progress even without an external issue driver.
-  for (unsigned event = 0; event < 32 && cu->has_active_wfs(); ++event)
+  for (unsigned event = 0; event < 32 && cu->has_active_wfs(); ++event) {
     ASSERT_EQ(rj_vm_step(handle.get(), &active), ROCJITSU_STATUS_SUCCESS);
+  }
   EXPECT_FALSE(cu->has_active_wfs());
   EXPECT_GE(handle->engine->global_time(), tick_before_doorbell + 2);
 }

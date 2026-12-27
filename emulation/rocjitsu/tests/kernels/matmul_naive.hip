@@ -24,8 +24,9 @@ extern "C" __global__ void matmul_naive(const float *__restrict__ A,
 
   if (tid < N * N) {
     float sum = 0.0f;
-    for (unsigned k = 0; k < N; ++k)
+    for (unsigned k = 0; k < N; ++k) {
       sum += A[row * N + k] * B[k * N + col];
+    }
     C[row * N + col] = sum;
   }
 }

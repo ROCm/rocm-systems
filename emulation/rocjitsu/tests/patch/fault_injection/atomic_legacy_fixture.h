@@ -94,8 +94,9 @@ inline std::string legacy_atomic_mnemonic(const LegacyAtomicTargetCase &target,
   const std::string prefix = legacy_atomic_buffer(form)   ? "buffer_atomic_"
                              : legacy_atomic_global(form) ? "global_atomic_"
                                                           : "flat_atomic_";
-  if (target.cdna)
+  if (target.cdna) {
     return prefix + (legacy_atomic_compare(form) ? "cmpswap" : "add");
+  }
   return prefix + (legacy_atomic_compare(form) ? "cmpswap_b32" : "add_u32");
 }
 
@@ -216,8 +217,9 @@ inline std::vector<uint8_t> make_shared_legacy_atomic_elf(const LegacyAtomicTarg
   const std::vector<KernelDescriptorInfo> descriptors =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
   for (const KernelDescriptorInfo &kernel : descriptors) {
-    if (kernel.kernel_name != "test_kernel1")
+    if (kernel.kernel_name != "test_kernel1") {
       continue;
+    }
     amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
     descriptor.kernel_code_entry_byte_offset += 256;
     std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
@@ -228,23 +230,28 @@ inline std::vector<uint8_t> make_shared_legacy_atomic_elf(const LegacyAtomicTarg
 inline std::optional<uint64_t> legacy_atomic_guest(const Section &text, uint64_t source_offset,
                                                    rj_code_target_id_t target) {
   if (source_offset > text.size() || text.size() - source_offset < 4 ||
-      source_offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 4)
+      source_offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 4) {
     return std::nullopt;
+  }
   uint32_t word = 0;
   std::memcpy(&word, text.data() + source_offset, sizeof(word));
   std::unique_ptr<Decoder> decoder = Decoder::create(default_isa_target_registry(), target);
-  if (!decoder)
+  if (!decoder) {
     return std::nullopt;
+  }
   const DecodeResult branch = decoder->decode_window(std::span(&word, 1), source_offset);
-  if (branch.failed() || branch.value()->mnemonic() != "s_branch")
+  if (branch.failed() || branch.value()->mnemonic() != "s_branch") {
     return std::nullopt;
+  }
   const std::optional<int64_t> delta = branch.value()->branch_offset_bytes();
   const int64_t base = static_cast<int64_t>(source_offset + 4);
-  if (!delta || (*delta > 0 && base > std::numeric_limits<int64_t>::max() - *delta))
+  if (!delta || (*delta > 0 && base > std::numeric_limits<int64_t>::max() - *delta)) {
     return std::nullopt;
+  }
   const int64_t guest = base + *delta;
-  if (guest < 0 || static_cast<uint64_t>(guest) > text.size())
+  if (guest < 0 || static_cast<uint64_t>(guest) > text.size()) {
     return std::nullopt;
+  }
   return static_cast<uint64_t>(guest);
 }
 
@@ -253,11 +260,13 @@ inline std::optional<uint64_t> legacy_atomic_guest(const Section &text, uint64_t
 // source splices, 8-byte guests, continuations, waits, metadata and operands.
 inline bool legacy_atomic_output_matches(const FaultMutationContext &source, uint64_t selected,
                                          uint32_t delta, std::span<const uint8_t> candidate) {
-  if (!source.source().is_valid() || source.source().text_sections().size() != 1)
+  if (!source.source().is_valid() || source.source().text_sections().size() != 1) {
     return false;
+  }
   const Section &before_text = *source.source().text_sections().front();
-  if (selected > before_text.size() || before_text.size() - selected < 8)
+  if (selected > before_text.size() || before_text.size() - selected < 8) {
     return false;
+  }
   std::array<uint32_t, 2> original = {};
   std::memcpy(original.data(), before_text.data() + selected, sizeof(original));
   const bool cdna = source.source().target_id() == ROCJITSU_CODE_TARGET_GFX950 ||
@@ -265,16 +274,18 @@ inline bool legacy_atomic_output_matches(const FaultMutationContext &source, uin
   const uint32_t prefix = original[0] & 0xfc000000u;
   const uint32_t segment = (original[0] >> (cdna ? 14 : 16)) & 3u;
   if ((prefix != 0xe0000000u && prefix != 0xdc000000u) ||
-      (prefix == 0xdc000000u && segment != 0 && segment != 2))
+      (prefix == 0xdc000000u && segment != 0 && segment != 2)) {
     return false;
+  }
   const bool signed_offset = prefix == 0xdc000000u && segment == 2;
   const uint32_t mask = signed_offset ? 0x1fffu : 0xfffu;
   const uint32_t encoded = original[0] & mask;
   const int64_t old_offset =
       signed_offset && encoded >= 0x1000u ? static_cast<int64_t>(encoded) - 0x2000 : encoded;
   const int64_t final_offset = old_offset + delta;
-  if (final_offset < (signed_offset ? -4096 : 0) || final_offset > 4095)
+  if (final_offset < (signed_offset ? -4096 : 0) || final_offset > 4095) {
     return false;
+  }
   const std::array<uint32_t, 2> replacement = {
       (original[0] & ~mask) | (static_cast<uint32_t>(final_offset) & mask), original[1]};
   std::vector<uint8_t> expected_bytes(sizeof(original));
@@ -285,27 +296,32 @@ inline bool legacy_atomic_output_matches(const FaultMutationContext &source, uin
       .offset = selected, .expected = expected_bytes, .replacement = replacement_bytes}};
   const IsaTargetDescriptor *target =
       default_isa_target_registry().find(source.source().target_id());
-  if (!target)
+  if (!target) {
     return false;
+  }
   const std::optional<std::vector<uint8_t>> expected =
       expected_replacement_image(source.source(), edits, target->family);
-  if (!expected || !std::ranges::equal(*expected, candidate))
+  if (!expected || !std::ranges::equal(*expected, candidate)) {
     return false;
+  }
   const FaultMutationContext mutant(candidate);
   if (!mutant.source().is_valid() || mutant.source().text_sections().size() != 1 ||
       mutant.source().target_id() != source.source().target_id() ||
-      !descriptors_preserved(source, mutant))
+      !descriptors_preserved(source, mutant)) {
     return false;
+  }
   const Section &text = *mutant.source().text_sections().front();
   const std::optional<uint64_t> guest =
       legacy_atomic_guest(text, selected, source.source().target_id());
-  if (!guest || *guest > text.size() || text.size() - *guest < 12)
+  if (!guest || *guest > text.size() || text.size() - *guest < 12) {
     return false;
+  }
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), source.source().target_id());
   if (!decoder || !branch_reaches(*decoder, text, selected, *guest) ||
-      !branch_reaches(*decoder, text, *guest + 8, selected + 8))
+      !branch_reaches(*decoder, text, *guest + 8, selected + 8)) {
     return false;
+  }
   std::array<uint32_t, 2> actual = {};
   std::memcpy(actual.data(), text.data() + *guest, sizeof(actual));
   const DecodeResult before = decoder->decode_window(original, selected);
@@ -314,8 +330,9 @@ inline bool legacy_atomic_output_matches(const FaultMutationContext &source, uin
       after.value()->size() != 8 || before.value()->mnemonic() != after.value()->mnemonic() ||
       before.value()->opcode() != after.value()->opcode() ||
       before.value()->num_src_operands() != after.value()->num_src_operands() ||
-      before.value()->num_dst_operands() != after.value()->num_dst_operands())
+      before.value()->num_dst_operands() != after.value()->num_dst_operands()) {
     return false;
+  }
   for (int index = 0; index < before.value()->num_operands(); ++index) {
     const bool input = index < before.value()->num_src_operands();
     const int operand = input ? index : index - before.value()->num_src_operands();
@@ -327,8 +344,9 @@ inline bool legacy_atomic_output_matches(const FaultMutationContext &source, uin
         old_operand->encoding_value() != new_operand->encoding_value() ||
         old_operand->size_bits() != new_operand->size_bits() ||
         old_operand->decoded_vgpr() != new_operand->decoded_vgpr() ||
-        old_operand->register_byte_mask() != new_operand->register_byte_mask())
+        old_operand->register_byte_mask() != new_operand->register_byte_mask()) {
       return false;
+    }
   }
   return actual == replacement;
 }

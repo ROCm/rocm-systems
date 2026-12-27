@@ -105,8 +105,9 @@ public:
     __tsan_mutex_pre_lock(this, __tsan_mutex_try_lock);
 #endif
     const bool acquired = writers_.try_lock() || writers_.try_lock_for(timeout);
-    if (acquired)
+    if (acquired) {
       drain_readers();
+    }
 #ifdef ROCJITSU_DISTRIBUTED_MUTEX_TSAN
     __tsan_mutex_post_lock(
         this, __tsan_mutex_try_lock | (acquired ? 0 : __tsan_mutex_try_lock_failed), 0);
