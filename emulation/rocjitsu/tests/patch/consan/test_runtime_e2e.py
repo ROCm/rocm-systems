@@ -321,7 +321,7 @@ class RuntimeIntegration(unittest.TestCase):
             'run',
             side_effect=[
                 subprocess.CompletedProcess([], 0, 'backtrace', ''),
-                subprocess.TimeoutExpired('gdb', 5),
+                subprocess.TimeoutExpired('gdb', 5, output=b'#0 partial\xe2'),
                 subprocess.CompletedProcess([], 0, '', ''),
             ],
         ) as run:
@@ -330,7 +330,9 @@ class RuntimeIntegration(unittest.TestCase):
             [call.kwargs['timeout'] for call in run.call_args_list], [30, 5]
         )
         self.assertIn('backtrace', report)
-        self.assertIn('gdb did not finish within 5 seconds', report)
+        self.assertRegex(
+            report, r'(?s)#0 partial\ufffd.*gdb did not finish within 5 seconds'
+        )
         self.assertIn('gdb time budget exhausted', report)
         self.assertIn('process -3:', report)
 

@@ -408,7 +408,13 @@ def describe_hung_process(pid, gdb, deadline):
         lines += [result.stdout, result.stderr]
         if result.returncode:
             lines.append(f'  gdb exited with status {result.returncode}')
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        # Keep the stacks GDB printed before the deadline. The exception holds
+        # them as bytes, or None, even with text=True.
+        lines += [
+            (output or b'').decode(errors='replace')
+            for output in (error.stdout, error.stderr)
+        ]
         lines.append(f'  gdb did not finish within {timeout:g} seconds')
     except OSError as error:
         lines.append(f'  gdb could not start: {error.strerror or error}')
