@@ -5,6 +5,7 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <array>
 #include <cstddef>
@@ -150,9 +151,8 @@ class ScopedProcessorRegistration {
 // exist when constructed. Construct BEFORE locking a file down (e.g. via
 // FakeSysfsTree::SetPermissions()), not after, to keep IsAvailable() true
 // regardless of which privilege level the test binary runs under. See
-// docs/design/faking-external-interfaces.md's "Monitoring file operations
-// in tests" section for the full design, constraints, and alternatives
-// considered.
+// docs/design/faking-external-interfaces.md's "Counting file opens in tests"
+// section for its limits and the alternatives considered.
 class ScopedFileWatch {
  public:
   // event_mask is a bitwise-OR of IN_* flags (<sys/inotify.h>), e.g.
@@ -307,3 +307,18 @@ class FakeKfdTopology {
   amd::smi::testing::ScopedOverride<std::string> tmp_dir_guard_;
   std::map<uint32_t, amdsmi_processor_handle> handles_;
 };
+
+// The WSL backend ignores the fake KFD and DRM trees, so tests built on FakeKfdTopology cannot run
+// there: amdsmi_init() picks that backend whenever /dev/dxg exists.
+#ifdef ENABLE_WSL_BACKEND
+#define SKIP_IF_FAKE_KFD_UNSUPPORTED()                                             \
+  do {                                                                             \
+    if (access("/dev/dxg", F_OK) == 0) {                                           \
+      GTEST_SKIP() << "Skipped on WSL: the WSL backend ignores the fake KFD tree"; \
+    }                                                                              \
+  } while (0)
+#else
+#define SKIP_IF_FAKE_KFD_UNSUPPORTED() \
+  do {                                 \
+  } while (0)
+#endif

@@ -54,12 +54,14 @@ struct JobWatchTableEntry {
   uint32_t group_id;
   std::vector<RdcFieldKey> fields;  //< store fields for faster query
   uint64_t start_order;             //< the order of the job's start
+  uint64_t reads_before = 0;        //< the reads that started before the job (reads_)
 };
 
 struct HealthWatchTableEntry {
   unsigned int components;
   rdc_field_grp_t field_group_id;
   std::vector<RdcFieldKey> fields;  //< store fields for faster query
+  uint64_t reads_before = 0;        //< the reads that started before the watch (reads_)
 };
 
 class RdcWatchTableImpl : public RdcWatchTable {
@@ -76,10 +78,16 @@ class RdcWatchTableImpl : public RdcWatchTable {
                                uint64_t update_freq, double max_keep_age,
                                uint32_t max_keep_samples) override;
 
-  //!< rdc_field_unwatch() will not remove the entry from watch_table.
+  //!< rdc_field_unwatch() will not remove the entry of a live group from watch_table.
   //!< The unwatched entry is still kept until the max_keep_age of the entry
-  //!< is reached, which will be handled in the clean_up() function.
+  //!< is reached, or its group or field group is gone, which will be handled in the
+  //!< clean_up() function.
+  //!< RDC_ST_OK also for a group or field group that does not exist: its watch left the table.
   rdc_status_t rdc_field_unwatch(rdc_gpu_group_t group_id, rdc_field_grp_t field_group_id) override;
+
+  //!< For tests: the watches in watch_table_, also unwatched ones that clean_up() has not removed
+  //!< yet.
+  size_t watch_count();
 
   rdc_status_t rdc_health_set(rdc_gpu_group_t group_id, unsigned int components) override;
   rdc_status_t rdc_health_get(rdc_gpu_group_t group_id, unsigned int* components) override;
@@ -125,8 +133,8 @@ class RdcWatchTableImpl : public RdcWatchTable {
 
   //!< Sets the update frequency of each watched field from the watches that hold it, and stops
   //!< watching the fields that no watch holds, in the telemetry module too. A watch whose group
-  //!< or field group is gone holds no field and loses its event listeners, but stays in
-  //!< watch_table_ until it is unwatched. The caller holds watch_mutex_.
+  //!< or field group is gone holds no field, loses its event listeners and leaves watch_table_.
+  //!< The caller holds watch_mutex_.
   void refresh_fields_to_watch();
 
   //!< Helper function to clean up the watch table and cache
@@ -164,7 +172,9 @@ class RdcWatchTableImpl : public RdcWatchTable {
   rdc_status_t health_clear(rdc_gpu_group_t group_id);
 
   rdc_status_t rdc_notif_update_cache(rdc_evnt_notification_t* events, uint32_t num_events);
-  //!< The function will be pass as the callback for bulk fetch
+  //!< The function will be pass as the callback for bulk fetch. Takes watch_mutex_, which
+  //!< rdc_field_update_all() does not hold while it reads: a value of a field that is no longer
+  //!< watched is dropped, and a job or health watch that started during the read gets none.
   static rdc_status_t handle_fields(rdc_gpu_field_value_t* values, uint32_t num_values,
                                     void* user_data);
 
@@ -220,6 +230,13 @@ class RdcWatchTableImpl : public RdcWatchTable {
   std::atomic<uint64_t> last_cleanup_time_;
   std::mutex watch_mutex_;
 
+  //!< rdc_field_update_all() runs one at a time: it reads the fields without watch_mutex_, so
+  //!< that a slow read holds up no watch, job or health call. Taken before watch_mutex_.
+  std::mutex update_mutex_;
+
+  //!< The reads that rdc_field_update_all() started. Guarded by watch_mutex_.
+  uint64_t reads_ = 0;
+
   //!< Job starts, stops and removals run one at a time, so a start's check,
   //!< its entries and their rollback do not interleave with another job call.
   //!< Taken before watch_mutex_.
@@ -229,6 +246,11 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< watch of another set, and no set or clear destroys the field group of a set in
   //!< progress. Taken before watch_mutex_.
   std::mutex health_mutex_;
+
+  //!< Event reads run one at a time, each with the application of its events, so a read
+  //!< that finds no event waiting comes after the application of every event read before
+  //!< it: a job stopped after such a read has them. Taken before watch_mutex_.
+  std::mutex listen_mutex_;
 
   //!< The start_order of the next job start. Guarded by job_mutex_.
   uint64_t next_start_order_ = 0;

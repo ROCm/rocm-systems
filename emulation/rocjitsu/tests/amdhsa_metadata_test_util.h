@@ -128,8 +128,9 @@ with_resource_metadata_padding(const std::vector<uint8_t> &image,
     payload.front() = 0x84;
     append_metadata_text(payload, "test.padding");
     append_metadata_text(payload, std::string(length, 'x'));
-    if ((4 - payload.size() % 4) % 4 == padding)
+    if ((4 - payload.size() % 4) % 4 == padding) {
       return with_metadata_note(image, payload);
+    }
   }
   return {};
 }

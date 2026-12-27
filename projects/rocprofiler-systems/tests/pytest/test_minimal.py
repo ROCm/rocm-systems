@@ -697,6 +697,37 @@ class TestMinimal(RocprofsysTest):
             rules_files=orphaned_worker_rules,
         )
 
+    # Without the fix the target never exits, so do not wait the default 300 s.
+    @pytest.mark.timeout(60)
+    def test_pause_callback_reentrant_register(self):
+        """
+        A pause or resume callback may call
+        rocprofsys_external_register_pause_callbacks(). The callbacks used to
+        run with the callback mutex held, so that call deadlocked the
+        trace-window thread and finalization then waited on it forever.
+
+        The window opens and closes while the target runs, so both the resume
+        and the pause callback are exercised. The target counts a callback only
+        after its register call returned, and `late` counts the callback that
+        was registered from inside the resume callback.
+        """
+        result = self.run_test(
+            "sys_run",
+            "minimal-pause-callback",
+            env={
+                "ROCPROFSYS_USE_SAMPLING": "OFF",
+                "ROCPROFSYS_TRACE_DELAY": "0.3",
+                "ROCPROFSYS_TRACE_DURATION": "0.5",
+            },
+        )
+        self.assert_regex(
+            result,
+            subtest_name="Callbacks that register callbacks return",
+            pass_regex=[
+                r"pause_callback: pause=[1-9]\d* resume=[1-9]\d* late=[1-9]\d*",
+            ],
+        )
+
     SLEEP_ITERATIONS = 60
 
     def _run_sleep_interrupts(self, env_overrides: dict[str, str]):

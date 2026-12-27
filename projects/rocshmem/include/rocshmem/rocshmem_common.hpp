@@ -228,6 +228,23 @@ typedef struct rocshmem_init_attr_t rocshmem_init_attr_t;
 constexpr unsigned int ROCSHMEM_INIT_WITH_MPI_COMM = 0;
 constexpr unsigned int ROCSHMEM_INIT_WITH_UNIQUEID = 1;
 
+/**
+ * @brief Library initialization states returned by rocshmem_init_status().
+ *
+ * Names and ordering mirror NVSHMEM's NVSHMEM_STATUS_* values so code written
+ * against nvshmemx_init_status() ports by renaming.
+ * ROCSHMEM_STATUS_LIMITED_MPG and ROCSHMEM_STATUS_FULL_MPG exist only for
+ * source compatibility: rocSHMEM does not support multiple PEs per GPU and
+ * never returns them.
+ */
+enum rocshmem_init_status_t : int {
+  ROCSHMEM_STATUS_NOT_INITIALIZED = 0,  ///< Not initialized (or finalized).
+  ROCSHMEM_STATUS_IS_BOOTSTRAPPED,      ///< Bootstrap done, backend not ready.
+  ROCSHMEM_STATUS_IS_INITIALIZED,       ///< Fully initialized and usable.
+  ROCSHMEM_STATUS_LIMITED_MPG,          ///< Never returned by rocSHMEM.
+  ROCSHMEM_STATUS_FULL_MPG,             ///< Never returned by rocSHMEM.
+};
+
 }  // namespace rocshmem
 
 #endif  // LIBRARY_INCLUDE_ROCSHMEM_COMMON_HPP

@@ -173,8 +173,9 @@ double filter_image_float_texels(std::array<double, 4> channels,
   // RDNA aligns contributing texels to a shared exponent, truncating
   // toward zero. GFX10 keeps 21/43 bits for sRGB or FP16/FP32 respectively.
   const int exponent = maximum > 0 ? std::ilogb(maximum) : 0;
-  if (precision == 43)
+  if (precision == 43) {
     return gfx10_fp32_footprint(channels, weights, exponent);
+  }
   const double scale = std::ldexp(1.0, int(precision) - 1 - exponent);
   for (uint32_t i = 0; i < channels.size(); ++i) {
     if (!(unaligned & (1u << i))) {
@@ -227,10 +228,12 @@ public:
       // GFX10 drops the smaller signed contribution if its shift exceeds
       // the accumulator width, including a tiny negative term's sign bit.
       if (gfx10 && has_exponent_) {
-        if (exponent - term_exponent > 35)
+        if (exponent - term_exponent > 35) {
           return;
-        if (term_exponent - exponent > 35)
+        }
+        if (term_exponent - exponent > 35) {
           value = 0;
+        }
       }
       exponent = has_exponent_ ? std::max(exponent, term_exponent) : term_exponent;
       has_exponent_ = true;
@@ -300,8 +303,9 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
     for (uint64_t active = d.exec_mask; active; active &= active - 1) {
       const unsigned lane = std::countr_zero(active);
       const float fraction = d.graphics_sample->mip_fractions[lane];
-      if (fraction > 0 && fraction < 1)
+      if (fraction > 0 && fraction < 1) {
         mip_blend_mask |= uint64_t{15} << (lane & ~3u);
+      }
     }
   }
   for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
@@ -398,8 +402,9 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
         }
         if (d.image_sampling && d.graphics_sample && d.graphics_sample->gather &&
             (d.buffer_format == 76 || d.buffer_format == 78) && selector >= 4 &&
-            format.widths[selector - 4] == 8)
+            format.widths[selector - 4] == 8) {
           values[i] = 0;
+        }
         if (d.image_sampling && format.number == Number::Float &&
             !(d.graphics_sample && d.graphics_sample->gather && !d.graphics_sample->comparison)) {
           // Before filtering, sampling canonicalizes decoded FP32 NaNs and
@@ -418,8 +423,9 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
         const float reference = rdna_depth_reference(d, comparison.references[lane]);
         for (uint32_t i = 0; i < d.buffer_components; ++i) {
           const uint32_t selector = (d.buffer_selectors >> (3 * i)) & 7;
-          if (selector < 4)
+          if (selector < 4) {
             continue;
+          }
           if (format.widths[selector - 4] == 8) {
             values[i] = 0;
             continue;
@@ -478,8 +484,9 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
             const unsigned level = cu.arch() == IsaFamily::Rdna4 ? levels - 1 - mip : mip;
             const double fraction = access.mip_fractions[lane];
             const double mip_weight = level ? fraction : 1.0 - fraction;
-            if (mip_weight == 0)
+            if (mip_weight == 0) {
               continue;
+            }
             for (unsigned index = filter_count; index--;) {
               const auto &footprint = access.filters[index];
               const double x = footprint.fractions[lane][level][0];
