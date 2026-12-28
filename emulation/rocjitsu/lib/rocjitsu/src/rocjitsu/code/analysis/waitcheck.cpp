@@ -5152,7 +5152,7 @@ bool Analyzer::refine_guarded_load_count(const PendingWaitGroup &group, rocjitsu
 void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &event, RegisterRef reg,
                                WaitcheckAccessKind access, uint32_t required_count,
                                uint64_t section_offset, uint64_t file_offset,
-                               rocjitsu::IsaFamily arch) {
+                               rocjitsu::IsaFamily arch, bool path_search_incomplete) {
   ensure_cfg_path_filter();
   const CfgDiagnosticDecision decision =
       cfg_diagnostic_decision(event, inst, reg, access, section_offset, arch);
@@ -5160,9 +5160,12 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
     return;
   }
   if (event.kind == WaitEventKind::FlatLoad && event.counter == WaitCounterKind::Ds &&
-      reg.cls == RegClass::VGPR && has_gfx11_exec_masked_result(event) &&
-      gfx11_result_retired(event, section_offset, arch)) {
-    return;
+      reg.cls == RegClass::VGPR && has_gfx11_exec_masked_result(event)) {
+    const auto retired = gfx11_result_retired(event, section_offset, arch);
+    if (retired == true) {
+      return;
+    }
+    path_search_incomplete |= !retired.has_value();
   }
   // This search correlates guards that the first one ignores, so it can rule
   // out a path that the first search found.
@@ -5199,8 +5202,9 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
   diag.producer_file_offset = event.file_offset;
   diag.producer_instruction = event.instruction.str();
   diag.required_count = required_count;
-  diag.path_search_incomplete =
-      decision == CfgDiagnosticDecision::ReportIncompleteSearch || !guarded_witness;
+  diag.path_search_incomplete = path_search_incomplete ||
+                                decision == CfgDiagnosticDecision::ReportIncompleteSearch ||
+                                !guarded_witness;
 
   std::ostringstream msg;
   msg << "missing " << wait_expression(event.counter, required_count, arch).value() << " before ";
@@ -5359,7 +5363,7 @@ std::optional<CounterParityRequirement>
 Analyzer::trans_result_requirement(const PendingState &state, const Instruction &consumer,
                                    const WaitDefUse &du, rocjitsu::IsaFamily arch,
                                    uint64_t section_offset, uint64_t file_offset,
-                                   const PendingWaitGroup *omitted) {
+                                   const PendingWaitGroup *omitted, bool *path_search_incomplete) {
   if (state.trans_result_hazards.empty() || !is_vector_alu(consumer) ||
       (state.exec_empty &&
        !expert_valu_issues_without_active_lanes(consumer, du.defs, arch, wavefront_size_))) {
@@ -5396,10 +5400,14 @@ Analyzer::trans_result_requirement(const PendingState &state, const Instruction 
                                         false, {}, {}, access, 0u) == false) {
       continue;
     }
-    if (arch == rocjitsu::IsaFamily::Rdna3 && !omitted && !partial &&
-        access_requires_active_lane(consumer, reg) &&
-        gfx11_result_retired(event, section_offset, arch)) {
-      continue;
+    bool retirement_search_incomplete = false;
+    if (arch == rocjitsu::IsaFamily::Rdna3 && !omitted &&
+        access_requires_active_lane(consumer, reg)) {
+      const auto retired = gfx11_result_retired(event, section_offset, arch);
+      if (retired == true) {
+        continue;
+      }
+      retirement_search_incomplete = !retired.has_value();
     }
     // Reject only this producer. Another arm or another operand can
     // still require a full drain at the same instruction.
@@ -5415,6 +5423,9 @@ Analyzer::trans_result_requirement(const PendingState &state, const Instruction 
     } else if (cfg_diagnostic_decision(event, consumer, reg, access, section_offset, arch) ==
                CfgDiagnosticDecision::Suppress) {
       continue;
+    }
+    if (path_search_incomplete) {
+      *path_search_incomplete = retirement_search_incomplete;
     }
     return CounterParityRequirement{std::move(event), reg,        access, 0, &consumer,
                                     section_offset,   file_offset};
@@ -6143,8 +6154,8 @@ Analyzer::gfx11_pending_results(const PendingEvent &event, rocjitsu::IsaFamily a
   return pending;
 }
 
-bool Analyzer::gfx11_result_retired(const PendingEvent &event, uint64_t offset,
-                                    rocjitsu::IsaFamily arch) {
+std::optional<bool> Analyzer::gfx11_result_retired(const PendingEvent &event, uint64_t offset,
+                                                   rocjitsu::IsaFamily arch) {
   if ((arch != rocjitsu::IsaFamily::Rdna3 && arch != rocjitsu::IsaFamily::Rdna3_5) ||
       !current_kernel_ || !current_cfg_view_index_ || wavefront_size_ != 32 ||
       cfg_has_unknown_successor_ || source_allocation_may_change_ || !cfg_has_exec_guards_) {
@@ -6159,7 +6170,7 @@ bool Analyzer::gfx11_result_retired(const PendingEvent &event, uint64_t offset,
              .first;
   }
   if (!it->second) {
-    return false;
+    return std::nullopt;
   }
   if (event.counter == WaitCounterKind::VaVdst) {
     return !it->second->masked_trans.contains(offset);
@@ -8401,10 +8412,11 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
   if ((arch == rocjitsu::IsaFamily::Rdna3 || partial_trans) &&
       (!state.trans_result_hazards.empty() || inst.is_transcendental())) {
     if (emit_report_diagnostics) {
-      if (auto hazard =
-              trans_result_requirement(state, inst, du, arch, section_offset, file_offset)) {
+      bool path_search_incomplete = false;
+      if (auto hazard = trans_result_requirement(state, inst, du, arch, section_offset, file_offset,
+                                                 nullptr, &path_search_incomplete)) {
         emit_diagnostic(inst, hazard->event, hazard->reg, hazard->access, 0, section_offset,
-                        file_offset, arch);
+                        file_offset, arch, path_search_incomplete);
       }
     }
     advance_trans_result_hazards(state, inst, du, arch);

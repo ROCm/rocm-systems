@@ -1156,6 +1156,37 @@ TEST(WaitcheckTest, Rdna3TransReadImpliesIssueOnlyUnderItsOwnMask) {
   }
 }
 
+TEST(WaitcheckTest, Rdna3TransRetirementSearchLimitMarksDiagnosticIncomplete) {
+  for (const unsigned nops : {4088u, 4089u}) {
+    SCOPED_TRACE(nops);
+    std::vector<uint32_t> words{0xbfa50000, 0x7e085505}; // EXECZ to done, v_rcp_f32 v4, v5
+    words.insert(words.end(), nops, 0xbf800000);
+    words.insert(words.end(), 4, 0x7e000301); // Four VALU slots under the producer's mask.
+    words.push_back(0xbefe0007);              // s_mov_b32 exec_lo, s7
+    words.insert(words.end(), 2, 0x7e000301); // Two VALU slots under the consumer's mask.
+    const uint64_t consumer = words.size() * sizeof(uint32_t);
+    words.push_back(0x060608f0); // v_add_f32 v3, 0.5, v4
+    words.front() |= static_cast<uint32_t>(words.size() - 1);
+    words.push_back(0xbfb00000); // s_endpgm
+
+    const auto image =
+        waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1100, true);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts_for_kernel(object, rocjitsu::IsaFamily::Rdna3, 0);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool incomplete = nops == 4089;
+    ASSERT_EQ(report.diagnostics.size(), incomplete) << diagnostic_summary(report);
+    EXPECT_EQ(report.diagnostics_path_search_incomplete, incomplete);
+    if (incomplete) {
+      const auto &diagnostic = report.diagnostics.front();
+      EXPECT_EQ(diagnostic.counter, WaitCounterKind::VaVdst);
+      EXPECT_EQ(diagnostic.producer_section_offset, 4u);
+      EXPECT_EQ(diagnostic.section_offset, consumer);
+      EXPECT_TRUE(diagnostic.path_search_incomplete);
+    }
+  }
+}
+
 TEST(WaitcheckTest, Rdna3TransWindowsResumeOnNonemptyExecEdges) {
   constexpr uint32_t producer = 0x7e066d04; // v_cos_f32 v3, v4
   constexpr uint32_t cmpx = 0x7d940c80;     // v_cmpx_eq_u32 0, v6
@@ -2705,6 +2736,46 @@ TEST(WaitcheckTest, Gfx11PartialLgkmWaitCoversRestoredIssuingLanes) {
           << static_cast<int>(test) << diagnostic_summary(report);
       EXPECT_EQ(missing(WaitCounterKind::Load), test == Variant::NoVmDrain)
           << static_cast<int>(test) << diagnostic_summary(report);
+    }
+  }
+}
+
+TEST(WaitcheckTest, Gfx11FlatRetirementSearchWithModeWriteMarksDiagnosticIncomplete) {
+  for (const bool write_mode : {false, true}) {
+    SCOPED_TRACE(write_mode);
+    const std::vector<uint32_t> words{
+        0xbe80007e,             // s_mov_b32 s0, exec_lo
+        0xdc540000, 0x027c0000, // flat_load_b64 v[2:3], v[0:1]
+        0xbf8903f7,             // s_waitcnt vmcnt(0)
+        0xbf078008,             // s_cmp_lg_u32 s8, 0
+        0xbfa2000b,             // s_cbranch_scc1 to the alternate exit
+        0x7d2e0b04,             // v_cmpx_o_f32_e32 v4, v5
+        0x8d01007e,             // s_xor_b32 s1, exec_lo, s0
+        0xbfa50001,             // s_cbranch_execz skips the full wait
+        0xbf89fc07,             // s_waitcnt lgkmcnt(0)
+        0x8c7e017e,             // s_or_b32 exec_lo, exec_lo, s1
+        0xdc680000, 0x007c0500, // flat_store_b32 v[0:1], v5
+        0xbf89fc17,             // s_waitcnt lgkmcnt(1)
+        0xbefe00c1,             // s_mov_b32 exec_lo, -1
+        0x7e0e0302,             // v_mov_b32_e32 v7, v2
+        0xbfb00000,             // s_endpgm
+        // The alternate exit cannot reach the read, but the MODE write stops retirement replay.
+        write_mode ? 0xb9801801u : 0xbf800000u, write_mode ? 0u : 0xbf800000u,
+        0xbfb00000, // s_endpgm
+    };
+    const auto image =
+        waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1100, true);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts_for_kernel(object, rocjitsu::IsaFamily::Rdna3, 0);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), write_mode) << diagnostic_summary(report);
+    EXPECT_EQ(report.diagnostics_path_search_incomplete, write_mode);
+    if (write_mode) {
+      const auto &diagnostic = report.diagnostics.front();
+      EXPECT_EQ(diagnostic.counter, WaitCounterKind::Ds);
+      EXPECT_EQ(diagnostic.producer_section_offset, 4u);
+      EXPECT_EQ(diagnostic.section_offset, 60u);
+      EXPECT_TRUE(diagnostic.path_search_incomplete);
     }
   }
 }
