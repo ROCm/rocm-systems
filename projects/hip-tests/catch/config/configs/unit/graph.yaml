@@ -1396,6 +1396,9 @@ graph:
   Unit_hipGraphLaunch_Positive:
     <<: *level_default
     tags: [exec, smoke, P0]
+  Unit_hipGraphLaunch_Positive_CapturingStream:
+    <<: *level_default
+    tags: [graph, P1]
   Unit_hipGraphLaunch_Negative_Parameters:
     <<: *level_default
     tags: [exec]
