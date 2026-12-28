@@ -6258,8 +6258,8 @@ amdsmi_status_t amdsmi_get_gpu_ras_feature_info(amdsmi_processor_handle processo
   std::memset(ras_feature, 0, sizeof(*ras_feature));
   ras_feature->ecc_correction_schema_flag = rsmi_ras_feature.ecc_correction_schema_flag;
   ras_feature->ras_eeprom_version = rsmi_ras_feature.ras_eeprom_version;
-  // amdgpu enables UMC and DF for memory ECC and the other blocks for SRAM ECC. Bits 31:29 of
-  // the mask can hold the socket ID, so only the blocks below them are counted.
+  // dram_ecc is the UMC block; sram_ecc is any enabled block other than UMC and DF. Bits 31:29
+  // of the mask can hold the socket ID, so only the blocks below them are counted.
   constexpr uint64_t kSocketIdShift = 29;
   constexpr uint64_t kSramEccBlocks =
       ((1ULL << kSocketIdShift) - 1) & ~(AMDSMI_GPU_BLOCK_UMC | AMDSMI_GPU_BLOCK_DF);

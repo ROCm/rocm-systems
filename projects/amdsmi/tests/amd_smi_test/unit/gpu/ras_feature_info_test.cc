@@ -129,6 +129,11 @@ TEST(GpuUnit, RasFeatureInfoAllBlocksWithPoisonReportsEveryFlag) {
   ExpectRasFeatureInfo({"0x1abf877", "0x8", 0x8, true, true, true});
 }
 
+// The poison bit counts when the other schema bits are set with it.
+TEST(GpuUnit, RasFeatureInfoPoisonWithOtherSchemaBitsReportsPoisoning) {
+  ExpectRasFeatureInfo({"0x101", "0xf", 0xf, true, false, true});
+}
+
 TEST(GpuUnit, RasFeatureInfoSramBlocksOnlyReportsSramEcc) {
   ExpectRasFeatureInfo({"0x6", "0x7", 0x7, false, true, false});
 }
@@ -145,6 +150,11 @@ TEST(GpuUnit, RasFeatureInfoNoBlocksEnabledReportsNoEcc) {
 // Bits 31:29 of the mask are the socket ID on a multi-GPU host, not RAS blocks.
 TEST(GpuUnit, RasFeatureInfoSocketIdBitsAreNotSramEcc) {
   ExpectRasFeatureInfo({"0xe0000101", "0x7", 0x7, true, false, false});
+}
+
+// Bit 28 is the highest block below the socket ID bits.
+TEST(GpuUnit, RasFeatureInfoHighestBlockBelowSocketIdReportsSramEcc) {
+  ExpectRasFeatureInfo({"0x10000000", "0x7", 0x7, false, true, false});
 }
 
 // Values of the second GPU of an MI300A: SDMA, GFX and MMHUB with socket ID 2.
