@@ -16,6 +16,18 @@ using namespace std;
 namespace wsl {
 namespace thunk {
 
+// Granularity of GPU VA reservations.
+constexpr gpusize kVaGranularity = 64 * 1024;
+
+// Padding added to a host-access VRAM allocation so a 64 KiB-aligned GPU VA
+// window of the requested size fits inside its Lock2 view. A WSL view is only
+// page aligned; a Windows view is 64 KiB aligned and needs none.
+#if defined(__linux__)
+constexpr gpusize kLock2ViewPadding = kVaGranularity;
+#else
+constexpr gpusize kLock2ViewPadding = 0;
+#endif
+
 // Base-address alignment a tiled surface requires, derived from its swizzle mode.
 //
 // An imported graphics surface keeps whatever tiling the exporting driver chose, and the hardware
@@ -116,6 +128,7 @@ GpuMemory::~GpuMemory() {
   // Release the Lock2 pin before tearing down the allocation handles, since
   // DestroyAllocation invalidates the handles Unlock2 needs.
   UnlockSystemMemory();
+  UnlockVramAtGpuAddress();
   // A peer view maps the owner's VA. The owner frees that reservation.
   if (owner_ == nullptr) {
     FreeGpuVirtualAddress(GpuAddress(), Size());
@@ -126,6 +139,7 @@ GpuMemory::~GpuMemory() {
 }
 
 ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
+  const bool host_access_vram = create_info.flags.host_access_vram == 1;
   desc_.domain = create_info.domain;
   desc_.adapter_luid = device_->GetLuid();
   desc_.client_size = create_info.size;
@@ -143,12 +157,19 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
   /* we can't tell the allocation is regular vmm or ipc mem at creation stage,
      they share same creation parameters, so forcing all vram allocations to
      sharable to support IPC mem */
+  // lockable vram can't be created shared
   if (create_info.flags.interprocess ||
-      desc_.domain == Wkmi::AllocDomain::kLocal)
+      ((desc_.domain == Wkmi::AllocDomain::kLocal) && !host_access_vram))
     desc_.flags.is_shared = true;
 
   desc_.flags.is_locked = create_info.flags.locked;
   desc_.size = AdjustSize(desc_.client_size);
+  // The GPU VA window is 64 KiB granular. On WSL, pad by one granule so an
+  // aligned window always fits inside the page-aligned Lock2 view; see
+  // LockVramAtGpuAddress.
+  if (host_access_vram) {
+    desc_.size = rocr::AlignUp(desc_.size, kVaGranularity) + kLock2ViewPadding;
+  }
 
   if (IsUserMemory() || IsSystem())
     desc_.cpu_addr = create_info.user_ptr;
@@ -166,12 +187,17 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
     return code;
   }
 
-  code = ReserveGpuVirtualAddress(create_info.va_hint, Size(), create_info.alignment);
-  if (IsVirtual() || (code != ErrorCode::Success))
+  // Host-access VRAM is mapped at its Lock2 view (LockVramAtGpuAddress), so it
+  // takes no heap VA; gpu_addr stays 0 until the lock sets it.
+  if (IsVirtual() || !host_access_vram) {
+    code = ReserveGpuVirtualAddress(create_info.va_hint, Size(), create_info.alignment);
+    if (IsVirtual() || (code != ErrorCode::Success))
       return code;
+  }
 
   auto guard = rocr::MakeScopeGuard([this, &code]() {
     if (code != ErrorCode::Success) {
+      UnlockVramAtGpuAddress();
 
       if (is_phymem_created) {
         FreePhysicalMemory();
@@ -185,7 +211,19 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
   if (code != ErrorCode::Success)
     return code;
 
-  code = MapGpuVirtualAddress(GpuAddress(), Size());
+  // has to be locked before the gpu mapping
+  if (host_access_vram) {
+    code = LockVramAtGpuAddress();
+    if (code != ErrorCode::Success) {
+      return code;
+    }
+  }
+
+  if (host_access_vram) {
+    code = MapGpuVirtualAddress(GpuAddress(), fixed_va_size_, fixed_va_offset_);
+  } else {
+    code = MapGpuVirtualAddress(GpuAddress(), Size());
+  }
   if (code != ErrorCode::Success)
     return code;
 
@@ -573,6 +611,101 @@ ErrorCode GpuMemory::UnlockSystemMemory() {
 
   is_sysmem_locked_ = false;
   return final_code;
+}
+
+ErrorCode GpuMemory::LockVramAtGpuAddress() {
+  // One Lock2 view covers one allocation handle. A multi-chunk allocation would
+  // need one view per chunk, and nothing makes those views contiguous.
+  if (NumChunks() != 1) {
+    return ErrorCode::UnSupported;
+  }
+
+  D3DKMT_LOCK2 args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.hAllocation = GetAllocationHandle(0);
+  ErrorCode code = d3dthunk::Lock2(&args);
+
+  if (code != ErrorCode::Success) {
+    return code;
+  }
+
+  is_vram_locked_ = true;
+
+  // D3DKMTLock2 takes no target address, so the CPU view can't be placed at a
+  // chosen GPU VA. Make the GPU VA follow the CPU view instead: CPU and
+  // GPU must see the allocation at one address because CLR writes kernel args
+  // through the pointer it also puts in the packet. The view stays where dxgkrnl
+  // put it, so Unlock2 only ever unmaps dxgkrnl's own range. (Moving the view
+  // with mremap on WSL left its old range briefly unowned; a concurrent mmap
+  // could land there and Unlock2 would then unmap it.)
+  //
+  // The view lands outside the thunk's SVM heaps (those CPU ranges are held
+  // reserved), so the same GPU VA is normally free. If WDDM has it, or rejects
+  // the base, the allocation fails and CLR falls back to host kernel args.
+  const gpusize view_va = reinterpret_cast<gpusize>(args.pData);
+
+  // GPU VA reservations are 64 KiB granular, but a WSL view is only page
+  // aligned. Use the 64 KiB-aligned window inside the view (Init() padded the
+  // allocation by one granule on WSL so it always fits) and map the allocation
+  // into it at the matching offset. The reservation stays strictly inside this
+  // view, so it can't collide with a neighbouring view's reservation. A Windows
+  // view is 64 KiB aligned and unpadded, so the window is the whole view.
+  const gpusize window_va = rocr::AlignUp(view_va, kVaGranularity);
+  const gpusize window_size = desc_.size - kLock2ViewPadding;
+  if (window_va + window_size > view_va + desc_.size) {
+    return ErrorCode::UnSupported;
+  }
+
+  // The window is the allocation's only VA, so it must meet the requested
+  // alignment (FixedAddress requests are rejected before this point).
+  if (desc_.alignment != 0 && (window_va % desc_.alignment) != 0) {
+    return ErrorCode::UnSupported;
+  }
+
+  gpusize fixed_va = 0;
+  code = d3dthunk::ReserveGpuVirtualAddress(device_->GetAdapter(), window_size, window_va,
+                                            &fixed_va);
+  if (code != ErrorCode::Success) {
+    return code;
+  }
+  if (fixed_va != window_va) {
+    d3dthunk::FreeGpuVirtualAddress(device_->GetAdapter(), fixed_va, window_size);
+    return ErrorCode::UnSupported;
+  }
+
+  desc_.gpu_addr = window_va;
+  desc_.cpu_addr = reinterpret_cast<void*>(window_va);
+  fixed_va_base_ = window_va;
+  fixed_va_size_ = window_size;
+  fixed_va_offset_ = window_va - view_va;
+
+  return ErrorCode::Success;
+}
+
+ErrorCode GpuMemory::UnlockVramAtGpuAddress() {
+  if (is_vram_locked_ == false) {
+    return ErrorCode::Success;
+  }
+
+  // Release the fixed GPU VA before the view goes away: once Unlock2 frees the
+  // CPU range, a later Lock2 may be handed the same address and would collide
+  // with a VA still reserved here. Zeroing gpu_addr turns the caller's later
+  // FreeGpuVirtualAddress(GpuAddress()) into a no-op, since this VA never came
+  // from the local heap.
+  if (fixed_va_size_ != 0) {
+    d3dthunk::FreeGpuVirtualAddress(device_->GetAdapter(), fixed_va_base_, fixed_va_size_);
+    desc_.gpu_addr = 0;
+    fixed_va_base_ = 0;
+    fixed_va_size_ = 0;
+    fixed_va_offset_ = 0;
+  }
+
+  D3DKMT_UNLOCK2 args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.hAllocation = GetAllocationHandle(0);
+  is_vram_locked_ = false;
+  desc_.cpu_addr = nullptr;
+  return d3dthunk::Unlock2(&args);
 }
 
 ErrorCode GpuMemory::Evict() {

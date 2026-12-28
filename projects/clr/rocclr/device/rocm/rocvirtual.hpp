@@ -237,9 +237,13 @@ class VirtualGPU : public device::VirtualDevice {
     //! Reset mem pool
     void ResetPool();
 
+    //! True if the pool is in device memory
+    bool InDeviceMemory() const { return in_device_memory_; }
+
    private:
     VirtualGPU& gpu_;                        //!< Queue object for ROCm device
     address pool_base_ = nullptr;            //!< Memory pool base address
+    bool in_device_memory_ = false;          //!< Pool is in device memory
     uint32_t pool_size_;                     //!< Memory pool base size
     uint32_t pool_chunk_end_ = 0;            //!< The end offset of the current chunk
     uint32_t active_chunk_ = 0;              //!< The index of the current active chunk

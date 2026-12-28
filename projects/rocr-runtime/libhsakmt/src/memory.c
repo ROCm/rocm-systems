@@ -982,6 +982,21 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtSetPersistingCacheSize(HSAuint32 Node,
 	return hsaKmtSetPersistingCacheSizeCtx(&hsakmt_primary_kfd_ctx, Node, CacheSize);
 }
 
+/* KFD has no opt-in host-access VRAM allocation; device memory is host
+ * accessible through the large BAR when the platform has one.
+ */
+HSAKMT_STATUS HSAKMTAPI hsaKmtHostAccessVramSupported(HSAuint32 NodeId,
+						     bool *Supported)
+{
+	(void)NodeId;
+
+	if (!Supported)
+		return HSAKMT_STATUS_INVALID_PARAMETER;
+
+	*Supported = false;
+	return HSAKMT_STATUS_SUCCESS;
+}
+
 HSAKMT_STATUS HSAKMTAPI hsaKmtHandleExport(const HsaHandleExportDesc* desc,
 					   HsaMemoryExportResult* res,
 					   HsaHandleExportFlags* flags)

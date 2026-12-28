@@ -293,6 +293,21 @@ HSAKMT_STATUS hsaKmtAllocMemoryAlignInternal(HSAuint32 PreferredNode,
     SkipSubAlloc = true;
   }
 
+  /* Host accessible VRAM. */
+  if (create_info.domain == Wkmi::AllocDomain::kLocal &&
+      PreferredNode >= CpuNodes() &&
+      MemFlags.ui32.HostAccess == true &&
+      MemFlags.ui32.Scratch == false) {
+    // The allocation lives at its Lock2 view address (GpuMemory::LockVramAtGpuAddress),
+    // which the caller can't choose.
+    if (MemFlags.ui32.FixedAddress) {
+      return HSAKMT_STATUS_INVALID_PARAMETER;
+    }
+    create_info.flags.host_access_vram = 1;
+    create_info.mem_flags |= Wkmi::kLockableVram;
+    SkipSubAlloc = true;
+  }
+
   /* Only allow using the suballocator for ordinary VRAM.*/
   bool trim_safe = false;
   if (!SkipSubAlloc && create_info.domain == Wkmi::AllocDomain::kLocal) {
@@ -356,6 +371,28 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtAllocMemoryAlign(HSAuint32 PreferredNode,
                                         Alignment, MemFlags,
                                         MemoryAddress,
                                         !dxg_runtime->enable_thunk_sub_allocator);
+}
+
+HSAKMT_STATUS HSAKMTAPI hsaKmtHostAccessVramSupported(HSAuint32 NodeId, bool *Supported) {
+  CHECK_DXG_OPEN();
+
+  if (Supported == nullptr) {
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+  }
+
+  *Supported = false;
+
+  // WSL and Windows both reserve the GPU VA at the Lock2 view
+  // (GpuMemory::LockVramAtGpuAddress), so CPU and GPU see one address.
+  wsl::thunk::WDDMDevice *dev = get_wddmdev(NodeId);
+
+  if (dev == nullptr) {
+    return HSAKMT_STATUS_INVALID_NODE_UNIT;
+  }
+
+  *Supported = dev->IsDgpu();
+
+  return HSAKMT_STATUS_SUCCESS;
 }
 
 HSAKMT_STATUS hsaKmtFreeMemoryInternal(void *MemoryAddress,

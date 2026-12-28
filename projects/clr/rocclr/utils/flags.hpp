@@ -302,6 +302,9 @@ release(uint, DEBUG_CLR_AQL_DEV_QUEUE, 1,                                     \
         "(1=enabled (default), 0=force system mem)")                          \
 release(bool, DEBUG_CLR_SERIALIZE_AQL_HEADER_PUBLISH, false,                  \
         "Serialize AQL header publication per HSA queue (0=off, 1=on)")       \
+release(size_t, DEBUG_CLR_HOST_ACCESS_KERNARG_BUDGET, 64 * 1024 * 1024,       \
+        "Bytes of host-access VRAM per device that kernel argument pools "    \
+        "may pin without large BAR (0 = keep them in system memory)")         \
 release(uint, DEBUG_CLR_USE_MOVDIR64B, 1,                                     \
         "Use MOVDIR64B full-packet writes for AQL + metadata rings"           \
         "(1=enabled (default), 0=non-temporal store path)")                   \
