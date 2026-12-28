@@ -9415,8 +9415,7 @@ amdsmi_status_t amdsmi_set_cpu_msr_floor_freq_limit(amdsmi_processor_handle proc
   const auto r = amd::smi::AMDSmiSystem::getInstance().handle_to_processor(processor_handle, &proc);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
   if (proc->get_processor_type() != AMDSMI_PROCESSOR_TYPE_AMD_CPU) {
-    // This API used to dispatch every handle in core mode. Only a socket
-    // handle may widen the MSR operation to all cores on a socket.
+    // Callers also pass core handles here; those still select one core.
     return amdsmi_set_cpu_core_msr_floor_freq_limit(processor_handle, msr_floor_freq);
   }
   sock_ind = proc->get_processor_index();

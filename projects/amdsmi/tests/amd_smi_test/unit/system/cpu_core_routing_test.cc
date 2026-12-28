@@ -14,7 +14,6 @@
 #include "test_fixture_utils.h"
 
 namespace {
-// Only these tests intercept ESMI. The unit test executable normally calls the real library.
 constexpr uint32_t kCoresPerSocket = 192;
 constexpr uint32_t kPhysical = 2 * kCoresPerSocket;
 struct FakeEsmi {
@@ -29,7 +28,7 @@ struct FakeEsmi {
   }
   set_get_floorlimit floor_mode = GET_FLOOR_FREQUENCY_SOCKET;
 };
-FakeEsmi* active = nullptr;
+FakeEsmi* active = nullptr;  // null: the wrappers call the real ESMI
 }  // namespace
 
 extern "C" {
@@ -280,8 +279,7 @@ TEST(SystemUnit, CpuCoreRoutingPreservesLegacyHandleStatus) {
       EXPECT_EQ(amdsmi_set_cpu_msr_floor_freq_limit(h, 1500), expected);
     }
   }
-  // A core passed to the socket variant historically selected just one core.
-  // Don't widen that operation to an entire socket. Use the corrected core ID.
+  // A core handle passed to the socket variant selects that core, not its whole socket.
   std::vector<amdsmi_processor_handle> cores(kPhysical);
   n = kPhysical;
   ASSERT_EQ(amdsmi_get_cpucore_handles(&n, cores.data()), AMDSMI_STATUS_SUCCESS);

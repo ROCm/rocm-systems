@@ -91,8 +91,7 @@ set(tstSources
 add_executable(${TEST} ${tstSources} ${unitSources} ${functSources})
 
 if(ENABLE_ESMI_LIB)
-    # The ESMI mock is confined to amdsmitst's static-library link. libamd_smi
-    # and its normal hardware dispatch have no test function pointers.
+    # cpu_core_routing_test.cc fakes these ESMI calls.
     foreach(
         entry
         init
