@@ -109,8 +109,12 @@ find_program(CLANG_EXECUTABLE    NAMES amdclang++ clang++ PATHS ${ROCM_LLVM_BIN}
 find_program(OPT_EXECUTABLE      NAMES opt                PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
 find_program(LLVM_DIS_EXECUTABLE NAMES llvm-dis           PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
 find_program(LLVM_AS_EXECUTABLE  NAMES llvm-as            PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
-# Some ROCm installs ship no llvm-as (the rocm/dev-ubuntu-22.04:7.2 image, for
-# one). opt with no passes assembles textual IR to bitcode in the same way.
+# Some ROCm installs ship no llvm-dis or llvm-as (stock ROCm 7.0.2 lacks both;
+# rocm/dev-ubuntu-22.04:7.2 lacks llvm-as). opt -S disassembles bitcode to
+# textual IR, and opt with no passes assembles textual IR to bitcode.
+if(NOT LLVM_DIS_EXECUTABLE AND OPT_EXECUTABLE)
+  set(LLVM_DIS_EXECUTABLE "${OPT_EXECUTABLE}" CACHE FILEPATH "llvm-dis, or opt where ROCm has no llvm-dis" FORCE)
+endif()
 if(NOT LLVM_AS_EXECUTABLE AND OPT_EXECUTABLE)
   set(LLVM_AS_EXECUTABLE "${OPT_EXECUTABLE}" CACHE FILEPATH "llvm-as, or opt where ROCm has no llvm-as" FORCE)
 endif()
@@ -314,10 +318,14 @@ add_custom_command(
 ##### Step 3: llvm-dis -> textual IR (kept for inspection) #####
 # AMDGPU has no equivalent of NCCL's "nvvm-reflect-ftz" metadata, so
 # the awk/sed scrubbing pass that NCCL applies between dis and as is
-# intentionally omitted.
+# intentionally omitted. When falling back to opt, -S selects textual IR.
+set(_llvm_dis_cmd ${LLVM_DIS_EXECUTABLE})
+if(LLVM_DIS_EXECUTABLE STREQUAL OPT_EXECUTABLE)
+  list(APPEND _llvm_dis_cmd -S)
+endif()
 add_custom_command(
   OUTPUT ${LLVM_IR_FILE}
-  COMMAND ${LLVM_DIS_EXECUTABLE} ${OPTIMIZED_BC} -o ${LLVM_IR_FILE}
+  COMMAND ${_llvm_dis_cmd} ${OPTIMIZED_BC} -o ${LLVM_IR_FILE}
   DEPENDS ${OPTIMIZED_BC}
   COMMENT "Disassembling bitcode -> textual LLVM IR..."
   VERBATIM
