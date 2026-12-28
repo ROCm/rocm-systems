@@ -800,12 +800,12 @@ inline void execute_s_xor_saveexec_b64_sop1([[maybe_unused]] Inst &inst,
 
 template <typename Inst>
 inline void execute_v_clrexcp_vop1([[maybe_unused]] Inst &inst, [[maybe_unused]] Wavefront &wf) {
-  wf.set_trapsts(wf.trapsts() & ~amdgpu::kAluExceptionTrapstsMask);
+  amdgpu::clear_alu_exceptions(wf);
 }
 
 template <typename Inst>
 inline void execute_v_clrexcp_vop3([[maybe_unused]] Inst &inst, [[maybe_unused]] Wavefront &wf) {
-  wf.set_trapsts(wf.trapsts() & ~amdgpu::kAluExceptionTrapstsMask);
+  amdgpu::clear_alu_exceptions(wf);
 }
 
 template <typename Inst>

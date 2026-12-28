@@ -42,7 +42,7 @@ concept factory = ::rocprofsys::backends::concepts::backend_factory<F> &&
  * @brief AMD SMI device provider for initialization and device enumeration.
  *
  * Manages AMD SMI backend lifecycle (init/shutdown) and provides device
- * enumeration. Shared between GPU and NIC collectors.
+ * enumeration. Shared between GPU and NIC readers.
  *
  * Follows the same factory pattern as procfs and rocprofiler_sdk providers:
  * BackendFactory::create_backend() instantiates the backend; the provider

@@ -91,6 +91,7 @@ static inline int __get_cpuid(unsigned int __leaf, unsigned int* __eax,
 #include "os.h"
 
 #include "ExpectedCrash.h"
+#include "ScopeExit.h"
 #include "ScopedHook.h"
 
 // Each default forwards to what the UUT would otherwise call, so an uninstalled redirect is a no-op.
@@ -2742,6 +2743,15 @@ TEST_F(InitMicrotest, CommInitAll_InvalidDeviceInList_ReturnsInvalidArgument) {
   ncclComm_t comms[1] = {};
   int devlist[1] = {5};  // out of range
   EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 1, devlist));
+}
+TEST_F(InitMicrotest, CommInitAll_NullDevlistNdevAboveDeviceCount_ReturnsInvalidArgumentBeforeTheGroup) {
+  // ROCM-36586: without a devlist, rank i uses device i, so ndev above the device count is rejected up front.
+  g_deviceCount = 2;
+  ScopedHook groupStart(g_ncclGroupStartInternal, [] { return ncclInternalError; });
+  ncclComm_t comms[3] = {};
+  EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 3, nullptr));
+  EXPECT_EQ(0, groupStart.calls) << "the device count is checked before the group starts";
+  for (ncclComm_t c : comms) EXPECT_EQ(nullptr, c);
 }
 TEST_F(InitMicrotest, CommInitAll_DuplicateDevice_ReturnsInvalidUsage) {
   g_deviceCount = 8;  // MULTI_RANK_GPU_ENABLE defaults 0 -> duplicates rejected
@@ -10833,6 +10843,55 @@ TEST_F(InitMicrotest, CommInitAll_TwoDevices_LaunchesOncePerRankWithTheDeviceFro
   EXPECT_NE(nullptr, comms[1]);
   Rank_ReleaseComm(comms[0]);
   Rank_ReleaseComm(comms[1]);
+}
+
+TEST_F(InitMicrotest, CommInitAll_NullDevlistNdevEqualToDeviceCount_UsesEveryDevice) {
+  InstallDevCommSetupSuccess();
+  g_deviceCount = 2;
+  std::vector<int> seenDevs;
+  ScopedHook launch(g_ncclAsyncLaunch, [&](ncclAsyncJob* job, ncclResult_t (*)(ncclAsyncJob*),
+                                           void (*)(ncclAsyncJob*), void (*destructor)(void*), ncclComm*) {
+    seenDevs.push_back(reinterpret_cast<ncclCommInitRankAsyncJob*>(job)->cudaDev);
+    destructor(job);
+    return ncclSuccess;
+  });
+  ncclComm_t comms[2] = {};
+
+  EXPECT_EQ(ncclSuccess, ncclCommInitAll_impl(comms, 2, nullptr));
+  EXPECT_EQ(std::vector<int>({0, 1}), seenDevs) << "without a devlist, rank i uses device i";
+  Rank_ReleaseComm(comms[0]);
+  Rank_ReleaseComm(comms[1]);
+}
+
+TEST_F(InitMicrotest, CommInitAll_SetDeviceFaultInLoop_EndsTheGroupWithTheErrorRecorded) {
+  InstallDevCommSetupSuccess();
+  ScopeExit restoreGroup([] {
+    ncclGroupDepth = 0;
+    ncclGroupError = ncclSuccess;
+  });
+  ncclResult_t errorAtEnd = ncclSuccess;
+  ScopedHook start(g_ncclGroupStartInternal, [] {
+    ncclGroupDepth++;
+    return ncclSuccess;
+  });
+  ScopedHook end(g_ncclGroupEndInternal, [&](ncclSimInfo_t*) {
+    errorAtEnd = ncclGroupError;  // with an error recorded, the real group end drops the queued init jobs
+    ncclGroupDepth--;
+    return ncclSuccess;
+  });
+  ScopedHook setDevice(g_hipSetDevice, [](int dev) { return dev == 1 ? hipErrorInvalidDevice : hipSuccess; });
+  ScopedHook launch(g_ncclAsyncLaunch, [](ncclAsyncJob* job, ncclResult_t (*)(ncclAsyncJob*),
+                                          void (*)(ncclAsyncJob*), void (*destructor)(void*), ncclComm*) {
+    destructor(job);
+    return ncclSuccess;
+  });
+  ncclComm_t comms[2] = {};
+
+  EXPECT_EQ(ncclUnhandledCudaError, ncclCommInitAll_impl(comms, 2, nullptr));
+  EXPECT_EQ(1, end.calls) << "the group is ended even after a fault in the loop";
+  EXPECT_EQ(0, ncclGroupDepth);
+  EXPECT_EQ(ncclUnhandledCudaError, errorAtEnd) << "the error is recorded before the group end";
+  Rank_ReleaseComm(comms[0]);
 }
 
 TEST_F(InitMicrotest, CommSplit_NoColor_StillJoinsTheSplitCollectiveWithoutAChildComm) {

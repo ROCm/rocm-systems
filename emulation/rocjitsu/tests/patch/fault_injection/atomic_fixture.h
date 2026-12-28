@@ -70,7 +70,7 @@ inline std::array<uint32_t, 3> atomic_opcode_test_words(const AtomicTargetCase &
                                                         int32_t offset = 0, bool scale = false) {
   const uint32_t encoded_offset = static_cast<uint32_t>(offset) & 0xffffffu;
   if (fixture.arch == IsaFamily::Cdna5) {
-    if (global)
+    if (global) {
       return cdna5::build_vglobal(opcode, {.saddr = amdgpu::kModernNullSelector,
                                            .vdst = 6,
                                            .scale_offset = static_cast<uint8_t>(scale),
@@ -79,6 +79,7 @@ inline std::array<uint32_t, 3> atomic_opcode_test_words(const AtomicTargetCase &
                                            .vsrc = 4,
                                            .vaddr = 2,
                                            .ioffset = encoded_offset});
+    }
     return cdna5::build_vflat(opcode, {.saddr = amdgpu::kModernNullSelector,
                                        .vdst = 6,
                                        .scale_offset = static_cast<uint8_t>(scale),
@@ -88,7 +89,7 @@ inline std::array<uint32_t, 3> atomic_opcode_test_words(const AtomicTargetCase &
                                        .vaddr = 2,
                                        .ioffset = encoded_offset});
   }
-  if (global)
+  if (global) {
     return rdna4::build_vglobal(opcode, {.saddr = amdgpu::kModernNullSelector,
                                          .vdst = 6,
                                          .scope = 2,
@@ -96,6 +97,7 @@ inline std::array<uint32_t, 3> atomic_opcode_test_words(const AtomicTargetCase &
                                          .vsrc = 4,
                                          .vaddr = 2,
                                          .ioffset = encoded_offset});
+  }
   return rdna4::build_vflat(opcode, {.saddr = amdgpu::kModernNullSelector,
                                      .vdst = 6,
                                      .scope = 2,
@@ -186,8 +188,9 @@ inline std::vector<uint8_t> make_shared_atomic_elf(const AtomicTargetCase &fixtu
   const std::vector<KernelDescriptorInfo> descriptors =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
   for (const KernelDescriptorInfo &kernel : descriptors) {
-    if (kernel.kernel_name != "test_kernel1")
+    if (kernel.kernel_name != "test_kernel1") {
       continue;
+    }
     amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
     descriptor.kernel_code_entry_byte_offset += 256;
     std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
@@ -198,23 +201,28 @@ inline std::vector<uint8_t> make_shared_atomic_elf(const AtomicTargetCase &fixtu
 inline std::optional<uint64_t> atomic_emitted_guest(const Section &text, uint64_t source_offset,
                                                     rj_code_target_id_t target) {
   if (source_offset > text.size() || text.size() - source_offset < 4 ||
-      source_offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 4)
+      source_offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 4) {
     return std::nullopt;
+  }
   uint32_t branch = 0;
   std::memcpy(&branch, text.data() + source_offset, sizeof(branch));
   std::unique_ptr<Decoder> decoder = Decoder::create(default_isa_target_registry(), target);
-  if (!decoder)
+  if (!decoder) {
     return std::nullopt;
+  }
   const DecodeResult decoded = decoder->decode_window(std::span(&branch, 1), source_offset);
-  if (decoded.failed() || decoded.value()->mnemonic() != "s_branch")
+  if (decoded.failed() || decoded.value()->mnemonic() != "s_branch") {
     return std::nullopt;
+  }
   const std::optional<int64_t> delta = decoded.value()->branch_offset_bytes();
   const int64_t base = static_cast<int64_t>(source_offset + 4);
-  if (!delta || (*delta > 0 && base > std::numeric_limits<int64_t>::max() - *delta))
+  if (!delta || (*delta > 0 && base > std::numeric_limits<int64_t>::max() - *delta)) {
     return std::nullopt;
+  }
   const int64_t destination = base + *delta;
-  if (destination < 0 || static_cast<uint64_t>(destination) > text.size())
+  if (destination < 0 || static_cast<uint64_t>(destination) > text.size()) {
     return std::nullopt;
+  }
   return static_cast<uint64_t>(destination);
 }
 
@@ -223,8 +231,9 @@ inline std::optional<uint64_t> atomic_emitted_guest(const Section &text, uint64_
 inline bool atomic_output_matches(const FaultMutationContext &source, uint64_t selected_offset,
                                   uint32_t byte_delta, std::span<const uint8_t> candidate) {
   const Section &original_text = *source.source().text_sections().front();
-  if (selected_offset > original_text.size() || original_text.size() - selected_offset < 12)
+  if (selected_offset > original_text.size() || original_text.size() - selected_offset < 12) {
     return false;
+  }
   const auto *original = reinterpret_cast<const uint8_t *>(original_text.data());
   std::array<uint32_t, 3> words = {};
   std::memcpy(words.data(), original + selected_offset, sizeof(words));
@@ -232,8 +241,9 @@ inline bool atomic_output_matches(const FaultMutationContext &source, uint64_t s
   const int64_t old_offset =
       encoded >= 0x800000u ? static_cast<int64_t>(encoded) - 0x1000000 : encoded;
   const int64_t new_offset = old_offset + byte_delta;
-  if (new_offset < -0x800000 || new_offset > 0x7fffff)
+  if (new_offset < -0x800000 || new_offset > 0x7fffff) {
     return false;
+  }
   words[2] = (words[2] & 0xffu) | ((static_cast<uint32_t>(new_offset) & 0xffffffu) << 8);
   std::vector<uint8_t> expected_bytes(original + selected_offset, original + selected_offset + 12);
   std::vector<uint8_t> replacement(sizeof(words));
@@ -242,27 +252,32 @@ inline bool atomic_output_matches(const FaultMutationContext &source, uint64_t s
       .offset = selected_offset, .expected = expected_bytes, .replacement = replacement}};
   const IsaTargetDescriptor *target =
       default_isa_target_registry().find(source.source().target_id());
-  if (!target)
+  if (!target) {
     return false;
+  }
   const std::optional<std::vector<uint8_t>> expected =
       expected_replacement_image(source.source(), edits, target->family);
-  if (!expected || !std::ranges::equal(*expected, candidate))
+  if (!expected || !std::ranges::equal(*expected, candidate)) {
     return false;
+  }
   const FaultMutationContext mutant(candidate);
   if (!mutant.source().is_valid() || mutant.source().text_sections().size() != 1 ||
       mutant.source().target_id() != source.source().target_id() ||
-      !descriptors_preserved(source, mutant))
+      !descriptors_preserved(source, mutant)) {
     return false;
+  }
   const Section &text = *mutant.source().text_sections().front();
   const std::optional<uint64_t> guest =
       atomic_emitted_guest(text, selected_offset, source.source().target_id());
-  if (!guest || *guest > text.size() || text.size() - *guest < 16)
+  if (!guest || *guest > text.size() || text.size() - *guest < 16) {
     return false;
+  }
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), source.source().target_id());
   if (!decoder || !branch_reaches(*decoder, text, selected_offset, *guest) ||
-      !branch_reaches(*decoder, text, *guest + 12, selected_offset + 12))
+      !branch_reaches(*decoder, text, *guest + 12, selected_offset + 12)) {
     return false;
+  }
   std::array<uint32_t, 3> original_words = {};
   std::array<uint32_t, 3> guest_words = {};
   std::memcpy(original_words.data(), original + selected_offset, sizeof(original_words));
@@ -273,8 +288,9 @@ inline bool atomic_output_matches(const FaultMutationContext &source, uint64_t s
       after.value()->size() != 12 || before.value()->mnemonic() != after.value()->mnemonic() ||
       before.value()->opcode() != after.value()->opcode() ||
       before.value()->num_src_operands() != after.value()->num_src_operands() ||
-      before.value()->num_dst_operands() != after.value()->num_dst_operands())
+      before.value()->num_dst_operands() != after.value()->num_dst_operands()) {
     return false;
+  }
   for (int index = 0; index < before.value()->num_operands(); ++index) {
     const Operand *old_operand =
         index < before.value()->num_src_operands()
@@ -287,8 +303,9 @@ inline bool atomic_output_matches(const FaultMutationContext &source, uint64_t s
     if (!old_operand || !new_operand ||
         old_operand->encoding_value() != new_operand->encoding_value() ||
         old_operand->size_bits() != new_operand->size_bits() ||
-        old_operand->decoded_vgpr() != new_operand->decoded_vgpr())
+        old_operand->decoded_vgpr() != new_operand->decoded_vgpr()) {
       return false;
+    }
   }
   return std::memcmp(text.data() + *guest, replacement.data(), replacement.size()) == 0;
 }

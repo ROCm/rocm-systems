@@ -11,8 +11,9 @@
 __global__ void abort_waves() { asm volatile("s_trap 2"); }
 
 int main() {
-  if (hipSetDevice(0) != hipSuccess)
+  if (hipSetDevice(0) != hipSuccess) {
     return 1;
+  }
   abort_waves<<<1, 128>>>();
   const hipError_t status = hipDeviceSynchronize();
   if (status == hipSuccess) {

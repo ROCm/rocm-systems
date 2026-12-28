@@ -23,19 +23,22 @@ inline bool legacy_ordinary_output_matches(const FaultMutationContext &source, u
                                            uint32_t delta, std::span<const uint8_t> candidate,
                                            std::string_view expected_form) {
   if (source.source().text_sections().size() != 1 || delta == 0 || delta % 4 != 0 ||
-      delta > 0x7fffff)
+      delta > 0x7fffff) {
     return false;
+  }
   const Section &original_text = *source.source().text_sections().front();
-  if (offset > original_text.size() || 8 > original_text.size() - offset)
+  if (offset > original_text.size() || 8 > original_text.size() - offset) {
     return false;
+  }
   const uint8_t *original = reinterpret_cast<const uint8_t *>(original_text.data());
   std::array<uint32_t, 2> original_words = {};
   std::memcpy(original_words.data(), original + offset, sizeof(original_words));
   const int64_t encoded = original_words[0] & 0x1fffu;
   const int64_t original_offset = encoded >= 0x1000 ? encoded - 0x2000 : encoded;
   const int64_t next = original_offset + delta;
-  if (next < -4096 || next > 4095 || next % 4 != 0)
+  if (next < -4096 || next > 4095 || next % 4 != 0) {
     return false;
+  }
   const std::array<uint32_t, 2> expected_words = {
       (original_words[0] & ~0x1fffu) | (static_cast<uint32_t>(next) & 0x1fffu), original_words[1]};
   std::vector<uint8_t> replacement(sizeof(expected_words));
@@ -46,27 +49,32 @@ inline bool legacy_ordinary_output_matches(const FaultMutationContext &source, u
       .replacement = replacement}};
   const IsaTargetDescriptor *target =
       default_isa_target_registry().find(source.source().target_id());
-  if (!target)
+  if (!target) {
     return false;
+  }
   const std::optional<std::vector<uint8_t>> expected =
       expected_replacement_image(source.source(), edits, target->family);
-  if (!expected || !std::ranges::equal(*expected, candidate))
+  if (!expected || !std::ranges::equal(*expected, candidate)) {
     return false;
+  }
   const FaultMutationContext mutant(candidate);
   if (!mutant.source().is_valid() || mutant.source().text_sections().size() != 1 ||
       mutant.source().target_id() != source.source().target_id() ||
-      !descriptors_preserved(source, mutant))
+      !descriptors_preserved(source, mutant)) {
     return false;
+  }
   const Section &text = *mutant.source().text_sections().front();
   const std::optional<uint64_t> guest =
       ordinary_emitted_guest(text, offset, source.source().target_id());
-  if (!guest || *guest > text.size() || text.size() - *guest < 12)
+  if (!guest || *guest > text.size() || text.size() - *guest < 12) {
     return false;
+  }
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), source.source().target_id());
   if (!decoder || !branch_reaches(*decoder, text, offset, *guest) ||
-      !branch_reaches(*decoder, text, *guest + 8, offset + 8))
+      !branch_reaches(*decoder, text, *guest + 8, offset + 8)) {
     return false;
+  }
   std::array<uint32_t, 2> actual_words = {};
   std::memcpy(actual_words.data(), text.data() + *guest, sizeof(actual_words));
   const DecodeResult before = decoder->decode_window(original_words, offset);
@@ -77,23 +85,26 @@ inline bool legacy_ordinary_output_matches(const FaultMutationContext &source, u
       before.value()->opcode() != after.value()->opcode() ||
       before.value()->num_src_operands() != after.value()->num_src_operands() ||
       before.value()->num_dst_operands() != after.value()->num_dst_operands() ||
-      actual_words != expected_words)
+      actual_words != expected_words) {
     return false;
+  }
   for (int index = 0; index < before.value()->num_src_operands(); ++index) {
     const Operand *old_operand = before.value()->src_operand(index);
     const Operand *new_operand = after.value()->src_operand(index);
     if (!old_operand || !new_operand ||
         old_operand->encoding_value() != new_operand->encoding_value() ||
-        old_operand->decoded_vgpr() != new_operand->decoded_vgpr())
+        old_operand->decoded_vgpr() != new_operand->decoded_vgpr()) {
       return false;
+    }
   }
   for (int index = 0; index < before.value()->num_dst_operands(); ++index) {
     const Operand *old_operand = before.value()->dst_operand(index);
     const Operand *new_operand = after.value()->dst_operand(index);
     if (!old_operand || !new_operand ||
         old_operand->encoding_value() != new_operand->encoding_value() ||
-        old_operand->decoded_vgpr() != new_operand->decoded_vgpr())
+        old_operand->decoded_vgpr() != new_operand->decoded_vgpr()) {
       return false;
+    }
   }
   return true;
 }
