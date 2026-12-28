@@ -4,10 +4,7 @@
 include(gtest)
 
 set(UNIT_TEST_SOURCES
-    insert_query_builders_test.cpp
-    table_insert_query_test.cpp
     table_select_query_test.cpp
-    entity_utility_test.cpp
     json_serializer_test.cpp
     writer_test.cpp
     reader_test.cpp

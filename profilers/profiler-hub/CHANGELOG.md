@@ -18,7 +18,7 @@ Internal refactors and CI changes that have no user-visible impact do not need
 a changelog entry. Release entries should be written from the perspective of a
 downstream consumer of the library.
 
-## [Unreleased]
+## [1.0.0] - Unreleased
 
 ### Added
 
@@ -35,14 +35,23 @@ downstream consumer of the library.
 
 ### Changed
 
-- The current writer is renamed out of the way of the versioned write API:
-  `profiler_hub::writer_t` is now `profiler_hub::writer_old_t`, the
-  `profiler_hub::writer_types` namespace is now `profiler_hub::writer_types_old`,
-  and the headers are now `<profiler-hub/cpp/writer_old.hpp>` and
-  `<profiler-hub/cpp/writer_types_old.hpp>`. Behavior is unchanged. The deprecated
-  `<profiler-hub/writer.hpp>` and `<profiler-hub/writer_types.hpp>` forwarders now
-  include the renamed headers.
+- Library version bumped to `1.0.0` with SONAME `libprofiler-hub.so.1` and CMake
+  package compatibility `SameMajorVersion`. The 1.x compatibility guarantee covers
+  the versioned writer API only; the reader and C interfaces have no binary
+  compatibility contract until the reader phase.
 - CMake configure now prints the profiler-hub version and the RocPD schema version. The project version moved to a `VERSION` file.
+
+### Removed
+
+- Removed the pre-versioning writer (`profiler_hub::writer_old_t`,
+  `profiler_hub::writer_types_old`), its public headers
+  (`<profiler-hub/cpp/writer_old.hpp>`, `<profiler-hub/cpp/writer_types_old.hpp>`,
+  `<profiler-hub/writer.hpp>`, `<profiler-hub/writer_types.hpp>`), and its
+  implementation. Use `<profiler-hub/cpp/writer/writer.hpp>` with
+  `PROFILER_HUB_WRITER_API_VERSION=1` instead.
+- Removed `<profiler-hub/cpp/shared_types.hpp>`, `<profiler-hub/shared_types.hpp>` and
+  the `profiler_hub::shared_types` namespace. Use the call-stack and source-context
+  types in `profiler_hub::writer_types` or `profiler_hub::reader_types`.
 - Public C++ headers moved from `<prefix>/include/profiler-hub/*.hpp` to
   `<prefix>/include/profiler-hub/cpp/*.hpp` (e.g.
   `#include <profiler-hub/cpp/storage.hpp>`). Groups the public C++ API

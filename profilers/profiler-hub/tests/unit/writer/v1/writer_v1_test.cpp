@@ -14,6 +14,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1214,6 +1215,55 @@ TEST_F(writer_v1_test, memory_alloc_binds_every_column)
     m_writer->insert_memory_alloc_data(alloc, make_environment());
 }
 
+TEST_F(writer_v1_test, zero_and_64_bit_integers_keep_all_their_bits)
+{
+    register_everything();
+    auto alloc            = make_alloc();
+    alloc.start_timestamp = 0;
+    alloc.end_timestamp   = std::numeric_limits<std::int64_t>::max();
+    alloc.address         = std::numeric_limits<std::uint64_t>::max();
+
+    // SQLite integers are signed, so the largest unsigned value is stored as -1.
+    const std::vector<value_t> expected{ number(0),
+                                         number(node_id),
+                                         number(0),
+                                         number(0),
+                                         number(0),
+                                         null,
+                                         null,
+                                         number(0),
+                                         number(std::numeric_limits<std::int64_t>::max()),
+                                         number(-1),
+                                         number(0),
+                                         number(0),
+                                         number(0),
+                                         null,
+                                         no_json };
+    const InSequence           sequence;
+    EXPECT_CALL(m_db, run_row(stmt("BEGIN"), IsEmpty()));
+    EXPECT_CALL(m_db, run_row(stmt("rocpd_memory_allocate"), expected));
+    EXPECT_CALL(m_db, run_row(stmt("COMMIT"), IsEmpty()));
+    m_writer->insert_memory_alloc_data(alloc, make_environment());
+}
+
+TEST_F(writer_v1_test, negative_zero_and_fractional_counter_values_are_kept)
+{
+    register_everything();
+    for(const double value : { -42.0, 0.0, 3.14159 })
+    {
+        types::pmc_event_data_t pmc_event;
+        pmc_event.value = value;
+
+        const InSequence sequence;
+        EXPECT_CALL(m_db, run_row(stmt("BEGIN"), IsEmpty()));
+        EXPECT_CALL(m_db,
+                    run_row(stmt("rocpd_pmc_event"),
+                            ElementsAre(_, null, number(0), value_t{ value }, no_json)));
+        EXPECT_CALL(m_db, run_row(stmt("COMMIT"), IsEmpty()));
+        m_writer->insert_pmc_event_data(pmc_event, { .name = "pmc", .agent_id = gpu_0 });
+    }
+}
+
 TEST_F(writer_v1_test, bad_memory_alloc_type_or_level_is_rolled_back)
 {
     register_everything();
@@ -1392,6 +1442,38 @@ TEST_F(writer_v1_test, insert_failing_at_any_row_is_rolled_back_and_can_be_repea
     EXPECT_CALL(m_db, run_row(_, _)).Times(row_count - 2);
     EXPECT_CALL(m_db, run_row(stmt("COMMIT"), IsEmpty()));
     m_writer->insert_region_data(region, environment);
+}
+
+TEST_F(writer_v1_test, call_stack_json_keeps_frame_order_and_extdata)
+{
+    register_everything();
+
+    types::program_counter_info_t top;
+    top.function = "foo";
+    top.extdata  = "{\"pc\":1}";
+    types::program_counter_info_t bottom;
+    bottom.function = "bar";
+    bottom.extdata  = "";
+
+    auto  region     = make_region();
+    auto& event      = region.event.emplace();
+    event.call_stack = { { .program_counter = top, .extdata = "{\"frame\":2}" },
+                         { .program_counter = bottom, .extdata = "" } };
+
+    // Empty text is left out.
+    const std::string expected =
+        R"({"frames":[{"extdata":"{\"frame\":2}",)"
+        R"("program_counter":{"extdata":"{\"pc\":1}","function":"foo"}},)"
+        R"({"program_counter":{"function":"bar"}}]})";
+    EXPECT_CALL(m_db, run_row(stmt("BEGIN"), IsEmpty()));
+    EXPECT_CALL(m_db, run_row(stmt("COMMIT"), IsEmpty()));
+    EXPECT_CALL(m_db, run_row(stmt("rocpd_string"), _));
+    EXPECT_CALL(m_db, run_row(stmt("rocpd_region"), _));
+    EXPECT_CALL(
+        m_db,
+        run_row(stmt("rocpd_event"),
+                ElementsAre(_, null, null, null, null, text(expected), _, no_json)));
+    m_writer->insert_region_data(region, make_environment());
 }
 
 TEST_F(writer_v1_test, line_info_json_preserves_source_line_positions)

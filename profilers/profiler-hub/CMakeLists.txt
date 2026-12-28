@@ -143,14 +143,11 @@ add_subdirectory(include/cpp)
 # Old-path forwarding headers; remove in a future release.
 list(
     APPEND profiler-hub_public_headers
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/writer.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/reader.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/storage.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/trimmer.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/version.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/writer_types.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/include/reader_types.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/shared_types.hpp
 )
 
 list(
@@ -492,7 +489,7 @@ configure_package_config_file(
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/cmake/${PACKAGE_NAME}/${PACKAGE_NAME}-config-version.cmake
     VERSION ${profiler-hub_VERSION}
-    COMPATIBILITY SameMinorVersion
+    COMPATIBILITY SameMajorVersion
 )
 
 install(
