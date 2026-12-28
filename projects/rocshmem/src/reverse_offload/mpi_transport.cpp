@@ -96,9 +96,8 @@ void MPITransport::submitRequestsToMPI() {
     break;
   case RO_NET_P:
     {
-      // No equivalent inline OP for MPI.
-      // Allocate a temp buffer for value.
-      // TODO(bpotter) this is a memory leak - fix it
+      // No MPI inline equivalent for scalar puts: allocate a temp buffer and
+      // let putMem's inline_data=true path free it after the request completes.
       void* source_buffer{malloc(next_element.ol1.size)};
 
       ::memcpy(source_buffer, &next_element.src, next_element.ol1.size);
@@ -500,7 +499,7 @@ void MPITransport::fcollect(void* dst, void* src, int size, int win_id, int cont
 }
 
 void MPITransport::putMem(void* dst, void* src, int size, int pe, int win_id, int contextId,
-                          volatile char* status, bool blocking, [[maybe_unused]] bool inline_data) {
+                          volatile char* status, bool blocking, bool inline_data) {
   queue->flush_hdp();
 
   auto* bp{backend_proxy->get()};
@@ -515,7 +514,7 @@ void MPITransport::putMem(void* dst, void* src, int size, int pe, int win_id, in
   // though it should be in the progress loop.
   NET_CHECK(mpilib_ftable_.Win_flush_all(bp->heap_window_info[win_id]->get_win()));
 
-  requests.push_back({request, {status, contextId, blocking}});
+  requests.push_back({request, {status, contextId, blocking, src, inline_data}});
 
   outstanding[contextId]++;
 }
