@@ -3644,6 +3644,87 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_GroupRules_SingleNode) {
   ASSERT_MPI_EQ(0, bad);
 }
 
+// Post size bounds and SendMany's later batches, in a test of their own. Rank 0 holds a channel to
+// rank 1. Posts of 0 bytes and of NCCL_GIN_ANVIL_ARMED_MAX_BYTES + 1 must be refused without taking a
+// sequence number (the packet's copy count is bytes - 1 in 30 bits, so 0 would copy 1 GiB); an 8 B
+// post then gets 1. It is sent by a SendMany of 10 entries whose only channel is at index 8, so the
+// call's second batch of 8 sends it: the count must be 1, seqs[8] 1 and every other entry 0. Rank 1
+// waits for the put's signal. error[]: 0 a post that failed, or one of a bad size that was not
+// refused, 1 a wrong count or seqs entry, 2 the put not done in time, 4 rank 1's signal missing.
+constexpr int kAnvilArmedManyEntries = 10, kAnvilArmedManyAt = 8;
+
+__global__ void anvilArmedPostSizeKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclGinAnvilArmedChannel_t ch,
+                                         int* error, struct ncclDevComm devComm) {
+  if (threadIdx.x != 0) return;
+  ncclGin gin{devComm, /*ginContext=*/0};
+  if (rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, 0, ncclGin_SignalInc{0}) != 0 ||
+      rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, NCCL_GIN_ANVIL_ARMED_MAX_BYTES + 1, ncclGin_SignalInc{0}) != 0 ||
+      rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, 8, ncclGin_SignalInc{0}) != 1) {
+    atomicAdd(&error[0], 1);
+    return;
+  }
+  ncclGinAnvilArmedChannel_t many[kAnvilArmedManyEntries] = {};
+  uint64_t seqs[kAnvilArmedManyEntries];
+  many[kAnvilArmedManyAt] = ch;
+  for (int i = 0; i < kAnvilArmedManyEntries; ++i) seqs[i] = ~0ull;
+  if (rcclGinArmedSendMany(many, kAnvilArmedManyEntries, seqs) != 1) atomicAdd(&error[1], 1);
+  for (int i = 0; i < kAnvilArmedManyEntries; ++i) {
+    if (seqs[i] != (i == kAnvilArmedManyAt ? 1ull : 0ull)) atomicAdd(&error[1], 1);
+  }
+  (void)anvilArmedWaitDone(ch, 1, error, 2);
+}
+
+TEST_F(GinMPIDeviceTests, AnvilArmed_PostSizeAndSendManyBatches_SingleNode) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
+    GTEST_SKIP() << "Requires exactly 2 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  const int rank = MPIEnvironment::world_rank;
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  std::vector<uint8_t> zeros(64, 0);
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, zeros.size(), zeros.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+  int* dErrors = nullptr;
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dErrors, kAnvilArmedGroupRulesErrorKinds * sizeof(int)));
+  ASSERT_MPI_EQ(hipSuccess, hipMemset(dErrors, 0, kAnvilArmedGroupRulesErrorKinds * sizeof(int)));
+
+  // Only rank 0 posts; rank 1 provides the destination window and waits for the signal.
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  ASSERT_MPI_EQ_ON_RANK(rank, 0, ncclSuccess,
+                        rank == 0 ? ncclGinAnvilArmedChannelCreate(comm, 1, 0, &ch) : ncclSuccess);
+  MPI_Barrier(MPI_COMM_WORLD);
+  if (rank == 0)
+    anvilArmedPostSizeKernel<<<1, 1, 0, stream>>>(buf.srcWin, buf.dstWin, ch, dErrors, buf.devComm);
+  else
+    anvilWaitSignalKernel<<<1, 1, 0, stream>>>(0, 1, dErrors, buf.devComm);
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/60));
+  MPI_Barrier(MPI_COMM_WORLD);
+  if (ch != nullptr) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(comm, ch));
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  int errors[kAnvilArmedGroupRulesErrorKinds] = {};
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(errors, dErrors, sizeof(errors), hipMemcpyDeviceToHost));
+  (void)hipFree(dErrors);
+  EXPECT_EQ(errors[0], 0) << "rcclGinArmedPost failed, or accepted 0 bytes or more than the maximum";
+  EXPECT_EQ(errors[1], 0) << "SendMany's second batch returned the wrong count or seqs";
+  EXPECT_EQ(errors[2], 0) << "the put did not complete";
+  EXPECT_EQ(errors[4], 0) << "rank 1 did not get the put's signal";
+  int bad = 0;
+  for (int e : errors) bad += e;
+  ASSERT_MPI_EQ(0, bad);
+}
+
 // A group sends a round only once every member has posted it. Rank 0 holds a group of two channels, to
 // ranks 1 and 2, and posts round 1 on member 0 only: rcclGinArmedGroupSend must send nothing and the
 // put must stay parked. Once member 1 has posted the round too, GroupSend sends it and both puts
