@@ -54,3 +54,27 @@ HIP_TEST_CASE(Unit_hipModuleUnload_basic) {
   HIP_CHECK(hipModuleUnload(module));
   CTX_DESTROY();
 }
+
+#if HT_AMD
+/**
+ * Test Description
+ * ------------------------
+ *    - ROCM-37406: hipModuleUnload during capture is rejected, as documented.
+ */
+HIP_TEST_CASE(Unit_hipModuleUnload_Negative_StreamCapture) {
+  CTX_CREATE();
+  hipModule_t module;
+  HIP_CHECK(hipModuleLoad(&module, "vcpy_kernel.code"));
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+
+  HIP_CHECK_ERROR(hipModuleUnload(module), hipErrorStreamCaptureUnsupported);
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipModuleUnload(module));
+  CTX_DESTROY();
+}
+#endif

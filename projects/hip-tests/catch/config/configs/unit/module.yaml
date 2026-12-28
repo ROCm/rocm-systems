@@ -237,6 +237,9 @@ module:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - fails in external CI for hip-tests PR https://github.com/ROCm-Developer-Tools/hip-tests/pull/215; needs to be re-triaged."
     tags: [load]
+  Unit_hipModuleUnload_Negative_StreamCapture:
+    <<: *level_default
+    tags: [module, P1]
   Unit_hipModuleUnload_basic:
     <<: *level_default
     tags: [load, P0]
