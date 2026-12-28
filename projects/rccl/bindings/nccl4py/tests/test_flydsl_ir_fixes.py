@@ -14,7 +14,7 @@ every test here skips rather than fails against a stock build:
 
 The last section runs the shims that need no live communicator from a
 FlyDSL kernel against a stand-in ``ncclDevComm``, ported from ``A3``,
-``B7c`` and ``B7e`` in ``bindings/ir/test/IR_test.cpp``.
+``B7c``, ``B7e``, ``C1c`` and ``C2c`` in ``bindings/ir/test/IR_test.cpp``.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ fx = pytest.importorskip("flydsl.expr")
 from nccl.core.device.flydsl import COOP_ANY_BYTES, _bitcode, ops  # noqa: E402
 from nccl.core.device.flydsl._ops import RCCL_DEVICE_FUNCTIONS  # noqa: E402
 
-from _flydsl_device import store_i32  # noqa: E402
+from _flydsl_device import have_symbols, store_i32  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a GPU"
@@ -41,8 +41,8 @@ DEVCOMM_SYMS = ["ncclDevComm_Rank", "ncclDevComm_NRanks",
 # A by-value thunk and its _P shim, both in every build with the shim layer.
 BARRIER_SYMS = ["ncclLsaBarrierSessionArrive", "ncclLsaBarrierSessionArrive_P"]
 
-_HAVE_DEVCOMM = _bitcode.has_symbols(DEVCOMM_SYMS)
-_HAVE_BARRIER_SHIM = _bitcode.has_symbols(BARRIER_SYMS)
+_HAVE_DEVCOMM = have_symbols(DEVCOMM_SYMS)
+_HAVE_BARRIER_SHIM = have_symbols(BARRIER_SYMS)
 
 needs_devcomm = pytest.mark.skipif(
     not _HAVE_DEVCOMM,
@@ -154,10 +154,13 @@ def test_devcomm_accessors(values):
 # The fixes themselves, at the bitcode level
 # ---------------------------------------------------------------------------
 
-@needs_devcomm
 @needs_barrier_shim
 def test_all_devcomm_accessors_present():
     """All ten, not just the four this module binds.
+
+    Gated on the shim layer alone: every build with it exports the four
+    scalar accessors too, and gating on those would skip the test exactly
+    when one of them is missing.
 
     The fix is per-symbol, so a partial application is possible and would
     otherwise go unnoticed until a consumer needed the eleventh. The six
@@ -183,6 +186,17 @@ def test_session_size_getters_present():
     for s in ("ncclLsaBarrierSession_C_size", "ncclGinBarrierSession_C_size",
               "ncclBarrierSession_C_size"):
         assert s in available, f"{s} stripped by globaldce"
+
+
+def test_gates_raise_on_an_unusable_explicit_bitcode(monkeypatch, tmp_path):
+    """A bad ``$RCCL_DEVICE_BC`` is an error; no bitcode at all is a skip."""
+    monkeypatch.setenv("RCCL_DEVICE_BC", str(tmp_path / "missing.bc"))
+    with pytest.raises(_bitcode.RcclBitcodeError, match=r"RCCL_DEVICE_BC"):
+        have_symbols(DEVCOMM_SYMS)
+    monkeypatch.delenv("RCCL_DEVICE_BC")
+    monkeypatch.setenv("RCCL_HOME", str(tmp_path))
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path))
+    assert not have_symbols(DEVCOMM_SYMS)
 
 
 @needs_barrier_shim
@@ -230,6 +244,8 @@ DC_HYBRID_LSA_BARRIER_OFF = 176
 DC_HYBRID_RAIL_GIN_BARRIER_OFF = 184
 DC_WORLD_GIN_BARRIER_OFF = 192
 DC_END = DC_WORLD_GIN_BARRIER_OFF + 8
+DC_GIN_CONNECTION_COUNT_OFF = 96   # uint8; ginNetDeviceTypes[0] is byte 98
+DC_GIN_CONNECTION_STRIDE_OFF = 156
 
 # ncclLsaBarrierSession_C fields B7e reads (impl/lsa_barrier__types.h),
 # after the 24-byte coop and the devcomm reference.
@@ -238,13 +254,26 @@ SES_N_BARRIERS_OFF = 48            # handle.nBarriers
 SES_INDEX_OFF = 52
 SES_EPOCH_OFF = 72
 
+# ncclGinBarrierSession_C fields C1c reads (impl/gin_barrier__types.h).
+GSES_TEAM_OFF = 64                 # ncclTeam {nRanks, rank, stride}
+GSES_HANDLE_OFF = 76               # ncclGinBarrierHandle {signal0, unused}
+GSES_INDEX_OFF = 84
+GSES_SIGNAL_OFF = 88
+
+# ncclBarrierSession_C (impl/barrier__types.h): four Optionals, each a
+# ``present`` bool with the session 8 bytes after it.
+HSES_GIN_OFF = 24
+HSES_INNER_LSA_OFF = 72
+HSES_OUTER_RAIL_OFF = 160
+HSES_OUTER_DENSE_OFF = 264
+
 MO_RELAXED = 0                     # memory order, as the _P shims number it
 
 
 def _needs(*names):
     """Skip unless the bitcode defines the symbols behind these ``ops``."""
     syms = [RCCL_DEVICE_FUNCTIONS[n]["symbol"] for n in names]
-    return pytest.mark.skipif(not _bitcode.has_symbols(syms),
+    return pytest.mark.skipif(not have_symbols(syms),
                               reason=f"bitcode lacks one of {syms}")
 
 
@@ -264,7 +293,9 @@ def _lsa_devcomm(lsa_rank, lsa_size, flat_base, fields=()):
 
 SIZE_GETTERS = ("devcomm_sizeof", "barrier_handle_sizeof",
                 "barrier_session_sizeof", "gin_barrier_session_sizeof",
-                "barrier_session_c_sizeof", "gin_sizeof", "gin_alignof")
+                "barrier_session_c_sizeof", "gin_sizeof", "gin_alignof",
+                "barrier_session_alignof", "gin_barrier_session_alignof",
+                "barrier_session_c_alignof")
 
 
 @flyc.kernel
@@ -277,6 +308,9 @@ def k_sizes(out_lo: fx.Int32, out_hi: fx.Int32):
     _store_u64(out, 4, ops.barrier_session_c_sizeof())
     _store_u64(out, 5, ops.gin_sizeof())
     _store_u64(out, 6, ops.gin_alignof())
+    _store_u64(out, 7, ops.barrier_session_alignof())
+    _store_u64(out, 8, ops.gin_barrier_session_alignof())
+    _store_u64(out, 9, ops.barrier_session_c_alignof())
 
 
 @flyc.jit
@@ -301,16 +335,18 @@ def test_size_getters(sizes):
     The stand-in devcomm must hold the whole struct and every field the
     tests plant, and B7e reads the session's epoch. An ncclBarrierSession
     holds an LSA and two GIN barrier sessions (impl/barrier__types.h).
-    ncclGin_C starts with an 8-byte devcomm reference, so it is aligned to
-    at least 8.
+    ncclGin_C and the sessions hold an 8-byte devcomm reference, so each is
+    aligned to at least 8.
     """
     assert DC_END <= sizes["devcomm_sizeof"] <= DC_BYTES, sizes
     assert sizes["barrier_session_sizeof"] >= SES_EPOCH_OFF + 4, sizes
     assert sizes["barrier_session_c_sizeof"] >= (
         sizes["barrier_session_sizeof"] + 2 * sizes["gin_barrier_session_sizeof"]), sizes
-    align = sizes["gin_alignof"]
-    assert align >= 8 and align & (align - 1) == 0, sizes
-    assert sizes["gin_sizeof"] % align == 0, sizes
+    for name in ("gin", "barrier_session", "gin_barrier_session",
+                 "barrier_session_c"):
+        align = sizes[f"{name}_alignof"]
+        assert align >= 8 and align & (align - 1) == 0, (name, sizes)
+        assert sizes[f"{name}_sizeof"] % align == 0, (name, sizes)
 
 
 # -- handle and team getters --------------------------------------------------
@@ -395,13 +431,14 @@ def test_devcomm_getters(sizes):
 
 RES_BASE = 0x100000000
 
-# Ported from A3: a swap of the team's fields still lands on another LSA peer,
-# so a wrong order returns a different pointer. Case 0's rank and stride are
-# both 1; case 1 tells those two apart.
+# A3's cases. In each the team's three fields differ, and every other order of
+# them lands on a different LSA peer, so a wrong order returns a different
+# pointer instead of reading the lsaPeerDelta4G table of the stand-in devcomm
+# (which would fault).
 # lsaRank, lsaSize, stride4G, handle, tm_nRanks, tm_rank, tm_stride, peer
 RESBUF_CASES = [
-    (1, 4, 1, 0, 4, 1, 1, 3),
-    (4, 8, 2, 3, 3, 1, 2, 2),
+    (3, 32, 1, 1, 5, 1, 3, 4),   # LSA peer 12; other orders: 0, 2, 4, 8, 18
+    (4, 8, 2, 3, 3, 1, 2, 2),    # LSA peer 6; other orders: 2, 3, 4, 4, 7
 ]
 
 
@@ -472,6 +509,14 @@ STATE_BYTES = 128
 EPOCH0 = 1000
 FILL = 0xA5A5A5A5
 
+# How k_lsa_session runs each barrier.
+SYNC, ARRIVE_WAIT, ARRIVE = range(3)
+
+
+def _inbox_word(nranks, owner, peer):
+    """State word of ``owner``'s inbox that ``peer`` arrives in (ucInbox)."""
+    return 3 * LSA_BARRIERS + LSA_INDEX * nranks + peer
+
 
 @flyc.kernel
 def k_lsa_session(dc_lo: fx.Int32, dc_hi: fx.Int32,
@@ -479,7 +524,7 @@ def k_lsa_session(dc_lo: fx.Int32, dc_hi: fx.Int32,
                   handle_lo: fx.Int32, handle_hi: fx.Int32,
                   ses_lo: fx.Int32, ses_hi: fx.Int32,
                   nranks: fx.Int32, rank: fx.Int32, stride: fx.Int32,
-                  n_syncs: fx.Int32, split: fx.Int32, destroy: fx.Int32):
+                  n_syncs: fx.Int32, how: fx.Int32, destroy: fx.Int32):
     dc = ops.recombine(dc_lo, dc_hi)
     coop = ops.recombine(coop_lo, coop_hi)
     handle = ops.recombine(handle_lo, handle_hi)
@@ -489,11 +534,12 @@ def k_lsa_session(dc_lo: fx.Int32, dc_hi: fx.Int32,
     ops.barrier_lsa_init_h(ses, coop, dc, nranks, rank, stride, handle,
                            fx.Uint32(LSA_INDEX))
     for i in fx.range(n_syncs):
-        if split != 0:
-            ops.barrier_arrive(ses, coop, fx.Int32(MO_RELAXED))
-            ops.barrier_wait(ses, coop, fx.Int32(MO_RELAXED))
-        else:
+        if how == SYNC:
             ops.barrier_sync(ses, coop, fx.Int32(MO_RELAXED))
+        else:
+            ops.barrier_arrive(ses, coop, fx.Int32(MO_RELAXED))
+            if how == ARRIVE_WAIT:
+                ops.barrier_wait(ses, coop, fx.Int32(MO_RELAXED))
     if destroy != 0:
         ops.barrier_session_destroy(ses)
 
@@ -502,9 +548,9 @@ def k_lsa_session(dc_lo: fx.Int32, dc_hi: fx.Int32,
 def launch_lsa_session(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
                        e: fx.Int32, f: fx.Int32, g: fx.Int32, h: fx.Int32,
                        n: fx.Int32, r: fx.Int32, s: fx.Int32, syncs: fx.Int32,
-                       split: fx.Int32, destroy: fx.Int32,
+                       how: fx.Int32, destroy: fx.Int32,
                        stream: fx.Stream = fx.Stream(None)):
-    k_lsa_session(a, b, c, d, e, f, g, h, n, r, s, syncs, split, destroy).launch(
+    k_lsa_session(a, b, c, d, e, f, g, h, n, r, s, syncs, how, destroy).launch(
         grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
 
 
@@ -524,9 +570,9 @@ class _LsaSession:
         self.session = torch.zeros(sizes["barrier_session_sizeof"] // 4,
                                    dtype=torch.int32, device="cuda")
 
-    def run(self, team, n_syncs, split, destroy):
+    def run(self, team, n_syncs, how, destroy):
         launch_lsa_session(*_halves(self.dc, self.coop, self.handle, self.session),
-                           *map(fx.Int32, (*team, n_syncs, split, destroy)))
+                           *map(fx.Int32, (*team, n_syncs, how, destroy)))
         torch.cuda.synchronize()
 
 
@@ -536,12 +582,14 @@ LSA_SESSION_OPS = ("coop_init_thread", "devcomm_lsa_barrier",
 
 
 @_needs(*LSA_SESSION_OPS)
-@pytest.mark.parametrize("split", [0, 1], ids=["sync", "arrive_wait"])
-def test_lsa_barrier_session_destroy_persists_epoch(sizes, split):
+@pytest.mark.parametrize("how", [SYNC, ARRIVE_WAIT], ids=["sync", "arrive_wait"])
+def test_lsa_barrier_session_destroy_persists_epoch(sizes, how):
     """B7c: Destroy persists the epoch the next session starts from.
 
     The handle comes from the devcomm through ``devcomm_lsa_barrier``.
-    ``arrive_wait`` runs each sync as an Arrive and a Wait.
+    ``arrive_wait`` runs each sync as an Arrive and a Wait. A one-rank team
+    has no peer to signal, so this checks the epoch only; the signals are
+    ``test_lsa_barrier_arrive_signals_the_peer``'s.
     """
     s = _LsaSession(sizes, lsa_rank=0, lsa_size=1)
     fill = ctypes.c_int32(FILL).value
@@ -551,12 +599,36 @@ def test_lsa_barrier_session_destroy_persists_epoch(sizes, split):
         (2, True, EPOCH0 + 5, "the next session starts from the persisted epoch"),
     ]
     for n_syncs, destroy, epoch, what in steps:
-        s.run((1, 0, 1), n_syncs, split, int(destroy))
+        s.run((1, 0, 1), n_syncs, how, int(destroy))
         state = s.state.cpu().tolist()
         assert state[LSA_EPOCH_WORD] == epoch, what
         changed = [w for w, v in enumerate(state)
                    if w != LSA_EPOCH_WORD and v != fill]
         assert not changed, f"{what}: state words {changed} changed"
+
+
+@_needs(*LSA_SESSION_OPS)
+def test_lsa_barrier_arrive_signals_the_peer(sizes):
+    """Arrive stores epoch + 1 in the peer's inbox; Wait reads this rank's own.
+
+    Rank 0 of two, and both ranks' windows are the one state block. Rank 1's
+    arrival is planted before the launch, so Wait returns at once. Arrive
+    runs alone first: only the peer's inbox word may change.
+    """
+    s = _LsaSession(sizes, lsa_rank=0, lsa_size=2)
+    to_peer = _inbox_word(2, owner=1, peer=0)
+    from_peer = _inbox_word(2, owner=0, peer=1)
+    s.state[from_peer] = EPOCH0 + 1
+    want = s.state.cpu().tolist()
+
+    s.run((2, 0, 1), n_syncs=1, how=ARRIVE, destroy=0)
+    want[to_peer] = EPOCH0 + 1
+    assert s.state.cpu().tolist() == want, "Arrive alone"
+
+    s.state[to_peer] = 0
+    s.run((2, 0, 1), n_syncs=1, how=ARRIVE_WAIT, destroy=1)
+    want[LSA_EPOCH_WORD] = EPOCH0 + 1
+    assert s.state.cpu().tolist() == want, "Arrive, Wait and Destroy"
 
 
 @_needs(*LSA_SESSION_OPS)
@@ -567,9 +639,155 @@ def test_lsa_barrier_session_init_h_team_order(sizes):
     epoch it read shows the handle and index arrived.
     """
     s = _LsaSession(sizes, lsa_rank=1, lsa_size=4)
-    s.run((4, 1, 2), n_syncs=0, split=0, destroy=0)
+    s.run((4, 1, 2), n_syncs=0, how=SYNC, destroy=0)
     got = s.session.cpu().tolist()
     assert got[SES_TEAM_OFF // 4:SES_TEAM_OFF // 4 + 3] == [4, 1, 2], "team"
     assert got[SES_N_BARRIERS_OFF // 4] == LSA_BARRIERS, "handle.nBarriers"
     assert got[SES_INDEX_OFF // 4] == LSA_INDEX, "index"
     assert got[SES_EPOCH_OFF // 4] == EPOCH0, "epoch read from state[nBarriers + index]"
+
+
+# -- [C1c] / [C2c] GIN and composite barrier sessions --------------------------
+#
+# Init needs only the devcomm's GIN connection fields, no network: the proxy
+# backend, whose barrier owns one signal slot per rank of the team, so a
+# session's first signal is signal0 + index * nRanks. A sync or a put does need
+# a live network, and is not run here.
+
+NCCL_NET_DEVICE_GIN_PROXY = 2      # net_device.h
+
+GIN_TEAM = (5, 2, 3)               # nRanks, rank, stride
+GIN_HANDLE = (40, 9)               # signal0, unused
+GIN_INDEX = 1
+
+INNER_TEAM = (4, 1, 2)
+OUTER_TEAM = (6, 3, 5)
+OUTER_HANDLE = (100, 7)
+
+
+def _gin_devcomm(nranks, rank, lsa_size, lsa_rank, flat_base=0):
+    """A devcomm with one proxy GIN connection, as ``ginStandInComm`` makes it."""
+    return _devcomm_stub({
+        DC_RANK_OFF: (rank, 4), DC_NRANKS_OFF: (nranks, 4),
+        DC_LSA_RANK_OFF: (lsa_rank, 4), DC_LSA_SIZE_OFF: (lsa_size, 4),
+        DC_LSA_FLAT_BASE_OFF: (flat_base, 8),
+        DC_GIN_CONNECTION_COUNT_OFF: (1 | NCCL_NET_DEVICE_GIN_PROXY << 16, 4),
+        DC_GIN_CONNECTION_STRIDE_OFF: (1, 4)})
+
+
+def _gin_storage(sizes, session):
+    """Zeroed storage for a coop, an ncclGin_C and the named session."""
+    return [torch.zeros(n // 4, dtype=torch.int32, device="cuda")
+            for n in (COOP_ANY_BYTES, sizes["gin_sizeof"], sizes[f"{session}_sizeof"])]
+
+
+@flyc.kernel
+def k_gin_session(dc_lo: fx.Int32, dc_hi: fx.Int32,
+                  coop_lo: fx.Int32, coop_hi: fx.Int32,
+                  net_lo: fx.Int32, net_hi: fx.Int32,
+                  ses_lo: fx.Int32, ses_hi: fx.Int32):
+    dc = ops.recombine(dc_lo, dc_hi)
+    coop = ops.recombine(coop_lo, coop_hi)
+    net = ops.recombine(net_lo, net_hi)
+    ops.coop_init_thread(coop)
+    ops.gin_init(net, ops.gin_backend_mask_all(), dc, fx.Int32(0))
+    ops.gin_barrier_init(ops.recombine(ses_lo, ses_hi), coop, net,
+                         *map(fx.Int32, GIN_TEAM), *map(fx.Uint32, GIN_HANDLE),
+                         fx.Uint32(GIN_INDEX))
+
+
+@flyc.jit
+def launch_gin_session(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
+                       e: fx.Int32, f: fx.Int32, g: fx.Int32, h: fx.Int32,
+                       stream: fx.Stream = fx.Stream(None)):
+    k_gin_session(a, b, c, d, e, f, g, h).launch(
+        grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
+
+
+@_needs("coop_init_thread", "gin_backend_mask_all", "gin_init",
+        "gin_barrier_init", *SIZE_GETTERS)
+def test_gin_barrier_session_init_team_order(sizes):
+    """C1c: Init_P keeps the order of the team's and the handle's fields.
+
+    All of them differ, so a swap shows in the session; the first signal
+    shows the handle and index arrived.
+    """
+    dc = _gin_devcomm(nranks=8, rank=2, lsa_size=1, lsa_rank=0)
+    coop, net, session = _gin_storage(sizes, "gin_barrier_session")
+    launch_gin_session(*_halves(dc, coop, net, session))
+    torch.cuda.synchronize()
+    got = session.cpu().tolist()
+    assert tuple(got[GSES_TEAM_OFF // 4:GSES_TEAM_OFF // 4 + 3]) == GIN_TEAM, "team"
+    assert tuple(got[GSES_HANDLE_OFF // 4:GSES_HANDLE_OFF // 4 + 2]) == GIN_HANDLE, "handle"
+    assert got[GSES_INDEX_OFF // 4] == GIN_INDEX, "index"
+    assert got[GSES_SIGNAL_OFF // 4] == GIN_HANDLE[0] + GIN_INDEX * GIN_TEAM[0], "signal"
+
+
+@flyc.kernel
+def k_hybrid_session(dc_lo: fx.Int32, dc_hi: fx.Int32,
+                     coop_lo: fx.Int32, coop_hi: fx.Int32,
+                     net_lo: fx.Int32, net_hi: fx.Int32,
+                     ses_lo: fx.Int32, ses_hi: fx.Int32,
+                     handle_lo: fx.Int32, handle_hi: fx.Int32, destroy: fx.Int32):
+    dc = ops.recombine(dc_lo, dc_hi)
+    coop = ops.recombine(coop_lo, coop_hi)
+    net = ops.recombine(net_lo, net_hi)
+    ses = ops.recombine(ses_lo, ses_hi)
+    if destroy != 0:
+        ops.hybrid_barrier_destroy(ses)
+    else:
+        ops.coop_init_thread(coop)
+        ops.gin_init(net, ops.gin_backend_mask_all(), dc, fx.Int32(0))
+        ops.hybrid_barrier_init(ses, coop, *map(fx.Int32, INNER_TEAM),
+                                *map(fx.Int32, OUTER_TEAM), net,
+                                ops.recombine(handle_lo, handle_hi),
+                                *map(fx.Uint32, OUTER_HANDLE), fx.Uint32(LSA_INDEX))
+
+
+@flyc.jit
+def launch_hybrid_session(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
+                          e: fx.Int32, f: fx.Int32, g: fx.Int32, h: fx.Int32,
+                          i: fx.Int32, j: fx.Int32, destroy: fx.Int32,
+                          stream: fx.Stream = fx.Stream(None)):
+    k_hybrid_session(a, b, c, d, e, f, g, h, i, j, destroy).launch(
+        grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
+
+
+@_needs("coop_init_thread", "gin_backend_mask_all", "gin_init",
+        "hybrid_barrier_init", "hybrid_barrier_destroy", *SIZE_GETTERS)
+def test_hybrid_barrier_session_init_team_order(sizes):
+    """C2c: Init_P keeps the inner and outer teams apart and in order.
+
+    The six team fields all differ. The inner LSA session reads its epoch
+    through the inner handle, as in B7e, and Init_P builds no dense GIN
+    barrier. Destroy then writes the inner epoch back: it is changed in the
+    session first, so the state word shows the write.
+    """
+    state = _words(STATE_BYTES, {4 * LSA_EPOCH_WORD: (EPOCH0, 4)}, fill=FILL).cuda()
+    dc = _gin_devcomm(nranks=24, rank=13, lsa_size=4, lsa_rank=1,
+                      flat_base=state.data_ptr())
+    handle = _words(sizes["barrier_handle_sizeof"], {4: (LSA_BARRIERS, 4)}).cuda()
+    coop, net, session = _gin_storage(sizes, "barrier_session_c")
+    args = _halves(dc, coop, net, session, handle)
+    launch_hybrid_session(*args, fx.Int32(0))
+    torch.cuda.synchronize()
+    got = session.cpu().tolist()
+    inner = got[(HSES_INNER_LSA_OFF + 8) // 4:]
+    outer = got[(HSES_OUTER_RAIL_OFF + 8) // 4:]
+    assert tuple(inner[SES_TEAM_OFF // 4:SES_TEAM_OFF // 4 + 3]) == INNER_TEAM, "inner team"
+    assert inner[SES_INDEX_OFF // 4] == LSA_INDEX, "inner index"
+    assert inner[SES_EPOCH_OFF // 4] == EPOCH0, "inner epoch"
+    assert tuple(outer[GSES_TEAM_OFF // 4:GSES_TEAM_OFF // 4 + 3]) == OUTER_TEAM, "outer team"
+    assert tuple(outer[GSES_HANDLE_OFF // 4:GSES_HANDLE_OFF // 4 + 2]) == OUTER_HANDLE, (
+        "outer handle")
+    assert outer[GSES_INDEX_OFF // 4] == LSA_INDEX, "outer index"
+    assert outer[GSES_SIGNAL_OFF // 4] == OUTER_HANDLE[0] + LSA_INDEX * OUTER_TEAM[0], (
+        "outer signal")
+    present = [got[off // 4] & 0xFF for off in (HSES_GIN_OFF, HSES_INNER_LSA_OFF,
+                                                HSES_OUTER_RAIL_OFF, HSES_OUTER_DENSE_OFF)]
+    assert present == [1, 1, 1, 0], "GIN, inner LSA, outer rail and dense GIN present"
+
+    session[(HSES_INNER_LSA_OFF + 8 + SES_EPOCH_OFF) // 4] = EPOCH0 + 7
+    launch_hybrid_session(*args, fx.Int32(1))
+    torch.cuda.synchronize()
+    assert int(state[LSA_EPOCH_WORD]) == EPOCH0 + 7, "Destroy persists the inner epoch"

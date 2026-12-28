@@ -25,14 +25,14 @@ torch = pytest.importorskip("torch")
 flyc = pytest.importorskip("flydsl.compiler")
 fx = pytest.importorskip("flydsl.expr")
 
-from nccl.core.device.flydsl import _bitcode, ops  # noqa: E402
+from nccl.core.device.flydsl import ops  # noqa: E402
 
-from _flydsl_device import store_i32  # noqa: E402
+from _flydsl_device import have_symbols, store_i32  # noqa: E402
 
 pytestmark = [
     pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU"),
     pytest.mark.skipif(
-        not _bitcode.has_symbols(["ncclGetPeerPointerTeam"]),
+        not have_symbols(["ncclGetPeerPointerTeam"]),
         reason="librccl_device.bc not found, or it lacks ncclGetPeerPointerTeam",
     ),
 ]

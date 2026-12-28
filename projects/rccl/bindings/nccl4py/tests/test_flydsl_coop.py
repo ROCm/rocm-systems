@@ -40,7 +40,7 @@ from flydsl._mlir.dialects import llvm as _llvm  # noqa: E402
 
 from nccl.core.device.flydsl import COOP_ANY_BYTES, _bitcode, ops  # noqa: E402
 
-from _flydsl_device import store_i32  # noqa: E402
+from _flydsl_device import have_symbols, store_i32  # noqa: E402
 
 COOP_SYMS = ["ncclCoopAnyInitThread", "ncclCoopAnyInitWarp",
              "ncclCoopAnyInitLanes", "ncclCoopAnyInitWarpSpan",
@@ -50,7 +50,7 @@ COOP_SYMS = ["ncclCoopAnyInitThread", "ncclCoopAnyInitWarp",
 pytestmark = [
     pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU"),
     pytest.mark.skipif(
-        not _bitcode.has_symbols(COOP_SYMS),
+        not have_symbols(COOP_SYMS),
         reason="librccl_device.bc not found, or it lacks the coop entry points",
     ),
 ]
@@ -240,20 +240,13 @@ MASKS = {
 def test_b3_coop_init_lanes(name):
     """Mask variants, with the SAME rank expectations as the C++ oracle.
 
-    Critical: ``nccl::utility::lanemask_lt()`` is still **32-bit** on AMD
-    wave64 (``hip_compat.h`` returns ``0xFFFFFFFF`` for any lane >= 32), so
-    ``thread_rank()`` is not the lane index for the upper half of the wave.
-    B3a in IR_test.cpp skips the rank of lanes ``t >= 32`` under the full
-    mask for exactly this reason, and the bitcode agrees -- LLVM proved the
-    return range of ``thread_rank<ncclCoopLanes>`` is ``range(i32 0, 33)``,
-    i.e. it can never exceed 32 regardless of lane.  Under the other masks
-    the upper lanes' ranks are still exact: lane 63 alone in ``upper_lane``
-    has rank 0.
-
-    Asserting true 64-lane ranks here would be asserting a feature RCCL
-    does not currently have on AMD. See ``test_b3_upper_lane_rank_is_
-    capped_on_wave64``, which pins the limitation deliberately, for this
-    mask and for B3e's.
+    ``nccl::utility::lanemask_lt()`` may be **32-bit** on AMD wave64
+    (``0xFFFFFFFF`` for any lane >= 32), and then ``thread_rank()`` is not
+    the lane index for the upper half of the wave. B3a in IR_test.cpp skips
+    the rank of lanes ``t >= 32`` under the full mask for this reason, and so
+    does this test; ``test_b3_upper_lane_ranks_on_wave64`` checks them, for
+    this mask and for B3e's. Under the other masks the upper lanes' ranks are
+    exact either way: lane 63 alone in ``upper_lane`` has rank 0.
 
     ``size()`` and ``num_threads()`` are the mask's popcount on every lane,
     members or not, so both are checked on all of them; the rank only on
@@ -266,7 +259,7 @@ def test_b3_coop_init_lanes(name):
 
     def exp_rank(t):
         if name == "full" and WARP >= 64 and t >= 32:
-            return None  # 32-bit lanemask_lt; see docstring
+            return None  # see docstring
         return _lane_rank_in_mask(mask, t)
 
     _check(_run_lanes(mask), lambda t: popcount, exp_rank)
@@ -275,26 +268,29 @@ def test_b3_coop_init_lanes(name):
 UPPER_HALF = 0xFFFFFFFF00000000   # B3e's mask
 
 
-@pytest.mark.parametrize("mask,rank", [(MASKS["full"], 32), (UPPER_HALF, 0)],
+@pytest.mark.parametrize("mask", [MASKS["full"], UPPER_HALF],
                          ids=["full", "upper_half"])
-def test_b3_upper_lane_rank_is_capped_on_wave64(mask, rank):
-    """Pin the 32-bit-lanemask limitation rather than leaving it implicit.
+def test_b3_upper_lane_ranks_on_wave64(mask):
+    """Lanes 32 to 63 get their exact ranks, or all get the 32-bit cap.
 
-    This asserts the CURRENT AMD behavior, not the desirable one. Lanes 32
-    to 63 all get ``popc(mask & 0xFFFFFFFF)``: 32 under the full mask, and 0
-    under B3e's upper-half mask, where every member is in lanes 32 to 63 --
-    so code that gates on ``thread_rank() == 0`` runs on all 32 of them.
-    If RCCL widens ``nccl_lanemask_lt`` to 64 bits, this test fails: then
-    remove the ``t >= 32`` skip in ``test_b3_coop_init_lanes`` and check
-    the members' ranks in ``test_b3_ignores_nonexistent_lanes``.
+    With a 32-bit ``nccl_lanemask_lt`` they all get
+    ``popc(mask & 0xFFFFFFFF)``: 32 under the full mask, and 0 under B3e's
+    upper-half mask, where every member is in lanes 32 to 63 -- so code that
+    gates on ``thread_rank() == 0`` runs on all 32 of them. With a 64-bit one
+    each lane gets its own rank. The bitcode may come from an RCCL with
+    either, so both pass, but nothing in between does. Once every supported
+    RCCL has the 64-bit one, drop ``capped`` here and the ``t >= 32`` skip in
+    ``test_b3_coop_init_lanes``.
     """
     if WARP < 64:
         pytest.skip("requires a 64-lane wave")
     results = _run_lanes(mask)
     ranks_upper = [results[t][1] for t in range(32, 64)]
-    assert ranks_upper == [rank] * 32, (
-        f"thread_rank of lanes 32-63 is {ranks_upper}, not {rank} each -- "
-        "lanemask_lt may have been widened to 64-bit; see this test's docstring."
+    capped = [bin(mask & 0xFFFFFFFF).count("1")] * 32
+    exact = [_lane_rank_in_mask(mask, t) for t in range(32, 64)]
+    assert ranks_upper in (capped, exact), (
+        f"thread_rank of lanes 32-63 is {ranks_upper}, neither {capped[0]} each "
+        f"(32-bit lanemask_lt) nor {exact} (64-bit)"
     )
 
 
@@ -304,7 +300,7 @@ def test_b3_ignores_nonexistent_lanes():
     On wave64 the upper-half bits survive ``ncclCoopLaneWindow`` masking, so
     the group is the 32 upper lanes -- not 64, and not 0.  On wave32 the
     window is the low 32 bits, so the group is empty.  The members' ranks
-    on wave64 are pinned by ``test_b3_upper_lane_rank_is_capped_on_wave64``.
+    on wave64 are checked by ``test_b3_upper_lane_ranks_on_wave64``.
     """
     expected = 32 if WARP > 32 else 0
     _check(_run_lanes(UPPER_HALF), lambda t: expected, lambda t: None)
@@ -491,7 +487,7 @@ def test_byvalue_symbols_are_not_bound(tmp_path):
 
 
 @pytest.mark.skipif(
-    not _bitcode.has_symbols(["ncclLsaBarrierSessionArrive_P"]),
+    not have_symbols(["ncclLsaBarrierSessionArrive_P"]),
     reason="_P shims absent: RCCL built without the [D] shim layer",
 )
 def test_unmarked_symbols_are_in_the_bitcode():

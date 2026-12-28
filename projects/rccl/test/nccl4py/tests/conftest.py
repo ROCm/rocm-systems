@@ -20,7 +20,8 @@ Flow:
   2. ``cmake --build <RCCL_BUILD> --target nccl4py`` -- build the wheel via
      ``uv build`` into ``<RCCL_BUILD>/dist``.
   3. ``uv venv`` + ``uv pip install <wheel> pytest`` -- stand up an isolated
-     Python 3.13 environment matching the wheel's ABI.
+     Python 3.13 environment matching the wheel's ABI; then ``pip install``
+     ``$NCCL4PY_EXTRA_PACKAGES`` into it, if set.
   4. Run the CPU/GPU smoke modules under ``bindings/nccl4py/tests`` with that
      environment's interpreter.
 
@@ -31,6 +32,10 @@ Prerequisites (environment variables, with sensible defaults):
   ROCM_PATH     ROCm install root        (default: /opt/rocm)
   NCCL4PY_DIR   nccl4py source tree      (default: $RCCL_DIR/bindings/nccl4py)
   NCCL4PY_VENV  uv venv for the wheel    (default: <workdir>/nccl4py_uvenv)
+  NCCL4PY_EXTRA_PACKAGES  more packages for that venv (default: none). The
+                FlyDSL GPU modules need torch and flydsl, and skip without.
+  RCCL_DEVICE_BC  device bitcode for the FlyDSL GPU modules (default:
+                $RCCL_BUILD/lib/librccl_device.bc if built, target llvm_ir)
   UV_PYTHON     Python for the uv venv   (default: 3.13, matches the target)
   CMAKE         cmake executable         (default: cmake)
   UV            uv executable            (default: uv)
@@ -43,6 +48,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -68,6 +74,7 @@ NCCL4PY_DIR = os.path.abspath(
 NCCL4PY_VENV = os.path.abspath(
     os.environ.get("NCCL4PY_VENV", os.path.join(WORKDIR, "nccl4py_uvenv"))
 )
+NCCL4PY_EXTRA_PACKAGES = shlex.split(os.environ.get("NCCL4PY_EXTRA_PACKAGES", ""))
 UV_PYTHON = os.environ.get("UV_PYTHON", "3.13")
 CMAKE = os.environ.get("CMAKE", "cmake")
 UV = os.environ.get("UV", "uv")
@@ -96,7 +103,8 @@ CPU_SMOKE_TESTS = (
     "tests/test_flydsl_ops_bind.py",
 )
 
-# Optional GPU-backed modules; each self-skips without enough HIP devices.
+# Optional GPU-backed modules; each self-skips without enough HIP devices. The
+# test_flydsl_* ones also need NCCL4PY_EXTRA_PACKAGES and the device bitcode.
 GPU_SMOKE_TESTS = (
     "tests/test_shim_surface.py",
     "tests/test_group_window.py",
@@ -163,6 +171,11 @@ def _runtime_env() -> dict[str, str]:
         existing = env.get("LD_LIBRARY_PATH", "")
         prefix = ":".join(lib_dirs)
         env["LD_LIBRARY_PATH"] = f"{prefix}:{existing}" if existing else prefix
+    # The FlyDSL modules look for llvm-dis under ROCM_PATH.
+    env.setdefault("ROCM_PATH", ROCM_PATH)
+    bitcode = os.path.join(RCCL_BUILD, "lib", "librccl_device.bc")
+    if not env.get("RCCL_DEVICE_BC") and os.path.isfile(bitcode):
+        env["RCCL_DEVICE_BC"] = bitcode
     return env
 
 
@@ -260,6 +273,16 @@ def _uv_env_python(wheel: str) -> str:
         header="\n### uv pip install <wheel> pytest",
     )
     assert proc.returncode == 0, f"uv pip install of nccl4py wheel failed (see {env_log})"
+
+    if NCCL4PY_EXTRA_PACKAGES:
+        # pip, not uv: uv rejects the rocm-sdk-core wheel that ROCm builds of
+        # torch need, for its "amdclang++" entry point name.
+        for args in ([UV, "pip", "install", "--python", venv_python, "pip"],
+                     [venv_python, "-m", "pip", "install", *NCCL4PY_EXTRA_PACKAGES]):
+            proc = _run_logged(args, env_log, cwd=WORKDIR,
+                               header="\n### $NCCL4PY_EXTRA_PACKAGES")
+            assert proc.returncode == 0, (
+                f"installing NCCL4PY_EXTRA_PACKAGES failed (see {env_log})")
     return venv_python
 
 
@@ -313,6 +336,7 @@ def run_nccl4py_pytest(nccl4py_env):
             "pytest",
             relative_test_path,
             "-q",
+            "-rs",
             "--tb=short",
             "--color=no",
         ]
