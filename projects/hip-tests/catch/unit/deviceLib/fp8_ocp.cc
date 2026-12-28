@@ -1115,3 +1115,99 @@ HIP_TEMPLATE_TEST_CASE(Unit_fp8_ocp_correctness_device, float, double) {
     free(cvt2_host);
   }
 }
+
+namespace {
+__global__ void decode_all_ocp_fp8_kernel(float* e4_f32, uint16_t* e4_f16, float* e5_f32,
+                                          uint16_t* e5_f16) {
+#if HIP_FP8_TYPE_OCP
+  const unsigned int i = threadIdx.x;
+  if (i >= 256u) return;
+
+  __hip_fp8_e4m3 e4;
+  e4.__x = static_cast<__hip_fp8_storage_t>(i);
+  e4_f32[i] = static_cast<float>(e4);
+  const __half_raw h4 = __hip_cvt_fp8_to_halfraw(e4.__x, __HIP_E4M3);
+  e4_f16[i] = h4.x;
+
+  __hip_fp8_e5m2 e5;
+  e5.__x = static_cast<__hip_fp8_storage_t>(i);
+  e5_f32[i] = static_cast<float>(e5);
+  const __half_raw h5 = __hip_cvt_fp8_to_halfraw(e5.__x, __HIP_E5M2);
+  e5_f16[i] = h5.x;
+#else
+  (void)e4_f32;
+  (void)e4_f16;
+  (void)e5_f32;
+  (void)e5_f16;
+#endif
+}
+}  // namespace
+
+// Exhaustively verify device-side OCP FP8 (E4M3 and E5M2) decoding across all
+// 256 byte patterns (normals, subnormals, +-0, Inf, NaN) vs host reference on
+// every architecture supporting device OCP FP8 (including non-native gfx90a / gfx1100).
+HIP_TEST_CASE(Unit_fp8_ocp_decode_all_encodings_device) {
+  std::string gfxName = arch_type();
+  if (gfxName.find("gfx942") != std::string::npos) {
+    HIP_SKIP_TEST("gfx942 does not support device-side OCP FP8 types.");
+  }
+
+  float *d_e4_f32 = nullptr, *d_e5_f32 = nullptr;
+  uint16_t *d_e4_f16 = nullptr, *d_e5_f16 = nullptr;
+  HIP_CHECK(hipMalloc(&d_e4_f32, 256 * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_e5_f32, 256 * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_e4_f16, 256 * sizeof(uint16_t)));
+  HIP_CHECK(hipMalloc(&d_e5_f16, 256 * sizeof(uint16_t)));
+
+  decode_all_ocp_fp8_kernel<<<1, 256>>>(d_e4_f32, d_e4_f16, d_e5_f32, d_e5_f16);
+  HIP_CHECK(hipGetLastError());
+
+  std::vector<float> h_e4_f32(256), h_e5_f32(256);
+  std::vector<uint16_t> h_e4_f16(256), h_e5_f16(256);
+  HIP_CHECK(hipMemcpy(h_e4_f32.data(), d_e4_f32, 256 * sizeof(float), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(h_e5_f32.data(), d_e5_f32, 256 * sizeof(float), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(h_e4_f16.data(), d_e4_f16, 256 * sizeof(uint16_t), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(h_e5_f16.data(), d_e5_f16, 256 * sizeof(uint16_t), hipMemcpyDeviceToHost));
+
+  HIP_CHECK(hipFree(d_e4_f32));
+  HIP_CHECK(hipFree(d_e5_f32));
+  HIP_CHECK(hipFree(d_e4_f16));
+  HIP_CHECK(hipFree(d_e5_f16));
+
+  auto f32_bits = [](float v) {
+    union {
+      float f;
+      uint32_t u;
+    } c{v};
+    return c.u;
+  };
+  auto is_f16_nan = [](uint16_t h) { return ((h & 0x7C00u) == 0x7C00u) && ((h & 0x03FFu) != 0u); };
+
+  for (unsigned int i = 0; i < 256u; ++i) {
+    __hip_fp8_e4m3 e4;
+    e4.__x = static_cast<__hip_fp8_storage_t>(i);
+    const float ref_e4 = static_cast<float>(e4);
+    const uint16_t ref_e4_h = __hip_cvt_fp8_to_halfraw(e4.__x, __HIP_E4M3).x;
+    INFO("E4M3 byte=0x" << std::hex << i);
+    if (std::isnan(ref_e4)) {
+      REQUIRE(std::isnan(h_e4_f32[i]));
+      REQUIRE(is_f16_nan(h_e4_f16[i]));
+    } else {
+      REQUIRE(f32_bits(h_e4_f32[i]) == f32_bits(ref_e4));
+      REQUIRE(h_e4_f16[i] == ref_e4_h);
+    }
+
+    __hip_fp8_e5m2 e5;
+    e5.__x = static_cast<__hip_fp8_storage_t>(i);
+    const float ref_e5 = static_cast<float>(e5);
+    const uint16_t ref_e5_h = __hip_cvt_fp8_to_halfraw(e5.__x, __HIP_E5M2).x;
+    INFO("E5M2 byte=0x" << std::hex << i);
+    if (std::isnan(ref_e5)) {
+      REQUIRE(std::isnan(h_e5_f32[i]));
+      REQUIRE(is_f16_nan(h_e5_f16[i]));
+    } else {
+      REQUIRE(f32_bits(h_e5_f32[i]) == f32_bits(ref_e5));
+      REQUIRE(h_e5_f16[i] == ref_e5_h);
+    }
+  }
+}

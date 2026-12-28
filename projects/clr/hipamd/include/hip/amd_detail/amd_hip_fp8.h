@@ -385,6 +385,68 @@ template <typename T, bool is_fnuz> __FP8_HOST_DEVICE_STATIC__ T cast_from_f8(__
 #endif  // defined(__clang__) && defined(__HIP__)
   static_assert(is_half || is_float || is_double, "only half, float and double are supported");
 
+#if defined(__HIP_DEVICE_COMPILE__)
+  // Branchless, FTZ-safe (zero FP32 denormals) device fast path for architectures
+  // without native hardware FP8 conversion instructions (e.g. gfx90a, gfx1100).
+  if (is_float || is_half) {
+    const unsigned int b = static_cast<unsigned int>(x);
+    if (we == 4) {
+      // OCP E4M3 (bias=7, 0x7F/0xFF=NaN) and E4M3_FNUZ (bias=8, 0x80=NaN):
+      //   normals (m >= 8):   (m << 20) + bias_exp  (exact FP32 normal)
+      //   subnormals (m < 8): float(m) * 2^-(bias+2) (exact FP32 normal / +0.0)
+      // Every finite value lies inside exact normal FP16 range [2^-10, 448].
+      const unsigned int m = b & 0x7Fu;
+      const unsigned int s = (b & 0x80u) << 24;
+      const unsigned int bias_exp = is_fnuz ? 0x3B800000u : 0x3C000000u;
+      const float sub_scale = is_fnuz ? (1.0f / 1024.0f) : (1.0f / 512.0f);
+      const unsigned int u_norm = (m << 20) + bias_exp;
+      union {
+        unsigned int ui32;
+        float f32;
+      } sub, out;
+      sub.f32 = static_cast<float>(m) * sub_scale;
+      const unsigned int u_val = (m < 8u) ? sub.ui32 : u_norm;
+      const bool is_nan = is_fnuz ? (b == 0x80u) : (m == 0x7Fu);
+      out.ui32 = is_nan ? 0x7FC00000u : (u_val | s);
+      return static_cast<T>(out.f32);
+    } else if (!is_fnuz) {
+      // OCP E5M2 shares the exact 5-bit exponent & bias (15) of IEEE FP16.
+      union {
+        unsigned short ui16;
+        _Float16 f16;
+      } h;
+      h.ui16 = static_cast<unsigned short>(b << 8);
+      if (is_half) {
+        if (clip && ((b & 0x7Fu) == 0x7Cu)) {
+          h.ui16 = (b & 0x80u) ? 0xFB00u : 0x7B00u;
+        }
+        return static_cast<T>(h.f16);
+      } else {
+        float f = static_cast<float>(h.f16);
+        if (clip && ((b & 0x7Fu) == 0x7Cu)) {
+          f = (b & 0x80u) ? -57344.0f : 57344.0f;
+        }
+        return static_cast<T>(f);
+      }
+    } else {
+      // E5M2_FNUZ (bias=16, 0x80=NaN):
+      //   normals (m >= 4):   (m << 21) + 0x37800000
+      //   subnormals (m < 4): float(m) * 2^-17
+      const unsigned int m = b & 0x7Fu;
+      const unsigned int s = (b & 0x80u) << 24;
+      const unsigned int u_norm = (m << 21) + 0x37800000u;
+      union {
+        unsigned int ui32;
+        float f32;
+      } sub, out;
+      sub.f32 = static_cast<float>(m) * (1.0f / 131072.0f);
+      const unsigned int u_val = (m < 4u) ? sub.ui32 : u_norm;
+      out.ui32 = (b == 0x80u) ? 0x7FC00000u : (u_val | s);
+      return static_cast<T>(out.f32);
+    }
+  }
+#endif
+
   constexpr int weo = is_half ? 5 : (is_float ? 8 : 11);
   constexpr int wmo = is_half ? 10 : (is_float ? 23 : 52);
 
