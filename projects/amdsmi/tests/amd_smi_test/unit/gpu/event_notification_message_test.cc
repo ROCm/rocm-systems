@@ -162,6 +162,20 @@ TEST(GpuUnit, EventNotificationMessageOfMigrateEnd) {
   EXPECT_EQ(MessageFor(AMDSMI_EVT_NOTIF_MIGRATE_END, payload),
             "nd: 3450227315794812  pid: 85668  start: 0x7f12abcd34  size: 0x10000a79e  from: 0xaadd"
             "  to: 0x0  migrate_trigger: 3  error_code: -12");
+
+  // A migration that succeeded.
+  snprintf(payload, sizeof(payload), "%lld -%d @%lx(%lx) %x->%x %d %d\n", kNs, kPid, kAddress,
+           kSize, kNode, 0U, 3, 0);
+  EXPECT_EQ(MessageFor(AMDSMI_EVT_NOTIF_MIGRATE_END, payload),
+            "nd: 3450227315794812  pid: 85668  start: 0x7f12abcd34  size: 0x10000a79e  from: 0xaadd"
+            "  to: 0x0  migrate_trigger: 3  error_code: 0");
+
+  // Linux 6.8 writes no error code, so the message has none.
+  snprintf(payload, sizeof(payload), "%lld -%d @%lx(%lx) %x->%x %d\n", kNs, kPid, kAddress, kSize,
+           kNode, 0U, 3);
+  EXPECT_EQ(MessageFor(AMDSMI_EVT_NOTIF_MIGRATE_END, payload),
+            "nd: 3450227315794812  pid: 85668  start: 0x7f12abcd34  size: 0x10000a79e  from: 0xaadd"
+            "  to: 0x0  migrate_trigger: 3");
 }
 
 TEST(GpuUnit, EventNotificationMessageOfPageFaultStart) {
@@ -213,6 +227,11 @@ TEST(GpuUnit, EventNotificationMessageOfQueueRestore) {
   const int size = snprintf(payload, sizeof(payload), "%lld -%d %x %c\n", kNs, kPid, kNode, '\0');
   EXPECT_EQ(MessageFor(AMDSMI_EVT_NOTIF_QUEUE_RESTORE, std::string(payload, size)),
             "ns: 3450227315794812  pid: 85668  node: 0xaadd  rescheduled: ");
+
+  // Linux 6.8 ends the record of a restore that was not rescheduled after the node.
+  snprintf(payload, sizeof(payload), "%lld -%d %x\n", kNs, kPid, kNode);
+  EXPECT_EQ(MessageFor(AMDSMI_EVT_NOTIF_QUEUE_RESTORE, payload),
+            "ns: 3450227315794812  pid: 85668  node: 0xaadd  rescheduled: ");
 }
 
 TEST(GpuUnit, EventNotificationMessageOfUnmapFromGpu) {
@@ -228,8 +247,9 @@ TEST(GpuUnit, EventNotificationMessageOfUnmapFromGpu) {
             "  unmap_trigger: 2");
 }
 
-// A record that ends after the timestamp gives 0 for the fields it lacks, not
-// the values of the complete record before it.
+// A record that ends after the timestamp, or before a field that every kernel
+// writes, gives its text as it came: not 0 for the fields it lacks, and not the
+// values of the complete record before it.
 TEST(GpuUnit, EventNotificationMessageOfIncompleteRecord) {
   ScopedAmdsmiInit init;
   if (AnyEventStreamOpen()) {
@@ -239,36 +259,47 @@ TEST(GpuUnit, EventNotificationMessageOfIncompleteRecord) {
     amdsmi_evt_notification_type_t event;
     const char* complete_payload;
     const char* complete_message;
-    const char* incomplete_message;
+    // Without its last field, which older kernels do not write; nullptr: an
+    // incomplete record.
+    const char* cut_message;
   } kCases[] = {
       {AMDSMI_EVT_NOTIF_MIGRATE_START, "1 -85668 @7f12abcd34(10000a79e) 1->2 3:4 1\n",
        "nd: 1  pid: 85668  start: 0x7f12abcd34  size: 0x10000a79e  from: 0x1  to: 0x2"
        "  prefetch_loc: 0x3  preferred_loc: 0x4  migrate_trigger: 1",
-       "nd: 2  pid: 0  start: 0x0  size: 0x0  from: 0x0  to: 0x0  prefetch_loc: 0x0"
-       "  preferred_loc: 0x0  migrate_trigger: 0"},
+       nullptr},
       {AMDSMI_EVT_NOTIF_MIGRATE_END, "1 -85668 @7f12abcd34(10000a79e) 2->1 3 -12\n",
        "nd: 1  pid: 85668  start: 0x7f12abcd34  size: 0x10000a79e  from: 0x2  to: 0x1"
        "  migrate_trigger: 3  error_code: -12",
-       "nd: 2  pid: 0  start: 0x0  size: 0x0  from: 0x0  to: 0x0  migrate_trigger: 0"
-       "  error_code: 0"},
+       "nd: 1  pid: 85668  start: 0x7f12abcd34  size: 0x10000a79e  from: 0x2  to: 0x1"
+       "  migrate_trigger: 3"},
       {AMDSMI_EVT_NOTIF_PAGE_FAULT_START, "1 -85668 @7f12abcd34(5) W\n",
-       "ns: 1  pid: 85668  addr: 0x7f12abcd34  node: 0x5  rw: W",
-       "ns: 2  pid: 0  addr: 0x0  node: 0x0  rw: "},
+       "ns: 1  pid: 85668  addr: 0x7f12abcd34  node: 0x5  rw: W", nullptr},
       {AMDSMI_EVT_NOTIF_PAGE_FAULT_END, "1 -85668 @7f12abcd34(5) M\n",
-       "ns: 1  pid: 85668  addr: 0x7f12abcd34  node: 0x5  migrate_udpate: M",
-       "ns: 2  pid: 0  addr: 0x0  node: 0x0  migrate_udpate: "},
+       "ns: 1  pid: 85668  addr: 0x7f12abcd34  node: 0x5  migrate_udpate: M", nullptr},
       {AMDSMI_EVT_NOTIF_QUEUE_EVICTION, "1 -85668 5 2\n",
-       "ns: 1  pid: 85668  node: 0x5  evict_trigger: 2",
-       "ns: 2  pid: 0  node: 0x0  evict_trigger: 0"},
+       "ns: 1  pid: 85668  node: 0x5  evict_trigger: 2", nullptr},
       {AMDSMI_EVT_NOTIF_QUEUE_RESTORE, "1 -85668 5 R\n",
-       "ns: 1  pid: 85668  node: 0x5  rescheduled: R", "ns: 2  pid: 0  node: 0x0  rescheduled: "},
+       "ns: 1  pid: 85668  node: 0x5  rescheduled: R",
+       "ns: 1  pid: 85668  node: 0x5  rescheduled: "},
       {AMDSMI_EVT_NOTIF_UNMAP_FROM_GPU, "1 -85668 @7f12abcd34(10000a79e) 5 2\n",
        "ns: 1  pid: 85668  addr: 0x7f12abcd34  size: 0x10000a79e  node: 0x5  unmap_trigger: 2",
-       "ns: 2  pid: 0  addr: 0x0  size: 0x0  node: 0x0  unmap_trigger: 0"},
+       nullptr},
   };
   for (const auto& c : kCases) {
-    EXPECT_EQ(MessagesFor(c.event, {c.complete_payload, "2\n"}),
-              (std::vector<std::string>{c.complete_message, c.incomplete_message}))
-        << "event " << c.event;
+    // The complete record without its last field and, where older kernels do not
+    // write that field, without its last two.
+    std::string cut = c.complete_payload;
+    cut.erase(cut.find_last_of(' '));
+    std::vector<std::string> payloads = {c.complete_payload, "2\n", cut + "\n"};
+    std::vector<std::string> messages = {c.complete_message, "incomplete record: 2"};
+    if (c.cut_message == nullptr) {
+      messages.push_back("incomplete record: " + cut);
+    } else {
+      messages.push_back(c.cut_message);
+      cut.erase(cut.find_last_of(' '));
+      payloads.push_back(cut + "\n");
+      messages.push_back("incomplete record: " + cut);
+    }
+    EXPECT_EQ(MessagesFor(c.event, payloads), messages) << "event " << c.event;
   }
 }
