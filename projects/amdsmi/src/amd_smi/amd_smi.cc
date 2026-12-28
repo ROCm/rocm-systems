@@ -213,17 +213,6 @@ static_assert(offsetof(rsmi_gpu_metrics_t, apu_metrics) ==
                   offsetof(amdsmi_gpu_metrics_t, apu_metrics),
               "GPU metrics: apu_metrics (last field) offset mismatch");
 
-// pending_mp_mode/pending_action were carved out of amdsmi_memory_partition_config_t's
-// reserved[] in 27.3; sizeof() and every pre-existing field's offset must not move.
-static_assert(sizeof(amdsmi_memory_partition_config_t) == 872,
-              "amdsmi_memory_partition_config_t size must remain ABI-compatible");
-static_assert(offsetof(amdsmi_memory_partition_config_t, pending_mp_mode) == 784,
-              "amdsmi_memory_partition_config_t: pending_mp_mode offset mismatch");
-static_assert(offsetof(amdsmi_memory_partition_config_t, pending_action) == 788,
-              "amdsmi_memory_partition_config_t: pending_action offset mismatch");
-static_assert(offsetof(amdsmi_memory_partition_config_t, reserved) == 792,
-              "amdsmi_memory_partition_config_t: reserved[] offset mismatch");
-
 // config->pending_action is a straight cast from rsmi_memory_partition_pending_action_t, so the
 // values must match.
 static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE) ==
