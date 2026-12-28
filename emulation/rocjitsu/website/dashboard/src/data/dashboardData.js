@@ -59,8 +59,8 @@ function retryAfterDelayMs(response) {
   const delay = Number.isFinite(seconds)
     ? seconds * 1_000
     : Date.parse(value) - Date.now();
-  if (!Number.isFinite(delay)) return null;
-  return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, delay));
+  if (!Number.isFinite(delay) || delay <= 0) return null;
+  return Math.min(MAX_RETRY_DELAY_MS, delay);
 }
 
 function retryDelayMs(baseDelayMs, response, random) {
@@ -115,9 +115,11 @@ async function fetchJsonResource(url, {
     };
     let response;
     try {
+      // A transient HTTP error can be cached too. Fetch a fresh response on retry.
+      const requestCache = attempt > 0 && cache === 'force-cache' ? 'reload' : cache;
       response = await fetchImpl(String(url), {
         signal: controller.signal,
-        ...(cache ? { cache } : {}),
+        ...(requestCache ? { cache: requestCache } : {}),
       });
     } catch (error) {
       cleanup();

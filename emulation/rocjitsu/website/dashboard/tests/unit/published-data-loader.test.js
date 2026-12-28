@@ -209,6 +209,38 @@ test('retries transient HTTP failures before failing the load', async () => {
   expect(state.urls.filter((url) => url === dataset.indexUrl)).toHaveLength(3);
 });
 
+test('backs off and bypasses the cached response when a run returns 503 with Retry-After: 0', async () => {
+  dataset = createSyntheticDataset(1);
+  const runUrl = `https://dashboard.test/data/${dataset.runFiles[0]}`;
+  const cacheModes = [];
+  const { fetchImpl } = createFetchDouble({
+    behavior: (url, { cache }) => {
+      if (url !== runUrl) return null;
+      cacheModes.push(cache);
+      if (cacheModes.length > 1) return null;
+      return {
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: { get: (name) => (name === 'retry-after' ? '0' : null) },
+      };
+    },
+  });
+
+  vi.useFakeTimers();
+  try {
+    const load = loadSynthetic(fetchImpl, { retryDelaysMs: [250], random: () => 0.5 });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(cacheModes).toEqual(['force-cache']);
+    await vi.advanceTimersByTimeAsync(1);
+    const { data } = await load;
+    expect(cacheModes).toEqual(['force-cache', 'reload']);
+    expect(data.runs).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('retries transient response-body failures before failing the load', async () => {
   let remainingFailures = 1;
   const { fetchImpl, state } = createFetchDouble({
@@ -232,12 +264,13 @@ test('retries transient response-body failures before failing the load', async (
   expect(state.urls.filter((url) => url === dataset.indexUrl)).toHaveLength(2);
 });
 
-test('honors Retry-After without applying jitter', async () => {
+test('honors a positive Retry-After without applying jitter', async () => {
+  dataset = createSyntheticDataset(1);
   let failIndex = true;
   const random = vi.fn(() => {
     throw new Error('jitter should not be used');
   });
-  const { fetchImpl } = createFetchDouble({
+  const { fetchImpl, state } = createFetchDouble({
     behavior: (url) => {
       if (url !== dataset.indexUrl || !failIndex) return null;
       failIndex = false;
@@ -245,18 +278,23 @@ test('honors Retry-After without applying jitter', async () => {
         ok: false,
         status: 429,
         statusText: 'Too Many Requests',
-        headers: { get: (name) => (name === 'retry-after' ? '0' : null) },
+        headers: { get: (name) => (name === 'retry-after' ? '1' : null) },
       });
     },
   });
 
-  const { data } = await loadSynthetic(fetchImpl, {
-    retryDelaysMs: [250],
-    random,
-  });
-
-  expect(data.runs).toHaveLength(dataset.runCount);
-  expect(random).not.toHaveBeenCalled();
+  vi.useFakeTimers();
+  try {
+    const load = loadSynthetic(fetchImpl, { retryDelaysMs: [250], random });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(state.urls).toEqual([dataset.indexUrl]);
+    await vi.advanceTimersByTimeAsync(1);
+    const { data } = await load;
+    expect(data.runs).toHaveLength(dataset.runCount);
+    expect(random).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('reports determinate progress for every run file exactly once', async () => {

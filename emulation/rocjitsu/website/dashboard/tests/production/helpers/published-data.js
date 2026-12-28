@@ -6,7 +6,7 @@ export const RAW_DATA_PREFIX = 'https://raw.githubusercontent.com/ROCm/rocm-syst
 export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = {}) {
   const pageErrors = [];
   const dialogs = [];
-  const runResponses = [];
+  const runResponses = new Map();
   const runRequests = [];
   const localDataRequests = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -16,7 +16,7 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
   });
   page.on('response', (response) => {
     if (response.url().startsWith(`${RAW_DATA_PREFIX}runs/`)) {
-      runResponses.push({ url: response.url(), ok: response.ok() });
+      runResponses.set(response.url(), response.ok());
     }
   });
   page.on('request', (request) => {
@@ -71,9 +71,9 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
     } else {
       expect(runRequests, 'Empty publication must not request runs').toEqual([]);
     }
-    expect([...new Set(runResponses.map(({ url }) => url))].sort())
+    expect([...runResponses.keys()].sort())
       .toEqual(index.runFiles.map((file) => `${RAW_DATA_PREFIX}${file}`).sort());
-    expect(runResponses.every(({ ok }) => ok), 'All published run requests must succeed').toBe(true);
+    expect([...runResponses.values()].every(Boolean), 'Every published run must load successfully').toBe(true);
   } finally {
     expect(pageErrors, 'Uncaught browser page errors').toEqual([]);
     expect(dialogs, 'Unexpected JavaScript dialogs').toEqual([]);

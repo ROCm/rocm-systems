@@ -35,6 +35,25 @@ test('published smoke retains nonempty load, download, and run request checks', 
   await checkPublishedData(page, testInfo);
 });
 
+test('published smoke accepts a run that loads after a transient HTTP 503', async ({ page }, testInfo) => {
+  const publication = createMaintainedPublication();
+  const runFile = publication.index.runFiles[0];
+  let attempts = 0;
+  await installPublication(page, {
+    prefix: RAW_DATA_PREFIX,
+    publication,
+    beforeResponse: ({ relative }) => {
+      if (relative !== runFile) return undefined;
+      attempts += 1;
+      if (attempts !== 1) return undefined;
+      return { status: 503, headers: { 'retry-after': '0' }, body: 'Service unavailable' };
+    },
+  });
+
+  await checkPublishedData(page, testInfo);
+  expect(attempts).toBe(2);
+});
+
 test('published smoke accepts valid empty index with a successful empty source download', async ({ page }, testInfo) => {
   await installPublication(page, {
     prefix: RAW_DATA_PREFIX,
