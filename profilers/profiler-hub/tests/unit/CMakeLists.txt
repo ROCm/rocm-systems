@@ -70,7 +70,9 @@ target_compile_definitions(
 # copy to compile out when the schema 2 reader is off.
 target_compile_definitions(
     profiler-hub_unit_tests
-    PRIVATE PROFILER_HUB_ENABLE_ROCPD_V2=$<BOOL:${PROFILER_HUB_ENABLE_ROCPD_V2}>
+    PRIVATE
+        PROFILER_HUB_ENABLE_ROCPD_V2=$<BOOL:${PROFILER_HUB_ENABLE_ROCPD_V2}>
+        PROFILER_HUB_WRITER_API_VERSION=1
 )
 
 if(PH_USE_NOMUTEX_OPTIMIZATION)

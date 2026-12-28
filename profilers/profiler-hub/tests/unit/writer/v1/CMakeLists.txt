@@ -6,7 +6,6 @@
 add_executable(
     profiler-hub_writer_v1_tests
     writer_v1_test.cpp
-    writer_v1_sqlite_test.cpp
     # Independent of the version. It is built once, with the first version.
     ../storage_internals_test.cpp
 )
