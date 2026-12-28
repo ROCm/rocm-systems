@@ -1105,12 +1105,13 @@ static void topology_destroy_temp_cpu_cache_list(
  *		inside this function: cpu_ci list and cache_prop under each
  *		cpu_ci. Must call topology_destroy_temp_cpu_cache_list to free
  *		the memory after the information is copied.
- *	@node [IN] CPU node number
+ *	@node [IN] KFD CPU node number
+ *	@numa_node [IN] Linux NUMA node id of that KFD node
  *	@cpuinfo [IN] /proc/cpuinfo data
  *	@temp_cpu_ci_list [OUT] cpu-cache-info list with data filled
  * Return: total number of caches under this CPU node
  */
-static int topology_create_temp_cpu_cache_list(int node,
+static int topology_create_temp_cpu_cache_list(int node, int numa_node,
 	struct proc_cpuinfo *cpuinfo, cpu_cacheinfo_t **temp_cpu_ci_list)
 {
 	/* Get max path size from /sys/devices/system/node/node%d/%s/cache
@@ -1139,13 +1140,7 @@ static int topology_create_temp_cpu_cache_list(int node,
 	*temp_cpu_ci_list = NULL;
 
 	/* Get info from /sys/devices/system/node/nodeX/cpuY/cache */
-	int node_real = node;
-	if (processor_vendor == IBM_POWER) {
-		if (!strcmp(cpuinfo[0].model_name, "POWER9")) {
-			node_real = node * 8;
-		}
-	}
-	snprintf(node_dir, MAXPATHSIZE, "/sys/devices/system/node/node%d", node_real);
+	snprintf(node_dir, MAXPATHSIZE, "/sys/devices/system/node/node%d", numa_node);
 	/* Other than cpuY folders, this dir also has cpulist and cpumap */
 	max_cpus = num_subdirs(node_dir, "cpu");
 	if (max_cpus <= 0) {
@@ -1201,29 +1196,91 @@ exit:
 	return cache_cnt;
 }
 
+/* topology_get_cpu_numa_node - Find the Linux NUMA node of a KFD CPU node
+ *	KFD creates one CPU node for each online NUMA node that has CPUs and
+ *	numbers them 0, 1, 2... in NUMA node order. The KFD node index is the
+ *	Linux NUMA node id only if the NUMA ids are contiguous, and they are not
+ *	always: a two-socket POWER9 has NUMA nodes 0 and 8, and CPU-less nodes
+ *	leave gaps on other systems. Use the NUMA node of the KFD node's first
+ *	CPU (cpu_core_id_base) instead.
+ *	@cpu_core_id_base [IN] CComputeIdLo of the KFD CPU node
+ *	@cpuinfo [IN] /proc/cpuinfo data, maps the id to a Linux CPU number
+ *	@num_procs [IN] number of entries in cpuinfo
+ * Return: Linux NUMA node id, or -1 if it cannot be determined
+ */
+static int topology_get_cpu_numa_node(uint32_t cpu_core_id_base,
+				      struct proc_cpuinfo *cpuinfo,
+				      uint32_t num_procs)
+{
+	char path[64];
+	DIR *dirp;
+	struct dirent *dir;
+	uint32_t cpu;
+	int numa_node = -1;
+
+	for (cpu = 0; cpu < num_procs; cpu++)
+		if (cpuinfo[cpu].apicid == cpu_core_id_base)
+			break;
+	if (cpu == num_procs)
+		return -1;
+
+	/* With CONFIG_NUMA, /sys/devices/system/cpu/cpuN has a nodeM link */
+	snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%u", cpu);
+	dirp = opendir(path);
+	if (!dirp)
+		return -1;
+	while ((dir = readdir(dirp)) != NULL) {
+		if (!strncmp(dir->d_name, "node", 4) && isdigit(dir->d_name[4])) {
+			numa_node = atoi(&dir->d_name[4]);
+			break;
+		}
+	}
+	closedir(dirp);
+
+	return numa_node;
+}
+
 /* topology_get_cpu_cache_props - Read CPU cache information from sysfs
- *	@node [IN] CPU node number
+ *	@node [IN] KFD CPU node number
  *	@cpuinfo [IN] /proc/cpuinfo data
- *	@tbl [OUT] the node table to fill up
+ *	@num_procs [IN] number of entries in cpuinfo
+ *	@tbl [IN/OUT] the node table to fill up
  * Return: HSAKMT_STATUS_SUCCESS in success or error number in failure
  */
 static HSAKMT_STATUS topology_get_cpu_cache_props(int node,
-			struct proc_cpuinfo *cpuinfo, node_props_t *tbl)
+			struct proc_cpuinfo *cpuinfo, uint32_t num_procs,
+			node_props_t *tbl)
 {
 	HSAKMT_STATUS ret = HSAKMT_STATUS_SUCCESS;
 	cpu_cacheinfo_t *cpu_ci_list = NULL;
 	uint32_t n, cache_cnt, i;
 	cpu_cacheinfo_t *cpu_ci;
 	HsaCacheProperties *this_cache;
+	int numa_node;
+
+	numa_node = topology_get_cpu_numa_node(tbl->node.CComputeIdLo,
+					       cpuinfo, num_procs);
+	if (numa_node < 0) {
+		/* No NUMA in sysfs, or the CPU was not found in cpuinfo.
+		 * Assume the ids match, as before.
+		 */
+		pr_debug("No NUMA node found for CPU node %d, using node%d\n",
+			 node, node);
+		numa_node = node;
+	} else {
+		pr_debug("CPU node %d (cpu_core_id_base %u) is NUMA node %d\n",
+			 node, tbl->node.CComputeIdLo, numa_node);
+	}
 
 	tbl->node.NumCaches = topology_create_temp_cpu_cache_list(
-					node, cpuinfo, &cpu_ci_list);
+					node, numa_node, cpuinfo, &cpu_ci_list);
 	if (!tbl->node.NumCaches) {
 		/* For "Intel Meteor lake Mobile", the cache info is not in sysfs,
 		 * That means /sys/devices/system/node/node%d/%s/cache is not exist.
 		 * here AMD will not black this issue.
 		 */
-		pr_debug("CPU cache info is not available for node %d \n", node);
+		pr_debug("CPU cache info is not available for node %d (NUMA node %d)\n",
+			 node, numa_node);
 		goto exit;
 	}
 
@@ -1586,7 +1643,7 @@ retry:
 				}
 			} else if (!temp_props[i].node.KFDGpuID) { /* a CPU node */
 				ret = topology_get_cpu_cache_props(
-						i, cpuinfo, &temp_props[i]);
+						i, cpuinfo, num_procs, &temp_props[i]);
 				if (ret != HSAKMT_STATUS_SUCCESS) {
 					free_properties(temp_props, i + 1);
 					goto err;
