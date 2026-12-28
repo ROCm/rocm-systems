@@ -273,6 +273,15 @@ if(EXISTS "${_AMDSMI_TEST_CATEGORIES_CMAKE}" AND EXISTS "${_AMDSMI_TEST_CATEGORI
         "${_AMDSMI_INSTALL_TEST_FILE}"
     )
 
+    # apply_test_category_labels() only warns when it cannot parse the YAML, for
+    # example without PyYAML. Do not install a ctest file without the amdsmitst
+    # suites: `ctest -L quick` would then select nothing and pass.
+    file(STRINGS "${_AMDSMI_INSTALL_TEST_FILE}" _AMDSMI_CTEST_SUITES REGEX "^add_test\\(amdsmitst_")
+    if(NOT _AMDSMI_CTEST_SUITES)
+        message(WARNING "amdsmi: no amdsmitst categories were generated - not installing the ctest file")
+        return()
+    endif()
+
     # Python runners live in share/amd_smi/tests/python_unittest, one directory
     # above this CTestTestfile, same as ../amdsmitst. They are unittest scripts,
     # not gtest, so they are not generated from test_categories.yaml.
