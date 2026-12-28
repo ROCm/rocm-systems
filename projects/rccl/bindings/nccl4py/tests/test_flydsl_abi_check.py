@@ -232,8 +232,10 @@ def test_target_mismatch_raises(monkeypatch):
     monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
     monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError,
-                       match=r"built for gfx950.*compiles\s+for gfx942(.|\n)*BITCODE_LIB_ARCH=gfx942"):
+                       match=r"built for gfx950.*compiles\s+for gfx942(.|\n)*BITCODE_LIB_ARCH=gfx942") as e:
         B.check_target("x.bc", "gfx942")
+    # The target came from chip=, not from FlyDSL, so there is no detection to override.
+    assert "FLYDSL_GPU_ARCH" not in str(e.value)
     assert B.check_target("x.bc", "gfx942", strict=False) == ("gfx950", "gfx942")
 
 
@@ -242,6 +244,26 @@ def test_base_chip_bitcode_is_refused_for_a_suffixed_chip(monkeypatch):
     monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError, match="built for gfx1250"):
         B.check_target("x.bc", "gfx1250-strict")
+
+
+def test_mismatch_with_flydsl_names_both_fixes(monkeypatch):
+    # A pip ROCm toolchain makes FlyDSL detect plain gfx1250 on gfx1250-strict
+    # hardware. There the bitcode is right and FlyDSL's chip is wrong, so
+    # rebuilding the bitcode cannot be the only fix offered.
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx1250-strict")
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: "gfx1250")
+    with pytest.raises(B.RcclBitcodeError, match="target mismatch") as e:
+        B.check_target("x.bc")
+    assert "-DBITCODE_LIB_ARCH=gfx1250 " in str(e.value)
+    assert "FLYDSL_GPU_ARCH=gfx1250-strict" in str(e.value)
+
+
+def test_generic_bitcode_is_refused_for_a_concrete_chip(monkeypatch):
+    # Chips are compared as names; a generic family is not matched to its members.
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx9-4-generic")
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: "gfx942")
+    with pytest.raises(B.RcclBitcodeError, match="built for gfx9-4-generic"):
+        B.check_target("x.bc")
 
 
 @pytest.mark.parametrize("bc_chip, chip", [("gfx942", "gfx942"), (None, "gfx942"), ("gfx950", None)])
@@ -256,7 +278,8 @@ def test_chip_that_disagrees_with_flydsl_raises(monkeypatch):
     # bitcode must not pass because the caller named gfx942 on a gfx950 node.
     monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx942")
     monkeypatch.setattr(B, "flydsl_target_chip", lambda: "gfx950")
-    with pytest.raises(B.RcclBitcodeError, match="chip=gfx942 disagrees(.|\n)*gfx950"):
+    with pytest.raises(B.RcclBitcodeError,
+                       match="chip=gfx942 disagrees(.|\n)*gfx950(.|\n)*FLYDSL_GPU_ARCH=gfx942"):
         B.check_target("x.bc", "gfx942")
     # Agreeing with FlyDSL, or left to it, the bitcode is what is compared.
     with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
@@ -296,3 +319,29 @@ def test_resolve_checks_the_target_before_slimming(monkeypatch, tmp_path):
     disassembled.clear()
     assert B.resolve(["ncclCoopSize"]) == tmp_path / "slim.bc"
     assert len(disassembled) == 1  # one llvm-dis run serves both checks
+
+
+class BackendAbiOnly(Backend055):
+    """A FlyDSL that states abi= but moved chip= somewhere this does not read."""
+
+    def gpu_module_targets(self, *, compile_hints, link_libs=()):
+        return ['#rocdl.target<O = 2, triple = "amdgcn-amd-amdhsa", abi = "600">']
+
+
+def test_resolve_refuses_a_flydsl_without_a_chip(monkeypatch, tmp_path):
+    # check_abi passed, so FlyDSL is there and its target was read; a missing
+    # chip is a layout change, and the target check must not silently pass.
+    slimmed = []
+    monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
+    monkeypatch.setattr(B, "_disassemble", lambda bc: _ir("gfx950"))
+    monkeypatch.setattr(
+        B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")
+    _install_fake_flydsl(monkeypatch, BackendAbiOnly())
+    with pytest.raises(B.RcclBitcodeError, match="no target chip(.|\n)*chip="):
+        B.resolve(["ncclCoopSize"])
+    assert not slimmed
+    # chip= names the target instead, and the bitcode is compared with it.
+    with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
+        B.resolve(["ncclCoopSize"], chip="gfx942")
+    assert B.resolve(["ncclCoopSize"], chip="gfx950") == tmp_path / "slim.bc"
+    assert B.resolve(["ncclCoopSize"], check=False) == tmp_path / "slim.bc"

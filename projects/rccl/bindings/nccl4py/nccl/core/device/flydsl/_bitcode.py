@@ -317,8 +317,8 @@ def flydsl_target_chip() -> str | None:
     """The chip FlyDSL compiles for (auto-detected on this node), or None if it cannot say.
 
     Best effort, unlike :func:`flydsl_code_object_version`: when FlyDSL
-    cannot say, :func:`check_target` has nothing to compare and passes.
-    The same caveat applies: FlyDSL auto-detects the chip from the node it
+    cannot say, :func:`check_target` has nothing to compare and passes
+    (:func:`resolve` then needs ``chip=``).  The same caveat applies: FlyDSL auto-detects the chip from the node it
     runs on.
     """
     try:
@@ -342,6 +342,15 @@ def check_target(
     unknown side is not a mismatch.
     ``ir`` is the bitcode's textual IR, when the caller has already
     disassembled it.
+
+    Chips are compared as names, suffix included: a generic bitcode
+    (``gfx9-4-generic``) is refused for gfx942, and a gfx1250 one for
+    gfx1250-strict.
+
+    Either side can be the wrong one.  A pip ROCm toolchain makes FlyDSL
+    detect plain gfx1250 on gfx1250-strict hardware, and a gfx1250 kernel
+    there is invalid, so both errors also name ``FLYDSL_GPU_ARCH``, which
+    sets FlyDSL's chip.
     """
     bc_chip = bitcode_target_chip(bc) if ir is None else _chip_in_ir(ir)
     fly_chip = flydsl_target_chip()
@@ -349,16 +358,21 @@ def check_target(
         raise RcclBitcodeError(
             f"chip={chip} disagrees with the chip FlyDSL compiles for on this "
             f"node, {fly_chip}, so the kernel would be built for {fly_chip}. "
-            f"Drop chip=, or run where FlyDSL targets {chip}."
+            f"Drop chip=, or, if {chip} is this GPU's chip and FlyDSL "
+            f"detected the wrong one, set FLYDSL_GPU_ARCH={chip}."
         )
     target = fly_chip or chip
     if strict and bc_chip and target and bc_chip != target:
+        fix = (f"Rebuild the bitcode with -DBITCODE_LIB_ARCH={target} and "
+               "point RCCL_DEVICE_BC at it")
+        if fly_chip:
+            fix += (f", or, if {bc_chip} is this GPU's chip and FlyDSL "
+                    f"detected the wrong one, set FLYDSL_GPU_ARCH={bc_chip}")
         raise RcclBitcodeError(
             f"target mismatch: {bc} is built for {bc_chip}, FlyDSL compiles "
             f"for {target}.\n"
             "The device code differs per architecture, so the link would "
-            "produce a wrong kernel. Rebuild the bitcode with "
-            f"-DBITCODE_LIB_ARCH={target} and point RCCL_DEVICE_BC at it."
+            f"produce a wrong kernel. {fix}."
         )
     return bc_chip, target
 
@@ -846,7 +860,16 @@ def resolve(
     if check:
         ir = _disassemble(bc)  # one llvm-dis run serves both checks
         check_abi(bc, ir=ir)
-        check_target(bc, chip, ir=ir)
+        # check_abi has imported FlyDSL and read its target, so a missing chip
+        # means FlyDSL moved it, as 0.5.5 moved abi=.  Unchecked, a bitcode for
+        # any chip would pass.
+        if check_target(bc, chip, ir=ir)[1] is None:
+            raise RcclBitcodeError(
+                "FlyDSL reports its code object version but no target chip "
+                "(chip= in #rocdl.target or rocdl-attach-target), so the "
+                "bitcode's target cannot be checked. Pass chip=<gfx target> "
+                "to name it, or check=False to skip both checks."
+            )
     return slim_bitcode(bc, symbols, store_mode=store_mode)
 
 
