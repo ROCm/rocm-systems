@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bitset>
 #include <limits>
 #include <shared_mutex>
 #include <utility>
@@ -44,16 +43,16 @@ public:
 // The legacy KMD target provides the host futex calls used by these backing locks.
 // Keep this path with its caller so standalone VM consumers can link independently.
 size_t
-LegacyAddressSpace::try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
-                                  std::span<std::byte> dst, uint32_t vmid,
-                                  const std::shared_ptr<util::DistributedSharedMutex> &expected,
-                                  const VmLocalGrantView &grant) const {
+LegacyAddressSpace::try_read_strided(const VmStridedRead &read, std::span<std::byte> dst,
+                                     uint32_t vmid,
+                                     const std::shared_ptr<util::DistributedSharedMutex> &expected,
+                                     const VmLocalGrantView &grant) const {
   // The ordinary page walk checks allocator bounds outside the table lock.
   if constexpr (kCheckAsanBacking) {
     return 0;
   }
-  if (!expected || !row_bytes || row_bytes > GpuVmAccess::kMaxContiguousBytes ||
-      dst.size() % row_bytes || dst.size() / row_bytes > GpuVmAccess::kMaxReadRows) {
+  if (!expected || !read.row_bytes || read.row_bytes > read.dst_pitch ||
+      dst.size() % read.dst_pitch) {
     return 0;
   }
   auto request = borrow_page_table_request(vmid, *expected);
@@ -62,62 +61,76 @@ LegacyAddressSpace::try_read_rows(uint64_t address, uint64_t stride, size_t row_
   }
   std::shared_lock table_lock(*request.page_table_mutex_);
   const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
-  // The table lock and mapping lease pin the resolved rows. Grant retirement
-  // is independent, so recheck each row immediately before its copy.
-  std::array<uint8_t *, GpuVmAccess::kMaxReadRows> hosts;
-  std::bitset<GpuVmAccess::kMaxReadRows> sealed;
-  const size_t wanted = dst.size() / row_bytes;
+  // Resolve and prefetch only in-page spans. Short rows still complete as
+  // a unit. In wide rows, restart the contiguous read grid at each page.
+  std::array<ResolvedRead, GpuVmAccess::kMaxReadRows> spans;
   size_t resolved = 0;
   uint64_t page_number = UINT64_MAX;
   const LegacyPageTableEntry *pte = nullptr;
-  for (uint64_t row = address; resolved < wanted; ++resolved, row += stride) {
-    if (!grant.covers(row, row_bytes) || row_bytes > PAGE_SIZE - (row & PAGE_MASK)) {
+  uint64_t row = read.address;
+  size_t offset = 0, column = 0;
+  while (resolved < spans.size() && offset < dst.size()) {
+    const uint64_t address = row + column;
+    const size_t in_page = PAGE_SIZE - (address & PAGE_MASK);
+    const size_t bytes =
+        read.row_bytes > GpuVmAccess::kMaxContiguousBytes
+            ? std::min({read.row_bytes - column, GpuVmAccess::kMaxContiguousBytes, in_page})
+            : read.row_bytes;
+    if (bytes > in_page || !grant.covers(address, bytes)) {
       break;
     }
-    if (row >> PAGE_SHIFT != page_number) {
-      const auto page = request.page_table_->find(row >> PAGE_SHIFT);
+    if (address >> PAGE_SHIFT != page_number) {
+      const auto page = request.page_table_->find(address >> PAGE_SHIFT);
       if (page == request.page_table_->end() || page->second.host_extents.size() != 1) {
         break;
       }
-      page_number = row >> PAGE_SHIFT;
+      page_number = address >> PAGE_SHIFT;
       pte = &page->second;
     }
-    const LegacyHostExtent *extent = contiguous_extent(*pte, row, row_bytes);
+    const LegacyHostExtent *extent = contiguous_extent(*pte, address, bytes);
     if (!extent) {
       break;
     }
-    hosts[resolved] = extent->host_ptr + ((row & PAGE_MASK) - extent->gpu_page_offset);
-    sealed[resolved] = extent->owner == LegacyHostExtentOwner::DriverSealedRam;
-    // Overlap cache misses with translation of the remaining rows.
-    for (size_t line = 0; line < row_bytes; line += 64) {
-      __builtin_prefetch(hosts[resolved] + line);
+    auto *host = extent->host_ptr + ((address & PAGE_MASK) - extent->gpu_page_offset);
+    static_assert(GpuVmAccess::kMaxContiguousBytes <= UINT32_MAX);
+    spans[resolved++] = {address, host, offset, static_cast<uint32_t>(bytes),
+                         extent->owner == LegacyHostExtentOwner::DriverSealedRam};
+    for (size_t line = 0; line < bytes; line += 64) {
+      __builtin_prefetch(host + line);
+    }
+    offset += bytes;
+    column += bytes;
+    if (column == read.row_bytes) {
+      row += read.stride;
+      offset += read.dst_pitch - read.row_bytes;
+      column = 0;
     }
   }
 
-  size_t rows = 0;
-  while (rows < resolved) {
-    if (sealed[rows]) {
-      if (!grant.covers(address + rows * stride, row_bytes)) {
+  // Grant retirement is independent of the table and mapping leases.
+  // Recheck it immediately before every original contiguous transfer.
+  BackingReadLocks locks;
+  size_t done = 0;
+  while (done < resolved) {
+    const auto &span = spans[done];
+    if (span.sealed) {
+      if (!grant.covers(span.address, span.bytes)) {
         break;
       }
-      // Driver-sealed allocations are pinned by the mapping lease.
-      copy_sealed_row(address + rows * stride, hosts[rows], dst.data() + rows * row_bytes,
-                      row_bytes);
-      ++rows;
+      copy_sealed_row(span.address, span.host, dst.data() + span.offset, span.bytes, locks);
+      ++done;
       continue;
     }
-    size_t end = rows + 1;
-    while (end < resolved && !sealed[end]) {
+    size_t end = done + 1;
+    while (end < resolved && !spans[end].sealed) {
       ++end;
     }
-    rows += copy_guarded_rows(grant, address + rows * stride, stride, row_bytes,
-                              std::span(hosts).subspan(rows, end - rows),
-                              dst.subspan(rows * row_bytes));
-    if (rows != end) {
+    done += copy_guarded_spans(grant, std::span(spans).subspan(done, end - done), dst, locks);
+    if (done != end) {
       break;
     }
   }
-  return rows;
+  return done == resolved ? offset : spans[done].offset;
 }
 
 VmAccessOutcome LegacyAddressSpace::try_read_local_uc_words(
@@ -224,14 +237,13 @@ public:
                                                     expected_mtype, original_request_mutex_);
   }
 
-  [[nodiscard]] size_t try_read_rows(PhysicalMemoryAccess &physical, const VmLocalGrantView &grant,
-                                     uint64_t address, uint64_t stride, size_t row_bytes,
-                                     std::span<std::byte> dst) const override {
+  [[nodiscard]] size_t try_read_strided(PhysicalMemoryAccess &physical,
+                                        const VmLocalGrantView &grant, const VmStridedRead &read,
+                                        std::span<std::byte> dst) const override {
     if (&physical != static_cast<const PhysicalMemoryAccess *>(this)) {
       return 0;
     }
-    return address_space_->try_read_rows(address, stride, row_bytes, dst, vmid_,
-                                         original_request_mutex_, grant);
+    return address_space_->try_read_strided(read, dst, vmid_, original_request_mutex_, grant);
   }
 
   [[nodiscard]] bool try_fetch_mapped(PhysicalMemoryAccess &physical, const VmLocalGrantView &grant,
