@@ -807,6 +807,9 @@ graph:
   Unit_hipStreamBeginCapture_Positive_SelfWaitOnCaptureStream:
     <<: *level_default
     tags: [capture]
+  Unit_hipStreamBeginCapture_Positive_ExternalWaitOnCapturedEvent:
+    <<: *level_default
+    tags: [capture]
   Unit_hipStreamBeginCapture_Positive_SelfWaitOnForkedStream:
     <<: *level_default
     tags: [capture]

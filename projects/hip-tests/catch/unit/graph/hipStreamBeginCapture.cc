@@ -1466,6 +1466,134 @@ HIP_TEST_CASE(Unit_hipStreamBeginCapture_Positive_SelfWaitOnCaptureStream) {
 /**
  * Test Description
  * ------------------------
+ *    - Test to verify that hipStreamWaitEvent with hipEventWaitExternal during capture is
+ *      captured as one event wait node (https://github.com/ROCm/rocm-systems/issues/17133).
+ *      The event is recorded with the default flag or with hipEventRecordExternal, either
+ *      earlier in the same capture (on the capture stream or on a stream forked into it) or on
+ *      another stream before the capture begins. The wait node must follow the node captured
+ *      last on the waiting stream and precede the next kernel on it, and the graph must run
+ *      every captured kernel.
+ * Test source
+ * ------------------------
+ *    - catch\unit\graph\hipStreamBeginCapture.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_Positive_ExternalWaitOnCapturedEvent) {
+  enum class RecordedOn { CaptureStream, ForkedStream, BeforeCapture };
+  const unsigned int recordFlags = GENERATE(hipEventRecordDefault, hipEventRecordExternal);
+  const RecordedOn recordedOn =
+      GENERATE(RecordedOn::CaptureStream, RecordedOn::ForkedStream, RecordedOn::BeforeCapture);
+  const bool forked = recordedOn == RecordedOn::ForkedStream;
+  INFO("record flags " << recordFlags << ", recorded "
+                       << (recordedOn == RecordedOn::CaptureStream  ? "on the capture stream"
+                           : recordedOn == RecordedOn::ForkedStream ? "on the forked stream"
+                                                                    : "before the capture"));
+
+  LinearAllocGuard<int> devMem_g(LinearAllocs::hipMalloc, sizeof(int));
+  StreamsGuard streams(2);
+  EventsGuard events(3);
+
+  int* devMem = devMem_g.ptr();
+  hipStream_t captureStream = streams[0];
+  hipStream_t recordStream = recordedOn == RecordedOn::CaptureStream ? captureStream : streams[1];
+  hipEvent_t waitEvent = events[0];
+  hipEvent_t forkEvent = events[1];
+  hipEvent_t joinEvent = events[2];
+
+  HIP_CHECK(hipMemset(devMem, 0, sizeof(int)));
+  if (recordedOn == RecordedOn::BeforeCapture) {
+    HIP_CHECK(hipEventRecordWithFlags(waitEvent, recordStream, recordFlags));
+  }
+  HIP_CHECK(hipDeviceSynchronize());
+
+  HIP_CHECK(hipStreamBeginCapture(captureStream, hipStreamCaptureModeGlobal));
+
+  incrementKernel<<<1, 1, 0, captureStream>>>(devMem);
+  HIP_CHECK(hipGetLastError());
+  if (recordedOn != RecordedOn::BeforeCapture) {
+    if (forked) {
+      HIP_CHECK(hipEventRecord(forkEvent, captureStream));
+      HIP_CHECK(hipStreamWaitEvent(recordStream, forkEvent, 0));
+    }
+    incrementKernel<<<1, 1, 0, recordStream>>>(devMem);
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipEventRecordWithFlags(waitEvent, recordStream, recordFlags));
+  }
+
+  HIP_CHECK(hipStreamWaitEvent(captureStream, waitEvent, hipEventWaitExternal));
+
+  incrementKernel<<<1, 1, 0, captureStream>>>(devMem);
+  HIP_CHECK(hipGetLastError());
+  if (forked) {
+    HIP_CHECK(hipEventRecord(joinEvent, recordStream));
+    HIP_CHECK(hipStreamWaitEvent(captureStream, joinEvent, 0));
+  }
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(captureStream, &graph));
+  REQUIRE(graph != nullptr);
+
+  size_t numNodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &numNodes));
+  std::vector<hipGraphNode_t> nodes(numNodes);
+  HIP_CHECK(hipGraphGetNodes(graph, nodes.data(), &numNodes));
+  hipGraphNode_t waitNode = nullptr;
+  for (auto node : nodes) {
+    hipGraphNodeType type;
+    HIP_CHECK(hipGraphNodeGetType(node, &type));
+    if (type == hipGraphNodeTypeWaitEvent) {
+      REQUIRE(waitNode == nullptr);
+      waitNode = node;
+    }
+  }
+  REQUIRE(waitNode != nullptr);
+  hipEvent_t nodeEvent = nullptr;
+  HIP_CHECK(hipGraphEventWaitNodeGetEvent(waitNode, &nodeEvent));
+  REQUIRE(nodeEvent == waitEvent);
+
+  // The wait follows the last node captured on the waiting stream: the record node when the
+  // event was recorded there with hipEventRecordExternal, else the kernel before it.
+  size_t numDeps = 0;
+  HIP_CHECK(hipGraphNodeGetDependencies(waitNode, nullptr, &numDeps));
+  REQUIRE(numDeps == 1);
+  hipGraphNode_t dep = nullptr;
+  HIP_CHECK(hipGraphNodeGetDependencies(waitNode, &dep, &numDeps));
+  hipGraphNodeType depType;
+  HIP_CHECK(hipGraphNodeGetType(dep, &depType));
+  const bool recordNodeBefore =
+      recordedOn == RecordedOn::CaptureStream && recordFlags == hipEventRecordExternal;
+  REQUIRE(depType == (recordNodeBefore ? hipGraphNodeTypeEventRecord : hipGraphNodeTypeKernel));
+
+  // The next kernel on the waiting stream follows the wait.
+  size_t numDependents = 0;
+  HIP_CHECK(hipGraphNodeGetDependentNodes(waitNode, nullptr, &numDependents));
+  REQUIRE(numDependents == 1);
+  hipGraphNode_t dependent = nullptr;
+  HIP_CHECK(hipGraphNodeGetDependentNodes(waitNode, &dependent, &numDependents));
+  hipGraphNodeType dependentType;
+  HIP_CHECK(hipGraphNodeGetType(dependent, &dependentType));
+  REQUIRE(dependentType == hipGraphNodeTypeKernel);
+
+  hipGraphExec_t graphExec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graphExec, captureStream));
+  HIP_CHECK(hipStreamSynchronize(captureStream));
+
+  // Two kernels on the capture stream, plus one on the record stream when it was captured.
+  const int expectedIncrements = recordedOn == RecordedOn::BeforeCapture ? 2 : 3;
+  int increments = 0;
+  HIP_CHECK(hipMemcpy(&increments, devMem, sizeof(int), hipMemcpyDeviceToHost));
+  REQUIRE(increments == expectedIncrements);
+
+  HIP_CHECK(hipGraphExecDestroy(graphExec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
+ * Test Description
+ * ------------------------
  *    - Test to verify that a stream forked from an active capture can wait on an event it
  *      recorded itself. The capture must end successfully and produce the same graph the
  *      three kernels would have produced without the self-wait.

@@ -609,12 +609,14 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
     if (waitStream == nullptr || waitStream->GetCaptureGraph() == nullptr) {
       return hipErrorInvalidHandle;
     }
-    auto lastCapturedNodes = waitStream->GetLastCapturedNodes();
-    hip::GraphNode* pGraphNode = waitStream->GetCaptureGraph()->AddExternalEventWaitNode(
-                                      reinterpret_cast<hip::GraphNode*>(lastCapturedNodes.data()),
-                                      lastCapturedNodes.size(),
-                                      event);
-    waitStream->SetLastCapturedNode(pGraphNode);
+    const auto& lastCapturedNodes = waitStream->GetLastCapturedNodes();
+    auto* const node = new hip::GraphEventWaitNode(event);
+    const hipError_t status = hip::ihipGraphAddNode(
+        node, waitStream->GetCaptureGraph(), lastCapturedNodes.data(), lastCapturedNodes.size());
+    if (status != hipSuccess) {
+      return status;
+    }
+    waitStream->SetLastCapturedNode(node);
     return hipSuccess;
   }
 
