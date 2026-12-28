@@ -12,7 +12,7 @@ use crate::memory;
 use crate::session::{AmdfSession, Device};
 use crate::support::*;
 use rocddi::memory::host;
-use rocddi::memory::storage::{Owned, RetainOnDrop};
+use rocddi::memory::storage::{Owned, OwnerVec, RetainOnDrop, TryPush};
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -30,7 +30,7 @@ struct ReservationMutation {
     /// Owned host VA reservation until terminal destruction.
     native: Option<host::HostReservation>,
     /// A partial native map failure prevents further replacements.
-    poisoned: bool,
+    failure: Option<u64>,
 }
 
 impl Reservation {
@@ -58,6 +58,7 @@ fn capabilities() -> Result<amdf_memory_reservation_capabilities_t, u64> {
     Ok(amdf_memory_reservation_capabilities_t {
         supported_access: AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,
         required_access: AMDF_MEMORY_ACCESS_READ,
+        supported_flags: AMDF_MEMORY_RESERVATION_FLAG_REQUIRE_COMMON_ADDRESS,
         address_domain_ordinal: AMDF_ADDRESS_DOMAIN_ORDINAL_NONE,
         maximum_byte_length: caps.maximum_size,
         reservation_granularity: caps.reservation_granularity,
@@ -109,7 +110,10 @@ pub(crate) unsafe extern "C" fn create(
             return Err(PRECONDITION);
         }
         let info = input(info, AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CREATE_INFO)?;
-        if info.reserved != 0 || info.byte_length == 0 || info.access_count == 0 {
+        if info.flags & !AMDF_MEMORY_RESERVATION_FLAG_REQUIRE_COMMON_ADDRESS != 0
+            || info.byte_length == 0
+            || info.access_count == 0
+        {
             return Err(INVALID);
         }
         let accesses = array(info.accesses, info.access_count)?;
@@ -144,7 +148,7 @@ pub(crate) unsafe extern "C" fn create(
             instance: pointer.cast(),
             mutation: UnsafeCell::new(ReservationMutation {
                 native: Some(native_owner),
-                poisoned: false,
+                failure: None,
             }),
             info: amdf_memory_reservation_access_info_t {
                 ordinal: 0,
@@ -198,11 +202,14 @@ pub(crate) unsafe extern "C" fn map(
     })
 }
 
-fn validate_update(
+unsafe fn validate_update(
     reservation: &Reservation,
     update: amdf_memory_mapping_update_t,
 ) -> Result<(), u64> {
     let granularity = reservation.info.mapping_granularity;
+    if update.reserved != 0 {
+        return Err(INVALID);
+    }
     if rocddi::memory::constraints::CheckedRange::new(
         reservation.info.byte_length,
         update.target_byte_offset,
@@ -212,30 +219,44 @@ fn validate_update(
     )
     .is_none()
     {
-        return Err(INVALID);
+        return Err(RANGE);
     }
     if update.memory.is_null() {
-        if update.memory_access_ordinal != 0 || update.access != 0 || update.source_byte_offset != 0
-        {
+        if update.access != 0 {
             return Err(INVALID);
         }
-        return Ok(());
-    }
-    if update.memory_access_ordinal != 0
-        || update.source_byte_offset % granularity != 0
-        || update.access & AMDF_MEMORY_ACCESS_READ == 0
+    } else if update.access & AMDF_MEMORY_ACCESS_READ == 0
         || update.access & !reservation.info.access != 0
     {
-        return Err(INVALID);
-    }
-    // SAFETY: The caller keeps this source live throughout the operation.
-    let (source, length) =
-        unsafe { memory::host_mapping_source(update.memory, reservation.instance)? };
-    if !source.is_remappable()
-        || update.source_byte_offset > length
-        || update.byte_length > length - update.source_byte_offset
-    {
         return Err(UNSUPPORTED);
+    }
+    // The caller owns installed-state tracking. Validate both projections,
+    // including the old source on detach, before the first native mutation.
+    for (memory, ordinal, offset) in [
+        (
+            update.memory,
+            update.memory_access_ordinal,
+            update.source_byte_offset,
+        ),
+        (
+            update.previous_memory,
+            update.previous_memory_access_ordinal,
+            update.previous_source_byte_offset,
+        ),
+    ] {
+        if ordinal != 0 || (memory.is_null() && offset != 0) {
+            return Err(INVALID);
+        }
+        if memory.is_null() {
+            continue;
+        }
+        // SAFETY: Both declared sources remain live through the update.
+        let (source, length) =
+            unsafe { memory::host_mapping_source(memory, reservation.instance)? };
+        range(offset, update.byte_length, length)?;
+        if !source.is_remappable() || offset % granularity != 0 {
+            return Err(UNSUPPORTED);
+        }
     }
     Ok(())
 }
@@ -254,19 +275,32 @@ pub(crate) unsafe extern "C" fn update(
         }
         // SAFETY: The caller serializes updates and destruction.
         let mutation = reservation.mutation();
-        if mutation.poisoned {
-            return Err(PRECONDITION);
+        if let Some(status) = mutation.failure {
+            return Err(status);
         }
         let updates = array(updates, count)?;
-        for (index, update) in updates.iter().enumerate() {
+        let mut sorted;
+        let updates = if updates.is_sorted_by_key(|update| update.target_byte_offset) {
+            updates
+        } else {
+            sorted =
+                OwnerVec::try_with_allocator((*reservation.instance).host_allocator, updates.len())
+                    .map_err(|_| EXHAUSTED)?;
+            for update in updates {
+                sorted.try_push(*update).map_err(|_| EXHAUSTED)?;
+            }
+            sorted
+                .as_mut_slice()
+                .sort_unstable_by_key(|update| update.target_byte_offset);
+            sorted.as_slice()
+        };
+        let mut end = 0;
+        for update in updates {
             validate_update(reservation, *update)?;
-            let end = update.target_byte_offset + update.byte_length;
-            if updates[..index].iter().any(|earlier| {
-                earlier.target_byte_offset < end
-                    && update.target_byte_offset < earlier.target_byte_offset + earlier.byte_length
-            }) {
+            if update.target_byte_offset < end {
                 return Err(INVALID);
             }
+            end = update.target_byte_offset + update.byte_length;
         }
         for update in updates {
             let result = if update.memory.is_null() {
@@ -286,8 +320,9 @@ pub(crate) unsafe extern "C" fn update(
                 )
             };
             if let Err(error) = result {
-                mutation.poisoned = true;
-                return Err(native(&error));
+                let status = native(&error);
+                mutation.failure = Some(status);
+                return Err(status);
             }
         }
         Ok(())
@@ -312,8 +347,9 @@ pub(crate) unsafe extern "C" fn detach(
             .ok_or(INTERNAL)?
             .clear(0, reservation.info.byte_length);
         if let Err(error) = result {
-            mutation.poisoned = true;
-            return Err(native(&error));
+            let status = native(&error);
+            mutation.failure.get_or_insert(status);
+            return Err(status);
         }
         Ok(())
     })
@@ -352,4 +388,63 @@ pub(crate) unsafe extern "C" fn queue_update(
         output_pointer(queue)?;
         Err(UNSUPPORTED)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn detach_does_not_erase_a_partial_updates_native_failure() {
+        let parameters = amdf_instance_create_info_t {
+            r#type: AMDF_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+            structure_size: u32::try_from(size_of::<amdf_instance_create_info_t>())
+                .expect("ABI size"),
+            ..Default::default()
+        };
+        let access = amdf_memory_reservation_access_t {
+            address_domain_ordinal: AMDF_ADDRESS_DOMAIN_ORDINAL_NONE,
+            access: AMDF_MEMORY_ACCESS_READ,
+            ..Default::default()
+        };
+        let info = amdf_memory_reservation_create_info_t {
+            r#type: AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CREATE_INFO,
+            structure_size: u32::try_from(size_of::<amdf_memory_reservation_create_info_t>())
+                .expect("ABI size"),
+            byte_length: capabilities()
+                .expect("host reservations")
+                .reservation_granularity,
+            access_count: 1,
+            accesses: &raw const access,
+            ..Default::default()
+        };
+        let mut instance = std::ptr::null_mut();
+        let mut reservation = std::ptr::null_mut();
+        let mut clear = amdf_memory_mapping_update_t {
+            byte_length: info.byte_length,
+            previous_source_byte_offset: info.byte_length,
+            ..Default::default()
+        };
+        // SAFETY: The test owns both handles, serializes mutation, and drops
+        // the reservation before the instance. No backing is installed.
+        unsafe {
+            assert_eq!(
+                crate::session::create(&raw const parameters, &raw mut instance),
+                0
+            );
+            assert_eq!(create(instance, &raw const info, &raw mut reservation), 0);
+            assert_eq!(update(reservation, 0, 1, &raw const clear), INVALID);
+            clear.previous_source_byte_offset = 0;
+            assert_eq!(update(reservation, 0, 1, &raw const clear), 0);
+
+            let error = (u64::from(AMDF_STATUS_DOMAIN_ERRNO) << 32) | 0x0c;
+            (*reservation.cast::<Reservation>()).mutation().failure = Some(error);
+            assert_eq!(update(reservation, 0, 1, &raw const clear), error);
+            assert_eq!(detach(reservation, 0), 0);
+            assert_eq!(update(reservation, 0, 1, &raw const clear), error);
+            assert_eq!(destroy(reservation), 0);
+            assert_eq!(crate::session::destroy(instance), 0);
+        }
+    }
 }

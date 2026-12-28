@@ -13,7 +13,7 @@ void mfma_f32_x86_64_v3(uint64_t controls, uint64_t flags, uint32_t *const *d,
                         const uint32_t *const *a, const uint32_t *const *b,
                         const uint32_t *const *c) {
   if constexpr (Model == MfmaF32Model::Default) {
-    const bool clamp_overflow = !Xf32 && (flags & RJ_ARITH_FP16_OVFL);
+    const bool clamp_overflow = !Xf32 && (flags & RJ_INTERNAL_ARITH_FP16_OVFL);
     constexpr int per_lane = K / (64 / (M * Batch));
     alignas(64) float left[per_lane][64], right[per_lane][64];
     for (int reg = 0; reg < per_lane; ++reg) {
@@ -41,7 +41,7 @@ void mfma_f32_x86_64_v3(uint64_t controls, uint64_t flags, uint32_t *const *d,
         y = _mm256_and_si256(y, mask);
       }
       if constexpr (Model == MfmaF32Model::Gfx90a) {
-        if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+        if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
           x = mfma_flush_f32x8(x);
           y = mfma_flush_f32x8(y);
         }

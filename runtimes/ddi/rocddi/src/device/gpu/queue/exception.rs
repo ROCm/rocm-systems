@@ -49,6 +49,17 @@ pub const fn aql_scratch_lanes(bits: u64) -> Option<u32> {
     }
 }
 
+/// Accepts a CP pause for caller service only when every reported bit
+/// identifies insufficient scratch. Other queue failures stay terminal.
+#[must_use]
+pub const fn serviced_scratch_lanes(bits: u64) -> Option<u32> {
+    if bits & !0x401 == 0 {
+        aql_scratch_lanes(bits)
+    } else {
+        None
+    }
+}
+
 /// Decodes native CP error bits in priority order.
 #[must_use]
 pub const fn decode_aql_queue_exception(bits: u64) -> AqlQueueException {

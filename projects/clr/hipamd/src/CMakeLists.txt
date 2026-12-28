@@ -17,7 +17,7 @@ if(BUILD_SHARED_LIBS)
     set_target_properties(amdhip64 PROPERTIES RUNTIME_OUTPUT_NAME "amdhip64_${HIP_VERSION_MAJOR}")
   endif()
   # Windows doesn't have a strip utility, so CMAKE_STRIP won't be set.
-  if((CMAKE_BUILD_TYPE STREQUAL "Release") AND NOT ("${CMAKE_STRIP}" STREQUAL ""))
+  if((CMAKE_BUILD_TYPE STREQUAL "Release") AND NOT ("${CMAKE_STRIP}" STREQUAL "") AND NOT CLR_ENABLE_COVERAGE)
     add_custom_command(TARGET amdhip64 POST_BUILD COMMAND ${CMAKE_STRIP} $<TARGET_FILE:amdhip64>)
   endif()
 else()
@@ -208,6 +208,15 @@ add_subdirectory(hiprtc)
 
 # HRR in-tree capture layer
 add_subdirectory(hrr)
+
+# rocm_hip API events: TraceLogging probes in the dispatch tables (trace/README.md). Off until
+# the TraceLogging and liblttng-ust packaging for Linux builds is settled.
+# Regenerating the checked-in rocm_hip probes, in every build (trace/README.md).
+include(trace/rocm_trace_hip_codegen.cmake)
+option(HIP_ENABLE_ROCM_TRACE "Build the rocm_hip TraceLogging API probes into amdhip64" OFF)
+if(HIP_ENABLE_ROCM_TRACE)
+  add_subdirectory(trace)
+endif()
 
 #############################
 # Profiling API support

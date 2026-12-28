@@ -20,6 +20,7 @@ RDC_ST_GROUP_NOT_FOUND = 17
 TEMP_READ = "amdsmi_get_temp_metric"  # one per GPU and check of a temperature policy
 GPU_RESET = "amdsmi_reset_gpu"
 WINDOW_S = 3
+RESET_SETTLE_S = 5  # after a reset, RDC waits 5 s before it checks the next GPU
 
 
 @pytest.fixture
@@ -42,9 +43,9 @@ def _gpus_called(d, api, since=0):
     return [gpu for name, gpu, _ in d.calls()[since:] if name == api]
 
 
-def _wait_for_call(d, api, gpu):
-    deadline = time.monotonic() + 5 * FACTOR
-    while gpu not in _gpus_called(d, api):
+def _wait_for_call(d, api, gpu, since=0, seconds=5):
+    deadline = time.monotonic() + seconds * FACTOR
+    while gpu not in _gpus_called(d, api, since):
         assert time.monotonic() < deadline, f"no {api} on GPU {gpu}"
         time.sleep(0.1)
 
@@ -69,7 +70,7 @@ def test_policy_stops_checking_a_deleted_group(rdcd):
     rdcd.ok("policy", "-g", gid, "-T", "1", "-A", "1")  # 1 C: always exceeded; reset the GPU
     _wait_for_call(rdcd, GPU_RESET, 1)
     rdcd.ok("group", "-d", gid)
-    time.sleep(1)  # a check in progress may still finish
+    time.sleep(RESET_SETTLE_S + 1)  # the check waits after the reset, then may still finish
     before = len(rdcd.calls())
     time.sleep(2)
     for api in (TEMP_READ, GPU_RESET):
@@ -140,3 +141,26 @@ def test_policy_notification_reaches_a_registered_rdci(rdcd):
     out = "".join(lines)
     assert seen.is_set(), out
     assert proc.returncode == 0, f"rdci exited with {proc.returncode}\n{out}"
+
+
+def test_policy_resets_a_gpu_once_per_violation(rdcd):
+    gid = _group(rdcd, [1])
+    rdcd.ok("policy", "-g", gid, "-T", "1", "-A", "1")  # 1 C: always exceeded; reset the GPU
+    _wait_for_call(rdcd, GPU_RESET, 1)
+    before = len(rdcd.calls())
+    _wait_for_call(rdcd, TEMP_READ, 1, since=before, seconds=RESET_SETTLE_S + 5)
+    time.sleep(WINDOW_S)
+    # RDC used to reset the GPU again at every check, twice a second.
+    assert _gpus_called(rdcd, GPU_RESET, before) == [], "RDC reset the GPU again"
+
+
+@pytest.mark.parametrize("rdcd", [{"RDC_FAKE_HIVES": "2"}], indirect=True)
+def test_policy_resets_each_xgmi_hive_once(rdcd):
+    # Two hives: GPUs 0 and 2, GPUs 1 and 3. A GPU reset resets its whole hive.
+    gid = _group(rdcd, [0, 1, 2, 3])
+    rdcd.ok("policy", "-g", gid, "-T", "1", "-A", "1")
+    _wait_for_call(rdcd, GPU_RESET, 1, seconds=RESET_SETTLE_S + 5)
+    # GPUs 2 and 3, which the resets of GPUs 0 and 1 reset, are checked again.
+    _wait_for_call(rdcd, TEMP_READ, 3, since=len(rdcd.calls()), seconds=RESET_SETTLE_S + 5)
+    time.sleep(WINDOW_S)
+    assert sorted(_gpus_called(rdcd, GPU_RESET)) == [0, 1], "one reset per hive"

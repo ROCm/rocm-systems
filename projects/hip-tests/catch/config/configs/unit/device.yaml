@@ -12,6 +12,9 @@ device:
   Unit_hipDeviceFlushGPUDirectRDMAWrites_AttributesMatchProperties:
     <<: *level_default
     tags: [query]
+  Unit_hipDeviceFlushGPUDirectRDMAWrites_VmmImpliesRdma:
+    <<: *level_default
+    tags: [query]
   Unit_hipDeviceFlushGPUDirectRDMAWrites_CapabilityConsistency:
     <<: *level_default
     tags: [query]
@@ -147,6 +150,9 @@ device:
   Unit_hipGetDeviceCount_HideDevices:
     <<: *level_default
     tags: [multigpu, query, P0]
+  Unit_hipGetDeviceCount_KeepsCpuAffinity:
+    <<: *level_default
+    tags: [query]
   Unit_hipGetDeviceProperties_ArchPropertiesTst:
     <<: *level_default
     tags: [query, smoke, P0]
@@ -269,13 +275,19 @@ device:
     tags: [multigpu, P0]
   Unit_hipExtGetLinkTypeAndHopCount_Positive_Basic:
     <<: *level_default
-    tags: [query, P0]
+    tags: [query, P0, multigpu]
   Unit_hipExtGetLinkTypeAndHopCount_Negative_Parameters:
     <<: *level_default
     tags: [query, P0]
   Unit_hipDeviceSetLimit_Positive_StackSize:
     <<: *level_default
     tags: [config, P0]
+  Unit_hipDeviceSetLimit_Positive_LargeDynamicStack:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-2744 - on Windows ROCr (gfx1101) the large stack kernel fails with scratch_size overflow, too many resources requested for launch."
+    tags: [config]
   Unit_hipDeviceSetLimit_Positive_PrintfFifoSize:
     <<: *level_default
     tags: [config]
@@ -336,7 +348,7 @@ device:
     tags: [config, gl2_residency, P0]
   Unit_hipDeviceLimit_PersistingL2Cache_Concurrency:
     <<: *level_2
-    tags: [config, gl2_residency]
+    tags: [config, gl2_residency, multigpu]
   Unit_hipDeviceLimit_PersistingL2Cache_NegativeParams:
     <<: *level_2
     tags: [config, gl2_residency]
@@ -402,6 +414,9 @@ device:
     unsupported:
       targets: [amd_windows, amd_wsl, nvidia_linux, nvidia_windows]
       reason: "ROCM-34268 - counts the process's KFD create-queue ioctls: unit/device/CMakeLists.txt builds it only for AMD on UNIX, and WSL has no KFD."
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - ffm#6149: the rocm-npi-dev FFM test workflow still loads the model through the HSA_MODEL_LIB hook, which bypasses libc ioctl() so no queue is counted; passes with the LD_PRELOAD interposer, re-enable when that workflow switches to it; needs to be re-triaged."
     tags: [init, P0]
   Unit_hipInit_Negative:
     <<: *level_default
@@ -491,6 +506,9 @@ device:
     <<: *level_default
   Unit_hipAmdFileIo_ValidArgs_ErrorStateConsistent:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "ROCM-34884 - FFM aborts on the AIS ioctl"
   Unit_hipAmdFileIo_Positive_WriteRead:
     <<: *level_default
     disabled:

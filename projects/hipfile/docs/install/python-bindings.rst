@@ -22,7 +22,8 @@ The Python bindings require the following software:
 - python-build (the ``build`` front-end, or ``pip`` for editable installs)
 - CMake (version 3.25.2 or later)
 - A C compiler (for building the Cython-generated C extension)
-- hipFile C library (``libhipfile.so``): built or installed before the Python bindings
+- hipFile C library (``libhipfile.so``): built or installed before the Python
+  bindings
 - hipFile C development header (``hipfile.h``)
 - HIP development headers (``hip/hip_runtime_api.h``)
 
@@ -50,8 +51,8 @@ Install the required Python build tools inside the virtual environment:
 Build the hipFile C library
 ============================
 
-The Python bindings link against ``libhipfile.so`` and include ``hipfile.h``. You
-must build or install the C library before building the Python package.
+The Python bindings link against ``libhipfile.so`` and include ``hipfile.h``.
+You must build or install the C library before building the Python package.
 
 If you are building from source, follow the steps in
 :doc:`/install/build-from-source`. Note the paths to the build output directory

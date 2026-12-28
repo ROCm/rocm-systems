@@ -102,9 +102,9 @@ TEST(WmmaF16F16W64Gfx12, Arithmetic) {
   };
   // clang-format on
 
-  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f16_16x16x16_f16_w64_gfx12,
-                                                     input, 7, 0, 2, 4,
-                                                     rocjitsu::arith::test::kFloatingWmmaModifiers);
+  rocjitsu::arith::test::expect_matrix_invalid_flags(
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w64_gfx12, input, 7, 0, 2, 4,
+      rocjitsu::arith::test::kFloatingWmmaModifiers);
 
   // A occupies 2 registers, B 2, C/D 2. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
@@ -117,16 +117,16 @@ TEST(WmmaF16F16W64Gfx12, Arithmetic) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = input;
-          ASSERT_EQ(rj_arith_v_wmma_f16_16x16x16_f16_w64_gfx12(
+          ASSERT_EQ(rj_internal_arith_v_wmma_f16_16x16x16_f16_w64_gfx12(
                         cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v + 4),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = r.v[aliasing_offset + ((row % 4) / 2)]
                                    [col + 16 * (row / 8) + 32 * ((row / 4) % 2)];
               float value =
                   rocjitsu::arith::test::f16_value(uint16_t(actual >> (16 * ((row % 4) % 2))));
-              if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+              if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
                 EXPECT_EQ(std::bit_cast<uint32_t>(value),
                           std::bit_cast<uint32_t>(golden[row][col]));
               } else {
@@ -144,11 +144,11 @@ TEST(WmmaF16F16W64Gfx12, Arithmetic) {
     }
   }
   rocjitsu::arith::test::expect_matrix_modifiers<false, 64, false, true>(
-      rj_arith_v_wmma_f16_16x16x16_f16_w64_gfx12);
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w64_gfx12);
   rocjitsu::arith::test::expect_wmma_fixed_controls<false, 64, false, true>(
-      rj_arith_v_wmma_f16_16x16x16_f16_w64_gfx12);
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w64_gfx12);
   rocjitsu::arith::test::expect_packed_wmma_capture<false, 64, false>(
-      rj_arith_v_wmma_f16_16x16x16_f16_w64_gfx12);
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w64_gfx12);
   rocjitsu::arith::test::expect_wmma_exact_simd<false, 64, false, true>(
-      rj_arith_v_wmma_f16_16x16x16_f16_w64_gfx12);
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w64_gfx12);
 }

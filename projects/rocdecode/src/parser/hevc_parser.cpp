@@ -33,6 +33,7 @@ HevcVideoParser::HevcVideoParser() {
     slice_info_list_.assign(INIT_SLICE_LIST_NUM, {{0}});
     slice_param_list_.assign(INIT_SLICE_LIST_NUM, {0});
     memset(&curr_pic_info_, 0, sizeof(HevcPicInfo));
+    pic_data_start_offset_ = 0;
     for (int i = 0; i < MAX_VPS_COUNT; i++) {
         vps_list_[i].is_received = 0;
     }
@@ -77,39 +78,8 @@ rocDecStatus HevcVideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
             return ROCDEC_RUNTIME_ERROR;
         }
 
-        // Init Roc decoder for the first time or reconfigure the existing decoder
-        if (new_seq_activated_) {
-            if (FillSeqCallbackFn(&sps_list_[active_sps_id_]) != PARSER_OK) {
-                FunctionExitLog(g_rocdec_logger);
-                return ROCDEC_RUNTIME_ERROR;
-            }
-            new_seq_activated_ = false;
-        }
-
-        // Whenever new sei message found
-        if (pfn_get_sei_message_cb_ && sei_message_count_ > 0) {
-            SendSeiMsgPayload();
-        }
-
-        // Error handling: if there is no slice data, skip decoding but still honor end of stream below.
-        if (num_slices_ > 0) {
-            // Decode the picture
-            if (SendPicForDecode() != PARSER_OK) {
-                ErrorLog(g_rocdec_logger, ROCDEC_STR("Failed to decode!"));
-                FunctionExitLog(g_rocdec_logger);
-                return ROCDEC_RUNTIME_ERROR;
-            }
-
-            // Output decoded pictures from DPB if any are ready
-            if (pfn_display_picture_cb_ && num_output_pics_ > 0) {
-                if (OutputDecodedPictures(false) != PARSER_OK) {
-                    FunctionExitLog(g_rocdec_logger);
-                    return ROCDEC_RUNTIME_ERROR;
-                }
-            }
-
-            pic_count_++;
-        }
+        // Note: a packet may contain more than one coded picture. Each one is decoded from
+        // within ParsePictureData() as its boundary is detected; see DecodeCurrentPicture().
     } else if (!(p_data->flags & ROCDEC_PKT_ENDOFSTREAM)) {
         // If no payload and EOS is not set, treated as invalid.
         FunctionExitLog(g_rocdec_logger);
@@ -678,6 +648,30 @@ ParserResult HevcVideoParser::ParsePictureData(const uint8_t* p_stream, uint32_t
                 case NAL_UNIT_CODED_SLICE_RADL_R:
                 case NAL_UNIT_CODED_SLICE_RASL_N:
                 case NAL_UNIT_CODED_SLICE_RASL_R: {
+                    memcpy(rbsp_buf_, (pic_data_buffer_ptr_ + curr_start_code_offset_ + 5), ebsp_size);
+                    if (EbspToRbsp(rbsp_buf_, 0, ebsp_size, &rbsp_size_) != PARSER_OK) {
+                        ErrorLog(g_rocdec_logger, "This NAL unit is skipped.");
+                        break;
+                    }
+                    if (rbsp_size_ < 1) {
+                        ErrorLog(g_rocdec_logger, "Empty slice segment header. This NAL unit is skipped.");
+                        break;
+                    }
+
+                    // 7.4.7.1: first_slice_segment_in_pic_flag, the first bit of the slice segment
+                    // header, starts a new coded picture. A packet may carry more than one picture,
+                    // so finish the one accumulated so far before accumulating into it again. This
+                    // is done before any per picture state below is overwritten. A first slice
+                    // segment skipped above leaves the picture it starts merged into the previous one.
+                    if (num_slices_ > 0 && (rbsp_buf_[0] >> 7)) {
+                        pic_stream_data_size_ = curr_start_code_offset_ - pic_data_start_offset_;
+                        if ((ret2 = DecodeCurrentPicture()) != PARSER_OK) {
+                            FunctionExitLog(g_rocdec_logger);
+                            return ret2;
+                        }
+                        num_slices_ = 0;
+                    }
+
                     // Save slice NAL unit header
                     slice_nal_unit_header_ = nal_unit_header_;
 
@@ -686,18 +680,17 @@ ParserResult HevcVideoParser::ParsePictureData(const uint8_t* p_stream, uint32_t
                         slice_info_list_.resize(num_slices_ + 1, {{0}});
                     }
 
-                    memcpy(rbsp_buf_, (pic_data_buffer_ptr_ + curr_start_code_offset_ + 5), ebsp_size);
-                    if (EbspToRbsp(rbsp_buf_, 0, ebsp_size, &rbsp_size_) != PARSER_OK) {
-                        ErrorLog(g_rocdec_logger, "This NAL unit is skipped.");
-                        break;
-                    }
                     HevcSliceSegHeader *p_slice_header = &slice_info_list_[num_slices_].slice_header;
                     if ((ret2 = ParseSliceHeader(rbsp_buf_, rbsp_size_, p_slice_header)) != PARSER_OK) {
                         // we got an error while parsing this NAL unit. ignore and continue with next NAL unit
                         break;      // ignore and continue to next nal_unit
                     }
 
-                    slice_info_list_[num_slices_].slice_data_offset = curr_start_code_offset_;
+                    if (num_slices_ == 0) {
+                        pic_data_start_offset_ = curr_start_code_offset_;
+                    }
+                    // Slice data offsets are relative to the picture's bitstream data pointer below.
+                    slice_info_list_[num_slices_].slice_data_offset = curr_start_code_offset_ - pic_data_start_offset_;
                     slice_info_list_[num_slices_].slice_data_size = nal_unit_size_;
 
                     // Start decode process
@@ -820,6 +813,77 @@ ParserResult HevcVideoParser::ParsePictureData(const uint8_t* p_stream, uint32_t
         }
     } while (1);
 
+    // Finalize the last (or only) coded picture accumulated from this packet. A packet with no
+    // slice data still sends its SEI messages.
+    if (num_slices_ > 0) {
+        if ((ret = DecodeCurrentPicture()) != PARSER_OK) {
+            FunctionExitLog(g_rocdec_logger);
+            return ret;
+        }
+    } else if (pfn_get_sei_message_cb_ && sei_message_count_ > 0) {
+        SendSeiMsgPayload();
+        sei_message_count_ = 0;
+        sei_payload_size_ = 0;
+    }
+
+    FunctionExitLog(g_rocdec_logger);
+    return PARSER_OK;
+}
+
+ParserResult HevcVideoParser::DecodeCurrentPicture() {
+    FunctionEntryLog(g_rocdec_logger);
+    // Init Roc decoder for the first time or reconfigure the existing decoder
+    if (new_seq_activated_) {
+        // When the callback rejects the sequence, drop the picture that will not be decoded;
+        // otherwise each rejected picture keeps a decode buffer until the pool runs out and the
+        // next sequence cannot be parsed. The pictures decoded before it belong to the previous
+        // sequence, so output them now; the next IRAP picture then starts a new coded video
+        // sequence as after an end of sequence. new_seq_activated_ stays set to retry the
+        // callback. The callback can also reject the sequence by throwing, as RocVideoDecoder
+        // does; rocDecParseVideoData returns ROCDEC_RUNTIME_ERROR for that.
+        auto reject_sequence = [this]() {
+            DropCurrentPicture();
+            FlushDpb();
+            first_pic_after_eos_nal_unit_ = 1;
+        };
+        int seq_ret;
+        try {
+            seq_ret = FillSeqCallbackFn(&sps_list_[active_sps_id_]);
+        } catch (...) {
+            reject_sequence();
+            throw;
+        }
+        if (seq_ret != PARSER_OK) {
+            reject_sequence();
+            FunctionExitLog(g_rocdec_logger);
+            return PARSER_FAIL;
+        }
+        new_seq_activated_ = false;
+    }
+
+    // Whenever new sei message found
+    if (pfn_get_sei_message_cb_ && sei_message_count_ > 0) {
+        SendSeiMsgPayload();
+        sei_message_count_ = 0;
+        sei_payload_size_ = 0;
+    }
+
+    // Decode the picture
+    if (SendPicForDecode() != PARSER_OK) {
+        ErrorLog(g_rocdec_logger, ROCDEC_STR("Failed to decode!"));
+        FunctionExitLog(g_rocdec_logger);
+        return PARSER_FAIL;
+    }
+
+    // Output decoded pictures from DPB if any are ready
+    if (pfn_display_picture_cb_ && num_output_pics_ > 0) {
+        if (OutputDecodedPictures(false) != PARSER_OK) {
+            FunctionExitLog(g_rocdec_logger);
+            return PARSER_FAIL;
+        }
+    }
+
+    pic_count_++;
     FunctionExitLog(g_rocdec_logger);
     return PARSER_OK;
 }
@@ -1537,16 +1601,12 @@ ParserResult HevcVideoParser::ParseSps(uint8_t *nalu, size_t size) {
         CHECK_ALLOWED_MAX("SubWidthC * (conf_win_left_offset + conf_win_right_offset)", static_cast<uint64_t>(sub_width_c_) * (static_cast<uint64_t>(sps_ptr->conf_win_left_offset) + sps_ptr->conf_win_right_offset), static_cast<uint64_t>(sps_ptr->pic_width_in_luma_samples) - 1);
         CHECK_ALLOWED_MAX("SubHeightC * (conf_win_top_offset + conf_win_bottom_offset)", static_cast<uint64_t>(sub_height_c_) * (static_cast<uint64_t>(sps_ptr->conf_win_top_offset) + sps_ptr->conf_win_bottom_offset), static_cast<uint64_t>(sps_ptr->pic_height_in_luma_samples) - 1);
     }
+    // Only the syntax range is checked here. Whether the bit depth is supported is decided by the
+    // decoder caps, so the sequence callback has to see it and be able to reject the stream.
     sps_ptr->bit_depth_luma_minus8 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    if ( sps_ptr->bit_depth_luma_minus8 != 0 && sps_ptr->bit_depth_luma_minus8 != 2) {
-        ErrorLog(g_rocdec_logger, "bit_depth_luma_minus8 = " + ROCDEC_TOSTR(sps_ptr->bit_depth_luma_minus8) + " is not supported");
-        return PARSER_OUT_OF_RANGE;
-    }
+    CHECK_ALLOWED_RANGE("bit_depth_luma_minus8", sps_ptr->bit_depth_luma_minus8, 0, 8);
     sps_ptr->bit_depth_chroma_minus8 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    if ( sps_ptr->bit_depth_chroma_minus8 != 0 && sps_ptr->bit_depth_chroma_minus8 != 2) {
-        ErrorLog(g_rocdec_logger, "bit_depth_chroma_minus8 = " + ROCDEC_TOSTR(sps_ptr->bit_depth_chroma_minus8) + " is not supported");
-        return PARSER_OUT_OF_RANGE;
-    }
+    CHECK_ALLOWED_RANGE("bit_depth_chroma_minus8", sps_ptr->bit_depth_chroma_minus8, 0, 8);
     sps_ptr->log2_max_pic_order_cnt_lsb_minus4 = Parser::ExpGolomb::ReadUe(nalu, offset);
     CHECK_ALLOWED_RANGE("log2_max_pic_order_cnt_lsb_minus4", sps_ptr->log2_max_pic_order_cnt_lsb_minus4, 0, 12);
     sps_ptr->sps_sub_layer_ordering_info_present_flag = Parser::GetBit(nalu, offset);
@@ -2498,6 +2558,31 @@ void HevcVideoParser::EmptyDpb() {
     dpb_buffer_.dpb_fullness = 0;
     dpb_buffer_.num_pics_needed_for_output = 0;
     num_output_pics_ = 0;
+}
+
+void HevcVideoParser::DropCurrentPicture() {
+    int dec_buf_idx = curr_pic_info_.dec_buf_idx;
+    HevcPicInfo *p_pic = &dpb_buffer_.frame_buffer_list[curr_pic_info_.pic_idx];
+    if (p_pic->use_status != kNotUsed && p_pic->dec_buf_idx == dec_buf_idx) {
+        if (p_pic->pic_output_flag && dpb_buffer_.num_pics_needed_for_output > 0) {
+            dpb_buffer_.num_pics_needed_for_output--;
+        }
+        p_pic->pic_output_flag = 0;
+        p_pic->is_reference = kUnusedForReference;
+        p_pic->use_status = kNotUsed;
+        if (dpb_buffer_.dpb_fullness > 0) {
+            dpb_buffer_.dpb_fullness--;
+        }
+    }
+    // The picture may already have been bumped into the output list.
+    uint32_t num_kept = 0;
+    for (uint32_t i = 0; i < num_output_pics_; i++) {
+        if (output_pic_list_[i] != static_cast<uint32_t>(dec_buf_idx)) {
+            output_pic_list_[num_kept++] = output_pic_list_[i];
+        }
+    }
+    num_output_pics_ = num_kept;
+    decode_buffer_pool_[dec_buf_idx].use_status = kNotUsed;
 }
 
 int HevcVideoParser::FlushDpb() {

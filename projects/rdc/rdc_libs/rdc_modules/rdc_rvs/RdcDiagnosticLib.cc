@@ -100,7 +100,7 @@ rdc_status_t rdc_diag_test_case_run(rdc_diag_test_cases_t test_case,
   result->status = RDC_DIAG_RESULT_PASS;
   result->per_gpu_result_count = 0;
 
-  if (callback != nullptr && callback->callback != nullptr && callback->cookie != nullptr) {
+  if (callback != nullptr && callback->callback != nullptr) {
     std::string str = "RVS test [" + test_to_name.at(test_case) + "]";
     callback->callback(callback->cookie, str.data());
   }

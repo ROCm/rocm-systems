@@ -47,6 +47,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
 #include <core/util/utils.h>
 
 #include "core/inc/amd_gpu_agent.h"
@@ -56,6 +58,7 @@
 #include "core/inc/signal.h"
 #include "core/inc/interrupt_signal.h"
 #include "core/inc/default_signal.h"
+#include "core/util/logging.h"
 
 namespace rocr {
 namespace AMD {
@@ -71,6 +74,27 @@ inline uint32_t ptrhigh32(const void* p) {
   return 0;
 #endif
 }
+
+// Per-call cache of dependency-signal values: inline up to HSA_MAX_DEP_SIGNALS,
+// nothrow heap above it. Check alloc_failed() before use.
+class DepSignalValueCache {
+ public:
+  explicit DepSignalValueCache(size_t count) : ptr_(inline_) {
+    if (count > HSA_MAX_DEP_SIGNALS) {
+      heap_.reset(new (std::nothrow) uint64_t[count]);
+      ptr_ = heap_.get();
+    }
+  }
+  DepSignalValueCache(const DepSignalValueCache&) = delete;
+  DepSignalValueCache& operator=(const DepSignalValueCache&) = delete;
+  bool alloc_failed() const { return ptr_ == nullptr; }
+  uint64_t& operator[](size_t i) { return ptr_[i]; }
+
+ private:
+  uint64_t inline_[HSA_MAX_DEP_SIGNALS];
+  std::unique_ptr<uint64_t[]> heap_;
+  uint64_t* ptr_;
+};
 
 const size_t BlitSdmaBase::kQueueSize = 1024 * 1024 * 8;
 const size_t BlitSdmaBase::kCopyPacketSize = sizeof(SDMA_PKT_COPY_LINEAR);
@@ -143,8 +167,8 @@ uint32_t BlitSdma<useGCR, scopeFields>::broadcast_copy_command_size() {
 
 template <bool useGCR, bool scopeFields>
 BlitSdma<useGCR, scopeFields>::BlitSdma()
-    : agent_(NULL),
-      queue_start_addr_(NULL),
+    : agent_(nullptr),
+      queue_start_addr_(nullptr),
       bytes_queued_(0),
       parity_(false),
       cached_reserve_index_(0),
@@ -176,7 +200,7 @@ template <bool useGCR, bool scopeFields> BlitSdma<useGCR, scopeFields>::~BlitSdm
 template <bool useGCR, bool scopeFields>
 hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent, bool use_xgmi,
                                           size_t linear_copy_size_override, int rec_eng) {
-  if (queue_start_addr_ != NULL) {
+  if (queue_start_addr_ != nullptr) {
     // Already initialized.
     return HSA_STATUS_SUCCESS;
   }
@@ -205,9 +229,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     min_submission_size_ = 256;
   }
 
+  // Use the CPU node this GPU is linked to, not just the first CPU agent.
   const core::Runtime::LinkInfo& link =
             core::Runtime::runtime_singleton_->GetLinkInfo( agent_->node_id(),
-                core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
+                agent_->GetNearestCpuAgent()->node_id());
   platform_atomic_support_ = link.info.atomic_support_64bit;
 
   // HDP flush supported on gfx900 and forward.
@@ -221,7 +246,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   is_gfx125plus_ = (major == 12 && minor >= 5);
 
   // The linear wait/signal-indirect copy packet is available on gfx125+.
-  indirect_copy_supported_ = is_gfx125plus_;
+  indirect_copy_supported_ = IsaSupportsIndirectCopy(major, minor);
+
+  // The linear swap copy packet is available on gfx94x and gfx125+.
+  swap_supported_ = IsaSupportsSwap(major, minor);
 
   // Multicast (one src -> N dst) linear copy packet is gfx125+.
   multicast_supported_ = is_gfx125plus_;
@@ -231,7 +259,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     broadcast_supported_ = true;
   } else if (major == 9) {
     broadcast_supported_ = (minor >= 4) || (minor == 0 && stepping >= 10);
-    swap_supported_ = (minor >= 4);
   }
 
   // Allocate queue buffer.
@@ -240,7 +267,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
       kQueueSize, 0x1000,
       core::MemoryRegion::AllocateExecutable | core::MemoryRegion::AllocateNonPaged);
 
-  if (queue_start_addr_ == NULL) {
+  if (queue_start_addr_ == nullptr) {
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   MAKE_NAMED_SCOPE_GUARD(cleanupOnException, [&]() { Destroy(); };);
@@ -258,8 +285,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   if (agent_->driver().CreateQueue(agent_->node_id(), kQueueType_, 100, HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM,
                                    rec_eng, queue_start_addr_, kQueueSize, 0, nullptr,
                                    queue_resource_) != HSA_STATUS_SUCCESS) {
-    LogPrint(HSA_AMD_LOG_FLAG_INFO, "Failed to create queue, size=%d, type=%d,"
-       " priority=%d, engine_id=%d", kQueueSize, kQueueType_, HSA_QUEUE_PRIORITY_MAXIMUM, rec_eng);
+    LogWarning(rocr::LOG_SDMA,
+               "Failed to create queue, size=%zu, type=%d,"
+               " priority=%d, engine_id=%d",
+               kQueueSize, (int)kQueueType_, (int)HSA_QUEUE_PRIORITY_MAXIMUM, rec_eng);
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
 
@@ -307,17 +336,19 @@ template <bool useGCR, bool scopeFields> hsa_status_t BlitSdma<useGCR, scopeFiel
   if (queue_resource_.QueueId != 0) {
     // Release queue resources from the kernel
     auto err = agent_->driver().DestroyQueue(queue_resource_.QueueId);
-    assert(err == HSA_STATUS_SUCCESS);
-    (void)err;
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "DestroyQueue failed");
+      log_warning_n(1, "BlitSdma::Destroy: DestroyQueue failed, status %d.\n", err);
+    }
     memset(&queue_resource_, 0, sizeof(queue_resource_));
   }
 
-  if (queue_start_addr_ != NULL) {
+  if (queue_start_addr_ != nullptr) {
     // Release queue buffer.
     agent_->system_deallocator()(queue_start_addr_);
   }
 
-  queue_start_addr_ = NULL;
+  queue_start_addr_ = nullptr;
   cached_reserve_index_ = 0;
   cached_commit_index_ = 0;
 
@@ -342,7 +373,7 @@ class CommandCallBackData {
                         out_signal_(&out_signal),
                         owner_(owner) {
       cmd_ = malloc(cmd_size);
-      if (cmd == nullptr)
+      if (cmd_ == nullptr)
         throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
                               "Failed to allocate data for copy callback.");
 
@@ -424,7 +455,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   uint32_t num_poll_signals = 0;
 
   // Cached copy of dep_signals[i]->LoadRelaxed
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   for (size_t i = 0; i < dep_signals.size(); ++i) {
     // The signal is 64 bit value, and poll checks for 32 bit value.
@@ -689,6 +721,20 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
     const std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal,
     bool fused_notify) {
+  // num_copy_command below rounds down to 0 for a zero-byte copy, so the
+  // per-chunk loop that is supposed to fold the WAIT block into the first
+  // chunk and the SIGNAL block into the last never runs - but the DW budget
+  // above still reserves space for both, leaving a reserved-and-never-written
+  // hole in the ring. Nothing to copy, so route through the same zero-length
+  // path every other no-op completion on this engine uses instead of sizing
+  // a reservation around packets that would never be built.
+  if (size == 0) {
+    std::vector<core::Signal*> no_gang;
+    // A null source with cmd_size 0 is still UB for the memcpy below (C11
+    // 7.24.1p2); pass a valid zero-length source instead.
+    const uint32_t no_cmd = 0;
+    return SubmitCommand(&no_cmd, 0, 0, dep_signals, out_signal, no_gang);
+  }
 
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_
                                                             : kMaxSingleCopySize;
@@ -714,8 +760,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   const bool inline_wait = !profiling_enabled && !dep_signals.empty();
   const uint32_t wait_dws = inline_wait ? 7 : 0;
   const uint32_t signal_dws = profiling_enabled ? 0 : 5;
-  const uint32_t per_pkt_dws = 1 + wait_dws + 6 + signal_dws;
-  const uint32_t total_copy_dws = num_copy_command * per_pkt_dws;
+  // Boundary signaling: the wait block is reserved on the first chunk only
+  // and the signal block on the last, matching BuildWaitSignalCopyCommand's
+  // boundary_wait_signal=true layout below. A single inline SIGNAL on the
+  // last chunk means out_signal needs no host-side pre-raise.
+  const uint32_t per_pkt_core_dws = 1 + 6;
+  const uint32_t total_copy_dws = num_copy_command * per_pkt_core_dws + wait_dws + signal_dws;
 
   const uint32_t first_polled_signal = inline_wait ? 1 : 0;
   const uint32_t extra_polls = static_cast<uint32_t>(dep_signals.size()) - first_polled_signal;
@@ -756,9 +806,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   }
   uint32_t wrapped_index = WrapIntoRing(curr_index);
 
-  if (!profiling_enabled && num_copy_command > 1)
-    out_signal.AddRelaxed(num_copy_command - 1);
-
   if (emit_prologue) {
     BuildGCRCommand(command_addr, true);
     command_addr += gcr_command_size();
@@ -783,7 +830,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyBodyWaitSignal(
   const core::Signal* wait_sig = inline_wait ? dep_signals[0] : nullptr;
   BuildWaitSignalCopyCommand(command_addr, num_copy_command,
                              dst, src, size,
-                             wait_sig, profiling_enabled ? nullptr : &out_signal, false);
+                             wait_sig, profiling_enabled ? nullptr : &out_signal, true);
   bytes_written_.fill(wrapped_index, wrapped_index + copy_bytes, prior_bytes);
   bytes_written_[wrapped_index + copy_bytes - sizeof(uint32_t)] = post_bytes;
   command_addr += copy_bytes;
@@ -850,7 +897,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const bool emit_deps = !fused_bodies || profiling_enabled;
 
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   if (emit_deps) {
     for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -978,9 +1026,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
 template <bool useGCR, bool scopeFields>
 hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
     core::Signal& out_signal,
-    const std::vector<core::Signal*>& body_signals) {
+    const std::vector<core::Signal*>& rendezvous_signals) {
 
-  if (body_signals.empty()) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  // The engine groups rendezvous on signals the fan-out operation owns. Without
+  // one there is nothing this epilogue can wait on that is safe to observe.
+  if (rendezvous_signals.empty()) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const bool profiling_enabled = agent_->profiling_enabled();
 
@@ -993,25 +1043,44 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
     total_timestamp_command_size = timestamp_command_size_;
   }
 
+  // Drain poll size: every rendezvous signal is polled for 0. With platform
+  // atomics that is one shared counter the groups decrement; without them it is
+  // one signal per group, each fenced to 0 by its group.
   const uint32_t single_poll_size = is_gfx125plus_
       ? poll_64b_command_size_
       : poll_command_size_;
-  const uint32_t body_poll_size =
-      static_cast<uint32_t>(body_signals.size()) * single_poll_size;
+  const uint32_t drain_poll_size =
+      static_cast<uint32_t>(rendezvous_signals.size()) * single_poll_size;
 
   uint32_t gcr_cmd_size = 0;
   if (useGCR) gcr_cmd_size = gcr_command_size();
 
-  // Final completion: decrement out_signal, or fence it to 0 without atomics.
-  const size_t sync_command_size = platform_atomic_support_
-      ? atomic_command_size_
-      : (is_gfx125plus_ ? fence_64b_command_size_ : fence_command_size_);
+  // Final completion: the caller's signal is decremented exactly once. A batch
+  // shares one completion signal across its operations, so an absolute write
+  // would discard the counts of the operations still in flight.
+  //
+  // Without platform atomics the SDMA engine has no decrement and the target
+  // value has to be computed host side at submission time, which is only exact
+  // while no other operation of the batch completes in between. That limitation
+  // is the same one the single-engine copy path carries.
+  const uint64_t completion_signal_value =
+      platform_atomic_support_ ? 0 : static_cast<uint64_t>(out_signal.LoadRelaxed() - 1);
+
+  size_t sync_command_size;
+  if (platform_atomic_support_) {
+    sync_command_size = atomic_command_size_;
+  } else if (is_gfx125plus_) {
+    sync_command_size = fence_64b_command_size_;
+  } else {
+    sync_command_size = (completion_signal_value > UINT32_MAX)
+        ? 2 * fence_command_size_ : fence_command_size_;
+  }
 
   const uint64_t event_mailbox_ptr = out_signal.signal_.event_mailbox_ptr;
   const size_t interrupt_command_size =
       (event_mailbox_ptr != 0) ? (fence_command_size_ + trap_command_size_) : 0;
 
-  const uint32_t total_command_size = body_poll_size + gcr_cmd_size +
+  const uint32_t total_command_size = drain_poll_size + gcr_cmd_size +
       total_timestamp_command_size + sync_command_size + interrupt_command_size;
   const uint32_t pad_size = total_command_size < min_submission_size_
       ? min_submission_size_ - total_command_size
@@ -1029,19 +1098,19 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
   }
   uint32_t wrapped_index = WrapIntoRing(curr_index);
 
-  // Drain: wait for every body to bring its signal to 0.
-  for (core::Signal* bs : body_signals) {
+  // Drain: wait for every engine group to reach its rendezvous.
+  for (core::Signal* rs : rendezvous_signals) {
     if (is_gfx125plus_) {
-      BuildPoll64bCommand(command_addr, bs->ValueLocation(), 0);
+      BuildPoll64bCommand(command_addr, rs->ValueLocation(), 0);
       command_addr += poll_64b_command_size_;
     } else {
-      uint32_t* sig_lo = reinterpret_cast<uint32_t*>(bs->ValueLocation());
+      uint32_t* sig_lo = reinterpret_cast<uint32_t*>(rs->ValueLocation());
       BuildPollCommand(command_addr, &sig_lo[0], 0);
       command_addr += poll_command_size_;
     }
   }
   bytes_written_[wrapped_index] = prior_bytes;
-  wrapped_index += body_poll_size;
+  wrapped_index += drain_poll_size;
 
   if (useGCR) {
     BuildGCRCommand(command_addr, false);
@@ -1058,15 +1127,23 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
     wrapped_index += timestamp_command_size_;
   }
 
+  // Complete the caller's signal with a single decrement.
   if (platform_atomic_support_) {
     BuildAtomicDecrementCommand(command_addr, out_signal.ValueLocation());
     command_addr += atomic_command_size_;
   } else if (is_gfx125plus_) {
-    BuildFence64bCommand(command_addr, out_signal.ValueLocation(), 0);
+    BuildFence64bCommand(command_addr, out_signal.ValueLocation(),
+                         completion_signal_value);
     command_addr += fence_64b_command_size_;
   } else {
     uint32_t* sig_lo = reinterpret_cast<uint32_t*>(out_signal.ValueLocation());
-    BuildFenceCommand(command_addr, sig_lo, 0);
+    if (completion_signal_value > UINT32_MAX) {
+      BuildFenceCommand(command_addr, sig_lo + 1,
+                        static_cast<uint32_t>(completion_signal_value >> 32));
+      command_addr += fence_command_size_;
+    }
+    BuildFenceCommand(command_addr, sig_lo,
+                      static_cast<uint32_t>(completion_signal_value));
     command_addr += fence_command_size_;
   }
   bytes_written_[wrapped_index] = prior_bytes;
@@ -1096,9 +1173,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitEpilogue(
 }
 
 template <bool useGCR, bool scopeFields>
-bool BlitSdma<useGCR, scopeFields>::FusedEpilogueRequired(
+bool BlitSdma<useGCR, scopeFields>::FanOutEpilogueRequired(
     const core::Signal& out_signal) const {
-  return useGCR || agent_->profiling_enabled() || out_signal.signal_.event_mailbox_ptr != 0;
+  return useGCR || agent_->profiling_enabled() ||
+         out_signal.signal_.event_mailbox_ptr != 0;
 }
 
 template <bool useGCR, bool scopeFields>
@@ -1106,7 +1184,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     const std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal,
     core::Signal* prologue_signal,
-    core::Signal* group_signal,
+    core::Signal* rendezvous_signal,
+    uint32_t rendezvous_count,
     hsa_amd_memory_copy_op_type_t op,
     const std::vector<void*>& dsts,
     const std::vector<const void*>& srcs,
@@ -1115,14 +1194,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     bool indirect_src, bool indirect_dst,
     const std::vector<core::Signal*>& body_deps) {
 
-  // The ops of a batch share out_signal, so completing it takes an atomic
-  // decrement: the epilogue's, and the body packets' SIGNAL (a 64-bit atomic
-  // sub). A fence cannot stand in for them. It writes an absolute value, so it
-  // overwrites the decrements of the other ops in the batch and the signal
-  // never reaches 0. Without 64-bit platform atomics this path cannot complete
-  // a shared signal, so it is refused.
-  if (!platform_atomic_support_) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-
   const size_t num_entries = dsts.size();
   const bool profiling_enabled = agent_->profiling_enabled();
   const bool need_prologue = prologue_signal != nullptr;
@@ -1130,18 +1201,44 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   const bool is_indirect = (indirect_src || indirect_dst);
   const bool has_mailbox = (out_signal.signal_.event_mailbox_ptr != 0);
 
-  // Epilogue fast path: the epilogue exists to (a) raise the completion
-  // interrupt (fence+trap) once all engines finish, (b) order a GCR cache
-  // writeback before signalling, and (c) emit the profiling end-timestamp.
-  // When none of those apply (no group_signal), the final body packets
-  // decrement out_signal directly and the whole epilogue is dropped.
-  const bool skip_epilogue = group_signal == nullptr;
-  core::Signal& body_done = skip_epilogue ? out_signal : *group_signal;
+  // The engine groups rendezvous on a host-memory counter they decrement with an
+  // inline 64-bit atomic sub, and the ops of a batch share out_signal, so a fence
+  // cannot stand in for the final decrement either. Without 64-bit platform
+  // atomics the counter never moves and the coordinator's poll never retires.
+  // DmaCopyFanOutOp refuses this up front; this is the backstop.
+  if (!platform_atomic_support_) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  // The caller's completion signal may be shared with the other operations of a
+  // batch, so this operation may only decrement it, exactly once. Everything the
+  // coordinator has to wait on therefore lives on the rendezvous signal that the
+  // fan-out operation owns. Without a rendezvous signal the only valid shape is a
+  // single engine group whose last body packet carries that one decrement, and
+  // then there is no epilogue left to emit: the epilogue exists to (a) raise the
+  // completion interrupt once all engines finish, (b) order a cache writeback
+  // before signalling, and (c) emit the profiling end timestamp.
+  const bool skip_epilogue = (rendezvous_signal == nullptr);
+  if (skip_epilogue && (useGCR || profiling_enabled || has_mailbox))
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  // The coordinator never waits on its own contribution. Its body packets carry
+  // no rendezvous SIGNAL, the rendezvous counter is sized to the other engine
+  // groups alone, and the epilogue polls it only when at least one such group
+  // exists. The coordinator's own bodies need no poll because they precede the
+  // epilogue in ring order. Keeping the two apart also means an inline SIGNAL
+  // and a poll of the same address are never adjacent packets on one ring.
+  const bool emit_rendezvous_poll = !skip_epilogue && rendezvous_count != 0;
+
+  // Without an epilogue the final body packet carries the one permitted
+  // decrement of the caller's completion signal; with one it carries no signal.
+  core::Signal* const body_completion = skip_epilogue ? &out_signal : nullptr;
+
+  const uint32_t completion_cmd_size = atomic_command_size_;
 
   // --- Prologue size computation ---
   uint32_t prologue_size = 0;
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   if (need_prologue) {
     const bool emit_deps = profiling_enabled;
@@ -1170,7 +1267,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
 
   const uint32_t wait_dws =
       (!body_deps.empty() && num_entries != 0) ? 7 : 0;
-  const uint32_t signal_dws = num_entries != 0 ? 5 : 0;
+  const uint32_t signal_dws =
+      (num_entries != 0 && body_completion != nullptr) ? 5 : 0;
   constexpr uint32_t kPacketCoreDws = 1 + 6;
 
   std::vector<uint32_t> chunks(num_entries);
@@ -1198,12 +1296,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   uint32_t epilogue_size = 0;
 
   if (!skip_epilogue) {
-    epilogue_size += poll_64b_command_size_;
+    if (emit_rendezvous_poll) epilogue_size += poll_64b_command_size_;
 
     if (useGCR) epilogue_size += gcr_command_size();
     if (profiling_enabled) epilogue_size += timestamp_command_size_;
 
-    epilogue_size += atomic_command_size_;
+    epilogue_size += completion_cmd_size;
 
     if (has_mailbox)
       epilogue_size += fence_command_size_ + trap_command_size_;
@@ -1291,7 +1389,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     const bool is_last_entry = i + 1 == num_entries;
     const core::Signal* wait_signal =
         is_first_entry ? wait_sig : nullptr;
-    core::Signal* signal_signal = is_last_entry ? &body_done : nullptr;
+    core::Signal* signal_signal = is_last_entry ? body_completion : nullptr;
 
     if (is_indirect) {
       BuildWaitSignalIndirectCopyCommand(command_addr,
@@ -1325,10 +1423,12 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // Skipped entirely on the fast path: the final packet's SIGNAL is the
   // completion edge (see skip_epilogue above).
   if (!skip_epilogue) {
-    BuildPoll64bCommand(command_addr, group_signal->ValueLocation(), 0);
-    command_addr += poll_64b_command_size_;
-    bytes_written_[wrapped_index] = post_bytes;
-    wrapped_index += poll_64b_command_size_;
+    if (emit_rendezvous_poll) {
+      BuildPoll64bCommand(command_addr, rendezvous_signal->ValueLocation(), 0);
+      command_addr += poll_64b_command_size_;
+      bytes_written_[wrapped_index] = post_bytes;
+      wrapped_index += poll_64b_command_size_;
+    }
 
     if (useGCR) {
       BuildGCRCommand(command_addr, false);
@@ -1347,10 +1447,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
       wrapped_index += timestamp_command_size_;
     }
 
+    // Single decrement of the caller's completion signal.
     BuildAtomicDecrementCommand(command_addr, out_signal.ValueLocation());
-    command_addr += atomic_command_size_;
+    command_addr += completion_cmd_size;
     bytes_written_[wrapped_index] = post_bytes;
-    wrapped_index += atomic_command_size_;
+    wrapped_index += completion_cmd_size;
 
     if (has_mailbox) {
       BuildFenceCommand(command_addr,
@@ -1404,7 +1505,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
   if (is_indirect && !indirect_copy_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-  if (is_swap && !swap_supported_ && !is_gfx125plus_)
+  if (is_swap && !swap_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const size_t max_copy_size = is_swap
@@ -1788,16 +1889,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
   const uint32_t num_copy_command = num_chunks;
 
   // Per-chunk copy core: count (1) + parameter (1) + src lo/hi (2) + N dst
-  // lo/hi pairs (2N).  The 7-DW WAIT prefix is on the first chunk only and the
-  // 5-DW SIGNAL suffix on the last (variable-length packet, see
-  // BuildMulticastWaitSignalCopyCommand).
-  // Option (b): every chunk carries wait (if there is a dep) + copy + signal.
-  // The WAIT block is reserved only when there is a dep to fold in, matching the
-  // builder's compaction; the SIGNAL block is always present.
+  // lo/hi pairs (2N).  The 7-DW WAIT prefix is folded into the first chunk
+  // only and the 5-DW SIGNAL suffix into the last (variable-length packet,
+  // see BuildMulticastWaitSignalCopyCommand), so out_signal gets exactly one
+  // inline decrement and needs no host-side pre-raise.
   const uint32_t wait_dws = dep_signals.empty() ? 0 : 7;
   const uint32_t core_dws = 4 + 2 * num_dsts;
-  const uint32_t per_pkt_dws = 1 + wait_dws + core_dws + 5;
-  const uint32_t total_copy_dws = num_copy_command * per_pkt_dws;
+  const uint32_t per_pkt_core_dws = 1 + core_dws;
+  const uint32_t total_copy_dws = num_copy_command * per_pkt_core_dws + wait_dws + 5;
 
   const uint32_t extra_polls = (dep_signals.size() > 1)
       ? static_cast<uint32_t>(dep_signals.size() - 1) : 0;
@@ -1836,12 +1935,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
   }
   uint32_t wrapped_index = WrapIntoRing(curr_index);
 
-  // Each of the N chunks decrements out_signal once (one signal per
-  // multicast packet, independent of dst count), so pre-load it by N-1 before
-  // the doorbell.
-  if (num_copy_command > 1)
-    out_signal.AddRelaxed(num_copy_command - 1);
-
   // Prologue: GCR invalidate before the copy.
   if (useGCR) {
     BuildGCRCommand(command_addr, true);
@@ -1859,7 +1952,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyMulticastCommand(
 
   const core::Signal* wait_sig = dep_signals.empty() ? nullptr : dep_signals[0];
   BuildMulticastWaitSignalCopyCommand(command_addr, num_copy_command,
-                                      dsts, src, size, wait_sig, &out_signal);
+                                      dsts, src, size, wait_sig, &out_signal, true);
   bytes_written_.fill(wrapped_index, wrapped_index + copy_bytes, prior_bytes);
   bytes_written_[wrapped_index + copy_bytes - sizeof(uint32_t)] = post_bytes;
   command_addr += copy_bytes;
@@ -2079,6 +2172,8 @@ char* BlitSdma<useGCR, scopeFields>::AcquireWriteAddress(uint32_t cmd_size, uint
 
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr_index, uint64_t new_index) {
+  constexpr uint32_t kMaxMwaitxSpins = 8;
+  uint32_t mwaitx_spins = 0;
   while (true) {
     // Make sure that the address before ::curr_index is already released.
     // Otherwise the CP may read invalid packets.
@@ -2107,18 +2202,18 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       }
 
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-               "SDMA ReleaseWrite: QueueId=%u, cmd_size=%lu, wptr=0x%lx, rptr=0x%lx",
-               queue_resource_.QueueId, new_index - curr_index, new_index,
-               *queue_rptr_);
+               "SDMA ReleaseWrite: QueueId=%llu, cmd_size=%llu, wptr=0x%llx, rptr=0x%llx",
+               (unsigned long long)queue_resource_.QueueId,
+               (unsigned long long)(new_index - curr_index), (unsigned long long)new_index,
+               (unsigned long long)*queue_rptr_);
 
       atomic::Store(&cached_commit_index_, new_index, std::memory_order_release);
       break;
     }
 
-    // Waiting for another thread to submit preceding commands first.
-    // Use mwaitx to efficiently monitor cached_commit_index_ instead of
-    // burning CPU cycles.
-    if (core::g_use_mwaitx) {
+    // Waiting for another thread to submit preceding commands first. mwaitx does not
+    // give up the CPU, so after a short spin yield to let a descheduled predecessor run.
+    if (core::g_use_mwaitx && mwaitx_spins++ < kMaxMwaitxSpins) {
       timer::DoMwaitx(static_cast<int64_t*>(static_cast<void*>(&cached_commit_index_)),
                       static_cast<int64_t>(commit_index),
                       10000, true);
@@ -2148,8 +2243,9 @@ void BlitSdma<useGCR, scopeFields>::PadRingToEnd(uint64_t curr_index) {
 
   // Check whether the engine has finished using this region.
   if (CanWriteUpto(new_index) == false) {
-    // Engine hasn't freed this region yet.  Pause briefly.
-    cpu_relax();
+    // Engine hasn't freed this region yet. Yield, as the ring-full wait does, so the
+    // producers whose commits move the read pointer can run.
+    os::YieldThread();
     return;
   }
 
@@ -2182,7 +2278,11 @@ template <bool useGCR, bool scopeFields> bool BlitSdma<useGCR, scopeFields>::Can
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildFenceCommand(char* fence_command_addr, uint32_t* fence,
                                          uint32_t fence_value) {
-  assert(fence_command_addr != NULL);
+  if (fence_command_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildFenceCommand: fence_command_addr is NULL.");
+  }
 
   // GFX12 or later use a different packet format that is incompatible (fields changed in size and location).
   if (agent_->supported_isas()[0]->GetMajorVersion() >= 12) {
@@ -2410,7 +2510,8 @@ template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildMulticastWaitSignalCopyCommand(
     char* cmd_addr, uint32_t num_copy_command,
     const std::vector<void*>& dsts, const void* src, size_t size,
-    const core::Signal* wait_signal, core::Signal* signal_signal) {
+    const core::Signal* wait_signal, core::Signal* signal_signal,
+    bool boundary_wait_signal) {
 
   const uint32_t num_dsts = static_cast<uint32_t>(dsts.size());
   const size_t max_copy_size = max_single_linear_copy_size_ ? max_single_linear_copy_size_
@@ -2421,11 +2522,12 @@ void BlitSdma<useGCR, scopeFields>::BuildMulticastWaitSignalCopyCommand(
     const uint32_t copy_size =
         static_cast<uint32_t>(std::min(size - cur_size, max_copy_size));
 
-    // Option (b) chunk synchronization: every chunk waits on the same input
-    // signal and decrements the same output signal, so completion is correct
-    // even if the HW overlaps chunk copies (caller pre-loads out_signal by N-1).
-    const bool do_wait = (wait_signal != nullptr);
-    const bool do_signal = (signal_signal != nullptr);
+    // Boundary chunk synchronization: the wait is folded into the first chunk
+    // and the signal into the last, so out_signal gets exactly one inline
+    // decrement and needs no host-side pre-raise.
+    const bool do_wait = (wait_signal != nullptr) && (!boundary_wait_signal || i == 0);
+    const bool do_signal = (signal_signal != nullptr) &&
+        (!boundary_wait_signal || i + 1 == num_copy_command);
 
     // Encode the fixed fields (header, optional wait, count, parameter, src and
     // optional signal) into a full-layout scratch struct.  The N destination
@@ -2853,7 +2955,8 @@ void BlitSdma<useGCR, scopeFields>::BuildFillCommand(char* cmd_addr, uint32_t nu
 }
 
 template <bool useGCR, bool scopeFields>
-void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr, uint32_t reference) {
+void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr, uint32_t reference,
+                                                     uint32_t mask, uint32_t func) {
   SDMA_PKT_POLL_REGMEM* packet_addr =
       reinterpret_cast<SDMA_PKT_POLL_REGMEM*>(cmd_addr);
 
@@ -2861,7 +2964,7 @@ void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr,
 
   packet_addr->HEADER_UNION.op = SDMA_OP_POLL_REGMEM;
   packet_addr->HEADER_UNION.mem_poll = 1;
-  packet_addr->HEADER_UNION.func = 0x3;  // IsEqual.
+  packet_addr->HEADER_UNION.func = func;
   if (is_dxg_) {
     // On Windows/DXG, set the HDP flush bit if enabled and supported.
     // while on other platforms this bit keep as default (0).
@@ -2872,7 +2975,7 @@ void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr,
 
   packet_addr->VALUE_UNION.value = reference;
 
-  packet_addr->MASK_UNION.mask = 0xffffffff;  // Compare the whole content.
+  packet_addr->MASK_UNION.mask = mask;
 
   packet_addr->DW5_UNION.interval = 0x04;
   packet_addr->DW5_UNION.retry_count = 0xfff;  // Retry forever.
@@ -2880,7 +2983,9 @@ void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr,
 }
 
 template <bool useGCR, bool scopeFields>
-void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* addr, uint64_t reference) {
+void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* addr,
+                                                        uint64_t reference, uint64_t mask,
+                                                        uint32_t func) {
   SDMA_PKT_POLL_MEM_64B_GFX1250* pkt =
       reinterpret_cast<SDMA_PKT_POLL_MEM_64B_GFX1250*>(cmd_addr);
 
@@ -2888,7 +2993,7 @@ void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* ad
 
   pkt->HEADER_UNION.op = SDMA_OP_POLL_REGMEM;
   pkt->HEADER_UNION.sub_op = SDMA_SUBOP_POLL_MEM_64B;
-  pkt->HEADER_UNION.func = 0x3;  // Equal
+  pkt->HEADER_UNION.func = func;
 
   pkt->ADDR_LO_UNION.addr_31_3 = ptrlow32(addr) >> 3;
   pkt->ADDR_HI_UNION.addr_63_32 = ptrhigh32(addr);
@@ -2896,10 +3001,10 @@ void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* ad
   pkt->REFERENCE_LO_UNION.reference_31_0 = static_cast<uint32_t>(reference);
   pkt->REFERENCE_HI_UNION.reference_63_32 = static_cast<uint32_t>(reference >> 32);
 
-  pkt->MASK_LO_UNION.mask_31_0 = 0xffffffff;
-  pkt->MASK_HI_UNION.mask_63_32 = 0xffffffff;
+  pkt->MASK_LO_UNION.mask_31_0 = static_cast<uint32_t>(mask);
+  pkt->MASK_HI_UNION.mask_63_32 = static_cast<uint32_t>(mask >> 32);
 
-  pkt->HEADER_UNION.sys = 1;  // Address is in system memory.
+  pkt->HEADER_UNION.sys = 1;  // Ignored for virtual addresses (GPA=0).
   pkt->DW7_UNION.retry_count = 0;  // Infinite retry
 
   if (scopeFields)
@@ -3165,19 +3270,151 @@ void BlitSdma<useGCR, scopeFields>::BuildWaitSignalSwapCommand(
 
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildAtomicDecrementCommand(char* cmd_addr, void* addr) {
+  BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, UINT64_MAX);
+}
+
+template <bool useGCR, bool scopeFields>
+void BlitSdma<useGCR, scopeFields>::BuildAtomicCommand(char* cmd_addr, void* addr,
+                                                       uint32_t operation, uint64_t data) {
   SDMA_PKT_ATOMIC* packet_addr = reinterpret_cast<SDMA_PKT_ATOMIC*>(cmd_addr);
 
   memset(packet_addr, 0, sizeof(SDMA_PKT_ATOMIC));
 
   packet_addr->HEADER_UNION.op = SDMA_OP_ATOMIC;
-  packet_addr->HEADER_UNION.operation = SDMA_ATOMIC_ADD64;
+  packet_addr->HEADER_UNION.operation = operation;
   if (scopeFields) packet_addr->HEADER_UNION.scope = SDMA_MEMORY_SCOPE_SYS;
 
   packet_addr->ADDR_LO_UNION.addr_31_0 = ptrlow32(addr);
   packet_addr->ADDR_HI_UNION.addr_63_32 = ptrhigh32(addr);
 
-  packet_addr->SRC_DATA_LO_UNION.src_data_31_0 = 0xffffffff;
-  packet_addr->SRC_DATA_HI_UNION.src_data_63_32 = 0xffffffff;
+  packet_addr->SRC_DATA_LO_UNION.src_data_31_0 = static_cast<uint32_t>(data);
+  packet_addr->SRC_DATA_HI_UNION.src_data_63_32 = static_cast<uint32_t>(data >> 32);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::BuildMemoryWaitCommand(char* cmd_addr, void* addr,
+                                                                   uint32_t function,
+                                                                   uint64_t value, uint64_t mask,
+                                                                   size_t* cmd_size) {
+  if (function == HSA_AMD_MEMORY_COPY_WAIT_ALWAYS) {
+    *cmd_size = 0;
+  } else if (is_gfx125plus_) {
+    BuildPoll64bCommand(cmd_addr, addr, value, mask, function);
+    *cmd_size = poll_64b_command_size_;
+  } else {
+    // POLL_REGMEM compares one dword: the masked compare must fit in one half.
+    bool low_only, high_only;
+    ClassifyMemoryWaitDword(value, mask, &low_only, &high_only);
+    uint32_t* dw = reinterpret_cast<uint32_t*>(addr);
+    if (low_only) {
+      BuildPollCommand(cmd_addr, &dw[0], static_cast<uint32_t>(value), static_cast<uint32_t>(mask),
+                       function);
+    } else if (high_only) {
+      BuildPollCommand(cmd_addr, &dw[1], static_cast<uint32_t>(value >> 32),
+                       static_cast<uint32_t>(mask >> 32), function);
+    } else {
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+    *cmd_size = poll_command_size_;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::BuildMemorySignalCommand(char* cmd_addr, void* addr,
+                                                                     uint32_t operation,
+                                                                     uint64_t data,
+                                                                     size_t* cmd_size) {
+  *cmd_size = atomic_command_size_;
+  switch (operation) {
+    case HSA_AMD_MEMORY_COPY_SIGNAL_NONE:
+      *cmd_size = 0;
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_WRITE:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_SWAP64, data);
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_ADD:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, data);
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_SUB:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, 0 - data);
+      break;
+    default:
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitMemoryWait(
+    void* addr, uint32_t function, uint64_t value, uint64_t mask,
+    const std::vector<core::Signal*>& dep_signals, core::Signal& out_signal) {
+  char cmd[sizeof(SDMA_PKT_POLL_MEM_64B_GFX1250)];
+  size_t cmd_size;
+  hsa_status_t status = BuildMemoryWaitCommand(cmd, addr, function, value, mask, &cmd_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd, cmd_size, 0, dep_signals, out_signal, gang_signals);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitMemorySignal(
+    void* addr, uint32_t operation, uint64_t data, const std::vector<core::Signal*>& dep_signals,
+    core::Signal& out_signal, core::Signal* ts_src) {
+  char cmd[std::max(sizeof(SDMA_PKT_COPY_LINEAR), sizeof(SDMA_PKT_COPY_LINEAR_GFX13)) +
+           sizeof(SDMA_PKT_ATOMIC)];
+  size_t ts_size = 0;
+  if (ts_src != nullptr && agent_->profiling_enabled()) {
+    // Overwrites the start timestamp SubmitCommand writes ahead of the body.
+    uint64_t *src_start, *src_end, *dst_start, *dst_end;
+    ts_src->GetSdmaTsAddresses(src_start, src_end);
+    out_signal.GetSdmaTsAddresses(dst_start, dst_end);
+    BuildCopyCommand(cmd, 1, dst_start, src_start, sizeof(uint64_t));
+    ts_size = linear_copy_command_size();
+  }
+  size_t cmd_size;
+  hsa_status_t status = BuildMemorySignalCommand(cmd + ts_size, addr, operation, data, &cmd_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd, ts_size + cmd_size, 0, dep_signals, out_signal, gang_signals);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyWaitSignal(
+    void* dst, const void* src, size_t size, void* wait_addr, uint32_t wait_function,
+    uint64_t wait_value, uint64_t wait_mask, void* signal_addr, uint32_t signal_operation,
+    uint64_t signal_data, std::vector<core::Signal*>& dep_signals, core::Signal& out_signal) {
+  const size_t max_copy_size =
+      max_single_linear_copy_size_ ? max_single_linear_copy_size_ : kMaxSingleCopySize;
+  const uint32_t num_copy_command = (size + max_copy_size - 1) / max_copy_size;
+
+  // Poll, copies and atomic share one SubmitCommand: no internal signals between them.
+  const size_t gcr_size = useGCR ? gcr_command_size() : 0;
+  std::vector<char> cmd(sizeof(SDMA_PKT_POLL_MEM_64B_GFX1250) + 2 * gcr_size +
+                        num_copy_command * linear_copy_command_size() + sizeof(SDMA_PKT_ATOMIC));
+  size_t wait_size, signal_size;
+  hsa_status_t status = BuildMemoryWaitCommand(cmd.data(), wait_addr, wait_function, wait_value,
+                                               wait_mask, &wait_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  size_t cmd_size = wait_size;
+  // SubmitCommand's GCRs bracket the whole body; repeat them around the user poll/atomic.
+  if (useGCR && wait_size != 0) {
+    BuildGCRCommand(cmd.data() + cmd_size, true);
+    cmd_size += gcr_size;
+  }
+  BuildCopyCommand(cmd.data() + cmd_size, num_copy_command, dst, src, size);
+  cmd_size += num_copy_command * linear_copy_command_size();
+  if (useGCR && signal_operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE) {
+    BuildGCRCommand(cmd.data() + cmd_size, false);
+    cmd_size += gcr_size;
+  }
+  status = BuildMemorySignalCommand(cmd.data() + cmd_size, signal_addr, signal_operation,
+                                    signal_data, &signal_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  cmd_size += signal_size;
+
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd.data(), cmd_size, size, dep_signals, out_signal, gang_signals);
 }
 
 template <bool useGCR, bool scopeFields>
@@ -3207,13 +3444,21 @@ template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::Bui
 }
 
 template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::BuildHdpFlushCommand(char* cmd_addr) {
-  assert(cmd_addr != NULL);
+  if (cmd_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildHdpFlushCommand: cmd_addr is NULL.");
+  }
   SDMA_PKT_HDP_FLUSH* addr = reinterpret_cast<SDMA_PKT_HDP_FLUSH*>(cmd_addr);
   memcpy(addr, &hdp_flush_cmd, flush_command_size_);
 }
 
 template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::BuildGCRCommand(char* cmd_addr, bool invalidate) {
-  assert(cmd_addr != NULL);
+  if (cmd_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildGCRCommand: cmd_addr is NULL.");
+  }
   assert(useGCR && "Unsupported SDMA command - GCR.");
 
   if (is_gfx125plus_) {
@@ -3254,6 +3499,10 @@ template <bool useGCR, bool scopeFields> uint64_t BlitSdma<useGCR, scopeFields>:
 
   if (commit == hw_read_index) return 0;
   return bytes_queued_ - bytes_written_[WrapIntoRing(hw_read_index)];
+}
+
+template <bool useGCR, bool scopeFields> bool BlitSdma<useGCR, scopeFields>::Idle() {
+  return atomic::Load(&cached_commit_index_, std::memory_order_acquire) == *queue_rptr_;
 }
 
 template class BlitSdma<false, false>;  // BlitSdmaV4

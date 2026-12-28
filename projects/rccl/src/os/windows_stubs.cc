@@ -46,6 +46,14 @@ ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) {
   return ncclSuccess;
 }
 
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm) {
+  (void)comm;
+}
+
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
+  (void)comm;
+}
+
 ncclResult_t ncclRasCommFini(const struct ncclComm* comm) {
   (void)comm;
   return ncclSuccess;
@@ -170,6 +178,14 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
   return ncclSuccess;
 }
 
+ncclResult_t rcclGinRegisterMultiSeg(
+  struct ncclComm* comm, void* address, size_t size,
+  void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags, int memType) {
+  return ncclGinRegister(comm, address, size, ginHostWins, ginDevWins, ginWinGenerations, winFlags, true, memType);
+}
+
 ncclResult_t ncclGinDeregister(struct ncclComm* comm,
                                void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
                                uint32_t const ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS]) {
@@ -291,6 +307,13 @@ ncclResult_t ncclProfilerStartCollApiEvent(struct ncclInfo* info, bool isGraphCa
 }
 
 ncclResult_t ncclProfilerStopCollApiEvent(void) {
+  return ncclSuccess;
+}
+
+ncclResult_t ncclProfilerStartP2pCollApiEvent(struct ncclInfo* info, bool isGraphCaptured, bool* started) {
+  (void)info;
+  (void)isGraphCaptured;
+  *started = false;
   return ncclSuccess;
 }
 

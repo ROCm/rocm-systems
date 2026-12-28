@@ -4,9 +4,8 @@
 #pragma once
 
 #include "rj_arith/detail/rj_arith_dual.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <array>
 #include <cstdint>
@@ -16,12 +15,10 @@ namespace rocjitsu::amdgpu::arith {
 inline bool commit_dual_word(RegisterAccess &registers, const Operand &destination,
                              uint32_t write_mask, const uint32_t *result) {
   auto output = registers.write_operand(destination, write_mask);
-  for (unsigned lane = 0; lane < 32; lane += util::register_block_lanes_v<uint32_t>) {
-    if (output.store_native(lane, util::load<uint32_t>(result + lane), write_mask >> lane)
-            .failed()) {
-      return false;
-    }
+  if (output.copy_from(0, result, 32, write_mask).failed()) {
+    return false;
   }
+
   return true;
 }
 
@@ -36,8 +33,8 @@ inline void execute_dual_zero_moves(Wavefront &wave, const Operand &x, const Ope
   alignas(64) std::array<uint32_t, 32> result{};
   const uint32_t *src = zero.data();
   uint32_t *dst = result.data();
-  if (rj_arith_v_dual_mov_b32_w32(wave.cu().arithmetic_flags(), exec, 0, &dst, &src) !=
-      RJ_ARITH_SUCCESS) {
+  if (rj_internal_arith_v_dual_mov_b32_w32(wave.cu().arithmetic_flags(), exec, 0, dst, src) !=
+      RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -63,8 +60,8 @@ inline void execute_dual_pair(Wavefront &wave, const Slot &x, const Slot &y, Inv
   static_assert(ResultWords == 1 || ResultWords == 2);
   std::array<uint32_t, 32 * ResultWords> x_result{}, y_result{};
   uint32_t causes = 0;
-  if (invoke(x, registers, exec_mask, x_result.data(), &causes) != RJ_ARITH_SUCCESS ||
-      invoke(y, registers, exec_mask, y_result.data(), &causes) != RJ_ARITH_SUCCESS) {
+  if (invoke(x, registers, exec_mask, x_result.data(), &causes) != RJ_INTERNAL_ARITH_SUCCESS ||
+      invoke(y, registers, exec_mask, y_result.data(), &causes) != RJ_INTERNAL_ARITH_SUCCESS) {
     if (!wave.instruction_execution_failed()) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }
@@ -73,21 +70,16 @@ inline void execute_dual_pair(Wavefront &wave, const Slot &x, const Slot &y, Inv
   if (wave.instruction_execution_failed()) {
     return;
   }
-  // rj-arith stores register pairs as two lane arrays. Use the observer-aware
-  // wide destination view for FP64 slots; ordinary RDNA slots retain 32-bit stores.
+  // Keep FP64 results as two word arrays through observer-aware publication;
+  // packing them into CPU blocks would only require splitting them again.
   auto commit = [&](const Slot &slot, const auto &result) {
     if constexpr (ResultWords == 2) {
       if (slot.dst->size_bits() == 64) {
-        auto output = registers.write_operand64(*slot.dst, write_mask);
-        for (unsigned lane = 0; lane < 32; lane += util::register_block_lanes_v<uint64_t>) {
-          if (output
-                  .store_native(
-                      lane, util::load64<uint64_t>(result.data() + lane, result.data() + 32 + lane),
-                      write_mask >> lane)
-                  .failed()) {
-            return false;
-          }
+        auto output = registers.write_operand_pair32(*slot.dst, write_mask);
+        if (output.copy_from(0, result.data(), result.data() + 32, 32, write_mask).failed()) {
+          return false;
         }
+
         return true;
       }
     }

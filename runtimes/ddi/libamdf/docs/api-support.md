@@ -3,125 +3,166 @@
 
 # AMDF API support and implementation map
 
-This map describes the implementation in this tree. Hardware results are
-recorded separately in the [validation record](../tests/README.md).
-
-The [vendored headers](../../../api-headers/README.md), based on
-`hrx-system@8bdaeca172e5cbcbcd83edb5284c4407e7e02ee8` with a local
-native-event clarification, define the sole public contract.
-This page records implementation support; it does not define another ABI or
-promise every service described by those headers. The libamdf frontend translates
-the ABI to private rocddi Rust types and its private platform `Driver`.
+The [AMDF headers](../../../api-headers/include/amdf/) define the public
+contract. They mirror [HRX System](../../../api-headers/README.md#source-authority)
+at `5fbb30ba847ffadf872e3f2fe527ad4f36f69180` with only the copyright and
+license notice replaced. This map describes the Rust provider in this tree.
 
 ## Negotiation and table composition
 
-`amdf_query_api` selects core ABI v12 from the caller's inclusive version range.
-The immutable table has 49 nonnull function slots. GPU extension v3 has 13
-slots; the XDNA extension is absent. Table presence describes library
-composition, while endpoint capabilities, profiles, and queue families describe
-which requests the provider can fulfill. Invalid inputs are validated even on
-unsupported paths; callers must not expect every rejected request to have the
-same status.
+`amdf_query_api` accepts inclusive version ranges containing **core ABI v20**.
+Earlier core layouts are incompatible. Rebuild consumers against v20 or use
+a provider for their original ABI. The core table has 52 function slots.
+`query_extension` independently selects the highest supported version in
+range. GPU v1–v6 and observation v1 are available. XDNA is absent.
 
-The tables are in [src/lib.rs](../src/lib.rs). Negotiation
-performs no allocation, discovery, activation, or native call, and tables
-remain valid until library unloading. No global initialization or symbol-by-
-symbol compatibility adapter is required.
-
-The v12 memory function pointers differ from v11 at the same table offsets.
-This provider negotiates v12 only; v11 binaries must use a v11 provider.
-An instance allocator supplies frontend owner records and variable length
-metadata. Each allocation retains its allocator for release, including when
-the final owner moves to another thread. Native device backing and OS
-allocations keep their rocddi and platform ownership.
-
-The optional memory release record is initialized on every call. Construction
-returns its original error and separately reports a native rollback error.
-Explicit destruction consumes the handle, reports its first native cleanup
-error, and charges allocation-owned backing still tied to a native handle.
-Registered and imported backing have zero allocation charge; a cleanup error
-still leaves their source lifetime obligation in force.
+A valid range that excludes every supported version returns
+`AMDF_STATUS_CODE_VERSION_MISMATCH`. Unknown or absent extensions return
+`AMDF_STATUS_CODE_UNSUPPORTED`. Failure leaves the output pointer unchanged.
+Negotiation performs no allocation, discovery, activation or native call.
+The immutable [tables](../src/lib.rs) remain valid until library unloading.
+Use each table's `structure_size` and version to determine which slots are
+present, then query device capabilities before relying on an operation.
 
 ## Core slots
 
 | Slots | Current behavior and limits | Implementation |
 |---|---|---|
-| `query_extension` | GPU v1-v3 and observation v1 are negotiated independently; unknown/XDNA extensions are unsupported. | [lib.rs](../src/lib.rs) |
-| `instance_create`, `instance_destroy` | Explicit driver context lifetime policy; inert creation. Both PROCESS and INSTANCE requests work for CPU services. An inherited instance rejects work before touching files or locks. KFD shutdown disables only an owned runtime before closing its file; failed shutdown preserves retry ownership. | [instance.rs](../src/instance.rs) |
-| `endpoint_enumerate`, `endpoint_open`, `endpoint_query_info`, `endpoint_close`, `endpoint_query_queue_family_info` | Passive Linux KFD discovery and cached GPU/family facts. Opening does not activate a device. Endpoint info includes the Linux DRM major/minor identity for inter-provider correlation. Family facts include the exact native queue encoding feature mask. Endpoint IDs describe discovery identities, not native file descriptors. | [instance.rs](../src/instance.rs) |
-| `device_destroy` | Explicit teardown with queue-child BUSY checks. Memory dependencies are caller-enforced, as the header requires. | [instance.rs](../src/instance.rs) |
-| `instance_enumerate_memory_scopes`, `device_enumerate_memory_scopes`, `memory_scope_query_info` | Instance SYSTEM scope and live-device enumeration of endpoint-owned LOCAL scopes where storage is reported. | [memory.rs](../src/memory.rs) |
-| `memory_scope_query_device_profile` | CPU CREATE/REGISTER; single- and multi-device SYSTEM CREATE/REGISTER; SYSTEM EXPORT; one-native-VM SYSTEM IMPORT when DRM qualification is available; and LOCAL CREATE for the physical owner plus qualified direct peers. Registration requires the declared host cacheability. Multi-device requests require identical access requirements and intersect their address envelopes. Distinct-GPU IMPORT is unadvertised. A LOCAL request must include its owner; every peer needs a cached directional XGMI or kernel-validated PCIe route. | [memory.rs](../src/memory.rs) |
-| `memory_create`, `memory_query_info`, `memory_query_access_info`, `memory_query_address`, `memory_destroy` | Construction establishes every requested access before publication. Multi-device SYSTEM and LOCAL allocation maps one backing through the ordered distinct KFD VM list at one common GPU VA and publishes one immutable access/address record per request. LOCAL backing is allocated on the scope owner even when it is not first in caller order. Repeated live consumers of one VM reuse its mapping. GPU registration maps the caller's page cover while preserving its logical host range. Registration of an exact provider-owned SYSTEM host view borrows its existing backing and VM access. Provider-created allocations report zero payload prefix and exact native rounding. V12 release records distinguish cleanup from operation status and charge unreleased owned payload. Destruction consumes the public handle. | [memory.rs](../src/memory.rs) |
-| `memory_map`, `host_mapping_query_info`, `host_mapping_cache_control`, `host_mapping_destroy` | Explicit ranged host views. Known WB/WC recipes require qualified host instructions. Registered pages use the cacheability declared by the selected profile; current CPU and GPU registration profiles require write-back pages. | [memory.rs](../src/memory.rs) |
-| `memory_query_pair_info`, `memory_scope_query_pair_info` | Concrete and pre-construction host/host, host↔device, and device→device descriptions for coherent SYSTEM memory on qualified PM4, AQL, and SDMA families. Producer WRITE and consumer READ are required. A device pair composes a queue-executed GLOBAL release and GLOBAL acquire. Single-owner, host-visible WC LOCAL pairs are qualified for GFX1201 PM4, AQL, and SDMA; LOCAL peers, unavailable identity, and unknown recipes are unsupported. Different valid backing identities fail the precondition. | [memory.rs](../src/memory.rs) |
-| `memory_import`, `memory_export` | Same-device SYSTEM/GTT DMA-BUF import uses KFD placement plus DRM GEM creation and same-device handle facts, requires coherent/uncached GPU storage and a write-back CPU view, and maps exact requested GPU permissions. Import retains its own descriptor and consumes the external value only after complete success. Page-aligned source offsets, cross-process transport, physical identity, re-export, and failure preservation are qualified. EXPORT remains available on supported one- and multi-device SYSTEM CREATE profiles. Foreign API, distinct-GPU and LOCAL imports are unadvertised. | [memory.rs](../src/memory.rs) |
-| `external_memory_release` | Clears a move-owned external value before invoking its release callback exactly once. Exported DMA-BUF values close their owned descriptor. | [memory.rs](../src/memory.rs) |
-| `user_queue_query_info`, `user_queue_map`, `user_queue_mapping_query_info`, `user_queue_mapping_destroy`, `user_queue_query_status`, `user_queue_wait_consumed`, `user_queue_destroy` | PM4/AQL/SDMA host mappings and opt-in same- or peer-device mappings for AQL/SDMA, cached metadata, exact family format-feature propagation, explicit status observation, caller-directed waits, and consuming teardown after the mutation-free BUSY preflight. A native cleanup failure retains unreleased backing without a retryable public handle. PM4 status expands its ring-relative native read pointer into the current monotonic producer window. Peer mappings require one instance, common VA coverage, and a KFD-accepted doorbell route. Queue consumption is not application completion. | [queue.rs](../src/queue.rs) |
-| `kernel_queue_query_info`, `kernel_queue_query_status`, `kernel_queue_refresh_status`, `kernel_queue_wait`, `kernel_queue_destroy` | GFX1201 PM4 and SDMA queues retain immutable creation facts, cached retirement and terminal state, a nonblocking native refresh, and a bounded native wait. Querying status performs no native call. The requested pending count, or the default 4096, is reported as an admission bound; the queue's private DRM context admits one unretired command and makes one nonblocking progress check before rejecting a full slot. Destruction returns BUSY before mutation while work remains. Other results consume the handle, retaining unreleased native resources on cleanup failure. | [kernel_queue.rs](../src/kernel_queue.rs) |
-| `kernel_queue_request_notification` | The queue reports no supported native event types. Descriptor validation is available, and valid requests return UNSUPPORTED. | [kernel_queue.rs](../src/kernel_queue.rs) |
+| `query_extension` | GPU and observation tables are available without a device. | [lib.rs](../src/lib.rs) |
+| `instance_create`, `instance_destroy` | Both PROCESS and INSTANCE lifetimes support CPU services. Inherited instances reject stateful calls before entering copied locks or native operations. Native teardown failure preserves the instance for a destruction retry. | [session.rs](../src/session.rs) |
+| `endpoint_enumerate`, `endpoint_open`, `endpoint_query_info`, `endpoint_close`, `endpoint_query_queue_family_info` | Passive KFD discovery. Cached endpoint info includes DRM identity and accepts a host NUMA locality or PCI address output. Family records describe publication modes, packet features, queue roles and producer capabilities. | [session.rs](../src/session.rs) |
+| `device_query_queue_family_placement_info` | User queues default to HOST_LOCAL. Qualified Linux x86-64 devices with fully host-visible local memory and a native aperture flush can offer DEVICE_LOCAL. The placement reports whether publication reads the device or enters the kernel. | [queue.rs](../src/queue.rs) |
+| `device_destroy` | Live queues or events cause BUSY. The caller must release dependent memory first. | [session.rs](../src/session.rs) |
+| `instance_enumerate_memory_scopes`, `device_enumerate_memory_scopes`, `memory_scope_query_info`, `memory_scope_sample_observation` | The instance owns SYSTEM storage scopes. Endpoints own LOCAL scopes exposed by live devices. Scope info reports cached capacity. If AVAILABLE_BYTES is set, sampling queries current availability without reserving storage. | [memory.rs](../src/memory.rs) |
+| `memory_scope_query_device_profile` | CPU and GPU SYSTEM CREATE/REGISTER, conditional SYSTEM IMPORT/EXPORT and LOCAL CREATE. Multi-device requests must agree on access requirements and have overlapping address ranges. A LOCAL request includes the owner and needs a directional XGMI or kernel-validated PCIe route for each peer. | [memory.rs](../src/memory.rs) |
+| `memory_create`, `memory_query_info`, `memory_query_access_info`, `memory_query_address`, `memory_destroy` | Construction establishes every requested access before publication. Multi-device allocations share a GPU address. GPU registration maps the page cover and preserves the logical host range. An eligible provider-owned SYSTEM view borrows its existing backing and VM access. See the memory and ownership rules below. | [memory.rs](../src/memory.rs) |
+| `memory_map`, `host_mapping_query_info`, `host_mapping_cache_control`, `host_mapping_destroy` | Host views report read and write properties, mapping features and cache transitions. Registration requires cached reads and write-back stores. | [memory.rs](../src/memory.rs) |
+| `memory_query_pair_info`, `memory_scope_query_pair_info` | Actual and prospective host, queue and program sites. Producer WRITE and consumer READ are required. Results describe release, acquire and atomic reach. Queue transitions require a known recipe for coherent SYSTEM or single-owner host-visible LOCAL memory. | [cache.rs](../src/memory/cache.rs), [atomics.rs](../src/memory/atomics.rs) |
+| `memory_import`, `memory_export`, `external_memory_release` | Conditional same-device SYSTEM/GTT DMA-BUF import with a page-aligned source offset, coherent/uncached GPU access and write-back host mapping. Import takes its own descriptor and consumes the external value only on success. Supported SYSTEM profiles allow export and re-export. External release clears the value before invoking its callback. Foreign API, distinct-GPU and LOCAL imports are unsupported. | [memory.rs](../src/memory.rs) |
+| `instance_query_host_memory_reservation_capabilities`, `memory_reservation_create`, `memory_reservation_map`, `memory_reservation_query_access_info`, `memory_reservation_update`, `memory_reservation_detach`, `memory_reservation_destroy` | One host projection with READ and optional WRITE. A stable address and host view can exist before backing is installed. See the reservation rules below. | [reservation.rs](../src/reservation.rs) |
+| `device_query_memory_reservation_capabilities`, `kernel_queue_update_memory` | Device address reservations and queue-ordered mapping updates return UNSUPPORTED. | [reservation.rs](../src/reservation.rs) |
+| `user_queue_query_info`, `user_queue_map`, `user_queue_mapping_query_info`, `user_queue_mapping_destroy` | PM4, AQL and SDMA host mappings propagate the family format features. AQL and SDMA can opt into device production. Peer mappings require one instance, a common address range and a KFD-accepted doorbell route. | [queue.rs](../src/queue.rs) |
+| `user_queue_mapping_flush` | HOST_API completes command stores on local PM4 and SDMA rings before producer-index publication. Other executors and device mappings return UNSUPPORTED. On a local AQL host mapping, the producer executes SFENCE before making the packet header valid. Doorbell ordering still applies. | [queue.rs](../src/queue.rs) |
+| `user_queue_query_status`, `user_queue_wait_consumed`, `user_queue_destroy` | Active status and wait sample queue controls and check the render file for VM faults. An unavailable or failed fault query returns the native error. A fault is terminal. Consumption alone does not prove execution completion. Live mappings or unconsumed work prevent destruction, including after device loss. For [direct PM4](../README.md), all three operations require publication to stay less than one ring ahead of native read-index writeback to recognize unconsumed work. | [queue.rs](../src/queue.rs) |
+| `kernel_queue_query_info`, `kernel_queue_query_status`, `kernel_queue_refresh_status`, `kernel_queue_wait`, `kernel_queue_destroy` | Each queue reports and admits **one pending submission**. Status reads cached retirement and terminal state. Refresh checks native progress without blocking. Wait honors the caller's timeout. Outstanding work causes BUSY on destruction. | [kernel_queue.rs](../src/kernel_queue.rs) |
+| `kernel_queue_request_notification` | No native notification types or CPU-mapped progress word are available. A valid notification request returns UNSUPPORTED. | [kernel_queue.rs](../src/kernel_queue.rs) |
+
+### Memory properties and reservations
+
+Check the profile's availability, roles, supported flags and access
+capabilities. For registration, supply the profile's
+`registered_host_properties`. Check mapping features separately for host
+atomics, buffered file I/O and page-pinned file I/O. An access can require
+`AMDF_MEMORY_FLAG_DEVICE_UNCACHED` or `AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY`
+where supported. The provider checks host/device address equality before
+publishing an attachment that requires it.
+
+On Linux, CPU-only CREATE profiles can advertise HOST_NUMA placement.
+Construction binds and populates the pages before publishing the handle.
+KFD host mappings report the permissions of the underlying view. Movable
+local backing can migrate between write-combined VRAM and cached GTT.
+Its host properties make no permanent caching guarantee. Invalidate uses
+CLFLUSH. A qualified HOST_API release flushes CPU lines and completes the
+aperture write on the owning device. Without that qualification a host
+release is unavailable.
+
+Chain `amdf_memory_program_atomics_t` to a profile access capability or
+concrete access record for the shader's 32- and 64-bit operation masks.
+Chain `amdf_memory_pair_atomics_t` to a pair query for each site's operations
+at the shared scopes. Host coherence alone does not guarantee system-scope
+read-modify-write operations.
+
+Host reservations require remappable `AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE`
+backing. Never access a hole. Complete affected work before changing mappings.
+The caller tracks installed sources and describes both previous and desired
+backing in each update. All ranges are validated before native mutation.
+The final mapping unit may be shorter if it ends at the reservation boundary.
+Full detach removes backing while preserving addresses and views. After a
+native mutation failure, retain both sources until checked removal succeeds.
+Detach remains available but does not restore a failed reservation to use.
 
 ## GPU extension slots
 
-V12 PM4 family records advertise command-owned dispatch scratch only for
-single-XCC GFX11/GFX12 endpoints with reported shader-engine and scratch-wave
-geometry. This advertises the packet format; callers provide aligned backing,
-program the registers, and retain it through completion. SDMA kernel commands
-require a 32-byte-aligned indirect-buffer address. Host reservations permit a
-final mapping unit shorter than the caller's selected unit when it ends exactly
-at the reservation boundary. Linux KFD does not advertise SDMA submission GCR;
-its native submission boundary has not been qualified for that guarantee.
+Each version includes the preceding versions' slots. GPU v6 has 19 slots.
 
-| Slots | Current behavior and limits | Implementation |
-|---|---|---|
-| `gpu.endpoint_query_info` | Immutable passive GPU target geometry. Library composition alone does not qualify native support. | [instance.rs](../src/instance.rs) |
-| `gpu.device_create`, `gpu.device_query_info` | Explicit GPU activation with PROCESS or INSTANCE driver context lifetime. PROCESS selects the primary KFD context; INSTANCE selects an instance-owned secondary context on UAPI 1.19 or newer. Both advertise host registration: PROCESS binds through KFD USERPTR, while INSTANCE maps a DRM GEM USERPTR in its acquired render VM. Each distinct device retains its VM binding under serialized KFD runtime coordination; recreation reuses that binding. A shared endpoint observer advances live handles' reset epochs on asynchronously observed hardware exceptions; device operations and queues also advance the epoch when they first report terminal loss. The info query reads the epoch without a system call. | [instance.rs](../src/instance.rs) |
-| `gpu.user_queue_create` | Fresh PM4, AQL, or SDMA queue storage and sidecars; per-queue doorbell slot in the retained native mapping. GFX1201 PM4 reports ACQUIRE_MEM GCR and uses a fixed 4 KiB host-only, single-producer, normal-priority KFD COMPUTE queue. AQL reports the baseline zero feature mask. GFX1201 SDMA reports GCR plus explicit-system FENCE and not the GFX12.5 memory-scope encoding. AQL supports single/multiple producers and low/normal/high KFD priorities; SDMA supports a single producer at normal priority. Requiring AQL/SDMA device production creates and maps a KFD doorbell BO at the retained CPU/GPU VA and reports queue-device addresses for the ring and indices. Later peer mappings attach the queue backing and doorbell at that same VA. Optional AQL scratch borrows one validated read/write device range through successful queue destruction. Existing GFX1201 host-produced workloads, including upstream PM4 CTS execution, are qualified; same-device device-produced AQL and SDMA execution is hardware-qualified in both lifetimes; peer mapping and peer-device production remain unqualified. | [queue.rs](../src/queue.rs) |
-| `gpu.kernel_queue_create`, `gpu.kernel_queue_submit` | Linux x86-64/GFX1201 PM4 and SDMA families advertise kernel publication. Each queue owns a private DRM context and completion timeline. Submission accepts one dword-aligned executable device range for the queue's exact device and reset epoch, without reading or translating command bytes. Other targets remain unadvertised. | [kernel_queue.rs](../src/kernel_queue.rs) |
+| First version | Slots | Current behavior and limits | Implementation |
+|---|---|---|---|
+| v1 | `endpoint_query_info`, `device_create`, `device_query_info` | Cached target geometry, GPU unique ID and execution resource geometry when available. PROCESS selects the primary KFD context. INSTANCE requires a secondary context on UAPI 1.19 or newer. Device info reports the current reset epoch. | [session.rs](../src/session.rs) |
+| v1 | `user_queue_create` | Fresh PM4, AQL or SDMA queue and doorbell. AQL supports fixed or caller-serviced scratch, optional dispatch timestamps, and resource selection or cooperative dispatch where advertised. | [queue.rs](../src/queue.rs), [selection.rs](../src/queue/selection.rs) |
+| v1 | `kernel_queue_create`, `kernel_queue_submit` | Eligible GFX12 families support PM4 and SDMA through a private DRM context and completion timeline. Submit one executable, dword-aligned range from the queue's device and reset epoch. SDMA requires a 32-byte-aligned address. At capacity, submit checks progress once before returning BUSY. | [kernel_queue.rs](../src/kernel_queue.rs) |
+| v2 | `device_query_queue_clock_info`, `device_query_clock_sample` | Queue-family timestamp rate and a native GPU counter sample bracketed by host clock reads. | [gpu_clock.rs](../src/gpu_clock.rs) |
+| v3 | `event_create`, `event_query_info`, `event_signal`, `event_wait`, `event_destroy` | KFD signal events require PROCESS lifetime and a usable device mapping of the shared event page. Notifications can coalesce. Recheck completion and retain events through destruction of all queues that can notify them. | [gpu_event.rs](../src/gpu_event.rs) |
+| v4 | `user_queue_query_scratch`, `user_queue_resume_scratch`, `user_queue_trim_scratch` | For AQL families advertising SCRATCH_SERVICE, opt in at creation with an optional notification event. Serialize queries and resumes. A nonempty request surrenders the old backing and describes the replacement. Resume supplies it. Trim releases bound scratch on an idle queue. | [scratch.rs](../src/queue/scratch.rs) |
+| v5 | `user_queue_set_dispatch_timestamps` | Toggle timestamps on a capable AQL queue after all dispatches complete and while publication is excluded. Each timed dispatch needs its own initialized completion signal. | [queue.rs](../src/queue.rs) |
+| v6 | `user_queue_inactivate`, `kernel_queue_inactivate` | Permanent inactivation under exclusive access. User queues can stop with unconsumed work and live mappings. Kernel queues return UNSUPPORTED without mutation until every accepted submission has checked retirement. | [queue.rs](../src/queue.rs), [kernel_queue.rs](../src/kernel_queue.rs) |
+
+Finish all event users, including queue notification tails, before calling
+`event_destroy`. Once native removal starts, discard cached producer operands.
+A failed removal keeps the event and its device borrow for destruction retry.
+The native ID may already have been recycled. Queries, signals, waits and
+new scratch-service bindings on that retiring event return
+`AMDF_STATUS_CODE_FAILED_PRECONDITION`.
+
+AQL can use one or multiple producers and low, normal or high priority.
+A resource subset must use strictly increasing ordinals and cover every
+reported group. It cannot be combined with cooperative dispatch. SDMA and
+PM4 use one producer at normal priority. PM4 uses a 4 KiB ring. Families
+advertising PM4 dispatch scratch require callers to supply aligned backing,
+program the registers and retain the backing through completion. SDMA user
+GCR and kernel submission GCR are separate features. Linux KFD does not
+advertise submission GCR.
+
+Before inactivation, stop all host users and join device producers on other
+queues. Success establishes that the queue has stopped accessing memory.
+It does not establish successful execution. Existing user mappings still
+require destruction. Failed native removal grants no permission to reuse
+backing and is never retried by another inactivation call.
+
+After failed user queue inactivation, destruction checks consumption using
+the retained queue control words. API-domain BUSY keeps the queue and its
+device borrow live while a mapping remains or consumption cannot be confirmed.
+This can last until process exit if read-index writeback stops advancing,
+including after device loss. Once all mappings are gone
+and consumption is confirmed, destruction returns the recorded removal error,
+consumes the public handle and retains the native backing. It never submits
+the possibly reused native queue ID again. A native busy error carries its
+native domain and consumes the handle like other native errors.
+
+The separate [observation v1 extension](../src/observation.rs) provides
+`query_host_clock_info` and `query_host_clock` without a GPU.
 
 ## Ownership and cost boundaries
 
-Public parents are borrowed: instance → endpoint → device → queue → producer
-mapping, and scope/devices → memory → host mapping. A kernel queue borrows its
-device. Registration of a provider-owned host view borrows its source memory.
-The caller retains all
-parents and excludes concurrent destruction. Memory and queue use through raw
-device addresses remains the caller's lifetime responsibility. Internal native
-owners preserve only the dependencies needed to finish their own cleanup.
+The caller retains all borrowed parents and excludes concurrent destruction.
+Initial AQL scratch and registered provider-owned views hold a borrow on
+their source memory. After scratch resume, the caller alone tracks the
+replacement. Keep it live until a nonempty request, successful idle trim
+or successful queue destruction. Keep command storage and indirect dependencies
+alive until work retires. The instance allocator supplies frontend records and variable-length
+metadata. Native backing remains under rocddi and platform ownership.
 
-All native control enters the private [Driver](../../rocddi/src/driver.rs).
-Cached endpoint, family, scope, device, memory, host-mapping, queue, mapping,
-and address queries read retained state without allocation, locking, lazy
-initialization, or ownership-counter updates. Pair queries compose only the two
-supplied sites' retained facts. User-queue status is an explicit native
-observation and may update atomic terminal/progress state; waiting uses the
-caller's timeout. Allocation, activation, discovery, and creation are cold
-operations that can call the OS.
-KFD runtime activation is serialized and occurs during first device activation,
-before later GPU allocation and queue work. Queue creation rechecks admission;
-runtime disable precedes KFD close and is retryable after failure. Native
-`EBUSY` or `EEXIST` admission leaves the runtime unowned and close does not
-disable it. An ambiguous activation result blocks replay and requires cleanup.
-The native backend rejects inherited work before touching filesystem state or
-locks that may have been held across `fork`. Metadata allocation failure must
-leave no partially published object. There is no global allocator selector,
-task scheduler, journal, pool cache, or allocation
-registry for general allocations; the instance has a cold list only for
-recognizing its own SYSTEM host views during registration. The HSA runtime is a
-peer under `hsa/libhsa/`. HIP,
-CUDA-like pool reuse, graphs, and recovery remain frontend or consumer policy.
+The optional memory release record reports native cleanup errors separately
+from construction status. BUSY before mutation preserves the memory or queue
+handle. Once destruction consumes the handle, a cleanup failure retains
+unsafe native resources. Unreleased allocation-owned backing incurs a byte
+charge. Imported and registered backing incur no allocation charge, but
+their source lifetime obligations still apply.
+
+Cached metadata queries avoid native calls, locking and lazy initialization.
+Profile planning can allocate temporary storage. Explicit observations,
+activation and resource creation can enter the OS. KFD runtime activation
+is serialized. An unowned runtime is never disabled on close. Ambiguous
+activation requires cleanup before replay. See the
+[frontend session model](../../../docs/architecture.md#frontend-sessions)
+and the private [rocddi driver](../../rocddi/src/driver.rs).
 
 ## Qualification boundaries
 
-The [validation record](../tests/README.md) identifies the GFX1201 binary,
-hardware and driver used for recorded GPU results, with runnable checks and
-unqualified cases. The implementation supports Linux x86-64 and AArch64 builds;
-GPU execution has been checked on one x86-64 GFX1201 host.
-
-The XDNA extension is absent. Kernel queues on other GPU targets,
-foreign or LOCAL memory import, dynamic AQL scratch growth, and dependency
-bearing AQL barriers remain unsupported. Peer-device queue production,
-multiple GPU execution, live reset and unplug, AArch64 GPU execution, and
-cross-runtime stress need hardware qualification. The AMDF and HSA shared
-aliases use one image and share rocddi process state. The separately linked
-AMDF static archive has its own state.
+See [validation](../tests/README.md) for runnable checks and the
+[GPU examples](../examples/README.md#qualification-boundary) for the recorded
+GFX1201 host and driver. The implementation builds for Linux x86-64 and
+AArch64. Peer-device publication, multi-GPU execution, live reset or unplug
+recovery, AArch64 GPU execution and cross-runtime stress require separate
+qualification. AMDF and [HSA](../../libhsa/README.md) share one library image
+and rocddi process state. The separately linked AMDF static archive has
+its own state.

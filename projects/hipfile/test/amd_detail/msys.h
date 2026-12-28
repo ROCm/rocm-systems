@@ -9,6 +9,7 @@
 #include "sys.h"
 
 #include <gmock/gmock.h>
+#include <string_view>
 
 // Mock implementations for Sys. Enables unit tests to mock system calls.
 namespace hipFile {
@@ -30,7 +31,7 @@ struct MSys : Sys {
 
     MOCK_METHOD(ssize_t, readlink, (const char *, char *, size_t), (const, override));
 
-    MOCK_METHOD(void, syslog, (int priority, const char *msg), (const, override));
+    MOCK_METHOD(void, syslog, (int priority, std::string_view msg), (const, override));
 
     MOCK_METHOD(struct stat, fstat, (int fd), (const, override));
     MOCK_METHOD(struct statx, statx, (int dirfd, const char *pathname, int flags, unsigned int mask),

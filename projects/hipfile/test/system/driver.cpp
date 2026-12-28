@@ -581,8 +581,10 @@ TEST_F(DriverInit, hipFileStream_deregister_twice_returns_error)
 
 TEST_F(DriverInit, hipFileStream_deregister_invalid_stream_returns_error)
 {
-    hipStream_t hip_stream = reinterpret_cast<hipStream_t>(1);
+    hipStream_t hip_stream;
+    ASSERT_EQ(hipStreamCreate(&hip_stream), hipSuccess);
     ASSERT_EQ(hipFileStreamDeregister(hip_stream), HipFileOpError(hipFileInvalidValue));
+    ASSERT_EQ(hipStreamDestroy(hip_stream), hipSuccess);
 }
 
 // hipFile APIs that do not trigger driver init/deinit
@@ -603,8 +605,10 @@ TEST_F(DriverNoInit, hipFileStreamRegister)
 
 TEST_F(DriverNoInit, hipFileStreamRegister_register_and_deregister_default_stream_works)
 {
-    ASSERT_EQ(hipFileStreamRegister(nullptr, 0), HIPFILE_SUCCESS);
-    ASSERT_EQ(hipFileStreamDeregister(nullptr), HIPFILE_SUCCESS);
+    for (hipStream_t stream : {static_cast<hipStream_t>(nullptr), hipStreamPerThread, hipStreamLegacy}) {
+        ASSERT_EQ(hipFileStreamRegister(stream, 0), HIPFILE_SUCCESS);
+        ASSERT_EQ(hipFileStreamDeregister(stream), HIPFILE_SUCCESS);
+    }
 }
 
 TEST_F(DriverNoInit, hipFileStreamDeregisterStream)

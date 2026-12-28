@@ -11,6 +11,7 @@
 #include "device/rocm/rockernel.hpp"
 #include "device/rocm/rocsched.hpp"
 #include "utils/debug.hpp"
+#include "utils/util.hpp"
 #include "utils/nontemporal.hpp"
 #include <algorithm>
 #include <limits>
@@ -812,6 +813,20 @@ bool DmaBlitManager::submitCopyBatch(const std::vector<amd::BatchCopyOp>& copyOp
       break;
     }
 
+    if (op.wait.function != 0) {
+      hsaOp.wait.function = static_cast<uint16_t>(op.wait.function);
+      hsaOp.wait.scope = HSA_FENCE_SCOPE_SYSTEM;
+      hsaOp.wait.addr = op.wait.addr;
+      hsaOp.wait.value = op.wait.value;
+      hsaOp.wait.mask = op.wait.mask;
+    }
+    if (op.signal.operation != 0) {
+      hsaOp.signal.operation = static_cast<uint16_t>(op.signal.operation);
+      hsaOp.signal.scope = HSA_FENCE_SCOPE_SYSTEM;
+      hsaOp.signal.addr = op.signal.addr;
+      hsaOp.signal.data = op.signal.data;
+    }
+
     hsaCopyOps.push_back(hsaOp);
   }
 
@@ -835,6 +850,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   // Only SdmaD2H(1), SdmaH2D(2), SdmaD2D(3) are used; size must cover max index + 1.
   constexpr size_t kNumCopyOpBins = HwQueueEngine::SdmaD2D + 1;
   std::vector<hsa_amd_memory_copy_op_t> engineOps[kNumCopyOpBins];
+  // Ops with a wait or signal are submitted as-is; merging would change their scope.
+  std::vector<std::pair<HwQueueEngine, hsa_amd_memory_copy_op_t>> waitSignalOps;
 
   for (const auto& op : copyOps) {
     HwQueueEngine engine;
@@ -844,6 +861,11 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       engine = HwQueueEngine::SdmaD2H;
     } else {
       engine = HwQueueEngine::SdmaD2D;
+    }
+    if (op.wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS ||
+        op.signal.operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE) {
+      waitSignalOps.emplace_back(engine, op);
+      continue;
     }
     engineOps[engine].push_back(op);
   }
@@ -864,6 +886,97 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
   // Remaining LINEAR ops → one MULTI or LINEAR.
   hsa_status_t status = HSA_STATUS_SUCCESS;
   std::vector<ProfilingSignal*> groupSignals;
+
+  // Assigns one completion signal per op and submits the ops in chunks
+  auto submitOps = [&](std::vector<hsa_amd_memory_copy_op_t>& finalOps, HwQueueEngine engine) {
+    // Submit in chunks so a capped signal ring never waits on a signal of an unsubmitted op.
+    const size_t chunk = std::max<size_t>(gpu().Barriers().MaxUnsubmittedSignals(), 1);
+    for (size_t first = 0; first < finalOps.size(); first += chunk) {
+      const size_t last = std::min(finalOps.size(), first + chunk);
+      for (size_t i = first; i < last; ++i) {
+        finalOps[i].completion_signal = gpu().Barriers().ActiveSignal(1, gpu().timestamp());
+        groupSignals.push_back(gpu().Barriers().GetLastSignal());
+      }
+
+      for (size_t i = first; i < last; ++i) {
+        const auto& op = finalOps[i];
+        if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST) {
+          for (uint32_t d = 0; d < op.num_entries; ++d) {
+            ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
+                    "HSA BatchCopy Broadcast [%u/%u] engineOp=%s, src=%p, dst=%p, "
+                    "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
+                    d + 1, op.num_entries, EngineOpName(engine), op.src, op.dst_list[d], op.size,
+                    (wait_events.size() != 0) ? wait_events[0].handle : 0,
+                    op.completion_signal.handle);
+          }
+        } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP) {
+          for (uint32_t d = 0; d < op.num_entries; ++d) {
+            ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
+                    "HSA BatchCopy Swap [%u/%u] engineOp=%s, addr_a=%p, addr_b=%p, "
+                    "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
+                    d + 1, op.num_entries, EngineOpName(engine), op.src_list[d], op.dst_list[d],
+                    op.size_list[d], (wait_events.size() != 0) ? wait_events[0].handle : 0,
+                    op.completion_signal.handle);
+          }
+        } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC ||
+                   op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST ||
+                   op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST) {
+          const char* indirect_kind =
+              (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC)   ? "Src"
+              : (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST) ? "Dst"
+                                                                        : "SrcDst";
+          for (uint32_t d = 0; d < op.num_entries; ++d) {
+            ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
+                    "HSA BatchCopy Indirect%s [%u/%u] engineOp=%s, dst=%p, src=%p, "
+                    "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
+                    indirect_kind, d + 1, op.num_entries, EngineOpName(engine), op.dst_list[d],
+                    op.src_list[d], op.size_list[d],
+                    (wait_events.size() != 0) ? wait_events[0].handle : 0,
+                    op.completion_signal.handle);
+          }
+        } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR && op.num_entries > 0) {
+          for (uint32_t d = 0; d < op.num_entries; ++d) {
+            ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
+                    "HSA BatchCopy Multi [%u/%u] engineOp=%s, src=%p, dst=%p, "
+                    "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
+                    d + 1, op.num_entries, EngineOpName(engine), op.src_list[d], op.dst_list[d],
+                    op.size_list[d], (wait_events.size() != 0) ? wait_events[0].handle : 0,
+                    op.completion_signal.handle);
+          }
+        } else {
+          ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
+                  "HSA BatchCopy Linear [%zu/%zu] engineOp=%s, dst=%p, src=%p, size=%zu, "
+                  "src_agent=0x%zx, dst_agent=0x%zx, wait_event=0x%zx, completion_signal=0x%zx",
+                  i, finalOps.size(), EngineOpName(engine), op.dst, op.src, op.size,
+                  op.src_agent.handle, op.dst_agent.handle,
+                  (wait_events.size() != 0) ? wait_events[0].handle : 0,
+                  op.completion_signal.handle);
+        }
+      }
+
+      status =
+          Hsa::memory_async_batch_copy(finalOps.data() + first, static_cast<uint32_t>(last - first),
+                                       wait_events.size(), wait_events.data());
+
+      if (status != HSA_STATUS_SUCCESS) {
+        for (size_t s = first; s < last; ++s) {
+          gpu().Barriers().ResetCurrentSignal();
+        }
+        LogPrintfError("HSA batch copy failed with code %d for engine %d", status, engine);
+        // The next dispatch waits on the submitted chunks on the GPU; holds stay until then
+        groupSignals.resize(groupSignals.size() - (last - first));
+        for (auto* sig : groupSignals) {
+          gpu().Barriers().AddExternalSignal(sig);
+        }
+        return false;
+      }
+      // Later acquisitions must not rearm these before the final barrier waits on them.
+      for (size_t s = groupSignals.size() - (last - first); s < groupSignals.size(); ++s) {
+        gpu().Barriers().HoldSignal(groupSignals[s]);
+      }
+    }
+    return true;
+  };
 
   for (uint32_t e = 0; e < kNumCopyOpBins; ++e) {
     auto& ops = engineOps[e];
@@ -967,6 +1080,23 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
 
     std::vector<hsa_amd_memory_copy_op_t> finalOps;
 
+    // ROCr's num_entries is a uint16_t (indirect ops: at most 1024), so split larger ops instead of
+    // letting the count wrap.
+    auto pushMultiOp = [&finalOps](const hsa_amd_memory_copy_op_t& op, size_t total,
+                                   size_t maxEntries = std::numeric_limits<uint16_t>::max()) {
+      for (size_t first = 0; first < total; first += maxEntries) {
+        hsa_amd_memory_copy_op_t part = op;
+        part.num_entries = static_cast<uint16_t>(std::min(total - first, maxEntries));
+        part.dst_list += first;
+        part.dst_agent_list += first;
+        if (op.type != HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST) {  // src and size are scalars there
+          part.src_list += first;
+          part.size_list += first;
+        }
+        finalOps.push_back(part);
+      }
+    };
+
     // --- Emit SWAP batch ---
     if (!swapPending.srcs.empty()) {
       const bool has_asymmetric = swapPending.sizes != swapPending.dst_sizes;
@@ -999,8 +1129,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         swap.dst_list = stored.dsts.data();
         swap.dst_agent_list = stored.dst_agents.data();
         swap.size_list = stored.sizes.data();
-        swap.num_entries = static_cast<uint16_t>(stored.srcs.size());
-        finalOps.push_back(swap);
+        pushMultiOp(swap, stored.srcs.size());
       }
     }
 
@@ -1014,9 +1143,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         bcast.src_agent = linear_src_agent;
         bcast.dst_list = broadcast_entry.dsts.data();
         bcast.dst_agent_list = broadcast_entry.dst_agents.data();
-        bcast.num_entries = static_cast<uint16_t>(broadcast_entry.dsts.size());
         bcast.size = broadcast_entry.tmpl.size;
-        finalOps.push_back(bcast);
+        pushMultiOp(bcast, broadcast_entry.dsts.size());
       } else {
         for (size_t i = 0; i < broadcast_entry.dsts.size(); ++i) {
           linear_pending.srcs.push_back(const_cast<void*>(broadcast_entry.tmpl.src));
@@ -1039,8 +1167,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       multi.dst_list = stored.dsts.data();
       multi.dst_agent_list = stored.dst_agents.data();
       multi.size_list = stored.sizes.data();
-      multi.num_entries = static_cast<uint16_t>(stored.srcs.size());
-      finalOps.push_back(multi);
+      pushMultiOp(multi, stored.srcs.size());
     } else if (linear_pending.srcs.size() == 1) {
       hsa_amd_memory_copy_op_t linear = {};
       linear.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
@@ -1070,95 +1197,24 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       indirect.dst_list = stored.dsts.data();
       indirect.dst_agent_list = stored.dst_agents.data();
       indirect.size_list = stored.sizes.data();
-      indirect.num_entries = static_cast<uint16_t>(stored.srcs.size());
-      finalOps.push_back(indirect);
+      constexpr size_t kMaxIndirectEntries = 1024;
+      pushMultiOp(indirect, stored.srcs.size(), kMaxIndirectEntries);
     }
 
-    // Submit in chunks so a capped signal ring never waits on a signal of an unsubmitted op.
-    const size_t chunk = std::max<size_t>(gpu().Barriers().MaxUnsubmittedSignals(), 1);
-    for (size_t first = 0; first < finalOps.size(); first += chunk) {
-      const size_t last = std::min(finalOps.size(), first + chunk);
-      for (size_t i = first; i < last; ++i) {
-        finalOps[i].completion_signal = gpu().Barriers().ActiveSignal(1, gpu().timestamp());
-        groupSignals.push_back(gpu().Barriers().GetLastSignal());
-      }
+    if (!finalOps.empty() && !submitOps(finalOps, engine)) {
+      return false;
+    }
+  }
 
-      for (size_t i = first; i < last; ++i) {
-        const auto& op = finalOps[i];
-        if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST) {
-          for (uint32_t d = 0; d < op.num_entries; ++d) {
-            ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                    "HSA BatchCopy Broadcast [%u/%u] engineOp=%s, src=%p, dst=%p, "
-                    "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
-                    d + 1, op.num_entries, EngineOpName(engine), op.src, op.dst_list[d], op.size,
-                    (wait_events.size() != 0) ? wait_events[0].handle : 0,
-                    op.completion_signal.handle);
-          }
-        } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP) {
-          for (uint32_t d = 0; d < op.num_entries; ++d) {
-            ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                    "HSA BatchCopy Swap [%u/%u] engineOp=%s, addr_a=%p, addr_b=%p, "
-                    "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
-                    d + 1, op.num_entries, EngineOpName(engine), op.src_list[d], op.dst_list[d],
-                    op.size_list[d], (wait_events.size() != 0) ? wait_events[0].handle : 0,
-                    op.completion_signal.handle);
-          }
-        } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC ||
-                   op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST ||
-                   op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST) {
-          const char* indirect_kind =
-              (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC)   ? "Src"
-              : (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST) ? "Dst"
-                                                                        : "SrcDst";
-          for (uint32_t d = 0; d < op.num_entries; ++d) {
-            ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                    "HSA BatchCopy Indirect%s [%u/%u] engineOp=%s, dst=%p, src=%p, "
-                    "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
-                    indirect_kind, d + 1, op.num_entries, EngineOpName(engine), op.dst_list[d],
-                    op.src_list[d], op.size_list[d],
-                    (wait_events.size() != 0) ? wait_events[0].handle : 0,
-                    op.completion_signal.handle);
-          }
-        } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR && op.num_entries > 0) {
-          for (uint32_t d = 0; d < op.num_entries; ++d) {
-            ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                    "HSA BatchCopy Multi [%u/%u] engineOp=%s, src=%p, dst=%p, "
-                    "size=%zu, wait_event=0x%zx, completion_signal=0x%zx",
-                    d + 1, op.num_entries, EngineOpName(engine), op.src_list[d], op.dst_list[d],
-                    op.size_list[d], (wait_events.size() != 0) ? wait_events[0].handle : 0,
-                    op.completion_signal.handle);
-          }
-        } else {
-          ClPrint(amd::LOG_DEBUG, amd::LOG_COPY2,
-                  "HSA BatchCopy Linear [%zu/%zu] engineOp=%s, dst=%p, src=%p, size=%zu, "
-                  "src_agent=0x%zx, dst_agent=0x%zx, wait_event=0x%zx, completion_signal=0x%zx",
-                  i, finalOps.size(), EngineOpName(engine), op.dst, op.src, op.size,
-                  op.src_agent.handle, op.dst_agent.handle,
-                  (wait_events.size() != 0) ? wait_events[0].handle : 0,
-                  op.completion_signal.handle);
-        }
-      }
-
-      status =
-          Hsa::memory_async_batch_copy(finalOps.data() + first, static_cast<uint32_t>(last - first),
-                                       wait_events.size(), wait_events.data());
-
-      if (status != HSA_STATUS_SUCCESS) {
-        for (size_t s = first; s < last; ++s) {
-          gpu().Barriers().ResetCurrentSignal();
-        }
-        LogPrintfError("HSA batch copy failed with code %d for engine %d", status, engine);
-        // The next dispatch waits on the submitted chunks on the GPU; holds stay until then
-        groupSignals.resize(groupSignals.size() - (last - first));
-        for (auto* sig : groupSignals) {
-          gpu().Barriers().AddExternalSignal(sig);
-        }
-        return false;
-      }
-      // Later acquisitions must not rearm these before the final barrier waits on them.
-      for (size_t s = groupSignals.size() - (last - first); s < groupSignals.size(); ++s) {
-        gpu().Barriers().HoldSignal(groupSignals[s]);
-      }
+  // Waits may depend on lower-index entries, so these keep the input order across engines
+  for (size_t first = 0; first < waitSignalOps.size();) {
+    const HwQueueEngine engine = waitSignalOps[first].first;
+    std::vector<hsa_amd_memory_copy_op_t> run;
+    for (; first < waitSignalOps.size() && waitSignalOps[first].first == engine; ++first) {
+      run.push_back(waitSignalOps[first].second);
+    }
+    if (!submitOps(run, engine)) {
+      return false;
     }
   }
 
@@ -2114,10 +2170,9 @@ bool KernelBlitManager::writeImage(const void* srcHost, device::Memory& dstMemor
 // The rect kernels that give each work-item one 16-byte chunk of a row index the chunks of a
 // slice in one grid dimension. Returns the chunks per row, or 0 if a slice's chunks don't fit.
 static constexpr size_t kRectChunkGroupSize = 256;
+static constexpr size_t kMaxChunksPerSlice = UINT32_MAX - kRectChunkGroupSize;
 static size_t RectChunksPerRow(const amd::Coord3D& size) {
   constexpr size_t kChunkSize = 16;
-  constexpr size_t kMaxChunksPerSlice =
-      std::numeric_limits<uint32_t>::max() - kRectChunkGroupSize;
   // A row that doesn't start on a chunk boundary spans one more chunk
   const size_t chunks_per_row = (size[0] + 2 * kChunkSize - 2) / kChunkSize;
   return (chunks_per_row <= kMaxChunksPerSlice / size[1]) ? chunks_per_row : 0;
@@ -2339,7 +2394,7 @@ bool KernelBlitManager::readBuffer(device::Memory& srcMemory, void* dstHost,
     size_t totalSize = size[0];
     // Do a staging copy
     bool useShaderCopyPath =
-        setup_.disableHwlCopyBuffer_ || (totalSize <= dev().settings().sdmaCopyThreshold_) ||
+        dev().settings().useShaderHostCopy(totalSize) ||
         (copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT);
 
     if (!useShaderCopyPath) {
@@ -2473,7 +2528,7 @@ bool KernelBlitManager::writeBuffer(const void* srcHost, device::Memory& dstMemo
     size_t totalSize = size[0];
     // Do a staging copy
     bool useShaderCopyPath =
-        setup_.disableHwlCopyBuffer_ || (totalSize <= dev().settings().sdmaCopyThreshold_) ||
+        dev().settings().useShaderHostCopy(totalSize) ||
         (copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT);
 
     if (!useShaderCopyPath) {
@@ -2604,9 +2659,35 @@ bool KernelBlitManager::fillBuffer(device::Memory& memory, const void* pattern, 
   }
   const bool kernelFill =
       !setup_.disableFillBuffer_ && (forceBlit || !memory.isHostMemDirectAccess());
-  if (kernelFill && (patternSize <= 2 * sizeof(uint64_t)) && amd::isPowerOfTwo(patternSize) &&
-      (RectChunksPerRow(size) != 0)) {
-    return fillBufferRect(memory, pattern, patternSize, surface, origin, size);
+  if (kernelFill && patternSize <= 16 && amd::isPowerOfTwo(patternSize)) {
+    // Slices map to Y with one work-item per workgroup in that dimension.
+    const uint32_t groupLimitY = dev().info().maxWorkGroupCount_[1];
+    const size_t maxSlices = groupLimitY != 0 ? groupLimitY : UINT32_MAX;
+    if (RectChunksPerRow(size) != 0 && size[2] <= maxSlices) {
+      return fillBufferRect(memory, pattern, patternSize, surface, origin, size);
+    }
+    // The packet grid is 32-bit in each dimension. Split on pattern boundaries
+    // and keep the original row and slice strides across dispatches.
+    constexpr size_t maxWidth = (kMaxChunksPerSlice - 1) * 16;
+    for (size_t x = 0; x < size[0];) {
+      const size_t width = std::min(size[0] - x, maxWidth);
+      const size_t maxRows = kMaxChunksPerSlice / RectChunksPerRow({width, 1, 1});
+      for (size_t y = 0; y < size[1];) {
+        const size_t rows = std::min(size[1] - y, maxRows);
+        for (size_t z = 0; z < size[2];) {
+          const size_t slices = std::min(size[2] - z, maxSlices);
+          const size_t offset = origin[0] + x + (y + z * surface[2]) * surface[0];
+          if (!fillBufferRect(memory, pattern, patternSize, surface, {offset, origin[1], origin[2]},
+                              {width, rows, slices})) {
+            return false;
+          }
+          z += slices;
+        }
+        y += rows;
+      }
+      x += width;
+    }
+    return true;
   }
   if (size[2] == 1) {
     return fillBuffer2D(memory, pattern, patternSize, surface, origin, size, entire, forceBlit);
@@ -2683,6 +2764,10 @@ bool KernelBlitManager::fillBuffer1D(device::Memory& memory, const void* pattern
       isGraphPktCapturing
           ? (unsigned char*)gpu().command()->getGraphKernArg(kCBSize, kCBAlignment, dev().index())
           : (unsigned char*)gpu().allocKernArg(kCBSize, kCBAlignment);
+  if (kernArgBase == nullptr) {
+    LogError("Couldn't allocate fill kernel arguments!");
+    return false;
+  }
 
   assert((patternSize == 1 || patternSize == 2 || patternSize == 4 || patternSize == 8 ||
           patternSize == 16) &&
@@ -2839,19 +2924,19 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 3, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 3, sizeof(cl_mem), &mem, origin[0]);
     } else if (alignment == sizeof(uint32_t)) {
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 2, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 2, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
     } else if (alignment == sizeof(uint16_t)) {
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 1, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 1, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
     } else {
-      setArgument(kernels_[fillType], 0, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 0, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
@@ -2863,19 +2948,23 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
     auto constBuf = isGraphPktCapturing
                         ? gpu().command()->getGraphKernArg(kCBSize, kCBAlignment, dev().index())
                         : gpu().allocKernArg(kCBSize, kCBAlignment);
+    if (constBuf == nullptr) {
+      LogError("Couldn't allocate fill kernel arguments!");
+      return false;
+    }
     copyFillPattern(constBuf, pattern, patternSize);
 
     constexpr bool kDirectVa = true;
     setArgument(kernels_[fillType], 4, sizeof(cl_mem), constBuf, 0, nullptr, kDirectVa);
 
-    uint64_t mem_origin = static_cast<uint64_t>(origin[0]);
+    // Apply the byte offset to the pointer. A registered base need not be pattern-aligned.
+    const uint64_t mem_origin = 0;
     // The kernel bounds its work-items, one per pattern, by the row's pattern count
     uint64_t width = fillSizeX;
     uint64_t height = static_cast<uint64_t>(size[1]);
     uint64_t pitch = static_cast<uint64_t>(surface[0]);
 
     patternSize /= alignment;
-    mem_origin /= alignment;
     pitch /= alignment;
 
     setArgument(kernels_[fillType], 5, sizeof(uint32_t), &patternSize);
@@ -2980,6 +3069,16 @@ bool KernelBlitManager::shaderCopyBuffer(address dst, address src, const amd::Co
   }
   globalWorkSize = amd::alignUp(globalWorkSize, localWorkSize);
 
+  // One 16-byte load in flight per work-item leaves the copy latency bound where memory latency
+  // is large relative to the in-flight budget. Four loads before their stores cover that without
+  // more waves, so the copy keeps one workgroup per CU. Local copies only, since the host
+  // staging paths share this function.
+  constexpr uint32_t kPipelinedPasses = 4;
+  if (localCopy && (copy_mode == aligned_size) && aligned &&
+      (size[0] >= kPipelinedPasses * globalWorkSize)) {
+    copy_mode = CopyPipelined;
+  }
+
   // Program kernels arguments for the blit operation
   // Program source origin
   setArgument(kernels_[kBlitType], 0, sizeof(src), reinterpret_cast<void*>(src), srcOrigin[0],
@@ -3035,31 +3134,38 @@ bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const M
   // host-backed allocations are owned by the CPU agent, which would make every host copy P2P.
   const bool imported = srcMemory.owner()->ipcShared() || dstMemory.owner()->ipcShared() ||
                         srcMemory.owner()->vmmImported() || dstMemory.owner()->vmmImported();
-  bool isP2pOrIpc = imported
-      ? srcMemory.getOwningAgent().handle != dstMemory.getOwningAgent().handle
-      : &srcMemory.dev() != &dstMemory.dev();
-  const bool smallP2pOrIpc = isP2pOrIpc && size <= dev().settings().sdma_p2p_threshold_;
+  const bool sameDevice = &srcMemory.dev() == &dstMemory.dev();
+  const bool isP2pOrIpc =
+      imported ? srcMemory.getOwningAgent().handle != dstMemory.getOwningAgent().handle
+               : !sameDevice;
+  const bool hostDirect = srcMemory.isHostMemDirectAccess() || dstMemory.isHostMemDirectAccess();
+  const device::Settings& settings = dev().settings();
   if (useLimitedP2pBlitWg != nullptr) {
-    *useLimitedP2pBlitWg = smallP2pOrIpc;
+    *useLimitedP2pBlitWg = isP2pOrIpc && size <= settings.sdma_p2p_threshold_;
   }
 
-  // Use the shader path for small P2P/IPC transfers, otherwise keep large P2P/IPC on SDMA.
-  if (smallP2pOrIpc) {
-    isP2pOrIpc = false;
+  switch (copyMetadata.copyEnginePreference_) {
+    case amd::CopyMetadata::BLIT:
+      return true;
+    case amd::CopyMetadata::SDMA:
+      return false;
+    default:
+      break;
   }
-
-  bool isSdmaPreference =
-      copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::SDMA;
-  bool isBlitPreference =
-      copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT;
-  bool neitherMemoryIsHostDirectAccess =
-      !srcMemory.isHostMemDirectAccess() && !dstMemory.isHostMemDirectAccess();
-  bool smallSizeWithNonSdmaPreference =
-      size <= dev().settings().sdmaCopyThreshold_ && !isSdmaPreference;
-  bool nonP2PIpcOrDirectAccess =
-      !isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference;
-
-  return smallSizeWithNonSdmaPreference || nonP2PIpcOrDirectAccess || isBlitPreference;
+  if (hostDirect ? settings.useShaderHostCopy(size) : settings.useShaderCopy(size, isP2pOrIpc)) {
+    return true;
+  }
+  // A large P2P/IPC copy over imported memory with both views on one device: the shader avoids
+  // serializing concurrent streams on a single SDMA engine, unless an explicit
+  // GPU_FORCE_BLIT_COPY_SIZE=0 (the only way the P2P cutoff is 0) asked for SDMA. Uses
+  // GetSdmaD2DMask() (self-to-self query), not GetSdmaValidMask(), which drives engine allocation
+  // and must not be constrained by the D2D mask.
+  if (imported && sameDevice && !hostDirect && settings.sdma_p2p_threshold_ != 0) {
+    uint32_t d2dMask = dev().GetSdmaD2DMask();
+    if (d2dMask == 0) d2dMask = dev().GetSdmaValidMask(HwQueueEngine::SdmaD2D);
+    return countBitsSet32(d2dMask) <= 1;
+  }
+  return false;
 }
 
 // ================================================================================================
@@ -3440,18 +3546,10 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
   const bool kSkipCpuWait = true;
   gpu().releaseGpuMemoryFence(kSkipCpuWait);
 
-  // Capture prior wait events and signal before any work.
-  std::vector<hsa_signal_t> priorWaitEvents =
-      gpu().Barriers().WaitingSignal(HwQueueEngine::Unknown);
-  ProfilingSignal* priorSignal = gpu().Barriers().GetLastSignal();
-  // Held until the command's final barrier so the batch's own signals can't rearm it.
-  if (priorSignal != nullptr) {
-    gpu().Barriers().HoldSignal(priorSignal);
-  }
-
   // Partition into intra-device (kernel blit) and inter-device (DMA batch) groups.
   std::vector<amd::BatchCopyOp> d2dCopyOps;
   std::vector<amd::BatchCopyOp> p2pCopyOps;
+  bool hasWait = false;
 
   for (const auto& op : copyOps) {
     device::Memory* srcDevMem = op.srcMemory->getDeviceMemory(
@@ -3467,9 +3565,9 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
     const Memory& srcMem = gpuMem(*srcDevMem);
     const Memory& dstMem = gpuMem(*dstDevMem);
     bool isLinearCopyOp = op.metadata.copyOpType_ == amd::CopyMetadata::kCopyOpLinear;
-    // ShaderCopyBufferBatch only describes linear copies; route swap/other ops through DMA.
-    bool useShaderCopyPath =
-        isLinearCopyOp && useShaderCopyBufferPath(srcMem, dstMem, op.size, op.metadata);
+    // ShaderCopyBufferBatch only describes linear copies without wait/signal.
+    bool useShaderCopyPath = isLinearCopyOp && !op.hasWaitSignal() &&
+                             useShaderCopyBufferPath(srcMem, dstMem, op.size, op.metadata);
 
     // Size each vector once on first use, so the one a batch doesn't use is never allocated.
     auto& dst_ops = useShaderCopyPath ? d2dCopyOps : p2pCopyOps;
@@ -3477,6 +3575,61 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
       dst_ops.reserve(copyOps.size());
     }
     dst_ops.push_back(op);
+    if (!useShaderCopyPath) {
+      hasWait |= op.wait.function != 0;
+    }
+  }
+
+  // Dispatches the shader copies, one dispatch per power-of-two size class, largest first: merged
+  // ops have many distinct sizes. The classes are indexed directly (a map lookup per op costs more
+  // than the rest of the grouping); `| 1` keeps a zero size in class 0.
+  const auto dispatchShaderCopies = [&]() {
+    constexpr size_t kSizeClasses = 64;
+    const auto sizeClass = [](size_t size) { return amd::mostBitSet64(size | 1); };
+    // Count per class first so each group is allocated once instead of regrown.
+    size_t class_counts[kSizeClasses] = {};
+    for (const auto& op : d2dCopyOps) {
+      ++class_counts[sizeClass(op.size)];
+    }
+    std::vector<amd::BatchCopyOp> class_ops[kSizeClasses];
+    for (size_t c = 0; c < kSizeClasses; ++c) {
+      if (class_counts[c] != 0) {
+        class_ops[c].reserve(class_counts[c]);
+      }
+    }
+    for (const auto& op : d2dCopyOps) {
+      class_ops[sizeClass(op.size)].push_back(op);
+    }
+    for (size_t c = kSizeClasses; c-- > 0;) {
+      if (!class_ops[c].empty() && !ShaderCopyBufferBatch(class_ops[c])) {
+        LogError(
+            "KernelBlitManager::ShaderCopyBufferBatch: Intra-device batch "
+            "copy failed!");
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // A wait may depend on a lower-index shader copy, so the shader copies of a batch with waits
+  // go first, as ordinary dispatches, and the SDMA ops follow them.
+  const bool shaderFirst = hasWait && !d2dCopyOps.empty();
+  if (shaderFirst) {
+    if (!dispatchShaderCopies()) {
+      return false;
+    }
+    d2dCopyOps.clear();
+    // Publish the shader writes and give the SDMA ops a signal to wait on.
+    gpu().releaseGpuMemoryFence(kSkipCpuWait);
+  }
+
+  // Capture prior wait events and signal before the SDMA submission.
+  std::vector<hsa_signal_t> priorWaitEvents =
+      gpu().Barriers().WaitingSignal(HwQueueEngine::Unknown);
+  ProfilingSignal* priorSignal = gpu().Barriers().GetLastSignal();
+  // Held until the command's final barrier so the batch's own signals can't rearm it.
+  if (priorSignal != nullptr) {
+    gpu().Barriers().HoldSignal(priorSignal);
   }
 
   // Dispatch inter-device/pagelocked read/write batch first so SDMA engines start early.
@@ -3486,16 +3639,18 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
   if (!p2pCopyOps.empty()) {
     // Always pass prior wait events to maintain stream ordering for the batch.
     if (!submitCopyBatch(p2pCopyOps, &priorWaitEvents, &batchSignals)) {
-      // Shader copy is linear only; fail the batch if it has swap/indirect ops.
+      // Shader copy is linear only and can't wait/signal; fail the batch otherwise.
       bool hasNonLinear = false;
       for (const auto& op : p2pCopyOps) {
-        if (op.metadata.copyOpType_ != amd::CopyMetadata::kCopyOpLinear) {
+        if (op.metadata.copyOpType_ != amd::CopyMetadata::kCopyOpLinear || op.hasWaitSignal()) {
           hasNonLinear = true;
           break;
         }
       }
       if (hasNonLinear) {
-        LogError("KernelBlitManager::copyBufferBatch: SDMA batch with swap/indirect ops failed");
+        LogError(
+            "KernelBlitManager::copyBufferBatch: SDMA batch with swap/indirect or "
+            "wait/signal ops failed");
         return false;
       }
       LogWarning(
@@ -3518,31 +3673,7 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
       gpu().Barriers().AddExternalSignal(priorSignal);
     }
 
-    std::map<size_t, std::vector<amd::BatchCopyOp>, std::greater<size_t>>
-        d2d_copy_ops_by_size;
-    {
-      // Count per size first so each group is allocated once instead of regrown.
-      std::map<size_t, size_t, std::greater<size_t>> size_counts;
-      for (const auto &op : d2dCopyOps) {
-        ++size_counts[op.size];
-      }
-      for (const auto &[size, n] : size_counts) {
-        d2d_copy_ops_by_size[size].reserve(n);
-      }
-    }
-    for (const auto &op : d2dCopyOps) {
-      d2d_copy_ops_by_size[op.size].push_back(op);
-    }
-
-    for (const auto &copy_ops_by_size_entry : d2d_copy_ops_by_size) {
-      const auto &copy_ops_by_size = copy_ops_by_size_entry.second;
-      if (!ShaderCopyBufferBatch(copy_ops_by_size)) {
-        LogError("KernelBlitManager::ShaderCopyBufferBatch: Intra-device batch "
-                 "copy failed!");
-        intraOk = false;
-        break;
-      }
-    }
+    intraOk = dispatchShaderCopies();
 
     // Track non-Compute intra signals as external so the final barrier
     // synchronizes the compute stream with them.
@@ -3584,11 +3715,8 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
   const bool requireSDMA =
       copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::SDMA;
   bool useLimitedP2pBlitWg = false;
-  const bool useShaderCopyBuffer =
-      useShaderCopyBufferPath(srcRocMemory, dstRocMemory, sizeIn[0], copyMetadata,
-                              &useLimitedP2pBlitWg);
-  const bool useShaderCopyPath =
-      !requireSDMA && (setup_.disableHwlCopyBuffer_ || useShaderCopyBuffer);
+  const bool useShaderCopyPath = useShaderCopyBufferPath(srcRocMemory, dstRocMemory, sizeIn[0],
+                                                         copyMetadata, &useLimitedP2pBlitWg);
   if (useLimitedP2pBlitWg) {
     constexpr uint32_t kLimitWgForKernelP2p = 16;
     blitWg = kLimitWgForKernelP2p;
@@ -3929,6 +4057,10 @@ bool KernelBlitManager::batchMemOps(const void* paramArray, size_t paramSize,
   auto constBuf = isGraphPktCapturing
       ? gpu().command()->getGraphKernArg(count * paramSize, kCBAlignment, dev().index())
       : gpu().allocKernArg(count * paramSize, kCBAlignment);
+  if (constBuf == nullptr) {
+    LogError("Couldn't allocate batch memory operation arguments!");
+    return false;
+  }
   if (isGraphPktCapturing) {
     // Every launch of the graph reads these, so keep them out of the CPU cache of a host that
     // maps device memory write-back. An immediate submit keeps plain stores: the locked
