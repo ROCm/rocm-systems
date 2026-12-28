@@ -373,9 +373,12 @@ uint32_t amd::smi::evt::Event::getValue(rsmi_counter_value_t* val) {
 }
 
 namespace {
+// High bits set, so a small value or a heap address is never a valid handle.
+constexpr rsmi_event_handle_t kFirstEventHandle = 0xFF40000000000000;
+
 struct EventRegistry {
   std::mutex mutex;
-  rsmi_event_handle_t next_handle = 1;
+  rsmi_event_handle_t next_handle = kFirstEventHandle;
   std::map<rsmi_event_handle_t, std::shared_ptr<Event>> events;
 };
 
