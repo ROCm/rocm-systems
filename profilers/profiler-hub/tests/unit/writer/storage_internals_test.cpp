@@ -3,7 +3,9 @@
 
 #include "temp_path.hpp"
 #include "v1/mock_database.hpp"
+#include "v1/sqlite_file.hpp"
 
+#include "writer/database/sqlite_database.hpp"
 #include "writer/storage/schema.hpp"
 #include "writer/storage/trace_id.hpp"
 
@@ -12,6 +14,7 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -20,16 +23,107 @@
 #include <string>
 #include <string_view>
 
-// Version-independent writer storage helpers (schema substitution and trace IDs).
+// Version-independent writer storage helpers (schema substitution, trace IDs, and
+// SQLite database internals).
 
 namespace
 {
 
 using profiler_hub::writer::create_schema;
 using profiler_hub::writer::generate_trace_id;
+using profiler_hub::writer::sqlite_database_t;
 using profiler_hub::writer::substitute_placeholders;
 using profiler_hub::writer::trace_id_t;
+using profiler_hub::writer::value_t;
 using profiler_hub::writer::test::mock_database_t;
+using profiler_hub::writer::test::sqlite_file_t;
+
+class sqlite_database_test : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        m_path = profiler_hub::writer::test::temp_trace_path();
+        std::filesystem::remove(m_path);
+    }
+
+    void TearDown() override { std::filesystem::remove(m_path); }
+
+    std::string       m_path;
+    sqlite_database_t m_database;
+};
+
+TEST_F(sqlite_database_test, invalid_sql_throws)
+{
+    EXPECT_THROW(m_database.exec("NOT SQL"), std::runtime_error);
+    EXPECT_THROW(static_cast<void>(m_database.prepare("INSERT INTO missing VALUES (?)")),
+                 std::runtime_error);
+}
+
+TEST_F(sqlite_database_test, values_of_every_type_are_stored)
+{
+    m_database.exec("CREATE TABLE t (a, b, c, d, e, f)");
+    const auto insert = m_database.prepare("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?)");
+    m_database.run(insert,
+                   std::array<value_t, 6>{ value_t{},
+                                           std::int64_t{ -5 },
+                                           1.5,
+                                           std::string_view{ "text" },
+                                           std::string_view{ "" },
+                                           std::string_view{} });
+    m_database.backup_to(m_path);
+
+    const auto row = sqlite_file_t{ m_path }.row(
+        "SELECT typeof(a) a, b, typeof(b) tb, c, typeof(c) tc, d, typeof(e) te, "
+        "length(e) le, typeof(f) f FROM t");
+    EXPECT_EQ(row.at("a"), "null");
+    EXPECT_EQ(row.at("b"), "-5");
+    EXPECT_EQ(row.at("tb"), "integer");
+    EXPECT_EQ(row.at("c"), "1.5");
+    EXPECT_EQ(row.at("tc"), "real");
+    EXPECT_EQ(row.at("d"), "text");
+    EXPECT_EQ(row.at("te"), "text");
+    EXPECT_EQ(row.at("le"), "0");
+    EXPECT_EQ(row.at("f"), "null");  // a view without data was never set
+}
+
+TEST_F(sqlite_database_test, wrong_number_of_values_throws)
+{
+    m_database.exec("CREATE TABLE t (a, b)");
+    const auto insert = m_database.prepare("INSERT INTO t VALUES (?, ?)");
+    EXPECT_THROW(m_database.run(insert, std::array<value_t, 1>{}), std::runtime_error);
+    EXPECT_THROW(m_database.run(insert, std::array<value_t, 3>{}), std::runtime_error);
+}
+
+TEST_F(sqlite_database_test, statement_works_again_after_a_refused_row)
+{
+    m_database.exec("CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT NOT NULL)");
+    const auto insert = m_database.prepare("INSERT INTO t VALUES (?, ?)");
+    const auto add    = [&](std::int64_t id, value_t text) {
+        m_database.run(insert, std::array<value_t, 2>{ id, text });
+    };
+    add(1, std::string_view{ "one" });
+    EXPECT_THROW(add(1, std::string_view{ "again" }), std::runtime_error);
+    EXPECT_THROW(add(2, value_t{}), std::runtime_error);
+    add(2, std::string_view{ "two" });
+
+    m_database.backup_to(m_path);
+    EXPECT_EQ(sqlite_file_t{ m_path }.value(
+                  "SELECT group_concat(b) FROM (SELECT b FROM t ORDER BY a)"),
+              "one,two");
+}
+
+TEST_F(sqlite_database_test, failed_backup_removes_its_file_and_can_be_repeated)
+{
+    // SQLite refuses to back up a database in the middle of a write.
+    m_database.exec("CREATE TABLE t (a); BEGIN; INSERT INTO t VALUES (1)");
+    EXPECT_THROW(m_database.backup_to(m_path), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(m_path));
+
+    m_database.exec("COMMIT");
+    m_database.backup_to(m_path);
+    EXPECT_EQ(sqlite_file_t{ m_path }.value("SELECT a FROM t"), "1");
+}
 
 TEST(schema_test, placeholders_are_replaced)
 {
@@ -75,7 +169,8 @@ TEST(trace_id_test, ids_are_unique)
     EXPECT_EQ(guids.size(), 1000U);
 }
 
-TEST(writer_v1_sqlite_test, process_command_distinguishes_missing_and_empty_text)
+TEST(writer_v1_sqlite_integration_test,
+     process_command_distinguishes_missing_and_empty_text)
 {
     const auto             path = profiler_hub::writer::test::temp_trace_path();
     profiler_hub::writer_t writer{ path };
@@ -107,7 +202,7 @@ TEST(writer_v1_sqlite_test, process_command_distinguishes_missing_and_empty_text
     std::filesystem::remove(path);
 }
 
-TEST(writer_v1_sqlite_test, flush_preserves_an_intervening_file_and_can_retry)
+TEST(writer_v1_sqlite_integration_test, flush_preserves_an_intervening_file_and_can_retry)
 {
     const auto             path = profiler_hub::writer::test::temp_trace_path();
     profiler_hub::writer_t writer{ path };
