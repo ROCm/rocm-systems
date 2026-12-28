@@ -3944,6 +3944,94 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_DestroyReleasesParkedPuts_SingleNode) {
   ASSERT_MPI_EQ(0, bad);
 }
 
+// Group destroy releases every member's parked puts, up to the member with the most. Rank 0 holds a
+// group of two members, to ranks 1 and 2, and posts one put on member 0 (bytes [0, 64) of its source
+// to rank 1) and two on member 1 ([0, 64) and [64, 128) to rank 2), all on signal 0, and sends none.
+// Ranks 1 and 2 check that nothing arrived before the destroy, then wait for 1 and 2 signals and
+// check the payloads: a destroy that raised the shared trigger to member 0's count, or the lowest,
+// would leave member 1's second put parked. error[]: 0 a post that failed, 4 a signal missing.
+__global__ void anvilArmedPostUnevenKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclGinAnvilArmedGroup_t group,
+                                           int* error, struct ncclDevComm devComm) {
+  if (threadIdx.x != 0) return;
+  ncclGin gin{devComm, /*ginContext=*/0};
+  ncclGinAnvilArmedChannel_t ch0 = rcclGinArmedGroupChannel(group, 0), ch1 = rcclGinArmedGroupChannel(group, 1);
+  if (rcclGinArmedPost(gin, ch0, dstWin, 0, srcWin, 0, kAnvilArmedParkBytes, ncclGin_SignalInc{0}) != 1 ||
+      rcclGinArmedPost(gin, ch1, dstWin, 0, srcWin, 0, kAnvilArmedParkBytes, ncclGin_SignalInc{0}) != 1 ||
+      rcclGinArmedPost(gin, ch1, dstWin, kAnvilArmedParkBytes, srcWin, kAnvilArmedParkBytes, kAnvilArmedParkBytes,
+                       ncclGin_SignalInc{0}) != 2) {
+    atomicAdd(&error[0], 1);
+  }
+}
+
+TEST_F(GinMPIDeviceTests, AnvilArmed_GroupDestroyReleasesEveryMember_SingleNode) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/3, /*max_processes=*/8))
+    GTEST_SKIP() << "Requires 3 to 8 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  const int rank = MPIEnvironment::world_rank;
+  constexpr size_t kBytes = 2 * kAnvilArmedParkBytes;
+  std::vector<uint8_t> pattern(kBytes);
+  for (size_t i = 0; i < kBytes; ++i) pattern[i] = static_cast<uint8_t>(0x40 + i);
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, kBytes, pattern.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+  int* dErrors = nullptr;
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dErrors, kAnvilArmedGroupRulesErrorKinds * sizeof(int)));
+  ASSERT_MPI_EQ(hipSuccess, hipMemset(dErrors, 0, kAnvilArmedGroupRulesErrorKinds * sizeof(int)));
+
+  ncclGinAnvilArmedGroup_t group = nullptr;
+  const int peers[2] = {1, 2};
+  ASSERT_MPI_EQ_ON_RANK(rank, 0, ncclSuccess,
+                        rank == 0 ? ncclGinAnvilArmedGroupCreate(comm, 2, peers, 0, &group) : ncclSuccess);
+  if (rank == 0) anvilArmedPostUnevenKernel<<<1, 1, 0, stream>>>(buf.srcWin, buf.dstWin, group, dErrors, buf.devComm);
+  ASSERT_MPI_HIP_OK_ON_RANK(rank, 0, rank == 0 ? syncStreamWithinTimeout(stream, /*seconds=*/60) : hipSuccess);
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  // The posts are parked: give a wrongly released put time to land, then check nothing did.
+  const size_t expectBytes = rank == 1 ? kAnvilArmedParkBytes : rank == 2 ? kBytes : 0;
+  std::vector<uint8_t> got(kBytes, 0xff);
+  if (expectBytes != 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(hipSuccess, hipMemcpy(got.data(), buf.dDst, kBytes, hipMemcpyDeviceToHost));
+    EXPECT_EQ(got, std::vector<uint8_t>(kBytes, 0)) << "a posted put went out before it was sent";
+  }
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  ncclResult_t destroyed = ncclSuccess;
+  if (rank == 0)
+    destroyed = ncclGinAnvilArmedGroupDestroy(comm, group);
+  else if (expectBytes != 0)
+    anvilWaitSignalKernel<<<1, 1, 0, stream>>>(0, expectBytes / kAnvilArmedParkBytes, dErrors, buf.devComm);
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/60));
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  int errors[kAnvilArmedGroupRulesErrorKinds] = {};
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(errors, dErrors, sizeof(errors), hipMemcpyDeviceToHost));
+  (void)hipFree(dErrors);
+  EXPECT_EQ(destroyed, ncclSuccess) << "a member's parked put did not drain";
+  EXPECT_EQ(errors[0], 0) << "rcclGinArmedPost failed";
+  EXPECT_EQ(errors[4], 0) << "rank " << rank << " did not get every parked put's signal";
+  bool payloadOk = true;
+  if (expectBytes != 0) {
+    EXPECT_EQ(hipSuccess, hipMemcpy(got.data(), buf.dDst, kBytes, hipMemcpyDeviceToHost));
+    payloadOk = std::equal(got.begin(), got.begin() + expectBytes, pattern.begin());
+    EXPECT_TRUE(payloadOk) << "the released puts' payloads are wrong on rank " << rank;
+  }
+  int bad = errors[0] + errors[4] + (payloadOk ? 0 : 1) + (destroyed == ncclSuccess ? 0 : 1);
+  ASSERT_MPI_EQ(0, bad);
+}
+
 // Channel creation refuses what it cannot serve: an out-of-range peer, and a channel past
 // RCCL_GIN_ARMED_MAX_QUEUES (default 12) SDMA queues on the GPU. That budget includes the backend's
 // queues, at least one per rank on the node (this one included), so fewer than 12 - nRanks channels

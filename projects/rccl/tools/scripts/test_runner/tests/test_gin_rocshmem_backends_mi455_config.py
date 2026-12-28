@@ -14,7 +14,8 @@ from lib.test_executor import glob_filter_matches
 _CONFIG = Path(__file__).resolve().parents[1] / "configs" / "gin_rocshmem_backends_mi455.json"
 _SOURCE = Path(__file__).resolve().parents[4] / "test" / "transport" / "GinDeviceMPITests.cpp"
 _ARMED_NP4 = ("GinMPIDeviceTests.AnvilArmed_AllPeersExchange_SingleNode:"
-              "GinMPIDeviceTests.AnvilArmed_GroupWaitsForEveryMember_SingleNode")
+              "GinMPIDeviceTests.AnvilArmed_GroupWaitsForEveryMember_SingleNode:"
+              "GinMPIDeviceTests.AnvilArmed_GroupDestroyReleasesEveryMember_SingleNode")
 _FILTER = "GinMPIDeviceTests.MixedBackends_TwoNodeUnsetType"
 _OPT_INS = ("RCCL_GIN_ANVIL_FABRIC_POD", "RCCL_GIN_ANVIL_FABRIC_MEM")
 
@@ -67,7 +68,7 @@ class Mi455PodSuitesTest(unittest.TestCase):
 
     def test_armed_one_host_suite(self):
         # The 2-rank armed cases at np 2; AllPeersExchange also at np 4, so SendMany and a group drive 3
-        # channels, and GroupWaitsForEveryMember, which needs 3 ranks.
+        # channels, and the two group tests that need 3 ranks.
         suite = self.armed_1node
         self.assertTrue(suite["suite_details"]["enabled"])
         shapes = {t["test_filter"]: (t["num_ranks"], t["num_nodes"], t["num_gpus"]) for t in suite["tests"]}
