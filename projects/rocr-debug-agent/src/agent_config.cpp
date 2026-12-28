@@ -41,7 +41,7 @@ print_usage ()
   -c, --load-all-code-objects Load all code objects as soon as they are loaded
                               by the runtime.
   -z, --lazy                  Delay inspecting the content of all loaded code
-                              obects until after an exception is reported.
+                              objects until after an exception is reported.
                               Note that the application must not free the code
                               objects' memory while they are loaded on the device.
                               This option is incompatible with -c.
@@ -49,7 +49,12 @@ print_usage ()
                               when an exception is reported, the PC points to
                               the instruction immediately after the one that
                               caused the exception.
-  -o, --output=FILE           Save the output in FILE. By default, the output
+  -e, --precise-alu-exceptions
+                              Enable precise ALU exceptions mode which ensures
+                              that when an exception is reported, the PC points
+                              to the instruction immediately after the one that
+                              caused the exception.
+  -o, --output=FILE          Save the output in FILE. By default, the output
                               is redirected to stderr.
                               Format tokens: %p (process ID), %h (hostname),
                               %t (timestamp), %e (executable name), %u (user ID),
@@ -59,7 +64,7 @@ print_usage ()
                               file.
   -l, --log-level={none|error|warning|info|verbose}
                               Change the Debug Agent and Debugger API log
-                              level. The default log level is 'none'.
+                              level. The default log level is 'warning'.
   -h, --help                  Display a usage message and exit.
 )";
 }
