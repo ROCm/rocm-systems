@@ -47,4 +47,39 @@ writer_state_t::flush()
     m_status = status::flushed;
 }
 
+// Explicit instantiations so amdclang++ 22 on RHEL 10 (GCC 14 libstdc++) does not leave
+// id_allocator_t::next<Row>() undefined in libprofiler-hub.so.
+template row_id_t
+id_allocator_t::next<string_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<process_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<thread_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<agent_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<pmc_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<stream_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<queue_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<track_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<event_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<arg_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<pmc_event_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<region_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<sample_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<kernel_dispatch_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<memory_copy_row_t>() noexcept;
+template row_id_t
+id_allocator_t::next<memory_alloc_row_t>() noexcept;
+
 }  // namespace profiler_hub::writer
