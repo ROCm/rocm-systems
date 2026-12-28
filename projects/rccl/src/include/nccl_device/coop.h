@@ -408,12 +408,9 @@ NCCL_DEVICE_INLINE T ncclCoopBcast(ncclCoopTile<nThreads>, T value, int root, bo
 template <typename T>
 NCCL_DEVICE_INLINE T ncclCoopBcast(ncclCoopLanes coop, T value, int root, bool entrySync = true) {
 #if defined(__HIP_PLATFORM_AMD__)
-  // Keep all 64 bits on wave64. Lane of rank `root`: drop the mask's lowest `root` lanes, then take
-  // the lowest one left.
+  // Keep all 64 bits on wave64. Lane of rank `root` is the mask's (root + 1)-th set bit.
   ncclCoopMask_t m = coop.lmask;
-  ncclCoopMask_t rest = m;
-  for (int i = 0; i < root; i++) rest &= rest - 1;
-  int r = ncclCoopFfs(rest) - 1;
+  int r = __fns64(m, 0, 1 + root);
 #else
   uint32_t m = coop.lmask;
   uint32_t r = root == 0 ? __ffs(m) - 1 : __fns(m, 0, 1 + root);
