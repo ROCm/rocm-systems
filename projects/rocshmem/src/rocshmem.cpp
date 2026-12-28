@@ -434,6 +434,13 @@ static void setFilesLimit() {
       LOG_ERROR("rocshmem_init_attr: mpi_comm is null");
       return ROCSHMEM_ERROR;
     }
+    // Load MPI symbols before comparing comm == MPI_COMM_NULL: with
+    // USE_EXTERNAL_MPI=OFF, MPI_COMM_NULL reads ompi_symbols_.ompi_mpi_comm_null
+    // which is zero-initialised until mpilib_dl_init() runs.
+    if (MPIInstance::mpilib_dl_init() != ROCSHMEM_SUCCESS) {
+      LOG_ERROR("rocshmem_init_attr: could not load MPI library");
+      return ROCSHMEM_ERROR;
+    }
     comm = *(static_cast<MPI_Comm*>(attr->mpi_comm));
     if (comm == MPI_COMM_NULL) {
       LOG_ERROR("rocshmem_init_attr: mpi_comm is MPI_COMM_NULL");

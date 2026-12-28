@@ -94,3 +94,29 @@ TEST(InitAttrValidate, set_attr_valid_args_succeeds) {
   rocshmem_init_attr_t attr{};
   EXPECT_EQ(rocshmem_set_attr_uniqueid_args(0, 1, &uid, &attr), ROCSHMEM_SUCCESS);
 }
+
+// Direct-initializer tests: call rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID)
+// with a manually populated attr (bypassing the setter) to verify that
+// rocshmem_init_attr's own validation catches invalid rank/nranks in Release
+// builds where the original asserts were compiled out (ROCM-37623 bug 3).
+
+TEST(InitAttrValidate, init_attr_uniqueid_zero_nranks_returns_error) {
+  rocshmem_init_attr_t attr{};
+  attr.nranks = 0;
+  attr.rank   = 0;
+  EXPECT_NE(rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, &attr), ROCSHMEM_SUCCESS);
+}
+
+TEST(InitAttrValidate, init_attr_uniqueid_negative_rank_returns_error) {
+  rocshmem_init_attr_t attr{};
+  attr.nranks = 2;
+  attr.rank   = -1;
+  EXPECT_NE(rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, &attr), ROCSHMEM_SUCCESS);
+}
+
+TEST(InitAttrValidate, init_attr_uniqueid_rank_ge_nranks_returns_error) {
+  rocshmem_init_attr_t attr{};
+  attr.nranks = 2;
+  attr.rank   = 2;
+  EXPECT_NE(rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, &attr), ROCSHMEM_SUCCESS);
+}
