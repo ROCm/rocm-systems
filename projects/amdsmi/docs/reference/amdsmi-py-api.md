@@ -8714,7 +8714,7 @@ Exceptions that can be thrown by `amdsmi_get_cpu_xgmi_width` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported (requires HSMP protocol 7 or later and Family 1Ah Model 50h-5Fh)
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
-- `AMDSMI_STATUS_INVAL` - Invalid parameters
+- `AMDSMI_STATUS_INVAL` - Invalid parameters (also observed on a single-socket system, where the HSMP driver rejects the request)
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
 
 Example:

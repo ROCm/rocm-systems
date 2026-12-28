@@ -10033,6 +10033,9 @@ amdsmi_status_t amdsmi_set_cpu_xgmi_width(amdsmi_processor_handle processor_hand
  * Other parts (e.g. Turin) echo the request and would report 0 as success.
  * Returns ::AMDSMI_STATUS_NOT_SUPPORTED otherwise.
  *
+ * @note Observed to return ::AMDSMI_STATUS_INVAL on a single-socket system,
+ * where the HSMP driver rejects the request.
+ *
  * @param[in] processor_handle Cpu socket which to query
  *
  * @param[out] min - Output buffer to receive minimum XGMI link width level

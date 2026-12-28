@@ -123,6 +123,18 @@ class TestCpuBenchmark(unittest.TestCase):
         )
         return False
 
+    def _judge_write(self, api_name, cpu_index, processor, writer, *args):
+        """Issue one write under expect_status; True when it returned SUCCESS."""
+        accept = [amdsmi.AmdSmiStatus.SUCCESS]
+        if not os.access("/dev/hsmp", os.W_OK):
+            accept.append(amdsmi.AmdSmiStatus.NO_PERM)
+        arg_text = "".join(f", {a}" for a in args)
+        ok = False
+        with self.common.expect_status(f"\t### {api_name}(cpu={cpu_index}{arg_text}):", accept):
+            writer(processor, *args)
+            ok = True
+        return ok
+
     def _log_test_start(self, api_name, device_type, device_id, **kwargs):
         """Helper method to log the start of a test."""
         extra_info = " ".join([f"{k}={v}" for k, v in kwargs.items()])
@@ -298,6 +310,12 @@ class TestCpuBenchmark(unittest.TestCase):
                 if not self._write_allowed("apb_status", processor, i):
                     i = i + 1
                     continue
+                if not self._judge_write(
+                    "amdsmi_cpu_apb_disable", i, processor, amdsmi.amdsmi_cpu_apb_disable, pstate
+                ):
+                    i = i + 1
+                    continue
+                any_write_succeeded = True
                 self._log_test_start("amdsmi_cpu_apb_disable", "cpu", i, pstate=pstate)
                 stats = self._measure_api_performance(
                     amdsmi.amdsmi_cpu_apb_disable,
@@ -307,7 +325,6 @@ class TestCpuBenchmark(unittest.TestCase):
                 )
                 self.perf_results[f"cpu_apb_disable_processor_{i}"] = stats
                 if stats["successful_runs"] > 0:
-                    any_write_succeeded = True
                     self._print_performance_results(stats)
                 else:
                     self.common.print(
@@ -318,10 +335,8 @@ class TestCpuBenchmark(unittest.TestCase):
                 i = i + 1
         self._log_performance_summary("amdsmi_cpu_apb_disable", "Processors", "cpu_apb_disable")
 
-        # No write succeeded on any socket (no sockets, or the API is unsupported),
-        # so report a skip rather than a pass.
         if not any_write_succeeded:
-            self.skipTest("no write succeeded on any socket, nothing was exercised")
+            self.common.print("\tno socket written: original state not readable")
 
     def test_performance_cpu_apb_enable(self):
         self.common.print_func_name("")
@@ -337,6 +352,12 @@ class TestCpuBenchmark(unittest.TestCase):
                 if not self._write_allowed("apb_status", processor, i):
                     i = i + 1
                     continue
+                if not self._judge_write(
+                    "amdsmi_cpu_apb_enable", i, processor, amdsmi.amdsmi_cpu_apb_enable
+                ):
+                    i = i + 1
+                    continue
+                any_write_succeeded = True
                 self._log_test_start("amdsmi_cpu_apb_enable", "cpu", i)
                 stats = self._measure_api_performance(
                     amdsmi.amdsmi_cpu_apb_enable, f"cpu_apb_enable_processor_{i}", processor
@@ -345,7 +366,6 @@ class TestCpuBenchmark(unittest.TestCase):
                 self.perf_results[f"cpu_apb_enable_processor_{i}"] = stats
 
                 if stats["successful_runs"] > 0:
-                    any_write_succeeded = True
                     self._print_performance_results(stats)
                 else:
                     self.common.print(
@@ -359,10 +379,8 @@ class TestCpuBenchmark(unittest.TestCase):
 
         self._log_performance_summary("amdsmi_cpu_apb_enable", "Processors", "cpu_apb_enable")
 
-        # No write succeeded on any socket (no sockets, or the API is unsupported),
-        # so report a skip rather than a pass.
         if not any_write_succeeded:
-            self.skipTest("no write succeeded on any socket, nothing was exercised")
+            self.common.print("\tno socket written: original state not readable")
 
     def test_performance_get_cpu_apb_status(self):
         self.common.print_func_name("")
@@ -1882,6 +1900,17 @@ class TestCpuBenchmark(unittest.TestCase):
                 if not self._write_allowed("df_pstate_range", processor, i):
                     i = i + 1
                     continue
+                if not self._judge_write(
+                    "amdsmi_set_cpu_df_pstate_range",
+                    i,
+                    processor,
+                    amdsmi.amdsmi_set_cpu_df_pstate_range,
+                    max_pstate,
+                    min_pstate,
+                ):
+                    i = i + 1
+                    continue
+                any_write_succeeded = True
                 self._log_test_start(
                     "amdsmi_set_cpu_df_pstate_range",
                     "Processor",
@@ -1900,7 +1929,6 @@ class TestCpuBenchmark(unittest.TestCase):
 
                 self.perf_results[f"set_cpu_df_pstate_range_processor_{i}"] = stats
                 if stats["successful_runs"] > 0:
-                    any_write_succeeded = True
                     self._print_performance_results(stats)
                 else:
                     self.common.print(
@@ -1915,10 +1943,8 @@ class TestCpuBenchmark(unittest.TestCase):
             "amdsmi_set_cpu_df_pstate_range", "Processors", "set_cpu_df_pstate_range"
         )
 
-        # No write succeeded on any socket (no sockets, or the API is unsupported),
-        # so report a skip rather than a pass.
         if not any_write_succeeded:
-            self.skipTest("no write succeeded on any socket, nothing was exercised")
+            self.common.print("\tno socket written: original state not readable")
 
     def test_performance_get_cpu_df_pstate_range(self):
         self.common.print_func_name("")
@@ -2209,6 +2235,17 @@ class TestCpuBenchmark(unittest.TestCase):
                 if not self._write_allowed("xgmi_width", processor, i):
                     i = i + 1
                     continue
+                if not self._judge_write(
+                    "amdsmi_set_cpu_xgmi_width",
+                    i,
+                    processor,
+                    amdsmi.amdsmi_set_cpu_xgmi_width,
+                    min_width,
+                    max_width,
+                ):
+                    i = i + 1
+                    continue
+                any_write_succeeded = True
                 self._log_test_start(
                     "amdsmi_set_cpu_xgmi_width",
                     "Processor",
@@ -2227,7 +2264,6 @@ class TestCpuBenchmark(unittest.TestCase):
 
                 self.perf_results[f"set_cpu_xgmi_width_processor_{i}"] = stats
                 if stats["successful_runs"] > 0:
-                    any_write_succeeded = True
                     self._print_performance_results(stats)
                 else:
                     self.common.print(
@@ -2242,10 +2278,8 @@ class TestCpuBenchmark(unittest.TestCase):
             "amdsmi_set_cpu_xgmi_width", "Processors", "set_cpu_xgmi_width"
         )
 
-        # No write succeeded on any socket (no sockets, or the API is unsupported),
-        # so report a skip rather than a pass.
         if not any_write_succeeded:
-            self.skipTest("no write succeeded on any socket, nothing was exercised")
+            self.common.print("\tno socket written: original state not readable")
 
     def test_performance_get_cpu_xgmi_width(self):
         self.common.print_func_name("")

@@ -9,7 +9,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 ### Added
 
 - **Added CPU read APIs for APB status, XGMI link width, and DF P-state range**, with corresponding Python APIs and `amd-smi metric` flags for AMD EPYC CPUs.
-  - Supported on AMD EPYC Family 1Ah Model 50h-5Fh with HSMP protocol version 7 or later. Otherwise the C and Python APIs return `AMDSMI_STATUS_NOT_SUPPORTED` and `amd-smi metric` shows `N/A`.
+  - Supported on AMD EPYC Family 1Ah Model 50h-5Fh with HSMP protocol version 7 or later. Otherwise the C and Python APIs return `AMDSMI_STATUS_NOT_SUPPORTED` and `amd-smi metric` shows `N/A`. On a single-socket system the XGMI link width API may return `AMDSMI_STATUS_INVAL`, also shown as `N/A`.
 
 - **Added more GPU board and baseboard temperature types**.  
   - `amd-smi metric` and `amd-smi monitor` show the new GPU board node, voltage regulator and baseboard sensors, and `amd-smi node` shows the new baseboard sensors (ABI: AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST grows from 175 to 181).

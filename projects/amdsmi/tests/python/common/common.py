@@ -451,8 +451,9 @@ CPU_STATE_ENTRIES = (
         _read_lclk_dpm_level,
         lambda h, v: amdsmi.amdsmi_set_cpu_socket_lclk_dpm_level(h, 0, *v),
     ),
-    # The three getters below return NOT_SUPPORTED outside the library's HSMP
-    # read-back policy, so those sockets are not saved and never written.
+    # amdsmi_get_cpu_df_pstate_range, amdsmi_get_cpu_apb_status and
+    # amdsmi_get_cpu_xgmi_width return NOT_SUPPORTED outside HSMP protocol >= 7 on
+    # Family 1Ah Model 50h-5Fh, so those sockets are not saved and never written.
     # APB goes after the DF P-state range: APB disable pins a DF P-state.
     CpuStateEntry(
         "df_pstate_range",
@@ -1979,6 +1980,21 @@ class Common:
             entry.name == name and ctypes.cast(h, ctypes.c_void_p).value == key
             for entry, _, h, _ in self._cpu_state
         )
+
+    def expect_gpu_handles_rejected(self, name, getter):
+        """Each GPU handle must make the CPU-only *getter* return INVAL.
+
+        Skipped with a printed line when no GPU is present. Call inside status_sweep().
+        """
+        try:
+            gpus = amdsmi.amdsmi_get_processor_handles()
+        except amdsmi.AmdSmiException:
+            gpus = []
+        if not gpus:
+            self.print(f"\tNo GPU on machine, unable to test {name} with a GPU handle.")
+        for i, gpu in enumerate(gpus):
+            with self.expect_status(f"\t### {name}(gpu={i}):", [amdsmi.AmdSmiStatus.INVAL]):
+                getter(gpu)
 
     def restore_cpu_state(self):
         """Write back the saved settings that changed, then re-read every saved one.

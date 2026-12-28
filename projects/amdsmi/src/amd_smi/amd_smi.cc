@@ -8264,12 +8264,15 @@ amdsmi_status_t smi_hsmp_readback_policy(uint32_t hsmp_proto_ver, uint32_t famil
 namespace {
 // Gate for amdsmi_get_cpu_apb_status, amdsmi_get_cpu_xgmi_width and
 // amdsmi_get_cpu_df_pstate_range: HSMP protocol >= 7 and Family 1Ah Model 50h-5Fh.
-// Workaround: ESMI validates only sock_ind for these getters and does not enforce
-// HSMP protocol >= 7. Each getter reuses its setter's HSMP message with BIT(31) set,
-// so a firmware that ignores the read flag would turn the getter into a write.
-// The family/model range is observed, not documented.
-// Unconfirmed: which layer (ESMI, firmware or the status mapping) reports SUCCESS
-// on unsupported parts; see the setters below, which are not gated.
+// Each getter reuses its setter's HSMP message with BIT(31) set, so a firmware that
+// ignores the read flag would turn the getter into a write. The family/model range is
+// observed, not documented.
+// Raw ESMI on Family 19h Model 90h (HSMP protocol 6): esmi_df_pstate_range_get returns
+// ESMI_NO_HSMP_MSG_SUP from ESMI's own message check; esmi_xgmi_width_get has no such
+// check and gets ESMI_INVALID_INPUT from the HSMP transfer. Neither reports success.
+// The XGMI setter has no support check and the firmware accepted min=0, max=2, so it
+// is not protected. esmi_apb_enable was rejected by ESMI and reported as
+// AMDSMI_STATUS_NO_HSMP_MSG_SUP.
 // The same range gates power-efficiency modes 4 and 5. A later Family 1Ah model
 // above 5Fh is denied until smi_hsmp_is_family_1ah_model_50h_5fh() is updated.
 // ESMI's protocol/family/model lookups take no socket, so all sockets are
