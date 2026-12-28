@@ -166,11 +166,13 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdci health -c` checks XGMI on AMD Instinct MI300 series and later GPUs**.
   - These GPUs do not report `RDC_HEALTH_XGMI_ERROR`, so the check did not complete. It now fails when the GPU counts uncorrectable XGMI errors (`RDC_FI_ECC_XGMI_WAFL_UE`). Reading that count does not clear it, so the failure stays in later checks.
 
+- `rdcd` no longer logs errors every second for the fields of a health watch that a GPU does not support, or that `rdcd` has no permission to read. With `RDC_LOG=INFO` it still logs each failed read.
+
 - `rdc_link_status_get()` and `rdci link` report no XGMI links for a GPU for which AMD SMI has no link state, such as a GPU without XGMI. They reported, for each GPU, one disabled XGMI link per GPU of the machine.
 
 - `RDC_FI_GPU_MEMORY_MAX_BANDWIDTH`, `RDC_FI_GPU_MEMORY_CUR_BANDWIDTH`, `RDC_FI_GFX_ACTIVITY_ACC`, `RDC_FI_MEM_ACTIVITY_ACC` and `RDC_HEALTH_PCIE_REPLAY_COUNT` are N/A on GPUs that do not report them, such as AMD Radeon GPUs, and AMD Instinct MI210 GPUs for the two memory bandwidths and the PCIe replay count. They reported -1 or 4294967295, and the current bandwidth was the memory activity times 2^64 - 1.
   - `RDC_FI_ACCUMULATION_COUNTER` and the PCIe NAK and recovery counters are N/A, instead of 4294967295, on a GPU whose metrics have these fields but do not fill them.
-  - A PCIe health watch (`rdci health -s p`) on such a GPU reads the replay count as unavailable. It read -1, which never changed, so the PCIe check always passed. Now `rdci health -c` reports that the PCIe check of that GPU did not complete, and rdcd logs an error for each failed read of the replay count, once a second.
+  - A PCIe health watch (`rdci health -s p`) on such a GPU reads the replay count as unavailable. It read -1, which never changed, so the PCIe check always passed. Now `rdci health -c` reports that the PCIe check of that GPU did not complete.
 
 - `RDC_FI_OAM_ID` is N/A for a GPU or GPU partition that has no OAM ID, such as a partition other than the first of its GPU, instead of 4294967295.
 

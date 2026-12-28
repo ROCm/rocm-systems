@@ -759,8 +759,9 @@ rdc_status_t RdcWatchTableImpl::get_start_end_values(rdc_gpu_group_t group_id, u
   // get end values first, so that a field that cannot be read fails with the status of the read
   rdc_status_t result = metric_fetcher_->fetch_smi_field(gpu_index, field, end_value);
   if (result != RDC_ST_OK) {
-    RDC_LOG(RDC_ERROR, "Error get gpu: " << gpu_index << " field: " << field
-                                         << " current data. Return: " << result);
+    const bool miss = is_capability_miss(static_cast<rdc_status_t>(end_value->status));
+    RDC_LOG(miss ? RDC_INFO : RDC_ERROR, "Error get gpu: " << gpu_index << " field: " << field
+                                                           << " current data. Return: " << result);
     return result;
   }
 
