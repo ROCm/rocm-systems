@@ -45,12 +45,12 @@ constexpr char kAllOnesFeatureMaskLine[] = "feature mask: 0xffffffffffffffff\n";
 constexpr char kSocketIdFeatureMaskLine[] = "feature mask: 0xe000000e\n";
 constexpr uint64_t kSocketIdMaskBlocks =
     AMDSMI_GPU_BLOCK_SDMA | AMDSMI_GPU_BLOCK_GFX | AMDSMI_GPU_BLOCK_MMHUB;
-// 64-bit layout: enable flag (bit 63), socket ID 3 (bits 62:60), then UCIE_PCS, OXRP, NBIO, NBIF
-// and UMC as real blocks.
-constexpr char kWideFeatureMaskLine[] = "feature mask: 0xb0000040e0000001\n";
-constexpr uint64_t kWideMaskBlocks = AMDSMI_GPU_BLOCK_UCIE_PCS | AMDSMI_GPU_BLOCK_OXRP |
-                                     AMDSMI_GPU_BLOCK_NBIO | AMDSMI_GPU_BLOCK_NBIF |
-                                     AMDSMI_GPU_BLOCK_UMC;
+// 64-bit layout: enable flag (bit 63), socket ID 7 (bits 62:60) and a reserved bit (56) are not
+// blocks; the top block bit (55), UCIE_PCS, OXRP, NBIO, NBIF and UMC are.
+constexpr char kWideFeatureMaskLine[] = "feature mask: 0xf1800040e0000001\n";
+constexpr uint64_t kWideMaskBlocks = (1ULL << 55) | AMDSMI_GPU_BLOCK_UCIE_PCS |
+                                     AMDSMI_GPU_BLOCK_OXRP | AMDSMI_GPU_BLOCK_NBIO |
+                                     AMDSMI_GPU_BLOCK_NBIF | AMDSMI_GPU_BLOCK_UMC;
 
 // Opens of ras/features recorded since `before` was taken.
 test_hooks::RasFeaturesOpens RasFeaturesOpensSince(const test_hooks::RasFeaturesOpens& before) {
