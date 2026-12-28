@@ -58,28 +58,29 @@ static uint64_t odd_bits(uint32_t v, int start_odd) {
   return r;
 }
 
-#define OFI_CHECK(call)                                                                            \
-  do {                                                                                             \
-    int _ret = (call);                                                                             \
-    if (_ret != 0) {                                                                               \
+#define OFI_CHECK(call)                                                                           \
+  do {                                                                                            \
+    int _ret = (call);                                                                            \
+    if (_ret != 0) {                                                                              \
       LOG_ERROR_ABORT("OFI call failed (%s:%d): %s", __FILE__, __LINE__, ofi.fi_strerror(-_ret)); \
-    }                                                                                              \
+    }                                                                                             \
   } while (0)
 
 /* For data-path posting calls (fi_write, fi_read, fi_tsend, fi_trecv, etc.)
  * that can return -FI_EAGAIN when the provider's TX/RX queue is temporarily
  * full or a connection is being established (verbs;ofi_rxm). Progress the CQ
  * while spinning to let the provider make forward progress. */
-#define OFI_POST(call)                                                                                  \
-  do {                                                                                                  \
-    int _post_ret = 0;                                                                                  \
-    struct fi_cq_entry _cqe[8];                                                                         \
-    while ((_post_ret = (call)) == -FI_EAGAIN) {                                                        \
-      fi_cq_read(cq_, _cqe, 8);                                                                         \
-      sched_yield();                                                                                    \
-    }                                                                                                   \
-    if (_post_ret != 0)                                                                                 \
-      LOG_ERROR_ABORT("OFI post failed (%s:%d): %s", __FILE__, __LINE__, ofi.fi_strerror(-_post_ret)); \
+#define OFI_POST(call)                                                   \
+  do {                                                                   \
+    int _post_ret = 0;                                                   \
+    struct fi_cq_entry _cqe[8];                                          \
+    while ((_post_ret = (call)) == -FI_EAGAIN) {                         \
+      fi_cq_read(cq_, _cqe, 8);                                          \
+      sched_yield();                                                     \
+    }                                                                    \
+    if (_post_ret != 0)                                                  \
+      LOG_ERROR_ABORT("OFI post failed (%s:%d): %s", __FILE__, __LINE__, \
+                      ofi.fi_strerror(-_post_ret));                      \
   } while (0)
 
 OFITransport::OFITransport(Backend* backend, Queue* queue) : queue_(queue), backend_(backend) {}

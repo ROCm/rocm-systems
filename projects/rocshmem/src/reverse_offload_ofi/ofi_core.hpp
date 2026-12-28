@@ -63,15 +63,15 @@ extern "C" {
  * fi_errno.h subset
  * ========================================================================= */
 
-#define FI_SUCCESS       0
-#define FI_EAGAIN        EAGAIN
-#define FI_ENOSYS        ENOSYS
-#define FI_EOPNOTSUPP    EOPNOTSUPP
-#define FI_EINVAL        EINVAL
-#define FI_ENOMEM        ENOMEM
-#define FI_ENODATA       ENODATA
+#define FI_SUCCESS    0
+#define FI_EAGAIN     EAGAIN
+#define FI_ENOSYS     ENOSYS
+#define FI_EOPNOTSUPP EOPNOTSUPP
+#define FI_EINVAL     EINVAL
+#define FI_ENOMEM     ENOMEM
+#define FI_ENODATA    ENODATA
 
-#define FI_ERRNO_OFFSET  256
+#define FI_ERRNO_OFFSET 256
 enum {
   FI_EOTHER        = 256,
   FI_ETOOSMALL     = 257,
@@ -96,47 +96,46 @@ enum {
  * fabric.h: version, flags, typedefs, enums, structs
  * ========================================================================= */
 
-#define FI_MAJOR_VERSION 2
-#define FI_MINOR_VERSION 7
+#define FI_MAJOR_VERSION         2
+#define FI_MINOR_VERSION         7
 #define FI_VERSION(major, minor) (((major) << 16) | (minor))
 #define FI_MAJOR(version)        ((version) >> 16)
-#define FI_MINOR(version)        ((version)&0xFFFF)
+#define FI_MINOR(version)        ((version) & 0xFFFF)
 
 /* Capability / flag bits */
-#define FI_MSG           (1ULL << 1)
-#define FI_RMA           (1ULL << 2)
-#define FI_TAGGED        (1ULL << 3)
-#define FI_ATOMIC        (1ULL << 4)
-#define FI_ATOMICS       FI_ATOMIC
-#define FI_READ          (1ULL << 8)
-#define FI_WRITE         (1ULL << 9)
-#define FI_RECV          (1ULL << 10)
-#define FI_SEND          (1ULL << 11)
-#define FI_TRANSMIT      FI_SEND
-#define FI_REMOTE_READ   (1ULL << 12)
-#define FI_REMOTE_WRITE  (1ULL << 13)
-#define FI_MULTI_RECV    (1ULL << 16)
-#define FI_COMPLETION    (1ULL << 24)
-#define FI_INJECT        (1ULL << 25)
-#define FI_HMEM          (1ULL << 47)
+#define FI_MSG          (1ULL << 1)
+#define FI_RMA          (1ULL << 2)
+#define FI_TAGGED       (1ULL << 3)
+#define FI_ATOMIC       (1ULL << 4)
+#define FI_ATOMICS      FI_ATOMIC
+#define FI_READ         (1ULL << 8)
+#define FI_WRITE        (1ULL << 9)
+#define FI_RECV         (1ULL << 10)
+#define FI_SEND         (1ULL << 11)
+#define FI_TRANSMIT     FI_SEND
+#define FI_REMOTE_READ  (1ULL << 12)
+#define FI_REMOTE_WRITE (1ULL << 13)
+#define FI_MULTI_RECV   (1ULL << 16)
+#define FI_COMPLETION   (1ULL << 24)
+#define FI_INJECT       (1ULL << 25)
+#define FI_HMEM         (1ULL << 47)
 
 /* fi_bind flags */
 #define FI_SELECTIVE_COMPLETION (1ULL << 59)
 
 /* MR mode flags */
-#define FI_MR_LOCAL      (1 << 2)
-#define FI_MR_VIRT_ADDR  (1 << 4)
-#define FI_MR_ALLOCATED  (1 << 5)
-#define FI_MR_PROV_KEY   (1 << 6)
-#define FI_MR_ENDPOINT   (1 << 9)
-#define FI_MR_HMEM       (1 << 10)
+#define FI_MR_LOCAL     (1 << 2)
+#define FI_MR_VIRT_ADDR (1 << 4)
+#define FI_MR_ALLOCATED (1 << 5)
+#define FI_MR_PROV_KEY  (1 << 6)
+#define FI_MR_ENDPOINT  (1 << 9)
+#define FI_MR_HMEM      (1 << 10)
 
 /* Domain-level flags */
-#define FI_MR_DMABUF     (1ULL << 40)
+#define FI_MR_DMABUF (1ULL << 40)
 
 /* FI_CHECK_OP: safe dispatch through an ops table */
-#define FI_CHECK_OP(ops, opstype, op) \
-  ((ops) && ((ops)->size > offsetof(opstype, op)) && (ops)->op)
+#define FI_CHECK_OP(ops, opstype, op) ((ops) && ((ops)->size > offsetof(opstype, op)) && (ops)->op)
 
 typedef uint64_t fi_addr_t;
 
@@ -180,8 +179,8 @@ struct fi_ops {
 
 /* All fabric interface descriptors start with this */
 struct fid {
-  size_t     fclass;
-  void*      context;
+  size_t fclass;
+  void* context;
   struct fi_ops* ops;
 };
 
@@ -203,10 +202,10 @@ struct fi_tx_attr {
   uint64_t op_flags;
   uint64_t msg_order;
   uint64_t comp_order;
-  size_t   inject_size;
-  size_t   size;
-  size_t   iov_limit;
-  size_t   rma_iov_limit;
+  size_t inject_size;
+  size_t size;
+  size_t iov_limit;
+  size_t rma_iov_limit;
   uint32_t tclass;
 };
 
@@ -217,9 +216,9 @@ struct fi_rx_attr {
   uint64_t op_flags;
   uint64_t msg_order;
   uint64_t comp_order;
-  size_t   total_buffered_recv;
-  size_t   size;
-  size_t   iov_limit;
+  size_t total_buffered_recv;
+  size_t size;
+  size_t iov_limit;
 };
 
 struct fid_xpu_ctx; /* opaque, only needed as pointer */
@@ -227,59 +226,59 @@ struct fid_xpu_ctx; /* opaque, only needed as pointer */
 /* fi_ep_attr */
 struct fi_ep_attr {
   enum fi_ep_type type;
-  uint32_t        protocol;
-  uint32_t        protocol_version;
-  size_t          max_msg_size;
-  size_t          msg_prefix_size;
-  size_t          max_order_raw_size;
-  size_t          max_order_war_size;
-  size_t          max_order_waw_size;
-  uint64_t        mem_tag_format;
-  size_t          tx_ctx_cnt;
-  size_t          rx_ctx_cnt;
-  size_t          auth_key_size;
-  uint8_t*        auth_key;
+  uint32_t protocol;
+  uint32_t protocol_version;
+  size_t max_msg_size;
+  size_t msg_prefix_size;
+  size_t max_order_raw_size;
+  size_t max_order_war_size;
+  size_t max_order_waw_size;
+  uint64_t mem_tag_format;
+  size_t tx_ctx_cnt;
+  size_t rx_ctx_cnt;
+  size_t auth_key_size;
+  uint8_t* auth_key;
   struct fid_xpu_ctx* xpu_ctx;
 };
 
 /* fi_domain_attr */
 struct fid_domain;
 struct fi_domain_attr {
-  struct fid_domain*  domain;
-  char*               name;
-  enum fi_threading   threading;
-  enum fi_progress    control_progress;
+  struct fid_domain* domain;
+  char* name;
+  enum fi_threading threading;
+  enum fi_progress control_progress;
   union {
     enum fi_progress data_progress;
     enum fi_progress progress;
   };
   enum fi_resource_mgmt resource_mgmt;
-  enum fi_av_type       av_type;
-  int                   mr_mode;
-  size_t                mr_key_size;
-  size_t                cq_data_size;
-  size_t                cq_cnt;
-  size_t                ep_cnt;
-  size_t                tx_ctx_cnt;
-  size_t                rx_ctx_cnt;
-  size_t                max_ep_tx_ctx;
-  size_t                max_ep_rx_ctx;
-  size_t                max_ep_stx_ctx;
-  size_t                max_ep_srx_ctx;
-  size_t                cntr_cnt;
-  size_t                mr_iov_limit;
-  uint64_t              caps;
-  uint64_t              mode;
-  uint8_t*              auth_key;
-  size_t                auth_key_size;
-  size_t                max_err_data;
-  size_t                mr_cnt;
-  uint32_t              tclass;
-  size_t                max_ep_auth_key;
-  uint32_t              max_group_id;
-  uint64_t              max_cntr_value;
-  uint64_t              max_err_cntr_value;
-  size_t                max_xpu_ctx_cnt;
+  enum fi_av_type av_type;
+  int mr_mode;
+  size_t mr_key_size;
+  size_t cq_data_size;
+  size_t cq_cnt;
+  size_t ep_cnt;
+  size_t tx_ctx_cnt;
+  size_t rx_ctx_cnt;
+  size_t max_ep_tx_ctx;
+  size_t max_ep_rx_ctx;
+  size_t max_ep_stx_ctx;
+  size_t max_ep_srx_ctx;
+  size_t cntr_cnt;
+  size_t mr_iov_limit;
+  uint64_t caps;
+  uint64_t mode;
+  uint8_t* auth_key;
+  size_t auth_key_size;
+  size_t max_err_data;
+  size_t mr_cnt;
+  uint32_t tclass;
+  size_t max_ep_auth_key;
+  uint32_t max_group_id;
+  uint64_t max_cntr_value;
+  uint64_t max_err_cntr_value;
+  size_t max_xpu_ctx_cnt;
 };
 
 struct fid_fabric;
@@ -288,29 +287,29 @@ struct fid_nic;
 /* fi_fabric_attr */
 struct fi_fabric_attr {
   struct fid_fabric* fabric;
-  char*              name;
-  char*              prov_name;
-  uint32_t           prov_version;
-  uint32_t           api_version;
+  char* name;
+  char* prov_name;
+  uint32_t prov_version;
+  uint32_t api_version;
 };
 
 /* fi_info */
 struct fi_info {
-  struct fi_info*       next;
-  uint64_t              caps;
-  uint64_t              mode;
-  uint32_t              addr_format;
-  size_t                src_addrlen;
-  size_t                dest_addrlen;
-  void*                 src_addr;
-  void*                 dest_addr;
-  fid_t                 handle;
-  struct fi_tx_attr*    tx_attr;
-  struct fi_rx_attr*    rx_attr;
-  struct fi_ep_attr*    ep_attr;
+  struct fi_info* next;
+  uint64_t caps;
+  uint64_t mode;
+  uint32_t addr_format;
+  size_t src_addrlen;
+  size_t dest_addrlen;
+  void* src_addr;
+  void* dest_addr;
+  fid_t handle;
+  struct fi_tx_attr* tx_attr;
+  struct fi_rx_attr* rx_attr;
+  struct fi_ep_attr* ep_attr;
   struct fi_domain_attr* domain_attr;
   struct fi_fabric_attr* fabric_attr;
-  struct fid_nic*       nic;
+  struct fid_nic* nic;
 };
 
 /* fi_ops_fabric */
@@ -335,14 +334,14 @@ struct fi_ops_fabric {
 };
 
 struct fid_fabric {
-  struct fid           fid;
+  struct fid fid;
   struct fi_ops_fabric* ops;
-  uint32_t             api_version;
+  uint32_t api_version;
 };
 
 /* control commands */
 enum {
-  FI_GETFIDFLAG  = 0,
+  FI_GETFIDFLAG = 0,
   FI_SETFIDFLAG,
   FI_GETOPSFLAG,
   FI_SETOPSFLAG,
@@ -366,7 +365,9 @@ enum {
   FI_GET_MR_XPU_DESC,
 };
 
-static inline int fi_close(struct fid* fid) { return fid->ops->close(fid); }
+static inline int fi_close(struct fid* fid) {
+  return fid->ops->close(fid);
+}
 
 static inline int fi_control(struct fid* fid, int command, void* arg) {
   return fid->ops->control(fid, command, arg);
@@ -378,12 +379,12 @@ static inline int fi_control(struct fid* fid, int command, void* arg) {
 
 struct fi_av_attr {
   enum fi_av_type type;
-  int             rx_ctx_bits;
-  size_t          count;
-  size_t          ep_per_node;
-  const char*     name;
-  void*           map_addr;
-  uint64_t        flags;
+  int rx_ctx_bits;
+  size_t count;
+  size_t ep_per_node;
+  const char* name;
+  void* map_addr;
+  uint64_t flags;
 };
 
 struct fid_av_set;
@@ -393,8 +394,8 @@ struct fi_ops_av {
   size_t size;
   int (*insert)(struct fid_av* av, const void* addr, size_t count, fi_addr_t* fi_addr,
                 uint64_t flags, void* context);
-  int (*insertsvc)(struct fid_av* av, const char* node, const char* service,
-                   fi_addr_t* fi_addr, uint64_t flags, void* context);
+  int (*insertsvc)(struct fid_av* av, const char* node, const char* service, fi_addr_t* fi_addr,
+                   uint64_t flags, void* context);
   int (*insertsym)(struct fid_av* av, const char* node, size_t nodecnt, const char* service,
                    size_t svccnt, fi_addr_t* fi_addr, uint64_t flags, void* context);
   int (*remove)(struct fid_av* av, fi_addr_t* fi_addr, size_t count, uint64_t flags);
@@ -412,14 +413,14 @@ struct fi_ops_av {
 };
 
 struct fid_av {
-  struct fid       fid;
+  struct fid fid;
   struct fi_ops_av* ops;
 };
 
 struct fid_mr {
-  struct fid  fid;
-  void*       mem_desc;
-  uint64_t    key;
+  struct fid fid;
+  void* mem_desc;
+  uint64_t key;
 };
 
 enum fi_hmem_iface {
@@ -432,56 +433,56 @@ enum fi_hmem_iface {
 };
 
 struct fi_mr_dmabuf {
-  int      fd;
+  int fd;
   uint64_t offset;
-  size_t   len;
-  void*    base_addr;
+  size_t len;
+  void* base_addr;
 };
 
 struct fi_mr_attr {
   union {
-    const struct iovec*       mr_iov;
+    const struct iovec* mr_iov;
     const struct fi_mr_dmabuf* dmabuf;
   };
-  size_t            iov_count;
-  uint64_t          access;
-  uint64_t          offset;
-  uint64_t          requested_key;
-  void*             context;
-  size_t            auth_key_size;
-  uint8_t*          auth_key;
+  size_t iov_count;
+  uint64_t access;
+  uint64_t offset;
+  uint64_t requested_key;
+  void* context;
+  size_t auth_key_size;
+  uint8_t* auth_key;
   enum fi_hmem_iface iface;
   union {
     uint64_t reserved;
-    int      cuda;
-    int      ze;
-    int      neuron;
-    int      synapseai;
-    int      rocr;
+    int cuda;
+    int ze;
+    int neuron;
+    int synapseai;
+    int rocr;
   } device;
-  void*          hmem_data;
-  size_t         page_size;
+  void* hmem_data;
+  size_t page_size;
   const struct fid_mr* base_mr;
-  size_t         sub_mr_cnt;
+  size_t sub_mr_cnt;
 };
 
 struct fi_mr_modify {
-  uint64_t         flags;
+  uint64_t flags;
   struct fi_mr_attr attr;
 };
 
 struct fi_mr_raw_attr {
-  uint64_t  flags;
+  uint64_t flags;
   uint64_t* base_addr;
-  uint8_t*  raw_key;
-  size_t*   key_size;
+  uint8_t* raw_key;
+  size_t* key_size;
 };
 
 struct fi_mr_map_raw {
-  uint64_t  flags;
-  uint64_t  base_addr;
-  uint8_t*  raw_key;
-  size_t    key_size;
+  uint64_t flags;
+  uint64_t base_addr;
+  uint8_t* raw_key;
+  size_t key_size;
   uint64_t* key;
 };
 
@@ -594,46 +595,50 @@ struct fi_ops_domain {
 };
 
 struct fid_domain {
-  struct fid          fid;
+  struct fid fid;
   struct fi_ops_domain* ops;
-  struct fi_ops_mr*   mr;
+  struct fi_ops_mr* mr;
 };
 
 /* Domain ops static inlines */
 static inline int fi_domain(struct fid_fabric* fabric, struct fi_info* info,
-                             struct fid_domain** domain, void* context) {
+                            struct fid_domain** domain, void* context) {
   return fabric->ops->domain(fabric, info, domain, context);
 }
 
-static inline int fi_av_open(struct fid_domain* domain, struct fi_av_attr* attr,
-                              struct fid_av** av, void* context) {
+static inline int fi_av_open(struct fid_domain* domain, struct fi_av_attr* attr, struct fid_av** av,
+                             void* context) {
   return domain->ops->av_open(domain, attr, av, context);
 }
 
-static inline int fi_cq_open(struct fid_domain* domain, struct fi_cq_attr* attr,
-                              struct fid_cq** cq, void* context) {
+static inline int fi_cq_open(struct fid_domain* domain, struct fi_cq_attr* attr, struct fid_cq** cq,
+                             void* context) {
   return domain->ops->cq_open(domain, attr, cq, context);
 }
 
-static inline int fi_endpoint(struct fid_domain* domain, struct fi_info* info,
-                               struct fid_ep** ep, void* context) {
+static inline int fi_endpoint(struct fid_domain* domain, struct fi_info* info, struct fid_ep** ep,
+                              void* context) {
   return domain->ops->endpoint(domain, info, ep, context);
 }
 
-static inline int fi_mr_reg(struct fid_domain* domain, const void* buf, size_t len,
-                             uint64_t acs, uint64_t offset, uint64_t requested_key,
-                             uint64_t flags, struct fid_mr** mr, void* context) {
+static inline int fi_mr_reg(struct fid_domain* domain, const void* buf, size_t len, uint64_t acs,
+                            uint64_t offset, uint64_t requested_key, uint64_t flags,
+                            struct fid_mr** mr, void* context) {
   return domain->mr->reg(&domain->fid, buf, len, acs, offset, requested_key, flags, mr, context);
 }
 
 static inline int fi_mr_regattr(struct fid_domain* domain, const struct fi_mr_attr* attr,
-                                 uint64_t flags, struct fid_mr** mr) {
+                                uint64_t flags, struct fid_mr** mr) {
   return domain->mr->regattr(&domain->fid, attr, flags, mr);
 }
 
-static inline void* fi_mr_desc(struct fid_mr* mr) { return mr->mem_desc; }
+static inline void* fi_mr_desc(struct fid_mr* mr) {
+  return mr->mem_desc;
+}
 
-static inline uint64_t fi_mr_key(struct fid_mr* mr) { return mr->key; }
+static inline uint64_t fi_mr_key(struct fid_mr* mr) {
+  return mr->key;
+}
 
 static inline int fi_mr_bind(struct fid_mr* mr, struct fid* bfid, uint64_t flags) {
   return mr->fid.ops->bind(&mr->fid, bfid, flags);
@@ -644,7 +649,7 @@ static inline int fi_mr_enable(struct fid_mr* mr) {
 }
 
 static inline int fi_av_insert(struct fid_av* av, const void* addr, size_t count,
-                                fi_addr_t* fi_addr, uint64_t flags, void* context) {
+                               fi_addr_t* fi_addr, uint64_t flags, void* context) {
   return av->ops->insert(av, addr, count, fi_addr, flags, context);
 }
 
@@ -675,40 +680,40 @@ struct fi_cq_entry {
 };
 
 struct fi_cq_msg_entry {
-  void*    op_context;
+  void* op_context;
   uint64_t flags;
-  size_t   len;
+  size_t len;
 };
 
 struct fi_cq_data_entry {
-  void*    op_context;
+  void* op_context;
   uint64_t flags;
-  size_t   len;
-  void*    buf;
+  size_t len;
+  void* buf;
   uint64_t data;
 };
 
 struct fi_cq_tagged_entry {
-  void*    op_context;
+  void* op_context;
   uint64_t flags;
-  size_t   len;
-  void*    buf;
+  size_t len;
+  void* buf;
   uint64_t data;
   uint64_t tag;
 };
 
 struct fi_cq_err_entry {
-  void*     op_context;
-  uint64_t  flags;
-  size_t    len;
-  void*     buf;
-  uint64_t  data;
-  uint64_t  tag;
-  size_t    olen;
-  int       err;
-  int       prov_errno;
-  void*     err_data;
-  size_t    err_data_size;
+  void* op_context;
+  uint64_t flags;
+  size_t len;
+  void* buf;
+  uint64_t data;
+  uint64_t tag;
+  size_t olen;
+  int err;
+  int prov_errno;
+  void* err_data;
+  size_t err_data_size;
   fi_addr_t src_addr;
 };
 
@@ -717,13 +722,13 @@ enum fi_cq_wait_cond { FI_CQ_COND_NONE, FI_CQ_COND_THRESHOLD };
 struct fid_xpu_cq;
 
 struct fi_cq_attr {
-  size_t              size;
-  uint64_t            flags;
-  enum fi_cq_format   format;
-  enum fi_wait_obj    wait_obj;
-  int                 signaling_vector;
+  size_t size;
+  uint64_t flags;
+  enum fi_cq_format format;
+  enum fi_wait_obj wait_obj;
+  int signaling_vector;
   enum fi_cq_wait_cond wait_cond;
-  struct fid_wait*    wait_set;
+  struct fid_wait* wait_set;
   struct fid_xpu_ctx* xpu_ctx;
 };
 
@@ -737,12 +742,12 @@ struct fi_ops_cq {
                        const void* cond, int timeout);
   int (*signal)(struct fid_cq* cq);
   const char* (*strerror)(struct fid_cq* cq, int prov_errno, const void* err_data, char* buf,
-                           size_t len);
+                          size_t len);
   int (*export_xpu)(struct fid_cq* cq, uint64_t flags, struct fid_xpu_cq* xpu_cq);
 };
 
 struct fid_cq {
-  struct fid       fid;
+  struct fid fid;
   struct fi_ops_cq* ops;
 };
 
@@ -751,7 +756,7 @@ static inline ssize_t fi_cq_read(struct fid_cq* cq, void* buf, size_t count) {
 }
 
 static inline ssize_t fi_cq_readerr(struct fid_cq* cq, struct fi_cq_err_entry* buf,
-                                     uint64_t flags) {
+                                    uint64_t flags) {
   if (buf)
     buf->src_addr = FI_ADDR_NOTAVAIL;
   return cq->ops->readerr(cq, buf, flags);
@@ -761,9 +766,7 @@ static inline ssize_t fi_cq_readerr(struct fid_cq* cq, struct fi_cq_err_entry* b
  * fi_endpoint.h subset
  * ========================================================================= */
 
-enum {
-  FI_OPT_ENDPOINT = 0
-};
+enum { FI_OPT_ENDPOINT = 0 };
 enum {
   FI_OPT_MIN_MULTI_RECV = 0,
   FI_OPT_CM_DATA_SIZE,
@@ -788,7 +791,7 @@ enum {
   FI_OPT_FIREWALL_ADDR,
 };
 enum {
-  FI_HMEM_P2P_ENABLED   = 0,
+  FI_HMEM_P2P_ENABLED = 0,
   FI_HMEM_P2P_REQUIRED,
   FI_HMEM_P2P_PREFERRED,
   FI_HMEM_P2P_DISABLED,
@@ -796,11 +799,11 @@ enum {
 
 struct fi_msg {
   const struct iovec* msg_iov;
-  void**              desc;
-  size_t              iov_count;
-  fi_addr_t           addr;
-  void*               context;
-  uint64_t            data;
+  void** desc;
+  size_t iov_count;
+  fi_addr_t addr;
+  void* context;
+  uint64_t data;
 };
 
 struct fi_ops_ep {
@@ -824,8 +827,8 @@ struct fi_ops_msg {
   ssize_t (*recvv)(struct fid_ep* ep, const struct iovec* iov, void** desc, size_t count,
                    fi_addr_t src_addr, void* context);
   ssize_t (*recvmsg)(struct fid_ep* ep, const struct fi_msg* msg, uint64_t flags);
-  ssize_t (*send)(struct fid_ep* ep, const void* buf, size_t len, void* desc,
-                  fi_addr_t dest_addr, void* context);
+  ssize_t (*send)(struct fid_ep* ep, const void* buf, size_t len, void* desc, fi_addr_t dest_addr,
+                  void* context);
   ssize_t (*sendv)(struct fid_ep* ep, const struct iovec* iov, void** desc, size_t count,
                    fi_addr_t dest_addr, void* context);
   ssize_t (*sendmsg)(struct fid_ep* ep, const struct fi_msg* msg, uint64_t flags);
@@ -842,25 +845,25 @@ struct fi_ops_msg {
 
 struct fi_rma_iov {
   uint64_t addr;
-  size_t   len;
+  size_t len;
   uint64_t key;
 };
 
 struct fi_rma_ioc {
   uint64_t addr;
-  size_t   count;
+  size_t count;
   uint64_t key;
 };
 
 struct fi_msg_rma {
-  const struct iovec*       msg_iov;
-  void**                    desc;
-  size_t                    iov_count;
-  fi_addr_t                 addr;
-  const struct fi_rma_iov*  rma_iov;
-  size_t                    rma_iov_count;
-  void*                     context;
-  uint64_t                  data;
+  const struct iovec* msg_iov;
+  void** desc;
+  size_t iov_count;
+  fi_addr_t addr;
+  const struct fi_rma_iov* rma_iov;
+  size_t rma_iov_count;
+  void* context;
+  uint64_t data;
 };
 
 struct fi_ops_rma {
@@ -870,8 +873,8 @@ struct fi_ops_rma {
   ssize_t (*readv)(struct fid_ep* ep, const struct iovec* iov, void** desc, size_t count,
                    fi_addr_t src_addr, uint64_t addr, uint64_t key, void* context);
   ssize_t (*readmsg)(struct fid_ep* ep, const struct fi_msg_rma* msg, uint64_t flags);
-  ssize_t (*write)(struct fid_ep* ep, const void* buf, size_t len, void* desc,
-                   fi_addr_t dest_addr, uint64_t addr, uint64_t key, void* context);
+  ssize_t (*write)(struct fid_ep* ep, const void* buf, size_t len, void* desc, fi_addr_t dest_addr,
+                   uint64_t addr, uint64_t key, void* context);
   ssize_t (*writev)(struct fid_ep* ep, const struct iovec* iov, void** desc, size_t count,
                     fi_addr_t dest_addr, uint64_t addr, uint64_t key, void* context);
   ssize_t (*writemsg)(struct fid_ep* ep, const struct fi_msg_rma* msg, uint64_t flags);
@@ -889,13 +892,13 @@ struct fi_ops_rma {
 
 struct fi_msg_tagged {
   const struct iovec* msg_iov;
-  void**              desc;
-  size_t              iov_count;
-  fi_addr_t           addr;
-  uint64_t            tag;
-  uint64_t            ignore;
-  void*               context;
-  uint64_t            data;
+  void** desc;
+  size_t iov_count;
+  fi_addr_t addr;
+  uint64_t tag;
+  uint64_t ignore;
+  void* context;
+  uint64_t data;
 };
 
 struct fi_ops_tagged {
@@ -905,8 +908,8 @@ struct fi_ops_tagged {
   ssize_t (*recvv)(struct fid_ep* ep, const struct iovec* iov, void** desc, size_t count,
                    fi_addr_t src_addr, uint64_t tag, uint64_t ignore, void* context);
   ssize_t (*recvmsg)(struct fid_ep* ep, const struct fi_msg_tagged* msg, uint64_t flags);
-  ssize_t (*send)(struct fid_ep* ep, const void* buf, size_t len, void* desc,
-                  fi_addr_t dest_addr, uint64_t tag, void* context);
+  ssize_t (*send)(struct fid_ep* ep, const void* buf, size_t len, void* desc, fi_addr_t dest_addr,
+                  uint64_t tag, void* context);
   ssize_t (*sendv)(struct fid_ep* ep, const struct iovec* iov, void** desc, size_t count,
                    fi_addr_t dest_addr, uint64_t tag, void* context);
   ssize_t (*sendmsg)(struct fid_ep* ep, const struct fi_msg_tagged* msg, uint64_t flags);
@@ -923,7 +926,7 @@ struct fi_ops_tagged {
  * ========================================================================= */
 
 struct fi_ioc {
-  void*  addr;
+  void* addr;
   size_t count;
 };
 
@@ -933,16 +936,16 @@ struct fi_atomic_attr {
 };
 
 struct fi_msg_atomic {
-  const struct fi_ioc*    msg_iov;
-  void**                  desc;
-  size_t                  iov_count;
-  fi_addr_t               addr;
+  const struct fi_ioc* msg_iov;
+  void** desc;
+  size_t iov_count;
+  fi_addr_t addr;
   const struct fi_rma_ioc* rma_iov;
-  size_t                  rma_iov_count;
-  enum fi_datatype        datatype;
-  enum fi_op              op;
-  void*                   context;
-  uint64_t                data;
+  size_t rma_iov_count;
+  enum fi_datatype datatype;
+  enum fi_op op;
+  void* context;
+  uint64_t data;
 };
 
 struct fi_ops_atomic {
@@ -956,29 +959,29 @@ struct fi_ops_atomic {
   ssize_t (*writemsg)(struct fid_ep* ep, const struct fi_msg_atomic* msg, uint64_t flags);
   ssize_t (*inject)(struct fid_ep* ep, const void* buf, size_t count, fi_addr_t dest_addr,
                     uint64_t addr, uint64_t key, enum fi_datatype datatype, enum fi_op op);
-  ssize_t (*readwrite)(struct fid_ep* ep, const void* buf, size_t count, void* desc,
-                       void* result, void* result_desc, fi_addr_t dest_addr, uint64_t addr,
-                       uint64_t key, enum fi_datatype datatype, enum fi_op op, void* context);
+  ssize_t (*readwrite)(struct fid_ep* ep, const void* buf, size_t count, void* desc, void* result,
+                       void* result_desc, fi_addr_t dest_addr, uint64_t addr, uint64_t key,
+                       enum fi_datatype datatype, enum fi_op op, void* context);
   ssize_t (*readwritev)(struct fid_ep* ep, const struct fi_ioc* iov, void** desc, size_t count,
                         struct fi_ioc* resultv, void** result_desc, size_t result_count,
-                        fi_addr_t dest_addr, uint64_t addr, uint64_t key,
-                        enum fi_datatype datatype, enum fi_op op, void* context);
+                        fi_addr_t dest_addr, uint64_t addr, uint64_t key, enum fi_datatype datatype,
+                        enum fi_op op, void* context);
   ssize_t (*readwritemsg)(struct fid_ep* ep, const struct fi_msg_atomic* msg,
                           struct fi_ioc* resultv, void** result_desc, size_t result_count,
                           uint64_t flags);
   ssize_t (*compwrite)(struct fid_ep* ep, const void* buf, size_t count, void* desc,
                        const void* compare, void* compare_desc, void* result, void* result_desc,
-                       fi_addr_t dest_addr, uint64_t addr, uint64_t key,
-                       enum fi_datatype datatype, enum fi_op op, void* context);
+                       fi_addr_t dest_addr, uint64_t addr, uint64_t key, enum fi_datatype datatype,
+                       enum fi_op op, void* context);
   ssize_t (*compwritev)(struct fid_ep* ep, const struct fi_ioc* iov, void** desc, size_t count,
                         const struct fi_ioc* comparev, void** compare_desc, size_t compare_count,
                         struct fi_ioc* resultv, void** result_desc, size_t result_count,
-                        fi_addr_t dest_addr, uint64_t addr, uint64_t key,
-                        enum fi_datatype datatype, enum fi_op op, void* context);
+                        fi_addr_t dest_addr, uint64_t addr, uint64_t key, enum fi_datatype datatype,
+                        enum fi_op op, void* context);
   ssize_t (*compwritemsg)(struct fid_ep* ep, const struct fi_msg_atomic* msg,
-                          const struct fi_ioc* comparev, void** compare_desc,
-                          size_t compare_count, struct fi_ioc* resultv, void** result_desc,
-                          size_t result_count, uint64_t flags);
+                          const struct fi_ioc* comparev, void** compare_desc, size_t compare_count,
+                          struct fi_ioc* resultv, void** result_desc, size_t result_count,
+                          uint64_t flags);
   int (*writevalid)(struct fid_ep* ep, enum fi_datatype datatype, enum fi_op op, size_t* count);
   int (*readwritevalid)(struct fid_ep* ep, enum fi_datatype datatype, enum fi_op op, size_t* count);
   int (*compwritevalid)(struct fid_ep* ep, enum fi_datatype datatype, enum fi_op op, size_t* count);
@@ -1004,7 +1007,7 @@ struct fi_ops_cm {
 
 struct fid_mc {
   struct fid fid;
-  fi_addr_t  fi_addr;
+  fi_addr_t fi_addr;
 };
 
 /* =========================================================================
@@ -1015,24 +1018,24 @@ struct fi_ops_collective; /* opaque */
 struct fid_xpu_ep;
 
 struct fid_ep {
-  struct fid               fid;
-  struct fi_ops_ep*        ops;
-  struct fi_ops_cm*        cm;
-  struct fi_ops_msg*       msg;
-  struct fi_ops_rma*       rma;
-  struct fi_ops_tagged*    tagged;
-  struct fi_ops_atomic*    atomic;
+  struct fid fid;
+  struct fi_ops_ep* ops;
+  struct fi_ops_cm* cm;
+  struct fi_ops_msg* msg;
+  struct fi_ops_rma* rma;
+  struct fi_ops_tagged* tagged;
+  struct fi_ops_atomic* atomic;
   struct fi_ops_collective* collective;
 };
 
 struct fid_pep {
-  struct fid        fid;
+  struct fid fid;
   struct fi_ops_ep* ops;
   struct fi_ops_cm* cm;
 };
 
 struct fid_stx {
-  struct fid        fid;
+  struct fid fid;
   struct fi_ops_ep* ops;
 };
 
@@ -1063,17 +1066,17 @@ static inline int fi_getname(fid_t fid, void* addr, size_t* addrlen) {
  * ========================================================================= */
 
 static inline ssize_t fi_read(struct fid_ep* ep, void* buf, size_t len, void* desc,
-                               fi_addr_t src_addr, uint64_t addr, uint64_t key, void* context) {
+                              fi_addr_t src_addr, uint64_t addr, uint64_t key, void* context) {
   return ep->rma->read(ep, buf, len, desc, src_addr, addr, key, context);
 }
 
 static inline ssize_t fi_write(struct fid_ep* ep, const void* buf, size_t len, void* desc,
-                                fi_addr_t dest_addr, uint64_t addr, uint64_t key, void* context) {
+                               fi_addr_t dest_addr, uint64_t addr, uint64_t key, void* context) {
   return ep->rma->write(ep, buf, len, desc, dest_addr, addr, key, context);
 }
 
 static inline ssize_t fi_inject_write(struct fid_ep* ep, const void* buf, size_t len,
-                                       fi_addr_t dest_addr, uint64_t addr, uint64_t key) {
+                                      fi_addr_t dest_addr, uint64_t addr, uint64_t key) {
   return ep->rma->inject(ep, buf, len, dest_addr, addr, key);
 }
 
@@ -1082,12 +1085,12 @@ static inline ssize_t fi_inject_write(struct fid_ep* ep, const void* buf, size_t
  * ========================================================================= */
 
 static inline ssize_t fi_tsend(struct fid_ep* ep, const void* buf, size_t len, void* desc,
-                                fi_addr_t dest_addr, uint64_t tag, void* context) {
+                               fi_addr_t dest_addr, uint64_t tag, void* context) {
   return ep->tagged->send(ep, buf, len, desc, dest_addr, tag, context);
 }
 
 static inline ssize_t fi_trecv(struct fid_ep* ep, void* buf, size_t len, void* desc,
-                                fi_addr_t src_addr, uint64_t tag, uint64_t ignore, void* context) {
+                               fi_addr_t src_addr, uint64_t tag, uint64_t ignore, void* context) {
   return ep->tagged->recv(ep, buf, len, desc, src_addr, tag, ignore, context);
 }
 
@@ -1095,19 +1098,19 @@ static inline ssize_t fi_trecv(struct fid_ep* ep, void* buf, size_t len, void* d
  * fi_atomic.h static inlines (after fid_ep is defined)
  * ========================================================================= */
 
-static inline ssize_t fi_fetch_atomic(struct fid_ep* ep, const void* buf, size_t count,
-                                       void* desc, void* result, void* result_desc,
-                                       fi_addr_t dest_addr, uint64_t addr, uint64_t key,
-                                       enum fi_datatype datatype, enum fi_op op, void* context) {
+static inline ssize_t fi_fetch_atomic(struct fid_ep* ep, const void* buf, size_t count, void* desc,
+                                      void* result, void* result_desc, fi_addr_t dest_addr,
+                                      uint64_t addr, uint64_t key, enum fi_datatype datatype,
+                                      enum fi_op op, void* context) {
   return ep->atomic->readwrite(ep, buf, count, desc, result, result_desc, dest_addr, addr, key,
                                datatype, op, context);
 }
 
 static inline ssize_t fi_compare_atomic(struct fid_ep* ep, const void* buf, size_t count,
-                                         void* desc, const void* compare, void* compare_desc,
-                                         void* result, void* result_desc, fi_addr_t dest_addr,
-                                         uint64_t addr, uint64_t key, enum fi_datatype datatype,
-                                         enum fi_op op, void* context) {
+                                        void* desc, const void* compare, void* compare_desc,
+                                        void* result, void* result_desc, fi_addr_t dest_addr,
+                                        uint64_t addr, uint64_t key, enum fi_datatype datatype,
+                                        enum fi_op op, void* context) {
   return ep->atomic->compwrite(ep, buf, count, desc, compare, compare_desc, result, result_desc,
                                dest_addr, addr, key, datatype, op, context);
 }

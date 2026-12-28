@@ -559,8 +559,8 @@ __device__ __forceinline__
   auto ret_val = get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC; \
   return ret_val;
 #elif defined(USE_RO_OFI)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                    \
-  auto ret_val = get_backend_ctx<BackendType::RO_OFI_BACKEND>(CTX)->FUNC;  \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                   \
+  auto ret_val = get_backend_ctx<BackendType::RO_OFI_BACKEND>(CTX)->FUNC; \
   return ret_val;
 #elif defined(USE_IPC)
 #define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET(CTX, FUNC)                \
@@ -595,9 +595,9 @@ __device__ __forceinline__
   ret_val = get_backend_ctx<BackendType::RO_BACKEND>(CTX)->FUNC; \
   return ret_val;
 #elif defined(USE_RO_OFI)
-#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)                \
-  void *ret_val{nullptr};                                                   \
-  ret_val = get_backend_ctx<BackendType::RO_OFI_BACKEND>(CTX)->FUNC;       \
+#define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)          \
+  void* ret_val{nullptr};                                            \
+  ret_val = get_backend_ctx<BackendType::RO_OFI_BACKEND>(CTX)->FUNC; \
   return ret_val;
 #elif defined(USE_IPC)
 #define ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR(CTX, FUNC)       \
@@ -1244,8 +1244,7 @@ __device__ __forceinline__ void direct_destroy_ctx(rocshmem_ctx_t* ctx) {
 #elif defined(USE_RO)
   get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)->destroy_ctx(ctx);
 #elif defined(USE_RO_OFI)
-  get_backend<BackendType::RO_OFI_BACKEND>(constmem.backend_proxy)
-      ->destroy_ctx(ctx);
+  get_backend<BackendType::RO_OFI_BACKEND>(constmem.backend_proxy)->destroy_ctx(ctx);
 #elif defined(USE_IPC)
   get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)->destroy_ctx(ctx);
 #endif

@@ -38,16 +38,16 @@ OFIWrapper::OFIWrapper() {
     return;
   }
 
-#define LOAD(sym)                                                                     \
-  do {                                                                                \
-    void* _p = dlsym(handle_, #sym);                                                  \
-    if (!_p) {                                                                        \
-      fprintf(stderr, "OFIWrapper: cannot resolve " #sym ": %s\n", dlerror());       \
-      dlclose(handle_);                                                               \
-      handle_ = nullptr;                                                               \
-      return;                                                                         \
-    }                                                                                 \
-    __extension__(*(void**)(&sym) = _p);                                              \
+#define LOAD(sym)                                                              \
+  do {                                                                         \
+    void* _p = dlsym(handle_, #sym);                                           \
+    if (!_p) {                                                                 \
+      fprintf(stderr, "OFIWrapper: cannot resolve " #sym ": %s\n", dlerror()); \
+      dlclose(handle_);                                                        \
+      handle_ = nullptr;                                                       \
+      return;                                                                  \
+    }                                                                          \
+    __extension__(*(void**)(&sym) = _p);                                       \
   } while (0)
 
   LOAD(fi_getinfo);

@@ -214,8 +214,8 @@ namespace rocshmem {
   auto ret_val = static_cast<ROHostContext*>(this)->Func; \
   return ret_val;
 #elif defined(USE_RO_OFI)
-#define HOST_DISPATCH_RET(Func)                               \
-  auto ret_val = static_cast<ROOFIHostContext*>(this)->Func;  \
+#define HOST_DISPATCH_RET(Func)                              \
+  auto ret_val = static_cast<ROOFIHostContext*>(this)->Func; \
   return ret_val;
 #elif defined(USE_IPC)
 #define HOST_DISPATCH_RET(Func)                            \
@@ -253,9 +253,9 @@ namespace rocshmem {
   ret_val = static_cast<ROHostContext*>(this)->Func; \
   return ret_val;
 #elif defined(USE_RO_OFI)
-#define HOST_DISPATCH_RET_PTR(Func)                      \
+#define HOST_DISPATCH_RET_PTR(Func)                     \
   void* ret_val{nullptr};                               \
-  ret_val = static_cast<ROOFIHostContext*>(this)->Func;  \
+  ret_val = static_cast<ROOFIHostContext*>(this)->Func; \
   return ret_val;
 #elif defined(USE_IPC)
 #define HOST_DISPATCH_RET_PTR(Func)                   \
