@@ -358,3 +358,33 @@ HIP_TEST_CASE(Unit_hipMemPrefetchAsync_v2_Negative) {
   // Reset to default device
   HIP_CHECK(hipSetDevice(0));
 }
+
+#if HT_AMD
+/**
+ * Test Description
+ * ------------------------
+ *    - ROCM-36554: prefetch on a capturing stream fails in every capture mode instead of being dropped.
+ */
+HIP_TEST_CASE(Unit_hipMemPrefetchAsync_Negative_StreamCapture) {
+  void* memory = nullptr;
+  HIP_CHECK(hipMallocManaged(&memory, 4096));
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  const auto mode = GENERATE(hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal,
+                             hipStreamCaptureModeRelaxed);
+  const bool useV2 = GENERATE(false, true);
+  hipMemLocation location;
+  location.type = hipMemLocationTypeDevice;
+  location.id = 0;
+
+  HIP_CHECK(hipStreamBeginCapture(stream, mode));
+  HIP_CHECK_ERROR(useV2 ? hipMemPrefetchAsync_v2(memory, 4096, location, 0, stream)
+                        : hipMemPrefetchAsync(memory, 4096, 0, stream),
+                  hipErrorStreamCaptureUnsupported);
+  hipGraph_t graph = nullptr;
+  HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipFree(memory));
+}
+#endif

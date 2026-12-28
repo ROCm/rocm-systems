@@ -1530,6 +1530,9 @@ memory:
   Unit_hipGetSymbolAddress_Negative_Parameters: *level_default
   Unit_hipGetSymbolAddress_Negative_MissingFromCodeObject: *level_default
   Unit_hipGetSymbolSize_Negative_Parameters: *level_default
+  Unit_hipMemPrefetchAsync_Negative_StreamCapture:
+    <<: *level_default
+    tags: [memory, P1]
   Unit_hipMemPrefetchAsync_v2_Device_Host:
     <<: *level_default
     tags: [query, managed_memory]
