@@ -2780,7 +2780,7 @@ typedef struct {
   struct ras_info_ {
     uint32_t dram_ecc : 1;   //!< Memory ECC. On Linux: the UMC RAS block is enabled
     uint32_t sram_ecc : 1;   //!< SRAM ECC. On Linux: a RAS block other than UMC or DF is enabled
-    uint32_t poisoning : 1;  //!< Poison mode. On Linux: bit 3 of ecc_correction_schema_flag
+    uint32_t poisoning : 1;  //!< Poison mode. On Linux: Poison flag of ecc_correction_schema_flag
     uint32_t rsvd : 29;
   } ras_info;
   bool needs_reboot;  //!< Reboot needed for a RAS feature change. On Linux: always false
