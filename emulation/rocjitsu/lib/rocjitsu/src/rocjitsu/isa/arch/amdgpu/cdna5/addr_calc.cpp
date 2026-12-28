@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/instruction_metadata.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/lds.h"
@@ -509,7 +510,7 @@ void ds_calculate_addresses_masked(const VdsMachineInst &inst, amdgpu::Wavefront
     return;
   }
   const uint32_t addr_base = resolved_vgpr_base(wf, inst.addr, amdgpu::VgprMsbRole::Src0);
-  const uint32_t offset = (static_cast<uint32_t>(inst.offset1) << 8) | inst.offset0;
+  const uint32_t offset = amdgpu::ds_byte_offset(inst.offset0, inst.offset1);
   const auto *addresses = amdgpu::addr_calc::detail::ds_address_source(cu, addr_base, lane_mask);
   if (!addresses) {
     return;

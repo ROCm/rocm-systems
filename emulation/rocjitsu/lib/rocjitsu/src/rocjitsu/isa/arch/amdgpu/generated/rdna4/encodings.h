@@ -889,6 +889,8 @@ public:
   Vds(std::string_view mnemonic, const VdsMachineInst *inst, ExecuteFn exec_fn);
   using OpEncoding = VdsMachineInst;
   const OpEncoding inst_;
+  amdgpu::LdsLoad load_{};
+  const amdgpu::LdsLoad *amdgpu_lds_load() const override { return load_.parts ? &load_ : nullptr; }
 };
 
 class Vbuffer : public IsaInstruction<Isa> {

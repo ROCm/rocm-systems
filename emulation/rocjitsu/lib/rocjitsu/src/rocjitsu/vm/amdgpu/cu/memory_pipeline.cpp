@@ -2969,6 +2969,88 @@ bool prepare_ordered_count(Wavefront &wf, VectorMemState &d, uint32_t offset0, u
   return true;
 }
 
+// Only registry-decoded, full-wave loads whose entire result fits private
+// registers and already materialized LDS. Leave every other case to the
+// regular address preparation, routing and writeback.
+bool LocalMemPipeline::try_load_private_lds(const Instruction &inst, Wavefront &wf) {
+  auto &cu = wf.raw_cu();
+  const auto regs = wf.vgpr_alloc();
+  const auto lanes = wf.wf_size();
+  const auto mask = vgpr_writeback::prefix(lanes);
+  if (!inst.has_builtin_operands(cu.arch()) || tracks_lifecycle() ||
+      ScopedOperandDelegate::active() || cu.observes_register_access() ||
+      (lanes != 32 && lanes != 64) || wf.exec() != mask || wf.vgpr_write_mask() != mask ||
+      wf.gpr_idx_en() || wf.shared_vgprs().count ||
+      !cu.owns_vgpr_range(wf, regs.base, regs.count)) {
+    return false;
+  }
+
+  const auto *info = inst.amdgpu_lds_load();
+  const auto *issue = inst.amdgpu_memory_issue_info();
+  if (!info || info->parts > info->offsets.size() || !issue ||
+      issue->counter_obligations().size() != 1) {
+    return false;
+  }
+  const auto obligation = issue->counter_obligations().front();
+  if (obligation.completion_class() != MemoryCompletionClass::LDS ||
+      obligation.counter_increment() != 1) {
+    return false;
+  }
+  const auto counter = obligation.wait_counter_type();
+  const RegisterAccess access(wf);
+  const auto src = access.source_register(*inst.src_operand(0));
+  const auto dst = access.memory_destination_register(inst, *inst.dst_operand(0));
+  if (!src || src->cls != RegClass::VGPR || !dst || dst->cls != RegClass::VGPR ||
+      dst->width != info->parts * info->words) {
+    return false;
+  }
+  const auto address = regs.base + src->index;
+  const auto destination = regs.base + dst->index;
+  if (!regs.contains(address, 1) || !regs.contains(destination, info->parts * info->words)) {
+    return false;
+  }
+  const auto backing = wf.lds().materialized_prefix();
+  const auto range = LdsAllocationRange::from_size(wf.lds_base(), wf.lds_size());
+  const auto end = std::min<uint64_t>(range.end, backing.size());
+  const auto *source = reinterpret_cast<const uint32_t *>(std::as_const(cu).raw_vgpr_data(address));
+  // Capture both sources before a destination can overwrite the address register.
+  std::array<std::array<uint64_t, 64>, 2> addresses;
+  for (unsigned part = 0; part < info->parts; ++part) {
+    const auto offset = info->offsets[part];
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      addresses[part][lane] = ds_address(range.begin, source[lane], offset);
+    }
+    if (!dense_ds_payloads_fit(std::span(addresses[part]).first(lanes),
+                               info->words * sizeof(uint32_t), range.begin, end)) {
+      return false;
+    }
+  }
+
+  // Match saturating physical issue and release. The logical register
+  // dependency remains pending until its architectural wait.
+  const auto complete = [&]<unsigned Words>() {
+    wf.wait_counters().increment(counter);
+    for (unsigned part = 0; part < info->parts; ++part) {
+      load_dense_lds<Words>(cu, destination + part * Words, backing.data(),
+                            std::span(addresses[part]).first(lanes));
+    }
+    wf.release_wait_counter(counter);
+    return true;
+  };
+  switch (info->words) {
+  case 1:
+    return complete.operator()<1>();
+  case 2:
+    return complete.operator()<2>();
+  case 3:
+    return complete.operator()<3>();
+  case 4:
+    return complete.operator()<4>();
+  default:
+    return false;
+  }
+}
+
 void LocalMemPipeline::capture_gds_violations(VectorMemState &data, const Wavefront &wf) {
   assert(data.gds_m0 && wf.cu().arch() == rocjitsu::IsaFamily::Rdna2);
   const auto window = ds_address_window(data, wf, GwsDevice::kGfx10GdsSizeKiB * 1024u);

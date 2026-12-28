@@ -13,6 +13,7 @@
 /// with any ISA family whose encoding struct exposes the required field names.
 
 #include "rocjitsu/isa/arch/amdgpu/shared/buffer_address.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/instruction_metadata.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
@@ -220,7 +221,7 @@ void ds_calculate_addresses(const DsInst &inst, amdgpu::Wavefront &wf, VectorMem
   d.wg_id = wf.wg_id();
   d.wf_id = wf.wf_id();
   const uint32_t ds_base = d.ds_base(wf.lds_base());
-  const uint32_t offset = (static_cast<uint32_t>(inst.offset1) << 8) | inst.offset0;
+  const uint32_t offset = ds_byte_offset(inst.offset0, inst.offset1);
   if (exec) {
     const uint32_t addr = wf.ds_source_vgpr(wf.vgpr_alloc().base + inst.addr);
     const auto *addresses = detail::ds_address_source(cu, addr, exec);
