@@ -5,12 +5,15 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/mimg.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx10_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_sample.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/image_transfer.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/bvh_intersection.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -350,8 +353,9 @@ void ImageAtomicSwapMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -383,8 +387,9 @@ void ImageAtomicCmpswapMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -416,8 +421,9 @@ void ImageAtomicAddMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -449,8 +455,9 @@ void ImageAtomicSubMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -482,8 +489,9 @@ void ImageAtomicSminMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -515,8 +523,9 @@ void ImageAtomicUminMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -548,8 +557,9 @@ void ImageAtomicSmaxMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -581,8 +591,9 @@ void ImageAtomicUmaxMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -614,8 +625,9 @@ void ImageAtomicAndMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -647,8 +659,9 @@ void ImageAtomicOrMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -680,8 +693,9 @@ void ImageAtomicXorMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -713,8 +727,9 @@ void ImageAtomicIncMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -746,8 +761,9 @@ void ImageAtomicDecMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -779,8 +795,9 @@ void ImageAtomicFcmpswapMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -812,8 +829,9 @@ void ImageAtomicFminMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -845,8 +863,9 @@ void ImageAtomicFmaxMimg::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (amdgpu::capture_image_atomic(wf, *d, inst_.vdata, inst_.dmask, inst_.unorm, inst_.d16)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -2811,7 +2830,7 @@ void ImageGather4CLzOMimg::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void ImageGetLodMimg::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::execute_gfx10_image_get_lod(
+  amdgpu::execute_image_lod(
       wf, inst_.srsrc * 4, inst_.ssamp * 4, inst_.vdata,
       amdgpu::mimg_image_address_registers(inst_.nsa, false, inst_.vaddr, raw_encoding()),
       {.dmask = uint32_t(inst_.dmask),
@@ -3694,13 +3713,25 @@ void ImageSampleCDClOG16Mimg::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void ImageBvhIntersectRayMimg::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  d->mtype = amdgpu::mtype_from_flags_gfx10(inst_.glc, inst_.dlc, inst_.slc);
+  d->wait_counter_type = amdgpu::WaitCounterType::VMCNT;
+  if (amdgpu::prepare_bvh_intersection(wf, *d, inst_, raw_encoding(), false).failed()) {
+    return;
+  }
+  set_data(std::move(d));
 }
 
 void ImageBvh64IntersectRayMimg::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  d->mtype = amdgpu::mtype_from_flags_gfx10(inst_.glc, inst_.dlc, inst_.slc);
+  d->wait_counter_type = amdgpu::WaitCounterType::VMCNT;
+  if (amdgpu::prepare_bvh_intersection(wf, *d, inst_, raw_encoding(), true).failed()) {
+    return;
+  }
+  set_data(std::move(d));
 }
 
 void ImageSampleCdG16Mimg::execute_impl(amdgpu::Wavefront &wf) {

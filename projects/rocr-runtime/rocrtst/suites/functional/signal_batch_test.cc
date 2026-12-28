@@ -5,9 +5,11 @@
  */
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -112,7 +114,9 @@ void SignalBatchTest::HostPoolBatch() {
   ASSERT_NE(host_pool.handle, 0u);
   ASSERT_TRUE(SignalCapable(host_pool));
 
-  for (uint64_t attributes : {uint64_t{0}, uint64_t{HSA_AMD_SIGNAL_AMD_GPU_ONLY}}) {
+  // HSA_AMD_SIGNAL_UNCACHED is ignored for host memory
+  for (uint64_t attributes : {uint64_t{0}, uint64_t{HSA_AMD_SIGNAL_AMD_GPU_ONLY},
+                              uint64_t{HSA_AMD_SIGNAL_UNCACHED}}) {
     constexpr uint32_t kCount = 16;
     std::vector<hsa_signal_value_t> initial_values(kCount);
     for (uint32_t member = 0; member < kCount; ++member) initial_values[member] = 100 + member;
@@ -170,28 +174,31 @@ void SignalBatchTest::DevicePoolsFollowQuery() {
     uint32_t num_capable = 0;
     for (const PoolInfo& pool_info : GlobalPools(gpus[gpu_idx])) {
       const bool signal_capable = SignalCapable(pool_info.pool);
-      constexpr uint32_t kCount = 4;
-      const hsa_signal_value_t initial_values[kCount] = {1, 2, 3, 4};
-      hsa_signal_t signals[kCount];
-      hsa_amd_signal_batch_t batch;
-      const hsa_status_t status =
-          hsa_amd_signal_batch_create(kCount, initial_values, 0, nullptr, HSA_AMD_SIGNAL_AMD_GPU_ONLY,
-                                      pool_info.pool, &batch, signals);
-      if (!signal_capable) {
-        ASSERT_EQ(status, static_cast<hsa_status_t>(HSA_STATUS_ERROR_INVALID_MEMORY_POOL));
-        continue;
-      }
-      ++num_capable;
-      ASSERT_EQ(status, HSA_STATUS_SUCCESS);
-      // Device-memory members take host loads and stores; RMW needs host atomics.
-      for (uint32_t member = 0; member < kCount; ++member) {
-        ASSERT_EQ(hsa_signal_load_scacquire(signals[member]), initial_values[member]);
-        hsa_signal_store_screlease(signals[member], 0);
-        ASSERT_EQ(hsa_signal_load_scacquire(signals[member]), 0);
-      }
-      ASSERT_EQ(hsa_amd_signal_batch_destroy(batch), HSA_STATUS_SUCCESS);
-      for (uint32_t member = 0; member < kCount; ++member) {
-        ASSERT_EQ(hsa_signal_destroy(signals[member]), HSA_STATUS_SUCCESS);
+      num_capable += signal_capable;
+      for (uint64_t attributes :
+           {uint64_t{HSA_AMD_SIGNAL_AMD_GPU_ONLY},
+            uint64_t{HSA_AMD_SIGNAL_AMD_GPU_ONLY | HSA_AMD_SIGNAL_UNCACHED}}) {
+        constexpr uint32_t kCount = 4;
+        const hsa_signal_value_t initial_values[kCount] = {1, 2, 3, 4};
+        hsa_signal_t signals[kCount];
+        hsa_amd_signal_batch_t batch;
+        const hsa_status_t status = hsa_amd_signal_batch_create(
+            kCount, initial_values, 0, nullptr, attributes, pool_info.pool, &batch, signals);
+        if (!signal_capable) {
+          ASSERT_EQ(status, static_cast<hsa_status_t>(HSA_STATUS_ERROR_INVALID_MEMORY_POOL));
+          continue;
+        }
+        ASSERT_EQ(status, HSA_STATUS_SUCCESS);
+        // Device-memory members take host loads and stores; RMW needs host atomics.
+        for (uint32_t member = 0; member < kCount; ++member) {
+          ASSERT_EQ(hsa_signal_load_scacquire(signals[member]), initial_values[member]);
+          hsa_signal_store_screlease(signals[member], 0);
+          ASSERT_EQ(hsa_signal_load_scacquire(signals[member]), 0);
+        }
+        ASSERT_EQ(hsa_amd_signal_batch_destroy(batch), HSA_STATUS_SUCCESS);
+        for (uint32_t member = 0; member < kCount; ++member) {
+          ASSERT_EQ(hsa_signal_destroy(signals[member]), HSA_STATUS_SUCCESS);
+        }
       }
     }
     std::stringstream summary;
@@ -234,20 +241,22 @@ void SignalBatchTest::AsyncCopyCompletesMember() {
   memset(host_buffer, 0x5a, kBytes);
 
   for (const hsa_amd_memory_pool_t& signal_pool : signal_pools) {
-    const hsa_signal_value_t initial_value = 1;
-    hsa_signal_t completion;
-    hsa_amd_signal_batch_t batch;
-    ASSERT_EQ(hsa_amd_signal_batch_create(1, &initial_value, 0, nullptr, 0, signal_pool, &batch,
-                                          &completion),
-              HSA_STATUS_SUCCESS);
-    ASSERT_EQ(hsa_amd_memory_async_copy(device_buffer, gpu, host_buffer, cpus[0], kBytes, 0,
-                                        nullptr, completion),
-              HSA_STATUS_SUCCESS);
-    ASSERT_EQ(hsa_signal_wait_scacquire(completion, HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX,
-                                        HSA_WAIT_STATE_BLOCKED),
-              0);
-    ASSERT_EQ(hsa_signal_destroy(completion), HSA_STATUS_SUCCESS);
-    ASSERT_EQ(hsa_amd_signal_batch_destroy(batch), HSA_STATUS_SUCCESS);
+    for (uint64_t attributes : {uint64_t{0}, uint64_t{HSA_AMD_SIGNAL_UNCACHED}}) {
+      const hsa_signal_value_t initial_value = 1;
+      hsa_signal_t completion;
+      hsa_amd_signal_batch_t batch;
+      ASSERT_EQ(hsa_amd_signal_batch_create(1, &initial_value, 0, nullptr, attributes,
+                                            signal_pool, &batch, &completion),
+                HSA_STATUS_SUCCESS);
+      ASSERT_EQ(hsa_amd_memory_async_copy(device_buffer, gpu, host_buffer, cpus[0], kBytes, 0,
+                                          nullptr, completion),
+                HSA_STATUS_SUCCESS);
+      ASSERT_EQ(hsa_signal_wait_scacquire(completion, HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX,
+                                          HSA_WAIT_STATE_BLOCKED),
+                0);
+      ASSERT_EQ(hsa_signal_destroy(completion), HSA_STATUS_SUCCESS);
+      ASSERT_EQ(hsa_amd_signal_batch_destroy(batch), HSA_STATUS_SUCCESS);
+    }
   }
   ASSERT_EQ(hsa_amd_memory_pool_free(host_buffer), HSA_STATUS_SUCCESS);
   ASSERT_EQ(hsa_amd_memory_pool_free(device_buffer), HSA_STATUS_SUCCESS);
@@ -354,5 +363,89 @@ void SignalBatchTest::HandleHints() {
 
   ASSERT_EQ(hsa_signal_destroy(signal), HSA_STATUS_SUCCESS);
   resultList_.push_back("    Handle hints set, read back and stripped");
+  std::cout << kSubTestSeparator << std::endl;
+}
+
+namespace {
+
+constexpr size_t kArenaBlockBytes = size_t(2) << 20;
+
+struct MadeBatch {
+  hsa_amd_signal_batch_t batch;
+  std::vector<hsa_signal_t> signals;
+};
+
+void MakeBatch(hsa_amd_memory_pool_t pool, uint32_t count, uint32_t num_consumers,
+               const hsa_agent_t* consumers, hsa_signal_value_t base, MadeBatch* made) {
+  std::vector<hsa_signal_value_t> initial_values(count);
+  for (uint32_t member = 0; member < count; ++member) initial_values[member] = base + member;
+  made->signals.resize(count);
+  ASSERT_EQ(hsa_amd_signal_batch_create(count, initial_values.data(), num_consumers, consumers,
+                                        HSA_AMD_SIGNAL_AMD_GPU_ONLY | HSA_AMD_SIGNAL_UNCACHED, pool,
+                                        &made->batch, made->signals.data()),
+            HSA_STATUS_SUCCESS);
+  ASSERT_EQ(made->signals[0].handle % 4096, 0u);
+}
+
+void CheckBatch(const MadeBatch& made, hsa_signal_value_t base) {
+  for (size_t member = 0; member < made.signals.size(); ++member) {
+    ASSERT_EQ(hsa_signal_load_scacquire(made.signals[member]),
+              base + static_cast<hsa_signal_value_t>(member));
+  }
+}
+
+}  // namespace
+
+void SignalBatchTest::ArenasShareBlocks() {
+  PrintSubtestHeader("Batches share blocks");
+  // With HSA_DISABLE_FRAGMENT_ALLOCATOR=1 every batch gets an allocation of its own
+  const char* disable_fragment = getenv("HSA_DISABLE_FRAGMENT_ALLOCATOR");
+  if (disable_fragment != nullptr && std::string(disable_fragment) == "1") {
+    std::cout << "[ SKIPPED ] HSA_DISABLE_FRAGMENT_ALLOCATOR=1; batches do not share blocks."
+              << std::endl;
+    return;
+  }
+  const std::vector<hsa_agent_t> cpus = Agents(rocrtst::IterateCPUAgents);
+  const std::vector<hsa_agent_t> gpus = Agents(rocrtst::IterateGPUAgents);
+  ASSERT_GT(cpus.size(), 0u);
+  ASSERT_GT(gpus.size(), 0u);
+  std::vector<hsa_amd_memory_pool_t> pools = {HostFinePool(cpus[0])};
+  const hsa_amd_memory_pool_t device_pool = rocrtst::FindSignalCapablePool(gpus[0]);
+  if (device_pool.handle != 0) pools.push_back(device_pool);
+
+  for (const hsa_amd_memory_pool_t& pool : pools) {
+    const bool device = (pool.handle == device_pool.handle);
+    constexpr uint32_t kBatches = 64;
+    constexpr uint32_t kCount = 16;
+    uint64_t avail_before = 0, avail_after = 0;
+    const hsa_agent_info_t avail = static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_MEMORY_AVAIL);
+    ASSERT_EQ(hsa_agent_get_info(gpus[0], avail, &avail_before), HSA_STATUS_SUCCESS);
+
+    // Consumers alternate between every GPU and GPU 0 only
+    std::vector<MadeBatch> made(kBatches);
+    for (uint32_t b = 0; b < kBatches; ++b) {
+      ASSERT_NO_FATAL_FAILURE(
+          MakeBatch(pool, kCount, b % 2, (b % 2) ? &gpus[0] : nullptr, b * 1000, &made[b]));
+    }
+    for (uint32_t b = 0; b < kBatches; ++b) ASSERT_NO_FATAL_FAILURE(CheckBatch(made[b], b * 1000));
+
+    // Without sharing, 64 device batches would take 64 allocations of 2 MiB each
+    ASSERT_EQ(hsa_agent_get_info(gpus[0], avail, &avail_after), HSA_STATUS_SUCCESS);
+    const uint64_t charged = avail_before > avail_after ? avail_before - avail_after : 0;
+    if (device) EXPECT_LE(charged, 2 * kArenaBlockBytes) << "device batches did not share blocks";
+
+    for (MadeBatch& batch : made) {
+      ASSERT_EQ(hsa_amd_signal_batch_destroy(batch.batch), HSA_STATUS_SUCCESS);
+      for (const hsa_signal_t& signal : batch.signals) {
+        ASSERT_EQ(hsa_signal_destroy(signal), HSA_STATUS_SUCCESS);
+      }
+    }
+    std::stringstream summary;
+    summary << "    " << kBatches << (device ? " device" : " host") << " batches of " << kCount
+            << ": values kept";
+    if (device) summary << ", charged " << charged / 1024 << " KB";
+    resultList_.push_back(summary.str());
+    std::cout << summary.str() << std::endl;
+  }
   std::cout << kSubTestSeparator << std::endl;
 }

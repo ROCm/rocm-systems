@@ -33,9 +33,19 @@ alone does not help.
 
 Check the GPU against
 [compatible accelerators](../../docs/reference/compatible-accelerators.rst).
-The table lists product families, so match the `Marketing Name` that `rocminfo`
-prints, and use the `gfx` name to confirm. If the GPU is not supported, stop and
-tell the user.
+Match its gfx ID (for example `gfx1201`), which
+`rocminfo | grep -E 'Name:\s+gfx'` prints. If the GPU is not supported, stop
+and tell the user.
+If the table marks the GPU as experimental, add `--experimental` to every
+`rocprof-compute profile` and `rocprof-compute analyze` command.
+
+On gfx115x and gfx120x GPUs, counters can read zero while the performance level
+is `AUTO` (see the [FAQ](../../docs/reference/faq.rst)). Check the level with
+`amd-smi metric --perf-level`. If it reads `AUTO`, ask the user to run
+`sudo amd-smi set --perf-level STABLE_STD` before profiling, and
+`sudo amd-smi set --perf-level AUTO` when done. Without `--gpu`, these commands
+apply to every GPU. On a machine with several GPUs, add `--gpu <id>` (from
+`amd-smi list`) to change only the GPU you profile.
 
 Then follow "Install the analyze mode dependencies" in the
 [install guide](../../docs/install/core-install.rst), which installs
@@ -146,6 +156,7 @@ This prints the operators as a call tree sorted by GPU duration, with
 launch statistics, so it also shows which operators are worth opening.
 
 The Triton equivalent is `--list-operators triton`.
+Each Triton node also shows kernel operands (`args=...`).
 
 `--list-operators user` lists each user ROCTx region with everything that
 ran inside it.

@@ -16,6 +16,7 @@
 #include "comm.h"
 #include "debug.h"
 #include "dev_runtime.h"
+#include "gin/gin_anvil_reach.h"
 #include "param.h"
 
 #include <cuda_runtime.h>
@@ -179,8 +180,8 @@ bool ncclAllToAllGinSdmaEligible(ncclComm* comm, const void* sendbuff, void* rec
   if (comm == nullptr || comm->bootstrap == nullptr) return false;
   if (count == 0) return false;
 
-  // Scaleup only.
-  if (comm->nNodes != 1) return false;
+  // Scaleup on one host only.
+  if (comm->nNodes != 1 || ginAnvilCommSpansHosts(comm)) return false;
   if (comm->nRanks > kGinA2AMaxRanks) return false;
 
   if (!comm->symmetricSupport) return false;
@@ -203,6 +204,11 @@ bool ncclAllToAllGinSdmaEligible(ncclComm* comm, const void* sendbuff, void* rec
   struct ncclDevrWindow* recvWin = nullptr;
   if (ncclDevrFindWindow(comm, sendbuff, &sendWin) != ncclSuccess || sendWin == nullptr) return false;
   if (ncclDevrFindWindow(comm, recvbuff, &recvWin) != ncclSuccess || recvWin == nullptr) return false;
+  // HIP leaves GPU-only multi-segment windows unregistered with GIN.
+  if ((ncclDevrWindowIsMultiSegment(sendWin) && !ncclDevrWindowHasSysmemSegment(sendWin)) ||
+      (ncclDevrWindowIsMultiSegment(recvWin) && !ncclDevrWindowHasSysmemSegment(recvWin))) {
+    return false;
+  }
 
   // The LSA copy stores 16B vectors, so the window offsets and the per-peer stride
   // have to be aligned. Below one vector the loop never runs, and SDMA is exempt.

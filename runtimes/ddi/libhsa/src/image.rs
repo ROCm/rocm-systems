@@ -29,7 +29,7 @@ mod sampler;
 mod state;
 mod transfer;
 
-use layout::{NativeMipLayout, image_layout, maximum_mip_levels, native_mip_layout};
+use layout::{NativeMipLayout, image_layout, native_mip_layout, validate_mip_levels};
 use state::{
     ImageRecord, ImageSnapshot, NativeImage, Region, SamplerRecord, image_gpu_index, image_snapshot,
 };
@@ -55,3 +55,7 @@ const IMAGE_CAPABILITY_WRITE_ONLY: u32 = 2;
 const IMAGE_CAPABILITY_READ_WRITE: u32 = 4;
 /// Capability bit for a stable image data layout.
 const IMAGE_CAPABILITY_INVARIANT_LAYOUT: u32 = 16;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod native_tests;

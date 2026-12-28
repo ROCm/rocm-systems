@@ -432,14 +432,15 @@ struct tmp_file
     bool close();
     bool remove();
 
+    /// Creates the file and its parent directories if absent. Logs and returns
+    /// false on failure.
+    bool touch() const;
+
     explicit operator bool() const;
 
     std::string  filename;
     std::fstream stream;
     int          fd = -1;
-
-private:
-    void touch() const;
 
 private:
     pid_t m_pid = getpid();

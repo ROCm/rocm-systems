@@ -22,7 +22,7 @@ void check_combined(Call call, Ternary operation) {
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode,
           [[maybe_unused]] int lane) { return integer_ternary_reference(operation, a, b, c); },
-      RJ_ARITH_ALU_CLAMP, false);
+      RJ_INTERNAL_ARITH_ALU_CLAMP, false);
 }
 
 } // namespace rocjitsu::arith::test

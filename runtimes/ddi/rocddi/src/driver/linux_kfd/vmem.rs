@@ -396,6 +396,60 @@ pub(crate) struct KfdVirtualMemory {
     mapping_uncertain: AtomicBool,
 }
 
+/// Translate physical allocation requests independently of the permissions
+/// that callers later grant to individual DRM mappings.
+fn allocation_flags(kind: MemoryKind, options: VirtualMemoryOptions) -> Result<u32, Error> {
+    let mut flags = uapi::WRITABLE;
+    if options.pinned {
+        flags |= uapi::NO_SUBSTITUTE;
+    }
+    if options.executable {
+        flags |= uapi::EXECUTABLE;
+    }
+    if options.uncached {
+        flags |= uapi::UNCACHED;
+    }
+    match kind {
+        MemoryKind::System => {
+            flags |= uapi::GTT | uapi::COHERENT;
+        }
+        MemoryKind::DeviceLocal {
+            coherent,
+            extended_coherent,
+            uncached,
+            contiguous,
+            ..
+        } => {
+            if extended_coherent && (!coherent || uncached || options.uncached) {
+                return Err(error(
+                    ErrorKind::InvalidArgument,
+                    "extended local coherence requires a cached coherent mapping",
+                ));
+            }
+            flags |= uapi::VRAM;
+            if coherent {
+                flags |= uapi::COHERENT;
+            }
+            if extended_coherent {
+                flags |= uapi::EXT_COHERENT;
+            }
+            if uncached {
+                flags |= uapi::UNCACHED;
+            }
+            if contiguous {
+                flags |= uapi::CONTIGUOUS;
+            }
+        }
+        MemoryKind::OwnedHost { .. } => {
+            return Err(error(
+                ErrorKind::Unsupported,
+                "virtual-memory handles require platform-managed physical backing",
+            ));
+        }
+    }
+    Ok(flags)
+}
+
 impl KfdVirtualMemory {
     #[allow(
         clippy::too_many_lines,
@@ -407,7 +461,6 @@ impl KfdVirtualMemory {
         size: u64,
         options: VirtualMemoryOptions,
     ) -> Result<Owned<Self>, Error> {
-        let VirtualMemoryOptions { pinned, uncached } = options;
         let host_page = os_memory::page_size()
             .map_err(|source| native_error("virtual-memory page size", source))?;
         let page = host_page as u64;
@@ -432,43 +485,7 @@ impl KfdVirtualMemory {
                 "virtual-memory physical extent exceeds host width",
             )
         })?;
-        if let MemoryKind::DeviceLocal {
-            coherent,
-            extended_coherent: true,
-            uncached: kind_uncached,
-            ..
-        } = kind
-            && (!coherent || kind_uncached || uncached)
-        {
-            return Err(error(
-                ErrorKind::InvalidArgument,
-                "extended local coherence requires a cached coherent mapping",
-            ));
-        }
-        let native_kind = match kind {
-            MemoryKind::System => uapi::GTT | uapi::COHERENT,
-            MemoryKind::DeviceLocal {
-                coherent,
-                extended_coherent,
-                uncached,
-                ..
-            } => {
-                uapi::VRAM
-                    | if coherent { uapi::COHERENT } else { 0 }
-                    | if extended_coherent {
-                        uapi::EXT_COHERENT
-                    } else {
-                        0
-                    }
-                    | if uncached { uapi::UNCACHED } else { 0 }
-            }
-            MemoryKind::OwnedHost { .. } => {
-                return Err(error(
-                    ErrorKind::Unsupported,
-                    "virtual-memory handles require platform-managed physical backing",
-                ));
-            }
-        };
+        let flags = allocation_flags(kind, options)?;
         vm.check()?;
 
         let endpoint_id = vm.endpoint_id();
@@ -486,7 +503,7 @@ impl KfdVirtualMemory {
                 size,
                 mapping_granularity: page,
                 physical_backing_id: [0; 2],
-                placement: Some(if native_kind & uapi::VRAM != 0 {
+                placement: Some(if flags & uapi::VRAM != 0 {
                     VirtualMemoryPlacement::Device(endpoint_id)
                 } else {
                     VirtualMemoryPlacement::System
@@ -514,10 +531,7 @@ impl KfdVirtualMemory {
                 .address() as u64,
             size,
             gpu_id,
-            flags: native_kind
-                | uapi::WRITABLE
-                | if pinned { uapi::NO_SUBSTITUTE } else { 0 }
-                | if uncached { uapi::UNCACHED } else { 0 },
+            flags,
             ..uapi::AllocMemory::default()
         };
         let result = memory

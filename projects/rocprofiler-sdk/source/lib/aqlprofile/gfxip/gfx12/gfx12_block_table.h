@@ -155,7 +155,10 @@ namespace gfxip
 {
 namespace gfx12
 {
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT == GFX12_VARIANT_1251
+namespace gfx1251
+{
+#elif GFX12_VARIANT == GFX12_VARIANT_1250
 namespace gfx1250
 {
 #else
@@ -168,7 +171,7 @@ static const CounterRegInfo ChcCounterRegAddr[] = {REG_INFO_4_SELECT1_4(CHC)};
 static const CounterRegInfo CpcCounterRegAddr[] = {REG_INFO_2_SELECT1_1(CPC)};
 static const CounterRegInfo CpfCounterRegAddr[] = {REG_INFO_2_SELECT1_1(CPF)};
 static const CounterRegInfo CpgCounterRegAddr[] = {REG_INFO_2_SELECT1_1(CPG)};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo GcmcVmL2CounterRegAddr[] = {REG_INFO_WITH_CFG_16(GC, GCMC_VM_L2)};
 #else
 static const CounterRegInfo GcmcVmL2CounterRegAddr[] = {REG_INFO_WITH_CFG_8(GC, GCMC_VM_L2)};
@@ -180,7 +183,7 @@ static const CounterRegInfo RpbCounterRegAddr[] = {REG_INFO_WITH_CFG_4(ATHUB, RP
 #endif
 static const CounterRegInfo Gcutcl2CounterRegAddr[] = {REG_INFO_WITH_CFG_4(GC, GCUTCL2)};
 // static const CounterRegInfo Gcvml2CounterRegAddr[] = {REG_INFO_2(GCVML2)};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo GcCaneCounterRegAddr[]      = {REG_INFO_1_SELECT1(GC_CANE)};
 static const CounterRegInfo GcAtcl2CounterRegAddr[]     = {REG_INFO_WITH_CFG_16(GC, GC_ATC_L2)};
 static const CounterRegInfo Gcutcl2FfbmCounterRegAddr[] = {REG_INFO_WITH_CFG_16(GC, GCUTCL2_FFBM)};
@@ -189,31 +192,31 @@ static const CounterRegInfo Gcutcl2NhttlbCounterRegAddr[] = {
     REG_INFO_WITH_CFG_16(GC, GCUTCL2_NHTTLB)};
 #endif
 static const CounterRegInfo GcEaCpwdCounterRegAddr[] = {REG_INFO_2_SELECT1_1(GC_EA_CPWD)};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo GcEaSeCounterRegAddr[] = {REG_INFO_WITH_INST_2_SELECT1_1(GC_EA_SE, 8)};
 #else
 static const CounterRegInfo GcEaSeCounterRegAddr[]   = {REG_INFO_2_SELECT1_1(GC_EA_SE)};
 #endif
 static const CounterRegInfo Gl1aCounterRegAddr[] = {REG_INFO_4_SELECT1_4(GL1A)};
 static const CounterRegInfo Gl1cCounterRegAddr[] = {REG_INFO_4_SELECT1_4(GL1C)};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo Gl2aCounterRegAddr[] = {REG_INFO_WITH_INST_4_SELECT1_4(GL2A, 8)};
 static const CounterRegInfo Gl2cCounterRegAddr[] = {REG_INFO_WITH_INST_4_SELECT1_4(GL2C, 8)};
 #else
 static const CounterRegInfo Gl2aCounterRegAddr[]     = {REG_INFO_4_SELECT1_4(GL2A)};
 static const CounterRegInfo Gl2cCounterRegAddr[]     = {REG_INFO_4_SELECT1_4(GL2C)};
 #endif
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo GlarbaCounterRegAddr[] = {REG_INFO_4_SELECT1_4(GLARBA)};
 static const CounterRegInfo GlarbcCounterRegAddr[] = {REG_INFO_4_SELECT1_4(GLARBC)};
 #endif
 static const CounterRegInfo GrbmCounterRegAddr[] = {REG_INFO_2(GRBM)};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo GrbmaCounterRegAddr[] = {REG_INFO_WITH_INST_2(GRBMA, 8)};
 #endif
 static const CounterRegInfo GrbmhCounterRegAddr[] = {REG_INFO_2(GRBMH)};
 static const CounterRegInfo RlcCounterRegAddr[]   = {REG_INFO_2(RLC)};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo SdmaCounterRegAddr[] = {REG_INFO_6_SELECT1_6(SDMA0_SDMA),
                                                     REG_INFO_6_SELECT1_6(SDMA1_SDMA)};
 #else
@@ -229,13 +232,13 @@ static const CounterRegInfo SpiCounterRegAddr[] = {REG_INFO_6_SELECT1_6(SPI)};
 static const CounterRegInfo SqgCounterRegAddr[] = {
     REG_INFO_WITH_CTRL_8(SQG, REG_32B_ADDR(GC, 0, regSQG_PERFCOUNTER_CTRL))};
 static const CounterRegInfo TaCounterRegAddr[] = {REG_INFO_2_SELECT1_1(TA)};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo TcpCounterRegAddr[] = {REG_INFO_8_SELECT1_4(TCP)};
 #else
 static const CounterRegInfo TcpCounterRegAddr[]      = {REG_INFO_4_SELECT1_2(TCP)};
 #endif
 static const CounterRegInfo TdCounterRegAddr[] = {REG_INFO_2_SELECT1_1(TD)};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const CounterRegInfo Utcl1CounterRegAddr[] = {REG_INFO_4_SELECT1_2(UTCL1)};
 #else
 static const CounterRegInfo Utcl1CounterRegAddr[]    = {REG_INFO_4(UTCL1)};
@@ -292,7 +295,7 @@ static const CounterRegInfo SqcCounterRegAddr[] = {
      REG_32B_NULL,
      REG_32B_ADDR(GC, 0, regSQ_PERFCOUNTER15_SELECT)}};
 
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 // SP shares the SQ perfcounter registers
 static const CounterRegInfo SpCounterRegAddr[] = {
     {REG_32B_ADDR(GC, 0, regSQ_PERFCOUNTER0_SELECT),
@@ -316,7 +319,7 @@ static const CounterRegInfo SpCounterRegAddr[] = {
      REG_32B_NULL,
      REG_32B_ADDR(GC, 0, regSQ_PERFCOUNTER13_SELECT)}};
 #endif
-#if GFX12_VARIANT != GFX12_VARIANT_1250
+#if GFX12_VARIANT < GFX12_VARIANT_1250
 // Special handling of GCVML2 (SPM only):
 static const CounterRegInfo Gcvml2CounterRegAddr[] = {
     {REG_32B_ADDR(GC, 0, regGCVML2_PERFCOUNTER2_0_SELECT),
@@ -335,7 +338,7 @@ static const CounterRegInfo Gcvml2CounterRegAddr[] = {
 //   (Grphics only - not supported in ROCm): GE1 GE2_DIST PH
 //   (Grphics only): CPG is for graphics, but it is not physically removed for compute products
 //   (Not enabled for gfx12): CHCG GDS GUS
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 // AIGC blocks: EA GL2A GL2C GRBMA UTCL2(GPUVM/ATCL2/FFBM)
 static const GpuBlockInfo GceaSeCounterBlockInfo = {"GCEA_SE",
                                                     __BLOCK_ID(GCEA_SE),
@@ -662,7 +665,7 @@ static const GpuBlockInfo SdmaCounterBlockInfo = {
     spm::SdmaCounterBlockNumCounters};
 // SE blocks: EA_SE GL2A GL2C GRBMH SPI SQG UTCL1
 //   (Grphics only - not supported in ROCm): GE GL1XA GL1XC PA PC WGS
-#if GFX12_VARIANT != GFX12_VARIANT_1250
+#if GFX12_VARIANT < GFX12_VARIANT_1250
 static const GpuBlockInfo GceaSeCounterBlockInfo = {"GCEA_SE",
                                                     __BLOCK_ID(GCEA_SE),
                                                     GcEaSeCounterBlockNumInstances,
@@ -721,7 +724,7 @@ static const GpuBlockInfo GcUtcl1CounterBlockInfo = {"GC_UTCL1",
                                                      BLOCK_DELAY_NONE,
                                                      SPM_SE_BLOCK_NAME_UTCL1,
                                                      spm::Utcl1CounterBlockNumCounters};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 // SE blocks (gfx1250): GL1A GL1C (moved from SA)
 static const GpuBlockInfo Gl1aCounterBlockInfo = {
     "GL1A",
@@ -751,7 +754,7 @@ static const GpuBlockInfo Gl1cCounterBlockInfo = {
 // SA blocks: GL1A GL1C
 //   (Grphics only - not supported in ROCm): CB DB SC SX
 //   (Not enabled for gfx12): GL1CG
-#if GFX12_VARIANT != GFX12_VARIANT_1250
+#if GFX12_VARIANT < GFX12_VARIANT_1250
 static const GpuBlockInfo Gl1aCounterBlockInfo = {
     "GL1A",
     __BLOCK_ID_HSA(GL1A),
@@ -791,7 +794,7 @@ static const GpuBlockInfo SqcCounterBlockInfo = {"SQ",
                                                  BLOCK_DELAY_NONE,
                                                  SPM_SE_BLOCK_NAME_SQC,
                                                  spm::SqcCounterBlockNumCounters};
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
 static const GpuBlockInfo SpCounterBlockInfo = {"SP",
                                                 __BLOCK_ID(SP),
                                                 SpCounterBlockNumInstances,
@@ -845,7 +848,7 @@ static const GpuBlockInfo TcpCounterBlockInfo = {"TCP",
                                                  BLOCK_DELAY_NONE,
                                                  SPM_SE_BLOCK_NAME_TCP,
                                                  spm::TcpCounterBlockNumCounters};
-}  // namespace gfx1200/gfx1250
+}  // namespace gfx1200/gfx1250/gfx1251
 
 namespace gfx1201
 {

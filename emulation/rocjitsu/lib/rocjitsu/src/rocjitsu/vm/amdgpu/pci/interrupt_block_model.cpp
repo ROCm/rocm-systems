@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/pci/interrupt_block_model.h"
+#include "rocjitsu/vm/amdgpu/pci/register_layouts.h"
 
 #include "rocjitsu/vm/amdgpu/pci/mmio_registers.h"
 #include "util/log.h"
@@ -14,24 +15,6 @@
 
 namespace rocjitsu {
 namespace {
-
-/// @details OSSSYS 4.4.x is deliberately absent rather than guessed at: it binds
-/// `vega20_ih`, a different implementation with its own layout, and a row
-/// invented for it would be indistinguishable from hardware whose ring never
-/// fills.
-constexpr InterruptRingLayout kInterruptRingLayouts[] = {
-    {.major = 7,
-     .minor = 1,
-     .revision = 0,
-     .control = 0x0080,
-     .read_pointer = 0x0081,
-     .write_pointer = 0x0082,
-     .base = 0x0083,
-     .base_high = 0x0084,
-     .write_pointer_address_high = 0x0085,
-     .write_pointer_address_low = 0x0086,
-     .doorbell = 0x0087},
-};
 
 /// @brief The segment every register above is measured from, its `_BASE_IDX`.
 constexpr uint32_t kRingSegment = 0;
@@ -176,13 +159,11 @@ InterruptBlockModel::InterruptBlockModel(IpRegisterWindow registers,
     : IpBlockModel("the interrupt handler", std::move(registers)), layout_(&layout) {}
 
 std::unique_ptr<InterruptBlockModel> InterruptBlockModel::create(const IpBlock &block,
+                                                                 const InterruptRingLayout &layout,
                                                                  IpRegisterWindow registers) {
-  for (const InterruptRingLayout &candidate : kInterruptRingLayouts) {
-    if (candidate.major == block.major && candidate.minor == block.minor &&
-        candidate.revision == block.revision) {
-      return std::unique_ptr<InterruptBlockModel>(
-          new InterruptBlockModel(std::move(registers), candidate));
-    }
+  if (layout.version.matches(block)) {
+    return std::unique_ptr<InterruptBlockModel>(
+        new InterruptBlockModel(std::move(registers), layout));
   }
   // Refused rather than answered with another version's addresses. A wrong
   // offset here is not a lesser interrupt path; it is registers the driver
@@ -243,16 +224,12 @@ InterruptRing InterruptBlockModel::ring() const {
   // The field beside them saying what the addresses above are addresses in.
   // Anything the driver has not written yet reads as zero, which is neither of
   // the two values it uses and is reported as such rather than guessed at.
-  switch ((control >> kIhRingSpaceShift) & kIhRingSpaceMask) {
-  case static_cast<uint32_t>(InterruptRingSpace::BusAddress):
+  const uint32_t space = (control >> kIhRingSpaceShift) & kIhRingSpaceMask;
+  // vega20_ih uses MC_SPACE 1 for a bus address, ih_v7_0 uses 2.
+  if (space == layout_->bus_address_space) {
     ring.space = InterruptRingSpace::BusAddress;
-    break;
-  case static_cast<uint32_t>(InterruptRingSpace::GpuVirtual):
+  } else if (space == static_cast<uint32_t>(InterruptRingSpace::GpuVirtual)) {
     ring.space = InterruptRingSpace::GpuVirtual;
-    break;
-  default:
-    ring.space = InterruptRingSpace::Unset;
-    break;
   }
   // The field is the logarithm of the size in dwords, so the size is four bytes
   // shifted up by it. A ring the driver has not sized yet reads as zero rather
@@ -385,8 +362,9 @@ bool InterruptBlockModel::deliver(const InterruptEntry &entry, const InterruptRi
   if (!dma.write(programmed.wptr_address, published)) {
     return false;
   }
-  if (newly_overflowed)
+  if (newly_overflowed) {
     overflow_latched_.store(true, std::memory_order_release);
+  }
   (void)registers_.write(kRingSegment, layout_->write_pointer, reported);
 
   // The ring can be switched on while messages for it are switched off, in

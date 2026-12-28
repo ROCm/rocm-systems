@@ -124,9 +124,17 @@ def _import_real_amdsmi_helpers():
         amdsmi_init=lambda _flag: None,
         amdsmi_shut_down=lambda: None,
         amdsmi_get_processor_handles=lambda: [],
+        # amdsmi_init runs _any_nic_present() at import on a host without the amdgpu/hsmp
+        # drivers; report one NIC so the CLI init does not exit before the helpers load.
+        amdsmi_get_socket_handles=lambda: [object()],
+        amdsmi_get_processor_handles_by_type=lambda _socket, _type: {
+            "processor_handles": [object()]
+        },
+        AmdSmiProcessorType=types.SimpleNamespace(AMD_AINIC="AMD_AINIC"),
     )
     exception = fake_module(
         "amdsmi.amdsmi_exception",
+        AmdSmiException=_FakeLibraryException,
         AmdSmiLibraryException=_FakeLibraryException,
         AmdSmiParameterException=_FakeLibraryException,
     )
@@ -178,7 +186,11 @@ def _build_fake_modules():
     swap in per-case ``amdsmi_configure_ampp_profile``/
     ``amdsmi_get_ampp_profiles`` behavior.
     """
-    wrapper = fake_module("amdsmi.amdsmi_wrapper", AMDSMI_STATUS_NO_PERM=_STATUS_NO_PERM)
+    wrapper = fake_module(
+        "amdsmi.amdsmi_wrapper",
+        AMDSMI_STATUS_NO_PERM=_STATUS_NO_PERM,
+        AMDSMI_STATUS_INVAL=_STATUS_INVAL,
+    )
     interface = fake_module(
         "amdsmi.amdsmi_interface",
         amdsmi_wrapper=wrapper,
@@ -205,6 +217,8 @@ def _build_fake_modules():
     class _FakeAMDSMIHelpers:
         is_valid_ampp_field_name = staticmethod(_RealAMDSMIHelpers.is_valid_ampp_field_name)
         parse_ampp_field_value = staticmethod(_RealAMDSMIHelpers.parse_ampp_field_value)
+        resolve_ampp_field_key = staticmethod(_RealAMDSMIHelpers.resolve_ampp_field_key)
+        ampp_display_name = staticmethod(_RealAMDSMIHelpers.ampp_display_name)
 
     helpers_mod = fake_module("amdsmi_helpers", AMDSMIHelpers=_FakeAMDSMIHelpers)
     version_mod = fake_module("_version", __version__="0.0.0-test")
@@ -299,6 +313,13 @@ class TestAmppConfigureParserAction(unittest.TestCase):
             result.fields,
             [{"name": "PPT0_Limit", "value": 300}, {"name": "PPT1_Limit", "value": 150}],
         )
+
+    def test_renamed_field_display_name_resolves_to_raw_name(self):
+        # A KEY copied straight out of `static --ampp`'s FIELDS block (the
+        # displayed, renamed form) must resolve to the raw driver name before
+        # it reaches amdsmi_configure_ampp_profile().
+        result = self._invoke(["profile_2", "NODE_POWER_MANAGEMENT_BALANCING_MODE=2"])
+        self.assertEqual(result.fields, [{"name": "node_power_balancing_mode", "value": 2}])
 
     def test_missing_profile_name_raises(self):
         with self.assertRaises(self.exceptions_module.AmdSmiInvalidParameterException):
@@ -513,6 +534,23 @@ class TestSetGpuAmppConfigureCallSite(unittest.TestCase):
         message = logger.last_output("ampp_configure")
         self.assertIn("Successfully configured AMPP profile profile_2", message)
         self.assertIn("PPT0_Limit=300", message)
+
+    def test_configure_success_message_shows_display_name_not_raw_name(self):
+        # The parser already resolves a display-name KEY (e.g.
+        # NODE_POWER_MANAGEMENT_BALANCING_MODE) to its raw field name before
+        # it reaches here, so `fields` only ever carries the raw name. The
+        # success message must translate it back to the lowercase display
+        # name, not echo the internal raw name.
+        self.interface.amdsmi_configure_ampp_profile = lambda *a, **k: None
+
+        ampp_configure = _AmppConfigureArgs(
+            "profile_2", [{"name": "node_power_balancing_mode", "value": 2}]
+        )
+        logger = self._run_set_gpu(ampp_configure)
+
+        message = logger.last_output("ampp_configure")
+        self.assertIn("node_power_management_balancing_mode=2", message)
+        self.assertNotIn("node_power_balancing_mode=2", message)
 
     def test_configure_with_no_fields_reports_no_fields_staged(self):
         self.interface.amdsmi_configure_ampp_profile = lambda *a, **k: None
@@ -750,6 +788,45 @@ class TestSetGpuAmppConfigureFromFile(unittest.TestCase):
         self.assertIn("profile_5: Successfully configured (PPT0_Limit=550)", results[0])
         self.assertIn("profile_6: Successfully configured (MaxGfxclkFreq=1900)", results[1])
 
+    def test_field_display_name_in_file_resolves_to_raw_name(self):
+        # A hand-edited replay file may carry a renamed field's displayed
+        # name (copied from `static --ampp`'s FIELDS block) instead of the
+        # raw name `static --ampp --json` itself would have emitted; it must
+        # still resolve to the raw name before reaching
+        # amdsmi_configure_ampp_profile().
+        set_calls = []
+        self.interface.amdsmi_configure_ampp_profile = lambda gpu, name, fields=None: (
+            set_calls.append((gpu, name, fields))
+        )
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "version": "1.0",
+                            "profiles": [
+                                {
+                                    "name": "profile_5",
+                                    "is_writable": True,
+                                    "fields": [
+                                        {"name": "NODE_POWER_MANAGEMENT_BALANCING_MODE", "value": 2}
+                                    ],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        )
+
+        self._run_set_gpu(file_path)
+
+        self.assertEqual(len(set_calls), 1)
+        self.assertEqual(
+            set_calls[0], ("gpu0", "profile_5", [{"name": "node_power_balancing_mode", "value": 2}])
+        )
+
     def test_no_writable_profiles_reports_message(self):
         file_path = self._write_json(
             {
@@ -905,6 +982,92 @@ class TestSetGpuAmppConfigureFromFile(unittest.TestCase):
         results = logger.last_output("ampp_configure")
         self.assertIn("Malformed 'fields' entry", results[0])
 
+    def test_field_entry_not_a_dict_reports_malformed(self):
+        # A hand-edited file could carry a bare string/int/null in place of a
+        # {"name": ..., "value": ...} field dict; this must be rejected
+        # before reaching resolve_ampp_field_key()/int(field["value"]),
+        # neither of which tolerate a non-dict argument.
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "version": "1.0",
+                            "profiles": [
+                                {
+                                    "name": "profile_5",
+                                    "is_writable": True,
+                                    "fields": ["PPT0_Limit=300"],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        )
+        logger = self._run_set_gpu(file_path)
+        results = logger.last_output("ampp_configure")
+        self.assertIn("Malformed 'fields' entry", results[0])
+
+    def test_field_name_not_a_string_reports_malformed(self):
+        # A "name" that isn't a string (e.g. copy/paste produced an int or a
+        # list) must be rejected rather than crashing inside
+        # resolve_ampp_field_key()'s str.strip()/lower()/replace() chain.
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "version": "1.0",
+                            "profiles": [
+                                {
+                                    "name": "profile_5",
+                                    "is_writable": True,
+                                    "fields": [{"name": 5, "value": 300}],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        )
+        logger = self._run_set_gpu(file_path)
+        results = logger.last_output("ampp_configure")
+        self.assertIn("Malformed 'fields' entry", results[0])
+
+    def test_restore_success_message_shows_display_name_for_renamed_field(self):
+        # The confirmation message for a renamed field should echo the same
+        # display name `static --ampp` shows, not the raw key the restore
+        # resolved it to internally.
+        self.interface.amdsmi_configure_ampp_profile = lambda gpu, name, fields=None: None
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "version": "1.0",
+                            "profiles": [
+                                {
+                                    "name": "profile_5",
+                                    "is_writable": True,
+                                    "fields": [{"name": "node_power_balancing_mode", "value": 2}],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        )
+        logger = self._run_set_gpu(file_path)
+        results = logger.last_output("ampp_configure")
+        self.assertIn(
+            "profile_5: Successfully configured (node_power_management_balancing_mode=2)",
+            results[0],
+        )
+
     def test_profile_name_with_lone_surrogate_reports_malformed_name(self):
         # A crafted JSON restore file can carry a lone UTF-16 surrogate;
         # amdsmi_configure_ampp_profile()'s name.encode() would raise an
@@ -980,6 +1143,41 @@ class TestSetGpuAmppConfigureFromFile(unittest.TestCase):
         self.assertIn("profile_5: Successfully configured", results[0])
         self.assertIn("profile_6:", results[1])
         self.assertIn("Unable to configure", results[1])
+
+    def test_inval_on_restore_lists_current_writable_profiles(self):
+        def _configure(gpu, name, fields=None):
+            raise _FakeLibraryException(_STATUS_INVAL, "Invalid parameters")
+
+        self.interface.amdsmi_configure_ampp_profile = _configure
+        self.interface.amdsmi_get_ampp_profiles = lambda _h: (
+            "1.0",
+            [
+                {"name": "profile_0", "is_writable": False},
+                {"name": "Balanced", "is_writable": True},
+            ],
+        )
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "profiles": [
+                                {
+                                    "name": "OldName",
+                                    "is_writable": True,
+                                    "fields": [{"name": "PPT0_Limit", "value": 550}],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        )
+
+        results = self._run_set_gpu(file_path).last_output("ampp_configure")
+        self.assertIn("OldName:", results[0])
+        self.assertIn("(Writable AMPP Profiles: [Balanced])", results[0])
 
     def test_round_trips_real_static_json_output(self):
         # Build the file the same way static.py's static_gpu() + static()

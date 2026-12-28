@@ -4,9 +4,8 @@
 #include "rocjitsu/isa/arch/risc_v/f_ext.h"
 #include "rocjitsu/isa/arch/risc_v/fp_to_integer.h"
 #include "rocjitsu/vm/risc_v/hart_state.h"
-#include "rocjitsu/vm/risc_v/memory.h"
+#include "simdojo/components/sparse_memory.h"
 
-#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -29,9 +28,9 @@ FlwInst::FlwInst(uint32_t raw)
 
 void FlwInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1.encoding_value_) + imm());
-  uint32_t bits = m->read32(addr);
+  uint32_t bits = memory.read32(addr);
   h->write_freg(rd.encoding_value_, nan_box(bits));
 }
 
@@ -49,9 +48,9 @@ FswInst::FswInst(uint32_t raw)
 
 void FswInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  m->write32(addr, unbox(h->read_freg(rs2_op.encoding_value_)));
+  memory.write32(addr, unbox(h->read_freg(rs2_op.encoding_value_)));
 }
 
 // R-type FP compute instructions (FPR -> FPR)

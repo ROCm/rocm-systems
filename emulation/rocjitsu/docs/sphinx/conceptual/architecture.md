@@ -143,7 +143,7 @@ shared using `memfd` file descriptors passed via `SCM_RIGHTS`.
 **Source directory:** `lib/util/`
 
 A header-heavy C++ utility library providing bit manipulation,
-floating-point format conversions, SIMD helpers, arena allocators,
+floating-point format conversions, arena allocators,
 spinlocks, intrusive lists, logging, and exception types. Both rocjitsu
 and simdojo depend on it.
 
@@ -181,7 +181,7 @@ simulated VM or by real hardware through an HSA tools hook.
 
 Translation is exposed through the `rj_code_translate` function in the
 public C API, which takes a source code object and a
-`rj_code_dbt_options_t` specifying the guest and host architectures.
+`rj_code_dbt_options_t` specifying the concrete guest and host targets.
 
 ### Dynamic binary instrumentation
 

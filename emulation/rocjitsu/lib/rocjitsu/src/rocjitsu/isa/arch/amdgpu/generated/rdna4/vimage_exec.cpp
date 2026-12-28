@@ -5,11 +5,13 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/vimage.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_access.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/bvh_intersection.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -289,8 +291,9 @@ void ImageAtomicSwapVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -314,8 +317,9 @@ void ImageAtomicCmpswapVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -339,8 +343,9 @@ void ImageAtomicAddUintVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -364,8 +369,9 @@ void ImageAtomicSubUintVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -389,8 +395,9 @@ void ImageAtomicMinIntVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -414,8 +421,9 @@ void ImageAtomicMinUintVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -439,8 +447,9 @@ void ImageAtomicMaxIntVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -464,8 +473,9 @@ void ImageAtomicMaxUintVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -489,8 +499,9 @@ void ImageAtomicAndVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -514,8 +525,9 @@ void ImageAtomicOrVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -539,8 +551,9 @@ void ImageAtomicXorVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -564,8 +577,9 @@ void ImageAtomicIncUintVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -589,8 +603,9 @@ void ImageAtomicDecUintVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -601,23 +616,47 @@ void ImageGetResinfoVimage::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void ImageBvhIntersectRayVimage::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+  d->wait_counter_type = amdgpu::WaitCounterType::BVHCNT;
+  if (amdgpu::prepare_bvh_intersection(wf, *d, inst_, raw_encoding(), false).failed()) {
+    return;
+  }
+  set_data(std::move(d));
 }
 
 void ImageBvh64IntersectRayVimage::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+  d->wait_counter_type = amdgpu::WaitCounterType::BVHCNT;
+  if (amdgpu::prepare_bvh_intersection(wf, *d, inst_, raw_encoding(), true).failed()) {
+    return;
+  }
+  set_data(std::move(d));
 }
 
 void ImageBvhDualIntersectRayVimage::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+  d->wait_counter_type = amdgpu::WaitCounterType::BVHCNT;
+  if (amdgpu::prepare_bvh_pair(wf, *d, inst_, false).failed()) {
+    return;
+  }
+  set_data(std::move(d));
 }
 
 void ImageBvh8IntersectRayVimage::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  std::unique_ptr<amdgpu::VectorMemState> d =
+      acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  d->mtype = amdgpu::mtype_from_flags_gfx12(inst_.scope, inst_.th);
+  d->wait_counter_type = amdgpu::WaitCounterType::BVHCNT;
+  if (amdgpu::prepare_bvh_pair(wf, *d, inst_, true).failed()) {
+    return;
+  }
+  set_data(std::move(d));
 }
 
 void ImageAtomicAddFltVimage::execute_impl(amdgpu::Wavefront &wf) {
@@ -644,8 +683,9 @@ void ImageAtomicAddFltVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -672,8 +712,9 @@ void ImageAtomicMinFltVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -700,8 +741,9 @@ void ImageAtomicMaxFltVimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -726,8 +768,9 @@ void ImageAtomicPkAddF16Vimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -752,8 +795,9 @@ void ImageAtomicPkAddBf16Vimage::execute_impl(amdgpu::Wavefront &wf) {
                                           .tfe = bool(inst_.tfe),
                                           .da = true,
                                           .unorm = true})
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 

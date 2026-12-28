@@ -383,6 +383,7 @@ set(CMN_INC_LIST
     "${ROCM_INC_DIR}/rocm_smi_board_temp.h"
     "${ROCM_INC_DIR}/rocm_smi_npm.h"
     "${ROCM_INC_DIR}/rocm_smi_ampp.h"
+    "${ROCM_INC_DIR}/rocm_smi_power_stabilization.h"
 )
 
 add_subdirectory("rocm_smi")

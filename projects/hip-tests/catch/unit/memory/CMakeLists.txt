@@ -99,6 +99,7 @@ if(HIP_PLATFORM MATCHES "amd")
       hipArray.cc
       hipMemcpyDeviceToDeviceNoCU.cc
       hipGetProcAddressMemoryApis.cc
+      hipGetSymbolMissingFromCodeObject.cc
       # Will be enabled for NVIDIA after fix for SWDEV-551244
       hipMemPrefetchAsync_v2.cc
       hipMemAdvise_v2.cc)
@@ -107,9 +108,8 @@ if(HIP_PLATFORM MATCHES "amd")
     # For windows build error occurs undefined symbol: hipPointerSetAttribute
     set(TEST_SRC ${TEST_SRC} hipPointerSetAttribute.cc)
   endif()
-else()
-  set(TEST_SRC ${TEST_SRC} hipGetSymbolSizeAddress.cc)
 endif()
+set(TEST_SRC ${TEST_SRC} hipGetSymbolSizeAddress.cc)
 
 hip_add_exe_to_target(NAME MemoryTest1
   TEST_SRC ${TEST_SRC}
@@ -230,7 +230,10 @@ if(HIP_PLATFORM MATCHES "amd")
       # Below 3 tests should be compiled for NVIDIA as well after EXSWHTEC-349 is addressed
       hipArrayGetInfo.cc
       hipArrayGetDescriptor.cc
-      hipArray3DGetDescriptor.cc)
+      hipArray3DGetDescriptor.cc
+      # cudaArrayGetMemoryRequirements only accepts arrays created with cudaArrayDeferredMapping,
+      # which HIP does not have
+      hipArrayGetMemoryRequirements.cc)
 endif()
 
 set(NOT_FOR_gfx90a_AND_ABOVE_TEST hipMallocArray.cc hipArrayCreate.cc) # tests not for gfx90a+
@@ -273,6 +276,32 @@ endif()
 hip_add_exe_to_target(NAME MemoryTest2
   TEST_SRC ${TEST_SRC}
   TEST_TARGET_NAME build_tests COMMON_SHARED_SRC ${COMMON_SHARED_SRC})
+
+if(HIP_PLATFORM MATCHES "amd" AND UNIX)
+  # Helper spawned by Unit_hipMemGetInfo_ConsistentAcrossConcurrentInit (ROCM-35934). Separate
+  # process because it re-execs itself once per concurrent reader.
+  set_source_files_properties(hipMemGetInfo_ConcurrentInit_Exe.cc PROPERTIES LANGUAGE HIP)
+  add_executable(hipMemGetInfoConcurrentInit EXCLUDE_FROM_ALL hipMemGetInfo_ConcurrentInit_Exe.cc)
+  set_target_properties(hipMemGetInfoConcurrentInit PROPERTIES LINKER_LANGUAGE HIP)
+  add_dependencies(MemoryTest2 hipMemGetInfoConcurrentInit)
+  if(TARGET hipMemGetInfo)  # STANDALONE_TESTS per-file target
+    add_dependencies(hipMemGetInfo hipMemGetInfoConcurrentInit)
+  endif()
+
+  # The probe reads a figure the whole device shares, so a test allocating beside it changes
+  # what is being measured. Catch2 registers tests by appending its discovery script to
+  # TEST_INCLUDE_FILES; appending after it leaves the test defined by the time this runs.
+  set(HIP_MEM_GET_INFO_SERIAL "${CMAKE_CURRENT_BINARY_DIR}/hipMemGetInfoConcurrentInit_serial.cmake")
+  file(WRITE "${HIP_MEM_GET_INFO_SERIAL}"
+       "set_tests_properties(Unit_hipMemGetInfo_ConsistentAcrossConcurrentInit\n"
+       "                     PROPERTIES RUN_SERIAL TRUE)\n")
+  set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${HIP_MEM_GET_INFO_SERIAL}")
+  # The packaged test tree is assembled from the global property instead, so it needs the same
+  # script, and after the memory discovery scripts for the same reason.
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_CTEST_INCLUDE_FILES "${HIP_MEM_GET_INFO_SERIAL}")
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipMemGetInfoConcurrentInit)
+  target_link_libraries(hipMemGetInfoConcurrentInit hip::host hip::device)
+endif()
 
 if(HIP_PLATFORM MATCHES "amd")
   set(TEST_SRC

@@ -97,6 +97,9 @@ protected:
     uint32_t curr_surface_width_;
     uint32_t curr_surface_height_;
     uint32_t reconfig_option_;
+    // Color config of the last sequence that the sequence callback accepted. A frame in another bit depth or chroma
+    // format starts a new sequence, so only pictures in this format reach the decode callback.
+    Vp9ColorConfig accepted_color_config_;
 
     /*! \brief Function to parse one picture bit stream received from the demuxer.
      * \param [in] p_stream A pointer of <tt>uint8_t</tt> for the input stream to be parsed
