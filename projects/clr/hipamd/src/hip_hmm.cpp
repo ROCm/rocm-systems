@@ -104,10 +104,28 @@ hipError_t hipMallocManaged(void** dev_ptr, size_t size, unsigned int flags) {
 }
 
 // ================================================================================================
+// Relaxed mode passes CHECK_STREAM_CAPTURE_SUPPORTED, but prefetch cannot be recorded into a graph.
+static bool invalidateIfCapturing(hipStream_t stream) {
+  getStreamPerThread(stream);
+  if (stream == nullptr || stream == hipStreamLegacy || !hip::isValid(stream)) {
+    return false;
+  }
+  auto* s = reinterpret_cast<hip::Stream*>(stream);
+  if (s->GetCaptureStatus() == hipStreamCaptureStatusNone) {
+    return false;
+  }
+  s->InvalidateCapture();
+  return true;
+}
+
+// ================================================================================================
 hipError_t hipMemPrefetchAsync(const void* dev_ptr, size_t count, int device, hipStream_t stream) {
   HIP_INIT_API(hipMemPrefetchAsync, dev_ptr, count, device, stream);
   CHECK_STREAM_DETACHED_API(stream);
   CHECK_STREAM_CAPTURE_SUPPORTED();
+  if (invalidateIfCapturing(stream)) {
+    HIP_RETURN(hipErrorStreamCaptureUnsupported);
+  }
   hipMemLocation location;
   if (device == hipCpuDeviceId) {
     location.type = hipMemLocationTypeHost;
@@ -127,6 +145,9 @@ hipError_t hipMemPrefetchAsync_v2(const void* dev_ptr, size_t count, hipMemLocat
   CHECK_STREAM_CAPTURE_SUPPORTED();
   if (flags != 0) {
     HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (invalidateIfCapturing(stream)) {
+    HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
   HIP_RETURN(ihipMemPrefetchAsync(dev_ptr, count, location, stream));
 }
