@@ -8055,8 +8055,11 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition(amdsmi_processor_handle processo
  *  Device must be idle and have no workloads when performing set partition operations.
  *
  *  On @platform{gpu_bm_linux}, applying the new memory partition setting requires either
- *  an AMDGPU driver restart or, on some platforms, a full system reboot; use
- *  ::amdsmi_get_gpu_memory_partition_config()'s @p pending_action to determine which.
+ *  an AMDGPU driver restart or, on some platforms, a full system reboot.
+ *  ::amdsmi_get_gpu_memory_partition_config()'s @p pending_action reports which, but only on
+ *  amdgpu drivers that report pending state; on others it stays
+ *  ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE after a successful change, which does not
+ *  mean nothing is needed: restart the driver.
  *
  *  Requesting the current mode cancels a different mode requested since the driver was
  *  loaded, on amdgpu drivers that support it. Older drivers ignore that request because
@@ -8118,8 +8121,11 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
  *  Device must be idle and have no workloads when performing set partition operations.
  *
  *  @details On @platform{gpu_bm_linux}, applying the new memory partition setting requires
- *  either an AMDGPU driver restart or, on some platforms, a full system reboot; use
- *  ::amdsmi_get_gpu_memory_partition_config()'s @p pending_action to determine which.
+ *  either an AMDGPU driver restart or, on some platforms, a full system reboot.
+ *  ::amdsmi_get_gpu_memory_partition_config()'s @p pending_action reports which, but only on
+ *  amdgpu drivers that report pending state; on others it stays
+ *  ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE after a successful change, which does not
+ *  mean nothing is needed: restart the driver.
  *
  *  Requesting the current mode cancels a different mode requested since the driver was
  *  loaded, on amdgpu drivers that support it. Older drivers ignore that request because

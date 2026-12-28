@@ -12,6 +12,7 @@ the user to reload only when the requested mode differs from the current one.
 
 import contextlib
 import io
+import json
 import os
 import types
 import unittest
@@ -38,6 +39,7 @@ _CLI_DIR = (
     else None
 )
 SET_VALUE_PATH = os.path.join(_CLI_DIR, "subcommands", "set_value.py") if _CLI_DIR else ""
+LOGGER_PATH = os.path.join(_CLI_DIR, "amdsmi_logger.py") if _CLI_DIR else ""
 
 # Stand-ins for AmdSmiMemoryPartitionType values; set_value.py looks modes up by name.
 _MODES = {"NPS1": 1, "NPS2": 2, "NPS4": 4, "NPS8": 8}
@@ -165,6 +167,9 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         cls.interface = modules["amdsmi.amdsmi_interface"]
         cls.module = load_cli_module(
             "set_value_memory_partition_under_test", SET_VALUE_PATH, sys_path_dir=_CLI_DIR
+        )
+        cls.logger_module = load_cli_module(
+            "amdsmi_logger_memory_partition_under_test", LOGGER_PATH, sys_path_dir=_CLI_DIR
         )
 
     def _set(
@@ -327,3 +332,37 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         )
         self.assertEqual(values["pending_action"], "SYSTEM_REBOOT")
         self.assertEqual(stdout, "")
+
+    def test_failed_gpu_does_not_inherit_previous_gpus_pending_action(self):
+        # The real logger reuses one record across a multi-GPU run.
+        helpers = _StubHelpers()
+        helpers.get_gpu_id_from_device_handle = {"gpu0": 0, "gpu1": 1}.get
+        cmd = self.module.SetValueCommands()
+        cmd.helpers = helpers
+        cmd.group_check_printed = True
+        cmd.device_handles = ["gpu0", "gpu1"]
+        cmd._printed_memory_partition_actions = set()
+        cmd.logger = self.logger_module.AMDSMILogger(format="json", helpers=helpers)
+        self.interface.amdsmi_get_gpu_memory_partition_config = lambda _handle: {
+            "partition_caps": ["NPS1", "NPS4"],
+            "mp_mode": "NPS1",
+            "pending_mp_mode": "NONE",
+            "pending_action": "NONE",
+        }
+
+        def _set_mode(handle, _mode):
+            if handle == "gpu1":
+                raise _FakeLibraryException()
+
+        self.interface.amdsmi_set_gpu_memory_partition_mode = _set_mode
+        args = _Args(memory_partition="NPS4")
+        records = []
+        for gpu in ("gpu0", "gpu1"):
+            captured_stdout = io.StringIO()
+            with contextlib.redirect_stdout(captured_stdout):
+                cmd.set_gpu(args, multiple_devices=True, gpu=gpu)
+            records += json.loads(captured_stdout.getvalue())
+        self.assertEqual(records[0]["pending_action"], "DRIVER_RELOAD")
+        self.assertEqual(records[1]["gpu"], 1)
+        self.assertIn("Unable to set memory partition", records[1]["memory_partition"])
+        self.assertNotIn("pending_action", records[1])

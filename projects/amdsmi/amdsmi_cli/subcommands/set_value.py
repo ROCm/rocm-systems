@@ -1801,6 +1801,8 @@ class SetValueCommands:
                     self.logger.clear_multiple_devices_output()
                     return
             if args.memory_partition:
+                # Error paths store only memory_partition; drop the last GPU's pending_action.
+                self.logger.output = {}
                 ####################################################################
                 # Get current and available memory partition modes                 #
                 # Info used if AMDSMI_STATUS_INVAL is caught & to set progress bar #

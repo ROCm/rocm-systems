@@ -346,18 +346,20 @@ Changing partition settings has strict requirements:
   `AMDSMI_STATUS_NOT_SUPPORTED`.
 - **Idle GPU** -- no workloads may run on any partition of the physical GPU.
 - **Applying memory partition changes** -- after the set call succeeds, stop all GPU processes,
-  then check the `PENDING_ACTION` the set call itself reported (see below) for whether the
-  platform needs a driver reload:
+  then check the `PENDING_ACTION` that `amd-smi set --memory-partition` reported (see below) for
+  whether the platform needs a driver reload:
 
   ```shell
   sudo modprobe -r amdgpu && sudo modprobe amdgpu
   ```
 
-  or a full system reboot. A driver reload reconfigures **all GPUs in the hive** at once. Don't
-  rely on a later `amd-smi partition --memory` or `amd-smi static --partition` query instead --
-  on amdgpu drivers that don't yet report pending state, those show `PENDING_ACTION: NONE` even
-  while this change is still pending. If you need to confirm either way, check `dmesg` for a line
-  like `"NPS mode change requested, please remove and reload the driver"`.
+  or a full system reboot. A driver reload reconfigures **all GPUs in the hive** at once. The C
+  and Python set calls return only a status: read `pending_action` from
+  `amdsmi_get_gpu_memory_partition_config()` instead, and treat `NONE` right after requesting a
+  different mode as a driver reload, as `amd-smi set` does. Don't rely on a later
+  `amd-smi partition --memory` or `amd-smi static --partition` query for this -- on amdgpu
+  drivers that don't yet report pending state, those show `PENDING_ACTION: NONE` even while this
+  change is still pending.
 
 ```{warning}
 The memory partition set call alone does not apply the change. Until the driver reloads or the
