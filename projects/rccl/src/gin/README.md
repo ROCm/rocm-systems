@@ -130,8 +130,14 @@ sent later with a single store, which takes building and submitting the SDMA
 packet off the latency path (`nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h`):
 
 - Host: `ncclGinAnvilArmedChannelCreate(comm, peer, depth, &ch)` makes a channel
-  to a peer on the same host: an SDMA queue of its own and a trigger word in host
-  memory. `ncclGinAnvilArmedChannelDestroy` releases and drains it.
+  to a peer: an SDMA queue of its own and a trigger word in host memory.
+  `ncclGinAnvilArmedChannelDestroy` releases and drains it. The peer is on the
+  same host, or on another host in an MI450 fabric pod where the Anvil SDMA
+  backend spans hosts (`RCCL_GIN_ANVIL_FABRIC_POD=1` and
+  `RCCL_GIN_ANVIL_FABRIC_MEM=1` on every rank, see
+  [Platform requirements](#platform-requirements)): the queue is on this GPU, its
+  puts and signals go to the peer's fabric-mapped memory, and the trigger stays
+  in this host's memory. Peers on other hosts outside a pod are refused.
 - Device: `rcclGinArmedPost(gin, ch, dstWin, dstOff, srcWin, srcOff, bytes,
   ncclGin_SignalInc{sig})` posts a put (same window arguments as `gin.put`);
   `rcclGinArmedSend(ch)` sends the next posted put, and
