@@ -9579,6 +9579,15 @@ class CodeGenerator:
         L.append(
             f'    d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, {stride});'
         )
+        # Hardware doesn't read global memory for a lane whose LDS address is out
+        # of range, so an unmapped global address is harmless. An address outside
+        # the global segments still faults, so keep that lane in the request.
+        # CDNA5 ISA 3.3.3 only says that the LDS write is dropped. See
+        # ROCm/rocm-systems#18948.
+        L.append('    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress &&')
+        L.append('        in_global_segment(d->per_lane_addr[lane])) {')
+        L.append('      d->lane_mask &= ~(uint64_t{1} << lane);')
+        L.append('    }')
         L.append('  }')
         L.append('  set_data(std::move(d));')
         return '\n'.join(L)
@@ -15022,6 +15031,29 @@ class CodeGenerator:
                         )
                     ):
                         ctor_body_parts.append('flags_ |= CONDITIONAL_MEMORY_LANES;')
+                    # LDS uses EXEC and explicit address/data registers. DSMEM
+                    # names local storage. Exclude hidden inputs such as ADDTID's M0.
+                    if (
+                        direct_memory
+                        and self.isa_spec.arch_name == 'cdna5'
+                        and enc.enc_name == 'ENC_VDS'
+                        and 'gds' not in inst_field_names
+                        and not _implicit_destination_uses
+                        and all(
+                            not o.fieldless or o.operand_type == 'OPR_DSMEM'
+                            for o in inst.operands
+                        )
+                    ):
+                        from amdisa.codegen.execute.rj_arith_ds import DS_NAMES
+
+                        _, kind = memory_classification(
+                            inst.name, _mem_sem.semantic_class
+                        )
+                        if kind in ('Load', 'Store') or inst.name in DS_NAMES:
+                            ctor_body_parts.append(
+                                'flags_ |= EXPLICIT_REGISTER_ACCESSES;'
+                            )
+
                     if _mem_sem and (
                         self._uses_first_gds_lane(_mem_sem.semantic_class)
                         or (

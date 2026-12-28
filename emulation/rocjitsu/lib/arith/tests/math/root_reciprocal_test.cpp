@@ -455,7 +455,7 @@ TEST(MathSqrtF32, EncodedControlsAndCdnaIsolation) {
       uint32_t status = 0x80U;
       EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3, 0,
                      r.v[1], r.v[0], &status),
-                call == rj_internal_arith_v_sqrt_f32_w32_gfx950
+                call != rj_internal_arith_v_sqrt_f32_w32_gfx1250
                     ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                     : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(status, 0x80U);

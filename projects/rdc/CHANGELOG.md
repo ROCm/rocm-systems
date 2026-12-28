@@ -59,6 +59,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdc_get_num_partition()` returns 1 for each GPU that RDC lists in a partition mode such as DPX or CPX**, so programs that add the partitions of every listed GPU, such as dynolog, no longer fail. `RDC_FI_GPU_PARTITION_COUNT` still reports how many partitions the GPU is split into.
   - With this `rdcd`, an `rdci` from ROCm 10.1 or 10.2 rejects `rdci dmon -i gS.P` for P above 0 and shows no partitions in `rdci discovery -i`.
 
+- **`rdc_instance_profile_get()` returns different errors for a resource type it cannot report**.
+  - A value that is not a resource type returns `RDC_ST_BAD_PARAMETER` instead of `RDC_ST_NOT_SUPPORTED`, and a type that the GPU's partition profile does not list returns `RDC_ST_NOT_SUPPORTED` instead of `RDC_ST_UNKNOWN_ERROR`.
+
 ### Resolved Issues
 
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
@@ -73,6 +76,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **A partition instance index such as `g0.1` reports the name, IDs, UUID and compute unit count of the GPU index of the same partition**.
   - `rdc_device_get_attributes()` returned `RDC_ST_SMI_ERROR` for it, and these fields read as errors.
 
+- **RDC no longer keeps the field watches of destroyed groups**.
+  - `rdcd` and processes that embed RDC grew with every field watch of a GPU group or field group destroyed while watched. `rdc_field_unwatch()` of a group that does not exist, also one never created, now returns `RDC_ST_OK` (it could return `RDC_ST_NOT_FOUND`), and `rdc_field_watch()` of a destroyed group returns `RDC_ST_GROUP_NOT_FOUND` or `RDC_ST_FLDGROUP_NOT_FOUND` (was `RDC_ST_CONFLICT`).
+
 - **`RDC_FI_GPU_MEMORY_TOTAL` of partition instance 0, such as `g0.0`, reports the total that AMD SMI reports for that partition**, as the GPU index of the same partition does. It was divided by the partition count.
 
 - **Updates read the throttle data of each GPU once for all its throttle health fields**.
@@ -80,6 +86,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
+
+- **`rdc_instance_profile_get()` reports a partition's DMA and JPEG engines**. It returned `RDC_ST_NOT_SUPPORTED` for `RDC_ACCELERATOR_DMA` and `RDC_ACCELERATOR_JPEG`.
 
 - **`rdc_test_case_run()` returns `RDC_ST_BAD_PARAMETER` for a configuration above 1 MiB (`RDC_MAX_DIAG_CONFIG_SIZE`)**, in both modes.
   - Through `rdcd`, a configuration of 2 GiB or more crashed the calling program, and one above about 4 MiB failed with `RDC_ST_CLIENT_ERROR`.
@@ -103,6 +111,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **RDC removes `HSA_TOOLS_LIB`, which breaks rocprofiler-sdk, once when the RDC library loads instead of at every embedded handle start.**
   - Other threads of the program that read the environment while a handle started could miss a variable. A value that the program sets after the RDC library has loaded is kept.
+
+- **Watching fields, and starting or stopping jobs and health watches, no longer wait for a read of slow fields**.
+  - With slow fields watched, such as the throttle health fields, each `rdc_field_watch()`, `rdc_field_unwatch()`, job and health call waited for the read in progress, up to several seconds.
 
 - **`rdc_diagnostic_run()` refuses a level or a configuration that it cannot run**. It returns `RDC_ST_BAD_PARAMETER` for a level other than short, medium and long, and `RDC_ST_NOT_SUPPORTED` for a custom configuration. It returned `RDC_ST_OK` and ran no test, or the short run.
 

@@ -150,58 +150,58 @@ template <int Lanes, bool Gfx1250, typename Call> void check_rcp_iflag(Call call
 } // namespace
 
 TEST(CdnaMath, Rcp) {
-  check_inherited<32>(rj_internal_arith_v_rcp_f32_w32_gfx942, rj_internal_arith_v_rcp_f32_w32);
-  check_inherited<64>(rj_internal_arith_v_rcp_f32_w64_gfx942, rj_internal_arith_v_rcp_f32_w64);
+  check_inherited<32>(rj_internal_arith_v_rcp_f32_w32_gfx908, rj_internal_arith_v_rcp_f32_w32);
+  check_inherited<64>(rj_internal_arith_v_rcp_f32_w64_gfx908, rj_internal_arith_v_rcp_f32_w64);
   check_inherited<32>(rj_internal_arith_v_rcp_f32_w32_gfx1250,
                       rj_internal_arith_v_rcp_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, RcpIflag) {
-  check_rcp_iflag<32, false>(rj_internal_arith_v_rcp_iflag_f32_w32_gfx942);
-  check_rcp_iflag<64, false>(rj_internal_arith_v_rcp_iflag_f32_w64_gfx942);
+  check_rcp_iflag<32, false>(rj_internal_arith_v_rcp_iflag_f32_w32_gfx908);
+  check_rcp_iflag<64, false>(rj_internal_arith_v_rcp_iflag_f32_w64_gfx908);
   check_rcp_iflag<32, true>(rj_internal_arith_v_rcp_iflag_f32_w32_gfx1250);
 }
 
 TEST(CdnaMath, Rsq) {
-  check_inherited<32>(rj_internal_arith_v_rsq_f32_w32_gfx942, rj_internal_arith_v_rsq_f32_w32);
-  check_inherited<64>(rj_internal_arith_v_rsq_f32_w64_gfx942, rj_internal_arith_v_rsq_f32_w64);
+  check_inherited<32>(rj_internal_arith_v_rsq_f32_w32_gfx908, rj_internal_arith_v_rsq_f32_w32);
+  check_inherited<64>(rj_internal_arith_v_rsq_f32_w64_gfx908, rj_internal_arith_v_rsq_f32_w64);
   check_inherited<32>(rj_internal_arith_v_rsq_f32_w32_gfx1250,
                       rj_internal_arith_v_rsq_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, Sqrt) {
-  check_inherited<32, true>(rj_internal_arith_v_sqrt_f32_w32_gfx942,
+  check_inherited<32, true>(rj_internal_arith_v_sqrt_f32_w32_gfx908,
                             rj_internal_arith_v_sqrt_f32_w32);
-  check_inherited<64, true>(rj_internal_arith_v_sqrt_f32_w64_gfx942,
+  check_inherited<64, true>(rj_internal_arith_v_sqrt_f32_w64_gfx908,
                             rj_internal_arith_v_sqrt_f32_w64);
   check_inherited<32, true>(rj_internal_arith_v_sqrt_f32_w32_gfx1250,
                             rj_internal_arith_v_sqrt_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, Exp) {
-  check_inherited<32>(rj_internal_arith_v_exp_f32_w32_gfx942, rj_internal_arith_v_exp_f32_w32);
-  check_inherited<64>(rj_internal_arith_v_exp_f32_w64_gfx942, rj_internal_arith_v_exp_f32_w64);
+  check_inherited<32>(rj_internal_arith_v_exp_f32_w32_gfx908, rj_internal_arith_v_exp_f32_w32);
+  check_inherited<64>(rj_internal_arith_v_exp_f32_w64_gfx908, rj_internal_arith_v_exp_f32_w64);
   check_inherited<32>(rj_internal_arith_v_exp_f32_w32_gfx1250,
                       rj_internal_arith_v_exp_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, Log) {
-  check_inherited<32>(rj_internal_arith_v_log_f32_w32_gfx942, rj_internal_arith_v_log_f32_w32);
-  check_inherited<64>(rj_internal_arith_v_log_f32_w64_gfx942, rj_internal_arith_v_log_f32_w64);
+  check_inherited<32>(rj_internal_arith_v_log_f32_w32_gfx908, rj_internal_arith_v_log_f32_w32);
+  check_inherited<64>(rj_internal_arith_v_log_f32_w64_gfx908, rj_internal_arith_v_log_f32_w64);
   check_inherited<32>(rj_internal_arith_v_log_f32_w32_gfx1250,
                       rj_internal_arith_v_log_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, Sin) {
-  check_inherited<32>(rj_internal_arith_v_sin_f32_w32_gfx942, rj_internal_arith_v_sin_f32_w32);
-  check_inherited<64>(rj_internal_arith_v_sin_f32_w64_gfx942, rj_internal_arith_v_sin_f32_w64);
+  check_inherited<32>(rj_internal_arith_v_sin_f32_w32_gfx908, rj_internal_arith_v_sin_f32_w32);
+  check_inherited<64>(rj_internal_arith_v_sin_f32_w64_gfx908, rj_internal_arith_v_sin_f32_w64);
   check_inherited<32>(rj_internal_arith_v_sin_f32_w32_gfx1250,
                       rj_internal_arith_v_sin_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, Cos) {
-  check_inherited<32>(rj_internal_arith_v_cos_f32_w32_gfx942, rj_internal_arith_v_cos_f32_w32);
-  check_inherited<64>(rj_internal_arith_v_cos_f32_w64_gfx942, rj_internal_arith_v_cos_f32_w64);
+  check_inherited<32>(rj_internal_arith_v_cos_f32_w32_gfx908, rj_internal_arith_v_cos_f32_w32);
+  check_inherited<64>(rj_internal_arith_v_cos_f32_w64_gfx908, rj_internal_arith_v_cos_f32_w64);
   check_inherited<32>(rj_internal_arith_v_cos_f32_w32_gfx1250,
                       rj_internal_arith_v_cos_f32_w32_gfx12);
 }
@@ -209,9 +209,9 @@ TEST(CdnaMath, Cos) {
 // Older CDNA1/CDNA2 legacy spelling preserves the ordinary inherited numeric and API policy.
 TEST(CdnaMath, LegacyExp) {
   check_inherited<32>(rj_internal_arith_v_exp_legacy_f32_w32_gfx908,
-                      rj_internal_arith_v_exp_f32_w32_gfx942);
+                      rj_internal_arith_v_exp_f32_w32);
   check_inherited<64>(rj_internal_arith_v_exp_legacy_f32_w64_gfx908,
-                      rj_internal_arith_v_exp_f32_w64_gfx942);
+                      rj_internal_arith_v_exp_f32_w64);
 }
 
 // gfx1250 must not inherit RDNA4 SFU causes (#15150 section 8). Each input below makes the
@@ -304,9 +304,9 @@ TEST(CdnaMath, Gfx1250SfuRefusesMode3) {
 
 TEST(CdnaMath, LegacyLog) {
   check_inherited<32>(rj_internal_arith_v_log_legacy_f32_w32_gfx908,
-                      rj_internal_arith_v_log_f32_w32_gfx942);
+                      rj_internal_arith_v_log_f32_w32);
   check_inherited<64>(rj_internal_arith_v_log_legacy_f32_w64_gfx908,
-                      rj_internal_arith_v_log_f32_w64_gfx942);
+                      rj_internal_arith_v_log_f32_w64);
 }
 
 namespace {
@@ -388,7 +388,8 @@ TEST(CdnaIntegral, SdwaOutput) {
 
 namespace {
 // Check the output gate on exact power-of-two results without recreating native math models.
-template <int Lanes, typename Call> void check_sdwa(Call call, uint32_t bits, uint32_t expected) {
+template <int Lanes, bool ExactMode2 = false, typename Call>
+void check_sdwa(Call call, uint32_t bits, uint32_t expected) {
   using namespace rocjitsu::arith::test;
   using Mask = WaveMask<Lanes>;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -406,9 +407,10 @@ template <int Lanes, typename Call> void check_sdwa(Call call, uint32_t bits, ui
         const int error =
             call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0], &status);
         EXPECT_EQ(status, 0x80000000U);
-        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-          EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+            (!ExactMode2 && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT)) {
+          EXPECT_EQ(error, ExactMode2 ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                      : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           actual.expect_preserved(input, 0, 0);
           continue;
         }
@@ -433,32 +435,54 @@ TEST(CdnaUnary, SdwaOutput) {
     decltype(&rj_internal_arith_v_rcp_f32_w32_gfx942) wave32;
     decltype(&rj_internal_arith_v_rcp_f32_w64_gfx942) wave64;
     uint32_t input, expected;
+    bool exact_mode2;
   };
   const Case cases[] = {
+      {rj_internal_arith_v_rcp_f32_w32_gfx908, rj_internal_arith_v_rcp_f32_w64_gfx908, 0x3f800000U,
+       0x40000000U, false},
+      {rj_internal_arith_v_rcp_iflag_f32_w32_gfx908, rj_internal_arith_v_rcp_iflag_f32_w64_gfx908,
+       0x3f800000U, 0x3f800000U, false},
+      {rj_internal_arith_v_rsq_f32_w32_gfx908, rj_internal_arith_v_rsq_f32_w64_gfx908, 0x3f800000U,
+       0x40000000U, false},
+      {rj_internal_arith_v_sqrt_f32_w32_gfx908, rj_internal_arith_v_sqrt_f32_w64_gfx908,
+       0x40800000U, 0x40800000U, false},
+      {rj_internal_arith_v_exp_f32_w32_gfx908, rj_internal_arith_v_exp_f32_w64_gfx908, 0,
+       0x40000000U, false},
+      {rj_internal_arith_v_log_f32_w32_gfx908, rj_internal_arith_v_log_f32_w64_gfx908, 0x40800000U,
+       0x40800000U, false},
+      {rj_internal_arith_v_sin_f32_w32_gfx908, rj_internal_arith_v_sin_f32_w64_gfx908, 0x80000000U,
+       0x80000000U, false},
+      {rj_internal_arith_v_cos_f32_w32_gfx908, rj_internal_arith_v_cos_f32_w64_gfx908, 0,
+       0x40000000U, false},
       {rj_internal_arith_v_rcp_f32_w32_gfx942, rj_internal_arith_v_rcp_f32_w64_gfx942, 0x3f800000U,
-       0x40000000U},
+       0x40000000U, true},
       {rj_internal_arith_v_rcp_iflag_f32_w32_gfx942, rj_internal_arith_v_rcp_iflag_f32_w64_gfx942,
-       0x3f800000U, 0x3f800000U},
+       0x3f800000U, 0x3f800000U, true},
       {rj_internal_arith_v_rsq_f32_w32_gfx942, rj_internal_arith_v_rsq_f32_w64_gfx942, 0x3f800000U,
-       0x40000000U},
+       0x40000000U, true},
       {rj_internal_arith_v_sqrt_f32_w32_gfx942, rj_internal_arith_v_sqrt_f32_w64_gfx942,
-       0x40800000U, 0x40800000U},
+       0x40800000U, 0x40800000U, true},
       {rj_internal_arith_v_exp_f32_w32_gfx942, rj_internal_arith_v_exp_f32_w64_gfx942, 0,
-       0x40000000U},
+       0x40000000U, true},
       {rj_internal_arith_v_log_f32_w32_gfx942, rj_internal_arith_v_log_f32_w64_gfx942, 0x40800000U,
-       0x40800000U},
+       0x40800000U, true},
       {rj_internal_arith_v_sin_f32_w32_gfx942, rj_internal_arith_v_sin_f32_w64_gfx942, 0x80000000U,
-       0x80000000U},
+       0x80000000U, true},
       {rj_internal_arith_v_cos_f32_w32_gfx942, rj_internal_arith_v_cos_f32_w64_gfx942, 0,
-       0x40000000U},
+       0x40000000U, true},
       {rj_internal_arith_v_exp_legacy_f32_w32_gfx908, rj_internal_arith_v_exp_legacy_f32_w64_gfx908,
-       0, 0x40000000U},
+       0, 0x40000000U, false},
       {rj_internal_arith_v_log_legacy_f32_w32_gfx908, rj_internal_arith_v_log_legacy_f32_w64_gfx908,
-       0x40800000U, 0x40800000U},
+       0x40800000U, 0x40800000U, false},
   };
   for (const Case &sample : cases) {
-    check_sdwa<32>(sample.wave32, sample.input, sample.expected);
-    check_sdwa<64>(sample.wave64, sample.input, sample.expected);
+    if (sample.exact_mode2) {
+      check_sdwa<32, true>(sample.wave32, sample.input, sample.expected);
+      check_sdwa<64, true>(sample.wave64, sample.input, sample.expected);
+    } else {
+      check_sdwa<32, false>(sample.wave32, sample.input, sample.expected);
+      check_sdwa<64, false>(sample.wave64, sample.input, sample.expected);
+    }
   }
   EXPECT_EQ(rj_internal_arith_v_rcp_f32_w32_gfx1250(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0,
                                                     RJ_INTERNAL_ARITH_ALU_SDWA, nullptr, nullptr,
@@ -688,6 +712,98 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
       EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
                     flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3U, 0,
                     r.v[1], r.v[0], &mode2_state),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    }
+  }
+}
+
+TEST(CdnaMath, Gfx942ExactAndQualification) {
+  check_gfx950<32, true, false>(rj_internal_arith_v_rcp_f32_w32_gfx942,
+                                rj_internal_arith_v_rcp_f32_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_rcp_f32_w64_gfx942,
+                                rj_internal_arith_v_rcp_f32_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_rsq_f32_w32_gfx942,
+                                rj_internal_arith_v_rsq_f32_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_rsq_f32_w64_gfx942,
+                                rj_internal_arith_v_rsq_f32_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_sqrt_f32_w32_gfx942,
+                                rj_internal_arith_v_sqrt_f32_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_sqrt_f32_w64_gfx942,
+                                rj_internal_arith_v_sqrt_f32_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_exp_f32_w32_gfx942,
+                                rj_internal_arith_v_exp_f32_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_exp_f32_w64_gfx942,
+                                rj_internal_arith_v_exp_f32_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_log_f32_w32_gfx942,
+                                rj_internal_arith_v_log_f32_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_log_f32_w64_gfx942,
+                                rj_internal_arith_v_log_f32_w64);
+  check_gfx950<32, true, true>(rj_internal_arith_v_sin_f32_w32_gfx942,
+                               rj_internal_arith_v_sin_f32_w32);
+  check_gfx950<64, true, true>(rj_internal_arith_v_sin_f32_w64_gfx942,
+                               rj_internal_arith_v_sin_f32_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_cos_f32_w32_gfx942,
+                                rj_internal_arith_v_cos_f32_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_cos_f32_w64_gfx942,
+                                rj_internal_arith_v_cos_f32_w64);
+
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    const uint64_t m2 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t sdwa_omod2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
+    const uint64_t sdwa_omod4 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_4;
+    const uint64_t sdwa_div2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
+    rocjitsu::arith::test::Registers<2, 64> r;
+    // Active SDWA mul:4 and div:2 remain uncaptured on gfx942 across all FP32 SFUs.
+    r.v[0][0] = 0x40800000U;
+    for (uint64_t mod : {sdwa_omod4, sdwa_div2}) {
+      r.v[1][0] = 0xdeadbeefU;
+      EXPECT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx942(m2, 1ULL, mod, r.v[1], r.v[0], nullptr),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+    }
+    // MI300X V_SIN_F32 SDWA mul:2 preserves sNaN at IEEE=0 even when OMOD is active (FLUSH_OUT=1).
+    r.v[0][0] = 0x7f800001U;
+    ASSERT_EQ(
+        rj_internal_arith_v_sin_f32_w64_gfx942(m2 | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                               1ULL, sdwa_omod2, r.v[1], r.v[0], nullptr),
+        RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x7f800001U);
+
+    // MI300X V_RCP_IFLAG_F32 preserves sNaN at IEEE=0 and qualifies VOP3 mul:2, mul:4, and div:2
+    // (gated only on IEEE=0), while active SDWA OMOD rejects mode 2 and mode 3 returns
+    // UNSUPPORTED_FP_STATUS.
+    for (bool ieee : {false, true}) {
+      r.v[0][0] = 0x7f800123U;
+      r.v[0][1] = 0x40000000U;
+      uint32_t state = 0x10U;
+      const uint64_t flags = cpu | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
+      for (uint64_t omod :
+           {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_2},
+            uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_4}, uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_HALF}}) {
+        ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(
+                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3U, omod, r.v[1],
+                      r.v[0], &state),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[1][0], ieee ? 0x7fc00123U : 0x7f800123U);
+        const uint32_t want = ieee || omod == 0                      ? 0x3f000000U
+                              : omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 ? 0x3f800000U
+                              : omod == RJ_INTERNAL_ARITH_ALU_OMOD_4 ? 0x40000000U
+                                                                     : 0x3e800000U;
+        EXPECT_EQ(r.v[1][1], want);
+        EXPECT_EQ(state, 0x10U);
+      }
+      if (!ieee) {
+        r.v[1][1] = 0xdeadbeefU;
+        EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(
+                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                      2U, sdwa_omod2, r.v[1], r.v[0], &state),
+                  RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+        EXPECT_EQ(r.v[1][1], 0xdeadbeefU);
+      }
+      EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(
+                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3U, 0,
+                    r.v[1], r.v[0], &state),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
   }
