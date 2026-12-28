@@ -11,6 +11,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
 
+- **A missing machine-id is now reported apart from hardware without a CUID**.  
+  - Without a valid `/etc/machine-id`, `amd-smi list` and `amd-smi static --cuid` show `cuid_metadata_status` as `amdsmi_error_40` (`AMDSMI_STATUS_NO_DATA`) instead of `not_supported`, and `amd-smi node --cuid` fails with exit status 40 instead of listing no components.
+
+- **Building against an installed `libamdcuid` now needs version 2.3 or later**.  
+  - With an older one installed, the in-tree `shared/cuid` sources are built and absorbed into `libamd_smi`.
+
 ### Resolved Issues
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
@@ -39,6 +45,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
+
+- **Fixed the CUID component list going stale or failing as a whole**.  
+  - `amd-smi node --cuid` and `amdsmi_get_cuid_components()` now look for components again on every call, so added and removed devices show up in a running process. A component that cannot be read is left out instead of failing the whole list.
+
+- **Fixed missing CUIDs on GPU compute partitions**.  
+  - Partitions now get their CUID on kernels before Linux 6.16, and in CPX mode also in a container that is given only some of a GPU's partitions (with an amdgpu driver from Linux 6.12 or later).
 
 ## amd_smi_lib for ROCm 10.3.0
 
@@ -95,15 +107,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - On MI450, `amd-smi xgmi --metric` and `--link-status` now show a `CPU(PKG<n>)` column per connected CPU package; `--metric`'s JSON/CSV output carries the same data in a new `cpu_links` field, separate from the existing `links` array.
 
 - **Added Component Unified ID (CUID) reporting APIs**.  
-  - `amdsmi_get_gpu_cuid_info()` returns a device's CUID in the new `amdsmi_cuid_info_t`: `derived` holds the CUID, `primary` is reserved for a permanent CUID's PrimaryID, and the struct also gives the Component Type, the lookup stage that answered, and `auxiliary`, which is set for a temporary CUID (amd-smi shows it as `temporary`). Every CUID in this release is temporary, so `primary` is always empty, `source` is `LIBRARY` when available (`UNKNOWN` otherwise) and `auxiliary` is always 1. The new `amdsmi_cuid_source_t` and `amdsmi_cuid_component_type_t` enums name the on-wire values.
+  - `amdsmi_get_gpu_cuid_info()` returns a device's CUID in the new `amdsmi_cuid_info_t`: `derived` holds the CUID, `primary` is reserved for a permanent CUID's PrimaryID, and the struct also gives the Component Type, the lookup stage that answered, and `auxiliary`, which is set for a temporary CUID (amd-smi shows it as `temporary`). Every CUID in this release is temporary, so `primary` is always empty, `source` is always `LIBRARY` and `auxiliary` is always 1. The new `amdsmi_cuid_source_t` and `amdsmi_cuid_component_type_t` enums name the on-wire values.
   - `amdsmi_get_gpu_device_cuid()` now returns the device's CUID, the same value as `derived`.
-  - `amdsmi_get_cuid_components()` lists every component on the node that has a CUID (platform, CPU packages, GPUs and their compute partitions, NPUs, one entry per NIC function; a NIC's UnitID is its PCI function number) in the new `amdsmi_cuid_component_t`, with its BDF and sysfs path. It needs no processor handle, and discovers the node again on every call, so added or removed devices show up without restarting the process. A local failure reading a required component field omits that entry. Inventory errors set the output count to zero; a short internal property buffer returns `UNEXPECTED_SIZE`, and persistent growth during one native enumeration returns `RETRY`. A short caller array still returns `INSUFFICIENT_SIZE` and the required count.
+  - `amdsmi_get_cuid_components()` lists every component on the node that has a CUID (platform, CPU packages, GPUs and their compute partitions, NPUs, one entry per NIC function; a NIC's UnitID is its PCI function number) in the new `amdsmi_cuid_component_t`, with its BDF and sysfs path. It needs no processor handle.
   - The entry points are exported whether or not the build links `libamdcuid`; without it they return `AMDSMI_STATUS_NOT_SUPPORTED`.
   - Every CUID is a temporary CUID, built from the machine ID and world-readable device information, the same for every caller and on any kernel. A GPU handle in SPX reports the whole GPU's CUID; in DPX and above each handle reports its own partition's, with the partition's UnitID taken from the KFD topology, or from amdgpu's `cuid_unit_id` on a kernel that publishes it.
   - CLI: `amd-smi static --cuid` reports the CUID block and `amd-smi node --cuid` lists every component's CUID. `--cuid` is opt-in. Each CUID is shown with its `component_type`, `source` and `temporary` flag.
-  - A temporary CUID needs a machine-id. Without a valid `/etc/machine-id` (or `/var/lib/dbus/machine-id` when `/etc/machine-id` does not exist) there is no CUID: `amd-smi list` and `static --cuid` show `cuid_metadata_status` as `amdsmi_error_40` (`AMDSMI_STATUS_NO_DATA`), distinct from `not_supported` hardware, and `amd-smi node --cuid` fails with exit status 40. A container with its own machine-id gets its own CUIDs; bind-mount the host's `/etc/machine-id` read-only to get the host's.
+  - A temporary CUID needs a machine-id. Without a valid `/etc/machine-id` (or `/var/lib/dbus/machine-id` when `/etc/machine-id` does not exist) the CUID fields read `N/A` (`not_supported`). A container with its own machine-id gets its own CUIDs; bind-mount the host's `/etc/machine-id` read-only to get the host's.
   - `amd-smi list` adds `cuid`, `source`, `temporary` and `cuid_metadata_status`, and `-g` accepts a CUID as well as the legacy UUID. The existing `uuid`/`gpu_uuid` fields keep reporting the legacy UUID rather than switching to the CUID as 10.1 announced: a temporary CUID changes with the host's machine-id, so it has its own field.
-  - Build: `BUILD_CUID` takes `AUTO` (default), `ON` or `OFF`. Without an installed `libamdcuid` 2.3 or later, the in-tree `shared/cuid` sources are built and absorbed into `libamd_smi`.
+  - Build: `BUILD_CUID` takes `AUTO` (default), `ON` or `OFF`. Without an installed `libamdcuid` package, the in-tree `shared/cuid` sources are built and absorbed into `libamd_smi`.
 
   ```shell
   $ amd-smi static --cuid
