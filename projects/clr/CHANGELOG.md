@@ -15,15 +15,17 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
 * Enabling peer access, with `hipDeviceEnablePeerAccess` or implicitly in `hipIpcOpenMemHandle`, no
-  longer grants peers access to existing virtual memory ranges mapped with `hipMemMap`. Their access now
-  changes only through `hipMemSetAccess`, as with CUDA. Applications that relied on peer enablement to
-  reach another device's VMM range must call `hipMemSetAccess` for that device.
+  longer grants peers access to existing virtual memory ranges mapped with `hipMemMap`, as with CUDA.
+  Applications that relied on it must call `hipMemSetAccess` for every device that uses such a range:
+  in kernels, in `hipMemcpy` host copies issued from that device, in `hipMemcpyBatchAsync` and
+  `hipMemcpyWithAttributesAsync`, or to query `HIP_POINTER_ATTRIBUTE_DEVICE_POINTER`.
 
 ### Resolved issues
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
+* `hipPointerGetAttribute` with `HIP_POINTER_ATTRIBUTE_DEVICE_POINTER` no longer returns `hipErrorInvalidValue` for another device's virtual memory range when the current device got access to it through `hipMemSetAccess`.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 

@@ -4928,7 +4928,13 @@ hipError_t ihipPointerGetAttributes(void* data, hipPointer_attribute attribute,
         if (memDevices.size() == 1 && memDevices[0] != currentDevice) {
           device::Memory* origDevMem = memObj->getDeviceMemory(*memDevices[0]);
           if (origDevMem != nullptr && !origDevMem->getAllowedPeerAccess()) {
-            return hipErrorInvalidValue;
+            // The flag doesn't track hipMemSetAccess, so query the access of a virtual range.
+            amd::Device::VmmAccess access = amd::Device::VmmAccess::kNone;
+            if (!(memObj->getMemFlags() & CL_MEM_VA_RANGE_AMD) ||
+                !currentDevice->GetMemAccess(ptr, &access) ||
+                access == amd::Device::VmmAccess::kNone) {
+              return hipErrorInvalidValue;
+            }
           }
         }
 

@@ -6845,8 +6845,8 @@ hipError_t hipDeviceCanAccessPeer(int* canAccessPeer, int deviceId, int peerDevi
  * peer device will remain accessible from the current device, until the access is disabled using
  * hipDeviceDisablePeerAccess or device is reset using hipDeviceReset.
  *
- * @note Virtual memory ranges mapped with hipMemMap are not affected: their access is set only by
- * hipMemSetAccess, as with CUDA.
+ * @note This does not grant access to virtual memory ranges mapped with hipMemMap. Use
+ * hipMemSetAccess for them, as with CUDA.
  *
  * @param [in] peerDeviceId - Peer device to enable direct access to from the current device
  * @param [in] flags - Reserved for future use, must be zero
