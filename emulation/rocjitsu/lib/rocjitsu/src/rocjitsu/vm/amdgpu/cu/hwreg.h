@@ -14,6 +14,9 @@ namespace amdgpu {
 
 class Wavefront;
 
+/// @brief Compose GFX10 STATUS from the interrupted wave and its resolved trap enable.
+[[nodiscard]] uint32_t gfx10_status(const Wavefront &wf, bool trap_enabled);
+
 /// @brief Encode GFX12 STATE_PRIV using the selected STATUS and live workgroup flags.
 [[nodiscard]] uint32_t gfx12_state_priv_from_status(const Wavefront &wf, uint32_t status,
                                                     bool scratch_enabled);

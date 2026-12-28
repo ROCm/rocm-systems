@@ -77,7 +77,7 @@ void wmma_gfx1250_fp8_kernel(uint64_t flags, uint64_t controls, uint32_t *const 
       acc[row] = _mm512_fmadd_ps(_mm512_set1_ps(left[k][row]), column, acc[row]);
     }
   }
-  gfx1250_store_acc_zmm<form>(flags, d, acc, flags & RJ_ARITH_FP16_OVFL);
+  gfx1250_store_acc_zmm<form>(flags, d, acc, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
 }
 #else
 template <bool Bf8>
@@ -125,7 +125,7 @@ void wmma_gfx1250_fp8_kernel(uint64_t flags, uint64_t controls, uint32_t *const 
   }
   gfx1250_load_accumulators<form>(c, controls, result);
   gfx1250_reduce_interleaved<K, false>(left, right, result);
-  gfx1250_store_results<form>(flags, d, result, flags & RJ_ARITH_FP16_OVFL);
+  gfx1250_store_results<form>(flags, d, result, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
 }
 #endif
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

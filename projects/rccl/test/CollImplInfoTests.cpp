@@ -148,7 +148,7 @@ namespace RcclUnitTesting
           {
             addon = {true, "DDA", true, "LL128", false, 0};
           }
-          else if (line.find("taking DDA LL path") != std::string::npos)
+          else if (line.find("DDA fabric LL path") != std::string::npos)
           {
             addon = {true, "DDA", true, "LL", false, 0};
           }
@@ -181,7 +181,7 @@ namespace RcclUnitTesting
           {
             addon = {true, "DDA", true, "LL128", false, 0};
           }
-          else if (line.find("taking DDA LL path") != std::string::npos)
+          else if (line.find("DDA fabric LL path") != std::string::npos)
           {
             addon = {true, "DDA", true, "LL", false, 0};
           }

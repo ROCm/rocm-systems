@@ -1256,6 +1256,36 @@ TEST_F(TuningMicrotest, SymmetricLlComparesAgainstNonSymkResultsAlreadyInTheList
   }
 }
 
+// A CE method is the third arm of the fallback test, and the only one that is neither a kernel id nor an
+// algo/proto pair: its symKernelId and algo both read "none", so the first two arms of the condition say
+// nothing about it. It must still displace the symk LL kernel, and without recomputing the legacy kernels.
+TEST_F(TuningMicrotest, SymmetricLlYieldsToACeMethodResult) {
+  constexpr int ceFirst = NCCL_TUNING_CE_METHOD_ID_OFFSET;
+  ncclTuningInput_t input = MakeInput();
+  input.tuningMask = TuningBit(symSecond) | TuningBit(ceFirst);
+  input.winRegType = ncclSymSendNonregRecvNonreg;
+  int recomputes = 0;
+
+  ScopedHook model(g_tuningCostModelSimModel, [&](int id, ncclTuningInput_t* modelInput,
+                                                  ncclTuningResult_t* tuning) {
+    if (modelInput->tuningMask == NCCL_TUNING_MASK_GENERAL_KERNELS) ++recomputes;
+    tuning->valid = id == symSecond || id == ceFirst;
+    tuning->timeUs = id == symSecond ? 1.0f : 2.0f;
+    return ncclSuccess;
+  });
+  ScopedHook llMask(g_tuningSymkLLKernelMask, [] { return 1 << 1; });
+  ScopedHook symkMask(g_tuningSymkNonGenkKernelMask, [] { return ncclSymkKernelMask(1) << 1; });
+  ScopedHook params(g_loadParam, TuningParams({{"SYM_NOWIN_ENABLE", 0}}));
+  ScopedHook channels(g_tuningGetChannels, ChannelsReturning());
+
+  ncclTuningResult_t result = EmptyResult();
+  ASSERT_EQ(ncclSuccess, ncclTuningCompute(&input, &result));
+  EXPECT_EQ(0, recomputes);
+  EXPECT_EQ(ceFirst, result.id);
+  EXPECT_EQ(0, result.ceMethodId);
+  EXPECT_EQ(ncclSymkKernelId_Count, result.symKernelId);
+}
+
 // Genk kernels count as the non-symk alternative: a non-LL genk kernel replaces the symk LL one; an LL genk kernel
 // does not, and with genk enabled the legacy recompute is skipped (the genk results already stand in for it).
 TEST_F(TuningMicrotest, SymmetricLlAgainstGenkAlternatives) {

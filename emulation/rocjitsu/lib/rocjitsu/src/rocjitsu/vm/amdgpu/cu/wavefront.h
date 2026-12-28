@@ -10,6 +10,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
@@ -26,12 +27,15 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -75,6 +79,24 @@ enum class WfState : uint8_t {
   EXPORT_WAIT, ///< Waiting for export-buffer allocation.
   PARAM_WAIT,  ///< Waiting for pixel parameters to arrive in LDS.
   MEMORY_TRAP, ///< An enabled address violation completed; trap before the next issue.
+  /// Placed but not yet launched, on a CU whose holds_placed_waves() is true.
+  /// The wave holds its slot, registers, LDS and barrier membership, so it
+  /// counts as resident for occupancy and workgroup admission, but it is not
+  /// runnable: nothing fetches for it or issues it until
+  /// ComputeUnitCore::launch_wave() moves it to RUNNING. Elsewhere it is a
+  /// resident wave that has not executed an instruction:
+  /// - The debugger and queue suspension pause it with their own flags, which
+  ///   are independent of this state; it issues once both launched and resumed.
+  /// - CWSR leaves it resident and in this state across save and restore, so
+  ///   its holder still launches it. A simulator checkpoint restores it as
+  ///   RUNNING, since a wave that has not launched has its initial state.
+  /// - Dispatch abort, queue close and cluster rollback free it like any
+  ///   resident wave and send its CU workgroup_withdrawn() for its workgroup;
+  ///   launch_wave() then returns false for it.
+  /// - It is not a GWS producer its CU can run. While the CU's other waves only
+  ///   wait at barriers, which it stays a member of, or on GWS, the CU ends its
+  ///   functional quantum after each step rather than spin until the launch.
+  PRE_LAUNCH,
 };
 
 /// @brief Execution failures returned to the CU for exception delivery or diagnostics.
@@ -209,9 +231,9 @@ public:
       status_raw_ = val;
       return;
     }
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     status_raw_ = val;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -409,16 +431,23 @@ public:
   void set_drm_shader_addresses(bool enabled) { drm_shader_addresses_ = enabled; }
   /// @brief Address of this instruction in the GPU VM. PM4 indirect branches
   /// leave a raw PC, while DRM maps the high half at sign-extended addresses.
-  uint64_t vm_instruction_pc() const {
-    if (!drm_shader_addresses_ || pc < (uint64_t{1} << 47)) {
-      return pc;
+  uint64_t vm_instruction_pc() const { return vm_instruction_pc(pc); }
+  /// @brief Address in the GPU VM of the instruction at @p instruction_pc of
+  /// this wave, which need not be its current one: a clocked driver fetching
+  /// ahead translates its speculative PCs as the CU's fetch would.
+  uint64_t vm_instruction_pc(uint64_t instruction_pc) const {
+    if (!drm_shader_addresses_ || instruction_pc < (uint64_t{1} << 47)) {
+      return instruction_pc;
     }
     const unsigned bits = cu().arch() == rocjitsu::IsaFamily::Cdna5 ? 57 : 48;
-    return (pc >> (bits - 1)) == 1 ? pc | (~uint64_t{0} << bits) : pc;
+    return (instruction_pc >> (bits - 1)) == 1 ? instruction_pc | (~uint64_t{0} << bits)
+                                               : instruction_pc;
   }
   /// @brief Read nanoseconds from the selected realtime clock.
   uint64_t realtime_timestamp() const;
   uint64_t shader_cycles() const;
+  /// S_GET_SHADER_CYCLES_U64 uses simulation ticks when no issue clock is bound.
+  uint64_t shader_cycles_or_global_time() const;
   /// Read the fixed-frequency SMEM clock in units of 1 / frequency_mhz microseconds.
   uint64_t realtime_clock() const;
   /// @brief Bind wave errors to the PM4 submission that launched this wave.
@@ -448,6 +477,10 @@ public:
   /// @brief Read the packed architectural state of a barrier.
   uint32_t barrier_state(int32_t barrier_id) const;
 
+  /// @brief Execute S_GET_BARRIER_STATE, which also reports the read to
+  /// plugins (see ComputeUnitCore::read_barrier_state).
+  uint32_t read_barrier_state(int32_t barrier_id);
+
   uint8_t checkpoint_waiting_barrier() const {
     return waiting_barrier_bit_ == kNoBarrierWait ? 0 : waiting_barrier_bit_;
   }
@@ -456,6 +489,15 @@ public:
   bool workgroup_barrier_complete() const;
   bool trap_barrier_complete() const;
   void set_workgroup_barrier_complete(bool complete);
+
+  /// @brief Whether this wave waits at a single-instruction workgroup barrier,
+  /// rather than in a split wait on a completion bit.
+  bool at_workgroup_barrier() const {
+    return issue_.state == WfState::BARRIER && waiting_barrier_bit_ == kNoBarrierWait;
+  }
+  /// @brief Whether this wave keeps its workgroup's single-instruction barrier
+  /// from completing: it is live and not waiting at that barrier.
+  bool holds_workgroup_barrier() const { return !is_halted() && !at_workgroup_barrier(); }
 
   /// @brief Wait on a named, workgroup, trap, or cluster barrier.
   void barrier_wait(int32_t barrier_id);
@@ -798,6 +840,56 @@ public:
   /// Thresholds installed by the current wait instruction.
   const WaitTarget &wait_target() const { return wait_target_; }
 
+  /// @brief Maximum encoding length of an issued instruction in words.
+  /// The issue record and snapshot both cover the CU fetch window
+  /// and the optional extra word of an RDNA1/2 MIMG instruction.
+  static constexpr size_t kMaxIssuedEncodingWords = InstructionSnapshot::kMaxWords;
+
+  /// @brief Start a record for ComputeUnitCore::issue_charges() and
+  /// ComputeUnitCore::issued_instruction().
+  /// @details run_issue_cycle() records each selected wave here when the
+  /// driver supplies no storage. Functional execution records nothing.
+  void begin_issue_record() {
+    recording_issue_ = true;
+    issue_charge_count_ = 0;
+    issued_encoding_words_ = 0;
+  }
+  /// @brief Stop recording, keeping what was recorded.
+  void end_issue_record() { recording_issue_ = false; }
+  /// @brief Whether begin_issue_record() started a record still open.
+  bool recording_issue() const { return recording_issue_; }
+
+  /// @brief The wait counters the memory accesses of this wave's latest
+  /// recorded instruction charged at issue.
+  std::span<const WaitCounterType> issue_charges() const {
+    return {issue_charges_.data(), issue_charge_count_};
+  }
+  /// @brief Record that a memory access of this wave charged @p type at issue.
+  /// @details Does nothing unless a record is open; once full it keeps its
+  /// first entries.
+  void record_issue_charge(WaitCounterType type) {
+    if (recording_issue_ && issue_charge_count_ < issue_charges_.size()) {
+      issue_charges_[issue_charge_count_++] = type;
+    }
+  }
+  /// @brief The PC of this wave's latest recorded instruction; see issued_encoding().
+  uint64_t issued_pc() const { return issued_pc_; }
+  /// @brief The encoding of this wave's latest recorded instruction, as the
+  /// CU's fetch read it at issued_pc().
+  /// @details Empty when the issue stopped before decoding.
+  std::span<const uint32_t> issued_encoding() const {
+    return {issued_encoding_.data(), issued_encoding_words_};
+  }
+  /// @brief Record that the CU decoded @p encoding, fetched at @p instruction_pc,
+  /// to issue it.
+  void record_issued_encoding(uint64_t instruction_pc, std::span<const uint32_t> encoding) {
+    assert(encoding.size() <= issued_encoding_.size() && "an encoding longer than a fetch");
+    issued_pc_ = instruction_pc;
+    issued_encoding_words_ =
+        static_cast<uint8_t>(std::min(encoding.size(), issued_encoding_.size()));
+    std::copy_n(encoding.begin(), issued_encoding_words_, issued_encoding_.begin());
+  }
+
   /// Install the thresholds of the current wait instruction. Unspecified
   /// counters use their no-wait values, even if a previous wait used them.
   void wait_for(WaitTarget target) {
@@ -831,6 +923,14 @@ public:
   /// @retval true All counters are at or below their targets.
   /// @retval false One or more counters exceed their targets.
   bool wait_satisfied() const { return wait_target_.satisfied(wait_counters_); }
+
+  /// @brief Whether this wave waits in WAITCNT on counters that have drained,
+  /// so it may run again.
+  bool waitcnt_satisfied() const { return issue_.state == WfState::WAITCNT && wait_satisfied(); }
+
+  /// @brief Whether this wave is ENDING with no counter outstanding, so it may
+  /// halt.
+  bool ending_drained() const { return issue_.state == WfState::ENDING && wait_counters_.empty(); }
 
   /// @brief Read the Scalar Condition Code (SCC) from the status register.
   /// @retval true SCC bit is set.
@@ -876,20 +976,25 @@ public:
 
   /// @brief Return the current execution state.
   /// @returns Current WfState.
-  WfState state() const { return state_; }
+  WfState state() const { return issue_.state; }
 
   /// @brief Set the execution state.
   /// @param s New execution state.
   void set_state(WfState s) {
-    if (s != state_) {
-      update_state_counts(std::exchange(state_, s));
+    if (s != issue_.state) {
+      update_state_counts(std::exchange(issue_.state, s));
     }
   }
 
   /// @brief Check whether this wavefront slot is halted.
   /// @retval true Slot is halted and available for dispatch.
   /// @retval false Slot is active (running, waiting, or at a barrier).
-  bool is_halted() const { return state_ == WfState::HALTED; }
+  bool is_halted() const { return issue_.state == WfState::HALTED; }
+
+  /// Whether the CU may issue this wave once any wait it is in clears.
+  bool runnable() const {
+    return !is_halted() && issue_.state != WfState::PRE_LAUNCH && !debug_paused();
+  }
 
   /// @brief Warn about qualified ISA undefined behavior on the issuing thread.
   void report_undefined_behavior(std::string_view reason) const;
@@ -944,6 +1049,11 @@ public:
     exec_written_words_ = 0;
   }
 
+  /// Request the after-execute observers for this instruction, independent of their flag masks.
+  void request_plugin_after_execute() const { pending_plugin_after_execute_ = true; }
+  bool plugin_after_execute_requested() const { return pending_plugin_after_execute_; }
+  bool take_plugin_after_execute() { return std::exchange(pending_plugin_after_execute_, false); }
+
   /// EXEC words actually written by this instruction, even when the values agree.
   std::optional<RegisterRef> instruction_exec_write() const {
     if (!exec_written_words_) {
@@ -976,9 +1086,8 @@ public:
     }
   }
 
-  void delay_nop_issue(uint32_t extra_cycles) {
-    nop_ready_cycle_ = shader_cycles() + extra_cycles + 1;
-  }
+  /// Delay issue against the CU's local step count.
+  void delay_nop_issue(uint32_t extra_cycles);
 
   void begin_instruction_clause(uint32_t control) {
     clause_remaining_ = (control & 63u) + 1;
@@ -997,8 +1106,8 @@ public:
   /// A spin loop then runs at full speed and spends its time spread evenly
   /// over its own instructions rather than parked at the sleep, which changes
   /// where an asynchronous debugger suspend lands inside it.
-  uint32_t sleep_cycles() const { return sleep_cycles_; }
-  void set_sleep_cycles(uint32_t cycles) { sleep_cycles_ = cycles; }
+  uint32_t sleep_cycles() const { return issue_.sleep_cycles; }
+  void set_sleep_cycles(uint32_t cycles) { issue_.sleep_cycles = cycles; }
   static constexpr bool supports_sleep_wakeup_credit(rocjitsu::IsaFamily arch) {
     return arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
   }
@@ -1006,23 +1115,31 @@ public:
   bool sleep_wakeup() const { return sleep_wakeup_; }
   void set_sleep_wakeup(bool credit) { sleep_wakeup_ = credit; }
   void receive_wakeup_with_credit() {
-    sleep_wakeup_ = sleep_cycles_ == 0;
-    sleep_cycles_ = 0;
+    sleep_wakeup_ = issue_.sleep_cycles == 0;
+    issue_.sleep_cycles = 0;
   }
   void issue_sleep_with_credit(uint32_t delay) {
     // A failed S_SLEEP_VAR operand read must leave its one-shot credit intact.
     if (instruction_execution_failed()) {
       return;
     }
-    sleep_cycles_ = sleep_wakeup_ ? 0 : delay;
+    issue_.sleep_cycles = sleep_wakeup_ ? 0 : delay;
     sleep_wakeup_ = false;
   }
   static constexpr uint32_t kSleepForever = UINT32_MAX;
   void tick_sleep() {
-    if (sleep_cycles_ != kSleepForever) {
-      --sleep_cycles_;
+    if (issue_.sleep_cycles != kSleepForever) {
+      --issue_.sleep_cycles;
     }
   }
+  /// @brief Burn the sleep that the CU's idle issue cycles @p first_cycle
+  /// through @p last_cycle would burn.
+  /// @details A running, unpaused wave burns one cycle of sleep in each of
+  /// those cycles from the one its s_nop delay ends in; an endless sleep never
+  /// burns. Cycles are numbered as the CU's cycle count after each cycle's
+  /// increment.
+  /// @pre issue_cycle_idle().
+  void skip_idle_sleep(uint64_t first_cycle, uint64_t last_cycle);
   bool shader_can_write_ttmp() const {
     return in_trap_handler() || (status_raw() & kStatusPrivMask);
   }
@@ -1117,11 +1234,11 @@ public:
   void complete_flat_memory_violation() {
     trapsts_ |= 1u << 8;
     if ((mode_raw() & (1u << 20)) && !in_trap_handler()) {
-      pending_memory_trap_ = MemoryTrapDelivery::TrapShaderOnly;
+      issue_.pending_traps |= kMemoryShaderTrap;
     }
   }
   /// A scratch B64 atomic raises an unmaskable aperture violation at VMEM completion.
-  void request_unmaskable_memory_trap() { pending_memory_trap_ = MemoryTrapDelivery::Unmaskable; }
+  void request_unmaskable_memory_trap() { issue_.pending_traps |= kUnmaskableMemoryTrap; }
 
   /// @brief Write the trap status register.
   void set_trapsts(uint32_t val) { trapsts_ = val; }
@@ -1152,55 +1269,34 @@ public:
   /// @brief Whether the debugger has stopped this wave (trapped or suspended).
   /// @details A debug-halted wave keeps its slot and all register state; the
   /// scheduler skips it so the CU can go quiescent without retiring the wave.
-  bool debug_halted() const { return debug_halted_; }
-  void set_debug_halted(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
-    debug_halted_ = v;
-    if (v) {
-      clause_remaining_ = 0;
-    }
-    if (was_runnable != (!is_halted() && !debug_paused())) {
-      update_activity_counts(!is_halted(), was_runnable);
-    }
-  }
+  bool debug_halted() const { return issue_.stops & kDebugHalt; }
+  void set_debug_halted(bool v) { set_stop_reason(kDebugHalt, v); }
 
   /// @brief Whether KFD has temporarily suspended this wave's queue.
   /// @details Queue suspension freezes execution for a stable CWSR snapshot,
   /// but unlike debug_halted it does not imply an architectural stop reason.
-  bool debug_suspended() const { return debug_suspended_; }
-  void set_debug_suspended(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
-    debug_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
-      update_activity_counts(!is_halted(), was_runnable);
-    }
-  }
+  bool debug_suspended() const { return issue_.stops & kDebugSuspend; }
+  void set_debug_suspended(bool v) { set_stop_reason(kDebugSuspend, v); }
   /// @brief Runtime-suspended: the queue's queue_percentage went to zero.
   /// @details A separate reason from the debugger's, because the two overlap.
   /// Sharing one bit let a runtime resume clear a debugger pause, and a
   /// debugger or CWSR resume clear an active runtime pause.
-  bool runtime_suspended() const { return runtime_suspended_; }
-  void set_runtime_suspended(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
-    runtime_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
-      update_activity_counts(!is_halted(), was_runnable);
-    }
-  }
+  bool runtime_suspended() const { return issue_.stops & kRuntimeSuspend; }
+  void set_runtime_suspended(bool v) { set_stop_reason(kRuntimeSuspend, v); }
 
   /// @brief Whether a *debugger* currently holds this wave stopped.
-  /// @details Deliberately excludes runtime_suspended_: KFD uses this to decide
+  /// @details Deliberately excludes runtime_suspended(): KFD uses this to decide
   /// which waves it may serialize into a CWSR record, count in the SUSPEND /
   /// RESUME_QUEUES stopped set, and refuse to checkpoint. A queue the runtime
   /// throttled to queue_percentage 0 is none of those things, and folding it in
   /// makes RESUME_QUEUES fail its stopped-vs-restored count and publishes waves
   /// to rocm-dbgapi that no debugger ever stopped. Ask debug_paused() instead
   /// when the question is "may the scheduler issue this wave".
-  bool debug_stopped() const { return debug_halted_ || debug_suspended_; }
+  bool debug_stopped() const { return issue_.stops & (kDebugHalt | kDebugSuspend); }
 
   /// @brief Whether any reason currently keeps this wave from being issued.
   bool debug_paused() const {
-    if (debug_stopped() || runtime_suspended_) {
+    if (issue_.stops) {
       return true;
     }
     const uint32_t status = status_raw();
@@ -1209,7 +1305,26 @@ public:
     }
     return (status & kStatusFatalHaltMask) || (!in_trap_handler_ && !(status & kStatusPrivMask));
   }
-  bool memory_trap_pending() const { return pending_memory_trap_ != MemoryTrapDelivery::None; }
+
+  /// @brief Whether the CU must debug-halt this wave for an RDNA3.5
+  /// FATAL_HALT that is set and not yet acted on.
+  bool fatal_halt_pending() const {
+    return cu().arch() == rocjitsu::IsaFamily::Rdna3_5 && (status_raw_ & kStatusFatalHaltMask) &&
+           !is_halted() && !debug_halted();
+  }
+
+  /// @brief Whether a CU issue cycle in which no wave issues leaves this wave
+  /// unchanged, apart from burning its sleep.
+  /// @details False when the wave changes state or is polled at the cycle's
+  /// start, or when a debugger single step cancels its sleep. Whether its
+  /// workgroup's barrier releases it is the CU's to check, since that depends
+  /// on the other waves of the workgroup.
+  bool issue_cycle_idle() const;
+
+  bool alu_trap_pending() const { return issue_.pending_traps & kAluTrap; }
+  bool memory_trap_pending() const {
+    return issue_.pending_traps & (kMemoryShaderTrap | kUnmaskableMemoryTrap);
+  }
   bool fatal_exception_pending() const { return fatal_exception_pending_; }
   void set_fatal_exception_pending(bool pending) { fatal_exception_pending_ = pending; }
   bool fatal_exception_cwsr_valid() const { return fatal_exception_cwsr_valid_; }
@@ -1241,8 +1356,8 @@ public:
   MemoryRejection take_memory_rejection() { return std::exchange(memory_rejection_, {}); }
 
   /// @brief Whether a future debugger resume should request single-step mode.
-  bool debug_single_step() const { return single_step_; }
-  void set_debug_single_step(bool v) { single_step_ = v; }
+  bool debug_single_step() const { return issue_.single_step; }
+  void set_debug_single_step(bool v) { issue_.single_step = v; }
 
   /// @brief The trap id recorded by the last s_trap (breakpoint = 1).
   uint32_t trap_id() const { return trap_id_; }
@@ -1285,7 +1400,7 @@ public:
     }
     trap_id_ = trap_id;
     set_debug_halted(true);
-    single_step_ = false;
+    issue_.single_step = false;
   }
 
   /// @brief The wave state a debug stop mutates, captured so it can be undone.
@@ -1314,9 +1429,9 @@ public:
                           mode_raw_,
                           gfx12_trap_ctrl_raw_,
                           trap_id_,
-                          sleep_cycles_,
-                          debug_halted_,
-                          single_step_,
+                          issue_.sleep_cycles,
+                          debug_halted(),
+                          issue_.single_step,
                           fatal_exception_pending_,
                           fatal_exception_cwsr_valid_};
   }
@@ -1327,9 +1442,9 @@ public:
     set_mode_raw(saved.mode_raw);
     gfx12_trap_ctrl_raw_ = saved.gfx12_trap_ctrl_raw;
     trap_id_ = saved.trap_id;
-    sleep_cycles_ = saved.sleep_cycles;
+    issue_.sleep_cycles = saved.sleep_cycles;
     set_debug_halted(saved.debug_halted);
-    single_step_ = saved.single_step;
+    issue_.single_step = saved.single_step;
     fatal_exception_pending_ = saved.fatal_exception_pending;
     fatal_exception_cwsr_valid_ = saved.fatal_exception_cwsr_valid;
   }
@@ -1460,11 +1575,11 @@ public:
     pending_alu_causes_ = 0;
     lds_source_read_ = {};
     exec_written_words_ = 0;
-    pending_memory_trap_ = MemoryTrapDelivery::None;
+    issue_.pending_traps = 0;
     instruction_execution_error_ = InstructionExecutionError::None;
     instruction_execution_error_detail_ = nullptr;
     instruction_execution_error_mnemonic_.clear();
-    sleep_cycles_ = 0;
+    issue_.sleep_cycles = 0;
     sleep_wakeup_ = false;
     in_trap_handler_ = false;
     shader_exports_.clear();
@@ -1476,13 +1591,11 @@ public:
     trap_saved_status_ = 0;
     trap_saved_exec_ = 0;
     trap_resume_exec_edited_ = false;
-    debug_halted_ = false;
-    debug_suspended_ = false;
-    runtime_suspended_ = false;
+    issue_.stops = 0;
     fatal_exception_pending_ = false;
     fatal_exception_cwsr_valid_ = false;
     memory_rejection_ = {};
-    single_step_ = false;
+    issue_.single_step = false;
     trap_id_ = 0;
     debug_wave_id_ = 0;
     queue_id_ = 0;
@@ -1495,15 +1608,47 @@ private:
   // fields and the per-instruction bookkeeping together near ThreadContext::pc.
   uint32_t status_raw_ = 0; ///< STATUS register state.
   uint64_t nop_ready_cycle_ = 0;
-  uint32_t sleep_cycles_ = 0;       ///< Cycles left on an in-flight S_SLEEP.
-  WfState state_ = WfState::HALTED; ///< Current execution state.
-  bool debug_halted_ = false;       ///< Stopped by the debugger (skipped by scheduler).
-  bool debug_suspended_ = false;    ///< Queue-suspended for a stable CWSR snapshot.
-  bool runtime_suspended_ = false;  ///< Queue-suspended by the runtime (queue_percentage 0).
-  bool single_step_ = false;        ///< Execute one instruction on resume, then re-stop.
-  bool in_trap_handler_ = false;    ///< Executing the configured trap-handler shader.
-  enum class MemoryTrapDelivery : uint8_t { None, TrapShaderOnly, Unmaskable };
-  MemoryTrapDelivery pending_memory_trap_ = MemoryTrapDelivery::None;
+  // Debugger and runtime holds can overlap. Keep each independent stop
+  // reason and the other common issue conditions in one small value.
+  static constexpr uint8_t kDebugHalt = 1, kDebugSuspend = 2, kRuntimeSuspend = 4;
+  static constexpr uint8_t kMemoryShaderTrap = 1, kUnmaskableMemoryTrap = 2, kAluTrap = 4;
+  struct IssueState {
+    WfState state = WfState::HALTED;
+    uint8_t stops = 0;
+    bool single_step = false;
+    uint8_t pending_traps = 0; ///< Deferred memory and ALU traps can coexist.
+    uint32_t sleep_cycles = 0;
+
+    bool operator==(const IssueState &) const = default;
+  } issue_;
+
+  void set_stop_reason(uint8_t reason, bool stopped) {
+    const bool was_runnable = runnable();
+    if (stopped) {
+      issue_.stops |= reason;
+      if (reason == kDebugHalt) {
+        clause_remaining_ = 0;
+      }
+    } else {
+      issue_.stops &= ~reason;
+    }
+    if (was_runnable != runnable()) {
+      update_activity_counts(!is_halted(), was_runnable);
+    }
+  }
+
+  bool ordinary_issue() const {
+    constexpr IssueState running{WfState::RUNNING};
+    // Compare the authoritative fields with one load on hosts where their
+    // object representations have no padding or alternate encodings.
+    if constexpr (std::has_unique_object_representations_v<IssueState>) {
+      return std::memcmp(&issue_, &running, sizeof(IssueState)) == 0;
+    } else {
+      return issue_ == running;
+    }
+  }
+
+  bool in_trap_handler_ = false; ///< Executing the configured trap-handler shader.
   uint8_t prefetch_lines_ = 0;
   uint32_t mode_raw_ = 0;           ///< MODE register state.
   uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.
@@ -1703,7 +1848,7 @@ public:
 
 private:
   // Mutable: plugin state is externally-attached observer state, not part of
-  // the wavefront's GPU simulation contract. The SIMD register-read path is
+  // the wavefront's GPU simulation contract. The register-read path is
   // const (it doesn't alter GPU state), but plugins need to update their own
   // tracking during reads.
   mutable std::vector<std::unique_ptr<WavefrontState>> plugin_states_;
@@ -1713,11 +1858,19 @@ private:
   std::vector<uint8_t> hot_hook_subscriptions_;
   uint32_t hot_hook_observer_count_ = 0;
   bool hot_hook_subscriptions_valid_ = false;
+  bool hot_hook_observes_register_hazards_ = false;
+  mutable bool pending_plugin_after_execute_ = false;
   mutable bool observing_lds_direct_read_ = false;
   uint64_t ready_cycle_ = 0;
   uint64_t last_prefetch_line_ = ~uint64_t{0};
   EndReason end_reason_ = EndReason::None;
-  WaitTarget wait_target_; ///< Current s_waitcnt thresholds.
+  WaitTarget wait_target_;                                        ///< Current s_waitcnt thresholds.
+  std::array<WaitCounterType, kMaxIssueCharges> issue_charges_{}; ///< See issue_charges().
+  uint8_t issue_charge_count_ = 0;
+  bool recording_issue_ = false;                                    ///< See begin_issue_record().
+  uint64_t issued_pc_ = 0;                                          ///< See issued_pc().
+  std::array<uint32_t, kMaxIssuedEncodingWords> issued_encoding_{}; ///< See issued_encoding().
+  uint8_t issued_encoding_words_ = 0;
 
   friend class ::rocjitsu::config::Gfx10CheckpointResources;
   friend class ::rocjitsu::config::Gfx10CheckpointScheduler;

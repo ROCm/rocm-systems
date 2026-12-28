@@ -11,8 +11,10 @@
 
 #include <bit>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <set>
+#include <string>
 
 namespace rocjitsu::consan {
 namespace {
@@ -22,21 +24,30 @@ bool matches_target(const amdhsa::MetadataValue &root, std::string_view processo
   if (target == nullptr || target->kind != amdhsa::MetadataValue::Kind::String) {
     return false;
   }
+  // Newer producers name the architecture by version, which for gfx942 is
+  // amdgpu9.42 and for gfx90a is amdgpu9.0a. Both spellings name the same ISA.
+  if (processor.size() <= 5 || !processor.starts_with("gfx")) {
+    return false;
+  }
+  const std::string name(processor);
+  const std::string version = name.substr(3, name.size() - 5) + "." + name.substr(name.size() - 2);
   // An omitted triple environment and "unknown" are equivalent. Keep the
   // complete processor match: feature suffixes need their own ELF ABI checks.
-  for (const std::string_view prefix : {"amdgcn-amd-amdhsa--", "amdgcn-amd-amdhsa-unknown-"}) {
-    if (target->string.starts_with(prefix) && target->string.substr(prefix.size()) == processor) {
-      return true;
+  for (const std::string &architecture : {std::string("amdgcn"), "amdgpu" + version}) {
+    for (const char *environment : {"-amd-amdhsa--", "-amd-amdhsa-unknown-"}) {
+      if (target->string == architecture + environment + name) {
+        return true;
+      }
     }
-  }
-  // This producer spelling names the same concrete ISA, not a target suffix.
-  if (processor == "gfx1250" && target->string == "amdgpu12.50-amd-amdhsa-unknown-gfx1250") {
-    return true;
   }
   return false;
 }
 
-uint32_t hidden_argument_width(std::string_view kind) {
+uint32_t hidden_argument_width(std::string_view kind, uint32_t code_object_abi) {
+  // V4 producers reserve unused implicit kernarg slots after the global offsets.
+  if (code_object_abi == 4 && kind == "hidden_none") {
+    return 8;
+  }
   constexpr std::array<std::pair<std::string_view, uint32_t>, 4> prefixes = {
       {{"hidden_block_count_", 4},
        {"hidden_group_size_", 2},
@@ -58,6 +69,12 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
     return false;
   }
   std::memcpy(&header, image.data(), sizeof(header));
+  if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 ||
+      header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
+      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || header.e_type != ET_DYN ||
+      header.e_machine != EM_AMDGPU || (header.e_flags & ~uint32_t{0xfff}) != 0) {
+    return false;
+  }
   const TargetProfile *target = target_profile(elf_mach_name(header.e_flags));
   if (target == nullptr) {
     return false;
@@ -69,15 +86,16 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
     return false;
   }
   const amdhsa::MetadataValue &root = document.value().root();
-  if (!matches_target(root, target->name)) {
+  const FailureOr<amdhsa::CodeObjectVersion> version =
+      amdhsa::inspect_code_object_version(image, root);
+  if (version.failed() || !supports_code_object_version(version.value().number)) {
     return false;
   }
-  const amdhsa::MetadataValue *version = root.field("amdhsa.version");
-  if (version == nullptr || version->array.size() != 2 ||
-      version->array[0].kind != amdhsa::MetadataValue::Kind::Integer ||
-      version->array[0].integer != 1 ||
-      version->array[1].kind != amdhsa::MetadataValue::Kind::Integer ||
-      version->array[1].integer != 2) {
+  const uint32_t code_object_abi = version.value().number;
+  // V3 has no target key; some V4 producers also omit it. The concrete processor
+  // still comes from the ELF machine; an explicit target must always agree.
+  if (root.field("amdhsa.target") == nullptr ? code_object_abi > 4
+                                             : !matches_target(root, target->name)) {
     return false;
   }
   const amdhsa::MetadataValue *kernels = root.field("amdhsa.kernels");
@@ -101,6 +119,28 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
     return false;
   }
   const amdhsa::MetadataValue &entry = *selected;
+  if (const amdhsa::MetadataValue *cluster = entry.field(".cluster_dims")) {
+    if (cluster->kind != amdhsa::MetadataValue::Kind::Array || cluster->array.size() != 3) {
+      return false;
+    }
+    bool empty = true;
+    bool unit = true;
+    bool positive = true;
+    for (const amdhsa::MetadataValue &dimension : cluster->array) {
+      if (dimension.kind != amdhsa::MetadataValue::Kind::Integer ||
+          dimension.integer > std::numeric_limits<uint32_t>::max()) {
+        return false;
+      }
+      empty &= dimension.integer == 0;
+      unit &= dimension.integer == 1;
+      positive &= dimension.integer != 0;
+    }
+    // All-zero dimensions mean no compile-time cluster requirement. Selected
+    // execution retains workgroup identities; native entries keep their ABI.
+    if ((!empty && !positive) || (policy == MetadataPolicy::Selected && !empty && !unit)) {
+      return false;
+    }
+  }
   const std::optional<uint32_t> kernarg = entry.integer_field(".kernarg_segment_size");
   const std::optional<uint32_t> alignment = entry.integer_field(".kernarg_segment_align");
   const std::optional<uint32_t> sgprs = entry.integer_field(".sgpr_count");
@@ -119,8 +159,9 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
                             rocjitsu::amdhsa::COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT) +
          1) *
         8;
-    if (!sgprs || *sgprs > allocated_sgprs)
+    if (!sgprs || *sgprs > allocated_sgprs) {
       return false;
+    }
   }
   if (is_cdna && policy == MetadataPolicy::Selected) {
     const uint32_t accumulator_base =
@@ -134,11 +175,11 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
   }
   if (!entry.text_field_is(".name", kernel.kernel_name) ||
       !entry.text_field_is(".symbol", kernel.kernel_name + ".kd") || !kernarg ||
-      *kernarg != kernel.descriptor.kernarg_size || !alignment ||
-      !std::has_single_bit(*alignment) || (policy == MetadataPolicy::Selected && *alignment < 8) ||
-      !sgprs || (policy == MetadataPolicy::Selected && *sgprs == 0) || *sgprs > 106 ||
-      !valid_vgprs || entry.integer_field(".wavefront_size") != wave_size ||
-      !supports_wave(*target, wave_size) ||
+      (kernel.descriptor.kernarg_size != 0 && *kernarg != kernel.descriptor.kernarg_size) ||
+      !alignment || !std::has_single_bit(*alignment) ||
+      (policy == MetadataPolicy::Selected && *alignment < 8) || !sgprs ||
+      (policy == MetadataPolicy::Selected && *sgprs == 0) || *sgprs > 106 || !valid_vgprs ||
+      entry.integer_field(".wavefront_size") != wave_size || !supports_wave(*target, wave_size) ||
       entry.integer_field(".group_segment_fixed_size") !=
           kernel.descriptor.group_segment_fixed_size ||
       entry.integer_field(".private_segment_fixed_size") !=
@@ -188,7 +229,7 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
       return false;
     }
     if (kind->string != "by_value" && kind->string != "global_buffer") {
-      const uint32_t width = hidden_argument_width(kind->string);
+      const uint32_t width = hidden_argument_width(kind->string, code_object_abi);
       if (width == 0 || *size != width || *offset % width != 0) {
         return false;
       }
@@ -196,12 +237,15 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
     if (argument.text_field_is(".value_kind", "global_buffer") &&
         (*size != 8 || (*offset % 8) != 0 ||
          (!argument.text_field_is(".address_space", "global") &&
-          !argument.text_field_is(".address_space", "constant")))) {
+          !argument.text_field_is(".address_space", "constant") &&
+          !(code_object_abi <= 4 && argument.text_field_is(".address_space", "generic"))))) {
       return false;
     }
     previous_end = uint64_t{*offset} + *size;
   }
-  resources = {.sgprs = *sgprs,
+  resources = {.code_object_abi = code_object_abi,
+               .kernarg_bytes = *kernarg,
+               .sgprs = *sgprs,
                .vgprs = *vgprs,
                .maximum_workgroup_size = *maximum,
                .kernarg_alignment = *alignment,

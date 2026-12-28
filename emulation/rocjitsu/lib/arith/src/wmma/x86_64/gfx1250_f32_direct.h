@@ -22,8 +22,8 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 #endif
   constexpr int width = sizeof(Words) / sizeof(uint32_t);
   alignas(64) uint32_t result[8][32];
-  const uint32_t keep = (controls & RJ_ARITH_WMMA_ABS_C) ? 0x7fffffffU : 0xffffffffU;
-  const uint32_t negate = (controls & RJ_ARITH_WMMA_NEG_C) ? 0x80000000U : 0;
+  const uint32_t keep = (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? 0x7fffffffU : 0xffffffffU;
+  const uint32_t negate = (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? 0x80000000U : 0;
   for (int col = 0; col < 16; col += width) {
     Values right[4];
     for (int k = 0; k < 4; ++k) {

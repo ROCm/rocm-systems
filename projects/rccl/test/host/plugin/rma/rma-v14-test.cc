@@ -197,6 +197,8 @@ TEST_F(RmaV14Microtest, ConnectForwardsEverythingButTheAbortFlag) {
   EXPECT_EQ(2, g_control.rank);
   EXPECT_EQ(listen, g_control.listenComm);
   EXPECT_EQ(&collComm, g_control.collComm);
+  // The abort flag may be NULL.
+  EXPECT_EQ(ncclInProgress, rma->connect(reinterpret_cast<void*>(0x100), handles, 4, 2, listen, &collComm, nullptr));
 }
 
 // The v17 config carries a peer list instead of a rank stride: the adapter keeps nContexts and trafficClass and

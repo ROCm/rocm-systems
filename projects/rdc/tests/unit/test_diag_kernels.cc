@@ -194,6 +194,19 @@ TEST(DiagKernelPackaging, Gfx1250KernelsPresentAndTargeted) {
   ExpectCodeObjectV4("gfx1250");
 }
 
+// The gfx11 and gfx12 GPUs (Radeon RX 7000 and 9000 series, Radeon AI PRO R9700
+// and the Ryzen APUs of those generations) run the Compute Queue and System
+// memory checks too: their kernels must ship, as code object v4. Without them
+// both checks were skipped on these GPUs.
+TEST(DiagKernelPackaging, Gfx11AndGfx12KernelsPresentAndTargeted) {
+  for (const char* target : {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151",
+                             "gfx1152", "gfx1153", "gfx1200", "gfx1201"}) {
+    SCOPED_TRACE(target);
+    ExpectKernelsForTarget(target);
+    ExpectCodeObjectV4(target);
+  }
+}
+
 // A previously shipped target, so a wholesale packaging break is also caught
 // and the checks are exercised against known-good assets.
 TEST(DiagKernelPackaging, Gfx942KernelsPresentAndTargeted) { ExpectKernelsForTarget("gfx942"); }

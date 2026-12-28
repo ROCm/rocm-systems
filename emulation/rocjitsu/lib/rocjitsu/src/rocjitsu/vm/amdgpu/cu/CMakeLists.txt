@@ -26,10 +26,33 @@ rj_add_object_library(rocjitsu_cu_objects
     memory_pipeline.cpp
     memory_wait_scoreboard.cpp
     shader_engine.cpp
+    vgpr_writeback.cpp
     wavefront.cpp
     wavefront_slot.cpp
 )
 target_link_libraries(rocjitsu_cu_objects PUBLIC rj_arith)
+
+# Use the same built-in AMDGPU providers for ISA traits, CU construction and
+# explicit instantiation. Only factory translation units include this list.
+get_property(_cu_providers GLOBAL PROPERTY RJ_BUILTIN_AMDGPU_ISA_PROVIDERS)
+set(_cu_headers "")
+foreach(_provider IN LISTS _cu_providers)
+    get_target_property(_header ${_provider} RJ_ISA_PROVIDER_HEADER)
+    get_filename_component(_dir "${_header}" DIRECTORY)
+    string(
+        APPEND _cu_headers
+        "#include \"${_dir}/isa.h\"\n#include \"${_header}\"\n"
+    )
+endforeach()
+file(
+    GENERATE OUTPUT
+        "${CMAKE_CURRENT_BINARY_DIR}/include/rocjitsu/cu_providers.inc"
+    CONTENT "${_cu_headers}"
+)
+target_include_directories(
+    rocjitsu_cu_objects
+    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/include"
+)
 
 # Standalone drivers use the AMDGPU execution registry. Simulator images
 # supply the combined AMDGPU/RISC-V registry before resolving this archive.
@@ -74,4 +97,5 @@ target_include_directories(
     PUBLIC
         $<BUILD_INTERFACE:${ROCJITSU_INCLUDE_DIR}>
         $<BUILD_INTERFACE:${ROCJITSU_SRC_DIR}>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
 )

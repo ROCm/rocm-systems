@@ -17,7 +17,7 @@
 
 namespace {
 using namespace rocjitsu::arith::test;
-using Entry = decltype(&rj_arith_v_wmma_f32_16x16x32_f16_w32);
+using Entry = decltype(&rj_internal_arith_v_wmma_f32_16x16x32_f16_w32);
 
 // Exercise one matrix instruction with common data, including special lanes and
 // aliases.
@@ -57,10 +57,10 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
     input[16 + 3][7] = std::bit_cast<uint32_t>(0x1p25f);
   }
   const auto levels = supported_cpu_levels();
-  std::vector<uint64_t> variants{0, RJ_ARITH_WMMA_ABS_C | RJ_ARITH_WMMA_NEG_C |
-                                        RJ_ARITH_WMMA_NEG_LO_A};
+  std::vector<uint64_t> variants{0, RJ_INTERNAL_ARITH_WMMA_ABS_C | RJ_INTERNAL_ARITH_WMMA_NEG_C |
+                                        RJ_INTERNAL_ARITH_WMMA_NEG_LO_A};
   if constexpr (PackedC) {
-    variants.push_back(RJ_ARITH_WMMA_INLINE_C);
+    variants.push_back(RJ_INTERNAL_ARITH_WMMA_INLINE_C);
   }
   for (uint64_t controls : variants) {
     for (uint64_t semantics : semantics_modes()) {
@@ -72,25 +72,25 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
           if constexpr (PackedC) {
             uint16_t half = uint16_t(input[16 + reg / 2][lane] >> (16 * (row % 2)));
             initial =
-                controls & RJ_ARITH_WMMA_INLINE_C
+                controls & RJ_INTERNAL_ARITH_WMMA_INLINE_C
                     ? (Bf16 ? bf16_value(uint16_t(std::bit_cast<uint32_t>(inline_value) >> 16))
                             : float(half_value(half_bits(inline_value))))
                 : Bf16 ? bf16_value(half)
                        : float(half_value(half));
           } else {
             initial = std::bit_cast<float>(input[16 + reg][lane]);
-            if (controls & RJ_ARITH_WMMA_ABS_C) {
+            if (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
               initial = std::fabs(initial);
             }
-            if (controls & RJ_ARITH_WMMA_NEG_C) {
+            if (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
               initial = -initial;
             }
           }
           if constexpr (PackedC) {
-            if (controls & RJ_ARITH_WMMA_ABS_C) {
+            if (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
               initial = std::fabs(initial);
             }
-            if (controls & RJ_ARITH_WMMA_NEG_C) {
+            if (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
               initial = -initial;
             }
           }
@@ -115,7 +115,7 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
       for (uint64_t cpu : levels) {
         for (int aliasing_offset : {0, 8, 16, 24}) {
           auto storage = input;
-          if (controls & RJ_ARITH_WMMA_INLINE_C) {
+          if (controls & RJ_INTERNAL_ARITH_WMMA_INLINE_C) {
             storage[16][0] = Bf16 ? uint16_t(std::bit_cast<uint32_t>(inline_value) >> 16)
                                   : half_bits(inline_value);
           }
@@ -129,13 +129,13 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
             d[reg] = storage[aliasing_offset + reg].data();
           }
           int status = entry(cpu | semantics, controls, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, before);
             continue;
           }
-          ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+          ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               int reg = row % 8, lane = col + 16 * (row / 8);
@@ -148,7 +148,7 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
               }
               // One final destination-format ULP allows the inherited
               // fused/unfused difference.
-              expect_f32(actual, expected[row][col], RJ_ARITH_SEMANTICS_LOOSE,
+              expect_f32(actual, expected[row][col], RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/Packed ? (Bf16 ? 0.008 : 0.001) : 1e-5,
                          /*rtol=*/Packed ? (Bf16 ? 0.008 : 0.001) : 1e-5);
             }
@@ -157,8 +157,9 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
       }
     }
   }
-  EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_LOOSE, 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
-            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(
+      entry(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
+      RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 
 // These selected constants distinguish full-precision inline C from prematurely
@@ -179,9 +180,9 @@ template <bool Bf16> void inline_precision(Entry entry) {
     words[0][0] = Bf16 ? 0x3800U : 0x0440U;  // 2^-15 or 0x1.1p-14.
     words[8][0] = Bf16 ? 0x3f80U : 0x3c00U;  // 1.
     words[16][0] = Bf16 ? 0x3f80U : 0x3c00U; // Packed inline +1.
-    ASSERT_EQ(
-        entry(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_WMMA_INLINE_C, d, a, b, c),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                    RJ_INTERNAL_ARITH_WMMA_INLINE_C, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     uint16_t expected = Bf16 ? 0x3f80U : 0x3c00U;
     EXPECT_EQ(uint16_t(d[0][0]), expected);
   }
@@ -219,9 +220,9 @@ void mixed_nan_priority() {
       words[0][0] = test.a;
       words[8][0] = test.b;
       words[16][0] = test.c;
-      ASSERT_EQ(rj_arith_v_wmma_bf16f32_16x16x32_bf16_w32(
-                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, d, a, b, c),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_wmma_bf16f32_16x16x32_bf16_w32(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, d, a, b, c),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_GT(uint16_t(d[0][0]) & 0x7fffU, 0x7f80U);
     }
   }
@@ -231,7 +232,7 @@ void mixed_nan_priority() {
 TEST(WmmaGfx1250Half, FinalPacking) {
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       for (int form = 0; form < 3; ++form) {
         for (bool large : {false, true}) {
           std::array<std::array<uint32_t, 32>, 28> words{};
@@ -255,12 +256,12 @@ TEST(WmmaGfx1250Half, FinalPacking) {
             words[16][0] =
                 form == 1 ? (large ? 0x7f7fU : 0x3f80U) : (large ? 0x7f7f0000U : 0x3f800000U);
           }
-          Entry entry = form == 0   ? rj_arith_v_wmma_f16_16x16x32_f16_w32
-                        : form == 1 ? rj_arith_v_wmma_bf16_16x16x32_bf16_w32
-                                    : rj_arith_v_wmma_bf16f32_16x16x32_bf16_w32;
+          Entry entry = form == 0   ? rj_internal_arith_v_wmma_f16_16x16x32_f16_w32
+                        : form == 1 ? rj_internal_arith_v_wmma_bf16_16x16x32_bf16_w32
+                                    : rj_internal_arith_v_wmma_bf16f32_16x16x32_bf16_w32;
           for (bool saturate : {false, true}) {
-            uint64_t flags = cpu | semantics | (saturate ? RJ_ARITH_FP16_OVFL : 0);
-            ASSERT_EQ(entry(flags, 0, d, a, b, c), RJ_ARITH_SUCCESS);
+            uint64_t flags = cpu | semantics | (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
+            ASSERT_EQ(entry(flags, 0, d, a, b, c), RJ_INTERNAL_ARITH_SUCCESS);
             uint16_t expected = form == 0 ? (saturate ? 0x7bff : 0x7c00) : large ? 0x7f7f : 0x3f80;
             EXPECT_EQ(uint16_t(d[0][0]), expected)
                 << cpu << '/' << semantics << '/' << form << '/' << saturate;
@@ -276,8 +277,8 @@ TEST(WmmaGfx1250Half, FinalPacking) {
                 words[reg].fill(product ? 0 : 0xfc007c00U);
               }
               for (bool saturate : {false, true}) {
-                auto flags = cpu | semantics | (saturate ? RJ_ARITH_FP16_OVFL : 0);
-                ASSERT_EQ(entry(flags, 0, d, a, b, c), RJ_ARITH_SUCCESS);
+                auto flags = cpu | semantics | (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
+                ASSERT_EQ(entry(flags, 0, d, a, b, c), RJ_INTERNAL_ARITH_SUCCESS);
                 auto expected = saturate ? 0xfbff7bffU : 0xfc007c00U;
                 // The C case covers both signs; products here are positive infinity.
                 if (!product) {
@@ -294,8 +295,8 @@ TEST(WmmaGfx1250Half, FinalPacking) {
             words[8][0] = 0x4000U;
             words[16][0] = 0;
             for (bool saturate : {false, true}) {
-              auto flags = cpu | semantics | (saturate ? RJ_ARITH_FP16_OVFL : 0);
-              ASSERT_EQ(entry(flags, 0, d, a, b, c), RJ_ARITH_SUCCESS);
+              auto flags = cpu | semantics | (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
+              ASSERT_EQ(entry(flags, 0, d, a, b, c), RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(uint16_t(d[0][0]), saturate ? 0x7f7fU : 0x7f80U)
                   << cpu << '/' << semantics << '/' << form;
             }
@@ -306,18 +307,22 @@ TEST(WmmaGfx1250Half, FinalPacking) {
   }
 }
 
-TEST(WmmaGfx1250Half, F16Arithmetic) { arithmetic<false>(rj_arith_v_wmma_f32_16x16x32_f16_w32); }
-TEST(WmmaGfx1250Half, Bf16Arithmetic) { arithmetic<true>(rj_arith_v_wmma_f32_16x16x32_bf16_w32); }
+TEST(WmmaGfx1250Half, F16Arithmetic) {
+  arithmetic<false>(rj_internal_arith_v_wmma_f32_16x16x32_f16_w32);
+}
+TEST(WmmaGfx1250Half, Bf16Arithmetic) {
+  arithmetic<true>(rj_internal_arith_v_wmma_f32_16x16x32_bf16_w32);
+}
 TEST(WmmaGfx1250Half, PackedF16Arithmetic) {
-  arithmetic<false, true>(rj_arith_v_wmma_f16_16x16x32_f16_w32);
-  inline_precision<false>(rj_arith_v_wmma_f16_16x16x32_f16_w32);
+  arithmetic<false, true>(rj_internal_arith_v_wmma_f16_16x16x32_f16_w32);
+  inline_precision<false>(rj_internal_arith_v_wmma_f16_16x16x32_f16_w32);
 }
 TEST(WmmaGfx1250Half, PackedBf16Arithmetic) {
-  arithmetic<true, true>(rj_arith_v_wmma_bf16_16x16x32_bf16_w32);
-  inline_precision<true>(rj_arith_v_wmma_bf16_16x16x32_bf16_w32);
+  arithmetic<true, true>(rj_internal_arith_v_wmma_bf16_16x16x32_bf16_w32);
+  inline_precision<true>(rj_internal_arith_v_wmma_bf16_16x16x32_bf16_w32);
 }
 TEST(WmmaGfx1250Half, MixedBf16F32Arithmetic) {
-  arithmetic<true, true, true>(rj_arith_v_wmma_bf16f32_16x16x32_bf16_w32);
+  arithmetic<true, true, true>(rj_internal_arith_v_wmma_bf16f32_16x16x32_bf16_w32);
   mixed_nan_priority();
 }
 } // namespace

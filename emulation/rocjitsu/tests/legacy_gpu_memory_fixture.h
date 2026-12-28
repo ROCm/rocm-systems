@@ -24,6 +24,15 @@ namespace rocjitsu::amdgpu {
 /// @brief Test-only access to legacy compatibility implementation details.
 class LegacyAddressSpaceTestAccess {
 public:
+  static uintptr_t shared_backing_base(unsigned major, unsigned minor, uint64_t inode) {
+    return LegacyAddressSpace::shared_backing_base(major, minor, inode);
+  }
+
+  static uintptr_t backing_key_for(const void *address) {
+    const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
+    return LegacyAddressSpace::host_backing_key(reinterpret_cast<uintptr_t>(address));
+  }
+
   static auto *backing_atomic_mutex_for(const void *address) {
     const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
     return &LegacyAddressSpace::backing_atomic_mutex(
@@ -33,6 +42,32 @@ public:
   static auto lock_contended_reader(LegacyAddressSpace::BackingStripeLock &stripe) {
     return stripe.lock_contended_reader();
   }
+
+  static uintptr_t colliding_row_region(uintptr_t key) {
+    using Space = LegacyAddressSpace;
+    // A real key equal to the full-drain sentinel shares its neighbors' tag.
+    static_assert(Space::BackingStripeLock::row_region_tag(UINTPTR_MAX) ==
+                  Space::BackingStripeLock::row_region_tag(UINTPTR_MAX - 1));
+    const uintptr_t region = uintptr_t{1} << Space::BackingStripeLock::kRowRegionShift;
+    for (size_t i = 0; i < Space::kBackingAtomicLockStripes; ++i) {
+      const uintptr_t other = region + (i << Space::kBackingAtomicGranuleShift);
+      if (Space::backing_atomic_mutex_index(other) == Space::backing_atomic_mutex_index(key) &&
+          Space::BackingStripeLock::row_region_tag(other) !=
+              Space::BackingStripeLock::row_region_tag(key)) {
+        return other;
+      }
+    }
+    return key;
+  }
+
+  static auto split_copy_stripes(const uint8_t *host, uintptr_t first, uintptr_t last) {
+    return LegacyAddressSpace::backing_copy_stripes(host, 2, [=](uintptr_t target) {
+      return target == reinterpret_cast<uintptr_t>(host) ? first : last;
+    });
+  }
+
+  static constexpr bool kBatchesRows = !LegacyAddressSpace::kCheckAsanBacking;
+  using RowLease = LegacyAddressSpace::BackingStripeLock::RowLease;
 
   static uint64_t rejected_identity_accesses(const LegacyAddressSpace &address_space) {
     return address_space.rejected_identity_accesses_.load(std::memory_order_relaxed);

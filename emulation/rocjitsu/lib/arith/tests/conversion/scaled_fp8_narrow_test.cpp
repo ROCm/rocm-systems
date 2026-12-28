@@ -19,7 +19,7 @@ using namespace rocjitsu::arith::test;
 
 // Widen one input using an independent bit encoder before scaling.
 float decode(int format, uint32_t raw, uint64_t flags) {
-  bool flush = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
+  bool flush = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
   if (format == 0) {
     return std::bit_cast<float>(flush && (raw & 0x7f800000U) == 0 ? (raw & 0x80000000U) : raw);
   }
@@ -103,147 +103,152 @@ template <int Lanes, int Src, bool Bf8, bool Stochastic, typename Call> void che
           }
           float scaled = float(double(decode(Src, raw, flags)) / scale);
           return scaled_fp8_ref(Bf8, Stochastic, src_fraction, std::bit_cast<uint32_t>(scaled),
-                                Stochastic ? b : 0, flags & RJ_ARITH_FP16_OVFL);
+                                Stochastic ? b : 0, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
         };
         uint32_t value = narrow(uint32_t(a));
         if constexpr (!Stochastic) {
           value |= narrow(Src == 0 ? b : uint32_t(a >> 16)) << 8;
         }
-        int shift = Stochastic ? 8 * int((mode >> 16) & 3) : mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+        int shift = Stochastic                            ? 8 * int((mode >> 16) & 3)
+                    : mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16
+                                                          : 0;
         uint32_t selected = (Stochastic ? 0xffU : 0xffffU) << shift;
         return (old & ~selected) | (value << shift);
       },
-      conversion_bits, Stochastic ? RJ_ARITH_CVT_BYTE_3 : RJ_ARITH_ALU_HIGH_D, true,
-      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2);
+      conversion_bits, Stochastic ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : RJ_INTERNAL_ARITH_ALU_HIGH_D,
+      true,
+      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+          (Src != 2 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
+      0, Src == 2, /*status_noop_exact=*/false, /*reports_status=*/Src != 2);
 }
 } // namespace
 
 // Check scaled F32 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF32FP8PKW32, Arithmetic) {
-  check<32, 0, false, false>(rj_arith_v_cvt_scalef32_pk_fp8_f32_w32_gfx950);
+  check<32, 0, false, false>(rj_internal_arith_v_cvt_scalef32_pk_fp8_f32_w32_gfx950);
 }
 
 // Check scaled F32 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF32FP8PKW64, Arithmetic) {
-  check<64, 0, false, false>(rj_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950);
+  check<64, 0, false, false>(rj_internal_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950);
 }
 
 // Check scaled F32 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF32FP8SRW32, Arithmetic) {
-  check<32, 0, false, true>(rj_arith_v_cvt_scalef32_sr_fp8_f32_w32_gfx950);
+  check<32, 0, false, true>(rj_internal_arith_v_cvt_scalef32_sr_fp8_f32_w32_gfx950);
 }
 
 // Check scaled F32 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF32FP8SRW64, Arithmetic) {
-  check<64, 0, false, true>(rj_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950);
+  check<64, 0, false, true>(rj_internal_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950);
 }
 
 // Check scaled F32 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF32BF8PKW32, Arithmetic) {
-  check<32, 0, true, false>(rj_arith_v_cvt_scalef32_pk_bf8_f32_w32_gfx950);
+  check<32, 0, true, false>(rj_internal_arith_v_cvt_scalef32_pk_bf8_f32_w32_gfx950);
 }
 
 // Check scaled F32 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF32BF8PKW64, Arithmetic) {
-  check<64, 0, true, false>(rj_arith_v_cvt_scalef32_pk_bf8_f32_w64_gfx950);
+  check<64, 0, true, false>(rj_internal_arith_v_cvt_scalef32_pk_bf8_f32_w64_gfx950);
 }
 
 // Check scaled F32 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF32BF8SRW32, Arithmetic) {
-  check<32, 0, true, true>(rj_arith_v_cvt_scalef32_sr_bf8_f32_w32_gfx950);
+  check<32, 0, true, true>(rj_internal_arith_v_cvt_scalef32_sr_bf8_f32_w32_gfx950);
 }
 
 // Check scaled F32 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF32BF8SRW64, Arithmetic) {
-  check<64, 0, true, true>(rj_arith_v_cvt_scalef32_sr_bf8_f32_w64_gfx950);
+  check<64, 0, true, true>(rj_internal_arith_v_cvt_scalef32_sr_bf8_f32_w64_gfx950);
 }
 
 // Check scaled F16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF16FP8PKW32, Arithmetic) {
-  check<32, 1, false, false>(rj_arith_v_cvt_scalef32_pk_fp8_f16_w32_gfx950);
+  check<32, 1, false, false>(rj_internal_arith_v_cvt_scalef32_pk_fp8_f16_w32_gfx950);
 }
 
 // Check scaled F16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF16FP8PKW64, Arithmetic) {
-  check<64, 1, false, false>(rj_arith_v_cvt_scalef32_pk_fp8_f16_w64_gfx950);
+  check<64, 1, false, false>(rj_internal_arith_v_cvt_scalef32_pk_fp8_f16_w64_gfx950);
 }
 
 // Check scaled F16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF16FP8SRW32, Arithmetic) {
-  check<32, 1, false, true>(rj_arith_v_cvt_scalef32_sr_fp8_f16_w32_gfx950);
+  check<32, 1, false, true>(rj_internal_arith_v_cvt_scalef32_sr_fp8_f16_w32_gfx950);
 }
 
 // Check scaled F16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF16FP8SRW64, Arithmetic) {
-  check<64, 1, false, true>(rj_arith_v_cvt_scalef32_sr_fp8_f16_w64_gfx950);
+  check<64, 1, false, true>(rj_internal_arith_v_cvt_scalef32_sr_fp8_f16_w64_gfx950);
 }
 
 // Check scaled F16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF16BF8PKW32, Arithmetic) {
-  check<32, 1, true, false>(rj_arith_v_cvt_scalef32_pk_bf8_f16_w32_gfx950);
+  check<32, 1, true, false>(rj_internal_arith_v_cvt_scalef32_pk_bf8_f16_w32_gfx950);
 }
 
 // Check scaled F16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF16BF8PKW64, Arithmetic) {
-  check<64, 1, true, false>(rj_arith_v_cvt_scalef32_pk_bf8_f16_w64_gfx950);
+  check<64, 1, true, false>(rj_internal_arith_v_cvt_scalef32_pk_bf8_f16_w64_gfx950);
 }
 
 // Check scaled F16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF16BF8SRW32, Arithmetic) {
-  check<32, 1, true, true>(rj_arith_v_cvt_scalef32_sr_bf8_f16_w32_gfx950);
+  check<32, 1, true, true>(rj_internal_arith_v_cvt_scalef32_sr_bf8_f16_w32_gfx950);
 }
 
 // Check scaled F16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowF16BF8SRW64, Arithmetic) {
-  check<64, 1, true, true>(rj_arith_v_cvt_scalef32_sr_bf8_f16_w64_gfx950);
+  check<64, 1, true, true>(rj_internal_arith_v_cvt_scalef32_sr_bf8_f16_w64_gfx950);
 }
 
 // Check scaled BF16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowBF16FP8PKW32, Arithmetic) {
-  check<32, 2, false, false>(rj_arith_v_cvt_scalef32_pk_fp8_bf16_w32_gfx950);
+  check<32, 2, false, false>(rj_internal_arith_v_cvt_scalef32_pk_fp8_bf16_w32_gfx950);
 }
 
 // Check scaled BF16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowBF16FP8PKW64, Arithmetic) {
-  check<64, 2, false, false>(rj_arith_v_cvt_scalef32_pk_fp8_bf16_w64_gfx950);
+  check<64, 2, false, false>(rj_internal_arith_v_cvt_scalef32_pk_fp8_bf16_w64_gfx950);
 }
 
 // Check scaled BF16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowBF16FP8SRW32, Arithmetic) {
-  check<32, 2, false, true>(rj_arith_v_cvt_scalef32_sr_fp8_bf16_w32_gfx950);
+  check<32, 2, false, true>(rj_internal_arith_v_cvt_scalef32_sr_fp8_bf16_w32_gfx950);
 }
 
 // Check scaled BF16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowBF16FP8SRW64, Arithmetic) {
-  check<64, 2, false, true>(rj_arith_v_cvt_scalef32_sr_fp8_bf16_w64_gfx950);
+  check<64, 2, false, true>(rj_internal_arith_v_cvt_scalef32_sr_fp8_bf16_w64_gfx950);
 }
 
 // Check scaled BF16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowBF16BF8PKW32, Arithmetic) {
-  check<32, 2, true, false>(rj_arith_v_cvt_scalef32_pk_bf8_bf16_w32_gfx950);
+  check<32, 2, true, false>(rj_internal_arith_v_cvt_scalef32_pk_bf8_bf16_w32_gfx950);
 }
 
 // Check scaled BF16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowBF16BF8PKW64, Arithmetic) {
-  check<64, 2, true, false>(rj_arith_v_cvt_scalef32_pk_bf8_bf16_w64_gfx950);
+  check<64, 2, true, false>(rj_internal_arith_v_cvt_scalef32_pk_bf8_bf16_w64_gfx950);
 }
 
 // Check scaled BF16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowBF16BF8SRW32, Arithmetic) {
-  check<32, 2, true, true>(rj_arith_v_cvt_scalef32_sr_bf8_bf16_w32_gfx950);
+  check<32, 2, true, true>(rj_internal_arith_v_cvt_scalef32_sr_bf8_bf16_w32_gfx950);
 }
 
 // Check scaled BF16 narrowing and partial-destination preservation.
 TEST(ScaledNarrowBF16BF8SRW64, Arithmetic) {
-  check<64, 2, true, true>(rj_arith_v_cvt_scalef32_sr_bf8_bf16_w64_gfx950);
+  check<64, 2, true, true>(rj_internal_arith_v_cvt_scalef32_sr_bf8_bf16_w64_gfx950);
 }
 
 // Pin MI350X (gfx950, ROCm 7.2.4) captured rows for SR +/-Inf saturation under
 // FP16_OVFL and PK scale exponent 0 (E8M0 divisor 2^-127) across strict modes.
 TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                         RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       // MI350X gfx950_cvt_valu.bin v_cvt_scalef32_sr_fp8_f32_b0:
       // idx=327: D=0x605fc89d, A=+Inf, seed=1, scale=0x3f000000 -> 0x7f (OVFL=0), 0x7e (OVFL=1).
       // idx=328: D=0x5a5aa5a5, A=-Inf, seed=1, scale=0x3f800000 -> 0xff (OVFL=0), 0xfe (OVFL=1).
@@ -265,16 +270,14 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
           s[0] = row.scale;
           uint32_t *dp = d;
           const uint32_t *ap = a, *bp = b, *sp = s;
-          uint64_t flags = cpu | sem | (ovfl ? RJ_ARITH_FP16_OVFL : 0);
-          const int err =
-              rj_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp);
-          if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(err, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-            EXPECT_EQ(d[0], row.d_init);
-          } else {
-            ASSERT_EQ(err, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(d[0], ovfl ? row.expect_ovfl1 : row.expect_ovfl0);
-          }
+          uint32_t trapsts = 0x04U;
+          uint64_t flags = cpu | sem | (ovfl ? RJ_INTERNAL_ARITH_FP16_OVFL : 0) |
+                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+          ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, dp, ap,
+                                                                           bp, sp, &trapsts),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(d[0], ovfl ? row.expect_ovfl1 : row.expect_ovfl0);
+          EXPECT_EQ(trapsts, 0x04U);
         }
       }
 
@@ -283,32 +286,74 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
       // idx=280: D=0x5a5aa5a5, A=-Inf, B=0x00000001, S=0x00000000 -> 0x5a5a00ff;
       // idx=309: D=0x490d81cd, A=-1.0, B=0x00008000, S=0x80000000 -> 0x490d04ff / 0x490d00ff.
       struct PkRow {
-        uint32_t d_init, a, b, scale, expect_keep, expect_flush;
+        uint32_t d_init, a, b, scale, expect_keep, expect_flush, expect_trapsts_keep;
       };
       const PkRow pk_rows[] = {
-          {0xa5a50000U, 0x00000000U, 0x00000000U, 0x00000000U, 0xa5a50000U, 0xa5a50000U},
-          {0xa5a50000U, 0x00400000U, 0x00400000U, 0x00000000U, 0xa5a53838U, 0xa5a50000U},
-          {0x5a5aa5a5U, 0xff800000U, 0x00000001U, 0x00000000U, 0x5a5a00ffU, 0x5a5a00ffU},
-          {0x490d81cdU, 0xbf800000U, 0x00008000U, 0x80000000U, 0x490d04ffU, 0x490d00ffU},
+          {0xa5a50000U, 0x00000000U, 0x00000000U, 0x00000000U, 0xa5a50000U, 0xa5a50000U, 0U},
+          {0xa5a50000U, 0x00400000U, 0x00400000U, 0x00000000U, 0xa5a53838U, 0xa5a50000U, 0x02U},
+          {0x5a5aa5a5U, 0xff800000U, 0x00000001U, 0x00000000U, 0x5a5a00ffU, 0x5a5a00ffU, 0x02U},
+          {0x490d81cdU, 0xbf800000U, 0x00008000U, 0x80000000U, 0x490d04ffU, 0x490d00ffU, 0x02U},
+          {0x5a5aa5a5U, 0x7f800001U, 0x00000001U, 0x7f800000U, 0x5a5affffU, 0x5a5affffU, 0x03U},
       };
       for (const auto &row : pk_rows) {
         for (bool flush_in : {false, true}) {
-          uint32_t d[64]{}, a[64]{}, b[64]{}, s[64]{};
-          d[0] = row.d_init;
-          a[0] = row.a;
-          b[0] = row.b;
-          s[0] = row.scale;
-          uint32_t *dp = d;
-          const uint32_t *ap = a, *bp = b, *sp = s;
-          uint64_t flags = cpu | sem | (flush_in ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-          const int err =
-              rj_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp);
-          if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(err, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-            EXPECT_EQ(d[0], row.d_init);
-          } else {
-            ASSERT_EQ(err, RJ_ARITH_SUCCESS);
+          for (bool dx10_off : {false, true}) {
+            uint32_t d[64]{}, a[64]{}, b[64]{}, s[64]{};
+            d[0] = row.d_init;
+            a[0] = row.a;
+            b[0] = row.b;
+            s[0] = row.scale;
+            uint32_t trapsts = 0U;
+            uint64_t flags = cpu | sem |
+                             (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+                             (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
+            ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, d, a,
+                                                                             b, s, &trapsts),
+                      RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(d[0], flush_in ? row.expect_flush : row.expect_keep);
+            uint32_t expected_ts =
+                sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && dx10_off
+                    ? (flush_in ? (row.expect_trapsts_keep & 0x01U) : row.expect_trapsts_keep)
+                    : 0U;
+            EXPECT_EQ(trapsts, expected_ts);
+          }
+        }
+      }
+
+      // MI350X w5_p2_sfu_cvt_scalef32 PK_FP8_F16 underflowing scaled products round to +-0 and
+      // report only source-element INVALID / INPUT_DENORM (never UNDERFLOW or INEXACT):
+      // - A=0x00010001, scale=0x7f000000 (2^-151 -> 0x0000): TRAPSTS == 0x02 (unflushed, DX10 off).
+      // - row[39] A=0x00000001, scale=0x4f000000 (2^-55 -> 0x0000): TRAPSTS == 0x02.
+      // - row[25] A=0xcf000000, scale=0x4f000000 (-2^-36 -> 0x8000): TRAPSTS == 0x00.
+      struct PkF16UnderflowRow {
+        uint32_t a, scale, expected_d, expected_ts_keep;
+      };
+      const PkF16UnderflowRow f16_rows[] = {
+          {0x00010001U, 0x7f000000U, 0xa5a50000U, 0x02U},
+          {0x00000001U, 0x4f000000U, 0xa5a50000U, 0x02U},
+          {0xcf000000U, 0x4f000000U, 0xa5a58000U, 0x00U},
+      };
+      for (const auto &row : f16_rows) {
+        for (bool flush_in : {false, true}) {
+          for (bool dx10_off : {false, true}) {
+            uint32_t d[64]{}, a[64]{}, s[64]{};
+            d[0] = 0xa5a50000U;
+            a[0] = row.a;
+            s[0] = row.scale;
+            uint32_t trapsts = 0U;
+            uint64_t flags = cpu | sem |
+                             (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+                             (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
+            ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_fp8_f16_w64_gfx950(flags, 1ULL, 0, d, a,
+                                                                             s, &trapsts),
+                      RJ_INTERNAL_ARITH_SUCCESS);
+            EXPECT_EQ(d[0], row.expected_d);
+            uint32_t expected_ts =
+                sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && dx10_off &&
+                        !flush_in
+                    ? row.expected_ts_keep
+                    : 0U;
+            EXPECT_EQ(trapsts, expected_ts);
           }
         }
       }

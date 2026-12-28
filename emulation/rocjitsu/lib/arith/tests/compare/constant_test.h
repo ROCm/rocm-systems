@@ -32,11 +32,12 @@ void check_constant_compare(Call call, bool value) {
       return call(flags, exec_mask, mode, d, nullptr, nullptr);
     }
   };
-  uint64_t low_modifiers = Floating
-                               ? RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A |
-                                     RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP |
-                                     (Width == 16 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B : 0)
-                               : (Width == 16 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B : 0);
+  uint64_t low_modifiers =
+      Floating ? RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
+                     RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
+                     RJ_INTERNAL_ARITH_ALU_CLAMP |
+                     (Width == 16 ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B : 0)
+               : (Width == 16 ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B : 0);
   expect_alu_invalid_flags<Width != 64>(
       [&](uint64_t flags, uint64_t mode) {
         Mask d = ~Mask(0);
@@ -66,14 +67,15 @@ void check_constant_compare(Call call, bool value) {
         } output{Mask(17), ~Mask(0), Mask(23)};
 
         uint32_t status = 0x80000040U;
-        uint64_t fp_flags = Floating
-                                ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                      RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE
-                                : 0;
+        uint64_t fp_flags = Floating ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                           RJ_INTERNAL_ARITH_FP_IEEE_MODE
+                                     : 0;
         bool unsupported =
-            Floating && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            Floating && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         ASSERT_EQ(invoke(cpu | semantics | fp_flags, exec_mask, mode, &output.result, &status),
-                  unsupported ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
+                  unsupported ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                              : RJ_INTERNAL_ARITH_SUCCESS);
         Mask expected = comparison_mask<Lanes>(mode, exec_mask, [&](int, int) { return value; });
         EXPECT_EQ(output.result, unsupported ? ~Mask(0) : expected);
         EXPECT_EQ(output.before, Mask(17));
@@ -84,14 +86,15 @@ void check_constant_compare(Call call, bool value) {
         auto *aliased = reinterpret_cast<Mask *>(&words[31]);
         memcpy(static_cast<void *>(aliased), &output.result, sizeof(Mask));
         ASSERT_EQ(invoke(cpu | semantics | fp_flags, exec_mask, mode, aliased, &status),
-                  unsupported ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
+                  unsupported ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                              : RJ_INTERNAL_ARITH_SUCCESS);
         Mask aliased_result;
         memcpy(&aliased_result, static_cast<const void *>(aliased), sizeof(Mask));
         EXPECT_EQ(aliased_result, output.result);
         if constexpr (Floating) {
           if (!unsupported) {
             ASSERT_EQ(invoke(cpu | semantics | fp_flags, exec_mask, mode, &output.result, nullptr),
-                      RJ_ARITH_SUCCESS);
+                      RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(output.result, expected);
           }
         }

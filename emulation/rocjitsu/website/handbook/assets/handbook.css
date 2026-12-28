@@ -29,7 +29,11 @@
 .md-grid { max-width: 1320px; }
 .md-header { box-shadow: none; border-bottom: 2px solid #248e99; }
 .md-header__inner { height: 52px; }
-.md-header__title { font-size: 18px; }
+/* Both handbook palettes have a dark header. Keep the home link visible on phones. */
+.md-header .md-header__button.md-logo { display: block; padding-block: 0; }
+.md-header .md-header__button.md-logo img { height: min(34px, 9vw); color-scheme: dark; }
+.md-header__button[for="__drawer"] { order: -1; }
+.md-header__title .md-header__topic { display: none; }
 .md-typeset { font-size: 15px; line-height: 1.7; }
 .md-typeset h1 { color: var(--handbook-heading); font-size: 30px; font-weight: 600; line-height: 1.3; margin-bottom: 24px; }
 .md-typeset h2 { color: var(--handbook-heading); font-size: 23px; font-weight: 600; line-height: 1.4; margin: 2em 0 0.8em; }
@@ -84,8 +88,8 @@
   .md-sidebar--primary { border-right: 0; }
   .md-nav--primary .md-nav__link { min-height: 36px; align-items: center; }
 }
-/* Use the site name without a logo. */
-.md-header .md-logo, .md-nav--primary .md-nav__title .md-logo { display: none; }
+/* Keep the text label in the navigation drawer. */
+.md-nav--primary .md-nav__title .md-logo { display: none; }
 .md-nav__link--active {
   color: var(--handbook-link);
   font-weight: 700;
@@ -138,15 +142,6 @@ a:focus-visible, button:focus-visible, input:focus-visible {
   border: 0;
   background: none;
 }
-/* Keep the site name stable when Material activates its scrolled header. */
-.md-header__title .md-header__topic:first-child {
-  opacity: 1;
-  transform: none;
-  transition: none;
-  pointer-events: auto;
-  z-index: 0;
-}
-.md-header__title .md-header__topic + .md-header__topic { display: none; }
 /* A simple text launch link, with an external-link arrow. */
 .md-typeset a.dashboard-launch {
   display: inline-flex;

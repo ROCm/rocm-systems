@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/stats/cache_statistics.h"
 
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
@@ -43,7 +44,8 @@ public:
                      simdojo::LRUPolicy<NUM_SETS, ASSOCIATIVITY>, /*LazyStorage=*/true>;
   static constexpr uint32_t LINE_SIZE = CacheStore::LINE_SIZE;
 
-  explicit L1VectorCache(L2Cache *l2 = nullptr, MemoryTransactionPolicy transactions = {});
+  explicit L1VectorCache(L2Cache *l2 = nullptr, MemoryTransactionPolicy transactions = {},
+                         uint64_t cpu_flags = resolve_host_cpu_flags());
 
   MemoryTransactionPolicy transaction_policy() const { return transactions_; }
   ~L1VectorCache();
@@ -181,6 +183,7 @@ private:
   mutable std::mutex maintenance_mutex_;
   L2Cache *l2_;
   const MemoryTransactionPolicy transactions_;
+  const uint64_t cpu_flags_;
   std::shared_ptr<DeviceCacheCoherence> registered_domain_;
   GpuVm *gpu_vm_ = nullptr;
   VmMtypeCache mtype_cache_;

@@ -256,10 +256,14 @@ public:
             config->target_cu_per_se[se_index] = bMaskedIn ? config->targetCu : -1;
         }
 
-        if(Primitives::GFXIP_LEVEL == 9)
+        if constexpr(Primitives::GFXIP_LEVEL == 9)
         {
             // Program Grbm to broadcast messages to all shader engines
             SetGRBMToBroadcast(cmd_buffer);
+
+            builder.BuildWritePConfigRegPacket(cmd_buffer,
+                                               Primitives::SPI_CONFIG_CNTL_ADDR,
+                                               Primitives::spi_config_cntl_value(true));
 
             // Program the thread trace mask - specifies SH, CU, SIMD and
             // VM Id masks to apply. Enabling SQ/SPI/REG_STALL_EN bits
@@ -522,12 +526,41 @@ public:
             }
         }
 
-        if(Primitives::GFXIP_LEVEL == 9)
+        if constexpr(Primitives::GFXIP_LEVEL == 9)
         {
+            builder.BuildWriteWaitIdlePacket(cmd_buffer);
+            builder.BuildWriteUConfigRegPacket(
+                cmd_buffer, Primitives::SQ_THREAD_TRACE_TOKEN_MASK_ADDR, 0);
+            builder.BuildThreadTraceEventFinish(cmd_buffer);
+            for(size_t xcc = 0; xcc < GetXCCNumber(); xcc++)
+            {
+                if(!isXccEnabled(xcc, se_number_xcc, config)) continue;
+
+                XCC_Packet_Lock<Builder> lock(builder, cmd_buffer, GetXCCNumber(), xcc);
+                for(size_t se_index_xcc = 0; se_index_xcc < se_number_xcc; se_index_xcc++)
+                {
+                    if(config->target_cu_per_se.at(xcc * se_number_xcc + se_index_xcc) < 0)
+                        continue;
+
+                    Select_GRBM_SE_SH0(cmd_buffer, se_index_xcc);
+                    builder.BuildWaitRegMemCommand(cmd_buffer,
+                                                   false,
+                                                   Primitives::SQ_THREAD_TRACE_STATUS_ADDR,
+                                                   false,
+                                                   Primitives::sqtt_finish_done_mask(),
+                                                   0);
+                }
+            }
+            SetGRBMToBroadcast(cmd_buffer);
+
             // Program the thread trace mode register to disable thread trace
             builder.BuildWriteUConfigRegPacket(cmd_buffer,
                                                Primitives::SQ_THREAD_TRACE_MODE_ADDR,
                                                Primitives::sqtt_mode_off_value());
+            builder.BuildWriteWaitIdlePacket(cmd_buffer);
+            builder.BuildWritePConfigRegPacket(cmd_buffer,
+                                               Primitives::SPI_CONFIG_CNTL_ADDR,
+                                               Primitives::spi_config_cntl_value(false));
 
             if(config->perfcounters.size()) StopPerfMon(cmd_buffer);
 
@@ -551,6 +584,13 @@ public:
                 builder.BuildWaitRegMemCommand(cmd_buffer, false, status_offset, true, mask_val, 0);
 
                 ReadValues(cmd_buffer, config, se_index);
+
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_SIZE_ADDR, 0);
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_BASE_ADDR, 0);
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_BASE2_ADDR, 0);
             }
         }
         else
@@ -582,19 +622,20 @@ public:
                     builder.BuildWaitRegMemCommand(cmd_buffer, false, status, true, busy_mask, 0);
 
                     ReadValues(cmd_buffer, config, index + xcc * se_number_xcc);
+
+                    if(Primitives::GFXIP_LEVEL >= 12)
+                    {
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_SIZE_ADDR, 0);
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_BASE_LO_ADDR, 0);
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_BASE_HI_ADDR, 0);
+                    }
                 }
             }
         }
         SetGRBMToBroadcast(cmd_buffer);
-        auto write_if_not_zero = [&](const Register& reg) {
-            if(!(reg == Register{})) WriteConfigPacket(cmd_buffer, reg, 0);
-        };
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_SIZE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BASE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BASE2_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_SIZE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_BASE_LO_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_BASE_HI_ADDR);
 
         builder.BuildCacheFlushPacket(
             cmd_buffer, size_t(config->data_buffer_ptr), config->data_buffer_size);

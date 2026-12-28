@@ -541,7 +541,29 @@ typedef enum {
                                                    //!< temperature
   RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_04_HBM_D_VR,  //!< OAM X 0.4V HBM D voltage regulator
                                                    //!< temperature
-  RSMI_TEMP_TYPE_GPUBOARD_NODE_LAST = RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_04_HBM_D_VR,
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1,              //!< IBC 1 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2,              //!< IBC 2 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3,              //!< IBC 3 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_POL,         //!< VDD 1.8V voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL,   //!< VDD 1.8V HBM B voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL,   //!< VDD 1.8V HBM D voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE,           //!< 54V Fuse temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0,  //!< PCB Temp Sensor 0 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1,  //!< PCB Temp Sensor 1 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2,  //!< PCB Temp Sensor 2 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3,  //!< PCB Temp Sensor 3 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4,  //!< PCB Temp Sensor 4 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5,  //!< PCB Temp Sensor 5 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6,  //!< PCB Temp Sensor 6 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7,  //!< PCB Temp Sensor 7 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8,  //!< PCB Temp Sensor 8 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9,  //!< PCB Temp Sensor 9 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0,  //!< GPU Thermal Sensor 0 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1,  //!< GPU Thermal Sensor 1 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2,  //!< GPU Thermal Sensor 2 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3,  //!< GPU Thermal Sensor 3 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA,                  //!< FPGA temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_LAST = RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA,
 
   // GPU Board VR (Voltage Regulator) temperature
   RSMI_TEMP_TYPE_GPUBOARD_VR_FIRST = 150,
@@ -574,7 +596,17 @@ typedef enum {
   RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C,  //!< VDDIO 0.65V UCIEAM C voltage regulator
                                                //!< temperature
   RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075,           //!< VDDAN 0.75V voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_LAST = RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075,
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0,     //!< VDDCR X0 voltage regulator temperature, a separate rail
+                                        //!< from VDDCR_VDD0
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X1,     //!< VDDCR X1 voltage regulator temperature, a separate rail
+                                        //!< from VDDCR_VDD1
+  RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B,  //!< VDDIO HBM B voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D,  //!< VDDIO HBM D voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_B,  //!< VDDCR HBM B voltage regulator temperature, a separate
+                                        //!< rail from VDDCR_11_HBM_B
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D,  //!< VDDCR HBM D voltage regulator temperature, a separate
+                                        //!< rail from VDDCR_11_HBM_D
+  RSMI_TEMP_TYPE_GPUBOARD_LAST = RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D,
 
   // Baseboard System temperature
   RSMI_TEMP_TYPE_BASEBOARD_FIRST = 200,
@@ -595,15 +627,20 @@ typedef enum {
                                                     //!< temperature
   RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_6_7_1V2_VR,  //!< Retimer 4-5-6-7 1.2V voltage regulator
                                                     //!< temperature
-  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_0_1_0V9_VR,  //!< Retimer 0-1 0.9V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_0V9_VR,  //!< Retimer 4-5 0.9V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_2_3_0V9_VR,  //!< Retimer 2-3 0.9V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_6_7_0V9_VR,  //!< Retimer 6-7 0.9V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_OAM_0_1_2_3_3V3_VR,  //!< OAM 0-1-2-3 3.3V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_6_7_3V3_VR,  //!< OAM 4-5-6-7 3.3V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC,             //!< IBC HSC temperature
-  RSMI_TEMP_TYPE_BASEBOARD_IBC,                 //!< IBC temperature
-  RSMI_TEMP_TYPE_BASEBOARD_LAST = RSMI_TEMP_TYPE_BASEBOARD_IBC,
+  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_0_1_0V9_VR,   //!< Retimer 0-1 0.9V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_0V9_VR,   //!< Retimer 4-5 0.9V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_2_3_0V9_VR,   //!< Retimer 2-3 0.9V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_6_7_0V9_VR,   //!< Retimer 6-7 0.9V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_OAM_0_1_2_3_3V3_VR,   //!< OAM 0-1-2-3 3.3V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_6_7_3V3_VR,   //!< OAM 4-5-6-7 3.3V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC,              //!< IBC HSC temperature
+  RSMI_TEMP_TYPE_BASEBOARD_IBC,                  //!< IBC temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX,  //!< AMC Thermal FPGA DX temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1,  //!< AMC Thermal Sensor 1 temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_2,  //!< AMC Thermal Sensor 2 temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_3,  //!< AMC Thermal Sensor 3 temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4,  //!< AMC Thermal Sensor 4 temperature
+  RSMI_TEMP_TYPE_BASEBOARD_LAST = RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4,
 
   RSMI_TEMP_TYPE_LAST = RSMI_TEMP_TYPE_BASEBOARD_LAST,  //!< Last of per GPU temperature types
 
@@ -903,7 +940,9 @@ typedef enum {
   RSMI_PCIE_SLOT_PCIE = 0,
   RSMI_PCIE_SLOT_CEM = 1,
   RSMI_PCIE_SLOT_OAM = 2,
-  RSMI_PCIE_SLOT_UNKNOWN = 3  //!< An unknown
+  RSMI_PCIE_SLOT_UNKNOWN = 3,  //!< An unknown
+  // Added after UNKNOWN so that no existing value changes
+  RSMI_PCIE_SLOT_EAM = 4  //!< EAM (Enhanced Accelerator Module) form factor
 } rsmi_pcie_slot_type_t;
 /// \cond Ignore in docs.
 typedef rsmi_pcie_slot_type_t rsmi_pcie_slot_type;
@@ -1845,6 +1884,7 @@ typedef struct {
 
 /**
  * @brief This structure contains information specific to a process.
+ * A value with all bits set is not available.
  */
 typedef struct {
   uint32_t process_id;    //!< Process ID
@@ -4982,6 +5022,13 @@ rsmi_status_t rsmi_counter_available_counters_get(uint32_t dv_ind, rsmi_event_gr
  *  @retval ::RSMI_STATUS_INSUFFICIENT_SIZE is returned if there were more
  *  processes for which information was available, but not enough space was
  *  provided as indicated by @p procs and @p num_items, on input.
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED in a PID namespace other than the
+ *  initial one whose processes cannot be read at all, as without /proc or its
+ *  devices file
+ *  @retval ::RSMI_STATUS_PERMISSION in such a namespace, where the caller may not
+ *  open /proc/devices or list /proc
+ *  @retval another status in such a namespace where a read of /proc/devices, of
+ *  the entries of /proc or of a process's open files fails otherwise
  */
 rsmi_status_t rsmi_compute_process_info_get(rsmi_process_info_t* procs, uint32_t* num_items);
 
@@ -5001,9 +5048,12 @@ rsmi_status_t rsmi_compute_process_info_get(rsmi_process_info_t* procs, uint32_t
  *
  *  @retval ::RSMI_STATUS_SUCCESS is returned upon successful call
  *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
- *  @retval ::RSMI_STATUS_NOT_FOUND is returned if there was no process
- *  information
- *  found for the provided @p pid
+ *  @retval ::RSMI_STATUS_NOT_FOUND is returned if @p pid is not a KFD process
+ *  (one with /dev/kfd open), such as a process that is not running, or if it
+ *  exits while its information is read
+ *  @retval ::RSMI_STATUS_PERMISSION if the caller may not read its files
+ *  @retval another status, such as ::RSMI_STATUS_NOT_SUPPORTED, for another
+ *  error that keeps one of its files from being read
  *
  */
 rsmi_status_t rsmi_compute_process_info_by_pid_get(uint32_t pid, rsmi_process_info_t* proc);
@@ -5016,10 +5066,11 @@ rsmi_status_t rsmi_compute_process_info_by_pid_get(uint32_t pid, rsmi_process_in
  *  write up to @p num_devices device indices to the memory pointed to by
  *  @p dv_indices. If @p dv_indices is not NULL, @p num_devices will be
  *  updated with the number of gpu's currently being used by process @p pid.
- *  If @p dv_indices is NULL, @p dv_indices will be updated with the number of
+ *  If @p dv_indices is NULL, @p num_devices will be updated with the number of
  *  gpus currently being used by @p pid. Calling this function with @p
  *  dv_indices being NULL is a way to determine how much memory is required
- *  for when @p dv_indices is not NULL.
+ *  for when @p dv_indices is not NULL. A process that is not running uses no
+ *  gpus.
  *
  *  @param[in] pid The process id of the process for which the number of gpus
  *  currently being used is requested
@@ -5039,7 +5090,14 @@ rsmi_status_t rsmi_compute_process_info_by_pid_get(uint32_t pid, rsmi_process_in
  *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
  *  @retval ::RSMI_STATUS_INSUFFICIENT_SIZE is returned if there were more
  *  gpu indices that could have been written, but not enough space was
- *  provided as indicated by @p dv_indices and @p num_devices, on input.
+ *  provided as indicated by @p dv_indices and @p num_devices, on input;
+ *  *@p num_devices is then left as it was, the number written.
+ *  @retval ::RSMI_STATUS_UNEXPECTED_SIZE if the process uses more gpus than
+ *  there are devices
+ *  @retval ::RSMI_STATUS_PERMISSION if the caller may not read which gpus the
+ *  process uses
+ *  @retval another status, such as ::RSMI_STATUS_NOT_SUPPORTED, for another
+ *  error that keeps them from being read
  *
  */
 rsmi_status_t rsmi_compute_process_gpus_get(uint32_t pid, uint32_t* dv_indices,
@@ -5062,6 +5120,12 @@ rsmi_status_t rsmi_compute_process_gpus_get(uint32_t pid, uint32_t* dv_indices,
  *
  *  @retval ::RSMI_STATUS_SUCCESS is returned upon successful call
  *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
+ *  @retval ::RSMI_STATUS_NOT_FOUND is returned if @p pid is not a KFD process
+ *  (one with /dev/kfd open), such as a process that is not running, or if it
+ *  exits while its information is read
+ *  @retval ::RSMI_STATUS_PERMISSION if the caller may not read its files
+ *  @retval another status, such as ::RSMI_STATUS_NOT_SUPPORTED, for another
+ *  error that keeps one of its files from being read
  *
  */
 rsmi_status_t rsmi_compute_process_info_by_device_get(uint32_t pid, uint32_t dv_ind,

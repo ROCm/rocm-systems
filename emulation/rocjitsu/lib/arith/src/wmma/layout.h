@@ -7,6 +7,8 @@
 
 #include "common/isa.h"
 
+#include <stdint.h>
+
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
 // Location of a contiguous sixteen-lane section within a WMMA operand.
@@ -15,12 +17,36 @@ struct WmmaRegisterSection {
   int lane;
 };
 
-// Each packed A/B word supplies a K pair. gfx11 replicates the same inputs
-// across all sixteen-lane groups, so one copy supplies the whole tile.
-template <int Lanes, bool Rdna3> constexpr WmmaRegisterSection wmma_half_input(int k) {
+// Number of independent sixteen-lane factor groups. gfx11 evaluates one tile per
+// group from that group's own A and B lanes; gfx12 spreads one tile over the wave.
+template <int Lanes, bool Rdna3> constexpr int wmma_groups() { return Rdna3 ? Lanes / 16 : 1; }
+
+// Each packed A/B word supplies a K pair. A gfx11 group reads its own sixteen
+// lanes, so a group whose lanes differ produces its own result rows. Compilers
+// commonly emit identical lanes, but nothing in the hardware requires that.
+template <int Lanes, bool Rdna3>
+constexpr WmmaRegisterSection wmma_half_input(int k, int group = 0) {
   constexpr int Registers = 256 / Lanes;
-  return Rdna3 ? WmmaRegisterSection{k / 2, 0}
+  return Rdna3 ? WmmaRegisterSection{k / 2, 16 * group}
                : WmmaRegisterSection{(k % Registers) / 2, 16 * (k / Registers)};
+}
+
+// Matrix row produced by slot `index` of factor group `group`. gfx11 interleaves
+// rows across groups; gfx12 has a single group whose slots are its rows.
+template <int Lanes, bool Rdna3> constexpr int wmma_group_row(int index, int group) {
+  return Rdna3 ? index * wmma_groups<Lanes, Rdna3>() + group : index;
+}
+
+// Bitmask of the sixteen matrix rows owned by factor group `group`.
+template <int Groups> constexpr uint32_t wmma_group_row_mask(int group) {
+  if constexpr (Groups == 1) {
+    return 0xffffu;
+  } else if constexpr (Groups == 2) {
+    return 0x5555u << group;
+  } else {
+    static_assert(Groups == 4);
+    return 0x1111u << group;
+  }
 }
 
 // Location of an unpacked output row. gfx12 packed C/D combine neighboring

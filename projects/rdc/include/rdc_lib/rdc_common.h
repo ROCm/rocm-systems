@@ -47,32 +47,6 @@ inline constexpr char kRdcPolicyAdmissionKey[] = "rdc-policy-admission";
 //!< The size of the C API's job_id parameters, char job_id[64]
 inline constexpr size_t kRdcJobIdSize = 64;
 
-//!< Whether length bytes of text hold a control character (0x00-0x1F or 0x7F), which
-//!< logs would carry.
-inline bool rdc_has_control_character(const char* text, size_t length) {
-  for (size_t i = 0; i < length; ++i) {
-    const unsigned char c = static_cast<unsigned char>(text[i]);
-    if (c < 0x20 || c == 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
-//!< Whether a job ID of length bytes fits the C API's char job_id[64] with its
-//!< NUL and has no control characters.
-inline bool rdc_valid_job_id(const char* job_id, size_t length) {
-  return length < kRdcJobIdSize && !rdc_has_control_character(job_id, length);
-}
-
-//!< Whether a group or field group name of length bytes fits RDC's
-//!< char[RDC_MAX_STR_LENGTH] name buffers with its NUL and has no control characters,
-//!< such as a NUL inside (which a std::string from a client can have, and its c_str()
-//!< would cut).
-inline bool rdc_valid_name(const char* name, size_t length) {
-  return length < RDC_MAX_STR_LENGTH && !rdc_has_control_character(name, length);
-}
-
 /**
  *  @brief The strncpy but with null terminated
  *
@@ -156,6 +130,21 @@ inline bool rdc_is_clean_text(const char* text, size_t size) {
     i += n;
   }
   return true;
+}
+
+//!< Whether a job ID of length bytes fits the C API's char job_id[64] with its NUL and is
+//!< clean text (rdc_is_clean_text()). rdcd gets it as a protocol buffer string, which the
+//!< client cannot send unless it is valid UTF-8, and logs would carry a control character.
+inline bool rdc_valid_job_id(const char* job_id, size_t length) {
+  return length < kRdcJobIdSize && rdc_is_clean_text(job_id, length);
+}
+
+//!< Whether a group or field group name of length bytes fits RDC's char[RDC_MAX_STR_LENGTH]
+//!< name buffers with its NUL and is clean text, as a job ID is (rdc_valid_job_id()). A NUL
+//!< inside, which a std::string from a client can have and its c_str() would cut, is a control
+//!< character.
+inline bool rdc_valid_name(const char* name, size_t length) {
+  return length < RDC_MAX_STR_LENGTH && rdc_is_clean_text(name, length);
 }
 
 /**

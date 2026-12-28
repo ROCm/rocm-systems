@@ -5,16 +5,16 @@
 #include "dispatch.h"
 
 // Select a compiled copy implementation without exposing a vector-sized API.
-void rj_array_copy_u32(uint64_t cpu_flags, uint32_t *d, const uint32_t *s, int count,
-                       uint32_t bits) {
-  const uint64_t level = cpu_flags & RJ_CPU_LEVEL_MASK;
+void rj_internal_array_copy_u32(uint64_t cpu_flags, uint32_t *d, const uint32_t *s, int count,
+                                uint32_t bits) {
+  const uint64_t level = cpu_flags & RJ_INTERNAL_CPU_LEVEL_MASK;
 #if defined(RJ_ARRAY_HAVE_X86_64_V4)
-  if (level >= RJ_CPU_X86_64_V4) {
+  if (level >= RJ_INTERNAL_CPU_X86_64_V4) {
     return rj_array_copy_u32_x86_64_v4(d, s, count, bits);
   }
 #endif
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-  if (level >= RJ_CPU_X86_64_V3) {
+  if (level >= RJ_INTERNAL_CPU_X86_64_V3) {
     return rj_array_copy_u32_x86_64_v3(d, s, count, bits);
   }
 #endif
@@ -23,8 +23,8 @@ void rj_array_copy_u32(uint64_t cpu_flags, uint32_t *d, const uint32_t *s, int c
 }
 
 // Clip element selection once, then publish only the selected words/bits.
-void rj_array_copy_masked_u32(uint64_t cpu_flags, uint32_t *d, const uint32_t *s, int count,
-                              uint64_t mask, uint32_t bits) {
+void rj_internal_array_copy_masked_u32(uint64_t cpu_flags, uint32_t *d, const uint32_t *s,
+                                       int count, uint64_t mask, uint32_t bits) {
   if (!mask) {
     return;
   }
@@ -39,14 +39,14 @@ void rj_array_copy_masked_u32(uint64_t cpu_flags, uint32_t *d, const uint32_t *s
   if (destination < source + bytes && source < destination + bytes) {
     return rj_array_copy_masked_u32_baseline(d, s, count, mask, bits);
   }
-  const uint64_t level = cpu_flags & RJ_CPU_LEVEL_MASK;
+  const uint64_t level = cpu_flags & RJ_INTERNAL_CPU_LEVEL_MASK;
 #if defined(RJ_ARRAY_HAVE_X86_64_V4)
-  if (level >= RJ_CPU_X86_64_V4) {
+  if (level >= RJ_INTERNAL_CPU_X86_64_V4) {
     return rj_array_copy_masked_u32_x86_64_v4(d, s, count, mask, bits);
   }
 #endif
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-  if (level >= RJ_CPU_X86_64_V3) {
+  if (level >= RJ_INTERNAL_CPU_X86_64_V3) {
     return rj_array_copy_masked_u32_x86_64_v3(d, s, count, mask, bits);
   }
 #endif

@@ -37,7 +37,12 @@ def test_with_fake_accepts_exactly_the_fakes_knobs_without_the_file_knobs():
     )
     listed = set(re.findall(r'"(RDC_FAKE_[A-Z0-9_]+)"', table.group(1)))
     assert set(gates.FILE_KNOBS) <= knobs
-    assert listed == knobs - set(gates.FILE_KNOBS)
+    allowed = knobs - set(gates.FILE_KNOBS)
+    assert listed == allowed, (
+        f"kKnobs in {s2.UNIT_TEST} must name each RDC_FAKE_* knob of {s2.FAKE} except "
+        f"{' and '.join(gates.FILE_KNOBS)}: add {sorted(allowed - listed) or 'nothing'}, "
+        f"remove {sorted(listed - allowed) or 'nothing'}"
+    )
 
 
 @needs_build
@@ -66,9 +71,10 @@ def test_unit_tests_build_and_pass_on_the_tree(tmp_path):
 
 
 def short(key: str) -> str:
-    """'(anonymous namespace)::load_config_locked()' -> 'load_config_locked'."""
-    name = key.replace("(anonymous namespace)::", "")
-    return name.split("(", 1)[0].rsplit("::", 1)[-1]
+    """'(anonymous namespace)::load_config_locked()' -> 'load_config_locked'. A test body keeps its
+    test's class ('Counters_X_Test::TestBody'), so that a call in another test does not match."""
+    parts = key.replace("(anonymous namespace)::", "").split("(", 1)[0].split("::")
+    return "::".join(parts[-2:]) if parts[-1] == "TestBody" else parts[-1]
 
 
 @needs_build
@@ -79,7 +85,12 @@ def test_dangerous_references_of_the_base_match_the_documented_list(tmp_path):
         base = objs[tu]["base"]
         assert base is not None, f"{tu} does not compile: {objs[tu]['log'][-500:]}"
         found = {short(k) for keys in base["dangerous"].values() for k in keys}
-        assert found == documented, tu
+        assert found == documented, (
+            f"{gates.G7_TUS[tu]}: the functions that reference file, process or network calls "
+            f"changed; in DANGEROUS_BASE_FUNCTIONS[{tu!r}] of "
+            f"projects/rdc/tools/dme_sync/gates.py, add {sorted(found - documented) or 'nothing'} "
+            f"and remove {sorted(documented - found) or 'nothing'}"
+        )
 
 
 @needs_build
@@ -90,6 +101,15 @@ def test_the_g7_units_compile_here(tmp_path):
     objs = make_runner(tree_copy(tmp_path), tmp_path).compile_objects(tus)
     broken = {tu: info["log"][-300:] for tu, info in objs.items() if info["head"] is None}
     assert broken == {}
+
+
+def test_the_first_changelog_section_has_one_added_heading():
+    # restore_field() in s2.py, which plays the agent, writes its entry under it. CHANGELOG.md does
+    # not start these tests (test_workflow.py), so a change to this layout, like the heading
+    # #14397 added, fails here when they next run.
+    text = (REPO / c.CHANGELOG).read_text()
+    at = s2.changelog_entry_at(text)  # raises, naming the fixture, on another layout
+    assert text[:at].endswith("\n### Added\n\n")
 
 
 def test_a_queued_read_keeps_the_status_g11_expects():

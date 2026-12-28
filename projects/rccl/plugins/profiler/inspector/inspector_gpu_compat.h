@@ -25,6 +25,11 @@ typedef hipUUID     CUuuid;
 // Both spellings are needed: the sources compare runtime-API results against
 // cudaSuccess and driver-API results against CUDA_SUCCESS, which are distinct
 // enumerators of distinct types under CUDA. HIP returns hipError_t from both.
+// Some HIP releases (e.g. 7.2) define CUDA_SUCCESS as a macro for hipSuccess,
+// which would turn the declaration below into a redefinition of hipSuccess.
+#ifdef CUDA_SUCCESS
+#undef CUDA_SUCCESS
+#endif
 constexpr hipError_t cudaSuccess  = hipSuccess;
 constexpr hipError_t CUDA_SUCCESS = hipSuccess;
 

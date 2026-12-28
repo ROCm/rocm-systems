@@ -1,0 +1,1 @@
+* Fixed per-call `algSelection` in `ncclCollConfig_t` running a different algorithm or protocol than selected while returning `ncclSuccess`, for example on gfx1200 and gfx1201. A selection that cannot run, such as `SYMK` without symmetric memory, now returns `ncclInvalidArgument` unless `forceAlgSelection` is `0`.

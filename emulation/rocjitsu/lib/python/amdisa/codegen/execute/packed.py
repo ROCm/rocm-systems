@@ -21,9 +21,9 @@ def gen_pk_binop_u64(dst: list[str], src: list[str], op: str) -> str:
     return '\n'.join(
         [
             '  const uint64_t modifiers = inst_.neg | (uint64_t(inst_.neg_hi) << 3) |',
-            '      (inst_.clamp ? RJ_ARITH_PK_CLAMP : 0);',
+            '      (inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0);',
             '  amdgpu::arith::execute_packed_u64<false>(',
-            f'      wf, rj_arith_v_pk_{op}_nc_u64_w32, modifiers, {dst[0]}, {src[0]}, {src[1]});',
+            f'      wf, rj_internal_arith_v_pk_{op}_nc_u64_w32, modifiers, {dst[0]}, {src[0]}, {src[1]});',
         ]
     )
 
@@ -35,9 +35,9 @@ def gen_pk_binop_f64(dst: list[str], src: list[str], op: str) -> str:
     return '\n'.join(
         [
             '  const uint64_t modifiers = inst_.neg | (uint64_t(inst_.neg_hi) << 3) |',
-            '      (inst_.clamp ? RJ_ARITH_PK_CLAMP : 0);',
+            '      (inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0);',
             '  amdgpu::arith::execute_packed_f64<false>(',
-            f'      wf, rj_arith_v_pk_{op}_f64_w32, modifiers, {dst[0]}, {src[0]}, {src[1]});',
+            f'      wf, rj_internal_arith_v_pk_{op}_f64_w32, modifiers, {dst[0]}, {src[0]}, {src[1]});',
         ]
     )
 
@@ -49,9 +49,9 @@ def gen_pk_ternary_f64(dst: list[str], src: list[str], op: str) -> str:
     return '\n'.join(
         [
             '  const uint64_t modifiers = inst_.neg | (uint64_t(inst_.neg_hi) << 3) |',
-            '      (inst_.clamp ? RJ_ARITH_PK_CLAMP : 0);',
+            '      (inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0);',
             '  amdgpu::arith::execute_packed_f64<true>(',
-            f'      wf, rj_arith_v_pk_fma_f64_w32, modifiers, {dst[0]}, {src[0]}, {src[1]}, &{src[2]});',
+            f'      wf, rj_internal_arith_v_pk_fma_f64_w32, modifiers, {dst[0]}, {src[0]}, {src[1]}, &{src[2]});',
         ]
     )
 
@@ -61,6 +61,6 @@ def gen_pk_lshl_add_u64(dst: list[str], src: list[str]) -> str:
     return '\n'.join(
         [
             '  amdgpu::arith::execute_packed_u64<true>(',
-            f'      wf, rj_arith_v_pk_lshl_add_u64_w32, 0, {dst[0]}, {src[0]}, {src[1]}, &{src[2]});',
+            f'      wf, rj_internal_arith_v_pk_lshl_add_u64_w32, 0, {dst[0]}, {src[0]}, {src[1]}, &{src[2]});',
         ]
     )

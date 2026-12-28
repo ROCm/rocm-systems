@@ -64,9 +64,10 @@ print(first, second)
 `rocjitsu.config` exposes every installed JSON file under its existing filename
 stem, with no aliases: `gfx1250_mi455x` selects `gfx1250_mi455x.json`.
 Use `rocjitsu.config.names()` or tab completion to discover them. Strings such
-as `"gfx1250_mi455x"` also select installed presets. Existing file paths and
-mappings using the native config schema remain supported; an existing local
-file takes precedence over a string preset name.
+as `"gfx1250_mi455x"` also select installed presets. Custom JSON files and
+Python mappings must include a top-level integer `config_version` matching
+the config version reported by `rocjitsu --version`. An existing local file
+takes precedence over a string preset name.
 
 Each session starts a fresh Python interpreter, using the caller's Python
 executable by default. The caller's first local import directory is forwarded;
@@ -135,7 +136,10 @@ exception `kind`, `message`, and `remote_traceback`. A remote exception does not
 roll back GPU work or worker state. Use a new session if the workload has left
 its runtime unusable.
 
-Calls on a session are serialized. `close()` from another thread cancels an
+Calls on a session are serialized. On idle close the worker and any daemon it
+launched share up to one second for shutdown, including provider drain.
+An attached daemon belongs to its original launcher.
+`close()` from another thread cancels an
 active call (which raises `WorkerError`), terminates the worker group, and frees
 owned config files. The supervisor remains the private group leader through
 cleanup, including delayed close after worker exit; the caller never signals a

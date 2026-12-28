@@ -7,6 +7,9 @@
  ************************************************************************/
 
 #include "enqueue.h"
+#include <map>
+#include <mutex>
+#include <vector>
 #include "argcheck.h"
 #include "coll_net.h"
 #include "graph/topo.h"
@@ -1397,6 +1400,12 @@ int rcclEffectiveP2pBatchEnable(struct ncclComm* comm) {
   return (isGfx950 && !rcclUseAinic()) ? 1 : 0;
 }
 
+// With P2P batching off, an in-place send/recv-to-self pair is never run: scheduleP2pTasksToPlan
+// drops it, and taskAppend's per-peer fan-out does not post it. One predicate, so the two agree.
+static bool p2pDropsInPlaceSelfPair(struct ncclComm* comm, const void* selfSendBuff, const void* selfRecvBuff) {
+  return selfSendBuff == selfRecvBuff && rcclEffectiveP2pBatchEnable(comm) == 0;
+}
+
 static bool rcclP2pBatchEligible(struct ncclComm* comm, ssize_t sendBytes, ssize_t recvBytes) {
   const char* gcn = comm->topo->nodes[GPU].nodes[0].gpu.gcn;
   ssize_t cutoff = rcclP2pBatchCutoff(gcn, comm->nNodes, sendBytes, recvBytes, (ssize_t)rcclParamP2pBatchThreshold());
@@ -1460,7 +1469,7 @@ static int rcclP2pPolicyChannels(struct ncclComm* comm, struct ncclTaskP2p* task
     return 2;
   // The policies below target direct P2P/IPC traffic only. When P2P is disabled,
   // preserve the normal channel selection for the fallback transport.
-  if (ncclParamP2pDisable()) return -1;
+  if (rcclP2pOff(comm)) return -1;
   constexpr Policy policies[] = {
     // Two-channel full-mesh traffic has high variance on gfx110x. Keep the
     // workaround specific to AllToAll (outside the AINIC part limit above) so Gather,
@@ -2033,7 +2042,7 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
       void* recvBuff = recv ? recv->buff : nullptr;
       // Add check to keep in-place send to self when P2P batching is enabled
       // Such case is not supported currently and is causing hangs
-      if (sendRank == comm->rank && send->buff == recv->buff && rcclEffectiveP2pBatchEnable(comm) == 0) {
+      if (sendRank == comm->rank && p2pDropsInPlaceSelfPair(comm, send->buff, recv->buff)) {
         // Skip send to self in-place (we don't need to support this).
         ncclIntruQueueDequeue(&peers[sendRank].sendQueue);
         ncclIntruQueueDequeue(&peers[recvRank].recvQueue);
@@ -2381,6 +2390,48 @@ static void HIPRT_CB hostStreamPlanCallback(void* plan_) {
   return;
 }
 
+// RCCL_GRAPH_PROXY_BATCH=1: in a captured graph, one host node per set of shared resources uploads the proxy ops
+// of every plan captured into that graph on them, in capture order, at the start of each replay. Without it each
+// collective gets its own host node, and on ROCm the GPU reaches every collective about 55 us before that node's
+// callback runs, which dominates small-message latency. Uploading ahead is what eager launches do as well: the
+// proxy works through the ops in order and each op waits for its kernel's FIFO counters. Comms split with
+// splitShare use the same connections, so their plans share one batch; separate batches would post their ops in
+// a different order than their kernels run.
+RCCL_PARAM(GraphProxyBatch, "GRAPH_PROXY_BATCH", 0);
+
+namespace {
+struct GraphProxyBatch {
+  struct ncclSharedResources* sharedRes;
+  unsigned long long graphId;
+  std::vector<struct ncclKernelPlan*> plans;
+};
+std::mutex graphProxyBatchMutex;
+std::map<std::pair<struct ncclSharedResources*, unsigned long long>, GraphProxyBatch*> graphProxyBatches;
+} // namespace
+
+static void HIPRT_CB graphProxyBatchCallback(void* batch_) {
+  struct GraphProxyBatch* batch = (struct GraphProxyBatch*)batch_;
+  for (struct ncclKernelPlan* plan : batch->plans) {
+    // Same early-out as hostStreamPlanCallback for persistent plans.
+    if (COMPILER_ATOMIC_LOAD(&plan->comm->revokedFlag, std::memory_order_acquire) != 0 ||
+        COMPILER_ATOMIC_LOAD(plan->comm->abortFlag, std::memory_order_acquire) != 0) {
+      continue;
+    }
+    ncclResult_t result = hostStreamPlanTask(plan->comm, plan);
+    if (result != ncclSuccess) WARN("graphProxyBatchCallback() failed : %s", ncclGetErrorString(result));
+  }
+}
+
+static void graphProxyBatchDestructor(void* batch_) {
+  struct GraphProxyBatch* batch = (struct GraphProxyBatch*)batch_;
+  {
+    std::lock_guard<std::mutex> lock(graphProxyBatchMutex);
+    auto it = graphProxyBatches.find({batch->sharedRes, batch->graphId});
+    if (it != graphProxyBatches.end() && it->second == batch) graphProxyBatches.erase(it);
+  }
+  delete batch;
+}
+
 static ncclResult_t reclaimPlan(struct ncclComm* comm, struct ncclCommCallback* me) {
   struct ncclKernelPlan* plan = (struct ncclKernelPlan*)me; // cast from first member `reclaim`
   if (plan->persistent) {
@@ -2635,7 +2686,8 @@ static ncclResult_t rcclAddonCaptureOrderEnd(struct ncclComm* comm, cudaStream_t
 ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, struct rcclAddonLaunchState* state) {
   state->savedDev = -1;
   state->eventOffered = false;
-  state->doneEventOrdering = rcclParamAddonDoneEventOrdering() != 0;
+  // [RCCL] An addon that shares a scratch across streams (forceDoneEventOrdering) always orders.
+  state->doneEventOrdering = state->forceDoneEventOrdering || rcclParamAddonDoneEventOrdering() != 0;
   state->capturing = false;
   state->deviceStreamAcquired = false;
   state->deviceStream = nullptr;
@@ -2938,7 +2990,44 @@ ncclResult_t ncclLaunchPrepare(struct ncclComm* comm) {
 
     if (!persistent && comm->sharedRes->persistentRefs)
       status = CUDACLEARERROR(cudaEventQuery(comm->sharedRes->hostStream.serialEvent));
-    if (persistent || ncclCudaLaunchBlocking || status == cudaErrorNotReady) {
+    if (persistent && rcclParamGraphProxyBatch()) {
+      struct GraphProxyBatch* batch = nullptr;
+      bool fresh = false;
+      {
+        std::lock_guard<std::mutex> lock(graphProxyBatchMutex);
+        auto key = std::make_pair(comm->sharedRes, planner->capturingGraph.graphId);
+        auto it = graphProxyBatches.find(key);
+        if (it != graphProxyBatches.end()) {
+          batch = it->second;
+        } else {
+          batch = new GraphProxyBatch{comm->sharedRes, planner->capturingGraph.graphId, {}};
+          graphProxyBatches[key] = batch;
+          fresh = true;
+        }
+      }
+      for (struct ncclKernelPlan* plan = planHead; plan != nullptr; plan = plan->next) {
+        if (plan->hasProxyOps || plan->hasProfilerOps) {
+          plan->isHostCbEnq = true;
+          batch->plans.push_back(plan);
+        }
+      }
+      if (fresh) {
+        // The graph's first collective on these resources waits for the node, so all of their ops are uploaded
+        // before any of their kernels can need them; later collectives, which follow it through the shared
+        // deviceStream, run without a host node.
+        cudaStream_t hostStream;
+        NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->hostStream,
+                                              /*concurrent=*/false, &hostStream),
+                      result, failure);
+        CUDACHECKGOTO(cudaLaunchHostFunc(hostStream, graphProxyBatchCallback, batch), result, failure);
+        NCCLCHECKGOTO(ncclStreamWaitStream(launchStream, hostStream, comm->sharedRes->scratchEvent), result, failure);
+        NCCLCHECKGOTO(ncclStrongStreamRelease(planner->capturingGraph, &comm->sharedRes->hostStream,
+                                              /*concurrent=*/false),
+                      result, failure);
+        NCCLCHECKGOTO(ncclCudaGraphAddDestructor(planner->capturingGraph, graphProxyBatchDestructor, batch), result,
+                      failure);
+      }
+    } else if (persistent || ncclCudaLaunchBlocking || status == cudaErrorNotReady) {
       // We have to launch host tasks to push proxy args. We are careful to only
       // do this if necessary since host tasks impose a high performance cost in CUDA.
       bool acquired = false;
@@ -3330,10 +3419,32 @@ static void initCollCostTable(float** collCostTable) {
   }
 }
 
+// Per-call selection mask (a bit is a tuning id; general row = a * NCCL_NUM_PROTOCOLS + p); empty = automatic.
+// NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL win (forced[]); functions past NCCL_NUM_FUNCTIONS have no forced[] entry.
+static rcclTuningMask algSelMask(const struct ncclComm* comm, ncclFunc_t func, const rcclTuningMask& algMask) {
+  if ((int)func >= NCCL_NUM_FUNCTIONS || comm->tuningContext.forced[func]) return rcclTuningMask();
+  return algMask;
+}
+
+// The general rows the selection holds this call to; empty for automatic selection, including the force=0 fallback.
+static rcclTuningMask algSelRows(const struct ncclComm* comm, const struct ncclTaskColl* info,
+                                 float (*table)[NCCL_NUM_PROTOCOLS]) {
+  rcclTuningMask rows = algSelMask(comm, info->func, info->algMask) & NCCL_TUNING_MASK_GENERAL_KERNELS;
+  for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
+    for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
+      if (rows.test(a * NCCL_NUM_PROTOCOLS + p) && table[a][p] >= 0.0) return rows;
+    }
+  }
+  return rcclTuningMask();
+}
+
+// Whether the selection lets this call run (algorithm, protocol). RCCL's arch overrides ask this first.
+static bool algSelAllows(const rcclTuningMask& rows, int algorithm, int protocol) {
+  return rows.none() || rows.test(algorithm * NCCL_NUM_PROTOCOLS + protocol);
+}
+
 // numPipeOps: number of pipelined ops. Can be greater than 1 in aggregation mode. Used to adjust latency.
-// Narrowing the table here does not bind the whole pipeline: getAlgoInfo's arch windows and
-// rcclUpdateCollectiveProtocol (rccl_wrap.cc) rewrite the choice after this returns, a tuner plugin may
-// refill a blanked cell, and a CE/DDA backend is picked in rcclSelect*() before the task exists.
+// RCCL's tuning after this filter stays inside the selection (topoGetAlgoInfo, getAlgoInfo, taskAppend's CE routes).
 static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskColl* info, size_t nBytes,
                                         int collNetSupport, int nvlsSupport, int numPipeOps, int userAlgoInput,
                                         float** collCostTable) {
@@ -3349,12 +3460,14 @@ static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskCo
     return ncclSuccess;
   }
 
-  // Per-call algSelection mask. A registry mask bit IS its tuning id, so a general row sits at
-  // (a * NCCL_NUM_PROTOCOLS + p); see src/config/algorithm_registry.cc.
-  // NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL set forced[] and win here, as in ncclMakeSymmetricTaskList.
-  // RCCL_OVERRIDE_* do not, and getAlgoInfo drops their error, so a blanked cell loses the override.
-  rcclTuningMask effAlgMask = comm->tuningContext.forced[info->func] ? rcclTuningMask() : info->algMask;
+  // RCCL_OVERRIDE_* do not win over the selection: getAlgoInfo drops their error, so a blanked cell loses it.
+  rcclTuningMask effAlgMask = algSelMask(comm, info->func, info->algMask);
   rcclTuningMask generalMask = effAlgMask & NCCL_TUNING_MASK_GENERAL_KERNELS;
+  // A symmetric-only selection that reaches the general path cannot run; as in NCCL, fail it when forced.
+  if (effAlgMask.any() && generalMask.none() && info->forceAlgSelection) {
+    WARN("algSelection names only symmetric kernel(s), which cannot run this %s", ncclFuncToString(info->func));
+    return ncclInvalidArgument;
+  }
   // Naming a row per call is as explicit as naming it in NCCL_ALGO or NCCL_PROTO, so it lifts the
   // same heuristic gates those env vars lift. Otherwise one selection string succeeds at 1 MiB and
   // fails at 4 MiB, or works only on an all-XGMI node.
@@ -3414,17 +3527,11 @@ static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskCo
     }
   }
 
-  // Apply the filter. A symmetric-only selection ("SYMK_LL") names no general row; leave the table
-  // as the fallback the symmetric scheduler declines to.
+  // Apply the filter. A symmetric-only selection with force off names no general row: leave the table automatic.
   if (generalMask.any()) {
-    // Decide before blanking. `>= 0.0`, not `!= IGNORE`: the fp8 relegation above scales a -1.0
-    // sentinel cell to -1024.0, and topoGetAlgoInfo's argmin accepts only a non-negative time.
-    bool anyLeft = false;
-    for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
-      for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
-        if (algNamed(a, p) && table[a][p] >= 0.0) anyLeft = true;
-      }
-    }
+    // Decide before blanking. algSelRows tests `>= 0.0`, not `!= IGNORE`: the fp8 relegation above scales a
+    // -1.0 sentinel cell to -1024.0, and topoGetAlgoInfo's argmin accepts only a non-negative time.
+    const bool anyLeft = algSelRows(comm, info, table).any();
     // Every named row is ineligible here (NVLS_SIMPLE without NVLS). nccl.h.in makes that an error
     // by default; with force off the contract is automatic selection, so leave the table alone.
     if (!anyLeft && info->forceAlgSelection) {
@@ -3496,12 +3603,20 @@ static ncclResult_t topoGetAlgoInfo(struct ncclComm* comm, struct ncclTaskColl* 
          ncclDatatypeToString(info->datatype), ncclAlgoEnvStr, ncclProtoEnvStr);
     return (algoEnv || protoEnv) ? ncclInvalidUsage : ncclInternalError;
   }
+  // A per-call algSelection, if any. RCCL's tuning below may refine the choice only inside it.
+  const rcclTuningMask selRows = algSelRows(comm, info, table);
   // Honor Tuner config if available
   int remoteFlushChannels = 0;
   if (!isTunerMatchFound && info->algorithm != NCCL_ALGO_PAT) {
     rcclUpdateCollectiveAlgorithm(comm, nBytes, info, table);
     rcclUpdateCollectiveProtocol(comm, nBytes, info, table);
     remoteFlushChannels = rcclUpdateRemoteFlushAlgoProto(comm, nBytes, info, table);
+    // These arch tunings check NCCL_ALGO/NCCL_PROTO only: undo a move outside the selection, with its channels.
+    if (!algSelAllows(selRows, info->algorithm, info->protocol)) {
+      info->algorithm = algorithm;
+      info->protocol = protocol;
+      remoteFlushChannels = 0;
+    }
   }
   rcclSetPipelining(comm, nBytes, info);
   if (simInfo) simInfo->estimatedTime = time;
@@ -3594,15 +3709,18 @@ static ncclResult_t topoGetAlgoInfo(struct ncclComm* comm, struct ncclTaskColl* 
     if (!userTuneInput) {
       // always respect user settings
       if (nBytes <= 2200008) {
-        info->protocol = NCCL_PROTO_LL;
-        info->algorithm = NCCL_ALGO_TREE;
-        info->nMaxChannels = std::min(24, comm->nChannels);
-      } else {
+        if (algSelAllows(selRows, NCCL_ALGO_TREE, NCCL_PROTO_LL)) {
+          info->protocol = NCCL_PROTO_LL;
+          info->algorithm = NCCL_ALGO_TREE;
+          info->nMaxChannels = std::min(24, comm->nChannels);
+        }
+      } else if (algSelAllows(selRows, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE)) {
         info->protocol = NCCL_PROTO_SIMPLE;
         info->algorithm = NCCL_ALGO_RING;
       }
     }
-  } else if (info->func == ncclFuncAllReduce && comm->topo->treeDefined == 1) {
+  } else if (info->func == ncclFuncAllReduce && comm->topo->treeDefined == 1 &&
+             algSelAllows(selRows, NCCL_ALGO_TREE, info->protocol)) {
     info->algorithm = NCCL_ALGO_TREE;
 #ifdef ENABLE_WARP_SPEED
     nc = std::min(nc, 64); // Tree uses at most 64 channels as we don't support WarpSpeed Tree.
@@ -3689,6 +3807,8 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
   initCollCostTable((float**)collCostTable);
   NCCLCHECK(updateCollCostTable(comm, info, nBytes, collNetSupport, nvlsSupport, numPipeOps, userAlgoInput,
                                 (float**)collCostTable));
+  // A per-call algSelection, if any. The arch overrides below apply only inside it.
+  const rcclTuningMask selRows = algSelRows(comm, info, collCostTable);
   if (comm->tuner != NULL) {
     NCCLCHECK(ncclRegFind(comm, info->sendbuff, sendbuffSize, &regSendBuf));
     NCCLCHECK(ncclRegFind(comm, info->recvbuff, recvbuffSize, &regRecvBuf));
@@ -3715,7 +3835,8 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     // override algo, tree doesn't work with fewer than 64 bytes
     size_t sizePerRank = rcclGetSizePerRank(info->func, nBytes, comm->nRanks);
     if (!userAlgoInput && IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950") && comm->nNodes == 1 &&
-        (info->func == ncclFuncAllReduce) && sizePerRank >= 64 && sizePerRank <= 262144) {
+        (info->func == ncclFuncAllReduce) && sizePerRank >= 64 && sizePerRank <= 262144 &&
+        algSelAllows(selRows, NCCL_ALGO_TREE, NCCL_PROTO_LL)) {
       info->algorithm = NCCL_ALGO_TREE;
       info->protocol = NCCL_PROTO_LL;
     }
@@ -3723,7 +3844,8 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     if (!userAlgoInput &&
         (IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1200") ||
          IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1201")) &&
-        comm->nNodes == 1 && (info->func == ncclFuncAllReduce)) {
+        comm->nNodes == 1 && (info->func == ncclFuncAllReduce) &&
+        algSelAllows(selRows, NCCL_ALGO_RING, info->protocol)) {
       info->algorithm = NCCL_ALGO_RING; // for Navi RING algo always performs better than Tree based on data.
     }
 
@@ -3766,6 +3888,17 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     info->algorithm = NCCL_ALGO_RING;
     info->protocol = NCCL_PROTO_SIMPLE;
     info->nWarps = comm->maxThreads[info->algorithm][info->protocol] / comm->WarpSize;
+  }
+
+  // A pair outside the selection here came from a tuner plugin or an env override; fail it when forced.
+  if (!algSelAllows(selRows, info->algorithm, info->protocol)) {
+    if (info->forceAlgSelection) {
+      WARN("algSelection cannot be honored for %s: %s/%s would run", ncclFuncToString(info->func),
+           ncclAlgoToString(info->algorithm), ncclProtoToString(info->protocol));
+      return ncclInvalidArgument;
+    }
+    INFO(NCCL_TUNING, "algSelection: %s runs %s/%s outside the selection (forceAlgSelection=0)",
+         ncclFuncToString(info->func), ncclAlgoToString(info->algorithm), ncclProtoToString(info->protocol));
   }
   return ncclSuccess;
 }
@@ -4432,17 +4565,38 @@ static bool collConfigIsProfilerTagOnly(const ncclCollConfig_t* config, int comm
   return true;
 }
 
+// What a collective call does before its CollApi event: join the group, record the capturing graph,
+// and open the GroupApi event that the CollApi event hangs off.
+static ncclResult_t collApiPrologue(struct ncclComm* comm, struct ncclInfo* info, bool* isGraphCaptured) {
+  // Must be in thread local group before tasks can be alloc'd in `comm->memScoped`.
+  ncclGroupCommJoin(comm, ncclGroupTaskTypeCollective);
+  // Set capturing graph. Called here so that profiler can emit a group API event with this information
+  NCCLCHECK(ncclPlannerSetCapturingGraph(comm, info));
+  *isGraphCaptured = ncclCudaGraphValid(comm->planner.capturingGraph);
+  NCCLCHECK(ncclProfilerStartGroupApiEvent(info, *isGraphCaptured));
+  NCCLCHECK(ncclProfilerRecordGroupApiEventState(ncclProfilerGroupStartApiStop));
+  return ncclSuccess;
+}
+
+// Stops the call's CollApi event when the scope exits, error returns included. One left open would
+// be taken, by a plugin tracking the open CollApi event, as the parent of the thread's next Send/Recv.
+struct ncclCollApiEventScope {
+  bool active;
+  explicit ncclCollApiEventScope(bool started = false) : active(started) {}
+  ~ncclCollApiEventScope() {
+    if (active) ncclProfilerStopCollApiEvent();
+  }
+  ncclCollApiEventScope(const ncclCollApiEventScope&) = delete;
+  ncclCollApiEventScope& operator=(const ncclCollApiEventScope&) = delete;
+};
+
 static ncclResult_t collTaskAppend(struct ncclComm* comm, struct ncclInfo* info, struct ncclDevRedOpFull opDev) {
   struct ncclKernelPlanner* planner = &comm->planner;
 
-  // Must be in thread local group before tasks can be alloc'd in `comm->memScoped`.
-  ncclGroupCommJoin(info->comm, ncclGroupTaskTypeCollective);
-  // Set capturing graph. Called here so that profiler can emit a group API event with this information
-  NCCLCHECK(ncclPlannerSetCapturingGraph(comm, info));
-  bool isGraphCaptured = ncclCudaGraphValid(planner->capturingGraph);
-  NCCLCHECK(ncclProfilerStartGroupApiEvent(info, isGraphCaptured));
-  NCCLCHECK(ncclProfilerRecordGroupApiEventState(ncclProfilerGroupStartApiStop));
+  bool isGraphCaptured;
+  NCCLCHECK(collApiPrologue(comm, info, &isGraphCaptured));
   NCCLCHECK(ncclProfilerStartCollApiEvent(info, isGraphCaptured));
+  ncclCollApiEventScope collApiEvent{true};
   if (isGraphCaptured && info->comm->config.graphUsageMode == 0) {
     INFO(NCCL_COLL | NCCL_ENV,
          "Comm config graphUsageMode is set to %d but the user is capturing graphs on the stream. Violating "
@@ -4561,7 +4715,6 @@ static ncclResult_t collTaskAppend(struct ncclComm* comm, struct ncclInfo* info,
     planner->nTasksColl += 1;
     ncclTaskCollSorterInsert(&planner->collSorter, t, t->trafficBytes);
   }
-  ncclProfilerStopCollApiEvent();
   return ncclSuccess;
 }
 
@@ -4628,13 +4781,9 @@ static ncclResult_t ceCollTaskAppend(struct ncclComm* comm, struct ncclInfo* inf
     ncclGroupCommJoin(comm, ncclGroupTaskTypeSymRegister);
   }
 
-  // Must be in thread local group before tasks can be alloc'd in `comm->memScoped`.
-  ncclGroupCommJoin(info->comm, ncclGroupTaskTypeCollective);
-  // Set capturing graph. Called here so that profiler can emit a group API event with this information
-  NCCLCHECK(ncclPlannerSetCapturingGraph(comm, info));
-  isGraphCaptured = ncclCudaGraphValid(planner->capturingGraph);
-  NCCLCHECK(ncclProfilerStartGroupApiEvent(info, isGraphCaptured));
-  NCCLCHECK(ncclProfilerRecordGroupApiEventState(ncclProfilerGroupStartApiStop));
+  NCCLCHECK(collApiPrologue(comm, info, &isGraphCaptured));
+  // Stopped by hand below, not by an ncclCollApiEventScope: the gotos above jump past this point to
+  // fail. Nothing between the start and the stop can return early.
   NCCLCHECK(ncclProfilerStartCollApiEvent(info, isGraphCaptured));
   if (isGraphCaptured && info->comm->config.graphUsageMode == 0) {
     INFO(NCCL_COLL | NCCL_ENV,
@@ -5092,6 +5241,15 @@ static void ncclRecordCollConfigLaunchCompletionEvent(struct ncclComm* comm) {
   comm->planner.nCollConfigLaunchCompletionEvents += 1;
 }
 
+// Collectives that taskAppend lowers to per-peer Send/Recv tasks. Each still reports one CollApi
+// event, and every P2pApi event started inside it belongs to that call: that nesting is the only
+// link a profiler gets from those tasks back to the collective. Direct ReduceScatter is left out
+// because its reduce phase is a regular collective that already reports the call.
+static bool p2pFanoutReportsCollApi(const struct ncclInfo* info) {
+  return info->coll == ncclFuncAlltoAll || (info->coll == ncclFuncAllGather && info->useDirect) ||
+         info->coll == ncclFuncGather || info->coll == ncclFuncScatter;
+}
+
 // Converts `info` to a task and adds it to `comm->planner`. Single-rank collectives
 // execute immediately and do not need a task.
 static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
@@ -5116,6 +5274,10 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
     // rejects it when forceAlgSelection is set, else logs and falls back to automatic.
     rcclTuningMask algMask{};
     NCCLCHECK(ncclCollConfigGetAlgMask(&info->collConfig, info->coll, &algMask));
+    // A selection keeps the call off RCCL's automatic CE routes. As in NCCL, CTA policy ZERO (the explicit CE
+    // request) and NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL still win over it.
+    const bool selectionClosesCe =
+        algSelMask(comm, info->coll, algMask).any() && !(comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO);
 
     if (info->datatype == ncclFloat8e4m3 || info->datatype == ncclFloat8e5m2) {
       if (comm->minCompCap < 90 && info->coll != ncclFuncAllGather && info->coll != ncclFuncBroadcast &&
@@ -5249,6 +5411,8 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       // Append CE collective task if CE is supported and requested by user
       bool CeScratchAvailable =
         !ceCapturing && ncclCeScratchAvailable(comm, info->coll, info->op, info->datatype, winRegType);
+      // Without CTA policy ZERO, hierarchical CE and CE ReduceScatter are already off; close the automatic routes.
+      if (selectionClosesCe) ceAvailable = CeScratchAvailable = ceAllReduceFits = false;
       // Uncapped sym-window CE AllReduce (-R 2), without flipping whole comm to CE mode.
       // CE ReduceScatter always stages through ceARTmpBuf, so it does not use this path.
       bool ceArSymRegistered =
@@ -5341,6 +5505,19 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
           ncclGroupCommJoin(comm, ncclGroupTaskTypeCollective);
           comm->planner.p2pCollOpCount++;
         }
+        // Decide before the fan-out: p2pTaskAppend overwrites info->coll with Send/Recv. The
+        // symmetric AlltoAll goes through collTaskAppend, which reports its own CollApi event. The
+        // mask check skips the prologue when no plugin could take this CollApi event.
+        ncclCollApiEventScope collApiEvent;
+        if (!useSymmetricAlltoAll && p2pFanoutReportsCollApi(info) &&
+            ncclProfilerMaskTakesP2pCollApi(ncclProfilerCurrentEventMask())) {
+          bool isGraphCaptured;
+          NCCLCHECK(collApiPrologue(comm, info, &isGraphCaptured));
+          NCCLCHECK(ncclProfilerStartP2pCollApiEvent(info, isGraphCaptured, &collApiEvent.active));
+        }
+        // The fan-outs below skip an in-place pair to self that the scheduler would drop, so every
+        // task they post reaches a plan and reports its P2p event: a profiler counting a call's tasks
+        // would otherwise wait for two that never come.
         if (useSymmetricAlltoAll) {
           NCCLCHECK(collTaskAppend(comm, info, opDev));
         } else if (info->coll == ncclFuncAlltoAll) {
@@ -5355,12 +5532,14 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
           // In non-captured mode, UB requires local-valid registration on both
           // sides; graph-only registration visibility must not enable UB.
           allowUB = captured || (sendLocalValid && recvLocalValid);
+          size_t rankOffset = info->count * ncclTypeSize(info->datatype);
+          const bool skipSelf = p2pDropsInPlaceSelfPair(comm, (char*)info->sendbuff + comm->rank * rankOffset,
+                                                        (char*)info->recvbuff + comm->rank * rankOffset);
           for (int r = 0; r < comm->nRanks; r++) {
-            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI,
-                                    (void*)((char*)info->sendbuff + r * info->count * ncclTypeSize(info->datatype)),
+            if (r == comm->rank && skipSelf) continue;
+            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, (void*)((char*)info->sendbuff + r * rankOffset),
                                     info->count, info->datatype, r, allowUB));
-            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI,
-                                    (void*)((char*)info->recvbuff + r * info->count * ncclTypeSize(info->datatype)),
+            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, (void*)((char*)info->recvbuff + r * rankOffset),
                                     info->count, info->datatype, r, allowUB));
           }
         } else if (info->coll == ncclFuncAllGather && info->useDirect) {
@@ -5369,7 +5548,10 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
                                 &recvReg));
           allowUB = captured || (sendReg != NULL && recvReg != NULL);
           size_t rankOffset = info->count * ncclTypeSize(info->datatype);
+          const bool skipSelf =
+            p2pDropsInPlaceSelfPair(comm, info->sendbuff, (char*)info->recvbuff + comm->rank * rankOffset);
           for (int r = 0; r < comm->nRanks; r++) {
+            if (r == comm->rank && skipSelf) continue;
             NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, (void*)info->sendbuff, info->count,
                                     info->datatype, r, allowUB));
             NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, (void*)((char*)info->recvbuff + r * rankOffset),
@@ -5389,31 +5571,41 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
                                     info->count, info->datatype, r, allowUB));
           }
         } else if (info->coll == ncclFuncGather) {
-          size_t offset = 0;
+          size_t rankOffset = info->count * ncclTypeSize(info->datatype);
           allowUB = captured;
-          NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, (void*)info->sendbuff, info->count, info->datatype,
-                                  info->root, allowUB));
-          if (comm->rank == info->root) {
+          const bool isRoot = comm->rank == info->root;
+          const bool skipSelf =
+            isRoot && p2pDropsInPlaceSelfPair(comm, info->sendbuff, (char*)info->recvbuff + comm->rank * rankOffset);
+          if (!skipSelf) {
+            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, (void*)info->sendbuff, info->count,
+                                    info->datatype, info->root, allowUB));
+          }
+          if (isRoot) {
             for (int r = 0; r < comm->nRanks; r++) {
-              void* buff = (void*)((char*)info->recvbuff + offset);
+              if (r == comm->rank && skipSelf) continue;
+              void* buff = (void*)((char*)info->recvbuff + r * rankOffset);
               NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, buff, info->count, info->datatype, r,
                                       allowUB));
-              offset += info->count * ncclTypeSize(info->datatype);
             }
           }
         } else if (info->coll == ncclFuncScatter) {
-          size_t offset = 0;
+          size_t rankOffset = info->count * ncclTypeSize(info->datatype);
           allowUB = captured;
-          if (comm->rank == info->root) {
+          const bool isRoot = comm->rank == info->root;
+          const bool skipSelf =
+            isRoot && p2pDropsInPlaceSelfPair(comm, (char*)info->sendbuff + comm->rank * rankOffset, info->recvbuff);
+          if (isRoot) {
             for (int r = 0; r < comm->nRanks; r++) {
-              void* buff = (void*)((char*)info->sendbuff + offset);
+              if (r == comm->rank && skipSelf) continue;
+              void* buff = (void*)((char*)info->sendbuff + r * rankOffset);
               NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncSend, collAPI, buff, info->count, info->datatype, r,
                                       allowUB));
-              offset += info->count * ncclTypeSize(info->datatype);
             }
           }
-          NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, (void*)info->recvbuff, info->count, info->datatype,
-                                  info->root, allowUB));
+          if (!skipSelf) {
+            NCCLCHECK(p2pTaskAppend(comm, info, ncclFuncRecv, collAPI, (void*)info->recvbuff, info->count,
+                                    info->datatype, info->root, allowUB));
+          }
         } else if (!allGatherDecided && ceAvailable && comm->symmetricSupport && info->coll == ncclFuncAllGather &&
                    info->count > ncclParamSymCeThreshold() && comm->minCompCap >= 100 &&
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
@@ -5455,6 +5647,11 @@ ncclResult_t ncclEnqueueCommCheck(struct ncclComm* comm, const char* opName) {
   }
   if (COMPILER_ATOMIC_LOAD(&comm->revokedFlag, std::memory_order_acquire) != 0) {
     WARN("%s: communicator was revoked", opName);
+    return ncclGroupErrCheck(ncclInvalidUsage);
+  }
+  // Finalize and destroy free the peer buffers and proxy resources; a launch after either would fault on the GPU.
+  if (comm->finalizeCalled || COMPILER_ATOMIC_LOAD(&comm->destroyFlag, std::memory_order_acquire) != 0) {
+    WARN("%s: communicator was finalized or destroyed", opName);
     return ncclGroupErrCheck(ncclInvalidUsage);
   }
   // A comm whose init or grow job has not finished passes CommCheck while the job still writes the fields callers
