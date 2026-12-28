@@ -490,6 +490,9 @@ stream:
   Unit_hipStreamWaitEvent_Negative:
     <<: *level_default
     tags: [synchronization, P1]
+  Unit_hipStream_CaptureArgumentAndStateChecks:
+    <<: *level_default
+    tags: [synchronization, stream, P1]
   Unit_hipStreamWaitEvent_Default:
     <<: *level_default
     tags: [synchronization, smoke, P0]

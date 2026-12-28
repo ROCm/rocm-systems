@@ -119,3 +119,59 @@ HIP_TEST_CASE(Unit_hipStreamWaitEvent_DifferentStreams) {
   HIP_CHECK(hipStreamDestroy(unblockingStream));
   HIP_CHECK(hipEventDestroy(waitEvent));
 }
+
+#if HT_AMD
+/**
+ * Test Description
+ * ------------------------
+ *    - ROCM-37091, ROCM-37093: stream APIs honour the capture state.
+ */
+HIP_TEST_CASE(Unit_hipStream_CaptureArgumentAndStateChecks) {
+  SECTION("ROCM-37091 external wait outside capture") {
+    hipStream_t recorder, waiter;
+    hipEvent_t event;
+    HIP_CHECK(hipStreamCreate(&recorder));
+    HIP_CHECK(hipStreamCreate(&waiter));
+    HIP_CHECK(hipEventCreate(&event));
+    HIP_CHECK(hipEventRecord(event, recorder));
+
+    HIP_CHECK(hipStreamWaitEvent(waiter, event, hipEventWaitExternal));
+    HIP_CHECK(hipStreamWaitEvent(nullptr, event, hipEventWaitExternal));
+    HIP_CHECK(hipStreamSynchronize(waiter));
+
+    HIP_CHECK(hipEventDestroy(event));
+    HIP_CHECK(hipStreamDestroy(recorder));
+    HIP_CHECK(hipStreamDestroy(waiter));
+  }
+  SECTION("ROCM-37093 invalid attribute during capture") {
+    hipStream_t stream;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+
+    hipStreamAttrValue value = {};
+    HIP_CHECK_ERROR(hipStreamSetAttribute(stream, static_cast<hipStreamAttrID>(99999), &value),
+                    hipErrorInvalidValue);
+    hipStreamCaptureStatus status;
+    HIP_CHECK(hipStreamIsCapturing(stream, &status));
+    REQUIRE(status == hipStreamCaptureStatusActive);
+
+    hipGraph_t graph = nullptr;
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipStreamDestroy(stream));
+  }
+  SECTION("ROCM-37093 copy attributes into a capturing stream") {
+    hipStream_t source, capturing;
+    HIP_CHECK(hipStreamCreate(&source));
+    HIP_CHECK(hipStreamCreate(&capturing));
+    HIP_CHECK(hipStreamBeginCapture(capturing, hipStreamCaptureModeThreadLocal));
+
+    HIP_CHECK_ERROR(hipStreamCopyAttributes(capturing, source), hipErrorStreamCaptureUnsupported);
+
+    hipGraph_t graph = nullptr;
+    HIP_CHECK_ERROR(hipStreamEndCapture(capturing, &graph), hipErrorStreamCaptureInvalidated);
+    HIP_CHECK(hipStreamDestroy(source));
+    HIP_CHECK(hipStreamDestroy(capturing));
+  }
+}
+#endif
