@@ -15,8 +15,7 @@ set(_MICRO_RMA_DEFS
 macro(rccl_add_rma_micro_binary _name _test)
   rccl_add_unit_micro_binary(${_name} rma/${_test} ${ARGN}
     OBJECT_PREFIX rccl-rma-obj
-    COMMON_DEFS ${_MICRO_RMA_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_rma.yaml")
+    COMMON_DEFS ${_MICRO_RMA_DEFS})
 endmacro()
 
 rccl_add_rma_micro_binary(rccl-UnitTestsMicroRma rma-test.cc
@@ -67,6 +66,7 @@ rccl_add_rma_micro_binary(rccl-UnitTestsMicroRmaProxy rma-proxy-test.cc
     fakes/hsa_fakes.cc
     fakes/nccl_fakes.cc
     fakes/os_fakes.cc
+    fakes/rccl_mseg_fakes.cc
     fakes/rma_fakes.cc
     fakes/rocmwrap_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc

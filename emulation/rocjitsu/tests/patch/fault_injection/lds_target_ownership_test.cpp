@@ -24,8 +24,9 @@ std::vector<test::TargetLdsCase> owner_cases() {
   std::vector<test::TargetLdsCase> cases;
   for (rj_code_target_id_t target : {ROCJITSU_CODE_TARGET_GFX1100, ROCJITSU_CODE_TARGET_GFX1251}) {
     for (test::TargetLdsCase fixture : test::target_lds_cases(target)) {
-      if (fixture.form.form != "ds_store_b32")
+      if (fixture.form.form != "ds_store_b32") {
         continue;
+      }
       // Assembled for both targets: ds_store_b32 v2, v3 offset:260.
       // v3 also fits the smallest Wave64 descriptor used below.
       fixture.form.words = {0xd8340104u, 0x00000302u};

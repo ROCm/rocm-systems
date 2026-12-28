@@ -20,7 +20,7 @@ struct SwmmacIntegerInputs {
 // Raw SIMD backend signatures. Public entry points validate mode and adapt tied D
 // into 32-lane sections. All input arrays may overlap the destination registers.
 using SwmmacIntegerBackend = void(uint32_t, uint32_t *const *, const uint32_t *const *,
-                                  const uint32_t *const *, const uint32_t *const *);
+                                  const uint32_t *const *, const uint32_t *);
 
 // SIMD backends consume packed architectural operands after public validation.
 template <int Bits, int K, int WaveSize> SwmmacIntegerBackend swmmac_integer_x86_64_v3;

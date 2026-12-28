@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
 #
 # SPDX-License-Identifier: MIT
-name: hipfile-codeql
+name: "hipFile CodeQL"
 run-name: Run CodeQL C/C++ analysis on hipFile
 
 # CodeQL's C/C++ extractor works by tracing the real compiler invocations, so
@@ -41,7 +41,7 @@ permissions:
 jobs:
   analyze:
     name: Analyze (c-cpp)
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     timeout-minutes: 45
     container:
       # The hipFile CI image is built from this repo's Dockerfiles by
@@ -104,9 +104,6 @@ jobs:
         # builds. Most of the memory is CodeQL's, and its share grows with the
         # number of compilers it has to trace -- so bounding the build bounds
         # CodeQL too.
-        #
-        # The build runs fine unbounded on its own, so this bound is only
-        # needed where CodeQL runs alongside it.
         shell: bash
         run: |
           cmake \
@@ -154,8 +151,8 @@ jobs:
           output: ${{ env.AIS_CODEQL_SARIF_DIR }}
 
       - name: Filter CodeQL results
-        # Drops the findings that GoogleTest's macros cause in the tests. The
-        # script lists them and says why.
+        # Drops the findings that can't be fixed in hipFile's code, such as
+        # those in third-party code. The script lists them and says why.
         shell: bash
         run: |
           python3 projects/hipfile/util/codeql-filter-sarif.py "${AIS_CODEQL_SARIF_DIR}"/*.sarif

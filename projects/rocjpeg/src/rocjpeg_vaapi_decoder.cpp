@@ -27,7 +27,6 @@ THE SOFTWARE.
 #include <cctype>
 #include <stdlib.h>
 
-#ifdef ROCJPEG_USE_DLOPEN_VA
 // ---------------------------------------------------------------------------
 // VA-API call redirection through the process-wide shared dlopen vtable.
 // All va*() calls in this translation unit are macro-redirected through
@@ -35,11 +34,13 @@ THE SOFTWARE.
 // loaded with RTLD_LOCAL | RTLD_DEEPBIND.  This prevents system libva.so.2
 // (e.g. loaded by libavcodec) from intercepting rocjpeg's VA calls.
 //
-// g_va_loader is std::atomic to make concurrent decoder construction/destruction
-// safe: all writes use release ordering and the destructor uses compare_exchange
-// to avoid clobbering a pointer already updated by a concurrent constructor.
+// g_va_loader is std::atomic so VA calls can read it without a lock. Every
+// write, and every change to the number of decoders holding the loader, happens
+// under g_va_loader_mutex so that the destructor's use_count() check is exact:
+// a constructor cannot pick up the loader between that check and the nulling.
 // ---------------------------------------------------------------------------
 static std::atomic<RocJpegVaapiLoader *> g_va_loader{nullptr};
+static std::mutex g_va_loader_mutex;
 
 // clang-format off
 #define vaGetDisplayDRM(...)          (g_va_loader.load(std::memory_order_acquire)->fn.vaGetDisplayDRM(__VA_ARGS__))
@@ -66,7 +67,6 @@ static std::atomic<RocJpegVaapiLoader *> g_va_loader{nullptr};
 #define vaSyncSurface(...)            (g_va_loader.load(std::memory_order_acquire)->fn.vaSyncSurface(__VA_ARGS__))
 #define vaExportSurfaceHandle(...)    (g_va_loader.load(std::memory_order_acquire)->fn.vaExportSurfaceHandle(__VA_ARGS__))
 // clang-format on
-#endif // ROCJPEG_USE_DLOPEN_VA
 
 /**
  * @brief Default constructor for RocJpegVaapiMemoryPool class.
@@ -344,26 +344,10 @@ RocJpegStatus RocJpegVaapiMemoryPool::GetHipInteropMem(VASurfaceID surface_id, H
                               [surface_id](const RocJpegVaapiMemPoolEntry& entry){return std::find(entry.va_surface_ids.begin(), entry.va_surface_ids.end(), surface_id) != entry.va_surface_ids.end();});
         if (it != entries.end()) {
             auto idx = std::distance(it->va_surface_ids.begin(), std::find(it->va_surface_ids.begin(), it->va_surface_ids.end(), surface_id));
-            #if defined(ENABLE_INTEROP_BUFFER_REUSE) && ENABLE_INTEROP_BUFFER_REUSE > 0
-                // Perform the VA-API/HIP interop once for each surface in the memory pool and store it for reuse.
-                if (it->hip_interops[idx].hip_mapped_device_mem == nullptr) {
-                    CHECK_ROCJPEG(CreateHipInteropMem(va_display_, surface_id, it->hip_interops[idx]));
-                }
-            #else
-                // Release the previous interop of this surface, clearing each pointer once it is released, so that a
-                // failure in CreateHipInteropMem below leaves nothing to be released twice. A pointer whose release
-                // fails is kept for the next call to retry (hipFree can fail without freeing, for example while
-                // another thread captures a stream).
-                if (it->hip_interops[idx].hip_mapped_device_mem != nullptr) {
-                    CHECK_HIP(hipFree(it->hip_interops[idx].hip_mapped_device_mem));
-                    it->hip_interops[idx].hip_mapped_device_mem = nullptr;
-                }
-                if (it->hip_interops[idx].hip_ext_mem != nullptr) {
-                    CHECK_HIP(hipDestroyExternalMemory(it->hip_interops[idx].hip_ext_mem));
-                    it->hip_interops[idx].hip_ext_mem = nullptr;
-                }
+            // Perform the VA-API/HIP interop once for each surface in the memory pool and store it for reuse.
+            if (it->hip_interops[idx].hip_mapped_device_mem == nullptr) {
                 CHECK_ROCJPEG(CreateHipInteropMem(va_display_, surface_id, it->hip_interops[idx]));
-            #endif
+            }
             hip_interop = it->hip_interops[idx];
             return ROCJPEG_STATUS_SUCCESS;
         }
@@ -403,13 +387,12 @@ bool RocJpegVaapiMemoryPool::SetSurfaceAsIdle(VASurfaceID surface_id) {
  * @param device_id The ID of the device to be used for decoding.
  */
 RocJpegVappiDecoder::RocJpegVappiDecoder(int device_id) : device_id_{device_id}, drm_fd_{-1}, min_picture_width_{64}, min_picture_height_{64},
-    max_picture_width_{4096}, max_picture_height_{4096}, default_surface_width_{3840}, default_surface_height_{2160}, supports_modifiers_{false}, va_display_{0}, va_config_attrib_{{}}, va_config_id_{0}, va_profile_{VAProfileJPEGBaseline},
+    max_picture_width_{4096}, max_picture_height_{4096}, default_surface_width_{3840}, default_surface_height_{2160}, supports_modifiers_{false}, va_display_{0}, va_context_id_{0}, va_config_attrib_{{}}, va_config_id_{0}, va_profile_{VAProfileJPEGBaseline},
     vaapi_mem_pool_(std::make_unique<RocJpegVaapiMemoryPool>()), current_vcn_jpeg_spec_{1, false, false}, va_picture_parameter_buf_id_{0}, va_quantization_matrix_buf_id_{0}, va_huffmantable_buf_id_{0},
     va_slice_param_buf_id_{0}, va_slice_data_buf_id_{0} {
-#ifdef ROCJPEG_USE_DLOPEN_VA
+    std::lock_guard<std::mutex> lock(g_va_loader_mutex);
     va_loader_ = RocJpegVaapiLoader::GetShared();
     g_va_loader.store(va_loader_.get(), std::memory_order_release);
-#endif
 };
 
 /**
@@ -450,21 +433,15 @@ RocJpegVappiDecoder::~RocJpegVappiDecoder() {
         }
 
     }
-#ifdef ROCJPEG_USE_DLOPEN_VA
-    // Only null the global when this is the last live decoder (use_count == 1).
-    // This prevents nulling g_va_loader while another decoder is still alive
-    // and making VA calls through it.
-    // The CAS adds a guard for the narrow race where a concurrent constructor
-    // has called GetShared() (incrementing use_count to 2 after our check, so
-    // our check was stale) and already stored its pointer to g_va_loader: in
-    // that case the CAS fails because g_va_loader no longer matches our
-    // expected value, and we leave the valid pointer untouched.
+    // Only null the global when this is the last live decoder (use_count == 1),
+    // so another decoder still making VA calls through it is never affected.
+    // The lock keeps a concurrent constructor from taking a new reference to the
+    // same loader between the check and the store.
+    std::lock_guard<std::mutex> lock(g_va_loader_mutex);
     if (va_loader_.use_count() == 1) {
-        RocJpegVaapiLoader *expected = va_loader_.get();
-        g_va_loader.compare_exchange_strong(expected, nullptr, std::memory_order_release);
+        g_va_loader.store(nullptr, std::memory_order_release);
     }
     va_loader_.reset();
-#endif
 }
 
 /**

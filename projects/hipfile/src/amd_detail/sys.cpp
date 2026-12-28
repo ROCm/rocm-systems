@@ -7,7 +7,9 @@
 
 #include <cerrno>
 #include <fcntl.h>
+#include <limits>
 #include <stdlib.h>
+#include <string_view>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/stat.h> // IWYU pragma: keep
@@ -83,9 +85,12 @@ Sys::readlink(const char *pathname, char *buf, size_t bufsize) const
 }
 
 void
-Sys::syslog(int priority, const char *msg) const
+Sys::syslog(int priority, std::string_view msg) const
 {
-    ::syslog(priority, "%s", msg);
+    // The precision bounds the read, since msg needn't be NUL-terminated. A
+    // printf precision is an int, so clamp the length to fit.
+    const std::string_view text{msg.substr(0, std::numeric_limits<int>::max())};
+    ::syslog(priority, "%.*s", static_cast<int>(text.size()), text.data());
 }
 
 struct stat

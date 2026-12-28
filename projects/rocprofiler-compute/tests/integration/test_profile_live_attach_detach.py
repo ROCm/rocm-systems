@@ -42,11 +42,13 @@ def test_live_attach_detach_set(
         }
 
         # Run profiler (might fail / timeout / throw)
-        binary_handler_profile_rocprof_compute(
+        code, stdout, stderr = binary_handler_profile_rocprof_compute(
             config,
             workload_dir,
             options,
-            check_success=True,
+            check_success=False,
+            capture_output=True,
+            stream=True,
             roof=False,
             app_name="app_hip_dynamic_shared",
             attach_detach_para=attach_detach,
@@ -64,6 +66,10 @@ def test_live_attach_detach_set(
             capture_output=True,
         )
 
+    integration_common.skip_if_attach_not_permitted(stdout, stderr, workload_dir)
+
+    assert code == 0
+
     # Validate results
     integration_common.check_csv_files(workload_dir, 1, num_kernels)
     common.clean_output_dir(config["cleanup"], workload_dir)
@@ -71,8 +77,9 @@ def test_live_attach_detach_set(
 
 def test_live_attach_detach_pc_sampling(
     binary_handler_profile_rocprof_compute,
+    soc,
 ):
-    integration_common.skip_unsupported_pc_sampling_soc(is_stochastic=True)
+    integration_common.skip_unsupported_pc_sampling_soc(soc, is_stochastic=True)
 
     options = ["--experimental", "--pc-sampling"]
     workload_dir = common.get_output_dir()
@@ -119,6 +126,7 @@ def test_live_attach_detach_pc_sampling(
             capture_output=True,
         )
 
+    integration_common.skip_if_attach_not_permitted(stdout, stderr, workload_dir)
     integration_common.skip_if_pc_sampling_unsupported(stdout, stderr, workload_dir)
 
     assert code == 0

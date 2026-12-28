@@ -75,20 +75,8 @@ void ImageLoadVimage::append_src_operand(std::string &out, uint8_t operand_index
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageLoadVimage::implicit_uses(RegisterSet &uses) const {
@@ -167,21 +155,10 @@ void ImageLoadMipVimage::append_src_operand(std::string &out, uint8_t operand_in
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageLoadMipVimage::implicit_uses(RegisterSet &uses) const {
@@ -263,20 +240,8 @@ void ImageLoadPckVimage::append_src_operand(std::string &out, uint8_t operand_in
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageLoadPckVimage::implicit_uses(RegisterSet &uses) const {
@@ -355,20 +320,8 @@ void ImageLoadPckSgnVimage::append_src_operand(std::string &out, uint8_t operand
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageLoadPckSgnVimage::implicit_uses(RegisterSet &uses) const {
@@ -447,21 +400,10 @@ void ImageLoadMipPckVimage::append_src_operand(std::string &out, uint8_t operand
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageLoadMipPckVimage::implicit_uses(RegisterSet &uses) const {
@@ -543,21 +485,10 @@ void ImageLoadMipPckSgnVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageLoadMipPckSgnVimage::implicit_uses(RegisterSet &uses) const {
@@ -636,20 +567,8 @@ void ImageStoreVimage::append_src_operand(std::string &out, uint8_t operand_inde
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageStoreVimage::implicit_uses(RegisterSet &uses) const {
@@ -706,21 +625,10 @@ void ImageStoreMipVimage::append_src_operand(std::string &out, uint8_t operand_i
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageStoreMipVimage::implicit_uses(RegisterSet &uses) const {
@@ -778,20 +686,8 @@ void ImageStorePckVimage::append_src_operand(std::string &out, uint8_t operand_i
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageStorePckVimage::implicit_uses(RegisterSet &uses) const {
@@ -848,21 +744,10 @@ void ImageStoreMipPckVimage::append_src_operand(std::string &out, uint8_t operan
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageStoreMipPckVimage::implicit_uses(RegisterSet &uses) const {
@@ -891,9 +776,12 @@ DecodeResult decodeImageStoreMipPckVimage(const MachineInst *opcode,
 }
 } // namespace detail
 
-ImageAtomicSwapVimage::ImageAtomicSwapVimage(const MachineInst *inst)
-    : Vimage("image_atomic_swap", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicSwapVimage)),
+VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands::
+    VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(std::in_place_index_t<0>,
+                                                          std::string_view mnemonic,
+                                                          const MachineInst *inst,
+                                                          InstructionExecutionId id)
+    : Vimage(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vdata_return(
@@ -925,6 +813,12 @@ ImageAtomicSwapVimage::ImageAtomicSwapVimage(const MachineInst *inst)
       (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
                                               : amdgpu::MemoryCompletionClass::UNORDERED)}});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+ImageAtomicSwapVimage::ImageAtomicSwapVimage(const MachineInst *inst)
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_swap", inst,
+          InstructionExecutionId::ImageAtomicSwapVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_SWAP);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -938,20 +832,8 @@ void ImageAtomicSwapVimage::append_src_operand(std::string &out, uint8_t operand
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicSwapVimage::implicit_uses(RegisterSet &uses) const {
@@ -1026,20 +908,8 @@ void ImageAtomicCmpswapVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicCmpswapVimage::implicit_uses(RegisterSet &uses) const {
@@ -1068,39 +938,9 @@ DecodeResult decodeImageAtomicCmpswapVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicAddUintVimage::ImageAtomicAddUintVimage(const MachineInst *inst)
-    : Vimage("image_atomic_add_uint", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicAddUintVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_add_uint", inst,
+          InstructionExecutionId::ImageAtomicAddUintVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_ADD_UINT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1114,20 +954,8 @@ void ImageAtomicAddUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicAddUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1156,39 +984,9 @@ DecodeResult decodeImageAtomicAddUintVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicSubUintVimage::ImageAtomicSubUintVimage(const MachineInst *inst)
-    : Vimage("image_atomic_sub_uint", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicSubUintVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_sub_uint", inst,
+          InstructionExecutionId::ImageAtomicSubUintVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_SUB_UINT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1202,20 +1000,8 @@ void ImageAtomicSubUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicSubUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1244,39 +1030,9 @@ DecodeResult decodeImageAtomicSubUintVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicMinIntVimage::ImageAtomicMinIntVimage(const MachineInst *inst)
-    : Vimage("image_atomic_min_int", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicMinIntVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_min_int", inst,
+          InstructionExecutionId::ImageAtomicMinIntVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_MIN_INT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1290,20 +1046,8 @@ void ImageAtomicMinIntVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMinIntVimage::implicit_uses(RegisterSet &uses) const {
@@ -1332,39 +1076,9 @@ DecodeResult decodeImageAtomicMinIntVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicMinUintVimage::ImageAtomicMinUintVimage(const MachineInst *inst)
-    : Vimage("image_atomic_min_uint", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicMinUintVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_min_uint", inst,
+          InstructionExecutionId::ImageAtomicMinUintVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_MIN_UINT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1378,20 +1092,8 @@ void ImageAtomicMinUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMinUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1420,39 +1122,9 @@ DecodeResult decodeImageAtomicMinUintVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicMaxIntVimage::ImageAtomicMaxIntVimage(const MachineInst *inst)
-    : Vimage("image_atomic_max_int", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicMaxIntVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_max_int", inst,
+          InstructionExecutionId::ImageAtomicMaxIntVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_MAX_INT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1466,20 +1138,8 @@ void ImageAtomicMaxIntVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMaxIntVimage::implicit_uses(RegisterSet &uses) const {
@@ -1508,39 +1168,9 @@ DecodeResult decodeImageAtomicMaxIntVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicMaxUintVimage::ImageAtomicMaxUintVimage(const MachineInst *inst)
-    : Vimage("image_atomic_max_uint", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicMaxUintVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_max_uint", inst,
+          InstructionExecutionId::ImageAtomicMaxUintVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_MAX_UINT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1554,20 +1184,8 @@ void ImageAtomicMaxUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMaxUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1596,39 +1214,9 @@ DecodeResult decodeImageAtomicMaxUintVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicAndVimage::ImageAtomicAndVimage(const MachineInst *inst)
-    : Vimage("image_atomic_and", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicAndVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_and", inst,
+          InstructionExecutionId::ImageAtomicAndVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_AND);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1642,20 +1230,8 @@ void ImageAtomicAndVimage::append_src_operand(std::string &out, uint8_t operand_
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicAndVimage::implicit_uses(RegisterSet &uses) const {
@@ -1684,39 +1260,9 @@ DecodeResult decodeImageAtomicAndVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicOrVimage::ImageAtomicOrVimage(const MachineInst *inst)
-    : Vimage("image_atomic_or", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicOrVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_or", inst,
+          InstructionExecutionId::ImageAtomicOrVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_OR);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1730,20 +1276,8 @@ void ImageAtomicOrVimage::append_src_operand(std::string &out, uint8_t operand_i
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicOrVimage::implicit_uses(RegisterSet &uses) const {
@@ -1772,39 +1306,9 @@ DecodeResult decodeImageAtomicOrVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicXorVimage::ImageAtomicXorVimage(const MachineInst *inst)
-    : Vimage("image_atomic_xor", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicXorVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_xor", inst,
+          InstructionExecutionId::ImageAtomicXorVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_XOR);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1818,20 +1322,8 @@ void ImageAtomicXorVimage::append_src_operand(std::string &out, uint8_t operand_
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicXorVimage::implicit_uses(RegisterSet &uses) const {
@@ -1860,39 +1352,9 @@ DecodeResult decodeImageAtomicXorVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicIncUintVimage::ImageAtomicIncUintVimage(const MachineInst *inst)
-    : Vimage("image_atomic_inc_uint", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicIncUintVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_inc_uint", inst,
+          InstructionExecutionId::ImageAtomicIncUintVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_INC_UINT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1906,20 +1368,8 @@ void ImageAtomicIncUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicIncUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1948,39 +1398,9 @@ DecodeResult decodeImageAtomicIncUintVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicDecUintVimage::ImageAtomicDecUintVimage(const MachineInst *inst)
-    : Vimage("image_atomic_dec_uint", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicDecUintVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_dec_uint", inst,
+          InstructionExecutionId::ImageAtomicDecUintVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_DEC_UINT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -1994,20 +1414,8 @@ void ImageAtomicDecUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicDecUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -2095,6 +1503,8 @@ ImageBvhIntersectRayVimage::ImageBvhIntersectRayVimage(const MachineInst *inst)
   num_src_ = 2;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::BVHCNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_BVH_INTERSECT_RAY);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Bvh);
@@ -2125,6 +1535,8 @@ ImageBvh64IntersectRayVimage::ImageBvh64IntersectRayVimage(const MachineInst *in
   num_src_ = 2;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::BVHCNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_BVH64_INTERSECT_RAY);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Bvh);
@@ -2144,17 +1556,20 @@ DecodeResult decodeImageBvh64IntersectRayVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageBvhDualIntersectRayVimage::ImageBvhDualIntersectRayVimage(const MachineInst *inst)
-    : Vimage("image_bvh_dual_intersect_ray", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageBvhDualIntersectRayVimage)),
+    : ImageAddressInstruction(
+          "image_bvh_dual_intersect_ray", reinterpret_cast<const OpEncoding *>(inst),
+          selected_exec_fn(InstructionExecutionId::ImageBvhDualIntersectRayVimage)),
       vdata(320, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(384, OperandType::OPR_VGPR, 0),
       rsrc(128, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc) {
   dst_operands_[0] = &vdata;
-  dst_operands_[1] = &vaddr;
-  src_operands_[0] = &rsrc;
-  num_src_ = 1;
-  num_dst_ = 2;
+  src_operands_[0] = &vaddr;
+  src_operands_[1] = &rsrc;
+  num_src_ = 2;
+  num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::BVHCNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_BVH_DUAL_INTERSECT_RAY);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Bvh);
@@ -2174,17 +1589,20 @@ DecodeResult decodeImageBvhDualIntersectRayVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageBvh8IntersectRayVimage::ImageBvh8IntersectRayVimage(const MachineInst *inst)
-    : Vimage("image_bvh8_intersect_ray", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageBvh8IntersectRayVimage)),
+    : ImageAddressInstruction(
+          "image_bvh8_intersect_ray", reinterpret_cast<const OpEncoding *>(inst),
+          selected_exec_fn(InstructionExecutionId::ImageBvh8IntersectRayVimage)),
       vdata(320, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(352, OperandType::OPR_VGPR, 0),
       rsrc(128, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc) {
   dst_operands_[0] = &vdata;
-  dst_operands_[1] = &vaddr;
-  src_operands_[0] = &rsrc;
-  num_src_ = 1;
-  num_dst_ = 2;
+  src_operands_[0] = &vaddr;
+  src_operands_[1] = &rsrc;
+  num_src_ = 2;
+  num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::BVHCNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_BVH8_INTERSECT_RAY);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Bvh);
@@ -2203,39 +1621,9 @@ DecodeResult decodeImageBvh8IntersectRayVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicAddFltVimage::ImageAtomicAddFltVimage(const MachineInst *inst)
-    : Vimage("image_atomic_add_flt", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicAddFltVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_add_flt", inst,
+          InstructionExecutionId::ImageAtomicAddFltVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_ADD_FLT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -2249,20 +1637,8 @@ void ImageAtomicAddFltVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicAddFltVimage::implicit_uses(RegisterSet &uses) const {
@@ -2291,39 +1667,9 @@ DecodeResult decodeImageAtomicAddFltVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicMinFltVimage::ImageAtomicMinFltVimage(const MachineInst *inst)
-    : Vimage("image_atomic_min_flt", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicMinFltVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_min_flt", inst,
+          InstructionExecutionId::ImageAtomicMinFltVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_MIN_FLT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -2337,20 +1683,8 @@ void ImageAtomicMinFltVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMinFltVimage::implicit_uses(RegisterSet &uses) const {
@@ -2379,39 +1713,9 @@ DecodeResult decodeImageAtomicMinFltVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicMaxFltVimage::ImageAtomicMaxFltVimage(const MachineInst *inst)
-    : Vimage("image_atomic_max_flt", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicMaxFltVimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_max_flt", inst,
+          InstructionExecutionId::ImageAtomicMaxFltVimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_MAX_FLT);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -2425,20 +1729,8 @@ void ImageAtomicMaxFltVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMaxFltVimage::implicit_uses(RegisterSet &uses) const {
@@ -2467,39 +1759,9 @@ DecodeResult decodeImageAtomicMaxFltVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicPkAddF16Vimage::ImageAtomicPkAddF16Vimage(const MachineInst *inst)
-    : Vimage("image_atomic_pk_add_f16", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicPkAddF16Vimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_pk_add_f16", inst,
+          InstructionExecutionId::ImageAtomicPkAddF16Vimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_PK_ADD_F16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -2513,20 +1775,8 @@ void ImageAtomicPkAddF16Vimage::append_src_operand(std::string &out, uint8_t ope
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicPkAddF16Vimage::implicit_uses(RegisterSet &uses) const {
@@ -2555,39 +1805,9 @@ DecodeResult decodeImageAtomicPkAddF16Vimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageAtomicPkAddBf16Vimage::ImageAtomicPkAddBf16Vimage(const MachineInst *inst)
-    : Vimage("image_atomic_pk_add_bf16", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageAtomicPkAddBf16Vimage)),
-      vdata(32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask}),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(
-          (32u * std::popcount(uint32_t{reinterpret_cast<const OpEncoding *>(inst)->dmask})) +
-              32u * mimg_has_status(&inst_, false),
-          OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(128, OperandType::OPR_VGPR, 0),
-      rsrc(256, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &rsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[3] = &gpumem_in;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdata_return;
-  }
-  vaddr.apply_fieldless_caps(false, false, false);
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, false) && amdgpu::gfx12_atomic_returns(inst_.th)) {
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VimageVdataVdataReturnVaddrRsrcGpumemGpumemInOperands(
+          std::in_place_index<0>, "image_atomic_pk_add_bf16", inst,
+          InstructionExecutionId::ImageAtomicPkAddBf16Vimage) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_ATOMIC_PK_ADD_BF16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Atomic);
 }
@@ -2601,20 +1821,8 @@ void ImageAtomicPkAddBf16Vimage::append_src_operand(std::string &out, uint8_t op
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicPkAddBf16Vimage::implicit_uses(RegisterSet &uses) const {

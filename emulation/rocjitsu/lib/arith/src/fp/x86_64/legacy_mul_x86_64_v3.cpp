@@ -42,7 +42,7 @@ __m128 directed_product(__m128 x, __m128 y, __m128 nearest, unsigned rounding) {
 // Execute one Wave32 block; source/destination aliases and inactive lanes are valid.
 void legacy_mul_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                           const uint32_t *a, const uint32_t *b) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   for (int lane = 0; lane < 32; lane += 8) {
     auto x = legacy_mul_input(a + lane, mode, flags);
     auto y = legacy_mul_input(b + lane, mode >> 1, flags);

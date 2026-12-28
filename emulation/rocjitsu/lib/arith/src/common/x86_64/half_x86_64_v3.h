@@ -34,7 +34,7 @@ inline __m256 prepare_omod_f16(__m256 value, uint32_t instruction_flags) {
   auto bits = _mm256_castps_si256(value);
   auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(0x7fffffff));
   auto tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(smallest_normal), magnitude);
-  if ((instruction_flags & RJ_ARITH_ALU_OMOD_HALF) == RJ_ARITH_ALU_OMOD_HALF) {
+  if ((instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) == RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
     auto underflow = _mm256_cmpgt_epi32(_mm256_set1_epi32(twice_smallest_normal), magnitude);
     auto sign = _mm256_and_si256(bits, _mm256_set1_epi32(int(0x80000000u)));
     bits = _mm256_blendv_epi8(bits, sign, underflow);
@@ -47,11 +47,11 @@ inline __m256 prepare_omod_f16(__m256 value, uint32_t instruction_flags) {
 // bits through x86 conversion for selection operations.
 template <bool PreserveNan = false>
 __m256 half_input(__m256i words, int shift, uint32_t instruction_flags) {
-  auto halves =
-      _mm256_and_si256(_mm256_srl_epi32(words, _mm_cvtsi32_si128(shift)),
-                       _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-  halves = _mm256_xor_si256(halves,
-                            _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_NEG_A ? 0x8000 : 0));
+  auto halves = _mm256_and_si256(
+      _mm256_srl_epi32(words, _mm_cvtsi32_si128(shift)),
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+  halves = _mm256_xor_si256(
+      halves, _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x8000 : 0));
 
   auto value = _mm256_cvtph_ps(
       _mm_packus_epi32(_mm256_castsi256_si128(halves), _mm256_extracti128_si256(halves, 1)));

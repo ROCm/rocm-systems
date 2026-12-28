@@ -7,11 +7,14 @@
 #ifndef _GIN_ANVIL_REACH_H_
 #define _GIN_ANVIL_REACH_H_
 
-// Ranks in Anvil's peer table (NCCL_GIN_ANVIL_IPC_MAX_RANKS), which bounds a
-// communicator that crosses hosts, not the pod. Restated because this header is
-// in every build and gin_anvil_ipc_table.h only in an ENABLE_ROCSHMEM_GIN one;
-// gin_plugin_anvil_sdma.cc checks the two agree.
-constexpr int kGinAnvilIpcMaxRanks = 16;
+// Cross-host rank cap: an 18-host, 72-GPU pod. It has to fit the dirty mask, one bit per peer at one
+// SDMA channel (NCCL_GIN_ANVIL_SDMA_DIRTY_BITS); restated for builds without that header,
+// gin_plugin_anvil_sdma.cc asserts it fits.
+constexpr int kGinAnvilMaxRanks = 72;
+
+// Rank cap outside a fabric pod: Anvil SDMA has not run wider than this on one host (for example
+// gfx942 or gfx950 in CPX mode), so a wider communicator fails registration.
+constexpr int kGinAnvilSingleHostMaxRanks = 16;
 
 // Which peers the Anvil SDMA GIN backend can serve: see src/gin/README.md.
 enum class GinAnvilSdmaReach : int {
@@ -27,7 +30,7 @@ enum class GinAnvilSdmaReach : int {
 // peers by the ranks per host, while Anvil's signal table maps GIN peers to
 // consecutive LSA slots.
 inline bool ginAnvilFabricPodVotePredicate(int nHosts, int nRanks, bool crossNic) {
-  return nHosts > 1 && crossNic && nRanks <= kGinAnvilIpcMaxRanks;
+  return nHosts > 1 && crossNic && nRanks <= kGinAnvilMaxRanks;
 }
 
 // fabricPod: comm's peers are fabric-mapped (ginAnvilFabricMemCapable), and for
@@ -44,7 +47,7 @@ inline const char* ginAnvilSdmaNoReachReason(bool fabricCapable, bool crossNic, 
   if (!fabricCapable) return "SDMA crosses hosts only inside one fabric pod (MNNVL, a single clique, cuMem)";
   if (!crossNic) return "GIN is rail-connected (NCCL_CROSS_NIC=0), and Anvil SDMA signals across hosts only "
                         "over a full connection";
-  if (nRanks > kGinAnvilIpcMaxRanks) return "the communicator has more ranks than Anvil's peer table";
+  if (nRanks > kGinAnvilMaxRanks) return "the communicator has more ranks than an Anvil SDMA context can flush";
   return "crossing hosts needs every rank in the fabric pod with RCCL_GIN_ANVIL_FABRIC_POD=1 and "
          "RCCL_GIN_ANVIL_FABRIC_MEM=1";
 }

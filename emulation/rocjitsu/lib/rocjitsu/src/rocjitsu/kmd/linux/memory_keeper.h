@@ -59,16 +59,21 @@ enum class KeeperOperation : uint32_t {
   WrapFile,
   OpenFile,
   ReserveFile,
+  WrapPendingFile, ///< Retain native backing without assigning allocation flags.
+  ReopenToken,     ///< Forward the private reply endpoint to a captured System V token.
 };
 
 // Keep inline metadata in one small seqpacket. Map larger files instead.
 inline constexpr size_t kKeeperInlineFileSize = 4096;
 inline constexpr size_t kKeeperMaxBatchFiles = 8;
 
+// Older token clients request the prefix ending at present. A client setting
+// name[0] on Get/SetAllocationFlags accepts the optional exporting GPU ID.
 struct KeeperAllocationFlagsReply {
   int32_t error;
   uint32_t flags;
   uint32_t present;
+  uint32_t gpu_id;
 };
 
 /// @brief Fixed-width header for a single sequenced-packet request.
@@ -78,6 +83,14 @@ struct KeeperRequest {
   int32_t mode;
   KeeperOperation operation;
   char name[64];
+
+  // SetAllocationFlags and WrapFile carry flags in the low word as before.
+  // An upper word of zero denotes a backing without an identified VRAM owner.
+  void set_export_policy(uint32_t flags, uint32_t gpu_id) {
+    size = (uint64_t{gpu_id} << 32) | flags;
+  }
+  uint32_t export_flags() const { return static_cast<uint32_t>(size); }
+  uint32_t export_gpu_id() const { return static_cast<uint32_t>(size >> 32); }
 };
 // Token reopen requests can cross an exec into a different rocjitsu build.
 static_assert(sizeof(KeeperRequest) == 80);
@@ -101,7 +114,7 @@ static_assert(sizeof(KeeperFileResults) == 36);
 
 // The original helper sent only its PID. A distinct ready packet rejects a
 // mismatched private protocol before either side waits for an allocation reply.
-inline constexpr uint32_t kKeeperProtocolVersion = 6;
+inline constexpr uint32_t kKeeperProtocolVersion = 7;
 // An interim startup packet requests the owner's pinned proc stat on pidfd-less hosts.
 inline constexpr uint32_t kKeeperRequestOwnerStat = 0x524a5354;
 using KeeperCookie = std::array<uint64_t, 2>;

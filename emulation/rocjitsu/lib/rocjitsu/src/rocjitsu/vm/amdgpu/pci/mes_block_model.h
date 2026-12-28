@@ -8,27 +8,44 @@
 
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/pci/ip_block_model.h"
-#include "rocjitsu/vm/amdgpu/pci/ip_discovery.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
 class MesEngine;
-struct MesKernelQueue;
+struct ComputeHqd;
 class SdmaQueueBindingFactory;
 } // namespace rocjitsu::amdgpu
 
 namespace rocjitsu {
 
-/// @brief Adapts the GFX12 MES register surface to the shared core engine.
+/// @brief Kernel HQD, pointer registers and writable ranges for one GC revision.
+struct MesRegisterLayout {
+  uint32_t queue_segment;
+  uint32_t queue_active;
+  uint32_t read_pointer;
+  uint32_t write_pointer_low;
+  std::span<const RegisterClaim> writable;
+  uint8_t compute_vmid;
+  uint8_t fault_vmid;
+  uint8_t interrupt_node;
+};
+
+/// @brief Adapts PCI register and doorbell accesses to the shared MES engine.
 class MesBlockModel final : public IpBlockModel {
 public:
-  /// @brief Construct an adapter for a supported MES discovery record.
-  /// @returns A model when the record and register window are usable, otherwise nullptr.
-  [[nodiscard]] static std::unique_ptr<MesBlockModel> create(const IpBlock &block,
-                                                             IpRegisterWindow registers);
+  /// @brief Attach the register layout selected by the discovered GC revision.
+  MesBlockModel(IpRegisterWindow registers, MesRegisterLayout layout);
+
+  void set_interrupt_identity(InterruptEntry &entry, uint32_t pasid, bool fault) const {
+    entry.pasid = static_cast<uint16_t>(pasid);
+    entry.vmid = fault ? layout_.fault_vmid : layout_.compute_vmid;
+    entry.node_id = layout_.interrupt_node;
+  }
 
   /// @brief Return the register ranges owned by this adapter.
   [[nodiscard]] std::vector<RegisterClaim> claims() const override;
@@ -53,12 +70,10 @@ public:
                                                            PciMemoryAccess &memory) override;
 
 private:
-  explicit MesBlockModel(IpRegisterWindow registers);
-
-  [[nodiscard]] amdgpu::MesKernelQueue kernel_queue() const;
-  [[nodiscard]] bool write_pm4_uconfig_register(uint64_t register_dword, uint32_t value);
+  [[nodiscard]] amdgpu::ComputeHqd kernel_queue() const;
   void update_kernel_queue_pointers(uint64_t read_pointer, uint64_t write_pointer);
 
+  MesRegisterLayout layout_;
   amdgpu::MesEngine *engine_ = nullptr;
 };
 

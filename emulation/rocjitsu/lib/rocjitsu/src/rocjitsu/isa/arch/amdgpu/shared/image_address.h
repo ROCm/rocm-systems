@@ -32,12 +32,13 @@ public:
 };
 
 constexpr bool linear_image_needs_implicit_lod(uint32_t sampler_filter, unsigned base,
-                                               unsigned last, bool gather) {
+                                               unsigned last, bool gather,
+                                               bool lod_warning = false) {
   const unsigned mip = (sampler_filter >> 26) & 3u;
   const unsigned mag = (sampler_filter >> 20) & 3u;
   const unsigned min = (sampler_filter >> 22) & 3u;
   // Gathers select a mip but always use their fixed XY footprint.
-  return (mip && base != last) || (!gather && min != mag);
+  return (mip && (base != last || lod_warning)) || (!gather && min != mag);
 }
 
 /// Unnormalized repeat clamps to the edge and mirror reflects once before clamping.
@@ -111,6 +112,15 @@ constexpr bool image_sample_has_implicit_y(uint32_t dim, uint32_t type) {
 constexpr bool image_is_1d_or_2d_sample(uint32_t dim) {
   return dim == kImageDim1d || dim == kImageDim1dArray || dim == kImageDim2d ||
          dim == kImageDim2dArray;
+}
+
+/// RDNA samples multiple footprints in 2D views. ANISO_OVERRIDE
+/// disables these taps when the view has only one mip.
+constexpr bool rdna_image_anisotropic_taps(uint32_t dim, uint32_t filter, unsigned first,
+                                           unsigned last, bool gather) {
+  const bool anisotropic = (filter & ((1u << 21) | (1u << 23))) != 0;
+  return anisotropic && !gather && (dim == kImageDim2d || dim == kImageDim2dArray) &&
+         (first != last || !(filter & (1u << 29)));
 }
 
 /// Array resources need a layer operand, and cube faces require the cube DIM.
@@ -235,15 +245,85 @@ constexpr bool bvh_node_can_load(uint64_t pointer, uint64_t last_node, bool poin
          (index < last_node || (index == last_node && type != Gfx11BvhNodeType::Box32));
 }
 
-// GFX11 NSA names the start of each contiguous group. GFX10.3 shares only the total width.
+// GFX11 NSA and GFX12 VIMAGE name each group. GFX10.3 shares only the total width.
 constexpr std::array<unsigned, 5> gfx11_bvh_group_widths(bool wide, bool a16) {
   return {1u + wide, 1, 3, 3, a16 ? 0u : 3u};
 }
 
-// GFX10.3 and GFX11 consume 11/12 words for a 32/64-bit pointer, or 8/9 with A16.
+// Four-result BVH instructions consume 11/12 words for a 32/64-bit pointer, or 8/9 with A16.
 constexpr uint32_t bvh_address_words(bool wide, bool a16) {
   const auto widths = gfx11_bvh_group_widths(wide, a16);
   return std::accumulate(widths.begin(), widths.end(), 0u);
+}
+
+// BVH8 reuses the triangle-2 and triangle-3 tags for pairs of boxes.
+// Split the pair before independent inclusive resource bounds checks.
+// Offsets count eight-byte units. A tag and a pointer flag never
+// contribute to the 48-bit address.
+struct Gfx12RayNode {
+  uint64_t index;
+  uint8_t tag;
+  bool fetch;
+};
+
+constexpr auto gfx12_bvh_pair_nodes(uint64_t base, uint32_t first, uint32_t second, uint64_t last,
+                                    uint32_t word3, bool eight) {
+  uint64_t offset[2]{first, second};
+  if (eight) {
+    offset[1] = 7;
+    switch (first & 7) {
+    case 1: // Two triangles in the same node.
+      offset[1] = first;
+      offset[0] = first - 1;
+      break;
+    case 2: // Two FP32 boxes.
+      offset[0] = first + 3;
+      offset[1] = offset[0] + 16;
+      break;
+    case 3: // Two FP16 or high-precision boxes.
+      offset[0] = first + 1;
+      offset[1] = offset[0] + 8;
+      break;
+    }
+  }
+  const bool instance = (word3 & (1u << 22)) && (first & 7) == 6;
+  const bool valid = gfx11_bvh_pointer_flags_enabled(word3) || !(base >> 54);
+  std::array<Gfx12RayNode, 2> nodes{};
+  for (unsigned i = 0; i < 2; ++i) {
+    auto &node = nodes[i];
+    node.tag = offset[i] & 7;
+    node.index = gfx11_bvh_node_index(base) + (offset[i] >> 3);
+    const bool supported = node.tag <= 5 || (!i && instance);
+    node.fetch = valid && supported && node.index + (node.tag == 5) <= last;
+  }
+  // An enabled first-slot instance consumes both groups, even if the
+  // instance is out of bounds. A disabled tag does not block its sibling.
+  if (instance) {
+    nodes[1].fetch = false;
+  }
+  return nodes;
+}
+
+constexpr std::array<unsigned, 5> gfx12_bvh_pair_widths(bool eight) {
+  return {2, 2, 3, 3, eight ? 1u : 2u};
+}
+
+/// Expand the five ray operand groups shared by GFX11 NSA and GFX12 VIMAGE.
+inline ImageAddressRegisters bvh_grouped_registers(const std::array<unsigned, 5> &widths,
+                                                   const ImageAddressRegisters &bases) {
+  ImageAddressRegisters registers{};
+  unsigned word = 0;
+  for (unsigned group = 0; group < widths.size(); ++group) {
+    for (unsigned i = 0; i < widths[group]; ++i) {
+      registers[word++] = bases[group] + i;
+    }
+  }
+  return registers;
+}
+
+inline ImageAddressRegisters bvh_grouped_registers(bool wide, bool a16,
+                                                   const ImageAddressRegisters &bases) {
+  return bvh_grouped_registers(gfx11_bvh_group_widths(wide, a16), bases);
 }
 
 /// @brief Decode the grouped GFX11 BVH NSA selectors.
@@ -255,16 +335,8 @@ inline ImageAddressRegisters gfx11_bvh_registers(bool wide, bool a16, uint32_t f
   if (!nsa) {
     return contiguous_image_address_registers(first);
   }
-  ImageAddressRegisters registers{};
-  const auto widths = gfx11_bvh_group_widths(wide, a16);
-  unsigned word = 0;
-  for (unsigned group = 0; group < widths.size(); ++group) {
-    const unsigned start = group ? (*nsa >> ((group - 1) * 8)) & 255 : first;
-    for (unsigned i = 0; i < widths[group]; ++i) {
-      registers[word++] = start + i;
-    }
-  }
-  return registers;
+  return bvh_grouped_registers(
+      wide, a16, {first, *nsa & 255, (*nsa >> 8) & 255, (*nsa >> 16) & 255, *nsa >> 24});
 }
 
 /// @brief Decode GFX12 explicit selectors and its trailing consecutive group.

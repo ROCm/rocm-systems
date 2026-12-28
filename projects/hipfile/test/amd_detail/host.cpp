@@ -9,6 +9,7 @@
 #include "context.h"
 #include "file.h"
 #include "hipfile.h"
+#include "hipfile-span.h"
 #include "hipfile-test.h"
 #include "hipfile-warnings.h"
 #include "io.h"
@@ -21,21 +22,21 @@
 #include "msys.h"
 #include "state.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cerrno>
 #include <climits>
 #include <cstdint>
-#include <cstring>
-#include <fcntl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <unistd.h>
+#include <sys/types.h>
 #include <vector>
 
 using namespace hipFile;
@@ -44,60 +45,6 @@ using namespace std;
 
 // Put tests inside the macros to suppress the global constructor warnings
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
-
-// Fills vector with random data
-static void
-rand_fill(std::vector<uint8_t> &v)
-{
-    auto fd{open("/dev/urandom", O_RDONLY)};
-    if (fd == -1) {
-        throw std::runtime_error("Can't open /dev/urandom");
-    }
-    size_t total_bytes_read{0};
-    while (total_bytes_read < v.size()) {
-        auto bytes_read{read(fd, v.data() + total_bytes_read, v.size() - total_bytes_read)};
-        if (bytes_read == -1) {
-            throw std::runtime_error("Can't read from /dev/urandom");
-        }
-        total_bytes_read += static_cast<size_t>(bytes_read);
-    }
-    if (close(fd) == -1) {
-        throw std::runtime_error("Can't close /dev/urandom");
-    }
-}
-
-// Checks that count bytes in buffer starting at buffer_offset match count bytes in expected
-// starting at expected_offset. Also verifies all other bytes in buffer are zero.
-static bool
-contains_expected_data(std::vector<uint8_t> &buffer, hoff_t buffer_offset, std::vector<uint8_t> &expected,
-                       hoff_t expected_offset, size_t count)
-{
-    if (buffer_offset < 0 || buffer.size() < static_cast<size_t>(buffer_offset) + count) {
-        throw std::invalid_argument("out of bounds: buffer");
-    }
-
-    if (expected_offset < 0 || expected.size() < static_cast<size_t>(expected_offset) + count) {
-        throw std::invalid_argument("out of bounds: expected");
-    }
-
-    for (hoff_t i{0}; i < buffer_offset; i++) {
-        if (buffer.data()[i] != 0) {
-            return false;
-        }
-    }
-
-    if (count > 0 && memcmp(buffer.data() + buffer_offset, expected.data() + expected_offset, count)) {
-        return false;
-    }
-
-    for (size_t i{static_cast<size_t>(buffer_offset) + count}; i < buffer.size(); i++) {
-        if (buffer.data()[i] != 0) {
-            return false;
-        }
-    }
-
-    return true;
-}
 
 // ***********************************************************************
 //  SCORING TESTS
@@ -320,8 +267,8 @@ struct HostWrite : public HostIo {
             file_data.resize(uoffset + count);
         }
 
-        if (count > 0)
-            memcpy(file_data.data() + uoffset, buf, count);
+        std::ranges::copy(spanFromPointer(static_cast<const uint8_t *>(buf), count),
+                          std::span{file_data}.subspan(uoffset).begin());
 
         return static_cast<ssize_t>(count);
     }
@@ -518,8 +465,8 @@ struct HostRead : public HostIo {
             count = file_data.size() - uoffset;
         }
 
-        if (count > 0)
-            memcpy(buf, file_data.data() + uoffset, count);
+        std::ranges::copy(std::span{file_data}.subspan(uoffset, count),
+                          spanFromPointer(static_cast<uint8_t *>(buf), count).begin());
 
         return static_cast<ssize_t>(count);
     }

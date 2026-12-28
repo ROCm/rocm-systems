@@ -8,10 +8,15 @@
 #include "rocjitsu/result.h"
 #include "util/diagnostic.h"
 
+#include <array>
+#include <span>
 #include <string>
 #include <string_view>
 
 namespace rocjitsu::config {
+
+inline constexpr std::array<std::string_view, 4> kPluginOwnedTopLevelFields{
+    "plugins", "require_all_plugins", "required_plugins", "sinks"};
 
 /// @brief Return a top-level field's original JSON value, or an empty string when absent.
 [[nodiscard]] FailureOr<std::string>
@@ -23,5 +28,10 @@ json_top_level_field(std::string_view json, std::string_view field,
                                                          std::string_view field,
                                                          std::string_view value,
                                                          const util::DiagnosticEmitter &emit_error);
+
+/// @brief Return a copy of the root object without selected top-level fields.
+[[nodiscard]] FailureOr<std::string>
+json_without_top_level_fields(std::string_view json, std::span<const std::string_view> fields,
+                              const util::DiagnosticEmitter &emit_error = {});
 
 } // namespace rocjitsu::config

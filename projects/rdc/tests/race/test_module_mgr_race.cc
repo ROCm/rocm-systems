@@ -49,8 +49,8 @@ THE SOFTWARE.
 #pragma clang diagnostic pop
 #endif
 
-// The two bootstrap functions the modules call (RdcBootStrap.cc is not compiled in);
-// weak, because another race test can define them too.
+// The bootstrap functions that the modules and the diagnostic dispatcher call (RdcBootStrap.cc
+// is not compiled in); weak, because another race test can define them too.
 __attribute__((weak)) char* strncpy_with_null(char* dest, const char* src, size_t n) {
   if (n == 0) {
     return dest;
@@ -60,6 +60,7 @@ __attribute__((weak)) char* strncpy_with_null(char* dest, const char* src, size_
   return dest;
 }
 __attribute__((weak)) const char* field_id_string(rdc_field_t) { return "field"; }
+__attribute__((weak)) const char* rdc_status_string(rdc_status_t) { return "status"; }
 
 namespace amd {
 namespace rdc {
