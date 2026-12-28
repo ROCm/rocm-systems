@@ -369,7 +369,13 @@ def _remove_if_creator(d: Path, pid: int) -> None:
 
 
 def _per_process_dir(why: Exception) -> Path:
-    """A private directory for this process's slims, removed at exit; warns once."""
+    """A private directory for this process's slims; warns once.
+
+    It is removed at a normal interpreter exit.  ``atexit`` does not run in a
+    ``multiprocessing`` fork or forkserver worker, which ends with
+    ``os._exit``, or in a process killed by a signal, so there it is left in
+    ``$TMPDIR``.
+    """
     global _fallback_dir
     if _fallback_dir is None or not _fallback_dir.is_dir():
         d = Path(tempfile.mkdtemp(prefix="nccl4py_flydsl_"))
