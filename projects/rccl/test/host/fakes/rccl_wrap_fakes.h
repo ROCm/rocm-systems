@@ -123,6 +123,11 @@ extern int64_t g_rcclParamCeReduceScatter;
 extern int64_t g_rcclParamCeArStagingBytes;
 // rcclCeArNonRegCap, which taskAppend calls. Fails loud until a test installs it.
 extern std::function<size_t(const struct ncclComm*)> g_rcclCeArNonRegCap;
+// rcclCeAr2ShotMin seam; the default fails loud, like g_rcclCeArNonRegCap.
+extern std::function<size_t(const struct ncclComm*)> g_rcclCeAr2ShotMin;
+// What rcclForceCeAllReduceEnabled / rcclForceCeScratchEnabled return (default false: an unset environment).
+extern bool g_rcclForceCeAllReduceEnabledValue;
+extern bool g_rcclForceCeScratchEnabledValue;
 
 // checkHsaEnvSetting's HSA_* scratch validation (rccl_wrap.cc). g_lastHsaScratchEnv records the
 // hsaScratchEnv argument, which is the only proof the check read the environment at all.

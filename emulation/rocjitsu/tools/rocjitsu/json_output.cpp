@@ -56,8 +56,9 @@ void write_json_string_field(std::ostream &out, std::string_view key, std::strin
   write_json_string(out, key);
   out << ": ";
   write_json_string(out, value);
-  if (comma)
+  if (comma) {
     out << ",";
+  }
   out << "\n";
 }
 

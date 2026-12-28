@@ -1041,6 +1041,11 @@ void WriteJsonTraceImpl(const char* filepath) {
 
 // ================================================================================================
 static void DrainAllDevices() {
+  // GPU error recorded and not aborting: in-flight work will never complete, so skip the drain,
+  // as __hipUnregisterFatBinary() does.
+  if (HIP_SKIP_ABORT_ON_GPU_ERROR && amd::Device::IsGPUInError()) {
+    return;
+  }
   // Drain all GPU work on every device using the internal CLR path.
   // Mirrors hipDeviceSynchronize() without going through HIP_INIT_API or our
   // dispatch table wrappers, so no spurious profiling records are created and

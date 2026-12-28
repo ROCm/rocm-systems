@@ -1,5 +1,24 @@
-// Copyright Advanced Micro Devices, Inc.
-// SPDX-License-Identifier: MIT
+/*
+ * Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
 #include "ualoe_cb.h"
 
@@ -10,10 +29,14 @@
 #include <netlink/genl/genl.h>
 #include <netlink/netlink.h>
 #include <netlink/socket.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <sys/eventfd.h>
 #include <sys/queue.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "ualoe_cdev.h"
@@ -29,8 +52,6 @@ struct cfg_cb_ctx {
   int dev_id;
   void* user_context;
   uint32_t seq;
-  int family_id;
-  int mcast_grp;
   LIST_ENTRY(cfg_cb_ctx) lentry;
   pthread_t tid;
   int shutdown_fd;
@@ -46,13 +67,13 @@ static struct nla_policy cfg_timestamp_policy[] = {
     [CFG_EVT_ATTR_TS_NSECS] = {.type = NLA_U64},
 };
 
-static struct nla_policy cfg_phase_event_policy[] = {
+static struct nla_policy cfg_phase_event_policy[CFG_EVT_ATTR_MAX + 1] = {
     [CFG_EVT_ATTR_TS] = {.type = NLA_NESTED},
     [CFG_EVT_ATTR_PHASE_EVENT] = {.type = NLA_U64},
     [CFG_EVT_ATTR_DEV_ID] = {.type = NLA_S32},
 };
 
-static struct nla_policy cfg_ifoe_link_event_policy[] = {
+static struct nla_policy cfg_ifoe_link_event_policy[CFG_EVT_ATTR_MAX + 1] = {
     [CFG_EVT_ATTR_TS] = {.type = NLA_NESTED},
     [CFG_EVT_ATTR_LABEL] = {.type = NLA_STRING, .maxlen = UALOE_LABEL_SIZE},
     [CFG_EVT_ATTR_LOGICAL_IDX] = {.type = NLA_U32},
@@ -73,7 +94,7 @@ static struct nla_policy cfg_netport_policy[] = {
     [CFG_EVT_ATTR_NETPORT_STREAMS_PAUSED] = {.type = NLA_U32},
 };
 
-static struct nla_policy cfg_netport_link_event_policy[] = {
+static struct nla_policy cfg_netport_link_event_policy[CFG_EVT_ATTR_MAX + 1] = {
     [CFG_EVT_ATTR_TS] = {.type = NLA_NESTED},
     [CFG_EVT_ATTR_LABEL] = {.type = NLA_STRING, .maxlen = UALOE_LABEL_SIZE},
     [CFG_EVT_ATTR_LOGICAL_IDX] = {.type = NLA_U32},
@@ -81,10 +102,22 @@ static struct nla_policy cfg_netport_link_event_policy[] = {
     [CFG_EVT_ATTR_DEV_ID] = {.type = NLA_S32},
 };
 
-static struct nla_policy cfg_telemetry_ready_event_policy[] = {
+static struct nla_policy cfg_telemetry_ready_event_policy[CFG_EVT_ATTR_MAX + 1] = {
     [CFG_EVT_ATTR_TS] = {.type = NLA_NESTED},
     [CFG_EVT_ATTR_DEV_ID] = {.type = NLA_S32},
     [CFG_EVT_ATTR_GEN_COUNT] = {.type = NLA_U64},
+};
+
+static struct nla_policy cfg_scaleup_op_complete_event_policy[CFG_EVT_ATTR_MAX + 1] = {
+    [CFG_EVT_ATTR_TS] = {.type = NLA_NESTED},
+    [CFG_EVT_ATTR_DEV_ID] = {.type = NLA_S32},
+    [CFG_EVT_ATTR_SCALEUP_CMD_CODE] = {.type = NLA_U16},
+    [CFG_EVT_ATTR_SCALEUP_CMD_RC] = {.type = NLA_U16},
+};
+
+static struct nla_policy cfg_events_lost_event_policy[CFG_EVT_ATTR_MAX + 1] = {
+    [CFG_EVT_ATTR_TS] = {.type = NLA_NESTED},
+    [CFG_EVT_ATTR_DEV_ID] = {.type = NLA_S32},
 };
 
 static int ualoe_cb_parse_ts(struct nlattr* attr, struct timespec* ts) {
@@ -348,6 +381,37 @@ static int ualoe_cb_process_telemetry_ready_event(struct nl_msg* msg, void* arg)
   return NL_OK;
 }
 
+static int ualoe_cb_process_events_lost_event(struct nl_msg* msg, void* arg) {
+  struct nlattr* attrs[CFG_EVT_ATTR_MAX + 1];
+  struct nlmsghdr* nlh = nlmsg_hdr(msg);
+  struct genlmsghdr* genlh = nlmsg_data(nlh);
+  struct cfg_cb_ctx* cb_ctx = arg;
+  ualoe_event_t event = {.id = UALOE_EVENT_EVENTS_LOST};
+  int rc;
+
+  rc = nla_parse(attrs, CFG_EVT_ATTR_MAX, genlmsg_attrdata(genlh, 0), genlmsg_attrlen(genlh, 0),
+                 cfg_events_lost_event_policy);
+  if (rc) return NL_OK;
+
+  if (!attrs[CFG_EVT_ATTR_DEV_ID]) {
+    ualoe_log_error("No DEV_ID attribute found in events lost event\n");
+    return NL_OK;
+  }
+
+  if (nla_get_s32(attrs[CFG_EVT_ATTR_DEV_ID]) != cb_ctx->dev_id) return NL_OK;
+
+  if (!attrs[CFG_EVT_ATTR_TS]) {
+    ualoe_log_error("No TS attribute found in events lost event\n");
+    return NL_OK;
+  }
+
+  rc = ualoe_cb_parse_ts(attrs[CFG_EVT_ATTR_TS], &event.timestamp);
+  if (rc) return NL_OK;
+
+  if (cb_ctx->callback) cb_ctx->callback(cb_ctx->user_context, cb_ctx->handle, event);
+  return NL_OK;
+}
+
 static int ualoe_cb_process_event(struct nl_msg* msg, void* arg) {
   struct nlmsghdr* nlh = nlmsg_hdr(msg);
   struct genlmsghdr* genlh = nlmsg_data(nlh);
@@ -361,9 +425,228 @@ static int ualoe_cb_process_event(struct nl_msg* msg, void* arg) {
       return ualoe_cb_process_netport_link_event(msg, arg);
     case CFG_EVT_CMD_TELEMETRY_READY_EVENT:
       return ualoe_cb_process_telemetry_ready_event(msg, arg);
+    case CFG_EVT_CMD_EVENTS_LOST_EVENT:
+      return ualoe_cb_process_events_lost_event(msg, arg);
     default:
       return NL_SKIP;
   }
+}
+
+static int ualoe_cb_open_mcast_socket(struct nl_sock** skp) {
+  struct nl_sock* sk;
+  int mcast_grp, rc;
+
+  sk = nl_socket_alloc();
+  if (!sk) return ENOMEM;
+
+  rc = genl_connect(sk);
+  if (rc < 0) {
+    rc = EIO;
+    goto free_sock;
+  }
+
+  /* Increase receive buffer to avoid drops during event bursts */
+  rc = nl_socket_set_buffer_size(sk, UALOE_CB_NL_RCVBUF_SIZE, 0);
+  if (rc < 0) ualoe_log_error("Failed to set NL rx buffer size: %d\n", rc);
+
+  /* Disable sequence checks for async multicast messages. */
+  nl_socket_disable_seq_check(sk);
+
+  mcast_grp = genl_ctrl_resolve_grp(sk, CFG_FAMILY_NAME, CFG_MC_GRP_NAME);
+  if (mcast_grp < 0) {
+    rc = EIO;
+    goto close_sock;
+  }
+
+  rc = nl_socket_add_membership(sk, mcast_grp);
+  if (rc < 0) {
+    rc = EIO;
+    goto close_sock;
+  }
+
+  *skp = sk;
+  return 0;
+
+close_sock:
+  nl_close(sk);
+free_sock:
+  nl_socket_free(sk);
+  return rc;
+}
+
+/* Blocks on a single CFG_EVT_CMD_* multicast until match() accepts a
+ * message or the timeout elapses; match() extracts any payload into ctx.
+ */
+struct ualoe_waiter {
+  struct nl_sock* sk;
+  uint8_t cmd;
+  struct nla_policy* policy;
+  bool (*match)(struct nlattr** attrs, void* ctx);
+  void* ctx;
+  bool done;
+};
+
+static int ualoe_cb_waiter_recv(struct nl_msg* msg, void* arg) {
+  struct nlattr* attrs[CFG_EVT_ATTR_MAX + 1];
+  struct nlmsghdr* nlh = nlmsg_hdr(msg);
+  struct genlmsghdr* genlh = nlmsg_data(nlh);
+  struct ualoe_waiter* w = arg;
+
+  if (genlh->cmd != w->cmd) return NL_OK;
+
+  if (nla_parse(attrs, CFG_EVT_ATTR_MAX, genlmsg_attrdata(genlh, 0), genlmsg_attrlen(genlh, 0),
+                w->policy))
+    return NL_OK;
+
+  if (!w->match(attrs, w->ctx)) return NL_OK;
+
+  w->done = true;
+  return NL_STOP;
+}
+
+static int ualoe_cb_wait_begin(uint8_t cmd, struct nla_policy* policy,
+                               bool (*match)(struct nlattr**, void*), void* ctx,
+                               struct ualoe_waiter** out) {
+  struct ualoe_waiter* w;
+  int rc;
+
+  w = calloc(1, sizeof(*w));
+  if (!w) return ENOMEM;
+
+  w->cmd = cmd;
+  w->policy = policy;
+  w->match = match;
+  w->ctx = ctx;
+
+  rc = ualoe_cb_open_mcast_socket(&w->sk);
+  if (rc) goto free_waiter;
+
+  rc = nl_socket_modify_cb(w->sk, NL_CB_VALID, NL_CB_CUSTOM, ualoe_cb_waiter_recv, w);
+  if (rc) {
+    rc = EIO;
+    goto close_sock;
+  }
+
+  *out = w;
+  return 0;
+
+close_sock:
+  nl_close(w->sk);
+  nl_socket_free(w->sk);
+free_waiter:
+  free(w);
+  return rc;
+}
+
+static int ualoe_cb_wait(struct ualoe_waiter* w, int timeout_ms) {
+  struct timespec deadline, now;
+  struct pollfd fd;
+
+  clock_gettime(CLOCK_MONOTONIC, &deadline);
+  deadline.tv_sec += timeout_ms / 1000;
+  deadline.tv_nsec += (timeout_ms % 1000) * 1000000L;
+  if (deadline.tv_nsec >= 1000000000L) {
+    deadline.tv_nsec -= 1000000000L;
+    deadline.tv_sec++;
+  }
+
+  fd.fd = nl_socket_get_fd(w->sk);
+  fd.events = POLLIN;
+
+  while (!w->done) {
+    int remaining_ms, rc;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    remaining_ms =
+        (deadline.tv_sec - now.tv_sec) * 1000 + (deadline.tv_nsec - now.tv_nsec) / 1000000L;
+    if (remaining_ms <= 0) return ETIMEDOUT;
+
+    rc = poll(&fd, 1, remaining_ms);
+    if (rc < 0) {
+      if (errno == EINTR) continue;
+      return errno;
+    }
+    if (rc == 0) return ETIMEDOUT;
+    if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) return EIO;
+    if (fd.revents & POLLIN) {
+      int nlrc = nl_recvmsgs_default(w->sk);
+
+      if (nlrc < 0) {
+        ualoe_log_error("waiter recv failed: %d\n", nlrc);
+        return EIO;
+      }
+    }
+  }
+
+  return 0;
+}
+
+static void ualoe_cb_waiter_free(struct ualoe_waiter* w) {
+  if (!w) return;
+  nl_close(w->sk);
+  nl_socket_free(w->sk);
+  free(w);
+}
+
+struct ualoe_scaleup_waiter {
+  struct ualoe_waiter* w;
+  int dev_id;
+  uint16_t cmd_code;
+  uint16_t fw_rc;
+};
+
+static bool ualoe_cb_scaleup_match(struct nlattr** attrs, void* ctx) {
+  struct ualoe_scaleup_waiter* sw = ctx;
+
+  if (!attrs[CFG_EVT_ATTR_DEV_ID] || !attrs[CFG_EVT_ATTR_SCALEUP_CMD_CODE] ||
+      !attrs[CFG_EVT_ATTR_SCALEUP_CMD_RC]) {
+    ualoe_log_error("scaleup op-complete event missing attributes\n");
+    return false;
+  }
+
+  if (nla_get_s32(attrs[CFG_EVT_ATTR_DEV_ID]) != sw->dev_id ||
+      nla_get_u16(attrs[CFG_EVT_ATTR_SCALEUP_CMD_CODE]) != sw->cmd_code)
+    return false;
+
+  sw->fw_rc = nla_get_u16(attrs[CFG_EVT_ATTR_SCALEUP_CMD_RC]);
+  return true;
+}
+
+int ualoe_cb_scaleup_wait_begin(int dev_id, uint16_t cmd_code, struct ualoe_scaleup_waiter** out) {
+  struct ualoe_scaleup_waiter* sw;
+  int rc;
+
+  sw = calloc(1, sizeof(*sw));
+  if (!sw) return ENOMEM;
+
+  sw->dev_id = dev_id;
+  sw->cmd_code = cmd_code;
+
+  rc =
+      ualoe_cb_wait_begin(CFG_EVT_CMD_SCALEUP_OP_COMPLETE_EVENT,
+                          cfg_scaleup_op_complete_event_policy, ualoe_cb_scaleup_match, sw, &sw->w);
+  if (rc) {
+    free(sw);
+    return rc;
+  }
+
+  *out = sw;
+  return 0;
+}
+
+int ualoe_cb_scaleup_wait(struct ualoe_scaleup_waiter* sw, int timeout_ms, uint16_t* fw_rc) {
+  int rc = ualoe_cb_wait(sw->w, timeout_ms);
+
+  if (rc) return rc;
+
+  if (fw_rc) *fw_rc = sw->fw_rc;
+  return 0;
+}
+
+void ualoe_cb_scaleup_wait_end(struct ualoe_scaleup_waiter* sw) {
+  if (!sw) return;
+  ualoe_cb_waiter_free(sw->w);
+  free(sw);
 }
 
 #define EVENT_POLLER_BACKOFF_INIT_MS 10
@@ -424,8 +707,6 @@ static void ualoe_cb_ctx_init(struct cfg_cb_ctx* cb_ctx, ualoe_handle_t handle, 
                               ualoe_handle_t cdev_fd, ualoe_event_callback_t callback,
                               void* user_context) {
   cb_ctx->seq = 0;
-  cb_ctx->family_id = 0;
-  cb_ctx->mcast_grp = 0;
   cb_ctx->dev_id = dev_id;
   cb_ctx->callback = callback;
   cb_ctx->handle = handle;
@@ -452,45 +733,14 @@ int ualoe_cb_init(ualoe_handle_t handle, int dev_id, ualoe_handle_t cdev_fd,
     goto free_cb_ctx;
   }
 
-  cb_ctx->sk = nl_socket_alloc();
-  if (!cb_ctx->sk) {
-    rc = ENOMEM;
-    goto close_eventfd;
-  }
-
-  rc = genl_connect(cb_ctx->sk);
-  if (rc < 0) {
-    rc = -rc;
-    goto free_nl_sock;
-  }
-
-  /* Increase receive buffer to avoid drops during event bursts */
-  rc = nl_socket_set_buffer_size(cb_ctx->sk, UALOE_CB_NL_RCVBUF_SIZE, 0);
-  if (rc < 0) ualoe_log_error("Failed to set NL rx buffer size: %d\n", rc);
-
-  cb_ctx->family_id = genl_ctrl_resolve(cb_ctx->sk, CFG_FAMILY_NAME);
-  if (cb_ctx->family_id < 0) {
-    rc = -cb_ctx->family_id;
-    goto close_sock;
-  }
-
-  /* Disable checking for sequence checks for async multicast messages. */
-  nl_socket_disable_seq_check(cb_ctx->sk);
-
-  cb_ctx->mcast_grp = genl_ctrl_resolve_grp(cb_ctx->sk, CFG_FAMILY_NAME, CFG_MC_GRP_NAME);
-  if (cb_ctx->mcast_grp < 0) {
-    rc = -cb_ctx->mcast_grp;
-    goto close_sock;
-  }
-
-  rc = nl_socket_add_membership(cb_ctx->sk, cb_ctx->mcast_grp);
-  if (rc < 0) {
-    rc = -rc;
-    goto close_sock;
-  }
+  rc = ualoe_cb_open_mcast_socket(&cb_ctx->sk);
+  if (rc) goto close_eventfd;
 
   rc = nl_socket_modify_cb(cb_ctx->sk, NL_CB_VALID, NL_CB_CUSTOM, ualoe_cb_process_event, cb_ctx);
-  if (rc) goto close_sock;
+  if (rc) {
+    rc = EIO;
+    goto close_sock;
+  }
 
   pthread_mutex_lock(&cb_lock);
   LIST_FOREACH(iter, &registered_cbs, lentry) {
@@ -518,7 +768,6 @@ int ualoe_cb_init(ualoe_handle_t handle, int dev_id, ualoe_handle_t cdev_fd,
 
 close_sock:
   nl_close(cb_ctx->sk);
-free_nl_sock:
   nl_socket_free(cb_ctx->sk);
 close_eventfd:
   close(cb_ctx->shutdown_fd);

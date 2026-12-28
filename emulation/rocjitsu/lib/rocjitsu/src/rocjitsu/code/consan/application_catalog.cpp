@@ -28,8 +28,9 @@ bool valid_path(std::string_view path) {
 }
 
 Result validate_catalog(const ApplicationCatalog &catalog, util::DiagnosticEmitter diagnostic) {
-  if (catalog.images.empty() || catalog.images.size() > kApplicationCatalogImages)
+  if (catalog.images.empty() || catalog.images.size() > kApplicationCatalogImages) {
     return diagnostic.emit() << "application catalog image count is empty or oversized";
+  }
   uint64_t image_bytes = 0;
   std::set<Digest> identities;
   std::set<std::string> paths;
@@ -39,23 +40,28 @@ Result validate_catalog(const ApplicationCatalog &catalog, util::DiagnosticEmitt
         image.original.bytes > kApplicationCatalogImageBytes - image_bytes ||
         zero_digest(image.original.sha256) || target_profile(image.target) == nullptr ||
         !valid_path(image.path) || !identities.insert(image.original.sha256).second ||
-        !paths.insert(image.path).second)
+        !paths.insert(image.path).second) {
       return diagnostic.emit() << "invalid, duplicate or oversized application image";
+    }
     image_bytes += image.original.bytes;
     if (image.kind == ApplicationImageKind::Selected) {
       if (zero_digest(image.selection_profile) || !valid_path(image.capture_path) ||
-          !captures.insert(image.capture_path).second)
+          !captures.insert(image.capture_path).second) {
         return diagnostic.emit() << "invalid selected profile or duplicate capture path";
+      }
     } else if (image.kind == ApplicationImageKind::Native) {
-      if (!zero_digest(image.selection_profile) || !image.capture_path.empty())
+      if (!zero_digest(image.selection_profile) || !image.capture_path.empty()) {
         return diagnostic.emit() << "native image declares selected profile or capture";
+      }
     } else {
       return diagnostic.emit() << "unknown application image kind";
     }
   }
-  for (const std::string &capture : captures)
-    if (paths.contains(capture))
+  for (const std::string &capture : captures) {
+    if (paths.contains(capture)) {
       return diagnostic.emit() << "application capture aliases an input path";
+    }
+  }
   return Result::success();
 }
 
@@ -63,8 +69,9 @@ Result validate_catalog(const ApplicationCatalog &catalog, util::DiagnosticEmitt
 
 FailureOr<std::vector<uint8_t>> encode_application_catalog(const ApplicationCatalog &catalog,
                                                            util::DiagnosticEmitter diagnostic) {
-  if (validate_catalog(catalog, diagnostic).failed())
+  if (validate_catalog(catalog, diagnostic).failed()) {
     return Result::failure();
+  }
   wire::Encoder encoder;
   encoder.bytes(kCatalogMagic);
   encoder.bytes(kProducerContract);
@@ -81,27 +88,31 @@ FailureOr<std::vector<uint8_t>> encode_application_catalog(const ApplicationCata
   std::vector<uint8_t> bytes = encoder.take();
   const Digest checksum = digest(bytes);
   bytes.insert(bytes.end(), checksum.begin(), checksum.end());
-  if (bytes.size() > kApplicationCatalogBytes)
+  if (bytes.size() > kApplicationCatalogBytes) {
     return diagnostic.emit() << "application catalog exceeds its byte budget";
+  }
   return bytes;
 }
 
 FailureOr<ApplicationCatalog> decode_application_catalog(std::span<const uint8_t> bytes,
                                                          util::DiagnosticEmitter diagnostic) {
   if (bytes.size() < kCatalogMagic.size() + kProducerContract.size() + 4 + Digest{}.size() ||
-      bytes.size() > kApplicationCatalogBytes)
+      bytes.size() > kApplicationCatalogBytes) {
     return diagnostic.emit() << "application catalog has invalid extent";
+  }
   const std::span<const uint8_t> payload = bytes.first(bytes.size() - Digest{}.size());
-  if (!std::ranges::equal(bytes.last(Digest{}.size()), digest(payload)))
+  if (!std::ranges::equal(bytes.last(Digest{}.size()), digest(payload))) {
     return diagnostic.emit() << "application catalog checksum differs";
+  }
   wire::Decoder decoder(payload);
   std::array<uint8_t, 8> magic{};
   std::array<uint8_t, 16> producer{};
   uint32_t count = 0;
   if (!decoder.bytes(magic) || magic != kCatalogMagic || !decoder.bytes(producer) ||
       producer != kProducerContract || !decoder.u32(count) || count == 0 ||
-      count > kApplicationCatalogImages)
+      count > kApplicationCatalogImages) {
     return diagnostic.emit() << "unsupported application catalog header";
+  }
   ApplicationCatalog catalog;
   for (uint32_t index = 0; index < count; ++index) {
     ApplicationImage image;
@@ -110,26 +121,30 @@ FailureOr<ApplicationCatalog> decode_application_catalog(std::span<const uint8_t
         !decoder.u32(image.target) || !decoder.u32(kind) ||
         !decoder.string(image.path, kApplicationCatalogPathBytes) ||
         !decoder.bytes(image.selection_profile) ||
-        !decoder.string(image.capture_path, kApplicationCatalogPathBytes))
+        !decoder.string(image.capture_path, kApplicationCatalogPathBytes)) {
       return diagnostic.emit() << "truncated application image record";
+    }
     image.kind = static_cast<ApplicationImageKind>(kind);
     catalog.images.push_back(std::move(image));
   }
-  if (decoder.remaining() != 0 || validate_catalog(catalog, diagnostic).failed())
+  if (decoder.remaining() != 0 || validate_catalog(catalog, diagnostic).failed()) {
     return diagnostic.emit() << "invalid application catalog records or trailing bytes";
+  }
   return catalog;
 }
 
 FailureOr<ApplicationCatalog> load_application_catalog(const std::filesystem::path &path,
                                                        util::DiagnosticEmitter diagnostic) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
-  if (!file || file.tellg() < 0 || static_cast<uint64_t>(file.tellg()) > kApplicationCatalogBytes)
+  if (!file || file.tellg() < 0 || static_cast<uint64_t>(file.tellg()) > kApplicationCatalogBytes) {
     return diagnostic.emit() << "missing or oversized application catalog";
+  }
   std::vector<uint8_t> bytes(static_cast<size_t>(file.tellg()));
   file.seekg(0);
   file.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-  if (!file || file.peek() != std::char_traits<char>::eof())
+  if (!file || file.peek() != std::char_traits<char>::eof()) {
     return diagnostic.emit() << "incomplete or changing application catalog";
+  }
   return decode_application_catalog(bytes, diagnostic);
 }
 

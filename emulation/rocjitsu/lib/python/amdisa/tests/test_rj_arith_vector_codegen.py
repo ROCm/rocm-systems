@@ -916,7 +916,7 @@ def test_integer_sdwa_destination_placement(arch):
             )
 
 
-@pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'cdna3', 'cdna4', 'cdna5'])
 def test_unsigned_halfword_multiply_uses_architectural_clamp_policy(arch):
     from amdisa.codegen.execute.rj_arith_vector import gen_integer16, gen_packed_integer
 

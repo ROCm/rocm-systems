@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Register and EXCP_FLAG_USER digests from a Radeon AI PRO R9700. See README.md.
+// Register and EXCP_FLAG_USER digests from Radeon AI PRO R9700 and RX 9070 XT cards. See README.md.
 #pragma once
 
 #include "gfx1151_cases.h"
@@ -32,6 +32,9 @@ inline constexpr Instruction kGfx1201Changes[] = {
     {"DS_BPERMUTE_B32",
      {},
      {{0x9383f7463d2f1108, 0x2d0d0a3c2ac54a9d}, {0x5894a4a2dcc1457c, 0x2d0d0a3c2ac54a9d}}},
+    {"DS_BPERMUTE_FI_B32",
+     {{0xdb340004, 0x00001008}},
+     {{0x7e49491020a62f61, 0x2d0d0a3c2ac54a9d}, {0xf9e53512473b7cfe, 0x2d0d0a3c2ac54a9d}}},
     {"DS_PERMUTE_B32",
      {},
      {{0x0702c1a15f1529ea, 0x2d0d0a3c2ac54a9d}, {0x87196a8d98bdae9f, 0x2d0d0a3c2ac54a9d}}},

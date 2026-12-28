@@ -97,16 +97,6 @@ TestRdcPollLatency::TestRdcPollLatency() : TestBase() {
       "from rdcd. The test fails only when no value can be read.");
 }
 
-TestRdcPollLatency::~TestRdcPollLatency(void) {}
-
-void TestRdcPollLatency::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-}
-
-void TestRdcPollLatency::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
 void TestRdcPollLatency::DisplayResults(void) const {
   TestBase::DisplayResults();
   std::cout << report_;

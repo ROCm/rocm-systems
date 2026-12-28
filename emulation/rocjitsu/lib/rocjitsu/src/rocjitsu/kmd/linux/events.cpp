@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <unistd.h>
 
 namespace rocjitsu {
@@ -195,8 +196,9 @@ bool EventState::is_closing() const { return closing_.load(std::memory_order_acq
 int EventState::ensure_backing(size_t length,
                                const std::function<PrivateKfdFd(size_t)> &create_backing) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!backing_fd_)
+  if (!backing_fd_) {
     backing_fd_ = create_backing(length);
+  }
   return backing_fd_.get();
 }
 
@@ -405,10 +407,11 @@ int EventState::wait_events(void *arg, uint32_t process_id) {
     // pthread_exit bypasses C++ destruction.
     guard.allow(
         [&] {
-          if (args->timeout == kWaitEventsInfiniteMs)
+          if (args->timeout == kWaitEventsInfiniteMs) {
             my_cv.wait(lock, is_ready);
-          else
+          } else {
             my_cv.wait_for(lock, std::chrono::milliseconds(args->timeout), is_ready);
+          }
           return 0;
         },
         [&] {
@@ -524,8 +527,9 @@ int SimulatedKfd::create_event_ioctl(KfdProcess &proc, void *arg) {
     }
     // EventState borrows the page beyond this operation. Staged or
     // retiring allocations can lose their mapping without another ioctl.
-    if (it != proc.allocations_.end() && it->second.unavailable())
+    if (it != proc.allocations_.end() && it->second.unavailable()) {
       return -EAGAIN;
+    }
     if (it != proc.allocations_.end() && it->second.host_ptr) {
       util::Logger::vm("CREATE_EVENT: adopted event page handle=", it->first, " ptr=0x", std::hex,
                        reinterpret_cast<uintptr_t>(it->second.host_ptr), " size=", std::dec,

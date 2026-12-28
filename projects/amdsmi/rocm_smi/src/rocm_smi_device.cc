@@ -915,6 +915,9 @@ int Device::openSysfsFileStream(DevInfoTypes type, T* fs, const char* str, bool 
   }
 
   fs->open(sysfs_path);
+  if (type == kDevErrCntFeatures) {
+    test_hooks::RecordRasFeaturesOpen(fs->is_open());
+  }
 
   if (!fs->is_open()) {
     ss << __PRETTY_FUNCTION__ << " | Issue: Could not open - SYSFS file (" << sysfs_path << ") for "
