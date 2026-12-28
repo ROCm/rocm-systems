@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "amd_smi/impl/amd_smi_system.h"
@@ -17,6 +18,8 @@ namespace {
 constexpr uint32_t kCoresPerSocket = 192;
 constexpr uint32_t kPhysical = 2 * kCoresPerSocket;
 struct FakeEsmi {
+  uint32_t cpus = 2 * kPhysical;
+  uint32_t threads = 2;
   uint32_t range_socket = UINT32_MAX;
   uint32_t floor_target = UINT32_MAX;
   bool hsmp_supported = true;
@@ -50,12 +53,12 @@ esmi_status_t __wrap_esmi_number_of_sockets_get(uint32_t* n) {
 }
 esmi_status_t __wrap_esmi_number_of_cpus_get(uint32_t* n) {
   if (!active) return __real_esmi_number_of_cpus_get(n);
-  *n = 2 * kPhysical;
+  *n = active->cpus;
   return ESMI_SUCCESS;
 }
 esmi_status_t __wrap_esmi_threads_per_core_get(uint32_t* n) {
   if (!active) return __real_esmi_threads_per_core_get(n);
-  *n = 2;
+  *n = active->threads;
   return ESMI_SUCCESS;
 }
 esmi_status_t __wrap_esmi_core_energy_get(uint32_t cpu, uint64_t* energy) {
@@ -112,18 +115,28 @@ esmi_status_t __wrap_esmi_floorlimit_set_get(uint32_t cpu, uint32_t* out, set_ge
 }  // extern "C"
 
 namespace {
+using CpuTopology = std::vector<std::pair<uint32_t, uint32_t>>;  // each CPU's package and core_id
+
+// Package numbering is deliberately interleaved. The second thread for a
+// physical core is one kPhysical stride away, as ESMI's MSR backend expects.
+CpuTopology Interleaved() {
+  CpuTopology topology;
+  for (uint32_t cpu = 0; cpu < 2 * kPhysical; ++cpu)
+    topology.emplace_back(cpu % 2, (cpu % kPhysical) / 2);
+  return topology;
+}
+
 class CpuRoutingFixture {
  public:
-  explicit CpuRoutingFixture(bool sparse = false)
-      : esmi_([] { return active; }, [](FakeEsmi* fake) { active = fake; }, &fake) {
+  explicit CpuRoutingFixture(FakeEsmi esmi = {}, const std::string& online = "0-767",
+                             const CpuTopology& topology = Interleaved())
+      : fake(esmi), esmi_([] { return active; }, [](FakeEsmi* f) { active = f; }, &fake) {
     amd::smi::SetSysDevicesSystemRootForTesting(tree_.root().c_str());
-    // Package numbering is deliberately interleaved. The second thread for a
-    // physical core is one kPhysical stride away, as ESMI's MSR backend expects.
-    tree_.WriteFile("cpu/online", sparse ? "0-3,5-767\n" : "0-767\n");
-    for (uint32_t cpu = 0; cpu < 2 * kPhysical; ++cpu) {
+    tree_.WriteFile("cpu/online", online + "\n");
+    for (size_t cpu = 0; cpu < topology.size(); ++cpu) {
       const std::string path = "cpu/cpu" + std::to_string(cpu) + "/topology/";
-      tree_.WriteFile(path + "physical_package_id", std::to_string(cpu % 2));
-      tree_.WriteFile(path + "core_id", std::to_string((cpu % kPhysical) / 2));
+      tree_.WriteFile(path + "physical_package_id", std::to_string(topology[cpu].first));
+      tree_.WriteFile(path + "core_id", std::to_string(topology[cpu].second));
     }
     status = amdsmi_init(AMDSMI_INIT_AMD_CPUS);
   }
@@ -175,17 +188,64 @@ TEST(SystemUnit, CpuCoreRoutingUsesPhysicalCpuNotSocketLocalId) {
   EXPECT_EQ(fixture.fake.floor_mode, SET_FLOOR_FREQUENCY_SOCKET);
 }
 
-TEST(SystemUnit, CpuCoreRoutingDoesNotGuessOnSparseTopology) {
-  CpuRoutingFixture fixture(true);
-  ASSERT_EQ(fixture.status, AMDSMI_STATUS_SUCCESS);
-  uint32_t count = kPhysical;
-  std::vector<amdsmi_processor_handle> cores(count);
-  ASSERT_EQ(amdsmi_get_cpucore_handles(&count, cores.data()), AMDSMI_STATUS_SUCCESS);
-  ASSERT_EQ(count, kPhysical);
-  uint64_t energy = UINT64_MAX;
-  EXPECT_EQ(amdsmi_get_cpu_core_energy(cores.back(), &energy), AMDSMI_STATUS_NOT_SUPPORTED);
-  EXPECT_EQ(energy, UINT64_MAX);
+TEST(SystemUnit, CpuCoreRoutingChecksTopology) {
+  // Two sockets with four cores each. CPUs 0-7 are the first threads, CPUs 8-15 the second.
+  const CpuTopology one_thread = {{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 0}, {1, 1}, {1, 2}, {1, 3}};
+  const auto two_threads = [](CpuTopology cores) {
+    cores.insert(cores.end(), cores.begin(), cores.end());
+    return cores;
+  };
+  const CpuTopology usual = two_threads(one_thread);
+  CpuTopology swapped_siblings = usual;
+  std::swap(swapped_siblings[8], swapped_siblings[9]);
+  CpuTopology adjacent_siblings;
+  for (const auto& core : one_thread) adjacent_siblings.insert(adjacent_siblings.end(), 2, core);
+  CpuTopology duplicated_core = one_thread;
+  duplicated_core[1] = duplicated_core[0];
+  CpuTopology third_package = one_thread;
+  third_package[7].first = 2;
+  CpuTopology uneven_split = one_thread;
+  uneven_split[4] = {0, 4};
+
+  const struct {
+    const char* name;
+    uint32_t threads;
+    const char* online;
+    CpuTopology topology;
+    bool is_supported;
+  } cases[] = {
+      {"usual numbering", 2, "0-15", usual, true},
+      {"one thread per core", 1, "0-7", one_thread, true},
+      {"SMT disabled at runtime", 2, "0-7", one_thread, true},
+      {"one sibling offline", 2, "0-14", {usual.begin(), usual.end() - 1}, true},
+      // Its topology files stay, so only the online mask can reject it.
+      {"first thread offline", 2, "0-3,5-15", usual, false},
+      {"adjacent siblings", 2, "0-15", adjacent_siblings, false},
+      {"swapped siblings", 2, "0-15", swapped_siblings, false},
+      {"duplicated core", 2, "0-15", two_threads(duplicated_core), false},
+      {"package past the socket count", 2, "0-15", two_threads(third_package), false},
+      {"uneven split", 2, "0-15", two_threads(uneven_split), false},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    FakeEsmi esmi;
+    esmi.cpus = 8 * c.threads;
+    esmi.threads = c.threads;
+    CpuRoutingFixture fixture(esmi, c.online, c.topology);
+    ASSERT_EQ(fixture.status, AMDSMI_STATUS_SUCCESS);
+    uint32_t count = 8;
+    amdsmi_processor_handle cores[8]{};
+    ASSERT_EQ(amdsmi_get_cpucore_handles(&count, cores), AMDSMI_STATUS_SUCCESS);
+    ASSERT_EQ(count, 8u);
+    for (uint32_t cpu = 0; cpu < count; ++cpu) {
+      uint64_t energy = UINT64_MAX;
+      EXPECT_EQ(amdsmi_get_cpu_core_energy(cores[cpu], &energy),
+                c.is_supported ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_NOT_SUPPORTED);
+      EXPECT_EQ(energy, c.is_supported ? cpu : UINT64_MAX);
+    }
+  }
 }
+
 // A registered handle passed by the functional suite isn't necessarily a CPU core.
 // Unsupported HSMP commands take precedence over an out-of-range ESMI index.
 TEST(SystemUnit, CpuCoreRoutingPreservesLegacyHandleStatus) {
