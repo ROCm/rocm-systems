@@ -32,168 +32,72 @@ class TestCpuPower(unittest.TestCase):
         self.common.restore_cpu_state()
         amdsmi.amdsmi_shut_down()
 
+    @staticmethod
+    def _positive_int(value):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return f"expected int, got {type(value).__name__}"
+        return None if value > 0 else "expected a positive value"
+
     def test_cpu_core_boostlimit(self):
         self.common.print_func_name("")
-
-        try:
-            ret = amdsmi.amdsmi_get_cpu_handles()
-            cpu_processors = ret["processor_handles"]
-        except amdsmi.AmdSmiLibraryException:
-            cpu_processors = []
-        if not cpu_processors:
-            msg = "\tNo CPU processors found; skipping CPU-specific test"
-            self.common.print(msg)
-            self.skipTest(msg)
-
-        for i, cpu in enumerate(cpu_processors):
-            found_error = False
-
-            # Set invalid boostlimit
-            boost_limit = 0
-            msg = f"\t### amdsmi_set_cpu_core_boostlimit(cpu={i}, boost_limit={boost_limit}):"
-            try:
-                ret = amdsmi.amdsmi_set_cpu_core_boostlimit(cpu, boost_limit)
-                self.common.print(msg, ret)
-                self.common.check_ret("", "", self.common.PASS)
-            except (amdsmi.AmdSmiLibraryException, amdsmi.AmdSmiParameterException) as e:
-                if self.common.check_ret(msg, e, self.common.FAIL):
-                    self.raise_exception = e
-
-            # Get current boostlimit
-            msg = f"\t### amdsmi_get_cpu_core_boostlimit(cpu={i}):"
-            try:
-                boost_limit_orig = amdsmi.amdsmi_get_cpu_core_boostlimit(cpu)
-                self.common.print(msg, boost_limit_orig)
-                self.common.check_ret("", "", self.common.PASS)
-            except (amdsmi.AmdSmiLibraryException, amdsmi.AmdSmiParameterException) as e:
-                if self.common.check_ret(msg, e, self.common.PASS):
-                    self.raise_exception = e
-                found_error = True
-
-            if found_error:
-                continue
-
-            # Set boostlimit back
-            msg = f"\t### amdsmi_set_cpu_core_boostlimit(cpu={i}, boost_limit={boost_limit_orig}):"
-            try:
-                ret = amdsmi.amdsmi_set_cpu_core_boostlimit(cpu, boost_limit_orig)
-                self.common.print(msg, ret)
-                self.common.check_ret("", "", self.common.PASS)
-            except (amdsmi.AmdSmiLibraryException, amdsmi.AmdSmiParameterException) as e:
-                if self.common.check_ret(msg, e, self.common.PASS):
-                    self.raise_exception = e
-
-        if self.raise_exception:
-            raise self.raise_exception
-        return
+        cores = self.common.cpu_handles("core")
+        if not cores:
+            return  # NOT_SUPPORTED was asserted by cpu_handles
+        # One core is enough: every core goes through the same HSMP message.
+        self.common.check_cpu_set_restore(
+            "core_boostlimit",
+            cores[0],
+            amdsmi.amdsmi_get_cpu_core_boostlimit,
+            amdsmi.amdsmi_set_cpu_core_boostlimit,
+            # No invalid probe: the library does not range-check, so 0 is accepted.
+            validate=self._positive_int,
+        )
 
     # integration
 
     def test_cpu_socket_power_cap(self):
         self.common.print_func_name("")
-
-        try:
-            ret = amdsmi.amdsmi_get_cpu_handles()
-            cpu_processors = ret["processor_handles"]
-        except amdsmi.AmdSmiLibraryException:
-            cpu_processors = []
-        if not cpu_processors:
-            msg = "\tNo CPU processors found; skipping CPU-specific test"
-            self.common.print(msg)
-            self.skipTest(msg)
-
-        for i, cpu in enumerate(cpu_processors):
-            found_error = False
-
-            # Set cpu socket power to invalid number
-            power_cap = 0
-            msg = f"\t### amdsmi_set_cpu_socket_power_cap(cpu={i}, power_cap={power_cap}):"
-            try:
-                ret = amdsmi.amdsmi_set_cpu_socket_power_cap(cpu, power_cap)
-                self.common.print(msg, ret)
-                self.common.check_ret("", "", self.common.PASS)
-            except (amdsmi.AmdSmiLibraryException, amdsmi.AmdSmiParameterException) as e:
-                if self.common.check_ret(msg, e, self.common.FAIL):
-                    self.raise_exception = e
-
-            # Get cpu socket power
-            msg = f"\t### amdsmi_get_cpu_socket_power_cap(cpu={i}):"
-            try:
-                power_cap_orig = amdsmi.amdsmi_get_cpu_socket_power_cap(cpu)
-                self.common.print(msg, power_cap_orig)
-                self.common.check_ret("", "", self.common.PASS)
-            except (amdsmi.AmdSmiLibraryException, amdsmi.AmdSmiParameterException) as e:
-                if self.common.check_ret(msg, e, self.common.PASS):
-                    self.raise_exception = e
-                    found_error = True
-
-            # Get cpu socket power to max
-            msg = f"\t### amdsmi_get_cpu_socket_power_cap_max(cpu={i}):"
-            try:
-                power_cap_max = amdsmi.amdsmi_get_cpu_socket_power_cap_max(cpu)
-                self.common.print(msg, power_cap_max)
-                self.common.check_ret("", "", self.common.PASS)
-            except (amdsmi.AmdSmiLibraryException, amdsmi.AmdSmiParameterException) as e:
-                if self.common.check_ret(msg, e, self.common.PASS):
-                    self.raise_exception = e
-                found_error = True
-
-            if found_error:
+        for i, cpu in enumerate(self.common.cpu_handles("socket")):
+            cap_max = []
+            with self.common.expect_status(
+                f"\t### amdsmi_get_cpu_socket_power_cap_max(cpu={i}):",
+                [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED],
+            ):
+                cap_max.append(amdsmi.amdsmi_get_cpu_socket_power_cap_max(cpu))
+            if not cap_max:
                 continue
+            limit = cap_max[0]
 
-            # Set cpu socket power to max
-            msg = f"\t### amdsmi_set_cpu_socket_power_cap(cpu={i}, power_cap={power_cap_max}):"
-            try:
-                ret = amdsmi.amdsmi_set_cpu_socket_power_cap(cpu, power_cap_max)
-                self.common.print(msg, ret)
-                self.common.check_ret("", "", self.common.PASS)
-            except (amdsmi.AmdSmiLibraryException, amdsmi.AmdSmiParameterException) as e:
-                if self.common.check_ret(msg, e, self.common.PASS):
-                    self.raise_exception = e
+            def in_range(value, limit=limit):
+                return self._positive_int(value) or (
+                    None if value <= limit else f"{value} exceeds max {limit}"
+                )
 
-            # Set cpu socket power back
-            msg = f"\t### amdsmi_set_cpu_socket_power_cap(cpu={i}, power_cap={power_cap_orig}):"
-            try:
-                ret = amdsmi.amdsmi_set_cpu_socket_power_cap(cpu, power_cap_orig)
-                self.common.print(msg, ret)
-                self.common.check_ret("", "", self.common.PASS)
-            except (amdsmi.AmdSmiLibraryException, amdsmi.AmdSmiParameterException) as e:
-                if self.common.check_ret(msg, e, self.common.PASS):
-                    self.raise_exception = e
-
-        if self.raise_exception:
-            raise self.raise_exception
-        return
-
-    # integration
+            self.common.check_cpu_set_restore(
+                f"socket_power_cap(cpu={i})",
+                cpu,
+                amdsmi.amdsmi_get_cpu_socket_power_cap,
+                amdsmi.amdsmi_set_cpu_socket_power_cap,
+                # No invalid probe: max + 1 is accepted by the library and firmware.
+                valid=limit,
+                validate=in_range,
+            )
 
     def test_cpu_socket_boostlimit(self):
         self.common.print_func_name("")
-
-        try:
-            ret = amdsmi.amdsmi_get_cpu_handles()
-            cpu_processors = ret["processor_handles"]
-        except amdsmi.AmdSmiLibraryException:
-            cpu_processors = []
-        if not cpu_processors:
-            msg = "\tNo CPU processors found; skipping CPU-specific test"
-            self.common.print(msg)
-            self.skipTest(msg)
-
-        # TODO boost_limit = 0
-        boost_limit = 0
-        for i, cpu in enumerate(cpu_processors):
-            msg = f"cpu({i}):"
-            msg1 = f"{msg} boost_limit({boost_limit}):"
-            try:
-                amdsmi.amdsmi_set_cpu_socket_boostlimit(cpu, boost_limit)
-                self.common.print(msg1, "")
-            except amdsmi.AmdSmiLibraryException as e:
-                if self.common.check_ret(msg1, e, self.common.PASS):
-                    self.raise_exception = e
-        if self.raise_exception:
-            raise self.raise_exception
-        return
+        sockets = self.common.cpu_handles("socket")
+        cores = self.common.cpu_handles("core")
+        if not sockets or not cores:
+            return  # NOT_SUPPORTED was asserted by cpu_handles
+        # No socket getter exists: write back the current limit of core 0 (on socket 0)
+        # and check it by reading that core, so nothing is left changed.
+        self.common.check_cpu_set_restore(
+            "socket_boostlimit",
+            sockets[0],
+            lambda _socket: amdsmi.amdsmi_get_cpu_core_boostlimit(cores[0]),
+            amdsmi.amdsmi_set_cpu_socket_boostlimit,
+            validate=self._positive_int,
+        )
 
     def test_get_cpu_pwr_svi_telemetry_all_rails(self):
         self.common.print_func_name("")
@@ -223,19 +127,14 @@ class TestCpuPower(unittest.TestCase):
 
     def test_set_cpu_pwr_efficiency_mode(self):
         self.common.print_func_name("")
-        modes = [0, 1, 2]
-        for i, gpu in enumerate(self.common.processors):
-            self.common.print_device_header(i)
-            for mode in modes:
-                msg = f"\t### amdsmi_set_cpu_pwr_efficiency_mode(gpu={i}, mode={mode}):"
-                try:
-                    amdsmi.amdsmi_set_cpu_pwr_efficiency_mode(gpu, mode)
-                    self.common.print(msg, "")
-                    self.common.check_ret("", "", self.common.PASS)
-                except amdsmi.AmdSmiLibraryException as e:
-                    if self.common.check_ret(msg, e, self.common.PASS):
-                        self.raise_exception = e
-                self.common.print("")
-        if self.raise_exception:
-            raise self.raise_exception
-        return
+        for i, cpu in enumerate(self.common.cpu_handles("socket")):
+            # Only the mode is restored; util/ppt_limit are in/out arguments of the setter.
+            for mode in (0, 1, 2):
+                self.common.check_cpu_set_restore(
+                    f"pwr_efficiency_mode(cpu={i})",
+                    cpu,
+                    lambda h: amdsmi.amdsmi_get_cpu_pwr_efficiency_mode(h)[0],
+                    amdsmi.amdsmi_set_cpu_pwr_efficiency_mode,
+                    invalid=255,
+                    valid=mode,
+                )
