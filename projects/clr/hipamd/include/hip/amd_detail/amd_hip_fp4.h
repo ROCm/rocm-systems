@@ -37,19 +37,20 @@ static_assert(sizeof(__hip_fp4_storage_t[4]) == sizeof(__hip_uint32_t), "");
 static_assert(sizeof(__hip_fp4x2_storage_t[4]) == sizeof(__hip_uint32_t), "");
 static_assert(sizeof(__hip_fp4x4_storage_t[2]) == sizeof(__hip_uint32_t), "");
 
+#undef __HIP_FP4_VPERM_DECODE_INTERNAL
 #if defined(__HIP_DEVICE_COMPILE__) && !HIP_ENABLE_GFX950_OCP_BUILTINS &&                         \
     !HIP_ENABLE_GFX1250_OCP_BUILTINS
 #if defined(__has_builtin)
 #if __has_builtin(__builtin_amdgcn_perm)
-#define HIP_ENABLE_VPERM_FP4_DECODE 1
+#define __HIP_FP4_VPERM_DECODE_INTERNAL 1
 #endif
 #endif
 #endif
-#ifndef HIP_ENABLE_VPERM_FP4_DECODE
-#define HIP_ENABLE_VPERM_FP4_DECODE 0
+#ifndef __HIP_FP4_VPERM_DECODE_INTERNAL
+#define __HIP_FP4_VPERM_DECODE_INTERNAL 0
 #endif
 
-#if HIP_ENABLE_VPERM_FP4_DECODE
+#if __HIP_FP4_VPERM_DECODE_INTERNAL
 namespace internal {
 
 // Register-only OCP E2M1 -> FP16 / BF16 / FP32 decoding via `v_perm_b32`.
@@ -138,7 +139,7 @@ static inline __device__ float4 fp4x4_e2m1_to_f32x4(const __hip_fp4x4_storage_t 
 }
 
 }  // namespace internal
-#endif  // HIP_ENABLE_VPERM_FP4_DECODE
+#endif  // __HIP_FP4_VPERM_DECODE_INTERNAL
 
 // Note: Ignore rounding input on AMD GPUs for now. At the moment AMD GPUs do not support rounding
 // modes, all the inputs are rounded to nearest or use an input to do stochastic rounding.
@@ -322,7 +323,7 @@ __FP4_HOST_DEVICE_STATIC__ __half_raw __hip_cvt_fp4_to_halfraw(
     uhalf.fp16x8 =
         __builtin_amdgcn_cvt_scale_pk8_f16_fp4(u.ui32, 0x7F7Fu /* scale e8m0 = 1.0 */, 0);
   ret.data = uhalf.fp16x2[0];
-#elif HIP_ENABLE_VPERM_FP4_DECODE
+#elif __HIP_FP4_VPERM_DECODE_INTERNAL
   __half_raw ret;
   ret.x = internal::fp4_e2m1_to_fp16_bits(x);
   return ret;
@@ -358,7 +359,7 @@ __FP4_HOST_DEVICE_STATIC__ __half2_raw __hip_cvt_fp4x2_to_halfraw2(
   if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scale_pk8_f16_fp4))
     uhalf.fp16x8 = __builtin_amdgcn_cvt_scale_pk8_f16_fp4(u.ui32, 0x7F7Fu, 0);
   ret.data = uhalf.fp16x2[0];
-#elif HIP_ENABLE_VPERM_FP4_DECODE
+#elif __HIP_FP4_VPERM_DECODE_INTERNAL
   static_assert(sizeof(__half2_raw) == sizeof(__hip_uint32_t), "");
   union {
     __half2_raw raw;
@@ -504,7 +505,7 @@ struct __hip_fp4_e2m1 {
       bhalf.bf16x8 =
           __builtin_amdgcn_cvt_scale_pk8_bf16_fp4(u_in.ui32, 0x7F7Fu /* scale e8m0 = 1.0 */, 0);
     u.bf16x2[0] = bhalf.bf16x8[0];
-#elif HIP_ENABLE_VPERM_FP4_DECODE
+#elif __HIP_FP4_VPERM_DECODE_INTERNAL
     u.bf16_raw[0].x = internal::fp4_e2m1_to_bf16_bits(__x);
 #else
     using namespace fcbx;
@@ -530,14 +531,14 @@ struct __hip_fp4_e2m1 {
     __amd_floatx8_storage_t ret{};
     if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scale_pk8_f32_fp4))
       ret = __builtin_amdgcn_cvt_scale_pk8_f32_fp4(u.ui32, 0x7F7Fu /* scale e8m0 = 1.0 */, 0);
-#elif HIP_ENABLE_VPERM_FP4_DECODE
+#elif __HIP_FP4_VPERM_DECODE_INTERNAL
     return internal::fp4_e2m1_to_f32(__x);
 #else
     using namespace fcbx;
     __amd_floatx2_storage_t ret{to_float<float, Encoding::E2M1, true>(__x & 0xFu, 0),
                                 to_float<float, Encoding::E2M1, true>(__x >> 4, 0)};
 #endif
-#if !HIP_ENABLE_VPERM_FP4_DECODE
+#if !__HIP_FP4_VPERM_DECODE_INTERNAL
     return ret[0];
 #endif
   }
@@ -597,7 +598,7 @@ struct __hip_fp4x2_e2m1 {
       bhalf.bf16x8 = __builtin_amdgcn_cvt_scale_pk8_bf16_fp4(u_in.ui32, 0x7F7Fu, 0);
     u.bf16x2[0] = bhalf.bf16x8[0];
     u.bf16x2[1] = bhalf.bf16x8[1];
-#elif HIP_ENABLE_VPERM_FP4_DECODE
+#elif __HIP_FP4_VPERM_DECODE_INTERNAL
     static_assert(sizeof(__hip_bfloat162_raw) == sizeof(__hip_uint32_t), "");
     union {
       __hip_bfloat162_raw raw;
@@ -630,14 +631,14 @@ struct __hip_fp4x2_e2m1 {
     __amd_floatx8_storage_t fp32x2{};
     if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scale_pk8_f32_fp4))
       fp32x2 = __builtin_amdgcn_cvt_scale_pk8_f32_fp4(u.ui32, 0x7F7Fu, 0);
-#elif HIP_ENABLE_VPERM_FP4_DECODE
+#elif __HIP_FP4_VPERM_DECODE_INTERNAL
     return internal::fp4x2_e2m1_to_f32x2(__x);
 #else
     using namespace fcbx;
     auto fp32x2 = __amd_floatx2_storage_t{to_float<float, Encoding::E2M1, true>(__x & 0xFu, 0),
                                           to_float<float, Encoding::E2M1, true>(__x >> 4, 0)};
 #endif
-#if !HIP_ENABLE_VPERM_FP4_DECODE
+#if !__HIP_FP4_VPERM_DECODE_INTERNAL
     return float2(fp32x2[0], fp32x2[1]);
 #endif
   }
@@ -657,7 +658,7 @@ struct __hip_fp4x2_e2m1 {
     __amd_floatx8_storage_t fp32x2{};
     if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scale_pk8_f32_fp4))
       fp32x2 = __builtin_amdgcn_cvt_scale_pk8_f32_fp4(u.ui32, 0x7F7Fu, 0);
-#elif HIP_ENABLE_VPERM_FP4_DECODE
+#elif __HIP_FP4_VPERM_DECODE_INTERNAL
     const float2 fp32x2 = internal::fp4x2_e2m1_to_f32x2(__x);
     return double2(fp32x2.x, fp32x2.y);
 #else
@@ -665,7 +666,7 @@ struct __hip_fp4x2_e2m1 {
     auto fp32x2 = __amd_floatx2_storage_t{to_float<float, Encoding::E2M1, true>(__x & 0xFu, 0),
                                           to_float<float, Encoding::E2M1, true>(__x >> 4, 0)};
 #endif
-#if !HIP_ENABLE_VPERM_FP4_DECODE
+#if !__HIP_FP4_VPERM_DECODE_INTERNAL
     return double2(fp32x2[0], fp32x2[1]);
 #endif
   }
@@ -717,7 +718,7 @@ struct __hip_fp4x4_e2m1 {
     if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scale_pk8_f32_fp4))
       fp32x8 = __builtin_amdgcn_cvt_scale_pk8_f32_fp4(u.ui32, 0x7F7Fu, 0);
     return float4{fp32x8[0], fp32x8[1], fp32x8[2], fp32x8[3]};
-#elif HIP_ENABLE_VPERM_FP4_DECODE
+#elif __HIP_FP4_VPERM_DECODE_INTERNAL
     return internal::fp4x4_e2m1_to_f32x4(__x);
 #else
     using namespace fcbx;
@@ -738,6 +739,6 @@ struct __hip_fp4x4_e2m1 {
 #endif  // !defined(__HIP_NO_FP4_CONVERSION_OPERATORS__)
 };
 
-#undef HIP_ENABLE_VPERM_FP4_DECODE
+#undef __HIP_FP4_VPERM_DECODE_INTERNAL
 #endif  // defined(__cplusplus)
 #endif  // _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_FP4_H_
