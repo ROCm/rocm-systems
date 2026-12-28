@@ -32,6 +32,8 @@ enum class FaultMutationKind {
 };
 enum class FaultMutationErrorCode {
   None,
+  /// The code object contains no code (ElfAssumption::ContainsCode).
+  NothingToRewrite,
   BadIdentity,
   UnsupportedTarget,
   UnsupportedForm,
