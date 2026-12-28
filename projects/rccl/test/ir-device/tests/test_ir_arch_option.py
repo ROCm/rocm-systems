@@ -131,21 +131,22 @@ def _stub_tools(bindir, names):
         tool.chmod(0o755)
 
 
-_TOOL_LINE_RE = re.compile(r"^-- RCCL IR: (opt|llvm-dis|llvm-as) += (.*)$", re.M)
+_TOOL_LINE_RE = re.compile(r"^-- RCCL IR: (clang|opt|llvm-dis|llvm-as) += (.*)$", re.M)
 _ROCM, _PATH = "rocm", "path"
 
 # (tools in ROCm's llvm/bin, {tool: (where it must come from, file name)}). PATH
-# always holds opt, llvm-dis and llvm-as too, standing in for a distribution LLVM.
+# and CMAKE_PREFIX_PATH always hold another LLVM's amdclang++, opt, llvm-dis and
+# llvm-as, standing in for a distribution or custom LLVM.
 _TOOL_CASES = {
     "rocm_has_all": (("amdclang++", "opt", "llvm-dis", "llvm-as"),
-                     {"opt": (_ROCM, "opt"), "llvm-dis": (_ROCM, "llvm-dis"),
-                      "llvm-as": (_ROCM, "llvm-as")}),
+                     {"clang": (_ROCM, "amdclang++"), "opt": (_ROCM, "opt"),
+                      "llvm-dis": (_ROCM, "llvm-dis"), "llvm-as": (_ROCM, "llvm-as")}),
     "rocm_has_no_llvm_as": (("amdclang++", "opt", "llvm-dis"),
-                            {"opt": (_ROCM, "opt"), "llvm-dis": (_ROCM, "llvm-dis"),
-                             "llvm-as": (_ROCM, "opt")}),
+                            {"clang": (_ROCM, "amdclang++"), "opt": (_ROCM, "opt"),
+                             "llvm-dis": (_ROCM, "llvm-dis"), "llvm-as": (_ROCM, "opt")}),
     "rocm_has_none": (("amdclang++",),
-                      {"opt": (_PATH, "opt"), "llvm-dis": (_PATH, "llvm-dis"),
-                       "llvm-as": (_PATH, "llvm-as")}),
+                      {"clang": (_ROCM, "amdclang++"), "opt": (_PATH, "opt"),
+                       "llvm-dis": (_PATH, "llvm-dis"), "llvm-as": (_PATH, "llvm-as")}),
 }
 
 
@@ -153,9 +154,10 @@ _TOOL_CASES = {
 @pytest.mark.parametrize("rocm_tools, want", list(_TOOL_CASES.values()), ids=list(_TOOL_CASES))
 def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_tools, want):
     rocm = tmp_path / "rocm"
-    dirs = {_ROCM: rocm / "llvm" / "bin", _PATH: tmp_path / "path"}
+    prefix = tmp_path / "prefix"
+    dirs = {_ROCM: rocm / "llvm" / "bin", _PATH: prefix / "bin"}
     _stub_tools(dirs[_ROCM], rocm_tools)
-    _stub_tools(dirs[_PATH], ("opt", "llvm-dis", "llvm-as"))
+    _stub_tools(dirs[_PATH], ("amdclang++", "opt", "llvm-dis", "llvm-as"))
     src = tmp_path / "src"
     src.mkdir()
     (src / "CMakeLists.txt").write_text(
@@ -165,7 +167,7 @@ def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_tools, want):
     env = dict(os.environ, PATH=f"{dirs[_PATH]}{os.pathsep}{os.environ.get('PATH', '')}")
     proc = subprocess.run(
         [_CMAKE, "-S", str(src), "-B", str(tmp_path / "build"), "-G", _GENERATOR,
-         "-DNCCL_EMIT_LLVM_IR=ON", f"-DROCM_PATH={rocm}"],
+         "-DNCCL_EMIT_LLVM_IR=ON", f"-DROCM_PATH={rocm}", f"-DCMAKE_PREFIX_PATH={prefix}"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
         timeout=120, env=env)
     assert proc.returncode == 0, f"configure failed:\n{proc.stdout}"
@@ -173,6 +175,29 @@ def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_tools, want):
     for tool, (where, name) in want.items():
         assert found.get(tool) == str(dirs[where] / name), (
             f"{tool}: {found.get(tool)}, want {dirs[where] / name}:\n{proc.stdout}")
+
+
+def test_conftest_does_not_require_llvm_as(tmp_path, monkeypatch):
+    """conftest._find_llvm_bin and _missing_static_prerequisite accept a ROCm without llvm-as."""
+    import importlib.util
+
+    conftest_path = os.path.join(os.path.dirname(__file__), "conftest.py")
+    spec = importlib.util.spec_from_file_location("_ir_device_conftest", conftest_path)
+    conftest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest)
+
+    rocm = tmp_path / "rocm"
+    llvm_bin = rocm / "llvm" / "bin"
+    _stub_tools(llvm_bin, ("clang++", "opt", "llvm-dis", "llvm-nm"))
+    hipify_inc = tmp_path / "build" / "hipify" / "src" / "include"
+    hipify_inc.mkdir(parents=True)
+    monkeypatch.setattr(conftest, "ROCM_PATH", str(rocm))
+    monkeypatch.setattr(conftest, "AMDCLANGPP", str(rocm / "bin" / "amdclang++"))
+    monkeypatch.setattr(conftest, "HIPIFY_INC", str(hipify_inc))
+    found = conftest._find_llvm_bin()
+    assert found == str(llvm_bin)
+    monkeypatch.setattr(conftest, "LLVM_BIN", found)
+    assert conftest._missing_static_prerequisite() is None
 
 
 _MAKE = shutil.which("make")

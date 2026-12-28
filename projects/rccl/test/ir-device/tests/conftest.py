@@ -72,7 +72,8 @@ LTO_IR = os.path.join(RCCL_BUILD, "lib", "librccl_device.ltoir")
 LTO_IR_TEST_EXE = os.path.join(IR_OUTDIR, "IR_test_ltoir.exe")
 
 # ROCm LLVM tools for the bitcode/LTO IR builds and their static checks.
-LLVM_TOOLS = ("clang++", "opt", "llvm-dis", "llvm-as")
+# llvm-as is optional: bindings/ir/Makefile falls back to opt when ROCm omits it.
+LLVM_TOOLS = ("clang++", "opt", "llvm-dis")
 
 
 def _find_llvm_bin():
@@ -209,7 +210,7 @@ def _missing_static_prerequisite():
     reason = _missing_bitcode_prerequisite()
     if reason:
         return reason
-    for tool in ("clang++", "opt", "llvm-dis", "llvm-as", "llvm-nm"):
+    for tool in ("clang++", "opt", "llvm-dis", "llvm-nm"):
         path = os.path.join(LLVM_BIN, tool)
         if not os.path.isfile(path):
             return f"{tool} not found at {path} (install the ROCm LLVM tools)"

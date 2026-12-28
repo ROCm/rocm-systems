@@ -19,8 +19,8 @@
 #     make NCCL_EMIT_LLVM_IR=0 NCCL_EMIT_LTO_IR=1 LTO_IR_ARCH=gfx942 ltoir
 #
 # Prerequisites:
-#   - ROCm LLVM toolchain (clang++, opt, llvm-dis, llvm-as) under
-#     $(ROCM_PATH)/llvm/bin (default ROCM_PATH=/opt/rocm).
+#   - ROCm LLVM toolchain (clang++, opt, llvm-dis; llvm-as optional, falls back
+#     to opt) under $(ROCM_PATH)/llvm/bin (default ROCM_PATH=/opt/rocm).
 #   - The RCCL CMake build has populated the hipify staging directory at
 #     $(BUILDDIR)/hipify (same headers librccl.so and CMake llvm_ir use).
 #     Example: cmake --build $(BUILDDIR) --target hipify_all
