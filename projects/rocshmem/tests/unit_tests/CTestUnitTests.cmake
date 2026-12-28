@@ -207,6 +207,13 @@ function(register_all_unit_tests)
     set(INIT_STATUS_TEST_FILTER "InitStatus.*")
     set(TEST_WITH_TWO_PES "${TEST_WITH_TWO_PES}:${INIT_STATUS_TEST_FILTER}")
 
+    # TeamSplit2dTest requires exactly 2 ranks and ROCSHMEM_MAX_NUM_TEAMS=1 so
+    # the y-axis team creation fails and the cleanup path is exercised.  With
+    # the default limit of 40 the split succeeds and the test skips, so it must
+    # be excluded from the shared 4-rank run and given its own invocation.
+    set(TEAM_SPLIT_2D_TEST_FILTER "TeamSplit2dTest.*")
+    set(TEST_WITH_TWO_PES "${TEST_WITH_TWO_PES}:${TEAM_SPLIT_2D_TEST_FILTER}")
+
     # All unit tests (4 ranks) - runs everything EXCEPT the 2-PE specific tests
     # NOTE: Tier labels (quick/standard/comprehensive/full) are now applied
     # via YAML-based categorization in test_categories.yaml
@@ -239,6 +246,14 @@ function(register_all_unit_tests)
         RANKS 2
         GTEST_FILTER "${INIT_STATUS_TEST_FILTER}"
         LABELS "TWO_PE;INIT"
+    )
+
+    add_rocshmem_unit_test(
+        NAME team_split_2d_tests
+        RANKS 2
+        GTEST_FILTER "${TEAM_SPLIT_2D_TEST_FILTER}"
+        LABELS "TWO_PE;TEAM"
+        ENV "ROCSHMEM_MAX_NUM_TEAMS=1"
     )
 
     # Note: 2-rank tests are commented out in driver.sh
