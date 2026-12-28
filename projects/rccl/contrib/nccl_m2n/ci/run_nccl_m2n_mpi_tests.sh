@@ -50,6 +50,11 @@ if [[ ! -x "${benchmark}" ]]; then
   echo "Missing executable M2N benchmark: ${benchmark}" >&2
   exit 1
 fi
+batchBenchmark="${NCCL_HOME}/bin/reshard_batch_bench_user_window"
+if [[ ! -x "${batchBenchmark}" ]]; then
+  echo "Missing executable M2N batch benchmark: ${batchBenchmark}" >&2
+  exit 1
+fi
 
 case "${NCCL_M2N_MPI_TEST_PROFILE}" in
   four_rank) requiredRanks=4 ;;
@@ -374,6 +379,32 @@ runBenchmark() {
   rm -f "${log}"
 }
 
+runBatchBenchmark() {
+  local label="$1"
+  shift
+  local log
+  log="$(mktemp)"
+
+  echo "=== reshard_batch_bench_user_window: ${label} ==="
+  if runMpiProgram "${batchBenchmark}" "${log}" "$@"; then
+    :
+  else
+    local rc=$?
+    # A missing drain hangs rather than mismatching, so runMpiProgram's timeout
+    # (124, or 137 after the kill signal) is the expected regression signature.
+    echo "reshard_batch_bench_user_window [${label}] failed with exit code ${rc}." >&2
+    rm -f "${log}"
+    return "${rc}"
+  fi
+  if ! grep -Fxq 'Benchmark completed successfully!' "${log}" ||
+     grep -Fq 'VALIDATION FAILED' "${log}"; then
+    echo "reshard_batch_bench_user_window [${label}] did not complete cleanly." >&2
+    rm -f "${log}"
+    return 1
+  fi
+  rm -f "${log}"
+}
+
 case "${NCCL_M2N_MPI_TEST_PROFILE}" in
   four_rank)
     runCase "ring, all APIs" --algorithm ring --api all --lb-mode uniform
@@ -404,6 +435,24 @@ case "${NCCL_M2N_MPI_TEST_PROFILE}" in
           --src-shard-dim 0 --dst-shard-dim "${dstShardDim}" --validate \
           --algorithm "${algorithm}" --iterations 10 --warmup 2
       done
+    done
+    # Concurrent DIRECT batches: reshard_batch_bench_user_window queues --num-tensors
+    # reshards on separate streams over one comm with no sync in between, which
+    # reshard_bench cannot do because it synchronizes and barriers every iteration.
+    # 16384x16384 int8 is 256 MiB per tensor, cross-dim, at one and two comms.
+    #
+    # This guards concurrent DIRECT correctness, NOT the put-counter drain. On a single
+    # node it passes with and without the drain (measured on 8x gfx950, GIN type 2),
+    # because the drain only matters once the proxy bumps the counter after the kernel
+    # has exited. The reported hang was two nodes over AINIC, so only an eight-rank
+    # profile spread across two nodes exercises it. Do not read a pass here as evidence
+    # that the drain is intact.
+    for numComms in 1 2; do
+      runBatchBenchmark "DIRECT back-to-back, 256 MiB, ${numComms} comm(s)" \
+        --src-mesh-dims 1,4 --dst-mesh-dims 1,4 --tensor-dims 16384,16384 \
+        --src-shard-dims 0 --dst-shard-dims 1 --validate \
+        --copy-algorithm direct --num-comms "${numComms}" --num-tensors 4 \
+        --iterations 3 --warmup 1
     done
     # LSA followers pull 12-byte forwarded pieces, which are not a multiple
     # of the 16-byte bulk-copy granule.

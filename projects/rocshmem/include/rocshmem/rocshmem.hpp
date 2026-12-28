@@ -185,6 +185,33 @@ __host__ int rocshmem_get_uniqueid(rocshmem_uniqueid_t* uid);
 __host__ int rocshmem_set_attr_uniqueid_args(int rank, int nranks, rocshmem_uniqueid_t* uid,
                                              rocshmem_init_attr_t* attr);
 /**
+ * @brief Query the initialization state of the rocSHMEM library.
+ *
+ * It can be called at any time and from any thread, including before
+ * initialization, after rocshmem_finalize(), and while another thread is
+ * initializing or finalizing. It never aborts and never logs. Observing
+ * ROCSHMEM_STATUS_IS_INITIALIZED guarantees that all of initialization is
+ * visible to the calling thread; it does not make init or finalize themselves
+ * thread-safe.
+ *
+ * @return int  One of the rocshmem_init_status_t values:
+ *              - ROCSHMEM_STATUS_NOT_INITIALIZED before initialization and
+ *                after rocshmem_finalize() has completed.
+ *              - ROCSHMEM_STATUS_IS_BOOTSTRAPPED: the bootstrap (MPI or
+ *                unique ID) is up but the backend is not yet usable.
+ *              - ROCSHMEM_STATUS_IS_INITIALIZED: the library is ready for
+ *                use.
+ *              rocSHMEM never returns ROCSHMEM_STATUS_LIMITED_MPG or
+ *              ROCSHMEM_STATUS_FULL_MPG.
+ *
+ * Guarantees: after any rocshmem_init* routine returns, the status is at
+ * least ROCSHMEM_STATUS_IS_BOOTSTRAPPED. After a collective routine
+ * (e.g. rocshmem_malloc, rocshmem_barrier_all) returns, it is at least
+ * ROCSHMEM_STATUS_IS_INITIALIZED.
+ */
+__host__ int rocshmem_init_status();
+
+/**
  * @brief Query the thread mode used by the runtime.
  *
  * @param[out] provided Thread mode the runtime is operating in.

@@ -1997,7 +1997,7 @@ void Device::ResolveCpFirmwareCaps() {
       // The only write to settings after init. Its readers are VirtualGPUs, which call_once orders
       // after it.
       static_cast<Settings*>(settings_)->ext_dispatch_packet_ =
-          hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_EXT_DISPATCH);
+          amd::IS_HIP && hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_EXT_DISPATCH);
       // CP firmware without hint support takes a hinted handle as the signal address. Left false
       // by a runtime that does not report the AQL extension. A profiler tool hands packet
       // completion signals to ROCr, which rejects a hinted handle.
@@ -3692,9 +3692,11 @@ void Device::getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* 
     return;
   }
   // The caller waited for the event. Cached, the timing is not read across the bus again when
-  // the signal's Timestamp is processed.
+  // the signal's Timestamp is processed. refresh: the use is translated again on every call (see
+  // CacheTimingData for when it reads the signal), so Event::elapsedTime, which reads the stop end
+  // first, can translate both ends with one ROCr clock pair.
   auto* signal = reinterpret_cast<ProfilingSignal*>(hw_event);
-  signal->CacheTimingData(getBackendDevice(), /*completed=*/true);
+  signal->CacheTimingData(getBackendDevice(), /*completed=*/true, /*refresh=*/true);
   signal->GetCachedTiming(*start, *end);
 }
 

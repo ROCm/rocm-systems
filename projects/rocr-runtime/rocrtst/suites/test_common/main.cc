@@ -99,6 +99,7 @@
 #include "suites/functional/signal_wait_multi.h"
 #include "suites/functional/signal_yielding_poll.h"
 #include "suites/functional/metadata_prefetch.h"
+#include "suites/functional/metadata_optional_fields.h"
 #include "suites/functional/aql_barrier_bit.h"
 #include "suites/functional/signal_kernel.h"
 #include "suites/functional/cu_masking.h"
@@ -188,6 +189,34 @@ TEST(rocrtst, Test_MetadataPrefetchPacket) {
   MetadataPrefetch tst;
 
   RunGenericTest(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Baseline) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kNone);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Empty_EventId) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kEventId);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Barrier_Baseline) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.BarrierWithEmptyField(MetadataOptionalFields::EmptyField::kNone);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Barrier_Empty_EventId) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.BarrierWithEmptyField(MetadataOptionalFields::EmptyField::kEventId);
+    RunCustomTestEpilog(&tst);
 }
 
 TEST(rocrtstFunc, MemoryAccessTests) {

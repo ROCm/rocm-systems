@@ -119,11 +119,11 @@ template <int Lanes, bool Gfx1250, typename Call> void check(Call call) {
 }
 } // namespace
 
-TEST(CdnaTrigPreop, Gfx942Wave32) {
-  check<32, false>(rj_internal_arith_v_trig_preop_f64_w32_gfx942);
+TEST(CdnaTrigPreop, Gfx908Wave32) {
+  check<32, false>(rj_internal_arith_v_trig_preop_f64_w32_gfx908);
 }
-TEST(CdnaTrigPreop, Gfx942Wave64) {
-  check<64, false>(rj_internal_arith_v_trig_preop_f64_w64_gfx942);
+TEST(CdnaTrigPreop, Gfx908Wave64) {
+  check<64, false>(rj_internal_arith_v_trig_preop_f64_w64_gfx908);
 }
 TEST(CdnaTrigPreop, Gfx1250) { check<32, true>(rj_internal_arith_v_trig_preop_f64_w32_gfx1250); }
 
