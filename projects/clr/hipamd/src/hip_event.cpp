@@ -455,6 +455,18 @@ hipError_t hipEventRecord_common(hipEvent_t event, hipStream_t stream, uint32_t 
     return hipErrorInvalidValue;
   }
 
+  // Reject before touching the event's capture association (ROCM-37085, ROCM-37086).
+  if (stream != nullptr && stream != hipStreamLegacy) {
+    const auto status = hip_stream->GetCaptureStatus();
+    if (status == hipStreamCaptureStatusInvalidated) {
+      return hipErrorStreamCaptureInvalidated;
+    }
+    if (status == hipStreamCaptureStatusActive && e->deviceId() != hip_stream->DeviceId()) {
+      hip_stream->InvalidateCapture();
+      return hipErrorInvalidResourceHandle;
+    }
+  }
+
   // Clean up previous capture stream association
   hipStream_t lastCaptureStream = e->GetCaptureStream();
   if (hip::isValid(lastCaptureStream) && lastCaptureStream != nullptr &&
