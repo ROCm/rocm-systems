@@ -477,13 +477,10 @@ TEST_F(NetIbCastGinRingMicrotest, P2PBarrier_IsAnAllGatherOfOneIntPerRank) {
   EXPECT_EQ(sends_[0].size, sizeof(int));
 }
 
-// A failed all-gather returns before the barrier frees its buffer.
-// Pins AICOMRCCL-3094; a fix flips this pin.
-TEST_F(NetIbCastGinRingMicrotest, P2PBarrier_KnownBug_FailedAllGatherLeaksItsBuffer) {
-  if (kAsan) GTEST_SKIP() << "the failed barrier leaks its buffer";
+// AICOMRCCL-3094: a failed all-gather still frees the barrier's buffer; TearDown checks for leaks.
+TEST_F(NetIbCastGinRingMicrotest, P2PBarrier_FailedAllGather_FreesItsBuffer) {
   ScopedHook isend(g_ibCastIsend, [](void*, void*, size_t, int, void*, void*, void**) { return ncclSystemError; });
   EXPECT_EQ(IbCastGinIbP2PBarrier(&cComm_), ncclSystemError);
-  ReleaseKnownLeaks(1);
 }
 
 
@@ -860,10 +857,8 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_AnyStepFails_ReturnsNoContext
   EXPECT_EQ(ctx, nullptr);
 }
 
-// A failed barrier fails the create, and the barrier leaks its buffer on the way out.
-// Pins AICOMRCCL-3094; a fix flips this pin.
-TEST_F(NetIbCastGinContextMicrotest, CreateContext_KnownBug_FailedBarrierLeaksItsBuffer) {
-  if (kAsan) GTEST_SKIP() << "the failed barrier leaks its buffer";
+// AICOMRCCL-3094: a failed barrier fails the create and leaves nothing allocated; TearDown checks for leaks.
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_FailedBarrier_LeavesNothingAllocated) {
   cComm_.allGather = HandleAllGather;
   char ring[4 * sizeof(int)];
   base_ = ring;
@@ -873,7 +868,6 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_KnownBug_FailedBarrierLeaksIt
   void* ctx = reinterpret_cast<void*>(0x1);
   EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);
   EXPECT_EQ(ctx, nullptr);
-  ReleaseKnownLeaks(1);
 }
 
 // A failure partway through closes the comms already connected, in both directions, and frees the context
@@ -1019,30 +1013,25 @@ TEST_F(NetIbCastGinMicrotest, RegMrSymDmaBuf_PassesTheFdThrough) {
   ASSERT_EQ(IbCastRmaIbProxyDeregMrSym(&cComm_, mhandle), ncclSuccess);
 }
 
-// A failed registration returns without freeing the handle it allocated.
-// Pins AICOMRCCL-3094; a fix flips this pin.
-TEST_F(NetIbCastGinMicrotest, RegMrSym_KnownBug_FailedRegistrationLeaksTheHandle) {
-  if (kAsan) GTEST_SKIP() << "the failed registration leaks the MR handle";
+// AICOMRCCL-3094: a failed registration frees the handle it allocated; TearDown checks for leaks.
+TEST_F(NetIbCastGinMicrotest, RegMrSym_FailedRegistration_FreesTheHandle) {
   char data[64];
   void* mhandle = nullptr;
   {
     ScopedHook reg(g_ibvRegMr, [](struct ibv_mr**, struct ibv_pd*, void*, size_t, int) { return ncclSystemError; });
     EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSystemError);
   }
-  ReleaseKnownLeaks(1);
+  EXPECT_EQ(mhandle, nullptr);
 }
 
-// A failed exchange returns without deregistering, so the MR stays in the device's cache.
-// Pins AICOMRCCL-3094; a fix flips this pin.
-TEST_F(NetIbCastGinMicrotest, RegMrSym_KnownBug_FailedExchangeLeavesTheMrRegistered) {
-  if (kAsan) GTEST_SKIP() << "the failed exchange leaks the MR handle";
+// AICOMRCCL-3094: a failed exchange deregisters the MR and frees the handle; TearDown checks for leaks.
+TEST_F(NetIbCastGinMicrotest, RegMrSym_FailedExchange_DeregistersTheMr) {
   char data[64];
   void* mhandle = nullptr;
   cComm_.allGather = FailingAllGather;
   EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclRemoteError);
   EXPECT_EQ(mhandle, nullptr);
-  EXPECT_EQ(IbCastDevs[0].mrCache.population, 1);
-  ReleaseKnownLeaks(4);  // the handle and its base_vas, rkeys and lkeys
+  EXPECT_EQ(IbCastDevs[0].mrCache.population, 0);
 }
 
 // A failed deregistration returns before freeing the handle and its arrays.
@@ -1367,7 +1356,18 @@ TEST_F(NetIbCastGinDataMicrotest, IPut_MoreChunksThanTheStackHolds_PostsThemFrom
                    IBV_SEND_SIGNALED);
 }
 
-TEST_F(NetIbCastGinDataMicrotest, IPutSignal_SizeZeroOrNoDestination_PostsOnlyTheSignal) {
+// AICOMRCCL-3096: a put needs both handles whatever its size.
+TEST_F(NetIbCastGinDataMicrotest, IPut_WithoutAHandle_IsRejectedBeforeAnyPost) {
+  void* request = nullptr;
+  EXPECT_EQ(IbCastRmaIbProxy.iput(proxyCtx_, 0, 0, &src_, 64, 0, nullptr, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iput(proxyCtx_, 0, 0, nullptr, 64, 0, &dst_, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iput(proxyCtx_, 0, 0, &src_, 0, 0, nullptr, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_TRUE(posted_.empty());
+  EXPECT_EQ(request, nullptr);
+  EXPECT_EQ(getRequest_.calls, 0);
+}
+
+TEST_F(NetIbCastGinDataMicrotest, IPutSignal_SizeZero_PostsOnlyTheSignal) {
   void* request = nullptr;
   ASSERT_EQ(IbCastRmaIbProxyIPutSignal(proxyCtx_, 0, 0, &src_, 0, 0, &dst_, 1, 0, &sig_, 5, NCCL_NET_SIGNAL_OP_INC, false,
                                        0, &request),
@@ -1377,17 +1377,18 @@ TEST_F(NetIbCastGinDataMicrotest, IPutSignal_SizeZeroOrNoDestination_PostsOnlyTh
   EXPECT_EQ(Posted(0).wr.atomic.compare_add, 1u);  // INC ignores the value
 }
 
-// With a size but no destination the PUT slot is left empty yet still posted, and the signal it
-// should have chained to is never sent. Pins AICOMRCCL-3096; a fix flips this pin.
-TEST_F(NetIbCastGinDataMicrotest, IPutSignal_KnownBug_DataWithoutADestinationPostsAnEmptyWrNotTheSignal) {
+// AICOMRCCL-3096: data without a source or destination handle fails before a request is taken or a WR is posted.
+TEST_F(NetIbCastGinDataMicrotest, IPutSignal_DataWithoutAHandle_IsRejectedBeforeAnyPost) {
   void* request = nullptr;
-  ASSERT_EQ(IbCastRmaIbProxyIPutSignal(proxyCtx_, 0, 0, &src_, 64, 0, nullptr, 1, 0, &sig_, 5, NCCL_NET_SIGNAL_OP_ADD,
+  EXPECT_EQ(IbCastRmaIbProxyIPutSignal(proxyCtx_, 0, 0, &src_, 64, 0, nullptr, 1, 0, &sig_, 5, NCCL_NET_SIGNAL_OP_ADD,
                                        false, 0, &request),
-            ncclSuccess);
-  ASSERT_EQ(posted_.size(), 1u);
-  EXPECT_EQ(Posted(0).num_sge, 0);
-  EXPECT_EQ(Posted(0).sg_list, nullptr);
-  EXPECT_NE(Posted(0).opcode, IBV_WR_ATOMIC_FETCH_AND_ADD);
+            ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxyIPutSignal(proxyCtx_, 0, 0, nullptr, 64, 0, &dst_, 1, 0, &sig_, 5, NCCL_NET_SIGNAL_OP_ADD,
+                                       false, 0, &request),
+            ncclInvalidArgument);
+  EXPECT_TRUE(posted_.empty());
+  EXPECT_EQ(request, nullptr);
+  EXPECT_EQ(getRequest_.calls, 0);
 }
 
 TEST_F(NetIbCastGinDataMicrotest, IPutSignal_UnsupportedOp_IsRejectedBeforeAnyPost) {
@@ -1631,6 +1632,31 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IPutSignal_WithData_ChainsAnUnsignaledWri
   EXPECT_EQ(be32toh(Posted(1).imm_data), IBCAST_GIN_IMM_DUMMY);
   EXPECT_EQ(staging_[0].op, IBCAST_GIN_OP_ATOMIC);
   EXPECT_EQ(staging_[0].addend, 5u);
+}
+
+// AICOMRCCL-3096: a put needs both handles whatever its size.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IPut_WithoutAHandle_IsRejectedBeforeAnyPost) {
+  void* request = nullptr;
+  EXPECT_EQ(IbCastRmaIbProxy.iput(proxyCtx_, 0, 0, &src_, 64, 0, nullptr, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iput(proxyCtx_, 0, 0, nullptr, 64, 0, &dst_, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iput(proxyCtx_, 0, 0, &src_, 0, 0, nullptr, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_TRUE(posted_.empty());
+  EXPECT_EQ(request, nullptr);
+  EXPECT_EQ(getRequest_.calls, 0);
+}
+
+// AICOMRCCL-3096: write-only mode must not deliver the signal of a put whose data has no handle.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IPutSignal_DataWithoutAHandle_IsRejectedBeforeAnyPost) {
+  void* request = nullptr;
+  EXPECT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, &src_, 64, 0, nullptr, 1, 8, &sig_, 5, NCCL_NET_SIGNAL_OP_ADD,
+                                         false, 0, &request),
+            ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, nullptr, 64, 0, &dst_, 1, 8, &sig_, 5, NCCL_NET_SIGNAL_OP_ADD,
+                                         false, 0, &request),
+            ncclInvalidArgument);
+  EXPECT_TRUE(posted_.empty());
+  EXPECT_EQ(request, nullptr);
+  EXPECT_EQ(getRequest_.calls, 0);
 }
 
 TEST_F(NetIbCastGinWriteOnlyMicrotest, IGet_PostsWriteWithImmNotRead) {
@@ -3025,8 +3051,7 @@ TEST_F(NetIbCastGinContextMicrotest, DestroyContext_WriteOnly_DeregistersEveryRe
 }
 
 // Setup fails part-way: every registration that did succeed is released, and the ones that did not are not.
-// The failed create also leaks a P2P barrier's buffer. Pins AICOMRCCL-3094; a fix flips this pin.
-TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_KnownBug_RegistrationFailsMidway_LeaksABarrierBuffer) {
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMidway_ReleasesWhatSucceeded) {
   params_.Set("RCCL_IB_WRITE_ONLY", 1);
   cComm_.allGather = HandleAllGather;
   cComm_.allToAll = FakeAllToAll;
@@ -3060,7 +3085,6 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_KnownBug_Registrati
     return v;
   };
   EXPECT_EQ(sorted(released), sorted(issued));
-  ReleaseKnownLeaks(1);  // the barrier's buffer
 }
 
 }  // namespace

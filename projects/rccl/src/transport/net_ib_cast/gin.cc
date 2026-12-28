@@ -231,9 +231,9 @@ ncclResult_t IbCastGinIbP2PBarrier(struct CastIbGinCollComm* cComm) {
   // TODO: move allocation to init or use zero-byte allgather
   int* dummy;
   NCCLCHECK(ncclIbMalloc((void**)&dummy, cComm->nranks * sizeof(int)));
-  NCCLCHECK(IbCastGinIbAllGather(cComm, dummy + cComm->rank, dummy, sizeof(int)));
+  ncclResult_t ret = IbCastGinIbAllGather(cComm, dummy + cComm->rank, dummy, sizeof(int));
   free(dummy);
-  return ncclSuccess;
+  return ret;
 }
 
 ncclResult_t IbCastGinIbConnect(void* ctx, void* handles[], int nranks, int rank, void* listenComm, void** collComm,
@@ -648,26 +648,36 @@ ncclResult_t IbCastRmaIbProxyDestroyContext(void* ginCtx) {
 ncclResult_t IbCastRmaIbProxyRegMrSymDmaBuf(void* collComm, void* data, size_t size, int type, uint64_t offset, int fd,
                                             uint64_t mr_flags, void** mhandle) {
   struct CastIbGinCollComm* cComm = (struct CastIbGinCollComm*)collComm;
+  ncclResult_t ret = ncclSuccess;
   struct IbCastRmaProxyMrHandle* ginMrHandle;
   NCCLCHECK(ncclCalloc(&ginMrHandle, 1));
 
-  NCCLCHECKNOWARN(IbCastRegMrDmaBufInternal(cComm->recvComm, data, size, type, offset, fd, mr_flags,
-                                            (void**)&ginMrHandle->mrHandle),
-                  NCCL_NET);
+  NCCLCHECKGOTONOWARN(IbCastRegMrDmaBufInternal(cComm->recvComm, data, size, type, offset, fd, mr_flags,
+                                                (void**)&ginMrHandle->mrHandle),
+                      ret, fail, NCCL_NET);
 
-  NCCLCHECK(ncclCalloc(&ginMrHandle->base_vas, cComm->nranks));
-  NCCLCHECK(ncclCalloc(&ginMrHandle->rkeys, cComm->nranks));
-  NCCLCHECK(ncclCalloc(&ginMrHandle->lkeys, cComm->nranks));
+  NCCLCHECKGOTO(ncclCalloc(&ginMrHandle->base_vas, cComm->nranks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&ginMrHandle->rkeys, cComm->nranks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&ginMrHandle->lkeys, cComm->nranks), ret, fail);
 
-  NCCLCHECK(cComm->allGather(cComm, &data, ginMrHandle->base_vas, sizeof(uintptr_t)));
-  NCCLCHECK(cComm->allGather(cComm, &ginMrHandle->mrHandle->mrs[0]->rkey, ginMrHandle->rkeys, sizeof(uint32_t)));
-  NCCLCHECK(cComm->allGather(cComm, &ginMrHandle->mrHandle->mrs[0]->lkey, ginMrHandle->lkeys, sizeof(uint32_t)));
+  NCCLCHECKGOTO(cComm->allGather(cComm, &data, ginMrHandle->base_vas, sizeof(uintptr_t)), ret, fail);
+  NCCLCHECKGOTO(cComm->allGather(cComm, &ginMrHandle->mrHandle->mrs[0]->rkey, ginMrHandle->rkeys, sizeof(uint32_t)),
+                ret, fail);
+  NCCLCHECKGOTO(cComm->allGather(cComm, &ginMrHandle->mrHandle->mrs[0]->lkey, ginMrHandle->lkeys, sizeof(uint32_t)),
+                ret, fail);
 
   ginMrHandle->type = type;
 
   *mhandle = ginMrHandle;
 
   return ncclSuccess;
+fail:
+  if (ginMrHandle->mrHandle) (void)netIbCast.deregMr(cComm->recvComm, ginMrHandle->mrHandle);
+  free(ginMrHandle->base_vas);
+  free(ginMrHandle->rkeys);
+  free(ginMrHandle->lkeys);
+  free(ginMrHandle);
+  return ret;
 }
 
 ncclResult_t IbCastRmaIbProxyRegMrSym(void* collComm, void* data, size_t size, int type, uint64_t mr_flags,
@@ -779,10 +789,21 @@ static void IbCastRmaInitRdmaWr(struct ibv_send_wr* wr, enum ibv_wr_opcode opcod
   wr->num_sge = 1;
 }
 
+// A window that is not registered with GIN has a NULL handle.
+static ncclResult_t IbCastRmaCheckPutHandles(void* srcMhandle, void* dstMhandle) {
+  if (srcMhandle == NULL || dstMhandle == NULL) {
+    WARN("NET/IB/GIN: put with data requires src/dst handles srcMhandle=%p dstMhandle=%p", srcMhandle, dstMhandle);
+    return ncclInvalidArgument;
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t IbCastRmaIbProxyIPut(void* ginCtx, int context, uint64_t srcOff, void* srcMhandle, size_t size,
                                   uint64_t dstOff, void* dstMhandle, uint32_t rank, uint32_t optFlags,
                                   void** request) {
   (void)optFlags;
+  NCCLCHECK(IbCastRmaCheckPutHandles(srcMhandle, dstMhandle));
+
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
 
   struct IbCastRmaProxyMrHandle* srcMrHandle = (struct IbCastRmaProxyMrHandle*)srcMhandle;
@@ -856,6 +877,8 @@ ncclResult_t IbCastRmaIbProxyIPutSignal(void* ginCtx, int context, uint64_t srcO
     WARN("IbCastRmaIbProxyIPutSignal: Unsupported signalOp %u", signalOp);
     return ncclInvalidArgument;
   }
+  // The signal tells the receiver that the data has arrived, so it must not be sent without the data.
+  if (size > 0) NCCLCHECK(IbCastRmaCheckPutHandles(srcMhandle, dstMhandle));
 
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
 
@@ -875,11 +898,11 @@ ncclResult_t IbCastRmaIbProxyIPutSignal(void* ginCtx, int context, uint64_t srcO
   struct ibv_sge signalSge;
   memset(&signalSge, 0, sizeof(signalSge));
 
-  // Size 0 posts only the signal. A size with no destination posts the empty wr[0] instead.
+  // Size 0 posts only the signal.
   void* srcPtr = NULL;
   void* dstPtr = NULL;
   uint32_t lkey = 0;
-  const bool postData = size > 0 && dstMrHandle;
+  const bool postData = size > 0;
   if (postData) {
     srcPtr = (void*)(srcMrHandle->base_vas[ginProxyCtx->rank] + srcOff);
     dstPtr = (void*)(dstMrHandle->base_vas[rank] + dstOff);
@@ -913,7 +936,7 @@ ncclResult_t IbCastRmaIbProxyIPutSignal(void* ginCtx, int context, uint64_t srcO
                                    0, &wr[1]));
   } else {
     struct ibv_send_wr* bad_wr;
-    NCCLCHECK(wrap_ibv_post_send(qp->qp, size > 0 ? &wr[0] : &wr[1], &bad_wr));
+    NCCLCHECK(wrap_ibv_post_send(qp->qp, &wr[1], &bad_wr));
   }
   IbCastAddEvent(req, qp->devIndex);
   *request = req;
@@ -1529,6 +1552,8 @@ ncclResult_t IbCastRmaIbProxyIPutWriteOnly(void* ginCtx, int context, uint64_t s
                                            uint64_t dstOff, void* dstMhandle, uint32_t rank, uint32_t optFlags,
                                            void** request) {
   (void)optFlags;
+  NCCLCHECK(IbCastRmaCheckPutHandles(srcMhandle, dstMhandle));
+
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
   struct IbCastRmaProxyMrHandle* srcMrHandle = (struct IbCastRmaProxyMrHandle*)srcMhandle;
   struct IbCastRmaProxyMrHandle* dstMrHandle = (struct IbCastRmaProxyMrHandle*)dstMhandle;
@@ -1559,6 +1584,8 @@ ncclResult_t IbCastRmaIbProxyIPutSignalWriteOnly(void* ginCtx, int context, uint
     WARN("IbCastRmaIbProxyIPutSignalWriteOnly: Unsupported signalOp %u", signalOp);
     return ncclInvalidArgument;
   }
+  // The signal tells the receiver that the data has arrived, so it must not be sent without the data.
+  if (size > 0) NCCLCHECK(IbCastRmaCheckPutHandles(srcMhandle, dstMhandle));
 
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
   struct IbCastRmaProxyMrHandle* srcMrHandle = (struct IbCastRmaProxyMrHandle*)srcMhandle;
@@ -1568,7 +1595,7 @@ ncclResult_t IbCastRmaIbProxyIPutSignalWriteOnly(void* ginCtx, int context, uint
 
   struct IbCastGinQueuedOp op = {};
   op.kind = IBCAST_GIN_QUEUED_PUT_SIGNAL;
-  op.postData = size > 0 && dstMrHandle;
+  op.postData = size > 0;
   if (op.postData) {
     op.srcAddr = srcMrHandle->base_vas[ginProxyCtx->rank] + srcOff;
     op.lkey = srcMrHandle->mrHandle->mrs[0]->lkey;
