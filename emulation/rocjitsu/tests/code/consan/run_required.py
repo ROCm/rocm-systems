@@ -280,7 +280,8 @@ def validate_selected(tests):
             'Required ConSan registrations missing:\n' + '\n'.join(sorted(missing))
         )
     for test in tests:
-        validate_workgroup_count(test)
+        if test['name'].startswith('ConSan'):
+            validate_workgroup_count(test)
 
 
 def validate_workgroup_count(test):
@@ -397,7 +398,11 @@ def validate_results(root):
     cases = root.findall('.//testcase')
     missing = required_names() - {case.attrib['name'] for case in cases}
     skipped = [
-        case.attrib['name'] for case in cases if case.find('skipped') is not None
+        case.attrib['name']
+        for case in cases
+        if case.attrib['name'].startswith('ConSan')
+        and not case.attrib['name'].startswith('ConSanPhysical')
+        and case.find('skipped') is not None
     ]
     if missing or skipped:
         raise ValueError(
@@ -410,6 +415,13 @@ def main():
     parser.add_argument('--build', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--include', default='^ConSan', help='CTest include regex')
+    parser.add_argument('--exclude', help='CTest exclude regex')
+    parser.add_argument(
+        '--include-physical',
+        action='store_true',
+        help='Retain the physical GPU tests, which can skip when no GPU is available',
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     registrations = subprocess.run(
@@ -431,12 +443,14 @@ def main():
         'ctest',
         '--test-dir',
         str(args.build),
-        '-R',
-        '^ConSan',
-        '-LE',
-        'physical-gpu',
         '--no-tests=error',
     ]
+    if not args.include_physical:
+        selection.extend(('-LE', 'physical-gpu'))
+    if args.include:
+        selection.extend(('-R', args.include))
+    if args.exclude:
+        selection.extend(('-E', args.exclude))
     listed = subprocess.run(
         [*selection, '--show-only=json-v1'], capture_output=True, text=True, check=True
     )

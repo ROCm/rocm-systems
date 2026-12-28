@@ -389,6 +389,9 @@ class RequiredCoverage(unittest.TestCase):
             validate_results(root)
         for name in required_names():
             ET.SubElement(root, 'testcase', name=name)
+        for name in ('OtherSuite.Optional', next(iter(physical_names()))):
+            case = ET.SubElement(root, 'testcase', name=name)
+            ET.SubElement(case, 'skipped')
         validate_results(root)
         ET.SubElement(root[0], 'skipped')
         with self.assertRaises(ValueError):
