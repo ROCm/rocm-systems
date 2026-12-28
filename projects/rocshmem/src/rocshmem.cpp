@@ -935,6 +935,8 @@ __host__ int rocshmem_team_split_2d(rocshmem_team_t parent_team, int xrange,
 
     if (ret) {
       LOG_ERROR("Unable to make xteam %d out of %d", i + 1, num_xteams);
+      rocshmem_team_destroy(*xaxis_team);
+      *xaxis_team = ROCSHMEM_TEAM_INVALID;
       return ROCSHMEM_ERROR;
     }
 
@@ -957,6 +959,10 @@ __host__ int rocshmem_team_split_2d(rocshmem_team_t parent_team, int xrange,
 
     if (ret) {
       LOG_ERROR("Unable to make yteam %d out of %d", i + 1, num_yteams);
+      rocshmem_team_destroy(*yaxis_team);
+      *yaxis_team = ROCSHMEM_TEAM_INVALID;
+      rocshmem_team_destroy(*xaxis_team);
+      *xaxis_team = ROCSHMEM_TEAM_INVALID;
       return ROCSHMEM_ERROR;
     }
 
