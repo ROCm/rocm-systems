@@ -90,3 +90,29 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_WithPendingWork) {
 }
 #endif
 }  // namespace hipStreamDestroyTests
+
+#if HT_AMD
+/**
+ * Test Description
+ * ------------------------
+ *    - ROCM-37092: destroying a capturing stream from another thread does not break the capturing thread.
+ */
+HIP_TEST_CASE(Unit_hipStreamDestroy_CapturingStreamFromOtherThread) {
+  hipStream_t capturing, other;
+  HIP_CHECK(hipStreamCreate(&capturing));
+  HIP_CHECK(hipStreamCreate(&other));
+  HIP_CHECK(hipStreamBeginCapture(capturing, hipStreamCaptureModeThreadLocal));
+
+  hipError_t destroyed = hipErrorUnknown;
+  std::thread destroyer([&] { destroyed = hipStreamDestroy(capturing); });
+  destroyer.join();
+  REQUIRE(destroyed == hipSuccess);
+
+  void* memory = nullptr;
+  HIP_CHECK(hipMalloc(&memory, 256));
+  HIP_CHECK(hipStreamQuery(other));
+  HIP_CHECK(hipStreamSynchronize(other));
+  HIP_CHECK(hipFree(memory));
+  HIP_CHECK(hipStreamDestroy(other));
+}
+#endif
