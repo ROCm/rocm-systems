@@ -210,6 +210,14 @@ relative_scalar_selector(rocjitsu::IsaFamily arch, uint32_t selector, uint32_t m
          ev == static_cast<int>(kFlatScratchBaseSelectorFirst);
 }
 
+/// Either CDNA5 FLAT_SCRATCH_BASE selector supplies the full value to a 64-bit source.
+[[nodiscard]] inline constexpr bool is_cdna5_flat_scratch_base_selector(rocjitsu::IsaFamily arch,
+                                                                        int selector) {
+  return arch == rocjitsu::IsaFamily::Cdna5 &&
+         (selector == static_cast<int>(kFlatScratchBaseSelectorFirst) ||
+          selector == static_cast<int>(kFlatScratchBaseSelectorLast));
+}
+
 } // namespace rocjitsu::amdgpu
 
 #endif // ROCJITSU_ISA_AMDGPU_SHARED_SCALAR_OPERAND_SELECTORS_H_

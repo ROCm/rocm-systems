@@ -2364,7 +2364,8 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           auto *observer = f.attach_memory_observation_plugin();
           auto *cu = f.cu();
           constexpr uint64_t shared = 0x0001'0000'0000'0000ULL;
-          constexpr uint64_t private_base = 0x0002'0000'0000'0000ULL;
+          const uint64_t private_base =
+              arch == "cdna5" ? amdgpu::kCdna5PrivateApertureBase : 0x0002'0000'0000'0000ULL;
           constexpr uint64_t global = 0x400000;
           constexpr uint64_t scratch = 0x800000;
           cu->set_apertures(shared, shared + 0xFFFF, private_base, private_base + 0xFFFF);
@@ -2377,10 +2378,10 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           for (uint32_t lane = 0; lane < 2; ++lane) {
             const bool private_lane =
                 space == Space::Scratch || (space == Space::GlobalAndScratch && lane == 1);
-            const uint64_t private_address = arch == "cdna5"
-                                                 ? (scratch + (uint64_t{lane} << 52) + 0x20) |
-                                                       amdgpu::encoded_lane_private_tag(*wf)
-                                                 : private_base + 0x20;
+            const uint64_t private_address =
+                arch == "cdna5"
+                    ? amdgpu::flat_scratch_base_operand(*wf) + (uint64_t{lane} << 52) + 0x20
+                    : private_base + 0x20;
             const uint64_t address = space == Space::Lds ? shared + lane * 4
                                      : private_lane      ? private_address
                                                          : global + lane * 4;

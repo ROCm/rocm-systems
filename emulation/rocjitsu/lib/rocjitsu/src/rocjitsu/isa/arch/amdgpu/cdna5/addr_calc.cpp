@@ -155,48 +155,30 @@ void flat_global_calculate_addresses(const Inst &inst, amdgpu::Wavefront &wf,
                                           vaddr_region.lanes(1).value(), exec, wf.wf_size(), bias,
                                           d.per_lane_addr.data());
   }
-  // GLOBAL never decodes the private encoding; only debug builds check that.
-#ifdef NDEBUG
+  // Only FLAT can address globally shared scratch.
   if (!decode_flat_private) {
     return;
   }
-#endif
-  const uint32_t wf_size = wf.wf_size();
-  if (!wf.scratch_lane_size()) {
+  const uint64_t private_tag = wf.private_aperture_base() & amdgpu::kCdna5PrivateTagMask;
+  if (!private_tag) {
     return;
   }
-  // The private encoding carries the private aperture in ADDR[63:58] and a
-  // lane number below it. With the lane cleared, only addresses in the 4 GiB
-  // above the tagged scratch base can be private, so only those lanes need
-  // the exact translation.
-  const uint64_t lane_bits = uint64_t{wf_size - 1} << (wf_size == 64 ? 51 : 52);
-  const uint64_t private_lanes = amdgpu::addr_calc::lanes_in_window(
-      wf.cu().host_cpu_flags(), d.per_lane_addr.data(), exec, wf_size, ~lane_bits,
-      (wf.scratch_base() | amdgpu::encoded_lane_private_tag(wf)) & ~lane_bits);
-  if (!decode_flat_private) {
-#ifndef NDEBUG
-    for (uint64_t lanes = private_lanes; lanes; lanes &= lanes - 1) {
-      const uint32_t lane = std::countr_zero(lanes);
-      assert(!amdgpu::translate_flat_address(wf, d.per_lane_addr[lane], lane,
-                                             amdgpu::FlatPrivateLayout::EncodedLane)
-                  .private_address &&
-             "gfx1250 global memory address must not use flat private scratch encoding");
-    }
-#endif
+  // Mask off the backing and lane fields so the vector filter matches any wave's scratch.
+  const uint64_t private_lanes =
+      amdgpu::addr_calc::lanes_in_window(wf.cu().host_cpu_flags(), d.per_lane_addr.data(), exec,
+                                         wf.wf_size(), amdgpu::kCdna5PrivateSpaceMask, private_tag);
+  if (!private_lanes) {
     return;
   }
   for (uint64_t lanes = private_lanes; lanes; lanes &= lanes - 1) {
     const uint32_t lane = std::countr_zero(lanes);
-    const auto translated = amdgpu::translate_flat_address(wf, d.per_lane_addr[lane], lane,
-                                                           amdgpu::FlatPrivateLayout::EncodedLane);
-    if (translated.private_address) {
-      d.per_lane_addr[lane] = translated.value;
-      d.scratch_swizzle = true;
-      d.requires_scratch_backing = true;
-      d.scratch_addr_stride = wf_size * sizeof(uint32_t);
-      d.scratch_lane_mask |= uint64_t{1} << lane;
-    }
+    d.per_lane_addr[lane] = amdgpu::decode_cdna5_private_address(d.per_lane_addr[lane]);
   }
+  d.scratch_swizzle = true;
+  d.requires_scratch_backing = true;
+  d.scratch_backing_from_pointer = true;
+  d.scratch_addr_stride = 32 * sizeof(uint32_t);
+  d.scratch_lane_mask = private_lanes;
 }
 
 } // namespace

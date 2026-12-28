@@ -7120,6 +7120,8 @@ int SimulatedKfd::get_process_apertures_ioctl(void *arg) {
 }
 
 kfd_process_device_apertures SimulatedKfd::gpu_apertures(uint32_t ordinal) const {
+  const bool cdna5 =
+      ordinal < gpus_.size() && gpus_[ordinal].soc->arch() == rocjitsu::IsaFamily::Cdna5;
   // GFX10 SH_MEM_BASES represents each aperture by its high 16-bit tag.
   const bool gfx10 =
       ordinal < gpus_.size() && (gpus_[ordinal].soc->arch() == rocjitsu::IsaFamily::Rdna1 ||
@@ -7130,8 +7132,8 @@ kfd_process_device_apertures SimulatedKfd::gpu_apertures(uint32_t ordinal) const
   return {
       .lds_base = lds_base,
       .lds_limit = lds_base + 0xFFFFFFFFULL,
-      .scratch_base = scratch_base,
-      .scratch_limit = scratch_base + 0xFFFFFFFFULL,
+      .scratch_base = cdna5 ? amdgpu::kCdna5PrivateApertureBase : scratch_base,
+      .scratch_limit = cdna5 ? amdgpu::kCdna5PrivateApertureLimit : scratch_base + 0xFFFFFFFFULL,
       // rocjitsu maps GPU VAs directly to host pointers, so the aperture must
       // cover the host addresses accepted by the runtime.
       .gpuvm_base = 0x10000ULL,

@@ -1521,7 +1521,7 @@ void KfdIoctlTest::check_rejected_memory_violation(bool private_atomic) {
     const auto base = wave->vgpr_alloc().base;
     // Lane 1's private memory: the lane number starts at bit 52.
     const uint64_t private_address =
-        (uint64_t{1} << 52) | scratch | rocjitsu::amdgpu::encoded_lane_private_tag(*wave);
+        rocjitsu::amdgpu::flat_scratch_base_operand(*wave) + (uint64_t{1} << 52);
     cu->write_vgpr(base + 2, 0, static_cast<uint32_t>(private_address));
     cu->write_vgpr(base + 3, 0, static_cast<uint32_t>(private_address >> 32));
     cu->step();

@@ -7003,7 +7003,7 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
       64, cdna5::OperandType::OPR_SRC,
       static_cast<int>(cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO));
   const uint64_t flat_scratch = amdgpu::RegisterAccess(*wf).read_scalar64(flat_scratch_base);
-  ASSERT_EQ(flat_scratch, kPrivateBase | kScratchBase);
+  ASSERT_EQ(flat_scratch, 0x1000'1000'0000'0000ULL);
 
   // Compiled code forms a private pointer from FLAT_SCRATCH_BASE, the lane
   // number at bit 52 and the lane's private byte offset.
@@ -7036,6 +7036,14 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
   EXPECT_TRUE(d.requires_scratch_backing);
   EXPECT_EQ(d.scratch_lane_mask, 0x7u);
   EXPECT_EQ(d.scratch_addr_stride, 32u * sizeof(uint32_t));
+
+  // Guest SH_MEM_BASES can disable the private aperture.
+  wf->set_apertures(0, 0, 0, 0, /*override_launch=*/true);
+  EXPECT_EQ(amdgpu::RegisterAccess(*wf).read_scalar64(flat_scratch_base), kScratchBase >> 5);
+  amdgpu::VectorMemState disabled(amdgpu::GLOBAL_MEM);
+  cdna5::flat_calculate_addresses(inst, *wf, disabled);
+  EXPECT_EQ(disabled.per_lane_addr[0], flat_scratch + private_offsets[0] + inst.ioffset);
+  EXPECT_EQ(disabled.scratch_lane_mask, 0u);
 }
 
 // The compiler guards a flat atomic on a generic pointer with
@@ -7045,8 +7053,7 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
 // FLAT_SCRATCH_BASE[63:58] must differ from every global pointer. A global
 // pointer just above the scratch base must also stay global for FLAT.
 TEST(Gfx1250AddrCalcTest, FlatScratchBaseSeparatesGlobalPointersFromPrivate) {
-  // An aperture without ADDR[63:58] bits, as the emulated KFD reports, and one with them.
-  for (uint64_t private_base : {0x0002'0000'0000'0000ULL, 0x1000'0000'0000'0000ULL}) {
+  for (uint64_t private_base : {0x1000'0000'0000'0000ULL, 0x2000'0000'0000'0000ULL}) {
     SCOPED_TRACE(testing::Message() << std::hex << "private_base=0x" << private_base);
     ScopedIsaExecutionBackend execution_backend_scope{&cdna5::execution_backend()};
     amdgpu::GpuMemory mem("gfx1250_flat_global_mem");
@@ -7073,6 +7080,7 @@ TEST(Gfx1250AddrCalcTest, FlatScratchBaseSeparatesGlobalPointersFromPrivate) {
         static_cast<int>(cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_HI));
     const uint32_t base_hi = amdgpu::RegisterAccess(*wf).read_scalar(flat_scratch_base_hi);
     constexpr uint64_t kGlobal = kScratchBase + 0x1000'0000ULL;
+    EXPECT_EQ(base_hi & 0xfc00'0000u, static_cast<uint32_t>(private_base >> 32));
     EXPECT_GT(base_hi ^ static_cast<uint32_t>(kGlobal >> 32), 0x3ff'ffffU);
 
     uint32_t vbase = wf->vgpr_alloc().base;

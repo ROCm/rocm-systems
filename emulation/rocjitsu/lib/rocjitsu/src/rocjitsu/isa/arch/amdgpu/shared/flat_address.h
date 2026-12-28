@@ -6,6 +6,8 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
+#include <cstdint>
+
 /// \NPI Qualify workgroup addressing and bounds when adding an ISA.
 namespace rocjitsu::amdgpu {
 
@@ -37,19 +39,35 @@ constexpr uint64_t scratch_lane_address(uint64_t base, uint64_t offset, unsigned
   return base + (offset / 4) * wave_size * 4 + uint64_t{lane} * 4 + offset % 4;
 }
 
-/// ADDR[63:58], which selects the private aperture of a gfx1250 flat address.
-inline constexpr unsigned kEncodedLanePrivateTagShift = 58;
-inline constexpr uint64_t kEncodedLanePrivateTagMask = ~uint64_t{0} << kEncodedLanePrivateTagShift;
+inline constexpr uint64_t kCdna5PrivateTagMask = ~uint64_t{0} << 58;
+inline constexpr uint64_t kCdna5PrivateWave64Bit = uint64_t{1} << 57;
+inline constexpr uint64_t kCdna5PrivateSpaceMask = kCdna5PrivateTagMask | kCdna5PrivateWave64Bit;
 
-/// @brief The ADDR[63:58] bits that mark a gfx1250 flat address as private.
-/// @details gfx1250 classifies a flat address as private when its top six bits
-/// equal SH_MEM_BASES.PRIVATE_BASE[63:58], and FLAT_SCRATCH_BASE carries the
-/// same bits so that compiled code can make that test on a generic pointer. A
-/// private aperture without such bits would make every global pointer look
-/// private, so use the lowest nonzero value in that case.
-inline uint64_t encoded_lane_private_tag(const Wavefront &wf) {
-  const uint64_t tag = wf.private_aperture_base() & kEncodedLanePrivateTagMask;
-  return tag != 0 ? tag : uint64_t{1} << kEncodedLanePrivateTagShift;
+/// @brief Encode SRC_FLAT_SCRATCH_BASE as specified in CDNA5 ISA §6.10.
+/// @details The backing address is in bits 56:7 (wave32) or 56:8 (wave64).
+/// Shaders add the lane number and the lane's private byte offset to this base.
+inline constexpr uint64_t
+encode_cdna5_flat_scratch_base(uint64_t private_base, uint64_t scratch_base, unsigned wave_size) {
+  const unsigned shift = wave_size == 64 ? 8 : 7;
+  const uint64_t scratch_field = (scratch_base & (kCdna5PrivateWave64Bit - 1)) >> shift;
+  return (private_base & kCdna5PrivateTagMask) | (wave_size == 64 ? kCdna5PrivateWave64Bit : 0) |
+         (scratch_field << 2);
+}
+
+/// @brief Read the architected FLAT_SCRATCH_BASE operand for this wave.
+inline uint64_t flat_scratch_base_operand(const Wavefront &wf) {
+  return wf.cu().arch() == rocjitsu::IsaFamily::Cdna5
+             ? encode_cdna5_flat_scratch_base(wf.private_aperture_base(), wf.scratch_base(),
+                                              wf.wf_size())
+             : wf.scratch_base();
+}
+
+/// @brief Recover the wave32 backing VA specified by CDNA5 ISA §10.2.
+/// @details The pointer names the backing and lane: {addr[51:2], addr[56:52], addr[1:0]}.
+inline constexpr uint64_t decode_cdna5_private_address(uint64_t pointer) {
+  const uint64_t lane = (pointer >> 52) & 31;
+  const uint64_t dwords = (pointer >> 2) & ((uint64_t{1} << 50) - 1);
+  return (dwords << 7) | (lane << 2) | (pointer & 3);
 }
 
 struct FlatAddress {
@@ -76,25 +94,16 @@ inline FlatAddress translate_flat_address(const Wavefront &wf, uint64_t address,
   if (layout == FlatPrivateLayout::None) {
     return {address + segment_offset};
   }
-  uint64_t offset;
   if (layout == FlatPrivateLayout::EncodedLane) {
-    if (!wf.scratch_lane_size()) {
-      return {address + segment_offset};
+    const uint64_t pointer = address + segment_offset;
+    const uint64_t tag = wf.private_aperture_base() & kCdna5PrivateTagMask;
+    if (tag && (pointer & kCdna5PrivateSpaceMask) == tag) {
+      return {decode_cdna5_private_address(pointer), true, true};
     }
-    if ((address & kEncodedLanePrivateTagMask) != encoded_lane_private_tag(wf)) {
-      return {address + segment_offset};
-    }
-    const uint64_t untagged = address & ~kEncodedLanePrivateTagMask;
-    const unsigned shift = wf.wf_size() == 64 ? 51 : 52;
-    const uint64_t mask = uint64_t{wf.wf_size() - 1} << shift;
-    const uint64_t base = wf.scratch_base() & ~mask;
-    const uint64_t without_lane = untagged & ~mask;
-    if (without_lane < base || without_lane - base > UINT32_MAX) {
-      return {address + segment_offset};
-    }
-    offset = without_lane - base;
-    lane = (untagged & mask) >> shift;
-  } else if (wf.flat_pointer32()) {
+    return {pointer};
+  }
+  uint64_t offset;
+  if (wf.flat_pointer32()) {
     const uint64_t base = wf.private_aperture_base();
     if (!base || address < base || address > wf.private_aperture_limit()) {
       return {address + segment_offset};

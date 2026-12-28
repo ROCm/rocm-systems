@@ -77,6 +77,11 @@ struct ShaderApertures {
   uint64_t private_limit = 0;
 };
 
+/// GC 12.1 private aperture programmed by amdgpu KFD.
+inline constexpr uint64_t kCdna5PrivateApertureBase = uint64_t{1} << 60;
+inline constexpr uint64_t kCdna5PrivateApertureLimit =
+    kCdna5PrivateApertureBase + (uint64_t{1} << 57) - 1;
+
 /// @brief Reporting policy for pending memory-result register accesses.
 enum class MemoryWaitDiagnostics { Off, Warn };
 

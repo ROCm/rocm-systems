@@ -16258,7 +16258,7 @@ TEST(BinaryTranslatorE2E, Gfx1250DestinationStagingExecutesInMatchingNonzeroBank
     offset += static_cast<size_t>(inst->size()) / sizeof(uint32_t);
   }
 
-  const uint64_t flat_scratch_base = kScratchBase | rocjitsu::amdgpu::encoded_lane_private_tag(*wf);
+  const uint64_t flat_scratch_base = rocjitsu::amdgpu::flat_scratch_base_operand(*wf);
   EXPECT_EQ(cu->read_vgpr(vb + 256, 0), static_cast<uint32_t>(flat_scratch_base));
   EXPECT_EQ(cu->read_vgpr(vb + 257, 0), static_cast<uint32_t>(flat_scratch_base >> 32));
   EXPECT_EQ(wf->vgpr_msb_mode(), kMatchingBankOneMode);

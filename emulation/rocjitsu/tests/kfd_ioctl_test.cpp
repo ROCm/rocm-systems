@@ -5155,6 +5155,26 @@ TEST(Gfx10KfdTest, AllDeviceOrdinalsUseTheHardwareApertureTags) {
   }
 }
 
+TEST(Gfx1250KfdTest, AllDeviceOrdinalsReportTheGc121PrivateAperture) {
+  rocjitsu::amdgpu::GpuMemory first_memory("aperture_mem0"), second_memory("aperture_mem1");
+  rocjitsu::SoC first("aperture_soc0", &first_memory, rocjitsu::IsaFamily::Cdna5);
+  rocjitsu::SoC second("aperture_soc1", &second_memory, rocjitsu::IsaFamily::Cdna5);
+  rocjitsu::SimulatedKfd driver({&first, &second}, {kGpuId, kGpuId + 1});
+  ASSERT_GE(driver.open(), 0);
+  std::array<kfd_process_device_apertures, 2> apertures{};
+  kfd_ioctl_get_process_apertures_new_args args{};
+  args.kfd_process_device_apertures_ptr = reinterpret_cast<uint64_t>(apertures.data());
+  args.num_of_nodes = apertures.size();
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_GET_PROCESS_APERTURES_NEW, &args), 0);
+  ASSERT_EQ(args.num_of_nodes, apertures.size());
+  for (size_t i = 0; i < apertures.size(); ++i) {
+    EXPECT_EQ(apertures[i].gpu_id, kGpuId + i);
+    EXPECT_EQ(apertures[i].scratch_base, 0x1000'0000'0000'0000ULL);
+    EXPECT_EQ(apertures[i].scratch_limit, 0x11ff'ffff'ffff'ffffULL);
+  }
+  driver.close();
+}
+
 TEST_F(KfdIoctlTest, QueueDeletionReportsOnlyTheOwningDeviceToTheDebugger) {
   constexpr uint32_t kSecondGpuId = kGpuId + 1;
   auto first_soc = load_standalone_soc(CONFIG_PATH);

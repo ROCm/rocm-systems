@@ -1586,6 +1586,8 @@ TEST(WaveDebugTest, FlatB64AtomicPreservesPrivateDwordsAndNeighboringLane) {
         arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
         arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
     const bool encoded_scratch = arch == rocjitsu::IsaFamily::Cdna5;
+    const uint64_t scratch_aperture =
+        encoded_scratch ? amdgpu::kCdna5PrivateApertureBase : private_base;
     const uint64_t global = encoded_scratch ? 0x200050000ull : 0x50000;
     for (bool private_lane : {false, true}) {
       for (const auto &[global_mapped, shader] : {std::pair{false, false}, std::pair{true, false},
@@ -1599,7 +1601,7 @@ TEST(WaveDebugTest, FlatB64AtomicPreservesPrivateDwordsAndNeighboringLane) {
         WaveDebugFixture fx(arch);
         ASSERT_NE(fx.cu, nullptr);
         fx.l2.set_backing_memory(&fx.gpu_mem);
-        fx.cu->set_apertures(0, 0, private_base, private_base + UINT32_MAX);
+        fx.cu->set_apertures(0, 0, scratch_aperture, scratch_aperture + UINT32_MAX);
         KfdProcess::PageTable pages;
         util::DistributedSharedMutex mutex;
         std::vector<uint8_t> code(size), scratch_page(size), global_page(size);
@@ -1622,14 +1624,14 @@ TEST(WaveDebugTest, FlatB64AtomicPreservesPrivateDwordsAndNeighboringLane) {
         fx.gpu_mem.write32(second_dword, 73, pid);
         fx.gpu_mem.write32(scratch + 4, 53, pid);
         wf->set_process_id(pid);
-        wf->set_apertures(0, 0, private_base, private_base + UINT32_MAX,
+        wf->set_apertures(0, 0, scratch_aperture, scratch_aperture + UINT32_MAX,
                           /*override_launch=*/true);
         wf->set_scratch_base(scratch);
         wf->set_scratch_lane_size(256);
         wf->set_exec(private_lane ? 3 : 2);
         for (unsigned lane = 0; lane < 2; ++lane) {
           const uint64_t private_address =
-              encoded_scratch ? scratch | amdgpu::encoded_lane_private_tag(*wf) : private_base;
+              encoded_scratch ? amdgpu::flat_scratch_base_operand(*wf) : private_base;
           const uint64_t address = lane ? global : private_address;
           const auto base = wf->vgpr_alloc().base;
           fx.cu->write_vgpr(base + 2, lane, uint32_t(address));

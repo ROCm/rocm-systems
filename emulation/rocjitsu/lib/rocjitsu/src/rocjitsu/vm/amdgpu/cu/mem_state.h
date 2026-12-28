@@ -400,10 +400,11 @@ struct VectorMemoryFields {
   // For dedicated SCRATCH ops every active lane is private and this equals
   // lane_mask.
   bool scratch_swizzle = false;
-  // True only when the swizzled addresses were derived from the wave's private
-  // scratch backing. Layout alone does not imply scratch address-space
-  // provenance: buffer SRD swizzling still addresses the SRD's global base.
+  // True for private scratch accesses. Buffer SRD swizzling still addresses
+  // the SRD's global base.
   bool requires_scratch_backing = false;
+  // CDNA5 FLAT pointers already name the backing and can reach another wave's scratch.
+  bool scratch_backing_from_pointer = false;
   uint64_t scratch_lane_mask = 0;
   uint32_t scratch_addr_stride = 0;
   uint32_t scratch_swizzle_unit = 4; ///< Bytes per swizzle unit; RDNA buffers can use 16.

@@ -34,14 +34,6 @@ inline bool scalar_pair_crosses_register_region(const Wavefront &wf, int ev) {
                 : ev == static_cast<int>(kFlatScratchBaseSelectorLast);
 }
 
-// SRC_FLAT_SCRATCH_BASE. On gfx1250 it carries the private aperture's ADDR[63:58].
-inline uint64_t flat_scratch_base_operand(const Wavefront &wf) {
-  if (flat_private_layout(wf.cu().arch()) == FlatPrivateLayout::EncodedLane) {
-    return wf.scratch_base() | encoded_lane_private_tag(wf);
-  }
-  return wf.scratch_base();
-}
-
 // resolve_src_scalar_statically() (the wavefront-free inline-constant subset) is
 // defined in scalar_static_resolve.h, included above, so model-side code can use
 // it without depending on the vm/ simulator layer. Keep the encoding-value
@@ -234,6 +226,9 @@ inline uint64_t resolve_src_scalar64(const Wavefront &wf, int ev, int m0_ev) {
     return RegisterAccess(wf).read_sgpr64(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
   }
   observe_scalar_selector_alias(wf, ev, 2, false);
+  if (is_cdna5_flat_scratch_base_selector(wf.cu().arch(), ev)) {
+    return flat_scratch_base_operand(wf);
+  }
   if (scalar_pair_crosses_register_region(wf, ev)) {
     wf.report_undefined_behavior("64-bit scalar source crosses a register region");
     return 0u;
