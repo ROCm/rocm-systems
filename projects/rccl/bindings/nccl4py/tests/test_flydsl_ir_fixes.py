@@ -20,6 +20,7 @@ FlyDSL kernel against a stand-in ``ncclDevComm``, ported from ``A3``,
 from __future__ import annotations
 
 import ctypes
+import re
 
 import pytest
 
@@ -199,6 +200,29 @@ def test_gates_raise_on_an_unusable_explicit_bitcode(monkeypatch, tmp_path):
     assert not have_symbols(DEVCOMM_SYMS)
 
 
+def _nonscalar_shims(ir):
+    """The ``_P``/``_X`` defines in ``ir``, and those with a non-scalar parameter.
+
+    A by-value struct can print as a named struct, an array (``[2 x i32]``), a
+    literal struct, packed or not, or a ``byval`` pointer. ``_check_slim_ir``
+    looks for the first only.
+    """
+    shims = [d for d in _bitcode._DEFINE_RE.findall(ir) if re.search(r"@\w+_[PX]\(", d)]
+    scalar = re.compile(r"(i\d+|ptr|half|bfloat|float|double)\b(?!.*\bbyval\()")
+    return shims, [d for d in shims
+                   if not all(scalar.match(p) for p in _bitcode._params(d) if p)]
+
+
+@pytest.mark.parametrize("param,ok", [
+    ("i32 noundef %0", True), ("ptr noundef captures(none) %0", True),
+    ("%struct.ncclTeam %0", False), ("[2 x i32] %0", False), ("{ i32, i32 } %0", False),
+    ("<{ i32, i8 }> %0", False), ("ptr byval(%struct.ncclTeam) align 4 %0", False),
+])
+def test_nonscalar_shims_finds_every_by_value_form(param, ok):
+    shims, bad = _nonscalar_shims(f"define void @ncclFoo_P(ptr %s, {param}, i32 %1) #0 {{\n")
+    assert len(shims) == 1 and (not bad) == ok
+
+
 @needs_barrier_shim
 def test_no_shim_takes_a_struct_by_value():
     """The entire point of the [D] layer.
@@ -206,13 +230,9 @@ def test_no_shim_takes_a_struct_by_value():
     A single ``_P`` symbol with an aggregate parameter would reintroduce
     the codegen crash for every consumer that links it.
     """
-    import re
-
-    ir = _bitcode._disassemble(_bitcode.find_bitcode())
-    shims = [d for d in _bitcode._DEFINE_RE.findall(ir) if re.search(r"@\w+_[PX]\(", d)]
+    shims, bad = _nonscalar_shims(_bitcode._disassemble(_bitcode.find_bitcode()))
     assert shims, "no _P/_X shims found at all"
-    # The struct-by-value check slim_bitcode applies to the module it returns.
-    _bitcode._check_slim_ir("\n".join(f"define {d}" for d in shims), [])
+    assert not bad, f"{len(bad)} shim(s) take a non-scalar parameter; first: {bad[0][:140]}"
 
 
 @needs_barrier_shim
