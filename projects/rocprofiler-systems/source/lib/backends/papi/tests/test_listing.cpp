@@ -153,6 +153,20 @@ TEST(papi_backend, countable_events_leaves_out_events_that_do_not_add)
     EXPECT_TRUE(papi.state.event_sets.empty()) << "every test event set is released";
 }
 
+TEST(papi_backend, countable_keeps_only_events_that_add_in_the_given_order)
+{
+    const fake_papi papi;
+    papi.state.presets     = { event("PAPI_TOT_INS"), event("PAPI_TOT_CYC"),
+                               event("PAPI_FP_OPS") };
+    papi.state.uncountable = { "PAPI_FP_OPS" };
+
+    const auto names = papi.make_backend().countable(
+        { "PAPI_TOT_CYC", "PAPI_FP_OPS", "NOT_AN_EVENT", "PAPI_TOT_INS" });
+
+    EXPECT_EQ(names, (std::vector<std::string>{ "PAPI_TOT_CYC", "PAPI_TOT_INS" }));
+    EXPECT_TRUE(papi.state.event_sets.empty()) << "every test event set is released";
+}
+
 TEST(papi_backend, countable_events_without_enabled_perf_event_lists_presets_only)
 {
     const fake_papi papi;
