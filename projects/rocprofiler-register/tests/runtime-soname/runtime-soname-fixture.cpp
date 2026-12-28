@@ -29,18 +29,53 @@
 #include <cstdlib>
 #include <string_view>
 
-#if defined(ROCPROFILER_REGISTER_TEST_SDK_FIXTURE)
+#if defined(ROCPROFILER_REGISTER_TEST_INCOMPATIBLE_ATTACH_FIXTURE)
+
+extern "C" int
+rocprofiler_incompatible_attach_fixture() ROCPROFILER_REGISTER_TEST_PUBLIC_API;
+
+extern "C" int
+rocprofiler_incompatible_attach_fixture()
+{
+    return 0;
+}
+
+#elif defined(ROCPROFILER_REGISTER_TEST_SDK_FIXTURE)
+
+namespace
+{
+uint32_t set_api_table_calls = 0;
+}
 
 extern "C" {
 int
 rocprofiler_set_api_table(const char*, uint64_t, uint64_t, void**, uint64_t)
     ROCPROFILER_REGISTER_TEST_PUBLIC_API;
 
+uint32_t
+rocprofiler_test_set_api_table_calls() ROCPROFILER_REGISTER_TEST_PUBLIC_API;
+
 int
 rocprofiler_set_api_table(const char*, uint64_t, uint64_t, void**, uint64_t)
 {
+    ++set_api_table_calls;
     std::puts("runtime SONAME SDK fixture loaded");
     return 0;
+}
+
+int
+rocprofiler_internal_configure_attachment_tools_v1(const char*)
+    ROCPROFILER_REGISTER_TEST_PUBLIC_API;
+
+int
+rocprofiler_internal_configure_attachment_tools_v1(const char* tool_path)
+{
+    const auto* startup_tools = std::getenv("ROCP_TOOL_LIBRARIES");
+    return std::string_view{ tool_path } == "runtime-soname-unused-tool" &&
+                   startup_tools &&
+                   std::string_view{ startup_tools } == "runtime-soname-startup-tool"
+               ? 0
+               : 1;
 }
 
 int
@@ -55,6 +90,12 @@ rocprofiler_attach()
     if(filter && std::string_view{ filter } == "non-protocol-error")
         return ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH;
     return ROCP_ATTACH_RESULT_SUCCESS;
+}
+
+uint32_t
+rocprofiler_test_set_api_table_calls()
+{
+    return set_api_table_calls;
 }
 }
 

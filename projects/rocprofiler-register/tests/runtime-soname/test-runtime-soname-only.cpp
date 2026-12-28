@@ -108,6 +108,23 @@ verify_loaded_library(const char* symbol_name, const fs::path& expected_library)
     return true;
 }
 
+bool
+verify_sdk_received_api_table()
+{
+    // Resolving rocprofiler_set_api_table proves only that the SDK was loaded. The
+    // fixture counter proves rocprofiler-register continued far enough to propagate HSA
+    // after helper selection failed.
+    using get_call_count_t = uint32_t (*)();
+    auto* get_call_count   = reinterpret_cast<get_call_count_t>(
+        dlsym(RTLD_DEFAULT, "rocprofiler_test_set_api_table_calls"));
+    if(get_call_count == nullptr || get_call_count() == 0)
+    {
+        std::cerr << "Test FAILED: startup SDK did not receive the HSA API table\n";
+        return false;
+    }
+    return true;
+}
+
 int
 run_child(std::string_view mode,
           const fs::path&  register_library,
@@ -119,10 +136,11 @@ run_child(std::string_view mode,
 
     hsa_init();
 
-    if(mode == "sdk")
+    if(mode == "sdk" || mode == "sdk-attach-helper-missing")
     {
         if(!verify_loaded_library("rocprofiler_set_api_table", expected_library))
             return 1;
+        if(!verify_sdk_received_api_table()) return 1;
     }
     else if(mode == "attach" || mode == "attach-core")
     {
@@ -150,7 +168,8 @@ run_child(std::string_view mode,
         constexpr auto* tool   = "runtime-soname-unused-tool";
         constexpr auto* filter = "ROCPROF_KERNEL_FILTER_INCLUDE_REGEX";
         constexpr auto* extra  = "ROCPROF_TEST_REJECTED_ATTACH_ONLY";
-        if(setenv(filter, "original", 1) != 0 || unsetenv(extra) != 0 ||
+        if(setenv("ROCP_TOOL_LIBRARIES", "runtime-soname-startup-tool", 1) != 0 ||
+           setenv(filter, "original", 1) != 0 || unsetenv(extra) != 0 ||
            register_attach(nullptr, tool) != ROCP_REG_SUCCESS)
         {
             std::cerr << "Test FAILED: initial attachment was not accepted\n";
@@ -223,7 +242,17 @@ set_child_environment(const char*     mode,
 
     auto status = 0;
     if(std::string_view{ mode } == "sdk")
+    {
         status = setenv("ROCPROFILER_REGISTER_FORCE_LOAD", "1", 1);
+        if(status == 0) status = setenv("ROCP_TOOL_ATTACH", "0", 1);
+    }
+    else if(std::string_view{ mode } == "sdk-attach-helper-missing")
+    {
+        // Model a partial installation: attachment is requested, but startup SDK
+        // profiling must remain available when no compatible helper can be selected.
+        status = setenv("ROCPROFILER_REGISTER_FORCE_LOAD", "1", 1);
+        if(status == 0) status = setenv("ROCP_TOOL_ATTACH", "1", 1);
+    }
     else if(std::string_view{ mode } == "attach" ||
             std::string_view{ mode } == "attach-core")
         status = setenv("ROCP_TOOL_ATTACH", "1", 1);
@@ -324,13 +353,14 @@ main(int argc, char** argv)
     if(argc == 6 && std::string_view{ argv[1] } == "--child")
         return run_child(argv[2], argv[3], argv[4], argv[5]);
 
-    if(argc != 12)
+    if(argc != 14)
     {
         std::cerr << "Usage: " << argv[0]
                   << " <layout> <register-library> <register-soname> <sdk-v1-library> "
                      "<sdk-v1-soname> <sdk-unversioned> <sdk-v0-library> "
                      "<sdk-v0-soname> <attach-library> <attach-soname> "
-                     "<attach-unversioned>\n";
+                     "<attach-unversioned> <incompatible-attach-library> "
+                     "<incompatible-attach-soname>\n";
         return 1;
     }
 
@@ -367,6 +397,7 @@ main(int argc, char** argv)
     auto        additional_library_directory = fs::path{};
     auto        register_library_override    = fs::path{};
     auto        expect_sdk_success           = true;
+    const auto* sdk_mode                     = "sdk";
     const auto* attach_mode                  = "attach";
     auto        attach_sdk_expected          = fs::path{};
 
@@ -419,6 +450,19 @@ main(int argc, char** argv)
         run_sdk      = true;
         if(!copy_library(argv[9], runtime_directory / argv[6]) ||
            !copy_library(argv[4], sdk_expected))
+            return 1;
+    }
+    else if(layout == "sdk-attach-helper-missing")
+    {
+        sdk_expected = runtime_directory / argv[5];
+        sdk_mode     = "sdk-attach-helper-missing";
+        run_sdk      = true;
+        // Shadow both helper names with a DSO that lacks the required entry point. This
+        // prevents the test host's installed helper from satisfying the lookup and makes
+        // the partial installation deterministic.
+        if(!copy_library(argv[4], sdk_expected) ||
+           !copy_library(argv[12], runtime_directory / argv[13]) ||
+           !copy_library(argv[12], runtime_directory / argv[11]))
             return 1;
     }
     else if(layout == "sdk-colocated-precedence")
@@ -508,7 +552,7 @@ main(int argc, char** argv)
     }
 
     if(run_sdk && !execute_child(executable,
-                                 "sdk",
+                                 sdk_mode,
                                  runtime_directory,
                                  register_library,
                                  sdk_expected,

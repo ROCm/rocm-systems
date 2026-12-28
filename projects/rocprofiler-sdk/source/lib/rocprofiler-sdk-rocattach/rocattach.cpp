@@ -221,6 +221,13 @@ build_environment_buffer()
             // let rocprofiler-register resolve the SDK in the target environment.
             continue;
         }
+        constexpr auto startup_tools_env = "ROCP_TOOL_LIBRARIES=";
+        if(std::string_view{var}.find(startup_tools_env) == 0)
+        {
+            // The explicit attach tool path is passed separately and is authoritative.
+            // A host startup-tool list must not replace target-side startup state.
+            continue;
+        }
 
         var_count++;
         ROCP_TRACE << "[rocprofiler-sdk-rocattach] Adding to environment buffer: " << var;
@@ -420,6 +427,23 @@ setup(int pid)
         sessions->emplace(pid, target_tid);
         session = &(sessions->at(pid).session);
     }
+    auto setup_complete  = false;
+    auto target_rejected = false;
+    // This guard runs after remote buffers are freed. A rejected request never
+    // calls the target's tool detach because the SDK already rolled it back.
+    auto rollback_setup = common::scope_destructor{[&]() {
+        if(setup_complete) return;
+        if(auto detach_status = session->detach();
+           target_rejected && detach_status != ROCATTACH_STATUS_SUCCESS)
+        {
+            ROCP_ERROR
+                << "[rocprofiler-sdk-rocattach] Failed to release rejected attachment to pid "
+                << pid << ". status: " << detach_status;
+            return;
+        }
+        auto lg = get_sessions_lock_guard();
+        sessions->erase(pid);
+    }};
 
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attempting attachment to pid " << pid;
     status = session->attach();
@@ -430,22 +454,6 @@ setup(int pid)
         return status;
     }
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attachment success to pid " << pid;
-
-    // On a target-side rejection, release the ptrace session after the remote buffers are freed.
-    // Do not invoke the target's tool detach: it did not accept the attach.
-    auto rejected                 = false;
-    auto release_rejected_session = common::scope_destructor{[&]() {
-        if(!rejected) return;
-        if(auto detach_status = session->detach(); detach_status != ROCATTACH_STATUS_SUCCESS)
-        {
-            ROCP_ERROR
-                << "[rocprofiler-sdk-rocattach] Failed to release rejected attachment to pid "
-                << pid << ". status: " << detach_status;
-            return;
-        }
-        auto lg = get_sessions_lock_guard();
-        sessions->erase(pid);
-    }};
 
     // Buffers written to the target are unmapped on every return path, except after a failed call
     // into the target: its state is then unknown. rocprofiler_register_attach copies both strings,
@@ -511,7 +519,7 @@ setup(int pid)
     }
     else if(retval != 0)
     {
-        rejected              = true;
+        target_rejected       = true;
         auto rejection_status = translate_attach_rejection(retval);
         ROCP_ERROR
             << "[rocprofiler-sdk-rocattach] rocprofiler-register::rocprofiler_register_attach "
@@ -521,6 +529,7 @@ setup(int pid)
         return rejection_status;
     }
 
+    setup_complete = true;
     return ROCATTACH_STATUS_SUCCESS;
 }
 

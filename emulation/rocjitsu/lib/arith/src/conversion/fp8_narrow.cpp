@@ -65,14 +65,14 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, cons
            ((mode & RJ_INTERNAL_ARITH_ALU_ABS_A) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0) |
            ((mode & RJ_INTERNAL_ARITH_ALU_NEG_A) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0);
   }
-  // Only gfx1250 entries keep CLAMP, which selects E5M3 for FP8 and is ignored for BF8.
+  const bool rdna4 = policy == Fp8NarrowPolicy::Gfx12;
   const bool gfx1250 = policy == Fp8NarrowPolicy::Gfx1250 || policy == Fp8NarrowPolicy::E5M3;
   const uint32_t known = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
                          (Stochastic ? RJ_INTERNAL_ARITH_CVT_BYTE_3
                                      : RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B |
                                            RJ_INTERNAL_ARITH_ALU_HIGH_D) |
                          (Half ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0) |
-                         (gfx1250 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
+                         (gfx1250 || rdna4 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
   // FP16 sources reach E5M3 only through the gfx1250 FP8 CLAMP form.
   const bool gfx1250_half = Half && policy == Fp8NarrowPolicy::Gfx1250;
   const bool e5m3_half = Half && policy == Fp8NarrowPolicy::E5M3;
@@ -85,10 +85,13 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, cons
     return error;
   }
   // No MI455X capture sets CLAMP on FP8/BF8 narrowing; looser modes keep the inherited model.
-  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+  if (gfx1250 && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
       (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
+  // gfx1201 CLAMP leaves both formats' result bytes unchanged and suppresses
+  // INVALID and INPUT_DENORM, including when only the second packed source raises them.
+  const bool suppress_causes = rdna4 && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
   mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP);
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;
@@ -96,7 +99,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, cons
   const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags);
   uint32_t causes = 0;
   if constexpr (ReportStatus && !Half) {
-    if (report) {
+    if (report && !suppress_causes) {
       for (int lane = 0; lane < 32; ++lane) {
         if ((exec_mask >> lane) & 1) {
           causes |= fp8_narrow_causes_f32<Stochastic>(a[lane], b ? b[lane] : 0, flags);

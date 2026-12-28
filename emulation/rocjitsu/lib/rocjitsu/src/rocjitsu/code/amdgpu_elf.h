@@ -54,6 +54,7 @@ inline constexpr Elf_Half EM_X86_64 = 62;
 inline constexpr Elf_Half EM_AMDGPU = 224;
 
 inline constexpr Elf_Half ET_REL = 1;
+inline constexpr Elf_Half ET_EXEC = 2;
 inline constexpr Elf_Half ET_DYN = 3;
 
 inline constexpr Elf_Half SHN_UNDEF = 0;

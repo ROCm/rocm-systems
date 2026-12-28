@@ -4,7 +4,6 @@
 #pragma once
 
 #include "backends/posix/backend.hpp"
-#include "core/state.hpp"
 #include "logger/debug.hpp"
 #include "services/threads/thread_registry.hpp"
 #include "services/threads/types.hpp"
@@ -17,33 +16,29 @@ namespace rocprofsys::services::threads
  * A throwing add_thread leaves nothing registered; the destructor removes the thread on
  * every exit path of the scope.
  *
- * After the process is Finalized the scope does nothing: threads that start or exit after
- * Finalized are not registered or removed, because the state globals it uses are no
- * longer valid.
+ * Registers in every process state. The destructor does nothing on a thread other than
+ * the one that registered (forked child).
  */
 class scoped_thread_registration
 {
 public:
     scoped_thread_registration(thread_registry& registry, thread_kind kind)
-    : m_registry{ is_registry_usable() ? &registry : nullptr }
+    : m_registry{ registry }
     , m_tid{ backends::posix::backend::current_tid() }
     {
-        if(m_registry == nullptr)
-        {
-            return;
-        }
-        m_registry->add_thread(m_tid, kind);
+        m_registry.add_thread(m_tid, kind);
         LOG_DEBUG("Thread {} registered as {}", m_tid,
                   kind == thread_kind::application ? "application" : "internal");
     }
 
     ~scoped_thread_registration()
     {
-        if(m_registry == nullptr || !is_registry_usable())
+        // reset_after_fork keeps the child's tid; removing the parent's would throw here.
+        if(backends::posix::backend::current_tid() != m_tid)
         {
             return;
         }
-        m_registry->remove_thread(m_tid);
+        m_registry.remove_thread(m_tid);
         LOG_DEBUG("Thread {} unregistered", m_tid);
     }
 
@@ -53,14 +48,7 @@ public:
     scoped_thread_registration& operator=(scoped_thread_registration&&)      = delete;
 
 private:
-    // After finalization the statics behind state::thread::scoped and the logger are
-    // destroyed.
-    static bool is_registry_usable() noexcept
-    {
-        return state::process::get() < state::process::Finalized;
-    }
-
-    thread_registry* m_registry;
+    thread_registry& m_registry;
     pid_type         m_tid;
 };
 }  // namespace rocprofsys::services::threads

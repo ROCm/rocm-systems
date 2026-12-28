@@ -227,6 +227,10 @@ constexpr uint32_t gb_addr_config_for_gfx_target_version(uint32_t gfx_target_ver
   if (gfx_target_version == 100300) {
     return 0x444;
   }
+  // Radeon 8060S (PCI 1002:1586), eight pipes and eight packers.
+  if (gfx_target_version == 110501) {
+    return 0x343;
+  }
   auto ip = decode_gfx_target_version(gfx_target_version);
   if (ip.major == 12 && ip.minor == 0) {
     return gb_addr_config_for_arch(rocjitsu::IsaFamily::Rdna4);

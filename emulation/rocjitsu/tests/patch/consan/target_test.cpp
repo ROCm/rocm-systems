@@ -474,8 +474,9 @@ TEST(ConSanTerminalExit, ReplaysAdjacentDeallocationAndEndpgmAfterCallback) {
   const Section &text = *prepared.text_sections().front();
   const uint8_t *pair = original.data() + input.value().text_file_offset + terminal.deallocation;
   size_t copies = 0;
-  for (size_t offset = 0; offset + 8 <= text.size(); offset += 4)
+  for (size_t offset = 0; offset + 8 <= text.size(); offset += 4) {
     copies += std::memcmp(text.data() + offset, pair, 8) == 0;
+  }
   EXPECT_EQ(copies, 1u);
   const std::vector<uint8_t> invalid =
       test::read_fixture(test::target_fixture_path(mode, "native-48"));

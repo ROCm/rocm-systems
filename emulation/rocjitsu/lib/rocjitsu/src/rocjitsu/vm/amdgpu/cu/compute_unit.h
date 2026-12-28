@@ -651,8 +651,9 @@ public:
 
   /// @brief Select whether the CP continuation event owns functional execution.
   void set_pool_driven(bool value) {
-    if (!externally_driven())
+    if (!externally_driven()) {
       driver_ = value ? Driver::Pool : Driver::Local;
+    }
   }
   bool pool_driven() const { return driver_ != Driver::Local; }
   bool externally_driven() const { return driver_ == Driver::External; }
@@ -755,8 +756,9 @@ public:
 
   /// @brief Register the CP wakeup used when a pool-driven CU becomes runnable.
   void set_on_pool_ready(std::function<void()> cb) {
-    if (!externally_driven())
+    if (!externally_driven()) {
       on_pool_ready_ = std::move(cb);
+    }
   }
 
   /// Wake resident waves sleeping in the issuer's workgroup.
@@ -1458,6 +1460,13 @@ public:
     global_mem_pipeline_.set_l2(l2);
   }
 
+  uint64_t shared_aperture_base(const Wavefront &wf) const {
+    return wf.use_wave_apertures() ? wf.shared_aperture_base() : shared_aperture_base_;
+  }
+  uint64_t shared_aperture_limit(const Wavefront &wf) const {
+    return wf.use_wave_apertures() ? wf.shared_aperture_limit() : shared_aperture_limit_;
+  }
+
   /// @brief Set KFD-provided CU fallback apertures copied into new waves.
   /// @details Wavefront::set_process_id selects a guest VMID/PASID bank through
   /// resolve_shader_apertures when one is available for stock-driver dispatch.
@@ -2070,6 +2079,7 @@ public:
     assert(decoder != nullptr);
     assert(!has_active_wfs());
     decoded_inst_cache_.clear();
+    tensor_memory_storage_ = {};
     scalar_memory_storage_ = {};
     vector_memory_storage_ = {};
     direct_alu_hints_ = false;
@@ -2133,6 +2143,20 @@ private:
     check_static_isa_diagnostics(*inst, wf);
     if (wf.discards_valu_result(*inst)) {
       return util::Result::success();
+    }
+    if (inst->flags() & NONDETERMINISTIC_VALU_SOURCE) [[unlikely]] {
+      const auto op = inst->amdgpu_operation();
+      const bool reads = wf.exec() || op == Operation::V_WRITELANE_B32 ||
+                         op == Operation::V_READLANE_B32 || op == Operation::V_READFIRSTLANE_B32;
+      if (reads && config_.arithmetic.semantics >= ArithmeticSemantics::BitExactStrict) {
+        constexpr auto reason = "gfx1010 VALU NULL source has no repeatable value";
+        wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue,
+                                              reason);
+        if (failure_detail) {
+          *failure_detail = reason;
+        }
+        return util::Result::failure();
+      }
     }
     // A SALU instruction with a protected TTMP destination also preserves SCC.
     bool preserve_scc = false;
@@ -2256,8 +2280,9 @@ protected:
     }
     auto admission = std::make_unique<VgprAdmission>(capacity);
     admission->files.reserve(num_wf_slots());
-    for (uint32_t slot = 0; slot < num_wf_slots(); ++slot)
+    for (uint32_t slot = 0; slot < num_wf_slots(); ++slot) {
       admission->files.push_back(file_of_slot(slot));
+    }
     vgpr_admission_ = std::move(admission);
   }
 
@@ -2318,6 +2343,8 @@ protected:
     /// None was fetched and decoded, or VSKIP skipped it.
     NotIssued,
     Issued,
+    /// Normal synchronous retirement. The caller still owns the decoded instruction.
+    Retained,
   };
   struct InstructionVmSnapshot;
   static InstructionVmSnapshot *&instruction_snapshot_slot();
@@ -2340,14 +2367,23 @@ protected:
   template <bool EnableAsync>
   using MaybeAsyncWindowStorage =
       std::conditional_t<EnableAsync, AsyncInstructionWindowStorage *, NoAsyncWindow>;
+  inline bool ready_for_retained_issue(const Wavefront &wave) const;
   /// @brief Share ordinary instruction execution with the optional scoreboard adapter.
+  /// @param last_slot Advances to the last wave issued during a full retained step.
   /// @returns Whether an instruction issued, as for issue_instruction().
   /// @tparam RetainedSync The wave has a retained VM, no pending trap and no active debugger.
   template <bool EnableAsync, bool RetainedSync = false, bool Record = false>
   IssueOutcome issue_instruction_impl(Wavefront *wf, InstructionVmSnapshot *&snapshot_slot,
                                       MaybeAsyncWindow<EnableAsync> window = {},
                                       MaybeAsyncWindowStorage<EnableAsync> storage = {},
-                                      IssueRecord *record = nullptr);
+                                      IssueRecord *record = nullptr, uint32_t *last_slot = nullptr);
+  struct DecodedIssue;
+  enum class DecodedKind;
+  template <bool EnableAsync, DecodedKind Kind, bool Record>
+  IssueOutcome issue_decoded_instruction(Wavefront *wf, const DecodedIssue &issue,
+                                         MaybeAsyncWindow<EnableAsync> window,
+                                         MaybeAsyncWindowStorage<EnableAsync> storage,
+                                         IssueRecord *record);
   /// @brief Advance CU scheduling with compile-time selection of the issue adapter.
   /// @param selected_slots Slots whose running wave may issue; every slot by default.
   /// @param issued If set, receives the selected slots that issued an instruction.
@@ -2690,6 +2726,8 @@ protected:
   CuMemoryPipeline<GlobalMemPipeline> global_mem_pipeline_;
   CuMemoryPipeline<LocalMemPipeline> local_mem_pipeline_;
   TensorDmaPipeline tensor_dma_pipeline_;
+  /// One synchronous tensor payload shared across static decodes.
+  Instruction::RetiredStorage tensor_memory_storage_;
   std::function<void()> on_idle_;       ///< Callback invoked when CU becomes idle.
   std::function<void()> on_pool_ready_; ///< Callback that wakes the CP-owned pool driver.
   /// Callback told of the waves each barrier releases; see set_on_barrier_resolved().
@@ -2734,7 +2772,7 @@ protected:
   /// @details CU, VM and address-space identity prevent reuse across nested dispatches.
   struct InstructionVmSnapshot {
     ComputeUnitCore *compute_unit = nullptr;
-    WorkerDecodeCacheScope *worker_cache = nullptr;
+    WorkerDecodeCacheScope::Resident *worker_cache = nullptr;
     GpuVm *owner = nullptr;
     AddressSpaceHandle address_space{};
     uint32_t vmid = 0;
@@ -2941,6 +2979,11 @@ inline bool InstructionComputeUnitView::sram_ecc() const { return raw_cu().sram_
 inline bool InstructionComputeUnitView::setreg_vgpr_msb_fixup() const {
   return raw_cu().setreg_vgpr_msb_fixup();
 }
+inline std::pair<uint64_t, uint64_t> InstructionComputeUnitView::shared_aperture() const {
+  return {raw_cu().shared_aperture_base(raw_wavefront()),
+          raw_cu().shared_aperture_limit(raw_wavefront())};
+}
+
 inline rocjitsu::IsaFamily InstructionComputeUnitView::arch() const { return raw_cu().arch(); }
 inline uint64_t InstructionComputeUnitView::host_cpu_flags() const {
   return raw_cu().host_cpu_flags();

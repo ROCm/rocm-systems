@@ -6,8 +6,10 @@
 
 #pragma once
 
+#include "rocjitsu/kmd/linux/host_parking_lock.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
+#include "util/intrusive_shared_ptr.h"
 
 #include <array>
 #include <atomic>
@@ -134,9 +136,9 @@ public:
 
   private:
     friend class GpuAliasIngressGate;
-    class Owner;
-    // Shared with outstanding permits, including across a change of gate.
-    std::shared_ptr<Owner> owner_;
+    // Count outstanding permits locally, retaining one reference to the gate.
+    using Owner = util::IntrusiveSharedPtr<util::RefCounted<std::shared_ptr<GpuAliasIngressGate>>>;
+    Owner owner_;
   };
 
   // Common local requests register in one worker slot. A concurrent close
@@ -285,12 +287,17 @@ private:
   void finish_drain(Key alias) noexcept;
   void fail_batch(const std::shared_ptr<Batch> &batch) noexcept;
   void finish_batch(const std::shared_ptr<Batch> &batch) noexcept;
+  // Worker-private slots rarely contend. The releasing permit keeps the gate
+  // alive through unlock(), including the lock's final waiter check.
   struct alignas(64) LocalSlot {
-    mutable std::mutex mutex;
-    std::optional<Key> key;
-    // Retained by the permit until its release, including on another thread.
-    std::shared_ptr<GpuAliasIngressGate> owner;
+    mutable HostParkingLock mutex;
+    // Only an owned slot has an active key. The permit keeps this owner
+    // through release, including on another thread after the cache exits.
+    LocalCache::Owner owner;
+    Key key;
     bool transferred = false;
+
+    bool contains(const Key &alias) const { return owner && key == alias; }
   };
   // A close holds all slots plus the gate. Leave room for outer KFD locks in
   // the thread sanitizer's bounded lock-order graph.
@@ -306,7 +313,7 @@ private:
   mutable std::array<LocalSlot, kLocalSlots> local_slots_;
   std::atomic<size_t> quiescence_waiters_{0};
   std::atomic<bool> maintenance_active_{false};
-  using SlotLocks = std::array<std::unique_lock<std::mutex>, kLocalSlots>;
+  using SlotLocks = std::array<std::unique_lock<HostParkingLock>, kLocalSlots>;
   SlotLocks lock_local_slots() const;
   void transfer_local_key(const Key &key, Entry &entry);
   static void release_local(LocalSlot &slot) noexcept;

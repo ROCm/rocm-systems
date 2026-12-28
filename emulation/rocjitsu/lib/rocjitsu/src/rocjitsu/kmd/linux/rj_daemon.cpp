@@ -303,21 +303,24 @@ private:
       const bool abort = header.opcode == RPC_ABORT_ALLOCATION;
       if ((!abort && header.opcode != RPC_ACCEPT_ALLOCATION) ||
           delivery_->id != header.request_id || header.payload_bytes != 0 || header.result != 0 ||
-          input_fds.notifier || input_fds.target_mem || input_fds.target_proc)
+          input_fds.notifier || input_fds.target_mem || input_fds.target_proc) {
         return RequestDisposition::Disconnect;
+      }
       auto *driver = daemon_->vm->vm->driver();
       RpcHeader reply = header;
       uint32_t flags = 0;
       if (delivery_->render_pages) {
         if (driver->finish_render_view(process_id_, delivery_->handle, delivery_->render_pages,
-                                       abort) != 0)
+                                       abort) != 0) {
           return RequestDisposition::Disconnect;
+        }
       } else if (delivery_->exported) {
         if (!abort) {
           reply.result = driver->accept_dmabuf_export(process_id_, delivery_->handle,
                                                       delivery_->exported.get(), flags);
-          if (reply.result == 0)
+          if (reply.result == 0) {
             reply.payload_bytes = sizeof(flags);
+          }
         }
       } else if (driver->finish_allocation_delivery(process_id_, delivery_->handle, abort,
                                                     allocation_session_) != 0) {
@@ -469,8 +472,9 @@ private:
         response.result = initial;
         backing_memory = {};
       } else if (initial > 0) {
-        if (initial == static_cast<int>(RenderOffer::Check))
+        if (initial == static_cast<int>(RenderOffer::Check)) {
           map_response.first_new_page |= RpcMmapResponse::kCheckOnly;
+        }
         delivery_.emplace(header.request_id, handle);
         delivery_->render_pages = pages;
       }
@@ -677,12 +681,14 @@ private:
 
   uint64_t allocation_size(uint64_t handle, bool pending) const {
     auto proc = daemon_->vm->vm->driver()->find_process(process_id_);
-    if (!proc)
+    if (!proc) {
       return 0;
+    }
     std::lock_guard lock(proc->alloc_mutex_);
     const auto it = proc->allocations_.find(handle);
-    if (it == proc->allocations_.end() || it->second.pending_delivery != pending)
+    if (it == proc->allocations_.end() || it->second.pending_delivery != pending) {
       return 0;
+    }
     return it->second.size;
   }
 
@@ -775,8 +781,9 @@ private:
       default:
         break;
       }
-      if (delivery_ && command.shared_handle < 0)
+      if (delivery_ && command.shared_handle < 0) {
         return RequestDisposition::Disconnect;
+      }
     }
     if (canonical_ioctl_request(command.cmd) == AMDKFD_IOC_EXPORT_DMABUF && command.result == 0) {
       const auto *args = static_cast<kfd_ioctl_export_dmabuf_args *>(command.buf);
@@ -805,21 +812,24 @@ private:
         // The offset may be shared by several doorbell allocations.
         const int shared_fd =
             daemon_->vm->vm->driver()->dup_pending_backing(process_id_, delivery_->handle);
-        if (shared_fd < 0)
+        if (shared_fd < 0) {
           return RequestDisposition::Disconnect;
+        }
         owned_shared = util::UniqueHandle(shared_fd);
       }
       uint64_t ipc_size = 0;
       if (command.cmd == AMDKFD_IOC_IPC_IMPORT_HANDLE) {
         ipc_size = allocation_size(delivery_->handle, true);
-        if (!ipc_size)
+        if (!ipc_size) {
           return RequestDisposition::Disconnect;
+        }
         response.payload_bytes += sizeof(ipc_size);
       }
       std::vector<uint8_t> response_buffer(sizeof(response) + response.payload_bytes);
-      if (ipc_size)
+      if (ipc_size) {
         std::memcpy(response_buffer.data() + sizeof(response) + command.buf_size, &ipc_size,
                     sizeof(ipc_size));
+      }
       std::memcpy(response_buffer.data(), &response, sizeof(response));
       if (command.buf_size > 0) {
         std::memcpy(response_buffer.data() + sizeof(response), command.buf, command.buf_size);
@@ -838,12 +848,13 @@ private:
       // Another session may still own the process after this one disconnects.
       // Only an explicit accept advances the prefix. Session expiry
       // prevents siblings from reinitializing an incomplete view.
-      if (delivery_->render_pages)
+      if (delivery_->render_pages) {
         (void)daemon_->vm->vm->driver()->finish_render_view(process_id_, delivery_->handle,
                                                             delivery_->render_pages, true);
-      else if (!delivery_->exported)
+      } else if (!delivery_->exported) {
         (void)daemon_->vm->vm->driver()->finish_allocation_delivery(process_id_, delivery_->handle,
                                                                     true);
+      }
       delivery_.reset();
     }
     if (process_id_ == 0) {
@@ -1003,8 +1014,9 @@ rj_status_t teardown(rj_daemon_t *daemon) {
   remove_owned_socket(daemon);
 
   // mark_error() already requested an interrupt. Producers may have stopped.
-  if (previous != RJ_DAEMON_STATUS_ERROR)
+  if (previous != RJ_DAEMON_STATUS_ERROR) {
     rocjitsu::request_vm_shutdown(daemon->vm, "daemon shutdown");
+  }
   daemon->engine_thread.request_stop();
   if (daemon->engine_thread.joinable()) {
     daemon->engine_thread.join();

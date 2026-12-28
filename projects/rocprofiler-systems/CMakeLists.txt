@@ -244,9 +244,6 @@ rocprofiler_systems_add_option(ROCPROFSYS_USE_BFD
     "Enable BFD support (map call-stack samples to LOC)" ON
 )
 rocprofiler_systems_add_option(ROCPROFSYS_USE_MPI "Enable MPI support" OFF)
-rocprofiler_systems_add_option(ROCPROFSYS_USE_PAPI "Enable HW counter support via PAPI"
-    ON
-)
 rocprofiler_systems_add_option(
     ROCPROFSYS_USE_MPI_HEADERS
     "Enable wrapping MPI functions w/o enabling MPI dependency" ON
@@ -287,9 +284,7 @@ rocprofiler_systems_add_option(ROCPROFSYS_BUILD_GTEST
     "Enable building googletest library internally" ON
 )
 
-if(ROCPROFSYS_USE_PAPI)
-    rocprofiler_systems_add_option(ROCPROFSYS_BUILD_PAPI "Build PAPI from submodule" ON)
-endif()
+rocprofiler_systems_add_option(ROCPROFSYS_BUILD_PAPI "Build PAPI from submodule" ON)
 
 if(ROCPROFSYS_USE_PYTHON)
     rocprofiler_systems_add_option(ROCPROFSYS_BUILD_PYTHON

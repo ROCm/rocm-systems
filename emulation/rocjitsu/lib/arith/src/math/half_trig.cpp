@@ -198,7 +198,7 @@ int gfx10_half_trig(Call call, uint64_t flags, Mask exec, uint64_t mode, uint32_
   }
   const uint64_t core_flags = (muted ? rocjitsu::arith::without_fp_status(flags) : flags) &
                               ~RJ_INTERNAL_ARITH_FP_ROUND_MASK;
-  return rocjitsu::arith::with_sdwa_half_finalization(flags, exec, mode, d, [&](uint64_t core) {
+  return rocjitsu::arith::with_native_sdwa_output(mode, [&](uint64_t core) {
     return call(core_flags, exec, core, d, a, muted ? nullptr : status);
   });
 }

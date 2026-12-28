@@ -182,8 +182,9 @@ public:
   // calls outside mutex_: final shutdown synchronously reenters OnUnload.
   hsa_status_t initialize() {
     const hsa_status_t status = core_.hsa_init_fn();
-    if (status == HSA_STATUS_SUCCESS)
+    if (status == HSA_STATUS_SUCCESS) {
       ++hsa_references_;
+    }
     return status;
   }
 
@@ -209,8 +210,9 @@ public:
 
   hsa_status_t profiling(hsa_queue_t *queue, int enabled) {
     if (!application_profile_) {
-      if (enabled != 0)
+      if (enabled != 0) {
         diagnostic("ConSan MVP requires profiling disabled");
+      }
       return enabled == 0 ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_INVALID_ARGUMENT;
     }
     {
@@ -218,8 +220,9 @@ public:
       if (closed_ ||
           !std::ranges::any_of(queues_, [queue](const std::unique_ptr<QueueState> &state) {
             return state->queue == queue && !state->closing;
-          }))
+          })) {
         return HSA_STATUS_ERROR_INVALID_QUEUE;
+      }
     }
     return amd_.hsa_amd_profiling_set_profiler_enabled_fn(queue, enabled);
   }
@@ -290,19 +293,22 @@ public:
     }
     const auto leave = [this, &owns_transaction](Runtime *) {
       std::lock_guard lock(mutex_);
-      if (owns_transaction)
+      if (owns_transaction) {
         loading_ = false;
+      }
       --load_callers_;
       condition_.notify_all();
     };
     std::unique_ptr<Runtime, decltype(leave)> transaction(this, leave);
     {
       std::unique_lock lock(mutex_);
-      if (application_profile_)
+      if (application_profile_) {
         condition_.wait(lock,
                         [&] { return !loading_ || closed_ || status_ != RuntimeStatus::Success; });
-      if (closed_)
+      }
+      if (closed_) {
         return HSA_STATUS_ERROR_INVALID_EXECUTABLE;
+      }
       const std::unordered_map<uint64_t, Blob>::iterator found = readers_.find(reader.handle);
       if (status_ != RuntimeStatus::Success || (!application_profile_ && module_ever_) ||
           loading_ || find_module_locked(executable) != nullptr ||
@@ -353,10 +359,12 @@ public:
       }
       if (!module->capture) {
         uint64_t retained = 0;
-        for (const std::shared_ptr<const LoadedNativeImage> &native : native_images_)
+        for (const std::shared_ptr<const LoadedNativeImage> &native : native_images_) {
           retained += native->original.size();
-        for (const std::shared_ptr<ImageCapture> &image : selected_images_)
+        }
+        for (const std::shared_ptr<ImageCapture> &image : selected_images_) {
           retained += image->original.size();
+        }
         if (!catalog_mode_ || known_identity ||
             native_images_.size() + selected_images_.size() >= kApplicationCatalogImages ||
             original->size() > kApplicationCatalogImageBytes - retained) {
@@ -419,11 +427,12 @@ public:
     std::lock_guard lock(mutex_);
     // Keep prepared storage through executable destruction even when loader
     // failure has partially installed state in the application's executable.
-    if (module->native_image)
+    if (module->native_image) {
       native_modules_.push_back(std::move(module));
-    else {
-      if (!module_)
+    } else {
+      if (!module_) {
         module_ = module;
+      }
       selected_modules_.push_back(std::move(module));
       module_ever_ = true;
     }
@@ -525,10 +534,12 @@ public:
     }
     std::lock_guard lock(mutex_);
     // Queries call external HSA functions, so lifetime admission is rechecked.
-    if (closed_ || status_ != RuntimeStatus::Success || find_module_locked(executable) != module)
+    if (closed_ || status_ != RuntimeStatus::Success || find_module_locked(executable) != module) {
       return reject_locked("freeze admission ended during HSA symbol queries");
-    if (!valid || bindings.size() != inventory.size())
+    }
+    if (!valid || bindings.size() != inventory.size()) {
       return reject_locked("loaded HSA symbols/resources do not match complete image facts");
+    }
     const auto collides = [&](const std::shared_ptr<Module> &other) {
       return other != module && std::ranges::any_of(other->entries, [&](const EntryBinding &entry) {
                return objects.contains(entry.kernel_object) ||
@@ -536,8 +547,9 @@ public:
              });
     };
     if (std::ranges::any_of(selected_modules_, collides) ||
-        std::ranges::any_of(native_modules_, collides))
+        std::ranges::any_of(native_modules_, collides)) {
       return reject_locked("loaded entry identity collides with another admitted module");
+    }
     if (module->capture && !module->capture->started && !start_locked(*module->capture)) {
       return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     }
@@ -589,8 +601,9 @@ public:
                 return !std::ranges::any_of(pending_, [&](const std::shared_ptr<Launch> &launch) {
                   return launch->module == module;
                 });
-              }))
+              })) {
             return HSA_STATUS_ERROR_INVALID_EXECUTABLE;
+          }
         }
       }
       if (module_ && module_->executable.handle == executable.handle && active_gpu_) {
@@ -655,8 +668,9 @@ public:
           binding->owner->intercept(*binding, packets, count, writer);
         },
         context.get());
-    if (status == HSA_STATUS_SUCCESS && !application_profile_)
+    if (status == HSA_STATUS_SUCCESS && !application_profile_) {
       status = amd_.hsa_amd_profiling_set_profiler_enabled_fn(*queue, 0);
+    }
     if (status == HSA_STATUS_SUCCESS) {
       std::lock_guard lock(mutex_);
       if (!closed_) {
@@ -688,8 +702,9 @@ public:
                                    uint32_t count) {
     {
       std::lock_guard lock(mutex_);
-      if (closed_)
+      if (closed_) {
         return HSA_STATUS_ERROR_INVALID_QUEUE_CREATION;
+      }
       ++native_queue_calls_;
     }
     const auto release = [this](Runtime *) {
@@ -699,14 +714,16 @@ public:
     };
     std::unique_ptr<Runtime, decltype(release)> reservation(this, release);
     const hsa_status_t original = amd_.hsa_amd_queue_create_fn(agent, descs, count);
-    if (descs == nullptr)
+    if (descs == nullptr) {
       return original;
+    }
     hsa_status_t first_error = HSA_STATUS_SUCCESS;
     for (uint32_t index = 0; index < count; ++index) {
       hsa_amd_queue_create_desc_t &desc = descs[index];
       hsa_queue_t *plain = desc.queue;
-      if (plain == nullptr)
+      if (plain == nullptr) {
         continue;
+      }
       hsa_status_t status = HSA_STATUS_ERROR_INVALID_QUEUE_CREATION;
       hsa_queue_t *replacement = nullptr;
       if (desc.engine_type == HSA_AMD_QUEUE_ENGINE_COMPUTE && desc.flags == 0) {
@@ -714,32 +731,37 @@ public:
         status = queue_create(agent, desc.queue_size_bytes / sizeof(hsa_kernel_dispatch_packet_t),
                               compute.type, desc.callback, desc.callback_data,
                               compute.private_segment_size, UINT32_MAX, &replacement);
-        if (status == HSA_STATUS_SUCCESS && desc.priority != HSA_AMD_QUEUE_PRIORITY_NORMAL)
+        if (status == HSA_STATUS_SUCCESS && desc.priority != HSA_AMD_QUEUE_PRIORITY_NORMAL) {
           status = amd_.hsa_amd_queue_set_priority_fn != nullptr
                        ? amd_.hsa_amd_queue_set_priority_fn(replacement, desc.priority)
                        : HSA_STATUS_ERROR_INVALID_QUEUE_CREATION;
-        if (status == HSA_STATUS_SUCCESS && compute.cu_mask_count != 0)
+        }
+        if (status == HSA_STATUS_SUCCESS && compute.cu_mask_count != 0) {
           status = amd_.hsa_amd_queue_cu_set_mask_fn != nullptr
                        ? amd_.hsa_amd_queue_cu_set_mask_fn(replacement, compute.cu_mask_count,
                                                            compute.cu_mask)
                        : HSA_STATUS_ERROR_INVALID_QUEUE_CREATION;
+        }
       }
       const hsa_status_t destroyed = core_.hsa_queue_destroy_fn(plain);
       if (destroyed != HSA_STATUS_SUCCESS) {
         std::lock_guard lock(mutex_);
         queue_cleanup_failed_ = true;
         fail_locked(RuntimeStatus::InvalidTransition, "failed to retire an original native queue");
-        if (status == HSA_STATUS_SUCCESS)
+        if (status == HSA_STATUS_SUCCESS) {
           status = destroyed;
+        }
       }
       if (status == HSA_STATUS_SUCCESS) {
         desc.queue = replacement;
       } else {
-        if (replacement != nullptr)
+        if (replacement != nullptr) {
           (void)queue_destroy(replacement);
+        }
         desc.queue = nullptr;
-        if (first_error == HSA_STATUS_SUCCESS)
+        if (first_error == HSA_STATUS_SUCCESS) {
           first_error = status;
+        }
       }
     }
     return original != HSA_STATUS_SUCCESS ? original : first_error;
@@ -749,15 +771,18 @@ public:
     {
       std::unique_lock lock(mutex_);
       if (application_profile_) {
-        for (const std::unique_ptr<QueueState> &state : queues_)
-          if (state->queue == queue)
+        for (const std::unique_ptr<QueueState> &state : queues_) {
+          if (state->queue == queue) {
             state->closing = true;
+          }
+        }
         if (!condition_.wait_for(lock, std::chrono::seconds(30), [&] {
               return !std::ranges::any_of(pending_, [queue](const std::shared_ptr<Launch> &launch) {
                 return launch->queue == queue;
               });
-            }))
+            })) {
           return HSA_STATUS_ERROR_INVALID_QUEUE;
+        }
       }
       if (active_gpu_ &&
           std::ranges::any_of(queues_, [queue](const std::unique_ptr<QueueState> &binding) {
@@ -855,8 +880,9 @@ public:
         }
         return static_cast<int>(status_);
       }
-      if (!started_ && !artifact_path_.empty())
+      if (!started_ && !artifact_path_.empty()) {
         fail_locked(RuntimeStatus::InvalidFacts, "selected artifact never started its capture");
+      }
     }
     (void)drain();
     {
@@ -934,12 +960,16 @@ public:
 
 private:
   std::shared_ptr<Module> find_module_locked(hsa_executable_t executable) {
-    for (const std::shared_ptr<Module> &module : selected_modules_)
-      if (module->executable.handle == executable.handle)
+    for (const std::shared_ptr<Module> &module : selected_modules_) {
+      if (module->executable.handle == executable.handle) {
         return module;
-    for (const std::shared_ptr<Module> &module : native_modules_)
-      if (module->executable.handle == executable.handle)
+      }
+    }
+    for (const std::shared_ptr<Module> &module : native_modules_) {
+      if (module->executable.handle == executable.handle) {
         return module;
+      }
+    }
     return nullptr;
   }
 
@@ -1096,8 +1126,9 @@ private:
       while (offset < run_identity_.size()) {
         const ssize_t count =
             ::getrandom(run_identity_.data() + offset, run_identity_.size() - offset, 0);
-        if (count < 0 && errno == EINTR)
+        if (count < 0 && errno == EINTR) {
           continue;
+        }
         if (count <= 0) {
           fail_locked(RuntimeStatus::InvalidFacts, "cannot obtain a capture run identity");
           return false;
@@ -1153,8 +1184,9 @@ private:
     planned_capture_bytes_ += prefix_bytes;
     image.started = started_ = true;
     start_observer_locked();
-    if (!collector_.joinable())
+    if (!collector_.joinable()) {
       collector_ = std::thread([this] { collector_loop(); });
+    }
     return true;
   }
 
@@ -1322,8 +1354,9 @@ private:
     CapturedExecution envelope;
     const char *isolation =
         facts.publication ? std::getenv("RJ_CONSAN_PUBLICATION_ISOLATION") : nullptr;
-    if (isolation && std::string_view(isolation) == "exclusive-unaliased-dispatch")
+    if (isolation && std::string_view(isolation) == "exclusive-unaliased-dispatch") {
       envelope.publication_isolation = kPublicationExclusiveDispatch;
+    }
     envelope.serial = serial;
     envelope.entry_key = binding->key;
     envelope.dimensions = dimensions;
@@ -1356,8 +1389,9 @@ private:
     ++statistics_.submitted;
     ++launch->module->capture->submitted;
     planned_capture_bytes_ += capture_bytes;
-    if (reused)
+    if (reused) {
       ++statistics_.reused;
+    }
     condition_.notify_all();
     return true;
   }
@@ -1379,9 +1413,10 @@ private:
       // publication order and individual ownership; the enclosing callback
       // remains live through the whole batch for finish's publication fence.
       const uint8_t *bytes = static_cast<const uint8_t *>(packets);
-      for (uint64_t index = 0; index < count; ++index)
+      for (uint64_t index = 0; index < count; ++index) {
         intercept_application(queue, bytes + index * sizeof(hsa_kernel_dispatch_packet_t), 1,
                               writer);
+      }
       return;
     }
     hsa_kernel_dispatch_packet_t packet = {};
@@ -1417,8 +1452,9 @@ private:
       for (size_t dimension = 0; dimension < 3; ++dimension) {
         const uint64_t extent =
             uint64_t{clusters[dimension]} * sizes[dimension] * workgroup[dimension];
-        if (clusters[dimension] == 0 || sizes[dimension] == 0 || extent > UINT32_MAX)
+        if (clusters[dimension] == 0 || sizes[dimension] == 0 || extent > UINT32_MAX) {
           valid = false;
+        }
         grid[dimension] = static_cast<uint32_t>(extent);
       }
       packet.grid_size_x = grid[0];
@@ -1431,18 +1467,22 @@ private:
       std::shared_ptr<Module> owner;
       const EntryBinding *binding = nullptr;
       const auto find = [&](const std::shared_ptr<Module> &module) {
-        if (!module || module->closing || module->agent.handle != queue.agent.handle)
+        if (!module || module->closing || module->agent.handle != queue.agent.handle) {
           return;
-        for (const EntryBinding &entry : module->entries)
+        }
+        for (const EntryBinding &entry : module->entries) {
           if (entry.kernel_object == packet.kernel_object) {
             owner = module;
             binding = &entry;
           }
+        }
       };
-      for (const std::shared_ptr<Module> &module : selected_modules_)
+      for (const std::shared_ptr<Module> &module : selected_modules_) {
         find(module);
-      for (const std::shared_ptr<Module> &module : native_modules_)
+      }
+      for (const std::shared_ptr<Module> &module : native_modules_) {
         find(module);
+      }
       const std::array<uint32_t, 3> workgroup = {packet.workgroup_size_x, packet.workgroup_size_y,
                                                  packet.workgroup_size_z};
       const std::array<uint32_t, 3> grid = {packet.grid_size_x, packet.grid_size_y,
@@ -1450,10 +1490,11 @@ private:
       const uint64_t threads = uint64_t{workgroup[0]} * workgroup[1] * workgroup[2];
       valid = valid && packet.setup >= 1 && packet.setup <= 3 && threads != 0 &&
               threads <= queue.maximum_workgroup;
-      for (size_t dimension = 0; dimension < 3; ++dimension)
+      for (size_t dimension = 0; dimension < 3; ++dimension) {
         valid = valid && workgroup[dimension] != 0 && grid[dimension] != 0 &&
                 workgroup[dimension] <= queue.maximum_dimensions[dimension] &&
                 (dimension < packet.setup || (workgroup[dimension] == 1 && grid[dimension] == 1));
+      }
       if (!valid || closed_ || queue.closing || status_ != RuntimeStatus::Success ||
           statistics_.submitted + statistics_.native_submitted >= CaptureLimits{}.executions ||
           binding == nullptr || packet.completion_signal.handle != 0) {
@@ -1495,8 +1536,9 @@ private:
           return;
         }
         if (!prepare_selected_locked(launch, binding, packet,
-                                     {.grid = grid, .workgroup = workgroup}))
+                                     {.grid = grid, .workgroup = workgroup})) {
           return;
+        }
         (void)rollback.release();
       } else {
         if (core_.hsa_signal_create_fn(1, 0, nullptr, &launch->proxy) != HSA_STATUS_SUCCESS) {
@@ -1669,8 +1711,9 @@ private:
         (void)rollback.release();
         condition_.notify_all();
       } else {
-        if (!prepare_selected_locked(launch, binding, packet, dimensions))
+        if (!prepare_selected_locked(launch, binding, packet, dimensions)) {
           return;
+        }
         signal->second.used = signal->second.pending = true;
         active_gpu_ = true;
         (void)rollback.release();
@@ -1701,8 +1744,9 @@ private:
         std::lock_guard lock(mutex_);
         // Controlled admission relies on the newest launch remaining at back().
         // Application launches may complete out of order, including selected traces.
-        if (application_profile_)
+        if (application_profile_) {
           std::rotate(pending_.begin(), pending_.begin() + 1, pending_.end());
+        }
         continue; // A timeout/fault is never completion/visibility proof.
       }
       if (launch->native) {
@@ -1710,15 +1754,17 @@ private:
                                            ? core_.hsa_signal_destroy_fn(launch->proxy)
                                            : HSA_STATUS_SUCCESS;
         std::lock_guard lock(mutex_);
-        if (destroyed != HSA_STATUS_SUCCESS)
+        if (destroyed != HSA_STATUS_SUCCESS) {
           fail_locked(RuntimeStatus::InvalidTransition,
                       "native private completion signal cleanup failed");
+        }
         if (!launch->application_native) {
           signals_[launch->original.handle].pending = false;
           // Admission may already have observed this completion and published
           // another launch. Keep that launch's nonoverlap guard intact.
-          if (!launch->native_completion_visible)
+          if (!launch->native_completion_visible) {
             active_gpu_ = false;
+          }
         }
         ++statistics_.native_completed;
         pending_.pop_front();
@@ -1737,14 +1783,16 @@ private:
           };
         }
         observed_status = launch->lifecycle->observe(true, true, forward);
-        if (observed_status != RuntimeStatus::Success)
+        if (observed_status != RuntimeStatus::Success) {
           fail_locked(observed_status, "completion forwarding failed");
+        }
         if (launch->original.handle != 0) {
           signals_[launch->original.handle].pending = false;
           ++statistics_.forwarded;
         }
-        if (!application_profile_)
+        if (!application_profile_) {
           active_gpu_ = false;
+        }
         source = slots_[launch->slot - 1].memory;
       }
       // Snapshot before allowing slot reuse, independently of file I/O. The
@@ -1776,9 +1824,10 @@ private:
                                                                 .snapshot = std::nullopt});
         }
         if (signal_destroyed != HSA_STATUS_SUCCESS || wrapper_freed != HSA_STATUS_SUCCESS ||
-            context_freed != HSA_STATUS_SUCCESS)
+            context_freed != HSA_STATUS_SUCCESS) {
           fail_locked(RuntimeStatus::InvalidTransition,
                       "selected completion resource cleanup failed");
+        }
         pending_.pop_front();
         condition_.notify_all();
       }
@@ -1794,8 +1843,9 @@ private:
         condition_.wait(lock, [&] { return stop_ || completed_.contains(next_serial); });
         const std::map<uint64_t, CompletedExecution>::iterator found = completed_.find(next_serial);
         if (found == completed_.end()) {
-          if (stop_)
+          if (stop_) {
             break;
+          }
           continue;
         }
         completed = std::move(found->second);
@@ -1803,8 +1853,9 @@ private:
       }
       // Completion may arrive out of order. The stream and its storage
       // generations retain submission order without blocking observation/copy.
-      if (!completed.snapshot)
+      if (!completed.snapshot) {
         completed.image->writer.cancel(RuntimeStatus::CopyFailed);
+      }
       const RuntimeStatus written = completed.snapshot
                                         ? completed.image->writer.append(*completed.snapshot)
                                         : RuntimeStatus::CopyFailed;
@@ -1967,11 +2018,13 @@ hsa_status_t HSA_API profiling(hsa_queue_t *queue, int enabled) {
 }
 hsa_status_t HSA_API initialize() noexcept {
   std::lock_guard lock(hsa_lifecycle_mutex);
-  if (runtime)
+  if (runtime) {
     return runtime->initialize();
+  }
   const CoreApiTable *core = lifecycle_core_table.load(std::memory_order_acquire);
-  if (core == nullptr || core->hsa_init_fn == nullptr || core->hsa_init_fn == initialize)
+  if (core == nullptr || core->hsa_init_fn == nullptr || core->hsa_init_fn == initialize) {
     return HSA_STATUS_ERROR_NOT_INITIALIZED;
+  }
   return core->hsa_init_fn();
 }
 hsa_status_t HSA_API shutdown() noexcept {
@@ -1979,21 +2032,25 @@ hsa_status_t HSA_API shutdown() noexcept {
   Runtime *active = runtime;
   if (active == nullptr) {
     const CoreApiTable *core = lifecycle_core_table.load(std::memory_order_acquire);
-    if (core == nullptr || core->hsa_shut_down_fn == nullptr || core->hsa_shut_down_fn == shutdown)
+    if (core == nullptr || core->hsa_shut_down_fn == nullptr ||
+        core->hsa_shut_down_fn == shutdown) {
       return HSA_STATUS_ERROR_NOT_INITIALIZED;
+    }
     return core->hsa_shut_down_fn();
   }
   if (active->application_profile() && active->final_hsa_reference() && !active->finished() &&
-      active->finish() != 0)
+      active->finish() != 0) {
     return HSA_STATUS_ERROR;
+  }
   if (!active->application_profile() && !active->finished()) {
     diagnostic("call rj_consan_finish before hsa_shut_down");
     return HSA_STATUS_ERROR;
   }
   active->begin_shutdown();
   const hsa_status_t status = active->core().hsa_shut_down_fn();
-  if (status == HSA_STATUS_SUCCESS && active->application_profile())
+  if (status == HSA_STATUS_SUCCESS && active->application_profile()) {
     active->release_hsa_reference();
+  }
   if (active->end_shutdown()) {
     runtime = nullptr;
     delete active;
@@ -2158,8 +2215,9 @@ bool install(HsaApiTable *table, const char *catalog_path) {
       }
       total_bytes += bytes;
       native_images.push_back(std::make_shared<const LoadedNativeImage>(std::move(loaded.value())));
-      if (separator == std::string_view::npos)
+      if (separator == std::string_view::npos) {
         break;
+      }
       offset = separator + 1;
     }
   }
@@ -2204,8 +2262,9 @@ bool install(HsaApiTable *table, const char *catalog_path) {
                         std::move(selected_images), catalog_path != nullptr);
   CoreApiTable &patched = *table->core_;
   lifecycle_core_table.store(&patched, std::memory_order_release);
-  if (application != nullptr)
+  if (application != nullptr) {
     patched.hsa_init_fn = initialize;
+  }
   patched.hsa_code_object_reader_create_from_memory_fn = reader_memory;
   patched.hsa_code_object_reader_create_from_file_fn = reader_file;
   patched.hsa_code_object_reader_destroy_fn = reader_destroy;
@@ -2226,8 +2285,9 @@ bool install(HsaApiTable *table, const char *catalog_path) {
   table->amd_ext_->hsa_amd_profiling_set_profiler_enabled_fn = profiling;
   table->amd_ext_->hsa_amd_queue_intercept_create_fn = intercept_create;
   table->amd_ext_->hsa_amd_queue_intercept_register_fn = intercept_register;
-  if (amd.version.minor_id >= kNativeQueueTableBytes && amd.hsa_amd_queue_create_fn != nullptr)
+  if (amd.version.minor_id >= kNativeQueueTableBytes && amd.hsa_amd_queue_create_fn != nullptr) {
     table->amd_ext_->hsa_amd_queue_create_fn = native_queue_create;
+  }
   installed_core = table->core_;
   installed_amd = table->amd_ext_;
   return true;
@@ -2308,15 +2368,17 @@ extern "C" RJ_API_EXPORT void OnUnload() noexcept {
     RJ_CONSAN_RESTORE_HOOK(amd, original, hsa_amd_profiling_set_profiler_enabled_fn, profiling);
     RJ_CONSAN_RESTORE_HOOK(amd, original, hsa_amd_queue_intercept_create_fn, intercept_create);
     RJ_CONSAN_RESTORE_HOOK(amd, original, hsa_amd_queue_intercept_register_fn, intercept_register);
-    if (original.hsa_amd_queue_create_fn != nullptr)
+    if (original.hsa_amd_queue_create_fn != nullptr) {
       RJ_CONSAN_RESTORE_HOOK(amd, original, hsa_amd_queue_create_fn, native_queue_create);
+    }
 #undef RJ_CONSAN_RESTORE_HOOK
   }
   if (!runtime->defer_unload()) {
     Runtime *unloaded = runtime;
     runtime = nullptr;
-    if (!retain)
+    if (!retain) {
       delete unloaded;
+    }
   }
   installed_core = nullptr;
   installed_amd = nullptr;
