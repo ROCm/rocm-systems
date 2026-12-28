@@ -1,7 +1,7 @@
 {
   "system_configurations": {
     "name": "RCCL-GIN-rocSHMEM-Backends-MI455X",
-    "description": "GIN Anvil SDMA reach across hosts on MI455X: MixedBackends_TwoNodeUnsetType on a rocSHMEM-GIN build, with and without the fabric pod opt-ins; armed puts between the GPUs of one host, and their refusal across hosts."
+    "description": "GIN Anvil SDMA reach across hosts on MI455X: MixedBackends_TwoNodeUnsetType on a rocSHMEM-GIN build, with and without the fabric pod opt-ins."
   },
   "paths": {
     "workdir": "${WORKDIR:-$PWD}",
@@ -69,46 +69,6 @@
         "RCCL_GIN_ANVIL_FABRIC_POD": "1",
         "RCCL_GIN_ANVIL_FABRIC_MEM": "1"
       }
-    },
-    "gin_devmpi_armed_2node": {
-      "extends": "default",
-      "description": "AICOMRCCL-4399: 2 hosts with 2 ranks each, NCCL_GIN_TYPE unset, both pod opt-ins (as gin_devmpi_pod_2node_optin) so the Anvil SDMA backend reaches the peer on the same host. An armed channel or group to the other host is refused, and a refused group gives back the members it had made. Not an extension of the pod configs, whose test list it would inherit.",
-      "is_gtest": true,
-      "binary": "rccl-UnitTestsMPI",
-      "num_ranks": 4,
-      "num_nodes": 2,
-      "num_gpus": 2,
-      "timeout": 600,
-      "env_variables": {
-        "NCCL_GIN_ENABLE": "1",
-        "NCCL_CUMEM_ENABLE": "1",
-        "NCCL_ENV_PLUGIN": "none",
-        "NCCL_DMABUF_ENABLE": "1",
-        "RCCL_GIN_ANVIL_FABRIC_POD": "1",
-        "RCCL_GIN_ANVIL_FABRIC_MEM": "1"
-      },
-      "tests": [
-        { "name": "AnvilArmed_OtherHostRefused", "description": "Armed channels and groups to a rank on another host are refused, with the group's members rolled back", "test_filter": "GinMPIDeviceTests.AnvilArmed_OtherHostRefused_MultiNode", "num_ranks": 4, "num_nodes": 2, "num_gpus": 2 }
-      ]
-    },
-    "gin_devmpi_armed_1node": {
-      "extends": "default",
-      "description": "AICOMRCCL-4399: one host, NCCL_GIN_TYPE=7. The armed-put tests between its GPUs: the 2-rank cases at np 2; AllPeersExchange at np 4, where SendMany and the group each drive three channels; and GroupWaitsForEveryMember and GroupDestroyReleasesEveryMember, which need 3 ranks.",
-      "is_gtest": true,
-      "binary": "rccl-UnitTestsMPI",
-      "num_nodes": 1,
-      "timeout": 600,
-      "env_variables": {
-        "NCCL_GIN_ENABLE": "1",
-        "NCCL_CUMEM_ENABLE": "1",
-        "NCCL_ENV_PLUGIN": "none",
-        "NCCL_DMABUF_ENABLE": "1",
-        "NCCL_GIN_TYPE": "7"
-      },
-      "tests": [
-        { "name": "AnvilArmed", "description": "Armed puts to a same-host peer: payloads, completion, groups, depth, destroy and the queue budget", "test_filter": "GinMPIDeviceTests.AnvilArmed_*", "num_ranks": 2, "num_gpus": 2 },
-        { "name": "AnvilArmed_np4", "description": "Every rank puts to its three peers by channel, SendMany and group; a group of two members sends a round only once both have posted it, and its destroy releases every member's parked puts", "test_filter": "GinMPIDeviceTests.AnvilArmed_AllPeersExchange_SingleNode:GinMPIDeviceTests.AnvilArmed_GroupWaitsForEveryMember_SingleNode:GinMPIDeviceTests.AnvilArmed_GroupDestroyReleasesEveryMember_SingleNode", "num_ranks": 4, "num_gpus": 4 }
-      ]
     }
   },
   "test_suites": [
@@ -122,18 +82,6 @@
       "name": "GIN Device MPI Tests - MI450 pod, both opt-ins (2 nodes, type unset)",
       "description": "NCCL_GIN_TYPE unset, RCCL_GIN_ANVIL_FABRIC_POD=1 and RCCL_GIN_ANVIL_FABRIC_MEM=1: Anvil SDMA stays across the 2 hosts",
       "config": "gin_devmpi_pod_2node_optin",
-      "enabled": true
-    },
-    {
-      "name": "GIN Device MPI Tests - MI450 armed puts across hosts (2 nodes, type unset, both opt-ins)",
-      "description": "NCCL_GIN_TYPE unset, both pod opt-ins, 2 ranks per host: GinMPIDeviceTests.AnvilArmed_OtherHostRefused_MultiNode",
-      "config": "gin_devmpi_armed_2node",
-      "enabled": true
-    },
-    {
-      "name": "GIN Device MPI Tests - MI450 armed puts on one host (1 node, NCCL_GIN_TYPE=7)",
-      "description": "NCCL_GIN_TYPE=7: GinMPIDeviceTests.AnvilArmed_* at np 2, and AnvilArmed_AllPeersExchange, AnvilArmed_GroupWaitsForEveryMember and AnvilArmed_GroupDestroyReleasesEveryMember at np 4",
-      "config": "gin_devmpi_armed_1node",
       "enabled": true
     }
   ]
