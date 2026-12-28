@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "library_checker.hpp"
-#include "common/defines.h"
 #include "common/version.hpp"
 
-#include <profiler-hub/storage.hpp>
+#include <profiler-hub/cpp/writer/api_version.hpp>
 
 #include <fmt/format.h>
 
@@ -47,15 +46,12 @@ check_version(std::string_view library_name, const version& built, const version
 void
 check_profiler_hub_version_mismatch()
 {
-    // the storage is never opened here; its constructor only stores the arguments
-    const auto loaded = profiler_hub::storage_t{ "", "" }.get_storage_version();
-
-    check_version(
-        "profiler-hub",
-        version{ .major = ROCPROFSYS_PROFILER_HUB_VERSION_MAJOR,
-                 .minor = ROCPROFSYS_PROFILER_HUB_VERSION_MINOR,
-                 .patch = ROCPROFSYS_PROFILER_HUB_VERSION_PATCH },
-        version{ .major = loaded.major, .minor = loaded.minor, .patch = loaded.patch });
+    if(!profiler_hub::is_writer_api_supported(PROFILER_HUB_WRITER_API_VERSION))
+    {
+        throw std::runtime_error{ fmt::format(
+            "Loaded profiler-hub does not support writer API v{}",
+            PROFILER_HUB_WRITER_API_VERSION) };
+    }
 }
 
 }  // namespace rocprofsys::library_checker

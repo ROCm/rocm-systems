@@ -19,8 +19,7 @@
 #include <fmt/format.h>
 #include <memory>
 #include <optional>
-#include <profiler-hub/cpp/storage.hpp>
-#include <profiler-hub/cpp/writer.hpp>
+#include <profiler-hub/cpp/writer/writer.hpp>
 #include <stdexcept>
 #include <unistd.h>
 
@@ -44,8 +43,6 @@ constexpr size_t k_node_hash   = 11;
 constexpr size_t k_start_ns    = 10;
 constexpr size_t k_end_ns      = 20;
 
-constexpr const char* k_storage_uuid = "0123456789abcdef";
-
 template <typename Writer>
 struct writer_factory;
 
@@ -64,8 +61,7 @@ struct writer_factory<::profiler_hub::writer_t>
     static std::unique_ptr<::profiler_hub::writer_t> make(const fs::path& directory)
     {
         return std::make_unique<::profiler_hub::writer_t>(
-            std::make_unique<::profiler_hub::storage_t>(
-                (directory / "contract.db").string(), k_storage_uuid));
+            (directory / "contract.db").string());
     }
 };
 
@@ -458,7 +454,7 @@ TYPED_TEST(writer_contract_test, track_validates_its_optional_process_and_thread
 
 TYPED_TEST(writer_contract_test, empty_string_cannot_be_registered)
 {
-    EXPECT_THROW(this->under_test().register_string(""), std::runtime_error);
+    EXPECT_THROW(this->under_test().register_string(""), std::invalid_argument);
     EXPECT_NO_THROW(this->under_test().register_string("name"));
 }
 
@@ -482,7 +478,7 @@ TYPED_TEST(writer_contract_test, region_args_require_event_data)
     region.args.push_back(TestFixture::arg("int", "count"));
 
     EXPECT_THROW(this->under_test().insert_region_data(region, TestFixture::env()),
-                 std::runtime_error);
+                 std::invalid_argument);
     region.event = TestFixture::event();
     EXPECT_NO_THROW(this->under_test().insert_region_data(region, TestFixture::env()));
 }
@@ -495,10 +491,10 @@ TYPED_TEST(writer_contract_test, region_args_need_a_type_and_a_name)
 
     region.args = { TestFixture::arg("", "count") };
     EXPECT_THROW(this->under_test().insert_region_data(region, TestFixture::env()),
-                 std::runtime_error);
+                 std::invalid_argument);
     region.args = { TestFixture::arg("int", "") };
     EXPECT_THROW(this->under_test().insert_region_data(region, TestFixture::env()),
-                 std::runtime_error);
+                 std::invalid_argument);
     region.args = { TestFixture::arg("int", "count") };
     EXPECT_NO_THROW(this->under_test().insert_region_data(region, TestFixture::env()));
 }
@@ -633,7 +629,7 @@ TYPED_TEST(writer_contract_test, memory_alloc_type_must_be_a_known_operation)
     this->seed_thread();
     EXPECT_THROW(this->under_test().insert_memory_alloc_data(
                      TestFixture::memory_alloc("MALLOC"), TestFixture::env()),
-                 std::runtime_error);
+                 std::invalid_argument);
     for(const char* type : { "ALLOC", "FREE", "REALLOC", "RECLAIM" })
     {
         EXPECT_NO_THROW(this->under_test().insert_memory_alloc_data(
@@ -647,7 +643,7 @@ TYPED_TEST(writer_contract_test, memory_alloc_level_must_be_a_known_level)
     this->seed_thread();
     EXPECT_THROW(this->under_test().insert_memory_alloc_data(
                      TestFixture::memory_alloc("ALLOC", "PHYSICAL"), TestFixture::env()),
-                 std::runtime_error);
+                 std::invalid_argument);
     for(const char* level : { "REAL", "VIRTUAL", "SCRATCH" })
     {
         EXPECT_NO_THROW(this->under_test().insert_memory_alloc_data(
