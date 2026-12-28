@@ -844,7 +844,7 @@ class SetValueCommands:
         except amdsmi_exception.AmdSmiException:
             current = None
         if previous is None or current is None:
-            return "Unable to read the performance level"
+            return "Unable to read performance level"
         if current == previous:
             return "Performance level not changed"
         prefix = "AMDSMI_DEV_PERF_LEVEL_"
@@ -860,7 +860,7 @@ class SetValueCommands:
             return (
                 f"[{e.get_error_info(detailed=False)}] Unable to restore performance level to {was}"
             )
-        return f"Restored performance level to {was}"
+        return f"Successfully restored performance level to {was}"
 
     @staticmethod
     def _is_valid_ampp_field(field):
@@ -2128,7 +2128,8 @@ class SetValueCommands:
                             == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
                         ):
                             results_clk_lvl["set_clock"] += (
-                                "; try `amd-smi set --clk-limit sclk (min | max) <MHz>`"
+                                "; sclk is a frequency range on MI200, MI300 and MI350 series GPUs:"
+                                " try `amd-smi set --clk-limit sclk (min | max) <MHz>` there"
                             )
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e

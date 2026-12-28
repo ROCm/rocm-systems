@@ -1930,10 +1930,10 @@ class TestSetGpuClkLevelPerfLevel(unittest.TestCase):
         """Run ``set --clk-level`` against a fake GPU that has two levels.
 
         ``refuse`` is ``"before"`` (the library rejects the request without
-        touching the perf level, as it does for a read-only clock file) or
+        touching the perf level, as it does for a read-only clock file),
         ``"after"`` (it switches to MANUAL and the driver then rejects the
-        write). ``cli_writes`` in the result lists the perf levels the CLI
-        itself wrote.
+        write) or ``"no_perm"`` (the caller is not root). ``cli_writes`` in
+        the result lists the perf levels the CLI itself wrote.
         """
         import collections
         import contextlib
@@ -1960,7 +1960,12 @@ class TestSetGpuClkLevelPerfLevel(unittest.TestCase):
                 _raise_not_supported()
             return {"has_deep_sleep": False, "num_supported": 2, "current": 0}
 
+        def refuse_non_root():
+            if refuse == "no_perm":
+                raise _DriverlessLibErr(amdsmi_wrapper.AMDSMI_STATUS_NO_PERM)
+
         def set_levels(_gpu, _clk_type, mask):
+            refuse_non_root()
             if refuse == "before":
                 _raise_not_supported()
             masks.append(mask)
@@ -1969,6 +1974,7 @@ class TestSetGpuClkLevelPerfLevel(unittest.TestCase):
                 _raise_not_supported()
 
         def set_pcie(_gpu, mask):
+            refuse_non_root()
             masks.append(mask)
             state["level"] = "MANUAL"
             if refuse == "after":
@@ -2030,16 +2036,36 @@ class TestSetGpuClkLevelPerfLevel(unittest.TestCase):
     def test_restored_perf_level_is_reported(self):
         run = self._drive("sclk", [0, 1], perf_level="HIGH", refuse="after")
         self.assertEqual(run.cli_writes, ["HIGH"])
-        self.assertEqual(run.lines["perf_level"], "Restored performance level to HIGH")
+        self.assertEqual(run.lines["perf_level"], "Successfully restored performance level to HIGH")
 
     def test_determinism_is_reported_not_written_back(self):
         """Writing DETERMINISM back would set the label without its clock."""
-        run = self._drive("mclk", [0], perf_level="DETERMINISM", refuse="after")
+        # A refused pcie write ends in AUTO: the library puts that back itself.
+        for clk_type, before, after in (
+            ("mclk", "DETERMINISM", "MANUAL"),
+            ("mclk", "UNKNOWN", "MANUAL"),
+            ("pcie", "DETERMINISM", "AUTO"),
+        ):
+            with self.subTest(clk_type=clk_type, before=before):
+                run = self._drive(clk_type, [0], perf_level=before, refuse="after")
+                self.assertEqual(run.cli_writes, [])
+                self.assertEqual(run.level, after)
+                self.assertEqual(
+                    run.lines["perf_level"], f"Performance level changed from {before} to {after}"
+                )
+
+    def test_unreadable_perf_level_is_reported_after_a_refused_write(self):
+        run = self._drive("sclk", [0, 1], refuse="after", perf_level_readable=False)
         self.assertEqual(run.cli_writes, [])
         self.assertEqual(run.level, "MANUAL")
-        self.assertEqual(
-            run.lines["perf_level"], "Performance level changed from DETERMINISM to MANUAL"
-        )
+        self.assertEqual(run.lines["perf_level"], "Unable to read performance level")
+        self.assertEqual(run.exit_code, self.NOT_SUPPORTED)
+
+    def test_non_root_request_requires_elevation(self):
+        for clk_type in ("sclk", "pcie"):
+            with self.subTest(clk_type=clk_type):
+                with self.assertRaises(PermissionError):
+                    self._drive(clk_type, [0, 1], refuse="no_perm")
 
     def test_failed_restore_is_reported(self):
         run = self._drive("sclk", [0, 1], refuse="after", perf_level_writable=False)
@@ -2050,6 +2076,7 @@ class TestSetGpuClkLevelPerfLevel(unittest.TestCase):
     def test_unreadable_perf_level_does_not_block_the_set(self):
         run = self._drive("sclk", [0, 1], perf_level_readable=False)
         self.assertEqual(run.masks, [0b11])
+        self.assertEqual(run.lines["perf_level"], "Successfully set performance level to MANUAL")
         self.assertEqual(run.exit_code, 0)
 
     def test_refused_sclk_request_points_to_clk_limit(self):

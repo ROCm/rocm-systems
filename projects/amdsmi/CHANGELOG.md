@@ -41,7 +41,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
 
 - **Fixed `amd-smi set --clk-level` leaving the GPU in the `MANUAL` performance level when the request is refused**.  
-  - An invalid level no longer changes the performance level, and a level the GPU rejects restores the previous one (a GPU that was in `DETERMINISM` stays in `MANUAL`, and the output says so). A refused `sclk` request also points to `amd-smi set --clk-limit`.
+  - An invalid level no longer changes the performance level, and a level the GPU rejects restores the previous one (except `DETERMINISM`, which the output reports). A refused `sclk` request also points to `amd-smi set --clk-limit`.
 
 ## amd_smi_lib for ROCm 10.3.0
 
