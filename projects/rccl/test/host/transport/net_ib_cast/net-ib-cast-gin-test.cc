@@ -1024,6 +1024,24 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_FailedRegistration_FreesTheHandle) {
   EXPECT_EQ(mhandle, nullptr);
 }
 
+// AICOMRCCL-3094: whichever of its allocations fails (the handle, base_vas, rkeys or lkeys), the registration
+// deregisters the MR and frees the rest.
+TEST_F(NetIbCastGinMicrotest, RegMrSym_FailedAllocation_LeavesNothingBehind) {
+  cComm_.allGather = MrAllGather;
+  char data[64];
+  for (int failCall : {1, 2, 3, 4}) {
+    SCOPED_TRACE(failCall);
+    g_hostAllocs.calls = 0;
+    g_hostAllocs.failCall = failCall;
+    void* mhandle = nullptr;
+    EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSystemError);
+    EXPECT_EQ(g_hostAllocs.calls, failCall);
+    EXPECT_EQ(mhandle, nullptr);
+    EXPECT_EQ(IbCastDevs[0].mrCache.population, 0);
+    EXPECT_TRUE(g_hostAllocs.Clean()) << g_hostAllocs.Summary();
+  }
+}
+
 // AICOMRCCL-3094: a failed exchange deregisters the MR and frees the handle; TearDown checks for leaks.
 TEST_F(NetIbCastGinMicrotest, RegMrSym_FailedExchange_DeregistersTheMr) {
   char data[64];
@@ -1367,10 +1385,11 @@ TEST_F(NetIbCastGinDataMicrotest, IPut_WithoutAHandle_IsRejectedBeforeAnyPost) {
   EXPECT_EQ(getRequest_.calls, 0);
 }
 
+// The GIN proxy sends a signal-only put without data handles.
 TEST_F(NetIbCastGinDataMicrotest, IPutSignal_SizeZero_PostsOnlyTheSignal) {
   void* request = nullptr;
-  ASSERT_EQ(IbCastRmaIbProxyIPutSignal(proxyCtx_, 0, 0, &src_, 0, 0, &dst_, 1, 0, &sig_, 5, NCCL_NET_SIGNAL_OP_INC, false,
-                                       0, &request),
+  ASSERT_EQ(IbCastRmaIbProxyIPutSignal(proxyCtx_, 0, 0, nullptr, 0, 0, nullptr, 1, 0, &sig_, 5, NCCL_NET_SIGNAL_OP_INC,
+                                       false, 0, &request),
             ncclSuccess);
   ASSERT_EQ(posted_.size(), 1u);
   EXPECT_EQ(Posted(0).opcode, IBV_WR_ATOMIC_FETCH_AND_ADD);
@@ -1603,9 +1622,10 @@ class NetIbCastGinWriteOnlyMicrotest : public NetIbCastGinDataMicrotest {
                                             [](struct ibv_qp*, struct ibv_recv_wr*, struct ibv_recv_wr**) { return 0; }};
 };
 
+// The GIN proxy sends a signal-only put without data handles.
 TEST_F(NetIbCastGinWriteOnlyMicrotest, IPutSignal_SignalOnly_PostsWriteWithImmNotAtomic) {
   void* request = nullptr;
-  ASSERT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, &src_, 0, 0, &dst_, 1, 8, &sig_, 5, NCCL_NET_SIGNAL_OP_INC,
+  ASSERT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, nullptr, 0, 0, nullptr, 1, 8, &sig_, 5, NCCL_NET_SIGNAL_OP_INC,
                                          false, 0, &request),
             ncclSuccess);
   ASSERT_EQ(posted_.size(), 1u);
