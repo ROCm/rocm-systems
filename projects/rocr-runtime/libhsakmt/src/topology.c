@@ -553,9 +553,13 @@ static int get_cpu_cache_info(const char *prefix, struct proc_cpuinfo *cpuinfo,
 		/* CacheAssociativity */
 		snprintf(path, 256, "%s/index%d/ways_of_associativity", prefix, idx);
 		fscanf_dec(path, &this_cache->CacheAssociativity);
-		/* CacheLinesPerTag */
+		/* CacheLinesPerTag. The kernel creates this file only when
+		 * the architecture fills it in (x86 does, POWER does not), so a
+		 * missing file is not an error.
+		 */
 		snprintf(path, 256, "%s/index%d/physical_line_partition", prefix, idx);
-		fscanf_dec(path, &this_cache->CacheLinesPerTag);
+		if (!access(path, R_OK))
+			fscanf_dec(path, &this_cache->CacheLinesPerTag);
 		/* CacheSiblings */
 		snprintf(path, 256, "%s/index%d/shared_cpu_map", prefix, idx);
 		fscanf_str(path, str, sizeof(str));
