@@ -214,3 +214,40 @@ TEST_F(PartitionCountTest, NotAvailableWhenFirstProcessorIsNotPartitionZero) {
   EXPECT_EQ(fetch(0, &value), RDC_ST_SMI_ERROR);
   EXPECT_EQ(value.status, RDC_ST_UNKNOWN_ERROR);
 }
+
+// A container given only partition 1 of a DPX GPU sees one processor, partition 1, whose profile
+// describes the whole GPU. RDC counts it as one GPU.
+TEST_F(PartitionCountTest, SecondaryPartitionAloneIsOneGpu) {
+  auto& processors = add_gpu(AMDSMI_ACCELERATOR_PARTITION_DPX, 2);
+  processors.erase(processors.begin());
+
+  rdc_field_value value;
+  EXPECT_EQ(fetch(0, &value), RDC_ST_OK);
+  EXPECT_EQ(value.status, RDC_ST_OK);
+  EXPECT_EQ(value.value.l_int, 1);
+}
+
+// Two of a CPX GPU's secondary partitions, whose profile has no usable count, are one GPU each.
+TEST_F(PartitionCountTest, SecondaryPartitionsWithoutCountAreOneGpuEach) {
+  auto& processors = add_gpu(AMDSMI_ACCELERATOR_PARTITION_CPX, 8);
+  processors.erase(processors.begin(), processors.begin() + 6);
+  for (auto& processor : processors) {
+    processor.profile.num_partitions = std::numeric_limits<uint32_t>::max();
+  }
+
+  for (uint32_t gpu = 0; gpu < 2; gpu++) {
+    rdc_field_value value;
+    EXPECT_EQ(fetch(gpu, &value), RDC_ST_OK) << "GPU " << gpu;
+    EXPECT_EQ(value.value.l_int, 1) << "GPU " << gpu;
+  }
+}
+
+// A listed partition whose profile cannot be read may be partition 0.
+TEST_F(PartitionCountTest, NotAvailableWhenAnotherPartitionCannotBeRead) {
+  auto& processors = add_gpu(AMDSMI_ACCELERATOR_PARTITION_CPX, 8);
+  processors.erase(processors.begin(), processors.begin() + 6);
+  processors[1].profile_status = AMDSMI_STATUS_BUSY;
+
+  rdc_field_value value;
+  EXPECT_NE(fetch(0, &value), RDC_ST_OK);
+}

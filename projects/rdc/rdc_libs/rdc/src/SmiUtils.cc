@@ -558,7 +558,28 @@ amdsmi_status_t get_num_partition(uint32_t index, uint16_t* num_partition) {
   }
 
   if (partition_id != 0) {
-    return AMDSMI_STATUS_UNEXPECTED_DATA;
+    // Partition 0 listed later is out of order. Not listed at all, it is hidden from this process,
+    // as in a container given only partition 1: each listed partition then counts as one GPU,
+    // since RDC cannot resolve the hidden ones.
+    for (const auto& entry : *table) {
+      if (entry.socket_index != target_socket || entry.handle == phys_handle) {
+        continue;
+      }
+      if (!entry.available) {
+        return AMDSMI_STATUS_NOT_FOUND;  // may be partition 0
+      }
+      amdsmi_accelerator_partition_profile_t other = {};
+      uint32_t other_id = 0;
+      ret = amdsmi_get_gpu_accelerator_partition_profile(entry.handle, &other, &other_id);
+      if (ret != AMDSMI_STATUS_SUCCESS) {
+        return ret;
+      }
+      if (other_id == 0) {
+        return AMDSMI_STATUS_UNEXPECTED_DATA;
+      }
+    }
+    *num_partition = 1;
+    return AMDSMI_STATUS_SUCCESS;
   }
 
   // Some driver/amdsmi versions return the current profile with num_partitions set to an
