@@ -368,4 +368,32 @@ TEST_F(Health, CheckCountsRetiredPagesFromZeroAfterAReset) {
             std::vector<std::string>{"Detected 3 retired pages more than one in the last week."});
 }
 
+// Each count is checked on its own: one that cannot be read, such as the page threshold, which
+// only root can read from debugfs, does not hide what the others show.
+TEST_F(Health, MemoryCheckReportsTheCountsItCanRead) {
+  const std::map<RdcFieldKey, int64_t> readable = {{{0, RDC_FI_ECC_UNCORRECT_TOTAL}, 0},
+                                                   {{0, RDC_HEALTH_RETIRED_PAGE_NUM}, 5},
+                                                   {{0, RDC_HEALTH_PENDING_PAGE_NUM}, 0},
+                                                   {{0, RDC_HEALTH_RETIRED_PAGE_LIMIT}, 4}};
+  const std::string over_limit = "Detected 5 retired pages exceeding the max limit: 4.";
+  for (rdc_field_t unread : {RDC_FI_ECC_UNCORRECT_TOTAL, RDC_HEALTH_PENDING_PAGE_NUM}) {
+    fetcher_->values = readable;
+    fetcher_->values.erase({0, unread});
+    ASSERT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_MEM), RDC_ST_OK);
+    ASSERT_EQ(check(), RDC_ST_OK);
+    EXPECT_EQ(response_->overall_health, RDC_HEALTH_RESULT_FAIL);
+    EXPECT_EQ(messages(), (std::vector<std::string>{over_limit, not_run("memory")}))
+        << "without field " << unread;
+  }
+
+  fetcher_->values = readable;
+  fetcher_->values.erase({0, RDC_HEALTH_RETIRED_PAGE_LIMIT});
+  ASSERT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_MEM), RDC_ST_OK);
+  fetcher_->values[{0, RDC_HEALTH_RETIRED_PAGE_NUM}] = 8;
+  ASSERT_EQ(check(), RDC_ST_OK);
+  EXPECT_EQ(messages(),
+            (std::vector<std::string>{"Detected 3 retired pages more than one in the last week.",
+                                      not_run("memory")}));
+}
+
 }  // namespace

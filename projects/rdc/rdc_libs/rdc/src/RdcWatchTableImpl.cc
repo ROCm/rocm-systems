@@ -852,13 +852,21 @@ rdc_status_t RdcWatchTableImpl::xgmi_check(rdc_gpu_group_t group_id, uint32_t gp
 
 rdc_status_t RdcWatchTableImpl::memory_check(rdc_gpu_group_t group_id, uint32_t gpu_index,
                                              rdc_health_response_t* response) {
+  // A count that cannot be read does not stop the checks of the others. The first failure is
+  // returned, so that rdc_health_check() reports that the memory check did not complete.
+  rdc_status_t first_failure = RDC_ST_OK;
+  auto failed = [&first_failure](rdc_status_t status) {
+    if (first_failure == RDC_ST_OK) first_failure = status;
+    return status != RDC_ST_OK;
+  };
+
   // get field start/end values
   rdc_field_value start = {}, end = {};
   rdc_status_t result =
       get_start_end_values(group_id, gpu_index, RDC_FI_ECC_UNCORRECT_TOTAL, 0, nullptr, &end);
   // A GPU without ECC has no count to check, but can still have retired pages. A failed
   // read keeps the RDC status of the failure in the value.
-  if (result != RDC_ST_OK && end.status != RDC_ST_NOT_SUPPORTED) return result;
+  if (end.status != RDC_ST_NOT_SUPPORTED) failed(result);
 
   uint64_t ecc_uncorrectable_count = 0;
   if (result == RDC_ST_OK) ecc_uncorrectable_count = end.value.l_int;
@@ -876,9 +884,7 @@ rdc_status_t RdcWatchTableImpl::memory_check(rdc_gpu_group_t group_id, uint32_t 
   }
 
   result = get_start_end_values(group_id, gpu_index, RDC_HEALTH_PENDING_PAGE_NUM, 0, nullptr, &end);
-  if (result != RDC_ST_OK) return result;
-
-  uint64_t num_pages = end.value.l_int;
+  uint64_t num_pages = failed(result) ? 0 : end.value.l_int;
   if (num_pages > 0) {
     rdc_health_incidents_t* incident = &response->incidents[response->incidents_count];
 
@@ -894,16 +900,16 @@ rdc_status_t RdcWatchTableImpl::memory_check(rdc_gpu_group_t group_id, uint32_t 
 
   // get retired page number
   result = get_start_end_values(group_id, gpu_index, RDC_HEALTH_RETIRED_PAGE_NUM, 0, nullptr, &end);
-  if (result != RDC_ST_OK) return result;
+  if (failed(result)) return first_failure;
   uint64_t retired_page = end.value.l_int;
 
   // get retired page threshold
   result =
       get_start_end_values(group_id, gpu_index, RDC_HEALTH_RETIRED_PAGE_LIMIT, 0, nullptr, &end);
-  if (result != RDC_ST_OK) return result;
+  const bool has_threshold = !failed(result);
   uint32_t retired_page_threshold = end.value.l_int;
 
-  if (retired_page > retired_page_threshold) {
+  if (has_threshold && retired_page > retired_page_threshold) {
     rdc_health_incidents_t* incident = &response->incidents[response->incidents_count];
 
     std::string err_msg = "Detected ";
@@ -917,7 +923,7 @@ rdc_status_t RdcWatchTableImpl::memory_check(rdc_gpu_group_t group_id, uint32_t 
                             RDC_FR_RETIRED_PAGES_LIMIT, err_msg, incident, response))
       return RDC_ST_MAX_LIMIT;
 
-    return RDC_ST_OK;
+    return first_failure;
   }
 
   if (retired_page > 0) {
@@ -925,7 +931,7 @@ rdc_status_t RdcWatchTableImpl::memory_check(rdc_gpu_group_t group_id, uint32_t 
     // get retired page number last 1 week
     result = get_start_end_values(group_id, gpu_index, RDC_HEALTH_RETIRED_PAGE_NUM, start_timestamp,
                                   &start, &end);
-    if (result != RDC_ST_OK) return result;
+    if (failed(result)) return first_failure;
 
     retired_page = counter_increase(start, end);
     if (retired_page > 1) {
@@ -943,7 +949,7 @@ rdc_status_t RdcWatchTableImpl::memory_check(rdc_gpu_group_t group_id, uint32_t 
     }
   }
 
-  return RDC_ST_OK;
+  return first_failure;
 }
 
 rdc_status_t RdcWatchTableImpl::eeprom_check(rdc_gpu_group_t group_id, uint32_t gpu_index,
