@@ -517,6 +517,8 @@ smi_nic_status_t smi_get_nic_rdma_port_statistics_list(smi_nic_ctx_t ctx, uint64
  *   ::SMI_NIC_STATUS_NOT_FOUND for an unknown device or an index past the last listed RDMA port;
  *   ::SMI_NIC_STATUS_NO_DATA or ::SMI_NIC_STATUS_DRIVER_NOT_LOADED when no RDMA device is listed.
  *   A port without counters is ::SMI_NIC_STATUS_SUCCESS with a count of 0.
+ *   ::SMI_NIC_STATUS_NO_RESOURCE if memory allocation failed, ::SMI_NIC_STATUS_ERROR for another
+ *   failure while finding or reading the port.
  */
 smi_nic_status_t smi_get_nic_rdma_port_statistics_count_by_index(smi_nic_ctx_t ctx, uint64_t device,
                                                                  uint32_t rdma_port_index,

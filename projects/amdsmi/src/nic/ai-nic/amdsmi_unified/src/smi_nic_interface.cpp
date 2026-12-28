@@ -962,14 +962,21 @@ smi_nic_status_t smi_get_nic_vendor_statistics_list_with_scope(smi_nic_ctx_t ctx
   return SMI_NIC_STATUS_SUCCESS;
 }
 
+// The result of find_rdma_port(): the RDMA port, valid while ctx_mutex is held, and its NIC port,
+// InfiniBand device and InfiniBand port indices.
+struct FoundRdmaPort {
+  const SmiInfiniBandPort* ib_port = nullptr;
+  uint32_t port_index = 0;
+  uint32_t ib_index = 0;
+  uint32_t ib_port_index = 0;
+};
+
 // Finds the RDMA port at a NIC-wide index, counting the ports in the order get_nic_rdma_dev_info()
 // lists them: the RDMA devices of each NIC port whose RDMA driver is bound, at most
-// SMI_NIC_MAX_RDMA_DEV devices, and at most SMI_NIC_MAX_PORTS ports of each. Gives the port as the
-// NIC port, InfiniBand device and InfiniBand port indices the other RDMA calls take. The caller
-// holds ctx_mutex. Change it together with get_nic_rdma_dev_info().
+// SMI_NIC_MAX_RDMA_DEV devices, and at most SMI_NIC_MAX_PORTS ports of each. The caller holds
+// ctx_mutex. Change it together with get_nic_rdma_dev_info().
 static smi_nic_status_t find_rdma_port(const SmiNicSystem& nic_system, const SmiNic& nic,
-                                       uint32_t rdma_port_index, uint32_t* port_index,
-                                       uint32_t* ib_index, uint32_t* ib_port_index) {
+                                       uint32_t rdma_port_index, FoundRdmaPort* found) {
   const auto& ports = nic.nic_ports();
   if (ports.empty()) {
     return SMI_NIC_STATUS_NO_DATA;
@@ -989,9 +996,10 @@ static smi_nic_status_t find_rdma_port(const SmiNicSystem& nic_system, const Smi
       const auto num_ports = static_cast<uint32_t>(
           std::min(ibs[j].ports().size(), static_cast<size_t>(SMI_NIC_MAX_PORTS)));
       if (remaining < num_ports) {
-        *port_index = i;
-        *ib_index = j;
-        *ib_port_index = remaining;
+        found->ib_port = &ibs[j].ports()[remaining];
+        found->port_index = i;
+        found->ib_index = j;
+        found->ib_port_index = remaining;
         return SMI_NIC_STATUS_SUCCESS;
       }
       remaining -= num_ports;
@@ -1005,15 +1013,17 @@ static smi_nic_status_t find_rdma_port(const SmiNicSystem& nic_system, const Smi
 }
 
 // Counters change while running; the map from discovery time would be stale.
-static uint32_t read_rdma_port_stat_count(const SmiInfiniBandPort& ib_port) {
+static smi_nic_status_t read_rdma_port_stat_count(const SmiInfiniBandPort& ib_port,
+                                                  uint32_t* count) {
   ib_port.collect_hw_counters();
-  return capped_stat_count(ib_port.get_hw_counters_map().size());
+  *count = capped_stat_count(ib_port.get_hw_counters_map().size());
+  return SMI_NIC_STATUS_SUCCESS;
 }
 
-// A port without counters is SUCCESS with count 0. amdsmi_unified's copy of this function answers
-// NO_DATA, which amdsmi_get_nic_rdma_port_statistics() reports as NOT_SUPPORTED: keep this rule
-// when syncing.
-static void read_rdma_port_stats(const SmiInfiniBandPort& ib_port, smi_nic_stat_info_t* stats) {
+// A port without counters is SUCCESS with count 0, not NO_DATA, which
+// amdsmi_get_nic_rdma_port_statistics() would report as NOT_SUPPORTED.
+static smi_nic_status_t read_rdma_port_stats(const SmiInfiniBandPort& ib_port,
+                                             smi_nic_stat_info_t* stats) {
   ib_port.collect_hw_counters();
   const auto& stats_map = ib_port.get_hw_counters_map();
 
@@ -1027,6 +1037,7 @@ static void read_rdma_port_stats(const SmiInfiniBandPort& ib_port, smi_nic_stat_
     stats->stats[i].value = stat_pair.second;
     i++;
   }
+  return SMI_NIC_STATUS_SUCCESS;
 }
 
 smi_nic_status_t smi_get_nic_rdma_port_statistics_count(smi_nic_ctx_t ctx, uint64_t device,
@@ -1070,8 +1081,7 @@ smi_nic_status_t smi_get_nic_rdma_port_statistics_count(smi_nic_ctx_t ctx, uint6
     return SMI_NIC_STATUS_NOT_FOUND;
   }
 
-  *count = read_rdma_port_stat_count(ib_ports[ib_port_index]);
-  return SMI_NIC_STATUS_SUCCESS;
+  return read_rdma_port_stat_count(ib_ports[ib_port_index], count);
 }
 
 smi_nic_status_t smi_get_nic_rdma_port_statistics_list(smi_nic_ctx_t ctx, uint64_t device,
@@ -1116,14 +1126,19 @@ smi_nic_status_t smi_get_nic_rdma_port_statistics_list(smi_nic_ctx_t ctx, uint64
     return SMI_NIC_STATUS_NOT_FOUND;
   }
 
-  read_rdma_port_stats(ib_ports[ib_port_index], stats);
-  return SMI_NIC_STATUS_SUCCESS;
+  return read_rdma_port_stats(ib_ports[ib_port_index], stats);
 }
 
-smi_nic_status_t smi_get_nic_rdma_port_statistics_count_by_index(smi_nic_ctx_t ctx, uint64_t device,
-                                                                 uint32_t rdma_port_index,
-                                                                 uint32_t* count) {
-  if (!ctx || !count) {
+// Templates cannot have C linkage.
+extern "C++" {
+// What the by-index statistics calls share: checks the arguments, then, under one hold of
+// ctx_mutex, finds the NIC and the RDMA port at rdma_port_index and runs read_port on that port.
+// An exception becomes SMI_NIC_STATUS_NO_RESOURCE (std::bad_alloc) or SMI_NIC_STATUS_ERROR.
+template <typename Out, typename ReadPort>
+static smi_nic_status_t read_rdma_port_by_index(smi_nic_ctx_t ctx, uint64_t device,
+                                                uint32_t rdma_port_index, Out* out,
+                                                ReadPort read_port) {
+  if (!ctx || !out) {
     return SMI_NIC_STATUS_WRONG_PARAM;
   }
 
@@ -1132,56 +1147,37 @@ smi_nic_status_t smi_get_nic_rdma_port_statistics_count_by_index(smi_nic_ctx_t c
     return SMI_NIC_STATUS_NOT_INIT;
   }
 
-  std::lock_guard<std::mutex> lock(ctx->ctx_mutex);
-  const SmiNic* nic = nic_system->get_nic_by_bdf(device);
-  if (!nic) {
-    return SMI_NIC_STATUS_NOT_FOUND;
-  }
+  try {
+    std::lock_guard<std::mutex> lock(ctx->ctx_mutex);
+    const SmiNic* nic = nic_system->get_nic_by_bdf(device);
+    if (!nic) {
+      return SMI_NIC_STATUS_NOT_FOUND;
+    }
 
-  uint32_t port_index = 0;
-  uint32_t ib_index = 0;
-  uint32_t ib_port_index = 0;
-  const auto status =
-      find_rdma_port(*nic_system, *nic, rdma_port_index, &port_index, &ib_index, &ib_port_index);
-  if (status != SMI_NIC_STATUS_SUCCESS) {
-    return status;
+    FoundRdmaPort found;
+    const auto status = find_rdma_port(*nic_system, *nic, rdma_port_index, &found);
+    if (status != SMI_NIC_STATUS_SUCCESS) {
+      return status;
+    }
+    return read_port(*found.ib_port, out);
+  } catch (const std::bad_alloc&) {
+    return SMI_NIC_STATUS_NO_RESOURCE;
+  } catch (...) {
+    return SMI_NIC_STATUS_ERROR;
   }
+}
+}  // extern "C++"
 
-  *count = read_rdma_port_stat_count(
-      nic->nic_ports()[port_index].infiniband()[ib_index].ports()[ib_port_index]);
-  return SMI_NIC_STATUS_SUCCESS;
+smi_nic_status_t smi_get_nic_rdma_port_statistics_count_by_index(smi_nic_ctx_t ctx, uint64_t device,
+                                                                 uint32_t rdma_port_index,
+                                                                 uint32_t* count) {
+  return read_rdma_port_by_index(ctx, device, rdma_port_index, count, read_rdma_port_stat_count);
 }
 
 smi_nic_status_t smi_get_nic_rdma_port_statistics_list_by_index(smi_nic_ctx_t ctx, uint64_t device,
                                                                 uint32_t rdma_port_index,
                                                                 smi_nic_stat_info_t* stats) {
-  if (!ctx || !stats) {
-    return SMI_NIC_STATUS_WRONG_PARAM;
-  }
-
-  auto* nic_system = get_nic_system_from_context(ctx);
-  if (!nic_system) {
-    return SMI_NIC_STATUS_NOT_INIT;
-  }
-
-  std::lock_guard<std::mutex> lock(ctx->ctx_mutex);
-  const SmiNic* nic = nic_system->get_nic_by_bdf(device);
-  if (!nic) {
-    return SMI_NIC_STATUS_NOT_FOUND;
-  }
-
-  uint32_t port_index = 0;
-  uint32_t ib_index = 0;
-  uint32_t ib_port_index = 0;
-  const auto status =
-      find_rdma_port(*nic_system, *nic, rdma_port_index, &port_index, &ib_index, &ib_port_index);
-  if (status != SMI_NIC_STATUS_SUCCESS) {
-    return status;
-  }
-
-  read_rdma_port_stats(nic->nic_ports()[port_index].infiniband()[ib_index].ports()[ib_port_index],
-                       stats);
-  return SMI_NIC_STATUS_SUCCESS;
+  return read_rdma_port_by_index(ctx, device, rdma_port_index, stats, read_rdma_port_stats);
 }
 
 }  // extern "C"

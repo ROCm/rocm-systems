@@ -24,6 +24,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -1916,6 +1917,45 @@ static void test_interface_rdma_stats_by_index_stop_at_the_lists_caps() {
         next == "fakerdma0_1_1", next);
 }
 
+// The by-index calls turn an exception while they find or read the port into a status:
+// SMI_NIC_STATUS_NO_RESOURCE for std::bad_alloc, SMI_NIC_STATUS_ERROR for any other. The test
+// throws from the driver check, during the lookup; the counter read has no way to throw here. The
+// next call reads again.
+static void test_interface_rdma_stats_by_index_turn_an_exception_into_a_status() {
+  RdmaPortsFixture_t fixture(RdmaLayout_t{{1}});
+  auto count = uint32_t{0};
+  auto stats = std::make_unique<smi_nic_stat_info_t>();
+  const auto count_status = [&] {
+    return smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 0, &count);
+  };
+  const auto list_status = [&] {
+    return smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, 0, stats.get());
+  };
+
+  fixture.fake->on_driver_check = [] { throw std::bad_alloc(); };
+  auto status = count_status();
+  check("an allocation failure in the count is NO_RESOURCE", status == SMI_NIC_STATUS_NO_RESOURCE,
+        std::to_string(static_cast<int>(status)));
+  status = list_status();
+  check("an allocation failure in the list is NO_RESOURCE", status == SMI_NIC_STATUS_NO_RESOURCE,
+        std::to_string(static_cast<int>(status)));
+
+  fixture.fake->on_driver_check = [] { throw std::runtime_error("driver check failed"); };
+  status = count_status();
+  check("another exception in the count is ERROR", status == SMI_NIC_STATUS_ERROR,
+        std::to_string(static_cast<int>(status)));
+  status = list_status();
+  check("another exception in the list is ERROR", status == SMI_NIC_STATUS_ERROR,
+        std::to_string(static_cast<int>(status)));
+
+  fixture.fake->on_driver_check = nullptr;
+  status = count_status();
+  check("the count reads after an exception", status == SMI_NIC_STATUS_SUCCESS && count == 1,
+        std::to_string(static_cast<int>(status)) + ", " + std::to_string(count));
+  const auto name = fixture.counter_at(0);
+  check("the list reads after an exception", name == "fakerdma0_0_1", name);
+}
+
 int main() {
   test_interface_discovery_reports_each_nics_vendor();
   test_isolated_probe_returns_the_child_answer();
@@ -1964,6 +2004,7 @@ int main() {
   test_interface_rdma_stats_by_index_read_the_counters_on_each_call();
   test_interface_rdma_stats_by_index_answer_without_an_rdma_device();
   test_interface_rdma_stats_by_index_stop_at_the_lists_caps();
+  test_interface_rdma_stats_by_index_turn_an_exception_into_a_status();
   test_standard_statistics_drop_a_counter_that_disappears();
   test_interface_port_info_index_names_the_port_that_statistics_read();
   test_interface_port_info_reports_driver_not_loaded_when_every_port_is_unbound();
