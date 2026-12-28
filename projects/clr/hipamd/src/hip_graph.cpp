@@ -2018,6 +2018,26 @@ hipError_t ihipGraphLaunch(hip::GraphExecBase* graphExec, hipStream_t stream) {
   return graphExec->Run(launch_stream);
 }
 
+// A launch on a capturing stream is recorded as a child graph node instead of being executed.
+static hipError_t capturehipGraphLaunch(hip::GraphExecBase* graphExec, hip::Stream* s) {
+  for (auto node : graphExec->GetNodes()) {
+    if (node->GetType() == hipGraphNodeTypeMemAlloc ||
+        node->GetType() == hipGraphNodeTypeMemFree) {
+      s->InvalidateCapture();
+      return hipErrorStreamCaptureUnsupported;
+    }
+  }
+  hip::GraphNode* node = new hip::ChildGraphNode(static_cast<hip::Graph*>(graphExec));
+  hipError_t status =
+      ihipGraphAddNode(node, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
+                       s->GetLastCapturedNodes().size());
+  if (status != hipSuccess) {
+    return status;
+  }
+  s->SetLastCapturedNode(node);
+  return hipSuccess;
+}
+
 hipError_t hipGraphLaunch_common(hip::GraphExecBase* graphExec, hipStream_t stream) {
   if (graphExec == nullptr || !hip::GraphExecBase::isGraphExecValid(graphExec)) {
     return hipErrorInvalidValue;
@@ -2026,6 +2046,16 @@ hipError_t hipGraphLaunch_common(hip::GraphExecBase* graphExec, hipStream_t stre
     return hipErrorContextIsDestroyed;
   }
   CHECK_STREAM_DETACHED(stream);
+  getStreamPerThread(stream);
+  if (stream != nullptr && stream != hipStreamLegacy) {
+    hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
+    if (s->GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
+      return hipErrorStreamCaptureInvalidated;
+    }
+    if (s->GetCaptureStatus() == hipStreamCaptureStatusActive) {
+      return capturehipGraphLaunch(graphExec, s);
+    }
+  }
   if (graphExec->GetNodeCount() == 0) {
     return hipSuccess;
   }
