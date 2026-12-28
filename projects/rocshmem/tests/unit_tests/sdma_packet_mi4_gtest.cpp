@@ -23,6 +23,7 @@
  *****************************************************************************/
 
 // Encoding of the OSS7 (gfx1250) COPY_LINEAR_WAIT_SIGNAL packet: enabled blocks only, system scope.
+// The host test runs on every GPU; the device test checks the gfx1250 build of the same builder.
 
 #include <cstdint>
 #include <vector>
@@ -52,8 +53,7 @@ struct EncodedPackets {
 };
 
 template <bool WAIT, bool SIGNAL>
-__device__ void encodePacket([[maybe_unused]] EncodedPackets* out) {
-#if SDMA_IS_OSS7
+__host__ __device__ void encodePacket(EncodedPackets* out) {
   auto pkt = sdma_anvil::CreateCopyWaitSignalPacketMI4<WAIT, SIGNAL>(
       reinterpret_cast<void*>(kSrc), reinterpret_cast<void*>(kDst), kSize,
       reinterpret_cast<uint64_t*>(kSignal), kSignalData, reinterpret_cast<uint64_t*>(kWait),
@@ -64,16 +64,19 @@ __device__ void encodePacket([[maybe_unused]] EncodedPackets* out) {
   for (int i = 0; i < n; i++) {
     out->dw[idx][i] = pkt.dw[i];
   }
-#endif
+}
+
+__host__ __device__ void encodeAll(EncodedPackets* out) {
+  encodePacket<false, false>(out);
+  encodePacket<true, false>(out);
+  encodePacket<false, true>(out);
+  encodePacket<true, true>(out);
 }
 
 __global__ void encodePackets(EncodedPackets* out) {
 #if SDMA_IS_OSS7
   out->isOss7 = 1;
-  encodePacket<false, false>(out);
-  encodePacket<true, false>(out);
-  encodePacket<false, true>(out);
-  encodePacket<true, true>(out);
+  encodeAll(out);
 #else
   out->isOss7 = 0;
 #endif
@@ -104,9 +107,27 @@ std::vector<uint32_t> expectedPacket(bool wait, bool signal) {
   return dw;
 }
 
+void expectEncoding(const EncodedPackets& out) {
+  for (int idx = 0; idx < 4; idx++) {
+    const bool wait                  = idx & 1;
+    const bool signal                = idx & 2;
+    const std::vector<uint32_t> want = expectedPacket(wait, signal);
+    const std::vector<uint32_t> got(out.dw[idx], out.dw[idx] + out.numDwords[idx]);
+    EXPECT_EQ(got, want) << "wait=" << wait << " signal=" << signal;
+  }
+  // With neither block the packet is the plain 7-DW COPY_LINEAR.
+  EXPECT_EQ(out.numDwords[0] * sizeof(uint32_t), sizeof(SDMA_PKT_COPY_LINEAR));
+}
+
 }  // namespace
 
 TEST(SdmaPacketMI4, CopyWaitSignalEmitsOnlyEnabledBlocks) {
+  EncodedPackets out = {};
+  encodeAll(&out);
+  expectEncoding(out);
+}
+
+TEST(SdmaPacketMI4, CopyWaitSignalDeviceEncodingMatches) {
   EncodedPackets* out;
   CHECK_HIP(hipHostMalloc(&out, sizeof(*out), 0));
   *out        = {};
@@ -117,17 +138,8 @@ TEST(SdmaPacketMI4, CopyWaitSignalEmitsOnlyEnabledBlocks) {
   ASSERT_NE(out->isOss7, -1);
   if (out->isOss7 == 0) {
     CHECK_HIP(hipHostFree(out));
-    GTEST_SKIP() << "COPY_LINEAR_WAIT_SIGNAL_MI4 is an OSS7 (gfx1250) packet";
+    GTEST_SKIP() << "COPY_LINEAR_WAIT_SIGNAL_MI4 is placed on the ring only on OSS7 (gfx1250)";
   }
-
-  for (int idx = 0; idx < 4; idx++) {
-    const bool wait                  = idx & 1;
-    const bool signal                = idx & 2;
-    const std::vector<uint32_t> want = expectedPacket(wait, signal);
-    const std::vector<uint32_t> got(out->dw[idx], out->dw[idx] + out->numDwords[idx]);
-    EXPECT_EQ(got, want) << "wait=" << wait << " signal=" << signal;
-  }
-  // With neither block the packet is the plain 7-DW COPY_LINEAR.
-  EXPECT_EQ(out->numDwords[0] * sizeof(uint32_t), sizeof(SDMA_PKT_COPY_LINEAR));
+  expectEncoding(*out);
   CHECK_HIP(hipHostFree(out));
 }

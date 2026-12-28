@@ -92,8 +92,6 @@ __device__ __forceinline__ SDMA_PKT_FENCE CreateFencePacket(uint64_t* address, u
   return packet;
 }
 
-#if SDMA_IS_OSS7
-
 // COPY_LINEAR_WAIT_SIGNAL_MI4 as written to the ring: the header and the enabled blocks only.
 template <bool WAIT, bool SIGNAL>
 struct SdmaCopyWaitSignalPacketMI4 {
@@ -101,10 +99,12 @@ struct SdmaCopyWaitSignalPacketMI4 {
 };
 
 // Fused copy + optional wait/signal (OSS7). Emits only the enabled blocks, all at system scope.
+// Host-callable so the encoding can be tested on any GPU; only OSS7 code places it on a ring.
 template <bool WAIT, bool SIGNAL>
-__device__ __forceinline__ SdmaCopyWaitSignalPacketMI4<WAIT, SIGNAL> CreateCopyWaitSignalPacketMI4(
-    void* srcBuf, void* dstBuf, long long int packetSize, uint64_t* signalAddr, uint64_t signalData,
-    uint64_t* waitAddr, uint64_t waitRef, uint64_t waitMask) {
+__host__ __device__ __forceinline__ SdmaCopyWaitSignalPacketMI4<WAIT, SIGNAL>
+CreateCopyWaitSignalPacketMI4(void* srcBuf, void* dstBuf, long long int packetSize,
+                              uint64_t* signalAddr, uint64_t signalData, uint64_t* waitAddr,
+                              uint64_t waitRef, uint64_t waitMask) {
   SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4 pkt = {};
 
   pkt.HEADER_UNION.op     = SDMA_OP_COPY;
@@ -164,6 +164,8 @@ __device__ __forceinline__ SdmaCopyWaitSignalPacketMI4<WAIT, SIGNAL> CreateCopyW
   }
   return out;
 }
+
+#if SDMA_IS_OSS7
 
 __device__ __forceinline__ SDMA_PKT_FENCE_MI4 CreateFencePacketMI4(uint64_t* address,
                                                                    uint32_t data = 1) {
