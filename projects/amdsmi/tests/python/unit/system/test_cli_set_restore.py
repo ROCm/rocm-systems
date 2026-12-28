@@ -373,6 +373,7 @@ class TestCliClkLevelCount(unittest.TestCase):
             "two-level clock in deep sleep": (([94, 500, 2200], 0, True), 2),
             "three levels, lowest is current": (([400, 1100, 2900], 0, False), 3),
             "three levels, highest is current": (([400, 1100, 2900], 2, False), 3),
+            "three levels, middle is current (reads as two)": (([400, 1100, 2900], 1, False), 2),
             "three levels, none is current": (([400, 1100, 2900], 0xFFFFFFFF, False), 3),
             "four levels, second is current": (([300, 600, 900, 1200], 1, False), 4),
         }
