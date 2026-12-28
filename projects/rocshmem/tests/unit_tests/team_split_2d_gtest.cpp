@@ -31,15 +31,17 @@ TEST(TeamSplit2dTest, XaxisTeamIsInvalidAndSlotFreedOnYaxisFailure) {
   // be ROCSHMEM_TEAM_INVALID and no slot may be leaked.
   rocshmem_team_t tx = ROCSHMEM_TEAM_INVALID;
   rocshmem_team_t ty = ROCSHMEM_TEAM_INVALID;
-  int r = rocshmem_team_split_2d(ROCSHMEM_TEAM_WORLD, 2, nullptr, 0, &tx,
-                                  nullptr, 0, &ty);
+  int r = rocshmem_team_split_2d(ROCSHMEM_TEAM_WORLD, 2, nullptr, 0, &tx, nullptr, 0, &ty);
 
   if (r == 0) {
     // Enough team slots available — test does not apply; clean up and skip.
-    if (tx != ROCSHMEM_TEAM_INVALID) rocshmem_team_destroy(tx);
-    if (ty != ROCSHMEM_TEAM_INVALID) rocshmem_team_destroy(ty);
+    if (tx != ROCSHMEM_TEAM_INVALID)
+      rocshmem_team_destroy(tx);
+    if (ty != ROCSHMEM_TEAM_INVALID)
+      rocshmem_team_destroy(ty);
     rocshmem_finalize();
-    GTEST_SKIP() << "split_2d succeeded (need ROCSHMEM_MAX_NUM_TEAMS=1 to exercise the failure path)";
+    GTEST_SKIP()
+        << "split_2d succeeded (need ROCSHMEM_MAX_NUM_TEAMS=1 to exercise the failure path)";
   }
 
   // split_2d failed: both handles must be ROCSHMEM_TEAM_INVALID.
@@ -48,10 +50,10 @@ TEST(TeamSplit2dTest, XaxisTeamIsInvalidAndSlotFreedOnYaxisFailure) {
 
   // The team slot must have been freed: a fresh split_strided must succeed.
   rocshmem_team_t t = ROCSHMEM_TEAM_INVALID;
-  int r2 = rocshmem_team_split_strided(ROCSHMEM_TEAM_WORLD, 0, 1, mpi_size,
-                                        nullptr, 0, &t);
+  int r2 = rocshmem_team_split_strided(ROCSHMEM_TEAM_WORLD, 0, 1, mpi_size, nullptr, 0, &t);
   EXPECT_EQ(r2, 0) << "slot was leaked: split_strided failed with " << r2;
-  if (t != ROCSHMEM_TEAM_INVALID) rocshmem_team_destroy(t);
+  if (t != ROCSHMEM_TEAM_INVALID)
+    rocshmem_team_destroy(t);
 
   rocshmem_finalize();
 }
