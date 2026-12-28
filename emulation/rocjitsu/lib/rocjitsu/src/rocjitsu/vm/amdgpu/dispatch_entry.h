@@ -803,8 +803,14 @@ struct ComputeQueueRecord : ComputeQueueConfig {
   bool command_retry_pending = false;
   bool command_fault_pending = false;
   [[nodiscard]] bool has_pending_commands() const {
-    return !entries.empty() || !dispatches.entries.empty() || !commands.submissions.empty() ||
-           command_access.has_value() || read_pointer_journal.publication_pending();
+    return has_pending_commands([](const DispatchEntry &) { return true; });
+  }
+
+  template <typename EntryPending>
+  [[nodiscard]] bool has_pending_commands(EntryPending pending) const {
+    return std::ranges::any_of(entries, pending) || !dispatches.entries.empty() ||
+           !commands.submissions.empty() || command_access.has_value() ||
+           read_pointer_journal.publication_pending();
   }
 
   enum class Status { Idle, Active, Blocked };

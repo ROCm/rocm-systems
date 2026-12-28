@@ -485,8 +485,11 @@ bool direct_scalar_accesses(const Instruction &inst) {
 // fieldless operands. Both VCC halves share a shadow slot on the qualified targets.
 bool implicit_scalar_pending(const Instruction &inst, const MemoryWaitShadow &shadow) {
   return shadow.pending({RegClass::SCC, 0, 1}, true) ||
-         ((inst.flags() & (VALU | COND_BRANCH)) && (shadow.pending({RegClass::EXEC, 0, 2}, true) ||
-                                                    shadow.pending({RegClass::VCC, 0, 2}, true)));
+         ((inst.flags() & (VALU | COND_BRANCH | EXPLICIT_REGISTER_ACCESSES)) &&
+          (shadow.pending({RegClass::EXEC, 0, 2}, true) ||
+           shadow.pending({RegClass::VCC, 0, 2}, true))) ||
+         ((inst.flags() & EXPLICIT_REGISTER_ACCESSES) &&
+          shadow.pending({RegClass::M0, 0, 1}, true));
 }
 
 bool scalar_operand_pending(const Operand &op, const MemoryWaitShadow &shadow,
@@ -2063,6 +2066,7 @@ void MemoryWaitScoreboard::clear() {
   observed_ = nullptr;
   observing_ = false;
   events_.clear();
+  ordered_vgpr_events_ = 0;
   superseded_.clear();
   pending_scalar_ = false;
   may_overlap_ = false;
@@ -2072,6 +2076,7 @@ void MemoryWaitScoreboard::clear() {
   unordered_.fill(false);
   ordering_kinds_.fill(0);
   orders_.clear();
+  general_wait_counters_ = kTranslationCounters;
   may_need_backpressure_ = false;
   last_order_.fill(kUnordered);
   xcnt_scalar_ = false;
@@ -2146,6 +2151,7 @@ bool MemoryWaitScoreboard::cancel_issue_units(uint64_t pc,
     }
     return true;
   });
+  ordered_vgpr_events_ = 0;
   // Rewound sequences resume with the exact capacity scan.
   may_need_backpressure_ = true;
   // Rebuild all shadow bytes so overlapping, unrelated producers survive.
@@ -2169,11 +2175,15 @@ uint64_t MemoryWaitScoreboard::issue(WaitCounterKind counter, bool unordered,
   unordered_[i] |= unordered || std::popcount(ordering_kinds_[i]) > 1;
   issued_[i] += units;
   if (unordered || !backpressure_ordered) {
+    general_wait_counters_ |= 1u << i;
     last_order_[i] = kUnordered;
     return issued_[i];
   }
   auto slot = last_order_[i];
   if (slot == kUnordered || orders_[slot].kind != ordering_kind) {
+    if (slot != kUnordered || unordered_[i]) {
+      general_wait_counters_ |= 1u << i;
+    }
     const auto it = std::ranges::find_if(orders_, [&](const Order &order) {
       return order.counter == counter && order.kind == ordering_kind;
     });
@@ -2352,13 +2362,15 @@ void MemoryWaitScoreboard::backpressure(WaitCounterKind counter, uint32_t capaci
   }
 }
 
-void MemoryWaitScoreboard::stamp_order(Event &event) const {
+bool MemoryWaitScoreboard::stamp_order(Event &event) const {
   const auto counter = static_cast<size_t>(event.counter);
   if (event.sequence == issued_[counter] && last_order_[counter] != kUnordered) {
     event.order = last_order_[counter];
     event.order_sequence = orders_[event.order].issued;
     event.writeback = orders_[event.order].last_writeback;
+    return true;
   }
+  return false;
 }
 
 uint32_t MemoryWaitScoreboard::required_wait(const Event &event) const {
@@ -2417,6 +2429,116 @@ void MemoryWaitScoreboard::supersede_flat_result(const Event &replacement) {
   }
 }
 
+inline void MemoryWaitScoreboard::update_ordered_suffix(bool eligible) {
+  const auto &event = events_.back();
+  // Current issues of one FIFO have nondecreasing counter and class
+  // positions. Delayed writebacks, shared shadow bytes and rewinds can
+  // break that proof. Keep those entries in the general prefix.
+  if (eligible) {
+    if (ordered_vgpr_events_ && events_[events_.size() - 2].order != event.order) {
+      ordered_vgpr_events_ = 0;
+    }
+    ++ordered_vgpr_events_;
+  } else {
+    ordered_vgpr_events_ = 0;
+  }
+}
+
+void MemoryWaitScoreboard::add_result(uint64_t sequence, uint64_t pc, uint64_t lanes,
+                                      const RegisterRef &dst, WaitCounterKind counter,
+                                      bool ordered_native_result) {
+  assert(counter == WaitCounterKind::Load || counter == WaitCounterKind::Ds);
+  // The destination may belong to an event that this insertion replaces.
+  const RegisterRef reg{dst.cls, dst.index, dst.width};
+  if (!lanes || !reg.width) {
+    return;
+  }
+  // A clear tuple has neither an earlier destination nor a held source.
+  // Leave overlaps, instruction snapshots and shared registers to the general path.
+  if (reg.cls != RegClass::VGPR || reg.index + reg.width > REGISTER_SET_MAX_VGPRS ||
+      (wave_ && wave_->shared_vgprs().count) || observing_ ||
+      pending_.pending_vgpr(reg.index, reg.width)) {
+    add({sequence, pc, lanes, reg, counter, kFullDwordByteMask}, ordered_native_result);
+    return;
+  }
+  add_independent_result(sequence, pc, lanes, reg, counter);
+}
+
+inline void MemoryWaitScoreboard::add_independent_result(uint64_t sequence, uint64_t pc,
+                                                         uint64_t lanes, RegisterRef reg,
+                                                         WaitCounterKind counter) {
+  assert(!observing_ && (!wave_ || !wave_->shared_vgprs().count) && lanes);
+  assert(reg.cls == RegClass::VGPR && reg.width && !pending_.pending_vgpr(reg.index, reg.width));
+  pending_.fill_vgprs(reg.index, reg.width, MemoryWaitShadow::kResult);
+  auto &event = events_.emplace_back(sequence, pc, lanes, reg, counter, kFullDwordByteMask);
+  update_ordered_suffix(stamp_order(event));
+}
+
+bool MemoryWaitScoreboard::try_issue_disjoint_lds_load(const Instruction &inst,
+                                                       const Wavefront &wf) {
+  constexpr uint64_t exact = MEMORY_OP | MEMORY_WAIT_PRODUCER | SIMPLE_MEMORY_RESULT |
+                             DIRECT_REGISTER_ACCESSES | EXPLICIT_REGISTER_ACCESSES | rocjitsu::LDS;
+  const auto &cu = *RegisterAccess(wf).cu_;
+  const auto arch = cu.arch();
+  if (inst.flags() != exact || !inst.has_builtin_operands(arch) || arch != IsaFamily::Cdna5 ||
+      inst.amdgpu_operation() == Operation::Unknown ||
+      inst.amdgpu_memory_kind() != MemoryKind::Load ||
+      inst.amdgpu_memory_addressing() != MemoryAddressing::Lds || inst.num_dst_operands() != 1 ||
+      wf.instruction_execution_failed() || !wf.exec() || wf.vgpr_msb_mode() || wf.gpr_idx_en() ||
+      wf.shared_vgprs().count || observing_ || wave_ != &wf) {
+    return false;
+  }
+  // Keep the same implicit-input check as the direct dependency probe.
+  // Encoded scalar operands below require the ordinary check.
+  if (pending_scalar_ && implicit_scalar_pending(inst, pending_)) {
+    return false;
+  }
+  const auto *info = inst.amdgpu_memory_issue_info();
+  if (!info || !info->exec_masked || info->counter_obligations().size() != 1) {
+    return false;
+  }
+  const auto obligation = info->counter_obligations().front();
+  if (obligation.completion_class() != MemoryCompletionClass::LDS ||
+      obligation.wait_counter_type() != WaitCounterType::DSCNT) {
+    return false;
+  }
+  const auto limit = std::min<unsigned>(wf.vgpr_alloc().count, REGISTER_SET_MAX_VGPRS);
+  const auto independent = [&](RegisterRef reg) {
+    return unsigned(reg.index) + reg.width <= limit && !pending_.pending_vgpr(reg.index, reg.width);
+  };
+  const auto &dst = *inst.dst_operand(0);
+  const auto reg = dst.decoded_vgpr();
+  if (dst.delegate() || !reg ||
+      !cu.owns_memory_result_range(wf, wf.vgpr_alloc().base + reg->index, reg->width) ||
+      !independent(*reg)) {
+    return false;
+  }
+  // All represented VGPRs are in the issuing wave's ordinary allocation.
+  // A fieldless memory operand has no additional register footprint.
+  for (int i = 0; i < inst.num_src_operands(); ++i) {
+    const auto &op = *inst.src_operand(i);
+    if (op.delegate()) {
+      return false;
+    }
+    if (const auto src = op.decoded_vgpr()) {
+      if (!independent(*src)) {
+        return false;
+      }
+    } else if (!op.is_fieldless() || op.is_vgpr()) {
+      return false;
+    }
+  }
+  const uint64_t lanes = wf.memory_exec(inst);
+  if (!lanes) {
+    return false;
+  }
+  const auto seq =
+      issue_native(kLdsEvent, waitcnt_model(arch).value(), obligation.counter_increment());
+  // Advancing the counter left this private tuple disjoint.
+  add_independent_result(seq, wf.pc, lanes, *reg, kLdsEvent.counter);
+  return true;
+}
+
 void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
   add_event(event, ordered_native_result, /*capture_bound_instruction=*/true);
 }
@@ -2457,7 +2579,7 @@ void MemoryWaitScoreboard::add_event(Event &event, bool ordered_native_result,
 
 void MemoryWaitScoreboard::record_event(Event &event, bool ordered_native_result) {
   event.reg = pending_.canonical(event.reg);
-  stamp_order(event);
+  const bool current = stamp_order(event);
   // A newer result covering the entire old destination is the stronger
   // dependency within the same VGPR writeback class. Discard the superseded record rather
   // than growing with a loop that repeatedly loads an unused destination.
@@ -2502,6 +2624,8 @@ void MemoryWaitScoreboard::record_event(Event &event, bool ordered_native_result
     });
   }
   events_.push_back(event);
+  update_ordered_suffix(current && !overlap && event.reg.cls == RegClass::VGPR &&
+                        event.reg.index + event.reg.width <= REGISTER_SET_MAX_VGPRS);
   pending_scalar_ |= event.reg.cls != RegClass::VGPR;
 }
 
@@ -2525,13 +2649,32 @@ void MemoryWaitScoreboard::rebuild_mask() {
   }
 }
 
+inline bool MemoryWaitScoreboard::apply_wait(WaitCounterKind counter, uint32_t threshold) {
+  const auto i = static_cast<size_t>(counter);
+  if (general_wait_counters_ & (1u << i)) {
+    return apply_general_wait(counter, threshold);
+  }
+  if (!threshold) {
+    ordering_kinds_[i] = 0;
+  }
+  if (outstanding(counter) <= threshold) {
+    return false;
+  }
+  // Counter and FIFO positions coincide throughout this history.
+  const auto slot = last_order_[i];
+  assert(slot != kUnordered);
+  retired_[i] = issued_[i] - threshold;
+  orders_[slot].retired = retired_[i];
+  return true;
+}
+
 void MemoryWaitScoreboard::wait(WaitCounterKind counter, uint32_t threshold) {
   if (apply_wait(counter, threshold)) {
     retire_completed();
   }
 }
 
-bool MemoryWaitScoreboard::apply_wait(WaitCounterKind counter, uint32_t threshold) {
+bool MemoryWaitScoreboard::apply_general_wait(WaitCounterKind counter, uint32_t threshold) {
   // The caller normalizes split and legacy spellings into one sequence
   // domain for each architectural counter.
   const size_t i = static_cast<size_t>(counter);
@@ -2561,22 +2704,39 @@ bool MemoryWaitScoreboard::apply_wait(WaitCounterKind counter, uint32_t threshol
   if (counter == WaitCounterKind::X) {
     std::erase_if(translations_, [&](const auto &entry) { return entry.sequence <= through; });
   } else if (xcnt_scalar_ && counter == WaitCounterKind::Km && !threshold) {
-    changed |= apply_wait(WaitCounterKind::X, 0);
+    changed |= apply_general_wait(WaitCounterKind::X, 0);
   }
   return changed;
 }
 
 void MemoryWaitScoreboard::retire_completed() {
-  const auto size = events_.size();
-  std::erase_if(events_, [&](const Event &event) {
+  assert(ordered_vgpr_events_ <= events_.size());
+  const auto split = events_.end() - ordered_vgpr_events_;
+  const auto removed = std::remove_if(events_.begin(), split, [&](const Event &event) {
     const bool retire = completed(event.counter, event.sequence, event.order, event.order_sequence);
     if (retire) {
       clear_destination(event);
     }
     return retire;
   });
-  if (size != events_.size()) {
-    rebuild_mask();
+  // Neither position decreases through the disjoint suffix. Its first pending
+  // entry proves that every later one can stay. Compact the survivors once.
+  auto live = split;
+  if (live != events_.end()) {
+    const auto counter = retired_[static_cast<size_t>(live->counter)];
+    const auto order = orders_[live->order].retired;
+    while (live != events_.end() && (live->sequence <= counter || live->order_sequence <= order)) {
+      pending_.fill_vgprs(live->reg.index, live->reg.width, 0);
+      ++live;
+    }
+    ordered_vgpr_events_ = static_cast<uint16_t>(events_.end() - live);
+  }
+  if (removed != live) {
+    const bool removed_general = removed != split;
+    events_.erase(removed, live);
+    if (removed_general || events_.empty()) {
+      rebuild_mask();
+    }
   }
   if (!xcnt_scalar_ && outstanding(WaitCounterKind::X)) {
     // Completion proves translation. Map the waited counter position back
@@ -2833,6 +2993,7 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
     }
     return false;
   });
+  ordered_vgpr_events_ = 0;
   rebuild_mask();
 }
 } // namespace rocjitsu::amdgpu

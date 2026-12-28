@@ -546,6 +546,48 @@ TEST_F(RdcClientRepliesTest, DiagnosticsSendConfigSizeBytesOfTheConfiguration) {
   EXPECT_EXIT(check_config_size(), ::testing::ExitedWithCode(0), "");
 }
 
+// A configuration above RDC_MAX_DIAG_CONFIG_SIZE: RDC_ST_BAD_PARAMETER before RDC reads it,
+// and nothing reaches rdcd. One of exactly the limit is sent whole.
+void check_config_limit() {
+  bool ok = false;
+  {
+    Session session;
+    auto result = std::make_unique<rdc_diag_test_result_t>();
+    // A page that no one can read, given as 4 GiB + 1 byte, more than 32 bits hold: RDC must
+    // not read any of it.
+    const size_t huge = (size_t{1} << 32) + 1;
+    void* none = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (none == MAP_FAILED) {
+      fprintf(stderr, "cannot map a page\n");
+      _exit(2);
+    }
+    const rdc_status_t too_big =
+        rdc_test_case_run(session.handle(), 1, RDC_DIAG_NODE_TOPOLOGY,
+                          static_cast<const char*>(none), huge, result.get(), nullptr);
+    const std::string over(RDC_MAX_DIAG_CONFIG_SIZE + 1, 'x');
+    const rdc_status_t one_over =
+        rdc_test_case_run(session.handle(), 1, RDC_DIAG_NODE_TOPOLOGY, over.data(), over.size(),
+                          result.get(), nullptr);
+    const std::vector<std::string> none_sent = session.configs();
+    const rdc_status_t at_limit =
+        rdc_test_case_run(session.handle(), 1, RDC_DIAG_NODE_TOPOLOGY, over.data(),
+                          RDC_MAX_DIAG_CONFIG_SIZE, result.get(), nullptr);
+    const std::vector<std::string> sent = session.configs();
+    ok = too_big == RDC_ST_BAD_PARAMETER && one_over == RDC_ST_BAD_PARAMETER && none_sent.empty() &&
+         at_limit == RDC_ST_OK && sent.size() == 1 &&
+         sent[0] == std::string(RDC_MAX_DIAG_CONFIG_SIZE, 'x');
+    if (!ok) {
+      fprintf(stderr, "status %d, %d and %d; %zu configurations sent\n", too_big, one_over,
+              at_limit, sent.size());
+    }
+  }
+  _exit(ok ? 0 : 1);
+}
+
+TEST_F(RdcClientRepliesTest, TestCaseRunRefusesAConfigAboveTheLimit) {
+  EXPECT_EXIT(check_config_limit(), ::testing::ExitedWithCode(0), "");
+}
+
 TEST_F(RdcClientRepliesTest, ConfigEndingInsideAUtf8Character) {
   Session session;
   ASSERT_NE(session.handle(), nullptr);

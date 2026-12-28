@@ -15,7 +15,9 @@ pytest-subtests>=0.10.0
 
 # Optional
 pytest-cov>=4.0.0
-perfetto>=0.7.0
+# perfetto 0.60.0 fails to import on Python 3.8. Remove the cap with AIPROFSYST-928.
+perfetto>=0.7.0,<0.60; python_version < "3.9"
+perfetto>=0.7.0; python_version >= "3.9"
 typing-extensions>=4.0.0
 numpy>=1.22
 PyYAML>=5.1
