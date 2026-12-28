@@ -6,6 +6,8 @@
 #
 # https://gcc.gnu.org/onlinedocs/gcc/Warning-Options.html
 
+include_guard(GLOBAL)
+
 include(HipFileFortifySource)
 
 # The flags are for sources in ``language`` (CXX or HIP)

@@ -4,12 +4,12 @@
 // gfx12 sparse FP8 DOT8 computed across independent output columns.
 #pragma once
 
+#include "dot/x86_64/exact_dot8_x86_64.h"
 #include "wmma/sparse_layout.h"
-#include "wmma/x86_64/wmma_dot8_x86_64.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::sparse_exact8 {
 
-using namespace wmma_dot8;
+using namespace exact_dot8;
 
 constexpr int Slices = 16 / Columns;
 
@@ -47,8 +47,7 @@ struct Input {
 };
 
 template <bool Bf8, int Wave>
-inline void prepare_left(Input &in, const uint32_t *const *a, const uint32_t *const *index,
-                         int key) {
+inline void prepare_left(Input &in, const uint32_t *const *a, const uint32_t *index, int key) {
   in.special_a[0] = 0;
   in.special_a[1] = 0;
   for (int row = 0; row < 16; ++row) {
@@ -59,7 +58,7 @@ inline void prepare_left(Input &in, const uint32_t *const *a, const uint32_t *co
         auto field = swmmac_a_field<8, Wave>(row, first);
         uint32_t word = a[field.reg][field.lane];
         int first_slot = swmmac_index_slot<8, Wave>(first);
-        uint32_t selectors = index[0][field.lane] >> (key + 2 * first_slot);
+        uint32_t selectors = index[field.lane] >> (key + 2 * first_slot);
         RJ_ARITH_UNROLL(4)
         for (int slot = 0; slot < 4; ++slot) {
           int ck = first + slot;
@@ -80,24 +79,24 @@ inline void prepare_left(Input &in, const uint32_t *const *a, const uint32_t *co
 template <bool Bf8, int Wave> inline void prepare_right(Input &in, const uint32_t *const *b) {
   for (int slice = 0; slice < Slices; ++slice) {
     int col = slice * Columns;
-    Vec largest = constant<Vec>(0);
+    SpecialBytes seen = no_special();
     for (int k = 0; k < 32; k += 4) {
       auto field = swmmac_b_field<8, Wave>(col, k);
       Vec words = load<Vec>(b[field.reg] + field.lane);
       Factor batch[4];
-      decode_word4<Bf8>(words, batch, largest);
+      decode_word4<Bf8>(words, batch, seen);
       RJ_ARITH_UNROLL(4)
       for (int i = 0; i < 4; ++i) {
         in.b[slice][k + i] = batch[i];
       }
     }
-    in.special_b[slice] = special_mask_from_largest16<Bf8>(largest);
+    in.special_b[slice] = special_mask<Bf8>(seen);
   }
 }
 
 template <int Wave>
 inline void prepare(Input &in, bool bf8_a, bool bf8_b, int key, const uint32_t *const *a,
-                    const uint32_t *const *b, const uint32_t *const *index) {
+                    const uint32_t *const *b, const uint32_t *index) {
   if (bf8_a) {
     prepare_left<true, Wave>(in, a, index, key);
   } else {
@@ -157,7 +156,7 @@ inline void stage_rows(Result &result, const Input &in, int stage, int slice,
 
 // Apply both DOT8 stages to a complete 16-by-16 output tile.
 inline void run(bool bf8_a, bool bf8_b, bool wave64, int key, uint32_t *const *d,
-                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *index) {
+                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *index) {
   Input in;
   if (wave64) {
     prepare<64>(in, bf8_a, bf8_b, key, a, b, index);

@@ -26,8 +26,8 @@ def test_pair_move_binding(arch, packed):
     body = gen_pair_move(ctx)
     assert f'execute_pair_move<{str(packed).lower()}>' in body
     if packed:
-        assert 'RJ_ARITH_PK_LO_A_HIGH' in body
-        assert 'RJ_ARITH_PK_LO_B_HIGH' in body
+        assert 'RJ_INTERNAL_ARITH_PK_LO_A_HIGH' in body
+        assert 'RJ_INTERNAL_ARITH_PK_LO_B_HIGH' in body
         assert 'dst, a, &b' in body
         assert '(inst_.op_sel & 1)' in body
         assert '(inst_.op_sel & 2)' in body

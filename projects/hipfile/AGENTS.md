@@ -61,10 +61,8 @@ working there:
   ([`cmake/HipFileCompilerOptions.cmake`](cmake/HipFileCompilerOptions.cmake))
   does, rather than globally.
 - **The `AIS_*` CMake options are deprecated** aliases for the `HIPFILE_*`
-  ones ([`cmake/HipFileDeprecatedAISOptions.cmake`](cmake/HipFileDeprecatedAISOptions.cmake)).
-  Don't add new `AIS_*` options or new uses of the old names. The
-  `AIS_TESTING` compile definition is separate, and is still the name the
-  code uses.
+  ones ([`cmake/HipFileDeprecatedOptions.cmake`](cmake/HipFileDeprecatedOptions.cmake)).
+  Don't add new `AIS_*` options or new uses of the old names.
 - **rocprofiler-sdk depends on hipFile's API dispatch table.** Its
   `hipfile/abi.cpp` checks the table's layout and version with its own
   `static_assert`s, so a change to the table can break the profiler's build
@@ -80,7 +78,7 @@ The same team writes two sister projects:
   conventions (its `.clang-format` and warning-suppression header came from
   here), but it's newer and its code and checks are stricter: dependencies
   passed in rather than looked up globally, Clang thread safety annotations,
-  `-Wunsafe-buffer-usage` on, a coverage target, and more linters. It's the
+  a coverage target, and more linters. It's the
   model for most of the **Advisory** rules here.
 - **rocm-ernic**, in its own repository
   ([ROCm/rocm-ernic](https://github.com/ROCm/rocm-ernic)).
@@ -102,7 +100,9 @@ other project without asking.
   CXX, and HIP languages, and configuring needs ROCm's HIP compiler.
   `amdclang++` is the usual C++ compiler, and the one TheRock uses, but the
   code has to build with upstream Clang and GCC too (see
-  [C and C++](#c-and-c)). Set `CMAKE_HIP_ARCHITECTURES` to limit the GPU
+  [C and C++](#c-and-c)). The standard library has to provide `<format>`:
+  libstdc++ 13 (GCC 13) or later, which is the oldest that CI's images and
+  TheRock use. Set `CMAKE_HIP_ARCHITECTURES` to limit the GPU
   targets the kernel is built for; CI's list is in
   [hipfile-build.yml](../../.github/workflows/hipfile-build.yml).
 
@@ -131,7 +131,7 @@ Notes:
   builds with `amdclang++` across several Linux distributions and ROCm
   versions, and with `clang++` and `g++` on one distribution and ROCm
   version (the matrix is in `hipfile-ci-toplevel.yml`). Each job builds
-  `Debug` and `Release`, both with `-DCMAKE_CXX_FLAGS=-Werror`, runs the unit
+  `Debug` and `Release`, both with `-DHIPFILE_WERROR=ON`, runs the unit
   tests in each, then packages the Debug build with `cpack`, installs the
   package, and builds the installed examples against it
   ([`util/ci-build-installed-examples.sh`](util/ci-build-installed-examples.sh)).
@@ -163,7 +163,9 @@ Notes:
     fastpath and once with only fallback in `HIPFILE_CAPABLE_DIR`. The
     `hipfileread-cpu-visibility` tests are skipped on GPUs whose VRAM the CPU
     can't map, and `-DHIPFILE_ALLOW_SKIP_FASTPATH_TESTS=ON` also skips its
-    fastpath run where fastpath is unavailable. The stress tests can pass for
+    fastpath run where fastpath is unavailable. A build with
+    `-DHIPFILE_USE_SANITIZERS=ON` runs them without `gdb`, since
+    LeakSanitizer can't run under ptrace. The stress tests can pass for
     a while after a bug lands, so a failure may not come from the change
     you're looking at.
 
@@ -184,7 +186,7 @@ Notes:
   reaches the system and the HIP runtime through `Context<Sys>::get()` and
   `Context<Hip>::get()` (and the library's own singletons, such as
   `Context<DriverState>`, the same way). In builds with `BUILD_TESTING` on
-  (`AIS_TESTING` defined), a test replaces one with a Google Mock object for
+  (`HIPFILE_TESTING` defined), a test replaces one with a Google Mock object for
   its lifetime: the mocks in `test/amd_detail/m*.h`, such as `MSys` in
   [`msys.h`](test/amd_detail/msys.h), hold a `ContextOverride<T>` that does
   it. Some tests share process-wide state through these singletons, so each
@@ -198,12 +200,13 @@ Notes:
   (`/opt/rocm/llvm/bin`). It writes `coverage-report.txt` (per file) and
   `coverage-lines.txt` (per line) in the build directory. CI's `amdclang++`
   C++20 jobs on Ubuntu put the report on the run's summary page.
-- **Python**: the bindings' tests ([python/tests](python/tests/README.md))
-  and the `ais-check` tests ([tools/ais-check/tests](tools/ais-check/tests/README.md))
-  are hermetic pytest suites that need no GPU or ROCm: `python3 -m pytest` in
-  either directory. `python/tests/main.py` is a separate end-to-end check
-  that needs a GPU and AIS-capable storage. See [Python](#python) for
-  building the bindings.
+- **Python**: the bindings' tests ([python/tests](python/tests/README.md)),
+  the `ais-check` tests ([tools/ais-check/tests](tools/ais-check/tests/README.md)),
+  and the tests of the scripts in `util` ([util/tests](util/tests/README.md))
+  are hermetic pytest suites that need no GPU or ROCm: `python3 -m pytest`
+  in any of those directories. `python/tests/main.py` is a separate
+  end-to-end check that needs a GPU and AIS-capable storage. See
+  [Python](#python) for building the bindings.
 
 ## Public API
 
@@ -218,21 +221,22 @@ Notes:
 - **The headers' documentation comments can change without asking**, and
   should, whenever a change makes them wrong or incomplete, such as a new
   requirement on callers or a new error a function can return. Change only
-  the comments, not the declarations they document. Every public symbol needs
-  Doxygen markup, in the right `@defgroup` group, since the API reference
-  pages (`docs/reference/api-*.rst`) pull in whole groups. Check that the
-  documentation still builds (see
+  the comments, not the declarations they document. Every public symbol in
+  `hipfile.h` needs Doxygen markup, in the right `@defgroup` group, since the
+  API reference pages (`docs/reference/api-*.rst`) pull in whole groups.
+  `hipfile-api-trace.h` is for profilers, and isn't in the API reference.
+  Check that the documentation still builds (see
   [Spelling and documentation](#spelling-and-documentation)).
 - **The public headers are C**, and C11 and C++11 consumers both have to be
   able to include them. Keep them free of C++-isms and of anything newer than
   C11 or C++11, and keep each one self-contained. Every build with
-  `BUILD_TESTING=ON`, including CI's, compiles `hipfile.h` as C11 and as
+  `BUILD_TESTING=ON`, including CI's, compiles both headers as C11 and as
   C++11 with `-Wall -Wextra -Werror -pedantic`
   ([`test/header`](test/header)), so a violation breaks the build. A macro is
   only checked where it's expanded, so when you add a macro to `hipfile.h`,
-  use it in [`test/header/header-check.c`](test/header/header-check.c).
-  The test doesn't include `hipfile-api-trace.h`, so check that one by hand
-  when you change it.
+  use it in [`test/header/header-check.c`](test/header/header-check.c),
+  and when you add one to `hipfile-api-trace.h`, use it in
+  [`test/header/api-trace-header-check.c`](test/header/api-trace-header-check.c).
 - **hipFile mirrors NVIDIA's cuFile API**, and HIPIFY maps cuFile calls onto
   it. Keep the two compatible, and update
   [docs/reference/hipFile-cuFile-compatibility.rst](docs/reference/hipFile-cuFile-compatibility.rst)
@@ -257,12 +261,19 @@ Notes:
   change what callers can rely on or have to do**, so both need a
   [changelog](#changelog) entry. Fixing a typo or rewording without changing
   the meaning doesn't.
-- **The version is set in three places**: `HIPFILE_LIBRARY_MAJOR`,
-  `_MINOR`, and `_PATCH` in the top-level `CMakeLists.txt` (which
-  `docs/conf.py` reads, so keep each a plain `set()` of a number);
-  `HIPFILE_VERSION_MAJOR`, `_MINOR`, and `_PATCH` in `hipfile.h` (which the
-  Python bindings report as `hipfile.__version__`); and `version` in
-  [`python/pyproject.toml`](python/pyproject.toml). Keep them in step.
+- **The library's version is set only by the `HIPFILE_VERSION_MAJOR`,
+  `_MINOR`, and `_PATCH` macros in `hipfile.h`.** The top-level
+  `CMakeLists.txt`, `docs/conf.py`, and the changelog scripts in
+  [`util`](util/README.md) read them, and
+  [`util/hipfile-release.py`](util/hipfile-release.py) changes them, so keep
+  each a plain `#define` of a number. The newest release in `CHANGELOG.md`
+  has to name the same version, so change the version with the release
+  workflows, which change both (see
+  [`changelog.d/README.md`](changelog.d/README.md#releases)). The Python
+  bindings report them as `hipfile.__version__`. The Python package's own
+  version, `version` in [`python/pyproject.toml`](python/pyproject.toml), is
+  set separately, with a `.devN` suffix; keep the rest of it in step with the
+  header. The release workflow that starts a new version sets it.
 - **The examples in [`examples/`](examples/) show how consumers use the
   API.** The build compiles them as C++20 with the full warning set, but
   they're installed with `CMakeLists.install.cmake` files that build them as
@@ -355,13 +366,22 @@ async-monitor locks. Batch operations run on an internal thread pool
 - **Use `PassKey<T>`** ([`src/amd_detail/passkey.h`](src/amd_detail/passkey.h))
   to limit who can construct a class, as the registered file and buffer
   classes do, rather than making a whole class a friend.
-- **Advisory: don't do arithmetic on raw pointers.** Clang's
+- **Don't do arithmetic on raw pointers.** Clang's
   `-Wunsafe-buffer-usage` flags pointer arithmetic, indexing through a raw
   pointer, the C library's memory and string functions, and building a
-  `std::span` from a pointer and a separate length. The
-  `HIPFILE_WARN_UNSAFE_BUFFER_OPS` option turns it on; it's off by default
-  until the existing warnings are fixed. Build with it on and keep the files
-  you touch from adding to the count. HIP kernel code is exempt.
+  `std::span` from a pointer and a separate length. Use the bounded
+  equivalents: compare strings as `std::string_view`s, not with `strcmp()`;
+  use `std::ranges::copy()`, `fill()`, and `equal()`, not `memcpy()`,
+  `memset()`, and `memcmp()`; and index through a container, or a
+  `std::span` built from an array, which takes its size from the array's
+  type. A pointer and length that arrive from C (the public API, libmount,
+  `argv`) become a view once, where they enter, through the helpers in
+  [`shared/hipfile-span.h`](shared/hipfile-span.h), rather than suppressing
+  the warning where they're used. Every Clang build turns the warning on,
+  so CI's Clang jobs, which build with `-DHIPFILE_WERROR=ON`, fail on a new
+  one. Clang versions disagree on some cases, so check with upstream Clang
+  as well as `amdclang++`. HIP kernel code and the examples, which are
+  C++17, are exempt.
 - **Advisory: avoid `reinterpret_cast`.** If a conversion is
   unavoidable, such as a pointer to an integer address, put it in one small,
   named helper rather than repeating it.
@@ -369,10 +389,23 @@ async-monitor locks. Batch operations run on an internal thread pool
   rest of the `ato*` family, the `strto*` family, or `sscanf()`). They
   report errors badly or not at all. Use `std::from_chars`, and check both
   the error code and that it consumed all the text.
-- **Advisory: don't print with `printf()` or its relatives.** Their
-  arguments arrive without their types. Format with `std::format()`, whose
-  format string is checked against the arguments when it compiles. The
-  examples are the exception, since they're C++17.
+- **Format text with `std::format()`, not `printf()` and its relatives.**
+  `printf()`'s arguments arrive without their types. `std::format()`'s
+  format string is checked against the arguments when it compiles, and `{}`
+  works for any type, so there's no `%ld`-style specifier to get wrong. Use
+  it as well when you build text from pieces, rather than a string stream or
+  a chain of `+` and `std::to_string()`.
+  - `std::print()` is C++23. To print, write the formatted string to a
+    stream (`std::cerr << std::format(...)`) or pass it to `Sys::syslog()`.
+  - To append to a string, use `std::format_to(std::back_inserter(text), ...)`.
+    To fill a fixed-size buffer, use `std::format_to_n()`, which doesn't
+    NUL-terminate what it writes.
+  - `<<` can stay where it only streams a value, with no text or formatting
+    around it, such as `std::cerr << e.what() << '\n'`.
+  - `std::format()` allocates its result, so keep it off the hot path (see
+    [Data path performance](#data-path-performance)).
+  - The examples are the exception, since they're C++17, and so is
+    `test/legacy`, which is temporary.
 
 ## Portability
 
@@ -385,9 +418,9 @@ model.
   `size_t` for sizes, `ptrdiff_t` for pointer differences, the fixed-width
   types from `<cstdint>` for everything with a defined width, and `hoff_t`
   for file offsets at the API.
-- **Watch the APIs that are tied to `long`**: `printf()`'s `%ld`/`%lu` (use
-  the `<cinttypes>` macros, or `%zu` for `size_t`) and integer literal
-  suffixes (`L`, `UL`).
+- **Watch the APIs that are tied to `long`**: `printf()`'s `%ld`/`%lu`,
+  where `printf()` is still used (use the `<cinttypes>` macros, or `%zu` for
+  `size_t`), and integer literal suffixes (`L`, `UL`).
 - **Keep Linux-specific code behind the wrappers.** System calls go through
   `Sys`, and mount information through `MountInfo`
   ([`src/amd_detail/mountinfo.h`](src/amd_detail/mountinfo.h)). Don't
@@ -430,20 +463,22 @@ for, so security takes priority over speed and convenience.
 - **Fully initialize structures handed to the kernel or the HIP runtime**
   (`T x{}`), and don't let uninitialized memory reach a file or a caller.
 - **Keep the hardening flags.** Don't remove or weaken `_FORTIFY_SOURCE`, the
-  stack protector, `-fstack-clash-protection`,
+  standard library hardening (`_GLIBCXX_ASSERTIONS` and
+  `_LIBCPP_HARDENING_MODE`), the stack protector, `-fstack-clash-protection`,
   `-ftrivial-auto-var-init=pattern`, or the `-z noexecstack` link option
   ([`cmake/`](cmake/)). Ask before changing any compile or link options (see
   [Project direction](#project-direction)).
 - **Fix security scan findings.** CodeQL
   ([hipfile-codeql.yml](../../.github/workflows/hipfile-codeql.yml), plus
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
-  findings get fixed, not dismissed. The exception is findings caused by how
-  a test framework works, such as the unused static functions that
-  GoogleTest's `INSTANTIATE_TEST_SUITE_P` defines.
+  findings get fixed, not dismissed. The exception is findings that can't be
+  fixed in the code, such as the unused static functions that GoogleTest's
+  `INSTANTIATE_TEST_SUITE_P` defines, `ais-stats` running the program it's
+  given, or anything in `third-party/`, which is fixed upstream.
   [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
-  one query in one directory at a time, before CI uploads the results. Add
-  an entry there, with the reason, only for a finding that can't be fixed in
-  the code.
+  one query in one directory at a time (every query, for `third-party/`),
+  before CI uploads the results. Add an entry there, with the reason, only
+  for a finding that can't be fixed in the code.
 
 ## Data path performance
 
@@ -505,10 +540,11 @@ warnings have their own suppression mechanism, described under
   on a long list of warnings
   ([`HipFileGNUCompilerOptions.cmake`](cmake/HipFileGNUCompilerOptions.cmake),
   [`HipFileClangCompilerOptions.cmake`](cmake/HipFileClangCompilerOptions.cmake))
-  but doesn't make them errors, so configure with
-  `-DCMAKE_CXX_FLAGS=-Werror`, as CI does, or read the build output. Build
-  both `Debug` and an optimized type: some warnings (and `_FORTIFY_SOURCE`)
-  only appear with optimization.
+  but doesn't make them errors unless you configure with
+  `-DHIPFILE_WERROR=ON`, as CI does. Turn it on, or read the build output.
+  It covers hipFile's own targets, including the HIP kernel, but not
+  third-party code. Build both `Debug` and an optimized type: some warnings
+  (and `_FORTIFY_SOURCE`) only appear with optimization.
 - **Suppress a warning only when it's unavoidable**, and then only with the
   macros in [`shared/hipfile-warnings.h`](shared/hipfile-warnings.h), never
   with raw `#pragma`s, `-Wno-…` flags, or changes to the warning lists. Add an
@@ -540,25 +576,25 @@ warnings have their own suppression mechanism, described under
   for the files you touched. When a check reports nothing, delete its line
   for good.
 - **include-what-you-use (IWYU)**: configure with `-DHIPFILE_USE_IWYU=ON`
-  (Clang only) in a separate build directory, since it leaves out the
-  warning flags, and build; IWYU prints the `#include` lines it suggests
-  adding or removing for each file. Unlike the other checks, it doesn't have
-  to report nothing, since some of its suggestions are wrong. Make the
-  suggestions that are right for the files you touch, and ignore the ones
-  that are wrong. Fix a suggestion that names a library's internal header,
-  rather than its public one, with a mapping in a `cmake/iwyu-*.imp` file,
-  as [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's
-  own failures, so to check that IWYU ran cleanly, build through
+  (Clang only) in a separate build directory, and build; IWYU prints the
+  `#include` lines it suggests adding or removing for each file. Unlike the
+  other checks, it doesn't have to report nothing, since some of its
+  suggestions are wrong. Make the suggestions that are right for the files
+  you touch, and ignore the ones that are wrong. Fix a suggestion that
+  names a library's internal header, rather than its public one, with a
+  mapping in a `cmake/iwyu-*.imp` file, as
+  [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's own
+  failures, so to check that IWYU ran cleanly, build through
   [`util/iwyu-wrapper.sh`](util/iwyu-wrapper.sh) and check the result with
   [`util/check-iwyu.sh`](util/check-iwyu.sh) (the wrapper's comments show
-  how). CI:
-  [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml), which fails
-  only when IWYU itself fails, and lists its suggestions without acting on
-  them.
+  how). CI: [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml),
+  which fails only when IWYU itself fails, and lists its suggestions without
+  acting on them.
 - **Sanitizer-clean**: the unit tests must run without a report from any
   sanitizer, and any change that involves pointers, memory, or concurrency
-  must be tested this way. The sanitizers need Clang (`amdclang++` or
-  `clang++`). Build in two build directories, one configured with
+  must be tested this way. The sanitizers work with Clang (`amdclang++` or
+  `clang++`) and GCC, but GCC has fewer of the checks, so use Clang if you
+  build with only one. Build in two build directories, one configured with
   `-DHIPFILE_USE_SANITIZERS=ON` (AddressSanitizer, LeakSanitizer,
   UndefinedBehaviorSanitizer, and the other checks listed in
   [`HipFileSanitizers.cmake`](cmake/HipFileSanitizers.cmake)) and one with
@@ -568,27 +604,43 @@ warnings have their own suppression mechanism, described under
   time it's configured. If ThreadSanitizer aborts at startup with an
   "unexpected memory mapping" error, lower the address-space randomization
   with `sudo sysctl vm.mmap_rnd_bits=28`. The LeakSanitizer suppressions in
-  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) cover only
+  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) and the
+  ThreadSanitizer suppressions in
+  [`cmake/tsan-suppressions.supp`](cmake/tsan-suppressions.supp) cover only
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
-  sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
+  sanitizer flags or runtime options anywhere but `HipFileSanitizers.cmake`.
+  Tests get the runtime options, suppressions included, through the
+  environment: `hipfile_gtest_discover_tests()` sets them on the GoogleTest
+  cases, and a test registered with `add_test()` that runs a hipFile program
+  needs a call to `hipfile_set_sanitizer_test_environment()`. They're added
+  ahead of any options already in the environment, so you can override them
+  with `ASAN_OPTIONS`, `TSAN_OPTIONS`, and the rest. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
-  with `amdclang++`.
-- **Advisory: valgrind-clean.** Valgrind's memcheck finds reads of
-  uninitialized memory, which the sanitizers don't look for. Run it on the
-  unit tests in a GCC build without the sanitizers (valgrind can't run a
-  program built with them), and check that a change adds no reports:
+  with `amdclang++` and `g++`, which also runs the `batch_mt` stress test
+  under AddressSanitizer and ThreadSanitizer with both, and the `state_mt`
+  stress test under ThreadSanitizer with
+  `amdclang++` on an AIS runner, since it needs a GPU.
+- **Valgrind-clean.** Valgrind's memcheck finds reads of uninitialized
+  memory, which the sanitizers don't look for. Run it on the unit tests in a
+  GCC build without the sanitizers (valgrind can't run a program built with
+  them); it must report nothing:
 
   ```bash
   ctest --test-dir <gcc-build-dir> -L unit -T memcheck --output-on-failure \
+    --parallel "$(nproc)" \
     --overwrite "MemoryCheckCommand=$(command -v valgrind)" \
     --overwrite "MemoryCheckCommandOptions=--leak-check=full --track-origins=yes --num-callers=40 --error-exitcode=1"
   ```
 
-  The reports go to `Testing/Temporary/MemoryChecker.*.log` in the build
+  It's slow, since every test loads the HIP runtime under valgrind. The
+  reports go to `Testing/Temporary/MemoryChecker.*.log` in the build
   directory, not to ctest's output. Don't run valgrind on an optimized Clang
   build: with `-ftrivial-auto-var-init=pattern`, Clang at `-O1` and above can
   emit x87 instructions that valgrind emulates with too few bits, which
-  produces bogus results. Nothing in CI runs valgrind.
+  produces bogus results. CI:
+  [hipfile-valgrind.yml](../../.github/workflows/hipfile-valgrind.yml),
+  with `g++` in a `RelWithDebInfo` build. It runs nightly, not on pull
+  requests, so check a change yourself before handing it back.
 - **Lifetime safety, when a change could leave something dangling.** Clang's
   `-Wlifetime-safety` looks for use-after-free, use-after-scope, and
   dangling references, but reports too many false positives to leave on.
@@ -624,22 +676,27 @@ Shell scripts are bash, not POSIX sh: start them with `#!/usr/bin/env bash`
 
   CI: [hipfile-shellcheck.yml](../../.github/workflows/hipfile-shellcheck.yml),
   when a `.sh` file or the workflow file changes.
-- **The shell embedded in the hipFile workflows must be shellcheck-clean
-  too.** Every `run:` block in `.github/workflows/hipfile-*.yml` is a bash
-  script, and the shellcheck workflow doesn't look at them. Check them with
-  [actionlint](https://github.com/rhysd/actionlint), which runs shellcheck on
-  each `run:` block, from the top of the monorepo:
+- **actionlint** on the hipFile workflows, with
+  [`.actionlint.yaml`](.actionlint.yaml).
+  [actionlint](https://github.com/rhysd/actionlint) finds mistakes that keep
+  GitHub from running a workflow, such as a duplicate step ID or a reference
+  to a job or step that doesn't exist. GitHub doesn't report these as
+  failures on a PR; the workflow's checks just never appear. actionlint also
+  runs shellcheck on every `run:` block in `.github/workflows/hipfile-*.yml`,
+  which the shellcheck workflow doesn't look at. Run it from the top of the
+  monorepo, with shellcheck on `PATH`:
 
   ```bash
-  actionlint .github/workflows/hipfile-*.yml
+  actionlint -config-file projects/hipfile/.actionlint.yaml \
+    .github/workflows/hipfile-*.yml
   ```
 
-  **Advisory** for existing workflows, which have many findings
-  (mostly unquoted variables); a `run:` block you add or change must be
-  clean. actionlint also flags the self-hosted `AIS` runner label, which is
-  spurious. Neither tool sees the scripts passed to `bash -c` inside
-  `docker exec`, so hold those to the same standard by hand. Nothing in CI
-  runs actionlint.
+  The configuration declares the self-hosted `AIS` runner label. Neither
+  tool sees the scripts passed to `bash -c` inside `docker exec`, so hold
+  those to the same standard by hand. CI:
+  [hipfile-actionlint.yml](../../.github/workflows/hipfile-actionlint.yml),
+  which sets the actionlint and ShellCheck versions it uses, when a hipFile
+  workflow or `.actionlint.yaml` changes.
 
 ### CMake
 
@@ -720,6 +777,19 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   CI: [hipfile-codespell.yml](../../.github/workflows/hipfile-codespell.yml),
   which uses [`.codespellignore`](.codespellignore) as its word list; keep
   that file and `ignore-words-list` in `.codespellrc` in step.
+- **doc8** over the reStructuredText files. It checks that they're valid
+  reStructuredText, and for lines longer than 80 characters, trailing
+  whitespace, tab indentation, Windows line endings, and a missing final
+  newline:
+
+  ```bash
+  git ls-files -z '*.rst' | xargs -0 doc8 --max-line-length 80
+  ```
+
+  Pass it the tracked files, not `docs/`: a local Sphinx build leaves copies
+  of the sources in `docs/_build` that it would check too.
+  CI: [hipfile-doc8.yml](../../.github/workflows/hipfile-doc8.yml), when a
+  `.rst` file or the workflow file changes.
 - **The documentation must build.** Read the Docs builds it
   ([`.readthedocs.yaml`](.readthedocs.yaml)) by running doxygen in
   `docs/doxygen` and then Sphinx on `docs/conf.py`. To build it locally
@@ -730,13 +800,34 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   python3 -m sphinx -b html docs docs/_build/html
   ```
 
-  **Advisory:** doxygen shouldn't warn about the public headers; it
-  currently warns about undocumented macros. `-DHIPFILE_BUILD_DOCS=ON`
-  adds a `doc` target that runs only doxygen, from
-  [`docs/doxygen/Doxyfile.in`](docs/doxygen/Doxyfile.in); keep it and
-  `Doxyfile` in step. CI's Debug builds configure with
-  `HIPFILE_BUILD_DOCS=ON` but don't build the `doc` target, so nothing in
-  hipFile's CI builds the documentation.
+  [`docs/doxygen/Doxyfile`](docs/doxygen/Doxyfile) is the Doxygen
+  configuration, and doxygen must not warn. `-DHIPFILE_BUILD_DOCS=ON` adds a
+  `hipfile-doc` target that runs only doxygen, and fails on any warning. It
+  writes HTML, XML, and LaTeX to `docs` in the build directory, and builds
+  `docs/latex/refman.pdf` too when CMake finds `pdflatex`, `makeindex`, and
+  `make`. Its configuration,
+  [`docs/doxygen/Doxyfile.in`](docs/doxygen/Doxyfile.in), includes
+  `Doxyfile` and overrides only what a build in the build directory needs,
+  so put new settings in `Doxyfile`. CI:
+  [hipfile-doxygen.yml](../../.github/workflows/hipfile-doxygen.yml), which
+  builds the target, PDF included. It's started with the C++ build, so it
+  doesn't run when only Markdown or reStructuredText files change.
+
+  Sphinx must not warn either. The packages in
+  `docs/sphinx/requirements.txt` need Python 3.10 to 3.12, the versions
+  Read the Docs uses. To build the way CI does, with warnings as errors:
+
+  ```bash
+  python3 -m sphinx -b html -W --keep-going \
+    -D external_projects_remote_repository= docs docs/_build/html
+  ```
+
+  `-D external_projects_remote_repository=` makes `rocm_docs` use the list
+  of ROCm projects bundled with it, rather than fetching it from GitHub,
+  which warns when GitHub rate-limits the request. CI:
+  [hipfile-sphinx.yml](../../.github/workflows/hipfile-sphinx.yml), when
+  anything in `docs`, `hipfile.h` (which holds the version), or the
+  workflow file changes.
 - **Document user-visible behavior.** A new environment variable or
   configuration setting goes in
   [docs/reference/hipFile-environment-variables.rst](docs/reference/hipFile-environment-variables.rst),
@@ -745,20 +836,33 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
 
 ## Changelog
 
-**Every user-facing change needs an entry in [CHANGELOG.md](CHANGELOG.md),
-in the same change.** User-facing means anything someone building,
-installing, or calling hipFile could notice: the public API, what its
-documentation promises or requires (see [Public API](#public-api)), library
-behavior, environment variables, CMake options and variables, the installed
-files and packages, the tools (`ais-check`, `ais-stats`), dependencies and
-supported platforms, and the examples. CI-only, test-only, and internal
-refactoring changes don't need an entry. Changes to the Python bindings go in
+**Every user-facing change needs a changelog entry, in the same change.**
+User-facing means anything someone building, installing, or calling hipFile
+could notice: the public API, what its documentation promises or requires
+(see [Public API](#public-api)), library behavior, environment variables,
+CMake options and variables, the installed files and packages, the tools
+(`ais-check`, `ais-stats`), dependencies and supported platforms, and the
+examples. CI-only, test-only, and internal refactoring changes don't need an
+entry. Changes to the Python bindings go in
 [python/CHANGELOG.md](python/CHANGELOG.md) instead.
 
-Add the entry to the topmost (unreleased) version, under the matching
-heading: `Added`, `Changed`, `Fixed`, `Removed`, or `Known issues`.
-Write it for users, like the existing entries: say what changed, and what
-users have to do differently, if anything.
+Don't edit [CHANGELOG.md](CHANGELOG.md) for the entry. Add a fragment file to
+[`changelog.d`](changelog.d/README.md) instead, named `<name>.<section>.md`,
+where `<section>` is `added`, `changed`, `fixed`, `removed`, or `known`
+(Known issues); the README there has the rules. A workflow
+([hipfile-changelog-fragments.yml](../../.github/workflows/hipfile-changelog-fragments.yml))
+folds the fragments into the newest release in `CHANGELOG.md` on a bot PR,
+whenever develop's fragments or `CHANGELOG.md` change. Check the fragments
+with `python3 util/assemble-changelog.py --check`, and that the change adds
+no entries to `CHANGELOG.md` directly with
+`python3 util/assemble-changelog.py --check-entries "$(git merge-base HEAD develop)"`
+(CI:
+[hipfile-changelog-check.yml](../../.github/workflows/hipfile-changelog-check.yml)).
+Compare with the merge base, not `develop`: once develop starts the next
+version, it has moved entries out of the release, and the check would count
+them as added. Write the entry for users, like the existing entries in
+`CHANGELOG.md`: a bullet that says what changed, and what users have to do
+differently, if anything.
 
 ## Commits and pull requests
 

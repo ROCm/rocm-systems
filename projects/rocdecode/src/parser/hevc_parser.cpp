@@ -33,6 +33,7 @@ HevcVideoParser::HevcVideoParser() {
     slice_info_list_.assign(INIT_SLICE_LIST_NUM, {{0}});
     slice_param_list_.assign(INIT_SLICE_LIST_NUM, {0});
     memset(&curr_pic_info_, 0, sizeof(HevcPicInfo));
+    pic_data_start_offset_ = 0;
     for (int i = 0; i < MAX_VPS_COUNT; i++) {
         vps_list_[i].is_received = 0;
     }
@@ -77,42 +78,8 @@ rocDecStatus HevcVideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
             return ROCDEC_RUNTIME_ERROR;
         }
 
-        // Init Roc decoder for the first time or reconfigure the existing decoder
-        if (new_seq_activated_) {
-            if (FillSeqCallbackFn(&sps_list_[active_sps_id_]) != PARSER_OK) {
-                FunctionExitLog(g_rocdec_logger);
-                return ROCDEC_RUNTIME_ERROR;
-            }
-            new_seq_activated_ = false;
-        }
-
-        // Whenever new sei message found
-        if (pfn_get_sei_message_cb_ && sei_message_count_ > 0) {
-            SendSeiMsgPayload();
-        }
-
-        // Error handling: if there is no slice data, return gracefully.
-        if (num_slices_ == 0) {
-            FunctionExitLog(g_rocdec_logger);
-            return ROCDEC_SUCCESS;
-        }
-
-        // Decode the picture
-        if (SendPicForDecode() != PARSER_OK) {
-            ErrorLog(g_rocdec_logger, ROCDEC_STR("Failed to decode!"));
-            FunctionExitLog(g_rocdec_logger);
-            return ROCDEC_RUNTIME_ERROR;
-        }
-
-        // Output decoded pictures from DPB if any are ready
-        if (pfn_display_picture_cb_ && num_output_pics_ > 0) {
-            if (OutputDecodedPictures(false) != PARSER_OK) {
-                FunctionExitLog(g_rocdec_logger);
-                return ROCDEC_RUNTIME_ERROR;
-            }
-        }
-
-        pic_count_++;
+        // Note: a packet may contain more than one coded picture. Each one is decoded from
+        // within ParsePictureData() as its boundary is detected; see DecodeCurrentPicture().
     } else if (!(p_data->flags & ROCDEC_PKT_ENDOFSTREAM)) {
         // If no payload and EOS is not set, treated as invalid.
         FunctionExitLog(g_rocdec_logger);
@@ -276,7 +243,7 @@ int HevcVideoParser::SendPicForDecode() {
     dec_pic_params_.pic_width = sps_ptr->pic_width_in_luma_samples;
     dec_pic_params_.pic_height = sps_ptr->pic_height_in_luma_samples;
     dec_pic_params_.curr_pic_idx = curr_pic_info_.dec_buf_idx;
-    dec_pic_params_.field_pic_flag = sps_ptr->profile_tier_level.general_interlaced_source_flag;
+    dec_pic_params_.field_pic_flag = 0; // For now. Need to parse VUI/SEI pic_timing()
     dec_pic_params_.bottom_field_flag = 0; // For now. Need to parse VUI/SEI pic_timing()
     dec_pic_params_.second_field = 0; // For now. Need to parse VUI/SEI pic_timing()
 
@@ -681,6 +648,30 @@ ParserResult HevcVideoParser::ParsePictureData(const uint8_t* p_stream, uint32_t
                 case NAL_UNIT_CODED_SLICE_RADL_R:
                 case NAL_UNIT_CODED_SLICE_RASL_N:
                 case NAL_UNIT_CODED_SLICE_RASL_R: {
+                    memcpy(rbsp_buf_, (pic_data_buffer_ptr_ + curr_start_code_offset_ + 5), ebsp_size);
+                    if (EbspToRbsp(rbsp_buf_, 0, ebsp_size, &rbsp_size_) != PARSER_OK) {
+                        ErrorLog(g_rocdec_logger, "This NAL unit is skipped.");
+                        break;
+                    }
+                    if (rbsp_size_ < 1) {
+                        ErrorLog(g_rocdec_logger, "Empty slice segment header. This NAL unit is skipped.");
+                        break;
+                    }
+
+                    // 7.4.7.1: first_slice_segment_in_pic_flag, the first bit of the slice segment
+                    // header, starts a new coded picture. A packet may carry more than one picture,
+                    // so finish the one accumulated so far before accumulating into it again. This
+                    // is done before any per picture state below is overwritten. A first slice
+                    // segment skipped above leaves the picture it starts merged into the previous one.
+                    if (num_slices_ > 0 && (rbsp_buf_[0] >> 7)) {
+                        pic_stream_data_size_ = curr_start_code_offset_ - pic_data_start_offset_;
+                        if ((ret2 = DecodeCurrentPicture()) != PARSER_OK) {
+                            FunctionExitLog(g_rocdec_logger);
+                            return ret2;
+                        }
+                        num_slices_ = 0;
+                    }
+
                     // Save slice NAL unit header
                     slice_nal_unit_header_ = nal_unit_header_;
 
@@ -689,18 +680,17 @@ ParserResult HevcVideoParser::ParsePictureData(const uint8_t* p_stream, uint32_t
                         slice_info_list_.resize(num_slices_ + 1, {{0}});
                     }
 
-                    memcpy(rbsp_buf_, (pic_data_buffer_ptr_ + curr_start_code_offset_ + 5), ebsp_size);
-                    if (EbspToRbsp(rbsp_buf_, 0, ebsp_size, &rbsp_size_) != PARSER_OK) {
-                        ErrorLog(g_rocdec_logger, "This NAL unit is skipped.");
-                        break;
-                    }
                     HevcSliceSegHeader *p_slice_header = &slice_info_list_[num_slices_].slice_header;
                     if ((ret2 = ParseSliceHeader(rbsp_buf_, rbsp_size_, p_slice_header)) != PARSER_OK) {
                         // we got an error while parsing this NAL unit. ignore and continue with next NAL unit
                         break;      // ignore and continue to next nal_unit
                     }
 
-                    slice_info_list_[num_slices_].slice_data_offset = curr_start_code_offset_;
+                    if (num_slices_ == 0) {
+                        pic_data_start_offset_ = curr_start_code_offset_;
+                    }
+                    // Slice data offsets are relative to the picture's bitstream data pointer below.
+                    slice_info_list_[num_slices_].slice_data_offset = curr_start_code_offset_ - pic_data_start_offset_;
                     slice_info_list_[num_slices_].slice_data_size = nal_unit_size_;
 
                     // Start decode process
@@ -823,6 +813,77 @@ ParserResult HevcVideoParser::ParsePictureData(const uint8_t* p_stream, uint32_t
         }
     } while (1);
 
+    // Finalize the last (or only) coded picture accumulated from this packet. A packet with no
+    // slice data still sends its SEI messages.
+    if (num_slices_ > 0) {
+        if ((ret = DecodeCurrentPicture()) != PARSER_OK) {
+            FunctionExitLog(g_rocdec_logger);
+            return ret;
+        }
+    } else if (pfn_get_sei_message_cb_ && sei_message_count_ > 0) {
+        SendSeiMsgPayload();
+        sei_message_count_ = 0;
+        sei_payload_size_ = 0;
+    }
+
+    FunctionExitLog(g_rocdec_logger);
+    return PARSER_OK;
+}
+
+ParserResult HevcVideoParser::DecodeCurrentPicture() {
+    FunctionEntryLog(g_rocdec_logger);
+    // Init Roc decoder for the first time or reconfigure the existing decoder
+    if (new_seq_activated_) {
+        // When the callback rejects the sequence, drop the picture that will not be decoded;
+        // otherwise each rejected picture keeps a decode buffer until the pool runs out and the
+        // next sequence cannot be parsed. The pictures decoded before it belong to the previous
+        // sequence, so output them now; the next IRAP picture then starts a new coded video
+        // sequence as after an end of sequence. new_seq_activated_ stays set to retry the
+        // callback. The callback can also reject the sequence by throwing, as RocVideoDecoder
+        // does; rocDecParseVideoData returns ROCDEC_RUNTIME_ERROR for that.
+        auto reject_sequence = [this]() {
+            DropCurrentPicture();
+            FlushDpb();
+            first_pic_after_eos_nal_unit_ = 1;
+        };
+        int seq_ret;
+        try {
+            seq_ret = FillSeqCallbackFn(&sps_list_[active_sps_id_]);
+        } catch (...) {
+            reject_sequence();
+            throw;
+        }
+        if (seq_ret != PARSER_OK) {
+            reject_sequence();
+            FunctionExitLog(g_rocdec_logger);
+            return PARSER_FAIL;
+        }
+        new_seq_activated_ = false;
+    }
+
+    // Whenever new sei message found
+    if (pfn_get_sei_message_cb_ && sei_message_count_ > 0) {
+        SendSeiMsgPayload();
+        sei_message_count_ = 0;
+        sei_payload_size_ = 0;
+    }
+
+    // Decode the picture
+    if (SendPicForDecode() != PARSER_OK) {
+        ErrorLog(g_rocdec_logger, ROCDEC_STR("Failed to decode!"));
+        FunctionExitLog(g_rocdec_logger);
+        return PARSER_FAIL;
+    }
+
+    // Output decoded pictures from DPB if any are ready
+    if (pfn_display_picture_cb_ && num_output_pics_ > 0) {
+        if (OutputDecodedPictures(false) != PARSER_OK) {
+            FunctionExitLog(g_rocdec_logger);
+            return PARSER_FAIL;
+        }
+    }
+
+    pic_count_++;
     FunctionExitLog(g_rocdec_logger);
     return PARSER_OK;
 }
@@ -1108,6 +1169,7 @@ ParserResult HevcVideoParser::ParseShortTermRefPicSet(HevcSeqParamSet *sps_ptr, 
         int delta_rps = (1 - 2 * rps->delta_rps_sign) * (rps->abs_delta_rps_minus1 + 1);  // (7-60)
 
         HevcShortTermRps *ref_rps = &rps_ref[ref_rps_idx];
+        CHECK_ALLOWED_RANGE("ref_rps->num_of_delta_pocs", ref_rps->num_of_delta_pocs, 0, HEVC_MAX_DPB_FRAMES - 1);
         for (j = 0; j <= ref_rps->num_of_delta_pocs; j++) {
             rps->used_by_curr_pic_flag[j] = Parser::GetBit(nalu, offset);
             if (!rps->used_by_curr_pic_flag[j]) {
@@ -1160,6 +1222,8 @@ ParserResult HevcVideoParser::ParseShortTermRefPicSet(HevcSeqParamSet *sps_ptr, 
             }
         }
         rps->num_positive_pics = i;
+        CHECK_ALLOWED_RANGE("num_negative_pics (inter-predicted)", rps->num_negative_pics, 0, sps_ptr->sps_max_dec_pic_buffering_minus1[sps_ptr->sps_max_sub_layers_minus1]);
+        CHECK_ALLOWED_RANGE("num_positive_pics (inter-predicted)", rps->num_positive_pics, 0, sps_ptr->sps_max_dec_pic_buffering_minus1[sps_ptr->sps_max_sub_layers_minus1] - rps->num_negative_pics);
         rps->num_of_delta_pocs = rps->num_negative_pics + rps->num_positive_pics;
     } else {
         rps->num_negative_pics = Parser::ExpGolomb::ReadUe(nalu, offset);
@@ -1436,6 +1500,8 @@ ParserResult HevcVideoParser::ParseVps(uint8_t *nalu, size_t size) {
             CHECK_ALLOWED_RANGE("hrd_layer_set_idx", p_vps->hrd_layer_set_idx[i], (p_vps->vps_base_layer_internal_flag ? 0 : 1), p_vps->vps_num_layer_sets_minus1);
             if (i > 0) {
                 p_vps->cprms_present_flag[i] = Parser::GetBit(nalu, offset);
+            } else {
+                p_vps->cprms_present_flag[0] = 1;  // inferred to be 1 (7.4.3.1)
             }
             //parse HRD parameters
             ParserResult ret;
@@ -1453,6 +1519,18 @@ ParserResult HevcVideoParser::ParseVps(uint8_t *nalu, size_t size) {
     }
     FunctionExitLog(g_rocdec_logger);
     return PARSER_OK;
+}
+
+HevcVideoParser::HevcCtbGeometry HevcVideoParser::DeriveCtbGeometry(const HevcSeqParamSet *sps_ptr) {
+    HevcCtbGeometry geometry;
+    int min_cb_log2_size_y = sps_ptr->log2_min_luma_coding_block_size_minus3 + 3;  // MinCbLog2SizeY
+    geometry.max_tb_log2_size_y = sps_ptr->log2_min_luma_transform_block_size_minus2 + 2 + sps_ptr->log2_diff_max_min_luma_transform_block_size;  // MaxTbLog2SizeY
+    geometry.ctb_log2_size_y = min_cb_log2_size_y + sps_ptr->log2_diff_max_min_luma_coding_block_size;  // CtbLog2SizeY
+    int ctb_size_y = 1 << geometry.ctb_log2_size_y;  // CtbSizeY
+    geometry.pic_width_in_ctbs_y = (sps_ptr->pic_width_in_luma_samples + ctb_size_y - 1) / ctb_size_y;  // PicWidthInCtbsY
+    geometry.pic_height_in_ctbs_y = (sps_ptr->pic_height_in_luma_samples + ctb_size_y - 1) / ctb_size_y;  // PicHeightInCtbsY
+    geometry.pic_size_in_ctbs_y = geometry.pic_width_in_ctbs_y * geometry.pic_height_in_ctbs_y;  // PicSizeInCtbsY
+    return geometry;
 }
 
 ParserResult HevcVideoParser::ParseSps(uint8_t *nalu, size_t size) {
@@ -1523,16 +1601,12 @@ ParserResult HevcVideoParser::ParseSps(uint8_t *nalu, size_t size) {
         CHECK_ALLOWED_MAX("SubWidthC * (conf_win_left_offset + conf_win_right_offset)", static_cast<uint64_t>(sub_width_c_) * (static_cast<uint64_t>(sps_ptr->conf_win_left_offset) + sps_ptr->conf_win_right_offset), static_cast<uint64_t>(sps_ptr->pic_width_in_luma_samples) - 1);
         CHECK_ALLOWED_MAX("SubHeightC * (conf_win_top_offset + conf_win_bottom_offset)", static_cast<uint64_t>(sub_height_c_) * (static_cast<uint64_t>(sps_ptr->conf_win_top_offset) + sps_ptr->conf_win_bottom_offset), static_cast<uint64_t>(sps_ptr->pic_height_in_luma_samples) - 1);
     }
+    // Only the syntax range is checked here. Whether the bit depth is supported is decided by the
+    // decoder caps, so the sequence callback has to see it and be able to reject the stream.
     sps_ptr->bit_depth_luma_minus8 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    if ( sps_ptr->bit_depth_luma_minus8 != 0 && sps_ptr->bit_depth_luma_minus8 != 2) {
-        ErrorLog(g_rocdec_logger, "bit_depth_luma_minus8 = " + ROCDEC_TOSTR(sps_ptr->bit_depth_luma_minus8) + " is not supported");
-        return PARSER_OUT_OF_RANGE;
-    }
+    CHECK_ALLOWED_RANGE("bit_depth_luma_minus8", sps_ptr->bit_depth_luma_minus8, 0, 8);
     sps_ptr->bit_depth_chroma_minus8 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    if ( sps_ptr->bit_depth_chroma_minus8 != 0 && sps_ptr->bit_depth_chroma_minus8 != 2) {
-        ErrorLog(g_rocdec_logger, "bit_depth_chroma_minus8 = " + ROCDEC_TOSTR(sps_ptr->bit_depth_chroma_minus8) + " is not supported");
-        return PARSER_OUT_OF_RANGE;
-    }
+    CHECK_ALLOWED_RANGE("bit_depth_chroma_minus8", sps_ptr->bit_depth_chroma_minus8, 0, 8);
     sps_ptr->log2_max_pic_order_cnt_lsb_minus4 = Parser::ExpGolomb::ReadUe(nalu, offset);
     CHECK_ALLOWED_RANGE("log2_max_pic_order_cnt_lsb_minus4", sps_ptr->log2_max_pic_order_cnt_lsb_minus4, 0, 12);
     sps_ptr->sps_sub_layer_ordering_info_present_flag = Parser::GetBit(nalu, offset);
@@ -1561,8 +1635,9 @@ ParserResult HevcVideoParser::ParseSps(uint8_t *nalu, size_t size) {
     int add_cu_depth = std::max(0, min_cb_log2_size_y - (int)min_tb_log2_size_y);
     sps_ptr->max_cu_depth = (max_cu_depth_delta + add_cu_depth);
     sps_ptr->log2_diff_max_min_luma_transform_block_size = Parser::ExpGolomb::ReadUe(nalu, offset);
-    max_tb_log2_size_y_ = sps_ptr->log2_min_luma_transform_block_size_minus2 + 2 + sps_ptr->log2_diff_max_min_luma_transform_block_size; // MaxTbLog2SizeY
-    ctb_log2_size_y_ = min_cb_log2_size_y + sps_ptr->log2_diff_max_min_luma_coding_block_size;  // CtbLog2SizeY
+    HevcCtbGeometry geometry = DeriveCtbGeometry(sps_ptr);
+    max_tb_log2_size_y_ = geometry.max_tb_log2_size_y;
+    ctb_log2_size_y_ = geometry.ctb_log2_size_y;
     CHECK_ALLOWED_MAX("max_tb_log2_size_y_", max_tb_log2_size_y_, std::min(ctb_log2_size_y_, 5));
     sps_ptr->max_transform_hierarchy_depth_inter = Parser::ExpGolomb::ReadUe(nalu, offset);
     CHECK_ALLOWED_RANGE("max_transform_hierarchy_depth_inter", sps_ptr->max_transform_hierarchy_depth_inter, 0, ctb_log2_size_y_ - min_tb_log2_size_y);
@@ -1570,10 +1645,9 @@ ParserResult HevcVideoParser::ParseSps(uint8_t *nalu, size_t size) {
     CHECK_ALLOWED_RANGE("max_transform_hierarchy_depth_intra", sps_ptr->max_transform_hierarchy_depth_intra, 0, ctb_log2_size_y_ - min_tb_log2_size_y);
 
     // Infer dimensional variables
-    int ctb_size_y = 1 << ctb_log2_size_y_;  // CtbSizeY
-    pic_width_in_ctbs_y_ = (sps_ptr->pic_width_in_luma_samples + ctb_size_y - 1) / ctb_size_y;  // PicWidthInCtbsY
-    pic_height_in_ctbs_y_ = (sps_ptr->pic_height_in_luma_samples + ctb_size_y - 1) / ctb_size_y;  // PicHeightInCtbsY
-    pic_size_in_ctbs_y_ = pic_width_in_ctbs_y_ * pic_height_in_ctbs_y_;  // PicSizeInCtbsY
+    pic_width_in_ctbs_y_ = geometry.pic_width_in_ctbs_y;  // PicWidthInCtbsY
+    pic_height_in_ctbs_y_ = geometry.pic_height_in_ctbs_y;  // PicHeightInCtbsY
+    pic_size_in_ctbs_y_ = geometry.pic_size_in_ctbs_y;  // PicSizeInCtbsY
 
     sps_ptr->scaling_list_enabled_flag = Parser::GetBit(nalu, offset);
     if (sps_ptr->scaling_list_enabled_flag) {
@@ -1656,6 +1730,12 @@ ParserResult HevcVideoParser::ParsePps(uint8_t *nalu, size_t size) {
     pps_ptr->pps_pic_parameter_set_id = pps_id;
     pps_ptr->pps_seq_parameter_set_id = Parser::ExpGolomb::ReadUe(nalu, offset);
     CHECK_ALLOWED_RANGE("pps_seq_parameter_set_id", pps_ptr->pps_seq_parameter_set_id, 0, 15);
+    if (sps_list_[pps_ptr->pps_seq_parameter_set_id].is_received == 0) {
+        ErrorLog(g_rocdec_logger, "Empty SPS is referred.");
+        return PARSER_WRONG_STATE;
+    }
+    // Use the SPS this PPS refers to, not the last parsed one.
+    HevcCtbGeometry geometry = DeriveCtbGeometry(&sps_list_[pps_ptr->pps_seq_parameter_set_id]);
     pps_ptr->dependent_slice_segments_enabled_flag = Parser::GetBit(nalu, offset);
     pps_ptr->output_flag_present_flag = Parser::GetBit(nalu, offset);
     pps_ptr->num_extra_slice_header_bits = Parser::ReadBits(nalu, offset, 3);
@@ -1686,32 +1766,32 @@ ParserResult HevcVideoParser::ParsePps(uint8_t *nalu, size_t size) {
     pps_ptr->entropy_coding_sync_enabled_flag = Parser::GetBit(nalu, offset);
     if (pps_ptr->tiles_enabled_flag) {
         pps_ptr->num_tile_columns_minus1 = Parser::ExpGolomb::ReadUe(nalu, offset);
-        CHECK_ALLOWED_RANGE("num_tile_columns_minus1", pps_ptr->num_tile_columns_minus1, 0, std::min(pic_width_in_ctbs_y_ - 1, HEVC_MAX_TILE_COLS - 1));
+        CHECK_ALLOWED_RANGE("num_tile_columns_minus1", pps_ptr->num_tile_columns_minus1, 0, std::min(geometry.pic_width_in_ctbs_y - 1, HEVC_MAX_TILE_COLS - 1));
         pps_ptr->num_tile_rows_minus1 = Parser::ExpGolomb::ReadUe(nalu, offset);
-        CHECK_ALLOWED_RANGE("num_tile_rows_minus1", pps_ptr->num_tile_rows_minus1, 0, std::min(pic_height_in_ctbs_y_ - 1, HEVC_MAX_TILE_ROWS - 1));
+        CHECK_ALLOWED_RANGE("num_tile_rows_minus1", pps_ptr->num_tile_rows_minus1, 0, std::min(geometry.pic_height_in_ctbs_y - 1, HEVC_MAX_TILE_ROWS - 1));
         pps_ptr->uniform_spacing_flag = Parser::GetBit(nalu, offset);
         if (!pps_ptr->uniform_spacing_flag) {
-            int temp_size = pic_width_in_ctbs_y_; // PicWidthInCtbsY
+            int temp_size = geometry.pic_width_in_ctbs_y; // PicWidthInCtbsY
             for (i = 0; i < pps_ptr->num_tile_columns_minus1; i++) {
                 pps_ptr->column_width_minus1[i] = Parser::ExpGolomb::ReadUe(nalu, offset);
-                CHECK_ALLOWED_RANGE("column_width_minus1", pps_ptr->column_width_minus1[i], 0, pic_width_in_ctbs_y_ - 1);
+                CHECK_ALLOWED_RANGE("column_width_minus1", pps_ptr->column_width_minus1[i], 0, geometry.pic_width_in_ctbs_y - 1);
                 temp_size -= pps_ptr->column_width_minus1[i] + 1;
             }
             pps_ptr->column_width_minus1[i] = temp_size - 1; // last column at num_tile_columns_minus1
 
-            temp_size = pic_height_in_ctbs_y_; // PicHeightInCtbsY
+            temp_size = geometry.pic_height_in_ctbs_y; // PicHeightInCtbsY
             for (i = 0; i < pps_ptr->num_tile_rows_minus1; i++) {
                 pps_ptr->row_height_minus1[i] = Parser::ExpGolomb::ReadUe(nalu, offset);
-                CHECK_ALLOWED_RANGE("row_height_minus1", pps_ptr->row_height_minus1[i], 0, pic_height_in_ctbs_y_ - 1);
+                CHECK_ALLOWED_RANGE("row_height_minus1", pps_ptr->row_height_minus1[i], 0, geometry.pic_height_in_ctbs_y - 1);
                 temp_size -= pps_ptr->row_height_minus1[i] + 1;
             }
             pps_ptr->row_height_minus1[i] = temp_size - 1;  // last row at num_tile_rows_minus1
         } else {
             for (i = 0; i <= pps_ptr->num_tile_columns_minus1; i++) {
-                pps_ptr->column_width_minus1[i] = ((i + 1) * pic_width_in_ctbs_y_) / (pps_ptr->num_tile_columns_minus1 + 1) - (i * pic_width_in_ctbs_y_) / (pps_ptr->num_tile_columns_minus1 + 1) - 1;
+                pps_ptr->column_width_minus1[i] = ((i + 1) * geometry.pic_width_in_ctbs_y) / (pps_ptr->num_tile_columns_minus1 + 1) - (i * geometry.pic_width_in_ctbs_y) / (pps_ptr->num_tile_columns_minus1 + 1) - 1;
             }
             for (i = 0; i <= pps_ptr->num_tile_rows_minus1; i++) {
-                pps_ptr->row_height_minus1[i] = ((i + 1) * pic_height_in_ctbs_y_) / (pps_ptr->num_tile_rows_minus1 + 1) - (i * pic_height_in_ctbs_y_) / (pps_ptr->num_tile_rows_minus1 + 1) - 1;
+                pps_ptr->row_height_minus1[i] = ((i + 1) * geometry.pic_height_in_ctbs_y) / (pps_ptr->num_tile_rows_minus1 + 1) - (i * geometry.pic_height_in_ctbs_y) / (pps_ptr->num_tile_rows_minus1 + 1) - 1;
             }
         }
         pps_ptr->loop_filter_across_tiles_enabled_flag = Parser::GetBit(nalu, offset);
@@ -1746,7 +1826,7 @@ ParserResult HevcVideoParser::ParsePps(uint8_t *nalu, size_t size) {
     }
     pps_ptr->lists_modification_present_flag = Parser::GetBit(nalu, offset);
     pps_ptr->log2_parallel_merge_level_minus2 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    CHECK_ALLOWED_RANGE("log2_parallel_merge_level_minus2", pps_ptr->log2_parallel_merge_level_minus2, 0, ctb_log2_size_y_ - 2);
+    CHECK_ALLOWED_RANGE("log2_parallel_merge_level_minus2", pps_ptr->log2_parallel_merge_level_minus2, 0, geometry.ctb_log2_size_y - 2);
     pps_ptr->slice_segment_header_extension_present_flag = Parser::GetBit(nalu, offset);
     pps_ptr->pps_extension_present_flag = Parser::GetBit(nalu, offset);
     if (pps_ptr->pps_extension_present_flag) {
@@ -1759,7 +1839,7 @@ ParserResult HevcVideoParser::ParsePps(uint8_t *nalu, size_t size) {
     if (pps_ptr->pps_range_extension_flag) {
         if (pps_ptr->transform_skip_enabled_flag) {
             pps_ptr->log2_max_transform_skip_block_size_minus2 = Parser::ExpGolomb::ReadUe(nalu, offset);
-            CHECK_ALLOWED_MAX("log2_max_transform_skip_block_size_minus2", pps_ptr->log2_max_transform_skip_block_size_minus2, max_tb_log2_size_y_ - 2);
+            CHECK_ALLOWED_MAX("log2_max_transform_skip_block_size_minus2", pps_ptr->log2_max_transform_skip_block_size_minus2, geometry.max_tb_log2_size_y - 2);
         }
         pps_ptr->cross_component_prediction_enabled_flag = Parser::GetBit(nalu, offset);
         pps_ptr->chroma_qp_offset_list_enabled_flag = Parser::GetBit(nalu, offset);
@@ -1826,6 +1906,13 @@ ParserResult HevcVideoParser::ParseSliceHeader(uint8_t *nalu, size_t size, HevcS
         new_seq_activated_ = true;
     }
     sps_ptr = &sps_list_[active_sps_id_];
+    // Re-derive from the active SPS, which may not be the last parsed one.
+    HevcCtbGeometry geometry = DeriveCtbGeometry(sps_ptr);
+    max_tb_log2_size_y_ = geometry.max_tb_log2_size_y;
+    ctb_log2_size_y_ = geometry.ctb_log2_size_y;
+    pic_width_in_ctbs_y_ = geometry.pic_width_in_ctbs_y;
+    pic_height_in_ctbs_y_ = geometry.pic_height_in_ctbs_y;
+    pic_size_in_ctbs_y_ = geometry.pic_size_in_ctbs_y;
 
     int active_vps_id = sps_ptr->sps_video_parameter_set_id;
     if (vps_list_[active_vps_id].is_received == 0) {
@@ -2360,7 +2447,7 @@ void HevcVideoParser::DecodeRps() {
                             break;
                         }
                     } else {
-                        if (poc_lt_curr_[i] == dpb_buffer_.frame_buffer_list[j].pic_order_cnt) {
+                        if (poc_lt_curr_[i] == dpb_buffer_.frame_buffer_list[j].pic_order_cnt && dpb_buffer_.frame_buffer_list[j].use_status != kNotUsed) {
                             ref_pic_set_lt_curr_[i] = j;  // RefPicSetLtCurr
                             dpb_buffer_.frame_buffer_list[j].is_reference = kUsedForLongTerm;
                             break;
@@ -2378,7 +2465,7 @@ void HevcVideoParser::DecodeRps() {
                             break;
                         }
                     } else {
-                        if (poc_lt_foll_[i] == dpb_buffer_.frame_buffer_list[j].pic_order_cnt) {
+                        if (poc_lt_foll_[i] == dpb_buffer_.frame_buffer_list[j].pic_order_cnt && dpb_buffer_.frame_buffer_list[j].use_status != kNotUsed) {
                             ref_pic_set_lt_foll_[i] = j;  // RefPicSetLtFoll
                             dpb_buffer_.frame_buffer_list[j].is_reference = kUsedForLongTerm;
                             break;
@@ -2471,6 +2558,31 @@ void HevcVideoParser::EmptyDpb() {
     dpb_buffer_.dpb_fullness = 0;
     dpb_buffer_.num_pics_needed_for_output = 0;
     num_output_pics_ = 0;
+}
+
+void HevcVideoParser::DropCurrentPicture() {
+    int dec_buf_idx = curr_pic_info_.dec_buf_idx;
+    HevcPicInfo *p_pic = &dpb_buffer_.frame_buffer_list[curr_pic_info_.pic_idx];
+    if (p_pic->use_status != kNotUsed && p_pic->dec_buf_idx == dec_buf_idx) {
+        if (p_pic->pic_output_flag && dpb_buffer_.num_pics_needed_for_output > 0) {
+            dpb_buffer_.num_pics_needed_for_output--;
+        }
+        p_pic->pic_output_flag = 0;
+        p_pic->is_reference = kUnusedForReference;
+        p_pic->use_status = kNotUsed;
+        if (dpb_buffer_.dpb_fullness > 0) {
+            dpb_buffer_.dpb_fullness--;
+        }
+    }
+    // The picture may already have been bumped into the output list.
+    uint32_t num_kept = 0;
+    for (uint32_t i = 0; i < num_output_pics_; i++) {
+        if (output_pic_list_[i] != static_cast<uint32_t>(dec_buf_idx)) {
+            output_pic_list_[num_kept++] = output_pic_list_[i];
+        }
+    }
+    num_output_pics_ = num_kept;
+    decode_buffer_pool_[dec_buf_idx].use_status = kNotUsed;
 }
 
 int HevcVideoParser::FlushDpb() {

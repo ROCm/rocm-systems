@@ -109,10 +109,10 @@ __m512i narrow(rocjitsu::arith::Float16Format format, __m512i raw, __m512i seed,
 
 // Apply source sign modifiers without changing NaN payloads.
 __m512i source_sign(__m512i raw, uint32_t mode, int operand) {
-  if (mode & (RJ_ARITH_ALU_ABS_A << operand)) {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand)) {
     raw = _mm512_and_si512(raw, _mm512_set1_epi32(0x7fffffff));
   }
-  if (mode & (RJ_ARITH_ALU_NEG_A << operand)) {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand)) {
     raw = _mm512_xor_si512(raw, _mm512_set1_epi32(int(0x80000000U)));
   }
   return raw;
@@ -125,24 +125,26 @@ namespace rocjitsu::arith {
 // Convert a Wave32 with validated controls; reads precede masked stores, including aliases.
 void float16_conversion_x86_64_v4(Float16Format format, Float16Conversion op, uint64_t flags,
                                   uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
-                                  const uint32_t *b, const uint32_t *c, bool gfx950) {
-  bool saturate = flags & RJ_ARITH_FP16_OVFL;
-  bool flush_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  const auto output = sdwa_output_policy(flags, uint32_t(rdna3_output_modifiers(flags, mode)));
+                                  const uint32_t *b, const uint32_t *c, bool gfx950, bool gfx1250) {
+  bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
+  bool flush_in = flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  const uint32_t effective_mode = uint32_t(rdna3_output_modifiers(flags, mode));
+  const auto output = sdwa_output_policy(flags, effective_mode);
+  const bool legacy_sdwa_widen = (mode & RJ_INTERNAL_ARITH_CVT_SDWA) && !gfx950;
   using V = conversion_simd::Lanes<32>;
   for (int lane = 0; lane < 32; lane += 16) {
     auto av = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(a + lane));
     __m512i value;
     if (op == Float16Conversion::Widen) {
-      if (mode & RJ_ARITH_CVT_SDWA) {
-        value = mode & RJ_ARITH_ALU_HIGH_A
+      if (legacy_sdwa_widen) {
+        value = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A
                     ? _mm512_and_si512(av, _mm512_set1_epi32(int(0xffff0000U)))
                     : _mm512_slli_epi32(av, 16);
         value = sdwa_output_f32(V(value), output).bits;
       } else if (gfx950) {
         value = widen_bf16_gfx950(V(av), flags, mode).bits;
       } else {
-        value = mode & RJ_ARITH_ALU_HIGH_A
+        value = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A
                     ? _mm512_and_si512(av, _mm512_set1_epi32(int(0xffff0000U)))
                     : _mm512_slli_epi32(av, 16);
       }
@@ -159,7 +161,7 @@ void float16_conversion_x86_64_v4(Float16Format format, Float16Conversion op, ui
           value = narrow(format, source_sign(av, mode, 0), bv, true, saturate);
         }
         auto old = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(d + lane));
-        bool high = mode & RJ_ARITH_ALU_HIGH_D;
+        bool high = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D;
         auto keep = _mm512_set1_epi32(high ? 0xffff : int(0xffff0000U));
         value = _mm512_or_si512(_mm512_and_si512(old, keep),
                                 high ? _mm512_slli_epi32(value, 16) : value);
@@ -168,9 +170,15 @@ void float16_conversion_x86_64_v4(Float16Format format, Float16Conversion op, ui
           auto seed = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(c + lane));
           auto low_seed = _mm512_slli_epi32(seed, 16);
           auto high_seed = _mm512_and_si512(seed, _mm512_set1_epi32(int(0xffff0000U)));
-          value =
-              _mm512_or_si512(narrow(format, av, low_seed, true, saturate),
-                              _mm512_slli_epi32(narrow(format, bv, high_seed, true, saturate), 16));
+          if (gfx1250) {
+            const V low = narrow_bf16_sr_pk_gfx1250(V(av), V(low_seed), saturate, flush_in);
+            const V high = narrow_bf16_sr_pk_gfx1250(V(bv), V(high_seed), saturate, flush_in);
+            value = (low | (high << V(uint32_t{16}))).bits;
+          } else {
+            value = _mm512_or_si512(
+                narrow(format, av, low_seed, true, saturate),
+                _mm512_slli_epi32(narrow(format, bv, high_seed, true, saturate), 16));
+          }
         } else if (gfx950) {
           const V src_a(source_sign(av, mode, 0));
           const V src_b(source_sign(bv, mode, 1));
@@ -186,7 +194,9 @@ void float16_conversion_x86_64_v4(Float16Format format, Float16Conversion op, ui
           auto zero = _mm512_setzero_si512();
           const V low(narrow(format, source_sign(av, mode, 0), zero, false, saturate));
           const V high(narrow(format, source_sign(bv, mode, 1), zero, false, saturate));
-          value = pack_rounded_halves(low, high, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS).bits;
+          value =
+              pack_rounded_halves(low, high, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)
+                  .bits;
         }
       }
     }

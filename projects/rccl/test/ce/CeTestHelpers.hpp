@@ -15,6 +15,8 @@
 #include "MPIHelpers.hpp"
 
 #include <comm.h>
+#include <dev_runtime.h>
+#include <rma/rma_proxy.h>
 
 #include <hip/hip_runtime.h>
 #include <cstdlib>
@@ -111,6 +113,14 @@ inline bool isCeReduceScatterDispatchConfigured()
     constexpr int kEnabled  = 1;
     return isCeDispatchConfigured() &&
            MPIHelpers::getEnvParam("RCCL_CE_REDUCESCATTER", kDisabled) == kEnabled;
+}
+
+// Comm-level terms of ncclHierCeAvailable; putsToEveryRank is AlltoAll(v)'s world-connectivity term.
+inline bool ceHierCommReady(ncclComm* comm, bool putsToEveryRank = false)
+{
+    return comm != nullptr && comm->nNodes > 1 && !ncclDevrIsOneLsaTeam(comm) &&
+           ncclTeamLsa(comm).nRanks >= comm->maxLocalRanks && comm->symmetricSupport && comm->hostRmaSupport &&
+           ncclRmaWantInternalCtx(comm) && (!putsToEveryRank || comm->rmaBaseStride == 1);
 }
 
 // Batch path prediction helpers

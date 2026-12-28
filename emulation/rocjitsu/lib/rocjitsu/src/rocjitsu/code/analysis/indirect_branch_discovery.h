@@ -10,12 +10,19 @@
 #include "rocjitsu/isa/isa_family.h"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace rocjitsu {
 
 class Instruction;
+
+/// @brief Minimum register counts available on every analyzed dispatch.
+struct IndirectRegisterBounds {
+  uint32_t sgprs = 0;
+  uint32_t vgprs = 0;
+};
 
 /// @brief How indirect-target discovery identifies externally reachable blocks.
 enum class ExternalEntryPolicy : uint8_t {
@@ -191,6 +198,7 @@ struct PcAddressBuilder {
 ///        section with no dynamic transfer has no stale-PC branch hazard to
 ///        prove anything about.
 /// @returns Recovered indirect branch/call metadata.
+/// @param wave_size Use 32 or 64 for wave-dependent scalar writes, or zero for decoded widths.
 /// @param extra_split_points Offsets that must start a block without being treated as external
 ///        entries. Function-entry symbols and stored-pointer targets belong here: they are real
 ///        boundaries, but most of them are ordinary helpers their callers reach by a decoded edge.
@@ -202,6 +210,10 @@ struct PcAddressBuilder {
 ///        enable reachability. Empty preserves the existing external-entry policy.
 /// @param target Concrete GPU target whose target-specific instruction semantics
 ///        apply. Invalid selects the architecture's default concrete target.
+/// @param trap_two_may_resume Keep trap-2 fallthrough when the caller has no
+///        terminating-handler contract. The default retains prior CFG behavior.
+/// @param register_bounds When supplied, prove PC arithmetic and lane transport
+///        only through ordinary registers allocated by every descriptor.
 [[nodiscard]] std::vector<IndirectCallFixup> discover_indirect_branch_edges(
     std::span<const Instruction *const> insts, std::span<const uint8_t> text,
     rocjitsu::IsaFamily arch, std::span<const uint64_t> extra_leaders = {},
@@ -209,6 +221,8 @@ struct PcAddressBuilder {
     std::vector<PcAddressBuilder> *pc_builders = nullptr,
     std::span<const uint64_t> extra_split_points = {},
     std::span<const uint64_t> analysis_root_offsets = {},
-    rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID);
+    rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID, uint8_t wave_size = 0,
+    bool verify_closed_zero_bank_calls = false, bool trap_two_may_resume = false,
+    std::optional<IndirectRegisterBounds> register_bounds = std::nullopt);
 
 } // namespace rocjitsu

@@ -21,7 +21,7 @@ inline uint32_t integer16_ternary_reference(HalfTernary operation, uint32_t a, u
   const uint32_t words[] = {a, b, c};
   int64_t inputs[3];
   for (int i = 0; i < 3; ++i) {
-    inputs[i] = (words[i] >> (mode & (RJ_ARITH_ALU_HIGH_A << i) ? 16 : 0)) & 65535;
+    inputs[i] = (words[i] >> (mode & (RJ_INTERNAL_ARITH_ALU_HIGH_A << i) ? 16 : 0)) & 65535;
     if ((op & 1) && inputs[i] > 32767) {
       inputs[i] -= 65536;
     }
@@ -29,7 +29,7 @@ inline uint32_t integer16_ternary_reference(HalfTernary operation, uint32_t a, u
   int64_t value = inputs[0];
   if (op < 2) {
     value = inputs[0] * inputs[1] + inputs[2];
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       int64_t low = op ? -32768 : 0, high = op ? 32767 : 65535;
       if (value < low) {
         value = low;
@@ -58,7 +58,8 @@ inline uint32_t integer16_ternary_reference(HalfTernary operation, uint32_t a, u
     }
   }
   uint32_t bits = uint32_t(value) & 65535;
-  return mode & RJ_ARITH_ALU_HIGH_D ? (bits << 16) | (d & 65535) : (d & 0xffff0000u) | bits;
+  return mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? (bits << 16) | (d & 65535)
+                                             : (d & 0xffff0000u) | bits;
 }
 
 } // namespace rocjitsu::arith::test

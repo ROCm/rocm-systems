@@ -138,6 +138,12 @@ namespace DevDriver
             // Pre-allocate all the new elements, since we know how many there are.
             const size_t oldSize = Grow(countOfTs);
 
+            // Grow() leaves the size unchanged if the allocation fails. Copying anyway would write past the buffer.
+            if (m_size != (oldSize + countOfTs))
+            {
+                return false;
+            }
+
             // Some types can be bulk-transferred with a memcpy.
             // Instead of letting the compiler guess, we dictate when dealing with Pods.
             if (Platform::IsPod<T>::Value)
@@ -152,7 +158,6 @@ namespace DevDriver
                 }
             }
 
-            // Pretend Grow() cannot fail, since we cannot check allocation failure with it right now.
             return true;
         }
 

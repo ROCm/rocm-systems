@@ -121,11 +121,14 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
 
   Flags flags_;
 
-  //! Cached timing data - populated when signal completes, avoids repeated HSA calls
+  //! Cached timing data - populated when the signal's use completes and reused by its Timestamp;
+  //! an event query (CacheTimingData with refresh) translates it again
   struct CachedTiming {
     uint64_t start_ = 0;   //!< Cached start timestamp from HSA
     uint64_t end_ = 0;     //!< Cached end timestamp from HSA
     bool valid_ = false;   //!< True if timing data has been cached
+    uint64_t start_tick_ = 0;  //!< Raw GPU start tick kept for an event's refresh, 0 if none
+    uint64_t end_tick_ = 0;    //!< Raw GPU end tick kept for an event's refresh, 0 if none
   };
   CachedTiming cached_timing_;
 
@@ -140,9 +143,10 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
   virtual ~ProfilingSignal();
   std::recursive_mutex& LockSignalOps() { return lock_; }
 
-  //! Cache timing data from HSA for this signal (called once when signal completes).
+  //! Cache timing data from HSA for this signal. A later call returns the cache; with refresh it
+  //! translates the timing again with ROCr's current clock pair (roc::Device::getHwEventTime).
   //! completed skips the value check when the caller already knows the signal completed.
-  void CacheTimingData(hsa_agent_t gpu_device, bool completed = false);
+  void CacheTimingData(hsa_agent_t gpu_device, bool completed = false, bool refresh = false);
 
   //! Caches the timing of a completed compute use from the raw start and end ticks the caller
   //! read from the signal, as CacheTimingData would
@@ -154,6 +158,8 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
     cached_timing_.start_ = 0;
     cached_timing_.end_ = 0;
     cached_timing_.valid_ = false;
+    cached_timing_.start_tick_ = 0;
+    cached_timing_.end_tick_ = 0;
     dispatch_slot_ = kNoDispatchSlot;
   }
 
@@ -749,6 +755,8 @@ class Device : public NullDevice {
     bool deviceMemRingBuf = false;
     //! Largest barrier-bit slot shared by every VirtualGPU using this physical queue.
     std::shared_ptr<std::atomic<uint64_t>> largestAqlBarrierBitSlot;
+    //! Start slot of the reservation cleared to write its AQL header next.
+    std::shared_ptr<std::atomic<uint64_t>> serializeAqlHeaderPublish;
   };
 
   //! Acquire HSA queue. This method can create a new HSA queue or
@@ -780,6 +788,8 @@ class Device : public NullDevice {
 
   //! Returns value for corresponding Link Attributes in a vector, given other device
   virtual bool findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrType>* link_attr) override;
+
+  bool HasAtomics64Link(amd::Memory& memory) override;
 
   //! Returns a GPU memory object from AMD memory object
   roc::Memory* getGpuMemory(amd::Memory* mem  //!< Pointer to AMD memory object
@@ -844,6 +854,11 @@ class Device : public NullDevice {
 
   //! Returns true if PM4 emulation is enabled
   bool IsPm4Emulation() const { return pm4_emulation_; }
+
+  //! Returns true if ringing an AQL doorbell is a plain store to a mapped page (native
+  //! Linux/KFD). False on Windows and on WSL, where it is a D3DKMTSubmitCommandToHwQueue
+  //! round trip and worth batching.
+  bool IsDoorbellCheap() const { return doorbell_cheap_; }
 
   //! Waits until all VirtualGPU QueuedAsyncHandlers are zero (30s timeout).
   void WaitForHsaAsyncHandlersIdle() override;
@@ -999,8 +1014,11 @@ class Device : public NullDevice {
   //! Read and Write mask for device<->host
   uint32_t maxSdmaReadMask_;
   uint32_t maxSdmaWriteMask_;
+  uint32_t maxSdmaD2DMask_ = 0;  //!< Engine mask for same-device D2D copies
+  bool isXgmi_;  //!< Flag to indicate if there is XGMI between CPU<->GPU
   bool isAPU_ = false;  //!< Flag to indicate the agent shares physical memory with the CPU
   bool pm4_emulation_ = false;  //!< Flag to indicate if PM4 emulation is enabled
+  bool doorbell_cheap_ = IS_LINUX;  //!< Doorbell is an MMIO store, see IsDoorbellCheap()
   uint32_t numHwPipes_;  //!< Number of hardware pipes
 
   //! SDMA engine allocator for per-stream affinity
@@ -1040,9 +1058,16 @@ class Device : public NullDevice {
   std::atomic<uint> numOfVgpus_;  //!< Virtual gpu unique index
 
   //! Returns the valid SDMA engine bitmask for the given operation type.
+  //! Note: maxSdmaD2DMask_ is intentionally NOT used here — it is queried for
+  //! self-to-self copies only and must not restrict peer D2D engine allocation.
+  //! Use GetSdmaD2DMask() for the same-device engine count heuristic.
   uint32_t GetSdmaValidMask(HwQueueEngine engine_type) const {
     return (engine_type == HwQueueEngine::SdmaD2H) ? maxSdmaReadMask_ : maxSdmaWriteMask_;
   }
+
+  //! Returns the SDMA engine mask for same-device D2D copies (0 if unavailable).
+  //! Used only by the blit-vs-SDMA heuristic, not for engine allocation.
+  uint32_t GetSdmaD2DMask() const { return maxSdmaD2DMask_; }
 
 #if DEVICE_ADDRESS_SANITIZER
   virtual device::UriLocator* createUriLocator() const;

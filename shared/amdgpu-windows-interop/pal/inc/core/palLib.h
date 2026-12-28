@@ -62,15 +62,15 @@ enum class NullGpuId : uint32
     Phoenix1,      ///< 11.0.3
     Phoenix2,      ///< 11.0.3
     Strix1,        ///< 11.5.0
+    GorgonPoint1,  ///< 11.5.0
     StrixHalo,     ///< 11.5.1
     Krackan1,      ///< 11.5.2
+    GorgonPoint2,  ///< 11.5.2
     Krackan2,      ///< 11.5.3
     Gfx1170,       ///< 11.7.0
     Gfx1171,       ///< 11.7.1
     Navi44,        ///< 12.0.0
     Navi48,        ///< 12.0.1
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 958
-#endif
     Max,           ///< The maximum count of null devices.
     All,           ///< If you want to enumerate all null devices.
 };
@@ -266,6 +266,8 @@ enum class AsicRevision : uint32
     Navi48,               ///< 12.0.1
     Gfx1170,              ///< 11.7.0
     Gfx1171,              ///< 11.7.1
+    GorgonPoint1,         ///< 11.5.0
+    GorgonPoint2,         ///< 11.5.2
     Count,
 // These are not included in Count, since Count is the number of unique entries
 };

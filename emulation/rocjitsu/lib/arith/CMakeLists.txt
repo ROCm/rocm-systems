@@ -25,6 +25,8 @@ target_include_directories(
     INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+target_link_libraries(rj_arith_headers INTERFACE rj_cpu_headers)
+
 add_subdirectory(src)
 
 if(BUILD_TESTING)

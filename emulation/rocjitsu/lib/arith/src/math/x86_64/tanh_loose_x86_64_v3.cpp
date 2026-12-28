@@ -16,8 +16,8 @@ namespace rocjitsu::arith {
 // Compute TANH without staging whole waves; preserve aliases and inactive storage.
 template <bool Half>
 void tanh_loose_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a) {
-  const int source_shift = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  const int destination_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int source_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  const int destination_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const unsigned omod = (mode >> 6) & 3;
   const float scales[] = {1, 2, 4, 0.5f};
   for (int lane = 0; lane < 32; lane += 8) {
@@ -27,8 +27,9 @@ void tanh_loose_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const 
       raw = _mm256_castps_si256(half_input<false>(words, source_shift, mode));
     } else {
       raw = _mm256_xor_si256(
-          _mm256_and_si256(words, _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1)),
-          _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0));
+          _mm256_and_si256(words,
+                           _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1)),
+          _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0));
     }
     auto value = _mm256_castsi256_ps((__m256i)tanh_vector<F8, I8>((I8)raw));
     if constexpr (Half) {
@@ -43,7 +44,7 @@ void tanh_loose_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const 
     if (omod) {
       value = _mm256_mul_ps(value, _mm256_set1_ps(scales[omod]));
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       value = clamp_f32(value, false);
     }
     __m256i result;

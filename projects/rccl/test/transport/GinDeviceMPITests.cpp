@@ -13,14 +13,18 @@
 // SplitShare_SecondDevCommPut cover the multi-thread lifecycle; they skip on
 // Anvil/rocSHMEM GDA where host progress threads are never spawned.
 
+#include "DevrWindowTestHelpers.hpp"
 #include "MPIHelpers.hpp"
 #include "MPITestBase.hpp"
+#include "MultiSegmentTestSupport.hpp"
 #include "ResourceGuards.hpp"
 #include "SymmetricMemPrereq.hpp"
 #include "TestChecks.hpp"
+#include "algorithms/gin/gin_all_reduce_policy.h"
 #include "comm.h"
 #include "gin/gin_anvil_reach.h"
 #include "graph/topo.h"
+#include "rccl_common.h"
 
 #include "nccl_device.h"
 // GIN-only backend header; the macro is pinned by test/CMakeLists.txt (see there).
@@ -45,6 +49,7 @@
 #include <cstring>
 #include <hip/hip_runtime.h>
 #include <ios>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <vector>
@@ -384,12 +389,36 @@ std::string fabricPodMissingReason(ncclComm_t comm) {
     return "fabric pod requires gfx1250";
   if (!comm->cuMemSupport)
     return "fabric pod requires cuMem on every rank";
-  if (comm->nRanks > kGinAnvilIpcMaxRanks)
-    return "fabric pod is capped at " + std::to_string(kGinAnvilIpcMaxRanks) + " ranks";
+  if (comm->nRanks > kGinAnvilMaxRanks)
+    return "fabric pod is capped at " + std::to_string(kGinAnvilMaxRanks) + " ranks";
   for (int r = 0; r < comm->nRanks; ++r) {
     if (!comm->peerInfo[r].crossNicSupport)
       return "fabric pod requires cross-NIC GIN on every rank (NCCL_CROSS_NIC=0 makes it rail-connected)";
   }
+  return "";
+}
+
+std::string sdmaGinAllReduceEnvSkipReason() {
+  if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
+    return "GIN-SDMA AllReduce requires NCCL_GIN_TYPE=" +
+           std::to_string(NCCL_NET_DEVICE_GIN_ANVIL_SDMA);
+  if (const char* e = std::getenv("NCCL_GIN_ALLREDUCE_ENABLE"); e && std::strcmp(e, "0") == 0)
+    return "GIN-SDMA AllReduce disabled (NCCL_GIN_ALLREDUCE_ENABLE=0)";
+  if (std::getenv("NCCL_ALGO"))
+    return "NCCL_ALGO bypasses the GIN-SDMA AllReduce selection";
+  return "";
+}
+
+// Comm-side subset of ginAllReduceBaseEligible (gfx950; gfx1250 is opt-in and takes GinScatter, not two-shot).
+std::string sdmaGinAllReduceCommSkipReason(ncclComm_t comm) {
+  if (comm->archName == nullptr || std::strncmp(comm->archName, "gfx950", 6) != 0)
+    return "GIN-SDMA two-shot AllReduce runs on gfx950 only (ginAllReduceBaseEligible)";
+  if (comm->nNodes != 1 || comm->topo->nHosts > 1)
+    return "GIN-SDMA AllReduce is scaleup on one host only (requires nNodes=1 and nHosts=1)";
+  if (!comm->symmetricSupport)
+    return "GIN-SDMA AllReduce requires symmetric memory support";
+  if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL)
+    return "GIN-SDMA AllReduce requires full GIN connectivity";
   return "";
 }
 
@@ -505,7 +534,7 @@ enum class DeviceTimeoutCase : int {
   WaitCounter,
   Flush,
   FlushAsyncWait,
-  CApi,
+  AllOps,
 };
 
 }  // namespace
@@ -2941,11 +2970,10 @@ TEST_F(GinMPIDeviceTests, Barrier_TwoRanks) {
   constexpr int kIters = 16;
 
   // railGinBarrierCount=1 covers our 1-CTA launch (barrierIndex=0). The
-  // barrier session uses the rail-team GIN barrier pool that the runtime
-  // allocates via ncclGinBarrierCreateRequirement, which reserves
-  // nBarriers*railTeam.nRanks cells -- one per source rank per barrier -- so
-  // a cell lives at
-  // (handle.signal0 + barrierIndex*railTeam.nRanks + srcRank). That pool is
+  // barrier session uses the rail-team GIN barrier pool, which reserves
+  // ncclGinBarrierSlots() cells per barrier (one per source rank, at least 2),
+  // so a cell lives at (handle.signal0 + barrierIndex*slots + srcRank) and a
+  // 1-rank rail team strides by 2. That pool is
   // appended after the user-facing ginSignalCount range, so it never shifts
   // user signal indices.
   //
@@ -5559,6 +5587,195 @@ TEST_F(GinMPIDeviceTests, Allgather_SdmaInternal) {
 }
 #undef EXPECT_GIN_SDMA
 
+// 4 floats (16 bytes) times lcm(1..kGinAllReduceMaxRanks), so every rank count the GIN-SDMA
+// AllReduce accepts gets a whole, 16-byte aligned slice.
+constexpr size_t ginArTwoShotQuantum() {
+  size_t l = 1;
+  for (size_t n = 2; n <= static_cast<size_t>(kGinAllReduceMaxRanks); n++) l = std::lcm(l, n);
+  return 4 * l;
+}
+// The smallest such count at or above the GIN two-shot floor.
+constexpr size_t kGinArTwoShotCount =
+    (kGinAllReduceGinTwoShotMinBytes / sizeof(float) + ginArTwoShotQuantum() - 1) / ginArTwoShotQuantum() *
+    ginArTwoShotQuantum();
+static_assert(kGinArTwoShotCount * sizeof(float) >= kGinAllReduceGinTwoShotMinBytes,
+              "count must reach the GIN two-shot floor");
+
+// Small integers, so every sum is exact; differs per run, rank and index.
+float ginArTwoShotFill(int run, int rank, size_t i) {
+  return run == 0 ? static_cast<float>((rank + 1) * 7 + static_cast<int>(i % 65521))
+                  : static_cast<float>((rank + 1) * 11 + static_cast<int>((i * 3 + 1) % 65519));
+}
+
+// Reads GIN signal `index` (context 0) of `devComm`.
+__global__ void readGinSignalKernel(struct ncclDevComm devComm, unsigned int index, uint64_t* out) {
+  ncclGin gin{devComm, /*ginContext=*/0};
+  if (threadIdx.x == 0) *out = gin.readSignal(index);
+}
+
+// Members of `comm` only. Every failure is voted on `mpiComm` before returning, so no peer is left in a collective.
+void runGinSdmaTwoShotAllReduce(ncclComm_t comm, hipStream_t stream, MPI_Comm mpiComm) {
+  auto anyFailed = [&](bool localOk) { return !MPIHelpers::allRanksTrue(localOk, mpiComm); };
+
+  int rank = -1, nRanks = -1;
+  const bool idOk =
+      ncclCommUserRank(comm, &rank) == ncclSuccess && ncclCommCount(comm, &nRanks) == ncclSuccess;
+  EXPECT_TRUE(idOk) << "ncclCommUserRank or ncclCommCount failed";
+  if (anyFailed(idOk)) return;
+  SCOPED_TRACE(::testing::Message() << "nRanks=" << nRanks);
+  const size_t count = kGinArTwoShotCount;
+  const size_t bytes = count * sizeof(float);
+
+  // Each guard follows its acquisition, so a later failure still releases what came before it.
+  // Cleanup failures are test failures too.
+  void* dSend = nullptr;
+  const ncclResult_t sendAlloc = ncclMemAlloc(&dSend, bytes);
+  EXPECT_EQ(ncclSuccess, sendAlloc);
+  if (sendAlloc != ncclSuccess) dSend = nullptr;
+  auto sendMemCleanup = makeScopeGuard([&]() {
+    if (dSend) EXPECT_EQ(ncclSuccess, ncclMemFree(dSend));
+  });
+  void* dRecv = nullptr;
+  const ncclResult_t recvAlloc = ncclMemAlloc(&dRecv, bytes);
+  EXPECT_EQ(ncclSuccess, recvAlloc);
+  if (recvAlloc != ncclSuccess) dRecv = nullptr;
+  auto recvMemCleanup = makeScopeGuard([&]() {
+    if (dRecv) EXPECT_EQ(ncclSuccess, ncclMemFree(dRecv));
+  });
+  if (anyFailed(dSend != nullptr && dRecv != nullptr)) return;
+
+  // Registration is collective, so vote after each one before the next.
+  ncclWindow_t sendWin = nullptr;
+  const ncclResult_t sendReg = ncclCommWindowRegister(comm, dSend, bytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC);
+  EXPECT_EQ(ncclSuccess, sendReg);
+  if (sendReg != ncclSuccess) sendWin = nullptr;
+  auto sendWinCleanup = makeScopeGuard([&]() {
+    if (sendWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sendWin));
+  });
+  if (anyFailed(sendReg == ncclSuccess)) return;
+  ncclWindow_t recvWin = nullptr;
+  const ncclResult_t recvReg = ncclCommWindowRegister(comm, dRecv, bytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC);
+  EXPECT_EQ(ncclSuccess, recvReg);
+  if (recvReg != ncclSuccess) recvWin = nullptr;
+  auto recvWinCleanup = makeScopeGuard([&]() {
+    if (recvWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, recvWin));
+  });
+  if (anyFailed(recvReg == ncclSuccess)) return;
+
+  int algo = -1, protocol = -1, maxChannels = -1;
+  const ncclResult_t infoRes = rcclGetCollImplInfo(comm, ncclFuncAllReduce, count, ncclFloat32, ncclSum, dSend,
+                                                   dRecv, /*graphCapturing=*/0, &algo, &protocol, &maxChannels);
+  EXPECT_EQ(ncclSuccess, infoRes);
+  const char* algoName = nullptr;
+  if (infoRes == ncclSuccess) EXPECT_EQ(ncclSuccess, rcclGetAlgoName(algo, &algoName));
+  EXPECT_EQ(static_cast<int>(RCCL_GIN_SDMA), algo) << "selected " << (algoName ? algoName : "?");
+  if (anyFailed(infoRes == ncclSuccess && algo == static_cast<int>(RCCL_GIN_SDMA))) return;
+
+  // RCCL_GIN_SDMA also names the LSA two-shot tier, which reports the same sums. Only
+  // ginAllReduceTwoShotKernel raises GIN signal 0 on the AllReduce devComm, by nRanks per call.
+  uint64_t* dSignal = nullptr;
+  const bool sigAlloc = hipMalloc(&dSignal, sizeof(*dSignal)) == hipSuccess;
+  EXPECT_TRUE(sigAlloc) << "allocating the signal readback failed";
+  auto signalCleanup = makeScopeGuard([&]() {
+    if (dSignal) EXPECT_EQ(hipSuccess, hipFree(dSignal));
+  });
+  if (anyFailed(sigAlloc)) return;
+  uint64_t signalAfter[2] = {0, 0};
+
+  std::vector<float> host(count);
+  for (int run = 0; run < 2; run++) {
+    SCOPED_TRACE(::testing::Message() << "run=" << run);
+    for (size_t i = 0; i < count; i++) host[i] = ginArTwoShotFill(run, rank, i);
+    // All-ones bits are NaN, so an unwritten element never matches.
+    const bool seeded = hipMemcpy(dSend, host.data(), bytes, hipMemcpyHostToDevice) == hipSuccess &&
+                        hipMemset(dRecv, 0xFF, bytes) == hipSuccess;
+    EXPECT_TRUE(seeded) << "seeding the send or recv buffer failed";
+    // The vote also orders every rank's seeding before any launch.
+    if (anyFailed(seeded)) return;
+
+    const ncclResult_t launched = ncclAllReduce(dSend, dRecv, count, ncclFloat32, ncclSum, comm, stream);
+    EXPECT_EQ(ncclSuccess, launched);
+    // No peer barrier before the readback: a put that lands after the kernel returns shows as NaN.
+    const hipError_t drain =
+        launched == ncclSuccess ? syncStreamWithinTimeout(stream, /*seconds=*/120) : hipSuccess;
+    EXPECT_EQ(hipSuccess, drain) << (drain == hipErrorNotReady ? "AllReduce did not finish within 120 s"
+                                                               : hipGetErrorString(drain));
+    // A hung kernel cannot be cancelled, and destroying the comms under it does not wait for it, so abort.
+    if (anyFailed(drain != hipErrorNotReady)) {
+      fprintf(stderr, "GIN-SDMA two-shot AllReduce did not drain within 120 s on some rank, aborting\n");
+      fflush(stderr);
+      MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+    if (anyFailed(launched == ncclSuccess && drain == hipSuccess)) return;
+
+    readGinSignalKernel<<<1, 1, 0, stream>>>(comm->ginAllReduceState.devComm, /*index=*/0, dSignal);
+    const bool sigOk = hipGetLastError() == hipSuccess && hipStreamSynchronize(stream) == hipSuccess &&
+                       hipMemcpy(&signalAfter[run], dSignal, sizeof(uint64_t), hipMemcpyDeviceToHost) == hipSuccess;
+    EXPECT_TRUE(sigOk) << "reading GIN signal 0 failed";
+    if (anyFailed(sigOk)) return;
+
+    const bool readOk = hipMemcpy(host.data(), dRecv, bytes, hipMemcpyDeviceToHost) == hipSuccess;
+    EXPECT_TRUE(readOk) << "reading back the recv buffer failed";
+    if (anyFailed(readOk)) return;
+    size_t mismatches = 0, firstBad = 0;
+    float firstExpected = 0.0f;
+    for (size_t i = 0; i < count; i++) {
+      float expected = 0.0f;
+      for (int r = 0; r < nRanks; r++) expected += ginArTwoShotFill(run, r, i);
+      if (host[i] != expected && mismatches++ == 0) {
+        firstBad = i;
+        firstExpected = expected;
+      }
+    }
+    EXPECT_EQ(size_t{0}, mismatches) << "rank " << rank << ": first mismatch at " << firstBad
+                                     << " expected " << firstExpected << " got " << host[firstBad];
+  }
+  EXPECT_EQ(signalAfter[0] + static_cast<uint64_t>(nRanks), signalAfter[1])
+      << "GIN signal 0 did not advance by nRanks: the AllReduce did not run ginAllReduceTwoShotKernel";
+}
+
+// ginAllReduceTwoShotKernel (>= 256 MiB, gfx950, Anvil SDMA) on the full comm and on 3- and 2-rank splits.
+TEST_F(GinMPIDeviceTests, AllReduce_SdmaGinTwoShot) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = sdmaGinAllReduceEnvSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/3, /*max_processes=*/8))
+    GTEST_SKIP() << "Requires 3-8 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t  comm   = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+
+  const std::string reason = sdmaGinAllReduceCommSkipReason(comm);
+  if (auto skip = mpiCoordinatedSkipReason(!reason.empty(), reason.c_str()); !skip.empty())
+    GTEST_SKIP() << skip;
+
+  const int rank = getTestMpiRank();
+
+  runGinSdmaTwoShotAllReduce(comm, stream, MPI_COMM_WORLD);
+  ASSERT_MPI_TRUE(!::testing::Test::HasFailure());
+
+  for (int subSize : {3, 2}) {
+    SCOPED_TRACE(::testing::Message() << "subComm=" << subSize);
+    const bool member = rank < subSize;
+    ncclComm_t sub = nullptr;
+    ASSERT_MPI_EQ(ncclSuccess,
+        ncclCommSplit(comm, member ? 0 : NCCL_SPLIT_NOCOLOR, rank, &sub, nullptr));
+    MPI_Comm subMpi = MPI_COMM_NULL;
+    MPI_Comm_split(MPI_COMM_WORLD, member ? 0 : MPI_UNDEFINED, rank, &subMpi);
+    if (member) {
+      EXPECT_NE(nullptr, sub);
+      // The helper votes on subMpi, so every member must enter it or none.
+      if (MPIHelpers::allRanksTrue(sub != nullptr, subMpi)) runGinSdmaTwoShotAllReduce(sub, stream, subMpi);
+    }
+    if (sub) EXPECT_EQ(ncclSuccess, ncclCommDestroy(sub));
+    if (subMpi != MPI_COMM_NULL) MPI_Comm_free(&subMpi);
+    ASSERT_MPI_TRUE(!::testing::Test::HasFailure());
+  }
+}
+
 // Producer: one block per GIN context. Block b uses ginContext=b, puts into
 // its own slot, and signals signal[b] in that context.
 __global__ void multiContextProducerKernel(
@@ -8079,34 +8296,134 @@ TEST_F(GinMPIDeviceTests, RailConnection_Create) {
 }
 
 
+namespace {
+
+// Collective: uniformNodeLocalRanks() gives every rank the same verdict, so an
+// uneven placement (e.g. 2+1) skips on every node instead of leaving the
+// larger node blocked in createTestCommunicator().
 std::string intraNodeSymReason() {
-  MPI_Comm nodeComm;
-  MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &nodeComm);
-  int nodeSize = 0;
-  MPI_Comm_size(nodeComm, &nodeSize);
-  MPI_Comm_free(&nodeComm);
-  if (nodeSize < 2)
-    return "Symmetric hierarchical collectives require >=2 ranks per node";
+  int ranksPerNode = 0;
+  if (!uniformNodeLocalRanks(&ranksPerNode) || ranksPerNode < kMinLsaRanksPerNode)
+    return "Symmetric hierarchical collectives require a uniform placement with >=" +
+           std::to_string(kMinLsaRanksPerNode) + " ranks per node";
   return "";
+}
+
+// Shared skip prologue for the symmetric (LSA + rail GIN) collective tests.
+// anvil-sdma needs no explicit check: anvilSingleNodeReason() (inside
+// ginProxyTestSkipReason()) skips it multi-node and crossNodeReason() skips it
+// single-node. Every check that reaches MPI returns the same verdict on all
+// ranks, so all ranks make the same collective calls in the same order. The one
+// local check, cuMemReason() inside ginProxyTestSkipReason(), is not collective:
+// it agrees across ranks only when every node has the same runtime and driver.
+std::string symmetricCollSkipReason(const char* kernel) {
+  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
+    return std::string("Skipping symmetric ") + kernel + " for rocSHMEM-GDA";
+  for (auto check : {ginProxyTestSkipReason, crossNodeReason, intraNodeSymReason}) {
+    if (auto reason = check(); !reason.empty()) return reason;
+  }
+  return "";
+}
+
+}  // namespace
+
+namespace {
+
+// Element types for the symmetric RS tests. maxExactSum bounds every partial
+// sum so it stays an exactly representable integer (0 = no bound).
+struct RsSymDtype {
+  ncclDataType_t type;
+  const char*    name;
+  int            maxExactSum;
+};
+
+// float covers loadMem's 4/16-byte branches; bf16 and fp8 cover alignof 2 and 1.
+const RsSymDtype kRsSymDtypes[] = {
+    {ncclFloat32, "f32", 0},
+    {ncclBfloat16, "bf16", 256},
+    {ncclFloat8e4m3, "f8e4m3", 16},
+};
+
+// Host encode/decode of exact integer values in the device's native format.
+void rsSymEncode(ncclDataType_t type, float v, bool fp8Fnuz, uint8_t* out) {
+  switch (type) {
+  case ncclBfloat16: {
+    uint32_t u;
+    std::memcpy(&u, &v, sizeof(u));
+    const uint16_t b = static_cast<uint16_t>(u >> 16);
+    std::memcpy(out, &b, sizeof(b));
+    break;
+  }
+  case ncclFloat8e4m3:
+    *out = rcclFloatToFp8(v, /*isE5m2=*/false, fp8Fnuz);
+    break;
+  default:
+    std::memcpy(out, &v, sizeof(v));
+    break;
+  }
+}
+
+float rsSymDecode(ncclDataType_t type, const uint8_t* in, bool fp8Fnuz) {
+  switch (type) {
+  case ncclBfloat16: {
+    uint16_t b;
+    std::memcpy(&b, in, sizeof(b));
+    const uint32_t u = static_cast<uint32_t>(b) << 16;
+    float v;
+    std::memcpy(&v, &u, sizeof(v));
+    return v;
+  }
+  case ncclFloat8e4m3:
+    return rcclFp8ToFloat(*in, /*isE5m2=*/false, fp8Fnuz);
+  default: {
+    float v;
+    std::memcpy(&v, in, sizeof(v));
+    return v;
+  }
+  }
+}
+
+// gfx1250's arch table withdraws symmetric RS below 2 MiB (SPX symMaxR2 = 0, SPX/DPX symMinR2 = 2 MiB),
+// so the symmetric RS tests run there only with the window lifted; the mi455 suites set both vars.
+// Collective: every rank must call it.
+std::string gfx1250SymRsSkipReason(ncclComm_t comm, size_t maxBytes) {
+  const bool gfx1250 = comm->archName != nullptr && std::strstr(comm->archName, "gfx1250") != nullptr;
+  const bool lifted  = rcclParamSymKMinBytes() == 0 && rcclParamSymKMaxBytes() >= static_cast<int64_t>(maxBytes);
+  return mpiCoordinatedSkipReason(gfx1250 && !lifted,
+                                  "Symmetric ReduceScatter is withdrawn on gfx1250 at these sizes; set "
+                                  "RCCL_SYM_K_MIN_BYTES=0 and RCCL_SYM_K_MAX_BYTES=9223372036854775807 in the "
+                                  "launch environment");
+}
+
+}  // namespace
+
+// RailRing_LsaST AllGather gates; the placement check is collective so every rank gets the same verdict.
+std::string railRingAllGatherSkipReason() {
+  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
+    return "Skipping symmetric AllGather (RailRing_LsaST) for rocSHMEM-GDA";
+  // anvil-sdma needs no explicit check: anvilSingleNodeReason() (inside ginProxyTestSkipReason()) skips it
+  // multi-node and crossNodeReason() skips single-node.
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty()) return reason;
+  if (auto reason = crossNodeReason(); !reason.empty()) return reason;
+  int ranksPerNode = 0;
+  if (!uniformNodeLocalRanks(&ranksPerNode) || ranksPerNode < kMinLsaRanksPerNode)
+    return "Requires a uniform placement with >=" + std::to_string(kMinLsaRanksPerNode) + " ranks per node";
+  return "";
+}
+
+std::string railRingAllGatherWindowSkipReason(ncclComm_t comm, size_t maximumBytes) {
+  const auto reason = ginAllGatherWindowSkipReason(
+      comm->archName, rcclParamSymKMinBytes(), rcclParamSymKMaxBytes(), maximumBytes, comm->spansTrays);
+  return mpiCoordinatedSkipReason(!reason.empty(), reason.c_str());
 }
 
 // End-to-end ReduceScatter through the public collective API on symmetric
 // (NCCL_WIN_COLL_SYMMETRIC) buffers. Registering the buffers makes the
 // symmetric-memory RS kernel (RailA2A_LsaLD) eligible, so this drives the
-// production kernel path -- not a hand-written reference kernel.
+// production kernel path -- not a hand-written reference kernel. Each dtype
+// in kRsSymDtypes runs so every alignof branch of loadMem(GMemTag) is hit.
 TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
-  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
-    GTEST_SKIP() << "Skipping symmetric ReduceScatter (RailA2A_LsaLD) for rocSHMEM-GDA";
-  // anvil-sdma is single-node. Symmetric ReduceScatter is a multi-node test.
-  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
-    GTEST_SKIP() << "Symmetric ReduceScatter not supported for anvil-sdma: single-node backend";
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-
-  if (auto reason = crossNodeReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-
-  if (auto reason = intraNodeSymReason(); !reason.empty())
+  if (auto reason = symmetricCollSkipReason("ReduceScatter (RailA2A_LsaLD)"); !reason.empty())
     GTEST_SKIP() << reason;
 
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
@@ -8121,65 +8438,89 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
   ncclCommCount(comm, &nRanks);
   ASSERT_GE(nRanks, 2);
   ASSERT_LE(nRanks, 8);
+  const bool fp8Fnuz = rcclFp8DeviceIsFnuz(comm->archName);
 
   // 1 (alignment/tail edges), 1024 (medium), 65536 (saturating).
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16};
 
-  for (size_t count : counts) {
-    SCOPED_TRACE(::testing::Message() << "count=" << count);
+  if (auto reason = gfx1250SymRsSkipReason(comm, counts.back() * nRanks * sizeof(float)); !reason.empty())
+    GTEST_SKIP() << reason;
 
-    // Send buffer holds one block per rank; recv holds this rank's block.
-    const size_t sendElems = count * static_cast<size_t>(nRanks);
-    const size_t sendBytes = sendElems * sizeof(float);
-    const size_t recvBytes = count * sizeof(float);
+  for (const RsSymDtype& dt : kRsSymDtypes) {
+    const size_t eltSize = ncclTypeSize(dt.type);
+    // float: j + rank (< 2^24, exact). Narrow types: (j + rank) % period, so no sum exceeds maxExactSum.
+    const size_t period = dt.maxExactSum == 0 ? 0 : static_cast<size_t>(dt.maxExactSum / nRanks + 1);
+    auto inputValue = [&](size_t j, int r) -> double {
+      const size_t v = j + static_cast<size_t>(r);
+      return static_cast<double>(period == 0 ? v : v % period);
+    };
 
-    void* dSend = nullptr;
-    void* dRecv = nullptr;
-    ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSend, sendBytes));
-    ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dRecv, recvBytes));
-    auto memCleanup = makeScopeGuard([&]() {
-      if (dSend) (void)ncclMemFree(dSend);
-      if (dRecv) (void)ncclMemFree(dRecv);
-    });
+    for (size_t count : counts) {
+      SCOPED_TRACE(::testing::Message() << "dtype=" << dt.name << " count=" << count);
 
-    ncclWindow_t sendWin = nullptr, recvWin = nullptr;
-    ASSERT_MPI_EQ(ncclSuccess,
-        ncclCommWindowRegister(comm, dSend, sendBytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
-    ASSERT_MPI_EQ(ncclSuccess,
-        ncclCommWindowRegister(comm, dRecv, recvBytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
-    auto winCleanup = makeScopeGuard([&]() {
-      if (sendWin) (void)ncclCommWindowDeregister(comm, sendWin);
-      if (recvWin) (void)ncclCommWindowDeregister(comm, recvWin);
-    });
+      // Send buffer holds one block per rank; recv holds this rank's block.
+      const size_t sendElems = count * static_cast<size_t>(nRanks);
+      const size_t sendBytes = sendElems * eltSize;
+      const size_t recvBytes = count * eltSize;
 
-    // sendbuf[j] = j + rank. After RS-sum, rank r's output element i is
-    // sum over all ranks s of ((r*count + i) + s) -- a closed form we check
-    // exactly (values stay < 2^24, so float arithmetic is exact here).
-    std::vector<float> hostSend(sendElems);
-    for (size_t j = 0; j < sendElems; j++)
-      hostSend[j] = static_cast<float>(j + static_cast<size_t>(rank));
-    std::vector<float> hostRecv(count, -1.0f);
-    ASSERT_MPI_EQ(hipSuccess,
-        hipMemcpy(dSend, hostSend.data(), sendBytes, hipMemcpyHostToDevice));
-    ASSERT_MPI_EQ(hipSuccess,
-        hipMemcpy(dRecv, hostRecv.data(), recvBytes, hipMemcpyHostToDevice));
+      void* dSend = nullptr;
+      void* dRecv = nullptr;
+      ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSend, sendBytes));
+      ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dRecv, recvBytes));
+      // Cleanup failures fail the test; EXPECT is non-fatal, so every rank still runs the collective deregister.
+      auto memCleanup = makeScopeGuard([&]() {
+        if (dSend) EXPECT_EQ(ncclSuccess, ncclMemFree(dSend));
+        if (dRecv) EXPECT_EQ(ncclSuccess, ncclMemFree(dRecv));
+      });
 
-    MPI_Barrier(MPI_COMM_WORLD);
+      ncclWindow_t sendWin = nullptr, recvWin = nullptr;
+      ASSERT_MPI_EQ(ncclSuccess,
+          ncclCommWindowRegister(comm, dSend, sendBytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
+      ASSERT_MPI_EQ(ncclSuccess,
+          ncclCommWindowRegister(comm, dRecv, recvBytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
+      auto winCleanup = makeScopeGuard([&]() {
+        if (sendWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sendWin));
+        if (recvWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, recvWin));
+      });
 
-    ASSERT_MPI_EQ(ncclSuccess,
-        ncclReduceScatter(dSend, dRecv, count, ncclFloat32, ncclSum, comm, stream));
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+      // A silent fallback to a non-symmetric backend must not pass.
+      int algo = -1, proto = -1, nCh = -1;
+      ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, dt.type, ncclSum, dSend,
+                                                     dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
+      ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM));
 
-    MPI_Barrier(MPI_COMM_WORLD);
+      std::vector<uint8_t> hostSend(sendBytes);
+      for (size_t j = 0; j < sendElems; j++)
+        rsSymEncode(dt.type, static_cast<float>(inputValue(j, rank)), fp8Fnuz, &hostSend[j * eltSize]);
+      std::vector<uint8_t> hostRecv(recvBytes);
+      for (size_t i = 0; i < count; i++)
+        rsSymEncode(dt.type, -1.0f, fp8Fnuz, &hostRecv[i * eltSize]);
+      ASSERT_MPI_EQ(hipSuccess,
+          hipMemcpy(dSend, hostSend.data(), sendBytes, hipMemcpyHostToDevice));
+      ASSERT_MPI_EQ(hipSuccess,
+          hipMemcpy(dRecv, hostRecv.data(), recvBytes, hipMemcpyHostToDevice));
 
-    // Expected[i] on rank r = nRanks*(r*count + i) + nRanks*(nRanks-1)/2.
-    ASSERT_EQ(hipSuccess,
-        hipMemcpy(hostRecv.data(), dRecv, recvBytes, hipMemcpyDeviceToHost));
-    const double sumOfRanks = static_cast<double>(nRanks) * (nRanks - 1) / 2.0;
-    for (size_t i = 0; i < count; i++) {
-      const double base = static_cast<double>(static_cast<size_t>(rank) * count + i);
-      const float expected = static_cast<float>(nRanks * base + sumOfRanks);
-      ASSERT_EQ(expected, hostRecv[i]) << "rank=" << rank << " i=" << i;
+      MPI_Barrier(MPI_COMM_WORLD);
+
+      ASSERT_MPI_EQ(ncclSuccess,
+          ncclReduceScatter(dSend, dRecv, count, dt.type, ncclSum, comm, stream));
+      ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+      MPI_Barrier(MPI_COMM_WORLD);
+
+      // Rank r's element i is the exact sum over ranks s of inputValue(r*count + i, s).
+      ASSERT_MPI_EQ(hipSuccess,
+          hipMemcpy(hostRecv.data(), dRecv, recvBytes, hipMemcpyDeviceToHost));
+      size_t nBad = 0;
+      for (size_t i = 0; i < count; i++) {
+        const size_t j = static_cast<size_t>(rank) * count + i;
+        double expected = 0;
+        for (int s = 0; s < nRanks; s++) expected += inputValue(j, s);
+        const float got = rsSymDecode(dt.type, &hostRecv[i * eltSize], fp8Fnuz);
+        if (static_cast<double>(got) != expected && nBad++ == 0)
+          ADD_FAILURE() << "rank=" << rank << " i=" << i << " expected=" << expected << " got=" << got;
+      }
+      ASSERT_MPI_EQ(size_t{0}, nBad);
     }
   }
 }
@@ -8187,18 +8528,7 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
 // Same as ReduceScatter_Symmetric but exercises ncclAvg, which drives the
 // FuncSumPostDiv post-divide path on the symmetric RS kernel (RailA2A_LsaLD).
 TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric_Avg) {
-  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
-    GTEST_SKIP() << "Skipping symmetric ReduceScatter (RailA2A_LsaLD) for rocSHMEM-GDA";
-  // anvil-sdma is single-node. Symmetric ReduceScatter is a multi-node test.
-  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
-    GTEST_SKIP() << "Symmetric ReduceScatter not supported for anvil-sdma: single-node backend";
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-
-  if (auto reason = crossNodeReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-
-  if (auto reason = intraNodeSymReason(); !reason.empty())
+  if (auto reason = symmetricCollSkipReason("ReduceScatter (RailA2A_LsaLD)"); !reason.empty())
     GTEST_SKIP() << reason;
 
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
@@ -8274,12 +8604,15 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric_Avg) {
   }
 }
 
-TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
+// rsAlgoHier with counts that span several chunks and end in a partial one.
+// NCCL_SYM_RS_GIN_CHUNK_SIZE=4096 sizes the per-block accumulator to 8 KiB (2048
+// floats, the chunk cap) and NCCL_SYM_CTAS=1 gives one block the whole count.
+// NCCL_PARAM caches both on first read, so they must come from the launch environment.
+TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
   if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
-    GTEST_SKIP() << "Skipping symmetric AllGather (RailRing_LsaST) for rocSHMEM-GDA";
-  // anvil-sdma is single-node. Symmetric AllGather is a multi-node test.
+    GTEST_SKIP() << "Skipping symmetric ReduceScatter (RailA2A_LsaLD) for rocSHMEM-GDA";
   if (requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
-    GTEST_SKIP() << "Symmetric AllGather not supported for anvil-sdma: single-node backend";
+    GTEST_SKIP() << "Symmetric ReduceScatter not supported for anvil-sdma: single-node backend";
   if (auto reason = ginProxyTestSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
 
@@ -8292,6 +8625,124 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
     GTEST_SKIP() << "Requires 2-8 ranks";
 
+  constexpr uint32_t kChunkBytes = 4096;
+  auto envIs = [](const char* name, const char* value) {
+    const char* e = std::getenv(name);
+    return e != nullptr && std::strcmp(e, value) == 0;
+  };
+  if (!MPIHelpers::allRanksTrue(envIs("NCCL_SYM_RS_GIN_CHUNK_SIZE", "4096") && envIs("NCCL_SYM_CTAS", "1")))
+    GTEST_SKIP() << "Requires NCCL_SYM_RS_GIN_CHUNK_SIZE=4096 and NCCL_SYM_CTAS=1 in the launch environment on every rank";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ncclComm_t  comm   = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+
+  int rank = -1, nRanks = -1;
+  ncclCommUserRank(comm, &rank);
+  ncclCommCount(comm, &nRanks);
+  ASSERT_GE(nRanks, 2);
+  ASSERT_LE(nRanks, 8);
+
+  // Accumulator holds 2 chunks of kChunkBytes; the kernel caps a chunk at its float capacity.
+  constexpr uint32_t kAccumBytes = 2 * kChunkBytes;
+  constexpr size_t kMaxChunkElts = kAccumBytes / sizeof(float);
+  // Full chunks plus a remainder; 2065 and 7145 also leave a non-16-byte tail.
+  const std::vector<size_t> counts = {2 * kMaxChunkElts + 1000, kMaxChunkElts + 17, 3 * kMaxChunkElts + 1001};
+  const size_t maxCount = *std::max_element(counts.begin(), counts.end());
+  if (auto reason = gfx1250SymRsSkipReason(comm, maxCount * nRanks * sizeof(float)); !reason.empty())
+    GTEST_SKIP() << reason;
+  constexpr size_t kGuardElems = 64;
+  constexpr float kGuard = -7777.0f;
+  // Shifts every input per repeat so a stale result from the previous round cannot match.
+  constexpr size_t kRepeatShift = size_t{1} << 16;
+  constexpr int kRepeats = 2;
+
+  for (size_t count : counts) {
+    SCOPED_TRACE(::testing::Message() << "count=" << count);
+
+    const size_t sendElems = count * static_cast<size_t>(nRanks);
+    const size_t sendBytes = sendElems * sizeof(float);
+    const size_t recvElems = count + kGuardElems;
+    const size_t recvBytes = recvElems * sizeof(float);
+
+    void* dSend = nullptr;
+    void* dRecv = nullptr;
+    ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSend, sendBytes));
+    ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dRecv, recvBytes));
+    // Cleanup failures fail the test; EXPECT is non-fatal, so every rank still runs the collective deregister.
+    auto memCleanup = makeScopeGuard([&]() {
+      if (dSend) EXPECT_EQ(ncclSuccess, ncclMemFree(dSend));
+      if (dRecv) EXPECT_EQ(ncclSuccess, ncclMemFree(dRecv));
+    });
+
+    ncclWindow_t sendWin = nullptr, recvWin = nullptr;
+    ASSERT_MPI_EQ(ncclSuccess,
+        ncclCommWindowRegister(comm, dSend, sendBytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
+    ASSERT_MPI_EQ(ncclSuccess,
+        ncclCommWindowRegister(comm, dRecv, recvBytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
+    auto winCleanup = makeScopeGuard([&]() {
+      if (sendWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sendWin));
+      if (recvWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, recvWin));
+    });
+
+    // A silent fallback to a non-symmetric backend must not pass.
+    int algo = -1, proto = -1, nCh = -1;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, ncclFloat32, ncclSum, dSend,
+                                                   dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
+    ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM));
+    // The query initialized the symmetric state. Both vars came from the launch environment, so a mismatch
+    // means the accumulator sizing or the CTA override changed and the counts above no longer test chunking.
+    ASSERT_MPI_EQ(kAccumBytes, comm->symkState.kcomm.rsGinAccumBytesPerBlock);
+    ASSERT_MPI_EQ(1, nCh);
+
+    std::vector<float> hostRecv(recvElems, -1.0f);
+    std::fill(hostRecv.begin() + count, hostRecv.end(), kGuard);
+    ASSERT_MPI_EQ(hipSuccess,
+        hipMemcpy(dRecv, hostRecv.data(), recvBytes, hipMemcpyHostToDevice));
+
+    std::vector<float> hostSend(sendElems);
+    for (int rep = 0; rep < kRepeats; rep++) {
+      SCOPED_TRACE(::testing::Message() << "repeat=" << rep);
+      const size_t shift = static_cast<size_t>(rep) * kRepeatShift;
+      for (size_t j = 0; j < sendElems; j++)
+        hostSend[j] = static_cast<float>(j + static_cast<size_t>(rank) + shift);
+      ASSERT_MPI_EQ(hipSuccess,
+          hipMemcpy(dSend, hostSend.data(), sendBytes, hipMemcpyHostToDevice));
+
+      MPI_Barrier(MPI_COMM_WORLD);
+
+      ASSERT_MPI_EQ(ncclSuccess,
+          ncclReduceScatter(dSend, dRecv, count, ncclFloat32, ncclSum, comm, stream));
+      ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+      MPI_Barrier(MPI_COMM_WORLD);
+
+      // Expected[i] on rank r = nRanks*(r*count + i + shift) + nRanks*(nRanks-1)/2 (< 2^24, exact).
+      ASSERT_MPI_EQ(hipSuccess,
+          hipMemcpy(hostRecv.data(), dRecv, recvBytes, hipMemcpyDeviceToHost));
+      const double sumOfRanks = static_cast<double>(nRanks) * (nRanks - 1) / 2.0;
+      size_t nBad = 0;
+      for (size_t i = 0; i < recvElems; i++) {
+        const double base = static_cast<double>(static_cast<size_t>(rank) * count + i + shift);
+        const float expected = i < count ? static_cast<float>(nRanks * base + sumOfRanks) : kGuard;
+        if (hostRecv[i] != expected && nBad++ == 0)
+          ADD_FAILURE() << "rank=" << rank << " i=" << i << (i < count ? "" : " (guard)")
+                        << " expected=" << expected << " got=" << hostRecv[i];
+      }
+      ASSERT_MPI_EQ(size_t{0}, nBad);
+    }
+  }
+}
+
+TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
+  if (auto reason = symmetricCollSkipReason("AllGather (RailRing_LsaST)"); !reason.empty())
+    GTEST_SKIP() << reason;
+
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8,
+                                 /*require_power_of_two=*/false))
+    GTEST_SKIP() << "Requires 2-8 ranks";
+
+  MPIHelpers::MpiEnvGuard symKernelGuard("NCCL_SYM_KERNEL", "AllGather_RailRing_LsaST");
   ASSERT_EQ(ncclSuccess, createTestCommunicator());
   ncclComm_t  comm   = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
@@ -8304,6 +8755,9 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
 
   // 1 (alignment/tail edges), 1024 (medium), 65536 (saturating), 524288 (multi-chunk).
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16, size_t{1} << 19};
+  if (auto reason = railRingAllGatherWindowSkipReason(comm, counts.back() * nRanks * sizeof(float));
+      !reason.empty())
+    GTEST_SKIP() << reason;
 
   for (size_t count : counts) {
     SCOPED_TRACE(::testing::Message() << "count=" << count);
@@ -8343,6 +8797,11 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
     ASSERT_MPI_EQ(hipSuccess,
         hipMemcpy(dRecv, hostRecv.data(), recvBytes, hipMemcpyHostToDevice));
 
+    int algorithm = -1, protocol = -1, channels = 0;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, count, ncclFloat32, ncclSum,
+        dSend, dRecv, /*graphCapturing=*/0, &algorithm, &protocol, &channels));
+    ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algorithm);
+
     MPI_Barrier(MPI_COMM_WORLD);
 
     ASSERT_MPI_EQ(ncclSuccess,
@@ -8360,23 +8819,14 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
 }
 
 TEST_F(GinMPIDeviceTests, AllGather_Symmetric_InPlace) {
-  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA)
-    GTEST_SKIP() << "Skipping symmetric AllGather (RailRing_LsaST) for rocSHMEM-GDA";
-  // anvil-sdma is single-node. Symmetric AllGather is a multi-node test.
-  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
-    GTEST_SKIP() << "Symmetric AllGather not supported for anvil-sdma: single-node backend";
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+  if (auto reason = symmetricCollSkipReason("AllGather (RailRing_LsaST)"); !reason.empty())
     GTEST_SKIP() << reason;
 
-  if (auto reason = crossNodeReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-
-  if (auto reason = intraNodeSymReason(); !reason.empty())
-    GTEST_SKIP() << reason;
-
-  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8,
+                                 /*require_power_of_two=*/false))
     GTEST_SKIP() << "Requires 2-8 ranks";
 
+  MPIHelpers::MpiEnvGuard symKernelGuard("NCCL_SYM_KERNEL", "AllGather_RailRing_LsaST");
   ASSERT_EQ(ncclSuccess, createTestCommunicator());
   ncclComm_t  comm   = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
@@ -8389,6 +8839,9 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric_InPlace) {
 
   // 1 (alignment/tail edges), 1024 (medium), 65536 (saturating), 524288 (multi-chunk).
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16, size_t{1} << 19};
+  if (auto reason = railRingAllGatherWindowSkipReason(comm, counts.back() * nRanks * sizeof(float));
+      !reason.empty())
+    GTEST_SKIP() << reason;
 
   for (size_t count : counts) {
     SCOPED_TRACE(::testing::Message() << "count=" << count);
@@ -8420,6 +8873,11 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric_InPlace) {
     ASSERT_MPI_EQ(hipSuccess,
         hipMemcpy(dRecv, hostRecv.data(), recvBytes, hipMemcpyHostToDevice));
 
+    int algorithm = -1, protocol = -1, channels = 0;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, count, ncclFloat32, ncclSum,
+        dSend, dRecv, /*graphCapturing=*/0, &algorithm, &protocol, &channels));
+    ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algorithm);
+
     MPI_Barrier(MPI_COMM_WORLD);
 
     ASSERT_MPI_EQ(ncclSuccess,
@@ -8433,6 +8891,226 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric_InPlace) {
     for (size_t j = 0; j < recvElems; j++)
       ASSERT_EQ(static_cast<float>(j), hostRecv[j])
           << "rank=" << rank << " j=" << j << " (src=" << j / count << " i=" << j % count << ")";
+  }
+}
+
+// uint8 RailRing AllGather whose LSA broadcast ends in a ragged byte tail (nBytes % 4 == 1).
+TEST_F(GinMPIDeviceTests, AllGather_RailRing_ByteTail) {
+  if (auto reason = railRingAllGatherSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8,
+                                 /*require_power_of_two=*/false))
+    GTEST_SKIP() << "Requires 2-8 ranks";
+
+  // Read at communicator init; a forced kernel that cannot run fails the call instead of falling back.
+  MPIHelpers::MpiEnvGuard symKernelGuard("NCCL_SYM_KERNEL", "AllGather_RailRing_LsaST");
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ncclComm_t  comm   = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+
+  int rank = -1, nRanks = -1;
+  ncclCommUserRank(comm, &rank);
+  ncclCommCount(comm, &nRanks);
+  ASSERT_GE(nRanks, 2);
+  ASSERT_LE(nRanks, 8);
+
+  // Odd byte counts misalign every peer's head and leave a 1-byte tail after the 16 B and 4 B tiers.
+  const std::vector<size_t> counts = {17, 1021, 4101, 12301};
+  if (auto reason = railRingAllGatherWindowSkipReason(comm, counts.back() * nRanks); !reason.empty())
+    GTEST_SKIP() << reason;
+  // Never 0xFF, the prefill, so an unwritten byte cannot match.
+  auto pattern = [](size_t src, size_t i) { return static_cast<uint8_t>((i + 37 * src) % 251); };
+  // Trailing bytes past each buffer; catches a tail written or read one past the block.
+  constexpr size_t kGuard = 64;
+
+  for (size_t count : counts) {
+    for (bool inPlace : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << "count=" << count << " inPlace=" << inPlace);
+
+      const size_t recvBytes = count * static_cast<size_t>(nRanks);
+      const size_t ownOffset = static_cast<size_t>(rank) * count;
+
+      void* dSendBuf = nullptr;
+      void* dRecv = nullptr;
+      if (!inPlace) ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSendBuf, count + kGuard));
+      ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dRecv, recvBytes + kGuard));
+      auto memCleanup = makeScopeGuard([&]() {
+        if (dSendBuf) (void)ncclMemFree(dSendBuf);
+        if (dRecv) (void)ncclMemFree(dRecv);
+      });
+
+      ncclWindow_t sendWin = nullptr, recvWin = nullptr;
+      if (!inPlace) {
+        ASSERT_MPI_EQ(ncclSuccess,
+            ncclCommWindowRegister(comm, dSendBuf, count + kGuard, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
+      }
+      ASSERT_MPI_EQ(ncclSuccess,
+          ncclCommWindowRegister(comm, dRecv, recvBytes + kGuard, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
+      auto winCleanup = makeScopeGuard([&]() {
+        if (sendWin) (void)ncclCommWindowDeregister(comm, sendWin);
+        if (recvWin) (void)ncclCommWindowDeregister(comm, recvWin);
+      });
+      ASSERT_MPI_NE(recvWin, nullptr);
+
+      uint8_t* dSend = inPlace ? static_cast<uint8_t*>(dRecv) + ownOffset : static_cast<uint8_t*>(dSendBuf);
+
+      // Send padding is 0xFE (never a pattern byte), so an over-read tail shows up in the recv guard.
+      std::vector<uint8_t> hostSend(count + kGuard, 0xFE);
+      for (size_t i = 0; i < count; i++) hostSend[i] = pattern(static_cast<size_t>(rank), i);
+      std::vector<uint8_t> hostRecv(recvBytes + kGuard, 0xFF);
+      if (inPlace) std::copy(hostSend.begin(), hostSend.begin() + count, hostRecv.begin() + ownOffset);
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(dRecv, hostRecv.data(), hostRecv.size(), hipMemcpyHostToDevice));
+      if (!inPlace)
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(dSend, hostSend.data(), hostSend.size(), hipMemcpyHostToDevice));
+
+      int algo = -1, proto = -1, nChannels = 0;
+      ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, count, ncclUint8, ncclSum, dSend,
+                                                     dRecv, /*graphCapturing=*/0, &algo, &proto, &nChannels));
+      ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algo);
+
+      MPI_Barrier(MPI_COMM_WORLD);
+
+      ASSERT_MPI_EQ(ncclSuccess, ncclAllGather(dSend, dRecv, count, ncclUint8, comm, stream));
+      ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+      MPI_Barrier(MPI_COMM_WORLD);
+
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(hostRecv.data(), dRecv, hostRecv.size(), hipMemcpyDeviceToHost));
+      // Bytes past recvBytes are the guard band and must stay 0xFF.
+      auto expectedAt = [&](size_t j) { return j < recvBytes ? pattern(j / count, j % count) : uint8_t{0xFF}; };
+      size_t firstBad = hostRecv.size();
+      for (size_t j = 0; j < hostRecv.size(); j++) {
+        if (hostRecv[j] != expectedAt(j)) {
+          firstBad = j;
+          break;
+        }
+      }
+      if (firstBad != hostRecv.size()) {
+        ADD_FAILURE() << "rank=" << rank << " j=" << firstBad << " (src=" << firstBad / count
+                      << " i=" << firstBad % count << ") expected=" << static_cast<int>(expectedAt(firstBad))
+                      << " got=" << static_cast<int>(hostRecv[firstBad]);
+      }
+      ASSERT_MPI_EQ(hostRecv.size(), firstBad);
+    }
+  }
+}
+
+// One CTA carries the whole per-rank count, so lsaRank 1 starts 1 MiB in, wraps, and ends on a ragged chunk.
+TEST_F(GinMPIDeviceTests, AllGather_RailRing_MultiChunk) {
+  if (auto reason = railRingAllGatherSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
+    GTEST_SKIP() << "Requires 2-8 ranks";
+
+  // NCCL_SYM_CTAS is cached on first read, so it must come from the launch environment.
+  const char* ctasEnv = std::getenv("NCCL_SYM_CTAS");
+  if (!MPIHelpers::allRanksTrue(ctasEnv != nullptr && std::strcmp(ctasEnv, "1") == 0))
+    GTEST_SKIP() << "Requires NCCL_SYM_CTAS=1 in the launch environment on every rank";
+
+  // Read at communicator init; a forced kernel that cannot run fails the call instead of falling back.
+  MPIHelpers::MpiEnvGuard symKernelGuard("NCCL_SYM_KERNEL", "AllGather_RailRing_LsaST");
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ncclComm_t  comm   = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+
+  int rank = -1, nRanks = -1;
+  ncclCommUserRank(comm, &rank);
+  ncclCommCount(comm, &nRanks);
+  ASSERT_GE(nRanks, 2);
+  ASSERT_LE(nRanks, 8);
+
+  // 3,149,836 bytes: lsaRank 1 sends chunks at 1, 2 and 3 MiB (the last 4108 bytes), then wraps to 0.
+  constexpr size_t count = 787459;
+  if (auto reason = railRingAllGatherWindowSkipReason(comm, count * nRanks * sizeof(float)); !reason.empty())
+    GTEST_SKIP() << reason;
+  // Mirror agAlgoHier's start offset for lsaRank 1 (multiplier 1) so a change to either kernel constant
+  // fails the build instead of leaving a test that no longer rotates, wraps or ends ragged.
+  constexpr size_t kChunkBytes = ncclSymkAllGather_RailRing_ChunkSize;
+  constexpr size_t kBlockBytes = count * sizeof(float);
+  constexpr size_t kLsaRank1Start =
+    static_cast<size_t>(ncclSymkMcPerRankOffsetBytes) % kBlockBytes / kChunkBytes * kChunkBytes;
+  static_assert(kLsaRank1Start != 0, "lsaRank 1 must start past chunk 0 so its chunk walk wraps");
+  static_assert(kBlockBytes - kLsaRank1Start > kChunkBytes, "lsaRank 1 must send >=2 chunks before wrapping");
+  static_assert(kBlockBytes % kChunkBytes != 0, "the block must end on a ragged chunk");
+  const size_t sendBytes = count * sizeof(float);
+  const size_t recvElems = count * static_cast<size_t>(nRanks);
+  const size_t recvBytes = recvElems * sizeof(float);
+  // Distinct per run and never the -1 prefill, so a stale or skipped chunk cannot match.
+  auto expected = [](int run, size_t j) {
+    return run == 0 ? static_cast<float>(j) : -static_cast<float>(j + 2);
+  };
+
+  for (bool inPlace : {false, true}) {
+    SCOPED_TRACE(::testing::Message() << "inPlace=" << inPlace);
+    const size_t ownOffset = static_cast<size_t>(rank) * count;
+
+    void* dSendBuf = nullptr;
+    void* dRecv = nullptr;
+    if (!inPlace) ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSendBuf, sendBytes));
+    ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dRecv, recvBytes));
+    auto memCleanup = makeScopeGuard([&]() {
+      if (dSendBuf) (void)ncclMemFree(dSendBuf);
+      if (dRecv) (void)ncclMemFree(dRecv);
+    });
+
+    ncclWindow_t sendWin = nullptr, recvWin = nullptr;
+    if (!inPlace) {
+      ASSERT_MPI_EQ(ncclSuccess,
+          ncclCommWindowRegister(comm, dSendBuf, sendBytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
+    }
+    ASSERT_MPI_EQ(ncclSuccess,
+        ncclCommWindowRegister(comm, dRecv, recvBytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
+    auto winCleanup = makeScopeGuard([&]() {
+      if (sendWin) (void)ncclCommWindowDeregister(comm, sendWin);
+      if (recvWin) (void)ncclCommWindowDeregister(comm, recvWin);
+    });
+    ASSERT_MPI_NE(recvWin, nullptr);
+
+    float* dSend = inPlace ? static_cast<float*>(dRecv) + ownOffset : static_cast<float*>(dSendBuf);
+
+    int algo = -1, proto = -1, nChannels = 0;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, count, ncclFloat32, ncclSum, dSend,
+                                                   dRecv, /*graphCapturing=*/0, &algo, &proto, &nChannels));
+    ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algo);
+    ASSERT_MPI_EQ(1, nChannels);
+
+    // Back-to-back runs on one comm also check the signal credit each call carries into the next.
+    for (int run = 0; run < 2; run++) {
+      SCOPED_TRACE(::testing::Message() << "run=" << run);
+
+      std::vector<float> hostSend(count);
+      for (size_t i = 0; i < count; i++) hostSend[i] = expected(run, ownOffset + i);
+      std::vector<float> hostRecv(recvElems, -1.0f);
+      if (inPlace) std::copy(hostSend.begin(), hostSend.end(), hostRecv.begin() + ownOffset);
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(dRecv, hostRecv.data(), recvBytes, hipMemcpyHostToDevice));
+      if (!inPlace) {
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(dSend, hostSend.data(), sendBytes, hipMemcpyHostToDevice));
+      }
+
+      MPI_Barrier(MPI_COMM_WORLD);
+
+      ASSERT_MPI_EQ(ncclSuccess, ncclAllGather(dSend, dRecv, count, ncclFloat32, comm, stream));
+      ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+      MPI_Barrier(MPI_COMM_WORLD);
+
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(hostRecv.data(), dRecv, recvBytes, hipMemcpyDeviceToHost));
+      size_t firstBad = recvElems;
+      for (size_t j = 0; j < recvElems; j++) {
+        if (hostRecv[j] != expected(run, j)) {
+          firstBad = j;
+          break;
+        }
+      }
+      if (firstBad != recvElems) {
+        ADD_FAILURE() << "rank=" << rank << " j=" << firstBad << " (src=" << firstBad / count
+                      << " byte=" << (firstBad % count) * sizeof(float) << ") expected="
+                      << expected(run, firstBad) << " got=" << hostRecv[firstBad];
+      }
+      ASSERT_MPI_EQ(recvElems, firstBad);
+    }
   }
 }
 
@@ -8464,6 +9142,9 @@ TEST_F(GinMPIDeviceTests, Recycle_NonGinThenProxyPut) {
 
 // GIN DevComm then GIN_CONNECTION_NONE DevComm: the second gets no GIN contexts (AICOMRCCL-3230).
 TEST_F(GinMPIDeviceTests, GinThenNonGin_NonGinGetsNoGinContexts) {
+  // The GIN DevComm needs symmetric memory; without it ncclDevCommCreate fails rather than skipping.
+  if (auto reason = cuMemReason(); !reason.empty()) GTEST_SKIP() << reason;
+
   ASSERT_EQ(ncclSuccess, createTestCommunicator());
   SKIP_IF_GIN_UNSUPPORTED();
   ncclComm_t comm = getActiveCommunicator();
@@ -8868,14 +9549,11 @@ __global__ void timeoutFlushAsyncWaitKernel(ncclWindow_t srcWin, ncclWindow_t ds
   if (t == 0) results[3 * n] = peerDone;
 }
 
-// The ncclGin_C C entry points these kernels covered left nccl_device in NCCL 2.32.6 (upstream 0c0b366be6d). Their
-// successor, the ncclIr* ABI (bindings/ir/nccl_device_ir.h), is declaration-only and resolved from the optional
-// libnccl_device.bc / LTO-IR (NCCL_EMIT_LLVM_IR), exercised by bindings/ir/tests, so these in-tree kernels drive the
-// same operations through the ALL-mask C++ ncclGin, which the old C entry points forwarded to. Each call keeps the old
-// arguments: no signal/counter unless named, CTA/thread coops, no descriptor, and the same timeouts and orders.
-__global__ void timeoutCApiBeforeKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclWindow_t sigWin, int peer,
-                                        uint64_t shortCycles, uint64_t longCycles, int* results,
-                                        struct ncclDevComm devComm) {
+// Each of the five timed operations, waitSignal (indexed and VA), waitCounter, flush and flushAsync + wait, times out
+// while unmet. All but the VA waitSignal then succeed once met, the indexed waitSignal in timeoutAllOpsAfterKernel.
+__global__ void timeoutAllOpsBeforeKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclWindow_t sigWin, int peer,
+                                          uint64_t shortCycles, uint64_t longCycles, int* results,
+                                          struct ncclDevComm devComm) {
   ncclGin net{devComm, /*contextIndex=*/0};
   ncclTeam team = ncclTeamWorld(devComm);
   const auto ord = cuda::memory_order_acquire;
@@ -8916,7 +9594,7 @@ __global__ void timeoutCApiBeforeKernel(ncclWindow_t srcWin, ncclWindow_t dstWin
   }
 }
 
-__global__ void timeoutCApiAfterKernel(int peer, uint64_t longCycles, int* results, struct ncclDevComm devComm) {
+__global__ void timeoutAllOpsAfterKernel(int peer, uint64_t longCycles, int* results, struct ncclDevComm devComm) {
   ncclGin net{devComm, /*contextIndex=*/0};
   const auto ord = cuda::memory_order_acquire;
   if (threadIdx.x == 0) {
@@ -8940,7 +9618,7 @@ __global__ void timeoutPayloadMismatchKernel(const uint8_t* buf, size_t bytes, u
 // Both ranks run the same kernels against each other, so every result is checked on both.
 void GinMPIDeviceTests::runDeviceTimeout(DeviceTimeoutCase timeoutCase) {
   const bool bulk = timeoutCase == DeviceTimeoutCase::Flush || timeoutCase == DeviceTimeoutCase::FlushAsyncWait ||
-                    timeoutCase == DeviceTimeoutCase::CApi;
+                    timeoutCase == DeviceTimeoutCase::AllOps;
   if (auto reason = ginProxyTestSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = clock64WrapReason(); !reason.empty())
@@ -9049,15 +9727,15 @@ void GinMPIDeviceTests::runDeviceTimeout(DeviceTimeoutCase timeoutCase) {
     timeoutFlushAsyncWaitKernel<<<kGinKernelBlocks, n, 0, stream>>>(srcWin, dstWin, peer, budgets.longCycles, dResults,
                                                                    devComm);
     break;
-  case DeviceTimeoutCase::CApi:
+  case DeviceTimeoutCase::AllOps:
     // waitSignal, waitSignal VA, waitCounter, flush and wait unmet, then wait, flush, waitCounter, waitSignal met.
     expected = {ncclTimeout, ncclTimeout, ncclTimeout, ncclTimeout, ncclTimeout,
                 ncclSuccess, ncclSuccess, ncclSuccess, ncclSuccess};
-    timeoutCApiBeforeKernel<<<kGinKernelBlocks, n, 0, stream>>>(srcWin, dstWin, sigWin, peer, budgets.shortCycles,
-                                                               budgets.longCycles, dResults, devComm);
+    timeoutAllOpsBeforeKernel<<<kGinKernelBlocks, n, 0, stream>>>(srcWin, dstWin, sigWin, peer, budgets.shortCycles,
+                                                                  budgets.longCycles, dResults, devComm);
     ASSERT_MPI_EQ(hipSuccess, drainTimeoutStream(stream));
     MPI_Barrier(MPI_COMM_WORLD);
-    timeoutCApiAfterKernel<<<kGinKernelBlocks, n, 0, stream>>>(peer, budgets.longCycles, dResults, devComm);
+    timeoutAllOpsAfterKernel<<<kGinKernelBlocks, n, 0, stream>>>(peer, budgets.longCycles, dResults, devComm);
     break;
   }
   ASSERT_MPI_EQ(hipSuccess, drainTimeoutStream(stream));
@@ -9102,8 +9780,215 @@ TEST_F(GinMPIDeviceTests, Timeout_FlushAsyncWait) {
   runDeviceTimeout(DeviceTimeoutCase::FlushAsyncWait);
 }
 
-TEST_F(GinMPIDeviceTests, Timeout_CApi) {
-  runDeviceTimeout(DeviceTimeoutCase::CApi);
+TEST_F(GinMPIDeviceTests, Timeout_AllOps) {
+  runDeviceTimeout(DeviceTimeoutCase::AllOps);
+}
+
+template <bool PutFence>
+__global__ void mixedSegmentPutKernel(
+    ncclDevComm devComm, int peer, ncclWindow_t source, size_t sourceOffset,
+    ncclWindow_t destination, size_t destinationOffset, size_t bytes, uint64_t expected,
+    const uint8_t* received, const uint8_t* expectedData, size_t destinationSize, uint64_t* mismatches) {
+  ncclGin gin{devComm, 0};
+  if (threadIdx.x == 0) {
+    gin.put(ncclTeamWorld(devComm), peer, destination, destinationOffset, source, sourceOffset, bytes,
+            ncclGin_SignalInc{0}, ncclGin_CounterInc{0}, ncclCoopThread{}, ncclGin_None{},
+            cuda::thread_scope_thread, cuda::thread_scope_device, ncclGinOptFlagsDefault,
+            ncclGin_SegmentMixed{});
+  }
+  if constexpr (PutFence) {
+    ncclGinBarrierSession<ncclCoopCta> barrier{ncclCoopCta{}, gin, ncclTeamTagRail{}, 0};
+    barrier.sync(ncclCoopCta{}, cuda::memory_order_acq_rel, ncclGinFenceLevel::Put);
+    for (size_t offset = threadIdx.x; offset < destinationSize; offset += blockDim.x) {
+      if (static_cast<const volatile uint8_t*>(received)[offset] != expectedData[offset])
+        atomicAdd(reinterpret_cast<unsigned long long*>(mismatches), 1ULL);
+    }
+  } else {
+    gin.flush(ncclCoopCta{});
+  }
+  gin.waitCounter(ncclCoopCta{}, 0, expected);
+  gin.waitSignal(ncclCoopCta{}, 0, expected);
+}
+
+__global__ void mixedSegmentCountsKernel(ncclDevComm devComm, uint64_t* counts) {
+  ncclGin gin{devComm, 0};
+  if (threadIdx.x == 0) {
+    counts[0] = gin.readCounter(0);
+    counts[1] = gin.readSignal(0);
+  }
+}
+
+class GinMixedSegmentMPITests : public GinMPIDeviceTests {
+ protected:
+  void runPut(bool mixedWindow, bool startsInHost, bool putFence = false) {
+    if (auto reason = proxyNthreadsSkipReason(); !reason.empty()) {
+      GTEST_SKIP() << reason;
+    }
+    if (!validateTestPrerequisites(2, 8, true, 2, 2)) {
+      GTEST_SKIP() << "Requires two nodes with uniform rank placement";
+    }
+    int ranksPerNode = 0;
+    if (!uniformNodeLocalRanks(&ranksPerNode)) {
+      GTEST_SKIP() << "Requires uniform rank placement";
+    }
+    const RCCLTestHelpers::MsegPrereq prerequisite{"RCCL_TEST_NET_MSEG_REQUIRE"};
+    const bool enabled = MPIHelpers::getEnvParam<int>("NCCL_MULTI_SEGMENT_REGISTER", 0) == 1 &&
+        (!mixedWindow || MPIHelpers::getEnvParam<int>("NCCL_ELASTIC_BUFFER_REGISTER", 0) == 1);
+    if (prerequisite.Skip(!enabled, "Requires multi-segment and, for mixed windows, elastic registration")) {
+      GTEST_SKIP() << "Registration options are disabled";
+    }
+#if !NCCL_CUMEM_HOST_GATE
+    if (mixedWindow) {
+      prerequisite.FailIfRequired("Host VMM is unavailable in this build");
+      GTEST_SKIP() << "Host VMM is unavailable in this build";
+    }
+#endif
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    SKIP_IF_GIN_UNSUPPORTED();
+    ncclComm_t comm = getActiveCommunicator();
+    hipStream_t stream = getActiveStream();
+    int rank = -1;
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
+    MPI_Comm localComm = MPI_COMM_NULL;
+    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, rank,
+                                                 MPI_INFO_NULL, &localComm));
+    int localRank = -1;
+    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_rank(localComm, &localRank));
+    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_free(&localComm));
+    const int peer = MPIHelpers::findRemotePeerForLocalRank(localRank);
+    ASSERT_MPI_TRUE(peer >= 0);
+
+    constexpr size_t granule = 2 * 1024 * 1024;
+    RCCLTestHelpers::OwnedVmmPool buffers;
+    auto* source = mixedWindow ? buffers.AllocDeepEpElastic(granule, granule)
+                              : buffers.AllocUniform(1, granule);
+    auto* destination = mixedWindow ? buffers.AllocDeepEpElastic(2 * granule, granule)
+                                   : buffers.AllocUniform(1, granule);
+    if (prerequisite.Skip(source == nullptr || destination == nullptr, "VMM allocation failed")) {
+      GTEST_SKIP() << "VMM allocation failed";
+    }
+    if (mixedWindow) {
+      ASSERT_MPI_EQ(granule, source->segSizes[0]);
+      ASSERT_MPI_EQ(2 * granule, destination->segSizes[0]);
+    }
+
+    ncclWindow_t sourceWindow = nullptr, destinationWindow = nullptr;
+    auto windowCleanup = makeScopeGuard([&]() {
+      if (destinationWindow) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, destinationWindow));
+      if (sourceWindow) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sourceWindow));
+    });
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(
+        comm, source->ptr, source->totalSize, &sourceWindow, NCCL_WIN_COLL_SYMMETRIC));
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(
+        comm, destination->ptr, destination->totalSize, &destinationWindow, NCCL_WIN_COLL_SYMMETRIC));
+    ASSERT_MPI_HELPER(expectDevrWindowSegments(comm, source->ptr, mixedWindow ? 2 : 1, mixedWindow));
+    ASSERT_MPI_HELPER(expectDevrWindowSegments(comm, destination->ptr, mixedWindow ? 2 : 1, mixedWindow));
+
+    ncclDevCommRequirements requirements = defaultGinReqs();
+    requirements.ginType = NCCL_GIN_TYPE_PROXY;
+    requirements.ginSignalCount = 1;
+    requirements.ginCounterCount = 1;
+    requirements.railGinBarrierCount = putFence ? 1 : 0;
+    ncclDevComm devComm{};
+    ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &requirements, &devComm));
+    auto devCommCleanup = makeScopeGuard([&]() { EXPECT_EQ(ncclSuccess, ncclDevCommDestroy(comm, &devComm)); });
+    ASSERT_MPI_EQ(static_cast<int>(NCCL_NET_DEVICE_GIN_PROXY), static_cast<int>(devComm.ginNetDeviceTypes[0]));
+    for (ncclWindow_t window : {sourceWindow, destinationWindow}) {
+      ncclWindow_vidmem metadata{};
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&metadata, window, sizeof(metadata), hipMemcpyDeviceToHost));
+      ASSERT_MPI_EQ(mixedWindow ? 2 : 1, metadata.numSegments);
+      if (mixedWindow) ASSERT_MPI_NE(nullptr, metadata.ginMultiSegmentWins);
+    }
+    uint64_t* deviceCounts = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceCounts, 3 * sizeof(uint64_t)));
+    auto countsCleanup = makeScopeGuard([&]() { EXPECT_EQ(hipSuccess, hipFree(deviceCounts)); });
+    uint8_t* deviceExpected = nullptr;
+    auto expectedCleanup = makeScopeGuard([&]() {
+      if (deviceExpected) EXPECT_EQ(hipSuccess, hipFree(deviceExpected));
+    });
+    if (putFence) ASSERT_MPI_EQ(hipSuccess, hipMalloc(&deviceExpected, destination->totalSize));
+
+    const std::array<size_t, 4> lengths{1, 257, 4099, 65537};
+    for (size_t iteration = 0; iteration < lengths.size(); ++iteration) {
+      const size_t bytes = lengths[iteration];
+      const size_t sourceOffset = mixedWindow
+          ? (startsInHost ? granule + 4093 : granule - (bytes == 1 ? 1 : 63)) : 127;
+      const size_t destinationOffset = mixedWindow ? 2 * granule - (bytes == 1 ? 1 : 129) : 193;
+      SCOPED_TRACE(::testing::Message() << "bytes=" << bytes << " sourceOffset=" << sourceOffset
+                                      << " destinationOffset=" << destinationOffset);
+      ASSERT_MPI_TRUE(sourceOffset + bytes <= source->totalSize);
+      ASSERT_MPI_TRUE(destinationOffset + bytes <= destination->totalSize);
+      std::vector<uint8_t> input(source->totalSize);
+      for (size_t offset = 0; offset < input.size(); ++offset) {
+        input[offset] = RCCLTestHelpers::SegPatternByte(rank + 17 * iteration, offset);
+      }
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(source->ptr, input.data(), input.size(), hipMemcpyHostToDevice));
+      ASSERT_MPI_EQ(hipSuccess, hipMemset(destination->ptr, RCCLTestHelpers::kSegPatternSentinel,
+                                       destination->totalSize));
+      std::vector<uint8_t> expectedData(destination->totalSize, RCCLTestHelpers::kSegPatternSentinel);
+      for (size_t offset = 0; offset < bytes; ++offset) {
+        expectedData[destinationOffset + offset] =
+            RCCLTestHelpers::SegPatternByte(peer + 17 * iteration, sourceOffset + offset);
+      }
+      if (putFence) {
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(deviceExpected, expectedData.data(), expectedData.size(),
+                                          hipMemcpyHostToDevice));
+      }
+      ASSERT_MPI_EQ(hipSuccess, hipMemset(deviceCounts, 0, 3 * sizeof(uint64_t)));
+      ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
+      if (putFence) {
+        mixedSegmentPutKernel<true><<<1, kGinKernelThreads, 0, stream>>>(
+            devComm, peer, sourceWindow, sourceOffset, destinationWindow, destinationOffset, bytes, iteration + 1,
+            static_cast<const uint8_t*>(destination->ptr), deviceExpected, destination->totalSize, deviceCounts + 2);
+      } else {
+        mixedSegmentPutKernel<false><<<1, kGinKernelThreads, 0, stream>>>(
+            devComm, peer, sourceWindow, sourceOffset, destinationWindow, destinationOffset, bytes, iteration + 1,
+            nullptr, nullptr, 0, nullptr);
+      }
+      ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+      ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+      ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
+      mixedSegmentCountsKernel<<<1, kGinKernelThreads, 0, stream>>>(devComm, deviceCounts);
+      ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+      ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+      uint64_t counts[3]{};
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(counts, deviceCounts, sizeof(counts), hipMemcpyDeviceToHost));
+      ASSERT_MPI_EQ(iteration + 1, counts[0]);
+      ASSERT_MPI_EQ(iteration + 1, counts[1]);
+      ASSERT_MPI_EQ(0u, counts[2]);
+      std::vector<uint8_t> output(destination->totalSize);
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(output.data(), destination->ptr, output.size(), hipMemcpyDeviceToHost));
+      size_t mismatches = 0;
+      for (size_t offset = 0; offset < output.size(); ++offset) {
+        const uint8_t expected = expectedData[offset];
+        if (output[offset] != expected && mismatches++ == 0) {
+          ADD_FAILURE() << "rank=" << rank << " offset=" << offset << " expected=" << int(expected)
+                        << " observed=" << int(output[offset]);
+        }
+      }
+      ASSERT_MPI_EQ(size_t{0}, mismatches);
+    }
+  }
+};
+
+TEST_F(GinMixedSegmentMPITests, SingleSegmentMixedTag) {
+  runPut(false, false);
+}
+
+TEST_F(GinMixedSegmentMPITests, PutAcrossDeviceHostBoundaries) {
+  runPut(true, false);
+}
+
+TEST_F(GinMixedSegmentMPITests, PutFromHostSegment) {
+  runPut(true, true);
+}
+
+TEST_F(GinMixedSegmentMPITests, PutFenceAcrossDeviceHostBoundaries) {
+  runPut(true, false, true);
+}
+
+TEST_F(GinMixedSegmentMPITests, PutFenceFromHostSegment) {
+  runPut(true, true, true);
 }
 
 #endif  // MPI_TESTS_ENABLED

@@ -50,33 +50,23 @@ def _xml(arch):
     return f'{arch}:{root / ("amdgpu_isa_" + arch + ".xml")}'
 
 
-def _compiler_flags():
+def _compiler_flags(rocjitsu_include_roots):
     compiler = shutil.which('clang++') or shutil.which('c++')
     if compiler is None:
         pytest.skip('C++ compiler is unavailable')
-    runtime = Path(
-        os.environ.get(
-            'RJ_RUNTIME_API_HEADERS_SOURCE_DIR',
-            _ROCJITSU.parents[1] / 'runtimes/api-headers',
-        )
-    )
-    includes = [
-        _ROCJITSU / 'lib/rocjitsu/src',
-        _ROCJITSU / 'lib/rocjitsu/include',
-        runtime / 'include',
-        *(_ROCJITSU / f'lib/{name}/include' for name in ('arith', 'util', 'simdojo')),
-    ]
     return [
         compiler,
         '-std=c++20',
-        *(flag for root in includes for flag in ('-I', str(root))),
+        *(flag for root in rocjitsu_include_roots for flag in ('-I', str(root))),
     ]
 
 
 @pytest.mark.parametrize(
     'explicit_catalog', [False, True], ids=['checkout', 'explicit']
 )
-def test_combined_generation_compiles_actual_dbt_consumer(tmp_path, explicit_catalog):
+def test_combined_generation_compiles_actual_dbt_consumer(
+    tmp_path, explicit_catalog, rocjitsu_include_roots
+):
     include = tmp_path / 'include'
     output = include / 'isa'
     dbt = tmp_path / 'dbt'
@@ -119,10 +109,7 @@ def test_combined_generation_compiles_actual_dbt_consumer(tmp_path, explicit_cat
     )
     _run(
         [
-            _compiler_flags()[0],
-            '-I',
-            str(include),
-            *_compiler_flags()[1:],
+            *_compiler_flags((include, *rocjitsu_include_roots)),
             '-include',
             str(output / 'shared/async_inline_operations.h'),
             '-fsyntax-only',
@@ -131,7 +118,9 @@ def test_combined_generation_compiles_actual_dbt_consumer(tmp_path, explicit_cat
     )
 
 
-def test_installed_generator_decodes_wait_with_core_catalog(tmp_path):
+def test_installed_generator_decodes_wait_with_core_catalog(
+    tmp_path, rocjitsu_include_roots
+):
     package = tmp_path / 'installed'
     package_source = tmp_path / 'package-source'
     shutil.copytree(
@@ -214,7 +203,7 @@ int main() {
     executable = tmp_path / 'wait'
     _run(
         [
-            *_compiler_flags(),
+            *_compiler_flags(rocjitsu_include_roots),
             '-I',
             str(output),
             '-ffunction-sections',

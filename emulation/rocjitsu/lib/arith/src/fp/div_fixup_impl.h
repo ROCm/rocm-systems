@@ -33,10 +33,10 @@ fixup_value(typename IeeeFormat<Width>::Bits p, typename IeeeFormat<Width>::Bits
   using T = typename F::Bits;
   T inputs[] = {p, b, c};
   for (int i = 0; i < 3; ++i) {
-    if (mode & (RJ_ARITH_ALU_ABS_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << i)) {
       inputs[i] &= F::sign - 1;
     }
-    if (mode & (RJ_ARITH_ALU_NEG_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << i)) {
       inputs[i] ^= F::sign;
     }
   }
@@ -91,11 +91,11 @@ fixup_value(typename IeeeFormat<Width>::Bits p, typename IeeeFormat<Width>::Bits
           result = 0;
         }
       }
-      mode &= RJ_ARITH_ALU_CLAMP;
+      mode &= RJ_INTERNAL_ARITH_ALU_CLAMP;
     }
   }
   if (dx10_clamp_off && (result & (F::sign - 1)) > F::infinity) {
-    mode &= ~RJ_ARITH_ALU_CLAMP;
+    mode &= ~RJ_INTERNAL_ARITH_ALU_CLAMP;
   }
   return float_output<Width>(result, mode, overflow);
 }
@@ -110,33 +110,34 @@ fixup_legacy_exceptions(typename IeeeFormat<Width>::Bits p, typename IeeeFormat<
   auto d = b & (F::sign - 1), n = c & (F::sign - 1);
   uint32_t causes = ((d && d < (typename F::Bits(1) << F::fraction)) ||
                      (n && n < (typename F::Bits(1) << F::fraction)))
-                        ? RJ_ARITH_EXCEPTION_INPUT_DENORM
+                        ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM
                         : 0;
   if ((d > F::infinity && !(d & F::quiet)) || (n > F::infinity && !(n & F::quiet)) || (!d && !n) ||
       (d == F::infinity && n == F::infinity)) {
-    causes |= RJ_ARITH_EXCEPTION_INVALID;
+    causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   } else if (!d && n && n < F::infinity) {
-    causes |= RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+    causes |= RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
   }
   if (d && d < F::infinity && n && n < F::infinity) {
     if (int(n >> F::fraction) - int(d >> F::fraction) < -(F::bias + F::fraction)) {
-      causes |= RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     } else if ((p & (F::sign - 1)) >= F::infinity) {
-      causes |= RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     }
   }
   unsigned omod = (mode >> 6) & 3;
   if (omod) {
-    causes &= ~(RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
+    causes &= ~(RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
   }
   if (omod == 1 || omod == 2) {
     const auto value =
-        fixup_value<Width, true>(p, b, c, mode & ~(RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP),
-                                 false, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24),
-                                 flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, true) &
+        fixup_value<Width, true>(
+            p, b, c, mode & ~(RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP), false,
+            unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24),
+            flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, true) &
         (F::sign - 1);
     if (value < F::infinity && int(value >> F::fraction) + int(omod) >= 2 * F::bias + 1) {
-      causes |= RJ_ARITH_EXCEPTION_OVERFLOW;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     }
   }
   return causes;
@@ -147,8 +148,9 @@ template <int Width>
 inline uint32_t
 fixup_rdna3_exceptions(typename IeeeFormat<Width>::Bits p, typename IeeeFormat<Width>::Bits b,
                        typename IeeeFormat<Width>::Bits c, uint32_t mode, uint64_t flags) {
-  return flags & RJ_ARITH_FP_DX10_CLAMP_OFF ? fixup_legacy_exceptions<Width>(p, b, c, mode, flags)
-                                            : 0;
+  return flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
+             ? fixup_legacy_exceptions<Width>(p, b, c, mode, flags)
+             : 0;
 }
 
 // Classify DIV_FIXUP's wave exception contribution from unmodified source bits.
@@ -163,36 +165,38 @@ inline uint32_t fixup_exceptions(typename IeeeFormat<Width>::Bits p,
   p &= F::sign - 1;
   b &= F::sign - 1;
   c &= F::sign - 1;
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     return 0;
   }
   if ((b > F::infinity && !(b & F::quiet)) || (c > F::infinity && !(c & F::quiet))) {
-    return RJ_ARITH_EXCEPTION_INVALID;
+    return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   if (b > F::infinity || c > F::infinity) {
     return 0;
   }
   if ((!b && !c) || (b == F::infinity && c == F::infinity)) {
-    return RJ_ARITH_EXCEPTION_INVALID;
+    return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   if (!b && c && c < F::infinity) {
-    return RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+    return RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
   }
   uint32_t exceptions = ((b && b < (1ULL << F::fraction)) || (c && c < (1ULL << F::fraction)))
-                            ? RJ_ARITH_EXCEPTION_INPUT_DENORM
+                            ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM
                             : 0;
   if (!b || !c || b >= F::infinity || c >= F::infinity) {
     return exceptions;
   }
   unsigned omod = (mode >> 6) & 3;
   if (Width != 16 && int(c >> F::fraction) - int(b >> F::fraction) < -(F::bias + F::fraction)) {
-    return exceptions | (omod ? 0 : RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
+    return exceptions |
+           (omod ? 0 : RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
   }
   if (p >= F::infinity) {
-    return exceptions | RJ_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_ARITH_EXCEPTION_INEXACT);
+    return exceptions | RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW |
+           (omod ? 0 : RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
   }
   if ((omod == 1 || omod == 2) && (p >> F::fraction) + omod >= unsigned(2 * F::bias + 1)) {
-    exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW;
+    exceptions |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
   }
   return exceptions;
 }

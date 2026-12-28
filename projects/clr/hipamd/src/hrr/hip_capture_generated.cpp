@@ -8115,6 +8115,33 @@ static hipError_t capture_hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t h
 }
 
 // Generated shim
+static hipError_t capture_hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements, hipArray_t array, hipDevice_t device) {
+  hipError_t r = g_real_table.hipArrayGetMemoryRequirements_fn(memoryRequirements, array, device);
+  if (r == hipSuccess) {
+    hrr_args_hipArrayGetMemoryRequirements a{};
+    a.ret         = static_cast<int32_t>(r);
+    a.memoryRequirements = reinterpret_cast<uint64_t>(memoryRequirements);
+    a.array = reinterpret_cast<uint64_t>(array);
+    a.device = static_cast<uint64_t>(static_cast<int>(device));
+    hrr_cap::writer::write_event_raw(HRR_API_HIPARRAYGETMEMORYREQUIREMENTS, &a.hdr, sizeof(a));
+  }
+  return r;
+}
+
+// Generated shim
+static hipError_t capture_hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams) {
+  hipError_t r = g_real_table.hipGraphNodeGetParams_fn(node, nodeParams);
+  if (r == hipSuccess) {
+    hrr_args_hipGraphNodeGetParams a{};
+    a.ret         = static_cast<int32_t>(r);
+    a.node = reinterpret_cast<uint64_t>(node);
+    a.nodeParams = reinterpret_cast<uint64_t>(nodeParams);
+    hrr_cap::writer::write_event_raw(HRR_API_HIPGRAPHNODEGETPARAMS, &a.hdr, sizeof(a));
+  }
+  return r;
+}
+
+// Generated shim
 static hipError_t capture___hipPopCallConfiguration(dim3* gridDim, dim3* blockDim, size_t* sharedMem, hipStream_t* stream) {
   hipError_t r = g_real_compiler_table.__hipPopCallConfiguration_fn(gridDim, blockDim, sharedMem, stream);
   if (r == hipSuccess) {
@@ -8865,6 +8892,8 @@ void hip_capture_build_table() {
   g_cap_table.hipGraphExecGetId_fn = capture_hipGraphExecGetId;
   g_cap_table.hipDeviceGetExecAffinitySupport_fn = capture_hipDeviceGetExecAffinitySupport;
   g_cap_table.hipArrayGetPlane_fn = capture_hipArrayGetPlane;
+  g_cap_table.hipArrayGetMemoryRequirements_fn = capture_hipArrayGetMemoryRequirements;
+  g_cap_table.hipGraphNodeGetParams_fn = capture_hipGraphNodeGetParams;
 }
 
 void hip_capture_build_compiler_table() {

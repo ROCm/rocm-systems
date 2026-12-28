@@ -54,8 +54,8 @@ foreach(line IN LISTS lines)
     else()
         list(APPEND finite_rows "${instruction}")
     endif()
-    list(APPEND actual "rj_arith_${instruction}")
-    if(NOT category MATCHES "^(wmma|dot|fp|math)$")
+    list(APPEND actual "rj_internal_arith_${instruction}")
+    if(NOT category MATCHES "^(wmma|dot|fp|math|graphics)$")
         message(FATAL_ERROR "Unexpected category: ${category}")
     endif()
     list(GET fields 7 median)
@@ -64,7 +64,7 @@ foreach(line IN LISTS lines)
     endif()
 endforeach()
 foreach(symbol IN LISTS actual)
-    string(REGEX REPLACE "^rj_arith_" "" instruction "${symbol}")
+    string(REGEX REPLACE "^rj_internal_arith_" "" instruction "${symbol}")
     if(NOT instruction IN_LIST finite_rows)
         message(FATAL_ERROR "Missing finite inputs: ${instruction}")
     endif()
@@ -84,12 +84,32 @@ foreach(category wmma dot fp math)
     file(
         STRINGS "${RJ_ARITH_INCLUDE}/rj_arith_${category}.h"
         declarations
-        REGEX "^int rj_arith_"
+        REGEX "^int rj_internal_arith_"
     )
     foreach(declaration IN LISTS declarations)
-        string(REGEX MATCH "rj_arith_[a-zA-Z0-9_]+" symbol "${declaration}")
+        string(
+            REGEX MATCH
+            "rj_internal_arith_[a-zA-Z0-9_]+"
+            symbol
+            "${declaration}"
+        )
         list(APPEND expected "${symbol}")
     endforeach()
+endforeach()
+# Graphics coverage is deliberately limited to the qualified FP32 interpolation APIs.
+file(
+    STRINGS "${RJ_ARITH_INCLUDE}/rj_arith_graphics.h"
+    interpolation_declarations
+    REGEX "^int rj_internal_arith_v_interp_p[12]_f32_w(32|64)_gfx10(10|30)"
+)
+foreach(declaration IN LISTS interpolation_declarations)
+    string(
+        REGEX MATCH
+        "rj_internal_arith_[a-zA-Z0-9_]+"
+        symbol
+        "${declaration}"
+    )
+    list(APPEND expected "${symbol}")
 endforeach()
 foreach(list_name expected actual)
     list(REMOVE_DUPLICATES ${list_name})
@@ -98,7 +118,7 @@ endforeach()
 if(NOT actual STREQUAL expected)
     message(
         FATAL_ERROR
-        "Benchmark must measure every WMMA, DOT, FP and math entry point and no others"
+        "Benchmark must measure every WMMA, DOT, FP, math and qualified FP32 interpolation entry point and no others"
     )
 endif()
 foreach(

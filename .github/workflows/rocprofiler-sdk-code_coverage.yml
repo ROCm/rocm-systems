@@ -124,7 +124,7 @@ jobs:
         password: ${{ secrets.ROCPROFILER_AZURE_CI_PASS }}
       env:
         DEBIAN_FRONTEND: noninteractive
-      options: --privileged --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+      options: --device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined
 
     # define this for containers
     env:

@@ -18,8 +18,8 @@ constexpr int kDdaA2ATdmMaxWarpsPerBlock = 16;
 constexpr int kDdaA2ATdmWindowBytes = 16 << 10;
 constexpr int kDdaA2ATdmMaxSmemBytes = kDdaA2ATdmMaxWarpsPerBlock * kDdaA2ATdmWindowBytes;
 constexpr size_t kDdaA2ATdmAlign = 256;
-constexpr CachePolicy kDdaA2ATdmSysPolicy = createCachePolicy(TemporalHint::NT, MemScope::SYS);
-constexpr CachePolicy kDdaA2ATdmDevPolicy = createCachePolicy(TemporalHint::NT, MemScope::DEV);
+constexpr CachePolicy kDdaA2ATdmSysPolicy = cachePolicy<TemporalHint::NT, MemScope::SYS>;
+constexpr CachePolicy kDdaA2ATdmDevPolicy = cachePolicy<TemporalHint::NT, MemScope::DEV>;
 
 // Push the same exchange as ddaAllToAllFabricPush, but each tile moves through TDM: global -> this wave's
 // LDS window -> the peer's scratch slot. Items are numbered item = tileIdx * nRanks + k and item k goes to

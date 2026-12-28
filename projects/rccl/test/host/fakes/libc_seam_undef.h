@@ -67,4 +67,5 @@
 #undef socket
 #undef close
 #undef read
+#undef lseek
 #undef write
