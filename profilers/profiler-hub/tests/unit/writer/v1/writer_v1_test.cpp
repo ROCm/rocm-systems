@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -38,6 +39,7 @@ using profiler_hub::writer::test::mock_storage_factory_t;
 using profiler_hub::writer::test::null_storage_factory_t;
 
 using ::testing::_;
+using ::testing::AllOf;
 using ::testing::AnyNumber;
 using ::testing::AnyOf;
 using ::testing::ElementsAre;
@@ -45,8 +47,11 @@ using ::testing::HasSubstr;
 using ::testing::InSequence;
 using ::testing::IsEmpty;
 using ::testing::Mock;
+using ::testing::NotNull;
+using ::testing::Property;
 using ::testing::StrEq;
 using ::testing::Throw;
+using ::testing::VariantWith;
 
 static_assert(std::is_same_v<types::node_info_t, types::v1::node_info_t>);
 static_assert(sizeof(writer_t) == sizeof(void*));
@@ -604,6 +609,36 @@ TEST_F(writer_v1_test, register_process_writes_one_row_without_transaction)
         .Times(1);
     m_writer->register_process_info(process);
     m_writer->register_process_info(process);  // already registered: nothing happens
+}
+
+TEST_F(writer_v1_test, process_command_distinguishes_missing_and_empty_text)
+{
+    EXPECT_CALL(m_db, run_row(stmt("rocpd_info_node"), _));
+    m_writer->register_node_info({ .node_id = node_id, .hash = 1, .machine_id = "m" });
+
+    static constexpr std::size_t command_column = 8;
+    const auto                   expect_command = [&](const auto& matcher) {
+        EXPECT_CALL(m_db, run_row(stmt("rocpd_info_process"), _))
+            .WillOnce([matcher](auto, const std::vector<value_t>& row) {
+                ASSERT_GT(row.size(), command_column);
+                EXPECT_THAT(row[command_column], matcher);
+            });
+    };
+    // SQLite stores a text without data as NULL, so an empty text must point to data.
+    const auto empty_text = VariantWith<std::string_view>(
+        AllOf(IsEmpty(), Property("data", &std::string_view::data, NotNull())));
+
+    expect_command(null);
+    m_writer->register_process_info({ .pid = 1, .node_id = node_id });
+    Mock::VerifyAndClearExpectations(&m_db);
+
+    expect_command(empty_text);
+    m_writer->register_process_info(
+        { .pid = 2, .command = std::string_view{}, .node_id = node_id });
+    Mock::VerifyAndClearExpectations(&m_db);
+
+    expect_command(empty_text);
+    m_writer->register_process_info({ .pid = 3, .command = "", .node_id = node_id });
 }
 
 TEST_F(writer_v1_test, register_uses_row_ids_of_referenced_entities)
@@ -1487,6 +1522,30 @@ TEST_F(writer_v1_test, failed_flush_can_be_repeated)
         .WillOnce(Throw(std::runtime_error{ "forced" }))
         .WillOnce([](const auto&) {});
     EXPECT_THROW(m_writer->flush_in_memory_data_to_disk(), std::runtime_error);
+    m_writer->flush_in_memory_data_to_disk();
+}
+
+TEST_F(writer_v1_test, flush_preserves_an_intervening_file_and_can_retry)
+{
+    // One row: after the failed flush the writer still knows the string.
+    EXPECT_CALL(m_db, run_row(stmt("rocpd_string"), ElementsAre(_, text("retained"))));
+    m_writer->register_string("retained");
+
+    const std::string sentinel{ "existing contents" };
+    std::ofstream{ m_path } << sentinel;
+
+    // The database refuses to replace a file. The writer must leave that file alone.
+    EXPECT_CALL(m_db, backup_to(StrEq(m_path)))
+        .WillOnce(Throw(std::runtime_error{ "file exists" }))
+        .WillOnce([](const auto&) {});
+    EXPECT_THROW(m_writer->flush_in_memory_data_to_disk(), std::runtime_error);
+
+    std::ifstream existing{ m_path };
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>{ existing }, {}), sentinel);
+    existing.close();
+    ASSERT_TRUE(std::filesystem::remove(m_path));
+
+    m_writer->register_string("retained");
     m_writer->flush_in_memory_data_to_disk();
 }
 
