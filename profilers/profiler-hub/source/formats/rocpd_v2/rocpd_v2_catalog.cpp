@@ -357,6 +357,7 @@ void
 rocpd_v2_reader::build_pmc_infos(reader_catalog_t& catalog)
 {
     const auto node    = catalog.nodes_by_id.find(k_node_id);
+    const auto owners  = queue_ownership(*m_backend);
     size_t     next_id = 1;
     m_backend
         ->create_read_statement_executor<monitor_key_row_t>(
@@ -372,6 +373,11 @@ rocpd_v2_reader::build_pmc_infos(reader_catalog_t& catalog)
                agent != catalog.agents_by_id.end())
             {
                 pmc->agent_info = agent->second;
+            }
+            if(const auto owner = owners.by_gpu.find(row.device_id);
+               owner != owners.by_gpu.end())
+            {
+                pmc->process_info = process_of(catalog, owner->second);
             }
             if(node != catalog.nodes_by_id.end()) pmc->node_info = node->second;
             catalog.pmc_infos.push_back(pmc);
