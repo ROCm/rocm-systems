@@ -163,6 +163,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci health -c` checks each memory count of a GPU on its own. A pending page count or retired page limit that could not be read, such as the limit when debugfs is not available, also hid the retired page incidents of that GPU.
 
+- **`rdci health -c` checks XGMI on AMD Instinct MI300 series and later GPUs**.
+  - These GPUs do not report `RDC_HEALTH_XGMI_ERROR`, so the check did not complete. It now fails when the GPU counts uncorrectable XGMI errors (`RDC_FI_ECC_XGMI_WAFL_UE`). Reading that count does not clear it, so the failure stays in later checks.
+
 - `rdc_link_status_get()` and `rdci link` report no XGMI links for a GPU for which AMD SMI has no link state, such as a GPU without XGMI. They reported, for each GPU, one disabled XGMI link per GPU of the machine.
 
 - `RDC_FI_GPU_MEMORY_MAX_BANDWIDTH`, `RDC_FI_GPU_MEMORY_CUR_BANDWIDTH`, `RDC_FI_GFX_ACTIVITY_ACC`, `RDC_FI_MEM_ACTIVITY_ACC` and `RDC_HEALTH_PCIE_REPLAY_COUNT` are N/A on GPUs that do not report them, such as AMD Radeon GPUs, and AMD Instinct MI210 GPUs for the two memory bandwidths and the PCIe replay count. They reported -1 or 4294967295, and the current bandwidth was the memory activity times 2^64 - 1.

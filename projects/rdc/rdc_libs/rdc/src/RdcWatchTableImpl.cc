@@ -824,6 +824,24 @@ rdc_status_t RdcWatchTableImpl::xgmi_check(rdc_gpu_group_t group_id, uint32_t gp
   rdc_field_value end = {};
   rdc_status_t result =
       get_start_end_values(group_id, gpu_index, RDC_HEALTH_XGMI_ERROR, 0, nullptr, &end);
+  if (result != RDC_ST_OK && is_capability_miss(static_cast<rdc_status_t>(end.status))) {
+    // The kernel cannot read xgmi_error on MI300-series and later GPUs, which count XGMI faults
+    // as RAS errors of the XGMI_WAFL block. Reading that count does not clear it.
+    rdc_field_value ras = {};
+    if (get_start_end_values(group_id, gpu_index, RDC_FI_ECC_XGMI_WAFL_UE, 0, nullptr, &ras) !=
+        RDC_ST_OK)
+      return result;
+    const uint64_t errors = ras.value.l_int;
+    if (errors == 0) return RDC_ST_OK;
+
+    const std::string err_msg =
+        "Detected " + std::to_string(errors) + " uncorrectable XGMI error(s).";
+    if (add_health_incident(gpu_index, RDC_HEALTH_WATCH_XGMI, RDC_HEALTH_RESULT_FAIL,
+                            errors == 1 ? RDC_FR_XGMI_SINGLE_ERROR : RDC_FR_XGMI_MULTIPLE_ERROR,
+                            err_msg, &response->incidents[response->incidents_count], response))
+      return RDC_ST_MAX_LIMIT;
+    return RDC_ST_OK;
+  }
   if (result != RDC_ST_OK) return result;
 
   amdsmi_xgmi_status_t status = static_cast<amdsmi_xgmi_status_t>(end.value.l_int);

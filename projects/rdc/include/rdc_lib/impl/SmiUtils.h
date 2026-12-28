@@ -35,6 +35,14 @@ namespace rdc {
 
 rdc_status_t Smi2RdcError(amdsmi_status_t rsmi);
 
+// Whether the status of a failed read says that the GPU, or this process's privileges, cannot
+// serve the field. The kernel's EINVAL, which reading xgmi_error returns on MI300, is
+// RDC_ST_BAD_PARAMETER. Inline for the tests that build RdcWatchTableImpl.cc without SmiUtils.cc.
+inline bool is_capability_miss(rdc_status_t status) {
+  return status == RDC_ST_NOT_SUPPORTED || status == RDC_ST_BAD_PARAMETER ||
+         status == RDC_ST_PERM_ERROR;
+}
+
 // Count how many of the retired/bad-page records are pending retirement.
 // Returns 0 when records is null or count is 0.
 uint64_t count_pending_bad_pages(const amdsmi_retired_page_record_t* records, uint32_t count);
