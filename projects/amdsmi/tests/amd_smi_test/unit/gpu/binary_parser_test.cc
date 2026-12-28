@@ -134,10 +134,13 @@ TEST(GpuUnit, EventNotificationIncompletePayloadsAreReported) {
       RSMI_EVT_NOTIF_EVENT_QUEUE_EVICTION,
       RSMI_EVT_NOTIF_EVENT_QUEUE_RESTORE,
       RSMI_EVT_NOTIF_EVENT_UNMAP_FROM_GPU,
+      RSMI_EVT_NOTIF_EVENT_PROCESS_START,
+      RSMI_EVT_NOTIF_EVENT_PROCESS_END,
   };
   constexpr std::array<const char*, event_types.size()> partial_payloads{
       "1:",         "1:",         "a",     "invalid", "1 -2 @3(4) 5->6 7:8", "1 -2 @3(4) 5->6 7",
-      "1 -2 @3(4)", "1 -2 @3(4)", "1-2 3", "1-2 3",   "1 -2 @3(4) 5",
+      "1 -2 @3(4)", "1 -2 @3(4)", "1-2 3", "1-2 3",   "1 -2 @3(4) 5",        "1",
+      "1",
   };
   std::unique_ptr<FILE, decltype(&fclose)> stream(tmpfile(), &fclose);
   ASSERT_NE(stream, nullptr);
@@ -159,7 +162,10 @@ TEST(GpuUnit, EventNotificationIncompletePayloadsAreReported) {
   for (size_t index = 0; index < events.size(); ++index) {
     SCOPED_TRACE(event_types[index]);
     EXPECT_EQ(events[index].event, event_types[index]);
-    EXPECT_STREQ(events[index].message, "Invalid event payload");
+    const bool is_process = event_types[index] == RSMI_EVT_NOTIF_EVENT_PROCESS_START ||
+                            event_types[index] == RSMI_EVT_NOTIF_EVENT_PROCESS_END;
+    EXPECT_STREQ(events[index].message,
+                 is_process ? "PID:UNKNOWN  task:UNKNOWN" : "Invalid event payload");
   }
 }
 
@@ -191,6 +197,8 @@ TEST(GpuUnit, EventNotificationCompletePayloadsPreserveOutput) {
                 "ns: 1  pid: 2  node: 0x3  rescheduled: R"},
       EventCase{RSMI_EVT_NOTIF_EVENT_UNMAP_FROM_GPU, "1 -2 @3(4) 5 6",
                 "ns: 1  pid: 2  addr: 0x3  size: 0x4  node: 0x5  unmap_trigger: 6"},
+      EventCase{RSMI_EVT_NOTIF_EVENT_PROCESS_START, "a worker", "PID: 10  task: worker"},
+      EventCase{RSMI_EVT_NOTIF_EVENT_PROCESS_END, "b helper", "PID: 11  task: helper"},
   };
   std::unique_ptr<FILE, decltype(&fclose)> stream(tmpfile(), &fclose);
   ASSERT_NE(stream, nullptr);
