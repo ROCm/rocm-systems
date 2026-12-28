@@ -603,19 +603,23 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
 
   hip::Stream* waitStream = hip::getStream(stream);
 
-  // External-event wait: add a graph node and return immediately.
+  // External-event wait: add a graph node only when the stream is actively
+  // capturing; otherwise fall through to the normal event-wait path.
+  // CUDA parity: cudaStreamWaitEvent with cudaEventWaitExternal outside capture
+  // performs a normal wait and returns cudaSuccess (ROCM-37091).
   if (flags == hipEventWaitExternal) {
-    // Ensure the wait stream is actively capturing and has a capture graph.
-    if (waitStream == nullptr || waitStream->GetCaptureGraph() == nullptr) {
-      return hipErrorInvalidHandle;
+    if (waitStream != nullptr &&
+        waitStream->GetCaptureStatus() == hipStreamCaptureStatusActive &&
+        waitStream->GetCaptureGraph() != nullptr) {
+      auto lastCapturedNodes = waitStream->GetLastCapturedNodes();
+      hip::GraphNode* pGraphNode = waitStream->GetCaptureGraph()->AddExternalEventWaitNode(
+                                        reinterpret_cast<hip::GraphNode*>(lastCapturedNodes.data()),
+                                        lastCapturedNodes.size(),
+                                        event);
+      waitStream->SetLastCapturedNode(pGraphNode);
+      return hipSuccess;
     }
-    auto lastCapturedNodes = waitStream->GetLastCapturedNodes();
-    hip::GraphNode* pGraphNode = waitStream->GetCaptureGraph()->AddExternalEventWaitNode(
-                                      reinterpret_cast<hip::GraphNode*>(lastCapturedNodes.data()),
-                                      lastCapturedNodes.size(),
-                                      event);
-    waitStream->SetLastCapturedNode(pGraphNode);
-    return hipSuccess;
+    // Not capturing: fall through to normal event wait (treat as hipEventWaitDefault).
   }
 
   // Event is being captured on eventStream: wire up the capture graph.
@@ -986,6 +990,22 @@ hipError_t hipStreamSetAttribute(hipStream_t stream, hipStreamAttrID attr,
 
   getStreamPerThread(stream);
 
+  // Validate attr/value before the capture check so an invalid argument returns
+  // hipErrorInvalidValue without touching or invalidating the active capture
+  // (ROCM-37093).
+  switch (attr) {
+    case hipStreamAttributeSynchronizationPolicy: {
+      const auto syncPolicy = value->syncPolicy;
+      if (syncPolicy < hipSyncPolicyAuto || syncPolicy > hipSyncPolicyBlockingSync) {
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+      break;
+    }
+    default: {
+      HIP_RETURN(hipErrorInvalidValue);
+    }
+  }
+
   // If stream is capturing, don't allow changing stream attributes.
   if (hip::Stream::StreamCaptureOngoing(stream)) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
@@ -996,16 +1016,11 @@ hipError_t hipStreamSetAttribute(hipStream_t stream, hipStreamAttrID attr,
 
   switch (attr) {
     case hipStreamAttributeSynchronizationPolicy: {
-      const auto syncPolicy = value->syncPolicy;
-      if (syncPolicy < hipSyncPolicyAuto || syncPolicy > hipSyncPolicyBlockingSync) {
-        HIP_RETURN(hipErrorInvalidValue);
-      }
-      s->SetSyncPolicy(static_cast<amd::SyncPolicy>(syncPolicy));
+      s->SetSyncPolicy(static_cast<amd::SyncPolicy>(value->syncPolicy));
       break;
     }
-    default: {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
+    default:
+      break;
   }
 
   HIP_RETURN(hipSuccess);
@@ -1056,6 +1071,12 @@ hipError_t hipStreamCopyAttributes(hipStream_t dst, hipStream_t src) {
 
   getStreamPerThread(src);
   getStreamPerThread(dst);
+
+  // Modifying a capturing stream's attributes is unsupported, consistent with
+  // hipStreamSetAttribute (ROCM-37093).
+  if (hip::Stream::StreamCaptureOngoing(dst)) {
+    HIP_RETURN(hipErrorStreamCaptureUnsupported);
+  }
 
   constexpr bool wait = false;
   auto* src_stream = hip::getStream(src, wait);
