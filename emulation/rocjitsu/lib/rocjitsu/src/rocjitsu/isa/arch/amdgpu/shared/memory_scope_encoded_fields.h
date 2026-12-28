@@ -20,8 +20,9 @@ namespace rocjitsu::amdgpu {
 [[nodiscard]] inline std::optional<uint32_t> read_vmem_raw_scope(rj_code_target_id_t target,
                                                                  std::span<const uint32_t> source) {
   if ((target != ROCJITSU_CODE_TARGET_GFX1201 && target != ROCJITSU_CODE_TARGET_GFX1250) ||
-      !detail::has_vflat_vglobal_vbuffer_format(source))
+      !detail::has_vflat_vglobal_vbuffer_format(source)) {
     return std::nullopt;
+  }
   return util::bits(source[1], 18, 19);
 }
 
@@ -31,8 +32,9 @@ namespace rocjitsu::amdgpu {
 [[nodiscard]] inline std::optional<std::array<uint32_t, 3>>
 replace_vmem_raw_scope(rj_code_target_id_t target, std::span<const uint32_t> source,
                        uint64_t raw_scope) {
-  if (raw_scope > 3 || !read_vmem_raw_scope(target, source))
+  if (raw_scope > 3 || !read_vmem_raw_scope(target, source)) {
     return std::nullopt;
+  }
   return std::array<uint32_t, 3>{
       source[0], util::insert_bits(source[1], static_cast<uint32_t>(raw_scope), 18, 19), source[2]};
 }

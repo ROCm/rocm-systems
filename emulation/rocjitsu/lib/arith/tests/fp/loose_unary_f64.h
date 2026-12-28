@@ -14,6 +14,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 
 #include <algorithm>
+#include <functional>
 #include <gtest/gtest.h>
 #include <stdint.h>
 #include <type_traits>
@@ -24,10 +25,11 @@ namespace rocjitsu::arith::test {
 // modifiers, EXEC, aliasing, and untouched FP status. The caller supplies
 // the entry point and an independent scalar reference expression.
 // RDNA OMOD checks for models whose scaling stages are tested separately.
-template <int Lanes, typename Call, typename Reference>
-void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool check_omod = true,
-                           bool accepts_exact = true, bool reports_integral = false,
-                           bool frexp = false, bool reports_fract = false) {
+template <int Lanes, typename Call>
+void check_loose_unary_f64(Call call, const std::function<double(double)> &reference, bool gfx12,
+                           bool check_omod = true, bool accepts_exact = true,
+                           bool reports_integral = false, bool frexp = false,
+                           bool reports_fract = false) {
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;

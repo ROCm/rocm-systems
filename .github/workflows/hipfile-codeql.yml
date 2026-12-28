@@ -104,9 +104,6 @@ jobs:
         # builds. Most of the memory is CodeQL's, and its share grows with the
         # number of compilers it has to trace -- so bounding the build bounds
         # CodeQL too.
-        #
-        # The build runs fine unbounded on its own, so this bound is only
-        # needed where CodeQL runs alongside it.
         shell: bash
         run: |
           cmake \

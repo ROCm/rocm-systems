@@ -817,7 +817,7 @@ TEST(OlderFloatingSelection, ControlsAliasesAndSdwa) {
   }
 }
 
-class ScalarFloatMinMax : public LegacyMinMaxInstruction {};
+using ScalarFloatMinMax = LegacyMinMaxInstruction;
 
 TEST_P(ScalarFloatMinMax, HalfAndFloatUseArchitecturePolicy) {
   for (bool half : {false, true}) {
@@ -854,7 +854,7 @@ TEST_P(ScalarFloatMinMax, HalfAndFloatUseArchitecturePolicy) {
 }
 INSTANTIATE_TEST_SUITE_P(Rdna35, ScalarFloatMinMax, testing::Values(rocjitsu::IsaFamily::Rdna3_5));
 
-class RdnaMinMax : public LegacyMinMaxInstruction {};
+using RdnaMinMax = LegacyMinMaxInstruction;
 
 TEST_P(RdnaMinMax, NanSelectionAcrossEncodings) {
   const auto arch = GetParam();
@@ -964,7 +964,7 @@ TEST_P(RdnaMinMax, DoubleNanPayloadPriority) {
   }
 }
 
-class PackedNumberSelection : public LegacyMinMaxInstruction {};
+using PackedNumberSelection = LegacyMinMaxInstruction;
 
 TEST_P(PackedNumberSelection, PreservesDenormalResults) {
   for (uint32_t mode = 0; mode != 4; ++mode) {

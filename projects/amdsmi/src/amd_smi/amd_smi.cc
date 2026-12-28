@@ -1898,6 +1898,9 @@ amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle processo
     get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
   }
 
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
+
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -3270,6 +3273,9 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle processor_handl
   }
 
   get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
+
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
 
   auto tmp_num_of_compute_units = uint32_t(0);
   status = rsmi_wrapper(amd::smi::rsmi_dev_number_of_computes_get, processor_handle, 0,
@@ -5130,6 +5136,8 @@ amdsmi_status_t amdsmi_get_xgmi_info(amdsmi_processor_handle processor_handle,
   AMDSMI_CHECK_INIT();
 
   if (info == nullptr) return AMDSMI_STATUS_INVAL;
+  // Only xgmi_hive_id is populated; zero every byte so no field returns the caller's buffer.
+  std::memset(info, 0, sizeof(*info));
   return rsmi_wrapper(rsmi_dev_xgmi_hive_id_get, processor_handle, 0, &(info->xgmi_hive_id));
 }
 
@@ -5999,6 +6007,51 @@ amdsmi_status_t amdsmi_get_gpu_vbios_info(amdsmi_processor_handle processor_hand
   return status;
 }
 
+// The GFX activity of one compute partition of a GPU in a mode other than SPX: the rounded
+// mean busy percentage of the partition's own XCCs. gpu_metrics' average_gfx_activity is the
+// whole GPU's, and a partition other than the first has no gpu_metrics. Not supported when
+// the GPU is not split, has no partition metrics, or they hold no XCC reading; any other
+// status is a read that failed.
+static amdsmi_status_t get_partition_gfx_activity(amdsmi_processor_handle processor_handle,
+                                                  uint32_t* gfx_activity) {
+  // Only the first partition has a mode to read; the others have a nonzero partition ID.
+  char mode[AMDSMI_MAX_STRING_LENGTH] = {};
+  const amdsmi_status_t mode_status = rsmi_wrapper(rsmi_dev_compute_partition_get, processor_handle,
+                                                   0, mode, static_cast<uint32_t>(sizeof(mode)));
+  if (mode_status == AMDSMI_STATUS_SUCCESS) {
+    if (std::string(mode) == "SPX") return AMDSMI_STATUS_NOT_SUPPORTED;
+  } else if (mode_status == AMDSMI_STATUS_NOT_SUPPORTED) {
+    uint32_t partition_id = 0;
+    if (rsmi_wrapper(rsmi_dev_partition_id_get, processor_handle, 0, &partition_id) !=
+            AMDSMI_STATUS_SUCCESS ||
+        partition_id == 0) {
+      return AMDSMI_STATUS_NOT_SUPPORTED;
+    }
+  } else {
+    // A mode that is there but cannot be read: whether the GPU is split is not known.
+    return mode_status;
+  }
+
+  amdsmi_gpu_metrics_t partition_metrics = {};
+  const amdsmi_status_t status =
+      amdsmi_get_gpu_partition_metrics_info(processor_handle, &partition_metrics);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+  // Only 0-100 is a reading. Anything above it, such as the all-ones of an XCC the partition
+  // does not have, is N/A, as the Python partition metrics report it.
+  constexpr uint32_t kMaxBusyPercent = 100;
+  uint64_t sum = 0;
+  uint32_t count = 0;
+  for (const uint32_t busy : partition_metrics.xcp_stats[0].gfx_busy_inst) {
+    if (busy <= kMaxBusyPercent) {
+      sum += busy;
+      count++;
+    }
+  }
+  if (count == 0) return AMDSMI_STATUS_NOT_SUPPORTED;
+  *gfx_activity = static_cast<uint32_t>((sum + count / 2) / count);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
 amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle processor_handle,
                                         amdsmi_engine_usage_t* info) {
   AMDSMI_CHECK_INIT();
@@ -6016,8 +6069,27 @@ amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle processor_handle
     return AMDSMI_STATUS_INVAL;
   }
 
-  amdsmi_status_t status;
-  status = amdsmi_get_gpu_metrics_info(processor_handle, &metrics);
+  // A partition other than the first has no gpu_metrics; any other failure is the call's.
+  const amdsmi_status_t status = amdsmi_get_gpu_metrics_info(processor_handle, &metrics);
+  if (status != AMDSMI_STATUS_SUCCESS && status != AMDSMI_STATUS_NOT_SUPPORTED) {
+    return status;
+  }
+  uint32_t partition_gfx_activity = 0;
+  const amdsmi_status_t partition_status =
+      get_partition_gfx_activity(processor_handle, &partition_gfx_activity);
+  if (partition_status != AMDSMI_STATUS_NOT_SUPPORTED) {
+    // A failed partition read leaves the GFX activity N/A instead of the whole GPU's, so that
+    // it never changes scope. The memory and multimedia activity stay the whole GPU's, which
+    // only the first partition's gpu_metrics report.
+    const bool whole_gpu = status == AMDSMI_STATUS_SUCCESS;
+    if (partition_status != AMDSMI_STATUS_SUCCESS && !whole_gpu) return partition_status;
+    const uint32_t not_available = std::numeric_limits<uint16_t>::max();
+    info->gfx_activity =
+        partition_status == AMDSMI_STATUS_SUCCESS ? partition_gfx_activity : not_available;
+    info->umc_activity = whole_gpu ? metrics.average_umc_activity : not_available;
+    info->mm_activity = whole_gpu ? metrics.average_mm_activity : not_available;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   if (status != AMDSMI_STATUS_SUCCESS) {
     return status;
   }
@@ -8619,6 +8691,9 @@ amdsmi_status_t amdsmi_get_cpu_model_name(amdsmi_processor_handle processor_hand
   std::string model_name;
 
   if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (cpu_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  *cpu_info = {};
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -8638,6 +8713,10 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
   (void)(sock_count);
   amdsmi_status_t status;
   uint32_t core_num;
+  if (sock_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  *sock_info = {};
+
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_cpu_cores_per_socket(&core_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
 
@@ -8649,6 +8728,7 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
 amdsmi_status_t amdsmi_get_cpu_socket_count(uint32_t* sock_count) {
   amdsmi_status_t status;
   uint32_t sock_num;
+  if (sock_count == nullptr) return AMDSMI_STATUS_INVAL;
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_num_of_cpu_sockets(&sock_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
 

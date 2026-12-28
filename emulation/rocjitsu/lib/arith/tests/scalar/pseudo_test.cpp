@@ -118,7 +118,8 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
         return error;
       },
       RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_HALF |
-          RJ_INTERNAL_ARITH_ALU_CLAMP);
+          RJ_INTERNAL_ARITH_ALU_CLAMP |
+          (Half && !Gfx1250 ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0));
 }
 } // namespace
 
@@ -131,6 +132,12 @@ TEST(PseudoMath, Gfx1201ScalarDestinationExceptionFlags) {
     uint64_t flags;
     uint32_t modifiers, input, result, causes;
   } cases[] = {
+      {rj_internal_arith_v_s_exp_f16, 0, RJ_INTERNAL_ARITH_ALU_HIGH_A, 0x00017fff, 0x3c00, 0x22},
+      {rj_internal_arith_v_s_exp_f16, 0,
+       RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D, 0x00017fff, 0x3c003c00, 0x22},
+      {rj_internal_arith_v_s_log_f16, 0, RJ_INTERNAL_ARITH_ALU_HIGH_A, 0x80013c00, 0xfe00, 1},
+      {rj_internal_arith_v_s_sqrt_f16, 0,
+       RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_ABS_A, 0xc8807c01, 0x4200, 0x20},
       {rj_internal_arith_v_s_exp_f16, 0, 0, 1, 0x3c00, 0x22},
       {rj_internal_arith_v_s_exp_f16, 0, 0, 0xcb80, 0x0200, 0},
       {rj_internal_arith_v_s_exp_f16, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, 0xcb80, 0,

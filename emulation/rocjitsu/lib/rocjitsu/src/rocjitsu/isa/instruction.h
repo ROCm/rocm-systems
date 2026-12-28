@@ -176,7 +176,13 @@ enum InstFlags : uint64_t {
   /// @brief Memory data uses D16 register packing, including whole packed tuples.
   /// @details This describes register data layout, not whether a particular
   /// destination preserves bytes. A packed pair can write a complete DWORD.
-  D16_MEMORY_DATA = (1ULL << 56)
+  D16_MEMORY_DATA = (1ULL << 56),
+  /// The target cannot supply a repeatable value for an explicit VALU source.
+  NONDETERMINISTIC_VALU_SOURCE = (1ULL << 57),
+  /// @brief On a validated target decode, listed operands cover every register
+  /// access except implicit EXEC, VCC, SCC and M0. Dynamic addressing,
+  /// allocation and delegates still require issue-time checks.
+  EXPLICIT_REGISTER_ACCESSES = (1ULL << 58)
 };
 
 class BasicBlock;

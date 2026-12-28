@@ -85,6 +85,8 @@ public:
   bool observes_register_access() const;
   bool debug_active() const;
   rocjitsu::IsaFamily arch() const;
+  /// Shared aperture used to route generic FLAT addresses for the issuing wave.
+  std::pair<uint64_t, uint64_t> shared_aperture() const;
   uint64_t host_cpu_flags() const;
   uint64_t arithmetic_flags() const;
   uint64_t shader_cycles() const;
@@ -101,6 +103,8 @@ public:
   std::string full_path() const;
   simdojo::ComponentID id() const;
   simdojo::SimulationEngine *engine() const;
+  /// Global simulation tick, or zero when the CU has no engine.
+  simdojo::Tick simulation_tick() const;
   uint32_t fetch_instruction_word(uint64_t address, uint32_t process_id) const;
   void request_functional_yield();
   void wake_sleeping_workgroup(const Wavefront &issuer,

@@ -15,6 +15,7 @@
 #include <linux/perf_event.h>
 #include <optional>
 #include <ranges>
+#include <regex>
 #include <stdexcept>
 #include <string_view>
 #include <utility>

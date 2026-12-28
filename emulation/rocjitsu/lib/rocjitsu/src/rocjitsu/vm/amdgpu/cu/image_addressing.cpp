@@ -7,6 +7,7 @@
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/vm/amdgpu/cu/gfx10_msaa_patterns.h"
 #include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_msaa.h"
 #include "util/bit.h"
 
 #include <algorithm>
@@ -17,7 +18,7 @@
 namespace rocjitsu::amdgpu {
 namespace {
 // Single-sample thin-image coordinate equations for the device identities RJ
-// exposes: RDNA1 (0, 0x44), RDNA2 (0, 0x444), GFX11 (0, 0x545).
+// exposes: RDNA1 (0, 0x44), RDNA2 (0, 0x444), GFX11 (0, 0x343, 0x545).
 // X/Y/Z occupy successive 16-bit fields; each row gives an XOR mask per byte
 // address bit. Only these configurations are supported; new device identities
 // require new qualified rows. Swizzle kinds are 22, 26, 27, 24, and 31 (GFX11 only).
@@ -293,6 +294,41 @@ constexpr uint16_t kDeviceSelectors[6][5][5] = {
      {77, 78, 79, 80, 65535},
      {82, 83, 84, 85, 86}},
 };
+// Radeon 8060S, GB_ADDR_CONFIG=0x343 (8 pipes, 8 packers). The low
+// byte of the microtile matches the 32-pipe configuration. The upper
+// bits use the 256K_D_X, 64K_ZR_X_1xaa and 256K_ZR_X_1xaa patterns
+// in gfx11SwizzlePattern.h. Shorter D tiles use the same prefix.
+constexpr uint64_t kEightPipeUpper[3][5][10] = {
+    {{0x400100040ull, 0x200400010ull, 0x100200020ull, 0x20ull, 0x400000ull, 0x40ull, 0x800000ull,
+      0x80ull, 0x1000000ull, 0x100ull},
+     {0x400080040ull, 0x200200010ull, 0x100100020ull, 0x20ull, 0x200000ull, 0x40ull, 0x400000ull,
+      0x80ull, 0x800000ull, 0x100ull},
+     {0x400080020ull, 0x200200008ull, 0x100100010ull, 0x10ull, 0x200000ull, 0x20ull, 0x400000ull,
+      0x40ull, 0x800000ull, 0x80ull},
+     {0x400040020ull, 0x200100008ull, 0x100080010ull, 0x10ull, 0x100000ull, 0x20ull, 0x200000ull,
+      0x40ull, 0x400000ull, 0x80ull},
+     {0x400040010ull, 0x200100004ull, 0x100080008ull, 0x8ull, 0x100000ull, 0x10ull, 0x200000ull,
+      0x20ull, 0x400000ull, 0x40ull}},
+    {{0x900080ull, 0x200100010ull, 0x100200040ull, 0x40ull, 0x400000ull, 0x1000080ull, 0x800100ull,
+      0x400020ull, 0x0ull, 0x0ull},
+     {0x900080ull, 0x200100010ull, 0x100200040ull, 0x80000ull, 0x40ull, 0x800080ull, 0x400100ull,
+      0x400020ull, 0x0ull, 0x0ull},
+     {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x800040ull, 0x400080ull,
+      0x400020ull, 0x0ull, 0x0ull},
+     {0x900080ull, 0x400100010ull, 0x200200040ull, 0x40000ull, 0x8ull, 0x80080ull, 0x400040ull,
+      0x100400020ull, 0x0ull, 0x0ull},
+     {0x900080ull, 0x400100010ull, 0x200200040ull, 0x4ull, 0x40000ull, 0x80040ull, 0x400008ull,
+      0x100400020ull, 0x0ull, 0x0ull}},
+    {{0x900080ull, 0x200100010ull, 0x100200040ull, 0x40ull, 0x400000ull, 0x4000080ull, 0x800400ull,
+      0x2000100ull, 0x1000200ull, 0x400020ull},
+     {0x900080ull, 0x200100010ull, 0x100200040ull, 0x80000ull, 0x40ull, 0x2000080ull, 0x400400ull,
+      0x1000100ull, 0x800200ull, 0x400020ull},
+     {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x2000040ull, 0x400200ull,
+      0x1000080ull, 0x800100ull, 0x400020ull},
+     {0x900080ull, 0x400100010ull, 0x200200040ull, 0x40000ull, 0x8ull, 0x80200ull, 0x1000040ull,
+      0x800080ull, 0x400100ull, 0x100400020ull},
+     {0x900080ull, 0x400100010ull, 0x200200040ull, 0x4ull, 0x40000ull, 0x80100ull, 0x1000008ull,
+      0x800040ull, 0x400080ull, 0x100400020ull}}};
 
 // Positive selectors name X bits, negative selectors name Y bits (one-based).
 // Zero reserves a byte-within-element bit, supplied by the memory access.
@@ -358,6 +394,24 @@ std::optional<uint32_t> tile_offset(const ImageAddressConfig &config, const Imag
                                     uint32_t block_bits, uint32_t element, uint32_t x, uint32_t y,
                                     uint32_t z, uint32_t sample = 0) {
   const uint32_t swizzle_mode = layout.swizzle_mode;
+  if (layout.samples > 1 && config.arch == IsaFamily::Rdna4) {
+    // AddrLib GFX12_SW_*_2D_*xAA: sample bits precede interleaved X,Y
+    // within 256 bytes. Each larger tile adds pairs in Y,X order.
+    const uint32_t first = element + std::countr_zero(layout.samples);
+    uint32_t offset = sample << element;
+    for (uint32_t bit = first; bit < block_bits; ++bit) {
+      const bool use_x = bit < 8 ? (bit - first) % 2 == 0 : bit % 2 == 1;
+      auto &coordinate = use_x ? x : y;
+      offset |= (coordinate & 1u) << bit;
+      coordinate >>= 1;
+    }
+    return offset;
+  }
+  if (layout.samples > 1 &&
+      (config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5)) {
+    return gfx11_msaa_offset(x, y, z, sample, element, std::countr_zero(layout.samples), block_bits,
+                             config.gb_addr_config);
+  }
   if (layout.samples > 1) {
     const bool rb_plus = config.arch == rocjitsu::IsaFamily::Rdna2;
     const uint32_t device = 2 * uint32_t{rb_plus} + (config.gb_addr_config != 0);
@@ -386,6 +440,20 @@ std::optional<uint32_t> tile_offset(const ImageAddressConfig &config, const Imag
   }
   if (config.arch == rocjitsu::IsaFamily::Rdna4) {
     return permutation(kGfx12Tiles[element], block_bits, x, y);
+  }
+  if ((config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5) &&
+      config.gb_addr_config == 0x343 && swizzle_mode >= 16) {
+    const bool display = (swizzle_mode & 3) == 2;
+    const unsigned kind = display ? 0 : block_bits == 16 ? 1 : 2;
+    const auto &lower = kXorSelectors[kDeviceSelectors[5][display ? 1 : 2][element]];
+    const auto &upper = kEightPipeUpper[kind][element];
+    const uint64_t coordinates = x | (uint64_t{y} << 16) | (uint64_t{z} << 32);
+    uint32_t offset = 0;
+    for (unsigned bit = 0; bit < block_bits; ++bit) {
+      const uint64_t mask = bit < 8 ? lower[bit] : upper[bit - 8];
+      offset |= (std::popcount(coordinates & mask) & 1u) << bit;
+    }
+    return offset;
   }
   if (swizzle_mode == 30) {
     // The GFX11 256 KiB display equation was qualified for this topology.
@@ -441,10 +509,6 @@ struct MipAddress {
   uint32_t tail_y = 0;
   uint32_t tail_bits = 0;
 };
-
-uint32_t mip_extent(uint32_t extent, uint32_t level) {
-  return (extent + (1u << level) - 1) >> level;
-}
 
 // GFX9 arranges large mips in a two-dimensional block atlas. The remaining
 // levels occupy fixed 256-byte tail slots, applied after the swizzle equation.
@@ -545,6 +609,9 @@ MipAddress thin_mip_address(const ImageAddressConfig &config, const ImageLayout 
     tail_height /= (gfx11 ? micro_width : micro_height) / 8;
   }
   const uint32_t max_tail = block_bits > 8 ? block_bits - 4 : 0;
+  const auto mip_extent = [&](uint32_t texels, uint32_t level) {
+    return image_storage_extent(texels, level, layout.block_compressed);
+  };
   uint32_t first_tail = layout.mip_levels;
   for (uint32_t mip_level = 0; mip_level < layout.mip_levels; ++mip_level) {
     if (mip_extent(layout.width, mip_level) <= tail_width &&
@@ -596,8 +663,9 @@ MipAddress linear_mip_address(const ImageAddressConfig &config, const ImageLayou
   uint64_t offset = 0, slice = 0;
   uint32_t row_pitch = 0;
   for (uint32_t mip_level = 0; mip_level < layout.mip_levels; ++mip_level) {
-    const uint32_t width = gfx9 ? layout.width : mip_extent(storage_width, mip_level);
-    const uint32_t height = mip_extent(layout.height, mip_level);
+    const uint32_t width =
+        image_storage_extent(storage_width, gfx9 ? 0 : mip_level, layout.block_compressed);
+    const uint32_t height = image_storage_extent(layout.height, mip_level, layout.block_compressed);
     const bool trim = gfx12 && mip_level == 0 && layout.dimensions != 3 && layout.depth == 1;
     const uint32_t allocated_pitch =
         util::align_up<uint64_t>(width, (trim ? 128 : 256) / element_bytes);
@@ -628,7 +696,7 @@ bool supports_linear_image_pitch(rocjitsu::IsaFamily arch, uint32_t width, uint3
 }
 
 std::optional<ImageAddressing> ImageAddressing::prepare(const ImageAddressConfig &config,
-                                                        const ImageLayout &layout, uint32_t mip) {
+                                                        ImageLayout layout, uint32_t mip) {
   if (!arch_has_image_memory_instructions(config.arch) || layout.dimensions < 1 ||
       layout.dimensions > 3 || !layout.width || !layout.height || !layout.depth ||
       layout.width > 65536 || layout.height > 65536 || layout.depth > 16384 || !layout.mip_levels ||
@@ -639,26 +707,38 @@ std::optional<ImageAddressing> ImageAddressing::prepare(const ImageAddressConfig
       !std::has_single_bit(layout.element_bytes) || layout.element_bytes > 16) {
     return std::nullopt;
   }
+  // Mip allocation needs the original texel dimensions. The tile equations
+  // and explicit pitch checks below operate on level-zero storage elements.
+  const ImageLayout texels = layout;
+  if (layout.block_compressed) {
+    layout.width = image_element_count(texels.width, true);
+    layout.height = image_element_count(texels.height, true);
+    layout.pitch = image_element_count(texels.pitch, true);
+  }
   if (!std::has_single_bit(layout.samples) || layout.samples > 8) {
     return std::nullopt;
   }
   if (layout.samples != 1) {
+    const bool zr64 = layout.swizzle_mode == 24 || layout.swizzle_mode == 27;
+    const bool zr_large = layout.swizzle_mode == 28 || layout.swizzle_mode == 31;
+    const uint32_t gb = config.gb_addr_config;
     const bool gfx10 =
-        config.arch == rocjitsu::IsaFamily::Rdna1 || config.arch == rocjitsu::IsaFamily::Rdna2;
-    const bool variable = config.arch == rocjitsu::IsaFamily::Rdna2 &&
-                          (layout.swizzle_mode == 28 || layout.swizzle_mode == 31);
-    if (!gfx10 || (layout.swizzle_mode != 24 && layout.swizzle_mode != 27 && !variable) ||
-        layout.dimensions != 2 || layout.mip_levels != 1 ||
-        (config.gb_addr_config &&
-         config.gb_addr_config != (config.arch == rocjitsu::IsaFamily::Rdna1 ? 0x44u : 0x444u))) {
+        (config.arch == IsaFamily::Rdna1 && zr64 && (!gb || gb == 0x44)) ||
+        (config.arch == IsaFamily::Rdna2 && (zr64 || zr_large) && (!gb || gb == 0x444));
+    const bool gfx11 = (config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5) &&
+                       (zr64 || zr_large) && (gb == 0x343 || gb == 0x545);
+    const bool gfx12 =
+        config.arch == IsaFamily::Rdna4 && layout.swizzle_mode >= 1 && layout.swizzle_mode <= 4;
+    if ((!gfx10 && !gfx11 && !gfx12) || layout.dimensions != 2 || layout.mip_levels != 1 ||
+        layout.block_compressed) {
       return std::nullopt;
     }
   }
   ImageAddressing result;
   result.config_ = config;
   result.layout_ = layout;
-  result.width_ = std::max(1u, layout.width >> mip);
-  result.height_ = std::max(1u, layout.height >> mip);
+  result.width_ = image_element_count(std::max(1u, texels.width >> mip), layout.block_compressed);
+  result.height_ = image_element_count(std::max(1u, texels.height >> mip), layout.block_compressed);
   result.depth_ = layout.dimensions == 3 ? std::max(1u, layout.depth >> mip) : layout.depth;
   const uint32_t element_bytes = layout.element_bytes, swizzle_mode = layout.swizzle_mode;
   MipAddress allocation;
@@ -672,7 +752,7 @@ std::optional<ImageAddressing> ImageAddressing::prepare(const ImageAddressConfig
       return std::nullopt;
     }
     if (layout.mip_levels > 1 || !layout.pitch) {
-      allocation = linear_mip_address(config, layout, mip);
+      allocation = linear_mip_address(config, texels, mip);
     } else {
       const uint32_t row_alignment =
           config.arch == rocjitsu::IsaFamily::Rdna4 ? 128 / element_bytes : 256 / element_bytes;
@@ -691,10 +771,12 @@ std::optional<ImageAddressing> ImageAddressing::prepare(const ImageAddressConfig
             : swizzle_mode == 2 || swizzle_mode == 6 || swizzle_mode == 10 || swizzle_mode == 22 ||
                   swizzle_mode == 24 || swizzle_mode == 26 || swizzle_mode == 27 ||
                   swizzle_mode == 28 || swizzle_mode == 30 || swizzle_mode == 31;
+    // AddrLib limits Z-order texels to 64 bits, or 32 bits with multiple samples.
+    const uint32_t z_max_bytes = layout.samples > 1 ? 4u : 8u;
     if (!supported || (layout.dimensions == 1 && !gfx12) ||
         (!gfx12 && layout.dimensions == 3 &&
          ((swizzle_mode & 3) == 1 || (!gfx9 && (swizzle_mode & 3) == 2))) ||
-        (!gfx12 && (swizzle_mode == 24 || swizzle_mode == 28) && element_bytes == 16)) {
+        (!gfx12 && (swizzle_mode == 24 || swizzle_mode == 28) && element_bytes > z_max_bytes)) {
       return std::nullopt;
     }
     result.block_bits_ =
@@ -704,11 +786,12 @@ std::optional<ImageAddressing> ImageAddressing::prepare(const ImageAddressConfig
         : swizzle_mode >= 28                                                                   ? 18
                                                                                                : 16;
     const uint32_t element = std::countr_zero(element_bytes);
-    if (layout.samples > 1 && swizzle_mode >= 28) {
+    if (config.arch == IsaFamily::Rdna2 && layout.samples > 1 && swizzle_mode >= 28) {
       result.block_bits_ = 14 + (config.gb_addr_config & 7u);
     }
     const uint32_t block_mask = (1u << result.block_bits_) - 1;
-    if (gfx12) {
+    if (gfx12 || (layout.samples > 1 &&
+                  (config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5))) {
       result.base_xor_mask_ = block_mask & ~255u;
     } else if ((config.arch == IsaFamily::Rdna1 || config.arch == IsaFamily::Rdna2) &&
                swizzle_mode >= 16) {
@@ -722,7 +805,7 @@ std::optional<ImageAddressing> ImageAddressing::prepare(const ImageAddressConfig
     }
     const uint32_t sample_bits = std::countr_zero(layout.samples);
     const uint32_t texel_bits = result.block_bits_ - element - sample_bits;
-    const bool wide = !(sample_bits & 1u) || (result.block_bits_ & 1u);
+    const bool wide = gfx12 || !(sample_bits & 1u) || (result.block_bits_ & 1u);
     const uint32_t x_bits = (texel_bits + wide) / 2;
     result.block_width_ = 1u << x_bits;
     result.block_height_ = 1u << (texel_bits - x_bits);
@@ -730,7 +813,7 @@ std::optional<ImageAddressing> ImageAddressing::prepare(const ImageAddressConfig
       if (gfx9 && result.block_bits_ == 8) {
         return std::nullopt;
       }
-      allocation = thin_mip_address(config, layout, result.block_bits_, element,
+      allocation = thin_mip_address(config, gfx9 ? layout : texels, result.block_bits_, element,
                                     result.block_width_, result.block_height_, mip);
     } else {
       allocation.pitch = gfx9 && layout.pitch

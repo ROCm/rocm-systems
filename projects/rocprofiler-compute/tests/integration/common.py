@@ -267,6 +267,16 @@ def skip_if_pc_sampling_unsupported(stdout, stderr, workload_dir):
         pytest.skip("PC sampling is not supported")
 
 
+def skip_if_attach_not_permitted(stdout, stderr, workload_dir):
+    """Skip the test if the system does not allow attaching to the workload."""
+    if (
+        "ptrace call failed. errno: 1 - Operation not permitted"
+        in f"{stdout}\n{stderr}"
+    ):
+        common.clean_output_dir(config["cleanup"], workload_dir)
+        pytest.skip("Attaching to a process is not permitted on this system")
+
+
 def read_per_kernel_isa_rows(connection: sqlite3.Connection) -> pd.DataFrame:
     """Read the per-instruction rows of the per-kernel ISA export from an
     analysis database that holds one workload."""
