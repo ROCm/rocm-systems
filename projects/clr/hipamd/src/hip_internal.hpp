@@ -249,9 +249,14 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
     }                                    \
   } while (0);
 
+namespace hip {
+void PruneDestroyedCaptureStreams();
+}
+
 // During stream capture some actions, such as a call to hipMalloc, may be unsafe and prohibited
 // during capture. It is allowed only in relaxed mode.
 #define CHECK_STREAM_CAPTURE_SUPPORTED()                                                           \
+  hip::PruneDestroyedCaptureStreams();                                                             \
   if (hip::tls.stream_capture_mode_ == hipStreamCaptureModeThreadLocal ||                          \
       hip::tls.stream_capture_mode_ == hipStreamCaptureModeGlobal) {                               \
     if (!hip::tls.capture_streams_.empty()) {                                                      \

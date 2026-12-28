@@ -268,7 +268,26 @@ bool Stream::StreamCaptureBlocking() {
 }
 
 // ================================================================================================
+// Another thread can destroy a capturing stream but cannot reach this thread's list, so drop
+// entries that are no longer capturing before anything dereferences them.
+void PruneDestroyedCaptureStreams() {
+  auto& streams = hip::tls.capture_streams_;
+  if (streams.empty()) {
+    return;
+  }
+  amd::ScopedLock lock(g_streamSetLock);
+  streams.erase(std::remove_if(streams.begin(), streams.end(),
+                               [](hip::Stream* s) {
+                                 return std::find(g_allCapturingStreams.begin(),
+                                                  g_allCapturingStreams.end(),
+                                                  s) == g_allCapturingStreams.end();
+                               }),
+                streams.end());
+}
+
+// ================================================================================================
 bool Stream::StreamCaptureOngoing(hipStream_t hStream) {
+  PruneDestroyedCaptureStreams();
   if (hStream == nullptr || hStream == hipStreamLegacy) {
     return false;
   }
