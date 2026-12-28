@@ -78,6 +78,22 @@ __device__ __forceinline__ SDMA_PKT_ATOMIC CreateAtomicIncPacket(uint64_t* addr)
   return packet;
 }
 
+// ADD64 atomic that adds an arbitrary value (CreateAtomicIncPacket adds 1).
+__device__ __forceinline__ SDMA_PKT_ATOMIC CreateAtomicAddPacket(uint64_t* addr, uint64_t value) {
+  SDMA_PKT_ATOMIC packet = {};
+
+  packet.HEADER_UNION.op        = SDMA_OP_ATOMIC;
+  packet.HEADER_UNION.operation = SDMA_ATOMIC_ADD64;
+
+  packet.ADDR_LO_UNION.addr_31_0  = (uint32_t)((uintptr_t)addr);
+  packet.ADDR_HI_UNION.addr_63_32 = (uint32_t)((uintptr_t)addr >> 32);
+
+  packet.SRC_DATA_LO_UNION.src_data_31_0  = (uint32_t)(value);
+  packet.SRC_DATA_HI_UNION.src_data_63_32 = (uint32_t)(value >> 32);
+
+  return packet;
+}
+
 __device__ __forceinline__ SDMA_PKT_FENCE CreateFencePacket(uint64_t* address, uint32_t data = 1) {
   SDMA_PKT_FENCE packet = {};
 
@@ -585,6 +601,19 @@ __device__ __forceinline__ void signal(SdmaQueueSingleProducerDeviceHandle& hand
 __device__ __forceinline__ void signalCounter(SdmaQueueDeviceHandle& handle, uint64_t* sig,
                                               uint64_t* counter) {
   put_signal_counter_impl<false, true, true>(handle, nullptr, nullptr, 0, sig, counter);
+}
+
+// Queue an ADD64 of `value` to `sig` on this queue and return without waiting.
+// Ordered after any copies already submitted to the same queue.
+__device__ __forceinline__ void signalAdd(SdmaQueueDeviceHandle& handle, uint64_t* sig,
+                                          uint64_t value) {
+  constexpr size_t space_required = sizeof(SDMA_PKT_ATOMIC);
+  uint64_t offset                 = 0;
+  uint64_t pendingWptr            = handle.ReserveQueueSpace(space_required, offset);
+  uint64_t base                   = pendingWptr;
+  auto pkt                        = CreateAtomicAddPacket(sig, value);
+  handle.placePacket(pkt, pendingWptr, offset);
+  handle.submitPacket(base, pendingWptr);
 }
 
 // --- Free functions (completion tracking) ---

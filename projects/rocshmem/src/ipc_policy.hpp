@@ -292,6 +292,29 @@ class IpcOnImpl {
     memcpy_wave_lds_stage<Kind>(dst, src, size);
   }
 
+  __device__ bool ipcPutSignalAdd([[maybe_unused]] void* remote, [[maybe_unused]] void* src,
+                                  [[maybe_unused]] size_t size,
+                                  [[maybe_unused]] uint64_t* sig_remote,
+                                  [[maybe_unused]] uint64_t value, [[maybe_unused]] int local_pe) {
+    return false;
+  }
+
+  __device__ bool ipcPutSignalAdd_wg([[maybe_unused]] void* remote, [[maybe_unused]] void* src,
+                                     [[maybe_unused]] size_t size,
+                                     [[maybe_unused]] uint64_t* sig_remote,
+                                     [[maybe_unused]] uint64_t value,
+                                     [[maybe_unused]] int local_pe) {
+    return false;
+  }
+
+  __device__ bool ipcPutSignalAdd_wave([[maybe_unused]] void* remote, [[maybe_unused]] void* src,
+                                       [[maybe_unused]] size_t size,
+                                       [[maybe_unused]] uint64_t* sig_remote,
+                                       [[maybe_unused]] uint64_t value,
+                                       [[maybe_unused]] int local_pe) {
+    return false;
+  }
+
   template <atomic::memory_scope scope = atomic::memory_scope::system,
             atomic::memory_order order = atomic::memory_order::release>
   __device__ __forceinline__ void ipcFence() {
@@ -423,6 +446,48 @@ class IpcSdmaImpl : public IpcOnImpl {
       return;
     }
     memcpy_lane<Kind>(dst, src, size);
+  }
+
+  // Non-blocking put + ADD signal for SDMA-sized transfers. Queues the copy and the
+  // signal atomic on the same SDMA queue and returns without waiting for either.
+  // `remote` and `sig_remote` are already IPC-translated. Returns false (nothing queued)
+  // when the transfer is below the SDMA threshold, so the caller can take the CU path.
+  __device__ bool ipcPutSignalAdd(void* remote, void* src, size_t size, uint64_t* sig_remote,
+                                  uint64_t value, int local_pe) {
+    if (constmem.ipc_sdma_threshold == SDMA_THRESHOLD_DISABLED ||
+        size < constmem.ipc_sdma_threshold)
+      return false;
+    auto* handle = sdmaImpl_.sdmaCopy<MemcpyKind::Put>(remote, src, size, local_pe);
+    if (handle == nullptr)
+      return false;
+    sdma_anvil::signalAdd(*handle, sig_remote, value);
+    return true;
+  }
+
+  __device__ bool ipcPutSignalAdd_wg(void* remote, void* src, size_t size, uint64_t* sig_remote,
+                                     uint64_t value, int local_pe) {
+    if (constmem.ipc_sdma_threshold == SDMA_THRESHOLD_DISABLED ||
+        size < constmem.ipc_sdma_threshold * WF_SIZE)
+      return false;
+    if (is_thread_zero_in_block()) {
+      auto* handle = sdmaImpl_.sdmaCopy<MemcpyKind::Put>(remote, src, size, local_pe);
+      assert(nullptr != handle /* Assuming sdma is available to all pes uniformly */);
+      sdma_anvil::signalAdd(*handle, sig_remote, value);
+    }
+    return true;
+  }
+
+  __device__ bool ipcPutSignalAdd_wave(void* remote, void* src, size_t size, uint64_t* sig_remote,
+                                       uint64_t value, int local_pe) {
+    if (constmem.ipc_sdma_threshold == SDMA_THRESHOLD_DISABLED ||
+        size < constmem.ipc_sdma_threshold * WF_SIZE)
+      return false;
+    if (is_thread_zero_in_wave()) {
+      auto* handle = sdmaImpl_.sdmaCopy<MemcpyKind::Put>(remote, src, size, local_pe);
+      assert(nullptr != handle /* Assuming sdma is available to all pes uniformly */);
+      sdma_anvil::signalAdd(*handle, sig_remote, value);
+    }
+    return true;
   }
 
   template <MemcpyKind Kind = MemcpyKind::Put>
