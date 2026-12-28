@@ -96,6 +96,7 @@ groups:
 
   Extended:
     - rocrtstNeg.Memory_Negative_Tests
+    - rocrtstNeg.FreeQueueRingBuffer
     - rocrtstNeg.Queue_Validation_InvalidDimension
     - rocrtstNeg.Queue_Validation_InvalidGroupMemory
     - rocrtstNeg.Queue_Validation_InvalidKernelObject
@@ -226,6 +227,7 @@ platforms:
       - rocrtstFunc.GL2_PersistingCache_NegativeCPUAgent
       - rocrtstPerf.Memory_Async_Copy_On_Engine
       - rocrtstNeg.Memory_Negative_Tests
+      - rocrtstNeg.FreeQueueRingBuffer
       - rocrtstNeg.Queue_Validation_InvalidDimension
       - rocrtstNeg.Queue_Validation_InvalidGroupMemory
       - rocrtstNeg.Queue_Validation_InvalidKernelObject
