@@ -385,6 +385,36 @@ protected:
   bool ds_read(int wave, uint32_t address) { return ds_access(wave, address, true); }
   bool ds_write(int wave, uint32_t address) { return ds_access(wave, address, false); }
 
+  /// Issue a 64-lane dword DS access at `pc` with lane i at `address(i)` and
+  /// report whether it produced a race. Reusing a PC exercises repeated
+  /// executions of one instruction. `allocation` bounds the workgroup's LDS.
+  template <typename Address>
+  bool ds_lanes(int wave, uint64_t pc, bool is_load, Address address,
+                std::optional<LdsAllocationRange> allocation = std::nullopt) {
+    waves[wave]->pc = pc;
+    const size_t previous = sink->str().size();
+    auto state = std::make_unique<VectorMemState>(LOCAL_MEM);
+    state->elem_size = sizeof(uint32_t);
+    state->num_elems = 1;
+    state->is_load = is_load;
+    state->wf_size = waves[wave]->wf_size();
+    const uint64_t lanes =
+        waves[wave]->wf_size() >= 64 ? ~uint64_t{0} : (uint64_t{1} << waves[wave]->wf_size()) - 1;
+    state->exec_mask = lanes;
+    state->lane_mask = lanes;
+    state->dst_reg_base = waves[wave]->vgpr_alloc().base;
+    for (uint32_t lane = 0; lane < waves[wave]->wf_size(); ++lane) {
+      state->per_lane_addr[lane] = address(lane);
+    }
+    TestMemoryInstruction inst(std::move(state),
+                               {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}});
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(pc, inst, *waves[wave]);
+    RoutedMemoryIssue access = local_access(lanes);
+    access.lds_allocation = allocation;
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue(access, inst, *waves[wave]);
+    return sink->str().find("RACE ", previous) != std::string::npos;
+  }
+
   /// Issue a one-lane Direct-to-LDS write of one dword, as an async load to LDS
   /// does, and report whether it produced a race. A nonzero `cluster_mcast_mask`
   /// makes it a cluster load with that M0 multicast mask.
@@ -611,7 +641,20 @@ TEST_F(TensorDmaRaceTest, SameWaveTensorLoadsReportWawAtTheSecondOverlappingWrit
   ASSERT_TRUE(tensor_load(0, {{.address = 4, .bytes = 8}}));
   const std::string report = sink->str().substr(previous);
   EXPECT_NE(report.find("type=LDS access=write reg=4"), std::string::npos) << report;
+  EXPECT_NE(report.find(" conflict=WAW producer_wave=0 producer_pc="), std::string::npos) << report;
   EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
+}
+
+TEST_F(TensorDmaRaceTest, TensorWawReportsTheFirstConflictingRangeInIssueOrder) {
+  ASSERT_FALSE(ds_write(0, 0));
+  ASSERT_FALSE(ds_write(0, 8));
+  waves[1]->pc = 0x200;
+
+  const size_t previous = sink->str().size();
+  ASSERT_TRUE(tensor_load(1, {{.address = 8, .bytes = 4}, {.address = 0, .bytes = 4}}));
+  const std::string report = sink->str().substr(previous);
+  EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
+  EXPECT_NE(report.find("reg=8 wave=1 lane=-1"), std::string::npos) << report;
 }
 
 TEST_F(TensorDmaRaceTest, SameWaveLoadOverwritingAPendingStoreSourceRaces) {
@@ -646,6 +689,128 @@ TEST_F(TensorDmaRaceTest, DsWriteOverAnotherWavesWriteRacesUntilWaitAndBarrier) 
   wait_dscnt(1);
   barrier();
   EXPECT_FALSE(ds_write(0, 4));
+}
+
+namespace {
+
+auto strided_lanes(uint32_t base, uint32_t stride) {
+  return [base, stride](uint32_t lane) { return base + stride * lane; };
+}
+
+} // namespace
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternCoversTheNewAddresses) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(1024, 4)));
+  EXPECT_FALSE(ds_read(1, 1024 + 128));
+  EXPECT_FALSE(ds_read(1, 512));
+  EXPECT_TRUE(ds_read(1, 1024 + 124));
+}
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternKeepsTheEarlierAccess) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(1024, 4)));
+  EXPECT_FALSE(ds_read(1, 128));
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(TensorDmaRaceTest, ChangedDsLanePatternAtOnePcFollowsTheNewOffsets) {
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4)));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(2048, 8)));
+  EXPECT_FALSE(ds_read(1, 2048 + 4));
+  EXPECT_FALSE(ds_read(1, 2048 + 8 * 32));
+  EXPECT_TRUE(ds_read(1, 2048 + 8 * 31));
+}
+
+TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternPastTheAllocationDropsThoseLanes) {
+  constexpr uint32_t kSize = 1024;
+  const auto allocation = LdsAllocationRange::from_size(0, kSize);
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(0, 4), allocation));
+  EXPECT_FALSE(ds_lanes(0, 0x1000, false, strided_lanes(kSize - 64, 4), allocation));
+  EXPECT_FALSE(ds_read(1, kSize - 68));
+  EXPECT_FALSE(ds_read(1, kSize));
+  EXPECT_FALSE(ds_read(1, kSize + 60));
+  EXPECT_TRUE(ds_read(1, kSize - 4));
+}
+
+TEST(RaceDetectorPluginTest, RepeatedDsRead2CacheHitReportsSecondAddressRace) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/2, "cdna3"));
+  PluginSinkConfig sinks;
+  StringSink &sink = sinks.emplace<StringSink>();
+  fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sinks));
+  auto plugin = std::make_unique<RaceDetectorPlugin>();
+  const RaceDetectorPlugin *race_plugin = plugin.get();
+  ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
+  fixture.soc->set_plugin_group(fixture.plugin_group_);
+  fixture.plugin_group_->onInit();
+
+  ComputeUnitCore &cu = *fixture.cu();
+  constexpr uint64_t kReadPc = 0x1000;
+  // Avoid aliasing kReadPc in the direct-mapped footprint cache.
+  constexpr uint64_t kWritePc = 0x1008;
+  std::array<Wavefront *, 2> waves{cu.dispatch_wf(0, kReadPc, 104, 256),
+                                   cu.dispatch_wf(0, kWritePc, 104, 256)};
+  ASSERT_NE(waves[0], nullptr);
+  ASSERT_NE(waves[1], nullptr);
+  const uint32_t lds_base = cu.allocate_lds(256);
+  for (Wavefront *wave : waves) {
+    wave->set_lds_base(lds_base);
+    wave->set_lds_size(256);
+  }
+  waves[0]->set_exec(0xffu);
+  waves[1]->set_exec(1u);
+  fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 512, 208, waves);
+
+  const std::unique_ptr<Decoder> decoder = Decoder::create(cu.arch());
+  ASSERT_NE(decoder, nullptr);
+
+  constexpr uint32_t kPeerWriteOffset = 220;
+  const std::array<uint32_t, 2> read_words =
+      cdna3::build_ds(cdna3::kDsRead2B32Ds, {.offset0 = 0, .offset1 = 16, .addr = 0, .vdst = 8});
+  const std::array<uint32_t, 2> write_words =
+      cdna3::build_ds(cdna3::kDsWriteB32Ds, {.addr = 0, .data0 = 1});
+
+  auto issue = [&](Wavefront &wave, uint64_t pc, std::span<const uint32_t> words) -> std::string {
+    DecodeResult instruction = decoder->decode_window(words);
+    EXPECT_TRUE(instruction.succeeded());
+    if (!instruction.succeeded()) {
+      return {};
+    }
+    wave.pc = pc;
+    const size_t previous = sink.str().size();
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, *instruction.value(), wave);
+    EXPECT_TRUE(cu.execute_instruction(instruction.value().get(), wave).succeeded());
+    EXPECT_EQ(
+        test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(instruction.value()), wave),
+        VmAccessOutcome::Complete);
+    return sink.str().substr(previous);
+  };
+
+  for (uint32_t lane = 0; lane < 8; ++lane) {
+    cu.write_vgpr(waves[0]->vgpr_alloc().base, lane, 4 * lane);
+  }
+  ASSERT_TRUE(issue(*waves[0], kReadPc, read_words).empty());
+
+  cu.write_vgpr(waves[1]->vgpr_alloc().base, 0, kPeerWriteOffset);
+  cu.write_vgpr(waves[1]->vgpr_alloc().base + 1, 0, 7u);
+  ASSERT_TRUE(issue(*waves[1], kWritePc, write_words).empty());
+
+  // Shift every lane base by 128 bytes at the same PC so the footprint cache
+  // hits. Only lane 7's second address (128 + 4 * 7 + 16 * 4 = 220) overlaps
+  // wave 1's write.
+  for (uint32_t lane = 0; lane < 8; ++lane) {
+    cu.write_vgpr(waves[0]->vgpr_alloc().base, lane, 128 + 4 * lane);
+  }
+  const std::string report = issue(*waves[0], kReadPc, read_words);
+  EXPECT_NE(report.find("type=LDS access=read reg=" + std::to_string(lds_base + kPeerWriteOffset) +
+                        " wave=0 lane=7"),
+            std::string::npos)
+      << report;
+  EXPECT_NE(report.find("read-after-write (RAW)"), std::string::npos) << report;
+  EXPECT_NE(race_plugin->getSummary().find("1 race report(s) emitted; 0 observation(s) suppressed"),
+            std::string::npos)
+      << race_plugin->getSummary();
 }
 
 TEST_F(TensorDmaRaceTest, LdsWawPreservesThePendingReadDiagnostic) {
@@ -803,10 +968,12 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
       ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
       ASSERT_NO_FATAL_FAILURE(ds(1, 4, std::nullopt));
       EXPECT_NE(report.find("read-after-write (RAW)"), std::string::npos) << report;
+      EXPECT_NE(report.find(" conflict=RAW producer_wave=0 "), std::string::npos) << report;
       ASSERT_NO_FATAL_FAILURE(ds(0, 8, std::nullopt));
       ASSERT_EQ(report.find("RACE "), std::string::npos) << report;
       ASSERT_NO_FATAL_FAILURE(ds(1, 8, 7u));
       EXPECT_NE(report.find("write-after-read (WAR)"), std::string::npos) << report;
+      EXPECT_NE(report.find(" conflict=WAR producer_wave=0 "), std::string::npos) << report;
 
       // Issue the load and overwrite through the CU so its register scoreboard sees both.
       const auto load = cdna4::build_ds(cdna4::kDsReadB32Ds, {.addr = 0, .vdst = 8});
@@ -823,6 +990,7 @@ TEST(RaceDetectorPluginTest, LdsWawOptionControlsOnlyLdsWriteWriteReports) {
       ASSERT_TRUE(cu.is_idle());
       report = sink.str().substr(previous);
       EXPECT_NE(report.find("type=VGPR access=write reg=8"), std::string::npos) << report;
+      EXPECT_NE(report.find(" conflict=WAW producer_pc="), std::string::npos) << report;
       EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
       EXPECT_EQ(report.find("type=LDS"), std::string::npos) << report;
     }
@@ -3059,6 +3227,129 @@ TEST_F(BarrierStateReadRaceTest, CountReadBeforeTheSignalRaces) {
   EXPECT_TRUE(ds_read(1, 64));
 }
 
+// Wave 0 leaves instead of supplying the second signal. Wave 1 waits for
+// the round completed by its own signal and wave 0's departure.
+class NamedBarrierLeaveRaceTest : public BarrierStateReadRaceTest {
+protected:
+  void write_and_leave() {
+    EXPECT_FALSE(ds_write(0, 64));
+    wait_dscnt(0);
+    waves[0]->barrier_leave();
+  }
+
+  void wait_for_round() {
+    waves[1]->barrier_wait(1);
+    EXPECT_NE(waves[1]->state(), WfState::BARRIER);
+  }
+};
+
+TEST_F(NamedBarrierLeaveRaceTest, SignalCompletesRoundAfterLeave) {
+  write_and_leave();
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveWakesBlockedReader) {
+  signal_named(1);
+  waves[1]->barrier_wait(1);
+  ASSERT_EQ(waves[1]->state(), WfState::BARRIER);
+  write_and_leave();
+  ASSERT_NE(waves[1]->state(), WfState::BARRIER);
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveReleasesStoreAfterEarlierSignal) {
+  waves[0]->barrier_init(1, 3);
+  signal_named(0);
+  write_and_leave();
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveOrdersReadBeforeOverwrite) {
+  EXPECT_FALSE(ds_read(0, 64));
+  wait_dscnt(0);
+  waves[0]->barrier_leave();
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_write(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, StoreCompletedAfterLeaveRaces) {
+  EXPECT_FALSE(ds_write(0, 64));
+  waves[0]->barrier_leave();
+  wait_dscnt(0);
+  signal_named(1);
+  wait_for_round();
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, SignalCountExcludesLeave) {
+  waves[0]->barrier_init(1, 3);
+  write_and_leave();
+  signal_named(1);
+  ASSERT_EQ(read_signal_count(1), 1u);
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, InitPreservingThresholdKeepsLeave) {
+  write_and_leave();
+  waves[1]->barrier_init(1, 0);
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, InitAssigningSameThresholdDiscardsLeave) {
+  write_and_leave();
+  waves[1]->barrier_init(1, 1);
+  signal_named(1);
+  wait_for_round();
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, SignalAssigningSameThresholdDiscardsLeave) {
+  write_and_leave();
+  waves[1]->barrier_signal(1, 1);
+  wait_for_round();
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, ReplacingThresholdKeepsUnreadCompletion) {
+  write_and_leave();
+  signal_named(1);
+  waves[1]->barrier_init(1, 1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveCannotChangeEarlierCompletion) {
+  waves[1]->barrier_signal(1, 1);
+  write_and_leave();
+  wait_for_round();
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LaterRoundUsesTheSameReducedThreshold) {
+  write_and_leave();
+  signal_named(1);
+  waves[1]->barrier_join(1); // Discard the first notification without acquiring it.
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveAtZeroCanNotifyWithoutASignal) {
+  waves[1]->barrier_init(1, 1);
+  ASSERT_TRUE(waves[1]->barrier_leave());
+  waves[1]->barrier_join(1);
+  write_and_leave();
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
 // The ended wave's write is released into the workgroup round, which wave 0
 // acquires only at its wait.
 TEST_F(ExitedWaveRaceTest, WorkgroupRoundOrdersExitedWriteOnlyAfterWait) {
@@ -4221,7 +4512,7 @@ TEST(RaceDetectorPluginTest, Gfx10GwsProtectsTheConsumedVgprAndExecUntilExpcnt) 
         if (!waited) {
           EXPECT_NE(output.find("write-after-read (WAR)."), std::string::npos) << output;
           EXPECT_NE(output.find("Conflict: GDS source read at PC "), std::string::npos) << output;
-          EXPECT_NE(output.find("pending counters: expcnt."), std::string::npos) << output;
+          EXPECT_NE(output.find("pending counters: expcnt <= 0."), std::string::npos) << output;
           EXPECT_EQ(output.find("lane -1"), std::string::npos) << output;
         }
       }
@@ -6946,6 +7237,8 @@ TEST(RaceDetectorPluginTest, Cdna1Src2TracksValidSourceReadsAndAtomicDestination
   };
   auto run = [&](Access first, Access second, bool barrier, bool race, uint32_t conflictByte,
                  bool sameWave = false) {
+    SCOPED_TRACE(testing::Message() << "opcodes " << first.opcode << ", " << second.opcode
+                                    << "; LDS byte " << conflictByte);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(2, "cdna1"));
     PluginSinkConfig sink_config;
@@ -7024,6 +7317,23 @@ TEST(RaceDetectorPluginTest, Cdna1Src2TracksValidSourceReadsAndAtomicDestination
   }
   // The same native LDS stream orders the store before the SRC2 source read.
   run({cdna1::kDsWriteB32, 8}, update, false, false, 8, /*sameWave=*/true);
+  // DS_WRITE_SRC2 only reads its source. The two writes to the destination
+  // must not produce RAW or WAR, and this fixture leaves lds_waw off.
+  const Access src2Write32{cdna1::kDsWriteSrc2B32, 4, 1};
+  const Access plainWrite32{cdna1::kDsWriteB32, 4};
+  run(src2Write32, plainWrite32, false, false, 4);
+  run(plainWrite32, src2Write32, false, false, 4);
+  const Access src2Write64{cdna1::kDsWriteSrc2B64, 0, 2};
+  const Access plainWrite64{cdna1::kDsWriteB64, 0};
+  run(src2Write64, plainWrite64, false, false, 0);
+  run(plainWrite64, src2Write64, false, false, 0);
+  // A read at the destination and a write at the source still conflict.
+  const Access dstRead{cdna1::kDsReadB32, 4};
+  const Access srcWrite{cdna1::kDsWriteB32, 8};
+  run(src2Write32, dstRead, false, true, 4);
+  run(dstRead, src2Write32, false, true, 4);
+  run(src2Write32, srcWrite, false, true, 8);
+  run(srcWrite, src2Write32, false, true, 8);
   const Access dualStore{cdna1::kDsWrite2B32, 252, 0, 1};
   for (auto address : {252u, 256u}) {
     const Access load{cdna1::kDsReadB32, address};
@@ -7042,6 +7352,68 @@ TEST(RaceDetectorPluginTest, Cdna1Src2TracksValidSourceReadsAndAtomicDestination
       run({cdna1::kDsReadB32, addr}, dropped, false, writes, addr);
       run(dropped, {cdna1::kDsWriteB32, addr}, false, writes, addr);
     }
+  }
+}
+
+TEST(RaceDetectorPluginTest, RoutedLdsLoadClipsToWholeElementsAtTheTighterBound) {
+  for (const bool allocation_limits : {false, true}) {
+    SCOPED_TRACE(allocation_limits);
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, "rdna4", 32, 104));
+    auto plugin = std::make_unique<RaceDetectorPlugin>();
+    const auto *race_plugin = plugin.get();
+    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
+    fixture.soc->set_plugin_group(fixture.plugin_group_);
+    fixture.plugin_group_->onInit();
+
+    auto *wave = fixture.cu()->dispatch_wf(0, 0x1000, 104, 128);
+    ASSERT_NE(wave, nullptr);
+    const uint64_t backing_end = wave->lds().size_bytes();
+    ASSERT_GT(backing_end, 128u);
+    constexpr uint32_t allocation_begin = 32;
+    const uint64_t allocation_end = allocation_limits ? 128 : backing_end + 16;
+    const auto limit = std::min(backing_end, allocation_end);
+    constexpr uint64_t exec = 0xf;
+    wave->set_exec(exec);
+    wave->set_lds_size(static_cast<uint32_t>(backing_end));
+    std::array waves{wave};
+    fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 128, 104, waves);
+
+    auto memory = std::make_unique<VectorMemState>(LOCAL_MEM);
+    memory->elem_size = 4;
+    memory->num_elems = 2;
+    memory->is_load = true;
+    memory->wf_size = wave->wf_size();
+    memory->exec_mask = memory->lane_mask = exec;
+    memory->wait_counter_type = WaitCounterType::DSCNT;
+    memory->dst_reg_base = wave->vgpr_alloc().base;
+    memory->per_lane_addr[0] = allocation_begin - 4;
+    memory->per_lane_addr[1] = allocation_begin;
+    memory->per_lane_addr[2] = limit - 6;
+    memory->per_lane_addr[3] = limit;
+    TestMemoryInstruction instruction(std::move(memory));
+    const RoutedMemoryIssue access{.route = MemoryRoute::LOCAL,
+                                   .decoded_space = DecodedMemorySpace::LOCAL,
+                                   .request_lane_mask = exec,
+                                   .lds_allocation =
+                                       LdsAllocationRange{allocation_begin, allocation_end}};
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave->pc, instruction, *wave);
+    fixture.plugin_group_->onAmdgpuRoutedMemoryIssue(access, instruction, *wave);
+
+    const auto *state =
+        static_cast<RaceWavefrontState *>(wave->plugin_state(race_plugin->slot_index()));
+    ASSERT_NE(state, nullptr);
+    const auto &events = state->race_state->getDetector()->events();
+    ASSERT_EQ(events.totalAllocated(), 1);
+    const EventId event{0};
+    const auto &intervals = events.ldsIntervals(event);
+    ASSERT_EQ(intervals.size(), 2);
+    EXPECT_EQ(intervals.begin()->start, allocation_begin);
+    EXPECT_EQ(intervals.begin()->end, allocation_begin + 8);
+    EXPECT_EQ(std::prev(intervals.end())->start, limit - 6);
+    EXPECT_EQ(std::prev(intervals.end())->end, limit - 2);
+    EXPECT_EQ(events.pendingCounterIncrement(event, WaitCounterType::DSCNT), 1);
   }
 }
 
@@ -8927,7 +9299,7 @@ TEST(RaceDetectorPluginTest, ScalarLoadsDoNotInferTheirSourceMemorySpace) {
     EXPECT_NE(sink.str().find("  Conflict: pending register result at PC 0x100, wave 0.\n"),
               std::string::npos)
         << sink.str();
-    EXPECT_NE(sink.str().find("pending counters: lgkmcnt."), std::string::npos) << sink.str();
+    EXPECT_NE(sink.str().find("pending counters: lgkmcnt <= 0."), std::string::npos) << sink.str();
     EXPECT_NE(sink.str().find(load.value()->disassemble()), std::string::npos) << sink.str();
     const std::string completed = sink.str();
     ASSERT_NO_FATAL_FAILURE(advance(0x114));
@@ -10576,6 +10948,8 @@ TEST(RaceDetectorPluginTest, FlatLoadWaitMakesOnlyTheCorrespondingLanesReady) {
           }
           const auto warnings = cu->memory_wait_diagnostic_count();
           core.access({RegClass::VGPR, 8, 1}, consumer_lanes, 0xF, false);
+          // The plugin reports an instruction's register hazards after it executes.
+          f.plugin_group_->onAmdgpuAfterExecuteInstruction(0x200, *load, *wf);
 
           const bool missing_wait = waited == Wait::None;
           EXPECT_EQ(cu->memory_wait_diagnostic_count() != warnings, missing_wait);
@@ -11017,8 +11391,11 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
 
             auto decoder = Decoder::create(cu->arch());
             std::unique_ptr<Instruction> load;
+            // Routing consumes the load, so after-execute notifications use a copy.
+            std::unique_ptr<Instruction> finished;
             const auto decode = [&](const auto &words) {
               load.reset(decode_valid(*decoder, words.data()));
+              finished.reset(decode_valid(*decoder, words.data()));
             };
             if (cdna_legacy) {
               // CDNA1–4 share these generic FLAT load encodings.
@@ -11081,10 +11458,13 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
             core.bind(0x200, wf, &ComputeUnitCore::report_memory_wait);
             // Inactive consumers do not acquire a dependency on active lanes.
             core.access({RegClass::VGPR, 8, 1}, ~exec, 0xF, false);
+            // The plugin reports an instruction's register hazards after it executes.
+            f.plugin_group_->onAmdgpuAfterExecuteInstruction(0x200, *finished, *wf);
             EXPECT_EQ(sink.str().find("RACE "), std::string::npos);
             for (unsigned part = 0; part < width; ++part) {
               core.access({RegClass::VGPR, static_cast<uint16_t>(8 + part), 1}, exec, 0xF, false);
             }
+            f.plugin_group_->onAmdgpuAfterExecuteInstruction(0x200, *finished, *wf);
             const bool missing = exec && (space == Space::Lds ? lgkmcnt != 0 : vmcnt != 0);
             EXPECT_EQ(sink.str().find("RACE ") != std::string::npos, missing);
             if (missing) {
@@ -13848,6 +14228,11 @@ void report_register_read(RaceDetectorPlugin &reporter, Wavefront &wave, uint64_
                                    testInstruction(producer),
                                    testInstruction(wave.pc)},
                                   wave);
+  // The plugin reports an instruction's register hazards once the instruction finishes.
+  auto decoder = Decoder::create(wave.cu().arch());
+  const uint32_t word = S_NOP;
+  std::unique_ptr<Instruction> finished(decode_valid(*decoder, &word));
+  reporter.onAmdgpuAfterExecuteInstruction(wave.pc, *finished, wave);
 }
 
 TEST(RaceDetectorPluginOutputTest, CountsReportsInsteadOfTheirTwoPcsAndCountsSuppression) {
@@ -13884,7 +14269,7 @@ TEST(RaceDetectorPluginOutputTest, CountsReportsInsteadOfTheirTwoPcsAndCountsSup
             std::string::npos);
   const std::string report = sink.str();
   EXPECT_NE(report.find("read-after-write (RAW)"), std::string::npos);
-  EXPECT_NE(report.find("pending counters: vmcnt."), std::string::npos);
+  EXPECT_NE(report.find("pending counters: vmcnt <= 0."), std::string::npos);
   EXPECT_NE(report.find("RACE kernel=? symbol=? dispatch=1 type=VGPR access=read reg=2"),
             std::string::npos);
   const size_t first = report.find("END_RACE\n");
@@ -14584,9 +14969,27 @@ TEST(RaceDetectorPluginTest, Gfx11ImageCountersRetireInOrderAcrossWritebackClass
             {.dim = 1, .dmask = 7, .d16 = 1, .vdata = 8, .lwe = 1, .ssamp = 2})));
         EXPECT_EQ(wf->debug_read_vgpr(10, 0), warning ? 2u : before);
         EXPECT_EQ(sink.str().find("type=VGPR access=write reg=10", start) != std::string::npos,
-                  warning && !waited);
+                  warning && !waited)
+            << sink.str().substr(start);
         ASSERT_NO_FATAL_FAILURE(wait(0));
       }
+    }
+    // The sample always writes v8, but only a warning writes feedback to v10.
+    for (const bool warning : {false, true}) {
+      wf->debug_write_vgpr(2, 0, std::bit_cast<uint32_t>(warning ? 0.0f : 2.0f));
+      ASSERT_NO_FATAL_FAILURE(issue(image(rdna3_5::kImageLoadMimg, 8)));
+      ASSERT_NO_FATAL_FAILURE(issue(image(rdna3_5::kImageLoadMimg, 10)));
+      const size_t start = sink.str().size();
+      ASSERT_NO_FATAL_FAILURE(issue(
+          rdna3_5::build_mimg(rdna3_5::kImageSampleLMimg,
+                              {.dim = 1, .dmask = 7, .d16 = 1, .vdata = 8, .lwe = 1, .ssamp = 2})));
+      const std::string report = sink.str().substr(start);
+      EXPECT_NE(report.find(warning ? " registers=v8,v10" : " registers=v8\n"), std::string::npos)
+          << report;
+      EXPECT_NE(report.find(warning ? " required_wait=0 " : " required_wait=1 "), std::string::npos)
+          << report;
+      EXPECT_EQ(report.find("RACE ", 1), std::string::npos) << report;
+      ASSERT_NO_FATAL_FAILURE(wait(0));
     }
     wf->halt();
   }
