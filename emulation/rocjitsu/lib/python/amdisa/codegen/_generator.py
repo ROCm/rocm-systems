@@ -10928,17 +10928,10 @@ class CodeGenerator:
         Uses VectorMemState ds2 fields to package both accesses into a
         single pipeline request.
         """
-        lds_base_expr = (
-            'd->ds_base(wf.lds_base())'
-            if self._uses_gds_m0_window('ds_read2')
-            else 'wf.lds_base()'
-        )
         L = []
         esz = sem.elem_size  # 4 for B32, 8 for B64
         dwords_per_access = esz // 4  # 1 for B32, 2 for B64
         stride_scale = f'{self._ds_pair_stride(sem)}U'
-        acc = self._acc_vgpr_expr
-        L.append('  auto &cu = wf.cu();')
         lanes = (
             'wf.memory_exec(*this)'
             if self._uses_first_gds_lane('ds_read2')
@@ -10956,44 +10949,14 @@ class CodeGenerator:
         L.append('  d->exec_mask = exec;')
         L.append('  d->lane_mask = exec;')
         L.append('  d->ds2_active = true;')
-        L.append(
-            f"  d->ds2_dst_reg_base = {self._vgpr_base_expr('vdst')} + {dwords_per_access};"
-        )
+        L.append(f'  d->ds2_dst_reg_base = d->dst_reg_base + {dwords_per_access};')
         L.append(
             f"  uint32_t addr_base = {self._vgpr_base_expr('addr', use_acc=False)};"
         )
-        # Keep DS_READ2's existing per-lane callbacks: coalescing them changes
-        # what observers see. Only the unobserved path shares the region lookup.
-        L.append('  auto calculate_addresses = [&](auto read_address) {')
-        L.append('    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {')
-        L.append('      if (!(exec & (1ULL << lane))) continue;')
-        L.append('      const uint32_t lane_address = read_address(lane);')
         L.append(
-            f'      d->per_lane_addr[lane] = amdgpu::ds_address({lds_base_expr}, lane_address, '
-            f'inst_.offset0 * {stride_scale});'
+            f'  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, '
+            f'inst_.offset0 * {stride_scale}, inst_.offset1 * {stride_scale});'
         )
-        L.append(
-            f'      d->ds2_per_lane_addr[lane] = amdgpu::ds_address({lds_base_expr}, lane_address, '
-            f'inst_.offset1 * {stride_scale});'
-        )
-        L.append('    }')
-        L.append('  };')
-        L.append('  if (cu.observes_register_access()) {')
-        L.append('    calculate_addresses([&](uint32_t lane) {')
-        L.append('      return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane);')
-        L.append('    });')
-        L.append('  } else {')
-        L.append(
-            '    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();'
-        )
-        L.append('    if (maybe_addresses.failed()) return;')
-        L.append(
-            '    const std::span<const uint32_t> addresses = maybe_addresses.value();'
-        )
-        L.append(
-            '    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });'
-        )
-        L.append('  }')
         L.append('  set_data(std::move(d));')
         return '\n'.join(L)
 
@@ -17081,8 +17044,14 @@ class CodeGenerator:
                         ('rocjitsu/vm/amdgpu/cu/buffer_format.h', False)
                     )
                 if enc.enc_name.upper() in ('ENC_DS', 'ENC_VDS'):
-                    cpp_includes.append(
-                        ('rocjitsu/isa/arch/amdgpu/shared/ds_store.h', False)
+                    cpp_includes.extend(
+                        [
+                            (
+                                'rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h',
+                                False,
+                            ),
+                            ('rocjitsu/isa/arch/amdgpu/shared/ds_store.h', False),
+                        ]
                     )
                 if any(i.name.upper().startswith('DS_BVH_STACK') for i in all_insts):
                     cpp_includes.append(('rocjitsu/vm/amdgpu/cu/lds_stack.h', False))
