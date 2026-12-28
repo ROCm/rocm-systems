@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "core/state.hpp"
 #include "core/trace_cache/archive.hpp"
 #include "core/trace_cache/buffer_storage.hpp"
 #include "core/trace_cache/cacheable.hpp"
@@ -13,10 +14,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <future>
 #include <ios>
+#include <map>
 #include <memory>
+#include <numeric>
+#include <optional>
 #include <ostream>
 #include <semaphore>
 #include <sstream>
@@ -25,7 +30,10 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
+
+#include <sys/types.h>
 
 namespace
 {
@@ -57,12 +65,11 @@ stored_size(const T& sample)
            rocprofsys::trace_cache::get_size(sample);
 }
 
-// Does not count the padding that the ring writes when it wraps.
-size_t
-count_records(const std::string& stream)
+std::map<test_type_identifier_t, size_t>
+count_records_by_type(const std::string& stream)
 {
-    size_t record_count = 0;
-    size_t stream_pos   = 0;
+    std::map<test_type_identifier_t, size_t> counts;
+    size_t                                   stream_pos = 0;
     while(stream_pos < stream.size())
     {
         auto type_id = test_type_identifier_t::fragmented_space;
@@ -73,12 +80,20 @@ count_records(const std::string& stream)
         std::memcpy(&size, stream.data() + stream_pos, sizeof(size));
         stream_pos += sizeof(size) + size;
 
-        if(type_id != test_type_identifier_t::fragmented_space)
-        {
-            ++record_count;
-        }
+        ++counts[type_id];
     }
-    return record_count;
+    return counts;
+}
+
+// Does not count the padding that the ring writes when it wraps.
+size_t
+count_records(const std::string& stream)
+{
+    auto counts = count_records_by_type(stream);
+    counts.erase(test_type_identifier_t::fragmented_space);
+    return std::accumulate(
+        counts.begin(), counts.end(), size_t{ 0 },
+        [](size_t total, const auto& entry) { return total + entry.second; });
 }
 
 template <typename... Samples>
@@ -174,21 +189,22 @@ class buffer_storage_test : public ::testing::Test
 protected:
     void SetUp() override
     {
-        test_file_path = "test_cache_" + std::to_string(test_counter++) + ".bin";
-        std::remove(test_file_path.c_str());  // Be sure that file is created by test case
+        m_test_file_path = "test_cache_" + std::to_string(test_counter++) + ".bin";
+        std::remove(
+            m_test_file_path.c_str());  // Be sure that file is created by test case
     }
 
     void TearDown() override
     {
-        std::remove(test_file_path.c_str());
+        std::remove(m_test_file_path.c_str());
         g_mock_worker.reset();
         g_mock_thread_state_policy.reset();
     }
 
-    std::string             test_file_path;
+    std::string             m_test_file_path;
     static std::atomic<int> test_counter;
 
-    void SetUpStartStopOnCall()
+    void set_up_start_stop_on_call()
     {
         ON_CALL(*g_mock_worker, start).WillByDefault([] {
             g_mock_worker->m_sync->is_running = true;
@@ -202,24 +218,29 @@ protected:
 
 std::atomic<int> buffer_storage_test::test_counter{ 0 };
 
+namespace
+{
+constexpr auto k_short_sleep = std::chrono::milliseconds{ 10 };
+}  // namespace
+
 TEST_F(buffer_storage_test, multiple_start)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
+        storage(m_test_file_path);
     EXPECT_CALL(*g_mock_worker, start).Times(1).WillOnce([] {
         g_mock_worker->m_sync->is_running = true;
     });
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
-    EXPECT_NO_THROW(storage.start());
-    EXPECT_NO_THROW(storage.start());
-    EXPECT_EQ(test_file_path, g_mock_worker->m_filepath);
+    storage.start();
+    storage.start();
+    EXPECT_EQ(m_test_file_path, g_mock_worker->m_filepath);
 }
 
 TEST_F(buffer_storage_test, start_stop)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
+        storage(m_test_file_path);
 
     EXPECT_CALL(*g_mock_worker, start).Times(1).WillOnce([] {
         g_mock_worker->m_sync->is_running = true;
@@ -235,7 +256,7 @@ TEST_F(buffer_storage_test, start_stop)
 TEST_F(buffer_storage_test, try_store_event_sample_throw)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
+        storage(m_test_file_path);
 
     EXPECT_CALL(*g_mock_worker, start).Times(0);
     EXPECT_CALL(*g_mock_worker, stop).Times(0);
@@ -243,24 +264,24 @@ TEST_F(buffer_storage_test, try_store_event_sample_throw)
     const test_sample_1 sample{ 10, "test string" };
     EXPECT_THROW(storage.store(sample), std::runtime_error);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    EXPECT_NO_THROW(storage.shutdown());
+    std::this_thread::sleep_for(k_short_sleep);
+    storage.shutdown();
 }
 
 TEST_F(buffer_storage_test, store_after_shutdown)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
 
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
     storage.start();
     const test_sample_1 before_shutdown(1, "before");
-    EXPECT_NO_THROW(storage.store(before_shutdown));
+    storage.store(before_shutdown);
 
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.shutdown();
 
     const test_sample_1 after_shutdown(2, "after");
     EXPECT_THROW(storage.store(after_shutdown), std::runtime_error);
@@ -269,18 +290,18 @@ TEST_F(buffer_storage_test, store_after_shutdown)
 TEST_F(buffer_storage_test, store_event_samples)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
 
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
-    EXPECT_NO_THROW(storage.start());
+    storage.start();
     const test_sample_1 sample{ 10, "test string" };
-    EXPECT_NO_THROW(storage.store(sample));
+    storage.store(sample);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    EXPECT_NO_THROW(storage.shutdown());
+    std::this_thread::sleep_for(k_short_sleep);
+    storage.shutdown();
 }
 
 TEST_F(buffer_storage_test, store_sets_thread_state_to_internal)
@@ -290,8 +311,8 @@ TEST_F(buffer_storage_test, store_sets_thread_state_to_internal)
 
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t,
                                             mock_thread_state_policy_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
 
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
@@ -302,47 +323,47 @@ TEST_F(buffer_storage_test, store_sets_thread_state_to_internal)
 
     storage.start();
     const test_sample_1 sample{ 10, "test string" };
-    EXPECT_NO_THROW(storage.store(sample));
+    storage.store(sample);
 
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.shutdown();
 }
 
 TEST_F(buffer_storage_test, immediately_flush)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
-    EXPECT_NO_THROW(storage.start());
-    EXPECT_NO_THROW(g_mock_worker->execute_flush(true));
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.start();
+    g_mock_worker->execute_flush(true);
+    storage.shutdown();
 }
 
 TEST_F(buffer_storage_test, flush_below_threshold)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
-    EXPECT_NO_THROW(storage.start());
+    storage.start();
 
     const test_sample_1 sample{ 10, "test string" };
-    EXPECT_NO_THROW(storage.store(sample));
+    storage.store(sample);
 
-    EXPECT_NO_THROW(g_mock_worker->execute_flush());
+    g_mock_worker->execute_flush();
     EXPECT_EQ(g_mock_worker->m_output_string_stream.str().size(), 0);
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.shutdown();
 }
 
 TEST_F(buffer_storage_test, MixedSampleTypes)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -355,16 +376,16 @@ TEST_F(buffer_storage_test, MixedSampleTypes)
     const test_sample_3 sample4;
     const test_sample_1 sample5;
 
-    EXPECT_NO_THROW(storage.store(sample1));
-    EXPECT_NO_THROW(storage.store(sample2));
-    EXPECT_NO_THROW(storage.store(sample3));
-    EXPECT_NO_THROW(storage.store(sample1));
-    EXPECT_NO_THROW(storage.store(sample4));
-    EXPECT_NO_THROW(storage.store(sample5));
+    storage.store(sample1);
+    storage.store(sample2);
+    storage.store(sample3);
+    storage.store(sample1);
+    storage.store(sample4);
+    storage.store(sample5);
 
     g_mock_worker->execute_flush(true);
 
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.shutdown();
 
     std::string buffer_data = g_mock_worker->m_output_string_stream.str();
     ASSERT_FALSE(buffer_data.empty());
@@ -386,8 +407,8 @@ TEST_F(buffer_storage_test, MixedSampleTypes)
 TEST_F(buffer_storage_test, mixed_sample_types_with_optional)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -397,14 +418,14 @@ TEST_F(buffer_storage_test, mixed_sample_types_with_optional)
     const test_sample_5 sample5_nullopt(std::nullopt);
     const test_sample_2 sample2(2.71828, 1002);
 
-    EXPECT_NO_THROW(storage.store(sample1));
-    EXPECT_NO_THROW(storage.store(sample5_with_value));
-    EXPECT_NO_THROW(storage.store(sample5_nullopt));
-    EXPECT_NO_THROW(storage.store(sample2));
+    storage.store(sample1);
+    storage.store(sample5_with_value);
+    storage.store(sample5_nullopt);
+    storage.store(sample2);
 
     g_mock_worker->execute_flush(true);
 
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.shutdown();
 
     std::string buffer_data = g_mock_worker->m_output_string_stream.str();
     ASSERT_FALSE(buffer_data.empty());
@@ -424,8 +445,8 @@ TEST_F(buffer_storage_test, mixed_sample_types_with_optional)
 TEST_F(buffer_storage_test, large_payload_handling)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -433,83 +454,106 @@ TEST_F(buffer_storage_test, large_payload_handling)
     const std::vector<std::uint8_t> large_payload(5000, 0xFF);
     const test_sample_3             large_sample(large_payload);
 
-    EXPECT_NO_THROW(storage.store(large_sample));
+    storage.store(large_sample);
 
-    for(int i = 0; i < 10; ++i)
+    constexpr int k_payload_count = 10;
+    constexpr int k_text_count    = 5;
+    constexpr int k_base_size     = 1000;
+    constexpr int k_payload_step  = 100;
+    constexpr int k_text_step     = 200;
+    constexpr int k_value_step    = 1000;
+    constexpr int k_letter_count  = 26;
+
+    for(int i = 0; i < k_payload_count; ++i)
     {
-        const std::vector<std::uint8_t> payload(1000 + i * 100,
+        const std::vector<std::uint8_t> payload(k_base_size + i * k_payload_step,
                                                 static_cast<std::uint8_t>(i));
         const test_sample_3             sample(payload);
-        EXPECT_NO_THROW(storage.store(sample));
+        storage.store(sample);
     }
 
-    for(int i = 0; i < 5; ++i)
+    for(int i = 0; i < k_text_count; ++i)
     {
-        const std::string   large_string(1000 + i * 200, 'A' + (i % 26));
-        const test_sample_1 large_text_sample(i * 1000, large_string);
-        EXPECT_NO_THROW(storage.store(large_text_sample));
+        const std::string   large_string(k_base_size + i * k_text_step,
+                                         static_cast<char>('A' + (i % k_letter_count)));
+        const test_sample_1 large_text_sample(i * k_value_step, large_string);
+        storage.store(large_text_sample);
     }
 
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.shutdown();
 }
+
+namespace
+{
+// Each thread stores one of three record types, picked by its index.
+template <typename Storage>
+void
+store_mixed_sample(Storage& storage, int thread_index, int item)
+{
+    constexpr int    k_values_per_thread = 100;
+    constexpr double k_data_step         = 2.5;
+    constexpr size_t k_payload_size      = 10;
+
+    const int kind = thread_index % 3;
+    if(kind == 0)
+    {
+        storage.store(test_sample_1(thread_index * k_values_per_thread + item, "data"));
+        return;
+    }
+    if(kind == 1)
+    {
+        storage.store(
+            test_sample_2(thread_index * k_data_step + item, thread_index + item));
+        return;
+    }
+    storage.store(test_sample_3(std::vector<std::uint8_t>(
+        k_payload_size, static_cast<std::uint8_t>(thread_index))));
+}
+}  // namespace
 
 TEST_F(buffer_storage_test, concurrent_mixed_type_store)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
     storage.start();
 
-    const int                num_threads      = 4;
-    const int                items_per_thread = 10;
-    std::vector<std::thread> threads;
+    constexpr int k_thread_count     = 4;
+    constexpr int k_items_per_thread = 10;
 
-    threads.reserve(num_threads);
-    for(int t = 0; t < num_threads; ++t)
+    const auto store_items = [&](int thread_index) {
+        for(int i = 0; i < k_items_per_thread; ++i)
+        {
+            store_mixed_sample(storage, thread_index, i);
+        }
+    };
+
+    std::vector<std::jthread> threads;
+    threads.reserve(k_thread_count);
+    for(int i = 0; i < k_thread_count; ++i)
     {
-        threads.emplace_back([&, t]() {
-            for(int i = 0; i < items_per_thread; ++i)
-            {
-                switch(t % 3)
-                {
-                    case 0:
-                        EXPECT_NO_THROW(
-                            storage.store(test_sample_1(t * 100 + i, "data")));
-                        break;
-                    case 1:
-                        EXPECT_NO_THROW(storage.store(test_sample_2(t * 2.5 + i, t + i)));
-                        break;
-                    case 2:
-                        EXPECT_NO_THROW(storage.store(
-                            test_sample_3(std::vector<std::uint8_t>(10, t))));
-                        break;
-                }
-            }
-        });
+        threads.emplace_back(store_items, i);
     }
 
-    for(auto& thread : threads)
-    {
-        thread.join();
-    }
+    threads.clear();  // joins the writers
 
     g_mock_worker->execute_flush(true);
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.shutdown();
 
-    std::string buffer_data = g_mock_worker->m_output_string_stream.str();
+    const std::string buffer_data = g_mock_worker->m_output_string_stream.str();
     EXPECT_FALSE(buffer_data.empty());
 
-    EXPECT_EQ(count_records(buffer_data), num_threads * items_per_thread);
+    EXPECT_EQ(count_records(buffer_data), k_thread_count * k_items_per_thread);
 }
 
 TEST_F(buffer_storage_test, repeated_fragmentation)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -525,50 +569,23 @@ TEST_F(buffer_storage_test, repeated_fragmentation)
         for(int i = 0; i < iter_count; ++i)
         {
             const test_sample_3 sample(fragment_payload);
-            EXPECT_NO_THROW(storage.store(sample));
+            storage.store(sample);
         }
 
         const test_sample_1 small_sample(cycle, "cycle_" + std::to_string(cycle));
-        EXPECT_NO_THROW(storage.store(small_sample));
+        storage.store(small_sample);
 
         g_mock_worker->execute_flush(true);
     }
 
-    EXPECT_NO_THROW(storage.shutdown());
+    storage.shutdown();
 
-    std::string         buffer_data = g_mock_worker->m_output_string_stream.str();
-    const std::uint8_t* buffer =
-        reinterpret_cast<const std::uint8_t*>(buffer_data.data());
-    size_t buffer_pos             = 0;
-    size_t fragmented_space_count = 0;
-    size_t sample1_count          = 0;
-    size_t sample3_count          = 0;
+    auto counts = count_records_by_type(g_mock_worker->m_output_string_stream.str());
 
-    while(buffer_pos < buffer_data.size())
-    {
-        auto const type_id =
-            *reinterpret_cast<const test_type_identifier_t*>(buffer + buffer_pos);
-        buffer_pos += sizeof(test_type_identifier_t);
-
-        auto const size = *reinterpret_cast<const size_t*>(buffer + buffer_pos);
-        buffer_pos += sizeof(size_t) + size;
-
-        switch(type_id)
-        {
-            case test_type_identifier_t::sample_type_1: sample1_count++; break;
-            case test_type_identifier_t::sample_type_3: sample3_count++; break;
-            case test_type_identifier_t::fragmented_space:
-                fragmented_space_count++;
-                break;
-            case test_type_identifier_t::sample_type_2:
-                FAIL() << "Unexpected sample type";
-                break;
-        }
-    }
-
-    EXPECT_EQ(sample1_count, cycle_count);
-    EXPECT_EQ(sample3_count, cycle_count * iter_count);
-    EXPECT_GT(fragmented_space_count, 0);
+    EXPECT_EQ(counts[test_type_identifier_t::sample_type_1], cycle_count);
+    EXPECT_EQ(counts[test_type_identifier_t::sample_type_2], 0);
+    EXPECT_EQ(counts[test_type_identifier_t::sample_type_3], cycle_count * iter_count);
+    EXPECT_GT(counts[test_type_identifier_t::fragmented_space], 0);
 }
 
 namespace
@@ -583,8 +600,8 @@ constexpr auto k_store_wait = std::chrono::milliseconds{ 200 };
 TEST_F(buffer_storage_test, largest_record_is_stored_and_one_byte_more_is_skipped)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -611,8 +628,8 @@ TEST_F(buffer_storage_test, largest_record_is_stored_and_one_byte_more_is_skippe
 TEST_F(buffer_storage_test, store_waiting_for_space_throws_when_storage_stops)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -639,8 +656,8 @@ TEST_F(buffer_storage_test, store_waiting_for_space_throws_when_storage_stops)
 TEST_F(buffer_storage_test, writer_blocked_on_full_buffer_gets_flush_below_threshold)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -707,8 +724,8 @@ private:
 TEST_F(buffer_storage_test, store_into_free_space_completes_while_flush_is_writing)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -741,8 +758,8 @@ TEST_F(buffer_storage_test, store_into_free_space_completes_while_flush_is_writi
 TEST_F(buffer_storage_test, store_waits_for_slow_flush_and_keeps_every_record)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -818,8 +835,8 @@ struct blocking_sample : test_sample_4
 TEST_F(buffer_storage_test, flush_waits_for_record_copy_in_flight)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 
@@ -847,8 +864,8 @@ TEST_F(buffer_storage_test, flush_waits_for_record_copy_in_flight)
 TEST_F(buffer_storage_test, store_completes_while_another_record_copy_is_in_flight)
 {
     rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
-        storage(test_file_path);
-    SetUpStartStopOnCall();
+        storage(m_test_file_path);
+    set_up_start_stop_on_call();
     EXPECT_CALL(*g_mock_worker, start).Times(1);
     EXPECT_CALL(*g_mock_worker, stop).Times(1);
 

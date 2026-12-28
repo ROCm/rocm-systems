@@ -20,13 +20,16 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <ostream>
 #include <stdexcept>
+#include <string>
 #include <thread>
-#include <type_traits>
 #include <utility>
 
+#include <sys/types.h>
 #include <unistd.h>
 
 namespace rocprofsys::trace_cache
@@ -192,18 +195,18 @@ private:
             ThreadStatePolicy::scoped(ThreadStatePolicy::Internal);
         std::unique_lock lock{ m_mutex };
 
-        size_t const _head = m_head;
-        size_t const _tail = m_tail;
+        size_t const head = m_head;
+        size_t const tail = m_tail;
 
         bool const is_flush_requested = std::exchange(m_flush_requested, false);
 
-        if(_head == _tail)
+        if(head == tail)
         {
             return;
         }
 
         auto const used_space =
-            _head > _tail ? (_head - _tail) : (k_buffer_size - _tail + _head);
+            head > tail ? (head - tail) : (k_buffer_size - tail + head);
         if(!force && !is_flush_requested && used_space < k_flush_threshold)
         {
             return;
@@ -216,20 +219,20 @@ private:
         }
         lock.unlock();
 
-        if(_head > _tail)
+        if(head > tail)
         {
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + _tail),
-                      _head - _tail);
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + tail),
+                      head - tail);
         }
         else
         {
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + _tail),
-                      k_buffer_size - _tail);
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data()), _head);
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + tail),
+                      k_buffer_size - tail);
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data()), head);
         }
 
         lock.lock();
-        m_tail = _head;
+        m_tail = head;
         lock.unlock();
         m_space_available.notify_all();
 
@@ -243,15 +246,15 @@ private:
 
     void fragment_memory()
     {
-        auto* _data = m_buffer->data();
-        memset(_data + m_head, std::numeric_limits<std::uint8_t>::max(),
+        auto* data = m_buffer->data();
+        memset(data + m_head, std::numeric_limits<std::uint8_t>::max(),
                k_buffer_size - m_head);
 
         const record_header<TypeIdentifierEnum> header{
             .type = TypeIdentifierEnum::fragmented_space,
             .size = k_buffer_size - m_head - k_header_size<TypeIdentifierEnum>
         };
-        binary_write_archive archive{ .buffer = _data + m_head, .position = 0 };
+        binary_write_archive archive{ .buffer = data + m_head, .position = 0 };
         archive(header);
 
         m_head = 0;
