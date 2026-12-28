@@ -31,7 +31,7 @@ bit depth.
 
 The ``pfn_sequence_callback`` callback is triggered when a format change occurs or when a new sequence header is encountered. This callback must be registered in any application that uses the software decoder and its implementation must call ``rocDecReconfigureDecoderHost()`` to reconfigure the decoder to handle the new sequence or format. 
 
-``rocDecGetDecodeStatusHost()`` can be called to query the decoding status of a frame. The result of the query is either ``rocDecodeStatus_Success``, if decoding is complete, or ``rocDecodeStatus_InProgress``, if decoding is still in progress.
+``rocDecGetDecodeStatusHost()`` can be called from the ``pfn_display_picture`` callback to query the decoding status of the frame being displayed. The software decoder decodes a frame completely before displaying it, so the result of the query is ``rocDecodeStatus_Success``. The index of the frame being displayed is the only valid one: for any other index the call returns ``ROCDEC_INVALID_PARAMETER``, as ``rocDecGetVideoFrameHost()`` does.
 
 The ``pfn_display_picture`` callback is triggered when a frame has been decoded. This callback must be registered by any application that uses the software decoder and its implementation must call ``rocDecGetVideoFrameHost()``. ``rocDecGetVideoFrameHost()`` returns the decoded frame's host memory pointer. The decoded frame can then be further processed using this pointer.
 
