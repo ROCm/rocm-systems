@@ -5617,6 +5617,7 @@ hipError_t hipFreeHost(void* ptr) {
 
 hipError_t hipDrvMemcpy2DUnaligned(const hip_Memcpy2D* pCopy) {
   HIP_INIT_API(hipDrvMemcpy2DUnaligned, pCopy);
+  CHECK_STREAM_CAPTURING();
 
   if (pCopy == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
