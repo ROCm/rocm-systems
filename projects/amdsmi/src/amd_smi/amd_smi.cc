@@ -8351,8 +8351,8 @@ namespace {
 // ESMI_NO_HSMP_MSG_SUP from ESMI's own message check; esmi_xgmi_width_get has no such
 // check and gets ESMI_INVALID_INPUT from the HSMP transfer. Neither reports success.
 // The XGMI setter has no support check and the firmware accepted min=0, max=2, so it
-// is not protected. esmi_apb_enable was rejected by ESMI and reported as
-// AMDSMI_STATUS_NO_HSMP_MSG_SUP.
+// is not protected. esmi_apb_enable and esmi_df_pstate_range_set return
+// ESMI_NO_HSMP_MSG_SUP there (reported as AMDSMI_STATUS_NO_HSMP_MSG_SUP).
 // The same range gates power-efficiency modes 4 and 5. A later Family 1Ah model
 // above 5Fh is denied until smi_hsmp_is_family_1ah_model_50h_5fh() is updated.
 // ESMI's protocol/family/model lookups take no socket, so all sockets are
