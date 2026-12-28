@@ -33,6 +33,10 @@ struct nic_info_getters_t {
   smi_nic_status_t (*rdma_mtu)(smi_nic_ctx_t, uint64_t, smi_nic_rdma_devices_info_t*);
   // Not an info getter: listed so a test can observe the state NIC context creation runs in.
   smi_nic_status_t (*create_context)(smi_nic_ctx_t*);
+  // Not info getters either: the counters of the RDMA port at the NIC-wide index that
+  // amdsmi_get_nic_rdma_port_statistics() takes, read on every call.
+  smi_nic_status_t (*rdma_port_stats_count)(smi_nic_ctx_t, uint64_t, uint32_t, uint32_t*);
+  smi_nic_status_t (*rdma_port_stats_list)(smi_nic_ctx_t, uint64_t, uint32_t, smi_nic_stat_info_t*);
 };
 
 // Passing nullptr restores the production getters. Not thread-safe: only the

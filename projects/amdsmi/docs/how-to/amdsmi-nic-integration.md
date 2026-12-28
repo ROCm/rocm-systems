@@ -1226,7 +1226,6 @@ projects/amdsmi/
 │   └── impl/
 │       ├── amd_smi_common.h                  # Internal common definitions
 │       ├── amd_smi_utils.h                   # Utility functions (sysfs readers, helpers)
-│       ├── amd_smi_rdma_port.h               # was_rdma_port_resolved(): flat RDMA index to (port, IB device, RDMA port)
 │       ├── amd_smi_nic_stats.h               # copy_nic_stats() and was_nic_stat_scope_resolved(): the statistics getters' array and scope rules
 │       └── nic/
 │           ├── amd_smi_ainic_device.h        # AMDSmiAINICDevice and the AINICInfo snapshot
@@ -1340,7 +1339,7 @@ projects/amdsmi/
 
 | Suite | Path | Run with | Covers |
 |-------|------|----------|--------|
-| C++ unit (``NicUnit``) | ``tests/amd_smi_test/unit/nic/`` | ``amdsmitst --gtest_filter='NicUnit.*'`` | transport parsing, NIC type layout, RDMA status and port resolver, statistics copy, socket ownership, driver-statistics retry, device text |
+| C++ unit (``NicUnit``) | ``tests/amd_smi_test/unit/nic/`` | ``amdsmitst --gtest_filter='NicUnit.*'`` | transport parsing, NIC type layout, RDMA status and statistics reads, statistics copy, socket ownership, driver-statistics retry, device text |
 | Standalone C++ suites | ``tests/nic/test_nic_*_suite.cpp`` | ``ctest -R nic``; installed beside ``amdsmitst`` | telemetry, discovery, statistics, log, VPD and the check suite; no hardware |
 | Python unit | ``tests/python/unit/system/`` | ``unit_tests.py -k nic`` | CLI and interface behavior against stubs |
 | Hardware | ``tests/amd_smi_test/functional/nic/`` | ``amdsmitst`` | need a NIC |

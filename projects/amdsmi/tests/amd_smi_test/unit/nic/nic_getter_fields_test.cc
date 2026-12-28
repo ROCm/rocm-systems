@@ -148,7 +148,7 @@ TEST_F(NicUnit, RdmaPortStatisticsKeepItsStatusCodes) {
             AMDSMI_STATUS_NOT_INIT);
   ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_NICS), AMDSMI_STATUS_SUCCESS);
   {
-    g_status[kRdma] = SMI_NIC_STATUS_NO_DATA;  // No RDMA device now.
+    g_status[kRdmaPortStatsCount] = SMI_NIC_STATUS_NO_DATA;  // No RDMA device now.
     AMDSmiAINICDevice device(*info);
     ScopedProcessorRegistration registration(&device);
 

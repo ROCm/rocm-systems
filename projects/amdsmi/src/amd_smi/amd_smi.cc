@@ -43,7 +43,6 @@
 #include "amd_smi/impl/amd_smi_kfd_process_list.h"
 #include "amd_smi/impl/amd_smi_nic_stats.h"
 #include "amd_smi/impl/amd_smi_processor.h"
-#include "amd_smi/impl/amd_smi_rdma_port.h"
 #include "amd_smi/impl/amd_smi_socket.h"
 #include "amd_smi/impl/amd_smi_system.h"
 #include "amd_smi/impl/amd_smi_test_internal.h"
@@ -1288,39 +1287,31 @@ amdsmi_status_t amdsmi_get_nic_rdma_port_statistics(amdsmi_processor_handle proc
     return status;
   }
 
-  // The index counts the ports of the RDMA devices amdsmi_get_nic_rdma_dev_info() returns, so
-  // read them now: a device whose RDMA driver was unbound since amdsmi_init() is left out of both.
-  // Heap: the struct is over 550 KB.
-  auto rdma_dev = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
-  status = amd::smi::AMDSmiSystem::getInstance().read_ainic_rdma_dev_info(nic_device->bdf(),
-                                                                          rdma_dev.get());
-  if (status != AMDSMI_STATUS_SUCCESS) {
-    return status;
-  }
+  // The NIC library counts the index over the RDMA devices amdsmi_get_nic_rdma_dev_info() returns
+  // now, so a device whose RDMA driver was unbound since amdsmi_init() is left out of both. It
+  // finds the port and reads it under one lock.
+  const auto& system = amd::smi::AMDSmiSystem::getInstance();
+  const uint64_t device = nic_device->bdf();
+  status = amd::smi::get_nic_stats(
+      [&](uint32_t* available) {
+        return system.read_ainic_rdma_port_stats_count(device, rdma_port_index, available);
+      },
+      [&](smi_nic_stat_info_t* info) {
+        return system.read_ainic_rdma_port_stats_list(device, rdma_port_index, info);
+      },
+      num_stats, stats);
 
-  // No RDMA device and an index past the last RDMA port both keep the status this
-  // function has always returned.
-  amd::smi::RdmaPortRef_t ref = {};
-  if (!amd::smi::was_rdma_port_resolved(*rdma_dev, nic_device->port(), rdma_port_index, &ref)) {
+  // No RDMA device (NO_DATA, DRIVER_NOT_LOADED) and an index past the last RDMA port (NOT_FOUND;
+  // the library's NIC list is fixed when its context is made, so not this NIC) keep the status
+  // this function has always returned.
+  if ((status == AMDSMI_STATUS_NO_DATA) || (status == AMDSMI_STATUS_DRIVER_NOT_LOADED) ||
+      (status == AMDSMI_STATUS_NOT_FOUND)) {
     std::ostringstream ss;
     ss << __PRETTY_FUNCTION__ << " | No RDMA port at index " << rdma_port_index;
     LOG_ERROR(ss);
     return AMDSMI_STATUS_NOT_SUPPORTED;
   }
-
-  smi_nic_ctx_t ctx = amd::smi::AMDSmiSystem::getInstance().get_ainic_ctx();
-  const uint64_t device = nic_device->bdf();
-
-  return amd::smi::get_nic_stats(
-      [&](uint32_t* available) {
-        return amd::smi::ainic_to_amdsmi_status(smi_get_nic_rdma_port_statistics_count(
-            ctx, device, ref.port_index, ref.ib_index, ref.rdma_port_index, available));
-      },
-      [&](smi_nic_stat_info_t* info) {
-        return amd::smi::ainic_to_amdsmi_status(smi_get_nic_rdma_port_statistics_list(
-            ctx, device, ref.port_index, ref.ib_index, ref.rdma_port_index, info));
-      },
-      num_stats, stats);
+  return status;
 }
 
 amdsmi_status_t amdsmi_get_gpu_device_uuid(amdsmi_processor_handle processor_handle,
