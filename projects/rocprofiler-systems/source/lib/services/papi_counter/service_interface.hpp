@@ -105,6 +105,16 @@ public:
      */
     virtual void release_process_counters() noexcept = 0;
 
+    /**
+     * @brief Destroys the counters of every counted thread, from any thread. The
+     * threads stay registered: the next read_threads() attaches new counters, which
+     * start from zero. Unregistered threads get no last row.
+     *
+     * A call after abandon() is a contract violation, as for
+     * release_process_counters().
+     */
+    virtual void release_thread_counters() noexcept = 0;
+
     /// @brief For a service inherited by a forked child: the counter library's state
     /// belongs to the parent and must not be touched from there. The destructor then
     /// makes no counter-library call and takes no lock.
