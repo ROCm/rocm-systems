@@ -1036,8 +1036,7 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
   }
 
   for (uint32_t w = 0; w < num_waves; ++w) {
-    // Default-initialize the state without zeroing unused trace slots.
-    auto state = std::make_unique_for_overwrite<RaceWavefrontState>();
+    auto state = std::make_unique<RaceWavefrontState>();
     state->race_state =
         std::shared_ptr<WaveRaceState>(detector, &detector->getWaveRaceState(static_cast<int>(w)));
     wavefronts[w]->set_plugin_state(slot_index(), std::move(state));
@@ -2019,12 +2018,6 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
   }
 }
 
-void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(
-    uint64_t pc, const Instruction &inst, amdgpu::Wavefront &wf,
-    std::span<const uint32_t> /*fetch_window*/) {
-  onAmdgpuBeforeExecuteInstruction(pc, inst, wf);
-}
-
 void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
                                                           amdgpu::Wavefront &wf) {
   util::FailureOr<InstructionSnapshot> instruction = capture_instruction(pc, inst, wf);
@@ -2056,15 +2049,15 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
                                inst.disassemble()));
     }
   }
+  // Failed instructions skip the after-execute callback, so discard any
+  // observations left by the previous attempt before taking the fast path.
   if (!s->lds_operand_reads.empty()) {
     s->lds_operand_reads.clear();
   }
   if (s->image_query_counter) {
     s->image_query_counter.reset();
   }
-  const uint64_t flags = inst.flags();
-  if ((flags & (MEMORY_OP | MEMORY_WAIT_PRODUCER | EMBEDDED_MEMORY_WAIT | SALU)) == 0 &&
-      inst.amdgpu_operation() != amdgpu::Operation::Unknown) {
+  if ((inst.flags() & (VALU | MEMORY_OP | MEMORY_WAIT_PRODUCER | EMBEDDED_MEMORY_WAIT)) == VALU) {
     return;
   }
   if (inst.has_embedded_memory_wait() && !inst.is_waitcnt()) {
