@@ -4,7 +4,6 @@
 /* Function implementations - see agent_utils.h for documentation.  */
 
 #include "agent_utils.h"
-#include "debug.h"
 
 #include <unistd.h>
 
@@ -47,15 +46,15 @@ register_value_string (const std::string &register_type,
       const std::string element_type = register_type.substr (0, pos);
       const size_t element_count = std::stoi (register_type.substr (pos + 1));
 
-      /* Guard against a division by zero and empty elements.  This is a
-         runtime check because assertions are compiled out in release
-         builds.  Fall back to a plain hex dump.  */
-      if (element_count == 0 || register_value.size () < element_count)
+      /* Guard against a division by zero, empty elements and a value that
+         does not split into equal elements.  This is a runtime check
+         because assertions are compiled out in release builds.  Fall back
+         to a plain hex dump.  */
+      if (element_count == 0 || register_value.size () < element_count
+          || register_value.size () % element_count != 0)
         return hex_string (register_value);
 
       const size_t element_size = register_value.size () / element_count;
-
-      agent_assert ((register_value.size () % element_size) == 0);
 
       std::stringstream ss;
       for (size_t i = 0; i < element_count; ++i)
@@ -65,8 +64,8 @@ register_value_string (const std::string &register_type,
           ss << "[" << i << "] ";
 
           std::vector<uint8_t> element_value (
-            &register_value[element_size * i],
-            &register_value[element_size * (i + 1)]);
+            register_value.data () + element_size * i,
+            register_value.data () + element_size * (i + 1));
 
           ss << register_value_string (element_type, element_value);
         }
