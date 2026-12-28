@@ -370,6 +370,12 @@ hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFu
   // {0,0,0} tells the kernel node that no cluster dimensions were given, so it resolves the
   // kernel's own requirement (__cluster_dims__ or a runtime cluster attribute) instead.
   const dim3 nodeClusterDim = clusterDimsSpecified ? clusterDim : dim3(0, 0, 0);
+  // Without this, an unregistered pointer is later treated as a hipFunction_t and crashes.
+  hipFunction_t func = nullptr;
+  if (PlatformState::Instance().StatCO().GetFunc(&func, hostFunction,
+                                                 hip::Stream::DeviceId(stream)) != hipSuccess) {
+    return hipErrorInvalidDeviceFunction;
+  }
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
   hipKernelNodeParams nodeParams;
   nodeParams.func = const_cast<void*>(hostFunction);
@@ -413,13 +419,7 @@ hipError_t ihipExtLaunchKernel(hipStream_t stream, hipFunction_t f, uint32_t glo
   hip::GraphNode* pGraphNode;
   hipError_t status = hipSuccess;
 
-  // Consider start event as an explicit node because it is recorded as an event
-  // For the purpose of optimization, the stop event isn't a separate node as we bind it later
-  // to the KernelLaunch command. Pass only the stopEvent further.
-  ihipExtKernelEvents nodeEvents;
-  nodeEvents.startEvent_ = nullptr;
-  nodeEvents.stopEvent_ = stopEvent;
-
+  // Both events are explicit nodes: graph execution never binds an event to the kernel command.
   if (startEvent != nullptr) {
     pGraphNode = new hip::GraphEventRecordNode(startEvent);
     status = ihipGraphAddNode(pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
@@ -440,7 +440,7 @@ hipError_t ihipExtLaunchKernel(hipStream_t stream, hipFunction_t f, uint32_t glo
 
   status =
       ihipGraphAddKernelNode(&pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
-                             s->GetLastCapturedNodes().size(), &nodeParams, &nodeEvents, true, 0,
+                             s->GetLastCapturedNodes().size(), &nodeParams, nullptr, true, 0,
                              s->DeviceId(), globalWorkSizeX_remainder, globalWorkSizeY_remainder,
                              globalWorkSizeZ_remainder, {0, 0, 0}, flags);
 
@@ -448,6 +448,16 @@ hipError_t ihipExtLaunchKernel(hipStream_t stream, hipFunction_t f, uint32_t glo
     return status;
   }
   s->SetLastCapturedNode(pGraphNode);
+
+  if (stopEvent != nullptr) {
+    pGraphNode = new hip::GraphEventRecordNode(stopEvent);
+    status = ihipGraphAddNode(pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
+                              s->GetLastCapturedNodes().size(), capture);
+    if (status != hipSuccess) {
+      return status;
+    }
+    s->SetLastCapturedNode(pGraphNode);
+  }
 
   return hipSuccess;
 }
@@ -474,6 +484,14 @@ hipError_t capturehipExtLaunchKernel(hipStream_t& stream, const void*& hostFunct
                                      hipEvent_t& startEvent, hipEvent_t& stopEvent, int& flags) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
           "[hipGraph] Current capture node ExtLaunchKernel on stream : %p", stream);
+  if (!hip::isValid(stream)) {
+    return hipErrorContextIsDestroyed;
+  }
+  hipFunction_t func = nullptr;
+  if (PlatformState::Instance().StatCO().GetFunc(&func, hostFunction,
+                                                 hip::Stream::DeviceId(stream)) != hipSuccess) {
+    return hipErrorInvalidDeviceFunction;
+  }
   return ihipExtLaunchKernel(
       stream, reinterpret_cast<hipFunction_t>(const_cast<void*>(hostFunction)), gridDim.x,
       gridDim.y, gridDim.z, 0, 0, 0, blockDim.x, blockDim.y, blockDim.z, sharedMemBytes, args,
