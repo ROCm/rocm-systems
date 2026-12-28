@@ -45,6 +45,7 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `C2_CompositeBarrierSession_TwoRanks` | `ncclBarrierSession{Init,Sync}` — LSA + GIN barrier |
 | `C3_WorldBarrierSessionP_TwoRanks` | `ncclBarrierSessionInitWorld_P`, `ncclBarrierSessionSync_P` — world hybrid barrier with the Put fence |
 | `C4_GinDataPathP_TwoRanks` | `ncclGinPut_P`, `PutValue_P` (including sizes other than 1, 2, 4 and 8, which send nothing), `Signal_P`, `Flush_P`, the signal and counter `Read`/`Wait`/`Reset` shims, and the `ncclGin_C_*` context shims |
+| `C5_GinBarrierSessionP_TwoRanks` | `ncclGinBarrierSession{Init,Sync}_P`, `ncclDevComm_WorldGinBarrier_P` — world GIN barrier, with and without the Put fence |
 
 ## Prerequisites
 

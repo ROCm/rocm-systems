@@ -5,13 +5,14 @@
 
 """Drift guard for the bitcode's public surface (CPU only, text level).
 
-``librccl_device.bc`` exports exactly the names passed to
-``opt -internalize-public-api-list``.  That list is hand-maintained twice
-(``bindings/ir/CMakeLists.txt`` and the standalone ``bindings/ir/Makefile``)
-and has to match the ``NCCL_IR_EXPORT`` names in
+``NCCL_IR_EXPORT`` is what makes ``librccl_device.bc`` export a name: its
+``used, retain`` keeps the thunk through ``opt``'s internalize pass.  The list
+passed to ``opt -internalize-public-api-list`` records that surface.  It is
+hand-maintained twice (``bindings/ir/CMakeLists.txt`` and the standalone
+``bindings/ir/Makefile``) and has to match the ``NCCL_IR_EXPORT`` names in
 ``nccl_device_wrapper{,__impl}.h`` that ``nccl_device_wrapper__impl.h``
-defines.  A name missing from a list is silently internalized and
-dead-stripped; a name declared but never defined is not exported at all.
+defines.  A name missing from a list is still exported, but unrecorded; a name
+declared but never defined is not exported at all.
 
 The upstream by-value barrier-session thunks stay public (develop's
 ``test_barrier_session_exports`` requires it).  FlyDSL cannot call them: its
@@ -146,7 +147,7 @@ def test_every_export_is_listed():
     unlisted = sorted(_exported_definitions() - set(_cmake_public_api()))
     # FP8 thunks are compiled only on some targets and are not listed.
     unlisted = [n for n in unlisted if not re.search(r"_F8E[45]M[23]$", n)]
-    assert not unlisted, f"NCCL_IR_EXPORT but internalized away: {unlisted}"
+    assert not unlisted, f"NCCL_IR_EXPORT but not in the public API lists: {unlisted}"
 
 
 def test_by_value_barrier_thunks_stay_public():

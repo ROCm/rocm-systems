@@ -479,9 +479,10 @@ NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(ncclGin_C* net, un
 /* GIN data movement. ncclTeam is flattened to {nRanks, rank, stride}. Signal
  * ops: 0=inc, 1=add. Scopes: 0=thread, 1=block, 2=device, 3=system (HIP's
  * numbering, not libcu++'s). Out-of-range values fall back to inc, to thread
- * for givenRelease (so the call still fences) and to system for
- * requiredRelease. PutValue's size is 1, 2, 4 or 8; any other size sends
- * nothing, neither the value nor its signal.
+ * for givenRelease and to system for requiredRelease, so that no fence the
+ * call may need is skipped. PutValue's size is 1, 2, 4 or 8; with any other
+ * size the call does nothing: it sends neither the value nor its signal, and
+ * neither fences nor synchronizes the coop.
  * Signals are strong or weak as the devcomm was created: with
  * ncclDevCommRequirements::ginStrongSignalsRequired (the default) a signal
  * becomes visible only after every earlier put on this context to the same peer

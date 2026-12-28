@@ -11,6 +11,7 @@
  *   ncclGinBarrierSessionInit / ncclGinBarrierSessionSync   (rail GIN barrier)
  *   ncclBarrierSessionInit     / ncclBarrierSessionSync     (composite barrier)
  *   ncclBarrierSessionInitWorld_P / ncclBarrierSessionSync_P (world hybrid barrier)
+ *   ncclGinBarrierSessionInit_P / ncclGinBarrierSessionSync_P (world GIN barrier)
  *   ncclGinPut_P / PutValue_P / Signal_P / Flush_P and the signal, counter and
  *   context shims                                          (GIN data path)
  *
@@ -39,20 +40,23 @@
  * the suite is safe on machines without GIN-capable hardware. If one rank
  * lacks a prerequisite, every rank skips. A rank whose local setup fails makes
  * every rank fail the test. Once the ranks have entered a collective step
- * together (window registration, the device comm, a kernel that waits for
- * every rank), an error on one rank aborts the job: the others would wait for
- * it with no timeout.
+ * together (the communicator, window registration, the device comm, a kernel
+ * that waits for every rank), an error on one rank aborts the job: the others
+ * would wait for it with no timeout. So does a kernel still running after
+ * kKernelTimeoutSec: the shims' waits have no timeout of their own.
  ************************************************************************/
 
 #include <mpi.h>
 #include <hip/hip_runtime.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nccl.h>
@@ -60,29 +64,12 @@
 #include <nccl_device_wrapper.h>
 
 /* -----------------------------------------------------------------------
- * Error-checking macros. HIP_ASSERT / NCCL_ASSERT fail the current test on
- * this rank only, so use them only where no other rank can be waiting for this
- * one. HIP_LOCAL / NCCL_LOCAL record a local setup error and clear `ok`;
- * the test then fails on every rank through allRanksOk(). HIP_OR_ABORT /
- * NCCL_OR_ABORT abort the job, for any step after the ranks entered a
- * collective one together.
+ * Error-checking macros. HIP_LOCAL / NCCL_LOCAL record a local setup error and
+ * clear `ok`; the test then fails on every rank through allRanksOk().
+ * HIP_OR_ABORT / NCCL_OR_ABORT abort the job, for any step after the ranks
+ * entered a collective one together. A plain ASSERT returns on this rank only,
+ * so use it only where no other rank can be waiting for this one.
  * --------------------------------------------------------------------- */
-#define HIP_ASSERT(stmt)                                                     \
-  do {                                                                       \
-    hipError_t _e = (stmt);                                                  \
-    ASSERT_EQ(_e, hipSuccess)                                                \
-        << "HIP error " << (int)_e << " (" << hipGetErrorName(_e) << ") at " \
-        << __FILE__ << ":" << __LINE__ << ": " << hipGetErrorString(_e);     \
-  } while (0)
-
-#define NCCL_ASSERT(stmt)                                                    \
-  do {                                                                       \
-    ncclResult_t _r = (stmt);                                                \
-    ASSERT_EQ(_r, ncclSuccess)                                               \
-        << "NCCL error " << (int)_r << " (" << ncclGetErrorString(_r)        \
-        << ") at " << __FILE__ << ":" << __LINE__;                           \
-  } while (0)
-
 #define HIP_LOCAL(ok, stmt)                                                  \
   do {                                                                       \
     hipError_t _e = (stmt);                                                  \
@@ -200,6 +187,31 @@ bool allRanksOk(bool ok) { return !anyRankTrue(!ok); }
   std::fflush(stderr);
   MPI_Abort(MPI_COMM_WORLD, 1);
   std::abort();
+}
+
+/* Longer than C4's own 20 s deadline, and shorter than the harness's 300 s
+ * limit on the whole run, which would report no reason. */
+constexpr int kKernelTimeoutSec = 60;
+
+/* hipStreamSynchronize with a deadline. A wait shim never returns once the GIN
+ * proxy thread has stopped on an error, or once a peer has, so abort then and
+ * say what the kernel was doing. `progress` returns text to append. */
+template <typename Progress>
+void finishKernelOrAbort(hipStream_t stream, const char* file, int line, Progress progress) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kKernelTimeoutSec);
+  hipError_t e;
+  while ((e = hipStreamQuery(stream)) == hipErrorNotReady) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      const std::string what =
+          "the kernel did not finish within " + std::to_string(kKernelTimeoutSec) + " s" + progress();
+      abortJob("GIN", what.c_str(), file, line);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (e != hipSuccess) abortJob("HIP", hipGetErrorString(e), file, line);
+}
+void finishKernelOrAbort(hipStream_t stream, const char* file, int line) {
+  finishKernelOrAbort(stream, file, line, [] { return std::string(); });
 }
 
 }  // namespace
@@ -343,6 +355,46 @@ __global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int*
   ncclBarrierSessionDestroy(session);
 }
 
+/* [C5] World GIN barrier through ncclGinBarrierSessionInit_P / Sync_P: `iters`
+ * syncs with the Put|Get fence, then `iters` with none. As in C3, one rank
+ * stalls before each sync and *elapsed shows whether the others wait for it.
+ * The Put fence also makes a rank signal itself, so *signalSum, the sum of the
+ * barrier's signals after the last sync, shows which fence each sync ran. */
+__global__ void k_ir_gin_barrier_p(int iters, struct ncclDevComm devComm, bool slow, long long delayTicks,
+                                   long long* elapsed, unsigned long long* signalSum) {
+  __attribute__((aligned(alignof(ncclGin_C)))) char netBuf[sizeof(ncclGin_C)];
+  ncclGin_C* net = reinterpret_cast<ncclGin_C*>(netBuf);
+  ncclGin_C_init_P(net, ncclGin_BackendMaskAll(), &devComm, /*contextIndex=*/0);
+
+  ncclCoopAny coop;
+  ncclCoopAnyInitCta(&coop);
+
+  __attribute__((aligned(alignof(ncclGinBarrierSession_C)))) char sbuf[sizeof(ncclGinBarrierSession_C)];
+  ncclGinBarrierSession_C* session = reinterpret_cast<ncclGinBarrierSession_C*>(sbuf);
+
+  unsigned int signal0, unused;
+  ncclDevComm_WorldGinBarrier_P(&devComm, &signal0, &unused);
+  ncclGinBarrierSessionInit_P(session, &coop, net, ncclDevComm_WorldTeam_NRanks_P(&devComm),
+                              ncclDevComm_WorldTeam_Rank_P(&devComm), ncclDevComm_WorldTeam_Stride_P(&devComm),
+                              signal0, unused, /*index=*/0);
+  const unsigned int fences[] = {(unsigned int)(ncclGinFenceLevel::Put | ncclGinFenceLevel::Get),
+                                 (unsigned int)ncclGinFenceLevel::None};
+  const long long t0 = wall_clock64();
+  for (unsigned int fence : fences) {
+    for (int i = 0; i < iters; ++i) {
+      if (slow) {
+        for (long long s = wall_clock64(); wall_clock64() - s < delayTicks;) {}
+      }
+      ncclGinBarrierSessionSync_P(session, &coop, /*acq_rel=*/4, fence);
+    }
+  }
+  if (threadIdx.x == 0) {
+    *elapsed = wall_clock64() - t0;
+    *signalSum = ginBarrierSignalSum(session->bar);
+  }
+  ncclGinBarrierSessionDestroy(session);
+}
+
 /* [C4] GIN data path through the pointer-taking shims. Each rank sends to the
  * next rank of a ring and receives from the previous one. Signal and counter 0
  * are named only by puts that carry no signal or counter, so they must stay 0,
@@ -351,6 +403,7 @@ constexpr int kGinSignals = 4, kGinCounters = 4;
 constexpr unsigned int kSigNone = 0, kSigValue = 1, kSigAdd = 2, kSigPut = 3;
 constexpr unsigned int kCntNone = 0, kCntPut = 1, kCntFlush = 2;
 constexpr unsigned long long kPutArg = 7, kSignalArg1 = 5, kSignalArg2 = 6;
+constexpr unsigned long long kValueArg = 10, kValueSignal = kValueArg + 2;
 
 /* The bulk put is large enough to be still in flight when a counter wait or a
  * flush that returns early lets the kernel read its counter. */
@@ -414,11 +467,16 @@ __global__ void k_ir_gin_data_path_p(struct ncclDevComm devComm, ncclWindow_t sr
                /*isSignal=*/0, kSigNone, kAdd, 99, /*isCounter=*/0, kCntNone, &coop, kThread, kDevice);
   ncclGinPut_P(net, nRanks, rank, stride, next, dstWin, kPutDstOff, srcWin, kPutSrcOff, kPutBytes,
                /*isSignal=*/1, kSigPut, kAdd, kPutArg, /*isCounter=*/1, kCntPut, &coop, kThread, kDevice);
+  /* An increment, an add, a value without a signal (which must leave kSigNone at 0), and an increment that
+   * covers it: kValueSignal in all. */
+  const struct { int isSignal; unsigned int id; int op; unsigned long long arg; } valueSignals[4] = {
+      {1, kSigValue, kInc, 0}, {1, kSigValue, kAdd, kValueArg}, {0, kSigNone, kAdd, 99}, {1, kSigValue, kInc, 0}};
   for (int i = 0; i < 4; ++i)
     ncclGinPutValue_P(net, nRanks, rank, stride, next, dstWin, kValueDstOff + i * kValueStride, kValue,
-                      /*size=*/1ull << i, /*isSignal=*/1, kSigValue, kInc, 0, &coop, kThread, kDevice);
+                      /*size=*/1ull << i, valueSignals[i].isSignal, valueSignals[i].id, valueSignals[i].op,
+                      valueSignals[i].arg, &coop, kThread, kDevice);
   /* A size other than 1, 2, 4 or 8 sends nothing: the host checks that these bytes keep their fill and that
-   * kSigValue counts only the four puts above. */
+   * kSigValue counts only the puts above. */
   const unsigned long long badSizes[] = {0, 3, 16};
   for (unsigned long long badSize : badSizes)
     ncclGinPutValue_P(net, nRanks, rank, stride, next, dstWin, kBadValueDstOff, kValue, badSize,
@@ -426,13 +484,14 @@ __global__ void k_ir_gin_data_path_p(struct ncclDevComm devComm, ncclWindow_t sr
   ncclGinSignal_P(net, nRanks, rank, stride, next, /*isSignal=*/1, kSigAdd, kAdd, kSignalArg1, &coop, kThread,
                   kDevice);
 
-  /* Poll with a deadline first, so that a lost signal fails instead of hanging
-   * the unbounded waits below. */
+  /* Poll with a deadline first, so that a lost signal fails with its own
+   * message. The waits below have none, as polling before them would hide one
+   * that returns early; finishKernelOrAbort bounds them. */
   if (threadIdx.x == 0) {
     const long long t0 = wall_clock64();
     do {
       arrived = ncclGinReadSignal_P(net, kSigPut, 64, kAcquire) >= kPutArg &&
-                ncclGinReadSignal_P(net, kSigValue, 64, kAcquire) >= 4 &&
+                ncclGinReadSignal_P(net, kSigValue, 64, kAcquire) >= kValueSignal &&
                 ncclGinReadSignal_P(net, kSigAdd, 64, kAcquire) >= kSignalArg1 &&
                 ncclGinReadCounter_P(net, kCntPut, 64, kAcquire) >= 1;
     } while (!arrived && wall_clock64() - t0 < timeoutTicks);
@@ -475,7 +534,8 @@ __global__ void k_ir_gin_data_path_p(struct ncclDevComm devComm, ncclWindow_t sr
     }
   } else {
     /* The run failed, but this rank's puts may still be reading its source:
-     * wait for them, so the host does not deregister and free it under them. */
+     * wait for them, so the host does not deregister and free it under them.
+     * If they never complete, finishKernelOrAbort ends the job. */
     ncclGinFlush_P(net, &coop, kAcquire);
   }
   ncclCoopSync(&coop);
@@ -515,20 +575,22 @@ class IRGinBarrierMPITest : public ::testing::Test {
     }
     if (anyRankTrue(!reason.empty()))
       GTEST_SKIP() << (reason.empty() ? std::string("Another rank skipped") : reason);
-    ASSERT_EQ(hipSetDevice(local), hipSuccess);
 
     ncclUniqueId id{};
-    if (worldRank_ == 0) ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
+    bool ok = true;
+    HIP_LOCAL(ok, hipSetDevice(local));
+    if (ok) HIP_LOCAL(ok, hipStreamCreate(&stream_));
+    if (worldRank_ == 0) NCCL_LOCAL(ok, ncclGetUniqueId(&id));
+    ASSERT_TRUE(allRanksOk(ok)) << "a rank failed to set up (its errors are above)";
     MPI_Bcast(&id, sizeof id, MPI_BYTE, 0, MPI_COMM_WORLD);
 
-    ASSERT_EQ(ncclCommInitRank(&comm_, worldSize_, id, worldRank_), ncclSuccess);
-    ASSERT_EQ(hipStreamCreate(&stream_), hipSuccess);
+    NCCL_OR_ABORT(ncclCommInitRank(&comm_, worldSize_, id, worldRank_));
 
     /* ncclDevCommCreate is collective, so a rank must not skip it alone: agree
      * on its prerequisites first. (With GIN on, ranks that disagree on
-     * symmetric memory fail earlier, in ncclCommInitRank.) */
+     * symmetric memory fail earlier, in ncclCommInitRank, and abort.) */
     ncclCommProperties_t props = NCCL_COMM_PROPERTIES_INITIALIZER;
-    ASSERT_EQ(ncclCommQueryProperties(comm_, &props), ncclSuccess);
+    NCCL_OR_ABORT(ncclCommQueryProperties(comm_, &props));
     if (!props.deviceApiSupport)
       reason = "The communicator does not support symmetric memory on this rank (needs working VMM and HIP >= 7.12 / "
                "ROCm 7.0.2.x, and NCCL_WIN_ENABLE not 0)";
@@ -552,6 +614,7 @@ class IRGinBarrierMPITest : public ::testing::Test {
     reqs.lsaBarrierCount    = 1;   /* composite inner barrier */
     reqs.railGinBarrierCount = 1;  /* GIN + composite outer barrier (index 0) */
     reqs.barrierCount       = 1;   /* hybrid LSA, rail and dense pools (C3) */
+    reqs.worldGinBarrierCount = 1; /* C5 */
     reqs.ginSignalCount     = signals;
     reqs.ginCounterCount    = counters;
 
@@ -585,7 +648,7 @@ TEST_F(IRGinBarrierMPITest, C1_GinBarrierSession_TwoRanks) {
   HIP_OR_ABORT(hipGetLastError());
   /* Kernel completion IS the assertion: Init + kIters Syncs across the ranks
    * over the GIN rail barrier all succeeded in lockstep. */
-  HIP_OR_ABORT(hipStreamSynchronize(stream_));
+  finishKernelOrAbort(stream_, __FILE__, __LINE__);
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
@@ -597,7 +660,7 @@ TEST_F(IRGinBarrierMPITest, C2_CompositeBarrierSession_TwoRanks) {
 
   k_ir_composite_barrier<<<1, 32, 0, stream_>>>(kIters, devComm_);
   HIP_OR_ABORT(hipGetLastError());
-  HIP_OR_ABORT(hipStreamSynchronize(stream_));
+  finishKernelOrAbort(stream_, __FILE__, __LINE__);
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
@@ -634,7 +697,7 @@ TEST_F(IRGinBarrierMPITest, C3_WorldBarrierSessionP_TwoRanks) {
   makeGinDevComm();
   k_ir_world_barrier_p<<<1, 32, 0, stream_>>>(kIters, devComm_, dInfo, slow, delayTicks, dElapsed, dDelta);
   HIP_OR_ABORT(hipGetLastError());
-  HIP_OR_ABORT(hipStreamSynchronize(stream_));
+  finishKernelOrAbort(stream_, __FILE__, __LINE__);
   int info[4] = {};
   long long elapsedTicks = 0;
   unsigned long long delta[2] = {};
@@ -697,29 +760,34 @@ TEST_F(IRGinBarrierMPITest, C4_GinDataPathP_TwoRanks) {
 
   void *dSrc = nullptr, *dDst = nullptr;
   ncclWindow_t srcWin = nullptr, dstWin = nullptr;
-  GinDataPathOut* dOut = nullptr;
-  GinDataPathOut out;
+  /* In host memory, so that the host can read `arrived` while the kernel hangs. */
+  GinDataPathOut* hOut = nullptr;
   NCCL_LOCAL(ok, ncclMemAlloc(&dSrc, kWinBytes));
   NCCL_LOCAL(ok, ncclMemAlloc(&dDst, kWinBytes));
-  HIP_LOCAL(ok, hipMalloc(&dOut, sizeof out));
+  HIP_LOCAL(ok, hipHostMalloc(&hOut, sizeof *hOut, hipHostMallocCoherent));
   if (ok) {
     HIP_LOCAL(ok, hipMemcpy(dSrc, src.data(), kWinBytes, hipMemcpyHostToDevice));
     HIP_LOCAL(ok, hipMemcpy(dDst, dst.data(), kWinBytes, hipMemcpyHostToDevice));
-    HIP_LOCAL(ok, hipMemset(dOut, 0xFF, sizeof out));
+    std::memset(hOut, 0xFF, sizeof *hOut);
   }
   ASSERT_TRUE(allRanksOk(ok)) << "a rank failed to set up (its errors are above)";
 
   NCCL_OR_ABORT(ncclCommWindowRegister(comm_, dSrc, kWinBytes, &srcWin, NCCL_WIN_COLL_SYMMETRIC));
   NCCL_OR_ABORT(ncclCommWindowRegister(comm_, dDst, kWinBytes, &dstWin, NCCL_WIN_COLL_SYMMETRIC));
   makeGinDevComm(kGinSignals, kGinCounters);
-  k_ir_gin_data_path_p<<<1, 32, 0, stream_>>>(devComm_, srcWin, dstWin, dOut, worldRank_ == worldSize_ - 1,
+  k_ir_gin_data_path_p<<<1, 32, 0, stream_>>>(devComm_, srcWin, dstWin, hOut, worldRank_ == worldSize_ - 1,
                                               kDelayMs * wallClockKHz, kTimeoutMs * wallClockKHz);
   HIP_OR_ABORT(hipGetLastError());
-  HIP_OR_ABORT(hipStreamSynchronize(stream_));
+  finishKernelOrAbort(stream_, __FILE__, __LINE__, [hOut] {
+    const int arrived = *const_cast<volatile int*>(&hOut->arrived);
+    return std::string(arrived == 1   ? ", after its polled signals and counter arrived"
+                       : arrived == 0 ? ", after a polled signal or the local put counter did not arrive in time"
+                                      : ", before its polls ended");
+  });
   MPI_Barrier(MPI_COMM_WORLD);
-  HIP_OR_ABORT(hipMemcpy(&out, dOut, sizeof out, hipMemcpyDeviceToHost));
+  const GinDataPathOut out = *hOut;
   HIP_OR_ABORT(hipMemcpy(dst.data(), dDst, kWinBytes, hipMemcpyDeviceToHost));
-  HIP_OR_ABORT(hipFree(dOut));
+  HIP_OR_ABORT(hipHostFree(hOut));
   NCCL_OR_ABORT(ncclDevCommDestroy(comm_, &devComm_));
   devCommValid_ = false;
   NCCL_OR_ABORT(ncclCommWindowDeregister(comm_, srcWin));
@@ -744,7 +812,7 @@ TEST_F(IRGinBarrierMPITest, C4_GinDataPathP_TwoRanks) {
   EXPECT_EQ(out.afterSignalWait, kSignalArg1 + kSignalArg2) << "ncclGinWaitSignal_P returned early";
   EXPECT_EQ(out.afterCounterWait, 2u) << "ncclGinWaitCounter_P returned early";
   EXPECT_EQ(out.afterFlush, 1u) << "ncclGinFlush_P returned before the put completed";
-  const unsigned long long signals[kGinSignals] = {0, 4, kSignalArg1 + kSignalArg2, kPutArg};
+  const unsigned long long signals[kGinSignals] = {0, kValueSignal, kSignalArg1 + kSignalArg2, kPutArg};
   const unsigned long long counters[kGinCounters] = {0, 2, 1, 0};
   for (int i = 0; i < kGinSignals; ++i) {
     EXPECT_EQ(out.signals[i], signals[i]) << "signal " << i;
@@ -754,6 +822,45 @@ TEST_F(IRGinBarrierMPITest, C4_GinDataPathP_TwoRanks) {
     EXPECT_EQ(out.counters[i], counters[i]) << "counter " << i;
     EXPECT_EQ(out.countersReset[i], i == (int)kCntPut ? 0 : counters[i]) << "counter " << i << " after the reset";
   }
+}
+
+/* =====================================================================
+ * [C5] ncclGinBarrierSessionInit_P / ncclGinBarrierSessionSync_P — world GIN
+ *      barrier, with and without the Put|Get fence
+ * ==================================================================== */
+TEST_F(IRGinBarrierMPITest, C5_GinBarrierSessionP_TwoRanks) {
+  constexpr long long kDelayMs = 10;
+  int dev = 0, wallClockKHz = 0;
+  long long* hElapsed = nullptr;
+  unsigned long long* hSignalSum = nullptr;
+  bool ok = true;
+  HIP_LOCAL(ok, hipGetDevice(&dev));
+  HIP_LOCAL(ok, hipDeviceGetAttribute(&wallClockKHz, hipDeviceAttributeWallClockRate, dev));
+  EXPECT_GT(wallClockKHz, 0);
+  ok = ok && wallClockKHz > 0;
+  HIP_LOCAL(ok, hipHostMalloc(&hElapsed, sizeof *hElapsed, hipHostMallocCoherent));
+  HIP_LOCAL(ok, hipHostMalloc(&hSignalSum, sizeof *hSignalSum, hipHostMallocCoherent));
+  ASSERT_TRUE(allRanksOk(ok)) << "a rank failed to set up (its errors are above)";
+  *hElapsed = 0;
+  *hSignalSum = 0;
+  const bool slow = worldRank_ == worldSize_ - 1;
+
+  makeGinDevComm();
+  k_ir_gin_barrier_p<<<1, 32, 0, stream_>>>(kIters, devComm_, slow, kDelayMs * wallClockKHz, hElapsed, hSignalSum);
+  HIP_OR_ABORT(hipGetLastError());
+  finishKernelOrAbort(stream_, __FILE__, __LINE__);
+  const double elapsedMs = (double)*hElapsed / wallClockKHz;
+  const unsigned long long signalSum = *hSignalSum;
+  HIP_OR_ABORT(hipHostFree(hElapsed));
+  HIP_OR_ABORT(hipHostFree(hSignalSum));
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  if (!slow)
+    EXPECT_GE(elapsedMs, 2 * kIters * kDelayMs / 2)
+        << "rank " << worldRank_ << " finished " << 2 * kIters << " syncs without waiting for rank " << worldSize_ - 1;
+  /* The proxy backend, which SetUp requires, runs the barrier with one signal per rank. */
+  EXPECT_EQ(signalSum, (unsigned long long)kIters * (worldSize_ + (worldSize_ - 1)))
+      << "each sync with the Put fence raises one signal per rank, each one without it one per other rank";
 }
 
 /* =====================================================================

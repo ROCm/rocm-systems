@@ -453,8 +453,8 @@ NCCL_IR_EXPORT void ncclDevComm_LsaMultimem_P(ncclDevComm const* comm, unsigned 
  * would return an unmapped multicast address. */
 
 /* ---- resource-buffer pointer accessors (FlyDSL binding) ---------------
- * core.h declares these NCCL_IR_EXTERN_C, but each takes ncclDevComm by
- * REFERENCE and two take an aggregate by value, so none are callable from a
+ * core.h declares these with C++ linkage; each takes ncclDevComm by
+ * REFERENCE and one takes an ncclTeam by value, so none are callable from a
  * scalar FFI. These wrappers take a pointer and flatten the aggregates.
  */
 NCCL_IR_EXPORT void* ncclGetResourceBufferLocalPointer_X(ncclDevComm const* comm, unsigned int handle) {
@@ -475,8 +475,8 @@ NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(ncclDevComm const* comm,
  * multicast address). */
 
 /* ---- GIN layer 1: context, signals, counters, flush (FlyDSL binding) ----
- * gin.h declares these NCCL_IR_EXTERN_C already; what makes them unbindable
- * is ncclCoopAny / ncclTeam passed BY VALUE and cuda:: enums. These shims
+ * What makes the C++ API and its by-value wrappers unbindable is
+ * ncclCoopAny / ncclTeam passed BY VALUE and cuda:: enums. These shims
  * take pointers and plain ints instead.
  *
  * ncclGin_C holds `ncclDevComm const&`, so it is NOT trivially
@@ -565,12 +565,13 @@ NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(ncclGin_C* net, un
 /* ---- GIN layer 2: data movement -------------------------------------- *
  * PutValue / Put / Signal take ncclTeam and ncclCoopAny by value and two
  * cuda::thread_scope enums. Flatten the structs and pass the scopes and the
- * signal op as int. ncclTeam field order is {nRanks, rank, stride} per core.h:47.
+ * signal op as int. The field order of struct ncclTeam (core.h) is {nRanks, rank, stride}.
  *
  * Scopes: 0=thread, 1=block, 2=device, 3=system (HIP's numbering, not
  * libcu++'s, where system is 0). An unknown givenRelease is thread and an
- * unknown requiredRelease is system: both make the call fence, where the other
- * way round (a given scope claimed as system) would skip the release fence.
+ * unknown requiredRelease is system, so that no fence the call may need is
+ * skipped: claiming an unknown given scope as system would skip the release
+ * fence.
  * Signal ops: 0=inc, 1=add; any other value is inc.
  */
 static __device__ inline cuda::thread_scope ncclIrScope(int s, cuda::thread_scope unknown) {
@@ -643,8 +644,8 @@ NCCL_IR_EXPORT int ncclDevComm_WorldTeam_Stride_P(ncclDevComm const* comm) {
 
 /* ---- GIN + composite barrier sessions ---------------------------------- *
  * All the stock entry points take coop/gin/team/handles by value. These take
- * pointers and flatten ncclTeam into {nRanks, rank, stride} (core.h:47) and
- * ncclGinBarrierHandle into {signal0, unused} (gin_barrier__types.h:14).
+ * pointers and flatten ncclTeam into {nRanks, rank, stride} (core.h) and
+ * ncclGinBarrierHandle into {signal0, unused} (gin_barrier__types.h).
  *
  * Sessions are NOT copyable (barrier.h:31): give each thread its own storage.
  */

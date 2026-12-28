@@ -432,8 +432,8 @@ def _build_gin_mpi_binary():
 
 
 @pytest.fixture(scope="session")
-def ir_gin_mpi_binary():
-    """Build the bitcode if needed, then compile the MPI GIN test once.
+def ir_gin_mpi_binary(request):
+    """Update the bitcode, then compile the MPI GIN test once.
 
     Skips the whole multi-rank suite when its build/launch prerequisites
     (host librccl.so, MPI, hipify staging, GoogleTest, GPU nodes) are missing.
@@ -442,9 +442,9 @@ def ir_gin_mpi_binary():
     if reason:
         pytest.skip(f"IR GIN multi-rank tests skipped: {reason}")
 
-    if not os.path.isfile(BITCODE):
-        logger.info("librccl_device.bc MISSING — building it (arch=%s)...", ARCH)
-        _build_bitcode()
+    # As in ir_test_binary: only now, and always, so an edited wrapper is never
+    # tested through an old bitcode.
+    request.getfixturevalue("ir_bitcode")
     logger.info("Compiling IR_gin_mpi_test.cpp -> %s ...", GIN_MPI_TEST_EXE)
     _build_gin_mpi_binary()
     return GIN_MPI_TEST_EXE
@@ -652,6 +652,10 @@ def _summarize_gtest(proc, log, what):
         m = re.search(r": Skipped\s*\n([^\[]+)", text)
         reason = " ".join(m.group(1).split()) if m else "all cases skipped"
         pytest.skip(f"{what}: {reason} (see {log})")
+
+    # A filter that matches no test also exits 0.
+    if passed == 0:
+        raise AssertionError(f"{what}: no test ran, see {log}\n{text[-4000:]}")
 
 
 @pytest.fixture(scope="session")
