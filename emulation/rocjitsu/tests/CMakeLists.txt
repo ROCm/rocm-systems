@@ -4729,6 +4729,7 @@ set(_rj_maintenance_interposer_cases
     FinalDrmCloseReportsDeferredWritebackFailure
     FinalDrmStreamCloseReportsDeferredWritebackFailure
     ReusedDrmStreamReportsDeferredWritebackFailure
+    OccupiedDrmStreamSlotReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
@@ -4867,6 +4868,7 @@ set(_rj_interposer_dup_tests
     FinalDrmCloseReportsDeferredWritebackFailure
     FinalDrmStreamCloseReportsDeferredWritebackFailure
     ReusedDrmStreamReportsDeferredWritebackFailure
+    OccupiedDrmStreamSlotReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
     DupKeepsKfdRoutingAfterPrimaryClose
