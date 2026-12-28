@@ -641,6 +641,7 @@ rocpd_processor_t<Policy>::make_counter_slot(
     slot.track.name       = column.rocpd_track_name;
     slot.track.node_id    = node_info::get_instance().id;
     slot.track.process_id = process_id;
+    slot.track.thread_id  = description.thread_id;
     slot.category         = description.event_category.c_str();
     return slot;
 }
