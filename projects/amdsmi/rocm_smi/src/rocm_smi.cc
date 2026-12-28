@@ -7185,13 +7185,14 @@ rsmi_status_t rsmi_dev_supported_func_iterator_open(uint32_t dv_ind,
     return RSMI_STATUS_NO_DATA;
   }
 
-  std::unique_ptr<rsmi_func_id_iter_handle> iter_handle(new (std::nothrow) rsmi_func_id_iter_handle);
+  std::unique_ptr<rsmi_func_id_iter_handle> iter_handle(new (std::nothrow)
+                                                            rsmi_func_id_iter_handle);
   if (!iter_handle) {
     return RSMI_STATUS_OUT_OF_RESOURCES;
   }
 
-  std::unique_ptr<SupportedFuncMapIt> supp_func_iter(
-      new (std::nothrow) SupportedFuncMapIt(funcs->begin()));
+  std::unique_ptr<SupportedFuncMapIt> supp_func_iter(new (std::nothrow)
+                                                         SupportedFuncMapIt(funcs->begin()));
   if (!supp_func_iter) {
     return RSMI_STATUS_OUT_OF_RESOURCES;
   }

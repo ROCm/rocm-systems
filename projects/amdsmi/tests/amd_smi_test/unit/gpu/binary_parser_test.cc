@@ -123,16 +123,21 @@ TEST(GpuUnit, EventNotificationMalformedPayloadIsReported) {
 
 TEST(GpuUnit, EventNotificationIncompletePayloadsAreReported) {
   constexpr std::array event_types{
-      RSMI_EVT_NOTIF_VMFAULT,              RSMI_EVT_NOTIF_THERMAL_THROTTLE,
-      RSMI_EVT_NOTIF_GPU_PRE_RESET,        RSMI_EVT_NOTIF_GPU_POST_RESET,
-      RSMI_EVT_NOTIF_EVENT_MIGRATE_START,  RSMI_EVT_NOTIF_EVENT_MIGRATE_END,
-      RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_START, RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_END,
-      RSMI_EVT_NOTIF_EVENT_QUEUE_EVICTION, RSMI_EVT_NOTIF_EVENT_QUEUE_RESTORE,
+      RSMI_EVT_NOTIF_VMFAULT,
+      RSMI_EVT_NOTIF_THERMAL_THROTTLE,
+      RSMI_EVT_NOTIF_GPU_PRE_RESET,
+      RSMI_EVT_NOTIF_GPU_POST_RESET,
+      RSMI_EVT_NOTIF_EVENT_MIGRATE_START,
+      RSMI_EVT_NOTIF_EVENT_MIGRATE_END,
+      RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_START,
+      RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_END,
+      RSMI_EVT_NOTIF_EVENT_QUEUE_EVICTION,
+      RSMI_EVT_NOTIF_EVENT_QUEUE_RESTORE,
       RSMI_EVT_NOTIF_EVENT_UNMAP_FROM_GPU,
   };
   constexpr std::array<const char*, event_types.size()> partial_payloads{
-      "1:",         "1:", "a", "invalid", "1 -2 @3(4) 5->6 7:8", "1 -2 @3(4) 5->6 7",
-      "1 -2 @3(4)", "1 -2 @3(4)", "1-2 3", "1-2 3", "1 -2 @3(4) 5",
+      "1:",         "1:",         "a",     "invalid", "1 -2 @3(4) 5->6 7:8", "1 -2 @3(4) 5->6 7",
+      "1 -2 @3(4)", "1 -2 @3(4)", "1-2 3", "1-2 3",   "1 -2 @3(4) 5",
   };
   std::unique_ptr<FILE, decltype(&fclose)> stream(tmpfile(), &fclose);
   ASSERT_NE(stream, nullptr);
