@@ -248,7 +248,7 @@ TEST(papi_backend, no_thread_is_attached_after_a_failed_stop)
     ASSERT_TRUE(event_set.has_value());
     papi.state.stop_result = k_system_error;
 
-    backend.release_set(*event_set);
+    backend.release_set(event_set.value_or(-1));
     papi.state.stop_result = fake_wrapper::k_ok;
     papi.state.calls.clear();
 
