@@ -120,6 +120,5 @@ Skills are in `.claude/skills/` and have `disable-model-invocation: true`, so Cl
 | `rocshmem-asm-analysis` | Per-arch GCN assembly of one source file (`asm.py`); call and inlining checks on a real build (`inline.py`) |
 | `rocshmem-att-profile-analysis` | ATT (`rocprofv3 --att`) instruction-level stall analysis of one slow kernel |
 | `rocshmem-format` | Format/check C/C++/HIP code with clang-format (changed lines, or specific paths) |
-| `rocshmem-fix-ticket` | End-to-end workflow: read a Jira ticket, download attachments, branch, fix, add functional test, build, iterate, commit |
 
 Skill outputs go under `build/` (gitignored): `build/asm-runs/` (assembly, disassembly, inline census), `build/profiles/`, test logs `build/logs-*`. Resource-usage reports and build caches go to `projects/` (sibling of the project dir).
