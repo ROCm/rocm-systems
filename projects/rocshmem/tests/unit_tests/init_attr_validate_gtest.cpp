@@ -44,7 +44,7 @@ TEST(InitAttrValidate, mpi_comm_null_ptr_returns_error) {
 // Covers MPICH-style usage where MPI_Comm is an integer: the void* is non-null
 // but points to MPI_COMM_NULL (ROCM-37623 bug 1 — portability).
 TEST(InitAttrValidate, mpi_comm_null_value_returns_error) {
-  MPI_Comm null_comm    = MPI_COMM_NULL;
+  MPI_Comm null_comm = MPI_COMM_NULL;
   rocshmem_init_attr_t attr{};
   attr.mpi_comm = &null_comm;
   EXPECT_NE(rocshmem_init_attr(ROCSHMEM_INIT_WITH_MPI_COMM, &attr), ROCSHMEM_SUCCESS);
