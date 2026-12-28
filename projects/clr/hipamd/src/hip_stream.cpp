@@ -608,14 +608,12 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
   // CUDA parity: cudaStreamWaitEvent with cudaEventWaitExternal outside capture
   // performs a normal wait and returns cudaSuccess (ROCM-37091).
   if (flags == hipEventWaitExternal) {
-    if (waitStream != nullptr &&
-        waitStream->GetCaptureStatus() == hipStreamCaptureStatusActive &&
+    if (waitStream != nullptr && waitStream->GetCaptureStatus() == hipStreamCaptureStatusActive &&
         waitStream->GetCaptureGraph() != nullptr) {
       auto lastCapturedNodes = waitStream->GetLastCapturedNodes();
       hip::GraphNode* pGraphNode = waitStream->GetCaptureGraph()->AddExternalEventWaitNode(
-                                        reinterpret_cast<hip::GraphNode*>(lastCapturedNodes.data()),
-                                        lastCapturedNodes.size(),
-                                        event);
+          reinterpret_cast<hip::GraphNode*>(lastCapturedNodes.data()), lastCapturedNodes.size(),
+          event);
       waitStream->SetLastCapturedNode(pGraphNode);
       return hipSuccess;
     }
