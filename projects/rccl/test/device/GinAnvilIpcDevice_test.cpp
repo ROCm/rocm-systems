@@ -366,6 +366,26 @@ TEST_F(GinAnvilIpcDeviceTest, Put_IpcSmallMessage) {
   }
 }
 
+// A user's coop: a whole CTA whose ranks go round its waves, so ranks 0, 1, 2... are in different waves.
+struct StripedCta {
+  __device__ static int waves() { return static_cast<int>(blockDim.x) / WARP_SIZE; }
+  __device__ int thread_rank() const {
+    return static_cast<int>(threadIdx.x) % WARP_SIZE * waves() + static_cast<int>(threadIdx.x) / WARP_SIZE;
+  }
+  __device__ int size() const { return blockDim.x; }
+  __device__ int num_threads() const { return blockDim.x; }
+  __device__ void sync() { __syncthreads(); }
+};
+
+template <typename Coop>
+__device__ Coop makeCoop() {
+  return Coop{};
+}
+template <>
+__device__ ncclCoopAny makeCoop<ncclCoopAny>() {
+  return ncclCoopAny{ncclCoopCta{}};
+}
+
 // The generic put's sequence: every thread offers the coop put, then thread 0 puts if it was declined.
 // The put signals indexed signal 0 (SignalInc) and, with withCounter, bumps counter 0.
 template <typename Coop>
@@ -380,8 +400,8 @@ __global__ void kernelPutCoop(PutHarness* h, int nbytes, bool withCounter, int* 
   auto dstWin = reinterpret_cast<ncclGinWindow_t>(&h->dstMh);
   auto srcWin = reinterpret_cast<ncclGinWindow_t>(&h->srcMh);
   const bool done = ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
-      ginCtx, Coop{}, 1, dstWin, 0, srcWin, 0, static_cast<size_t>(nbytes), sig, ncclGinSignalInc, 0, withCounter, 0,
-      cuda::thread_scope_system, cuda::thread_scope_thread);
+      ginCtx, makeCoop<Coop>(), 1, dstWin, 0, srcWin, 0, static_cast<size_t>(nbytes), sig, ncclGinSignalInc, 0,
+      withCounter, 0, cuda::thread_scope_system, cuda::thread_scope_thread);
   __syncthreads();
   if (threadIdx.x == 0) {
     doneOut[0] = done;
@@ -439,13 +459,14 @@ struct CoopPutRig {
 
   // A put of n bytes from a 64-thread CTA (or one thread); returns whether PutCoop made it.
   int put(bool cta, int n, bool withCounter) {
+    return cta ? putFrom<ncclCoopCta>(64, n, withCounter) : putFrom<ncclCoopThread>(1, n, withCounter);
+  }
+
+  template <typename Coop>
+  int putFrom(int threads, int n, bool withCounter) {
     HIP_EXPECT(hipMemset(dst.ptr, kIpcDstFill, kMax + kTail));
     done.zero();
-    if (cta) {
-      kernelPutCoop<ncclCoopCta><<<1, 64>>>(h.ptr, n, withCounter, done.ptr);
-    } else {
-      kernelPutCoop<ncclCoopThread><<<1, 1>>>(h.ptr, n, withCounter, done.ptr);
-    }
+    kernelPutCoop<Coop><<<1, threads>>>(h.ptr, n, withCounter, done.ptr);
     HIP_EXPECT(hipGetLastError());
     HIP_EXPECT(hipDeviceSynchronize());
     return done.download();
@@ -561,6 +582,21 @@ TEST_F(GinAnvilIpcDeviceTest, Put_CoopUnmappedDst) {
   }
 }
 
+// A coop whose first ranks may span waves is declined, so Put copies from thread 0 alone: rank 0's fence
+// before the signal would not wait for another wave's stores. ncclCoopAny can hold such a coop.
+TEST_F(GinAnvilIpcDeviceTest, Put_CoopOfUnknownRankOrderIsDeclined) {
+  constexpr int kThreads = 256, n = CoopPutRig::kMax;
+  CoopPutRig rig(/*threshold=*/4096, /*withQueue=*/true);
+  EXPECT_EQ(rig.putFrom<ncclCoopCta>(kThreads, n, /*withCounter=*/true), 1);  // as a control
+  rig.expectDst(n, "cta");
+  EXPECT_EQ(rig.putFrom<StripedCta>(kThreads, n, /*withCounter=*/true), 0);
+  rig.expectDst(n, "striped");
+  EXPECT_EQ(rig.putFrom<ncclCoopAny>(kThreads, n, /*withCounter=*/true), 0);
+  rig.expectDst(n, "any");
+  EXPECT_EQ(rig.signals.download(), 3ULL);
+  EXPECT_EQ(rig.counters.download(), 3ULL);
+}
+
 // Each copying rank records its wave; rank 0 records the lane count.
 template <typename Coop>
 __device__ void recordPutCoopLanes(Coop coop, int* nLanesOut, int* waveOut) {
@@ -571,7 +607,7 @@ __device__ void recordPutCoopLanes(Coop coop, int* nLanesOut, int* waveOut) {
 }
 
 // The coop is built here: ncclCoopWarp's width (WARP_SIZE) differs between the host and the device pass.
-enum PutCoopKind { kCoopCta, kCoopWarp, kCoopTile4, kCoopWarpSpan2 };
+enum PutCoopKind { kCoopCta, kCoopWarp, kCoopTile4, kCoopLanes4, kCoopWarpSpan2 };
 __global__ void kernelPutCoopLanes(int kind, int* nLanesOut, int* waveOut) {
   const int t = static_cast<int>(threadIdx.x);
   switch (kind) {
@@ -582,6 +618,9 @@ __global__ void kernelPutCoopLanes(int kind, int* nLanesOut, int* waveOut) {
     case kCoopTile4:
       if (t < 4) recordPutCoopLanes(ncclCoopTile<4>{}, nLanesOut, waveOut);
       break;
+    case kCoopLanes4:  // lanes 4 to 7 of warp 1
+      if (t >= warpSize + 4 && t < warpSize + 8) recordPutCoopLanes(ncclCoopLanes(0xF0), nLanesOut, waveOut);
+      break;
     case kCoopWarpSpan2:  // warps 2 and 3
       if (t >= 2 * warpSize && t < 4 * warpSize) recordPutCoopLanes(ncclCoopWarpSpan(2, 2, 0), nLanesOut, waveOut);
       break;
@@ -589,7 +628,7 @@ __global__ void kernelPutCoopLanes(int kind, int* nLanesOut, int* waveOut) {
 }
 
 // The copying lanes must be rank 0's wave: rank 0's fence before the signal waits only for its own
-// wave's stores. A 256-thread CTA, a warp, a 4-lane tile and a warp span that starts at warp 2.
+// wave's stores. A 256-thread CTA, a warp, a 4-lane tile, 4 lanes of warp 1 and a warp span from warp 2.
 TEST_F(GinAnvilIpcDeviceTest, PutCoopLanes_AreRankZerosWave) {
   hipDeviceProp_t prop{};
   ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&prop, 0));
@@ -604,6 +643,7 @@ TEST_F(GinAnvilIpcDeviceTest, PutCoopLanes_AreRankZerosWave) {
   } cases[] = {{kCoopCta, "cta", warp, 0},
                {kCoopWarp, "warp", warp, 0},
                {kCoopTile4, "tile4", 4, 0},
+               {kCoopLanes4, "lanes4", 4, 1},
                {kCoopWarpSpan2, "warpspan", warp, 2}};
   for (const auto& c : cases) {
     d_nLanes.zero();

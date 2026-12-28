@@ -2,10 +2,10 @@
   "entries": [
     {
       "name": "gin_anvil_ipc_put_loop",
-      "about": "ipcPut's 128-byte loop loads eight 16-byte chunks before storing them, with nothing in scratch. GinAnvilIpcPutTailProbe runs the sub-128 B tail in a loop; the Flat probes take flat pointers, as Put and Get pass; GinAnvilIpcPutLanesProbe is the per-lane copy of the GIN put's wave copy. loops max 1 keeps the tail free of loops (a byte loop adds one); loop_vmem_stores and calls keep the probes from passing vacuously.",
+      "about": "ipcPut's 128-byte loop loads eight 16-byte chunks before storing them, with nothing in scratch. GinAnvilIpcPutTailProbe runs the sub-128 B tail in a loop; the Flat probes take flat pointers, as Put and Get pass; the Lanes probes are the per-lane copy of the GIN put's wave copy, with global and with flat pointers. loops max 1 keeps the tail free of loops (a byte loop adds one); loop_vmem_stores and calls keep the probes from passing vacuously.",
       "tu": {"source": "gin_anvil_ipc_copy_probe.cpp"},
       "kernels": ["GinAnvilIpcPutProbe", "GinAnvilIpcPutTailProbe", "GinAnvilIpcPutFlatProbe", "GinAnvilIpcPutFlatTailProbe",
-                  "GinAnvilIpcPutLanesProbe"],
+                  "GinAnvilIpcPutLanesProbe", "GinAnvilIpcPutLanesFlatProbe"],
       "arches": ["gfx942", "gfx950", "gfx1250"],
       "checks": {
         "loops": {"max": 1},
@@ -20,7 +20,7 @@
       "tu": {"source": "gin_anvil_ipc_copy_probe.cpp"},
       "kernels": ["GinAnvilIpcPutProbe", "GinAnvilIpcPutTailProbe", "GinAnvilIpcPutChunksProbe",
                   "GinAnvilIpcPutFlatProbe", "GinAnvilIpcPutFlatTailProbe", "GinAnvilIpcPutFlatChunksProbe",
-                  "GinAnvilIpcPutLanesProbe"],
+                  "GinAnvilIpcPutLanesProbe", "GinAnvilIpcPutLanesFlatProbe"],
       "arches": ["gfx942", "gfx950"],
       "checks": {
         "loop_store_drain_waits": {"max": 1},

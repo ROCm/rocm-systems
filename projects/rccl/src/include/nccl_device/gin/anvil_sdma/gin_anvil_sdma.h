@@ -572,10 +572,24 @@ NCCL_DEVICE_INLINE ncclResult_t waitRequest(ncclGinCtx ctx, ncclGinRequest_t& re
   return ret;
 }
 
-// Lanes that copy a coop put: ranks [0, n). Never more than WARP_SIZE, so they are rank 0's wave
-// for every ncclCoop type, and rank 0's fence before the signal waits for their stores.
+// Coop types PutCoop makes a put for: more than one thread, the first WARP_SIZE ranks all in rank 0's
+// wave. Rank 0's fence before the signal waits only for its own wave's stores, so a type that may order
+// its ranks otherwise (a user's class, or ncclCoopAny, which can hold one) must not copy by lanes.
+template <typename Coop>
+struct PutCoopTakes : std::false_type {};
+template <int nThreads>
+struct PutCoopTakes<ncclCoopTile<nThreads>> : std::integral_constant<bool, (nThreads > 1)> {};
+template <>
+struct PutCoopTakes<ncclCoopLanes> : std::true_type {};
+template <>
+struct PutCoopTakes<ncclCoopWarpSpan> : std::true_type {};
+template <>
+struct PutCoopTakes<ncclCoopCta> : std::true_type {};
+
+// Lanes that copy a coop put: ranks [0, n), all in rank 0's wave.
 template <typename Coop>
 NCCL_DEVICE_INLINE int putCoopLanes(Coop coop) {
+  if (!PutCoopTakes<Coop>::value) return 1;
   return coop.size() < WARP_SIZE ? coop.size() : WARP_SIZE;
 }
 
@@ -701,8 +715,8 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
   }
 };
 
-// Put of more than 128 B from a coop other than ncclCoopThread: its ipcPut copy split over the lanes of coop
-// rank 0's wave, or its SDMA copy from rank 0, which is not declined to Put since Put would load the context
+// Put of more than 128 B from a multi-thread NCCL coop (PutCoopTakes): its ipcPut copy split over the lanes of
+// coop rank 0's wave, or its SDMA copy from rank 0, which is not declined to Put since Put would load the context
 // again. Either way rank 0 then signals as Put does.
 template <>
 struct ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
@@ -720,7 +734,7 @@ struct ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     using nccl::gin::anvil::detail::putUsesIpc;
     using nccl::gin::anvil::detail::resolveRemotePeerVa;
     using nccl::utility::loadConst;
-    if (std::is_same<Coop, ncclCoopThread>::value) return false;
+    if (!nccl::gin::anvil::detail::PutCoopTakes<Coop>::value) return false;
     // Up to 128 B one thread already loads it all before its first store. Tested before any load.
     if (bytes <= kPutCoopMinBytes) return false;
     ncclGinAnvilSdmaGPUContext* rsCtx = nccl::gin::anvil::detail::anvilGpuCtx(ctx);

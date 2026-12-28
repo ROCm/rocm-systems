@@ -53,3 +53,9 @@ extern "C" __global__ void GinAnvilIpcPutFlatChunksProbe(const uintptr_t* ptrs, 
 extern "C" __global__ void GinAnvilIpcPutLanesProbe(void* dst, const void* src, size_t bytes, int nLanes) {
   nccl::gin::anvil::ipcPutLanes(dst, src, bytes, (int)threadIdx.x, nLanes);
 }
+
+// The same with the pointers PutCoop passes, loaded as integers.
+extern "C" __global__ void GinAnvilIpcPutLanesFlatProbe(const uintptr_t* ptrs, size_t bytes, int nLanes) {
+  nccl::gin::anvil::ipcPutLanes(reinterpret_cast<void*>(ptrs[0]), reinterpret_cast<const void*>(ptrs[1]), bytes,
+                                (int)threadIdx.x, nLanes);
+}
