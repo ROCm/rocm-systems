@@ -45,6 +45,7 @@ if(HIP_PLATFORM MATCHES "amd")
                hipStreamBatchMemOp.cc
                hipStreamValueCapture.cc
                hipStreamPriorityAqlLog.cc
+               hipStreamCaptureValidation.cc
                # disabled on NVIDIA due to lack of hipStreamGetCaptureInfo_v2 in cuda 13.0+
                 hipStreamLegacy.cc
 
