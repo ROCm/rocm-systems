@@ -19,6 +19,7 @@
 
 #include <array>
 #include <chrono>
+#include <format>
 #include <functional>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -26,21 +27,15 @@
 #include <memory>
 #include <optional>
 #include <ratio>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
-using ::testing::_;
-using ::testing::AllOf;
-using ::testing::ByMove;
-using ::testing::Field;
-using ::testing::Return;
-using ::testing::StrictMock;
-using ::testing::Throw;
-using ::testing::UnorderedElementsAre;
-
 using namespace hipFile;
+using namespace testing;
 
 static_assert(std::ratio_equal_v<std::chrono::steady_clock::period, std::nano>,
               "Tests require a nanosecond steady_clock period");
@@ -75,6 +70,26 @@ struct HipFileBatch : public HipFileUnopened {
         io_params->opcode              = hipFileBatchRead;
         io_params->cookie              = &cookie;
     }
+
+    // Constructs a BatchOperation from io_params, and returns the message of
+    // the std::invalid_argument it throws, or an empty string if it doesn't
+    // throw
+    std::string constructionError()
+    {
+        try {
+            const BatchOperation op{std::move(io_params), default_mock_buffer, default_mock_file};
+        }
+        catch (const std::invalid_argument &e) {
+            return e.what();
+        }
+        return {};
+    }
+
+    // The text a message shows for the cookie
+    std::string cookieText() const
+    {
+        return std::format("{}", static_cast<const void *>(&cookie));
+    }
 };
 
 TEST_F(HipFileBatch, CreateOperationRead)
@@ -83,7 +98,9 @@ TEST_F(HipFileBatch, CreateOperationRead)
 
     BatchOperation op = BatchOperation{std::move(io_params), default_mock_buffer, default_mock_file};
 
-    ASSERT_EQ(op.event().status, hipFileWaiting);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileWaiting);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, CreateOperationWrite)
@@ -110,13 +127,27 @@ TEST_F(HipFileBatch, OnlyFinalStatesAreTerminal)
     static_assert(Failed::isTerminal());
 }
 
+TEST_F(HipFileBatch, StatesWithoutAResultReturnZero)
+{
+    using namespace batchOperationState;
+
+    static_assert(Waiting::ret() == 0);
+    static_assert(Pending::ret() == 0);
+    static_assert(Running::ret() == 0);
+    static_assert(Canceled::ret() == 0);
+    static_assert(Invalid::ret() == 0);
+    static_assert(Timeout::ret() == 0);
+}
+
 TEST_F(HipFileBatch, MarkOperationPending)
 {
     BatchOperation op = BatchOperation{std::move(io_params), default_mock_buffer, default_mock_file};
 
     op.markPending();
 
-    ASSERT_EQ(op.event().status, hipFilePending);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFilePending);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, TryCancelWaitingOperationIsNoOp)
@@ -134,7 +165,13 @@ TEST_F(HipFileBatch, MarkPendingPendingOperationThrowsInvalidStateTransition)
 
     op.markPending();
 
-    ASSERT_THROW(op.markPending(), InvalidStateTransition);
+    try {
+        op.markPending();
+        FAIL() << "markPending() did not throw";
+    }
+    catch (const InvalidStateTransition &e) {
+        EXPECT_THAT(e.what(), HasSubstr("hipFilePending"));
+    }
     ASSERT_EQ(op.event().status, hipFilePending);
 }
 
@@ -145,7 +182,9 @@ TEST_F(HipFileBatch, CancelPendingOperation)
     op.markPending();
     op.tryCancel();
 
-    ASSERT_EQ(op.event().status, hipFileCanceled);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileCanceled);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, CancelPendingOperationIsIdempotent)
@@ -215,16 +254,15 @@ TEST_F(HipFileBatch, CreateOperationBadbufferOffsetIsNegative)
 {
     io_params->u.batch.devPtr_offset = -1;
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr("Value: -1"), HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadBufferOffsetExceedsBuffer)
 {
     io_params->u.batch.devPtr_offset = 1;
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(),
+                AllOf(HasSubstr("Size: 1"), HasSubstr("Value: 1"), HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadOperationLargerThanBuffer)
@@ -241,32 +279,31 @@ TEST_F(HipFileBatch, CreateOperationBadOperationLargerThanBufferWithOffset)
     io_params->u.batch.devPtr_offset = 6;
     io_params->u.batch.size          = 5;
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr("Buffer size: 10"), HasSubstr("Buffer offset: 6"),
+                                           HasSubstr("IO size: 5"), HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadFileOffsetIsNegative)
 {
     io_params->u.batch.file_offset = -1;
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr("Value: -1"), HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadOpcode)
 {
     io_params->opcode = invalidEnum<hipFileOpcode_t>(maxEnum<hipFileOpcode_t>());
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr(std::format("Value: {}", maxEnum<hipFileOpcode_t>())),
+                                           HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadMode)
 {
     io_params->mode = invalidEnum<hipFileBatchMode_t>(maxEnum<hipFileBatchMode_t>());
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr(std::format("Value: {}", maxEnum<hipFileBatchMode_t>())),
+                                           HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateContext)
@@ -298,7 +335,13 @@ TEST_F(HipFileBatch, CreateContextMaxCapacity)
 
 TEST_F(HipFileBatch, CreateContextOverCapacity)
 {
-    ASSERT_THROW(batch_map.createContext(BatchContext::MAX_SIZE + 1), std::invalid_argument);
+    try {
+        batch_map.createContext(BatchContext::MAX_SIZE + 1);
+        FAIL() << "createContext() did not throw";
+    }
+    catch (const std::invalid_argument &e) {
+        EXPECT_THAT(e.what(), HasSubstr(std::format("{}", BatchContext::MAX_SIZE)));
+    }
 }
 
 TEST_F(HipFileBatch, DestroyContext)
@@ -531,9 +574,9 @@ TEST_F(HipFileBatchContext, TaskGroupSubmissionFailureCancelsEntireSubmission)
 
     hipFileIOEvents_t unsubmitted_event{&unsubmitted_cookie, hipFileCanceled, 0};
     EXPECT_CALL(*unsubmitted_op, event()).WillOnce(Return(unsubmitted_event));
-    unsigned          nr = 1;
+    unsigned          nr{};
     hipFileIOEvents_t event{};
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, std::nullopt));
     ASSERT_EQ(nr, 1);
     ASSERT_EQ(event.cookie, &unsubmitted_cookie);
     ASSERT_EQ(event.status, hipFileCanceled);
@@ -543,8 +586,7 @@ TEST_F(HipFileBatchContext, TaskGroupSubmissionFailureCancelsEntireSubmission)
 
     hipFileIOEvents_t queued_event{&queued_cookie, hipFileCanceled, 0};
     EXPECT_CALL(*queued_op, event()).WillOnce(Return(queued_event));
-    nr = 1;
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, std::nullopt));
     ASSERT_EQ(nr, 1);
     ASSERT_EQ(event.cookie, &queued_cookie);
     ASSERT_EQ(event.status, hipFileCanceled);
@@ -594,44 +636,34 @@ TEST_F(HipFileBatchContext, SubmittedWorkKeepsContextAliveUntilReleased)
 
 TEST_F(HipFileBatchContext, GetStatusNoOutstandingReturnsNothing)
 {
-    unsigned          nr = 1;
+    unsigned          nr{};
     hipFileIOEvents_t event{};
 
-    ASSERT_NO_THROW(
-        _context->getStatus(1, &nr, &event, std::chrono::steady_clock::now() + std::chrono::seconds{1}));
+    ASSERT_NO_THROW(nr = _context->getStatus(1, std::span{&event, 1},
+                                             std::chrono::steady_clock::now() + std::chrono::seconds{1}));
     ASSERT_EQ(nr, 0);
 }
 
-TEST_F(HipFileBatchContext, GetStatusNullNumEventsThrowsInvalidArgument)
+TEST_F(HipFileBatchContext, GetStatusEmptyEventsThrowsInvalidArgument)
 {
-    hipFileIOEvents_t event{};
-
-    ASSERT_THROW(_context->getStatus(0, nullptr, &event, std::nullopt), std::invalid_argument);
-}
-
-TEST_F(HipFileBatchContext, GetStatusNullEventsThrowsInvalidArgument)
-{
-    unsigned nr = 0;
-
-    ASSERT_THROW(_context->getStatus(0, &nr, nullptr, std::nullopt), std::invalid_argument);
+    ASSERT_THROW((void)_context->getStatus(0, std::span<hipFileIOEvents_t>{}, std::nullopt),
+                 std::invalid_argument);
 }
 
 TEST_F(HipFileBatchContext, GetStatusMinimumExceedsCapacityThrowsInvalidArgument)
 {
-    unsigned          nr = 1;
     hipFileIOEvents_t event{};
 
-    ASSERT_THROW(_context->getStatus(2, &nr, &event, std::nullopt), std::invalid_argument);
+    ASSERT_THROW((void)_context->getStatus(2, std::span{&event, 1}, std::nullopt), std::invalid_argument);
 }
 
 TEST_F(HipFileBatchContext, GetStatusMinimumExceedsBatchCapacityThrowsInvalidArgument)
 {
     const unsigned                 min_nr = _context_capacity + 1;
-    unsigned                       nr     = min_nr;
     std::vector<hipFileIOEvents_t> events(min_nr);
 
     // The event buffer holds min_nr events, so only the batch capacity limit can reject this.
-    ASSERT_THROW(_context->getStatus(min_nr, &nr, events.data(), std::nullopt), std::invalid_argument);
+    ASSERT_THROW((void)_context->getStatus(min_nr, events, std::nullopt), std::invalid_argument);
 }
 
 TEST_F(HipFileBatchContext, GetStatusReturnsCompletedOperationAndConsumesIt)
@@ -643,17 +675,16 @@ TEST_F(HipFileBatchContext, GetStatusReturnsCompletedOperationAndConsumesIt)
     submitMockOperations({op});
     completeOperation(op, 0);
 
-    unsigned          nr = 1;
+    unsigned          nr{};
     hipFileIOEvents_t event{};
-    ASSERT_NO_THROW(_context->getStatus(1, &nr, &event, std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(1, std::span{&event, 1}, std::nullopt));
 
     ASSERT_EQ(nr, 1);
     ASSERT_EQ(event.cookie, &cookie);
     ASSERT_EQ(event.status, hipFileComplete);
     ASSERT_EQ(event.ret, 9);
 
-    nr = 1;
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, std::nullopt));
     ASSERT_EQ(nr, 0);
 }
 
@@ -671,9 +702,9 @@ TEST_F(HipFileBatchContext, GetStatusReturnsFailedAndCanceledOperations)
     submitMockOperations({failed_op, canceled_op});
     completeOperations({failed_op, canceled_op});
 
-    unsigned                         nr = 2;
+    unsigned                         nr{};
     std::array<hipFileIOEvents_t, 2> events{};
-    ASSERT_NO_THROW(_context->getStatus(2, &nr, events.data(), std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(2, events, std::nullopt));
 
     ASSERT_EQ(nr, 2);
     ASSERT_THAT(events, UnorderedElementsAre(
@@ -691,16 +722,15 @@ TEST_F(HipFileBatchContext, GetStatusDoesNotReturnOperationUntilItCompletes)
     EXPECT_CALL(*op, event()).WillOnce(Return(completed_event));
     submitMockOperations({op});
 
-    unsigned          nr = 1;
+    unsigned          nr{};
     hipFileIOEvents_t event{};
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, std::chrono::steady_clock::now()));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, std::chrono::steady_clock::now()));
 
     ASSERT_EQ(nr, 0);
 
     completeOperation(op, 0);
 
-    nr = 1;
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, std::nullopt));
     ASSERT_EQ(nr, 1);
     ASSERT_EQ(event.status, hipFileComplete);
 }
@@ -713,9 +743,10 @@ TEST_F(HipFileBatchContext, GetStatusWaitsForOperationToComplete)
     EXPECT_CALL(*op, event()).WillOnce(Return(completed_event));
     submitMockOperations({op});
 
-    unsigned          nr = 1;
+    unsigned          nr{};
     hipFileIOEvents_t event{};
-    std::thread       waiter{[this, &nr, &event]() { _context->getStatus(1, &nr, &event, std::nullopt); }};
+    std::thread       waiter{
+        [this, &nr, &event]() { nr = _context->getStatus(1, std::span{&event, 1}, std::nullopt); }};
 
     completeOperation(op, 0);
     waiter.join();
@@ -738,9 +769,9 @@ TEST_F(HipFileBatchContext, CompletedOperationsOccupyCapacityUntilRetrieved)
     auto full_op = std::make_shared<StrictMock<MBatchOperation>>();
     ASSERT_THROW(_context->submitOperations(BatchOperations{full_op}), BatchFull);
 
-    unsigned                         nr = 2;
+    unsigned                         nr{};
     std::array<hipFileIOEvents_t, 2> events{};
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, events.data(), std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, events, std::nullopt));
     ASSERT_EQ(nr, 2);
 
     ASSERT_NO_THROW(submitMockOperations({makeOperation()}));
@@ -755,15 +786,14 @@ TEST_F(HipFileBatchContext, GetStatusReturnsAtMostCallerCapacity)
     submitMockOperations({op1, op2});
     completeOperations({op1, op2});
 
-    unsigned          nr = 1;
+    unsigned          nr{};
     hipFileIOEvents_t event{};
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, std::nullopt));
 
     ASSERT_EQ(nr, 1);
 
-    nr = 2;
     std::array<hipFileIOEvents_t, 2> events{};
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, events.data(), std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, events, std::nullopt));
     ASSERT_EQ(nr, 1);
 }
 
@@ -777,9 +807,9 @@ TEST_F(HipFileBatchContext, GetStatusElapsedDeadlineWillReturnLessThanMin)
     submitMockOperations({complete_op, pending_op});
     completeOperation(complete_op, 0);
 
-    unsigned          nr = 2;
+    unsigned          nr{};
     hipFileIOEvents_t event[2];
-    ASSERT_NO_THROW(_context->getStatus(2, &nr, &event[0], std::chrono::steady_clock::now()));
+    ASSERT_NO_THROW(nr = _context->getStatus(2, event, std::chrono::steady_clock::now()));
 
     ASSERT_EQ(nr, 1);
     ASSERT_EQ(event[0].cookie, &cookie);
@@ -949,16 +979,15 @@ TEST_F(HipFileBatchContext, CanceledOperationIsReportedWithoutRunningQueuedWork)
 
     EXPECT_CALL(*op, event()).WillOnce(Return(canceled_event));
 
-    unsigned          nr = 1;
+    unsigned          nr{};
     hipFileIOEvents_t event{};
     const auto        deadline = std::chrono::steady_clock::now() + std::chrono::seconds{1};
-    ASSERT_NO_THROW(_context->getStatus(1, &nr, &event, deadline));
+    ASSERT_NO_THROW(nr = _context->getStatus(1, std::span{&event, 1}, deadline));
     ASSERT_EQ(nr, 1);
     ASSERT_EQ(event.cookie, &cookie);
     ASSERT_EQ(event.status, hipFileCanceled);
 
-    nr = 1;
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, deadline));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, deadline));
     ASSERT_EQ(nr, 0);
 }
 
@@ -973,23 +1002,21 @@ TEST_F(HipFileBatchContext, OperationThatCannotBeCanceledIsCompletedByItsQueuedW
     EXPECT_CALL(*op, tryCancel()).WillOnce(Return(false));
     ASSERT_NO_THROW(_context->cancelOperations());
 
-    unsigned          nr = 1;
+    unsigned          nr{};
     hipFileIOEvents_t event{};
     const auto        deadline = std::chrono::steady_clock::now();
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, deadline));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, deadline));
     ASSERT_EQ(nr, 0);
 
     EXPECT_CALL(*op, event()).WillOnce(Return(complete_event));
     completeOperation(op, 0);
 
-    nr = 1;
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, deadline));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, deadline));
     ASSERT_EQ(nr, 1);
     ASSERT_EQ(event.status, hipFileComplete);
     ASSERT_EQ(event.ret, 5);
 
-    nr = 1;
-    ASSERT_NO_THROW(_context->getStatus(0, &nr, &event, deadline));
+    ASSERT_NO_THROW(nr = _context->getStatus(0, std::span{&event, 1}, deadline));
     ASSERT_EQ(nr, 0);
 }
 
@@ -1011,9 +1038,9 @@ TEST_F(HipFileBatchContext, CancelOperationsLeavesCompletedOperationsUnchanged)
     EXPECT_CALL(*complete_op, event()).WillRepeatedly(Return(complete_event));
     EXPECT_CALL(*failed_op, event()).WillRepeatedly(Return(failed_event));
 
-    unsigned                         nr = 2;
+    unsigned                         nr{};
     std::array<hipFileIOEvents_t, 2> events{};
-    ASSERT_NO_THROW(_context->getStatus(2, &nr, events.data(), std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(2, events, std::nullopt));
     ASSERT_EQ(nr, 2);
     ASSERT_THAT(events, UnorderedElementsAre(AllOf(Field(&hipFileIOEvents_t::status, hipFileComplete),
                                                    Field(&hipFileIOEvents_t::ret, static_cast<size_t>(7))),
@@ -1042,12 +1069,13 @@ TEST_F(HipFileBatchContext, CancelOperationsCancelableAndTerminalOp)
     EXPECT_CALL(*pending_op, event()).WillRepeatedly(Return(pending_event));
     EXPECT_CALL(*failed_op, event()).WillRepeatedly(Return(failed_event));
 
-    unsigned                         nr = 2;
+    unsigned                         nr{};
     std::array<hipFileIOEvents_t, 2> events{};
-    ASSERT_NO_THROW(_context->getStatus(2, &nr, events.data(), std::nullopt));
+    ASSERT_NO_THROW(nr = _context->getStatus(2, events, std::nullopt));
 
     ASSERT_EQ(nr, 2);
-    std::vector<hipFileIOEvents_t> returned_events{events.begin(), events.begin() + nr};
+    const auto                     returned{std::span{events}.first(nr)};
+    std::vector<hipFileIOEvents_t> returned_events{returned.begin(), returned.end()};
     ASSERT_THAT(returned_events,
                 UnorderedElementsAre(
                     AllOf(Field(&hipFileIOEvents_t::cookie, static_cast<void *>(&pending_cookie)),

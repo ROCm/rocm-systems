@@ -413,6 +413,7 @@ hsa_status_t CpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
       ((hsa_agent_t*)value)->handle = 0;
       break;
     case HSA_AMD_AGENT_INFO_MEMORY_PROPERTIES:
+    case HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES:
       memset(value, 0, sizeof(uint8_t) * 8);
       break;
     case HSA_AMD_AGENT_INFO_AQL_EXTENSIONS:

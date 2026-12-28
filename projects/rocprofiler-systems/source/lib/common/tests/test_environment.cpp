@@ -226,6 +226,18 @@ TEST_F(DuplicatedEnvironmentEntriesTest, RocmEventsPreservesDeviceSyntax)
                                "=GRBM_COUNT,SQ_WAVES,SQ_INSTS_VALU,TA_TA_BUSY:device=0");
 }
 
+TEST_F(DuplicatedEnvironmentEntriesTest, SingleEntryValueIsPreserved)
+{
+    std::vector<std::string> env_vars = {
+        "TIME_SPEC=12:12:00", "IPV6_ADDR=fe80::1",
+        "APP_PATH=/a:/b:/a",  "PYTHONPATH=:/opt/x",
+        "TRAIL=abc:",         std::string{ env_vars::TRACE_PERIODS } + "=0.5:0.5",
+    };
+    auto const expected = env_vars;
+    consolidate_env_entries(env_vars);
+    EXPECT_EQ(env_vars, expected);
+}
+
 class AddTorchLibraryPathTest : public ::testing::Test
 {
 protected:

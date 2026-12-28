@@ -3306,6 +3306,12 @@ HIP_PUBLIC_API hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequiremen
                                                                       device);
   CATCH;
 }
+HIP_PUBLIC_API hipError_t hipGraphNodeGetParams(hipGraphNode_t node,
+                                                hipGraphNodeParams* nodeParams) {
+  TRY;
+  return hip::GetHipDispatchTable()->hipGraphNodeGetParams_fn(node, nodeParams);
+  CATCH;
+}
 HIP_PUBLIC_API hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKernel_t kernel, hipDevice_t dev) {
   TRY;
   return hip::GetHipDispatchTable()->hipKernelSetAttribute_fn(attrib, value, kernel, dev);

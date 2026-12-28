@@ -21,14 +21,14 @@ template <int Lanes, int Bits, bool Unsigned>
 void integer_dot_avx512vnni(uint64_t exec_mask, uint32_t controls, uint32_t *d, const uint32_t *a,
                             const uint32_t *b, const uint32_t *c) {
   static_assert(Bits == 4 || Bits == 8);
-  const bool signed_a = !Unsigned && (controls & RJ_ARITH_DOT_SIGNED_A);
-  const bool signed_b = !Unsigned && (controls & RJ_ARITH_DOT_SIGNED_B);
+  const bool signed_a = !Unsigned && (controls & RJ_INTERNAL_ARITH_DOT_SIGNED_A);
+  const bool signed_b = !Unsigned && (controls & RJ_INTERNAL_ARITH_DOT_SIGNED_B);
   __m512i select_a{}, select_b{};
   if (controls & kDotHalfSelection) {
-    select_a = _mm512_broadcast_i64x4(packed_integer_selection(controls & RJ_ARITH_DOT_LO_A_HIGH,
-                                                               controls & RJ_ARITH_DOT_HI_A_LOW));
-    select_b = _mm512_broadcast_i64x4(packed_integer_selection(controls & RJ_ARITH_DOT_LO_B_HIGH,
-                                                               controls & RJ_ARITH_DOT_HI_B_LOW));
+    select_a = _mm512_broadcast_i64x4(packed_integer_selection(
+        controls & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH, controls & RJ_INTERNAL_ARITH_DOT_HI_A_LOW));
+    select_b = _mm512_broadcast_i64x4(packed_integer_selection(
+        controls & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH, controls & RJ_INTERNAL_ARITH_DOT_HI_B_LOW));
   }
   const auto zero = _mm512_setzero_si512();
   for (int lane = 0; lane < Lanes; lane += 16) {
@@ -78,7 +78,7 @@ void integer_dot_avx512vnni(uint64_t exec_mask, uint32_t controls, uint32_t *d, 
     }
     const auto acc = _mm512_loadu_si512(c + lane);
     auto result = _mm512_add_epi32(acc, sum);
-    if (controls & RJ_ARITH_DOT_CLAMP) {
+    if (controls & RJ_INTERNAL_ARITH_DOT_CLAMP) {
       if constexpr (Unsigned) {
         result = _mm512_mask_mov_epi32(result, _mm512_cmpgt_epu32_mask(acc, result),
                                        _mm512_set1_epi32(-1));

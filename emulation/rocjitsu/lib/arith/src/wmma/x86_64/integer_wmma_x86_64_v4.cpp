@@ -58,8 +58,8 @@ public:
   };
 
   explicit Products(uint32_t flags) {
-    bool signed_a = flags & RJ_ARITH_WMMA_SIGNED_A;
-    bool signed_b = flags & RJ_ARITH_WMMA_SIGNED_B;
+    bool signed_a = flags & RJ_INTERNAL_ARITH_WMMA_SIGNED_A;
+    bool signed_b = flags & RJ_INTERNAL_ARITH_WMMA_SIGNED_B;
     bias_a = _mm512_set1_epi8(signed_a ? 8 : 0);
     bias_b = _mm512_set1_epi8(signed_b ? 8 : 0);
     mask_a = _mm512_set1_epi16(signed_a ? -1 : 255);
@@ -156,9 +156,9 @@ void dense_integer(uint32_t flags, uint32_t *const *d, const uint32_t *const *a,
     constexpr int rows = Bits == 8 && Rdna3 && decltype(dot)::staged_clamp ? 8 : 2;
     rocjitsu::arith::integer_wmma_tile<Bits, K, Lanes, Rdna3, rows>(dot, d, a, b, c);
   };
-  if (flags == RJ_ARITH_WMMA_CLAMP) {
+  if (flags == RJ_INTERNAL_ARITH_WMMA_CLAMP) {
     run(Products<Bits, Rdna3, true, true>(flags));
-  } else if (flags & RJ_ARITH_WMMA_CLAMP) {
+  } else if (flags & RJ_INTERNAL_ARITH_WMMA_CLAMP) {
     run(Products<Bits, Rdna3, true>(flags));
   } else {
     run(Products<Bits, Rdna3, false>(flags));
@@ -188,27 +188,22 @@ template void integer_wmma_x86_64_v4<4, 32>(uint32_t, uint32_t *const *, const u
 // Compute a gfx11 integer tile for the selected wave size and factor width.
 // Requires validated modifiers; D may overlap source registers.
 template <int Bits, int Lanes>
-void integer_wmma_replicated_x86_64_v4(uint32_t modifiers, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c) {
+void integer_wmma_gfx11_x86_64_v4(uint32_t modifiers, uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c) {
   dense_integer<Bits, 16, Lanes, true>(modifiers, d, a, b, c);
 }
 
-template void integer_wmma_replicated_x86_64_v4<4, 32>(uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
-template void integer_wmma_replicated_x86_64_v4<4, 64>(uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
-template void integer_wmma_replicated_x86_64_v4<8, 32>(uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
-template void integer_wmma_replicated_x86_64_v4<8, 64>(uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
+template void integer_wmma_gfx11_x86_64_v4<4, 32>(uint32_t, uint32_t *const *,
+                                                  const uint32_t *const *, const uint32_t *const *,
+                                                  const uint32_t *const *);
+template void integer_wmma_gfx11_x86_64_v4<4, 64>(uint32_t, uint32_t *const *,
+                                                  const uint32_t *const *, const uint32_t *const *,
+                                                  const uint32_t *const *);
+template void integer_wmma_gfx11_x86_64_v4<8, 32>(uint32_t, uint32_t *const *,
+                                                  const uint32_t *const *, const uint32_t *const *,
+                                                  const uint32_t *const *);
+template void integer_wmma_gfx11_x86_64_v4<8, 64>(uint32_t, uint32_t *const *,
+                                                  const uint32_t *const *, const uint32_t *const *,
+                                                  const uint32_t *const *);
 
 } // namespace rocjitsu::arith

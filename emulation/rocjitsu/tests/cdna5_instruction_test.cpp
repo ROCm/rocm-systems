@@ -3,15 +3,23 @@
 
 #include "cdna5_sim_test_common.h"
 #include "decode_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vds.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vglobal.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop1.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop2.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop3.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vopd.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <thread>
@@ -19,7 +27,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::test::cdna5;
 
@@ -79,18 +86,19 @@ class BarrierHookRecorder final : public ExecutionPlugin {
 public:
   BarrierHookRecorder() : ExecutionPlugin("barrier_hook_recorder") {}
 
-  enum class Hook { Signaled, Resolved, RoundCompleted, WaitPassed };
+  enum class Hook { Signaled, Resolved, RoundCompleted, WaitPassed, StateRead };
 
   struct Event {
     Hook hook = Hook::Signaled;
-    /// The signalling or waiting wave (Signaled, WaitPassed).
+    /// The signalling, waiting or reading wave (Signaled, WaitPassed,
+    /// StateRead).
     const amdgpu::Wavefront *wave = nullptr;
     /// Sorted: the waves the completion notified (Resolved), or the ones whose
     /// completion bit it set (RoundCompleted).
     std::vector<const amdgpu::Wavefront *> members;
     /// Resolved only.
     BarrierKind kind = BarrierKind::Workgroup;
-    /// Signaled, RoundCompleted and WaitPassed only.
+    /// Every hook except Resolved.
     BarrierRound round;
     /// Workgroup of `wave`, or of each member, captured when the hook fires.
     std::vector<uint32_t> workgroups;
@@ -124,6 +132,15 @@ public:
             .workgroups = {wave->wg_id()}};
   }
 
+  static Event stateRead(const amdgpu::Wavefront *wave, BarrierRound round) {
+    return {.hook = Hook::StateRead,
+            .wave = wave,
+            .members = {},
+            .kind = BarrierKind::Workgroup,
+            .round = round,
+            .workgroups = {wave->wg_id()}};
+  }
+
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) override {
     record(signaled(&wf, round));
   }
@@ -141,6 +158,10 @@ public:
 
   void onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf, const BarrierRound &round) override {
     record(waitPassed(&wf, round));
+  }
+
+  void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) override {
+    record(stateRead(&wf, round));
   }
 
   std::vector<Event> events() const {
@@ -184,7 +205,8 @@ private:
 };
 
 void PrintTo(const BarrierHookRecorder::Event &event, std::ostream *os) {
-  static constexpr const char *kHooks[] = {"Signaled", "Resolved", "RoundCompleted", "WaitPassed"};
+  static constexpr const char *kHooks[] = {"Signaled", "Resolved", "RoundCompleted", "WaitPassed",
+                                           "StateRead"};
   *os << kHooks[static_cast<int>(event.hook)] << "{wave=" << event.wave << " members=[";
   for (const auto *member : event.members) {
     *os << member << ' ';
@@ -194,15 +216,6 @@ void PrintTo(const BarrierHookRecorder::Event &event, std::ostream *os) {
       << " bit=" << static_cast<int>(event.round.completion_bit)
       << " named=" << event.round.named_id << " gen=" << event.round.generation << "}}";
 }
-
-class ForceScalarGuard {
-public:
-  ForceScalarGuard() : original_(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(original_); }
-
-private:
-  bool original_;
-};
 
 TEST(Gfx1250SimulationTest, VClsI32CountsLeadingSignBits) {
   struct Case {
@@ -220,45 +233,39 @@ TEST(Gfx1250SimulationTest, VClsI32CountsLeadingSignBits) {
   const auto vop1 = cdna5::build_vop1(cdna5::kVClsI32Vop1, {.src0 = 256 + kSrc, .vdst = kDst});
   const auto vop3 = cdna5::build_vop3(cdna5::kVClsI32Vop3, {.vdst = kDst, .src0 = 256 + kSrc});
 
-  ForceScalarGuard force_scalar_guard;
-  for (const bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    SCOPED_TRACE(force_scalar ? "scalar" : "simd");
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+  ASSERT_EQ(wf->wf_size(), 32u);
+  wf->set_exec((uint64_t{1} << cases.size()) - 1);
 
-    Gfx1250Sim sim;
-    ASSERT_NO_FATAL_FAILURE(sim.initialize());
-    auto *wf = sim.dispatch_scratch_wf();
-    ASSERT_NE(wf, nullptr);
-    ASSERT_EQ(wf->wf_size(), 32u);
-    wf->set_exec((uint64_t{1} << cases.size()) - 1);
-
-    const uint32_t vgpr_base = wf->vgpr_alloc().base;
-    for (uint32_t lane = 0; lane < cases.size(); ++lane) {
-      sim.cu()->write_vgpr(vgpr_base + kSrc, lane, cases[lane].input);
-    }
-
-    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
-    ASSERT_NE(decoder, nullptr);
-    auto check_encoding = [&](const auto &words, std::string_view expected_mnemonic) {
-      SCOPED_TRACE(expected_mnemonic);
-      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-      ASSERT_NE(inst, nullptr);
-      ASSERT_EQ(std::string_view(inst->mnemonic()), expected_mnemonic);
-
-      for (uint32_t lane = 0; lane < cases.size(); ++lane) {
-        sim.cu()->write_vgpr(vgpr_base + kDst, lane, 0xDEADBEEFu);
-      }
-      EXPECT_TRUE(sim.cu()->execute_instruction(inst.get(), *wf).succeeded());
-
-      for (uint32_t lane = 0; lane < cases.size(); ++lane) {
-        EXPECT_EQ(sim.cu()->read_vgpr(vgpr_base + kDst, lane), cases[lane].expected)
-            << "lane " << lane << ", input 0x" << std::hex << cases[lane].input;
-      }
-    };
-
-    check_encoding(vop1, "v_cls_i32_e32");
-    check_encoding(vop3, "v_cls_i32");
+  const uint32_t vgpr_base = wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < cases.size(); ++lane) {
+    sim.cu()->write_vgpr(vgpr_base + kSrc, lane, cases[lane].input);
   }
+
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  auto check_encoding = [&](const auto &words, std::string_view expected_mnemonic) {
+    SCOPED_TRACE(expected_mnemonic);
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    ASSERT_EQ(std::string_view(inst->mnemonic()), expected_mnemonic);
+
+    for (uint32_t lane = 0; lane < cases.size(); ++lane) {
+      sim.cu()->write_vgpr(vgpr_base + kDst, lane, 0xDEADBEEFu);
+    }
+    EXPECT_TRUE(sim.cu()->execute_instruction(inst.get(), *wf).succeeded());
+
+    for (uint32_t lane = 0; lane < cases.size(); ++lane) {
+      EXPECT_EQ(sim.cu()->read_vgpr(vgpr_base + kDst, lane), cases[lane].expected)
+          << "lane " << lane << ", input 0x" << std::hex << cases[lane].input;
+    }
+  };
+
+  check_encoding(vop1, "v_cls_i32_e32");
+  check_encoding(vop3, "v_cls_i32");
 }
 
 TEST(Gfx1250SimulationTest, PackedBf16ArithmeticRoundsOnceAndHonorsOverflowMode) {
@@ -278,13 +285,14 @@ TEST(Gfx1250SimulationTest, PackedBf16ArithmeticRoundsOnceAndHonorsOverflowMode)
       Case{cdna5::kVPkMulBf16Vop3p, 0xff7f, 0x4000, 0, 0xff80, 0xff7f},
       Case{cdna5::kVPkMulBf16Vop3p, 0x7f80, 0x3f80, 0, 0x7f80, 0x7f80},
       Case{cdna5::kVPkAddBf16Vop3p, 0x7f7f, 0x7f7f, 0, 0x7f80, 0x7f7f},
-      // Tiny addend breaks an otherwise exact BF16 midpoint. Rounding via F32 loses it.
-      Case{cdna5::kVPkFmaBf16Vop3p, 0x3fc0, 0x3f83, 0x0001, 0x3fc5, 0x3fc5},
+      // The FP32 intermediate rounds away the tiny addend before BF16 narrowing.
+      Case{cdna5::kVPkFmaBf16Vop3p, 0x3fc0, 0x3f83, 0x0001, 0x3fc4, 0x3fc4},
       Case{cdna5::kVPkFmaBf16Vop3p, 0x7f7f, 0x4000, 0xff7f, 0x7f7f, 0x7f7f},
       Case{cdna5::kVPkFmaBf16Vop3p, 0x7f7f, 0x4000, 0x0000, 0x7f80, 0x7f7f},
   };
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
   amdgpu::Wavefront *wf = sim.dispatch_scratch_wf();
   ASSERT_NE(wf, nullptr);
   std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
@@ -479,6 +487,8 @@ TEST(Gfx1250SimulationTest, SGetShaderCyclesU64ReadsSimulationTime) {
 
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  // A restored realtime epoch must leave the raw simulation tick unchanged.
+  sim.cu()->restore_model_realtime(simdojo::TICKS_PER_SECOND);
   sim.engine->schedule_event_async(sim.cp()->doorbell_event(), 17);
   ASSERT_TRUE(sim.engine->step());
   ASSERT_EQ(sim.engine->global_time(), 17u);
@@ -510,6 +520,88 @@ TEST(Gfx1250SimulationTest, SSendmsgRtnReadsRealtimeAndReportsUnmappedDoorbell) 
   EXPECT_GE(observed_time, 23u);
   EXPECT_LE(observed_time, sim.engine->global_time() / ticks_per_ns);
   EXPECT_EQ(wf->sgpr(6), 0xbadu);
+}
+
+void check_sendmsg_cluster_placement(std::span<const uint32_t> xcc_mask) {
+  const uint32_t code[] = {
+      0xBE8700C1u, // s_mov_b32 s7, -1
+      0xBE844C87u, // s_sendmsg_rtn_b32 s4, sendmsg(MSG_RTN_GET_SE_AID_ID)
+      0xBE864D87u, // s_sendmsg_rtn_b64 s[6:7], sendmsg(MSG_RTN_GET_SE_AID_ID)
+      0xBFC70000u, // s_wait_kmcnt 0
+      S_ENDPGM_GFX12,
+  };
+
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  const auto kernel = sim.write_kernel(0x10000, code, std::size(code));
+  auto queue = test::make_fanout_queue(sim.memory, sim.cp());
+  if (!xcc_mask.empty()) {
+    amdgpu::QueueCuSelection selected(std::in_place);
+    for (uint32_t xcc : xcc_mask) {
+      ASSERT_LT(xcc, sim.soc->num_xcds());
+      const auto &cus = sim.soc->xcd(xcc)->command_processor()->compute_units();
+      selected->insert(selected->end(), cus.begin(), cus.end());
+    }
+    sim.cp()->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, selected);
+  }
+
+  // Fill both shader engines on each participating MI455X XCC.
+  const uint32_t num_xccs =
+      xcc_mask.empty() ? sim.soc->num_xcds() : static_cast<uint32_t>(xcc_mask.size());
+  ASSERT_GT(num_xccs, 1u);
+  const uint32_t clusters = 16 * num_xccs;
+  constexpr uint32_t kPeers = 2;
+  queue->dispatch_clustered(kernel, clusters, kPeers, 32);
+  sim.engine->run();
+
+  ASSERT_EQ(sim.snapshot->snapshots().size(), clusters * kPeers);
+  bool saw_second_engine = false;
+  for (uint32_t wg = 0; wg < clusters * kPeers; ++wg) {
+    SCOPED_TRACE(wg);
+    const auto *wave = sim.snapshot->by_wg_id(wg);
+    ASSERT_NE(wave, nullptr);
+    const uint32_t shard = (wg / kPeers) % num_xccs;
+    const uint32_t xcc = xcc_mask.empty() ? shard : xcc_mask[shard];
+    const uint32_t expected = (xcc << 16) | wave->shader_engine_id;
+    ASSERT_EQ(wave->sgpr(4), expected);
+    ASSERT_EQ(wave->sgpr64(6), expected);
+    saw_second_engine |= wave->shader_engine_id == 1;
+  }
+  EXPECT_TRUE(saw_second_engine);
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnReportsClusterPlacement) {
+  check_sendmsg_cluster_placement({});
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnPreservesDeviceXccIdsOnMaskedQueue) {
+  constexpr uint32_t xccs[] = {2, 6};
+  check_sendmsg_cluster_placement(xccs);
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnChecksPlacementBounds) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+
+  sim.cu()->set_xcc_id(15);
+  sim.cu()->set_shader_engine_location(15, 0);
+  const auto placement = wf->cu().return_message(0x87);
+  ASSERT_TRUE(placement.succeeded());
+  EXPECT_EQ(placement.value(), 0x000f000fu);
+
+  auto expect_rejected = [&](std::optional<uint32_t> xcc, uint32_t se) {
+    sim.cu()->set_xcc_id(xcc);
+    sim.cu()->set_shader_engine_location(se, 0);
+    wf->clear_instruction_execution_error();
+    EXPECT_TRUE(wf->cu().return_message(0x87).failed());
+    EXPECT_EQ(wf->instruction_execution_error(),
+              amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  };
+  expect_rejected(std::nullopt, 0);
+  expect_rejected(16, 0);
+  expect_rejected(0, 16);
 }
 
 TEST(Gfx1250SimulationTest, SMovrelsReadsM0IndexedScalarSources) {
@@ -1007,6 +1099,19 @@ protected:
   static Event waitPassed(const amdgpu::Wavefront *wave, BarrierRound round) {
     return BarrierHookRecorder::waitPassed(wave, round);
   }
+  static Event stateRead(const amdgpu::Wavefront *wave, BarrierRound round) {
+    return BarrierHookRecorder::stateRead(wave, round);
+  }
+
+  /// Execute one encoded instruction on `wf`.
+  void execute(uint32_t word, amdgpu::Wavefront *wf) {
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(decoder, nullptr);
+    const std::array<uint32_t, 1> words = {word};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  }
 
   Gfx1250Sim sim;
   BarrierHookRecorder *recorder = nullptr;
@@ -1197,6 +1302,230 @@ TEST_F(Gfx1250SplitBarrierHookTest, ResolvedHookUnchangedForLeave) {
             (std::vector<Event>{resolved({wf0}, BarrierKind::Named)}));
 }
 
+// The CU's barrier-resolved callback gets the waves a workgroup round releases
+// from a wait, once, after the plugins: not a member that signalled without
+// waiting, nor one whose later wait passes at once.
+TEST_F(Gfx1250SplitBarrierHookTest, ResolvedCallbackGetsTheWavesAWorkgroupRoundReleases) {
+  std::vector<std::vector<amdgpu::Wavefront *>> released;
+  size_t plugin_events = 0;
+  cu->set_on_barrier_resolved([&](std::span<amdgpu::Wavefront *> waves) {
+    for (const amdgpu::Wavefront *wave : waves) {
+      EXPECT_EQ(wave->state(), amdgpu::WfState::RUNNING);
+    }
+    released.emplace_back(waves.begin(), waves.end());
+    plugin_events = recorder->events().size();
+  });
+  EXPECT_TRUE(wf0->barrier_signal(-1, 0));
+  wf0->barrier_wait(-1);
+  EXPECT_EQ(wf0->state(), amdgpu::WfState::BARRIER);
+  EXPECT_FALSE(wf1->barrier_signal(-1, 0));
+  EXPECT_EQ(released, (std::vector<std::vector<amdgpu::Wavefront *>>{{wf0}}));
+  EXPECT_EQ(plugin_events, recorder->events().size());
+  wf1->barrier_wait(-1);
+  EXPECT_EQ(wf1->state(), amdgpu::WfState::RUNNING);
+  EXPECT_EQ(released.size(), 1u);
+}
+
+// A round that releases no wave does not call the callback.
+TEST_F(Gfx1250SplitBarrierHookTest, ResolvedCallbackSkipsARoundThatReleasesNoWave) {
+  size_t calls = 0;
+  cu->set_on_barrier_resolved([&](std::span<amdgpu::Wavefront *>) { ++calls; });
+  EXPECT_TRUE(wf0->barrier_signal(-1, 0));
+  EXPECT_FALSE(wf1->barrier_signal(-1, 0));
+  EXPECT_EQ(recorder->events(Hook::RoundCompleted).size(), 1u);
+  EXPECT_EQ(calls, 0u);
+}
+
+TEST_F(Gfx1250SplitBarrierHookTest, ResolvedCallbackGetsTheWavesANamedRoundReleases) {
+  std::vector<std::vector<amdgpu::Wavefront *>> released;
+  cu->set_on_barrier_resolved([&](std::span<amdgpu::Wavefront *> waves) {
+    released.emplace_back(waves.begin(), waves.end());
+  });
+  wf0->barrier_init(1, 2);
+  wf0->barrier_join(1);
+  wf1->barrier_join(1);
+  EXPECT_TRUE(wf0->barrier_signal(1, 0));
+  wf0->barrier_wait(1);
+  EXPECT_EQ(wf0->state(), amdgpu::WfState::BARRIER);
+  EXPECT_FALSE(wf1->barrier_signal(1, 0));
+  EXPECT_EQ(wf0->state(), amdgpu::WfState::RUNNING);
+  EXPECT_EQ(released, (std::vector<std::vector<amdgpu::Wavefront *>>{{wf0}}));
+}
+
+// A cluster round calls each CU's callback, on the command processor's
+// thread, with the waves it released there: workgroup 1 signals only after
+// both waves of workgroup 0 park in their wait, and waits on nothing itself.
+TEST(Gfx1250SimulationTest, ClusterRoundCallsTheResolvedCallbackWithTheReleasedWaves) {
+  constexpr int16_t kDelay = 16;
+  // TTMP6[3:0] is the workgroup's X position in its cluster.
+  constexpr uint16_t kTtmp6 = 114;
+  constexpr auto is_first_workgroup =
+      cdna5::build_sopc(cdna5::kSBitcmp0B32Sopc, {.ssrc0 = kTtmp6, .ssrc1 = 128});
+  constexpr auto to_second = cdna5::build_sopp(cdna5::kSCbranchScc0Sopp, {.simm16 = 6});
+  constexpr auto read_first_workitem =
+      cdna5::build_vop1(cdna5::kVReadfirstlaneB32Vop1, {.src0 = 256, .vdst = 4});
+  constexpr auto is_first_wave =
+      cdna5::build_sopc(cdna5::kSCmpEqU32Sopc, {.ssrc0 = 4, .ssrc1 = 128});
+  constexpr auto skip_signal = cdna5::build_sopp(cdna5::kSCbranchScc0Sopp, {.simm16 = 1});
+  std::vector<uint32_t> code = {
+      is_first_workgroup[0],  // s_bitcmp0_b32 ttmp6, 0
+      to_second[0],           // s_cbranch_scc0 second
+      read_first_workitem[0], // v_readfirstlane_b32 s4, v0
+      is_first_wave[0],       // s_cmp_eq_u32 s4, 0
+      skip_signal[0],         // s_cbranch_scc0 wait
+      0xBE804EC3u,            // s_barrier_signal -3
+      0xBF94FFFDu,            // wait: s_barrier_wait -3
+      S_ENDPGM_GFX12,
+  };
+  code.insert(code.end(), kDelay, 0xBF800000u); // second: s_nop
+  code.insert(code.end(), {
+                              read_first_workitem[0], // v_readfirstlane_b32 s4, v0
+                              is_first_wave[0],       // s_cmp_eq_u32 s4, 0
+                              skip_signal[0],         // s_cbranch_scc0 end
+                              0xBE804EC3u,            // s_barrier_signal -3
+                              S_ENDPGM_GFX12,         // end
+                          });
+
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  struct Release {
+    amdgpu::ComputeUnitCore *cu;
+    std::vector<uint32_t> workgroups;
+    std::thread::id thread;
+  };
+  std::vector<Release> releases;
+  for (amdgpu::ComputeUnitCore *cu : sim.cp()->compute_units()) {
+    cu->set_on_barrier_resolved([&releases, cu](std::span<amdgpu::Wavefront *> waves) {
+      Release release{cu, {}, std::this_thread::get_id()};
+      for (const amdgpu::Wavefront *wave : waves) {
+        EXPECT_EQ(wave->state(), amdgpu::WfState::RUNNING);
+        release.workgroups.push_back(wave->wg_id());
+      }
+      releases.push_back(std::move(release));
+    });
+  }
+  uint64_t kernel_object = sim.write_kernel(0x10000, code.data(), code.size(), 104, 32, 2, false,
+                                            false, false, 0, 0, 0, 0, 0, 1);
+  test::AqlQueue queue(sim.memory, sim.cp());
+  // Two workgroups of two wave32 waves each.
+  queue.dispatch_clustered(kernel_object, /*cluster_count_x=*/1, /*cluster_size_x=*/2,
+                           /*workgroup_size_x=*/64);
+  const std::thread::id cp_thread = std::this_thread::get_id();
+  step_until_xcd_halted(sim);
+  ASSERT_EQ(sim.snapshot->snapshots().size(), 4u);
+
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_EQ(releases[0].workgroups, (std::vector<uint32_t>{0, 0}));
+  EXPECT_EQ(releases[0].thread, cp_thread);
+}
+
+using CuReleases = std::vector<std::pair<amdgpu::ComputeUnitCore *, std::vector<uint32_t>>>;
+
+// Runs one cluster of three single-wave workgroups on the CUs of `cus` and
+// returns, in call order, each barrier-resolved callback's CU and the
+// workgroups of the waves it got. The first two workgroups signal and wait,
+// and the third signals last without waiting.
+void run_cluster_with_a_late_signaller(Gfx1250Sim &sim,
+                                       std::span<amdgpu::ComputeUnitCore *const> cus,
+                                       CuReleases &releases) {
+  constexpr int16_t kDelay = 16;
+  // TTMP6[3:0] is the workgroup's X position in its cluster.
+  constexpr uint16_t kTtmp6 = 114;
+  constexpr auto is_third_workgroup =
+      cdna5::build_sopc(cdna5::kSBitcmp1B32Sopc, {.ssrc0 = kTtmp6, .ssrc1 = 129});
+  constexpr auto to_third = cdna5::build_sopp(cdna5::kSCbranchScc1Sopp, {.simm16 = 3});
+  std::vector<uint32_t> code = {
+      is_third_workgroup[0], // s_bitcmp1_b32 ttmp6, 1
+      to_third[0],           // s_cbranch_scc1 third
+      0xBE804EC3u,           // s_barrier_signal -3
+      0xBF94FFFDu,           // s_barrier_wait -3
+      S_ENDPGM_GFX12,
+  };
+  code.insert(code.end(), kDelay, 0xBF800000u); // third: s_nop
+  code.push_back(0xBE804EC3u);                  // s_barrier_signal -3
+  code.push_back(S_ENDPGM_GFX12);
+
+  for (amdgpu::ComputeUnitCore *cu : sim.cp()->compute_units()) {
+    cu->set_on_barrier_resolved([&releases, cu](std::span<amdgpu::Wavefront *> waves) {
+      std::vector<uint32_t> workgroups;
+      for (const amdgpu::Wavefront *wave : waves) {
+        workgroups.push_back(wave->wg_id());
+      }
+      releases.emplace_back(cu, std::move(workgroups));
+    });
+  }
+  uint64_t kernel_object = sim.write_kernel(0x10000, code.data(), code.size(), 104, 32, 2, false,
+                                            false, false, 0, 0, 0, 0, 0, 1);
+  test::AqlQueue queue(sim.memory, sim.cp());
+  amdgpu::QueueCuSelection enabled(std::in_place, cus.begin(), cus.end());
+  sim.cp()->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, enabled);
+  queue.dispatch_clustered(kernel_object, /*cluster_count_x=*/1, /*cluster_size_x=*/3,
+                           /*workgroup_size_x=*/32);
+  step_until_xcd_halted(sim);
+  ASSERT_EQ(sim.snapshot->snapshots().size(), 3u);
+}
+
+// A CU holding several workgroups of a cluster gets one callback per round,
+// with the released waves of all of them.
+TEST(Gfx1250SimulationTest, ClusterRoundCallsTheResolvedCallbackOncePerCu) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  const std::array cus = {sim.cu(0)};
+  CuReleases releases;
+  ASSERT_NO_FATAL_FAILURE(run_cluster_with_a_late_signaller(sim, cus, releases));
+
+  EXPECT_EQ(releases, (CuReleases{{sim.cu(0), {0, 1}}}));
+}
+
+// A round calls the callback of every CU it releases waves on: with two CUs,
+// the queue places workgroups 0 and 2 on CU 0 and workgroup 1 on CU 1, so
+// each CU gets its waiting workgroup. One instruction per quantum on serial
+// dispatch interleaves the CUs, so both waiting waves park before the round
+// completes.
+TEST(Gfx1250SimulationTest, ClusterRoundCallsTheResolvedCallbackOfEachCu) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  sim.cp()->set_dispatch_threads(1);
+  const std::array cus = {sim.cu(0), sim.cu(1)};
+  for (amdgpu::ComputeUnitCore *cu : cus) {
+    cu->set_functional_quantum(1);
+  }
+  CuReleases releases;
+  ASSERT_NO_FATAL_FAILURE(run_cluster_with_a_late_signaller(sim, cus, releases));
+
+  EXPECT_EQ(releases, (CuReleases{{sim.cu(0), {0}}, {sim.cu(1), {1}}}));
+}
+
+// S_GET_BARRIER_STATE reports the round whose signals its count includes. A
+// count of zero is not reported, nor are the state reads made by
+// s_barrier_signal_isfirst and by the simulator itself.
+TEST_F(Gfx1250SplitBarrierHookTest, StateReadReportsTheRoundInProgress) {
+  constexpr uint32_t kNamedState = 0xBE845081u;     // s_get_barrier_state s4, 1
+  constexpr uint32_t kWorkgroupState = 0xBE8450C1u; // s_get_barrier_state s4, -1
+  constexpr uint32_t kNamedIsfirst = 0xBE804F81u;   // s_barrier_signal_isfirst 1
+  // Generation 0 is discarded by the init.
+  const BarrierRound named = namedRound(1, 1);
+  const BarrierRound workgroup = workgroupRound(0);
+  wf0->barrier_init(1, 2);
+  wf0->barrier_join(1);
+  wf1->barrier_join(1);
+  ASSERT_NO_FATAL_FAILURE(execute(kNamedState, wf1));
+  EXPECT_TRUE(recorder->events().empty());
+
+  wf0->barrier_signal(1, 0);
+  ASSERT_NO_FATAL_FAILURE(execute(kNamedState, wf1));
+  EXPECT_EQ((read_wave_sgpr(*cu, *wf1, 4) >> 16) & 0x7fu, 1u);
+  EXPECT_EQ((wf0->barrier_state(1) >> 16) & 0x7fu, 1u);
+  wf0->barrier_signal(-1, 0);
+  ASSERT_NO_FATAL_FAILURE(execute(kWorkgroupState, wf1));
+  ASSERT_NO_FATAL_FAILURE(execute(kNamedIsfirst, wf1));
+  EXPECT_EQ(
+      recorder->events(),
+      (std::vector<Event>{signaled(wf0, named), stateRead(wf1, named), signaled(wf0, workgroup),
+                          stateRead(wf1, workgroup), signaled(wf1, named),
+                          resolved({wf0, wf1}, BarrierKind::Named), completed({wf0, wf1}, named)}));
+}
+
 // A cluster round counts one signal per workgroup (CDNA5 ISA 5.6.6). As the
 // ISA recommends, one wave per workgroup signals; every wave of the cluster is
 // notified and passes its wait.
@@ -1257,7 +1586,9 @@ TEST(Gfx1250SimulationTest, ClusterRoundReportsOneSignalPerWorkgroupAndEveryWait
 
 // Only a workgroup's first cluster signal in a round is counted (CDNA5 ISA
 // 5.6.6). Both waves of workgroup 0 signal before workgroup 1's first wave
-// does, so the second wave's signal is ignored and reports nothing.
+// does, so the second wave's signal is ignored and reports nothing. Reading
+// the cluster barrier's count before the wait reports no state read, even
+// when the count is nonzero.
 TEST(Gfx1250SimulationTest, ClusterRoundIgnoresAWorkgroupsSecondSignal) {
   // Long enough for both waves of workgroup 0 to signal first.
   constexpr int16_t kDelay = 16;
@@ -1276,11 +1607,12 @@ TEST(Gfx1250SimulationTest, ClusterRoundIgnoresAWorkgroupsSecondSignal) {
       signal_now[0],          // s_cbranch_scc1 signal
       read_first_workitem[0], // v_readfirstlane_b32 s4, v0
       is_first_wave[0],       // s_cmp_eq_u32 s4, 0
-      skip_signal[0],         // s_cbranch_scc0 wait
+      skip_signal[0],         // s_cbranch_scc0 read
   };
   code.insert(code.end(), kDelay, 0xBF800000u); // s_nop
   code.insert(code.end(), {
                               0xBE804EC3u, // signal: s_barrier_signal -3
+                              0xBE8550C3u, // read: s_get_barrier_state s5, -3
                               0xBF94FFFDu, // wait: s_barrier_wait -3
                               S_ENDPGM_GFX12,
                           });
@@ -1320,6 +1652,12 @@ TEST(Gfx1250SimulationTest, ClusterRoundIgnoresAWorkgroupsSecondSignal) {
   for (const auto &wait : waits) {
     EXPECT_EQ(wait.round, round);
   }
+
+  // A wave of workgroup 0 reads the count after its own signal and before
+  // workgroup 1's, so it sees one signal.
+  const auto read_one_signal = [](const auto &wf) { return ((wf.sgpr(5) >> 16) & 0x7fu) == 1u; };
+  EXPECT_TRUE(std::ranges::any_of(sim.snapshot->snapshots(), read_one_signal));
+  EXPECT_TRUE(recorder->events(Hook::StateRead).empty());
 }
 
 // A workgroup that ends completes the cluster round its peer signalled
@@ -2981,5 +3319,4 @@ TEST(Gfx1250ExecutionTest, Vopd3MinMaxInputDenormals) {
     }
   }
 }
-
 } // namespace

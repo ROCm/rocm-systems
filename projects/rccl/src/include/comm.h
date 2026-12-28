@@ -614,12 +614,23 @@ struct ncclKernelPlanner {
 
 #define NCCL_MAGIC 0x0280028002800280 // Nickel atomic number is 28.
 
+#define RCCL_MAX_PEER_ACCESS_LIST 16
+
 struct ncclPeerInfo {
   int rank;
   int cudaDev;
   int nvmlDev;
   int gdrSupport;
   bool hasFineGrain;
+  // Whether this process can export a P2P buffer to another process (see ncclTopoCheckP2p).
+  bool hasIpcExport;
+  // Peer access (hipDeviceCanAccessPeer) of this rank's GPU to the other visible GPUs; a VM with passed-through GPUs
+  // has none. Bus IDs of the GPUs it can't reach, or, when peerAccessListsReachable (more of those than fit), of the
+  // ones it can; GPUs not listed then count as unreachable. -1: neither fits, treat every other GPU as unreachable.
+  int nPeerAccessBusIds;
+  bool peerAccessListsReachable;
+  int64_t peerAccessBusIds[RCCL_MAX_PEER_ACCESS_LIST];
+  uint32_t rasDiagGeneration; // Rank 0 identifies each requested init-time report in the peer allgather.
   uint64_t hostHash;
   uint64_t pidHash;
   dev_t shmDev;
@@ -671,6 +682,26 @@ struct ncclPeerInfo {
   uint32_t cftMulticastCliqueId;
 };
 
+static inline bool rcclListsNoPeerAccess(const struct ncclPeerInfo* info, int64_t busId) {
+  if (info->nPeerAccessBusIds < 0) return true;
+  // Bounded: rcclP2pBlocked reads a peer's info before the version check rejects one from another build.
+  const int n = info->nPeerAccessBusIds < RCCL_MAX_PEER_ACCESS_LIST ? info->nPeerAccessBusIds : RCCL_MAX_PEER_ACCESS_LIST;
+  bool listed = false;
+  for (int i = 0; i < n && !listed; i++) listed = info->peerAccessBusIds[i] == busId;
+  return listed != info->peerAccessListsReachable;
+}
+
+// RCCL: whether either of two GPUs on one host reports no peer access to the other.
+static inline bool rcclNoPeerAccess(const struct ncclPeerInfo* a, const struct ncclPeerInfo* b) {
+  return a->busId != b->busId && (rcclListsNoPeerAccess(a, b->busId) || rcclListsNoPeerAccess(b, a->busId));
+}
+
+// RCCL: whether ncclTopoCheckP2p refuses P2P between two ranks of one host (same hostHash and shmDev) for peer access
+// or IPC export.
+static inline bool rcclP2pPairBlocked(const struct ncclPeerInfo* a, const struct ncclPeerInfo* b) {
+  return rcclNoPeerAccess(a, b) || (a->pidHash != b->pidHash && (!a->hasIpcExport || !b->hasIpcExport));
+}
+
 typedef enum ncclGroupTaskType {
   ncclGroupTaskTypeCollective = 0,
   ncclGroupTaskTypeSymRegister = 1,
@@ -683,6 +714,15 @@ struct ncclCommSymTeams;
 class ncclIpcMemHandler;
 class ncclFabricMemHandler;
 
+// [RCCL] One sub-range of the DDA scratch. On the fabric path every rank's region
+// sits at the same offset in that rank's scratch allocation.
+struct ncclDdaScratchRegion {
+  void* self;       // this rank's region base; nullptr when bytes == 0
+  size_t bytes;     // usable bytes; 0 disables every tier that uses the region
+  void* peersDev;   // device void*[nRanks]: every rank's region base; nullptr when bytes == 0
+  void** peersHost; // host copy of peersDev; nullptr when bytes == 0
+};
+
 // NCCL_CHECK_MODE=DEBUG_LOCAL/DEBUG_GLOBAL
 // ncclCheckModeDebugLocal : check the input args/pointers locally, it replaces ncclParamCheckPointers()
 // ncclCheckModeDebugGlobal : check the input args globally such as symmetric buffer check, etc.
@@ -691,6 +731,8 @@ typedef enum ncclCheckMode {
   ncclCheckModeDebugLocal = 1,
   ncclCheckModeDebugGlobal = 2,
 } ncclCheckMode_t;
+
+struct rcclHostHier;
 
 struct ncclComm {
   uint64_t startMagic;
@@ -709,6 +751,12 @@ struct ncclComm {
   struct ncclProxyConnector* gproxyConn;
   struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next> legacyRegCleanupQueue;
   bool peerInfoValid;
+  bool rasRegistered; // Local RAS registration succeeded for this communicator.
+  // Init diagnostics state and steady_clock deadlines are protected by rasDiagInitMutex.
+  bool rasInitDiagReceived;
+  bool rasInitDiagFinished; // The response was sent, or rank 0 finished writing its report.
+  int64_t rasInitDiagDeliveryDeadline;
+  int64_t rasInitDiagDeadline; // steady_clock ticks, or zero when no wait is armed.
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU
   float minNetBw; // Minimum bw of any network device local to a rank
@@ -726,18 +774,29 @@ struct ncclComm {
   void* bootstrap;
   bool isGrow; // true if this comm is created via ncclCommGrow
 
-  // DDA all-reduce. The scratch buffer and peer-pointer table below are shared
-  // by both the IPC path (ncclDdaIpcCommInit) and the fabric/VMM path
-  // (ncclDdaFabricCommInit); only one path is active per comm. The handler and
-  // barrier-state pointers are path-specific.
+  // DDA. The scratch buffer and peer-pointer table below are shared by both the
+  // IPC path (ncclDdaIpcCommInit) and the fabric/VMM path (ncclDdaFabricCommInit);
+  // only one path is active per comm. On the fabric path they describe only the
+  // Simple region of the scratch allocation, which CE-scratch shares; LL and LL128
+  // have their own regions (ddaRegion*). The handler and barrier-state pointers are path-specific.
   ncclIpcMemHandler* ddaIpcMemHandler; /* IPC path only */
   ncclFabricMemHandler* ddaFabricMemHandler; /* fabric path only */
   void* ddaScratch;
   size_t ddaScratchBytes;
   void* ddaPeerPtrsDev;
+  // Per-protocol scratch regions of the fabric path, owned there. Empty on the IPC path, which runs no LL or LL128
+  // tier.
+  struct ncclDdaScratchRegion ddaRegionLL;
+  struct ncclDdaScratchRegion ddaRegionLL128;
+  // The single VMM allocation holding every fabric region; freed at teardown.
+  void* ddaFabricScratchBase;
+  size_t ddaFabricScratchTotalBytes;
   nccl_dda_detail::DdaIpcBarrierState* ddaIpcBarrierState; /* IPC path only */
   nccl_dda_detail::DdaFabricBarrierState* ddaFabricBarrierState; /* fabric path only */
   int ddaFabricMaxBlocks;
+  // Consecutive ranks per physical device for the hierarchical fabric AllGather (2 in DPX); 0 when the comm does not
+  // split into two or more equal per-device groups.
+  int ddaHierScaleIn;
   // True when ddaScratch is VMM (cuMem) backed (fabric path); selects the
   // matching deallocator at teardown.
   bool ddaScratchIsVmm;
@@ -748,6 +807,17 @@ struct ncclComm {
   // different LL epochs and unconsumed barrier mailbox slots, so DDA must not
   // run on this comm again until that state is resynchronized.
   bool ddaDisabledAfterAbort;
+
+  // Standalone gfx1151 DIRECT_A2A receive staging. Each rank owns one
+  // contiguous slot per peer; grouped P2P fills the slots before local reduce.
+  // Unsafe to run two AllReduce calls concurrently on the same communicator
+  // across different streams (no serialization).
+  void* directA2aScratch;
+  size_t directA2aScratchBytes;
+  // Agreed by every rank at CommInit (rcclDirectA2aAgree), so all ranks take the same path for a call.
+  size_t directA2aMaxBytes;
+  size_t directA2aOneShotBytes;
+  bool directA2aGraph;
 
   // Bitmasks for ncclTransportP2pSetup
   struct channelMasks* connectSend;
@@ -820,6 +890,14 @@ struct ncclComm {
   // so running them concurrently on same communicator across two streams is unsafe
   void* hierarchicalTempBuffer;
 
+  // Host-hierarchical collectives (hier_host.h). hostHier is allocated when the
+  // host layout is first probed and holds the child comms once they are built.
+  struct rcclHostHier* hostHier;
+  int hostHierState; // rcclHostHierState
+  // Held by setCommAbortFlags while it uses the child comms, possibly on another thread, and while the children are
+  // unlinked before their release, so a child is never freed under it (rcclHostHierLock).
+  int hostHierLock;
+
   // Force PAT algorithm for this communicator
   bool forcePatEnable;
 
@@ -837,6 +915,9 @@ struct ncclComm {
 
   ncclCheckMode_t checkMode;
   bool dmaBufSupport;
+  // RCCL: multi-segment registration is on and the comm's net / RMA plugin registers one MR per physical segment.
+  bool rcclMultiSegNet;
+  bool rcclMultiSegRma;
   bool ccEnable;
 
   // Counter for tracking CUDA launches (P2P and collectives included)
@@ -912,6 +993,11 @@ struct ncclComm {
   uint32_t p2pNet;
   uint32_t useIntraNet;
   bool hasFineGrain;
+  // RCCL: ranks of one host that can't use P2P with each other (rcclP2pPairBlocked): their GPUs have no peer access,
+  // or they are in different processes and one can't export P2P buffers. p2pBlocked: some such pair. p2pAllBlocked:
+  // every pair of ranks on a host is one. Same for every rank; read through rcclP2pOffSomewhere / rcclP2pOff.
+  bool p2pBlocked;
+  bool p2pAllBlocked;
 
   // Device side of the communicator (for cudaFree's)
   struct ncclKernelComm* devComm; // actually = &ncclKernelCommAndChannels::comm
@@ -1028,6 +1114,15 @@ struct ncclComm {
 
   ncclConfig_t config;
   bool allRanksBlocking;
+  // [RCCL] fp8 widened ReduceScatter (rcclFp8WidenedReduceScatter in collectives.cc). The two limits come from
+  // RCCL_FP8_RS_WIDEN_MIN_RANKS and RCCL_FP8_RS_WIDEN_SCRATCH_MB, agreed across ranks at init so that every rank
+  // makes the same widen and chunking decisions. An opted-in comm allocates the scratch at init (see
+  // rcclFp8RsWidenScratch); fp8RsWidenScratchBytes is this rank's size, at least the agreed fp8RsWidenScratchMax.
+  int64_t fp8RsWidenMinRanks;    // 0: widening off
+  bool fp8RsWidenTwoLevel;       // two-level path allowed (see rcclFp8RsWidenTwoLevelAllowed), same on every rank
+  size_t fp8RsWidenScratchMax;  // bytes
+  void* fp8RsWidenScratch;
+  size_t fp8RsWidenScratchBytes;
   // initState is to more conveniently reclaim resources when errors happen.
   ncclResult_t initState;
   // flag to indicate if ncclCommFinalize() is called
@@ -1159,6 +1254,17 @@ struct ncclComm {
   uint64_t endMagic;
 };
 
+// RCCL: no ranks of a host use P2P with each other, as with NCCL_P2P_DISABLE. gfx110x/gfx120x then generate their
+// own rings and skip the P2P channel policy.
+inline bool rcclP2pOff(const struct ncclComm* comm) {
+  return ncclParamP2pDisable() || comm->p2pAllBlocked;
+}
+
+// RCCL: some ranks of a host don't use P2P with each other. gfx120x then uses Simple.
+inline bool rcclP2pOffSomewhere(const struct ncclComm* comm) {
+  return ncclParamP2pDisable() || comm->p2pBlocked;
+}
+
 inline bool ncclNvlsTransportEnabled(const struct ncclComm* comm) {
   return comm->nvlsSupport && !(comm->config.nvlsHostMode & ncclNvlsHostModeDisableTransport);
 }
@@ -1220,6 +1326,14 @@ inline void ncclPersistentPlanRefsLock(struct ncclComm* comm) {
 
 inline void ncclPersistentPlanRefsUnlock(struct ncclComm* comm) {
   COMPILER_ATOMIC_STORE(&comm->persistentPlanRefsLock, 0, std::memory_order_release);
+}
+
+inline void rcclHostHierLock(struct ncclComm* comm) {
+  while (COMPILER_ATOMIC_EXCHANGE(&comm->hostHierLock, 1, std::memory_order_acquire) != 0) {}
+}
+
+inline void rcclHostHierUnlock(struct ncclComm* comm) {
+  COMPILER_ATOMIC_STORE(&comm->hostHierLock, 0, std::memory_order_release);
 }
 
 inline ncclResult_t ncclCommOrphanPersistentPlans(struct ncclComm* comm) {

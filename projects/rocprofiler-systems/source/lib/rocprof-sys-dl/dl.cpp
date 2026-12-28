@@ -494,6 +494,11 @@ private:
     std::string m_causal_api_lib;
 };
 
+// Thread-local flag: set to true inside get_indirect() just before its
+// static-init guard for s_instance locks, so rocprofsys_preload() can detect
+// and skip a re-entrant call on the same thread.
+thread_local bool g_get_indirect_in_progress = false;
+
 inline indirect&
 get_indirect() ROCPROFSYS_INTERNAL_API;
 
@@ -502,12 +507,14 @@ get_indirect()
 {
     rocprofsys_preinit_library();
 
-    static auto const _libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
-    static auto const _libcausal =
+    static auto const k_libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
+    static auto const k_libcausal =
         get_env(env_vars::CAUSAL_API_LIBRARY, "librocprof-sys-causal-api.so");
-    static auto const _libdlib  = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
-    static auto*      _instance = new indirect{ _libomni, _libcausal, _libdlib };
-    return *_instance;
+    static auto const k_libdlib = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
+    g_get_indirect_in_progress  = true;
+    static auto* s_instance     = new indirect{ k_libomni, k_libcausal, k_libdlib };
+    g_get_indirect_in_progress  = false;
+    return *s_instance;
 }
 
 auto&
@@ -1356,9 +1363,10 @@ rocprofsys_preload()
         rocprofsys_preinit_library();
 
 #if defined(ROCPROFSYS_USE_OMPT) && ROCPROFSYS_USE_OMPT > 0
-        // Resolves ompt_start_tool_f, the target of dl's exported ompt_start_tool,
-        // before the OpenMP runtime searches for an OMPT tool.
-        if(get_env(env_vars::USE_OMPT, false))
+        // Resolves ompt_start_tool_f before the OpenMP runtime searches for an OMPT tool.
+        // Skip if get_indirect() is already in progress on this thread to avoid
+        // re-entering its static-init guard (recursive_init_error).
+        if(get_env(env_vars::USE_OMPT, false) && !g_get_indirect_in_progress)
         {
             (void) get_indirect();
         }

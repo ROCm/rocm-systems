@@ -14,9 +14,9 @@ namespace {
 
 // Widen the selected BF16 half exactly and apply its packed sign modifier.
 __m256 input(__m256i bits, uint32_t mode) {
-  bits = mode & RJ_ARITH_ALU_HIGH_A ? _mm256_and_si256(bits, _mm256_set1_epi32(-65536))
-                                    : _mm256_slli_epi32(bits, 16);
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  bits = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? _mm256_and_si256(bits, _mm256_set1_epi32(-65536))
+                                             : _mm256_slli_epi32(bits, 16);
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     bits = _mm256_xor_si256(bits, _mm256_set1_epi32(INT32_MIN));
   }
   return _mm256_castsi256_ps(bits);
@@ -60,7 +60,7 @@ __m256i compute(__m256i a, __m256i b, __m256i c, uint32_t mode, bool saturate) {
                                    _mm256_set1_epi32(0x7f80)));
     result = _mm256_blendv_epi8(result, _mm256_sub_epi32(result, _mm256_set1_epi32(1)), overflow);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     // All negative encodings and positive NaNs clamp to zero, positive infinity to one.
     auto zero = _mm256_setzero_si256();
     auto negative = _mm256_cmpgt_epi32(result, _mm256_set1_epi32(0x7fff));

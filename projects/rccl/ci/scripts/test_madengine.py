@@ -31,11 +31,13 @@ import csv
 import fcntl
 import filecmp
 import hashlib
+import http.client
 import json
 import logging
 import math
 import os
 import pwd
+import random
 import re
 import shlex
 import shutil
@@ -44,6 +46,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -100,8 +103,10 @@ OVERLAY_LIBS = {CANDIDATE: "rccl_libs", BASELINE: "rccl_libs_baseline"}
 SGLANG_MAD_DOCKERFILE = "docker/sglang_disagg_inference_full_overlay.ubuntu.amd.Dockerfile"
 
 # Must not predate ROCm/madengine#213: the A/B runs madengine inside salloc.
+# Nor #246: before it every container got --cap-add SYS_ADMIN, which
+# docker-authz on Crusoe refuses.
 MADENGINE_REPO = "https://github.com/ROCm/madengine.git"
-MADENGINE_REF = "00ee3e80c0a308599633caf74e5d91a72164a2fe"  # develop, has #190 and #213
+MADENGINE_REF = "32b9f30a609be88020a7083097700541a158d451"  # develop, has #190, #213 and #246
 MAD_REPO = "https://github.com/ROCm/MAD.git"
 MAD_REF = "36339bd825f9c3772e35a54adfeba9635d6765da"  # mad-rccl, has MAD#279, #280 and #284
 MAD_BRANCH = "mad-rccl"
@@ -395,6 +400,8 @@ WORKLOAD_CONFIGS = {
         # The image builds its own rdma-core 63 for Thor2; the host's 61
         # mounted over it would put nixl and MoRI on a stack never run here.
         "mount_host_ib_libs": False,
+        # The Thor2 NIC names above are Ruby's only.
+        "clusters": ["ruby"],
         "required_nodes": 4,
         "slurm_partition": "meta64",
         "gpus_per_node": 8,
@@ -433,8 +440,56 @@ CLUSTER_CONFIGS = {
             "NCCL_DEBUG": "WARN",
         },
         "results_base": "/apps/rccl-ci/madengine/perf",
-        # Mounted read-only at /models for the inference workloads.
-        "models_dir": "/apps/data/models",
+        # Host path -> container path, mounted read-only for the inference
+        # workloads; each workload's MODEL_PATH must fall under one of them.
+        "model_mounts": {"/apps/data/models": "/models"},
+    },
+    "crusoe": {
+        "gpu_target": "gfx950",
+        "scheduler": "spur",
+        "slurm_partition": "amd-spur-v2",
+        "slurm_qos": "amd-collectives-qos",
+        "slurm_account": "amd-collectives",
+        "slurm_no_gres": False,
+        # The images' own rdma-core carries the ionic provider.
+        "mount_host_ib_libs": False,
+        # The nodes' docker-authz plugin refuses the whole run over either one.
+        "docker_run_options_denied": ["--privileged", "-v /run/udev:/run/udev:ro"],
+        # Bind-mounted read-only at the same path.
+        "docker_ro_mounts": ["/etc/crusoe/rccl_topo"],
+        "nccl_env": {
+            "NCCL_IB_DISABLE": "0",
+            "NCCL_IB_HCA": "ionic_0:1,ionic_1:1,ionic_2:1,ionic_3:1,ionic_4:1,ionic_5:1,ionic_6:1,ionic_7:1",
+            "NCCL_IB_GID_INDEX": "1",
+            # P2P connections otherwise get a single QP, and 4-node all-to-all
+            # then fails with ibv receive-completion errors.
+            "RCCL_IB_QPS_PER_P2P": "4",
+            "NCCL_SOCKET_IFNAME": "ens3",
+            "NCCL_DEBUG": "WARN",
+            "RCCL_AINIC_ROCE": "1",
+            "RCCL_USE_AMD_SMI_LIB": "1",
+            # The VMs flatten PCIe: without the hosts' topology file every
+            # GPU-NIC path looks like it crosses the host bridge, and RCCL
+            # builds 2 rings across nodes instead of 64 channels.
+            "NCCL_TOPO_FILE": "/etc/crusoe/rccl_topo/mi355x-288gb-ib.xml",
+            "NCCL_DMABUF_ENABLE": "1",
+            "NCCL_NET_GDR_LEVEL": "SYS",
+            "RDMAV_DRIVERS": "ionic",
+            "IBV_DRIVERS": "ionic",
+            # HIP init narrows the process CPU mask to cores 0-7 on these
+            # 236-vCPU VMs, and RCCL pins every rank's threads there: 2N
+            # bus bandwidth falls from 56 to 2.4 GB/s.
+            "NCCL_IGNORE_CPU_AFFINITY": "1",
+        },
+        "results_base": "/shared_nfs/rccl-ci/madengine/perf",
+        # The cluster's shared Hugging Face cache. A snapshot's files are
+        # relative links into ../../blobs, so the blobs are mounted where
+        # those links land from /models/DeepSeek-R1-0528.
+        "model_mounts": {
+            "/mnt/hf_cache/models--deepseek-ai--DeepSeek-R1-0528/snapshots/"
+            "4236a6af538feda4548eca9ab308586007567f52": "/models/DeepSeek-R1-0528",
+            "/mnt/hf_cache/models--deepseek-ai--DeepSeek-R1-0528/blobs": "/blobs",
+        },
     },
 }
 
@@ -711,7 +766,10 @@ def get_rccl_fingerprint(rccl_lib: Path) -> dict:
         return fp
     resolved = rccl_lib.resolve()
     fp["size"] = resolved.stat().st_size
-    fp["md5"] = hashlib.md5(resolved.read_bytes()).hexdigest()
+    # usedforsecurity=False: this md5 tells one librccl.so from another in the
+    # logs and the A/B report, it guards nothing. Without it the repository's
+    # bandit gate fails the file on B324.
+    fp["md5"] = hashlib.md5(resolved.read_bytes(), usedforsecurity=False).hexdigest()
     try:
         result = subprocess.run(
             ["strings", str(resolved)],
@@ -1264,13 +1322,69 @@ _MANIFEST_MEDIA_TYPES = ", ".join((
 ))
 
 
-def registry_digest(image: str, timeout: int = 60) -> str:
+# Docker Hub rate-limits anonymous pulls per source address (100;w=3600 from
+# the ruby runners, 2026-12-15), and the compute nodes' image builds pull
+# through the same egress as this host. This lookup is a HEAD, which the limit
+# does not count, but once the pulls have spent it the lookup is refused too,
+# and the job fails before any workload runs. Waiting helps only if part of
+# the window frees up meanwhile, so each refusal logs the ratelimit headers to
+# show whether it did. Jitter stops jobs refused in one burst from colliding
+# again, and the budget keeps setup inside the job's own time limit.
+REGISTRY_RETRIES = 4
+REGISTRY_BACKOFF_S = 30.0
+REGISTRY_BACKOFF_CAP_S = 240.0
+REGISTRY_WAIT_BUDGET_S = 900.0
+# Not docker-ratelimit-source: that is the egress address, and these logs are
+# public.
+_RATELIMIT_HEADERS = ("ratelimit-limit", "ratelimit-remaining")
+
+
+def _registry_retry_delay(exc: Exception, attempt: int) -> float | None:
+    """Backoff for *exc* before jitter, or None when retrying cannot help.
+
+    A rate limit, a 5xx, a transport failure and a token reply cut short can
+    pass later; a 404, a 401 the caller could not satisfy and any other
+    malformed reply cannot. A reply cut short raises IncompleteRead when it
+    has a length or is chunked, and a JSONDecodeError when it ends with the
+    connection.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code != 429 and exc.code < 500:
+            return None
+    elif (isinstance(exc, (ValueError, KeyError))
+          and not isinstance(exc, json.JSONDecodeError)):
+        return None
+    delay = min(REGISTRY_BACKOFF_S * 2 ** attempt, REGISTRY_BACKOFF_CAP_S)
+    # Retry-After wins, but only in delta-seconds; a date leaves the backoff.
+    after = getattr(exc, "headers", None)
+    if after is not None:
+        try:
+            delay = max(delay, float(after.get("Retry-After") or 0))
+        except (TypeError, ValueError):
+            pass
+    return delay
+
+
+def _registry_error(exc: Exception) -> str:
+    """*exc* for the log, with the rate-limit state the registry reported."""
+    headers = getattr(exc, "headers", None) or {}
+    limits = ", ".join(f"{h} {headers.get(h)}" for h in _RATELIMIT_HEADERS
+                       if headers.get(h))
+    return f"{exc} ({limits})" if limits else str(exc)
+
+
+def registry_digest(image: str, timeout: int = 60,
+                    retries: int = REGISTRY_RETRIES) -> str:
     """*image* pinned by digest as its registry serves it now, or "" on failure.
 
     Asks the registry for the manifest digest and downloads no layer: the
     runner host's disk is shared by every runner on it and has no room for a
     base image (the sgl-dev one is 27 GB compressed), and nothing there would
     use it.
+
+    A failure that can pass later is retried up to *retries* times, while the
+    wait still ends within REGISTRY_WAIT_BUDGET_S of the first request; 0
+    makes one attempt.
     """
     if "@sha256:" in image:
         return image
@@ -1284,31 +1398,57 @@ def registry_digest(image: str, timeout: int = 60) -> str:
         host, path = "registry-1.docker.io", name if rest else f"library/{name}"
     url = f"https://{host}/v2/{path}/manifests/{tag}"
     headers = {"Accept": _MANIFEST_MEDIA_TYPES}
-    try:
+    start = time.monotonic()
+    for attempt in range(retries + 1):
         try:
-            req = urllib.request.Request(url, headers=headers, method="HEAD")
-            resp = urllib.request.urlopen(req, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            challenge = exc.headers.get("WWW-Authenticate", "")
-            if exc.code != 401 or not challenge.startswith("Bearer "):
-                raise
-            params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
-            realm = params.pop("realm")
-            params.setdefault("scope", f"repository:{path}:pull")
-            token_url = f"{realm}?{urllib.parse.urlencode(params)}"
-            with urllib.request.urlopen(token_url, timeout=timeout) as tok:
-                body = json.load(tok)
-            headers["Authorization"] = (
-                f"Bearer {body.get('token') or body.get('access_token')}"
-            )
-            req = urllib.request.Request(url, headers=headers, method="HEAD")
-            resp = urllib.request.urlopen(req, timeout=timeout)
-        with resp:
-            digest = resp.headers.get("Docker-Content-Digest", "")
-    except (OSError, ValueError, KeyError) as exc:
-        log.warning("Could not get the registry digest of %s: %s", image, exc)
-        return ""
-    return f"{name}@{digest}" if digest.startswith("sha256:") else ""
+            try:
+                req = urllib.request.Request(url, headers=headers, method="HEAD")
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                challenge = exc.headers.get("WWW-Authenticate", "")
+                if exc.code != 401 or not challenge.startswith("Bearer "):
+                    raise
+                params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+                realm = params.pop("realm")
+                params.setdefault("scope", f"repository:{path}:pull")
+                token_url = f"{realm}?{urllib.parse.urlencode(params)}"
+                with urllib.request.urlopen(token_url, timeout=timeout) as tok:
+                    body = json.load(tok)
+                headers["Authorization"] = (
+                    f"Bearer {body.get('token') or body.get('access_token')}"
+                )
+                req = urllib.request.Request(url, headers=headers, method="HEAD")
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            with resp:
+                digest = resp.headers.get("Docker-Content-Digest", "")
+        # IncompleteRead, from a truncated token reply, is an HTTPException
+        # and not an OSError, so it has to be named here.
+        except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
+            error = _registry_error(exc)
+            delay = (None if attempt == retries
+                     else _registry_retry_delay(exc, attempt))
+            if delay is None:
+                log.warning("Could not get the registry digest of %s: %s",
+                            image, error)
+                return ""
+            # Against the clock, so the time spent in requests counts too, and
+            # before the jitter, so whether to retry is not left to the draw.
+            left = REGISTRY_WAIT_BUDGET_S - (time.monotonic() - start)
+            if delay > left:
+                log.warning("Could not get the registry digest of %s: %s; "
+                            "waiting %.0f s more would overrun the %.0f s budget",
+                            image, error, delay, REGISTRY_WAIT_BUDGET_S)
+                return ""
+            delay += random.uniform(0, min(delay / 2, left - delay))
+            log.warning("Registry digest of %s: %s; retrying in %.0f s "
+                        "(attempt %d of %d)",
+                        image, error, delay, attempt + 1, retries)
+            time.sleep(delay)
+            continue
+        return f"{name}@{digest}" if digest.startswith("sha256:") else ""
+    # Not reached: the last attempt returns from inside the loop. Kept so the
+    # function cannot fall through to None if the loop changes.
+    return ""
 
 
 def resolve_base_digest(base_image: str) -> str:
@@ -1543,6 +1683,28 @@ def slurm_time_seconds(limit: str) -> int:
     return (hours * 60 + minutes) * 60 + seconds
 
 
+def drop_docker_run_options(opts: str, denied: list[str]) -> str:
+    """*opts* without each of *denied*, matched only as whole options."""
+    for option in denied:
+        opts = " ".join(re.sub(
+            rf"(?:^|\s){re.escape(option)}(?=\s|$)", " ", opts).split())
+    return opts
+
+
+def salloc_cluster_args(cluster_config: dict, workload_config: dict) -> list[str]:
+    """The salloc options a cluster needs beyond nodes, partition and time."""
+    args = []
+    qos = cluster_config.get("slurm_qos", "")
+    if qos:
+        args += ["--qos", qos]
+    account = cluster_config.get("slurm_account", "")
+    if account:
+        args += ["--account", account]
+    if cluster_config.get("scheduler") == "spur":
+        args += ["--gpus-per-node", str(workload_config["gpus_per_node"])]
+    return args
+
+
 def generate_manifest(
     workload_name: str,
     workload_config: dict,
@@ -1613,6 +1775,8 @@ def generate_manifest(
     docker_env_vars = {
         **nccl_env,
         "NCCL_DEBUG": "WARN",
+        # madengine's multi-node SLURM preset sets NCCL_IB_DISABLE=1 for a run
+        # that leaves it unset, and RCCL then runs over TCP sockets.
         "NCCL_IB_DISABLE": "0",
         "NCCL_TIMEOUT": "900",
         "IBV_SHOW_WARNINGS": "1",
@@ -1622,7 +1786,9 @@ def generate_manifest(
         docker_env_vars["GLOO_SOCKET_IFNAME"] = socket_ifname
 
     docker_mounts = dict(workload_config.get("docker_mounts", {}))
-    docker_run_opts = workload_config.get("docker_run_options", "")
+    docker_run_opts = drop_docker_run_options(
+        workload_config.get("docker_run_options", ""),
+        cluster_config.get("docker_run_options_denied", []))
 
     # Mount the host's rdma-core stack into the container.
     # The host's libibverbs has a compiled-in provider search path of
@@ -1639,6 +1805,8 @@ def generate_manifest(
             " -v /usr/lib64/libibumad.so.3"
             ":/usr/lib/x86_64-linux-gnu/libibumad.so.3:ro"
         )
+    for path in cluster_config.get("docker_ro_mounts", ()):
+        docker_run_opts += f" -v {path}:{path}:ro"
 
     if family == "sglang-disagg":
         # The launcher writes its server logs, and the RCCL banner the
@@ -1653,7 +1821,8 @@ def generate_manifest(
         docker_run_opts += f" -v {run_logs}:/run_logs"
         # Read-only: run.sh downloads the weights into MODEL_PATH when they
         # look incomplete, and that must fail rather than fill shared storage.
-        docker_run_opts += f" -v {cluster_config['models_dir']}:/models:ro"
+        for host_path, container_path in cluster_config["model_mounts"].items():
+            docker_run_opts += f" -v {host_path}:{container_path}:ro"
 
     # When --skip-overlay-build is used the base image still has its
     # bundled RCCL.  Bind-mount the CI-built librccl.so (and kpack
@@ -1979,6 +2148,7 @@ def repro_env(
             "slurm_partition", workload_config["slurm_partition"]
         ),
         "REPRO_TIME_LIMIT": workload_config["time_limit"],
+        "REPRO_SALLOC_ARGS": " ".join(salloc_cluster_args(cluster_config, workload_config)),
         # ruby's per-job /tmp is invisible to the Docker daemon; the workflow
         # sets this, and a run by hand has to as well.
         "SLURM_TMPDIR": env.get("SLURM_TMPDIR", ""),
@@ -2007,8 +2177,9 @@ the refs, image digests and cluster settings. The run's own numbers are in the
 3. `export MAD_DOCKER_BUILDS=<shared dir>` and `chmod 0777` it: node 0 saves the
    image there for the others through `sudo docker`, which a root-squashed NFS
    maps to `nobody`.
-4. `salloc -p "$REPRO_PARTITION" -N "$REPRO_NODES" --exclusive -t "$REPRO_TIME_LIMIT"`, then inside it:
-   `madengine run --manifest-file manifest.repro.json --live-output`
+4. `salloc -p "$REPRO_PARTITION" -N "$REPRO_NODES" --exclusive -t "$REPRO_TIME_LIMIT" $REPRO_SALLOC_ARGS`
+   (unquoted: the cluster's QoS, account and GPU options, if it needs any),
+   then inside it: `madengine run --manifest-file manifest.repro.json --live-output`
    madengine runs in place in the allocation; node 0 builds the image from
    `overlay_ctx/` and the other nodes load it.
 
@@ -2270,19 +2441,21 @@ def run_ab_in_one_allocation(
     job_name = f"rccl-ab-{workload_name}-{run_tag}"
     (work_dir / "allocation.name").write_text(job_name + "\n")
 
-    cmd = [
-        "salloc",
-        "--nodes", str(nodes),
-        "--ntasks-per-node", "1",
+    # SPUR's salloc has no --ntasks-per-node (it starts one task per node
+    # anyway), binds no GPUs unless asked to, and takes no command: it runs
+    # what its shell reads on stdin.
+    spur = cluster_config.get("scheduler") == "spur"
+    cmd = ["salloc", "--nodes", str(nodes)]
+    if not spur:
+        cmd += ["--ntasks-per-node", "1"]
+    cmd += [
         "--exclusive",
         "--partition",
         cluster_config.get("slurm_partition", workload_config["slurm_partition"]),
         "--time", workload_config["time_limit"],
         "--job-name", job_name,
     ]
-    qos = cluster_config.get("slurm_qos", "")
-    if qos:
-        cmd += ["--qos", qos]
+    cmd += salloc_cluster_args(cluster_config, workload_config)
     # Set from a repository variable by the workflow: the nodes to avoid are
     # the cluster's business and their names do not belong in this file.
     exclude = os.environ.get("MADENGINE_SLURM_EXCLUDE", "").strip()
@@ -2292,9 +2465,15 @@ def run_ab_in_one_allocation(
                 f"MADENGINE_SLURM_EXCLUDE is not a SLURM hostlist: {exclude!r}"
             )
         cmd += ["--exclude", exclude]
-    cmd += ["bash", str(script_path)]
+    shell_input = None
+    if spur:
+        shell_input = f"exec bash {shlex.quote(str(script_path))}\n"
+    else:
+        cmd += ["bash", str(script_path)]
 
     log.info("Running: %s", " ".join(cmd))
+    if shell_input:
+        log.info("  its shell reads: %s", shell_input.strip())
     log.info("Phases: %s", ", ".join(p for p, _ in phases))
     log.info("Timeout: %d minutes (includes time spent queueing)", timeout_minutes)
 
@@ -2314,7 +2493,11 @@ def run_ab_in_one_allocation(
 
     # Own process group: killing salloc alone leaves run_phases.sh and its
     # madengine/srun children running on the allocation.
-    proc = subprocess.Popen(cmd, cwd=work_dir, env=env, start_new_session=True)
+    proc = subprocess.Popen(cmd, cwd=work_dir, env=env, start_new_session=True,
+                            stdin=subprocess.PIPE if shell_input else None, text=True)
+    if shell_input:
+        proc.stdin.write(shell_input)
+        proc.stdin.close()
     setup_report.tests_started()
 
     def release_allocation(reason: str) -> None:
@@ -2329,8 +2512,10 @@ def run_ab_in_one_allocation(
         try:
             # By name, not by the id in allocation.txt: the name also reaches
             # a request that is still queued, which has no id there yet.
+            # --user rather than --me, which SPUR's scancel lacks.
+            user = pwd.getpwuid(os.getuid()).pw_name
             try:
-                subprocess.run(["scancel", "--me", "--name", job_name], timeout=60)
+                subprocess.run(["scancel", "--user", user, "--name", job_name], timeout=60)
             except (OSError, subprocess.SubprocessError) as exc:
                 log.warning("scancel --name %s failed: %s", job_name, exc)
         finally:
@@ -3003,6 +3188,11 @@ def resolve_baseline(
     return build
 
 
+def report_subject(args: argparse.Namespace) -> str:
+    """Subject prefix of this run's reports; two clusters run the same workload."""
+    return f"RCCL MADEngine {args.workload} on {args.cluster}"
+
+
 def leg_artifacts_dir(results_dir: Path, run_id: str, workload: str, phase: str) -> Path:
     """Where one phase of this leg keeps its perf files."""
     # Matrix legs share GITHUB_RUN_ID, so the workload keeps them apart,
@@ -3015,7 +3205,7 @@ def leg_artifacts_dir(results_dir: Path, run_id: str, workload: str, phase: str)
 def send_report(args: argparse.Namespace, report: str, exit_code: int) -> None:
     """Send *report* to the email and Teams channel the run was given."""
     status = "PASSED" if exit_code == 0 else "FAILED"
-    subject_prefix = f"RCCL MADEngine {args.workload}"
+    subject_prefix = report_subject(args)
     if args.notify_email:
         send_email_report(report, args.notify_email, status,
                           subject_prefix=subject_prefix)
@@ -3137,8 +3327,7 @@ def main() -> None:
     )
 
     args = parser.parse_args()
-    setup_report.notify(args.notify_email, args.teams_webhook,
-                        f"RCCL MADEngine {args.workload}")
+    setup_report.notify(args.notify_email, args.teams_webhook, report_subject(args))
     setup_report.step("Check arguments")
     # madengine runs inside our allocation only for multi-node workloads; a
     # single-node phase gets its own sbatch, possibly on other nodes.
@@ -3160,6 +3349,11 @@ def main() -> None:
             "headroom does not survive a different one.",
             args.workload, required_nodes, args.nodes,
         )
+        sys.exit(1)
+    clusters = workload_config.get("clusters")
+    if clusters is not None and args.cluster not in clusters:
+        log.error("%s runs only on %s, not on %s.",
+                  args.workload, ", ".join(clusters), args.cluster)
         sys.exit(1)
 
     scale = f"{args.nodes}N/{args.nodes * workload_config['gpus_per_node']}GPU"
@@ -3301,7 +3495,10 @@ def main() -> None:
             work_dir, phase_dirs, args.workload, workload_config, cluster_config,
             args.nodes, rccl_fingerprint,
             images=images,
-            base_digest=base_ref or registry_digest(workload_config["base_image"]),
+            # One attempt: the retries are for pinning, and a wait here would
+            # hold up the run for a record.
+            base_digest=base_ref or registry_digest(
+                workload_config["base_image"], retries=0),
             baseline_fingerprint=fingerprints[BASELINE],
         )
     except Exception:

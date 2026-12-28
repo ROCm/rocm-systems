@@ -17,8 +17,8 @@ namespace rocjitsu::arith {
 template <int Lanes, bool Bf16>
 void half_dot_x86_64_v4(bool saturate, uint64_t exec_mask, uint32_t instruction_flags, uint32_t *d,
                         const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  int c_shift = instruction_flags & RJ_ARITH_ALU_HIGH_C ? 16 : 0;
-  int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  int c_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0;
+  int d_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   auto keep = _mm512_set1_epi32(d_shift ? 65535 : -65536);
   for (int lane = 0; lane < Lanes; lane += 16) {
     auto va = _mm512_loadu_si512(a + lane);

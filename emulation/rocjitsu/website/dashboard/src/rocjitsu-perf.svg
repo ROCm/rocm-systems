@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>rocjitsu performance dashboard</title>
+  <path fill="#303b4b" d="M6 18 20 6 40 4 53 15 58 37 50 53 32 60 12 56 2 39Z"/>
+  <path fill="#8798af" d="M20 6 40 4 46 15 14 17Z"/>
+  <path fill="#b2c0d1" d="M20 6 29 5 24 11Z"/>
+  <path fill="#52637c" d="M6 18 20 6 14 17 7 39H2ZM40 4 53 15H46Z"/>
+  <path fill="#1b2331" d="M46 15H53L58 37 50 53 32 60 12 56 2 39 52 37Z"/>
+  <path fill="#101923" d="M9 16 26 21 24 25 11 21ZM47 16 30 21 32 25 45 21Z"/>
+  <path fill="#ffffff" d="M11 20 24 23V29H14ZM45 20 32 23V29H42Z"/>
+  <path fill="#d10b20" d="M16 22H20V29H16ZM36 22H40V29H36Z"/>
+  <path fill="#f72740" d="M2 44 22 33 35 41 51 24 45 18 63 14 61 34 57 30 36 53 22 43 7 53Z"/>
+  <path fill="#c50e29" d="M22 33 35 41 36 53 22 43Z"/>
+  <path fill="#ff5762" d="M35 41 51 24 45 18 63 14 35.5 47Z"/>
+</svg>

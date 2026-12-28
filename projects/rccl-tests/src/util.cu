@@ -44,6 +44,7 @@ extern int parallel_init;
 extern int blocking_coll;
 extern int per_iter_timing;
 extern int per_iter_skip;
+extern int timer_mode;
 extern int cudaGraphLaunches;
 extern int unalign;
 
@@ -385,6 +386,17 @@ void jsonOutputInit(const char *in_path,
   jsonKey("rccl_version"); jsonInt(test_ncclVersion);
 }
 
+void jsonOutputBufferLayout(const char* kind, size_t mappedBytes, int gpuSegments,
+                            int hostSegments, size_t segmentBytes, int registerMode) {
+  if (!write_json) return;
+  jsonKey("buffer_layout"); jsonStr(kind);
+  jsonKey("mapped_bytes"); jsonSize_t(mappedBytes);
+  jsonKey("gpu_segments"); jsonInt(gpuSegments);
+  jsonKey("host_segments"); jsonInt(hostSegments);
+  jsonKey("segment_bytes"); jsonSize_t(segmentBytes);
+  jsonKey("local_register"); jsonInt(registerMode);
+}
+
 void jsonIdentifyWriter(bool is_writer) {
   write_json &= is_writer;
 }
@@ -644,6 +656,9 @@ testResult_t writeDeviceReport(size_t *maxMem, int localRank, int proc, int tota
     if (per_iter_skip) PRINT("; summary skips first %d iterations", per_iter_skip);
     PRINT(" \n");
   }
+  if (timer_mode == 1) PRINT("# Timer: GPU events around the measured batch \n");
+  if (timer_mode == 2) PRINT("# Timer: GPU events after an untimed all-reduce lead-in \n");
+  if (timer_mode == 3) PRINT("# Timer: host timer after an untimed all-reduce lead-in \n");
   if (parallel_init) PRINT("# Parallel Init Enabled: threads call into NcclInitRank concurrently \n");
   PRINT("#\n");
 
@@ -669,6 +684,7 @@ testResult_t writeDeviceReport(size_t *maxMem, int localRank, int proc, int tota
     jsonKey("blocking_collectives");  jsonBool(blocking_coll);
     jsonKey("per_iter_timing");     jsonBool(per_iter_timing);
     jsonKey("per_iter_skip");       jsonInt(per_iter_skip);
+    jsonKey("timer");                 jsonInt(timer_mode);
     jsonKey("parallel_init");         jsonBool(parallel_init);
   }
 

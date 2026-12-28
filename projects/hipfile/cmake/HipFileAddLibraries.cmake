@@ -2,8 +2,9 @@
 #
 # SPDX-License-Identifier: MIT
 
+include_guard(GLOBAL)
+
 include(HipFileCompilerOptions)
-include(CheckLinkerFlag)
 
 # Add a library using hipFile build conventions. Shared vs. static
 # is decided by the BUILD_SHARED_LIBS option and only one can
@@ -13,7 +14,9 @@ include(CheckLinkerFlag)
 #   NAME     <name>                             The name of the libraries to create
 #   DETAIL   "amd"|"nvidia"                     Whether this is an AMD or NVIDIA target
 #   LIBINCL  <path>                             Path to installed include files (e.g., hipfile.h)
-#   SYSINCLS [path1 [path2 ...]]                Paths to other include dirs
+#   INCLS    [path1 [path2 ...]]                Paths to hipFile's own private include dirs
+#   SYSINCLS [path1 [path2 ...]]                Paths to third-party include dirs (warnings
+#                                               and clang-tidy diagnostics are suppressed)
 #   SRCS     [src1 [src2 ...]]                  The source files
 #   LIBS     [lib1, [lib2 ...]]                 List of external library dependencies
 function(hipfile_add_libraries)
@@ -21,7 +24,7 @@ function(hipfile_add_libraries)
     # Parse arguments
     set(options) # None at this time
     set(oneValueArgs NAME DETAIL LIBINCL)
-    set(multiValueArgs SRCS SYSINCLS LIBS)
+    set(multiValueArgs SRCS INCLS SYSINCLS LIBS)
     cmake_parse_arguments(arg "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
     # Add the library target
@@ -51,7 +54,7 @@ function(hipfile_add_libraries)
     endforeach()
 
     if(BUILD_TESTING)
-        target_compile_definitions(${arg_NAME} PRIVATE AIS_TESTING)
+        target_compile_definitions(${arg_NAME} PRIVATE HIPFILE_TESTING)
     endif()
 
     if(arg_DETAIL STREQUAL "nvidia")
@@ -71,6 +74,9 @@ function(hipfile_add_libraries)
     )
 
     # Add other include paths
+    foreach(incl IN LISTS arg_INCLS)
+        target_include_directories(${arg_NAME} PRIVATE ${incl})
+    endforeach()
     foreach(incl IN LISTS arg_SYSINCLS)
         target_include_directories(${arg_NAME} SYSTEM PRIVATE ${incl})
     endforeach()
@@ -85,17 +91,15 @@ function(hipfile_add_libraries)
         )
         target_link_libraries(${arg_NAME} PRIVATE ${CUFILE_LIBRARY})
     endif()
-    target_link_libraries(${arg_NAME} PRIVATE hip::host)
 
-    # Add link options (mainly for hardening)
-    check_linker_flag(CXX "-Wl,-z,noexecstack" LINKER_SUPPORTS_NOEXECSTACK)
-    if(LINKER_SUPPORTS_NOEXECSTACK)
-        target_link_options(${arg_NAME} PRIVATE "-Wl,-z,noexecstack")
-    endif()
+    # PUBLIC, since the public header includes <hip/hip_runtime_api.h>,
+    # which needs hip::host's include directory and platform definition
+    target_link_libraries(${arg_NAME} PUBLIC hip::host)
 
     # Add the common include path
     target_include_directories(${arg_NAME} PRIVATE "${HIPFILE_ROOT_PATH}/shared")
 
-    # Set compiler flags
+    # Set compiler and linker flags
     hipfile_set_compiler_flags(${arg_NAME})
+    hipfile_set_linker_flags(${arg_NAME})
 endfunction()

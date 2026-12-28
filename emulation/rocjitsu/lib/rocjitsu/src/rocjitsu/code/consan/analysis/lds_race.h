@@ -52,16 +52,43 @@ struct LdsRaceIntegrityIssue {
   bool operator==(const LdsRaceIntegrityIssue &) const = default;
 };
 
+struct PublicationOutcome {
+  uint32_t wave;
+  uint64_t site;
+  uint64_t address;
+  uint32_t old_value;
+  uint32_t new_value;
+  uint32_t preceding_sequence;
+  bool operator==(const PublicationOutcome &) const = default;
+};
+
 struct LdsRaceExecutionResult {
+  std::vector<PublicationOutcome> publication_outcomes = {};
+  std::vector<uint64_t> possible_token_stores = {};
+  bool publication_isolated = false;
+  bool publication_modifiers_closed = false;
+  bool publication_addend_proven = false;
+  bool publication_outcomes_usable = false;
+  PublicationRelease publication_release = PublicationRelease::Device;
   uint64_t serial = 0;
   EntryKey entry_key = 0;
   std::string entry = {};
   uint32_t workgroup_count = 1;
   uint32_t waves_per_workgroup = 0;
+  WorkgroupSelection workgroup_selection{};
+  std::vector<uint32_t> selected_workgroups{};
+  std::vector<uint32_t> observed_workgroups{};
+  // Addressable starting cells per local LDS instance. These bounds describe
+  // the launch extent, independently of how many cells were actually touched.
+  uint32_t lds_extent_bytes = 0;
+  uint32_t addressable_cells = 0;
+  uint32_t selected_addressable_cells = 0;
+  bool tensor_element_sampling = false;
   uint64_t valid_observations = 0;
   uint64_t rejected_records = 0;
   // Legacy access-loss total: dropped representatives plus occurrences that
-  // exceed the four-address-group limit. Saturated counts are lower bounds.
+  // exceed the configured address-group quota (four by default). Saturated
+  // counts are lower bounds.
   uint64_t lost_occurrences = 0;
   uint64_t dropped_representatives = 0;
   uint64_t synchronization_loss = 0;
@@ -76,11 +103,11 @@ struct LdsRaceExecutionResult {
   // Read/read pairs contribute to neither count.
   uint64_t cross_wave_pairs = 0;
   uint64_t cross_wave_lane_pairs = 0;
-  // Each write observation with multiple lanes sharing its address contributes
-  // one group; lane pairs count the unordered lane combinations within it.
   // Suppressed groups are excluded from the finding totals below.
   uint64_t suppressed_collision_groups = 0;
   uint64_t suppressed_collision_lane_pairs = 0;
+  // A write observation with multiple lanes sharing an address, or two
+  // cross-range base groups reaching one address in a store, contributes a group.
   uint64_t collision_groups = 0;
   uint64_t collision_lane_pairs = 0;
   bool coverage_complete = true;
@@ -102,7 +129,13 @@ public:
   EntryKey key = 0;
   std::string name;
   EntryDisposition disposition = EntryDisposition::Native;
+  std::optional<NoProbesNeededProof> no_probes_needed = {};
   uint32_t observed_sites = 0;
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
+  SiteSelection site_selection{};
+  CellSelection cell_selection{};
+  std::vector<uint64_t> selected_offsets{};
+  std::vector<uint64_t> excluded_offsets{};
   std::vector<SiteFacts> flat_sites{};
   std::vector<SiteFacts> uniform_store_sites{};
   std::vector<FlatExclusion> flat_exclusions{};
@@ -119,7 +152,8 @@ struct LdsRaceResult {
   uint32_t execution_conditions = 0;
   uint32_t target = 0;
   uint32_t wave_size = 0;
-  ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  // nullopt means the image mixes qualified LDS scopes; executions retain exact manifests.
+  std::optional<ScopeKind> scope = ScopeKind::NativeLdsNoSynchronization;
   std::optional<FlatPolicy> flat_policy;
   bool has_group_flat = false;
   bool has_dual_ranges = false;
@@ -135,6 +169,8 @@ struct LdsRaceResult {
   uint64_t collision_lane_pairs = 0;
   bool suppress_uniform_store_collisions = false;
   bool coverage_complete = false;
+  // Adds original entry inventory to selected-execution observation coverage.
+  bool provided_entry_coverage_complete = false;
   std::vector<LdsRaceExecutionResult> executions;
   bool operator==(const LdsRaceResult &) const = default;
 };
