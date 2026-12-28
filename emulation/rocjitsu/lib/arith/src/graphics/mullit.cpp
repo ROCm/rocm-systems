@@ -335,32 +335,19 @@ int rj_internal_arith_v_mullit_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
   return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
 }
 
-// Plain MULLIT uses the measured pre-GFX12 model. DPP-routed entries remain loose-only.
+// gfx1151 preserves TRAPSTS and uses the same guest rounding with and without DPP.
 int rj_internal_arith_v_mullit_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, const uint32_t *b,
-                                               const uint32_t *c, uint32_t *excp_flag_user) {
-  if (!(instruction_flags >> 32)) {
-    return rj_internal_arith_v_mullit_f32_w32(flags, exec_mask, instruction_flags, d, a, b, c,
-                                              excp_flag_user);
-  }
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
-  return run<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
+                                               const uint32_t *c, uint32_t *trapsts) {
+  return rj_internal_arith_v_mullit_f32_w32(flags, exec_mask, instruction_flags, d, a, b, c,
+                                            trapsts);
 }
 
-// Plain MULLIT uses the measured pre-GFX12 model. DPP-routed entries remain loose-only.
 int rj_internal_arith_v_mullit_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, const uint32_t *b,
-                                               const uint32_t *c, uint32_t *excp_flag_user) {
-  if (!(instruction_flags >> 32)) {
-    return rj_internal_arith_v_mullit_f32_w64(flags, exec_mask, instruction_flags, d, a, b, c,
-                                              excp_flag_user);
-  }
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
-  return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
+                                               const uint32_t *c, uint32_t *trapsts) {
+  return rj_internal_arith_v_mullit_f32_w64(flags, exec_mask, instruction_flags, d, a, b, c,
+                                            trapsts);
 }

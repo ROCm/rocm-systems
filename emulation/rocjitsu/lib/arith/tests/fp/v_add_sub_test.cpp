@@ -9,6 +9,35 @@
 
 #include <gtest/gtest.h>
 
+// gfx1201 V_ADD_F16. A one-bit subnormal tips an outward rounding across
+// the overflow boundary. Saturation leaves the causes unchanged.
+TEST(FpAddF16Gfx12, OmodOverflowUsesGuestRounding) {
+  struct Case {
+    uint64_t rounding;
+    uint32_t omod, a, b, result, causes;
+  };
+  constexpr Case cases[] = {
+      {0, RJ_INTERNAL_ARITH_ALU_OMOD_2, 0x77ff, 1, 0x7bff, 2},
+      {RJ_INTERNAL_ARITH_FP_ROUND_UP, RJ_INTERNAL_ARITH_ALU_OMOD_2, 0x77ff, 1, 0x7c00, 0xa},
+      {RJ_INTERNAL_ARITH_FP_ROUND_UP | RJ_INTERNAL_ARITH_FP16_OVFL, RJ_INTERNAL_ARITH_ALU_OMOD_2,
+       0x77ff, 1, 0x7bff, 0xa},
+      {RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_ALU_OMOD_4, 0xf3ff, 0x8001, 0xfc00, 0xa},
+      {RJ_INTERNAL_ARITH_FP_ROUND_UP, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, 0x7bff, 1, 0x7c00, 0xa},
+      {RJ_INTERNAL_ARITH_FP_ROUND_ZERO, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, 0x7bff, 0x4c00, 0x77ff, 0},
+  };
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (const auto &c : cases) {
+      uint32_t a[32]{c.a}, b[32]{c.b}, d[32]{0xabcd0000}, status = 0x40;
+      const uint64_t flags =
+          cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | c.rounding;
+      ASSERT_EQ(rj_internal_arith_v_add_f16_w32_gfx12(flags, 1, c.omod, d, a, b, &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(d[0], 0xabcd0000u | c.result);
+      EXPECT_EQ(status, 0x40u | c.causes);
+    }
+  }
+}
+
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpAddF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(

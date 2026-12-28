@@ -275,8 +275,8 @@ int rj_internal_arith_v_dual_cndmask_b32_w32_gfx1250(uint64_t flags, uint32_t ex
                                                      uint64_t instruction_flags, uint32_t *d,
                                                      const uint32_t *a, const uint32_t *b,
                                                      uint32_t condition);
-// This legacy helper flushes after rounding; the gfx1150 VM uses the shared RDNA3 path.
-// Only Loose and Best Effort are supported.
+// RDNA 3.5 bit-exact modes use the shared RDNA3 rules measured on gfx1151.
+// With output flushing enabled, tiny products flush before rounding. Loose flushes afterward.
 int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                                           uint64_t instruction_flags, uint32_t *d,
                                                           const uint32_t *a, const uint32_t *b,

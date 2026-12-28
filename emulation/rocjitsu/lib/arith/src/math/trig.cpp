@@ -7,6 +7,7 @@
 #include "math/trig.h"
 #include "common/sdwa_dispatch.h"
 #include "common/validation.h"
+#include "math/cdna_sfu.h"
 #include "math/sfu_status.h"
 #include "math/trig_exceptions.h"
 #include "math/trig_model.h"
@@ -234,12 +235,20 @@ int trig_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, 
 
 // GFX10 SDWA uses the same turn mapping and output controls as E64. In
 // particular, OMOD preserves a signaling NaN when MODE.IEEE is clear.
-template <auto Native, auto Inherited, typename Mask>
+template <auto Native, rocjitsu::arith::SdwaOutput LegacyOutput, typename Mask>
 int gfx10_trig(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint32_t *a,
                uint32_t *status) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) <=
-      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-    return Inherited(flags, exec, mode, d, a, status);
+  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
+    const uint64_t core_flags =
+        mode & RJ_INTERNAL_ARITH_ALU_SDWA ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK : flags;
+    return rocjitsu::arith::with_sdwa_output<LegacyOutput>(
+        flags, exec, mode, d, [&](uint64_t core_mode) {
+          if (int error = rocjitsu::arith::validate_semantics(core_flags)) {
+            return error;
+          }
+          return rocjitsu::arith::cdna_numeric_sfu<Native>(core_flags, exec, core_mode, d, a,
+                                                           status);
+        });
   }
   if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && (mode >> 32)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -344,24 +353,24 @@ int rj_internal_arith_v_cos_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, ui
 
 int rj_internal_arith_v_sin_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                           uint32_t *d, const uint32_t *a, uint32_t *status) {
-  return gfx10_trig<rj_internal_arith_v_sin_f32_w32, rj_internal_arith_v_sin_f32_w32_gfx942>(
+  return gfx10_trig<rj_internal_arith_v_sin_f32_w32, rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, mode, d, a, status);
 }
 
 int rj_internal_arith_v_sin_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                           uint32_t *d, const uint32_t *a, uint32_t *status) {
-  return gfx10_trig<rj_internal_arith_v_sin_f32_w64, rj_internal_arith_v_sin_f32_w64_gfx942>(
+  return gfx10_trig<rj_internal_arith_v_sin_f32_w64, rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, mode, d, a, status);
 }
 
 int rj_internal_arith_v_cos_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                           uint32_t *d, const uint32_t *a, uint32_t *status) {
-  return gfx10_trig<rj_internal_arith_v_cos_f32_w32, rj_internal_arith_v_cos_f32_w32_gfx942>(
+  return gfx10_trig<rj_internal_arith_v_cos_f32_w32, rocjitsu::arith::SdwaOutput::F32Nearest>(
       flags, exec_mask, mode, d, a, status);
 }
 
 int rj_internal_arith_v_cos_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                           uint32_t *d, const uint32_t *a, uint32_t *status) {
-  return gfx10_trig<rj_internal_arith_v_cos_f32_w64, rj_internal_arith_v_cos_f32_w64_gfx942>(
+  return gfx10_trig<rj_internal_arith_v_cos_f32_w64, rocjitsu::arith::SdwaOutput::F32Nearest>(
       flags, exec_mask, mode, d, a, status);
 }

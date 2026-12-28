@@ -81,7 +81,7 @@ void check_digest(Call call, uint32_t first, int count, uint64_t expected, bool 
   EXPECT_EQ(digest, expected) << "first=" << first;
 }
 
-// Reuse the former gfx1100/gfx1201 capture digests without keeping a second implementation.
+// gfx1151 Wave32 and Wave64 (MODE 0xf0) reproduce these gfx1100 and gfx1201 digests.
 TEST(InheritedMathGoldens, CompleteDomains) {
   check_digest(rj_internal_arith_v_rcp_f32_w32_gfx12, 0x3f800000, 1 << 23, 0xd54ec24992572df9ULL);
   check_digest(rj_internal_arith_v_rsq_f32_w32_gfx12, 0x3f800000, 1 << 24, 0x010bc79eb6e48cafULL);

@@ -256,6 +256,13 @@ rocDecStatus AvcodecVideoDecoder::SubmitDecode(RocdecPicParamsHost *pPicParams) 
     av_pkt->flags = 0;
     av_pkt->pts = pPicParams->pts;
 
+    // avcodec only releases the frames it still holds once drained with a null packet. ENDOFSTREAM
+    // is matched as a bit; ENDOFPICTURE keeps its exact match, since draining mid-stream would make
+    // the next call flush the reference pictures later frames are predicted from.
+    bool needs_drain_packet = !pPicParams->bitstream_data_len ||
+                              pPicParams->flags == ROCDEC_PKT_ENDOFPICTURE ||
+                              (pPicParams->flags & ROCDEC_PKT_ENDOFSTREAM);
+
     if (!b_multithreading_) {
         // flush and reconfigure the decoder when we reached eos.
         // Fail fast on a genuine decode/callback error, mirroring the GPU path
@@ -271,7 +278,7 @@ rocDecStatus AvcodecVideoDecoder::SubmitDecode(RocdecPicParamsHost *pPicParams) 
             FunctionExitLog(g_rocdec_logger);
             return disp_status;
         }
-        if ((!pPicParams->bitstream_data_len || pPicParams->flags == ROCDEC_PKT_ENDOFPICTURE) && !end_of_stream_) {
+        if (needs_drain_packet && !end_of_stream_) {
             AVPacket pkt = {0};
             if (DecodeAvFrame(&pkt, dec_frames_[av_frame_cnt_]) < 0) {
                 FunctionExitLog(g_rocdec_logger);
@@ -286,7 +293,7 @@ rocDecStatus AvcodecVideoDecoder::SubmitDecode(RocdecPicParamsHost *pPicParams) 
     } else {
         //push packet into packet q for decoding
         PushPacket(av_pkt);
-        if ((!pPicParams->bitstream_data_len || pPicParams->flags == ROCDEC_PKT_ENDOFPICTURE) && !end_of_stream_) {
+        if (needs_drain_packet && !end_of_stream_) {
             AVPacket pkt = {0};
             PushPacket(&pkt);
         }

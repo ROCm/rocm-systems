@@ -470,6 +470,44 @@ TEST_F(NetIbGinMicrotest, AllGather_SecondRegistrationFailureReleasesFirstHandle
   EXPECT_EQ(deregMr.calls, 1);
 }
 
+// ncclCommAbort while the peer never answers: the ring stops after one poll and releases both registrations.
+TEST_F(NetIbGinMicrotest, AllGather_AbortFlagStopsPollingAndReleasesBothRegistrations) {
+  ncclGinIbCollComm coll{};
+  coll.rank = 0;
+  coll.nranks = 2;
+  volatile uint32_t abortFlag = 1;
+  coll.abortFlag = &abortFlag;
+  int registration = 1;
+  ScopedHook regMr(g_ginNetRegMr, [&](void*, void*, size_t, int, void** handle) {
+    *handle = &registration;
+    return ncclSuccess;
+  });
+  ScopedHook deregMr(g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; });
+  int request = 1;
+  ScopedHook isend(g_ginNetIsend, [&](void*, void*, size_t, int, void*, void*, void** posted) {
+    *posted = &request;
+    return ncclSuccess;
+  });
+  ScopedHook irecv(g_ginNetIrecv, [&](void*, int, void**, size_t*, int*, void**, void**, void** posted) {
+    *posted = &request;
+    return ncclSuccess;
+  });
+  // Never completes; the error after many polls only bounds a ring that ignores the abort.
+  int polls = 0;
+  ScopedHook test(g_ginNetTest, [&](void*, int* done, int*) {
+    *done = 0;
+    return ++polls > 1000 ? ncclSystemError : ncclSuccess;
+  });
+  int source = 7;
+  int gathered[2] = {};
+
+  EXPECT_EQ(ncclGinIbAllGather(&coll, &source, gathered, sizeof(source)), ncclInternalError);
+  EXPECT_EQ(isend.calls, 1);
+  EXPECT_EQ(irecv.calls, 1);
+  EXPECT_EQ(test.calls, 2);
+  EXPECT_EQ(deregMr.calls, 2);
+}
+
 TEST_F(NetIbGinMicrotest, AllToAll_ExtractsLocalRankColumnAndFreesScratch) {
   ncclGinIbCollComm coll{};
   coll.rank = 1;
@@ -622,8 +660,12 @@ TEST_F(NetIbGinMicrotest, ProxyConnect_GdrSupportedBuildsProxyConnection) {
   });
   void* coll = nullptr;
 
-  ASSERT_EQ(ncclRmaIbProxyConnect(nullptr, handles, 1, 0, &listen, &coll, nullptr), ncclSuccess);
+  volatile uint32_t abortFlag = 0;
+
+  ASSERT_EQ(ncclRmaIbProxyConnect(nullptr, handles, 1, 0, &listen, &coll, &abortFlag), ncclSuccess);
   ASSERT_NE(coll, nullptr);
+  // The RMA proxy's connect hands its abort flag on, so createContext and the barriers can stop on abort.
+  EXPECT_EQ(static_cast<ncclGinIbCollComm*>(coll)->abortFlag, &abortFlag);
   g_hostAllocs.Free(coll);
 }
 
@@ -902,6 +944,29 @@ TEST_F(NetIbGinMicrotest, CreateContext_PeerArrayWithoutSelfStillConnectsSelf) {
 
   ASSERT_EQ(ncclRmaIbProxyDestroyContext(contexts), ncclSuccess);
   g_hostAllocs.Free(contexts);
+}
+
+// ncclCommAbort while a peer never connects back: the context build stops after one accept and closes the listener.
+TEST_F(NetIbGinMicrotest, CreateContext_AbortFlagStopsWaitingForAnAccept) {
+  GinCreateContextScene scene(/*nranks=*/2, /*rank=*/0);
+  volatile uint32_t abortFlag = 1;
+  scene.coll.abortFlag = &abortFlag;
+  // The error after many tries only bounds a loop that ignores the abort.
+  int tries = 0;
+  ScopedHook acceptLate(g_ginAccept, [&](void*, void** comm, ncclNetDeviceHandle_t**, int) {
+    *comm = nullptr;
+    return ++tries > 1000 ? ncclSystemError : ncclSuccess;
+  });
+  ncclRmaConfig_t config{};
+  config.nContexts = 1;
+  void* contexts = reinterpret_cast<void*>(0x1);
+
+  EXPECT_EQ(ncclRmaIbProxyCreateContext(&scene.coll, &config, &contexts), ncclInternalError);
+  EXPECT_EQ(contexts, nullptr);
+  EXPECT_EQ(acceptLate.calls, 1);
+  EXPECT_EQ(scene.closeListen.calls, 1);
+  EXPECT_EQ(scene.isend.calls, 0);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
 }
 
 // AICOMRCCL-3094: partial context creation must release child arrays allocated

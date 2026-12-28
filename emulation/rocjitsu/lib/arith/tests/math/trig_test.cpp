@@ -187,26 +187,25 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
       RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_HALF |
           RJ_INTERNAL_ARITH_ALU_CLAMP |
           (Half ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0));
-  if constexpr (Gfx12) {
-    // Existing gfx1201 exception captures: full half domain or a fixed FP32
-    // sign/exponent/mantissa corpus. Inactive signaling NaNs contribute nothing.
-    uint64_t hash = capture_hash_seed;
-    Registers<2, Lanes> r;
-    for (int lane = 0; lane < Lanes; ++lane) {
-      r.v[0][lane] = Half ? 0x7c01 : 0x7f800001;
-    }
-    for (int i = 0; i < 65536; ++i) {
-      r.v[0][0] = Half ? uint32_t(i) : (uint32_t(i) << 16) | ((uint32_t(i) * 0x9e37U) & 0xffffU);
-      uint32_t status = 0xffffff80U;
-      ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                     WaveMask<Lanes>(1), 0, r.v[1], r.v[0], &status),
-                RJ_INTERNAL_ARITH_SUCCESS);
-      hash = capture_hash_word(hash, status & 127);
-    }
-    static const uint64_t hashes[] = {0x913b970847c228c5ULL, 0xe20e76a163b6a725ULL,
-                                      0xf472e5e37b9f5087ULL, 0x07408432d8c13fa5ULL};
-    EXPECT_EQ(hash, hashes[(Half ? 0 : 2) + int(cosine)]);
+  // gfx1151 (MODE 0xf0) and gfx1201 give the same causes over every FP16 input
+  // and this FP32 sample. Inactive signaling NaNs contribute nothing.
+  constexpr uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             (Gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
+  uint64_t hash = capture_hash_seed;
+  Registers<2, Lanes> r;
+  for (int lane = 0; lane < Lanes; ++lane) {
+    r.v[0][lane] = Half ? 0x7c01 : 0x7f800001;
   }
+  for (int i = 0; i < 65536; ++i) {
+    r.v[0][0] = Half ? uint32_t(i) : (uint32_t(i) << 16) | ((uint32_t(i) * 0x9e37U) & 0xffffU);
+    uint32_t status = 0xffffff80U;
+    ASSERT_EQ(call(flags, WaveMask<Lanes>(1), 0, r.v[1], r.v[0], &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    hash = capture_hash_word(hash, status & 127);
+  }
+  static const uint64_t hashes[] = {0x913b970847c228c5ULL, 0xe20e76a163b6a725ULL,
+                                    0xf472e5e37b9f5087ULL, 0x07408432d8c13fa5ULL};
+  EXPECT_EQ(hash, hashes[(Half ? 0 : 2) + int(cosine)]);
 }
 } // namespace
 
@@ -361,25 +360,36 @@ TEST(MathTrigWave64, SubnormalWidthAndModifierCauses) {
   }
 }
 
-// RX 5700 XT and gfx1036, SDWA DWORD, MODE 0xc0, keep the signaling payload
-// with encoded mul:2. Raising IEEE changes the result to a quiet NaN.
+// On gfx1010 and gfx1030, SDWA output scaling preserves a signaling
+// payload when MODE.IEEE is clear. Test both halves of a wave64 and masked lanes.
 TEST(MathTrigGfx10, SdwaSinPreservesSignalingPayloadUnderOmod) {
   for (auto cpu : supported_cpu_levels()) {
-    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-    uint32_t a[32]{0x7f801234u}, d[32]{}, state = 0x55;
-    const uint32_t *src = a;
-    uint32_t *dst = d;
-    const uint64_t flags = cpu | policy | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
-                           RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                           RJ_INTERNAL_ARITH_FP_ROUND_DOWN;
-    for (uint64_t ieee : {UINT64_C(0), uint64_t(RJ_INTERNAL_ARITH_FP_IEEE_MODE)}) {
-      ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx10(
-                    flags | ieee, 1, RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, dst,
-                    src, &state),
-                RJ_INTERNAL_ARITH_SUCCESS);
-      EXPECT_EQ(d[0], ieee ? 0x7fc01234u : 0x7f801234u);
-      EXPECT_EQ(state, 0x55u);
+    for (auto policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      const uint64_t flags = cpu | policy | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                             RJ_INTERNAL_ARITH_FP_ROUND_DOWN;
+      for (uint64_t ieee : {UINT64_C(0), uint64_t(RJ_INTERNAL_ARITH_FP_IEEE_MODE)}) {
+        for (auto scale : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+                           RJ_INTERNAL_ARITH_ALU_OMOD_HALF}) {
+          uint32_t a[64]{0x7f801234u}, d[64]{}, state = 0x55;
+          a[63] = 0xff812345u;
+          d[1] = 0x12345678u;
+          const uint32_t mode = RJ_INTERNAL_ARITH_ALU_SDWA | scale;
+          ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx10(flags | ieee, 1, mode, d, a, &state),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(d[0], ieee ? 0x7fc01234u : 0x7f801234u);
+          ASSERT_EQ(rj_internal_arith_v_sin_f32_w64_gfx10(flags | ieee, 0x8000000000000001ull, mode,
+                                                          d, a, &state),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(d[0], ieee ? 0x7fc01234u : 0x7f801234u);
+          EXPECT_EQ(d[1], 0x12345678u);
+          EXPECT_EQ(d[63], ieee ? 0xffc12345u : 0xff812345u);
+          EXPECT_EQ(state, 0x55u);
+        }
+      }
     }
   }
 }

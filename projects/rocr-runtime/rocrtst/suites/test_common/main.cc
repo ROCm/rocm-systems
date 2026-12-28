@@ -99,6 +99,7 @@
 #include "suites/functional/signal_wait_multi.h"
 #include "suites/functional/signal_yielding_poll.h"
 #include "suites/functional/metadata_prefetch.h"
+#include "suites/functional/metadata_optional_fields.h"
 #include "suites/functional/aql_barrier_bit.h"
 #include "suites/functional/signal_kernel.h"
 #include "suites/functional/cu_masking.h"
@@ -188,6 +189,34 @@ TEST(rocrtst, Test_MetadataPrefetchPacket) {
   MetadataPrefetch tst;
 
   RunGenericTest(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Baseline) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kNone);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Empty_EventId) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kEventId);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Barrier_Baseline) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.BarrierWithEmptyField(MetadataOptionalFields::EmptyField::kNone);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Barrier_Empty_EventId) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.BarrierWithEmptyField(MetadataOptionalFields::EmptyField::kEventId);
+    RunCustomTestEpilog(&tst);
 }
 
 TEST(rocrtstFunc, MemoryAccessTests) {
@@ -413,7 +442,7 @@ TEST(rocrtstFunc, Signal_Busy_Wait_Default_Keeps_Spinning) {
   RunCustomTestEpilog(&syp);
 }
 
-/* Temporary: Disable CU Masking until it is fixed */
+/* Disabled: GFX11+ HW_ID register layout for CU identification is uncertain */
 TEST(rocrtstFunc, DISABLED_CU_Masking) {
   CU_Masking sd;
   RunGenericTest(&sd);
@@ -439,42 +468,42 @@ TEST(rocrtstFunc, IPC_RepeatedHandle) {
   RunGenericTest(&test);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Set) {
+TEST(rocrtstFunc, Signal_Kernel_Set) {
     SignalKernelTest sk(SET);
     if (!RunCustomTestProlog(&sk)) return;
     sk.TestSignalKernelSet();
     RunCustomTestEpilog(&sk);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Multi_Set) {
+TEST(rocrtstFunc, Signal_Kernel_Multi_Set) {
     SignalKernelTest sk(MULTISET);
     if (!RunCustomTestProlog(&sk)) return;
     sk.TestSignalKernelMultiSet();
     RunCustomTestEpilog(&sk);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Wait) {
+TEST(rocrtstFunc, Signal_Kernel_Wait) {
     SignalKernelTest sw(WAIT);
     if (!RunCustomTestProlog(&sw)) return;
     sw.TestSignalKernelWait();
     RunCustomTestEpilog(&sw);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Multi_Wait) {
+TEST(rocrtstFunc, Signal_Kernel_Multi_Wait) {
     SignalKernelTest sw(MULTIWAIT);
     if (!RunCustomTestProlog(&sw)) return;
     sw.TestSignalKernelMultiWait();
     RunCustomTestEpilog(&sw);
 }
 
-TEST(rocrtstFunc, DISABLED_Aql_Barrier_Bit_Set) {
+TEST(rocrtstFunc, Aql_Barrier_Bit_Set) {
     AqlBarrierBitTest ab(true, false);
     if (!RunCustomTestProlog(&ab)) return;
     ab.BarrierBitSet();
     RunCustomTestEpilog(&ab);
 }
 
-TEST(rocrtstFunc, DISABLED_Aql_Barrier_Bit_Not_Set) {
+TEST(rocrtstFunc, Aql_Barrier_Bit_Not_Set) {
     AqlBarrierBitTest ab(false, true);
     if (!RunCustomTestProlog(&ab)) return;
     ab.BarrierBitNotSet();
@@ -920,7 +949,7 @@ TEST(rocrtstFunc, Device_Mem_No_Host_Access_Enabled_Test) {
     RunCustomTestEpilog(&dm);
 }
 
-TEST(rocrtstFunc, DISABLED_DebugBasicTests) {
+TEST(rocrtstFunc, DebugBasicTests) {
     DebugBasicTest mt;
     if (!RunCustomTestProlog(&mt)) return;
     mt.VectorAddDebugTrapTest();
@@ -1388,7 +1417,7 @@ TEST(rocrtstNeg, Queue_Validation_InvalidPacket) {
     RunCustomTestEpilog(&qv);
 }
 
-TEST(rocrtstNeg, DISABLED_Queue_Validation_InvalidWorkGroupSize) {
+TEST(rocrtstNeg, Queue_Validation_InvalidWorkGroupSize) {
     QueueValidation qv(false, false, false, false, true);
     if (!RunCustomTestProlog(&qv)) return;
     qv.QueueValidationForInvalidWorkGroupSize();
@@ -1505,6 +1534,7 @@ TEST(rocrtstPerf, ENQUEUE_LATENCY) {
   RunGenericTest(&multiPacketequeue);
 }
 
+// DISABLED: Requires NUMA hardware, libnuma, and ENABLE_COPY_NUMA compile flag.
 #if ENABLE_COPY_NUMA
 TEST(rocrtstPerf, DISABLED_Memory_Async_Copy_NUMA) {
   MemoryAsyncCopyNUMA numa;

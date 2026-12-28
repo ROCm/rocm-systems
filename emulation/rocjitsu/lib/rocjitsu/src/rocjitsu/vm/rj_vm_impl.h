@@ -23,6 +23,8 @@ struct rj_vm_t : rocjitsu::RefCounted {
   rocjitsu::SoC *soc = nullptr;
   rocjitsu::VirtualMachine *vm = nullptr;
   std::atomic<bool> plugin_group_active{false};
+  // Only the first stop request can drain. An explicit exit can always interrupt it.
+  std::atomic<bool> stop_requested{false};
   // Frontends distinguish orderly shutdown from an interrupted simulation.
   std::atomic<bool> statistics_orderly_stop{false};
   // Intrusive process-lifetime retry link used only if an interposer VM's

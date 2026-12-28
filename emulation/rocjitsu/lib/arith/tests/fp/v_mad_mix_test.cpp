@@ -363,12 +363,32 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     constexpr uint64_t kAllF16 =
         RJ_INTERNAL_ARITH_MIX_F16_A | RJ_INTERNAL_ARITH_MIX_F16_B | RJ_INTERNAL_ARITH_MIX_F16_C;
 
-    // 1) MIX_F32 (FP16 sources): 0x0200 * 0x3c00 + 0 -> 0 at MODE=0x000 and 0x030 (FP16 input
-    //    denorms flushed), and 0x38000000 at MODE=0x070 (FP16 input denorms preserved).
+    // 1) MIX_F32 (FP16 sources): 0x0200 * 0x3c00 + 0 -> 0 -> 0x38000000 across the measured
+    //    m300_w3c asym32 IEEE=1 single-bit pair MODE=0x230 -> 0x270 and IEEE=0 MODE=0x000/0x030 ->
+    //    0x0c0/0x0f0 presets; the single-bit IEEE=0 MODE=0x070 expectation below is inferred from
+    //    those measured pairs.
     a[0] = 0x0200U;
     b[0] = 0x3c00U;
     c[0] = 0U;
     status = 0U;
+    ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, dp, ap, bp, cp, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0U);
+    EXPECT_EQ(status, 0U);
+
+    ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                      RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, dp, ap, bp, cp, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x38000000U);
+    EXPECT_EQ(status, 0U);
+
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -387,6 +407,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(d[0], 0U);
     EXPECT_EQ(status, 0U);
 
+    // Inferred single-bit IEEE=0 MODE=0x070 expectation (FP16 input denorms preserved, IEEE=0).
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                       RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
@@ -395,13 +416,32 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(d[0], 0x38000000U);
     EXPECT_EQ(status, 0U);
 
-    // 2) MIXLO_F16 (FP16 sources): 0x0400 * 0x3800 + 0 -> 0 at MODE=0x000 and 0x030 (FP16 output
-    //    denorms flushed), and 0x0200 at MODE=0x0b0 (FP16 output denorms preserved while FP16
-    //    input denorms are flushed).
+    // 2) MIXLO_F16 (FP16 sources): 0x0400 * 0x3800 + 0 -> 0 -> 0x0200 across the measured
+    //    m300_w3c asym32 IEEE=1 single-bit pair MODE=0x230 -> 0x2b0 and IEEE=0 MODE=0x000/0x030 ->
+    //    0x0c0/0x0f0 presets; the single-bit IEEE=0 MODE=0x0b0 expectation below is inferred from
+    //    those measured pairs.
     a[0] = 0x0400U;
     b[0] = 0x3800U;
     c[0] = 0U;
     d[0] = 0xabcd0000U;
+    ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, dp, ap, bp, cp, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0xabcd0000U);
+    EXPECT_EQ(status, 0U);
+
+    ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, dp, ap, bp, cp, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0xabcd0200U);
+    EXPECT_EQ(status, 0U);
+
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -421,6 +461,8 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(d[0], 0xabcd0000U);
     EXPECT_EQ(status, 0U);
 
+    // Inferred single-bit IEEE=0 MODE=0x0b0 expectation (FP16 output denorms preserved while FP16
+    // input denorms are flushed, IEEE=0).
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,

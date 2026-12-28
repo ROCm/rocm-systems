@@ -19,8 +19,10 @@ find_package(hip REQUIRED)
 target_link_libraries(hip-in-libraries PRIVATE hip::host)
 
 find_package(Threads REQUIRED)
-target_link_libraries(hip-in-libraries PRIVATE Threads::Threads
-                                               rocprofiler-sdk::tests-build-flags)
+find_package(rocprofiler-sdk-roctx REQUIRED)
+target_link_libraries(
+    hip-in-libraries PRIVATE Threads::Threads rocprofiler-sdk::tests-build-flags
+                             rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
 
 if(TRANSPOSE_USE_MPI)
     find_package(MPI REQUIRED)

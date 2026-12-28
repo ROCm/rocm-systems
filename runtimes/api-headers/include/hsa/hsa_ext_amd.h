@@ -871,8 +871,11 @@ typedef enum hsa_amd_agent_info_s {
    */
   HSA_AMD_AGENT_INFO_COOPERATIVE_COMPUTE_UNIT_COUNT = 0xA014,
   /**
-   * Queries the amount of memory available in bytes accross all global pools
-   * owned by the agent.
+   * Queries the amount of memory, in bytes, currently available to the agent for
+   * new allocations. The value is the kernel driver's available-memory figure for
+   * the agent's device or partition, plus memory held in this process's runtime
+   * allocation caches and unreserved scratch cache. It is not a per-process quota:
+   * allocations made by other processes change it.
    * The type of this attribute is uint64_t.
    */
   HSA_AMD_AGENT_INFO_MEMORY_AVAIL = 0xA015,

@@ -295,12 +295,13 @@ The consequences for a plugin author:
 *  Writing ``0.0`` into a cell is how a plugin claims that algorithm and protocol combination:
    zero is below every modeled cost, so the argmin picks it. Write it only into a cell that was
    already ``>= 0.0``, or you claim a candidate RCCL ruled out.
-*  A plugin is **not** bound by a per-call ``algSelection``. The narrowing described in
+*  A plugin should respect a per-call ``algSelection``. The narrowing described in
    :ref:`cost-model-per-call-selection` runs before ``getCollInfo``, so writing a cost into a
-   blanked cell revives a row the selection excluded. The same ``>= 0.0f`` guard leaves the
-   caller's selection intact. A selection whose named rows are all ineligible is the one
-   exception: with ``forceAlgSelection`` at its default of ``1`` the call fails before
-   ``getCollInfo`` runs, so the plugin never sees that table and cannot rescue the selection.
+   blanked cell picks a row the selection excluded. With ``forceAlgSelection`` at its default of
+   ``1`` the call then fails with ``ncclInvalidArgument``; with ``0`` the plugin's row runs. The
+   same ``>= 0.0f`` guard leaves the caller's selection intact. A selection whose named rows are
+   all ineligible also fails with ``forceAlgSelection`` at ``1``, before ``getCollInfo`` runs, so
+   the plugin never sees that table and cannot rescue the selection.
 
 .. code-block:: cpp
 
@@ -332,13 +333,15 @@ The names come from an algorithm registry that covers both the general rows (``T
    algorithm and protocol selection. ``NCCL_ENQUEUE_REARCH_ENABLE`` defaults to ``0``, so group
    launch takes the legacy path, and that path reaches the filter through ``getAlgoInfo``: every
    general row the selection does not name is marked ``NCCL_ALGO_PROTO_IGNORE`` before the argmin
-   runs. A selection that names no general row at all, such as ``SYMK_LL``, leaves the general
-   table untouched, so the symmetric scheduler can still decline and fall back to it. The
-   process-wide ``NCCL_ALGO``, ``NCCL_PROTO``, and ``NCCL_SYM_KERNEL`` still win over
-   ``algSelection`` for any collective they force, because all three mark that collective in
-   ``tuningContext.forced``. ``RCCL_OVERRIDE_ALGO`` and ``RCCL_OVERRIDE_PROTO`` do not: they are
-   applied after the narrowing, so a selection that excludes the overridden row drops the
-   override, with a ``WARN``.
+   runs. A selection that names no general row at all, such as ``SYMK_LL``, runs only if the
+   symmetric scheduler takes the call. If it does not (symmetric kernels are off, the buffers
+   are not in a symmetric window, or no symmetric kernel fits), the call fails with
+   ``ncclInvalidArgument``, or falls back to automatic general selection when
+   ``forceAlgSelection`` is ``0``. The process-wide ``NCCL_ALGO``, ``NCCL_PROTO``, and
+   ``NCCL_SYM_KERNEL`` still win over ``algSelection`` for any collective they force, because all
+   three mark that collective in ``tuningContext.forced``. ``RCCL_OVERRIDE_ALGO`` and
+   ``RCCL_OVERRIDE_PROTO`` do not: they are applied after the narrowing, so a selection that
+   excludes the overridden row drops the override, with a ``WARN``.
 
    If the selection names general rows but none of them is eligible on this communicator, for
    example ``NVLS_SIMPLE`` without NVLS, the call fails with ``ncclInvalidArgument``. Set
@@ -352,13 +355,14 @@ The names come from an algorithm registry that covers both the general rows (``T
 
 .. note::
 
-   A per-call ``algSelection`` naming a general row is a no-op inside one window, because the
-   legacy selector reassigns the algorithm after the argmin has already run. On gfx950, with no
-   plugin tuner loaded and ``NCCL_ALGO`` unset in the environment, a single-node AllReduce whose
-   per-rank size is between 64 and 262144 bytes inclusive is forced to ``TREE``/``LL``.
-   ``RING_SIMPLE`` asked for in that window is silently not honored. Three sibling guards in
-   ``getAlgoInfo`` have the same shape, including one that forces ``RING`` for single-node
-   AllReduce on gfx1200 and gfx1201.
+   RCCL's per-architecture tuning runs after the argmin and refines the choice only inside the
+   selection. Examples are ``TREE``/``LL`` for small single-node AllReduce on gfx950, ``RING``
+   for single-node AllReduce on gfx1200 and gfx1201, and the per-architecture protocol
+   thresholds. So ``TREE`` on gfx1201 can still get LL or Simple from RCCL's thresholds, while
+   ``TREE_LL`` runs Tree/LL. If something outside that tuning still moves the call out of the
+   selection, for example a tuner plugin that claims a blanked cell or
+   ``RCCL_WARP_SPEED_FORCE_ENABLE``, the call fails with ``ncclInvalidArgument`` when
+   ``forceAlgSelection`` is ``1``.
 
 Matching is a case-insensitive **name prefix**, not an exact comparison. A short name therefore
 selects a family:
@@ -377,7 +381,9 @@ and the cost model picks the cheapest member of that set.
 
 .. note::
 
-   Copy engine methods have no rows in the registry and cannot be named through ``algSelection``.
+   Copy engine methods have no rows in the registry and cannot be named through ``algSelection``,
+   so a call with a per-call ``algSelection`` does not take RCCL's automatic Copy Engine paths.
+   ``NCCL_CTA_POLICY_ZERO``, the explicit Copy Engine request, still takes precedence, as in NCCL.
    Process-wide overrides such as ``NCCL_ALGO``, ``NCCL_PROTO``, and ``NCCL_SYM_KERNEL`` take
    precedence over a per-call ``algSelection`` for any collective they force.
 

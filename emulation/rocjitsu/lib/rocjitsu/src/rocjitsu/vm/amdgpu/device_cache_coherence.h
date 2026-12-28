@@ -9,7 +9,6 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -380,14 +379,8 @@ public:
   [[nodiscard]] bool has_legacy_maintenance_backing() const;
 
 private:
+  class Maintenance;
   friend class DeviceCacheCoherenceTestAccess;
-  static constexpr std::chrono::milliseconds kScopedAdmissionRetryBudget{100};
-  [[nodiscard]] static util::FailureOr<CacheMaintenanceGroupResult>
-  acquire_scoped_alias_maintenance_group_with_budget(
-      std::span<const DeviceCacheDomain> domains, std::span<const DeviceCacheAliasScope> aliases,
-      const PreparedWritebackResolver &resolve_writeback,
-      const CanonicalLineWitnessResolver &resolve_witness,
-      std::chrono::milliseconds admission_retry_budget, util::DiagnosticEmitter emit_error = {});
   friend class DeviceCacheMaintenanceLease;
   friend class L1ScalarCache;
   friend class L1VectorCache;
@@ -416,14 +409,6 @@ private:
   acquire_legacy_cache_maintenance_group(
       std::span<const std::shared_ptr<DeviceCacheCoherence>> domains,
       DeviceCacheOperation operation, util::DiagnosticEmitter emit_error);
-
-  [[nodiscard]] static util::FailureOr<CacheMaintenanceGroupResult>
-  acquire_prepared_cache_maintenance_group(
-      std::span<const DeviceCacheDomain> domains, DeviceCacheOperation operation,
-      const PreparedWritebackResolver &resolve_writeback, util::DiagnosticEmitter emit_error,
-      std::span<const DeviceCacheAliasScope> aliases, bool scoped,
-      const CanonicalLineWitnessResolver &resolve_witness = {},
-      std::chrono::milliseconds admission_retry_budget = kScopedAdmissionRetryBudget);
 
   void complete_cache_maintenance(size_t locked_l2_count, size_t locked_memory_side_count,
                                   bool publish_data_epoch) noexcept;

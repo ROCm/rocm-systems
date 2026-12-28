@@ -62,9 +62,7 @@ working there:
   does, rather than globally.
 - **The `AIS_*` CMake options are deprecated** aliases for the `HIPFILE_*`
   ones ([`cmake/HipFileDeprecatedOptions.cmake`](cmake/HipFileDeprecatedOptions.cmake)).
-  Don't add new `AIS_*` options or new uses of the old names. The
-  `AIS_TESTING` compile definition is separate, and is still the name the
-  code uses.
+  Don't add new `AIS_*` options or new uses of the old names.
 - **rocprofiler-sdk depends on hipFile's API dispatch table.** Its
   `hipfile/abi.cpp` checks the table's layout and version with its own
   `static_assert`s, so a change to the table can break the profiler's build
@@ -165,7 +163,9 @@ Notes:
     fastpath and once with only fallback in `HIPFILE_CAPABLE_DIR`. The
     `hipfileread-cpu-visibility` tests are skipped on GPUs whose VRAM the CPU
     can't map, and `-DHIPFILE_ALLOW_SKIP_FASTPATH_TESTS=ON` also skips its
-    fastpath run where fastpath is unavailable. The stress tests can pass for
+    fastpath run where fastpath is unavailable. A build with
+    `-DHIPFILE_USE_SANITIZERS=ON` runs them without `gdb`, since
+    LeakSanitizer can't run under ptrace. The stress tests can pass for
     a while after a bug lands, so a failure may not come from the change
     you're looking at.
 
@@ -186,7 +186,7 @@ Notes:
   reaches the system and the HIP runtime through `Context<Sys>::get()` and
   `Context<Hip>::get()` (and the library's own singletons, such as
   `Context<DriverState>`, the same way). In builds with `BUILD_TESTING` on
-  (`AIS_TESTING` defined), a test replaces one with a Google Mock object for
+  (`HIPFILE_TESTING` defined), a test replaces one with a Google Mock object for
   its lifetime: the mocks in `test/amd_detail/m*.h`, such as `MSys` in
   [`msys.h`](test/amd_detail/msys.h), hold a `ContextOverride<T>` that does
   it. Some tests share process-wide state through these singletons, so each
@@ -200,12 +200,13 @@ Notes:
   (`/opt/rocm/llvm/bin`). It writes `coverage-report.txt` (per file) and
   `coverage-lines.txt` (per line) in the build directory. CI's `amdclang++`
   C++20 jobs on Ubuntu put the report on the run's summary page.
-- **Python**: the bindings' tests ([python/tests](python/tests/README.md))
-  and the `ais-check` tests ([tools/ais-check/tests](tools/ais-check/tests/README.md))
-  are hermetic pytest suites that need no GPU or ROCm: `python3 -m pytest` in
-  either directory. `python/tests/main.py` is a separate end-to-end check
-  that needs a GPU and AIS-capable storage. See [Python](#python) for
-  building the bindings.
+- **Python**: the bindings' tests ([python/tests](python/tests/README.md)),
+  the `ais-check` tests ([tools/ais-check/tests](tools/ais-check/tests/README.md)),
+  and the tests of the scripts in `util` ([util/tests](util/tests/README.md))
+  are hermetic pytest suites that need no GPU or ROCm: `python3 -m pytest`
+  in any of those directories. `python/tests/main.py` is a separate
+  end-to-end check that needs a GPU and AIS-capable storage. See
+  [Python](#python) for building the bindings.
 
 ## Public API
 
@@ -262,11 +263,17 @@ Notes:
   the meaning doesn't.
 - **The library's version is set only by the `HIPFILE_VERSION_MAJOR`,
   `_MINOR`, and `_PATCH` macros in `hipfile.h`.** The top-level
-  `CMakeLists.txt` and `docs/conf.py` read them, so keep each a plain
-  `#define` of a number. The Python bindings report them as
-  `hipfile.__version__`. The Python package's own version, `version` in
-  [`python/pyproject.toml`](python/pyproject.toml), is set separately, with
-  a `.devN` suffix; keep the rest of it in step with the header.
+  `CMakeLists.txt`, `docs/conf.py`, and the changelog scripts in
+  [`util`](util/README.md) read them, and
+  [`util/hipfile-release.py`](util/hipfile-release.py) changes them, so keep
+  each a plain `#define` of a number. The newest release in `CHANGELOG.md`
+  has to name the same version, so change the version with the release
+  workflows, which change both (see
+  [`changelog.d/README.md`](changelog.d/README.md#releases)). The Python
+  bindings report them as `hipfile.__version__`. The Python package's own
+  version, `version` in [`python/pyproject.toml`](python/pyproject.toml), is
+  set separately, with a `.devN` suffix; keep the rest of it in step with the
+  header. The release workflow that starts a new version sets it.
 - **The examples in [`examples/`](examples/) show how consumers use the
   API.** The build compiles them as C++20 with the full warning set, but
   they're installed with `CMakeLists.install.cmake` files that build them as
@@ -466,12 +473,12 @@ for, so security takes priority over speed and convenience.
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
   findings get fixed, not dismissed. The exception is findings that can't be
   fixed in the code, such as the unused static functions that GoogleTest's
-  `INSTANTIATE_TEST_SUITE_P` defines, or `ais-stats` running the program it's
-  given.
+  `INSTANTIATE_TEST_SUITE_P` defines, `ais-stats` running the program it's
+  given, or anything in `third-party/`, which is fixed upstream.
   [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
-  one query in one directory at a time, before CI uploads the results. Add
-  an entry there, with the reason, only for a finding that can't be fixed in
-  the code.
+  one query in one directory at a time (every query, for `third-party/`),
+  before CI uploads the results. Add an entry there, with the reason, only
+  for a finding that can't be fixed in the code.
 
 ## Data path performance
 
@@ -569,21 +576,20 @@ warnings have their own suppression mechanism, described under
   for the files you touched. When a check reports nothing, delete its line
   for good.
 - **include-what-you-use (IWYU)**: configure with `-DHIPFILE_USE_IWYU=ON`
-  (Clang only) in a separate build directory, since it leaves out the
-  warning flags, and build; IWYU prints the `#include` lines it suggests
-  adding or removing for each file. Unlike the other checks, it doesn't have
-  to report nothing, since some of its suggestions are wrong. Make the
-  suggestions that are right for the files you touch, and ignore the ones
-  that are wrong. Fix a suggestion that names a library's internal header,
-  rather than its public one, with a mapping in a `cmake/iwyu-*.imp` file,
-  as [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's
-  own failures, so to check that IWYU ran cleanly, build through
+  (Clang only) in a separate build directory, and build; IWYU prints the
+  `#include` lines it suggests adding or removing for each file. Unlike the
+  other checks, it doesn't have to report nothing, since some of its
+  suggestions are wrong. Make the suggestions that are right for the files
+  you touch, and ignore the ones that are wrong. Fix a suggestion that
+  names a library's internal header, rather than its public one, with a
+  mapping in a `cmake/iwyu-*.imp` file, as
+  [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's own
+  failures, so to check that IWYU ran cleanly, build through
   [`util/iwyu-wrapper.sh`](util/iwyu-wrapper.sh) and check the result with
   [`util/check-iwyu.sh`](util/check-iwyu.sh) (the wrapper's comments show
-  how). CI:
-  [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml), which fails
-  only when IWYU itself fails, and lists its suggestions without acting on
-  them.
+  how). CI: [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml),
+  which fails only when IWYU itself fails, and lists its suggestions without
+  acting on them.
 - **Sanitizer-clean**: the unit tests must run without a report from any
   sanitizer, and any change that involves pointers, memory, or concurrency
   must be tested this way. The sanitizers work with Clang (`amdclang++` or
@@ -611,7 +617,8 @@ warnings have their own suppression mechanism, described under
   with `ASAN_OPTIONS`, `TSAN_OPTIONS`, and the rest. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
   with `amdclang++` and `g++`, which also runs the `batch_mt` stress test
-  under ThreadSanitizer with both, and the `state_mt` stress test with
+  under AddressSanitizer and ThreadSanitizer with both, and the `state_mt`
+  stress test under ThreadSanitizer with
   `amdclang++` on an AIS runner, since it needs a GPU.
 - **Valgrind-clean.** Valgrind's memcheck finds reads of uninitialized
   memory, which the sanitizers don't look for. Run it on the unit tests in a
@@ -829,20 +836,33 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
 
 ## Changelog
 
-**Every user-facing change needs an entry in [CHANGELOG.md](CHANGELOG.md),
-in the same change.** User-facing means anything someone building,
-installing, or calling hipFile could notice: the public API, what its
-documentation promises or requires (see [Public API](#public-api)), library
-behavior, environment variables, CMake options and variables, the installed
-files and packages, the tools (`ais-check`, `ais-stats`), dependencies and
-supported platforms, and the examples. CI-only, test-only, and internal
-refactoring changes don't need an entry. Changes to the Python bindings go in
+**Every user-facing change needs a changelog entry, in the same change.**
+User-facing means anything someone building, installing, or calling hipFile
+could notice: the public API, what its documentation promises or requires
+(see [Public API](#public-api)), library behavior, environment variables,
+CMake options and variables, the installed files and packages, the tools
+(`ais-check`, `ais-stats`), dependencies and supported platforms, and the
+examples. CI-only, test-only, and internal refactoring changes don't need an
+entry. Changes to the Python bindings go in
 [python/CHANGELOG.md](python/CHANGELOG.md) instead.
 
-Add the entry to the topmost (unreleased) version, under the matching
-heading: `Added`, `Changed`, `Fixed`, `Removed`, or `Known issues`.
-Write it for users, like the existing entries: say what changed, and what
-users have to do differently, if anything.
+Don't edit [CHANGELOG.md](CHANGELOG.md) for the entry. Add a fragment file to
+[`changelog.d`](changelog.d/README.md) instead, named `<name>.<section>.md`,
+where `<section>` is `added`, `changed`, `fixed`, `removed`, or `known`
+(Known issues); the README there has the rules. A workflow
+([hipfile-changelog-fragments.yml](../../.github/workflows/hipfile-changelog-fragments.yml))
+folds the fragments into the newest release in `CHANGELOG.md` on a bot PR,
+whenever develop's fragments or `CHANGELOG.md` change. Check the fragments
+with `python3 util/assemble-changelog.py --check`, and that the change adds
+no entries to `CHANGELOG.md` directly with
+`python3 util/assemble-changelog.py --check-entries "$(git merge-base HEAD develop)"`
+(CI:
+[hipfile-changelog-check.yml](../../.github/workflows/hipfile-changelog-check.yml)).
+Compare with the merge base, not `develop`: once develop starts the next
+version, it has moved entries out of the release, and the check would count
+them as added. Write the entry for users, like the existing entries in
+`CHANGELOG.md`: a bullet that says what changed, and what users have to do
+differently, if anything.
 
 ## Commits and pull requests
 

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Compact gfx1150 scalar FP witnesses: inherited IEEE policy, status and qualification.
+// RDNA 3.5 scalar FP rounding, IEEE mode and status checks.
 #include "common/cpu.h"
 #include "common/floating_point.h"
 #include "common/half_reference.h"
@@ -78,7 +78,7 @@ TEST(Gfx1150ScalarFp, Binary) {
         EXPECT_EQ(status, kInitialFpStatus | RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
       }
     }
-    // Finite, nearest-even arithmetic has the inherited ordinary IEEE result.
+    // Finite arithmetic in nearest-even mode has the ordinary IEEE result.
     // Fully specified engine/high bits keep input generation independent of the STL.
     std::minstd_rand random;
     for (int sample = 0; sample < 32; ++sample) {
@@ -252,7 +252,7 @@ TEST(Gfx1150ScalarFp, Conversion) {
       {rj_internal_arith_s_cvt_f32_f16_gfx1150, 0x4200, 0x40400000},
       {rj_internal_arith_s_cvt_hi_f32_f16_gfx1150, 0x4200a55a, 0x40400000},
   };
-  // The gfx1201 SALU cause proxy suppresses finite fractional INEXACT.
+  // On gfx1151 and gfx1201, S_CVT_I32_F32(1.5) leaves INEXACT clear.
   for (auto call : {rj_internal_arith_s_cvt_i32_f32, rj_internal_arith_s_cvt_i32_f32_gfx1150}) {
     const uint64_t flags =
         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
@@ -317,7 +317,7 @@ TEST(Gfx1150ScalarFp, CompareGateAndAbi) {
   }
 }
 
-// All four directed modes retain the inherited numerical result with the DX10 gate closed.
+// DX10_CLAMP suppresses FP causes without disabling guest rounding.
 TEST(Gfx1150ScalarFp, DirectedRoundingMode2AndMode3) {
   struct RoundingCase {
     uint64_t mode;

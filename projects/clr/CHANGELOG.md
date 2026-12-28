@@ -4,11 +4,29 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Breaking changes
+
+* `hipMemsetD2D16`, `hipMemsetD2D32` and their asynchronous variants now interpret width as an element count, including in existing binaries. Divide byte widths by 2 or 4 before upgrading. Passing a byte width can overwrite neighboring data within the pitch or return `hipErrorInvalidValue` if the row exceeds the pitch. Pitch remains in bytes. Multi-row fills require an aligned destination and pitch. Stream capture preserves the typed pattern.
+* HIP record and replay (HRR) archives use format v19 to distinguish typed fill widths. Record older archives again before replay.
+
+### Changed
+
+* `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
+  Previously this also required `ROC_P2P_SDMA_SIZE=0`. Same-device copies between device
+  allocations stay on the shader. The default behavior is unchanged.
+* The `ROC_P2P_SDMA_SIZE` environment variable has been removed and a set value is now ignored.
+  The P2P/IPC shader cutoff is 1 MB, raised by a larger `GPU_FORCE_BLIT_COPY_SIZE`. Setting only
+  `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
+  `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
+  stay on the shader by default; larger copies already use SDMA by default.
+
 ### Resolved issues
 
+* Fixed `hipMemset3D` and `hipMemset3DAsync` overwriting intervening rows in cropped full-width subvolumes. Direct, asynchronous and captured fills honor the allocation slice height, and reject invalid slice heights or out-of-allocation strided spans.
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
+* Fixed `hipFree`, `hipHostFree`, `hipDeviceSynchronize`, `hipStreamSynchronize(0)` (blocking streams) and the other calls that synchronize the streams of a device waiting for the streams one after another, which also made them wait for work that other threads submitted to the later streams during the call. They now take the pending work of all streams first and then wait for it, so while other threads keep their streams busy such a call waits about as long as the busiest stream instead of the sum of the streams' busy times.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
@@ -42,6 +60,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Added support for:
     - Anisotropic texture filtering via `hipTextureDesc.maxAnisotropy` in `hipCreateTextureObject` is now supported on gfx10+ targets. This improves CUDA compatibility and enables applications and rendering workloads that depend on anisotropic texture filtering.
     - OpenCL / Direct3D 9 (CL-D3D9) interoperability in the ROCm runtime on Windows, enabling OpenCL applications to share resources with Direct3D 9. This expands compatibility with multimedia workloads and frameworks, including AMF, that rely on CL-D3D9 integration.
+    - Child graph node ownership in `hipGraphAddNode`. The new `hipGraphChildGraphNodeOwnership` enumeration and the `ownership` member of `hipChildGraphNodeParams` select whether a child graph is cloned into the parent (`hipGraphChildGraphOwnershipClone`, the default) or moved into it (`hipGraphChildGraphOwnershipMove`), providing parity with corresponding CUDA behavior. A moved child graph is owned by its parent and destroyed with it. It can no longer be independently destroyed or instantiated, added to a second parent graph, or passed to `hipGraphExecUpdate`. Because `ownership` occupies bytes that were previously unused padding in `hipGraphNodeParams`, callers must zero-initialize `hipGraphNodeParams` before use (see Changed). Unlike CUDA, HIP doesn't yet reject cloning a child graph that contains memory allocation or free nodes. Also unlike CUDA, HIP doesn't support a graph being both a stream's capture graph and a moved child graph: `hipGraphAddNode` returns `hipErrorInvalidValue` when asked to move a graph that an active stream capture is recording into, and `hipStreamBeginCaptureToGraph` returns `hipErrorInvalidValue` for a graph that has been moved into a parent. End the capture before moving its graph.
 
 ### Resolved issues
 
@@ -80,6 +99,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * `hipExtMemcpyBatchAsync` on a capturing stream is now recorded as a single `hipGraphNodeTypeExtMemcpyBatch` node. Previously it returned `hipErrorStreamCaptureUnsupported` and invalidated the capture.
 * After `hipFuncSetCacheConfig`, `preferredShmemCarveout` reads back `-1` for `hipFuncCachePreferNone` (was `0`) and `0` for `hipFuncCachePreferL1` (was `1`).
 * `hipCtxDestroy` returns `hipErrorInvalidContext` for a context the caller did not create with `hipCtxCreate` (was `hipSuccess`).
+* `hipGraphAddNode` now reads `hipChildGraphNodeParams::ownership` from bytes that were previously padding. If `hipGraphNodeParams` isn't zero-initialized, a stale value of `1` silently moves the caller's graph into the parent instead of cloning it, and any other nonzero value returns `hipErrorInvalidValue`.
 * On gfx12 and later, pitched allocations use 128-byte alignment instead of 256, matching the hardware's linear pitch granularity. `hipMallocPitch`, `hipMemAllocPitch` and `hipMalloc3D` return a 128-byte-aligned pitch, and `hipDeviceProp_t::texturePitchAlignment` (OpenCL `CL_DEVICE_IMAGE_PITCH_ALIGNMENT`) reports 128. A 260-byte row now yields a 384-byte pitch rather than 512, so the allocation size changes with it. Earlier hardware is unchanged at 256 bytes. Applications that hard-coded the previous pitch, or derived a buffer size from it, will see different values.
 * Stream completion signals are now placed in device memory by default, as graph signals already are, on GPUs with a large BAR whose ROCr reports a signal-capable device pool, while no profiler tool is attached. Empty kernel dispatches and multi-stream launches get faster, while host reads of completion state get slower: `hipEventQuery`, `hipEventElapsedTime`, and a short kernel launched and synchronized on its own can take a few microseconds longer. Set `DEBUG_CLR_DEV_SIGNALS=0` to keep stream completion signals in host memory.
 * `hipMemPrefetchAsync` and `hipMemPrefetchAsync_v2` with a null stream and a GPU destination now enqueue the prefetch on the current device's null stream, as they already did for a host destination and as CUDA does (was the destination GPU's null stream). Null-stream prefetches are now ordered with each other and with other work on the current device's null stream, and `hipStreamSynchronize(nullptr)` and `hipDeviceSynchronize` wait for them. They are no longer ordered after work on the destination GPU's null stream.

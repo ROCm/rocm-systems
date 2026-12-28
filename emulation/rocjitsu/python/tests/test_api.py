@@ -4,6 +4,7 @@
 """Integration tests against the real launcher; no GPU framework required."""
 
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -32,10 +33,10 @@ import rocjitsu
 CONFIG = Path(__file__).resolve().parents[2] / "configs/gfx1201_r9700.json"
 
 
-def simulated_targets(gpu_id=8716):
+def simulated_targets(gpu_id=8716, interposer="librocjitsu.so"):
     descriptor = os.open("/dev/kfd", os.O_RDWR)
     try:
-        assert "librocjitsu.so" in Path("/proc/self/maps").read_text()
+        assert interposer in Path("/proc/self/maps").read_text()
         # Keep the KFD connection alive while querying the daemon's topology.
         return sorted(
             int(line.split()[1])
@@ -565,6 +566,89 @@ assert not rocjitsu.run(lambda: importlib.util.find_spec('parent_only_framework'
             # after the forked child's normal exit callbacks have run.
             self.assertEqual(session.run(simulated_targets), [120001])
 
+    @contextmanager
+    def shutdown_probe(self):
+        launcher = os.environ.get("RJ_SHUTDOWN_LAUNCHER")
+        if not launcher:
+            self.skipTest("requires the test launcher")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch("rocjitsu._api.launcher", return_value=launcher),
+        ):
+            config = json.loads(CONFIG.with_name("gfx950_mi350x_kmd.json").read_text())
+            log = Path(directory, "events")
+            config["topology"]["root"]["children"].append(
+                {
+                    "name": "probe",
+                    "type": "test_shutdown_probe",
+                    "config": [
+                        {"key": "path", "value": str(log)},
+                        {"key": "delay", "value": "true"},
+                    ],
+                }
+            )
+            yield config, directory, log
+
+    def test_idle_session_waits_for_daemon_drain(self):
+        for capture in (False, True):
+            with (
+                self.subTest(capture=capture),
+                self.shutdown_probe() as (config, directory, log),
+            ):
+                device = config["vm"]["gpu"]["device"]
+                result = rocjitsu.run(
+                    simulated_targets,
+                    device["gpu_id"],
+                    "librocjitsu_test_interposer.so",
+                    config=config,
+                    mode="daemon",
+                    cpu_thread_budget=1,
+                    env={"ROCJITSU_RUNTIME_DIR": directory},
+                    capture_output=capture,
+                )
+                self.assertEqual(result, [device["gfx_target_version"]])
+                self.assertEqual(log.read_text().splitlines(), ["drain", "shutdown"])
+
+    def test_overlapping_closes_drain_the_daemon(self):
+        def register_exit_marker(marker):
+            def exiting():
+                marker.touch()
+                time.sleep(0.2)
+
+            atexit.register(exiting)
+
+        with self.shutdown_probe() as (config, directory, log):
+            device = config["vm"]["gpu"]["device"]
+            with (
+                rocjitsu.Session(
+                    config,
+                    mode="daemon",
+                    cpu_thread_budget=1,
+                    env={"ROCJITSU_RUNTIME_DIR": directory},
+                ) as session,
+                ThreadPoolExecutor(max_workers=1) as executor,
+            ):
+                self.assertEqual(
+                    session.run(
+                        simulated_targets,
+                        device["gpu_id"],
+                        "librocjitsu_test_interposer.so",
+                    ),
+                    [device["gfx_target_version"]],
+                )
+                marker = Path(directory, "exiting")
+                session.run(register_exit_marker, marker)
+                first_close = executor.submit(session.close)
+                deadline = time.monotonic() + 2
+                while not marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertTrue(marker.exists())
+                self.assertFalse(first_close.done())
+                session.close()
+                first_close.result(timeout=5)
+            self.assertEqual(session.returncode, 0)
+            self.assertEqual(log.read_text().splitlines(), ["drain", "shutdown"])
+
     def test_daemon_and_attach_modes(self):
         with tempfile.TemporaryDirectory() as directory:
             env = {"ROCJITSU_RUNTIME_DIR": directory}
@@ -713,6 +797,11 @@ finally:
         self.assertIn("arch", caught.exception.stderr)
 
     def test_close_cancels_active_call(self):
+        for mode in ("local", "daemon"):
+            with self.subTest(mode=mode):
+                self.check_close_cancels_active_call(mode)
+
+    def check_close_cancels_active_call(self, mode):
         with tempfile.TemporaryDirectory() as directory:
             started = Path(directory, "started")
             errors = []
@@ -721,7 +810,12 @@ finally:
                 started.touch()
                 time.sleep(60)
 
-            with rocjitsu.Session(CONFIG) as session:
+            with rocjitsu.Session(
+                CONFIG,
+                mode=mode,
+                cpu_thread_budget=1,
+                env={"ROCJITSU_RUNTIME_DIR": directory},
+            ) as session:
 
                 def call():
                     try:

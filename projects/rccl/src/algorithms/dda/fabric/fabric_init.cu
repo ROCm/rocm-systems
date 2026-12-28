@@ -11,6 +11,7 @@
 #include "checks.h"
 #include "comm.h"
 #include "debug.h"
+#include "hier_scale_in.h"
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "algorithms/dda/fabric/fabric_mem_handler.h"
@@ -26,36 +27,76 @@
 using dda::common::kDdaMaxNranks;
 using nccl_dda_detail::ddaFabricAgreedBlocks;
 using nccl_dda_detail::ddaFabricMaxNBlocksForScratch;
-using nccl_dda_detail::ddaFabricScratchSizing;
+using nccl_dda_detail::ddaFabricRegionLayout;
 using nccl_dda_detail::ddaLLEpochCount;
+using nccl_dda_detail::DdaFabricRegionLayout;
+using nccl_dda_detail::kDdaRegionCount;
+using nccl_dda_detail::kDdaRegionLL;
+using nccl_dda_detail::kDdaRegionLL128;
+using nccl_dda_detail::kDdaRegionSimple;
 using nccl_dda_detail::DdaFabricBarrierState;
 using nccl_dda_detail::DdaFabricInitInfo;
 using nccl_dda_detail::DdaFabricMaxBlocksOverride;
 
-RCCL_PARAM(DdaFabricBufferSizeForScratch, "DDA_FABRIC_BUFFER_SIZE", -1);
+// Fixed per-protocol scratch region sizes (see nccl_dda_detail::DdaFabricRegion). 0 disables a region and every tier
+// that stages through it; a message that does not fit its region falls back to the next tier. Must match on every rank.
+RCCL_PARAM(DdaFabricSimpleBufferSize, "DDA_FABRIC_SIMPLE_BUFFER_SIZE", 512LL * 1024 * 1024);
+RCCL_PARAM(DdaFabricLLBufferSize, "DDA_FABRIC_LL_BUFFER_SIZE", 256LL * 1024 * 1024);
+RCCL_PARAM(DdaFabricLL128BufferSize, "DDA_FABRIC_LL128_BUFFER_SIZE", 576LL * 1024 * 1024);
 // RCCL_DDA_A2A_PUSH_PEER_EPOCH: 1 (default) uses epoch flags for the peer-major vector and TDM alltoall pushes, 0 the
 // one-token CAS flags (see FabricGpuBarrier::signalWaitPeer / postPeer / waitPeer). Must be the same on every rank.
 // With 0 the pushes run without drain blocks (RCCL_DDA_A2A_PUSH_PEER_DRAIN is ignored).
 RCCL_PARAM(DdaA2APushPeerEpoch, "DDA_A2A_PUSH_PEER_EPOCH", 1);
+
+// Ranks per physical device when the ranks form two or more equal groups of consecutive ranks per device (the
+// partitions of a GPU in DPX), else 0. The rule is shared with the symmetric kernels (hier_scale_in.h).
+static int ddaFabricHierScaleIn(const ncclComm* comm) {
+  return rcclHierScaleInSize(comm->peerInfo, comm->nRanks);
+}
+
+namespace {
+
+const char* const kDdaRegionNames[kDdaRegionCount] = {"Simple", "LL", "LL128"};
+
+// Points `out` at the region [offset, offset + bytes) of every rank's scratch. Leaves it empty when bytes == 0.
+ncclResult_t ddaFabricBuildRegion(int nRanks, int rank, const std::vector<void*>& peerBases, size_t offset,
+                                  size_t bytes, ncclDdaScratchRegion* out) {
+  *out = {};
+  if (bytes == 0) {
+    return ncclSuccess;
+  }
+  std::vector<void*> ptrs(nRanks, nullptr);
+  for (int i = 0; i < nRanks; ++i) {
+    ptrs[i] = static_cast<char*>(peerBases[i]) + offset;
+  }
+  ncclResult_t res = ncclSuccess;
+  CUDACHECKGOTO(cudaMalloc(&out->peersDev, nRanks * sizeof(void*)), res, fail);
+  CUDACHECKGOTO(cudaMemcpy(out->peersDev, ptrs.data(), nRanks * sizeof(void*), cudaMemcpyHostToDevice), res, fail);
+  NCCLCHECKGOTO(ncclCalloc(&out->peersHost, nRanks), res, fail);
+  CUDACHECKGOTO(cudaMemcpy(out->peersHost, ptrs.data(), nRanks * sizeof(void*), cudaMemcpyHostToHost), res, fail);
+  out->self = ptrs[rank];
+  out->bytes = bytes;
+  return ncclSuccess;
+fail:
+  CUDACHECKIGNORE(cudaFree(out->peersDev));
+  free(out->peersHost);
+  *out = {};
+  return res;
+}
+
+void ddaFabricFreeRegion(ncclDdaScratchRegion* region) {
+  CUDACHECKIGNORE(cudaFree(region->peersDev));
+  free(region->peersHost);
+  *region = {};
+}
+
+} // namespace
 
 bool ncclDdaUseFabricPath(ncclComm* comm) {
   if (comm == nullptr) {
     return false;
   }
   return comm->MNNVL == 1 && IsArchMatch(comm->archName, "gfx1250");
-}
-
-// Device and host copies of the per-rank scratch pointers. On error, the caller frees what was allocated.
-static ncclResult_t ddaFabricPeerTables(ncclFabricMemHandler* handler, int nRanks, std::vector<void*>& h_ptrs,
-                                        void** peerDev, void*** peerHost) {
-  CUDACHECK(cudaMalloc(peerDev, nRanks * sizeof(void*)));
-  for (int i = 0; i < nRanks; ++i) {
-    NCCLCHECK(handler->getPeerDeviceMemPtr(i, &h_ptrs[i]));
-  }
-  CUDACHECK(cudaMemcpy(*peerDev, h_ptrs.data(), nRanks * sizeof(void*), cudaMemcpyHostToDevice));
-  NCCLCHECK(ncclCalloc(peerHost, nRanks));
-  CUDACHECK(cudaMemcpy(*peerHost, h_ptrs.data(), nRanks * sizeof(void*), cudaMemcpyHostToHost));
-  return ncclSuccess;
 }
 
 ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
@@ -78,31 +119,23 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   }
 
   const int nRanks = comm->nRanks;
-  const int64_t llEnabled = rcclParamDdaLL();
-  const int64_t ll128Enabled = rcclParamDdaLL128();
-  // Size scratch to the largest DDA/CE-scratch table cap (all collectives,
-  // including graph VMM), not AllReduce VMM alone. Otherwise AG CE-Scratch
-  // or AR LL128 can win the selector and then fail the ddaScratchBytes check.
-  // ddaVmmMaxGraph is in that max even if this comm never captures: scratch
-  // is allocated once and exported across the clique, so a later graph AR
-  // must still fit. On gfx1250 that is a silent 256 MiB tax vs eager VMM.
-  // RCCL_DDA_FABRIC_BUFFER_SIZE overrides.
-  const size_t llThresh = rcclDdaLLThreshold(comm, ncclFuncAllReduce);
-  const size_t ll128Thresh = rcclDdaLL128Threshold(comm, ncclFuncAllReduce);
-  const size_t simpleThresh = rcclDdaScratchPayloadCap(comm);
-  const int64_t fabricScratchOverride = rcclParamDdaFabricBufferSizeForScratch();
 
-  // Right-sized from the DDA thresholds and nRanks (env-overridable) instead of
-  // a fixed 10 GiB. RCCL_DDA_FABRIC_BUFFER_SIZE=0 disables the fabric DDA path.
-  const size_t bytes = ddaFabricScratchSizing(nRanks, fabricScratchOverride, rcclParamDdaEnable(), simpleThresh,
-                                              llEnabled, ll128Enabled, ll128Thresh);
+  // One allocation, one region per protocol, fixed by CVARs: nothing here depends on nRanks or the tuning tables.
+  // A region is allocated even when its tiers are off (RCCL_DDA_LL=0, RCCL_DDA_LL128=0, RCCL_IGNORE_ARCH_TABLE=1);
+  // set its RCCL_DDA_FABRIC_*_BUFFER_SIZE to 0 to skip it.
+  const int64_t requested[kDdaRegionCount] = {rcclParamDdaFabricSimpleBufferSize(), rcclParamDdaFabricLLBufferSize(),
+                                              rcclParamDdaFabricLL128BufferSize()};
+  const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
+  const size_t bytes = layout.total;
 
   // The checks below are local (env, VMM), so they only set what this rank
   // publishes. Returning here would leave the peers blocked in the gather.
   DdaFabricInitInfo localInfo{};
   int localBlocksMax = 0;
-  if (bytes == 0) {
-    INFO(NCCL_INIT, "ncclDdaFabricCommInit: fabric scratch size is 0 (RCCL_DDA_FABRIC_BUFFER_SIZE=0 or DDA disabled)");
+  if (!rcclParamDdaEnable()) {
+    INFO(NCCL_INIT, "ncclDdaFabricCommInit: DDA disabled on this rank (RCCL_DDA_ENABLE=0)");
+  } else if (bytes == 0) {
+    INFO(NCCL_INIT, "ncclDdaFabricCommInit: fabric scratch size is 0 (every RCCL_DDA_FABRIC_*_BUFFER_SIZE is 0)");
   } else if (!ncclCuMemEnable()) {
     // Scratch (temp) buffer via VMM: the fabric path requires a fabric-capable
     // (cuMem) allocation so the handle can be exported across the clique.
@@ -128,6 +161,27 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
     localInfo.blocksCap = localBlocksMax;
   }
 
+  {
+    // Every rank's regions must sit at the same offsets: a peer addresses this rank's scratch with its own layout.
+    // Every rank takes part, including one with every region disabled, and sees the same sizes, so on a
+    // mismatch they all return here together.
+    std::vector<uint64_t> allSizes((size_t)nRanks * kDdaRegionCount, 0);
+    for (int i = 0; i < kDdaRegionCount; ++i) {
+      allSizes[(size_t)comm->rank * kDdaRegionCount + i] = layout.bytes[i];
+    }
+    NCCLCHECK(bootstrapAllGather(comm->bootstrap, allSizes.data(), kDdaRegionCount * sizeof(uint64_t)));
+    for (int r = 0; r < nRanks; ++r) {
+      for (int i = 0; i < kDdaRegionCount; ++i) {
+        if (allSizes[(size_t)r * kDdaRegionCount + i] != layout.bytes[i]) {
+          WARN("ncclDdaFabricCommInit: rank %d has a %llu-byte %s scratch region, this rank %zu; the "
+               "RCCL_DDA_FABRIC_*_BUFFER_SIZE settings must match on every rank. Skipping fabric DDA path",
+               r, (unsigned long long)allSizes[(size_t)r * kDdaRegionCount + i], kDdaRegionNames[i], layout.bytes[i]);
+          return ncclSuccess;
+        }
+      }
+    }
+  }
+
   // Fabric cliques are normally homogeneous, but harvested or disabled CUs
   // can produce different local caps. Every rank must launch the same number
   // of blocks because the barrier pairs participants by blockIdx.
@@ -145,12 +199,10 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
     return ncclSuccess;
   }
 
-  const size_t eagerVmmAr = rcclDdaVmmThreshold(comm, ncclFuncAllReduce);
   INFO(NCCL_INIT,
-       "ncclDdaFabricCommInit: allocating %zu-byte scratch; payload cap %lld includes graph VMM "
-       "(ddaVmmMaxGraph) even for eager-only comms; AR eager VMM=%zu. "
-       "Override with RCCL_DDA_FABRIC_BUFFER_SIZE.",
-       bytes, (long long)simpleThresh, eagerVmmAr);
+       "ncclDdaFabricCommInit: allocating %zu-byte scratch: Simple %zu @0x%zx, LL %zu @0x%zx, LL128 %zu @0x%zx",
+       bytes, layout.bytes[kDdaRegionSimple], layout.offset[kDdaRegionSimple], layout.bytes[kDdaRegionLL],
+       layout.offset[kDdaRegionLL], layout.bytes[kDdaRegionLL128], layout.offset[kDdaRegionLL128]);
 
   // Owned resources: handed to comm on success, freed at `fail` otherwise.
   // All declared before any goto so the cleanup label is reachable without
@@ -158,8 +210,7 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   void* scratch = nullptr;
   CUmemGenericAllocationHandle scratchHandle{};
   ncclFabricMemHandler* handler = nullptr;
-  void* peerDev = nullptr;
-  void** peerHost = nullptr;
+  ncclDdaScratchRegion regions[kDdaRegionCount] = {};
   DdaFabricBarrierState* barrierState = nullptr;
   uint32_t* epochDev = nullptr;
   std::vector<void*> h_ptrs(nRanks, nullptr);
@@ -198,7 +249,14 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
       return true;
     };
     // Past the scratch exchange, failures set !ready so every rank still reaches the allgather.
-    bool ready = ddaFabricPeerTables(handler, nRanks, h_ptrs, &peerDev, &peerHost) == ncclSuccess;
+    bool ready = true;
+    for (int i = 0; i < nRanks && ready; ++i) {
+      ready = handler->getPeerDeviceMemPtr(i, &h_ptrs[i]) == ncclSuccess;
+    }
+    for (int i = 0; i < kDdaRegionCount && ready; ++i) {
+      ready = ddaFabricBuildRegion(nRanks, comm->rank, h_ptrs, layout.offset[i], layout.bytes[i], &regions[i]) ==
+              ncclSuccess;
+    }
     auto barrierPair =
       dda::common::FabricGpuBarrier::mallocAndInit(nRanks, nBlocksMax, comm->rank, comm->bootstrap, comm->memManager,
                                                    dda::common::DdaKernelParams{comm->abortFlagDev});
@@ -217,7 +275,8 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
     // Own stream: syncing the null stream would also consume async errors from the app's blocking streams.
     cudaStream_t zeroStream = nullptr;
     ready = ready && cudaOk(cudaStreamCreateWithFlags(&zeroStream, cudaStreamNonBlocking), "zero-fill stream create");
-    // Zeroed once; later LL calls rely on monotonic epochs (>= 1) and two banks, not re-zeroing.
+    // Zeroed once (every region, so the LL and LL128 flag words start at 0); later LL calls rely on monotonic
+    // epochs (>= 1) and two banks, not re-zeroing.
     ready = ready && cudaOk(cudaMemsetAsync(scratch, 0, bytes, zeroStream), "scratch memset");
     // Zeroed epoch cells make the first device-derived LL flag 1.
     ready = ready && cudaOk(cudaMalloc(&epochDev, epochLen * sizeof(uint32_t)), "epoch alloc") &&
@@ -239,26 +298,30 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
     }
   }
 
-  // Success: hand ownership of every resource to comm.
+  // Success: hand ownership of every resource to comm. The Simple region keeps the legacy ddaScratch fields.
   comm->ddaFabricMemHandler = handler;
-  comm->ddaScratch = scratch;
-  comm->ddaScratchBytes = bytes;
+  comm->ddaFabricScratchBase = scratch;
+  comm->ddaFabricScratchTotalBytes = bytes;
+  comm->ddaScratch = regions[kDdaRegionSimple].self;
+  comm->ddaScratchBytes = regions[kDdaRegionSimple].bytes;
   comm->ddaScratchIsVmm = true;
-  comm->ddaPeerPtrsDev = peerDev;
-  comm->ddaPeerPtrsHost = peerHost;
+  comm->ddaPeerPtrsDev = regions[kDdaRegionSimple].peersDev;
+  comm->ddaPeerPtrsHost = regions[kDdaRegionSimple].peersHost;
+  comm->ddaRegionLL = regions[kDdaRegionLL];
+  comm->ddaRegionLL128 = regions[kDdaRegionLL128];
   comm->ddaFabricBarrierState = barrierState;
   comm->ddaFabricMaxBlocks = nBlocksMax;
+  comm->ddaHierScaleIn = ddaFabricHierScaleIn(comm);
   comm->ddaLLEpochDev = epochDev;
   comm->ddaLLEpochLen = (int)epochLen;
   INFO(NCCL_INIT,
-       "ncclDdaFabricCommInit: nRanks %d, scratch %zu bytes (vmm, gfx1250 fabric path; derived from RCCL DDA params; "
-       "RCCL_DDA_FABRIC_BUFFER_SIZE=%lld), LL enabled=%lld threshold=%lld, "
-       "LL128 enabled=%lld threshold=%lld, Simple threshold=%lld, FabricGpuBarrier nBlocks=%d, peer table on device",
-       nRanks, bytes, (long long)fabricScratchOverride, (long long)llEnabled, (long long)llThresh,
-       (long long)ll128Enabled, (long long)ll128Thresh, (long long)simpleThresh, nBlocksMax);
+       "ncclDdaFabricCommInit: nRanks %d, scratch %zu bytes (vmm, gfx1250 fabric path; Simple %zu, LL %zu, "
+       "LL128 %zu), FabricGpuBarrier nBlocks=%d, peer tables on device",
+       nRanks, bytes, regions[kDdaRegionSimple].bytes, regions[kDdaRegionLL].bytes, regions[kDdaRegionLL128].bytes,
+       nBlocksMax);
   INFO(NCCL_INIT,
-       "ncclDdaFabricCommInit: CU count=%d, local max blocks=%d, communicator max blocks=%d",
-       comm->cuCount, localBlocksMax, nBlocksMax);
+       "ncclDdaFabricCommInit: CU count=%d, local max blocks=%d, communicator max blocks=%d, ranks per device=%d",
+       comm->cuCount, localBlocksMax, nBlocksMax, comm->ddaHierScaleIn);
   return ncclSuccess;
 
 fail:
@@ -268,11 +331,8 @@ fail:
   if (epochDev != nullptr) {
     CUDACHECKIGNORE(cudaFree(epochDev));
   }
-  if (peerHost != nullptr) {
-    free(peerHost);
-  }
-  if (peerDev != nullptr) {
-    CUDACHECKIGNORE(cudaFree(peerDev));
+  for (int i = 0; i < kDdaRegionCount; ++i) {
+    ddaFabricFreeRegion(&regions[i]);
   }
   if (handler != nullptr) {
     delete handler;
@@ -291,26 +351,34 @@ ncclResult_t ncclDdaFabricCommFini(ncclComm* comm) {
     delete static_cast<DdaFabricBarrierState*>(comm->ddaFabricBarrierState);
     comm->ddaFabricBarrierState = nullptr;
   }
-  CUDACHECKIGNORE(cudaFree(comm->ddaPeerPtrsDev));
+  // The Simple region's tables live in the legacy fields.
+  ncclDdaScratchRegion simple = {comm->ddaScratch, comm->ddaScratchBytes, comm->ddaPeerPtrsDev, comm->ddaPeerPtrsHost};
+  ddaFabricFreeRegion(&simple);
   comm->ddaPeerPtrsDev = nullptr;
+  comm->ddaPeerPtrsHost = nullptr;
+  ddaFabricFreeRegion(&comm->ddaRegionLL);
+  ddaFabricFreeRegion(&comm->ddaRegionLL128);
   CUDACHECKIGNORE(cudaFree(comm->ddaLLEpochDev));
   comm->ddaLLEpochDev = nullptr;
   comm->ddaLLEpochLen = 0;
-  free(comm->ddaPeerPtrsHost);
-  comm->ddaPeerPtrsHost = nullptr;
+  comm->ddaHierScaleIn = 0;
   // Destroying the fabric handler unmaps/frees the imported peer scratch buffers.
   if (comm->ddaFabricMemHandler != nullptr) {
     delete static_cast<ncclFabricMemHandler*>(comm->ddaFabricMemHandler);
     comm->ddaFabricMemHandler = nullptr;
   }
-  // Free this rank's scratch buffer with the allocator that produced it.
-  if (comm->ddaScratch != nullptr) {
+  // Free this rank's scratch allocation (every region) with the allocator that produced it.
+  if (comm->ddaFabricScratchBase != nullptr) {
+    (void)ncclCuMemFree(comm->ddaFabricScratchBase, comm->memManager);
+  } else if (comm->ddaScratch != nullptr) {
     if (comm->ddaScratchIsVmm) {
       (void)ncclCuMemFree(comm->ddaScratch, comm->memManager);
     } else {
       CUDACHECKIGNORE(cudaFree(comm->ddaScratch));
     }
   }
+  comm->ddaFabricScratchBase = nullptr;
+  comm->ddaFabricScratchTotalBytes = 0;
   comm->ddaScratch = nullptr;
   comm->ddaScratchBytes = 0;
   comm->ddaScratchIsVmm = false;

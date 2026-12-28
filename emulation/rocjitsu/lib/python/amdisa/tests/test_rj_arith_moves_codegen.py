@@ -51,7 +51,7 @@ def test_scalar_moves_preserve_conditional_observation(name):
     assert gen_scalar(context('cdna2', name, ['d'], ['a'])) is None
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna5'])
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna3_5', 'rdna4', 'cdna5'])
 def test_vector_move_and_conditional_controls(arch):
     word = gen_vector32(context(arch, 'V_MOV_B32', ['d'], ['a'], is_vop3=True))
     assert_routes_symbol(word, 'rj_internal_arith_v_mov_b32_w64')
@@ -61,6 +61,8 @@ def test_vector_move_and_conditional_controls(arch):
         assert (modifier in word) == (arch.startswith('rdna') or arch == 'cdna5')
     half = gen_integer16(context(arch, 'V_MOV_B16', ['d'], ['a'], is_vop3=True))
     assert_routes_symbol(half, 'rj_internal_arith_v_mov_b16_w64')
+    assert 'RJ_INTERNAL_ARITH_ALU_ABS_A' in half
+    assert 'RJ_INTERNAL_ARITH_ALU_NEG_A' in half
     assert (
         'RJ_INTERNAL_ARITH_ALU_HIGH_A' in half
         and 'RJ_INTERNAL_ARITH_ALU_HIGH_D' in half

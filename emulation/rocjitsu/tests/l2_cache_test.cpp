@@ -7,6 +7,7 @@
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/completion_tracker.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
+#include "rocjitsu/vm/amdgpu/device_cache_maintenance.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
@@ -476,7 +477,7 @@ public:
                                          const PreparedWritebackResolver &resolve_writeback,
                                          const CanonicalLineWitnessResolver &resolve_witness,
                                          std::chrono::milliseconds admission_retry_budget) {
-    return DeviceCacheCoherence::acquire_scoped_alias_maintenance_group_with_budget(
+    return DeviceCacheCoherence::Maintenance::acquire_scoped_alias_group(
         domains, aliases, resolve_writeback, resolve_witness, admission_retry_budget);
   }
 };
@@ -10216,11 +10217,11 @@ TEST(TranslatedLocalCache, ExactHandlePtePolicyAndFabricBoundaryRefetchOwnerData
                               .address = backing_base + address,
                               .contiguous_bytes = 4096 - address,
                               .mtype = Mtype::RW,
-                              .gfx12_pte_mtype = raw_type,
+                              .gfx_pte_mtype = raw_type,
                               .permissions = {.readable = true, .writable = true}}};
     }
     uint64_t backing_base = 0x1000;
-    Gfx12PteMtype raw_type = Gfx12PteMtype::NC;
+    GfxPteMtype raw_type = GfxPteMtype::NC;
   };
   class LocalBacking final : public PhysicalMemoryAccess {
   public:
@@ -10316,7 +10317,7 @@ TEST(TranslatedLocalCache, ExactHandlePtePolicyAndFabricBoundaryRefetchOwnerData
   EXPECT_EQ(load(*first_access), kInitial);
   EXPECT_EQ(backing->reads, 2u) << "equal numeric PASIDs must retain distinct handles";
 
-  first_root->raw_type = Gfx12PteMtype::RW;
+  first_root->raw_type = GfxPteMtype::RW;
   EXPECT_EQ(load(*first_access), kInitial);
   EXPECT_EQ(backing->reads, 3u) << "NC and RW PTE encodings cannot share a cached hit";
 
