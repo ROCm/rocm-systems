@@ -41,7 +41,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
 
 - **Fixed `MEM` and `DF` reporting `N/A` in `amd-smi static --clock` on Renoir and Cezanne APUs**.  
-  - When the live clock matches no DPM table entry, the driver appends it without an index; that line is no longer treated as a frequency level, so the table is reported with `CURRENT_LEVEL: N/A`. Builds with assertions enabled no longer abort.
+  - When the live clock matches no DPM table entry, the driver appends it without an index; that line is no longer treated as a frequency level, so the table is reported without a current level, and `amdsmi_get_clock_info()` and `amd-smi metric --clock` report the minimum and maximum clock again.
 
 ## amd_smi_lib for ROCm 10.3.0
 
