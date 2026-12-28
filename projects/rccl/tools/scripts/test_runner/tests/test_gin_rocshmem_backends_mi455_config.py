@@ -4,12 +4,15 @@
 # See LICENSE.txt for license information
 """Lock the launch shape of the MI455 pod suites; a skip still reports green (AICOMRCCL-3444)."""
 
+import re
 import unittest
 from pathlib import Path
 
 from lib.test_config import TestConfigProcessor
+from lib.test_executor import glob_filter_matches
 
 _CONFIG = Path(__file__).resolve().parents[1] / "configs" / "gin_rocshmem_backends_mi455.json"
+_SOURCE = Path(__file__).resolve().parents[4] / "test" / "transport" / "GinDeviceMPITests.cpp"
 _FILTER = "GinMPIDeviceTests.MixedBackends_TwoNodeUnsetType"
 _OPT_INS = ("RCCL_GIN_ANVIL_FABRIC_POD", "RCCL_GIN_ANVIL_FABRIC_MEM")
 
@@ -18,7 +21,7 @@ class Mi455PodSuitesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.proc = TestConfigProcessor(str(_CONFIG))
-        suites = {s["suite_details"]["name"]: s for s in cls.proc.parse_test_suites()}
+        cls.suites = suites = {s["suite_details"]["name"]: s for s in cls.proc.parse_test_suites()}
         cls.no_opt_in = suites["GIN Device MPI Tests - MI450 pod, no opt-ins (2 nodes, type unset)"]
         cls.opt_in = suites["GIN Device MPI Tests - MI450 pod, both opt-ins (2 nodes, type unset)"]
 
@@ -58,6 +61,17 @@ class Mi455PodSuitesTest(unittest.TestCase):
             env = self.env(self.opt_in, test)
             for name in _OPT_INS:
                 self.assertEqual(env.get(name), "1", f"{test['name']}: {name}")
+
+    def test_filters_name_real_tests(self):
+        # A filter that names no test runs nothing, and the runner reports that as skipped, not failed.
+        names = [f"GinMPIDeviceTests.{n}" for n in
+                 re.findall(r"^TEST_F\(GinMPIDeviceTests, (\w+)\)", _SOURCE.read_text(), re.MULTILINE)]
+        self.assertIn("GinMPIDeviceTests.MixedBackends_TwoNodeUnsetType", names)
+        for suite in self.suites.values():
+            for test in suite["tests"]:
+                for pattern in test["test_filter"].split(":"):
+                    self.assertTrue(any(glob_filter_matches(n, pattern) for n in names),
+                                    f"{test['name']}: {pattern} names no test")
 
     def test_build_enables_rocshmem_gin_and_mpi_tests(self):
         flags = self.proc.get_build_config()["install_flags"]

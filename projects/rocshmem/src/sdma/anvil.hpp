@@ -82,6 +82,8 @@ class SdmaQueue {
   // (NO_MEMORY) apart from other failures.
   HSAKMT_STATUS createStatus() const;
   uint32_t engineId() const { return engineId_; }
+  // The GPU whose SDMA engine runs the queue.
+  int localDeviceId() const { return localDeviceId_; }
   // How the engine was chosen. RCCL's AnvilEngineChoice test checks it against the mask HSA
   // reported; rocSHMEM's own tests do not create SDMA queues.
   const EngineSelection& selection() const { return selection_; }
@@ -89,6 +91,7 @@ class SdmaQueue {
  private:
   bool valid_{false};
   HSAKMT_STATUS createStatus_{HSAKMT_STATUS_ERROR};
+  int localDeviceId_{-1};
   int remoteDeviceId_{-1};
   uint32_t engineId_{0};
   EngineSelection selection_;
@@ -126,6 +129,8 @@ class AnvilLib {
   // disconnectDevice() with nothing a test can assert: a refused connect must leave this unchanged
   // and a fully abandoned create must bring it back to where it started.
   uint32_t queuesUsed() const { return queuesUsedTotal_; }
+  // Queues this process holds on one local GPU (local and remote peers), when it drives several.
+  uint32_t queuesUsedOn(int srcDeviceId) const;
   SdmaQueue* getSdmaQueue(int srcDeviceId, int dstDeviceId, int channel_idx = 0);
   // `vec` is the channel list the queue is stored in: the local-device map or the remote-peer map.
   SdmaQueue* createSdmaQueue(std::vector<std::unique_ptr<SdmaQueue>>& vec, int srcDeviceId,
