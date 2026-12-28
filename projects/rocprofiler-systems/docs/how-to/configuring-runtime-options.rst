@@ -15,7 +15,7 @@ The rocprof-sys-avail executable
 ========================================
 
 The ``rocprof-sys-avail`` executable provides information about the runtime settings,
-data collection capabilities, and, when built with PAPI support, the
+data collection capabilities and the
 available hardware counters. The executable is effectively
 self-updating. As new capabilities and settings are added to the ROCm Systems Profiler source code, they are
 propagated to ``rocprof-sys-avail``. ``rocprof-sys-avail`` should be viewed as the ultimate authority

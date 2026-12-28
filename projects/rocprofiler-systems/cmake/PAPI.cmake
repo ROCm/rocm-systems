@@ -334,8 +334,7 @@ target_link_libraries(
     INTERFACE $<BUILD_INTERFACE:${PAPI_LIBRARY}> $<BUILD_INTERFACE:${PAPI_pfm_LIBRARY}>
 )
 rocprofiler_systems_target_compile_definitions(
-    rocprofiler-systems-papi INTERFACE ROCPROFSYS_USE_PAPI
-                                       $<BUILD_INTERFACE:TIMEMORY_USE_PAPI=1>
+    rocprofiler-systems-papi INTERFACE $<BUILD_INTERFACE:TIMEMORY_USE_PAPI=1>
 )
 
 install(
