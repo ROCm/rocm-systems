@@ -1784,6 +1784,19 @@ TEST_F(RmaProxyQueueTest, CircularBuffer_WrappedIndicesUseUnsignedDistance) {
   EXPECT_TRUE(ncclRmaProxyCircularBufFull(ctx_.get(), 2));
 }
 
+// AICOMRCCL-2680: entries queued across the 2^32 index wrap are still pending.
+TEST_F(RmaProxyQueueTest, CircularBuffer_PendingEntriesAcrossIndexWrap_IsNotEmpty) {
+  cis_[2] = UINT32_MAX;
+  pis_[2] = 0;
+  EXPECT_FALSE(ncclRmaProxyCircularBufEmpty(ctx_.get(), 2));
+
+  pis_[2] = 3;
+  EXPECT_FALSE(ncclRmaProxyCircularBufEmpty(ctx_.get(), 2));
+
+  cis_[2] = 3;
+  EXPECT_TRUE(ncclRmaProxyCircularBufEmpty(ctx_.get(), 2));
+}
+
 TEST_F(RmaProxyQueueTest, EnqueueFull_SinglePutUsesItsTargetRank) {
   ncclRmaProxyDesc desc{};
   desc.rmaDescType = ncclRmaDescTypePutSignal;

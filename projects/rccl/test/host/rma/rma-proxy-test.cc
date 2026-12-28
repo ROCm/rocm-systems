@@ -957,4 +957,42 @@ TEST_F(RmaProxyAllocGraphTest, DestroyContext_CircularBuffersWithoutIndices_Skip
     EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, partial));
 }
 
+// AICOMRCCL-2680: teardown releases every descriptor still pending across the 2^32 index wrap.
+TEST_F(RmaProxyAllocGraphTest, DestroyContext_PendingDescsAcrossIndexWrap_AreAllDestroyed) {
+    constexpr size_t   kQueueSize     = 4;
+    constexpr uint32_t kConsumerIndex = UINT32_MAX - 1;
+    constexpr uint32_t kPendingDescs  = 3;
+
+    auto* ctx = static_cast<ncclRmaProxyCtx*>(calloc(1, sizeof(ncclRmaProxyCtx)));
+    ASSERT_NE(nullptr, ctx);
+    ctx->comm      = comm_.get();
+    ctx->queueSize = kQueueSize;
+    ctx->circularBuffers =
+        static_cast<ncclRmaProxyDesc**>(calloc(static_cast<size_t>(comm_->nRanks) * kQueueSize, sizeof(void*)));
+    ctx->pis = static_cast<uint32_t*>(calloc(comm_->nRanks, sizeof(uint32_t)));
+    ctx->cis = static_cast<uint32_t*>(calloc(comm_->nRanks, sizeof(uint32_t)));
+    ASSERT_NE(nullptr, ctx->circularBuffers);
+    ASSERT_NE(nullptr, ctx->pis);
+    ASSERT_NE(nullptr, ctx->cis);
+
+    ncclRmaProxyDesc            descs[kPendingDescs] = {};
+    std::set<ncclRmaProxyDesc*> pending;
+    for (uint32_t i = 0; i < kPendingDescs; i++) {
+        ctx->circularBuffers[(kConsumerIndex + i) & (kQueueSize - 1)] = &descs[i];
+        pending.insert(&descs[i]);
+    }
+    ctx->cis[0] = kConsumerIndex;
+    ctx->pis[0] = kConsumerIndex + kPendingDescs;
+
+    std::set<ncclRmaProxyDesc*> destroyed;
+    ScopedHook destroy(g_rmaDestroyDesc, [&](ncclComm*, ncclRmaProxyDesc** desc) {
+        destroyed.insert(*desc);
+        *desc = nullptr;
+        return ncclSuccess;
+    });
+
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, ctx));
+    EXPECT_EQ(pending, destroyed);
+}
+
 }  // namespace

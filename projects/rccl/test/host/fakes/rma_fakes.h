@@ -37,7 +37,7 @@ struct ncclRmaProxyCtx;
 struct ncclRmaProxyDesc;
 
 // ncclRmaProxyCircularBufEmpty: default mirrors the production predicate
-// (empty when consumer index has caught up to producer index, ci >= pi), so
+// (empty when consumer index has caught up to producer index, pi == ci), so
 // tests drive the pending scan simply by setting ctx->pis[peer]/ctx->cis[peer].
 extern std::function<bool(struct ncclRmaProxyCtx* ctx, int peer)>
     g_rmaCircularBufEmpty;

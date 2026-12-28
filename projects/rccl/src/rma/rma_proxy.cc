@@ -349,7 +349,8 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclRma_t* rmaComm, void* rmaProxyCtx) {
       uint32_t ci = COMPILER_ATOMIC_LOAD_32(&ctx->cis[i], std::memory_order_relaxed);
       uint32_t pi = COMPILER_ATOMIC_LOAD_32(&ctx->pis[i], std::memory_order_relaxed);
       // Free any remaining pending descriptors
-      for (uint32_t j = ci; j < pi; j++) {
+      // RCCL: pi may have wrapped past 2^32 and be below ci, so walk until the indices meet.
+      for (uint32_t j = ci; j != pi; j++) {
         uint32_t idx = j & (ctx->queueSize - 1);
         struct ncclRmaProxyDesc* desc = ctx->circularBuffers[i * ctx->queueSize + idx];
         if (desc != NULL) {
@@ -759,7 +760,8 @@ ncclResult_t dumpRmaProxyState(struct ncclRmaProxyState* rmaProxyState) {
           // Count and print pending Descs from circular buffer
           int pendingCount = pi - ci;
           printf("        Pending Descs: %d\n", pendingCount);
-          for (uint32_t j = ci; j < pi; j++) {
+          // RCCL: pi may have wrapped past 2^32 and be below ci, so walk until the indices meet.
+          for (uint32_t j = ci; j != pi; j++) {
             uint32_t idx = j & (ctx->queueSize - 1);
             struct ncclRmaProxyDesc* desc = ctx->circularBuffers[peer * ctx->queueSize + idx];
             if (desc != NULL) {
