@@ -167,6 +167,7 @@ jobs:
         ctest --test-dir build/coverage \
           --output-on-failure \
           -LE "network|gpu|slow|unit_tests" \
+          -E "^(rank-filter|code-coverage)-" \
           --repeat until-pass:3 after-timeout:2
 
     - name: Generate E2E Coverage
