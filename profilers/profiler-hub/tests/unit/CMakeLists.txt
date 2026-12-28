@@ -19,6 +19,7 @@ set(UNIT_TEST_SOURCES
     catalog_aggregate_store_test.cpp
     populate_reader_catalog_test.cpp
     c_api_test.cpp
+    c_api_self_duration_test.cpp
     c_api_track_test.cpp
     c_api_future_test.cpp
     cached_track_reader_test.cpp

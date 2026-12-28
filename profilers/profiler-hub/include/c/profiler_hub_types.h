@@ -412,6 +412,12 @@ extern "C"
      *       request.
      * @note track_id is ph_track_t::id of the event's track. Track ids start
      *       at 0.
+     * @note self_duration is in nanoseconds. For a region on a host thread it
+     *       is end - start without the time covered by the events nested
+     *       directly in it. Events on queue and stream tracks overlap because
+     *       they run concurrently, so every event other than a region keeps
+     *       its full duration. The value covers the whole event, also for a
+     *       time-windowed request.
      */
     typedef struct
     {
@@ -422,6 +428,7 @@ extern "C"
         ph_event_type_t type;
         uint32_t        nesting_depth;
         uint32_t        track_id;
+        uint64_t        self_duration;
     } ph_event_t;
 
     /** @brief A list of duration events; same lifetime rule as
@@ -486,7 +493,9 @@ extern "C"
      *         pid and tid are OS ids. process_id is rocpd_info_process.id.
      *         thread_id is rocpd_info_thread.id. agent_id is the destination
      *         agent for a memory copy. mem_type and level are empty when the
-     *         row is not a memory allocation. */
+     *         row is not a memory allocation. self_duration has the meaning of
+     *         ph_event_t::self_duration, and is 0 for counter and sample
+     *         rows, which have no duration. */
     typedef struct ph_table_event
     {
         uint64_t id;
@@ -520,6 +529,7 @@ extern "C"
         char     mem_type[64];
         char     level[64];
         double   value; /**< Counter value. Only set for sample-table rows. */
+        uint64_t self_duration;
     } ph_table_event_t;
 
     /** @brief Which catalog ph_lookup_text reads. */

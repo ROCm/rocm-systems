@@ -47,4 +47,15 @@ plan_id_ranges(std::span<const table_id_span> spans, size_t parts);
 merge_event_partitions(std::span<const id_range>             ranges,
                        std::vector<std::vector<ph_event_t>>& outputs);
 
+/**
+ * Timeline order: by start, the longest first when several start together, so an
+ * event always comes before the events nested in it.
+ */
+[[nodiscard]] inline bool
+starts_before(const ph_event_t& lhs, const ph_event_t& rhs)
+{
+    if(lhs.start != rhs.start) return lhs.start < rhs.start;
+    return lhs.end > rhs.end;
+}
+
 }  // namespace profiler_hub

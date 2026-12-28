@@ -383,6 +383,74 @@ TEST_F(cached_track_reader_test, events_carry_their_depth_in_the_whole_track)
     EXPECT_EQ(list.events[4].nesting_depth, 1U);
 }
 
+TEST_F(cached_track_reader_test, a_region_loses_the_time_of_its_direct_children)
+{
+    m_state.events    = { timeline_event(0, 100, "outer"),
+                          timeline_event(10, 50, "inner"),
+                          timeline_event(20, 30, "innermost"),
+                          timeline_event(60, 80, "second"),
+                          timeline_event(100, 120, "touching") };
+    auto       reader = make_reader();
+    const auto list   = reader.events(make_track(1, track_kind_t::thread), 0, 0);
+
+    ASSERT_EQ(list.list_size, 5U);
+    EXPECT_EQ(list.events[0].self_duration, 40U);
+    EXPECT_EQ(list.events[1].self_duration, 30U);
+    EXPECT_EQ(list.events[2].self_duration, 10U);
+    EXPECT_EQ(list.events[3].self_duration, 20U);
+    EXPECT_EQ(list.events[4].self_duration, 20U);
+}
+
+TEST_F(cached_track_reader_test, a_child_that_outlives_its_parent_counts_until_the_end)
+{
+    m_state.events = { timeline_event(0, 100, "outer"), timeline_event(80, 150, "late") };
+    auto       reader = make_reader();
+    const auto list   = reader.events(make_track(1, track_kind_t::thread_sample), 0, 0);
+
+    ASSERT_EQ(list.list_size, 2U);
+    EXPECT_EQ(list.events[0].self_duration, 80U);
+    EXPECT_EQ(list.events[1].self_duration, 70U);
+}
+
+TEST_F(cached_track_reader_test, the_longest_of_events_with_one_start_is_the_parent)
+{
+    m_state.events = { timeline_event(0, 10, "short"), timeline_event(0, 100, "long") };
+    auto       reader = make_reader();
+    const auto list   = reader.events(make_track(1, track_kind_t::thread), 0, 0);
+
+    ASSERT_EQ(list.list_size, 2U);
+    EXPECT_STREQ(list.events[0].name, "long");
+    EXPECT_EQ(list.events[0].nesting_depth, 1U);
+    EXPECT_EQ(list.events[0].self_duration, 90U);
+    EXPECT_EQ(list.events[1].nesting_depth, 2U);
+    EXPECT_EQ(list.events[1].self_duration, 10U);
+}
+
+TEST_F(cached_track_reader_test, overlapping_queue_events_keep_their_full_duration)
+{
+    m_state.events = { timeline_event(0, 100, "first", 1, event_type_t::kernel_dispatch),
+                       timeline_event(
+                           10, 50, "second", 2, event_type_t::kernel_dispatch) };
+    auto       reader = make_reader();
+    const auto list =
+        reader.events(make_track(1, track_kind_t::kernel_dispatch_agent_queue), 0, 0);
+
+    ASSERT_EQ(list.list_size, 2U);
+    EXPECT_EQ(list.events[1].nesting_depth, 2U);
+    EXPECT_EQ(list.events[0].self_duration, 100U);
+    EXPECT_EQ(list.events[1].self_duration, 40U);
+}
+
+TEST_F(cached_track_reader_test, a_windowed_event_keeps_its_self_duration)
+{
+    m_state.events = { timeline_event(0, 100, "outer"), timeline_event(10, 20, "inner") };
+    auto       reader = make_reader();
+    const auto list   = reader.events(make_track(1, track_kind_t::thread), 60, 70);
+
+    ASSERT_EQ(list.list_size, 1U);
+    EXPECT_EQ(list.events[0].self_duration, 90U);
+}
+
 TEST_F(cached_track_reader_test, the_nesting_depth_is_the_deepest_event_of_the_track)
 {
     m_state.events = { timeline_event(0, 10, "outer"),
