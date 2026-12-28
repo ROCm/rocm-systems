@@ -34,8 +34,10 @@ runs:
       shell: bash
       env:
         SCOPE_SCRIPT: ${{ github.action_path }}/scope.py
-        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        # On a pull request the checkout is the merge commit. Compare it with its
+        # base parent, so a file the base branch renamed has the name in the checkout.
+        BASE_SHA: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}
+        HEAD_SHA: ${{ github.sha }}
         INCLUDE: ${{ inputs.include }}
         EXCLUDE: ${{ inputs.exclude }}
         ALWAYS_INCLUDE: ${{ inputs.always-include }}

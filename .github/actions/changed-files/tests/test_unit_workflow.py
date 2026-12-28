@@ -108,12 +108,9 @@ class WorkflowTests(unittest.TestCase):
         environment = action["runs"]["steps"][0]["env"]
         self.assertEqual(
             environment["BASE_SHA"],
-            "${{ github.event.pull_request.base.sha || github.event.before }}",
+            "${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}",
         )
-        self.assertEqual(
-            environment["HEAD_SHA"],
-            "${{ github.event.pull_request.head.sha || github.sha }}",
-        )
+        self.assertEqual(environment["HEAD_SHA"], "${{ github.sha }}")
 
 
 if __name__ == "__main__":
