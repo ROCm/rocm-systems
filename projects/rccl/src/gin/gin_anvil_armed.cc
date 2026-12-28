@@ -133,10 +133,24 @@ uint64_t* allocTrigger() {
   return static_cast<uint64_t*>(t);
 }
 
+// True when Anvil SDMA is one of comm's active GIN backends.
+bool anvilActive(ncclComm_t comm) {
+  for (int i = 0; i < comm->ginState.numActiveBackends; ++i) {
+    if (comm->ginState.backends[i].ginType == NCCL_GIN_TYPE_ANVIL_SDMA) return true;
+  }
+  return false;
+}
+
 // Checks shared by single channels and group members. Returns ncclSuccess with the peer's HIP device.
 ncclResult_t checkPeer(ncclComm_t comm, int peer, int* peerDev) {
   if (comm->peerInfo[peer].hostHash != comm->peerInfo[comm->rank].hostHash) {
     WARN("GIN armed: rank %d is on another host; armed channels reach peers on this host only", peer);
+    return ncclInvalidUsage;
+  }
+  // AnvilLib's queues are per process: another communicator's queue to this peer does not make the
+  // backend active here, and the device functions refuse every post on a communicator without it.
+  if (!anvilActive(comm)) {
+    WARN("GIN armed: the GIN Anvil SDMA backend is not active on this communicator (peer rank %d)", peer);
     return ncclInvalidUsage;
   }
   *peerDev = localDeviceOfBusId(comm->peerInfo[peer].busId);
@@ -160,8 +174,7 @@ ncclResult_t createChannel(ncclComm_t comm, int peer, int depth, uint64_t* share
   // The GIN Anvil SDMA backend made a queue to every peer it connected; the armed queue shares its engine.
   sdma_anvil::SdmaQueue* base = sdma_anvil::anvil.getSdmaQueue(myDev, peerDev, 0);
   if (base == nullptr) {
-    WARN("GIN armed: no Anvil SDMA queue to rank %d; the GIN Anvil SDMA backend is not active on this communicator",
-         peer);
+    WARN("GIN armed: no Anvil SDMA queue to rank %d; create a device communicator that uses GIN first", peer);
     return ncclInvalidUsage;
   }
   hsa_agent_t agent;

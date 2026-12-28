@@ -4165,6 +4165,158 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_CreateLimits_SingleNode) {
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
+// How many armed channels to `peer` fit in the GPU's queue budget now; all are destroyed again.
+static int anvilArmedChannelsUntilRefused(ncclComm_t comm, int peer) {
+  std::vector<ncclGinAnvilArmedChannel_t> made;
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  for (int i = 0; i < 64 && ncclGinAnvilArmedChannelCreate(comm, peer, /*depth=*/16, &ch) == ncclSuccess; ++i)
+    made.push_back(ch);
+  for (auto c : made) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(comm, c));
+  return (int)made.size();
+}
+
+// A group that fails at a later member gives back the queues of the members it had made. The queue budget
+// is checked for the whole group up front, so the second member fails here on a GPU that this process
+// cannot find (its bus ID is replaced for the call).
+TEST_F(GinMPIDeviceTests, AnvilArmed_FailedGroupGivesBackQueues_SingleNode) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/3, /*max_processes=*/8))
+    GTEST_SKIP() << "Requires 3 to 8 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  std::vector<uint8_t> zeros(64, 0);
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, zeros.size(), zeros.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+
+  const int rank = MPIEnvironment::world_rank, nRanks = MPIEnvironment::world_size;
+  const int peers[2] = {(rank + 1) % nRanks, (rank + 2) % nRanks};
+  const int before = anvilArmedChannelsUntilRefused(comm, peers[0]);
+  // Room for both members, so the budget check lets the group through to the second one.
+  ASSERT_MPI_TRUE(before >= 2);
+
+  ncclGinAnvilArmedGroup_t group = nullptr;
+  int64_t& busId = comm->peerInfo[peers[1]].busId;
+  const int64_t realBusId = busId;
+  busId = int64_t{0xffff} << 20;  // ffff:00:00.0
+  const ncclResult_t refused = ncclGinAnvilArmedGroupCreate(comm, 2, peers, 0, &group);
+  busId = realBusId;
+  EXPECT_EQ(ncclInvalidUsage, refused);
+  EXPECT_EQ(group, nullptr);
+  EXPECT_EQ(anvilArmedChannelsUntilRefused(comm, peers[0]), before)
+      << "a refused group must give back the queues of the members it had made";
+
+  // With the real bus ID the same group is made, so nothing else refused it.
+  EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedGroupCreate(comm, 2, peers, 0, &group));
+  if (group != nullptr) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedGroupDestroy(comm, group));
+  MPI_Barrier(MPI_COMM_WORLD);
+}
+
+// Expects comm, on which Anvil SDMA is not active, to refuse a channel and a group to `peer`, a rank on
+// this host to which the process already has an Anvil SDMA queue.
+static void expectArmedRefusedWithoutAnvil(ncclComm_t comm, int peer) {
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  EXPECT_EQ(ncclInvalidUsage, ncclGinAnvilArmedChannelCreate(comm, peer, 0, &ch));
+  EXPECT_EQ(ch, nullptr);
+  if (ch != nullptr) (void)ncclGinAnvilArmedChannelDestroy(comm, ch);
+  ncclGinAnvilArmedGroup_t group = nullptr;
+  EXPECT_EQ(ncclInvalidUsage, ncclGinAnvilArmedGroupCreate(comm, 1, &peer, 0, &group));
+  EXPECT_EQ(group, nullptr);
+  if (group != nullptr) (void)ncclGinAnvilArmedGroupDestroy(comm, group);
+}
+
+// The backend's queues are per process, so finding one to the peer does not mean Anvil SDMA is active on
+// this communicator. Here its backend list is emptied for the calls; the two-host test below has a real
+// communicator without Anvil SDMA.
+TEST_F(GinMPIDeviceTests, AnvilArmed_RefusedWithoutActiveBackend_SingleNode) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
+    GTEST_SKIP() << "Requires exactly 2 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  std::vector<uint8_t> zeros(64, 0);
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, zeros.size(), zeros.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+
+  const int peer = 1 - MPIEnvironment::world_rank;
+  const int active = comm->ginState.numActiveBackends;
+  comm->ginState.numActiveBackends = 0;
+  expectArmedRefusedWithoutAnvil(comm, peer);
+  comm->ginState.numActiveBackends = active;
+
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelCreate(comm, peer, 0, &ch));
+  if (ch != nullptr) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(comm, ch));
+  MPI_Barrier(MPI_COMM_WORLD);
+}
+
+// 2 ranks on each of 2 hosts, outside a fabric pod: the world communicator has no Anvil SDMA, a per-host
+// split of it does. The split's queues must not let the world communicator make a channel.
+TEST_F(GinMPIDeviceTests, AnvilArmed_OtherCommsQueuesNotUsed_TwoNodes) {
+  if (auto reason = ginEnvDisabledReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = cuMemReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = mpiCoordinatedSkipReason(
+          !validateTestPrerequisites(/*min_processes=*/4, /*max_processes=*/4,
+                                     /*require_power_of_two=*/false, /*min_nodes=*/2, /*max_nodes=*/2) ||
+              nodeLocalRanks() != 2,
+          "Requires exactly 4 ranks, 2 on each of 2 hosts");
+      !reason.empty())
+    GTEST_SKIP() << reason;
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ncclComm_t world = getActiveCommunicator();
+  if (auto reason = mpiCoordinatedSkipReason(activeGinBackend(world, NCCL_GIN_TYPE_ANVIL_SDMA) != nullptr,
+                                             "Anvil SDMA spans the hosts (a fabric pod run)");
+      !reason.empty())
+    GTEST_SKIP() << reason;
+  ncclComm_t host = nullptr;
+  ASSERT_MPI_EQ(ncclSuccess, ncclCommSplit(world, world->topo->hostIdx, world->rank, &host, nullptr));
+  ASSERT_MPI_TRUE(host != nullptr);
+  auto hostCleanup = makeScopeGuard([&]() { (void)ncclCommDestroy(host); });
+  ASSERT_MPI_TRUE(activeGinBackend(host, NCCL_GIN_TYPE_ANVIL_SDMA) != nullptr);
+  // Connects the backend, which makes its queues.
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  ncclDevComm hostDev{};
+  ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(host, &reqs, &hostDev));
+  auto devCleanup = makeScopeGuard([&]() { (void)ncclDevCommDestroy(host, &hostDev); });
+
+  int worldPeer = -1;
+  for (int r = 0; r < world->nRanks; ++r) {
+    if (r != world->rank && world->peerInfo[r].hostHash == world->peerInfo[world->rank].hostHash) worldPeer = r;
+  }
+  ASSERT_MPI_TRUE(worldPeer >= 0);
+  expectArmedRefusedWithoutAnvil(world, worldPeer);
+
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelCreate(host, 1 - host->rank, 0, &ch));
+  if (ch != nullptr) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(host, ch));
+  MPI_Barrier(MPI_COMM_WORLD);
+}
+
 // Done asked from another workgroup than the one that posts and sends, over several rounds. In each,
 // block 0 of rank 0 posts and sends put k (large, so it is still copying), and only then puts k + 1 and
 // k + 2 (8 B) behind it. The last block asks Done(k) while put k copies, which brings the line of
@@ -4304,15 +4456,6 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_DoneFromAnotherBlock_SingleNode) {
 // the members already made are rolled back, so the GPU's queue budget is unchanged. Needs ranks on at
 // least two hosts, and for the rollback part a peer on this host that the Anvil SDMA backend reaches
 // (the MI455 pod suite with its opt-ins); without one only the refusals run.
-static int anvilArmedChannelsUntilRefused(ncclComm_t comm, int peer) {
-  std::vector<ncclGinAnvilArmedChannel_t> made;
-  ncclGinAnvilArmedChannel_t ch = nullptr;
-  for (int i = 0; i < 64 && ncclGinAnvilArmedChannelCreate(comm, peer, /*depth=*/16, &ch) == ncclSuccess; ++i)
-    made.push_back(ch);
-  for (auto c : made) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(comm, c));
-  return (int)made.size();
-}
-
 TEST_F(GinMPIDeviceTests, AnvilArmed_OtherHostRefused_MultiNode) {
   if (auto reason = cuMemReason(); !reason.empty())
     GTEST_SKIP() << reason;
