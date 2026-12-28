@@ -316,3 +316,55 @@ HIP_TEST_CASE(Unit_hipDrvMemcpy2DUnaligned_Positive_Synchronization_Behavior) {
 HIP_TEST_CASE(Unit_hipDrvMemcpy2DUnaligned_Positive_Parameters) {
   Memcpy2DZeroWidthHeight<false, true>(DrvMemcpy2DUnalignedAdapter());
 }
+
+#if HT_AMD
+/**
+ * Test Description
+ * ------------------------
+ *    - ROCM-36993, ROCM-37037: synchronous copies are rejected during a global stream capture.
+ */
+HIP_TEST_CASE(Unit_hipMemcpy_Negative_SyncCopyDuringStreamCapture) {
+  SECTION("ROCM-36993 hipDrvMemcpy2DUnaligned") {
+    void* src = nullptr;
+    void* dst = nullptr;
+    HIP_CHECK(hipMalloc(&src, 64));
+    HIP_CHECK(hipMalloc(&dst, 64));
+    hip_Memcpy2D copy = {};
+    copy.srcMemoryType = hipMemoryTypeDevice;
+    copy.dstMemoryType = hipMemoryTypeDevice;
+    copy.srcDevice = reinterpret_cast<hipDeviceptr_t>(src);
+    copy.dstDevice = reinterpret_cast<hipDeviceptr_t>(dst);
+    copy.srcPitch = copy.dstPitch = copy.WidthInBytes = 16;
+    copy.Height = 1;
+    hipStream_t stream;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    HIP_CHECK_ERROR(hipDrvMemcpy2DUnaligned(&copy), hipErrorStreamCaptureImplicit);
+    hipGraph_t graph = nullptr;
+    HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    HIP_CHECK(hipStreamDestroy(stream));
+    HIP_CHECK(hipFree(src));
+    HIP_CHECK(hipFree(dst));
+  }
+  SECTION("ROCM-37037 hipMemcpy3DPeer") {
+    void* src = nullptr;
+    void* dst = nullptr;
+    HIP_CHECK(hipMalloc(&src, 64));
+    HIP_CHECK(hipMalloc(&dst, 64));
+    // The capture check precedes the copy, so one device is enough.
+    hipMemcpy3DPeerParms params = {};
+    params.srcPtr = make_hipPitchedPtr(src, 16, 16, 1);
+    params.dstPtr = make_hipPitchedPtr(dst, 16, 16, 1);
+    params.extent = make_hipExtent(16, 1, 1);
+    hipStream_t stream;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    HIP_CHECK_ERROR(hipMemcpy3DPeer(&params), hipErrorStreamCaptureImplicit);
+    hipGraph_t graph = nullptr;
+    HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    HIP_CHECK(hipStreamDestroy(stream));
+    HIP_CHECK(hipFree(src));
+    HIP_CHECK(hipFree(dst));
+  }
+}
+#endif

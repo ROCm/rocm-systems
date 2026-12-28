@@ -3094,6 +3094,9 @@ memory:
   Unit_hipDrvMemcpy2DUnaligned_Positive_Synchronization_Behavior:
     <<: *level_default
     tags: [transfer, P1]
+  Unit_hipMemcpy_Negative_SyncCopyDuringStreamCapture:
+    <<: *level_default
+    tags: [memory, P1]
   Unit_hipDrvMemcpy2DUnaligned_Positive_Parameters:
     <<: *level_default
     tags: [transfer, P1]
