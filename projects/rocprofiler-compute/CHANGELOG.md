@@ -12,6 +12,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
+* Added the Wait State Analysis table to the Workgroup Processor (WGP) block on gfx1200 and gfx1201. It shows Wait for Any, Wait for Instruction Fetch, Wait for Barrier and Wait for Counter.
+  * The Instruction Cache and Scalar Data Cache tables move from 7.10 and 7.11 to 7.11 and 7.12.
+
 * Added the arguments of each Triton launch to the operator call tree.
 
 * Added JAX operator tracing to the `--trace-ml-api` option.
@@ -83,6 +86,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Some profiles need fewer application replay passes on gfx908, gfx90a, gfx942, gfx950 and gfx1250.
 
 ### Resolved issues
+
+* Fixed the Wait for Any and Wait for Counter descriptions on gfx115x. Wait for Any counts waits of every kind, including barrier and instruction fetch waits, not only dependency waits. Wait for Counter now names the operations that the wait counters track.
 
 * Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x, which have no XCDs.
 

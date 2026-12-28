@@ -107,6 +107,18 @@ tables:
   - metric: compute.wmma_inst_cycles
     round: 0
     pct_of_peak: false
+- title: Wait State Analysis
+  header:
+    metric: Metric
+    avg: Avg
+    min: Min
+    max: Max
+    unit: Unit
+  metrics:
+  - metric: wave.wait_for_any
+  - metric: wave.wait_for_inst_fetch
+  - metric: wave.wait_for_barrier
+  - metric: wave.wait_for_counter
 - title: Instruction Cache
   header:
     metric: Metric

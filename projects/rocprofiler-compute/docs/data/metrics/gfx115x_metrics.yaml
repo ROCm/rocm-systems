@@ -367,7 +367,7 @@ LDS Instruction Mix:
     unit: Count
 Wait State Analysis:
   Wait for Any:
-    rst: Percentage of wavefront execution time spent waiting for data dependencies to resolve, such as pending memory operations or prior instruction results. High values indicate latency-bound execution that could benefit from increased occupancy or reduced dependency chains.
+    rst: Percentage of wavefront lifetime spent waiting for any reason, for example wait counters, barriers, instruction fetch or results of earlier instructions.
     unit: Percent
   Wait for Instruction Fetch:
     rst: Percentage of wavefront lifetime spent waiting for instruction fetch. High values may indicate instruction cache misses, large kernel code, or divergent control flow impacting instruction locality.
@@ -376,7 +376,7 @@ Wait State Analysis:
     rst: Percentage of wavefront lifetime spent at barrier synchronization points. High barrier wait times may indicate workload imbalance within workgroups. Consider restructuring algorithms to reduce synchronization frequency.
     unit: Percent
   Wait for Counter:
-    rst: Percentage of wavefront lifetime spent waiting for memory operation counters. High values indicate memory latency is impacting performance. Consider improving memory access patterns or increasing occupancy to hide latency.
+    rst: Percentage of wavefront lifetime spent waiting for operations tracked by wait counters, for example vector memory, scalar memory, LDS and export operations. High values indicate memory latency limits performance. Consider improving memory access patterns or increasing occupancy to hide latency.
     unit: Percent
 WGP Instruction Cache:
   L1I Hit Rate (Excluding Duplicate Misses):

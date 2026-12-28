@@ -214,7 +214,8 @@ Wait state analysis
    .. tab-item:: RDNA4
       :sync: gfx120x
 
-      RDNA4 has no wait-state table.
+      .. jinja:: rdna4-wait-state-analysis-gfx120x
+         :file: _templates/metrics_table.j2
 
 WGP instruction cache
 ---------------------
