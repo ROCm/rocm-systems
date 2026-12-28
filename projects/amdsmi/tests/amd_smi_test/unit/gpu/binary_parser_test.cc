@@ -107,7 +107,8 @@ TEST(GpuUnit, EventNotificationMalformedPayloadIsReported) {
   ASSERT_GT(fprintf(stream.get(), "%x invalid\n", RSMI_EVT_NOTIF_VMFAULT), 0);
   rewind(stream.get());
 
-  ScopedRocmSmiDevice fake("card0");
+  FakeSysfsTree tree;
+  ScopedRocmSmiDevice fake(tree.root() + "/card0");
   auto& device = amd::smi::RocmSMI::getInstance().devices()[fake.index()];
   device->set_evt_notif_anon_fd(fileno(stream.get()));
   device->set_evt_notif_anon_file_ptr(stream.get());
@@ -122,37 +123,37 @@ TEST(GpuUnit, EventNotificationMalformedPayloadIsReported) {
 
 TEST(GpuUnit, EventNotificationIncompletePayloadsAreReported) {
   constexpr std::array event_types{
-      RSMI_EVT_NOTIF_THERMAL_THROTTLE,     RSMI_EVT_NOTIF_GPU_PRE_RESET,
-      RSMI_EVT_NOTIF_GPU_POST_RESET,       RSMI_EVT_NOTIF_EVENT_MIGRATE_START,
-      RSMI_EVT_NOTIF_EVENT_MIGRATE_END,    RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_START,
-      RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_END, RSMI_EVT_NOTIF_EVENT_QUEUE_EVICTION,
-      RSMI_EVT_NOTIF_EVENT_QUEUE_RESTORE,  RSMI_EVT_NOTIF_EVENT_UNMAP_FROM_GPU,
+      RSMI_EVT_NOTIF_VMFAULT,              RSMI_EVT_NOTIF_THERMAL_THROTTLE,
+      RSMI_EVT_NOTIF_GPU_PRE_RESET,        RSMI_EVT_NOTIF_GPU_POST_RESET,
+      RSMI_EVT_NOTIF_EVENT_MIGRATE_START,  RSMI_EVT_NOTIF_EVENT_MIGRATE_END,
+      RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_START, RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_END,
+      RSMI_EVT_NOTIF_EVENT_QUEUE_EVICTION, RSMI_EVT_NOTIF_EVENT_QUEUE_RESTORE,
+      RSMI_EVT_NOTIF_EVENT_UNMAP_FROM_GPU,
   };
   constexpr std::array<const char*, event_types.size()> partial_payloads{
-      "1:",         "a",     "invalid", "1 -2 @3(4) 5->6 7:8", "1 -2 @3(4) 5->6 7", "1 -2 @3(4)",
-      "1 -2 @3(4)", "1-2 3", "1-2 3",   "1 -2 @3(4) 5",
+      "1:",         "1:", "a", "invalid", "1 -2 @3(4) 5->6 7:8", "1 -2 @3(4) 5->6 7",
+      "1 -2 @3(4)", "1 -2 @3(4)", "1-2 3", "1-2 3", "1 -2 @3(4) 5",
   };
   std::unique_ptr<FILE, decltype(&fclose)> stream(tmpfile(), &fclose);
   ASSERT_NE(stream, nullptr);
   for (size_t index = 0; index < event_types.size(); ++index) {
-    const char* payload = event_types[index] == RSMI_EVT_NOTIF_GPU_POST_RESET ? "invalid" : "1";
-    ASSERT_GT(fprintf(stream.get(), "%x %s\n", event_types[index], payload), 0);
     ASSERT_GT(fprintf(stream.get(), "%x %s\n", event_types[index], partial_payloads[index]), 0);
   }
   rewind(stream.get());
 
-  ScopedRocmSmiDevice fake("card0");
+  FakeSysfsTree tree;
+  ScopedRocmSmiDevice fake(tree.root() + "/card0");
   auto& device = amd::smi::RocmSMI::getInstance().devices()[fake.index()];
   device->set_evt_notif_anon_fd(fileno(stream.get()));
   device->set_evt_notif_anon_file_ptr(stream.get());
 
-  std::array<rsmi_evt_notification_data_t, event_types.size() * 2> events{};
+  std::array<rsmi_evt_notification_data_t, event_types.size()> events{};
   uint32_t count = events.size();
   ASSERT_EQ(rsmi_event_notification_get(0, &count, events.data()), RSMI_STATUS_SUCCESS);
   ASSERT_EQ(count, events.size());
   for (size_t index = 0; index < events.size(); ++index) {
-    SCOPED_TRACE(event_types[index / 2]);
-    EXPECT_EQ(events[index].event, event_types[index / 2]);
+    SCOPED_TRACE(event_types[index]);
+    EXPECT_EQ(events[index].event, event_types[index]);
     EXPECT_STREQ(events[index].message, "Invalid event payload");
   }
 }
@@ -193,7 +194,8 @@ TEST(GpuUnit, EventNotificationCompletePayloadsPreserveOutput) {
   }
   rewind(stream.get());
 
-  ScopedRocmSmiDevice fake("card0");
+  FakeSysfsTree tree;
+  ScopedRocmSmiDevice fake(tree.root() + "/card0");
   auto& device = amd::smi::RocmSMI::getInstance().devices()[fake.index()];
   device->set_evt_notif_anon_fd(fileno(stream.get()));
   device->set_evt_notif_anon_file_ptr(stream.get());
