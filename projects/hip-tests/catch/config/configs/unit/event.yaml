@@ -48,6 +48,9 @@ event:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FLAKY: passed then failed within 10 runs."
     tags: [synchronization, smoke, P0]
+  Unit_hipEventRecord_Negative_StreamCapture:
+    <<: *level_default
+    tags: [event, P1]
   Unit_hipEventRecord_Negative:
     <<: *level_default
     tags: [synchronization, P1]

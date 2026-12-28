@@ -169,3 +169,49 @@ HIP_TEST_CASE(Unit_hipEventRecord_Negative) {
  * End doxygen group EventTest.
  * @}
  */
+
+#if HT_AMD
+/**
+ * Test Description
+ * ------------------------
+ *    - ROCM-37085, ROCM-37086: event record validates the capture state and the event device.
+ */
+HIP_TEST_CASE(Unit_hipEventRecord_Negative_StreamCapture) {
+  SECTION("ROCM-37085 invalidated capture") {
+    hipStream_t stream;
+    hipEvent_t event;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipEventCreate(&event));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    HIP_CHECK_ERROR(hipStreamSynchronize(stream), hipErrorStreamCaptureUnsupported);
+
+    HIP_CHECK_ERROR(hipEventRecord(event, stream), hipErrorStreamCaptureInvalidated);
+
+    hipGraph_t graph = nullptr;
+    HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    HIP_CHECK(hipEventDestroy(event));
+    HIP_CHECK(hipStreamDestroy(stream));
+  }
+  SECTION("ROCM-37086 event from another device") {
+    if (HipTest::getDeviceCount() < 2) {
+      HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+      return;
+    }
+    hipEvent_t event;
+    HIP_CHECK(hipSetDevice(1));
+    HIP_CHECK(hipEventCreate(&event));
+    HIP_CHECK(hipSetDevice(0));
+    hipStream_t stream;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+
+    HIP_CHECK_ERROR(hipEventRecordWithFlags(event, stream, hipEventRecordExternal),
+                    hipErrorInvalidResourceHandle);
+
+    hipGraph_t graph = nullptr;
+    HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    HIP_CHECK(hipStreamDestroy(stream));
+    HIP_CHECK(hipEventDestroy(event));
+  }
+}
+#endif
