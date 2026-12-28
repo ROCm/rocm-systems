@@ -3733,30 +3733,34 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_PostSizeAndSendManyBatches_SingleNode) {
 }
 
 // A group sends a round only once every member has posted it. Rank 0 holds a group of two channels, to
-// ranks 1 and 2, and posts round 1 on member 0 only: rcclGinArmedGroupSend must send nothing and the
-// put must stay parked. Once member 1 has posted the round too, GroupSend sends it and both puts
-// complete. Ranks 1 and 2 wait for their put's signal. error[] as for the group rules.
-__global__ void anvilArmedGroupWaitsKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclGinAnvilArmedGroup_t group,
-                                           int* error, struct ncclDevComm devComm) {
+// ranks 1 and 2. In round 1 it posts on member 0 only, in round 2 on member 1 only, so that neither the
+// first nor the last member alone decides: rcclGinArmedGroupSend must return 0, and ranks 1 and 2 check
+// that nothing arrived. (rcclGinArmedDone cannot tell: it says no until the round is marked sent.) Once
+// the other member has posted, GroupSend sends the round, both puts complete, and ranks 1 and 2 check
+// their signal and payload. error[] as for the group rules.
+//
+// Posts round `round` (8 B) on `member` and expects GroupSend to return `wantSent`; if that is not 0,
+// waits for the round on both members.
+__global__ void anvilArmedGroupPostOneKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclGinAnvilArmedGroup_t group,
+                                             int member, uint64_t round, uint64_t wantSent, int* error,
+                                             struct ncclDevComm devComm) {
   if (threadIdx.x != 0) return;
   ncclGin gin{devComm, /*ginContext=*/0};
-  ncclGinAnvilArmedChannel_t ch0 = rcclGinArmedGroupChannel(group, 0), ch1 = rcclGinArmedGroupChannel(group, 1);
-  if (ch0 == nullptr || ch1 == nullptr) {
+  ncclGinAnvilArmedChannel_t ch = rcclGinArmedGroupChannel(group, member);
+  if (ch == nullptr) {
     atomicAdd(&error[3], 1);
     return;
   }
-  if (rcclGinArmedPost(gin, ch0, dstWin, 0, srcWin, 0, 8, ncclGin_SignalInc{0}) != 1) {
+  const size_t off = (round - 1) * 8;
+  if (rcclGinArmedPost(gin, ch, dstWin, off, srcWin, off, 8, ncclGin_SignalInc{0}) != round) {
     atomicAdd(&error[0], 1);
     return;
   }
-  if (rcclGinArmedGroupSend(group) != 0) atomicAdd(&error[1], 1);
-  if (rcclGinArmedDone(ch0, 1)) atomicAdd(&error[1], 1);
-  if (rcclGinArmedPost(gin, ch1, dstWin, 0, srcWin, 0, 8, ncclGin_SignalInc{0}) != 1) {
-    atomicAdd(&error[0], 1);
-    return;
+  if (rcclGinArmedGroupSend(group) != wantSent) atomicAdd(&error[1], 1);
+  if (wantSent == 0) return;
+  for (int m = 0; m < 2; ++m) {
+    if (!anvilArmedWaitDone(rcclGinArmedGroupChannel(group, m), round, error, 2)) return;
   }
-  if (rcclGinArmedGroupSend(group) != 1) atomicAdd(&error[1], 1);
-  if (anvilArmedWaitDone(ch0, 1, error, 2)) (void)anvilArmedWaitDone(ch1, 1, error, 2);
 }
 
 TEST_F(GinMPIDeviceTests, AnvilArmed_GroupWaitsForEveryMember_SingleNode) {
@@ -3776,9 +3780,10 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_GroupWaitsForEveryMember_SingleNode) {
   const int rank = MPIEnvironment::world_rank;
   ncclDevCommRequirements reqs = defaultGinReqs();
   reqs.ginSignalCount = 1;
-  std::vector<uint8_t> zeros(64, 0);
+  std::vector<uint8_t> pattern(64);
+  for (size_t i = 0; i < pattern.size(); ++i) pattern[i] = static_cast<uint8_t>(0x40 + i);
   GinSymmetricBuffers buf;
-  auto setup = prepareGinSymmetricBuffers(&buf, comm, zeros.size(), zeros.data(), reqs);
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, pattern.size(), pattern.data(), reqs);
   ASSERT_GIN_SYMMETRIC_SETUP(setup);
 
   int* dErrors = nullptr;
@@ -3788,13 +3793,35 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_GroupWaitsForEveryMember_SingleNode) {
   const int peers[2] = {1, 2};
   ASSERT_MPI_EQ_ON_RANK(rank, 0, ncclSuccess,
                         rank == 0 ? ncclGinAnvilArmedGroupCreate(comm, 2, peers, 0, &group) : ncclSuccess);
-  MPI_Barrier(MPI_COMM_WORLD);
-  if (rank == 0)
-    anvilArmedGroupWaitsKernel<<<1, 1, 0, stream>>>(buf.srcWin, buf.dstWin, group, dErrors, buf.devComm);
-  else if (rank <= 2)
-    anvilWaitSignalKernel<<<1, 1, 0, stream>>>(0, 1, dErrors, buf.devComm);
-  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/60));
-  MPI_Barrier(MPI_COMM_WORLD);
+  const bool isPeer = rank == 1 || rank == 2;
+  bool early = false, wrong = false;
+  // True if the round's 8 bytes in this rank's destination are those at `want`.
+  auto arrived = [&](int round, const uint8_t* want) {
+    uint8_t got[8];
+    EXPECT_EQ(hipSuccess, hipMemcpy(got, static_cast<uint8_t*>(buf.dDst) + (round - 1) * 8, 8, hipMemcpyDeviceToHost));
+    return std::equal(got, got + 8, want);
+  };
+  const uint8_t untouched[8] = {};
+  for (int round = 1; round <= 2; ++round) {
+    const int first = round - 1;
+    if (rank == 0)
+      anvilArmedGroupPostOneKernel<<<1, 1, 0, stream>>>(buf.srcWin, buf.dstWin, group, first, round, /*wantSent=*/0,
+                                                        dErrors, buf.devComm);
+    ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/60));
+    MPI_Barrier(MPI_COMM_WORLD);
+    // Give a wrongly released put time to land.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (isPeer) early |= !arrived(round, untouched);
+    MPI_Barrier(MPI_COMM_WORLD);
+    if (rank == 0)
+      anvilArmedGroupPostOneKernel<<<1, 1, 0, stream>>>(buf.srcWin, buf.dstWin, group, 1 - first, round,
+                                                        /*wantSent=*/round, dErrors, buf.devComm);
+    else if (isPeer)
+      anvilWaitSignalKernel<<<1, 1, 0, stream>>>(0, 1, dErrors, buf.devComm);
+    ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/60));
+    MPI_Barrier(MPI_COMM_WORLD);
+    if (isPeer) wrong |= !arrived(round, pattern.data() + (round - 1) * 8);
+  }
   if (group != nullptr) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedGroupDestroy(comm, group));
   MPI_Barrier(MPI_COMM_WORLD);
 
@@ -3806,7 +3833,9 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_GroupWaitsForEveryMember_SingleNode) {
   EXPECT_EQ(errors[2], 0) << "the round's puts did not complete";
   EXPECT_EQ(errors[3], 0) << "rcclGinArmedGroupChannel returned no member";
   EXPECT_EQ(errors[4], 0) << "rank " << rank << " did not get its put's signal";
-  int bad = 0;
+  EXPECT_FALSE(early) << "a put reached rank " << rank << " before every member had posted its round";
+  EXPECT_FALSE(wrong) << "rank " << rank << " did not get a round's payload";
+  int bad = early + wrong;
   for (int e : errors) bad += e;
   ASSERT_MPI_EQ(0, bad);
 }
