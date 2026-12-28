@@ -169,6 +169,7 @@ platforms:
       - rocrtstFunc.IPC_ServerRestart
       - rocrtstFunc.IPC_FreeBeforeDetach
       - rocrtstFunc.IPC_RepeatedHandle
+      - rocrtstFunc.IPC_Cross_User
       - rocrtstFunc.Signal_Kernel_Set
       - rocrtstFunc.Signal_Kernel_Multi_Set
       - rocrtstFunc.Signal_Kernel_Wait
