@@ -13,6 +13,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed the WSL power limit and power cap being reported in watts instead of microwatts**.  
+  - On WSL2, the `amd-smi` summary showed a 330 W power cap as 0.00033 W; it now shows 330 W. `amdsmi_get_power_info()` and `amdsmi_get_power_cap_info()` return the values in microwatts.
+
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 
@@ -41,33 +44,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
 
 ## amd_smi_lib for ROCm 10.3.0
-
-### Changed
-
-- **`amdsmi_get_gpu_kfd_info()` now returns `AMDSMI_STATUS_NOT_SUPPORTED` on WSL**.
-  - WSL has no KFD, so the call previously returned success with placeholder values; it now reports the data as unsupported.
-
-- **Repeated `amd-smi` device selections now combine**.  
-  - Repeated `--gpu`, `--cpu`, `--core`, and `--nic` options combine without duplicates. `reset --gpureset -g all -g 0` now resets every GPU (previously GPU 0 only); `set -g 0 -C CPX -g 1 -C SPX` now applies SPX to GPUs 0 and 1 (previously GPU 1 only). Remove earlier device options to retain the previous target set.
-
-### Resolved Issues
-
-- **Fixed `amd-smi` reporting the WSL power cap and power limit in watts instead of microwatts**.
-  - On WSL2, a 330 W power cap was shown as 0.00033 W by `amd-smi static --limit` and `amd-smi metric --power`; it is now shown as 330 W.
-
-- **Fixed `amd-smi ras --cper` crashing with `TypeError` when no GPU devices are available**.
-  - When the `amdgpu` driver is not loaded, the command now exits with a clear driver-not-loaded message and exit code 206 instead of an unhandled exception.
-
-- **Fixed `amd-smi static --bus` reporting a PCIe link on GPUs that connect to the CPU over xGMI, such as MI450**.  
-  - `MAX_PCIE_WIDTH`, `MAX_PCIE_SPEED` and `PCIE_INTERFACE_VERSION` now show `N/A` instead of the emulated link's values, and `amdsmi_get_pcie_info()` returns the maximum value for these fields.
-
-- **Fixed `amd-smi` failures on non-x86 systems where the library is built without ESMI (EPYC CPU) support**.  
-  - `amd-smi` no longer tries to initialize CPU monitoring on such builds, and the Python CPU APIs now raise `AmdSmiLibraryException` with `AMDSMI_STATUS_NOT_SUPPORTED` instead of `AttributeError`. CPU affinity is reported again instead of N/A, and the Go shim builds without ESMI.
-
-- **Setting the current memory partition now cancels a pending memory partition change**.  
-  - Previously, amd-smi did not send this request to the driver, so the next driver reload still applied a different partition requested earlier. Older amdgpu drivers ignore the request because of a driver bug and still apply the partition requested earlier; update to an amdgpu driver that has the fix. If a read-only `/sys` (for example, in a container) refuses the request, amd-smi now reports an error instead of success.
-
-## amd_smi_lib for ROCm 10.2.0
 
 ### Added
 
