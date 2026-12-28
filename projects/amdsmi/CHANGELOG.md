@@ -13,7 +13,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
-- Fixed CPU core queries and controls targeting a different socket or wrapping core indices above 255. Core handles keep their socket-local processor indices. Per-core operations now report `NOT_SUPPORTED` if the Linux topology cannot be mapped safely to ESMI. The socket MSR floor-limit control now targets the selected socket, not a single core.
+- **Fixed CPU core reads and settings reaching cores on the wrong socket**.  
+  - On multi-socket hosts, `amd-smi metric --core`, the `--core-*` options of `amd-smi set` and the per-core CPU APIs now act on the selected core instead of the core with the same number on socket 0, and `amd-smi set --cpu-msr-floor-limit` now applies to the whole selected socket instead of one core. Per-core values show `N/A` when the first thread of any core is offline or Linux numbers the CPUs in an order the library cannot map to cores.
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
