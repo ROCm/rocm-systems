@@ -3292,7 +3292,9 @@ TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   ASSERT_EQ(lsaRanks, lsa.nRanks);
   // A one-rank LSA team makes the rail team the world team, so a wrong constructor would go unseen.
   if (lsaRanks == 1)
-    GTEST_SKIP() << "NCCL_LSA_TEAM_SIZE leaves a one-rank LSA team, so the rail team is the world team";
+    GTEST_SKIP() << "The LSA team has one rank, so the rail team is the world team (MNNVL=" << comm->MNNVL
+                 << ", clique size " << comm->clique.size << ", NCCL_LSA_TEAM_SIZE="
+                 << (std::getenv("NCCL_LSA_TEAM_SIZE") ? std::getenv("NCCL_LSA_TEAM_SIZE") : "unset") << ")";
   ASSERT_EQ(kWorldRanks / lsaRanks, rail.nRanks);
   ASSERT_NE(world.stride, rail.stride);
 
@@ -3699,9 +3701,9 @@ TEST_F(GinMPIDeviceTests, BarrierSession_Hybrid) {
   if (auto reason = crossNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
 
-  // The hybrid session needs both a non-trivial LSA team and a cross-node rail,
-  // so at least two nodes each hosting a non-trivial LSA team. The upper bound
-  // is the harness limit shared with the other barrier tests.
+  // Two nodes with a non-trivial LSA team each give the session a cross-node
+  // rail, unless MNNVL makes all nodes one LSA team (logged below). The upper
+  // bound is the harness limit shared with the other barrier tests.
   constexpr int kMinNodes = 2;
   constexpr int kMinRanks = kMinNodes * kMinLsaRanksPerNode;
   constexpr int kMaxRanks = 8;
@@ -3743,6 +3745,8 @@ TEST_F(GinMPIDeviceTests, BarrierSession_Hybrid) {
   ASSERT_MPI_EQ(ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, ncclTeamRail(comm).nRanks) +
                     ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, ncclTeamWorld(comm).nRanks),
                 devComm.ginSignalCount);
+  if (comm->rank == 0 && ncclTeamRail(comm).nRanks == 1)
+    std::printf("One LSA team spans every node: this run covers the LSA arm only, not the cross-node rail\n");
 
   MPI_Barrier(MPI_COMM_WORLD);
 
@@ -3846,14 +3850,14 @@ TEST_F(GinMPIDeviceTests, BarrierPools_AreIsolated) {
   });
 
   using Range = std::array<uint64_t, 2>;
+  // A one-rank team (the rail team in a fabric pod) still reserves two signals.
+  const uint64_t railSlots = ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, rail.nRanks);
+  const uint64_t worldSlots = ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, world.nRanks);
   std::array<Range, 4> ginRanges{{
       {0, 1},
-      {devComm.hybridRailGinBarrier.signal0,
-       devComm.hybridRailGinBarrier.signal0 + static_cast<uint64_t>(rail.nRanks)},
-      {devComm.railGinBarrier.signal0,
-       devComm.railGinBarrier.signal0 + static_cast<uint64_t>(rail.nRanks)},
-      {devComm.worldGinBarrier.signal0,
-       devComm.worldGinBarrier.signal0 + static_cast<uint64_t>(world.nRanks)},
+      {devComm.hybridRailGinBarrier.signal0, devComm.hybridRailGinBarrier.signal0 + railSlots},
+      {devComm.railGinBarrier.signal0, devComm.railGinBarrier.signal0 + railSlots},
+      {devComm.worldGinBarrier.signal0, devComm.worldGinBarrier.signal0 + worldSlots},
   }};
   bool ginRangesValid = true;
   for (size_t i = 0; i < ginRanges.size(); ++i) {
