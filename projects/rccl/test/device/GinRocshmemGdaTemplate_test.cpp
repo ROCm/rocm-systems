@@ -81,6 +81,7 @@ public:
 
   int nContexts;
   bool writeOnly;
+  int rank = 0;  // this rank in every context; set before build()
   DeviceBuffer<rocshmem::QueuePair> qp;
   DeviceBuffer<rocshmem::QueuePair*> qps;
   DeviceBuffer<uint64_t> signals;
@@ -160,7 +161,7 @@ public:
       hostCtxs[static_cast<size_t>(c)].nSignals = kNSignals;
       hostCtxs[static_cast<size_t>(c)].nCounters = kNCounters;
       hostCtxs[static_cast<size_t>(c)].nRanks = kNRanks;
-      hostCtxs[static_cast<size_t>(c)].rank = 0;
+      hostCtxs[static_cast<size_t>(c)].rank = rank;
       if (writeOnly) {
         hostCtxs[static_cast<size_t>(c)].writeOnly = 1;
         hostCtxs[static_cast<size_t>(c)].signalSent = signalSent.ptr + static_cast<size_t>(c) * kNRanks * kNSignals;
@@ -1231,29 +1232,34 @@ __global__ void kernelWriteOnlySignals(GdaHarness* h, ncclGinRocshmemGdaGPUConte
 }
 
 TEST_F(GinRocshmemGdaTemplateTest, WriteOnly_PutsWriteSenderTotalIntoItsSlot) {
-  for (const uint8_t mode : {static_cast<uint8_t>(NCCL_GIN_RESOURCE_SHARING_GPU),
-                             static_cast<uint8_t>(NCCL_GIN_RESOURCE_SHARING_THREAD)}) {
-    for (const bool putValue : {false, true}) {
-      SCOPED_TRACE(::testing::Message() << "mode=" << static_cast<int>(mode) << " putValue=" << putValue);
-      GdaEnv env(32, /*nContexts=*/2, /*writeOnly=*/true);
-      env.src.zero();
-      env.build();
-      resetSignalCount();
-      kernelWriteOnlySignals<<<1, 1>>>(env.dHarness.ptr, env.dContexts.ptr, mode, putValue);
-      syncAndCheck();
-      EXPECT_EQ(readSignalCount(), 0ULL) << "a write-only signal must not post an RDMA atomic";
+  // Rank 0 and rank 1 both signal peer 1 (whose signals map back at the local stripes), so the slot must follow
+  // the sender's rank, not the peer and not slot 0.
+  for (const int rank : {0, 1}) {
+    for (const uint8_t mode : {static_cast<uint8_t>(NCCL_GIN_RESOURCE_SHARING_GPU),
+                               static_cast<uint8_t>(NCCL_GIN_RESOURCE_SHARING_THREAD)}) {
+      for (const bool putValue : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << "rank=" << rank << " mode=" << static_cast<int>(mode)
+                                          << " putValue=" << putValue);
+        GdaEnv env(32, /*nContexts=*/2, /*writeOnly=*/true);
+        env.rank = rank;
+        env.src.zero();
+        env.build();
+        resetSignalCount();
+        kernelWriteOnlySignals<<<1, 1>>>(env.dHarness.ptr, env.dContexts.ptr, mode, putValue);
+        syncAndCheck();
+        EXPECT_EQ(readSignalCount(), 0ULL) << "a write-only signal must not post an RDMA atomic";
 
-      // This rank is 0 and signals peer 1, whose signals map back at the local stripes.
-      std::vector<uint64_t> wantSlots(env.signals.count, 0);
-      wantSlots[GdaEnv::slot(kWoContext, kWoSignal, /*sender=*/0)] = 6;
-      EXPECT_EQ(env.signals.copyTo(), wantSlots)
-          << "only this rank's slot of the signal, in the context-1 stripe, takes the total";
-      std::vector<uint64_t> wantSent(env.signalSent.count, 0);
-      wantSent[(static_cast<size_t>(kWoContext) * GdaEnv::kNRanks + GdaEnv::kPeer) * GdaEnv::kNSignals + kWoSignal] =
-          6;
-      EXPECT_EQ(env.signalSent.copyTo(), wantSent) << "the running total is kept per context, peer and signal";
-      EXPECT_EQ(env.signalLocks.copyTo(), std::vector<uint32_t>(env.signalLocks.count, 0))
-          << "every per-peer lock must be released";
+        std::vector<uint64_t> wantSlots(env.signals.count, 0);
+        wantSlots[GdaEnv::slot(kWoContext, kWoSignal, /*sender=*/rank)] = 6;
+        EXPECT_EQ(env.signals.copyTo(), wantSlots)
+            << "only this rank's slot of the signal, in the context-1 stripe, takes the total";
+        std::vector<uint64_t> wantSent(env.signalSent.count, 0);
+        wantSent[(static_cast<size_t>(kWoContext) * GdaEnv::kNRanks + GdaEnv::kPeer) * GdaEnv::kNSignals +
+                 kWoSignal] = 6;
+        EXPECT_EQ(env.signalSent.copyTo(), wantSent) << "the running total is kept per context, peer and signal";
+        EXPECT_EQ(env.signalLocks.copyTo(), std::vector<uint32_t>(env.signalLocks.count, 0))
+            << "every per-peer lock must be released";
+      }
     }
   }
 }
