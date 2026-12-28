@@ -224,7 +224,7 @@ set(TEST_tile_put_wave_4d_strided 205)
 set(TEST_tile_get_wave_4d_strided 206)
 set(TEST_host_putmem_signal 207)
 set(TEST_host_putmem_signal_add 208)
-set(TEST_sdma_pingpong_signal 209)
+set(TEST_sdma_pingpong_signal 216)
 
 # MPI should already be found by the parent CMakeLists.txt
 # Use standard CMake MPI variables set by find_package(MPI)

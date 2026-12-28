@@ -223,7 +223,7 @@ declare -A TEST_NUMBERS=(
   ["tile_get_wave_4d_strided"]="206"
   ["host_putmem_signal"]="207"
   ["host_putmem_signal_add"]="208"
-  ["sdma_pingpong_signal"]="209"
+  ["sdma_pingpong_signal"]="216"
 )
 
 # Detect which runtime to use
