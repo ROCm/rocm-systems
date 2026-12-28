@@ -104,7 +104,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
-#include <exception>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -161,8 +160,7 @@ countable_cpu_hw_events(const services::papi_counter::probe_interface& probe,
 }
 
 // Creates the CPU HW counter service when the user listed PAPI events, subscribes it to
-// the thread registry and hands it to the process sampler, its only reader. A failure is
-// logged and leaves the app running without counters.
+// the thread registry and hands it to the process sampler, its only reader.
 void
 setup_cpu_hw_counters()
 {
@@ -181,28 +179,22 @@ setup_cpu_hw_counters()
 
     auto const mode = config::get_papi_multiplexing() ? backends::papi::multiplexing::on
                                                       : backends::papi::multiplexing::off;
-    try
+    auto       service   = std::make_shared<services::papi_counter::papi_service<
+                backends::papi::wrapper, backends::posix::backend>>();
+    auto const countable = countable_cpu_hw_events(*service, events);
+    if(countable.empty())
     {
-        auto       service   = std::make_shared<services::papi_counter::papi_service<
-                    backends::papi::wrapper, backends::posix::backend>>();
-        auto const countable = countable_cpu_hw_events(*service, events);
-        if(countable.empty())
-        {
-            LOG_WARNING("CPU HW counters are disabled: none of the configured PAPI "
-                        "events can be counted here");
-            return;
-        }
-        service->configure(countable, mode);
-        // register_thread() throws when no event is counted per thread
-        if(!service->thread_events().empty())
-        {
-            services::threads::get_thread_registry().subscribe(service);
-        }
-        process_sampler::set_cpu_hw_counters(std::move(service));
-    } catch(const std::exception& e)
-    {
-        LOG_ERROR("CPU HW counters are disabled: {}", e.what());
+        LOG_WARNING("CPU HW counters are disabled: none of the configured PAPI "
+                    "events can be counted here");
+        return;
     }
+    service->configure(countable, mode);
+    // register_thread() throws when no event is counted per thread
+    if(!service->thread_events().empty())
+    {
+        services::threads::get_thread_registry().subscribe(service);
+    }
+    process_sampler::set_cpu_hw_counters(std::move(service));
 }
 
 void
