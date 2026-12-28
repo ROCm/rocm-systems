@@ -790,9 +790,9 @@ static void IbCastRmaInitRdmaWr(struct ibv_send_wr* wr, enum ibv_wr_opcode opcod
 }
 
 // A window that is not registered with GIN has a NULL handle.
-static ncclResult_t IbCastRmaCheckPutHandles(void* srcMhandle, void* dstMhandle) {
-  if (srcMhandle == NULL || dstMhandle == NULL) {
-    WARN("NET/IB/GIN: put with data requires src/dst handles srcMhandle=%p dstMhandle=%p", srcMhandle, dstMhandle);
+static ncclResult_t IbCastRmaCheckHandle(const char* op, const char* window, void* mhandle) {
+  if (mhandle == NULL) {
+    WARN("NET/IB/GIN: %s needs a %s window that is registered with GIN", op, window);
     return ncclInvalidArgument;
   }
   return ncclSuccess;
@@ -802,7 +802,8 @@ ncclResult_t IbCastRmaIbProxyIPut(void* ginCtx, int context, uint64_t srcOff, vo
                                   uint64_t dstOff, void* dstMhandle, uint32_t rank, uint32_t optFlags,
                                   void** request) {
   (void)optFlags;
-  NCCLCHECK(IbCastRmaCheckPutHandles(srcMhandle, dstMhandle));
+  NCCLCHECK(IbCastRmaCheckHandle("iput", "source", srcMhandle));
+  NCCLCHECK(IbCastRmaCheckHandle("iput", "destination", dstMhandle));
 
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
 
@@ -837,6 +838,9 @@ ncclResult_t IbCastRmaIbProxyIGet(void* ginCtx, int context, uint64_t remoteOffs
                                   uint64_t localOffset, void* localMhandle, uint32_t rank, uint32_t optFlags,
                                   void** request) {
   (void)optFlags;
+  NCCLCHECK(IbCastRmaCheckHandle("iget", "remote", remoteMhandle));
+  NCCLCHECK(IbCastRmaCheckHandle("iget", "local", localMhandle));
+
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
 
   struct IbCastRmaProxyMrHandle* remoteMrHandle = (struct IbCastRmaProxyMrHandle*)remoteMhandle;
@@ -878,7 +882,11 @@ ncclResult_t IbCastRmaIbProxyIPutSignal(void* ginCtx, int context, uint64_t srcO
     return ncclInvalidArgument;
   }
   // The signal tells the receiver that the data has arrived, so it must not be sent without the data.
-  if (size > 0) NCCLCHECK(IbCastRmaCheckPutHandles(srcMhandle, dstMhandle));
+  if (size > 0) {
+    NCCLCHECK(IbCastRmaCheckHandle("iputSignal", "source", srcMhandle));
+    NCCLCHECK(IbCastRmaCheckHandle("iputSignal", "destination", dstMhandle));
+  }
+  NCCLCHECK(IbCastRmaCheckHandle("iputSignal", "signal", signalMhandle));
 
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
 
@@ -1552,7 +1560,8 @@ ncclResult_t IbCastRmaIbProxyIPutWriteOnly(void* ginCtx, int context, uint64_t s
                                            uint64_t dstOff, void* dstMhandle, uint32_t rank, uint32_t optFlags,
                                            void** request) {
   (void)optFlags;
-  NCCLCHECK(IbCastRmaCheckPutHandles(srcMhandle, dstMhandle));
+  NCCLCHECK(IbCastRmaCheckHandle("iput", "source", srcMhandle));
+  NCCLCHECK(IbCastRmaCheckHandle("iput", "destination", dstMhandle));
 
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
   struct IbCastRmaProxyMrHandle* srcMrHandle = (struct IbCastRmaProxyMrHandle*)srcMhandle;
@@ -1585,7 +1594,11 @@ ncclResult_t IbCastRmaIbProxyIPutSignalWriteOnly(void* ginCtx, int context, uint
     return ncclInvalidArgument;
   }
   // The signal tells the receiver that the data has arrived, so it must not be sent without the data.
-  if (size > 0) NCCLCHECK(IbCastRmaCheckPutHandles(srcMhandle, dstMhandle));
+  if (size > 0) {
+    NCCLCHECK(IbCastRmaCheckHandle("iputSignal", "source", srcMhandle));
+    NCCLCHECK(IbCastRmaCheckHandle("iputSignal", "destination", dstMhandle));
+  }
+  NCCLCHECK(IbCastRmaCheckHandle("iputSignal", "signal", signalMhandle));
 
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
   struct IbCastRmaProxyMrHandle* srcMrHandle = (struct IbCastRmaProxyMrHandle*)srcMhandle;
@@ -1619,6 +1632,9 @@ ncclResult_t IbCastRmaIbProxyIGetWriteOnly(void* ginCtx, int context, uint64_t r
                                            size_t size, uint64_t localOffset, void* localMhandle, uint32_t rank,
                                            uint32_t optFlags, void** request) {
   (void)optFlags;
+  NCCLCHECK(IbCastRmaCheckHandle("iget", "remote", remoteMhandle));
+  NCCLCHECK(IbCastRmaCheckHandle("iget", "local", localMhandle));
+
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
   struct IbCastRmaProxyMrHandle* remoteMrHandle = (struct IbCastRmaProxyMrHandle*)remoteMhandle;
   struct IbCastRmaProxyMrHandle* localMrHandle = (struct IbCastRmaProxyMrHandle*)localMhandle;

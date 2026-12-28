@@ -1042,6 +1042,26 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_FailedAllocation_LeavesNothingBehind) {
   }
 }
 
+// AICOMRCCL-3094: whichever key exchange fails (base_vas, rkeys or lkeys), the registration deregisters the MR and
+// frees everything.
+TEST_F(NetIbCastGinMicrotest, RegMrSym_AnyExchangeFails_LeavesNothingBehind) {
+  static int exchangesLeft;
+  cComm_.allGather = [](struct CastIbGinCollComm* cComm, void* src, void* recv, size_t len) {
+    return --exchangesLeft == 0 ? ncclRemoteError : MrAllGather(cComm, src, recv, len);
+  };
+  char data[64];
+  for (int failedExchange : {1, 2, 3}) {
+    SCOPED_TRACE(failedExchange);
+    exchangesLeft = failedExchange;
+    void* mhandle = nullptr;
+    EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclRemoteError);
+    EXPECT_EQ(exchangesLeft, 0);
+    EXPECT_EQ(mhandle, nullptr);
+    EXPECT_EQ(IbCastDevs[0].mrCache.population, 0);
+    EXPECT_TRUE(g_hostAllocs.Clean()) << g_hostAllocs.Summary();
+  }
+}
+
 // AICOMRCCL-3094: a failed exchange deregisters the MR and frees the handle; TearDown checks for leaks.
 TEST_F(NetIbCastGinMicrotest, RegMrSym_FailedExchange_DeregistersTheMr) {
   char data[64];
@@ -1385,6 +1405,19 @@ TEST_F(NetIbCastGinDataMicrotest, IPut_WithoutAHandle_IsRejectedBeforeAnyPost) {
   EXPECT_EQ(getRequest_.calls, 0);
 }
 
+// AICOMRCCL-3096: a get needs both handles, and a signal needs its own.
+TEST_F(NetIbCastGinDataMicrotest, IGetAndSignal_WithoutAHandle_AreRejectedBeforeAnyPost) {
+  void* request = nullptr;
+  EXPECT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 0, nullptr, 32, 0, &src_, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 0, &dst_, 32, 0, nullptr, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, nullptr, 0, 0, nullptr, 1, 8, nullptr, 5,
+                                         NCCL_NET_SIGNAL_OP_ADD, false, 0, &request),
+            ncclInvalidArgument);
+  EXPECT_TRUE(posted_.empty());
+  EXPECT_EQ(request, nullptr);
+  EXPECT_EQ(getRequest_.calls, 0);
+}
+
 // The GIN proxy sends a signal-only put without data handles.
 TEST_F(NetIbCastGinDataMicrotest, IPutSignal_SizeZero_PostsOnlyTheSignal) {
   void* request = nullptr;
@@ -1621,6 +1654,19 @@ class NetIbCastGinWriteOnlyMicrotest : public NetIbCastGinDataMicrotest {
   HookOf<decltype(g_fakePostRecv)> postRecv_{g_fakePostRecv,
                                             [](struct ibv_qp*, struct ibv_recv_wr*, struct ibv_recv_wr**) { return 0; }};
 };
+
+// AICOMRCCL-3096: a get needs both handles, and a signal needs its own.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IGetAndSignal_WithoutAHandle_AreRejectedBeforeAnyPost) {
+  void* request = nullptr;
+  EXPECT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 0, nullptr, 32, 0, &src_, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 0, &dst_, 32, 0, nullptr, 1, 0, &request), ncclInvalidArgument);
+  EXPECT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, nullptr, 0, 0, nullptr, 1, 8, nullptr, 5,
+                                         NCCL_NET_SIGNAL_OP_ADD, false, 0, &request),
+            ncclInvalidArgument);
+  EXPECT_TRUE(posted_.empty());
+  EXPECT_EQ(request, nullptr);
+  EXPECT_EQ(getRequest_.calls, 0);
+}
 
 // The GIN proxy sends a signal-only put without data handles.
 TEST_F(NetIbCastGinWriteOnlyMicrotest, IPutSignal_SignalOnly_PostsWriteWithImmNotAtomic) {

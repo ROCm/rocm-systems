@@ -1,1 +1,1 @@
-* Fixed IB-CAST GIN puts when the source or destination window is not registered with GIN. Such a put could hang, crash, or deliver its signal without the data. It now fails with `ncclInvalidArgument`, which `ncclCommGetAsyncError` reports.
+* Fixed IB-CAST GIN puts, gets and signals that use a window that is not registered with GIN. Such an operation could hang, crash, or deliver its signal without the data. It now fails with `ncclInvalidArgument`, which `ncclCommGetAsyncError` reports.
