@@ -171,7 +171,7 @@ Examples
    rocsys avail
    rocsys avail -d
 
-   rocsys causal -l foo -- ./app
+   rocsys causal -F foo -- ./app
    rocsys python -- ./script.py
    rocsys attach -p $(pidof my_app)
 

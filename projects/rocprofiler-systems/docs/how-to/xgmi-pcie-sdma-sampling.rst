@@ -8,11 +8,14 @@
 XGMI, PCIe, and SDMA metrics sampling and monitoring
 *************************************************************
 
-`ROCm Systems Profiler`__ supports sampling of XGMI and PCIe interconnect metrics, as well as SDMA engine utilization, via AMD SMI.
+`ROCm Systems Profiler`__ supports sampling of XGMI and PCIe interconnect metrics, as well
+as SDMA engine utilization, via AMD SMI.
 
 It allows you to gather key performance metrics for GPU-to-GPU communication via XGMI
 links, CPU-to-GPU communication via PCIe links, and asynchronous copy activity handled by
-the SDMA engines. Use this information to optimize multi-GPU workloads, identify communication bottlenecks, and analyze data transfer efficiency in high-performance computing applications.
+the SDMA engines. Use this information to optimize multi-GPU workloads, identify
+communication bottlenecks, and analyze data transfer efficiency in high-performance
+computing applications.
 
 __ https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-systems
 
@@ -51,20 +54,22 @@ Alternatively, to collect all available GPU metrics, run:
 XGMI metrics
 ------------
 
-XGMI (AMD Infinity Fabric™ XGMI) provides high-bandwidth, low-latency GPU-to-GPU interconnects in multi-GPU systems. The following XGMI metrics are collected:
+XGMI (AMD Infinity Fabric™ XGMI) provides high-bandwidth, low-latency GPU-to-GPU
+interconnects in multi-GPU systems. The following XGMI metrics are collected:
 
 - **XGMI Link Width**: The number of active XGMI links between GPUs.
 - **XGMI Link Speed**: The speed of XGMI links (in GT/s).
 - **XGMI Read Data**: Accumulated data read through each XGMI link (in KB).
 - **XGMI Write Data**: Accumulated data written through each XGMI link (in KB).
 
-These metrics help identify GPU-to-GPU communication patterns and bandwidth utilization in multi-GPU workloads.
+These metrics help identify GPU-to-GPU communication patterns and bandwidth utilization
+in multi-GPU workloads.
 
 .. note::
 
    XGMI metrics are only available on systems with multiple GPUs connected via XGMI links.
-   The availability depends on the system topology and GPU architecture. If unsupported or not
-   available, the values will be reported as N/A in the output.
+   The availability depends on the system topology and GPU architecture. If unsupported or
+   not available, the values will be reported as N/A in the output.
 
 PCIe metrics
 ------------
@@ -76,7 +81,8 @@ PCIe (PCI Express) provides the connection between the CPU and GPU. The followin
 - **PCIe Bandwidth Accumulated**: Total bandwidth accumulated over time (in MB)
 - **PCIe Bandwidth Instantaneous**: Instantaneous bandwidth at the time of sampling (in MB/s)
 
-These metrics help analyze CPU-to-GPU data transfer efficiency and identify PCIe bottlenecks.
+These metrics help analyze CPU-to-GPU data transfer efficiency and identify PCIe
+bottlenecks.
 
 SDMA metrics
 ------------
@@ -101,7 +107,8 @@ flags, and ``rocprof-sys-run`` invocations).
 
 .. note::
 
-   The ``sdma_usage`` metric requires AMD GPU Driver (amdgpu) 31.40.0 or later and an AMD Instinct-family GPU.
+   The ``sdma_usage`` metric requires AMD GPU Driver (amdgpu) 31.40.0 or later and an AMD
+   Instinct-family GPU.
 
    If the driver or hardware does not expose SDMA usage, values may appear as ``N/A``.
 
@@ -147,20 +154,43 @@ Edit ``.rocprofsys.cfg`` with the following settings:
 
 .. code-block:: shell
 
-  rocprof-sys-sample -PTHD -- ./TransferBench a2a
+  rocprof-sys-sample -- ./TransferBench a2a
 
 .. note::
 
-   For information on installing TransferBench, refer to `Building TransferBench from source <https://rocm.docs.amd.com/projects/TransferBench/en/latest/install/build_from_source.html>`_.
+   For information on installing TransferBench, refer to `Building TransferBench from
+   source <https://rocm.docs.amd.com/projects/TransferBench/en/latest/install/build_from_source.html>`_.
 
-At the end of the run, a similar message appears::
+At the end of the run, an output summary lists the generated files. The default output
+format is a rocpd database (``rocpd-<pid>-0.db``)::
 
-  [rocprofiler-systems][964294][perfetto]> Outputting '/home/demo/rocprofsys-transferBench-output/2025-04-25_15.52/perfetto-trace-964294.pftrace'
-  (3124.52 KB / 3.12 MB / 0.00 GB)... Done
+  Output Summary
+    Output dir: /home/demo/rocprofsys-TransferBench-output/2025-04-25_15.52
 
+  Process tree
+  ● [964294] TransferBench  main
+    └─ rocpd        3.40 MB  /home/demo/rocprofsys-TransferBench-output/2025-04-25_15.52/rocpd-964294-0.db
 
-To view the generated ``.pftrace`` file in the browser, open the `Perfetto UI page
-<https://ui.perfetto.dev/>`_.
+  rocpd → sqlite3 / ROCm Optiq
+
+To also write a Perfetto trace (``.pftrace``) use the ``--output-format`` option.
+For example, use ``--output-format rocpd pftrace``.
+
+Viewing the rocpd output
+-------------------------
+
+To view the rocpd database (``.db`` file) in
+`ROCm Optiq <https://rocm.docs.amd.com/projects/roc-optiq/en/latest/what-is-optiq.html>`_,
+open the Optiq UI, click ``Open trace file``, and select the ``.db`` file. The XGMI and
+PCIe metrics are stored with the other sampled GPU metrics and the HIP and HSA API
+activity, so they can be viewed on the same timeline. The database is a SQLite3 file, so
+you can also query it directly with ``sqlite3``.
+
+Viewing the Perfetto output
+----------------------------
+
+If you ran the profiler with ``--output-format rocpd pftrace``, you can view the generated
+``.pftrace`` file in the browser. Open the `Perfetto UI page <https://ui.perfetto.dev/>`_.
 
 Then, click on ``Open trace file`` and select the ``.pftrace`` file. In the browser, you can
 visualize the XGMI and PCIe metrics.
@@ -222,9 +252,11 @@ Alternatively, if you are using modules, use:
 
    rocprof-sys-run -- ./sdma-test -s 512 -n 5
 
-Open the resulting Perfetto trace as described above; when ``sdma_usage`` is supported on
-your system, look for **SDMA usage** / device SDMA utilization tracks in addition to HIP
-memory-copy activity.
+Open the resulting rocpd database in ROCm Optiq, or the Perfetto trace, as described above.
+When ``sdma_usage`` is supported on your system, look for **SDMA usage** / device SDMA
+utilization tracks in addition to HIP memory-copy activity. The rocpd database is written by
+default. The Perfetto trace is written only when you request it, for example with
+``--output-format rocpd pftrace``.
 
 .. image:: ../data/rocprof-sys-sdma.png
    :alt: Visualization of a performance graph in Perfetto with SDMA tracks
@@ -234,7 +266,7 @@ Tips for effective profiling
 
 1. Multi-GPU workloads: XGMI metrics are most useful when profiling applications that use multiple GPUs and transfer data between them.
 
-2. Sampling frequency: Adjust the sampling frequency using ``ROCPROFSYS_PROCESS_SAMPLING_FREQ`` (default is 50Hz) to capture more or fewer samples based on your analysis needs.
+2. Sampling frequency: Adjust the sampling frequency using ``ROCPROFSYS_PROCESS_SAMPLING_FREQ`` (default ``0``: uses ``ROCPROFSYS_SAMPLING_FREQ``, capped at 100 Hz) to capture more or fewer samples based on your analysis needs.
 
 3. Focus on specific metrics: If you only need XGMI, PCIe, or SDMA metrics, you can
    specify just those:

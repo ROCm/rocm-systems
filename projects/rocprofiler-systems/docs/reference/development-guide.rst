@@ -66,12 +66,12 @@ rocprof-sys-instrument: `source/bin/rocprof-sys-instrument <https://github.com/R
   * For runtime instrumentation: it instructs the application to resume and
     then waits for it to exit
 
-rocsys: `source/bin/rocsys-exe <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-systems/source/bin/rocsys-exe>`_
----------------------------------------------------------------------------------------------------------------------------------------
+rocsys: `source/bin/rocsys <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-systems/source/bin/rocsys>`_
+-------------------------------------------------------------------------------------------------------------------------------
 
 ``rocsys`` is an experimental command-line dispatcher introduced in this
-release. ``main`` is in the ``source/bin/rocsys-exe/rocsys.cpp``.
-``source/bin/common/cli_dispatcher.cpp`` classifies each invocation.
+release. ``main`` is in the ``source/bin/rocsys/rocsys.cpp``.
+``source/bin/rocsys/cli_dispatcher.cpp`` classifies each invocation.
 
 * ``profile``, including the implicit default when the first argument is a flag
   or ``--``, runs in-process through the same run-mode path as

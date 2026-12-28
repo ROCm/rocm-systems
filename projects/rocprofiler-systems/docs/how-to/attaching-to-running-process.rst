@@ -138,7 +138,7 @@ Generate a Perfetto trace file for visualization:
    $ rocprof-sys-attach -p 12345 -F perfetto
 
 After detaching, the trace file will be available at:
-``rocprof-sys-output/<timestamp>/perfetto-trace-12345.pftrace``
+``rocprof-sys-output/<timestamp>/perfetto-trace-12345-0.pftrace``
 
 Attach with custom output path
 ----------------------------------------
@@ -160,8 +160,8 @@ Generate both Perfetto trace and RocPD database:
 
 This generates:
 
-* ``./profiling-results/<timestamp>/perfetto-trace-12345.pftrace``
-* ``./profiling-results/<timestamp>/rocpd-12345.db``
+* ``./profiling-results/<timestamp>/perfetto-trace-12345-0.pftrace``
+* ``./profiling-results/<timestamp>/rocpd-12345-0.db``
 
 Using environment variables
 ----------------------------------------
@@ -188,11 +188,11 @@ Here is a complete workflow for attaching to a running GPU application:
    98765
 
    $ rocprof-sys-attach -p 98765 -o ./results -F perfetto,rocpd
-   [rocprof-sys-attach] Using tool library: /opt/rocm/lib/librocprof-sys-dl.so
-   [rocprof-sys-attach] Output path: ./results
-   [rocprof-sys-attach] Output format: perfetto rocpd
-   [rocprof-sys-attach] Trying to attach to process 98765
-   [rocprof-sys-attach] Attached to process 98765 (session 1)
+   [23:09:33.964][P:505088 T:505088][rocprof-sys-attach.cpp:203 setup_output_env][info] Output path: ./results
+   [23:09:33.964][P:505088 T:505088][rocprof-sys-attach.cpp:227 setup_output_format_env][info] Output format: perfetto rocpd
+   [23:09:33.964][P:505088 T:505088][rocprof-sys-attach.cpp:393 attach_all][info] Using tool library: /opt/rocm/lib/librocprof-sys-dl.so
+   [23:09:33.964][P:505088 T:505088][rocprof-sys-attach.cpp:397 attach_all][info] Trying to attach to process 98765
+   [23:09:34.195][P:505088 T:505088][rocprof-sys-attach.cpp:406 attach_all][info] Attached to process 98765 (session 1)
 
    Active sessions:
      [1] pid 98765
@@ -201,10 +201,27 @@ Here is a complete workflow for attaching to a running GPU application:
    # Let the application run for the profiling period...
    # Press ENTER when ready to stop profiling
 
-   [rocprof-sys-attach] Detached from process 98765 (session 1)
-   [rocprof-sys-attach] Output written to: ./results
-   [rocprof-sys-attach]   - Perfetto trace: perfetto-trace-98765.pftrace
-   [rocprof-sys-attach]   - RocPD database: rocpd-98765.db
+   [23:09:38.326][P:505088 T:505088][rocprof-sys-attach.cpp:421 detach][info] Detached from process 98765 (session 1)
+
+The output summary is printed by the target application, not by ``rocprof-sys-attach``, when
+the profiler finalizes in the target process (that is, in Terminal 1):
+
+.. code-block:: shell-session
+
+   Output Summary
+     Run: 2026-12-12T04:09:38Z   Duration: 4.34s   Processes: 1   Total output: 3.95 MB
+     Output dir: /path/to/results/2026-12-11_23.09
+
+   Process tree
+   ● [98765] my_gpu_application  main
+     ├─ rocpd        2.55 MB  /path/to/results/2026-12-11_23.09/rocpd-98765-0.db
+     └─ perfetto     1.40 MB  /path/to/results/2026-12-11_23.09/perfetto-trace-98765-0.pftrace
+
+     rocpd → sqlite3 / ROCm Optiq    perfetto → https://ui.perfetto.dev
+
+To view the trace:
+
+.. code-block:: shell-session
 
    # View the trace in Perfetto UI
    $ firefox https://ui.perfetto.dev

@@ -9,10 +9,10 @@ Profiling Python scripts
 `ROCm Systems Profiler <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-systems>`_ supports profiling Python code at the
 source level and the script level.
 Python support is enabled via the ``ROCPROFSYS_USE_PYTHON`` and the
-``ROCPROFSYS_PYTHON_VERSIONS="<MAJOR>.<MINOR>`` CMake options.
+``ROCPROFSYS_PYTHON_VERSIONS="<MAJOR>.<MINOR>"`` CMake options.
 Alternatively, to build multiple Python versions, use
 ``ROCPROFSYS_PYTHON_VERSIONS="<MAJOR>.<MINOR>;[<MAJOR>.<MINOR>]"``,
-and ``ROCPROFSYS_PYTHON_ROOT_DIRS="/path/to/version;[/path/to/version]"`` instead of ``ROCPROFSYS_PYTHON_VERSION``.
+and ``ROCPROFSYS_PYTHON_ROOT_DIRS="/path/to/version;[/path/to/version]"`` instead of the single-version ``ROCPROFSYS_PYTHON_VERSION`` option.
 When building multiple Python versions, the length of the ``ROCPROFSYS_PYTHON_VERSIONS``
 and ``ROCPROFSYS_PYTHON_ROOT_DIRS`` lists must
 be the same size.
@@ -87,36 +87,45 @@ Command line options
 
 Use ``rocprof-sys-python --help`` to view the available options:
 
-.. code-block:: shell
+.. code-block:: shell-session
 
-   usage: rocprof-sys [-h] [-v VERBOSITY] [-b] [-c FILE] [-s FILE] [-F [BOOL]] [--label [{args,file,line} [{args,file,line} ...]]] [-I FUNC [FUNC ...]] [-E FUNC [FUNC ...]] [-R FUNC [FUNC ...]] [-MI FILE [FILE ...]] [-ME FILE [FILE ...]] [-MR FILE [FILE ...]] [--trace-c [BOOL]]
+   $ rocprof-sys-python --help
+   usage: rocprofsys [-h] [-v VERBOSITY] [-b] [-c FILE] [-s FILE] [-F [BOOL]]
+                     [--label [{args,file,line} ...]] [-I FUNC [FUNC ...]]
+                     [-E FUNC [FUNC ...]] [-R FUNC [FUNC ...]]
+                     [-MI FILE [FILE ...]] [-ME FILE [FILE ...]]
+                     [-MR FILE [FILE ...]] [--trace-c [BOOL]] [-a [BOOL]]
 
-   optional arguments:
-   -h, --help            show this help message and exit
-   -v VERBOSITY, --verbosity VERBOSITY
+   options:
+     -h, --help            show this help message and exit
+     -v, --verbosity VERBOSITY
                            Logging verbosity
-   -b, --builtin         Put 'profile' in the builtins. Use '@profile' to decorate a single function, or 'with profile:' to profile a single section of code.
-   -c FILE, --config FILE
-                           ROCm Systems Profiler configuration file
-   -s FILE, --setup FILE
-                           Code to execute before the code to profile
-   -F [BOOL], --full-filepath [BOOL]
-                           Encode the full function filename (instead of basename)
-   --label [{args,file,line} [{args,file,line} ...]]
-                           Encode the function arguments, filename, and/or line number into the profiling function label
-   -I FUNC [FUNC ...], --function-include FUNC [FUNC ...]
+     -b, --builtin         Put 'profile' in the builtins. Use '@profile' to
+                           decorate a single function, or 'with profile:' to
+                           profile a single section of code.
+     -c, --config FILE     ROCm Systems Profiler configuration file
+     -s, --setup FILE      Code to execute before the code to profile
+     -F, --full-filepath [BOOL]
+                           Encode the full function filename (instead of
+                           basename)
+     --label [{args,file,line} ...]
+                           Encode the function arguments, filename, and/or line
+                           number into the profiling function label
+     -I, --function-include FUNC [FUNC ...]
                            Include any entries with these function names
-   -E FUNC [FUNC ...], --function-exclude FUNC [FUNC ...]
+     -E, --function-exclude FUNC [FUNC ...]
                            Filter out any entries with these function names
-   -R FUNC [FUNC ...], --function-restrict FUNC [FUNC ...]
+     -R, --function-restrict FUNC [FUNC ...]
                            Select only entries with these function names
-   -MI FILE [FILE ...], --module-include FILE [FILE ...]
+     -MI, --module-include FILE [FILE ...]
                            Include any entries from these files
-   -ME FILE [FILE ...], --module-exclude FILE [FILE ...]
+     -ME, --module-exclude FILE [FILE ...]
                            Filter out any entries from these files
-   -MR FILE [FILE ...], --module-restrict FILE [FILE ...]
+     -MR, --module-restrict FILE [FILE ...]
                            Select only entries from these files
-   --trace-c [BOOL]      Enable profiling C functions
+     --trace-c [BOOL]      Enable profiling C functions
+     -a, --annotate-trace [BOOL]
+                           Enable perfetto debug annotations
 
    usage: python3 -m rocprofsys <ROCPROFSYS_ARGS> -- <SCRIPT> <SCRIPT_ARGS>
 
@@ -161,7 +170,8 @@ Consider the following Python code (``example.py``):
       run(20)
 
 Running ``rocprof-sys-python -- ./example.py`` with ``ROCPROFSYS_PROFILE=ON`` and
-``ROCPROFSYS_TIMEMORY_COMPONENTS=trip_count`` produces the following:
+``ROCPROFSYS_TIMEMORY_COMPONENTS=trip_count`` writes the following table to
+``rocprofsys-example-output/<timestamp>/trip_count-<pid>.txt``:
 
 .. code-block:: shell
 
@@ -202,7 +212,7 @@ If the ``inefficient`` function is decorated with ``@profile`` as follows:
    def inefficient(n):
       # ...
 
-And then run using the command ``rocprof-sys-python -b -- ./example.py``, ROCm Systems Profiler produces this output:
+And then run using the command ``rocprof-sys-python -b -- ./example.py``, ROCm Systems Profiler writes this to the same ``trip_count-<pid>.txt`` file:
 
 .. code-block:: shell
 
@@ -286,7 +296,7 @@ ROCm Systems Profiler Python source instrumentation configuration
 -----------------------------------------------------------------
 
 Within the Python source code, the profiler can be configured by directly
-modifying the ``rocprof-sys.profiler.config`` data fields.
+modifying the ``rocprofsys.profiler.config`` data fields.
 
 .. code-block:: python
 
