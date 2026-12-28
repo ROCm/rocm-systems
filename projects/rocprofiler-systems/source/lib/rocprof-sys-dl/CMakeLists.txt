@@ -45,16 +45,18 @@ target_include_directories(
     SYSTEM
     PRIVATE ${rocprofiler-sdk_INCLUDE_DIR}
 )
+# dl.cpp uses only the header-only timemory/log/color.hpp
 target_link_libraries(
     rocprofiler-systems-dl-library
-    PUBLIC
+    PUBLIC $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-common-api-library>
+    PRIVATE
         $<BUILD_INTERFACE:${dl_LIBRARY}>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-common-api-library>
         $<BUILD_INTERFACE:rocprofiler-systems::common-library>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-definitions>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-fmt>
+        $<BUILD_INTERFACE:timemory::timemory-headers>
         $<BUILD_INTERFACE:Threads::Threads>
 )
-
 add_target_cxx_flag_if_avail(rocprofiler-systems-dl-library "-ftls-model=global-dynamic")
 add_target_cxx_flag_if_avail(rocprofiler-systems-dl-library "-g3")
 

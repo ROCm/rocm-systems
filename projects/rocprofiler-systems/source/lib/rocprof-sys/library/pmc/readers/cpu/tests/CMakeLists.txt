@@ -9,8 +9,8 @@ target_link_libraries(
         rocprofiler-systems-pmc-library
         rocprofiler-systems-googletest-library
         rocprofiler-systems-logger
-        rocprofiler-systems-common-library
         rocprofiler-systems::rocprofiler-systems-headers
+        rocprofiler-systems::rocprofiler-systems-timemory
 )
 
 target_include_directories(

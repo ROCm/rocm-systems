@@ -27,7 +27,6 @@ target_link_libraries(
         rocprofiler-systems-core-library
         rocprofiler-systems-logger
         rocprofiler-systems::rocprofiler-systems-headers
-        rocprofiler-systems::rocprofiler-systems-rocm
         rocprofiler-systems::rocprofiler-systems-timemory
         rocprofiler-systems::rocprofiler-systems-compile-definitions
         rocprofiler-systems::rocprofiler-systems-interface-library

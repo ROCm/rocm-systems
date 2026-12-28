@@ -9,7 +9,11 @@ add_library(
 
 target_link_libraries(
     rocprofiler-systems-procfs-backend
-    INTERFACE rocprofiler-systems::rocprofiler-systems-headers rocprofiler-systems-logger
+    INTERFACE
+        rocprofiler-systems::rocprofiler-systems-headers
+        rocprofiler-systems::rocprofiler-systems-common-library
+        rocprofiler-systems-logger
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-fmt>
 )
 
 if(ROCPROFSYS_BUILD_TESTING)

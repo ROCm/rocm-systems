@@ -19,7 +19,6 @@ target_link_libraries(
         rocprofiler-systems-core-library
         rocprofiler-systems-logger
         rocprofiler-systems-headers
-        rocprofiler-systems-timemory
 )
 
 target_include_directories(perfetto-engine-tests PRIVATE ${PROJECT_SOURCE_DIR}/source/lib)

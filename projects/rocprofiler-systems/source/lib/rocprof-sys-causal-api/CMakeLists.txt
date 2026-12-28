@@ -39,8 +39,6 @@ target_include_directories(
 target_link_libraries(
     rocprofiler-systems-causal-api-library
     PUBLIC rocprofiler-systems::rocprofiler-systems-common-api-library
-    PRIVATE
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-definitions>
 )
 
 set_target_properties(

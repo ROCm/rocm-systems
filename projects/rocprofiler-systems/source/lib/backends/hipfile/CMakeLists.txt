@@ -17,7 +17,6 @@ target_link_libraries(
     rocprofiler-systems-hipfile-backend
     INTERFACE
         rocprofiler-systems::rocprofiler-systems-headers
-        rocprofiler-systems::rocprofiler-systems-compile-definitions
         rocprofiler-systems::rocprofiler-systems-rocm
         rocprofiler-systems-logger
         ${CMAKE_DL_LIBS}

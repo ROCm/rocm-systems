@@ -38,25 +38,38 @@ endif()
 
 target_link_libraries(
     rocprofiler-systems-pmc-library
-    PRIVATE
-        rocprofiler-systems-core-library
-        rocprofiler-systems::rocprofiler-systems-interface-library
-        rocprofiler-systems::rocprofiler-systems-rocm
+    PUBLIC
+        rocprofiler-systems::rocprofiler-systems-core
         rocprofiler-systems::rocprofiler-systems-amd-smi-backend
         rocprofiler-systems::rocprofiler-systems-procfs-backend
         rocprofiler-systems::rocprofiler-systems-backend-concepts
+    PRIVATE
+        rocprofiler-systems::rocprofiler-systems-headers
+        rocprofiler-systems::rocprofiler-systems-common-api-library
+        rocprofiler-systems::rocprofiler-systems-common-library
+        rocprofiler-systems::rocprofiler-systems-compile-definitions
+        rocprofiler-systems::rocprofiler-systems-policies-library
+        rocprofiler-systems::rocprofiler-systems-logger
+        rocprofiler-systems::rocprofiler-systems-fmt
+        rocprofiler-systems::rocprofiler-systems-rocm
+        rocprofiler-systems::rocprofiler-systems-threading
+        rocprofiler-systems::rocprofiler-systems-compile-options
+        rocprofiler-systems::rocprofiler-systems-static-libgcc-optional
+        rocprofiler-systems::rocprofiler-systems-static-libstdcxx-optional
+        rocprofiler-systems::rocprofiler-systems-sanitizer
+        $<IF:$<BOOL:${ROCPROFSYS_BUILD_LTO}>,rocprofiler-systems::rocprofiler-systems-lto,>
 )
 
 if(TARGET rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend)
     target_link_libraries(
         rocprofiler-systems-pmc-library
-        PRIVATE rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend
+        PUBLIC rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend
     )
 endif()
 
 if(ROCPROFSYS_HIPFILE_SUPPORT)
     target_link_libraries(
         rocprofiler-systems-pmc-library
-        PRIVATE rocprofiler-systems::rocprofiler-systems-hipfile-backend
+        PUBLIC rocprofiler-systems::rocprofiler-systems-hipfile-backend
     )
 endif()

@@ -85,8 +85,6 @@ target_include_directories(
     INTERFACE
         $<BUILD_INTERFACE:${COMMON_SOURCE_INCLUDE_DIR}>
         $<BUILD_INTERFACE:${COMMON_BINARY_INCLUDE_DIR}>
-        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/external/timemory/source>
-        $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/external/timemory/source>
 )
 
 target_compile_definitions(
@@ -99,6 +97,8 @@ target_link_libraries(
     INTERFACE
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-policies-library>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-fmt>
+        ${CMAKE_DL_LIBS}
 )
 
 add_subdirectory(units)

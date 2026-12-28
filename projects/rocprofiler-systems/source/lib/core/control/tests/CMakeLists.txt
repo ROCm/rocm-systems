@@ -5,11 +5,7 @@ add_library(control-session-scope-tests OBJECT test_session_scope.cpp)
 
 target_link_libraries(
     control-session-scope-tests
-    PRIVATE
-        rocprofiler-systems-googletest-library
-        rocprofiler-systems-core-library
-        rocprofiler-systems-common-library
-        rocprofiler-systems-logger
+    PRIVATE rocprofiler-systems-googletest-library rocprofiler-systems-core-library
 )
 
 target_include_directories(
@@ -21,11 +17,7 @@ add_library(control-roctx-trigger-tests OBJECT test_roctx_trigger.cpp)
 
 target_link_libraries(
     control-roctx-trigger-tests
-    PRIVATE
-        rocprofiler-systems-googletest-library
-        rocprofiler-systems-core-library
-        rocprofiler-systems-common-library
-        rocprofiler-systems-logger
+    PRIVATE rocprofiler-systems-googletest-library rocprofiler-systems-core-library
 )
 
 target_include_directories(
@@ -40,8 +32,8 @@ target_link_libraries(
     PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems-core-library
-        rocprofiler-systems-common-library
         rocprofiler-systems-logger
+        rocprofiler-systems::rocprofiler-systems-timemory
 )
 
 target_include_directories(
@@ -56,8 +48,8 @@ target_link_libraries(
     PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems-core-library
-        rocprofiler-systems-common-library
         rocprofiler-systems-logger
+        rocprofiler-systems::rocprofiler-systems-timemory
 )
 
 target_include_directories(

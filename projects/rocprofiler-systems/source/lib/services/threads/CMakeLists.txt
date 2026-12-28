@@ -29,8 +29,9 @@ target_link_libraries(
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-posix-backend>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-headers>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-timemory>
     PRIVATE
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-core>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-fmt>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>
 )

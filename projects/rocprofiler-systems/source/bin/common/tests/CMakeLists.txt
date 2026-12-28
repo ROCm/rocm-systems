@@ -15,7 +15,7 @@ target_include_directories(bin-common-tests PRIVATE ${CMAKE_CURRENT_LIST_DIR}/..
 
 target_link_libraries(
     bin-common-tests
-    PUBLIC
+    PRIVATE
         rocprofiler-systems-common-library
         rocprofiler-systems-googletest-library
         rocprofiler-systems::rocprofiler-systems-bin-common

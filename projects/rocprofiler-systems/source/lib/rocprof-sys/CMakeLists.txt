@@ -29,16 +29,40 @@ add_subdirectory(library)
 target_link_libraries(
     rocprofiler-systems-object-library
     PRIVATE
-        rocprofiler-systems::rocprofiler-systems-interface-library
-        rocprofiler-systems::rocprofiler-systems-threads-service
-)
-
-target_link_libraries(
-    rocprofiler-systems-object-library
-    PRIVATE
+        rocprofiler-systems::rocprofiler-systems-core
+        rocprofiler-systems::rocprofiler-systems-binary
+        rocprofiler-systems::rocprofiler-systems-headers
+        rocprofiler-systems::rocprofiler-systems-common-api-library
+        rocprofiler-systems::rocprofiler-systems-common-library
+        rocprofiler-systems::rocprofiler-systems-compile-definitions
+        rocprofiler-systems::rocprofiler-systems-containers
+        rocprofiler-systems::rocprofiler-systems-policies-library
+        rocprofiler-systems::rocprofiler-systems-logger
+        rocprofiler-systems::rocprofiler-systems-fmt
+        rocprofiler-systems::rocprofiler-systems-json
+        rocprofiler-systems::rocprofiler-systems-timemory
+        rocprofiler-systems::rocprofiler-systems-perfetto
+        rocprofiler-systems::rocprofiler-systems-mpi
+        rocprofiler-systems::rocprofiler-systems-ucx
+        rocprofiler-systems::rocprofiler-systems-libva
+        rocprofiler-systems::rocprofiler-systems-rocm
         rocprofiler-systems::rocprofiler-systems-papi-counter-service
         rocprofiler-systems::rocprofiler-systems-posix-backend
+        rocprofiler-systems::rocprofiler-systems-threads-service
+        rocprofiler-systems::rocprofiler-systems-threading
+        rocprofiler-systems::rocprofiler-systems-compile-options
+        rocprofiler-systems::rocprofiler-systems-static-libgcc-optional
+        rocprofiler-systems::rocprofiler-systems-static-libstdcxx-optional
+        rocprofiler-systems::rocprofiler-systems-sanitizer
+        $<IF:$<BOOL:${ROCPROFSYS_BUILD_LTO}>,rocprofiler-systems::rocprofiler-systems-lto,>
 )
+
+if(TARGET rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend)
+    target_link_libraries(
+        rocprofiler-systems-object-library
+        PRIVATE rocprofiler-systems::rocprofiler-systems-rocprofiler-sdk-backend
+    )
+endif()
 
 # Preserve frame pointers so that libunwind can reliably unwind through
 # this code when the causal profiling sampling signal fires.

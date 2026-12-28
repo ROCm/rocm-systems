@@ -5,7 +5,7 @@ add_library(pmc-gpu-reader-tests OBJECT test_device.cpp test_gpu_traits.cpp)
 
 target_link_libraries(
     pmc-gpu-reader-tests
-    PUBLIC
+    PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems-logger
         rocprofiler-systems::rocprofiler-systems-headers

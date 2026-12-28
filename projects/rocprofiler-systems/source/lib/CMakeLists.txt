@@ -38,21 +38,8 @@ target_include_directories(
 target_link_libraries(
     rocprofiler-systems-interface-library
     INTERFACE
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-headers>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-threading>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-common-library>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-definitions>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-perfetto>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-json>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-timemory>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-elfutils>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-bfd>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-mpi>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-ucx>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-libva>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-rocm>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-static-libgcc-optional>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-static-libstdcxx-optional>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>
