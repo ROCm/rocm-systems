@@ -900,6 +900,45 @@ memory:
   Unit_hipMemcpy3DBatchAsync_PartiallyRegisteredHostSource_IsRejected:
     <<: *level_default
     tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_PointerToPointer_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_HostAndDevice_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_PointerToArray_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer, image]
+  Unit_hipMemcpy3DWithAttributesAsync_SrcAccessOrders_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_Negative_Parameters:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_Large_DeviceToDevice:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpy3DWithAttributesAsync_NearCapacity_DeviceToDevice:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_Directions_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_SrcAccessOrders_MatchesSourceAfterSync:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_Stream_OrdersCopyBetweenPriorAndLaterWork:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_Negative_Parameters:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_Large_DeviceToDevice:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyWithAttributesAsync_NearCapacity_DeviceToDevice:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_D2D_Functional: *level_default
   Unit_hipMemcpyBatchAsync_AdjacentEntries:
     <<: *level_default
