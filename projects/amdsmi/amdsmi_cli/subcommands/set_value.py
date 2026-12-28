@@ -1287,6 +1287,27 @@ class SetValueCommands:
             args, parsed, source_file=file_path, prefix_messages=note
         )
 
+    def _print_memory_partition_apply_prompt(self):
+        """Tell the user how to apply the memory partition changes requested in this run."""
+        actions = self.memory_partition_pending_actions
+        self.memory_partition_pending_actions = {}
+        if not self.logger.is_human_readable_format():
+            return
+
+        def scope(action):
+            # GPUs are named only when the run needs both a reload and a reboot.
+            if len(actions) < 2:
+                return ""
+            return " on GPU " + ", ".join(str(gpu_id) for gpu_id in actions[action])
+
+        if "DRIVER_RELOAD" in actions:
+            print(
+                f"Reload the driver to apply this change{scope('DRIVER_RELOAD')}:\n"
+                "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
+            )
+        if "SYSTEM_REBOOT" in actions:
+            print(f"Reboot the system to apply this change{scope('SYSTEM_REBOOT')}.")
+
     def set_gpu(
         self,
         args,
@@ -1405,6 +1426,8 @@ class SetValueCommands:
             args, self.logger, self.set_gpu
         )
         if handled_multiple_gpus:
+            if getattr(args, "memory_partition", None):
+                self._print_memory_partition_apply_prompt()
             return  # This function is recursive
 
         args.gpu = device_handle
@@ -1842,7 +1865,6 @@ class SetValueCommands:
                     # (pre-cda597b4) ignore it and leave an earlier, different pending
                     # change in place.
                     post_set_config = {}
-                    assumed_reload = False
                     try:
                         post_set_config = amdsmi_interface.amdsmi_get_gpu_memory_partition_config(
                             args.gpu
@@ -1866,7 +1888,6 @@ class SetValueCommands:
                             # Driver doesn't report pending state yet -- assume a reload
                             # (historical default); wrong on platforms needing a reboot.
                             pending_action = "DRIVER_RELOAD"
-                            assumed_reload = True
                             pending_suffix = (
                                 " (pending)" if self.logger.is_human_readable_format() else ""
                             )
@@ -1908,30 +1929,12 @@ class SetValueCommands:
                         return
                 self.logger.store_output(args.gpu, "values", values)
                 self.logger.print_output()
-                # Apply instructions, now that pending_action is known. Human-readable only;
-                # JSON/CSV already carry pending_action for scripts. Printed once per distinct
-                # action across a `-g all` run (like the warning uses set_count), since one
-                # hive-wide change reports the same action on every GPU.
-                if (
-                    pending_action != "NONE"
-                    and pending_action not in self._printed_memory_partition_actions
-                ):
-                    self._printed_memory_partition_actions.add(pending_action)
-                    if pending_action == "DRIVER_RELOAD" and self.logger.is_human_readable_format():
-                        assumed_note = (
-                            " (the driver didn't report the required action; a reload is"
-                            " assumed -- some platforms need a reboot instead)"
-                            if assumed_reload
-                            else ""
-                        )
-                        print(
-                            f"Reload the driver to apply this change{assumed_note}:\n"
-                            "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
-                        )
-                    elif (
-                        pending_action == "SYSTEM_REBOOT" and self.logger.is_human_readable_format()
-                    ):
-                        print("Reboot the system to apply this change.")
+                if pending_action in ("DRIVER_RELOAD", "SYSTEM_REBOOT"):
+                    self.memory_partition_pending_actions.setdefault(pending_action, []).append(
+                        gpu_id
+                    )
+                if not multiple_devices:
+                    self._print_memory_partition_apply_prompt()
                 self.logger.clear_multiple_devices_output()
                 return
             if isinstance(args.soc_pstate, int):

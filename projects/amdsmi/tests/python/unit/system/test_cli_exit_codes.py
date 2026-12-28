@@ -1511,7 +1511,7 @@ def _make_set_gpu_cmd(set_value):
     cmd.logger = _FakeGpuLogger()
     cmd.device_handles = []
     cmd.group_check_printed = True
-    cmd._printed_memory_partition_actions = set()
+    cmd.memory_partition_pending_actions = {}
     cmd.helpers.is_baremetal = lambda: True
     cmd.helpers.get_gpu_id_from_device_handle = lambda input_device_handle: 0
     return cmd
