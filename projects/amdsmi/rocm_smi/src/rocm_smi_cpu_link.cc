@@ -32,11 +32,9 @@ int DiscoverGpuCpuLinks(uint32_t gpu_kfd_node_indx, std::vector<GpuCpuLink>* out
     int gpu_id_ret = ReadKFDGpuId(node_to, &node_to_gpu_id);
     if (gpu_id_ret == ENOENT) {
       // No gpu_id file at all: node_to is a CPU, not a GPU.
-    } else if (gpu_id_ret == EPERM || gpu_id_ret == EACCES || gpu_id_ret == ENXIO) {
-      // gpu_id is inaccessible (e.g. a peer GPU hidden by a Slurm/k8s device
-      // cgroup where open() or read() fails with EPERM/EACCES) or didn't read
-      // as a clean decimal number (ENXIO). Its identity cannot be determined,
-      // so skip it rather than aborting discovery.
+    } else if (gpu_id_ret == EPERM || gpu_id_ret == EACCES) {
+      // A peer GPU that the device cgroup hides from this process (Slurm, k8s):
+      // KFD opens its gpu_id and fails the read. CPU nodes are never hidden.
       continue;
     } else if (gpu_id_ret != 0) {
       return gpu_id_ret;

@@ -10,8 +10,8 @@
 // ENABLE_WSL_BACKEND branch; WSLGPUBackend only intercepts the amd_smi.cc
 // public-API layer, which this test does not go through).
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
-
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -87,19 +87,12 @@ TEST(SystemUnit, DiscoverGpuCpuLinksIgnoresNonCpuNeighbors) {
   EXPECT_EQ(links[0].type, amd::smi::IOLINK_TYPE_PCIEXPRESS);
 }
 
-// GPU node 1 has two io_link neighbors: a real CPU (node 0) and a peer whose
-// gpu_id file exists but can't be read as a clean number (node 2) -- e.g. a
-// real GPU peer whose sysfs read is permission-denied by a container/device
-// cgroup restriction, which ReadKFDGpuId() observes as empty content (not a
-// missing file) and reports as ENXIO, not ENOENT. The unreadable neighbor's
-// identity can't be determined, so it must be skipped -- neither
-// misclassified as a CPU link nor treated as a hard failure for the whole
-// query.
-TEST(SystemUnit, DiscoverGpuCpuLinksSkipsNeighborWithUnreadableGpuId) {
+// A gpu_id that reads as something other than a number is bad topology data, not
+// a hidden peer, so the query fails instead of returning an incomplete list.
+TEST(SystemUnit, DiscoverGpuCpuLinksFailsOnMalformedPeerGpuId) {
   FakeSysfsTree tree;
   WriteCpuNode(tree, /*node_idx=*/0);
   WriteGpuNode(tree, /*node_idx=*/1, /*card_idx=*/0, /*gpu_id=*/12345);
-  tree.WriteFile("2/gpu_id", "");  // exists but empty: ReadKFDGpuId() -> ENXIO
   WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/0, /*node_to=*/0, amd::smi::IOLINK_TYPE_PCIEXPRESS,
               /*weight=*/20);
   WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/1, /*node_to=*/2, amd::smi::IOLINK_TYPE_XGMI,
@@ -108,12 +101,47 @@ TEST(SystemUnit, DiscoverGpuCpuLinksSkipsNeighborWithUnreadableGpuId) {
                                                           amd::smi::test_hooks::SetKfdNodesPathRoot,
                                                           tree.root());
 
+  for (const char* gpu_id : {"", "\n", "garbage\n"}) {
+    SCOPED_TRACE(::testing::PrintToString(gpu_id));
+    tree.WriteFile("2/gpu_id", gpu_id);
+    std::vector<amd::smi::GpuCpuLink> links;
+    EXPECT_EQ(amd::smi::DiscoverGpuCpuLinks(1, &links), ENXIO);
+  }
+}
+
+// KFD opens the gpu_id of a GPU outside the process's device cgroup and fails
+// the read with EPERM. /proc/1/timerslack_ns does the same for a process without
+// CAP_SYS_NICE, so a link to it stands in for that file.
+TEST(SystemUnit, DiscoverGpuCpuLinksSkipsPeerGpuIdThatFailsToRead) {
+  const char* denied = "/proc/1/timerslack_ns";
+  const int fd = ::open(denied, O_RDONLY | O_CLOEXEC);
+  char byte;
+  const bool read_denied = fd >= 0 && ::read(fd, &byte, 1) < 0 && errno == EPERM;
+  if (fd >= 0) ::close(fd);
+  if (!read_denied) {
+    GTEST_SKIP() << denied << " does not open and then fail to read with EPERM";
+  }
+
+  FakeSysfsTree tree;
+  WriteCpuNode(tree, /*node_idx=*/0);
+  WriteGpuNode(tree, /*node_idx=*/1, /*card_idx=*/0, /*gpu_id=*/12345);
+  tree.WriteFile("2/name", "");
+  ASSERT_EQ(::symlink(denied, (tree.root() + "/2/gpu_id").c_str()), 0);
+  WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/0, /*node_to=*/0, amd::smi::IOLINK_TYPE_PCIEXPRESS,
+              /*weight=*/20);
+  WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/1, /*node_to=*/2, amd::smi::IOLINK_TYPE_XGMI,
+              /*weight=*/15);
+  amd::smi::testing::ScopedOverride<std::string> kfd_root(amd::smi::test_hooks::KfdNodesPathRoot,
+                                                          amd::smi::test_hooks::SetKfdNodesPathRoot,
+                                                          tree.root());
+
+  uint64_t peer_gpu_id = 0;
+  EXPECT_EQ(amd::smi::ReadKFDGpuId(2, &peer_gpu_id), EPERM);
+
   std::vector<amd::smi::GpuCpuLink> links;
   ASSERT_EQ(amd::smi::DiscoverGpuCpuLinks(1, &links), 0);
-
   ASSERT_EQ(links.size(), 1u);
   EXPECT_EQ(links[0].numa_node_id, 0u);
-  EXPECT_EQ(links[0].type, amd::smi::IOLINK_TYPE_PCIEXPRESS);
 }
 
 // GPU node 1 has a CPU neighbor (node 0) and a peer GPU (node 2) whose gpu_id
