@@ -188,3 +188,80 @@ HIP_TEST_CASE(Unit_hipStreamCapture_ExtModuleLaunchKernel) {
     REQUIRE(kernelLaunch.extModuleKernelExecutionMatmulwithStreamCapture(true));
   }
 }
+
+#if HT_AMD
+static __global__ void delayedStore(int* out, int value) {
+  const long long start = wall_clock64();
+  while (wall_clock64() - start < 20000000) {
+  }
+  *out = value;
+}
+
+static void notAKernel() {}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - ROCM-36987, ROCM-36988: captured launches record the stop event and reject non-kernel pointers.
+ */
+HIP_TEST_CASE(Unit_hipExtLaunchKernel_StreamCapture) {
+  SECTION("ROCM-36987 stop event is recorded") {
+    int* data = nullptr;
+    HIP_CHECK(hipMalloc(&data, sizeof(int)));
+    HIP_CHECK(hipMemset(data, 0, sizeof(int)));
+    hipStream_t stream, reader;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamCreateWithFlags(&reader, hipStreamNonBlocking));
+    hipEvent_t start, stop;
+    HIP_CHECK(hipEventCreate(&start));
+    HIP_CHECK(hipEventCreate(&stop));
+
+    int value = 12;
+    void* args[] = {&data, &value};
+    dim3 one(1);
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+    HIP_CHECK(hipExtLaunchKernel(reinterpret_cast<const void*>(delayedStore), one, one, args, 0,
+                                 stream, start, stop, 0));
+    hipGraph_t graph = nullptr;
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    hipGraphExec_t exec = nullptr;
+    HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(exec, stream));
+
+    HIP_CHECK_ERROR(hipEventQuery(stop), hipErrorNotReady);
+    HIP_CHECK(hipEventSynchronize(stop));
+    int result = 0;
+    HIP_CHECK(hipMemcpyAsync(&result, data, sizeof(int), hipMemcpyDeviceToHost, reader));
+    HIP_CHECK(hipStreamSynchronize(reader));
+    REQUIRE(result == 12);
+    HIP_CHECK(hipStreamSynchronize(stream));
+    float elapsed = 0;
+    HIP_CHECK(hipEventElapsedTime(&elapsed, start, stop));
+
+    HIP_CHECK(hipGraphExecDestroy(exec));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipEventDestroy(start));
+    HIP_CHECK(hipEventDestroy(stop));
+    HIP_CHECK(hipStreamDestroy(reader));
+    HIP_CHECK(hipStreamDestroy(stream));
+    HIP_CHECK(hipFree(data));
+  }
+  SECTION("ROCM-36988 non-kernel pointer") {
+    hipStream_t stream;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+    const void* function = reinterpret_cast<const void*>(notAKernel);
+    dim3 one(1);
+
+    HIP_CHECK_ERROR(hipLaunchKernel(function, one, one, nullptr, 0, stream),
+                    hipErrorInvalidDeviceFunction);
+    HIP_CHECK_ERROR(hipExtLaunchKernel(function, one, one, nullptr, 0, stream, nullptr, nullptr, 0),
+                    hipErrorInvalidDeviceFunction);
+
+    hipGraph_t graph = nullptr;
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipStreamDestroy(stream));
+  }
+}
+#endif
