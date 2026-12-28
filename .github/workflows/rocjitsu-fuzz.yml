@@ -99,12 +99,21 @@ jobs:
       env:
         DEBIAN_FRONTEND: noninteractive
     steps:
+      - name: Checkout rocm-systems
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          path: rocm-systems
+          persist-credentials: false
+          sparse-checkout: |
+            emulation/rocjitsu
+            runtimes/api-headers
+            .github/scripts
+
       - name: Install build and fuzzing dependencies
         run: |
-          sudo -n apt-get update
           # Ubuntu Noble's AFL++ compiler wrapper uses Clang 17, so install its
           # matching sanitizer runtime alongside the default Clang package.
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          sudo -n bash "${ROCJITSU_SOURCE_DIR}/scripts/ci-install-ubuntu-packages.sh" \
             afl++ \
             build-essential \
             ca-certificates \
@@ -119,16 +128,6 @@ jobs:
             nodejs \
             python3-pytest \
             util-linux
-
-      - name: Checkout rocm-systems
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          path: rocm-systems
-          persist-credentials: false
-          sparse-checkout: |
-            emulation/rocjitsu
-            runtimes/api-headers
-            .github/scripts
 
       - name: Test campaign helpers
         run: |
