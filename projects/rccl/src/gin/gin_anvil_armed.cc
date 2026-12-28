@@ -272,8 +272,8 @@ ncclResult_t postedOf(ArmedChannelHost* c, uint64_t* posted) {
   return ncclSuccess;
 }
 
-// Waits (bounded, on the GPU: the queue's read index is only reliably visible there) until the engine
-// has consumed put `posted`, which must already be released.
+// Waits (on the GPU: the queue's read index is only reliably visible there) until the engine has
+// consumed put `posted`, which must already be released; gives up once the queue stops making progress.
 ncclResult_t waitDrained(ArmedChannelHost* c, uint64_t posted) {
   if (posted == 0) return ncclSuccess;
   uint64_t end = 0;

@@ -150,6 +150,10 @@ packet off the latency path (`nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h`
   `ncclGinAnvilArmedGroupDestroy` releases and drains them all.
 - Puts are sent in the order they were posted, and their source, destination
   and size are fixed when posted. Other GPUs refuse channel creation.
+- Destroying a channel or group sends every put still posted on it, so a peer
+  must keep its destination windows and signals registered until this rank's
+  destroy returns: destroy the armed channels before the peers deregister their
+  windows or destroy their communicators.
 
 ### Platform requirements
 

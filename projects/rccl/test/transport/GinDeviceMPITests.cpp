@@ -3645,7 +3645,8 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_GroupRules_SingleNode) {
 }
 
 // Post size bounds and SendMany's later batches, in a test of their own. Rank 0 holds a channel to
-// rank 1. Posts of 0 bytes and of NCCL_GIN_ANVIL_ARMED_MAX_BYTES + 1 must be refused without taking a
+// rank 1. A post on a null channel must be refused, and Done must say no for a null channel and for
+// sequence number 0. Posts of 0 bytes and of NCCL_GIN_ANVIL_ARMED_MAX_BYTES + 1 must be refused without taking a
 // sequence number (the packet's copy count is bytes - 1 in 30 bits, so 0 would copy 1 GiB); an 8 B
 // post then gets 1. It is sent by a SendMany of 10 entries whose only channel is at index 8, so the
 // call's second batch of 8 sends it: the count must be 1, seqs[8] 1 and every other entry 0. Rank 1
@@ -3657,6 +3658,12 @@ __global__ void anvilArmedPostSizeKernel(ncclWindow_t srcWin, ncclWindow_t dstWi
                                          int* error, struct ncclDevComm devComm) {
   if (threadIdx.x != 0) return;
   ncclGin gin{devComm, /*ginContext=*/0};
+  // A null channel posts nothing, and Done says no for it and for sequence number 0.
+  if (rcclGinArmedPost(gin, nullptr, dstWin, 0, srcWin, 0, 8, ncclGin_SignalInc{0}) != 0 ||
+      rcclGinArmedDone(nullptr, 1) || rcclGinArmedDone(ch, 0)) {
+    atomicAdd(&error[0], 1);
+    return;
+  }
   if (rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, 0, ncclGin_SignalInc{0}) != 0 ||
       rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, NCCL_GIN_ANVIL_ARMED_MAX_BYTES + 1, ncclGin_SignalInc{0}) != 0 ||
       rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, 8, ncclGin_SignalInc{0}) != 1) {
@@ -4158,6 +4165,214 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_CreateLimits_SingleNode) {
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
+// Done asked from another workgroup than the one that posts and sends, over several rounds. In each,
+// block 0 of rank 0 posts and sends put k (large, so it is still copying), and only then puts k + 1 and
+// k + 2 (8 B) behind it. The last block asks Done(k) while put k copies, which brings the line of
+// endWptr slots into its CU's cache while slots k + 1 and k + 2 are still 0, then Done(k + 2) once
+// those have been sent. Each yes from Done is checked against fresh loads of the queue's read index and
+// the put's end. The blocks hand off with relaxed flags, so only Done's own ordering makes the slots
+// visible; the blocks in between exit at once, to put the two on different CUs. error[]: 0 a post or
+// send failed or a hand-off timed out, 1 Done said yes before the read index reached the put, 2 a put
+// not done in time, 3 (not an error) rounds where put k had finished before Done(k + 2) was asked.
+constexpr int kAnvilArmedOtherBlockErrorKinds = 4;
+constexpr int kAnvilArmedOtherBlockRounds = 32;
+constexpr int kAnvilArmedOtherBlockGrid = 64;
+constexpr size_t kAnvilArmedOtherBlockBigBytes = 16u << 20;
+
+__device__ bool anvilArmedFlagWait(int* flag, int want, int* error) {
+  const uint64_t t0 = clock64();
+  while (__scoped_atomic_load_n(flag, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) < want) {
+    if (clock64() - t0 > kAnvilArmedTimeoutCycles) {
+      atomicAdd(&error[0], 1);
+      return false;
+    }
+  }
+  return true;
+}
+
+// True if the queue's read index, loaded fresh, has passed put `seq`'s end, also loaded fresh.
+__device__ bool anvilArmedPassedFresh(ncclGinAnvilArmedChannel_t ch, uint64_t seq) {
+  auto* q = nccl::gin::anvil::armed::queueOf(ch);
+  const uint64_t end = __scoped_atomic_load_n(&ch->endWptr[seq % ch->depth], __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  return __scoped_atomic_load_n(q->rptr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) >= end;
+}
+
+__global__ void anvilArmedOtherBlockKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclGinAnvilArmedChannel_t ch,
+                                           int* flag, int* error, struct ncclDevComm devComm) {
+  if (threadIdx.x != 0) return;
+  if (blockIdx.x == 0) {
+    ncclGin gin{devComm, /*ginContext=*/0};
+    for (int r = 0; r < kAnvilArmedOtherBlockRounds; ++r) {
+      const uint64_t k = 3 * (uint64_t)r + 1;
+      if (rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, kAnvilArmedOtherBlockBigBytes, ncclGin_SignalInc{0}) != k ||
+          rcclGinArmedSend(ch) != k) {
+        atomicAdd(&error[0], 1);
+        __scoped_atomic_store_n(flag, 1 << 30, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+        return;
+      }
+      __scoped_atomic_store_n(flag, 4 * r + 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      if (!anvilArmedFlagWait(flag, 4 * r + 2, error)) return;
+      if (rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, 8, ncclGin_SignalInc{0}) != k + 1 ||
+          rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, 8, ncclGin_SignalInc{0}) != k + 2 ||
+          rcclGinArmedSend(ch) != k + 1 || rcclGinArmedSend(ch) != k + 2) {
+        atomicAdd(&error[0], 1);
+      }
+      __scoped_atomic_store_n(flag, 4 * r + 3, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      if (!anvilArmedFlagWait(flag, 4 * r + 4, error)) return;
+    }
+    return;
+  }
+  if (blockIdx.x != gridDim.x - 1) return;
+  for (int r = 0; r < kAnvilArmedOtherBlockRounds; ++r) {
+    const uint64_t k = 3 * (uint64_t)r + 1;
+    if (!anvilArmedFlagWait(flag, 4 * r + 1, error)) return;
+    if (rcclGinArmedDone(ch, k) && !anvilArmedPassedFresh(ch, k)) atomicAdd(&error[1], 1);
+    __scoped_atomic_store_n(flag, 4 * r + 2, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+    if (!anvilArmedFlagWait(flag, 4 * r + 3, error)) return;
+    if (anvilArmedPassedFresh(ch, k)) atomicAdd(&error[3], 1);
+    const uint64_t t0 = clock64();
+    while (!rcclGinArmedDone(ch, k + 2)) {
+      if (clock64() - t0 > kAnvilArmedTimeoutCycles) {
+        atomicAdd(&error[2], 1);
+        return;
+      }
+    }
+    if (!anvilArmedPassedFresh(ch, k + 2)) atomicAdd(&error[1], 1);
+    __scoped_atomic_store_n(flag, 4 * r + 4, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  }
+}
+
+TEST_F(GinMPIDeviceTests, AnvilArmed_DoneFromAnotherBlock_SingleNode) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
+    GTEST_SKIP() << "Requires exactly 2 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  const int rank = MPIEnvironment::world_rank;
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  std::vector<uint8_t> zeros(kAnvilArmedOtherBlockBigBytes, 0);
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, zeros.size(), zeros.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+  int* dErrors = nullptr;
+  int* dFlag = nullptr;
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dErrors, kAnvilArmedOtherBlockErrorKinds * sizeof(int)));
+  ASSERT_MPI_EQ(hipSuccess, hipMemset(dErrors, 0, kAnvilArmedOtherBlockErrorKinds * sizeof(int)));
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dFlag, sizeof(int)));
+  ASSERT_MPI_EQ(hipSuccess, hipMemset(dFlag, 0, sizeof(int)));
+
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  ASSERT_MPI_EQ_ON_RANK(rank, 0, ncclSuccess,
+                        rank == 0 ? ncclGinAnvilArmedChannelCreate(comm, 1, 0, &ch) : ncclSuccess);
+  MPI_Barrier(MPI_COMM_WORLD);
+  if (rank == 0)
+    anvilArmedOtherBlockKernel<<<kAnvilArmedOtherBlockGrid, 1, 0, stream>>>(buf.srcWin, buf.dstWin, ch, dFlag, dErrors,
+                                                                             buf.devComm);
+  else
+    anvilWaitSignalKernel<<<1, 1, 0, stream>>>(0, 3 * kAnvilArmedOtherBlockRounds, dErrors, buf.devComm);
+  ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/60));
+  MPI_Barrier(MPI_COMM_WORLD);
+  if (ch != nullptr) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(comm, ch));
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  int errors[kAnvilArmedOtherBlockErrorKinds] = {};
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(errors, dErrors, sizeof(errors), hipMemcpyDeviceToHost));
+  (void)hipFree(dErrors);
+  (void)hipFree(dFlag);
+  if (rank == 0 && errors[3] != 0)
+    printf("[ INFO ] %d of %d rounds: put k finished before Done(k + 2) was asked; the stale-slot case was not "
+           "reached there\n", errors[3], kAnvilArmedOtherBlockRounds);
+  errors[3] = 0;
+  EXPECT_EQ(errors[0], 0) << "a post or send failed, or a hand-off between the blocks timed out";
+  EXPECT_EQ(errors[1], 0) << "rcclGinArmedDone said yes before the queue's read index reached the put";
+  EXPECT_EQ(errors[2], 0) << "a put did not complete";
+  int bad = 0;
+  for (int e : errors) bad += e;
+  ASSERT_MPI_EQ(0, bad);
+}
+
+// A channel to a rank on another host is refused, and a group that reaches one is refused as a whole:
+// the members already made are rolled back, so the GPU's queue budget is unchanged. Needs ranks on at
+// least two hosts, and for the rollback part a peer on this host that the Anvil SDMA backend reaches
+// (the MI455 pod suite with its opt-ins); without one only the refusals run.
+static int anvilArmedChannelsUntilRefused(ncclComm_t comm, int peer) {
+  std::vector<ncclGinAnvilArmedChannel_t> made;
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  for (int i = 0; i < 64 && ncclGinAnvilArmedChannelCreate(comm, peer, /*depth=*/16, &ch) == ncclSuccess; ++i)
+    made.push_back(ch);
+  for (auto c : made) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(comm, c));
+  return (int)made.size();
+}
+
+TEST_F(GinMPIDeviceTests, AnvilArmed_OtherHostRefused_MultiNode) {
+  if (auto reason = cuMemReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (singleNodeReason().empty())
+    GTEST_SKIP() << "Needs ranks on more than one host";
+  int dev = 0;
+  hipDeviceProp_t prop{};
+  if (hipGetDevice(&dev) != hipSuccess || hipGetDeviceProperties(&prop, dev) != hipSuccess ||
+      strncmp(prop.gcnArchName, "gfx1250", 7) != 0)
+    GTEST_SKIP() << "Armed channels are gfx1250 only";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  std::vector<uint8_t> zeros(64, 0);
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, zeros.size(), zeros.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+
+  // A peer on this host and one on another host, by MPI's shared-memory split.
+  MPI_Comm nodeComm;
+  MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &nodeComm);
+  int nodeSize = 0;
+  MPI_Comm_size(nodeComm, &nodeSize);
+  std::vector<int> nodeRanks(nodeSize);
+  int me = MPIEnvironment::world_rank;
+  MPI_Allgather(&me, 1, MPI_INT, nodeRanks.data(), 1, MPI_INT, nodeComm);
+  MPI_Comm_free(&nodeComm);
+  int localPeer = -1, remotePeer = -1;
+  for (int r = 0; r < MPIEnvironment::world_size; ++r) {
+    const bool local = std::find(nodeRanks.begin(), nodeRanks.end(), r) != nodeRanks.end();
+    if (r != me && local && localPeer < 0) localPeer = r;
+    if (!local && remotePeer < 0) remotePeer = r;
+  }
+  ASSERT_GE(remotePeer, 0);
+
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  EXPECT_EQ(ncclInvalidUsage, ncclGinAnvilArmedChannelCreate(comm, remotePeer, 0, &ch));
+  EXPECT_EQ(ch, nullptr);
+  ncclGinAnvilArmedGroup_t group = nullptr;
+  EXPECT_EQ(ncclInvalidUsage, ncclGinAnvilArmedGroupCreate(comm, 1, &remotePeer, 0, &group));
+  EXPECT_EQ(group, nullptr);
+
+  if (localPeer >= 0) {
+    const int before = anvilArmedChannelsUntilRefused(comm, localPeer);
+    if (before > 0) {
+      const int peers[2] = {localPeer, remotePeer};
+      EXPECT_EQ(ncclInvalidUsage, ncclGinAnvilArmedGroupCreate(comm, 2, peers, 0, &group));
+      EXPECT_EQ(group, nullptr);
+      EXPECT_EQ(anvilArmedChannelsUntilRefused(comm, localPeer), before)
+          << "a refused group must give back the queues of the members it had made";
+    } else {
+      printf("[ INFO ] no armed channel to the peer on this host; the group rollback check did not run\n");
+    }
+  }
+  MPI_Barrier(MPI_COMM_WORLD);
+}
+
 // Everywhere but gfx1250, creation is refused cleanly rather than handing out a channel the device
 // functions would ignore.
 TEST_F(GinMPIDeviceTests, AnvilArmed_RefusedOffGfx1250_SingleNode) {
@@ -4171,6 +4386,15 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_RefusedOffGfx1250_SingleNode) {
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";
   ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  // Make the backend's queue to the peer first, so that only the gfx1250 check can refuse: without it
+  // the create would also fail for want of a backend queue.
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  std::vector<uint8_t> zeros(64, 0);
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, getActiveCommunicator(), zeros.size(), zeros.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
   ncclGinAnvilArmedChannel_t ch = nullptr;
   EXPECT_EQ(ncclInvalidUsage,
             ncclGinAnvilArmedChannelCreate(getActiveCommunicator(), 1 - MPIEnvironment::world_rank, 0, &ch));

@@ -21,10 +21,17 @@ namespace armed {
 // 2 s of the 100 MHz constant clock.
 constexpr uint64_t kDrainLimitCycles = 200000000ull;
 
+// Gives up only when the read index has not moved for kDrainLimitCycles: a destroy can release many
+// large puts, whose copies together take longer than that.
 __global__ void drainKernel(sdma_anvil::SdmaQueueDeviceHandle* q, uint64_t end, int* drained) {
-  const uint64_t t0 = wall_clock64();
+  uint64_t t0   = wall_clock64();
+  uint64_t last = __scoped_atomic_load_n(q->rptr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
   while (!q->isFlushed(end)) {
-    if (wall_clock64() - t0 > kDrainLimitCycles) {
+    const uint64_t now = __scoped_atomic_load_n(q->rptr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+    if (now != last) {
+      last = now;
+      t0   = wall_clock64();
+    } else if (wall_clock64() - t0 > kDrainLimitCycles) {
       __scoped_atomic_store_n(drained, 0, __ATOMIC_RELEASE, __MEMORY_SCOPE_SYSTEM);
       return;
     }

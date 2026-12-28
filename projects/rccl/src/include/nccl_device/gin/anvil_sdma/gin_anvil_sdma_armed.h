@@ -77,7 +77,9 @@ NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int p
 
 /**
  * Releases every put still posted on the channel, waits for the queue to drain, and frees it. No
- * kernel may use the channel any more. Not collective.
+ * kernel may use the channel any more. Not collective. Releasing sends those puts: the peer's
+ * destination window and signal must stay registered until this returns, so destroy the channels
+ * before the peer deregisters its windows or destroys its communicator.
  */
 NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedChannelDestroy(ncclComm_t comm, ncclGinAnvilArmedChannel_t channel);
 
@@ -108,7 +110,9 @@ NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedGroupCreate(ncclComm_t comm, int nPe
 
 /**
  * Releases every put still posted on any member, waits for every member's queue to drain, and frees the
- * group and its channels. No kernel may use them any more. Not collective.
+ * group and its channels. No kernel may use them any more. Not collective. As with
+ * ncclGinAnvilArmedChannelDestroy, the released puts are sent, so every member's peer must keep its
+ * destination window and signal registered until this returns.
  */
 NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedGroupDestroy(ncclComm_t comm, ncclGinAnvilArmedGroup_t group);
 
@@ -134,14 +138,17 @@ NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* queueOf(ncclGinAnvilArme
 //
 // The endWptr slots it reads belong to the puts asked about: rcclGinArmedPost reuses put k's slot only
 // once doneUpTo(k) has held, so doneSeq >= postSeq - depth and every put after doneSeq still owns its
-// slot. (A caller on another thread than the poster may see an older doneSeq and read a slot a later put
-// has taken; that put's end is further on, so the answer is only conservative.)
+// slot. The poster writes a slot before it releases postSeq, and the sender's fence orders that before
+// its sendSeq store, so the acquire load of sendSeq below makes every slot up to `sent` visible, also
+// to a caller in another workgroup, whose cache could otherwise still hold the slot's older value (0, or
+// the end of put k - depth: both earlier, which would say done too soon). A slot a later put has taken
+// holds a later end, so that answer is only conservative.
 NCCL_DEVICE_INLINE bool doneUpTo(ncclGinAnvilArmedChannel_t ch, uint64_t seq) {
   using nccl::utility::loadConst;
   if (seq <= __scoped_atomic_load_n(&ch->doneSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE)) {
     return true;
   }
-  const uint64_t sent = __scoped_atomic_load_n(&ch->sendSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  const uint64_t sent = __scoped_atomic_load_n(&ch->sendSeq, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
   if (seq > sent) {
     return false;
   }

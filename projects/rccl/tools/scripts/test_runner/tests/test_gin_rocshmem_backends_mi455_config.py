@@ -28,6 +28,7 @@ class Mi455PodSuitesTest(unittest.TestCase):
         cls.no_opt_in = suites["GIN Device MPI Tests - MI450 pod, no opt-ins (2 nodes, type unset)"]
         cls.opt_in = suites["GIN Device MPI Tests - MI450 pod, both opt-ins (2 nodes, type unset)"]
         cls.armed_1node = suites["GIN Device MPI Tests - MI450 armed puts on one host (1 node, NCCL_GIN_TYPE=7)"]
+        cls.armed_2node = suites["GIN Device MPI Tests - MI450 armed puts across hosts (2 nodes, type unset, both opt-ins)"]
 
     def env(self, suite, test):
         return {**self.proc.get_env_variables(), **suite.get("env_variables", {}), **test.get("env_variables", {})}
@@ -79,6 +80,20 @@ class Mi455PodSuitesTest(unittest.TestCase):
             self.assertEqual(env.get("NCCL_GIN_TYPE"), "7", test["name"])
             for name in _OPT_INS:
                 self.assertNotIn(name, env, test["name"])
+
+    def test_armed_two_host_suite(self):
+        # 2 ranks per host, so each rank has a peer on its host (the group's first member) and one on the
+        # other host; the opt-ins keep the Anvil SDMA backend, which the first member needs.
+        suite = self.armed_2node
+        self.assertTrue(suite["suite_details"]["enabled"])
+        shapes = {t["test_filter"]: (t["num_ranks"], t["num_nodes"], t["num_gpus"]) for t in suite["tests"]}
+        self.assertEqual(shapes, {"GinMPIDeviceTests.AnvilArmed_OtherHostRefused_MultiNode": (4, 2, 2)})
+        for test in suite["tests"]:
+            env = self.env(suite, test)
+            self.assertNotIn("NCCL_GIN_TYPE", env, test["name"])
+            self.assertEqual(env.get("NCCL_MNNVL_ENABLE"), "1", test["name"])
+            for name in _OPT_INS:
+                self.assertEqual(env.get(name), "1", f"{test['name']}: {name}")
 
     def test_filters_name_real_tests(self):
         # A filter that names no test runs nothing, and the runner reports that as skipped, not failed.
