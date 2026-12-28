@@ -1260,7 +1260,11 @@ rdc_status_t RdcWatchTableImpl::handle_fields(rdc_gpu_field_value_t* values, uin
       if (watchTable->health_watch_table_.at(group_id).reads_before == watchTable->reads_) {
         continue;
       }
-      watchTable->cache_mgr_->rdc_update_health_stats(group_id, gpu_index, values[i].field_value);
+      // A field that rdc_health_set() could not read has no history yet: this value starts it.
+      if (watchTable->cache_mgr_->rdc_update_health_stats(
+              group_id, gpu_index, values[i].field_value) == RDC_ST_NOT_FOUND) {
+        watchTable->cache_mgr_->rdc_health_set(group_id, gpu_index, values[i].field_value);
+      }
     }
   }
   return RDC_ST_OK;

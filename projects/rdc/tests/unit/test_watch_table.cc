@@ -193,7 +193,7 @@ class TelemetryOnly : public amd::rdc::RdcModuleMgr {
   std::shared_ptr<RecordingTelemetry> telemetry = std::make_shared<RecordingTelemetry>();
 };
 
-// The first values of a health watch: every field reads 0.
+// The first values of a health watch: every field reads 0, or fails while failing is set.
 class ZeroFetcher : public amd::rdc::RdcMetricFetcher {
  public:
   rdc_status_t acquire_smi_handle(RdcFieldKey) override { return RDC_ST_OK; }
@@ -203,12 +203,14 @@ class ZeroFetcher : public amd::rdc::RdcMetricFetcher {
     value->field_id = field_id;
     value->type = INTEGER;
     value->ts = now_ms();
-    return RDC_ST_OK;
+    return failing ? RDC_ST_SMI_ERROR : RDC_ST_OK;
   }
   rdc_status_t bulk_fetch_smi_fields(rdc_gpu_field_t*, uint32_t,
                                      std::vector<rdc_gpu_field_value_t>&) override {
     return RDC_ST_NOT_SUPPORTED;
   }
+
+  bool failing = false;
 };
 
 // The event fields are the VM fault and the process start and end. Records the listeners that
@@ -397,8 +399,8 @@ class WatchTable : public ::testing::Test {
       std::make_shared<amd::rdc::RdcCacheManagerImpl>();
   std::shared_ptr<TelemetryOnly> modules_ = std::make_shared<TelemetryOnly>();
   std::shared_ptr<RecordingEvents> events_ = std::make_shared<RecordingEvents>();
-  amd::rdc::RdcWatchTableImpl watch_table_{groups_, cache_, std::make_shared<ZeroFetcher>(),
-                                           modules_, events_};
+  std::shared_ptr<ZeroFetcher> fetcher_ = std::make_shared<ZeroFetcher>();
+  amd::rdc::RdcWatchTableImpl watch_table_{groups_, cache_, fetcher_, modules_, events_};
   rdc_gpu_gauges_t gauges_;
 };
 
@@ -694,6 +696,24 @@ TEST_F(WatchTable, EveryHealthWatchOnAGpuGetsItsSamples) {
               RDC_ST_OK);
     EXPECT_EQ(latest.value.l_int, 7000000) << "group " << g;
   }
+}
+
+// A counter that cannot be read when the health watch is set gets its history from the first
+// update that reads it. Its check never completed until the watch was set again.
+TEST_F(WatchTable, AHealthWatchRecoversFromAFailedFirstRead) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  fetcher_->failing = true;
+  ASSERT_EQ(watch_table_.rdc_health_set(gpus, RDC_HEALTH_WATCH_PCIE), RDC_ST_OK);
+  fetcher_->failing = false;
+  auto response = std::make_unique<rdc_health_response_t>();
+  ASSERT_EQ(watch_table_.rdc_health_check(gpus, response.get()), RDC_ST_OK);
+  ASSERT_EQ(response->incidents_count, 1u);
+  EXPECT_EQ(response->incidents[0].error.code, static_cast<uint32_t>(RDC_FR_HEALTH_CHECK_NOT_RUN));
+
+  modules_->telemetry->value = 0;
+  update_all();
+  ASSERT_EQ(watch_table_.rdc_health_check(gpus, response.get()), RDC_ST_OK);
+  EXPECT_EQ(response->incidents_count, 0u);
 }
 
 // A read of slow fields can take seconds; the watch, job and health calls of every client do not
