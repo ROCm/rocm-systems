@@ -189,6 +189,30 @@ std::string ginProxyTestSkipReason() {
   return "";
 }
 
+// Both opt-ins that let Anvil SDMA span the hosts of one fabric pod.
+bool fabricPodRequested() {
+  for (const char* name : {"RCCL_GIN_ANVIL_FABRIC_POD", "RCCL_GIN_ANVIL_FABRIC_MEM"}) {
+    const char* v = std::getenv(name);
+    if (v == nullptr || std::strcmp(v, "1") != 0) return false;
+  }
+  return true;
+}
+
+// As ginProxyTestSkipReason, but Anvil SDMA may span hosts once the fabric pod is requested. The caller
+// checks fabricPodMissingReason on its communicator.
+std::string ginMultiHostTestSkipReason() {
+  std::string local;
+  for (auto check : {ginEnvDisabledReason, ginTypeReason, cuMemReason}) {
+    if (local.empty()) local = check();
+  }
+  // Both split MPI_COMM_TYPE_SHARED, so every rank calls them.
+  std::string intranet = intranetReason();
+  std::string single = anvilSingleNodeReason();
+  if (local.empty()) local = std::move(intranet);
+  if (local.empty() && !fabricPodRequested()) local = std::move(single);
+  return mpiCoordinatedSkipReason(!local.empty(), local.empty() ? nullptr : local.c_str());
+}
+
 // For runs that need anvil-sdma and the proxy active together: a set NCCL_GIN_TYPE
 // filters out all but one backend type, and anvil-sdma is single-node only.
 std::string ginMixedBackendSkipReason() {
@@ -1767,6 +1791,178 @@ TEST_F(GinMPIDeviceTests, Put_CoopCta_Offsets) {
       const bool inPayload = i >= kPayload && i < kPayload + kTransferBytes;
       const uint8_t expected = inPayload ? hostSrc[kSrcWinOff + kSrcOff + (i - kPayload)] : kFill;
       ASSERT_EQ(expected, hostResult[i]) << "byte " << i << (inPayload ? " in the payload" : " outside the payload");
+    }
+  }
+}
+
+// One slot per peer in the source and in the destination window.
+constexpr size_t  kCoopA2ASlotBytes = 128 * 1024;
+constexpr size_t  kCoopA2ASrcOff    = 40;
+constexpr size_t  kCoopA2ADstOff    = 1027;
+constexpr uint8_t kCoopA2AFill      = 0xAB;
+
+struct CoopAllToAllResult {
+  unsigned int payloadBytes;  // payload bytes wrong right after the peer's signal
+  unsigned int outsideBytes;  // other destination bytes that changed
+  unsigned int firstPayload;  // 1 + destination offset of a wrong payload byte, 0 if none
+  unsigned int firstOutside;  // the same for a byte outside the payloads
+};
+
+// Differs by sender, receiver and launch, so a put that went to the wrong peer, came from the wrong slot or
+// is left over from an earlier launch mismatches.
+__device__ inline uint8_t coopAllToAllPattern(uint32_t launch, int from, int to, size_t i) {
+  return static_cast<uint8_t>(launch * 131u + from * 37u + to * 59u + i * 13u + (i >> 8) * 29u);
+}
+
+// Every rank puts a different slice to every other rank, the whole Coop entering each put, and checks each
+// slice it receives as soon as that peer's signal arrives. No counter, so the signal can ride the SDMA copy
+// where fused signals are enabled. Signal r counts the puts of rank r, signal nRanks the peers whose
+// destination is filled for this launch. Signals are never reset, so launch n waits for n of each.
+template <typename Coop>
+__global__ void putCoopAllToAllKernel(
+    int rank, int nRanks, ncclWindow_t srcWin, ncclWindow_t dstWin, uint8_t* src, uint8_t* dst, size_t bytes,
+    uint32_t launch, CoopAllToAllResult* result, struct ncclDevComm devComm) {
+  ncclGin gin{devComm, /*ginContext=*/0};
+  Coop coop{};
+  ncclTeam team = ncclTeamWorld(devComm);
+  const size_t dstBytes = nRanks * kCoopA2ASlotBytes;
+  const ncclGinSignal_t readySignal = nRanks;
+
+  for (int p = 0; p < nRanks; ++p) {
+    for (size_t i = threadIdx.x; i < bytes; i += blockDim.x) {
+      src[p * kCoopA2ASlotBytes + kCoopA2ASrcOff + i] = coopAllToAllPattern(launch, rank, p, i);
+    }
+  }
+  for (size_t i = threadIdx.x; i < dstBytes; i += blockDim.x) dst[i] = kCoopA2AFill;
+  __threadfence_system();
+  __syncthreads();
+
+  if (threadIdx.x == 0) {
+    for (int d = 1; d < nRanks; ++d) gin.signal(team, (rank + d) % nRanks, ncclGin_SignalInc{readySignal});
+  }
+  __syncthreads();
+  gin.waitSignal(coop, readySignal, static_cast<uint64_t>(launch) * (nRanks - 1));
+
+  for (int d = 1; d < nRanks; ++d) {
+    const int peer = (rank + d) % nRanks;
+    gin.put(team, peer, dstWin, rank * kCoopA2ASlotBytes + kCoopA2ADstOff, srcWin,
+            peer * kCoopA2ASlotBytes + kCoopA2ASrcOff, bytes, ncclGin_SignalInc{static_cast<ncclGinSignal_t>(rank)},
+            ncclGin_None{}, coop);
+  }
+
+  for (int d = 1; d < nRanks; ++d) {
+    const int peer = (rank + nRanks - d) % nRanks;
+    gin.waitSignal(coop, static_cast<ncclGinSignal_t>(peer), launch);
+    const size_t base = peer * kCoopA2ASlotBytes + kCoopA2ADstOff;
+    for (size_t i = threadIdx.x; i < bytes; i += blockDim.x) {
+      if (dst[base + i] != coopAllToAllPattern(launch, peer, rank, i)) {
+        atomicAdd(&result->payloadBytes, 1u);
+        atomicCAS(&result->firstPayload, 0u, static_cast<unsigned int>(base + i + 1));
+      }
+    }
+    __syncthreads();
+  }
+  gin.flush(coop);
+
+  for (size_t i = threadIdx.x; i < dstBytes; i += blockDim.x) {
+    const size_t slotOff = i % kCoopA2ASlotBytes;
+    const bool inPayload = static_cast<int>(i / kCoopA2ASlotBytes) != rank && slotOff >= kCoopA2ADstOff &&
+                           slotOff < kCoopA2ADstOff + bytes;
+    if (!inPayload && dst[i] != kCoopA2AFill) {
+      atomicAdd(&result->outsideBytes, 1u);
+      atomicCAS(&result->firstOutside, 0u, static_cast<unsigned int>(i + 1));
+    }
+  }
+}
+
+// gin.put from one thread and from whole CTAs of 64, 256 and 1024 threads, every rank to every other rank at
+// once. The Put_Coop* tests above have one sender and one receiver; this one also covers a queue, a window
+// address and a signal per peer, puts in both directions, and ranks on several hosts (Anvil SDMA: in one
+// fabric pod). The sizes straddle the 128 bytes above which an Anvil SDMA coop put is offered to the coop.
+TEST_F(GinMPIDeviceTests, Put_CoopAllToAll) {
+  if (auto reason = ginMultiHostTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
+    GTEST_SKIP() << "Requires 2-8 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ncclComm_t  comm   = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  if (requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA && comm->topo->nHosts > 1) {
+    const std::string missing = fabricPodMissingReason(comm);
+    if (auto reason = mpiCoordinatedSkipReason(!missing.empty(), missing.empty() ? nullptr : missing.c_str());
+        !reason.empty())
+      GTEST_SKIP() << reason;
+  }
+  SKIP_IF_GIN_UNSUPPORTED();
+
+  int rank = -1, nRanks = -1;
+  ncclCommUserRank(comm, &rank);
+  ncclCommCount(comm, &nRanks);
+  const size_t winBytes = nRanks * kCoopA2ASlotBytes;
+
+  void* dSrc = nullptr;
+  void* dDst = nullptr;
+  CoopAllToAllResult* dResult = nullptr;
+  auto memCleanup = makeScopeGuard([&]() {
+    if (dSrc) (void)ncclMemFree(dSrc);
+    if (dDst) (void)ncclMemFree(dDst);
+    if (dResult) (void)hipFree(dResult);
+  });
+  ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dSrc, winBytes));
+  ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&dDst, winBytes));
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dResult, sizeof(CoopAllToAllResult)));
+
+  ncclWindow_t srcWin = nullptr, dstWin = nullptr;
+  auto winCleanup = makeScopeGuard([&]() {
+    if (srcWin) (void)ncclCommWindowDeregister(comm, srcWin);
+    if (dstWin) (void)ncclCommWindowDeregister(comm, dstWin);
+  });
+  ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(comm, dSrc, winBytes, &srcWin, NCCL_WIN_COLL_SYMMETRIC));
+  ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(comm, dDst, winBytes, &dstWin, NCCL_WIN_COLL_SYMMETRIC));
+
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = nRanks + 1;
+  ncclDevComm devComm{};
+  ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &reqs, &devComm));
+  auto devCommCleanup = makeScopeGuard([&]() {
+    (void)ncclDevCommDestroy(comm, &devComm);
+  });
+  // A pass on another backend would say nothing about the requested one.
+  ASSERT_MPI_EQ(requestedGinType(), static_cast<int>(devComm.ginNetDeviceTypes[0]));
+
+  constexpr size_t kSizes[] = {64, 128, 129, 256, 1000, 3001, 4096, 16384, 65536, 100003};
+  constexpr int kLaunchesPerCase = 3;
+  uint8_t* src = static_cast<uint8_t*>(dSrc);
+  uint8_t* dst = static_cast<uint8_t*>(dDst);
+  uint32_t launch = 0;
+  // Drain a HIP error left by setup, so it does not look like a launch failure.
+  (void)hipGetLastError();
+  for (int threads : {1, 64, 256, 1024}) {
+    for (size_t bytes : kSizes) {
+      SCOPED_TRACE("threads=" + std::to_string(threads) + " bytes=" + std::to_string(bytes));
+      ASSERT_MPI_EQ(hipSuccess, hipMemset(dResult, 0, sizeof(CoopAllToAllResult)));
+      for (int i = 0; i < kLaunchesPerCase; ++i) {
+        ++launch;
+        if (threads == 1) {
+          putCoopAllToAllKernel<ncclCoopThread><<<1, threads, 0, stream>>>(
+              rank, nRanks, srcWin, dstWin, src, dst, bytes, launch, dResult, devComm);
+        } else {
+          putCoopAllToAllKernel<ncclCoopCta><<<1, threads, 0, stream>>>(
+              rank, nRanks, srcWin, dstWin, src, dst, bytes, launch, dResult, devComm);
+        }
+        // A failed launch enqueues nothing, so the sync below would pass.
+        ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+        ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/60));
+      }
+      CoopAllToAllResult result = {};
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&result, dResult, sizeof(result), hipMemcpyDeviceToHost));
+      EXPECT_EQ(0u, result.payloadBytes) << "wrong payload bytes, one at destination offset "
+                                         << result.firstPayload - 1 << " (slot of rank "
+                                         << (result.firstPayload - 1) / kCoopA2ASlotBytes << ")";
+      EXPECT_EQ(0u, result.outsideBytes) << "bytes changed outside the payloads, one at destination offset "
+                                         << result.firstOutside - 1;
+      ASSERT_MPI_TRUE(!HasFailure());
     }
   }
 }
@@ -9402,11 +9598,7 @@ TEST_F(GinMPIDeviceTests, MixedBackends_TwoNodeUnsetType) {
 
   ncclCommProperties_t props = NCCL_COMM_PROPERTIES_INITIALIZER;
   ASSERT_MPI_EQ(ncclSuccess, ncclCommQueryProperties(comm, &props));
-  auto envIsOne = [](const char* name) {
-    const char* v = std::getenv(name);
-    return v != nullptr && std::strcmp(v, "1") == 0;
-  };
-  if (envIsOne("RCCL_GIN_ANVIL_FABRIC_POD") && envIsOne("RCCL_GIN_ANVIL_FABRIC_MEM")) {
+  if (fabricPodRequested()) {
     // Both opt-ins ask for Anvil across hosts, so a missing pod condition skips
     // with its reason instead of passing on the PROXY assertions below.
     const std::string missing = fabricPodMissingReason(comm);

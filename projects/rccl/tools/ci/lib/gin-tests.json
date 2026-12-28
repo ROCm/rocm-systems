@@ -194,6 +194,22 @@
       "args": "--gtest_filter=GinMPIDeviceTests.Put_CoopCta_Regression:GinMPIDeviceTests.Put_CoopWarpSpan_Regression_AMD:GinMPIDeviceTests.Put_CoopCta_Offsets"
     },
     {
+      "_comment": "np $NP (2-8): every rank puts to every other rank at once, from one thread and from whole CTAs, 64 to 100003 bytes. At the default SDMA threshold the puts above 128 bytes go to the per-peer SDMA queues.",
+      "name": "rccl-gin-mpi-anvil-coop-put-alltoall",
+      "kind": "mpi-fixtures",
+      "bin": "rccl-UnitTestsMPI",
+      "env": ["NCCL_CUMEM_ENABLE=1", "RCCL_ENABLE_INTRANET=1", "NCCL_DMABUF_ENABLE=1", "HSA_NO_SCRATCH_RECLAIM=1", "NCCL_MSCCL_ENABLE=0", "NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7", "NCCL_DEBUG=WARN"],
+      "args": "--gtest_filter=GinMPIDeviceTests.Put_CoopAllToAll"
+    },
+    {
+      "_comment": "np $NP (2-8): as rccl-gin-mpi-anvil-coop-put-alltoall, with the puts of up to 4096 bytes copied with loads and stores.",
+      "name": "rccl-gin-mpi-anvil-coop-put-alltoall-ipc",
+      "kind": "mpi-fixtures",
+      "bin": "rccl-UnitTestsMPI",
+      "env": ["NCCL_CUMEM_ENABLE=1", "RCCL_ENABLE_INTRANET=1", "NCCL_DMABUF_ENABLE=1", "HSA_NO_SCRATCH_RECLAIM=1", "NCCL_MSCCL_ENABLE=0", "NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7", "NCCL_GIN_ANVIL_SDMA_THRESHOLD=4096", "NCCL_DEBUG=WARN"],
+      "args": "--gtest_filter=GinMPIDeviceTests.Put_CoopAllToAll"
+    },
+    {
       "_comment": "np 2: GDA VASignal_* coverage for AICOMRCCL-3180. MultiContext needs NCCL_GIN_NCONTEXTS>1; run that case separately.",
       "name": "rccl-gin-mpi-gda-va-signal",
       "kind": "mpi-fixtures",
