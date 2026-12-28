@@ -13,7 +13,7 @@ set(ROCPROFSYS_PROFILER_HUB_GIT_REPOSITORY
     "Git repository URL for profiler-hub fallback sparse checkout"
 )
 
-set(ROCPROFSYS_PROFILER_HUB_GIT_TAG "b8f8ae87d8b6ca9a3f169f7b4bea4c6f31adc828")
+set(ROCPROFSYS_PROFILER_HUB_GIT_TAG "821fd6c6b0346a463a1b3b985a8f4af4f6cb3970")
 
 set(ROCPROFSYS_PROFILER_HUB_GIT_SUBDIR
     "profilers/profiler-hub"
