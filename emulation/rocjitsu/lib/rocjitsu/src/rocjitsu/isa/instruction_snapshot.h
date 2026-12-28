@@ -17,6 +17,38 @@
 
 namespace rocjitsu {
 
+/// Classify barrier and Global Wave Sync instructions for synchronization traces.
+inline bool is_barrier_for_trace(const Instruction &inst) {
+  if (inst.is_barrier()) {
+    return true;
+  }
+  switch (inst.amdgpu_operation()) {
+  case amdgpu::Operation::DS_ATOMIC_ASYNC_BARRIER_ARRIVE_B64:
+  case amdgpu::Operation::DS_ATOMIC_BARRIER_ARRIVE_RTN_B64:
+  case amdgpu::Operation::DS_GWS_BARRIER:
+  case amdgpu::Operation::DS_GWS_INIT:
+  case amdgpu::Operation::DS_GWS_SEMA_BR:
+  case amdgpu::Operation::DS_GWS_SEMA_P:
+  case amdgpu::Operation::DS_GWS_SEMA_RELEASE_ALL:
+  case amdgpu::Operation::DS_GWS_SEMA_V:
+  case amdgpu::Operation::S_BARRIER:
+  case amdgpu::Operation::S_BARRIER_INIT:
+  case amdgpu::Operation::S_BARRIER_JOIN:
+  case amdgpu::Operation::S_BARRIER_LEAVE:
+  case amdgpu::Operation::S_BARRIER_SIGNAL:
+  case amdgpu::Operation::S_BARRIER_SIGNAL_ISFIRST:
+  case amdgpu::Operation::S_BARRIER_WAIT:
+  case amdgpu::Operation::S_GET_BARRIER_STATE:
+  case amdgpu::Operation::S_WAKEUP_BARRIER:
+    return true;
+  case amdgpu::Operation::Unknown:
+    return inst.mnemonic().find("barrier") != std::string_view::npos ||
+           inst.mnemonic().starts_with("ds_gws_");
+  default:
+    return false;
+  }
+}
+
 /// @brief A copy of one executed instruction's PC and encoding.
 ///
 /// @details The copy does not depend on code mappings or decoded-instruction
@@ -63,35 +95,8 @@ public:
 
   /// Whether reports keep `inst` when eliding a trace.
   static bool preserves_in_trace(const Instruction &inst) {
-    if (inst.is_waitcnt() || inst.has_embedded_memory_wait() || inst.is_barrier() ||
-        inst.writes_pc()) {
-      return true;
-    }
-    switch (inst.amdgpu_operation()) {
-    case amdgpu::Operation::DS_ATOMIC_ASYNC_BARRIER_ARRIVE_B64:
-    case amdgpu::Operation::DS_ATOMIC_BARRIER_ARRIVE_RTN_B64:
-    case amdgpu::Operation::DS_GWS_BARRIER:
-    case amdgpu::Operation::DS_GWS_INIT:
-    case amdgpu::Operation::DS_GWS_SEMA_BR:
-    case amdgpu::Operation::DS_GWS_SEMA_P:
-    case amdgpu::Operation::DS_GWS_SEMA_RELEASE_ALL:
-    case amdgpu::Operation::DS_GWS_SEMA_V:
-    case amdgpu::Operation::S_BARRIER:
-    case amdgpu::Operation::S_BARRIER_INIT:
-    case amdgpu::Operation::S_BARRIER_JOIN:
-    case amdgpu::Operation::S_BARRIER_LEAVE:
-    case amdgpu::Operation::S_BARRIER_SIGNAL:
-    case amdgpu::Operation::S_BARRIER_SIGNAL_ISFIRST:
-    case amdgpu::Operation::S_BARRIER_WAIT:
-    case amdgpu::Operation::S_GET_BARRIER_STATE:
-    case amdgpu::Operation::S_WAKEUP_BARRIER:
-      return true;
-    case amdgpu::Operation::Unknown:
-      return inst.mnemonic().find("barrier") != std::string_view::npos ||
-             inst.mnemonic().starts_with("ds_gws_");
-    default:
-      return false;
-    }
+    return inst.is_waitcnt() || inst.has_embedded_memory_wait() || inst.writes_pc() ||
+           is_barrier_for_trace(inst);
   }
 
   static bool is_nop_instruction(const Instruction &inst) {

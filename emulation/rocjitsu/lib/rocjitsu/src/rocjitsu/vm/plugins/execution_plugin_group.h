@@ -184,8 +184,9 @@ public:
   bool remove(ExecutionPlugin *plugin) {
     const std::vector<PluginEntry>::iterator found = std::ranges::find(
         plugins_, plugin, [](const PluginEntry &entry) { return entry.plugin.get(); });
-    if (found == plugins_.end())
+    if (found == plugins_.end()) {
       return false;
+    }
     // Destroy the removed plugin before its sink, including when erasing from
     // the middle would otherwise move-assign the sink ahead of the plugin.
     PluginEntry removed = std::move(*found);
@@ -815,10 +816,21 @@ public:
     });
   }
 
-  // Signal, state read and wait fire for one wave at a time, as often as its
-  // barrier instructions execute, so like the per-instruction hooks they
-  // serialize only for plugins that require serial hot hooks. Unlike those
-  // hooks they are not filtered by a plugin's per-wave subscription.
+  // Threshold changes, signals, state reads and waits fire for one wave
+  // at a time. They serialize only for plugins that require serial hot hooks
+  // and bypass the per-wave subscription filter.
+  void onAmdgpuNamedBarrierThreshold(const amdgpu::Wavefront &wf, uint32_t id,
+                                     NamedBarrierThresholdChange change) {
+    dispatch_with_optional_plugin_lock([&]() {
+      for (auto &entry : plugins_) {
+        if (auto *observer =
+                dynamic_cast<AmdgpuNamedBarrierThresholdObserver *>(entry.plugin.get())) {
+          observer->onAmdgpuNamedBarrierThreshold(wf, id, change);
+        }
+      }
+    });
+  }
+
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) {
     dispatch_with_optional_plugin_lock([&]() {
       for (auto &entry : plugins_) {

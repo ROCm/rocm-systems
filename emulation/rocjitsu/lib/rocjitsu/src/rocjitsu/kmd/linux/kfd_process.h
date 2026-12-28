@@ -1149,8 +1149,9 @@ private:
       (void)handle;
       // Delivery reserves the KFD address and handle only. A grant
       // without admission would shadow any existing pageable SVM.
-      if (allocation.pending_delivery)
+      if (allocation.pending_delivery) {
         continue;
+      }
       const auto domain =
           allocation.driver_gpu_mapping ? GpuGrantDomain::Driver : allocation.domain;
       next->ranges.push_back({allocation.gpu_va, allocation.size, allocation.admission_generations,
@@ -1297,8 +1298,9 @@ public:
     void consume_process_notification(uint64_t mask, uint32_t source_id = 0) {
       source_notifications[source_id].notified_mask &= ~mask;
       for (auto &[_, claim] : notification_claims) {
-        if (claim.source_id == source_id)
+        if (claim.source_id == source_id) {
           claim.consumed_mask |= claim.exception_mask & mask;
+        }
       }
     }
 

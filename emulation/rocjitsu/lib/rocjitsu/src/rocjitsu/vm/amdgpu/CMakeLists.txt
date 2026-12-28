@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 rj_add_object_library(rocjitsu_amdgpu_memory
+    ../../stats/component_statistics.cpp
     coalesced_lane_runs.cpp
     device_cache_coherence.cpp
     gpu_memory_access.cpp

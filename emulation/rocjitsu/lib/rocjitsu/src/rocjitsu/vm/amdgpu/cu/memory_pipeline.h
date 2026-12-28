@@ -24,6 +24,7 @@
 #include <optional>
 #include <queue>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -50,9 +51,28 @@ enum class [[nodiscard]] MemoryAccessCompletion {
 };
 
 using MemoryAccessDeferredCompletion = std::function<void()>;
-/// Borrowed during complete_access(). A deferred backend takes an owning
-/// completion from this factory before submitting or completing the writeback.
-using MemoryAccessCompletionFactory = std::function<MemoryAccessDeferredCompletion()>;
+/// Borrow a callable for one writeback. A synchronous access needs no
+/// type-erased ownership or destructor. Only a backend that defers completion
+/// calls the factory to acquire an owning callback.
+class MemoryAccessCompletionFactory {
+public:
+  template <typename Factory>
+    requires(std::is_object_v<Factory> &&
+             std::is_invocable_r_v<MemoryAccessDeferredCompletion, const Factory &>)
+  explicit MemoryAccessCompletionFactory(Factory &factory)
+      : context_(std::addressof(factory)),
+        take_([](const void *context) -> MemoryAccessDeferredCompletion {
+          return (*static_cast<const Factory *>(context))();
+        }) {}
+
+  MemoryAccessCompletionFactory(const MemoryAccessCompletionFactory &) = delete;
+  MemoryAccessCompletionFactory &operator=(const MemoryAccessCompletionFactory &) = delete;
+  [[nodiscard]] MemoryAccessDeferredCompletion operator()() const { return take_(context_); }
+
+private:
+  const void *context_;
+  MemoryAccessDeferredCompletion (*take_)(const void *);
+};
 
 /// @brief Base class for a memory pipeline stage (scalar, global, or local).
 ///
@@ -79,6 +99,7 @@ public:
                 "a wave's issue record and the tokens hold the same counters");
 
   struct WaitCounterTokens {
+    static WaitCounterTokens from_issue(const MemoryIssueInfo &issue);
     std::array<WaitCounterType, MAX_WAIT_COUNTER_TOKENS> types{};
     uint8_t size = 0;
   };
@@ -166,14 +187,20 @@ protected:
                   const MemoryAccessCompletionFactory &take_completion) = 0;
 
   void retry_entries(bool all_queues, uint32_t process_id, uint32_t queue_id);
+  template <typename Backend = MemoryPipeline, bool Record = false>
   VmAccessOutcome issue_impl(std::unique_ptr<Instruction> &inst, Wavefront &wf,
-                             bool retain_unavailable, bool routing_observed);
+                             bool retain_unavailable, bool routing_observed,
+                             WaitCounterTokens *charged = nullptr);
+  VmAccessOutcome handle_incomplete_issue(const PipelineEntry &entry,
+                                          std::unique_ptr<Instruction> &inst,
+                                          VmAccessOutcome access, bool retain_unavailable);
   [[nodiscard]] WaitCounterTokens issue_counters(const Instruction &inst) const;
   void acquire_wait_counters(Wavefront &wf, const WaitCounterTokens &counters);
   void release_wait_counters(Wavefront &wf, const WaitCounterTokens &counters);
   /// @brief Record @p counters in @p wf's issue record, once the access keeps them.
   static void record_issue_charges(Wavefront &wf, const WaitCounterTokens &counters);
   bool cancel_wait_check_issue(const PipelineEntry &entry);
+  template <typename Backend = MemoryPipeline>
   VmAccessOutcome complete_entry(const PipelineEntry &entry, std::unique_ptr<Instruction> &inst);
   void begin_statistics(Instruction *inst, const Wavefront &wf);
   void finish_statistics(Instruction *inst, MemoryPipelineStatistics::Terminal terminal);
@@ -336,6 +363,20 @@ protected:
   MemoryAccessCompletion
   complete_access(Instruction &inst, Wavefront &wf,
                   const MemoryAccessCompletionFactory &take_completion) override;
+};
+
+/// A CU embeds concrete backends. Resolve initiation and writeback statically
+/// on initial issue. The extensible MemoryPipeline interface remains available
+/// to standalone callers and for retry, with the same ownership protocol.
+template <typename Backend> class CuMemoryPipeline final : public Backend {
+  friend class MemoryPipeline;
+
+public:
+  using Backend::Backend;
+  VmAccessOutcome issue_routed(std::unique_ptr<Instruction> &inst, Wavefront &wf,
+                               bool routing_observed);
+  VmAccessOutcome issue_routed(std::unique_ptr<Instruction> &inst, Wavefront &wf,
+                               bool routing_observed, MemoryPipeline::WaitCounterTokens &charged);
 };
 
 } // namespace amdgpu

@@ -41,6 +41,7 @@ RJ_DIAGNOSTIC_POP
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -1646,8 +1647,9 @@ TEST_F(KfdIoctlTest, UnmappedGlobalAtomicRaisesMemoryExceptionEvent) {
 
   rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
   soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
-    if (cu == nullptr && !cp->compute_units().empty())
+    if (cu == nullptr && !cp->compute_units().empty()) {
       cu = cp->compute_units().front();
+    }
   });
   ASSERT_NE(cu, nullptr);
   auto *wave = cu->dispatch_wf(/*wg_id=*/0, kKernelAddress, /*sgprs=*/16, /*vgprs=*/4);

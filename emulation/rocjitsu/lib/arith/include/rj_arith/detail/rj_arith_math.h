@@ -63,12 +63,27 @@ int rj_internal_arith_v_log_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, uint32_t *trapsts);
 
-// CDNA TRIG_PREOP: A/D each span two VGPRs; B is one selector VGPR (low five bits). gfx942/gfx950
-// gate OMOD on output flushing and !IEEE; gfx1250 always applies it. With no OMOD, tiny pieces
-// remain even under guest output flushing. ABS_A/NEG_A are accepted but cannot change A's exponent.
-// CLAMP caps results at one. Loose shares this integer model; bit_exact_strict and
+// Inherited CDNA TRIG_PREOP (_gfx908 for older CDNA/Radeon permissive modes, plus _gfx1250):
+// A/D each span two VGPRs; B is one selector VGPR (low five bits). _gfx908 gates OMOD on output
+// flushing and !IEEE; _gfx1250 always applies it. With no OMOD, tiny pieces remain even under
+// guest output flushing. ABS_A/NEG_A are accepted but cannot change A's exponent. CLAMP caps
+// results at one. Loose shares this 1201-bit integer model; bit_exact_strict and
 // bit_exact_strict_with_fp_status are unsupported, FP status unused. Inputs may alias destinations.
 // Errors/inactive lanes preserve outputs; zero EXEC permits nulls.
+int rj_internal_arith_v_trig_preop_f64_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *const *d,
+                                                  const uint32_t *const *a, const uint32_t *b,
+                                                  uint32_t *state);
+int rj_internal_arith_v_trig_preop_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *const *d,
+                                                  const uint32_t *const *a, const uint32_t *b,
+                                                  uint32_t *state);
+// MI300X (gfx942) and MI350X (gfx950) TRIG_PREOP: use the 1184-bit hardware table and
+// output-flush/OMOD rules (flushing subnormal pieces under FP_FLUSH_OUTPUT_DENORMALS and before
+// active OMOD when FP_FLUSH_OUTPUT_DENORMALS && !IEEE, independent of FP_ROUND), calibrated
+// against MI300X and MI350X captures across all semantics including bit_exact_strict and
+// bit_exact_strict_with_fp_status (leaving state unchanged, as V_TRIG_PREOP_F64 never raises
+// TRAPSTS).
 int rj_internal_arith_v_trig_preop_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a, const uint32_t *b,
@@ -77,10 +92,6 @@ int rj_internal_arith_v_trig_preop_f64_w64_gfx942(uint64_t flags, uint64_t exec_
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a, const uint32_t *b,
                                                   uint32_t *state);
-// MI350X (gfx950) TRIG_PREOP: uses the 1184-bit hardware table and output-flush/OMOD rules,
-// calibrated against MI350X captures in bit_exact_strict, and
-// bit_exact_strict_with_fp_status (leaving state unchanged, as MI350X V_TRIG_PREOP_F64 never
-// raises TRAPSTS).
 int rj_internal_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a, const uint32_t *b,
@@ -1062,18 +1073,35 @@ int rj_internal_arith_v_fract_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts);
 
-// Inherited CDNA FP32 math models for gfx942, gfx1250, gfx908/gfx90a and gfx1010/gfx1030 SQRT,
-// plus MI350X-calibrated gfx950 entry points. gfx1250 RCP, RSQ, EXP, LOG, SIN and COS reuse the
-// RDNA4 values with no status storage, so they never raise the RDNA4 causes. Gfx950 qualifies
-// bit_exact_strict (rejecting uncaptured effective OMOD or SDWA in strict mode). Uncalibrated
-// architectures reject strict modes. Each operand occupies one VGPR. Controls and DPP follow the
-// corresponding gfx11 (gfx942/gfx950) or gfx12 (gfx1250) math entry point. On gfx942/gfx1250 and
-// older targets, RCP_IFLAG retains the CDNA legacy rule and always quiets NaNs; on gfx950,
-// signaling NaNs stay signaling when MODE.IEEE is clear and quiet when MODE.IEEE is set.
-// Subnormal inputs do not raise it. gfx942 forms accept ALU_SDWA: arithmetic uses nearest rounding,
-// then output scaling/clamp follows the inherited SDWA policy before separate byte placement.
-// SIN/IFLAG output follows guest MODE rounding/denormal gating; other math output uses nearest
-// rounding and the IEEE gate. SDWA excludes DPP; gfx1250 does not accept it.
+// Inherited CDNA FP32 math models for gfx1250 and gfx908/gfx90a (_gfx908), plus MI300X-calibrated
+// gfx942 and MI350X-calibrated gfx950 entry points. gfx1250 RCP, RSQ, EXP, LOG, SIN and COS reuse
+// the RDNA4 values with no status storage, so they never raise the RDNA4 causes. Older gfx908 and
+// gfx90a callers route through the _gfx908 entry points, preserving their loose/best-effort model
+// (VOP3 RCP_IFLAG always quiets NaNs and gates OMOD on IEEE=0 with output denormals flushed; SDWA
+// SIN and RCP_IFLAG follow guest-mode output quieting and denormal gating while other FP32 SFUs use
+// nearest-output scaling; both strict modes return UNSUPPORTED_SEMANTICS).
+// Gfx942 qualifies bit_exact_strict across register, DPP16, VOP3 mul:2/mul:4/div:2 on all FP32 SFUs
+// and RCP_IFLAG, and SDWA mul:2 on all FP32 SFUs (rejecting uncaptured active SDWA mul:4/div:2 and
+// RCP_IFLAG SDWA OMOD in strict mode). Gfx950 qualifies bit_exact_strict (including captured VOP3
+// mul:2/div:2 across all FP32 SFUs and RCP_IFLAG, VOP3 mul:4 on RCP/EXP, SDWA mul:2 across all FP32
+// SFUs, and SDWA mul:4/div:2 on RCP/RSQ with preserved FP32 subnormals; uncaptured active OMOD
+// encodings, including RCP_IFLAG SDWA OMOD and VOP3 mul:4 outside RCP/EXP, reject strict mode).
+// Uncalibrated architectures reject strict modes. Each operand occupies one VGPR.
+// Controls and DPP follow the corresponding gfx11 (_gfx908/gfx942/gfx950) or gfx12 (gfx1250) math
+// entry point. On gfx1250 and older _gfx908 targets, RCP_IFLAG retains the CDNA legacy rule and
+// always quiets NaNs; on gfx942 and gfx950, signaling NaNs stay signaling when MODE.IEEE is clear
+// and quiet when MODE.IEEE is set. _gfx908/gfx942/gfx950 forms accept ALU_SDWA: arithmetic uses
+// nearest rounding, then output scaling/clamp follows the architecture's SDWA policy (preserving
+// sNaN on gfx942/gfx950 V_SIN_F32 when MODE.IEEE is clear, while _gfx908 V_SIN_F32 quiets NaNs)
+// before separate byte placement. SIN and SDWA RCP_IFLAG output follow guest MODE denormal gating;
+// gfx942/gfx950 VOP3 RCP_IFLAG and other math output use nearest rounding and the IEEE gate. SDWA
+// excludes DPP; gfx1250 does not accept it.
+int rj_internal_arith_v_rcp_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
+int rj_internal_arith_v_rcp_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_rcp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts);
@@ -1089,6 +1117,12 @@ int rj_internal_arith_v_rcp_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_rcp_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *excp_flag_user);
+int rj_internal_arith_v_rcp_iflag_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t *trapsts);
+int rj_internal_arith_v_rcp_iflag_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                  uint64_t instruction_flags, uint32_t *d,
                                                  const uint32_t *a, uint32_t *trapsts);
@@ -1104,6 +1138,12 @@ int rj_internal_arith_v_rcp_iflag_f32_w64_gfx950(uint64_t flags, uint64_t exec_m
 int rj_internal_arith_v_rcp_iflag_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, uint32_t *excp_flag_user);
+int rj_internal_arith_v_rsq_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
+int rj_internal_arith_v_rsq_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_rsq_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts);
@@ -1119,6 +1159,12 @@ int rj_internal_arith_v_rsq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_rsq_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *excp_flag_user);
+int rj_internal_arith_v_sqrt_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts);
+int rj_internal_arith_v_sqrt_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_sqrt_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *trapsts);
@@ -1134,6 +1180,12 @@ int rj_internal_arith_v_sqrt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_sqrt_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *excp_flag_user);
+int rj_internal_arith_v_exp_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
+int rj_internal_arith_v_exp_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_exp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts);
@@ -1149,6 +1201,12 @@ int rj_internal_arith_v_exp_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_exp_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *excp_flag_user);
+int rj_internal_arith_v_log_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
+int rj_internal_arith_v_log_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_log_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts);
@@ -1164,6 +1222,12 @@ int rj_internal_arith_v_log_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_log_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *excp_flag_user);
+int rj_internal_arith_v_sin_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
+int rj_internal_arith_v_sin_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_sin_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts);
@@ -1179,6 +1243,12 @@ int rj_internal_arith_v_sin_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_sin_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *excp_flag_user);
+int rj_internal_arith_v_cos_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
+int rj_internal_arith_v_cos_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_cos_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts);
@@ -1195,14 +1265,16 @@ int rj_internal_arith_v_cos_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *excp_flag_user);
 
-// Inherited CDNA FP16 math for gfx942 and gfx1250, plus MI350X-calibrated gfx950 entry points.
-// Gfx950 qualifies bit_exact_strict (rejecting uncaptured effective OMOD in strict mode and falling
-// back to Loose when allowed). Gfx942 and gfx1250 reject bit_exact_strict and
-// bit_exact_strict_with_fp_status. One VGPR per operand; HIGH_A/HIGH_D select halves, preserving
-// the other destination half. Controls and DPP follow the corresponding gfx11 (gfx942/gfx950) or
-// gfx12 (gfx1250) APIs, including Loose freedom to ignore ROUND and intermediate half rounding.
-// gfx942/gfx950 also accept ALU_SDWA to finalize the already-scaled selected half; byte placement
-// is separate, and SDWA cannot be combined with DPP.
+// Inherited CDNA FP16 math for gfx1250, plus MI300X-calibrated gfx942 and MI350X-calibrated gfx950
+// entry points. Gfx942 qualifies bit_exact_strict across register, DPP16, VOP3 mul:2/div:2 (and
+// V_RCP_F16 VOP3 mul:4), and SDWA mul:2; gfx950 qualifies bit_exact_strict across register, DPP16,
+// and VOP3/SDWA mul:2; both reject uncaptured active OMOD encodings in strict mode and fall back to
+// Loose when allowed, and return UNSUPPORTED_FP_STATUS in bit_exact_strict_with_fp_status. Gfx1250
+// rejects bit_exact_strict and bit_exact_strict_with_fp_status. One VGPR per operand; HIGH_A/HIGH_D
+// select halves, preserving the other destination half. Controls and DPP follow the corresponding
+// gfx11 (gfx942/gfx950) or gfx12 (gfx1250) APIs, including Loose freedom to ignore ROUND and
+// intermediate half rounding. gfx942/gfx950 also accept ALU_SDWA to finalize the already-scaled
+// selected half; byte placement is separate, and SDWA cannot be combined with DPP.
 int rj_internal_arith_v_rcp_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts);

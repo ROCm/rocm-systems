@@ -53,8 +53,9 @@ TEST_P(FaultOrdinaryWrongAddress, ChangesOnlySignedByteOffsetAndPreservesComplet
           EXPECT_EQ(site.byte_offset, offset);
           EXPECT_EQ(site.raw_scope, scope);
           std::vector<OrdinaryAcquireMember> expected_waits = {{12, 4, "s_wait_loadcnt"}};
-          if (fixture.arch == IsaFamily::Cdna5)
+          if (fixture.arch == IsaFamily::Cdna5) {
             expected_waits.push_back({32, 4, "s_wait_loadcnt"});
+          }
           EXPECT_EQ(site.wait_members, expected_waits);
           ASSERT_EQ(site.cache_members.size(), 1u);
           EXPECT_EQ(site.cache_members.front().offset, 20u);
@@ -178,6 +179,24 @@ TEST_P(FaultOrdinaryWrongAddress, ExactSelectionUsesQualifiedOrdinalAndPristineI
       found.value(), {.exact = selected.value(), .ordinal = std::numeric_limits<size_t>::max()},
       error);
   ASSERT_TRUE(exact.succeeded()) << error.message;
+  const FaultMutationContext foreign(image);
+  constexpr uint32_t invalid_delta = 2;
+  EXPECT_TRUE(apply_ordinary_wrong_address(source, exact.value(), invalid_delta, error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::InvalidParameters);
+  EXPECT_EQ(error.offset, second_qualified_offset);
+  EXPECT_EQ(error.message,
+            "ordinary byte delta must be positive, four-byte aligned, and at most 0x7fffff");
+  EXPECT_TRUE(apply_ordinary_wrong_address(foreign, exact.value(), invalid_delta, error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+  EXPECT_EQ(error.offset, 0u);
+  EXPECT_EQ(error.message, "selection belongs to another or expired ordinary acquire source");
+  EXPECT_TRUE(apply_ordinary_wrong_address(source, OrdinaryAcquireSelection{}, invalid_delta, error)
+                  .failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+  EXPECT_EQ(error.offset, 0u);
+  EXPECT_EQ(error.message, "selection belongs to another or expired ordinary acquire source");
+  EXPECT_TRUE(std::ranges::equal(foreign.image(), image));
+
   std::vector<uint8_t> first;
   for (uint32_t delta : {4u, 8u}) {
     const FailureOr<OrdinaryWrongAddressResult> mutant =
@@ -185,10 +204,11 @@ TEST_P(FaultOrdinaryWrongAddress, ExactSelectionUsesQualifiedOrdinalAndPristineI
     ASSERT_TRUE(mutant.succeeded()) << error.message;
     EXPECT_TRUE(test::ordinary_wrong_address_output_matches(source, second_qualified_offset, delta,
                                                             mutant.value().image));
-    if (first.empty())
+    if (first.empty()) {
       first = mutant.value().image;
-    else
+    } else {
       EXPECT_NE(first, mutant.value().image);
+    }
   }
   EXPECT_TRUE(select_ordinary_acquire(found.value(),
                                       {.exact = OrdinaryAcquireSelection{}, .ordinal = 0}, error)
@@ -338,8 +358,9 @@ TEST_P(FaultOrdinaryWrongAddress, CrossFunctionFallthroughPreservesExactIdentity
       ASSERT_TRUE(later_mutant.succeeded()) << error.message;
       EXPECT_TRUE(test::ordinary_wrong_address_output_matches(source, later_offset, 8,
                                                               later_mutant.value().image));
-      if (explicit_branch)
+      if (explicit_branch) {
         continue;
+      }
 
       const FailureOr<OrdinaryAcquireSelection> first =
           select_ordinary_acquire(inventory.value(), {}, error);
@@ -482,8 +503,8 @@ TEST_P(FaultOrdinaryWrongAddress, EmissionFailureLeavesPristineSourceForRepeated
 TEST(FaultOrdinaryWrongAddressCapabilities, AllModernProfilesAdvertiseMatchingMutationRows) {
   const std::vector<OrdinaryWrongAddressCapability> capabilities =
       ordinary_wrong_address_capabilities();
-  ASSERT_EQ(capabilities.size(), 8u);
-  for (const test::OrdinaryTargetCase &fixture : test::kOrdinaryTargetCases)
+  ASSERT_EQ(capabilities.size(), 10u);
+  for (const test::OrdinaryTargetCase &fixture : test::kOrdinaryTargetCases) {
     EXPECT_EQ(std::ranges::count_if(capabilities,
                                     [&](const OrdinaryWrongAddressCapability &capability) {
                                       return capability.target == fixture.target &&
@@ -494,9 +515,11 @@ TEST(FaultOrdinaryWrongAddressCapabilities, AllModernProfilesAdvertiseMatchingMu
                                                       : OrdinaryAcquireProfile::Rdna4GlobalB32);
                                     }),
               1);
+  }
   for (const test::OrdinaryTargetCase &fixture : test::kOrdinaryTargetCases) {
-    if (fixture.arch != IsaFamily::Rdna4)
+    if (fixture.arch != IsaFamily::Rdna4) {
       continue;
+    }
     const FaultMutationContext source(test::make_ordinary_elf(fixture));
     FaultMutationError error;
     const FailureOr<OrdinaryAcquireInventory> found =

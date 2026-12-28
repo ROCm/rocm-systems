@@ -33,6 +33,7 @@ rocjitsu paths [--json]
 | `--vfio-socket <path>` | Serve a local GPU as a PCI function over VFIO-user. Repeat once per local GPU in ordinal order for a multi-GPU node. The socket count must match the selected node's local GPU count, and paths must be distinct. Requires a build configured with `ROCJITSU_ENABLE_VFIO=ON` and a VMM that shares guest RAM through mmap-able file descriptors. |
 | `--cpu-thread-budget <n>` | Override the launch's CPU thread budget without rewriting the source config. Zero selects automatic sizing. Not available with `--attach`. |
 | `--wait-checking <off|on|all>` | Override wait-checking for this launch without rewriting the source config. Not available with `--attach`. |
+| `--component-config TYPE:KEY=VALUE[,KEY=VALUE...]` | Apply settings to every component of the specified type. Repeatable. Top-level CU policies apply last. Unavailable with `--attach`, hardware DBT, or an external `simulator_config`. |
 | `--thread-budget-table` | Print engine and dispatch thread allocations for the selected config, then exit without launching an application. |
 | `--check-vfio-user` | Exit successfully only when the selected binary includes VFIO-user support. |
 | `paths [--json]` | Print the default runtime directory, daemon socket, and config handoff path in text or JSON form. |

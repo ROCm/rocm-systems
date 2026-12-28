@@ -1175,6 +1175,11 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
     ::rdc::GetInstanceProfileResponse* reply) {
   uint32_t entity_index = request->entity_index();
   uint32_t resource_type = request->resource_type();
+  // A client can send any number. Casting one outside rdc_instance_resource_type_t to it is
+  // undefined.
+  if (resource_type >= RDC_ACCELERATOR_RESOURCE_MAX) {
+    return reply_status(reply, RDC_ST_BAD_PARAMETER);
+  }
   rdc_resource_profile_t profile;
   memset(&profile, 0, sizeof(profile));
 

@@ -507,9 +507,10 @@ TEST(VmEmbeddingApi, NativeReplacementDuringBackingReceipt) {
                             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF),
                             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)};
     sock_fprog program{static_cast<unsigned short>(std::size(filter)), filter};
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0)
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0) {
       listener = static_cast<int>(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
                                           SECCOMP_FILTER_FLAG_NEW_LISTENER, &program));
+    }
     start.arrive_and_wait();
     start.arrive_and_wait();
     if (listener >= 0) {
@@ -568,11 +569,13 @@ TEST(VmEmbeddingApi, NativeReplacementDuringBackingReceipt) {
   bool received = false;
   while (listener >= 0 && !done.load()) {
     pollfd ready{listener, POLLIN, 0};
-    if (poll(&ready, 1, 20) <= 0 || !(ready.revents & POLLIN))
+    if (poll(&ready, 1, 20) <= 0 || !(ready.revents & POLLIN)) {
       continue;
+    }
     seccomp_notif request{};
-    if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, &request) != 0)
+    if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, &request) != 0) {
       continue;
+    }
     if (request.data.nr == SYS_recvmsg) {
       EXPECT_EQ(dup2(saved, STDOUT_FILENO), STDOUT_FILENO);
       received = true;
@@ -601,8 +604,9 @@ TEST(VmEmbeddingApi, NativeReplacementDuringBackingReceipt) {
   EXPECT_EQ(close(saved), 0);
   EXPECT_EQ(close(pipefd[0]), 0);
   EXPECT_EQ(close(pipefd[1]), 0);
-  if (listener < 0)
+  if (listener < 0) {
     GTEST_SKIP() << "seccomp notifications unavailable";
+  }
 #else
   GTEST_SKIP() << "seccomp notifications unavailable";
 #endif

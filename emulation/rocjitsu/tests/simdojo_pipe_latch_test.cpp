@@ -8,6 +8,8 @@
 #include "simdojo/components/pipe_latch.h"
 #include "simdojo/sim/clock_domain.h"
 #include "simdojo/sim/clocked.h"
+#include "simdojo/sim/event_queue.h"
+#include "simdojo/sim/local_event_queue.h"
 #include "simdojo/sim/sim_types.h"
 #include "simdojo/sim/simulation.h"
 
@@ -22,6 +24,112 @@
 using namespace simdojo;
 
 namespace {
+
+TEST(ClockDomainTest, QuantizesDurationsIndependentlyOfPhase) {
+  const auto domain = ClockDomain::create("clk", 3'000'000'000, 5000);
+  ASSERT_TRUE(domain.succeeded());
+  const auto &clock = domain.value();
+  EXPECT_EQ(clock.latency_cycles(0), 0u);
+  EXPECT_EQ(clock.latency_cycles(1), 1u);
+  EXPECT_EQ(clock.latency_cycles(499), 1u);
+  EXPECT_EQ(clock.latency_cycles(500), 2u);
+  EXPECT_EQ(clock.latency_cycles(TICKS_PER_SECOND), clock.frequency());
+  const auto fastest = ClockDomain::create("fast", TICKS_PER_SECOND);
+  ASSERT_TRUE(fastest.succeeded());
+  EXPECT_EQ(fastest.value().latency_cycles(kMaxTick), kMaxCycle);
+}
+
+TEST(LocalEventQueueTest, MovesValuesAndBreaksTiesByTheKeyOnly) {
+  LocalEventQueue<std::unique_ptr<int>, std::pair<Tick, int>> pending;
+  pending.push({7, 2}, std::make_unique<int>(30));
+  pending.push({4, 3}, std::make_unique<int>(10));
+  pending.push({7, 1}, std::make_unique<int>(20));
+  EXPECT_EQ(pending.front().time.first, 4u);
+  EXPECT_EQ(*pending.pop().value, 10);
+  EXPECT_EQ(*pending.pop().value, 20);
+  EXPECT_EQ(*pending.pop().value, 30);
+  EXPECT_TRUE(pending.empty());
+}
+
+TEST(EventQueueTest, BringingANonRootTimerForwardPreservesHeapAndTieOrder) {
+  EventQueue queue;
+  Event other(nullptr, EventType::TIMER_CALLBACK);
+  Event moved(nullptr, EventType::TIMER_CALLBACK);
+  Event waiting(nullptr, EventType::TIMER_CALLBACK);
+  queue.push({1, 0, &other, nullptr});
+  queue.push({20, 0, &other, nullptr});
+  queue.push({30, 0, &other, nullptr});
+  queue.push({40, 0, &other, nullptr});
+  queue.push({50, 0, &moved, nullptr});
+  queue.push({5, 0, &waiting, nullptr});
+  queue.push({12, 0, &other, nullptr});
+
+  // The timer must pass its parent at tick 20. Moving it counts as a
+  // new request at tick 5 even though we first queued it before waiting.
+  queue.bring_forward(&moved, 5);
+  std::vector<std::pair<Tick, Event *>> order;
+  while (!queue.empty()) {
+    const auto entry = queue.pop();
+    order.emplace_back(entry.timestamp, entry.event);
+  }
+  const std::vector<std::pair<Tick, Event *>> expected{{1, &other},  {5, &waiting}, {5, &moved},
+                                                       {12, &other}, {20, &other},  {30, &other},
+                                                       {40, &other}};
+  EXPECT_EQ(order, expected);
+}
+
+TEST(ClockedTest, EarlierInputsPreemptDeferredEdgesWithoutDuplicateCallbacks) {
+  class Receiver final : public Clocked<Component> {
+  public:
+    explicit Receiver(ClockDomain domain) : Clocked("receiver", std::move(domain)) {}
+    void startup() override {
+      wake_on(42);
+      wake_on(14);
+      wake_on(9);
+      wake_on(12);
+      schedule_event(&input_, clock_domain().edge(3) - 1);
+    }
+    bool advance(Tick now) override {
+      EXPECT_EQ(now, clock_domain().edge(clock_cycle()));
+      EXPECT_EQ(now, current_tick());
+      cycles.push_back(clock_cycle());
+      if (clock_cycle() == 4) {
+        wake_on(9);
+      }
+      if (clock_cycle() == 9) {
+        wake_on(14);
+        return true;
+      }
+      if (clock_cycle() == 10) {
+        wake_on(14);
+      }
+      return false;
+    }
+    std::vector<uint64_t> cycles;
+
+  private:
+    Event input_{this, EventType::TIMER_CALLBACK, [this](Tick now, Message *) {
+                   EXPECT_EQ(landing_cycle(now), 3u);
+                   wake_on(landing_cycle(now, 2));
+                 }};
+  };
+
+  auto clock = ClockDomain::create("clock", 3'000'000'000, 7);
+  ASSERT_TRUE(clock.succeeded());
+  EXPECT_EQ(clock.value().cycle_after(kMaxTick - 7, 10), clock.value().cycle_at_or_after(kMaxTick));
+  SimulationEngine engine({.num_threads = 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto receiver = std::make_unique<Receiver>(std::move(clock).value());
+  auto *probe = receiver.get();
+  root->add_child(std::move(receiver));
+  engine.topology().set_root(std::move(root));
+  util::StringDiagnostic error;
+  ASSERT_TRUE(engine.create(error.emitter()).succeeded()) << error.message();
+  EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  EXPECT_EQ(probe->cycles, (std::vector<uint64_t>{4, 9, 10, 14}));
+  EXPECT_FALSE(probe->running());
+  EXPECT_EQ(probe->current_tick(), probe->clock_domain().edge(14));
+}
 
 TEST(PipeLatchTest, WrittenValueIsValidAfterTheClockEdge) {
   PipeLatch<int> latch;
@@ -244,7 +352,8 @@ TEST(ClockedTest, ClocksOnExactEdgesAndNumbersThem) {
   engine.topology().set_root(std::move(root));
   ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
   resumed->resume_clock(2001);
-  EXPECT_EQ(resumed->clock_cycle(), 7u) << "edge 6 is at 2000";
+  EXPECT_TRUE(resumed->running());
+  EXPECT_EQ(resumed->clock_cycle(), 0u) << "edge 7 is pending";
   EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
   EXPECT_EQ(started->ticks, (std::vector<Tick>{333, 666, 1000, 1333, 1666, 2000}));
   EXPECT_EQ(started->cycles, (std::vector<uint64_t>{1, 2, 3, 4, 5, 6}));
@@ -268,8 +377,9 @@ TEST(ClockedTest, ClockResumedAtTickMaxFiresOnceAndStops) {
   engine.topology().set_root(std::move(root));
   ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
   recorder->resume_clock(kMaxTick);
-  EXPECT_EQ(recorder->clock_cycle(), kMaxCycle);
+  EXPECT_EQ(recorder->clock_cycle(), 0u);
   EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  EXPECT_EQ(recorder->clock_cycle(), kMaxCycle);
   EXPECT_EQ(recorder->ticks, (std::vector<Tick>{kMaxTick}));
   EXPECT_EQ(recorder->cycles, (std::vector<uint64_t>{kMaxCycle}));
   EXPECT_FALSE(recorder->running());
@@ -342,7 +452,7 @@ TEST(ClockedTest, FractionalPeriodKeepsPhaseOnResumeAndConsecutiveEdges) {
   ASSERT_TRUE(engine.create().succeeded());
   clocked->resume_clock(1007);
   clocked->resume_clock(1008);
-  EXPECT_EQ(clocked->clock_cycle(), 3u);
+  EXPECT_EQ(clocked->clock_cycle(), 0u);
   EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
   EXPECT_EQ(clocked->ticks, (std::vector<Tick>{1007, 1340, 1673, 2007}));
   EXPECT_EQ(clocked->cycles, (std::vector<uint64_t>{3, 4, 5, 6}));
