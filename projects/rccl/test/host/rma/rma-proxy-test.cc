@@ -995,4 +995,60 @@ TEST_F(RmaProxyAllocGraphTest, DestroyContext_PendingDescsAcrossIndexWrap_AreAll
     EXPECT_EQ(pending, destroyed);
 }
 
+// AICOMRCCL-2680: the dump lists what is pending across the 2^32 index wrap. It reads the indices while they still
+// move, so it can also see the consumer ahead of the producer; it must then list nothing and return.
+TEST_F(RmaProxyAllocGraphTest, DumpState_ListsPendingDescsAcrossIndexWrapAndNoneFromATornSnapshot) {
+    constexpr size_t   kQueueSize     = 4;
+    constexpr uint32_t kConsumerIndex = UINT32_MAX;
+    constexpr uint32_t kPendingDescs  = 2;
+
+    const size_t                   nRanks = comm_->nRanks;
+    std::vector<uint64_t>          seqs(nRanks, 0);
+    std::vector<uint32_t>          pis(nRanks, 0), cis(nRanks, 0);
+    std::vector<ncclRmaProxyDesc*> circular(nRanks * kQueueSize, nullptr);
+    std::vector<ncclIntruQueue<ncclRmaProxyDesc, &ncclRmaProxyDesc::next>> inProgress(nRanks);
+    for (auto& queue : inProgress) ncclIntruQueueConstruct(&queue);
+
+    ncclRmaProxyDesc descs[kPendingDescs] = {};
+    for (uint32_t i = 0; i < kPendingDescs; i++) {
+        descs[i].opSeq = 101 + i;
+        circular[(kConsumerIndex + i) & (kQueueSize - 1)] = &descs[i];
+    }
+    cis[0] = kConsumerIndex;
+    pis[0] = kConsumerIndex + kPendingDescs;
+
+    ncclRmaProxyCtx ctx{};
+    ctx.comm             = comm_.get();
+    ctx.queueSize        = kQueueSize;
+    ctx.readySeqs        = seqs.data();
+    ctx.doneSeqs         = seqs.data();
+    ctx.opSeqs           = seqs.data();
+    ctx.pis              = pis.data();
+    ctx.cis              = cis.data();
+    ctx.circularBuffers  = circular.data();
+    ctx.inProgressQueues = inProgress.data();
+
+    void*             ctxs[] = {&ctx};
+    ncclRmaProxyState state{};
+    state.comm             = comm_.get();
+    state.rmaProxyCtxs     = ctxs;
+    state.rmaProxyCtxCount = 1;
+
+    testing::internal::CaptureStdout();
+    EXPECT_EQ(ncclSuccess, dumpRmaProxyState(&state));
+    std::string dump = testing::internal::GetCapturedStdout();
+    EXPECT_NE(std::string::npos, dump.find("Pending Descs: 2")) << dump;
+    EXPECT_NE(std::string::npos, dump.find("Desc: seq=101")) << dump;
+    EXPECT_NE(std::string::npos, dump.find("Desc: seq=102")) << dump;
+
+    cis[0] = pis[0] + 1;
+    testing::internal::CaptureStdout();
+    EXPECT_EQ(ncclSuccess, dumpRmaProxyState(&state));
+    dump = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(std::string::npos, dump.find("Desc: seq=")) << dump.substr(0, 2000);
+    EXPECT_EQ(std::string::npos, dump.find("Pending Descs: -1")) << dump.substr(0, 2000);
+
+    ncclLastRmaProxyState = nullptr;
+}
+
 }  // namespace
