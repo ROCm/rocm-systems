@@ -1408,7 +1408,8 @@ int GDABackend::backend_can_run() {
     if (handle) {
       auto ret = has_active_ib_interface(GDAProvider::BNXT);
       dlclose(handle);  // safe: opened with RTLD_NODELETE
-      if (ret) return ROCSHMEM_SUCCESS;
+      if (ret)
+        return ROCSHMEM_SUCCESS;
       LOG_TRACE("BNXT DV library found but no active InfiniBand interface available");
     }
   }
@@ -1421,7 +1422,8 @@ int GDABackend::backend_can_run() {
     if (handle) {
       auto ret = has_active_ib_interface(GDAProvider::IONIC);
       dlclose(handle);  // safe: opened with RTLD_NODELETE
-      if (ret) return ROCSHMEM_SUCCESS;
+      if (ret)
+        return ROCSHMEM_SUCCESS;
       LOG_TRACE("IONIC DV library found but no active InfiniBand interface available");
     }
   }
@@ -1434,7 +1436,8 @@ int GDABackend::backend_can_run() {
     if (handle) {
       auto ret = has_active_ib_interface(GDAProvider::MLX5);
       dlclose(handle);  // safe: opened with RTLD_NODELETE
-      if (ret) return ROCSHMEM_SUCCESS;
+      if (ret)
+        return ROCSHMEM_SUCCESS;
       LOG_TRACE("MLX5 DV library found but no active InfiniBand interface available");
     }
   }
