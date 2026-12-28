@@ -190,6 +190,11 @@ declare -A TEST_NUMBERS=(
   ["signalwaituntil"]="173"
   ["qp_putnbi_poll"]="174"
   ["sdma_putnbi_poll"]="175"
+  # The putnbi, get, wgget and waveget testers, run through SDMA
+  ["sdma_api_putnbi"]="3"
+  ["sdma_api_get"]="0"
+  ["sdma_api_wgget"]="24"
+  ["sdma_api_waveget"]="28"
   ["signal_ops_on_stream"]="176"
   ["tile_put_rowmajor_start_coord"]="177"
   ["tile_get_rowmajor_start_coord"]="178"
@@ -318,6 +323,15 @@ ExecTest() {
     ExecTest_SLR "$@"
   else
     ExecTest_MPI "$@"
+  fi
+}
+
+# When an SDMA connect fails, rocSHMEM falls back to IPC memcpy and the sdma_*
+# tests still exit 0. Report a skip, since SDMA was not tested.
+ReportSdmaFallback() {
+  if [[ "$TEST_NAME" == sdma_* ]] &&
+     grep -qsE '(fall|fell) back to IPC memcpy' "$LOG_FILE"; then
+    echo "Skip:   $TEST_LOG_NAME (SDMA did not connect; fell back to IPC memcpy)"
   fi
 }
 
@@ -467,6 +481,7 @@ ExecTest_SLR() {
       RETRY_FAILED_LIST="$RETRY_FAILED_LIST $TEST_LOG_NAME"
     fi
   else
+    ReportSdmaFallback
     # If this was a retry and it passed, remove from failed list
     if [ $IS_RETRY -eq 1 ]; then
       echo -e "$PRETTY_PASSED: $TEST_LOG_NAME (passed on retry)"
@@ -622,6 +637,7 @@ ExecTest_MPI() {
       RETRY_FAILED_LIST="$RETRY_FAILED_LIST $TEST_LOG_NAME"
     fi
   else
+    ReportSdmaFallback
     # If this was a retry and it passed, remove from failed list
     if [ $IS_RETRY -eq 1 ]; then
       echo -e "$PRETTY_PASSED: $TEST_LOG_NAME (passed on retry)"
@@ -1084,6 +1100,10 @@ TestOther() {
     ExecTest  "sdma_pingpong"    2       1            1
     ExecTest  "sdma_putnbi"      2       1            1         1048576
     ExecTest  "sdma_putnbi_poll" 2       1            1         1048576
+    ExecTest  "sdma_api_putnbi"  2       1            1         1048576
+    ExecTest  "sdma_api_get"     2       1            1         1048576
+    ExecTest  "sdma_api_wgget"   2       1            64        1048576
+    ExecTest  "sdma_api_waveget" 2       1            $WAVE_SIZE          1048576
   else
     echo "Skip:   sdma_* (requires an IPC suite, single-node placement, and USE_SDMA=ON)"
   fi

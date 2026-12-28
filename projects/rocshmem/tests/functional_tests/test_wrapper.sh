@@ -291,6 +291,12 @@ TEST_EXIT_CODE=$?
 if [ $TEST_EXIT_CODE -ne 0 ]; then
     echo "Test failed - see log: $LOG_FILE"
     cat "$LOG_FILE"
+elif [[ "$TEST_NAME" == sdma_* ]] &&
+     grep -qE '(fall|fell) back to IPC memcpy' "$LOG_FILE"; then
+    # When an SDMA connect fails, rocSHMEM falls back to IPC memcpy and the test
+    # still exits 0. Report a skip, since SDMA was not tested.
+    echo "Skip: $TEST_NAME (SDMA did not connect; fell back to IPC memcpy)"
+    exit $SKIP_CODE
 fi
 
 exit $TEST_EXIT_CODE

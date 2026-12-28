@@ -1305,15 +1305,23 @@ function(add_other_tests)
                 TEST_VARIANTS ${sdma_variants}
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
 
-            # The sdma_* testers call sdma_anvil directly. These run the API (rocshmem_putmem_nbi,
-            # rocshmem_getmem) through ipcCopy's SDMA branch instead; their own names keep them apart
-            # from putnbi and get.
+            # The sdma_* testers call sdma_anvil directly. These run the API through the SDMA branches
+            # of ipcCopy (putnbi, get), ipcCopy_wg (wgget) and ipcCopy_wave (waveget) instead; their
+            # own names keep them apart from the tests that use the default transport.
             set(TEST_sdma_api_putnbi ${TEST_putnbi})
             set(TEST_sdma_api_get ${TEST_get})
+            set(TEST_sdma_api_wgget ${TEST_wgget})
+            set(TEST_sdma_api_waveget ${TEST_waveget})
             add_rocshmem_functional_test(NAME sdma_api_putnbi RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
                 TEST_VARIANTS ${sdma_variants}
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
             add_rocshmem_functional_test(NAME sdma_api_get RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 1048576
+                TEST_VARIANTS ${sdma_variants}
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+            add_rocshmem_functional_test(NAME sdma_api_wgget RANKS 2 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 1048576
+                TEST_VARIANTS ${sdma_variants}
+                ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
+            add_rocshmem_functional_test(NAME sdma_api_waveget RANKS 2 WORKGROUPS 1 NUM_WF 1 MAX_MSG_SIZE 1048576
                 TEST_VARIANTS ${sdma_variants}
                 ENV_VARS "ROCSHMEM_BACKEND=ipc" "ROCSHMEM_SDMA_ENABLED=1" "ROCSHMEM_SDMA_THRESHOLD=0")
         end_test_group()
