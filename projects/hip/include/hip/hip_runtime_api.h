@@ -7544,9 +7544,12 @@ hipError_t hipModuleLoad(hipModule_t* module, const char* fname);
  * @param [in] module  Module to free
  *
  * @returns #hipSuccess, #hipErrorInvalidResourceHandle, #hipErrorNotFound,
- *          #hipErrorNotPermitted
+ *          #hipErrorNotPermitted, #hipErrorStreamCaptureUnsupported
  *
  * The module is freed, and the code objects associated with it are destroyed.
+ *
+ * @note Must not be called while a stream capture is active. It returns
+ * #hipErrorStreamCaptureUnsupported and invalidates the capture.
  *
  * @note Returns #hipErrorNotPermitted if @p module was obtained from
  * hipLibraryGetModule(). Such a module is owned by its library and should be released with
@@ -7584,6 +7587,10 @@ hipError_t hipModuleGetFunctionCount(unsigned int* count, hipModule_t mod);
  * @param [out] functions Buffer where the function handles are returned
  * @param [in] numFunctions Maximum number of function handles to return to the buffer
  * @param [in] mod Module to query from
+ *
+ * Writes min(@p numFunctions, function count) handles, in unspecified order. The number written is
+ * not returned; use hipModuleGetFunctionCount() to size the buffer. If @p numFunctions is 0 the
+ * call succeeds without validating @p mod.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidResourceHandle,
  * #hipErrorInvalidContext, #hipErrorNotInitialized, #hipErrorNotFound
