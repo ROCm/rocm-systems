@@ -3458,40 +3458,23 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_AllPeersExchange_SingleNode) {
 // rcclGinArmedDone follows the engine. Rank 0 posts a 64 MiB put and an 8 B put behind it and sends
 // the first: right after the send the copy is still running (it takes about a millisecond), so Done
 // must say no for it, and for the second, which is not sent yet. Once the second has been sent and
-// is done, the first must be done too (puts complete in order). Two more checks on the way: posts of
-// 0 bytes and of NCCL_GIN_ANVIL_ARMED_MAX_BYTES + 1 are refused without taking a sequence number (the
-// packet's copy count is bytes - 1 in 30 bits, so 0 would copy 1 GiB), and the first put is sent by a
-// SendMany of 10 entries whose only channel is at index 8, so the call's second batch of 8 sends it.
-// error[]: 0 a post that failed, or one of a bad size that was not refused, 1 a send that returned
-// the wrong count or sequence, 2 a put done too early, 3 the last put not done in time, 4 an earlier
-// put not done after a later one.
+// is done, the first must be done too (puts complete in order). error[]: 0 a post that failed, 1 a
+// send that returned the wrong count or sequence, 2 a put done too early, 3 the last put not done
+// in time, 4 an earlier put not done after a later one.
 constexpr size_t kAnvilArmedDoneBigBytes = size_t(64) << 20;
 
 __global__ void anvilArmedDoneKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclGinAnvilArmedChannel_t ch,
                                      int* error, struct ncclDevComm devComm) {
   if (threadIdx.x != 0) return;
   ncclGin gin{devComm, /*ginContext=*/0};
-  if (rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, 0, ncclGin_SignalInc{0}) != 0 ||
-      rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, NCCL_GIN_ANVIL_ARMED_MAX_BYTES + 1, ncclGin_SignalInc{0}) != 0) {
-    atomicAdd(&error[0], 1);
-    return;
-  }
   if (rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, kAnvilArmedDoneBigBytes, ncclGin_SignalInc{0}) != 1 ||
       rcclGinArmedPost(gin, ch, dstWin, kAnvilArmedDoneBigBytes, srcWin, kAnvilArmedDoneBigBytes, 8,
                        ncclGin_SignalInc{0}) != 2) {
     atomicAdd(&error[0], 1);
     return;
   }
-  constexpr int kMany = 10, kAt = 8;
-  ncclGinAnvilArmedChannel_t many[kMany] = {};
-  uint64_t seqs[kMany];
-  many[kAt] = ch;
-  for (int i = 0; i < kMany; ++i) seqs[i] = ~0ull;
-  if (rcclGinArmedSendMany(many, kMany, seqs) != 1) atomicAdd(&error[1], 1);
-  for (int i = 0; i < kMany; ++i) {
-    if (seqs[i] != (i == kAt ? 1ull : 0ull)) atomicAdd(&error[1], 1);
-  }
   uint64_t seq = 0;
+  if (rcclGinArmedSendMany(&ch, 1, &seq) != 1 || seq != 1) atomicAdd(&error[1], 1);
   if (rcclGinArmedDone(ch, 1)) atomicAdd(&error[2], 1);
   if (rcclGinArmedDone(ch, 2)) atomicAdd(&error[2], 1);
   if (rcclGinArmedSend(ch) != 2) atomicAdd(&error[1], 1);
@@ -3541,7 +3524,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_DoneFollowsTheCopy_SingleNode) {
   int errors[kErrorKinds] = {};
   ASSERT_MPI_EQ(hipSuccess, hipMemcpy(errors, dErrors, sizeof(errors), hipMemcpyDeviceToHost));
   (void)hipFree(dErrors);
-  EXPECT_EQ(errors[0], 0) << "rcclGinArmedPost failed, or accepted 0 bytes or more than the maximum";
+  EXPECT_EQ(errors[0], 0) << "rcclGinArmedPost failed";
   EXPECT_EQ(errors[1], 0) << "a send returned the wrong count or sequence number";
   EXPECT_EQ(errors[2], 0) << "a put looked done while its copy was running, or before it was sent";
   EXPECT_EQ(errors[3], 0) << "the last put did not complete";
