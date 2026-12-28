@@ -142,7 +142,8 @@ struct Config {
   uint32_t hives = 1;
   bool poison = false;
   uint32_t event_wait_ms = 100;
-  std::string arm_path;  // rules apply once this file exists
+  std::string event_hold_path;  // RDC_FAKE_EVENT_HOLD: made by a call that delivers events
+  std::string arm_path;         // rules apply once this file exists
   std::vector<Rule> fail;
   std::vector<Rule> sentinel;
   std::vector<Rule> fail_once;      // each rule fails one call
@@ -423,6 +424,7 @@ void load_config_locked() {
   c.hives = env_u32("RDC_FAKE_HIVES", 1, 1, kMaxGpus);
   c.poison = env_u32("RDC_FAKE_POISON", 0, 0, 1) != 0;
   c.event_wait_ms = env_u32("RDC_FAKE_EVENT_WAIT_MS", 100, 0, 60000);
+  if (const char* hold = getenv("RDC_FAKE_EVENT_HOLD")) c.event_hold_path = hold;
   if (const char* arm = getenv("RDC_FAKE_ARM")) c.arm_path = arm;
   const int64_t last = int64_t{c.gpus} * c.parts - 1;
   c.fail = parse_rules("RDC_FAKE_FAIL", AMDSMI_STATUS_UNKNOWN_ERROR, last);
@@ -521,6 +523,15 @@ void write_log_locked(const char* api, int64_t gpu, bool failed) {
 void log_call(const char* api, int64_t gpu, bool failed = false) {
   std::lock_guard<std::mutex> lock(g_mutex);
   write_log_locked(api, gpu, failed);
+}
+
+// RDC_FAKE_EVENT_HOLD: as amd-smi, a call that read events still waits for more until its timeout
+// ends, and only then returns those it read. The file tells a test that a call holds events.
+void hold_delivered_events(int timeout_ms) {
+  if (g_cfg.event_hold_path.empty()) return;
+  if (FILE* held = fopen(g_cfg.event_hold_path.c_str(), "w")) fclose(held);
+  std::this_thread::sleep_for(std::chrono::milliseconds(
+      std::min<int>(std::max(timeout_ms, 0), static_cast<int>(g_cfg.event_wait_ms))));
 }
 
 constexpr uint64_t kSocketBit = 1ULL << 31;
@@ -1385,7 +1396,11 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile_config(
     profile_config->profiles[i].num_partitions = modes.parts[i];
     profile_config->profiles[i].profile_index = i;
   }
-  // One XCC and one decoder resource profile per partition mode (8 XCCs, 4 decoders).
+  // One XCC, decoder, DMA and JPEG resource profile per partition mode (8 XCCs, 4 decoders,
+  // 16 DMA and 32 JPEG engines), and no video encoder, as on an MI300.
+  static_assert(
+      sizeof(PartitionModes::parts) / sizeof(uint32_t) * 4 <= AMDSMI_MAX_CP_PROFILE_RESOURCES,
+      "four resource profiles for each partition mode");
   uint32_t n = 0;
   for (uint32_t i = 0; i < modes.count; ++i) {
     auto& xcc = profile_config->resource_profiles[n++];
@@ -1398,6 +1413,16 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile_config(
     dec.resource_type = AMDSMI_ACCELERATOR_DECODER;
     dec.partition_resource = std::max(1u, 4 / modes.parts[i]);
     dec.num_partitions_share_resource = modes.parts[i] > 4 ? 2 : 1;
+    auto& dma = profile_config->resource_profiles[n++];
+    dma.profile_index = i;
+    dma.resource_type = AMDSMI_ACCELERATOR_DMA;
+    dma.partition_resource = 16 / modes.parts[i];
+    dma.num_partitions_share_resource = 1;
+    auto& jpeg = profile_config->resource_profiles[n++];
+    jpeg.profile_index = i;
+    jpeg.resource_type = AMDSMI_ACCELERATOR_JPEG;
+    jpeg.partition_resource = 32 / modes.parts[i];
+    jpeg.num_partitions_share_resource = 1;
   }
   profile_config->num_resource_profiles = n;
   return AMDSMI_STATUS_SUCCESS;
@@ -1489,7 +1514,7 @@ amdsmi_status_t amdsmi_get_gpu_event_notification(int timeout_ms, uint32_t* num_
     // (RDC_FAKE_EVENT_MASKS) does not hold back the others. With count= the first call that
     // delivers reports that count instead, which breaks the contract: amd-smi reports only the
     // events it wrote.
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::unique_lock<std::mutex> lock(g_mutex);
     uint32_t n = 0;
     for (size_t i = 0; i < g_cfg.events.size() && n < *num_elem; ++i) {
       const EventSpec& e = g_cfg.events[i];
@@ -1516,6 +1541,8 @@ amdsmi_status_t amdsmi_get_gpu_event_notification(int timeout_ms, uint32_t* num_
         g_events_count_reported = true;
         *num_elem = static_cast<uint32_t>(g_cfg.events_count);
       }
+      lock.unlock();
+      hold_delivered_events(timeout_ms);
       return AMDSMI_STATUS_SUCCESS;
     }
   }
@@ -1695,6 +1722,14 @@ amdsmi_status_t amdsmi_get_afids_from_cper(char* cper_buffer, uint32_t buf_size,
 amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle processor_handle) {
   const FakeProc* p;
   return done(enter(__func__, processor_handle, &p));
+}
+
+// No fake GPU has a UALink sysfs directory, for which amd-smi answers NOT_SUPPORTED.
+amdsmi_status_t amdsmi_get_gpu_fabric_info(amdsmi_processor_handle processor_handle,
+                                           amdsmi_fabric_info_t* info) {
+  const FakeProc* p;
+  if (auto st = enter(__func__, processor_handle, &p, info)) return done(st);
+  return AMDSMI_STATUS_NOT_SUPPORTED;
 }
 
 #ifdef ENABLE_ESMI_LIB

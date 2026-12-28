@@ -45,6 +45,7 @@ THE SOFTWARE.
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -90,9 +91,9 @@ struct Gpu0 {
 
 constexpr int64_t kHzPerMHz = 1000000;
 
-// The knobs the fake reads, except RDC_FAKE_LOG and RDC_FAKE_ARM, which name files:
-// a test has no reason to point the fake at a file (with_armed_fake sets RDC_FAKE_ARM
-// itself). A misspelled knob fails the test instead of being ignored.
+// The knobs the fake reads, except RDC_FAKE_LOG, RDC_FAKE_ARM and RDC_FAKE_EVENT_HOLD,
+// which name files: a test has no reason to point the fake at a file (with_armed_fake
+// sets RDC_FAKE_ARM itself). A misspelled knob fails the test instead of being ignored.
 constexpr const char* kKnobs[] = {
     "RDC_FAKE_COUNTER_RESET",
     "RDC_FAKE_CPER_AFID",
@@ -1499,6 +1500,112 @@ TEST(FieldStatus, TheBulkFetchLeavesAPartitionsPcieCountsToItsOwnRead) {
             });
 }
 
+// A partition instance reads its identity from its own AMD SMI handle: when AMD SMI fails the
+// ASIC info of partition 1 of GPU 0, the identity fields fail for g0.1 as for the GPU index 1,
+// and read the values of the GPU index for the other partitions.
+TEST(FieldValues, APartitionInstanceReadsItsIdentityFromItsOwnHandle) {
+  with_fake({{"RDC_FAKE_GPUS", "1"},
+             {"RDC_FAKE_PARTITIONS", "3"},
+             {"RDC_FAKE_FAIL", "amdsmi_get_gpu_asic_info@1=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (rdc_field_t field :
+                   {RDC_FI_DEV_NAME, RDC_FI_OAM_ID, RDC_FI_DEV_ID, RDC_FI_REV_ID,
+                    RDC_FI_TARGET_GRAPHICS_VERSION, RDC_FI_NUM_OF_COMPUTE_UNITS, RDC_FI_UUID}) {
+                SCOPED_TRACE("field " + std::to_string(field));
+                for (uint32_t p = 0; p < 3; ++p) {
+                  SCOPED_TRACE("partition " + std::to_string(p));
+                  rdc_field_value listed = dirty_value();
+                  rdc_field_value instance = dirty_value();
+                  const rdc_status_t want = fetcher.fetch_smi_field(p, field, &listed);
+                  EXPECT_EQ(want == RDC_ST_OK, p != 1);
+                  ASSERT_EQ(fetcher.fetch_smi_field(partition(0, p), field, &instance), want);
+                  if (want != RDC_ST_OK) continue;
+                  ASSERT_EQ(instance.type, listed.type);
+                  if (listed.type == STRING) {
+                    EXPECT_STREQ(instance.value.str, listed.value.str);
+                  } else {
+                    EXPECT_EQ(instance.value.l_int, listed.value.l_int);
+                  }
+                }
+              }
+            });
+}
+
+// Every partition instance reads the VRAM total of its own AMD SMI handle, as the GPU index of
+// the same partition does: when AMD SMI fails it for partition 1, only g0.1 fails. RDC divided
+// partition 0's total by the partition count.
+TEST(FieldValues, EveryPartitionInstanceReadsItsOwnMemoryTotal) {
+  for (uint32_t parts : {3u, 6u}) {
+    SCOPED_TRACE("partitions " + std::to_string(parts));
+    with_fake(
+        {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", std::to_string(parts)}},
+        [parts](RdcMetricFetcherImpl& fetcher) {
+          for (uint32_t p = 0; p < parts; ++p) {
+            SCOPED_TRACE("partition " + std::to_string(p));
+            rdc_field_value listed = dirty_value();
+            rdc_field_value instance = dirty_value();
+            ASSERT_EQ(fetcher.fetch_smi_field(p, RDC_FI_GPU_MEMORY_TOTAL, &listed), RDC_ST_OK);
+            ASSERT_EQ(fetcher.fetch_smi_field(partition(0, p), RDC_FI_GPU_MEMORY_TOTAL, &instance),
+                      RDC_ST_OK);
+            EXPECT_GT(listed.value.l_int, 0);
+            EXPECT_EQ(instance.value.l_int, listed.value.l_int);
+          }
+        });
+  }
+  with_fake({{"RDC_FAKE_GPUS", "1"},
+             {"RDC_FAKE_PARTITIONS", "3"},
+             {"RDC_FAKE_FAIL", "amdsmi_get_gpu_memory_total@1=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (uint32_t p = 0; p < 3; ++p) {
+                SCOPED_TRACE("partition " + std::to_string(p));
+                rdc_field_value instance = dirty_value();
+                EXPECT_EQ(fetcher.fetch_smi_field(partition(0, p), RDC_FI_GPU_MEMORY_TOTAL,
+                                                  &instance) == RDC_ST_OK,
+                          p != 1);
+              }
+            });
+}
+
+// A partition instance names itself as the GPU index of the same partition does, also partition
+// 0 of a GPU without partitions: rdc_device_get_attributes() failed with RDC_ST_SMI_ERROR for
+// every partition instance.
+TEST(FieldValues, APartitionInstanceHasTheIdentityOfItsPartition) {
+  for (uint32_t parts : {1u, 3u}) {
+    SCOPED_TRACE("partitions " + std::to_string(parts));
+    with_fake(
+        {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_PARTITIONS", std::to_string(parts)}},
+        [parts](RdcMetricFetcherImpl& fetcher) {
+          for (uint32_t gpu = 0; gpu < 2; ++gpu) {
+            for (uint32_t p = 0; p < parts; ++p) {
+              for (rdc_field_t field :
+                   {RDC_FI_DEV_NAME, RDC_FI_DEV_ID, RDC_FI_REV_ID, RDC_FI_TARGET_GRAPHICS_VERSION,
+                    RDC_FI_NUM_OF_COMPUTE_UNITS, RDC_FI_UUID, RDC_FI_OAM_ID}) {
+                SCOPED_TRACE("GPU " + std::to_string(gpu) + " partition " + std::to_string(p) +
+                             " field " + std::to_string(field));
+                rdc_field_value listed = dirty_value();
+                rdc_field_value instance = dirty_value();
+                const rdc_status_t want = fetcher.fetch_smi_field(gpu * parts + p, field, &listed);
+                EXPECT_EQ(fetcher.fetch_smi_field(partition(gpu, p), field, &instance), want);
+                EXPECT_EQ(instance.status, listed.status);
+                EXPECT_EQ(instance.type, listed.type);
+                if (listed.status != AMDSMI_STATUS_SUCCESS) {
+                  continue;
+                }
+                if (listed.type == STRING) {
+                  EXPECT_STREQ(instance.value.str, listed.value.str);
+                } else {
+                  EXPECT_EQ(instance.value.l_int, listed.value.l_int);
+                }
+              }
+            }
+          }
+          rdc_field_value name = dirty_value();
+          ASSERT_EQ(fetcher.fetch_smi_field(partition(1, 0), RDC_FI_DEV_NAME, &name), RDC_ST_OK);
+          EXPECT_STREQ(name.value.str, "Fake AMD Instinct GPU 1");
+        });
+  }
+}
+
 // When the partition count cannot be read, a GPU counts as one partition (as for its
 // clocks): fetch_smi_field() reads nothing for the partitions past it, whatever the
 // field.
@@ -1518,7 +1625,7 @@ TEST(FieldStatus, PartitionsPastThePartitionCountReadNothing) {
         ASSERT_EQ(amd::rdc::get_num_partition(partition(0, 1), &count), AMDSMI_STATUS_SUCCESS);
         ASSERT_EQ(count, 1);
         for (rdc_field_t field : {RDC_FI_GPU_MEMORY_TOTAL, RDC_FI_GPU_MEMORY_USAGE, RDC_FI_GPU_UTIL,
-                                  RDC_FI_GPU_MM_DEC_UTIL}) {
+                                  RDC_FI_GPU_MM_DEC_UTIL, RDC_FI_DEV_NAME, RDC_FI_UUID}) {
           SCOPED_TRACE("field " + std::to_string(field));
           value = dirty_value();
           EXPECT_NE(fetcher.fetch_smi_field(partition(0, 1), field, &value), RDC_ST_OK);
@@ -1527,6 +1634,8 @@ TEST(FieldStatus, PartitionsPastThePartitionCountReadNothing) {
         value = dirty_value();
         EXPECT_EQ(fetcher.fetch_smi_field(partition(0, 0), RDC_FI_GPU_MEMORY_TOTAL, &value),
                   RDC_ST_OK);
+        value = dirty_value();
+        EXPECT_EQ(fetcher.fetch_smi_field(partition(0, 0), RDC_FI_DEV_NAME, &value), RDC_ST_OK);
       });
 }
 
@@ -1559,7 +1668,8 @@ TEST(FieldStatus, AFieldNoModuleReadsGetsADefinedRecord) {
 TEST(FieldStatus, AnInstanceProfileNamesItsResource) {
   with_fake({{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "2"}}, [](RdcMetricFetcherImpl&) {
     amd::rdc::RdcPartitionImpl partitions;
-    for (rdc_instance_resource_type_t type : {RDC_ACCELERATOR_XCC, RDC_ACCELERATOR_DECODER}) {
+    for (rdc_instance_resource_type_t type : {RDC_ACCELERATOR_XCC, RDC_ACCELERATOR_DECODER,
+                                              RDC_ACCELERATOR_DMA, RDC_ACCELERATOR_JPEG}) {
       for (uint32_t entity : {0u, partition(0, 1)}) {
         SCOPED_TRACE("resource " + std::to_string(type) + " of " + std::to_string(entity));
         rdc_resource_profile_t profile;
@@ -1567,6 +1677,55 @@ TEST(FieldStatus, AnInstanceProfileNamesItsResource) {
         ASSERT_EQ(partitions.rdc_instance_profile_get_impl(entity, type, &profile), RDC_ST_OK);
         EXPECT_EQ(profile.resource_type, type);
       }
+    }
+  });
+}
+
+// rdc_instance_profile_get_impl() with a resource type as a C caller can pass it: the value is
+// copied into the enum's bytes. Loading a value outside the enum is undefined, here as in such a
+// caller, so UBSan's enum check is off for this call.
+__attribute__((no_sanitize("enum"))) rdc_status_t profile_of_type(
+    amd::rdc::RdcPartitionImpl& partitions, int32_t value, rdc_resource_profile_t* profile) {
+  rdc_instance_resource_type_t type;
+  static_assert(sizeof(type) == sizeof(value), "a 32-bit enum");
+  memcpy(&type, &value, sizeof(type));
+  return partitions.rdc_instance_profile_get_impl(0, type, profile);
+}
+
+// The DMA and JPEG engines of a GPU and of a partition, as AMD SMI's partition profiles list
+// them: RDC returned RDC_ST_NOT_SUPPORTED for both. The fake GPU has no video encoder, a
+// resource type RDC does not define is a bad parameter.
+TEST(FieldStatus, AnInstanceProfileCountsDmaAndJpegEngines) {
+  with_fake({{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "2"}}, [](RdcMetricFetcherImpl&) {
+    amd::rdc::RdcPartitionImpl partitions;
+    // The GPU (profile 0: SPX) and a partition of the active profile (2 partitions).
+    for (const auto& want : {std::make_tuple(0u, RDC_ACCELERATOR_DMA, 16u),
+                             std::make_tuple(0u, RDC_ACCELERATOR_JPEG, 32u),
+                             std::make_tuple(partition(0, 1), RDC_ACCELERATOR_DMA, 8u),
+                             std::make_tuple(partition(0, 1), RDC_ACCELERATOR_JPEG, 16u)}) {
+      SCOPED_TRACE("resource " + std::to_string(std::get<1>(want)) + " of " +
+                   std::to_string(std::get<0>(want)));
+      rdc_resource_profile_t profile;
+      memset(&profile, 0xA5, sizeof(profile));
+      ASSERT_EQ(
+          partitions.rdc_instance_profile_get_impl(std::get<0>(want), std::get<1>(want), &profile),
+          RDC_ST_OK);
+      EXPECT_EQ(profile.resource_type, std::get<1>(want));
+      EXPECT_EQ(profile.partition_resource, std::get<2>(want));
+      EXPECT_EQ(profile.num_partitions_share_resource, 1u);
+    }
+    rdc_resource_profile_t profile;
+    memset(&profile, 0xA5, sizeof(profile));
+    EXPECT_EQ(partitions.rdc_instance_profile_get_impl(0, RDC_ACCELERATOR_ENCODER, &profile),
+              RDC_ST_NOT_SUPPORTED);
+    EXPECT_EQ(profile.partition_resource, 0u);
+    for (int32_t undefined : {-1, static_cast<int32_t>(RDC_ACCELERATOR_RESOURCE_MAX), 1000}) {
+      rdc_resource_profile_t untouched;
+      memset(&profile, 0xA5, sizeof(profile));
+      memset(&untouched, 0xA5, sizeof(untouched));
+      EXPECT_EQ(profile_of_type(partitions, undefined, &profile), RDC_ST_BAD_PARAMETER)
+          << undefined;
+      EXPECT_EQ(memcmp(&profile, &untouched, sizeof(profile)), 0) << undefined;
     }
   });
 }
@@ -1773,6 +1932,193 @@ TEST(FieldStatus, EachGpuKeepsItsOwnAnswerToWhetherItIsSplit) {
                 }
               }
             });
+}
+
+// A GPU's violation status takes AMD SMI about 100 ms to read. One read of the watched fields
+// reads it once per GPU for all of its throttle fields; before, it was read once per field.
+// Reads three throttle health fields and the temperature of GPUs 0 and 1 in one pass, as an
+// update does.
+std::vector<rdc_gpu_field_value_t> read_throttle_fields(RdcMetricFetcherImpl& fetcher) {
+  amd::rdc::RdcMetricFetcherPtr mf(&fetcher, [](amd::rdc::RdcMetricFetcher*) {});
+  amd::rdc::RdcSmiLib lib(mf);
+  std::vector<rdc_gpu_field_t> fields;
+  for (uint32_t gpu : {0u, 1u}) {
+    for (rdc_field_t field : {RDC_HEALTH_POWER_THROTTLE_TIME, RDC_HEALTH_THERMAL_THROTTLE_TIME,
+                              RDC_FI_GPU_TEMP, RDC_HEALTH_VIOLATION_COUNTER}) {
+      fields.push_back({gpu, field});
+    }
+  }
+  std::vector<rdc_gpu_field_value_t> got;
+  const rdc_field_value_f collect = [](rdc_gpu_field_value_t* values, uint32_t count, void* out) {
+    auto* all = static_cast<std::vector<rdc_gpu_field_value_t>*>(out);
+    all->insert(all->end(), values, values + count);
+    return RDC_ST_OK;
+  };
+  EXPECT_EQ(lib.rdc_telemetry_fields_value_get(fields.data(), static_cast<uint32_t>(fields.size()),
+                                               collect, &got),
+            RDC_ST_OK);
+  EXPECT_EQ(got.size(), fields.size());
+  return got;
+}
+
+TEST(FieldStatus, AReadOfTheWatchedFieldsReadsTheViolationStatusOfAGpuOnce) {
+  const std::string log = log_path("violation_pass");
+  unlink(log.c_str());
+  with_logged_fake(log, {{"RDC_FAKE_GPUS", "2"}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    for (const auto& v : read_throttle_fields(fetcher)) {
+      EXPECT_EQ(v.field_value.status, RDC_ST_OK)
+          << "GPU " << v.gpu_index << " field " << v.field_value.field_id;
+      if (v.field_value.field_id == RDC_HEALTH_VIOLATION_COUNTER) {
+        EXPECT_GT(v.field_value.value.l_int, 0) << "GPU " << v.gpu_index;
+      }
+    }
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 2);  // one per GPU
+
+    // The next read reads it again, and so does a field read on its own.
+    read_throttle_fields(fetcher);
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 4);
+    rdc_field_value value = {};
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_VIOLATION_COUNTER, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 6);
+
+    // A pass begun inside another replaces it.
+    fetcher.begin_pass();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_VIOLATION_COUNTER, &value), RDC_ST_OK);
+    fetcher.begin_pass();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_VIOLATION_COUNTER, &value), RDC_ST_OK);
+    fetcher.end_pass();
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 8);
+  });
+  unlink(log.c_str());
+}
+
+// A GPU whose violation status fails is also read once per pass: its throttle fields fail, and
+// those of the other GPU do not.
+TEST(FieldStatus, AFailedViolationStatusIsReadOncePerPass) {
+  const std::string log = log_path("violation_fail");
+  unlink(log.c_str());
+  with_logged_fake(log,
+                   {{"RDC_FAKE_GPUS", "2"},
+                    {"RDC_FAKE_FAIL", "amdsmi_get_violation_status@0=AMDSMI_STATUS_NOT_SUPPORTED"}},
+                   [&log](RdcMetricFetcherImpl& fetcher) {
+                     for (const auto& v : read_throttle_fields(fetcher)) {
+                       const bool fails =
+                           v.gpu_index == 0 && v.field_value.field_id != RDC_FI_GPU_TEMP;
+                       EXPECT_EQ(v.field_value.status != RDC_ST_OK, fails)
+                           << "GPU " << v.gpu_index << " field " << v.field_value.field_id;
+                     }
+                     EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 2);
+                   });
+  unlink(log.c_str());
+}
+
+// A pass belongs to the fetcher that began it: another fetcher on the same thread reads the
+// violation status itself.
+TEST(FieldStatus, APassBelongsToTheFetcherThatBeganIt) {
+  const std::string log = log_path("violation_fetcher");
+  unlink(log.c_str());
+  with_logged_fake(log, {{"RDC_FAKE_GPUS", "2"}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    RdcMetricFetcherImpl other;
+    fetcher.begin_pass();
+    rdc_field_value value = {};
+    EXPECT_EQ(other.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(other.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    other.end_pass();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    fetcher.end_pass();
+    // Two reads of the other fetcher, then one for the pass, which its end_pass() did not end.
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 3);
+  });
+  unlink(log.c_str());
+}
+
+// When a second fetcher begins a pass on a thread in the first fetcher's pass, it replaces that
+// pass: the first fetcher then reads the violation status once for each throttle health field.
+TEST(FieldStatus, APassReplacesAnotherFetchersPass) {
+  const std::string log = log_path("violation_two_passes");
+  unlink(log.c_str());
+  with_logged_fake(log, {{"RDC_FAKE_GPUS", "2"}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    RdcMetricFetcherImpl other;
+    rdc_field_value value = {};
+    fetcher.begin_pass();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    other.begin_pass();
+    EXPECT_EQ(other.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(other.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    other.end_pass();
+    fetcher.end_pass();
+    // One read for the first fetcher's field, one for the second fetcher's two fields, then one
+    // for each of the first fetcher's two fields.
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 4);
+  });
+  unlink(log.c_str());
+}
+
+// Runs in the new process of the death test below: the logger reads RDC_LOG once per process, when
+// the process first reaches RDC_LOG, which this test process may already have done. A death test's
+// process reports no failed EXPECT, so this one writes what it saw to stderr.
+void check_line_of_a_pass_that_replaces_another_fetchers() {
+  setenv("RDC_LOG", "DEBUG", 1);
+  const std::string line = "Replacing another fetcher's pass on this thread";
+  std::string same;
+  std::string another;
+  {
+    RdcMetricFetcherImpl fetcher;
+    RdcMetricFetcherImpl other;
+    ::testing::internal::CaptureStdout();
+    fetcher.begin_pass();
+    fetcher.begin_pass();
+    same = ::testing::internal::GetCapturedStdout();
+    ::testing::internal::CaptureStdout();
+    other.begin_pass();
+    another = ::testing::internal::GetCapturedStdout();
+    other.end_pass();
+    fetcher.end_pass();
+  }
+  const bool ok = same.find(line) == std::string::npos &&
+                  another.find(" DEBUG RdcMetricFetcherImpl.cc(") != std::string::npos &&
+                  another.find(line) != std::string::npos;
+  if (!ok) {
+    fprintf(stderr,
+            "a second pass of one fetcher wrote '%s'; a pass of another fetcher wrote '%s'\n",
+            same.c_str(), another.c_str());
+  }
+  _exit(ok ? 0 : 1);
+}
+
+// At debug level, a pass that replaces another fetcher's pass is logged, and one that replaces a
+// pass of the same fetcher is not.
+TEST(FieldStatus, APassThatReplacesAnotherFetchersPassIsLogged) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(check_line_of_a_pass_that_replaces_another_fetchers(), ::testing::ExitedWithCode(0),
+              "");
+}
+
+// A pass belongs to the thread that began it: another thread, such as a health check's, reads
+// the violation status itself.
+TEST(FieldStatus, APassIsNotSharedWithOtherThreads) {
+  const std::string log = log_path("violation_thread");
+  unlink(log.c_str());
+  with_logged_fake(log, {{"RDC_FAKE_GPUS", "2"}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    fetcher.begin_pass();
+    rdc_field_value value = {};
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 1);
+    std::thread other([&fetcher] {
+      rdc_field_value other_value = {};
+      EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &other_value),
+                RDC_ST_OK);
+    });
+    other.join();
+    fetcher.end_pass();
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 2);
+  });
+  unlink(log.c_str());
 }
 
 // A counter that fails to start is destroyed: the watch keeps no handle of it.

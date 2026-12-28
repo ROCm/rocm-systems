@@ -35,10 +35,12 @@ public:
   Packing packing = Packing::Contiguous;
 
   uint32_t byte_size() const {
-    if (packing == Packing::Rgb9E5)
+    if (packing == Packing::Rgb9E5) {
       return 4;
-    if (packing == Packing::Stencil32 || packing == Packing::Depth32)
+    }
+    if (packing == Packing::Stencil32 || packing == Packing::Depth32) {
       return 8;
+    }
     uint32_t bits = 0;
     for (uint32_t width : widths) {
       bits += width;

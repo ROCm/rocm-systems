@@ -44,8 +44,9 @@ private:
 class ScopedEnvironmentVariable {
 public:
   ScopedEnvironmentVariable(std::string name, std::string value) : name_(std::move(name)) {
-    if (const char *original = std::getenv(name_.c_str()))
+    if (const char *original = std::getenv(name_.c_str())) {
       original_value_ = original;
+    }
     set_result_ = setenv(name_.c_str(), value.c_str(), 1);
   }
 
