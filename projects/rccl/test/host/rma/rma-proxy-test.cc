@@ -1041,12 +1041,25 @@ TEST_F(RmaProxyAllocGraphTest, DumpState_ListsPendingDescsAcrossIndexWrapAndNone
     EXPECT_NE(std::string::npos, dump.find("Desc: seq=101")) << dump;
     EXPECT_NE(std::string::npos, dump.find("Desc: seq=102")) << dump;
 
+    // Empty slots keep the output small if the walk is not bounded.
     cis[0] = pis[0] + 1;
+    circular.assign(circular.size(), nullptr);
     testing::internal::CaptureStdout();
     EXPECT_EQ(ncclSuccess, dumpRmaProxyState(&state));
     dump = testing::internal::GetCapturedStdout();
-    EXPECT_EQ(std::string::npos, dump.find("Desc: seq=")) << dump.substr(0, 2000);
-    EXPECT_EQ(std::string::npos, dump.find("Pending Descs: -1")) << dump.substr(0, 2000);
+    EXPECT_NE(std::string::npos, dump.find("Pending Descs: 0")) << dump;
+    EXPECT_EQ(std::string::npos, dump.find("Pending Descs: 4294967295")) << dump;
+
+    // A full queue is as far apart as the indices can really be, so all of it is listed.
+    pis[0] = cis[0] + kQueueSize;
+    for (auto& slot : circular) slot = &descs[0];
+    testing::internal::CaptureStdout();
+    EXPECT_EQ(ncclSuccess, dumpRmaProxyState(&state));
+    dump = testing::internal::GetCapturedStdout();
+    EXPECT_NE(std::string::npos, dump.find("Pending Descs: 4")) << dump;
+    size_t listed = 0;
+    for (size_t at = dump.find("Desc: seq="); at != std::string::npos; at = dump.find("Desc: seq=", at + 1)) listed++;
+    EXPECT_EQ(kQueueSize, listed) << dump;
 
     ncclLastRmaProxyState = nullptr;
 }
