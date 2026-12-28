@@ -68,8 +68,10 @@ uint64_t ReportedSystemMemory(const core::Driver& driver, uint32_t node_id, uint
   return 0;
 }
 
-// KFD reports system memory per NUMA node, and only for NUMA nodes that have
-// CPUs. Memory on a NUMA node without CPUs is not reported for any CPU node.
+// Older KFD reports system memory only for NUMA nodes that have CPUs, so memory
+// on a NUMA node without CPUs is not reported for any CPU node. Newer KFD
+// reports that memory as a separate node without CPUs or GPU cores, which ROCr
+// does not surface as an agent. Either way it is not part of any CPU node.
 // Returns the size of that memory if node_id is the first CPU node that
 // reports no system memory, so that it is counted once. Returns 0 otherwise.
 uint64_t UnreportedSystemMemory(const core::Driver& driver, uint32_t node_id) {
@@ -130,6 +132,10 @@ void CpuAgent::InitRegionList() {
     // leaving them empty.
     if (system_props.SizeInBytes == 0) {
       system_props.SizeInBytes = UnreportedSystemMemory(driver(), node_id());
+      LogPrint(HSA_AMD_LOG_FLAG_INFO,
+               "CPU node %u reports no system memory (memoryless NUMA node?); "
+               "sizing its pools from unreported host memory: %llu bytes",
+               node_id(), static_cast<unsigned long long>(system_props.SizeInBytes));
     }
 
     // Fine-Grain Memory
