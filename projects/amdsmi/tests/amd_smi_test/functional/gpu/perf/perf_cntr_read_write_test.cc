@@ -307,32 +307,38 @@ void TestPerfCntrReadWrite::testDestroyedHandle(amdsmi_processor_handle dv_ind) 
   }
 
   ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &old_handle);
-  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS) << "received " << smi_amdgpu_get_status_string(ret, false);
   // Stopping a counter that never started fails, but the counter is freed anyway.
-  ASSERT_NE(amdsmi_gpu_destroy_counter(old_handle), AMDSMI_STATUS_INVAL);
+  ret = amdsmi_gpu_destroy_counter(old_handle);
+  ASSERT_NE(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
 
   ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &new_handle);
-  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS) << "received " << smi_amdgpu_get_status_string(ret, false);
   EXPECT_NE(old_handle, new_handle);
 
-  EXPECT_EQ(amdsmi_gpu_read_counter(old_handle, &val), AMDSMI_STATUS_INVAL);
-  EXPECT_EQ(amdsmi_gpu_control_counter(old_handle, AMDSMI_CNTR_CMD_START, nullptr),
-            AMDSMI_STATUS_INVAL);
-  EXPECT_EQ(amdsmi_gpu_control_counter(old_handle, AMDSMI_CNTR_CMD_STOP, nullptr),
-            AMDSMI_STATUS_INVAL);
-  EXPECT_EQ(amdsmi_gpu_destroy_counter(old_handle), AMDSMI_STATUS_INVAL);
+  ret = amdsmi_gpu_read_counter(old_handle, &val);
+  EXPECT_EQ(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_gpu_control_counter(old_handle, AMDSMI_CNTR_CMD_START, nullptr);
+  EXPECT_EQ(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_gpu_control_counter(old_handle, AMDSMI_CNTR_CMD_STOP, nullptr);
+  EXPECT_EQ(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_gpu_destroy_counter(old_handle);
+  EXPECT_EQ(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
 
   // The new counter must have survived the destroy of the old handle.
-  EXPECT_NE(amdsmi_gpu_destroy_counter(new_handle), AMDSMI_STATUS_INVAL);
-  EXPECT_EQ(amdsmi_gpu_read_counter(new_handle, &val), AMDSMI_STATUS_INVAL);
+  ret = amdsmi_gpu_destroy_counter(new_handle);
+  EXPECT_NE(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_gpu_read_counter(new_handle, &val);
+  EXPECT_EQ(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
 }
 
 // Two concurrent destroys of one handle: exactly one frees the counter.
 void TestPerfCntrReadWrite::testConcurrentDestroy(amdsmi_processor_handle dv_ind) {
   for (int i = 0; i < 200; ++i) {
     amdsmi_event_handle_t handle;
-    ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
-              AMDSMI_STATUS_SUCCESS);
+    amdsmi_status_t ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle);
+    ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS)
+        << "received " << smi_amdgpu_get_status_string(ret, false);
 
     std::atomic<bool> go{false};
     amdsmi_status_t first;
@@ -351,7 +357,9 @@ void TestPerfCntrReadWrite::testConcurrentDestroy(amdsmi_processor_handle dv_ind
     t1.join();
     t2.join();
     ASSERT_EQ((first == AMDSMI_STATUS_INVAL) + (second == AMDSMI_STATUS_INVAL), 1)
-        << "iteration " << i << ": destroy returned " << first << " and " << second;
+        << "iteration " << i << ": destroy returned " << first << " ("
+        << smi_amdgpu_get_status_string(first, false) << ") and " << second << " ("
+        << smi_amdgpu_get_status_string(second, false) << ")";
   }
 }
 
@@ -360,8 +368,9 @@ void TestPerfCntrReadWrite::testConcurrentDestroy(amdsmi_processor_handle dv_ind
 void TestPerfCntrReadWrite::testUseRacingDestroy(amdsmi_processor_handle dv_ind) {
   for (int i = 0; i < 100; ++i) {
     amdsmi_event_handle_t handle;
-    ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
-              AMDSMI_STATUS_SUCCESS);
+    amdsmi_status_t ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle);
+    ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS)
+        << "received " << smi_amdgpu_get_status_string(ret, false);
 
     std::atomic<bool> go{false};
     std::thread user([&] {
@@ -384,11 +393,15 @@ void TestPerfCntrReadWrite::testUseRacingDestroy(amdsmi_processor_handle dv_ind)
     destroyer.join();
 
     amdsmi_counter_value_t val;
-    EXPECT_EQ(amdsmi_gpu_read_counter(handle, &val), AMDSMI_STATUS_INVAL) << "iteration " << i;
-    EXPECT_EQ(amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr),
-              AMDSMI_STATUS_INVAL)
-        << "iteration " << i;
-    EXPECT_EQ(amdsmi_gpu_destroy_counter(handle), AMDSMI_STATUS_INVAL) << "iteration " << i;
+    ret = amdsmi_gpu_read_counter(handle, &val);
+    EXPECT_EQ(ret, AMDSMI_STATUS_INVAL)
+        << "iteration " << i << ", received " << smi_amdgpu_get_status_string(ret, false);
+    ret = amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr);
+    EXPECT_EQ(ret, AMDSMI_STATUS_INVAL)
+        << "iteration " << i << ", received " << smi_amdgpu_get_status_string(ret, false);
+    ret = amdsmi_gpu_destroy_counter(handle);
+    EXPECT_EQ(ret, AMDSMI_STATUS_INVAL)
+        << "iteration " << i << ", received " << smi_amdgpu_get_status_string(ret, false);
   }
 }
 
@@ -402,21 +415,27 @@ void TestPerfCntrReadWrite::testHandleAfterShutdown(amdsmi_processor_handle dv_i
   amdsmi_event_handle_t handle;
   amdsmi_counter_value_t val;
 
-  ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
-            AMDSMI_STATUS_SUCCESS);
-  ASSERT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
+  amdsmi_status_t ret = amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle);
+  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_shut_down();
+  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS) << "received " << smi_amdgpu_get_status_string(ret, false);
 
-  EXPECT_PRED1(IsInvalOrNotInit, amdsmi_gpu_read_counter(handle, &val));
-  EXPECT_PRED1(IsInvalOrNotInit,
-               amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr));
-  EXPECT_PRED1(IsInvalOrNotInit, amdsmi_gpu_destroy_counter(handle));
+  ret = amdsmi_gpu_read_counter(handle, &val);
+  EXPECT_PRED1(IsInvalOrNotInit, ret) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr);
+  EXPECT_PRED1(IsInvalOrNotInit, ret) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_gpu_destroy_counter(handle);
+  EXPECT_PRED1(IsInvalOrNotInit, ret) << "received " << smi_amdgpu_get_status_string(ret, false);
 
-  ASSERT_EQ(amdsmi_init(AMDSMI_INIT_AMD_GPUS), AMDSMI_STATUS_SUCCESS);
+  ret = amdsmi_init(AMDSMI_INIT_AMD_GPUS);
+  ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS) << "received " << smi_amdgpu_get_status_string(ret, false);
 
-  EXPECT_EQ(amdsmi_gpu_read_counter(handle, &val), AMDSMI_STATUS_INVAL);
-  EXPECT_EQ(amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr),
-            AMDSMI_STATUS_INVAL);
-  EXPECT_EQ(amdsmi_gpu_destroy_counter(handle), AMDSMI_STATUS_INVAL);
+  ret = amdsmi_gpu_read_counter(handle, &val);
+  EXPECT_EQ(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr);
+  EXPECT_EQ(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
+  ret = amdsmi_gpu_destroy_counter(handle);
+  EXPECT_EQ(ret, AMDSMI_STATUS_INVAL) << "received " << smi_amdgpu_get_status_string(ret, false);
 }
 
 void TestPerfCntrReadWrite::Run(void) {
@@ -463,7 +482,8 @@ static void ShutDownAtExit() { amdsmi_shut_down(); }
 
 // amdsmi_shut_down() may run from an atexit handler registered before the first counter call,
 // so after the static objects created by that call are destroyed. A counter still open must not
-// crash it.
+// crash it. A regression is a use-after-free that a plain build may not catch; ASan or glibc's
+// malloc checking (libc_malloc_debug.so.0 with GLIBC_TUNABLES=glibc.malloc.check=3) does.
 TEST(GpuFunctionalReadWrite, PerfCntrShutDownAtExit) {
   if (std::getenv("AMDSMI_NON_PRIVILEGED")) GTEST_SKIP() << "Skipped in non-privileged mode";
   if (!amd::smi::is_sudo_user()) GTEST_SKIP() << "Invalid permission - Must run as super user";
