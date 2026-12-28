@@ -1125,12 +1125,17 @@ class GinRank:
         self.armed_misses += int(self.out[2])
         return self._elapsed(self.rank == 0)
 
-    def close(self):
-        torch.cuda.synchronize()
+    def close_armed(self):
+        """Give back this rank's armed channels and group; waits for no other rank."""
         if self.armed_group is not None:
             self.armed_group.close()
         for ch in self.armed.values():
             ch.close()
+
+    def close(self):
+        """Every rank must call this: comm.destroy() waits for the other ranks on the host."""
+        torch.cuda.synchronize()
+        self.close_armed()
         self.dev_comm.close()
         self.window.close()
         self.comm.destroy()

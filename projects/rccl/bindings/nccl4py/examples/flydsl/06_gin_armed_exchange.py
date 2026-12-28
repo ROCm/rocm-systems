@@ -73,7 +73,8 @@ def rank_main(rank, nranks, uid, backend, barrier, method, sizes, warmup, iters)
         elif mode == EX_GROUP:
             g.open_armed_group(peers)
     except GinUnavailable as e:
-        g.close()
+        # Not close(): RCCL may refuse this rank alone, and the others would never join it there.
+        g.close_armed()
         if mode == EX_GROUP:
             raise
         raise GinUnavailable(f"{e}\n(rank {rank}: {opened} of {len(peers)} armed channels were open "

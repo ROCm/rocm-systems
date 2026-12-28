@@ -80,7 +80,8 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, lat_budget, bw_budget)
         try:
             g.open_armed(peer)
         except GinUnavailable:
-            g.close()
+            # Not close(): RCCL may refuse this rank alone, and the other would never join it.
+            g.close_armed()
             raise
         pingpong, stream = g.armed_pingpong, g.armed_stream
     else:

@@ -364,6 +364,44 @@ def test_armed_exchange_partial_refusal():
         assert f"[rank {rank}] UNAVAILABLE" in r.stdout, log
 
 
+# argv: example module, ranks, the rank to refuse, rank_main's own arguments as JSON.
+_REFUSE_ONE_RANK = """
+import importlib, json, sys
+import gin_harness as h
+example, nranks, refused, kwargs = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+res = h.run_ranks(importlib.import_module(example).rank_main, nranks, "armed", timeout=120,
+                  rank_env=lambda r: {"RCCL_GIN_ARMED_MAX_QUEUES": "1"} if r == refused else {},
+                  **json.loads(kwargs))
+print("RESULT " + json.dumps({r: [s, str(v)] for r, (s, v) in res.items()}))
+"""
+
+_ONE_REFUSED_ARGS = {
+    "02_gin_pingpong": dict(sizes=[8], lat_budget=8192, bw_budget=8192),
+    "06_gin_armed_exchange": dict(method="send", sizes=[8], warmup=1, iters=10),
+}
+
+
+@pytest.mark.parametrize("refused", [0, 1])
+@pytest.mark.parametrize("example", sorted(_ONE_REFUSED_ARGS))
+def test_armed_one_rank_refused(example, refused):
+    """RCCL refuses one rank its armed channel and gives the other rank one: the refused rank
+    reports itself unavailable and the other stops at the barrier, both well before the timeout."""
+    _require_gin_backends("sdma")
+    if not _gfx1250():
+        pytest.skip("RCCL refuses armed channels on every rank off gfx1250")
+    cmd = [sys.executable, "-c", _REFUSE_ONE_RANK, example, "2", str(refused),
+           json.dumps(_ONE_REFUSED_ARGS[example])]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=300)
+    log = f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    line = re.search(r"^RESULT (.*)$", r.stdout, re.M)
+    assert r.returncode == 0 and line, log
+    res = json.loads(line[1])
+    status, msg = res[str(refused)]
+    assert status == "unavailable" and "no armed channel" in msg, log
+    status, msg = res[str(1 - refused)]
+    assert status == "error" and "BrokenBarrierError" in msg, log
+
+
 VPOD_PAIR = os.path.join(EXAMPLES_DIR, "05_gin_vpod_pair.py")
 VPOD_PAIR_QUICK = ["--sizes", "8,4096,1048576", "--lat-budget", "1048576",
                    "--bw-budget", "16777216", "--timeout", str(EXAMPLE_TIMEOUT_S)]
@@ -645,6 +683,39 @@ def test_worker_unavailable_releases_the_barrier(monkeypatch):
     assert not waiter.is_alive(), "the other rank is still waiting at the barrier"
     assert (1, "unavailable", "rank 1: no armed channel") in results
     assert "broken" in results
+
+
+@pytest.mark.parametrize("example", sorted(_ONE_REFUSED_ARGS))
+def test_refused_rank_does_not_wait_for_the_others(example, monkeypatch):
+    """A rank refused its armed channel gives back what it holds and leaves. It must not call
+    GinRank.close(): comm.destroy() there waits for ranks that RCCL may not have refused, and
+    they are waiting at the barrier for this one."""
+    h = _harness(monkeypatch)
+    calls = []
+
+    class RefusedRank:
+        gin = True
+
+        def __init__(self, *args):
+            pass
+
+        def exchange_peers(self):
+            return [1]
+
+        def open_armed(self, peer):
+            raise h.GinUnavailable("no armed channel")
+
+        def close_armed(self):
+            calls.append("close_armed")
+
+        def close(self):
+            calls.append("close")
+
+    module = importlib.import_module(example)
+    monkeypatch.setattr(module, "GinRank", RefusedRank)
+    with pytest.raises(h.GinUnavailable):
+        module.rank_main(0, 2, None, "armed", threading.Barrier(2), **_ONE_REFUSED_ARGS[example])
+    assert calls == ["close_armed"]
 
 
 def _wait_broken(barrier):
