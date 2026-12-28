@@ -24,8 +24,8 @@ struct ncclGinRocshmemGdaGPUContext {
   uint32_t nCounters;
   int nRanks;
   int rank;
-  // Write-only signals only (writeOnly != 0):
-  uint32_t writeOnly;
+  uint32_t writeOnly;               // Signals are write-only on this communicator (VA signals trap)
+  // Write-only signals with nSignals > 0 only (null otherwise):
   uint64_t* signalSent;             // This rank's running total per (peer, signal): [peer * nSignals + signal]
   uint32_t* signalLocks;            // Per-peer lock held while a total is taken and its write posted
   uint64_t* signalBase;             // Per-signal sum at the last reset, subtracted when the signal is read

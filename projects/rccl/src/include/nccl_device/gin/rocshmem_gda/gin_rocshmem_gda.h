@@ -307,7 +307,8 @@ struct ncclGinApi_GetSignalPtr<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
   }
 };
 
-// With write-only signals, a signal is the sum of its slots, one per sender.
+// With write-only signals, a signal is the sum of its slots, one per sender. The slots are loaded relaxed so the
+// loads overlap, and one fence after them gives the order `ord` asked for, instead of one per slot.
 template <>
 struct ncclGinApi_LoadSignal<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
   NCCL_DEVICE_INLINE static uint64_t call(ncclGinCtx ctx, ncclGinOffsetPtr sig, cuda::memory_order ord) {
@@ -316,8 +317,9 @@ struct ncclGinApi_LoadSignal<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
     if (!loadConst(&rsCtx->writeOnly)) return cuda::atomic_ref<uint64_t>{*sig.ptr}.load(ord);
     const int nRanks = loadConst(&rsCtx->nRanks);
     uint64_t sum = 0;
-#pragma unroll 1
-    for (int r = 0; r < nRanks; r++) sum += cuda::atomic_ref<uint64_t>{sig.ptr[r]}.load(ord);
+#pragma unroll 4
+    for (int r = 0; r < nRanks; r++) sum += cuda::atomic_ref<uint64_t>{sig.ptr[r]}.load(cuda::memory_order_relaxed);
+    if (ord != cuda::memory_order_relaxed) cuda::atomic_thread_fence(ord, cuda::thread_scope_system);
     return sum;
   }
 };

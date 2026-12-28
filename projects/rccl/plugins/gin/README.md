@@ -284,6 +284,11 @@ Some backends choose to "reset" indexed signals by caching an offset (the value 
 Accordingly, `GetSignalPtr` returns an offset. Backends can return an offset of 0 if `ResetSignal`
 actually sets the memory location of the indexed signal to 0.
 
+RCCL: the value at the address `GetSignalPtr` returned is read through `LoadSignal`. Its default
+is a single `cuda::atomic_ref` load of that address. A backend whose indexed signal is not one
+64-bit word specializes it: rocSHMEM GDA with write-only signals (`RCCL_GIN_GDA_WRITE_ONLY`)
+keeps one slot per sender, so `GetSignalPtr` returns the first slot and `LoadSignal` adds them up.
+
 **Abort flag**
 
 Many blocking functions supply an `abortFlag` argument. When true, the function should return

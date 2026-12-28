@@ -361,6 +361,38 @@ TEST_F(GinRocshmemGdaPluginTest, CreateContext_CountersOnlyLeavesSignalFieldsNul
   EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
 }
 
+// Without indexed signals there are no slots, but every context still carries the write-only flag, so a
+// VA signal traps instead of posting an RDMA atomic the NIC never completes.
+TEST_F(GinRocshmemGdaPluginTest, CreateContext_CountersOnlyKeepsWriteOnlyFlag) {
+  constexpr int kContexts = 2, kCounters = 3;
+  Stubs::SetPeersWantWriteOnly(true);
+  connect(2, 0);
+  const int hipAllocsBefore = Stubs::GetLiveHipAllocationCount();
+
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = kContexts;
+  cfg.nCounters = kCounters;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll_, &cfg, &ginCtx, &devHandle), ncclSuccess);
+  EXPECT_TRUE(Stubs::GetRegMrCalls().empty());
+
+  const auto ctxs = readGpuContexts(devHandle);
+  ASSERT_EQ(ctxs.size(), static_cast<size_t>(kContexts));
+  for (int c = 0; c < kContexts; ++c) {
+    SCOPED_TRACE("contextId=" + std::to_string(c));
+    const ncclGinRocshmemGdaGPUContext& ctx = ctxs[static_cast<size_t>(c)];
+    EXPECT_EQ(ctx.writeOnly, 1u);
+    EXPECT_EQ(ctx.signals, nullptr);
+    EXPECT_EQ(ctx.signalSent, nullptr);
+    EXPECT_EQ(ctx.signalLocks, nullptr);
+    EXPECT_EQ(ctx.signalBase, nullptr);
+  }
+
+  EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+  EXPECT_EQ(Stubs::GetLiveHipAllocationCount(), hipAllocsBefore);
+}
+
 TEST_F(GinRocshmemGdaPluginTest, CreateContext_SignalMrFailureReturnsErrorWithoutLeaking) {
   connect(2, 0);
   const int hipAllocsBefore = Stubs::GetLiveHipAllocationCount();

@@ -526,6 +526,8 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
     gpuCtx->qps = (rocshmem::QueuePair**)cctx->gpu_qp_ptrs;
     gpuCtx->counters =
         ctx->countersBase != nullptr ? ctx->countersBase + (size_t)contextId * (size_t)config->nCounters : nullptr;
+    // Set without indexed signals too, so a VA signal traps instead of posting an atomic that never lands.
+    gpuCtx->writeOnly = ctx->writeOnly ? 1 : 0;
 
     if (config->nSignals > 0) {
       if (hipMalloc(&gpuCtx->signal_raddrs, sizeof(uintptr_t) * (size_t)ctx->nRanks) != hipSuccess) {
@@ -542,7 +544,6 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
       gpuCtx->signal_rkeys = ctx->signalRkeysDev;
       gpuCtx->signals = ctx->signalsBase + (size_t)contextId * (size_t)config->nSignals * slotsPerSignal;
       if (ctx->writeOnly) {
-        gpuCtx->writeOnly = 1;
         gpuCtx->signalSent =
             ctx->signalSentBase + (size_t)contextId * (size_t)ctx->nRanks * (size_t)config->nSignals;
         gpuCtx->signalLocks = ctx->signalLocksBase + (size_t)contextId * (size_t)ctx->nRanks;

@@ -1250,7 +1250,9 @@ internal slot.
           GIN backends.
       - | ``-1``: Auto. Use write-only signals if the loopback FETCH_ADD probe
           failed on the NIC a rank uses (default). A probe that could not run
-          counts as passed.
+          counts as passed. The probe targets host memory, so a NIC that
+          completes FETCH_ADD there but not into GPU memory keeps RDMA atomics
+          and its signals still hang; set ``1`` for it.
         | ``0``: Use RDMA atomics, unless another rank needs write-only signals.
         | ``1``: Always use write-only signals.
         | One rank needing write-only signals makes them write-only on the whole
