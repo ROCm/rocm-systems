@@ -13,7 +13,7 @@ contract tier intentionally pins only small, portable semantic guarantees.
 ## Snapshot
 
 <!-- contract-coverage-snapshot
-contract_tests: 668
+contract_tests: 670
 contract_domains: 120
 declared_apis: 516
 covered_apis: 503
@@ -23,7 +23,7 @@ coverage_pct: 97.5
 
 - Snapshot date: 2026-12-21
 - Snapshot commit: `4aefacdc198`
-- Contract tests: 668
+- Contract tests: 670
 - Contract domains: 120
 - Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
 - Declared HIP runtime APIs directly exercised by contract tests: 503

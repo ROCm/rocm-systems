@@ -694,6 +694,111 @@ hipError_t capturehipMemcpy3DAsync(hipStream_t& stream, const hipMemcpy3DParms*&
   return hipSuccess;
 }
 
+hipError_t capturehipDrvMemcpy3DAsync(hipStream_t& stream, const HIP_MEMCPY3D*& pCopy) {
+  ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+          "[hipGraph] Current capture node DrvMemcpy3D on stream : %p", stream);
+  if (!hip::isValid(stream)) {
+    return hipErrorContextIsDestroyed;
+  }
+  if (pCopy == nullptr) {
+    return hipErrorInvalidValue;
+  }
+
+  // Skip zero-sized copies
+  if (pCopy->WidthInBytes == 0 || pCopy->Height == 0 || pCopy->Depth == 0) {
+    return hipSuccess;
+  }
+
+  hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
+  hip::GraphNode* pGraphNode;
+  hipError_t status = ihipDrvGraphAddMemcpyNode(
+      &pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
+      s->GetLastCapturedNodes().size(), pCopy, nullptr, true, s->DeviceId());
+  if (status != hipSuccess) {
+    return status;
+  }
+  s->SetLastCapturedNode(pGraphNode);
+  return hipSuccess;
+}
+
+// Captures each operation of a 3D batch copy as a memcpy node. The copies of a batch may run in
+// any order, so every node depends on the work captured before the batch, and the work captured
+// after the batch depends on every node. All operations are checked before a node is added.
+static hipError_t ihipCaptureMemcpy3DBatch(hipStream_t stream, size_t numOps,
+                                           const hipMemcpy3DBatchOp* opList, size_t* failIdx) {
+  *failIdx = SIZE_MAX;
+  if (!hip::isValid(stream)) {
+    return hipErrorContextIsDestroyed;
+  }
+  // hipMemcpy3DBatchAsync rejects an empty batch before capture; this keeps nodes.front() below
+  // safe for any other caller.
+  if (numOps == 0 || opList == nullptr) {
+    return hipErrorInvalidValue;
+  }
+  hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
+  std::vector<hipMemcpy3DParms> params(numOps);
+  for (size_t i = 0; i < numOps; ++i) {
+    // DuringApiCall lets the caller reuse or free the source as soon as the call returns, but a
+    // graph node reads the source at every launch, so such a copy cannot be captured.
+    if (opList[i].srcAccessOrder == hipMemcpySrcAccessOrderDuringApiCall) {
+      s->InvalidateCapture();
+      return hipErrorStreamCaptureUnsupported;
+    }
+    HIP_MEMCPY3D desc;
+    hipMemoryType src_memory_type;
+    hipMemoryType dst_memory_type;
+    amd::BufferRect src_rect;
+    amd::BufferRect dst_rect;
+    hipError_t status = ihipValidateMemcpy3DBatchOp(opList[i], &params[i], &desc, &src_memory_type,
+                                                    &dst_memory_type, &src_rect, &dst_rect);
+    if (status != hipSuccess) {
+      *failIdx = i;
+      return status;
+    }
+  }
+
+  const std::vector<hip::GraphNode*> dependencies = s->GetLastCapturedNodes();
+  std::vector<hip::GraphNode*> nodes;
+  nodes.reserve(numOps);
+  for (size_t i = 0; i < numOps; ++i) {
+    hip::GraphNode* pGraphNode;
+    hipError_t status =
+        ihipGraphAddMemcpyNode(&pGraphNode, s->GetCaptureGraph(), dependencies.data(),
+                               dependencies.size(), &params[i], true, s->DeviceId());
+    if (status != hipSuccess) {
+      // The nodes added for the earlier operations cannot be taken back out of the capture graph,
+      // so the capture cannot end with a usable graph.
+      if (!nodes.empty()) {
+        s->InvalidateCapture();
+      }
+      *failIdx = i;
+      return status;
+    }
+    nodes.push_back(pGraphNode);
+  }
+  s->SetLastCapturedNode(nodes.front());
+  const hipError_t status = s->AddCrossCapturedNode(nodes);
+  if (status != hipSuccess) {
+    // The nodes are already in the capture graph, so the capture cannot end with a usable graph.
+    s->InvalidateCapture();
+  }
+  return status;
+}
+
+hipError_t capturehipMemcpy3DBatchAsync(hipStream_t& stream, size_t& numOps,
+                                        hipMemcpy3DBatchOp*& opList, size_t*& failIdx) {
+  ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+          "[hipGraph] Current capture node Memcpy3DBatch on stream : %p", stream);
+  return ihipCaptureMemcpy3DBatch(stream, numOps, opList, failIdx);
+}
+
+hipError_t capturehipMemcpy3DWithAttributesAsync(hipStream_t& stream, hipMemcpy3DBatchOp*& op) {
+  ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+          "[hipGraph] Current capture node Memcpy3DWithAttributes on stream : %p", stream);
+  size_t ignored_fail_idx = SIZE_MAX;
+  return ihipCaptureMemcpy3DBatch(stream, 1, op, &ignored_fail_idx);
+}
+
 hipError_t capturehipMemcpy2DAsync(hipStream_t& stream, void*& dst, size_t& dpitch,
                                    const void*& src, size_t& spitch, size_t& width, size_t& height,
                                    hipMemcpyKind& kind) {

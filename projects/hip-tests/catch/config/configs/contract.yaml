@@ -423,6 +423,12 @@ contract:
   Contract_MemBatchCopy3D_HipMemcpy3DBatchAsync_NonZeroFlags_IsRejected:
     <<: *level_0
     tags: [mem_batch_copy_3d, P0]
+  Contract_MemBatchCopy3D_HipMemcpy3DBatchAsync_CapturingStream_RecordsMemcpyNodePerOpAfterPriorWork:
+    <<: *level_0
+    tags: [mem_batch_copy_3d, P0]
+  Contract_MemBatchCopy3D_HipMemcpy3DBatchAsync_DuringApiCallOnCapturingStream_ReturnsCaptureUnsupportedAndInvalidates:
+    <<: *level_0
+    tags: [mem_batch_copy_3d, P0]
   Contract_MemBatchDiscard_HipMemDiscardBatchAsync_DiscardBatch_IsAcceptedOrUnsupported:
     <<: *level_0
     tags: [mem_batch_discard, P0, managed_memory]

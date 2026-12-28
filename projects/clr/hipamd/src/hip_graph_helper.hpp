@@ -44,6 +44,15 @@ hipError_t ihipMemcpyBatchCreateCommands(void** dsts, void** srcs, size_t* sizes
                                          size_t numAttrs, hip::Stream& stream,
                                          std::vector<amd::Command*>& commands);
 
+// Checks one operation of hipMemcpy3DBatchAsync or hipMemcpy3DWithAttributesAsync. The copy and
+// its capture into a graph both use it, so they accept and reject the same operations. On success
+// parms and desc describe the copy, srcMemoryType and dstMemoryType are its resolved operand
+// types, and srcRect and dstRect are its validated rectangles.
+hipError_t ihipValidateMemcpy3DBatchOp(const hipMemcpy3DBatchOp& op, hipMemcpy3DParms* parms,
+                                       HIP_MEMCPY3D* desc, hipMemoryType* srcMemoryType,
+                                       hipMemoryType* dstMemoryType, amd::BufferRect* srcRect,
+                                       amd::BufferRect* dstRect);
+
 std::vector<hipExtMemcpyAttributes> ihipToExtMemcpyAttributes(const hipMemcpyAttributes* attrs,
                                                               size_t numAttrs);
 
