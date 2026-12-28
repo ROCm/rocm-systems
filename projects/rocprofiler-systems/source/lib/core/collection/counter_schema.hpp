@@ -65,7 +65,7 @@ struct counter_schema
     std::string              event_category;
     std::vector<column_spec> columns;
     /** OS id of the thread the columns count, for per-thread schemas. rocpd only. */
-    std::optional<std::uint64_t> thread_id;
+    std::optional<std::uint64_t> thread_id = std::nullopt;
 
     bool operator==(const counter_schema&) const = default;
 };
