@@ -129,6 +129,11 @@ public:
     virtual rocDecStatus Initialize(RocdecParserParams *pParams);
     virtual rocDecStatus ParseVideoData(RocdecSourceDataPacket *pData) = 0;     // pure virtual: implemented by derived class
     virtual rocDecStatus UnInitialize() = 0;     // pure virtual: implemented by derived class
+    /*! \brief Calls the display callback, if one is set, once with a NULL RocdecParserDispInfo: the end of stream
+     *  notification that ROCDEC_PKT_NOTIFY_EOS asks for. Call it after ParseVideoData() has handled the
+     *  ROCDEC_PKT_ENDOFSTREAM packet, which outputs every remaining picture, so that this is the last display callback.
+     */
+    void NotifyEndOfStream();
     /**
      * @brief function to to release surface with pic_idx and mark it for reuse, can be called from a different thread than decode thread
      * @brief calling thread is responsible for synchronizing

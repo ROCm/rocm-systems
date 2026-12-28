@@ -153,7 +153,7 @@ impl AcceptedFlags {
     }
 
     fn add(&mut self, arg: &clap::Arg) {
-        let takes_value = arg.get_action().takes_values();
+        let takes_value = arg.get_action().takes_values() && !arg.is_require_equals_set();
         let longs = arg
             .get_long()
             .into_iter()

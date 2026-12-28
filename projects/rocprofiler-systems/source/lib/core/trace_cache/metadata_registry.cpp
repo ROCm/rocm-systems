@@ -3,6 +3,7 @@
 
 #include "metadata_registry.hpp"
 #include "agent_manager.hpp"
+#include "core/collection/counter_schema.hpp"
 #include "logger/debug.hpp"
 
 #include "core/config.hpp"
@@ -12,11 +13,15 @@
 #include <cstdint>
 
 #include <fstream>
+#include <iterator>
+#include <stdexcept>
 
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace rocprofsys::trace_cache
 {
@@ -307,6 +312,74 @@ from_json_agent(const nlohmann::json& _json)
 }
 
 nlohmann::json
+to_json(const collection::column_spec& column)
+{
+    nlohmann::json result;
+    result["symbol"]              = column.symbol;
+    result["description"]         = column.description;
+    result["unit"]                = column.unit;
+    result["pmc_name"]            = column.pmc_name;
+    result["perfetto_track_name"] = column.perfetto_track_name;
+    result["rocpd_track_name"]    = column.rocpd_track_name;
+    result["category_id"]         = column.category_id;
+    result["block"]               = column.counter.block;
+    result["expression"]          = column.counter.expression;
+    result["is_constant"]         = column.counter.is_constant;
+    result["is_derived"]          = column.counter.is_derived;
+    return result;
+}
+
+collection::column_spec
+from_json_column(const nlohmann::json& json_value)
+{
+    collection::column_spec column;
+    column.symbol              = json_value.at("symbol").get<std::string>();
+    column.description         = json_value.at("description").get<std::string>();
+    column.unit                = json_value.at("unit").get<std::string>();
+    column.pmc_name            = json_value.at("pmc_name").get<std::string>();
+    column.perfetto_track_name = json_value.at("perfetto_track_name").get<std::string>();
+    column.rocpd_track_name    = json_value.at("rocpd_track_name").get<std::string>();
+    column.category_id         = json_value.at("category_id").get<std::uint32_t>();
+    column.counter.block       = json_value.at("block").get<std::string>();
+    column.counter.expression  = json_value.at("expression").get<std::string>();
+    column.counter.is_constant = json_value.at("is_constant").get<bool>();
+    column.counter.is_derived  = json_value.at("is_derived").get<bool>();
+    return column;
+}
+
+nlohmann::json
+to_json(const collection::counter_schema& description)
+{
+    nlohmann::json result;
+    result["agent"]          = static_cast<std::int32_t>(description.agent);
+    result["agent_index"]    = description.agent_index;
+    result["target_arch"]    = description.target_arch;
+    result["event_category"] = description.event_category;
+    result["columns"]        = nlohmann::json::array();
+    for(const auto& column : description.columns)
+    {
+        result["columns"].push_back(to_json(column));
+    }
+    return result;
+}
+
+collection::counter_schema
+from_json_schema(const nlohmann::json& json_value)
+{
+    collection::counter_schema description;
+    description.agent =
+        static_cast<agent_type>(json_value.at("agent").get<std::int32_t>());
+    description.agent_index    = json_value.at("agent_index").get<std::uint32_t>();
+    description.target_arch    = json_value.at("target_arch").get<std::string>();
+    description.event_category = json_value.at("event_category").get<std::string>();
+    for(const auto& column : json_value.at("columns"))
+    {
+        description.columns.push_back(from_json_column(column));
+    }
+    return description;
+}
+
+nlohmann::json
 to_json(const metadata_registry&                   _registry,
         const std::vector<std::shared_ptr<agent>>& _agents)
 {
@@ -372,6 +445,13 @@ to_json(const metadata_registry&                   _registry,
         kernel_symbol_array.push_back(to_json(kernel_symbol));
     }
     result["kernel_symbols"] = kernel_symbol_array;
+
+    nlohmann::json counter_schema_array = nlohmann::json::array();
+    for(const auto& description : _registry.get_counter_schemas())
+    {
+        counter_schema_array.push_back(to_json(description));
+    }
+    result["counter_schemas"] = counter_schema_array;
 
     for(const auto& agent : _agents)
     {
@@ -441,6 +521,20 @@ from_json(metadata_registry& _registry, std::vector<std::shared_ptr<agent>>& _ag
         auto const kernel_symbol = from_json_kernel_symbol(item);
         _registry.add_kernel_symbol(kernel_symbol);
     });
+
+    std::uint32_t expected_schema_id = 0;
+    fill_from_json(
+        "counter_schemas", [&_registry, &expected_schema_id](const auto& item) {
+            const auto schema_id = _registry.add_counter_schema(from_json_schema(item));
+            // The samples in the cache file refer to the schemas by file position
+            if(schema_id != expected_schema_id)
+            {
+                throw std::runtime_error(
+                    fmt::format("counter schema {} of the metadata file got id {}",
+                                expected_schema_id, schema_id));
+            }
+            ++expected_schema_id;
+        });
 
     if(!_agents.empty())
     {
@@ -571,39 +665,6 @@ metadata_registry::get_string_list() const
 }
 
 void
-metadata_registry::set_gpu_perf_counter_counter_names(
-    std::uint32_t device_id, std::vector<info::gpu_perf_counter_name_entry> entries)
-{
-    auto& index = m_gpu_perf_counter_index[device_id];
-    index.clear();
-    index.reserve(entries.size());
-    for(std::size_t i = 0; i < entries.size(); ++i)
-    {
-        index.emplace(entries[i].counter_id, i);
-    }
-    m_gpu_perf_counter_counter_names[device_id] = std::move(entries);
-}
-
-std::optional<std::reference_wrapper<const info::gpu_perf_counter_name_entry>>
-metadata_registry::find_gpu_perf_counter_by_id(std::uint32_t device_id,
-                                               std::uint64_t counter_id) const
-{
-    auto const idx_it = m_gpu_perf_counter_index.find(device_id);
-    if(idx_it == m_gpu_perf_counter_index.end())
-    {
-        return std::nullopt;
-    }
-
-    auto const entry_it = idx_it->second.find(counter_id);
-    if(entry_it == idx_it->second.end())
-    {
-        return std::nullopt;
-    }
-
-    return std::cref(m_gpu_perf_counter_counter_names.at(device_id)[entry_it->second]);
-}
-
-void
 metadata_registry::add_code_object(
     const rocprofiler_callback_tracing_code_object_load_data_t& code_object)
 {
@@ -616,17 +677,6 @@ metadata_registry::add_kernel_symbol(
         kernel_symbol)
 {
     detail::insert_if_absent(m_kernel_symbols, kernel_symbol);
-}
-
-std::optional<rocprofiler_callback_tracing_code_object_load_data_t>
-metadata_registry::get_code_object(std::uint64_t code_object_id) const
-{
-    return get_type_info<rocprofiler_callback_tracing_code_object_load_data_t>(
-        m_code_objects,
-        [&code_object_id](
-            const rocprofiler_callback_tracing_code_object_load_data_t& val) {
-            return val.code_object_id == code_object_id;
-        });
 }
 
 std::optional<rocprofiler_callback_tracing_code_object_kernel_symbol_register_data_t>
@@ -655,6 +705,26 @@ metadata_registry::get_kernel_symbol_list() const
         result;
     m_kernel_symbols.rlock(assign_set_to_vector(result));
     return result;
+}
+
+std::uint32_t
+metadata_registry::add_counter_schema(const collection::counter_schema& description)
+{
+    return m_counter_schemas.wlock([&description](auto& schemas) {
+        const auto found = std::ranges::find(schemas, description);
+        if(found != schemas.end())
+        {
+            return static_cast<std::uint32_t>(std::distance(schemas.begin(), found));
+        }
+        schemas.push_back(description);
+        return static_cast<std::uint32_t>(schemas.size() - 1);
+    });
+}
+
+std::vector<collection::counter_schema>
+metadata_registry::get_counter_schemas() const
+{
+    return m_counter_schemas.rlock([](const auto& schemas) { return schemas; });
 }
 
 bool

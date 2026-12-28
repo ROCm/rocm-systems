@@ -32,14 +32,15 @@ pub(crate) unsafe fn create_hardware_queue(
     struct Prepared {
         generation: u64,
         id: u64,
+        hardware_id: u32,
         device: Device,
         gpu: GpuInfo,
         scratch_policy: Arc<ScratchPolicy>,
         event: Arc<QueueEventOwner>,
         host_page_size: usize,
         stop: Arc<AtomicBool>,
-        health: Arc<crate::runtime::GenerationHealth>,
-        _token: crate::runtime::InFlightToken,
+        health: Arc<crate::session::SessionHealth>,
+        _token: crate::admission::InFlightToken,
     }
 
     let cooperative = queue_type == QUEUE_TYPE_COOPERATIVE;
@@ -77,27 +78,30 @@ pub(crate) unsafe fn create_hardware_queue(
             Ok(runtime) => runtime,
             Err(status) => return status,
         };
-        if runtime.stop_workers.load(Ordering::Acquire) {
+        if runtime.control.stop_workers.load(Ordering::Acquire) {
             return INVALID_RUNTIME_STATE;
         }
-        let Some(index) = runtime.gpu_index(agent) else {
+        let Some(index) = runtime.agents.gpu_index(agent) else {
             return INVALID_AGENT;
         };
-        let info = runtime.gpus[index].info();
+        let info = runtime.agents.gpus[index].info();
         if control_memory == QueueRingMemory::HostVisibleLocal
-            && !runtime.route_from_nearest_cpu(index).is_some_and(|link| {
-                link.kind == rocddi::topology::MemoryLinkType::Xgmi
-                    && link.coherent_support
-                    && link.atomic_support_32bit
-                    && link.atomic_support_64bit
-            })
+            && !runtime
+                .agents
+                .route_from_nearest_cpu(index)
+                .is_some_and(|link| {
+                    link.kind == rocddi::topology::MemoryLinkType::Xgmi
+                        && link.coherent_support
+                        && link.atomic_support_32bit
+                        && link.atomic_support_64bit
+                })
         {
             return INVALID_QUEUE_CREATION;
         }
-        if cu_mask.is_some() || runtime.gpus[index].global_cu_mask.is_some() {
+        if cu_mask.is_some() || runtime.agents.gpus[index].global_cu_mask.is_some() {
             cu_mask = match constrain_cu_mask(
                 &info,
-                runtime.gpus[index].global_cu_mask.as_deref(),
+                runtime.agents.gpus[index].global_cu_mask.as_deref(),
                 cu_mask.as_deref(),
             ) {
                 Ok((mask, _)) => Some(mask),
@@ -124,7 +128,7 @@ pub(crate) unsafe fn create_hardware_queue(
             return INVALID_QUEUE_CREATION;
         }
         if cooperative {
-            if !runtime.gpus[index]
+            if !runtime.agents.gpus[index]
                 .info()
                 .queues
                 .aql
@@ -145,10 +149,7 @@ pub(crate) unsafe fn create_hardware_queue(
                 .iter_mut()
                 .find(|(_, record)| record.agent == agent && record.cooperative_refs != 0)
             {
-                if record.inactivated
-                    || record.teardown_started
-                    || !record.event_alive.load(Ordering::Acquire)
-                {
+                if !record.shareable() {
                     return OUT_OF_RESOURCES;
                 }
                 if ring_memory != record.ring_memory || control_memory != record.control_memory {
@@ -179,13 +180,13 @@ pub(crate) unsafe fn create_hardware_queue(
                 return SUCCESS;
             }
         }
-        let id = match runtime.queue_state.allocate_id() {
-            Ok(id) => id,
-            Err(status) => return status,
-        };
         if private_segment_size != u32::MAX && private_segment_size > MAX_PRIVATE_SEGMENT_BYTES {
             return OUT_OF_RESOURCES;
         }
+        let (id, hardware_id) = match runtime.queue_state.allocate_hardware_queue_ids() {
+            Ok(ids) => ids,
+            Err(status) => return status,
+        };
         let event = match QueueEventSignal::shared_event(runtime) {
             Ok(event) => event,
             Err(status) => return status,
@@ -193,20 +194,21 @@ pub(crate) unsafe fn create_hardware_queue(
         if runtime.queue_state.queues.try_reserve(1).is_err() {
             return OUT_OF_RESOURCES;
         }
-        let tracker = runtime.inflight.clone();
+        let tracker = runtime.control.inflight.clone();
         let Some(token) = tracker.enter() else {
             return OUT_OF_RESOURCES;
         };
         Prepared {
             generation,
             id,
-            device: runtime.gpus[index].device.clone(),
-            gpu: runtime.gpus[index].info(),
-            scratch_policy: runtime.gpus[index].scratch.clone(),
+            hardware_id,
+            device: runtime.agents.gpus[index].device.clone(),
+            gpu: runtime.agents.gpus[index].info(),
+            scratch_policy: runtime.agents.gpus[index].scratch.clone(),
             event,
-            host_page_size: runtime.host_page_size,
-            stop: runtime.stop_workers.clone(),
-            health: runtime.health.clone(),
+            host_page_size: runtime.agents.host_page_size,
+            stop: runtime.control.stop_workers.clone(),
+            health: runtime.control.health.clone(),
             _token: token,
         }
     };
@@ -234,7 +236,10 @@ pub(crate) unsafe fn create_hardware_queue(
                 Err(status) => return status,
             }
         };
-    let mut doorbell = Box::new(AmdSignal::doorbell(0, 0));
+    let doorbell = match reserve_host_control() {
+        Ok(storage) => storage,
+        Err(status) => return status,
+    };
     let event_alive = Arc::new(AtomicBool::new(true));
     let worker_alive = event_alive.clone();
     let worker_signal = inactive_signal.clone();
@@ -318,8 +323,7 @@ pub(crate) unsafe fn create_hardware_queue(
         return abandon_unpublished_retained(pending, ERROR, &mut creation_guard);
     }
     let public = control.host_base();
-    *doorbell = AmdSignal::doorbell(info.doorbell_host_address, public);
-    let doorbell_handle = (&raw mut *doorbell) as usize as u64;
+    let (doorbell, doorbell_signal) = queue_doorbell(doorbell, info.doorbell_host_address, public);
     let mut guard = match lock() {
         Ok(guard) => guard,
         Err(status) => {
@@ -348,9 +352,7 @@ pub(crate) unsafe fn create_hardware_queue(
         (*header).queue_type = queue_type;
         (*header).features = QUEUE_FEATURE_KERNEL_DISPATCH;
         (*header).base_address = info.ring_host_address as *mut c_void;
-        (*header).doorbell_signal = HsaSignal {
-            handle: doorbell_handle,
-        };
+        (*header).doorbell_signal = doorbell_signal;
         (*header).size = size;
         (*header).reserved = 0;
         (*header).id = prepared.id;
@@ -388,11 +390,12 @@ pub(crate) unsafe fn create_hardware_queue(
             event_alive,
             event_worker: None,
             agent,
-            hardware_id: u32::try_from(prepared.id).unwrap_or(u32::MAX),
+            hardware_id: prepared.hardware_id,
             counted_pool_key: None,
             cooperative_refs: u32::from(cooperative),
             ring_memory,
             inactivated: false,
+            terminal_error: None,
             cu_mask: saved_cu_mask,
             callback,
             control_memory,
@@ -405,7 +408,7 @@ pub(crate) unsafe fn create_hardware_queue(
         },
     );
     runtime.queue_state.released_counted_queues.remove(&public);
-    let observer_failed = runtime.system_event_failed.clone();
+    let observer_failed = runtime.events.failure_flag();
     let event_worker = thread::Builder::new()
         .name("rocddi-queue-events".into())
         .spawn(move || {
@@ -469,14 +472,14 @@ pub(crate) unsafe fn create_hardware_queue(
 /// unpublished queue whose cleanup cannot be proven complete.
 struct UnpublishedQueueGuard<'a> {
     /// Generation health retained until queue publication or rollback.
-    health: &'a crate::runtime::GenerationHealth,
+    health: &'a crate::session::SessionHealth,
     /// Whether dropping this guard must retire an unpublished queue.
     armed: bool,
 }
 
 impl<'a> UnpublishedQueueGuard<'a> {
     /// Arms rollback for an unpublished queue and retains its health record.
-    fn new(health: &'a crate::runtime::GenerationHealth) -> Self {
+    fn new(health: &'a crate::session::SessionHealth) -> Self {
         Self {
             health,
             armed: true,
@@ -553,7 +556,7 @@ pub(crate) unsafe fn create_sdma_queue(
     queue: *mut *mut HsaQueue,
     created_log: &mut Option<(u64, usize, u32)>,
 ) -> Status {
-    let (generation, id, device, health, stop, _token) = {
+    let (generation, id, hardware_id, device, health, stop, _token) = {
         let mut guard = match lock() {
             Ok(guard) => guard,
             Err(status) => return status,
@@ -568,29 +571,30 @@ pub(crate) unsafe fn create_sdma_queue(
             Ok(runtime) => runtime,
             Err(status) => return status,
         };
-        if runtime.stop_workers.load(Ordering::Acquire) {
+        if runtime.control.stop_workers.load(Ordering::Acquire) {
             return INVALID_RUNTIME_STATE;
         }
-        let Some(index) = runtime.gpu_index(agent) else {
+        let Some(index) = runtime.agents.gpu_index(agent) else {
             return INVALID_AGENT;
         };
-        let id = match runtime.queue_state.allocate_id() {
-            Ok(id) => id,
+        let (id, hardware_id) = match runtime.queue_state.allocate_hardware_queue_ids() {
+            Ok(ids) => ids,
             Err(status) => return status,
         };
         if runtime.queue_state.sdma_queues.try_reserve(1).is_err() {
             return OUT_OF_RESOURCES;
         }
-        let tracker = runtime.inflight.clone();
+        let tracker = runtime.control.inflight.clone();
         let Some(token) = tracker.enter() else {
             return OUT_OF_RESOURCES;
         };
         (
             generation,
             id,
-            runtime.gpus[index].device.clone(),
-            runtime.health.clone(),
-            runtime.stop_workers.clone(),
+            hardware_id,
+            runtime.agents.gpus[index].device.clone(),
+            runtime.control.health.clone(),
+            runtime.control.stop_workers.clone(),
             token,
         )
     };
@@ -609,7 +613,10 @@ pub(crate) unsafe fn create_sdma_queue(
     } else {
         None
     };
-    let mut doorbell = Box::new(AmdSignal::doorbell(0, 0));
+    let doorbell = match reserve_host_control() {
+        Ok(storage) => storage,
+        Err(status) => return status,
+    };
     let mut creation_guard = UnpublishedQueueGuard::new(&health);
     let native = match device.gpu().and_then(|gpu| {
         // SAFETY: SDMA creation passes no external GPU addresses. The queue
@@ -656,7 +663,8 @@ pub(crate) unsafe fn create_sdma_queue(
         (*control).read_index_host_address = info.read_index_host_address;
         (*control).write_index_host_address = info.write_index_host_address;
     }
-    *doorbell = AmdSignal::doorbell(info.doorbell_host_address, public_key);
+    let (doorbell, doorbell_signal) =
+        queue_doorbell(doorbell, info.doorbell_host_address, public_key);
     // SAFETY: The public header has HsaQueue alignment and remains owned by
     // the SDMA record until successful native queue destruction.
     unsafe {
@@ -664,9 +672,7 @@ pub(crate) unsafe fn create_sdma_queue(
             queue_type: QUEUE_TYPE_SINGLE,
             features: 0,
             base_address: info.ring_host_address as *mut c_void,
-            doorbell_signal: HsaSignal {
-                handle: (&raw mut *doorbell) as usize as u64,
-            },
+            doorbell_signal,
             size: size_bytes,
             reserved: 0,
             id,
@@ -701,7 +707,7 @@ pub(crate) unsafe fn create_sdma_queue(
             callback,
             callback_data: data,
             agent,
-            hardware_id: u32::try_from(id).unwrap_or(u32::MAX),
+            hardware_id,
             teardown_started: false,
         },
     );
@@ -744,16 +750,8 @@ fn sdma_control_storage(
     device: &Device,
     placement: QueueRingMemory,
 ) -> Result<(SdmaControlStorage, *mut SdmaQueueControl), Status> {
-    let initial = SdmaQueueControl {
-        read_index_host_address: 0,
-        write_index_host_address: 0,
-        _padding: [0; SDMA_QUEUE_HANDLE_BIT - 2 * std::mem::size_of::<usize>()],
-        header: [0; std::mem::size_of::<HsaQueue>()],
-    };
     if placement == QueueRingMemory::System {
-        let mut backing = Box::new(initial);
-        let address = &raw mut *backing;
-        return Ok((SdmaControlStorage::System { _backing: backing }, address));
+        return SdmaQueueControl::system();
     }
     let backing = device
         .allocate(
@@ -785,7 +783,7 @@ fn sdma_control_storage(
     let control = address as *mut SdmaQueueControl;
     // SAFETY: The owned coherent allocation is aligned, writable, and large
     // enough for this descriptor, and no producer has observed it yet.
-    unsafe { control.write(initial) };
+    unsafe { control.write(SdmaQueueControl::EMPTY) };
     Ok((
         SdmaControlStorage::DeviceLocal { _backing: backing },
         control,

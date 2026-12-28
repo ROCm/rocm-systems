@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "rocjitsu/stats/cache_statistics.h"
+
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "simdojo/components/cache.h"
 
@@ -58,6 +60,9 @@ public:
   /// @brief Set the VM service used for process-scoped MTYPE lookups.
   void set_gpu_vm(GpuVm *gpu_vm);
 
+  /// Bind optional statistics before execution or while all users are quiescent.
+  void set_statistics(const stats::ScopeHandle &scope) { statistics_.bind(scope); }
+
   /// @brief Scalar load: read num_dwords contiguous dwords from addr.
   ///
   /// Fetches from K$ on hit, or fills from L2 on miss. Handles requests
@@ -67,6 +72,9 @@ public:
   VmAccessOutcome load(uint64_t addr, uint32_t num_dwords, uint32_t *dst, uint32_t vmid = 0,
                        bool allow_private_batch = false, Mtype instruction_mtype = Mtype::RW,
                        bool force_l1_bypass = false);
+
+  /// Advisory prefetch: copy a cacheable resident L2 line without a backing read.
+  void prefetch_resident(uint64_t addr, uint32_t vmid);
 
   /// @brief Scalar load: read num_bytes contiguous bytes from addr.
   VmAccessOutcome load_bytes(uint64_t addr, uint32_t num_bytes, uint8_t *dst, uint32_t vmid = 0,
@@ -104,8 +112,8 @@ public:
                                           uint64_t admission_generation, uint64_t cache_identity);
 
   /// Optionally fill one K$ line fragment from a canonical peer read.
-  /// The caller must hold exact ingress, current-VM, and canonical-line
-  /// freshness authority through this call. The span must be nonempty and
+  /// The caller holds ingress, the current VM namespace and the requester
+  /// cache fill guard through this call. The span must be nonempty and
   /// contained in one line. A dirty-line refusal leaves tags and replacement
   /// order unchanged; normal epoch reconciliation may discard stale lines.
   /// This method never invokes VM admission or backing traffic.
@@ -138,6 +146,7 @@ private:
   GpuVm *gpu_vm_ = nullptr;
   VmMtypeCache mtype_cache_;
   uint64_t coherence_epoch_ = 0;
+  CacheStatistics statistics_;
 };
 
 } // namespace amdgpu

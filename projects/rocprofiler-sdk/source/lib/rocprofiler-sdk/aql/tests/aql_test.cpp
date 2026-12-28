@@ -67,6 +67,7 @@ get_api_table()
         val.hsa_queue_create_fn        = hsa_queue_create;
         val.hsa_queue_destroy_fn       = hsa_queue_destroy;
         val.hsa_signal_wait_relaxed_fn = hsa_signal_wait_relaxed;
+        val.hsa_memory_copy_fn         = hsa_memory_copy;
         return val;
     }();
     return _v;
@@ -140,6 +141,45 @@ TEST(aql_profile, too_many_counters)
         auto metrics = rocprofiler::findDeviceMetrics(agent, {});
         EXPECT_NE(CounterPacketConstruct(agent.get_rocp_agent()->id, metrics).can_collect(),
                   ROCPROFILER_STATUS_SUCCESS);
+    }
+    hsa_shut_down();
+}
+
+TEST(aql_profile, sp_counters_share_sq_counters)
+{
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    rocprofiler::test_init();
+    auto agents = rocprofiler::hsa::get_queue_controller()->get_supported_agents();
+    ASSERT_GT(agents.size(), 0);
+    for(const auto& [_, agent] : agents)
+    {
+        const auto gfxip = std::string{agent.name()};
+        if(gfxip.rfind("gfx125", 0) != 0) continue;
+
+        uint64_t   id     = 0;
+        const auto metric = [&](const std::string& block, uint32_t event) {
+            return rocprofiler::counters::Metric(gfxip,
+                                                 fmt::format("{}_{}", block, event),
+                                                 block,
+                                                 std::to_string(event),
+                                                 "",
+                                                 "",
+                                                 "",
+                                                 id++);
+        };
+        std::vector<rocprofiler::counters::Metric> metrics{};
+        for(uint32_t event : {940, 941, 942, 943})
+            metrics.push_back(metric("SP", event));
+        for(uint32_t event : {4, 5, 6, 7})
+            metrics.push_back(metric("SQ", event));
+
+        const auto agent_id = agent.get_rocp_agent()->id;
+        EXPECT_EQ(CounterPacketConstruct(agent_id, metrics).can_collect(),
+                  ROCPROFILER_STATUS_SUCCESS);
+
+        metrics.push_back(metric("SQ", 8));
+        EXPECT_EQ(CounterPacketConstruct(agent_id, metrics).can_collect(),
+                  ROCPROFILER_STATUS_ERROR_EXCEEDS_HW_LIMIT);
     }
     hsa_shut_down();
 }

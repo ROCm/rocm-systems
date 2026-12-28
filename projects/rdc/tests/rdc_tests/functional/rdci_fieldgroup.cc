@@ -36,52 +36,15 @@ TestRdciFieldgroup::TestRdciFieldgroup() : TestBase() {
   set_description("\tThe Fieldgroup tests verifies the creation/deletion of fieldgroups.");
 }
 
-TestRdciFieldgroup::~TestRdciFieldgroup(void) {}
-
-void TestRdciFieldgroup::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-  return;
-}
-
-void TestRdciFieldgroup::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
-void TestRdciFieldgroup::DisplayResults(void) const {
-  TestBase::DisplayResults();
-  return;
-}
-
 void TestRdciFieldgroup::Close() {
   TestBase::Close();
-  rdc_status_t result;
-  if (standalone_) {
-    IF_VERB(STANDARD) { std::cout << "\t**Disconnecting from host....\n" << std::endl; }
-    result = rdc_disconnect(rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  } else {
-    IF_VERB(STANDARD) { std::cout << "\t**Stopping Embedded RDC Engine....\n" << std::endl; }
-    result = rdc_stop_embedded(rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  }
-
-  result = rdc_shutdown();
-  ASSERT_EQ(result, RDC_ST_OK);
+  Disconnect();
 }
 
 void TestRdciFieldgroup::Run(void) {
   TestBase::Run();
+  ASSERT_NO_FATAL_FAILURE(Connect());
   rdc_status_t result;
-  if (standalone_) {
-    IF_VERB(STANDARD) { std::cout << "\t**Connecting to host....\n" << std::endl; }
-    char hostIpAddress[] = {"localhost:50051"};
-    result = rdc_connect(hostIpAddress, &rdc_handle, nullptr, nullptr, nullptr);
-    ASSERT_EQ(result, RDC_ST_OK);
-  } else {
-    IF_VERB(STANDARD) { std::cout << "\t**Starting embedded RDC engine....\n" << std::endl; }
-    result = rdc_start_embedded(RDC_OPERATION_MODE_AUTO, &rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  }
 
   rdc_field_grp_t field_group_id;
   rdc_field_t field_ids[] = {RDC_FI_GPU_TEMP, RDC_FI_POWER_USAGE};
@@ -98,18 +61,18 @@ void TestRdciFieldgroup::Run(void) {
   ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
 
   result = rdc_group_field_create(rdc_handle, fsize, &field_ids[0], NULL, NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_field_create(rdc_handle, (RDC_MAX_FIELD_IDS_PER_FIELD_GROUP + 1),
                                   &field_ids[0], "FIELD_GRP", NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_field_create(rdc_handle, fsize, &field_ids[0], "FIELD_GRP", &field_group_id);
   ASSERT_EQ(result, RDC_ST_OK);
 
   rdc_field_grp_t group_id_list[RDC_MAX_NUM_FIELD_GROUPS];
   result = rdc_group_field_get_all_ids(rdc_handle, group_id_list, 0);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_field_get_all_ids(rdc_handle, group_id_list, &count);
   ASSERT_EQ(result, RDC_ST_OK);

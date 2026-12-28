@@ -3,6 +3,9 @@
 #include "bootstrap.h"
 #include "group.h"
 #include "utils.h"
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <iomanip>
@@ -13,6 +16,7 @@ using namespace std::chrono;
 
 namespace rccl {
 __thread int Recorder::rcclReplayThreadIdx = -1;
+thread_local bool Recorder::skipped = false;
 int Recorder::depth = 0;
 
 static char buffer[4096];
@@ -80,7 +84,18 @@ Recorder::Recorder() {
     return;
   }
 
-  logLevel = getenv("RCCL_LOG_LEVEL") ? std::stoi(getenv("RCCL_LOG_LEVEL")) : 1;
+  logLevel = 1;
+  const char* levelStr = getenv("RCCL_LOG_LEVEL");
+  if (levelStr && strlen(levelStr) > 0) {
+    errno = 0;
+    char* end = nullptr;
+    long long level = strtoll(levelStr, &end, 0);
+    if (errno || end == levelStr || *end != '\0' || level < INT_MIN || level > INT_MAX) {
+      ATTN("Invalid value %s for RCCL_LOG_LEVEL, using default 1.", levelStr);
+    } else {
+      logLevel = static_cast<int>(level);
+    }
+  }
   char hostname[256];
   gethostname(hostname, 256);
   pid = getpid();
@@ -519,10 +534,12 @@ void Recorder::record(ncclComm_t* comms, int ndev, const int* devlist) {
 
   rcclApiCall call(rrCommInitAll);
   call.root = ndev;
-  call.sendbuff = devlist;
+  // Recorded before ncclCommInitAll validates ndev, so a non-positive count must not index devlist.
+  // The replayer reads a devlist only when sendbuff is set, so the header must agree with the payload.
+  call.sendbuff = ndev > 0 ? devlist : nullptr;
   record(call);
 
-  if (devlist) {
+  if (call.sendbuff) {
     if (output_json) {
       outputFile << ", devlist : [";
       for (int i = 0; i < call.root - 1; i++) outputFile << devlist[i] << ", ";

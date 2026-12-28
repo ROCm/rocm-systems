@@ -28,6 +28,11 @@ pub(crate) unsafe fn create_native_mip_image(
         Ok(layout) => layout,
         Err(status) => return status,
     };
+    // Check the caller address against the same alignment reported by the
+    // size query. The hardware encoder separately validates the GPU address.
+    if data as usize % native.alignment as usize != 0 {
+        return INVALID_ARGUMENT;
+    }
     let mut guard = match lock() {
         Ok(guard) => guard,
         Err(status) => return status,
@@ -150,7 +155,7 @@ struct PreparedImage {
 #[allow(unsafe_code)]
 /// Publishes a created native image under a new HSA handle.
 unsafe fn publish_image(
-    runtime: &mut HsaState,
+    runtime: &mut HsaSession,
     agent: HsaAgent,
     prepared: PreparedImage,
     output: *mut HsaExtImage,
@@ -168,12 +173,12 @@ unsafe fn publish_image(
     if runtime.image_state.images.try_reserve(1).is_err() {
         return OUT_OF_RESOURCES;
     }
-    let index = match runtime.gpu_index(agent) {
+    let index = match runtime.agents.gpu_index(agent) {
         Some(index) => index,
         None => return INVALID_AGENT,
     };
-    let device = runtime.gpus[index].device.clone();
-    let page = match u64::try_from(runtime.host_page_size) {
+    let device = runtime.agents.gpus[index].device.clone();
+    let page = match u64::try_from(runtime.agents.host_page_size) {
         Ok(page) if page >= 64 => page,
         _ => return ERROR,
     };
@@ -202,7 +207,7 @@ unsafe fn publish_image(
     runtime.image_state.images.insert(
         (agent.handle, handle),
         Arc::new(ImageRecord {
-            architecture: Generation::from_gpu(&runtime.gpus[index].info())
+            architecture: Generation::from_gpu(&runtime.agents.gpus[index].info())
                 .unwrap_or(Generation::Gfx12),
             allocation,
             descriptor,
@@ -255,6 +260,9 @@ pub(crate) unsafe fn create_image(agent: HsaAgent, request: ImageRequest) -> Sta
         Ok(result) => result,
         Err(status) => return status,
     };
+    if data as usize % descriptor::BASE_ALIGNMENT != 0 {
+        return INVALID_ARGUMENT;
+    }
     let data_address = match crate::memory::image_device_address(
         runtime,
         data as usize,
@@ -266,7 +274,7 @@ pub(crate) unsafe fn create_image(agent: HsaAgent, request: ImageRequest) -> Sta
         Err(status) => return status,
     };
     let words = match descriptor::descriptor(
-        Generation::from_gpu(&runtime.gpus[index].info()).unwrap_or(Generation::Gfx12),
+        Generation::from_gpu(&runtime.agents.gpus[index].info()).unwrap_or(Generation::Gfx12),
         descriptor,
         format,
         surface,
@@ -334,17 +342,18 @@ pub(crate) unsafe fn create_imported_image(
         Err(status) => return status,
     };
     if mip_levels > 1 {
-        if descriptor.geometry == 5 {
-            return IMAGE_SIZE_UNSUPPORTED;
+        if let Err(status) = validate_mip_levels(descriptor, surface, mip_levels) {
+            return status;
         }
-        if mip_levels > maximum_mip_levels(descriptor, surface) {
-            return IMAGE_SIZE_UNSUPPORTED;
-        }
+    }
+    // ROCr reports misaligned vendor imports as an allocation error.
+    if data as usize % descriptor::BASE_ALIGNMENT != 0 {
+        return INVALID_ALLOCATION;
     }
     // SAFETY: The caller supplies a readable AMD descriptor. Version 1 means
     // its flexible data member contains eight readable SRD words.
     let native = unsafe { &*native_layout };
-    let Some(pci) = runtime.gpus[index].endpoint.pci else {
+    let Some(pci) = runtime.agents.gpus[index].endpoint.pci else {
         return NOT_SUPPORTED;
     };
     if native.version != 1
@@ -364,7 +373,7 @@ pub(crate) unsafe fn create_imported_image(
     let mut srd = [0_u32; 8];
     srd.copy_from_slice(source);
     let words = match descriptor::imported_descriptor(
-        Generation::from_gpu(&runtime.gpus[index].info()).unwrap_or(Generation::Gfx12),
+        Generation::from_gpu(&runtime.agents.gpus[index].info()).unwrap_or(Generation::Gfx12),
         descriptor,
         format,
         surface,
@@ -376,7 +385,7 @@ pub(crate) unsafe fn create_imported_image(
     };
     let words = if mip_levels > 1 {
         match descriptor::imported_mip_chain(
-            Generation::from_gpu(&runtime.gpus[index].info()).unwrap_or(Generation::Gfx12),
+            Generation::from_gpu(&runtime.agents.gpus[index].info()).unwrap_or(Generation::Gfx12),
             words,
             descriptor,
             srd,
@@ -419,7 +428,7 @@ pub(crate) fn destroy_image(agent: HsaAgent, image: HsaExtImage) -> Status {
         Ok(runtime) => runtime,
         Err(status) => return status,
     };
-    if runtime.gpu_index(agent).is_none() {
+    if runtime.agents.gpu_index(agent).is_none() {
         return INVALID_AGENT;
     }
     let key = (agent.handle, image.handle);

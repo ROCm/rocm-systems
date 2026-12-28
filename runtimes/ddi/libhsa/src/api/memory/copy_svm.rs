@@ -6,16 +6,16 @@
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::sync::Arc;
-use std::sync::atomic::{Ordering, fence};
 use std::thread;
 
 pub(crate) mod async_copy;
 
 use crate::ffi::*;
+use crate::lifecycle::{initialized_mut, lock};
 use crate::memory::copy_svm::*;
 use crate::memory::pointer::*;
 use crate::memory::*;
-use crate::runtime::{boundary, initialized_mut, lock, map_error};
+use crate::status::{boundary, map_error};
 
 #[cfg_attr(
     all(hsa_tool_dispatch, not(test)),
@@ -62,45 +62,36 @@ pub unsafe extern "C" fn hsa_amd_memory_fill(
             Ok(None) => return SUCCESS,
             Err(status) => return status,
         };
-        let Some(description) = pointer_description(runtime, pointer as usize) else {
-            let host =
-                match crate::loader::loaded_host_range(&runtime.loader, pointer as usize, size) {
-                    Ok(Some(host)) => host,
-                    Ok(None) => return INVALID_ALLOCATION,
-                    Err(status) => return status,
-                };
-            if host % align_of::<u32>() != 0 {
+        let description = pointer_description_for_range(runtime, pointer as usize, size);
+        let destination = host_write(runtime, description.as_ref(), pointer as usize, size);
+        if let Ok(Some(host)) = destination {
+            if host.address % align_of::<u32>() != 0 {
                 return INVALID_ALLOCATION;
             }
-            // SAFETY: The registry lock retains the complete writable loaded
-            // mapping until the fill returns.
-            unsafe { std::slice::from_raw_parts_mut(host as *mut MaybeUninit<u32>, count) }
-                .fill(MaybeUninit::new(value));
-            fence(Ordering::SeqCst);
+            let retained = description
+                .as_ref()
+                .filter(|memory| size >= BULK_HOST_BYTES && memory.pointer_type == POINTER_TYPE_HSA)
+                .and_then(|memory| HostBorrows::acquire(runtime, [Some(memory.agent_base), None]));
+            if retained.is_some() {
+                drop(guard);
+            }
+            // SAFETY: The borrow or registry lock retains this writable,
+            // aligned mapping and readback permission through publication.
+            unsafe {
+                std::slice::from_raw_parts_mut(host.address as *mut MaybeUninit<u32>, count)
+                    .fill(MaybeUninit::new(value));
+                host.publish(size);
+            }
             return SUCCESS;
+        }
+        let Some(description) = description else {
+            return destination.err().unwrap_or(INVALID_ALLOCATION);
         };
         if description.pointer_type == POINTER_TYPE_RESERVED_ADDR {
             return INVALID_ALLOCATION;
         }
-        if let Some(host) = description.host_range(pointer as usize, size) {
-            if vmem_copy_access(
-                runtime,
-                &description,
-                HsaAgent { handle: CPU_AGENT },
-                ACCESS_PERMISSION_WO,
-            )
-            .is_ok()
-            {
-                // SAFETY: The complete aligned output range belongs to a live
-                // allocation retained by the runtime lock. Its prior contents
-                // need not have been initialized as u32 values.
-                unsafe { std::slice::from_raw_parts_mut(host as *mut MaybeUninit<u32>, count) }
-                    .fill(MaybeUninit::new(value));
-                fence(Ordering::SeqCst);
-                return SUCCESS;
-            }
-        }
-        let Some((index, agent)) = selected_copy_gpu(runtime, &description) else {
+        let Ok((index, agent)) = selected_copy_gpu(runtime, &description, ACCESS_PERMISSION_WO)
+        else {
             return INVALID_ALLOCATION;
         };
         let (address, base) = match gpu_copy_address(
@@ -117,17 +108,17 @@ pub unsafe extern "C" fn hsa_amd_memory_fill(
         let Ok(native_count) = u64::try_from(count) else {
             return INVALID_ARGUMENT;
         };
-        let Some(_inflight) = runtime.inflight.enter() else {
+        let Some(_inflight) = runtime.control.inflight.enter() else {
             return OUT_OF_RESOURCES;
         };
         if let Err(status) = runtime.memory_state.retain_copy_borrow(base) {
             return status;
         }
-        let device = runtime.gpus[index].device.clone();
-        let compute =
-            !runtime.sdma_enabled || !device.gpu().is_ok_and(|gpu| gpu.supports_linear_copy());
-        let stop = runtime.operation_stop();
-        let health = runtime.health.clone();
+        let device = runtime.agents.gpus[index].device.clone();
+        let compute = !runtime.config.sdma_enabled
+            || !device.gpu().is_ok_and(|gpu| gpu.supports_linear_copy());
+        let stop = runtime.control.operation_stop();
+        let health = runtime.control.health.clone();
         drop(guard);
 
         let (status, may_be_live) = if compute {
@@ -329,9 +320,13 @@ pub unsafe extern "C" fn hsa_amd_svm_prefetch_async(
                 reservations.push(Some(base));
             }
         }
-        let stop = runtime.operation_stop();
-        let cleanup = match runtime.inherit_cleanup() {
+        let stop = runtime.control.operation_stop();
+        let cleanup = match runtime.control.inherit_cleanup() {
             Ok(cleanup) => cleanup,
+            Err(status) => return status,
+        };
+        let prefetch = match crate::memory::prefetch::prepare(runtime, address, size, location) {
+            Ok(prefetch) => prefetch,
             Err(status) => return status,
         };
         let mut pending = match PendingAsyncRetention::new(
@@ -347,29 +342,35 @@ pub unsafe extern "C" fn hsa_amd_svm_prefetch_async(
                 return status;
             }
         }
+        let operation = prefetch.operation();
         let worker_handles = pending.handles.clone();
         let dependency_len = dependency_slice.len();
         let worker = match thread::Builder::new()
             .name("rocddi-svm-prefetch".into())
             .spawn(move || {
-                let _lease = cleanup.map(crate::runtime::ApiLeaseScope::enter);
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    svm_prefetch_worker(
-                        service,
-                        stop,
-                        &worker_handles[..dependency_len],
-                        address,
-                        size,
-                        location,
-                    )
-                }));
-                release_async_resources(&[], &reservations, false);
-                finish_async_signal(completion, matches!(result, Ok(true)));
-                release_async_resources(&worker_handles, &[], false);
+                crate::admission::ApiLeaseScope::run_optional(cleanup, || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        svm_prefetch_worker(
+                            service,
+                            stop,
+                            &worker_handles[..dependency_len],
+                            address,
+                            size,
+                            location,
+                        )
+                    }));
+                    crate::memory::prefetch::retire(operation);
+                    release_async_resources(&[], &reservations, false);
+                    finish_async_signal(completion, matches!(result, Ok(true)));
+                    release_async_resources(&worker_handles, &[], false);
+                })
             }) {
             Ok(worker) => worker,
             Err(_) => return OUT_OF_RESOURCES,
         };
+        // Queries and worker retirement take the registry lock held here, so
+        // even an immediately completed worker cannot outrun publication.
+        pending.memory.pending_prefetches.publish(prefetch);
         pending.transfer_to_worker();
         pending.memory.workers.push(worker);
         SUCCESS

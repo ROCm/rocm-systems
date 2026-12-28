@@ -9,10 +9,84 @@ import tempfile
 import unittest
 from unittest import mock
 
-from consan_runtime_e2e import Driver, HardwareUnavailable
+from consan_runtime_e2e import Driver, HardwareUnavailable, parse_target_arguments
 
 
 class RuntimeIntegration(unittest.TestCase):
+    def test_atomic_flat_and_publication_geometry_uses_two_full_waves(self):
+        for wave in (32, 64):
+            cases = (
+                ('atomic_u32_count', None),
+                ('atomic_u32_read', None),
+                ('flat_load_overlap', None),
+                ('publication', 'gfx1100'),
+                ('publication_no_release', 'gfx1100'),
+                ('publication_wrong_token', 'gfx1100'),
+                ('publication', 'gfx1201'),
+            )
+            if wave == 64:
+                cases += (
+                    ('publication_upper_exec', 'gfx1201'),
+                    ('publication', 'gfx942'),
+                    ('publication', 'gfx950'),
+                )
+            for case, target in cases:
+                with self.subTest(wave=wave, case=case, target=target):
+                    argv = ['--case', case, '--wave-size', str(wave)]
+                    if target:
+                        argv += ['--target', target]
+                    for extra in ([], ['--threads', str(2 * wave)]):
+                        args = parse_target_arguments(
+                            argparse.ArgumentParser(), argv + extra
+                        )
+                        self.assertEqual((args.threads, args.workgroups), (2 * wave, 1))
+                    for extra in (
+                        ['--threads', str(wave)],
+                        ['--threads', str(2 * wave - 1)],
+                        ['--threads', str(2 * wave + 1)],
+                        ['--workgroups', '2'],
+                    ):
+                        parser = argparse.ArgumentParser()
+                        with mock.patch.object(
+                            parser, 'error', side_effect=ValueError
+                        ) as error:
+                            with self.assertRaises(ValueError):
+                                parse_target_arguments(parser, argv + extra)
+                        self.assertIn(
+                            f'--workgroups 1 --threads {2 * wave}',
+                            error.call_args.args[0],
+                        )
+
+    def test_upper_exec_requires_gfx1201_wave64(self):
+        for target, wave in (('gfx1100', 64), ('gfx1201', 32)):
+            with self.subTest(target=target, wave=wave):
+                argv = [
+                    '--case',
+                    'publication_upper_exec',
+                    '--target',
+                    target,
+                    '--wave-size',
+                    str(wave),
+                ]
+                parser = argparse.ArgumentParser()
+                with mock.patch.object(
+                    parser, 'error', side_effect=ValueError
+                ) as error:
+                    with self.assertRaises(ValueError):
+                        parse_target_arguments(parser, argv)
+                self.assertIn(
+                    '--target gfx1201 --wave-size 64', error.call_args.args[0]
+                )
+
+    def test_ordinary_geometry_keeps_its_default_and_explicit_overrides(self):
+        argv = ['--case', 'grouped_disjoint', '--wave-size', '64']
+        args = parse_target_arguments(argparse.ArgumentParser(), argv)
+        self.assertEqual((args.threads, args.workgroups), (64, 1))
+        args = parse_target_arguments(
+            argparse.ArgumentParser(), argv + ['--threads', '129', '--workgroups', '4']
+        )
+        self.assertEqual((args.threads, args.workgroups), (129, 4))
+
     def test_preparation_failures_cannot_continue_the_pipeline(self):
         for status in (0, 2):
             with self.subTest(
@@ -47,7 +121,8 @@ class RuntimeIntegration(unittest.TestCase):
             source = build / 'source'
             source.mkdir()
             (build / 'CMakeCache.txt').write_text(
-                f'CMAKE_HOME_DIRECTORY:INTERNAL={source}\n'
+                f'CMAKE_HOME_DIRECTORY:INTERNAL={source.parent}\n'
+                f'rocm_jit_suite_SOURCE_DIR:STATIC={source}\n'
             )
             binaries = {}
             for name in ('prepare', 'runner', 'inspect', 'plugin'):
@@ -72,10 +147,9 @@ class RuntimeIntegration(unittest.TestCase):
                 cases = [
                     ('grouped_disjoint', 1),
                     ('grouped_race', 3),
-                    ('grouped_repeat', 2 if gpu == 'gfx1250' else 1),
+                    ('grouped_repeat', 2),
+                    ('grouped_barrier', 2),
                 ]
-                if gpu == 'gfx1250':
-                    cases.append(('grouped_barrier', 2))
                 for case, number in cases:
                     with self.subTest(gpu=gpu, wave_size=wave_size, case=case):
                         args = argparse.Namespace(
@@ -208,7 +282,8 @@ class RuntimeIntegration(unittest.TestCase):
             source = build / 'source'
             source.mkdir()
             (build / 'CMakeCache.txt').write_text(
-                f'CMAKE_HOME_DIRECTORY:INTERNAL={source}\n'
+                f'CMAKE_HOME_DIRECTORY:INTERNAL={source.parent}\n'
+                f'rocm_jit_suite_SOURCE_DIR:STATIC={source}\n'
             )
             binaries = {}
             for name in ('prepare', 'runner', 'inspect', 'plugin'):

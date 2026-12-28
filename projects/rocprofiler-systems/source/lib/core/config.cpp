@@ -74,6 +74,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <unistd.h>
 #include <unordered_set>
@@ -146,7 +147,7 @@ using utility::parse_numeric_range;
 enum class config_value_rule
 {
     boolean,
-    floating_point,
+    non_negative_floating_point,
     positive_floating_point,
     choice,
 };
@@ -164,7 +165,7 @@ struct config_value_validation
 // ROCPROFSYS_TRACE_DURATION=abc -> 0.0. If timemory callbacks become
 // unconditional and available before constructor parsing, the explicit env and
 // config-file validation paths can be removed.
-const auto k_strict_config_value_validations = std::array<config_value_validation, 6>{ {
+const auto k_strict_config_value_validations = std::array<config_value_validation, 8>{ {
     { .name        = env_vars::MODE,
       .rule        = config_value_rule::choice,
       .expectation = "one of the registered choices" },
@@ -176,11 +177,18 @@ const auto k_strict_config_value_validations = std::array<config_value_validatio
       .expectation =
           "a boolean value (0, non-zero integer, true, false, on, off, yes, no, "
           "y, n, t, f)" },
+    { .name        = env_vars::TRACE_DELAY,
+      .rule        = config_value_rule::non_negative_floating_point,
+      .expectation = "a non-negative finite floating-point value" },
     { .name        = env_vars::TRACE_DURATION,
-      .rule        = config_value_rule::floating_point,
-      .expectation = "a finite floating-point value" },
-    // Only validate positive ranges for settings without sentinel values.
-    // CPUTIME/REALTIME sampling frequencies intentionally default to -1.0.
+      .rule        = config_value_rule::non_negative_floating_point,
+      .expectation = "a non-negative finite floating-point value" },
+    // Only validate ranges for settings without sentinel values.
+    // CPUTIME/REALTIME sampling frequencies and delays intentionally default
+    // to -1.0, which falls back to SAMPLING_FREQ/SAMPLING_DELAY.
+    { .name        = env_vars::SAMPLING_DELAY,
+      .rule        = config_value_rule::non_negative_floating_point,
+      .expectation = "a non-negative finite floating-point value" },
     { .name        = env_vars::SAMPLING_FREQ,
       .rule        = config_value_rule::positive_floating_point,
       .expectation = "a positive finite floating-point value" },
@@ -314,10 +322,10 @@ validate_config_setting_value(std::string_view name, std::string_view raw_value,
         case config_value_rule::boolean:
             valid = is_valid_boolean_config_value(raw_value);
             break;
-        case config_value_rule::floating_point:
+        case config_value_rule::non_negative_floating_point:
         {
             auto parsed = 0.0;
-            valid       = parse_floating_point_config_value(raw_value, parsed);
+            valid = parse_floating_point_config_value(raw_value, parsed) && parsed >= 0.0;
             break;
         }
         case config_value_rule::positive_floating_point:
@@ -1283,11 +1291,6 @@ configure_settings(bool _init)
         "written to a file and re-loaded during finalization",
         true, "io", "data", "advanced");
 
-    ROCPROFSYS_CONFIG_SETTING(bool, env_vars::MERGE_PERFETTO_FILES,
-                              "Merge Perfetto traces. If not explicitly set, it will "
-                              "default to the value of ROCPROFSYS_COLLAPSE_PROCESSES",
-                              false, "perfetto", "data", "advanced");
-
     ROCPROFSYS_CONFIG_SETTING(
         std::string, env_vars::TMPDIR, "Base directory for temporary files",
         get_env<std::string>("TMPDIR", "/tmp"), "io", "data", "advanced");
@@ -1734,6 +1737,14 @@ configure_settings(bool _init)
 
     settings::suppress_config() = true;
 
+    // The logger reads ROCPROFSYS_LOG_LEVEL from the environment only.
+    auto const log_level_setting = _config->find(std::string{ env_vars::LOG_LEVEL });
+    if(log_level_setting->second->get_config_updated())
+    {
+        setenv(env_vars::LOG_LEVEL, log_level_setting->second->as_string().c_str(), 0);
+        logger_t::instance().set_level(logger_settings_t{}.get_log_level());
+    }
+
     if(auto opt = get_setting_value<int>(std::string{ env_vars::VERBOSE }); opt)
     {
         verbose_value() = *opt;
@@ -1769,15 +1780,6 @@ configure_settings(bool _init)
        _combine_perfetto_traces->second->get_config_updated())
     {
         _combine_perfetto_traces->second->set(_config->get<bool>("collapse_processes"));
-    }
-
-    auto const _merge_perfetto_files =
-        _config->find(std::string{ env_vars::MERGE_PERFETTO_FILES });
-    if(!_merge_perfetto_files->second->get_environ_updated() &&
-       !_merge_perfetto_files->second->get_config_updated())
-    {
-        _merge_perfetto_files->second->set(
-            static_cast<tim::tsettings<bool>&>(*_combine_perfetto_traces->second).get());
     }
 
     handle_deprecated_setting(std::string{ env_vars::AMD_SMI_DEVICES },
@@ -2167,7 +2169,7 @@ configure_disabled_settings(const std::shared_ptr<settings>& _config)
     _handle_use_option(env_vars::USE_RCCLP, "rcclp");
     _handle_use_option(env_vars::USE_AMD_SMI, "amd_smi");
 
-#if defined(ROCPROFSYS_USE_OMPT) || ROCPROFSYS_USE_OMPT == 0
+#if !defined(ROCPROFSYS_USE_OMPT) || ROCPROFSYS_USE_OMPT == 0
     _config->find(std::string{ env_vars::USE_OMPT })->second->set_hidden(true);
     for(const auto& itr : _config->disable_category("ompt"))
     {
@@ -2579,13 +2581,6 @@ get_exe_realpath()
     return _v;
 }
 
-std::string
-get_config_file()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::CONFIG_FILE });
-    return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
-}
-
 state::process::Mode
 get_mode()
 {
@@ -2745,34 +2740,6 @@ get_use_process_sampling()
 }
 
 bool&
-get_cpu_freq_enabled()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::CPU_FREQ_ENABLED });
-    return static_cast<tim::tsettings<bool>&>(*_v->second).get();
-}
-
-std::string
-get_sampling_ainics()
-{
-#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-    static auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_AINICS });
-    return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
-#else
-    return std::string{};
-#endif
-}
-
-bool
-get_ainic_supported()
-{
-#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-    return true;
-#else
-    return false;
-#endif
-}
-
-bool&
 get_use_pid()
 {
     static auto const _v = get_config()->find(std::string{ env_vars::USE_PID });
@@ -2797,13 +2764,6 @@ bool&
 get_use_shmem()
 {
     static auto const _v = get_config()->find(std::string{ env_vars::USE_OPENSHMEM });
-    return static_cast<tim::tsettings<bool>&>(*_v->second).get();
-}
-
-bool
-get_use_kokkosp()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::USE_KOKKOSP });
     return static_cast<tim::tsettings<bool>&>(*_v->second).get();
 }
 
@@ -3035,14 +2995,6 @@ get_perfetto_annotations()
     return static_cast<tim::tsettings<bool>&>(*_v->second).get();
 }
 
-std::uint64_t
-get_thread_pool_size()
-{
-    static const std::uint64_t _v =
-        get_config()->get<std::uint64_t>(std::string{ env_vars::THREAD_POOL_SIZE });
-    return _v;
-}
-
 std::string&
 get_perfetto_backend()
 {
@@ -3211,14 +3163,6 @@ get_cpu_metrics()
 }
 
 std::set<std::int64_t>
-get_sampling_tids()
-{
-    auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_TIDS });
-    return parse_numeric_range<>(
-        static_cast<tim::tsettings<std::string>&>(*_v->second).get(), "thread IDs", 1L);
-}
-
-std::set<std::int64_t>
 get_sampling_cputime_tids()
 {
     auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_CPUTIME_TIDS });
@@ -3348,28 +3292,6 @@ get_trace_region()
 {
     static auto const _v = get_config()->find(std::string{ env_vars::SELECTED_REGIONS });
     return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
-}
-
-bool
-get_debug_tid()
-{
-    static auto const _vlist =
-        parse_numeric_range<std::int64_t, std::unordered_set<std::int64_t>>(
-            rocprofsys::get_env<std::string>(env_vars::DEBUG_TIDS, ""), "debug tids", 1L);
-    static thread_local const bool _v =
-        _vlist.empty() || _vlist.contains(tim::threading::get_id());
-    return _v;
-}
-
-bool
-get_debug_pid()
-{
-    static auto const _vlist =
-        parse_numeric_range<std::int64_t, std::unordered_set<std::int64_t>>(
-            rocprofsys::get_env<std::string>(env_vars::DEBUG_PIDS, ""), "debug pids", 1L);
-    static const bool _v = _vlist.empty() || _vlist.contains(tim::process::get_id()) ||
-                           _vlist.contains(dmp::rank());
-    return _v;
 }
 
 bool
@@ -3909,18 +3831,40 @@ tmp_file::~tmp_file()
     remove();
 }
 
-void
+bool
 tmp_file::touch() const
 {
-    if(!path::is_regular_file(filename))
+    if(path::is_regular_file(filename))
     {
-        // if the filepath does not exist, open in out mode to create it
-        auto _ofs = std::ofstream{};
-        if(!path::create_parent_dirs_and_open_ofstream(_ofs, filename))
-        {
-            LOG_ERROR("Failed to create temporary file '{}'", filename);
-        }
+        return true;
     }
+
+    auto error = std::error_code{};
+    if(!path::ensure_parent_directory(filename, error))
+    {
+        LOG_ERROR("Failed to create directory for temporary file '{}': {}", filename,
+                  error.message());
+        if(error == std::errc::permission_denied)
+        {
+            LOG_ERROR("Permission denied: the current user cannot write to the temporary "
+                      "directory. Check that the parent directory of '{}' exists and is "
+                      "writable by this user (ls -ld), and that the disk is not "
+                      "read-only. To use a different location, set {} to a writable "
+                      "directory.",
+                      filename, env_vars::TMPDIR);
+        }
+        return false;
+    }
+
+    // if the filepath does not exist, open in out mode to create it
+    auto ofs = std::ofstream{ filename };
+    if(!ofs.is_open())
+    {
+        LOG_ERROR("Failed to create temporary file '{}': {}", filename,
+                  std::generic_category().message(errno));
+        return false;
+    }
+    return true;
 }
 
 bool

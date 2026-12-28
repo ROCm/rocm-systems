@@ -4,14 +4,24 @@
 //! Linux AIS wire status and descriptor adaptation.
 
 use crate::ffi::*;
+use crate::lifecycle::lock;
 use crate::memory::pointer::{owned_memory, pointer_description};
-use crate::runtime::lock;
 use linux_interop::AisFileOperation as AisOperation;
 use rocddi::memory::interop::linux as linux_interop;
 use std::ffi::c_void;
 
 /// Linux I/O error fallback when native progress is unknown.
 const EIO: i32 = 5;
+
+/// Keep the native operation status while distinguishing an invalid file
+/// descriptor from other I/O failures in the public HSA status.
+fn ais_status(status: i32) -> Status {
+    match status {
+        0 => SUCCESS,
+        code if code == -libc::EBADF => INVALID_ARGUMENT,
+        _ => ERROR,
+    }
+}
 
 /// Writes an AIS transfer result into the caller’s output record.
 unsafe fn publish_ais_result(
@@ -29,7 +39,7 @@ unsafe fn publish_ais_result(
             operation_status.write(result.status);
         }
     }
-    if result.status == 0 { SUCCESS } else { ERROR }
+    ais_status(result.status)
 }
 
 /// Transfers data between an HSA allocation and an AIS file handle.
@@ -83,7 +93,7 @@ pub(crate) unsafe fn ais_file_io(
     let Some(runtime) = guard.as_ref() else {
         return NOT_INITIALIZED;
     };
-    if device_pointer.is_null() || descriptor < 0 {
+    if device_pointer.is_null() || descriptor < 0 || size == 0 {
         return INVALID_ARGUMENT;
     }
     let transfer_size = match usize::try_from(size.min(linux_interop::AIS_MAX_TRANSFER_BYTES)) {
@@ -91,39 +101,25 @@ pub(crate) unsafe fn ais_file_io(
         Err(_) => return ERROR,
     };
     let Some(description) = pointer_description(runtime, device_pointer as usize) else {
-        return ERROR;
+        return INVALID_ALLOCATION;
     };
-    if runtime.is_cpu_agent(description.owner) {
+    if runtime.agents.is_cpu_agent(description.owner) {
         return ERROR;
     }
     let address = device_pointer as usize;
     let Some(offset) = description.offset_range(address, transfer_size) else {
-        return ERROR;
+        return INVALID_ALLOCATION;
     };
-    // Hold the runtime lock through either synchronous transfer, preventing
-    // another HSA call from freeing the allocation during the borrow.
-    let status = if let Some(host) = description.host_address(address) {
-        // SAFETY: The mapped host range stays owned by the locked runtime.
-        // The public call keeps its descriptor live until this call returns.
-        unsafe {
-            ais_transfer(
-                descriptor,
-                host,
-                transfer_size,
-                file_offset,
-                size_copied,
-                operation_status,
-                operation,
-            )
-        }
-    } else {
-        let Some(memory) = owned_memory(runtime, address).filter(|memory| {
-            memory.description.agent_base == description.agent_base
-                && memory.description.host_base == description.host_base
-                && memory.description.offset_range(address, transfer_size) == Some(offset)
-        }) else {
-            return ERROR;
-        };
+    // A CPU-visible VRAM mapping is not ordinary host memory: direct file I/O
+    // may be unable to pin its pages, especially for a write into the mapping.
+    // Prefer the allocation's native AIS path even when a host alias exists.
+    // Keep the registry lock through either synchronous transfer.
+    let host = description.host_address(address);
+    if let Some(memory) = owned_memory(runtime, address).filter(|memory| {
+        memory.description.agent_base == description.agent_base
+            && memory.description.host_base == description.host_base
+            && memory.description.offset_range(address, transfer_size) == Some(offset)
+    }) {
         let offset = match u64::try_from(offset) {
             Ok(offset) => offset,
             Err(_) => return ERROR,
@@ -142,8 +138,15 @@ pub(crate) unsafe fn ais_file_io(
         ) {
             Ok(result) => {
                 // SAFETY: Optional outputs belong to the caller for this call.
-                unsafe { publish_ais_result(result, size_copied, operation_status) }
+                return unsafe { publish_ais_result(result, size_copied, operation_status) };
             }
+            // System-memory allocations can lack native AIS. Preserve their
+            // host path, but never replay an I/O operation after a native error
+            // that might have transferred bytes.
+            Err(error)
+                if error.kind() == rocddi::ErrorKind::Unsupported
+                    && error.native_status().is_none()
+                    && host.is_some() => {}
             Err(error) => {
                 // The ioctl input overlaps its output. On error KFD's copied
                 // count cannot be trusted, so leave size_copied untouched.
@@ -156,10 +159,24 @@ pub(crate) unsafe fn ais_file_io(
                     // SAFETY: The non-null optional output is caller-owned.
                     unsafe { operation_status.write(-errno) };
                 }
-                ERROR
+                return ais_status(-errno);
             }
         }
+    }
+    let Some(host) = host else {
+        return ERROR;
     };
-    drop(guard);
-    status
+    // SAFETY: The mapped host range stays owned by the locked runtime. The
+    // caller keeps its descriptor live until this synchronous call returns.
+    unsafe {
+        ais_transfer(
+            descriptor,
+            host,
+            transfer_size,
+            file_offset,
+            size_copied,
+            operation_status,
+            operation,
+        )
+    }
 }

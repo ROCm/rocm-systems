@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi.h"
 #include "rocm_smi/rocm_smi_exception.h"
 #include "rocm_smi/rocm_smi_logger.h"
@@ -724,6 +725,16 @@ std::string Device::get_gpu_od_fan_min_pwm_path(void) const {
  */
 std::string Device::get_ampp_root_path(void) const { return path_ + "/device/app_modes/"; }
 
+/**
+ * @brief Get the full sysfs path to the Power Stabilization
+ * power_stabilization/ root directory
+ * @return Full path to the power_stabilization/ directory (e.g.,
+ * /sys/class/drm/card0/device/power_stabilization/)
+ */
+std::string Device::get_power_stabilization_root_path(void) const {
+  return path_ + "/device/power_stabilization/";
+}
+
 template <typename T>
 int Device::openDebugFileStream(DevInfoTypes type, T* fs, const char* str) {
   std::string debugfs_path;
@@ -864,6 +875,9 @@ int Device::openSysfsFileStream(DevInfoTypes type, T* fs, const char* str) {
   }
 
   fs->open(sysfs_path);
+  if (type == kDevErrCntFeatures) {
+    test_hooks::RecordRasFeaturesOpen(fs->is_open());
+  }
 
   if (!fs->is_open()) {
     ss << __PRETTY_FUNCTION__ << " | Issue: Could not open - SYSFS file (" << sysfs_path << ") for "

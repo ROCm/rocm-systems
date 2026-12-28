@@ -4,13 +4,14 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Host-only microtests for src/algorithms/dda/alltoall/dda_alltoall_fabric_ll.cu: eligibility against the fixed LL
-// slot stride, the block-per-peer grid, and the launch.
+// Host-only microtests for src/algorithms/dda/alltoall/dda_alltoall_fabric_ll.cu: eligibility against the
+// bank-sized LL slot, the block-per-peer grid, and the launch.
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -27,13 +28,17 @@ void* const kSendbuff = reinterpret_cast<void*>(0x1000);
 void* const kRecvbuff = reinterpret_cast<void*>(0x2000);
 const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
 const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
-// Two banks of nRanks slots, each 32 MiB of 16 B packets carrying 16 MiB of payload.
-constexpr size_t kMaxPerPeerBytes = 16u << 20;
-constexpr size_t kScratchPerRank = 64u << 20;
+// 8 ranks, bank of 8 * 32 packets: a slot of 32 packets carries 256 B per peer.
+constexpr size_t kSlotScratch = 2 * 8 * 32 * 16;
 
 template <int N>
 const void* Kernel() {
   return KernelPtr(&dda::common::ddaAllToAllFabricLL<int8_t, N>);
+}
+
+template <int N>
+const void* InPlaceKernel() {
+  return KernelPtr(&dda::common::ddaAllToAllFabricLL<int8_t, N, true>);
 }
 
 class DdaAlltoallFabricLLMicrotest : public ::testing::Test {
@@ -59,6 +64,13 @@ class DdaAlltoallFabricLLMicrotest : public ::testing::Test {
     return ncclAllToAllDdaFabricLL(kSendbuff, kRecvbuff, count, datatype, mock_.get(), kStream);
   }
 
+  const DdaLaunch& RunOneOn(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllToAllDdaFabricLL(sendbuff, recvbuff, count, datatype, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    return g_ddaLaunches.at(0);
+  }
+
   DdaFabricMockComm mock_;
 };
 
@@ -78,8 +90,8 @@ TEST_F(DdaAlltoallFabricLLMicrotest, Eligible_NeedsHandlerScratchAndPeersButNotB
   for (int missing = 0; missing < 3; ++missing) {
     mock_.setFabricResourcesPresent(true);
     comm().ddaFabricMemHandler = missing == 0 ? nullptr : comm().ddaFabricMemHandler;
-    comm().ddaScratch = missing == 1 ? nullptr : comm().ddaScratch;
-    comm().ddaPeerPtrsDev = missing == 2 ? nullptr : comm().ddaPeerPtrsDev;
+    comm().ddaRegionLL.self = missing == 1 ? nullptr : comm().ddaRegionLL.self;
+    comm().ddaRegionLL.peersDev = missing == 2 ? nullptr : comm().ddaRegionLL.peersDev;
     EXPECT_FALSE(Eligible(4)) << "missing resource " << missing;
   }
 }
@@ -119,19 +131,22 @@ TEST_F(DdaAlltoallFabricLLMicrotest, Eligible_PerPeerBytesMustBeMultipleOf16) {
   EXPECT_TRUE(Eligible(16, ncclBfloat16));
 }
 
-TEST_F(DdaAlltoallFabricLLMicrotest, Eligible_PerPeerBytesUpToHalfTheSlot) {
-  EXPECT_TRUE(Eligible(kMaxPerPeerBytes / 4));
-  EXPECT_FALSE(Eligible(kMaxPerPeerBytes / 4 + 4));
-}
-
-TEST_F(DdaAlltoallFabricLLMicrotest, Eligible_ScratchMustHoldBothBanksOfFixedSlots) {
-  comm().ddaScratchBytes = 8 * kScratchPerRank;
-  EXPECT_TRUE(Eligible(4));
-  comm().ddaScratchBytes = 8 * kScratchPerRank - 1;
-  EXPECT_FALSE(Eligible(4));
+TEST_F(DdaAlltoallFabricLLMicrotest, Eligible_PerPeerPacketsMustFitTheSlot) {
+  comm().ddaRegionLL.bytes = kSlotScratch;
+  EXPECT_TRUE(Eligible(64));
+  EXPECT_FALSE(Eligible(68));
+  // The same bank over 4 ranks doubles the slot to 64 packets, 512 B per peer.
   comm().nRanks = 4;
-  comm().ddaScratchBytes = 4 * kScratchPerRank;
-  EXPECT_TRUE(Eligible(4));
+  EXPECT_TRUE(Eligible(128));
+  EXPECT_FALSE(Eligible(132));
+  comm().nRanks = 8;
+  // 31 packets per peer in the bank floor to a 16-packet slot.
+  comm().ddaRegionLL.bytes = 2 * 8 * 31 * 16;
+  EXPECT_TRUE(Eligible(32));
+  EXPECT_FALSE(Eligible(36));
+  // A bank under one 16-packet granule per peer leaves no slot at all.
+  comm().ddaRegionLL.bytes = 2 * 8 * 15 * 16;
+  EXPECT_FALSE(Eligible(4));
 }
 
 TEST_F(DdaAlltoallFabricLLMicrotest, Launch_UnsupportedDatatypeReturnsInvalidArgument) {
@@ -155,7 +170,8 @@ TEST_F(DdaAlltoallFabricLLMicrotest, Launch_FourAndEightRanksUnrolledOthersRunti
   }
 }
 
-TEST_F(DdaAlltoallFabricLLMicrotest, Launch_PassesBuffersPerPeerBytesAndEpoch) {
+TEST_F(DdaAlltoallFabricLLMicrotest, Launch_PassesBuffersPerPeerBytesEpochAndBank) {
+  comm().ddaRegionLL.bytes = 4096 + 40;
   ASSERT_EQ(Run(8, ncclFloat16), ncclSuccess);
   ASSERT_EQ(g_ddaLaunches.size(), 1u);
   const DdaLaunch& launch = g_ddaLaunches[0];
@@ -167,15 +183,17 @@ TEST_F(DdaAlltoallFabricLLMicrotest, Launch_PassesBuffersPerPeerBytesAndEpoch) {
   EXPECT_EQ(comm().addonStopEvent, nullptr);
   EXPECT_EQ(launch.sharedMemBytes, 0u);
   EXPECT_EQ(launch.flags, 0u);
-  ASSERT_EQ(launch.args.size(), 9u);
-  EXPECT_EQ(launch.Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
+  ASSERT_EQ(launch.args.size(), 10u);
+  EXPECT_EQ(launch.Arg<int8_t**>(0), comm().ddaRegionLL.peersDev);
   EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
   EXPECT_EQ(launch.Arg<const int8_t*>(2), kSendbuff);
   EXPECT_EQ(launch.Arg<size_t>(3), 16u);
   EXPECT_EQ(launch.Arg<int>(4), 1);
   EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
   EXPECT_EQ(launch.Arg<int>(7), comm().ddaLLEpochLen);
-  EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(8).flag, comm().abortFlagDev);
+  // Bank 1 starts at half the scratch floored to 128 B, the offset every DDA LL/LL128 tier uses.
+  EXPECT_EQ(launch.Arg<size_t>(8), 2048u);
+  EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(9).flag, comm().abortFlagDev);
 }
 
 // One block per peer up to 256 packets (2 KiB) per peer, then one per 256 packets, at most 8 per peer.
@@ -192,9 +210,45 @@ TEST_F(DdaAlltoallFabricLLMicrotest, Launch_BlocksPerPeerFollowPacketCountCapped
   }
 }
 
+// The whole grid must be co-resident, so blocks per peer are also capped at the comm block budget / nRanks.
+// A peer keeps one block even when nRanks exceeds the budget ({3, 1}: 4 blocks on a budget of 3).
+TEST_F(DdaAlltoallFabricLLMicrotest, Launch_BlocksPerPeerCappedByTheCuBudget) {
+  comm().nRanks = 4;
+  const std::pair<int, unsigned> cases[] = {{256, 8}, {20, 5}, {4, 1}, {3, 1}};
+  for (const auto& [budget, bpp] : cases) {
+    comm().ddaFabricMaxBlocks = budget;
+    g_ddaLaunches.clear();
+    ASSERT_EQ(Run(4096), ncclSuccess);
+    ASSERT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches[0].grid.y, bpp) << "budget " << budget;
+  }
+}
+
 TEST_F(DdaAlltoallFabricLLMicrotest, Blocks_SizedOnBytesNotElements) {
   EXPECT_EQ(ncclAllToAllDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat16), 8u);
   EXPECT_EQ(ncclAllToAllDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat32), 16u);
+}
+
+// sendbuff == recvbuff takes the kInPlace kernel, which reads every chunk through recvbuff; distinct buffers,
+// overlapping ones included, take the plain one.
+TEST_F(DdaAlltoallFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
+  ASSERT_NE(Kernel<8>(), InPlaceKernel<8>());
+  void* const shifted = static_cast<char*>(kRecvbuff) + 16;
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {8, {Kernel<8>(), InPlaceKernel<8>()}}, {4, {Kernel<4>(), InPlaceKernel<4>()}},
+      {3, {Kernel<0>(), InPlaceKernel<0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    const DdaLaunch& launch = RunOneOn(kRecvbuff, kRecvbuff, 4, ncclFloat32);
+    EXPECT_EQ(launch.kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
+    EXPECT_EQ(launch.Arg<const int8_t*>(2), kRecvbuff);
+    EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 4, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kRecvbuff, shifted, 4, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  comm().nRanks = 8;
+  EXPECT_EQ(RunOneOn(kRecvbuff, kRecvbuff, 8, ncclBfloat16).kernel, InPlaceKernel<8>());
+  EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 8, ncclBfloat16).kernel, Kernel<8>());
 }
 
 TEST_F(DdaAlltoallFabricLLMicrotest, Launch_LaunchErrorIsReported) {

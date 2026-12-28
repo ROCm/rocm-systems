@@ -148,6 +148,12 @@ HIP_PUBLIC_API hipError_t hipArrayGetDescriptor(HIP_ARRAY_DESCRIPTOR* pArrayDesc
   return hip::GetHipDispatchTable()->hipArrayGetDescriptor_fn(pArrayDescriptor, array);
   CATCH;
 }
+HIP_PUBLIC_API hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray,
+                                           unsigned int planeIdx) {
+  TRY;
+  return hip::GetHipDispatchTable()->hipArrayGetPlane_fn(pPlaneArray, hArray, planeIdx);
+  CATCH;
+}
 HIP_PUBLIC_API hipError_t hipArrayGetInfo(hipChannelFormatDesc* desc, hipExtent* extent, unsigned int* flags,
                            hipArray_t array) {
   TRY;
@@ -3291,6 +3297,19 @@ HIP_PUBLIC_API hipError_t hipMipmappedArrayGetMemoryRequirements(hipArrayMemoryR
   TRY;
   return hip::GetHipDispatchTable()->hipMipmappedArrayGetMemoryRequirements_fn(memoryRequirements,
                                                                                mipmap, device);
+  CATCH;
+}
+HIP_PUBLIC_API hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                                        hipArray_t array, hipDevice_t device) {
+  TRY;
+  return hip::GetHipDispatchTable()->hipArrayGetMemoryRequirements_fn(memoryRequirements, array,
+                                                                      device);
+  CATCH;
+}
+HIP_PUBLIC_API hipError_t hipGraphNodeGetParams(hipGraphNode_t node,
+                                                hipGraphNodeParams* nodeParams) {
+  TRY;
+  return hip::GetHipDispatchTable()->hipGraphNodeGetParams_fn(node, nodeParams);
   CATCH;
 }
 HIP_PUBLIC_API hipError_t hipKernelSetAttribute(hipFunction_attribute attrib, int value, hipKernel_t kernel, hipDevice_t dev) {

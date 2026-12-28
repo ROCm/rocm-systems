@@ -258,6 +258,34 @@ fn the_builtin_agents_are_unpacked_on_first_use() {
     assert!(shown.is_object(), "{shown}");
 }
 
+#[cfg(feature = "rocjitsu")]
+#[test]
+fn saved_arithmetic_policy_is_rejected_by_hardware_dbt() {
+    let env = Env::new();
+    let mut profile: serde_json::Value =
+        serde_json::from_str(&env.ok(&["profile", "show", "mi350x"])).unwrap();
+    profile["emulator"]["options"]["arithmetic_semantics"] =
+        serde_json::json!({"String": "bit_exact_strict"});
+    for (name, backend, args) in [
+        ("strict-cpu", "rocjitsu", vec!["--emulator", "rocjitsu-dbt"]),
+        ("strict-dbt", "rocjitsu-dbt", vec![]),
+    ] {
+        profile["name"] = name.into();
+        profile["emulator"]["emulator"] = backend.into();
+        let source = env.root().join(format!("{name}.json"));
+        std::fs::write(&source, serde_json::to_vec(&profile).unwrap()).unwrap();
+        env.ok(&["profile", "import", source.to_str().unwrap()]);
+        let mut run = vec!["run", "--profile", name];
+        run.extend(args);
+        run.extend(["--", "/bin/true"]);
+        let error = env.fails(&run);
+        assert!(
+            error.contains("unknown option `arithmetic_semantics` for emulator `rocjitsu-dbt`"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn profile_extra_fields_reach_the_daemon_config() {
     if skip_without_emulator() {
@@ -430,6 +458,64 @@ fn builtin_agents_without_sdma_queue_counts_are_upgraded() {
 }
 
 #[test]
+fn rocjitsu_starts_memory_keeper_without_preloading_mirage() {
+    if skip_without_emulator() {
+        return;
+    }
+    let env = Env::new();
+    env.create_profile("p");
+
+    let out = env
+        .mirage()
+        .env_remove("LD_PRELOAD")
+        .args(["run", "--profile", "p", "--", "/bin/true"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "mirage exited with {}: {stderr}",
+        out.status
+    );
+    assert!(!stderr.contains("Cannot start memory keeper"), "{stderr}");
+}
+
+#[test]
+fn rocjitsu_loads_race_plugin_from_library_directory() {
+    if skip_without_emulator() {
+        return;
+    }
+    let env = Env::new();
+    env.create_profile("p");
+
+    let out = env
+        .mirage()
+        .env_remove("LD_PRELOAD")
+        .env_remove("LD_LIBRARY_PATH")
+        .args([
+            "run",
+            "--profile",
+            "p",
+            "--plugin",
+            "race",
+            "--",
+            "/bin/true",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "mirage exited with {}: {stderr}",
+        out.status
+    );
+    assert!(
+        stderr.contains("ROCJITSU RACE DETECTION SUMMARY"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn run_streams_output_and_propagates_the_exit_code() {
     let env = Env::new();
     if skip_without_emulator() {
@@ -543,6 +629,23 @@ fn captured_output_is_complete_for_a_process_that_writes_and_exits_immediately()
     }
 }
 
+/// Start a workload on profile `p` and wait until it can be interrupted.
+fn interruptible_run(env: &Env, workload: &str) -> (harness::Run, String) {
+    // If a foreground `touch` exits normally as SIGINT arrives, the shell
+    // can continue into the next command. Create the marker in the shell.
+    let started = env.root().join(marker("started"));
+    let script = format!(r#": > "$1"; {workload}"#);
+    let mut run = env.spawn_run(
+        &["--profile", "p"],
+        &["/bin/sh", "-c", &script, "sh", started.to_str().unwrap()],
+    );
+    let id = run.await_ready(Duration::from_secs(90));
+    wait_for("the workload to start", Duration::from_secs(30), || {
+        started.exists()
+    });
+    (run, id)
+}
+
 #[test]
 fn a_run_serves_a_socket_only_while_it_is_alive() {
     let env = Env::new();
@@ -551,19 +654,8 @@ fn a_run_serves_a_socket_only_while_it_is_alive() {
     }
     env.create_profile("p");
 
-    // The workload announces itself, so the interrupt below lands on a
-    // run that is fully up rather than one still starting: mirage
-    // installs its signal handler around the workload, and a signal
-    // arriving before that would kill it outright — which is a real
-    // behaviour, but not the one this test is about.
-    let started = env.root().join("serving");
-    let script = format!("touch {}; sleep 300", started.display());
-    let mut run = env.spawn_run(&["--profile", "p"], &["/bin/sh", "-c", &script]);
-    let id = run.await_ready(Duration::from_secs(90));
+    let (mut run, id) = interruptible_run(&env, "exec sleep 300");
     assert_eq!(env.live_runs(), vec![id.clone()]);
-    wait_for("the workload to start", Duration::from_secs(30), || {
-        started.exists()
-    });
 
     // Ctrl-C, as a user would. The socket is the only advertisement a
     // session has, so leaving one behind would mean `mirage exec` offers
@@ -613,18 +705,11 @@ fn an_interrupted_run_exits_with_128_plus_the_signal() {
         (Signal::SIGHUP, 129),
     ] {
         let tag = marker("exit-code");
-        let started = env.root().join(format!("started-{signal:?}"));
-        let script = format!("touch {}; {}", started.display(), tagged_sleep(&tag));
-        let mut run = env.spawn_run(&["--profile", "p"], &["/bin/sh", "-c", &script]);
-        run.await_ready(Duration::from_secs(90));
         // Signalling a run whose workload has not started yet takes the
         // bring-up path, which returns the same number for a different
         // reason — so the test would pass without saying anything about
         // the path it is named for.
-        wait_for("the workload to start", Duration::from_secs(30), || {
-            started.exists()
-        });
-
+        let (mut run, _) = interruptible_run(&env, &tagged_sleep(&tag));
         run.signal(signal);
         let out = run.wait(Duration::from_secs(30));
         assert_eq!(

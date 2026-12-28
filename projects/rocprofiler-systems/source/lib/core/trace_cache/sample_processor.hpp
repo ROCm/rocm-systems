@@ -16,8 +16,6 @@ namespace rocprofsys::trace_cache
 
 struct sample_processor_t
 {
-    void clear_handlers() { m_processors.clear(); }
-
     void add_handler(std::shared_ptr<sample_processor_interface> handler)
     {
         m_processors.push_back(std::move(handler));
@@ -32,7 +30,7 @@ struct sample_processor_t
         }
     }
 
-    ROCPROFSYS_INLINE void prepare_for_processing() const noexcept
+    ROCPROFSYS_INLINE void prepare_for_processing() const
     {
         for(const auto& processor : m_processors)
         {
@@ -40,7 +38,7 @@ struct sample_processor_t
         }
     }
 
-    ROCPROFSYS_INLINE void finalize_processing() const noexcept
+    ROCPROFSYS_INLINE void finalize_processing() const
     {
         for(const auto& processor : m_processors)
         {

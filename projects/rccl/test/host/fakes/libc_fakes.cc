@@ -341,6 +341,8 @@ static int DefaultNanosleep(const struct timespec* req, struct timespec* rem) { 
 
 std::function<ssize_t(int, const void*, size_t)> g_write = DefaultWrite;
 std::function<ssize_t(int, void*, size_t)> g_read = DefaultRead;
+std::function<off_t(int, off_t, int)> g_lseek = ::lseek;
+ASSERT_HOOK_MATCHES_PROD(g_lseek, ::lseek);
 std::function<int(int)> g_close = DefaultClose;
 std::function<int(int, int, int)> g_socket = DefaultSocket;
 std::function<int(int, const struct sockaddr*, socklen_t)> g_connect = DefaultConnect;
@@ -453,6 +455,7 @@ void ScriptRecvData(std::string data) {
 void ResetLibcFakes() {
   g_write = DefaultWrite;
   g_read = DefaultRead;
+  g_lseek = ::lseek;
   g_close = DefaultClose;
   g_socket = DefaultSocket;
   g_connect = DefaultConnect;
@@ -630,6 +633,7 @@ int micro_fflush(FILE* stream) { return g_fflush(stream); }
 void micro_perror(const char* prefix) { g_perror(prefix); }
 int micro_gethostname(char* name, size_t len) { return g_gethostname(name, len); }
 int micro_access(const char* path, int mode) { return g_access(path, mode); }
+off_t micro_lseek(int fd, off_t offset, int whence) { return g_lseek(fd, offset, whence); }
 int micro_open(const char* path, int flags, ...) {
   mode_t mode = 0;
   if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {

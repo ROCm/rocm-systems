@@ -34,7 +34,6 @@ using namespace rocshmem;
 /******************************************************************************
  * HOST TESTER CLASS
  *****************************************************************************/
-template <typename T>
 class ReduceOnStreamTester : public Tester {
  public:
   explicit ReduceOnStreamTester(TesterArguments args);
@@ -45,19 +44,18 @@ class ReduceOnStreamTester : public Tester {
 
   virtual void preLaunchKernel() override;
 
-  virtual void launchKernel(dim3 gridSize, dim3 blockSize, int loop,
-                            size_t size) override;
+  virtual void launchKernel(dim3 gridSize, dim3 blockSize, int loop, size_t size) override;
 
   virtual void postLaunchKernel() override;
 
   virtual void verifyResults(size_t size) override;
 
  private:
-  T *source_buf;
-  T *dest_buf;
+  int* source_buf;
+  int* dest_buf;
   int my_pe;
   int n_pes;
-  size_t buf_elems;
+  size_t buf_size;
   int num_streams;
   std::vector<rocshmem_team_t> team_world_dup;
   std::vector<rocshmem_ctx_t> ctxs;

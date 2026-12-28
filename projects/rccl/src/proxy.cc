@@ -837,6 +837,8 @@ static ncclResult_t removeOp(struct ncclProxyProgressState* state, struct ncclPr
   return ncclSuccess;
 }
 
+// Keep this hot loop on a 64-byte boundary.
+__attribute__((aligned(64)))
 static ncclResult_t progressOps(struct ncclProxyState* proxyState, struct ncclProxyProgressState* state,
                                 struct ncclProxyArgs* opStart, int* idle) {
   struct ncclProxyArgs* prevOp = NULL;
@@ -2267,6 +2269,7 @@ ncclResult_t ncclProxyCreate(struct ncclComm* comm) {
     proxyState->nChannels = comm->nChannels;
     proxyState->allocP2pNetLLBuffers = comm->allocP2pNetLLBuffers;
     proxyState->dmaBufSupport = comm->dmaBufSupport;
+    proxyState->rcclMultiSegNet = comm->rcclMultiSegNet;
     proxyState->ncclNet = comm->ncclNet;
     proxyState->ncclCollNet = comm->ncclCollNet;
     proxyState->netContext = comm->netContext;

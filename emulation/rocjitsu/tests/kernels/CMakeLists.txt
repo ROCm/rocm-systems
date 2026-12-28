@@ -33,7 +33,7 @@ endif()
 
 message(STATUS "Using device compiler: ${AMDCXX}")
 
-set(KERNEL_OUTPUT_DIR ${CMAKE_BINARY_DIR}/kernels)
+set(KERNEL_OUTPUT_DIR ${PROJECT_BINARY_DIR}/kernels)
 file(MAKE_DIRECTORY ${KERNEL_OUTPUT_DIR})
 
 include(rj_add_device_kernel)
@@ -42,6 +42,10 @@ rj_add_device_kernel(matmul_naive gfx950)
 rj_add_device_kernel(matmul_mfma gfx950)
 rj_add_device_kernel(matmul_mfma_16x16 gfx950)
 rj_add_device_kernel(matmul_tiled gfx950)
+foreach(_target gfx942 gfx1100)
+    rj_add_device_kernel(vector_add ${_target} OUTPUT_NAME vector_add_${_target})
+    rj_add_device_kernel(waitcheck_missing_wait ${_target} OUTPUT_NAME waitcheck_missing_wait_${_target})
+endforeach()
 rj_add_device_kernel(vector_add gfx950)
 rj_add_device_kernel(dynamic_copy_loop gfx950)
 rj_add_device_kernel(scratch_spill_probe gfx950)
@@ -173,6 +177,10 @@ if(RJ_INSTALL_TESTS)
         ${KERNEL_OUTPUT_DIR}/matmul_tiled.o
         ${KERNEL_OUTPUT_DIR}/vector_add.o
         ${KERNEL_OUTPUT_DIR}/vector_add_gfx90a.o
+        ${KERNEL_OUTPUT_DIR}/vector_add_gfx942.o
+        ${KERNEL_OUTPUT_DIR}/vector_add_gfx1100.o
+        ${KERNEL_OUTPUT_DIR}/waitcheck_missing_wait_gfx942.o
+        ${KERNEL_OUTPUT_DIR}/waitcheck_missing_wait_gfx1100.o
         ${KERNEL_OUTPUT_DIR}/vector_add_probe_gfx90a.o
         ${KERNEL_OUTPUT_DIR}/vector_add_probe_gfx950.o
         ${KERNEL_OUTPUT_DIR}/vector_add_gfx1201.o
@@ -226,6 +234,7 @@ set(HAS_PROBE_FIXTURES FALSE)
 set(HAS_GFX1250_DBT_FIXTURE FALSE)
 set(RJ_GFX1250_DBT_FIXTURE_TARGET)
 if(CLANG_OFFLOAD_BUNDLER)
+    rj_add_probe_object(fault_injection_pc_global gfx950)
     rj_add_probe_object(rj_nop_probe gfx90a OUTPUT_NAME rj_nop_probe_gfx90a)
     rj_add_probe_object(rj_nop_probe gfx950 OUTPUT_NAME rj_nop_probe_gfx950)
     rj_add_probe_object(rj_nop_probe gfx1201 OUTPUT_NAME rj_nop_probe_gfx1201)

@@ -111,7 +111,7 @@ fn prepare(snapshot: &ImageSnapshot, import: bool) -> Result<Dispatch<TransferOw
         let generation = guard.active_generation().ok_or(NOT_INITIALIZED)?;
         let runtime = initialized_mut(&mut guard)?;
         let index = image_gpu_index(runtime, snapshot.agent)?;
-        let info = runtime.gpus[index].info();
+        let info = runtime.agents.gpus[index].info();
         let object: &[u8] = match (info.gfx_major, info.gfx_minor, info.gfx_stepping) {
             (9, 0, 8) => include_bytes!("image_transfer_gfx908.hsaco"),
             (9, 0, 10) => include_bytes!("image_transfer_gfx90a.hsaco"),
@@ -138,8 +138,8 @@ fn prepare(snapshot: &ImageSnapshot, import: bool) -> Result<Dispatch<TransferOw
         )?;
         runtime.memory_state.retain_copy_borrow(base)?;
         (
-            runtime.gpus[index].device.clone(),
-            runtime.host_page_size as u64,
+            runtime.agents.gpus[index].device.clone(),
+            runtime.agents.host_page_size as u64,
             object,
             BackingLease { generation, base },
         )
@@ -460,6 +460,30 @@ mod tests {
                 )),
                 Some(expected)
             );
+        }
+    }
+
+    #[test]
+    fn every_advertised_texture_has_a_byte_preserving_kernel_view() {
+        // Enumerate the public HSA geometry, channel order and type domains.
+        // The buffer geometry bypasses the transfer kernels entirely.
+        for geometry in [0, 1, 2, 3, 4, 6, 7] {
+            for channel_order in 0..=19 {
+                for channel_type in 0..=15 {
+                    let format = HsaExtImageFormat {
+                        channel_type,
+                        channel_order,
+                    };
+                    if descriptor::access_capabilities(geometry, format) == 0 {
+                        continue;
+                    }
+                    let bytes = descriptor::format(format).unwrap().bytes;
+                    let (raw, channels, component) = raw_format(format).unwrap();
+                    assert!(matches!(raw.channel_type, 11..=13));
+                    assert_eq!(descriptor::format(raw).unwrap().bytes, bytes);
+                    assert_eq!((channels * component) as usize, bytes);
+                }
+            }
         }
     }
 

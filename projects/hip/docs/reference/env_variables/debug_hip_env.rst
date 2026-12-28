@@ -1,6 +1,6 @@
 The debugging environment variables in HIP are collected in the following table. For
 more information, check :doc:`hip:how-to/logging`, :doc:`hip:how-to/debugging`
-and :doc:`GPU isolation <rocm:conceptual/gpu-isolation>`.
+and :doc:`GPU isolation <rocm:reference/system-optimization/gpu-isolation>`.
 
 .. _hip-env-debug:
 .. list-table::
@@ -91,6 +91,13 @@ and :doc:`GPU isolation <rocm:conceptual/gpu-isolation>`.
         | 1: Wait for completion before enqueue.
         | 2: Wait for completion after enqueue.
         | 3: Both
+
+    * - | ``DEBUG_CLR_SERIALIZE_AQL_HEADER_PUBLISH``
+        | Serialize AQL header publication per physical HSA queue for debugging.
+      - ``0``
+      - | 0: Disabled (default).
+        | 1: Publish AQL packet headers in reservation order.
+        | ROCr only; potential slight performance overhead.
 
     * - | ``GPU_MAX_HW_QUEUES``
         | The maximum number of hardware queues allocated per device.

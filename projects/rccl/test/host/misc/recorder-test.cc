@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iomanip>
 #include <map>
 #include <memory>
@@ -30,6 +32,7 @@
 #include <new>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -193,6 +196,7 @@ class RecorderMicrotest : public ::testing::Test {
     Recorder& r = Recorder::instance();
     r.~Recorder();
     new (&r) Recorder();
+    Recorder::skipped = false;
     rccl::lastcall = rccl::rrGroupStart;
     Recorder::depth = 0;
     return r;
@@ -276,7 +280,7 @@ TEST_F(RecorderMicrotest, Disabled_WithoutReplayFileNothingIsWritten) {
   rcclApiCall raw(rccl::rrBroadcast);
   EXPECT_EQ(r.record(raw), ncclSuccess);
   r.skip(true);
-  EXPECT_FALSE(r.skipped);
+  EXPECT_FALSE(r.isSkipped());
   EXPECT_FALSE(r.outputFile.is_open());
   EXPECT_EQ(r.logLevel, -1);
 }
@@ -303,6 +307,20 @@ TEST_F(RecorderMicrotest, FileName_WithoutExtensionIsBinary) {
   path_ = Output("/trace", "");
   EXPECT_TRUE(r.outputFile.is_open());
   EXPECT_EQ(ReadFile(path_), "");
+}
+
+TEST_F(RecorderMicrotest, LogLevel_RequiresCompleteInRangeInteger) {
+  const std::string file = Dir() + "/trace.json";
+  const std::pair<const char*, int> cases[] = {
+      {nullptr, 1}, {"0", 0}, {"2", 2}, {"+2", 2}, {"-2", -2}, {"0x2", 2}, {"02", 2},
+      {"2147483647", INT_MAX}, {"-2147483648", INT_MIN},
+      {"2abc", 1}, {"2.5", 1}, {"2e3", 1}, {"2 3", 1}, {"2 ", 1}, {"abc", 1}, {"", 1},
+      {"2147483648", 1}, {"-2147483649", 1}, {"99999999999999999999999", 1},
+      {"-99999999999999999999999", 1}};
+  for (const auto& [value, expected] : cases) {
+    SCOPED_TRACE(value ? value : "<unset>");
+    EXPECT_EQ(Restart(file.c_str(), value).logLevel, expected);
+  }
 }
 
 TEST_F(RecorderMicrotest, FileName_DottedPathsKeepTheFinalExtension) {
@@ -457,6 +475,22 @@ TEST_F(RecorderMicrotest, Json_InitAndDestroyEntries) {
                             (unsigned long long)hash));
   EXPECT_EQ(Head(e[3]), "  CommInitAll : [# of device : 2, context : [");
   EXPECT_NE(e[3].find("]], devlist : [4, 6]"), std::string::npos) << e[3];
+}
+
+TEST_F(RecorderMicrotest, Json_CommInitAllNonPositiveNdev_OmitsDevlist) {
+  // Recorded before ncclCommInitAll rejects ndev <= 0; devlist[ndev - 1] would read out of bounds.
+  Recorder& r = StartJson();
+  ncclComm_t comms[1];
+  int devs[1] = {4};
+
+  r.record(comms, 0, devs);
+  r.record(comms, -1, devs);
+
+  std::vector<std::string> e = Entries();
+  ASSERT_EQ(e.size(), 2u);
+  EXPECT_EQ(Head(e[0]), "  CommInitAll : [# of device : 0, context : [");
+  EXPECT_EQ(Head(e[1]), "  CommInitAll : [# of device : -1, context : [");
+  for (const std::string& s : e) EXPECT_EQ(s.find("devlist"), std::string::npos) << s;
 }
 
 TEST_F(RecorderMicrotest, Json_UniqueIdHashIsStable) {
@@ -650,6 +684,32 @@ TEST_F(RecorderMicrotest, Binary_TrailingArraysFollowTheirRecord) {
   EXPECT_EQ(gotDevs[1], 1);
 }
 
+TEST_F(RecorderMicrotest, Binary_CommInitAllNonPositiveNdev_NoDevlistAndNullSendbuff) {
+  // The replayer reads ndev ints after a CommInitAll record whose sendbuff is set; for ndev <= 0
+  // the record must carry no devlist and a null sendbuff, and later records must still be written.
+  Recorder& r = StartBinary();
+  ncclComm_t comms[1];
+  int devs[1] = {7};
+
+  r.record(comms, 0, devs);
+  r.record(comms, -1, devs);
+  r.record(comms, 1, devs);
+
+  std::string bytes = ReadFile(path_);
+  ASSERT_EQ(bytes.size(), 3 * sizeof(rcclApiCall) + sizeof(int));
+  rcclApiCall c[3];
+  std::memcpy(static_cast<void*>(c), bytes.data(), sizeof(c));
+  EXPECT_EQ(c[0].root, 0);
+  EXPECT_EQ(c[0].sendbuff, nullptr);
+  EXPECT_EQ(c[1].root, -1);
+  EXPECT_EQ(c[1].sendbuff, nullptr);
+  EXPECT_EQ(c[2].root, 1);
+  EXPECT_EQ(c[2].sendbuff, static_cast<const void*>(devs));
+  int gotDev;
+  std::memcpy(&gotDev, bytes.data() + sizeof(c), sizeof(gotDev));
+  EXPECT_EQ(gotDev, 7);
+}
+
 TEST_F(RecorderMicrotest, Binary_RecordFieldsPerOverload) {
   Recorder& r = StartBinary();
   ncclUniqueId id = {};
@@ -705,17 +765,60 @@ TEST_F(RecorderMicrotest, Skip_HidesCollectivesAndGroupsOnly) {
   Recorder& r = StartBinary();
   ncclInfo info = Info(send_, recv_);
 
+  EXPECT_FALSE(r.isSkipped());
   r.skip(true);
+  EXPECT_TRUE(r.isSkipped());
   r.record(rccl::rrAllGather, info);
   r.record(rccl::rrGroupStart, 1);
   r.record(rccl::rrSend, send_, nullptr, 5, ncclInt32, comm_.get(), stream_);
   r.skip(false);
+  EXPECT_FALSE(r.isSkipped());
   r.record(rccl::rrAllGather, info);
 
   std::vector<rcclApiCall> c = BinaryCalls();
   ASSERT_EQ(c.size(), 2u);
   EXPECT_EQ(c[0].type, rccl::rrSend);
   EXPECT_EQ(c[1].type, rccl::rrAllGather);
+}
+
+TEST_F(RecorderMicrotest, Skip_OverlappingThreadsRestoreTheirOwnState) {
+  Recorder& recorder = StartBinary();
+  std::promise<void> firstSkipped;
+  std::promise<void> secondSkipped;
+  std::promise<void> firstRestored;
+  auto waitFirstSkipped = firstSkipped.get_future();
+  auto waitSecondSkipped = secondSkipped.get_future();
+  auto waitFirstRestored = firstRestored.get_future();
+  bool firstWasSkipped = true;
+  bool secondWasSkipped = true;
+  bool secondStillSkipped = false;
+  std::thread first([&] {
+    firstWasSkipped = recorder.isSkipped();
+    recorder.skip(true);
+    firstSkipped.set_value();
+    waitSecondSkipped.get();
+    recorder.skip(firstWasSkipped);
+    firstRestored.set_value();
+  });
+  std::thread second([&] {
+    waitFirstSkipped.get();
+    secondWasSkipped = recorder.isSkipped();
+    recorder.skip(true);
+    secondSkipped.set_value();
+    waitFirstRestored.get();
+    secondStillSkipped = recorder.isSkipped();
+    recorder.skip(secondWasSkipped);
+  });
+  first.join();
+  second.join();
+  EXPECT_FALSE(firstWasSkipped);
+  EXPECT_FALSE(secondWasSkipped);
+  EXPECT_TRUE(secondStillSkipped);
+  EXPECT_FALSE(recorder.isSkipped());
+  ASSERT_EQ(recorder.record(rccl::rrAllGather, Info(send_, recv_)), ncclSuccess);
+  const auto calls = BinaryCalls();
+  ASSERT_EQ(calls.size(), 1u);
+  EXPECT_EQ(calls[0].type, rccl::rrAllGather);
 }
 
 TEST_F(RecorderMicrotest, Capture_CollectiveIsWrittenNowAndAgainFromAHostNode) {

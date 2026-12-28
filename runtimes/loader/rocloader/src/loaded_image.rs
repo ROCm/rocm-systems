@@ -10,6 +10,7 @@ use crate::elf::{LoadSegment, align_up};
 use crate::target::gfx1250::TrampolinePlan;
 use rocddi::device::Device;
 use rocddi::device::gpu::CopyFailure;
+use rocddi::device::gpu::diagnostic::DiagnosticMemory;
 use rocddi::memory::device::{Allocation, DeviceAccess, MemoryKind};
 
 use crate::{CodeObject, Error, Symbol, SymbolKind, SymbolLinkage, SymbolTableOrder, Target};
@@ -35,9 +36,9 @@ struct PendingImage {
     /// Relocated source for a borrowed destination; never aliases its host mapping.
     bytes: Option<Vec<u8>>,
     /// Owned executable backing survives all clones of the publication work.
-    _allocation: Option<Allocation>,
+    allocation: Option<Allocation>,
     /// The full-range cache operation also publishes optional entry stubs.
-    _trampoline: Option<Allocation>,
+    trampoline: Option<Allocation>,
     /// Publication and native-retirement state.
     state: AtomicU8,
 }
@@ -200,6 +201,44 @@ pub struct LoadedImage {
 }
 
 impl LoadedImage {
+    /// Borrows executable allocations and the retained source ELF for a fatal
+    /// diagnostic. Source bytes use their own host address, as advertised by
+    /// memory-backed loader URIs; they never substitute for device contents.
+    ///
+    /// # Errors
+    /// Returns a native lifetime or invalid-range failure.
+    #[allow(unsafe_code)]
+    pub fn diagnostic_memories(&self) -> Result<Vec<DiagnosticMemory<'_>>, rocddi::Error> {
+        let publication = self.publication.as_ref().map(|work| &*work.0);
+        let mut memory = Vec::with_capacity(3);
+        memory.push(
+            if let Some(allocation) = publication.and_then(|work| work.allocation.as_ref()) {
+                allocation.diagnostic_memory()?
+            } else {
+                // SAFETY: Borrowed image constructors require callers to retain
+                // destination storage through this owner's life.
+                unsafe {
+                    DiagnosticMemory::borrow(self, self.device_base, self.host_base, self.size)?
+                }
+            },
+        );
+        if let Some(trampoline) = publication.and_then(|work| work.trampoline.as_ref()) {
+            memory.push(trampoline.diagnostic_memory()?);
+        }
+        let source = self.code_object();
+        // SAFETY: This image retains the immutable source Arc. Its actual host
+        // address is the address published in the memory-backed debugger URI.
+        memory.push(unsafe {
+            DiagnosticMemory::borrow(
+                self,
+                source.as_ptr() as u64,
+                Some(source.as_ptr() as usize),
+                source.len() as u64,
+            )?
+        });
+        Ok(memory)
+    }
+
     /// Clones pending publication work without exposing staging as destination memory.
     #[must_use]
     pub fn publication(&self) -> Option<ImagePublication> {
@@ -542,7 +581,16 @@ fn load_image_impl(
         // SAFETY: The newly allocated, unpublished backing owns at least the
         // complete staged extent and has a writable host mapping.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), host as *mut u8, bytes.len()) };
-        fence(Ordering::SeqCst);
+        if matches!(memory_kind, MemoryKind::DeviceLocal { .. }) && !bytes.is_empty() {
+            // Complete posted PCIe writes before an agent can acquire the
+            // image through the separate code-cache invalidation queue.
+            rocddi::device::gpu::queue::order_host_readback();
+            // SAFETY: This fresh, readable host mapping is still private.
+            // Its last staged byte was initialized by the copy above.
+            unsafe { (host as *const u8).add(bytes.len() - 1).read_volatile() };
+        } else {
+            fence(Ordering::SeqCst);
+        }
         (Some(host), None)
     } else {
         // Only logical image bytes belong to the caller's range; page padding
@@ -561,8 +609,8 @@ fn load_image_impl(
         destination: device_base,
         size: load_size as u64,
         bytes,
-        _allocation: allocation,
-        _trampoline: trampoline,
+        allocation,
+        trampoline,
         state: AtomicU8::new(PUBLICATION_PENDING),
     })));
     symbols.retain_mut(|symbol| {
@@ -591,8 +639,335 @@ fn load_image_impl(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod contracts;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn diagnostic_source_keeps_its_uri_address_and_full_elf_contents()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rocddi::device::gpu::diagnostic::DiagnosticReader;
+
+        let mut elf = crate::test_support::gfx1201_code_object();
+        // This tail is not part of the device load image. A debugger still
+        // needs the original ELF, including its nonloaded metadata.
+        elf.extend_from_slice(b"source-only diagnostic sentinel");
+        let device_bytes = [0xa5_u8; 128];
+        let reader = DiagnosticReader::new()?;
+        for host_visible in [true, false] {
+            let source: Arc<[u8]> = elf.clone().into();
+            let source_address = source.as_ptr() as u64;
+            let weak_source = Arc::downgrade(&source);
+            let image = LoadedImage {
+                publication: None,
+                host_base: host_visible.then_some(device_bytes.as_ptr() as usize),
+                device_base: 0x1234_0000,
+                size: device_bytes.len() as u64,
+                virtual_base: 0,
+                code_object: source,
+                segments: Vec::new(),
+            };
+            assert_eq!(weak_source.strong_count(), 1);
+            let regions = image.diagnostic_memories()?;
+            assert_eq!(regions.len(), 2);
+            assert_eq!(regions[0].address(), image.device_base());
+            assert_eq!(regions[0].size(), device_bytes.len() as u64);
+            let mut actual_device = [0; 128];
+            if host_visible {
+                reader.read(regions[0], 0, &mut actual_device)?;
+                assert_eq!(actual_device, device_bytes);
+            } else {
+                assert!(regions[0].host_address().is_none());
+                assert!(reader.read(regions[0], 0, &mut actual_device).is_err());
+            }
+            assert_eq!(regions[1].address(), source_address);
+            assert_eq!(regions[1].size(), elf.len() as u64);
+            let mut actual_source = vec![0; elf.len()];
+            reader.read(regions[1], 0, &mut actual_source)?;
+            assert_eq!(actual_source, elf.as_slice());
+            drop(image);
+            assert!(weak_source.upgrade().is_none());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn gfx1201_device(
+        session: &mut rocddi::session::Session,
+    ) -> Result<Device, Box<dyn std::error::Error>> {
+        let mut selected = None;
+        session.enumerate(&mut |endpoint| {
+            if endpoint
+                .gpu()
+                .is_some_and(|gpu| (gpu.gfx_major, gpu.gfx_minor, gpu.gfx_stepping) == (12, 0, 1))
+            {
+                selected = Some(endpoint);
+            }
+            Ok(())
+        })?;
+        let endpoint = selected.ok_or_else(|| std::io::Error::other("GFX1201 unavailable"))?;
+        Ok(session.activate(&endpoint)?)
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires a GFX1201 GPU, KFD, and a bound DRM render node"]
+    #[allow(clippy::unwrap_used)]
+    fn diagnostic_regions_include_retained_native_trampoline()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rocddi::device::gpu::diagnostic::DiagnosticReader;
+        use rocddi::memory::host::host_page_size;
+        use rocddi::session::{DriverContextLifetime, Session};
+
+        let mut session = Session::new(DriverContextLifetime::Process)?;
+        let device = gfx1201_device(&mut session)?;
+        let page = host_page_size()?;
+        let access = DeviceAccess::READ | DeviceAccess::WRITE | DeviceAccess::EXECUTE;
+        let main = device.allocate(MemoryKind::System, page, page, access)?;
+        let main_info = main.info();
+        // Exercise the GFX1250 descriptor rewrite and retained storage only.
+        // No generated bytes are submitted to the GFX1201 device.
+        let source: Arc<[u8]> = crate::test_support::gfx1201_code_object().into();
+        let mut symbols = CodeObject::parse(&source)
+            .unwrap()
+            .symbols(SymbolTableOrder::RegularFirst)
+            .unwrap();
+        let mut descriptor = [0u8; 128];
+        crate::test_support::write_i64(&mut descriptor, 16, 64);
+        let install = |symbols: &[Symbol], bytes: &mut [u8]| {
+            install_gfx1250_trampolines(
+                &device,
+                &[],
+                symbols,
+                bytes,
+                0x1000,
+                main_info.device_address,
+                page,
+            )
+            .unwrap()
+        };
+        symbols[0].is_definition = false;
+        assert!(install(&symbols, &mut descriptor).is_none());
+        symbols[0].is_definition = true;
+        let trampoline = install(&symbols, &mut descriptor).unwrap();
+        let trampoline_info = trampoline.info();
+        let delta = i64::from_le_bytes(descriptor[16..24].try_into()?);
+        assert_eq!(
+            main_info.device_address.checked_add_signed(delta),
+            Some(trampoline_info.device_address)
+        );
+        let host = main_info.host_address.unwrap();
+        // SAFETY: The private System allocation owns a writable page.
+        unsafe {
+            std::ptr::write_bytes(host as *mut u8, 0, usize::try_from(page)?);
+            std::ptr::copy_nonoverlapping(descriptor.as_ptr(), host as *mut u8, descriptor.len());
+        }
+        let image = LoadedImage {
+            publication: Some(ImagePublication(Arc::new(PendingImage {
+                device: device.clone(),
+                peers: Vec::new(),
+                destination: main_info.device_address,
+                size: page,
+                bytes: None,
+                allocation: Some(main),
+                trampoline: Some(trampoline),
+                state: AtomicU8::new(PUBLICATION_PENDING),
+            }))),
+            host_base: main_info.host_address,
+            device_base: main_info.device_address,
+            size: page,
+            virtual_base: 0,
+            code_object: source.clone(),
+            segments: Vec::new(),
+        };
+        let regions = image.diagnostic_memories()?;
+        assert_eq!(regions.len(), 3);
+        let reader = DiagnosticReader::new()?;
+        assert_eq!(regions[0].address(), main_info.device_address);
+        assert_eq!(regions[0].size(), page);
+        let mut actual = [0; 128];
+        reader.read(regions[0], 0, &mut actual)?;
+        assert_eq!(actual, descriptor);
+        assert_eq!(regions[1].address(), trampoline_info.device_address);
+        assert_eq!(regions[1].size(), page);
+        let mut stub = vec![0; usize::try_from(page)?];
+        reader.read(regions[1], 0, &mut stub)?;
+        // The stub loads the low and high halves of the original entry PC.
+        let mut pc = [0; 8];
+        pc[..4].copy_from_slice(&stub[20..24]);
+        pc[4..].copy_from_slice(&stub[28..32]);
+        assert_eq!(u64::from_le_bytes(pc), main_info.device_address + 64);
+        assert_eq!(regions[2].address(), source.as_ptr() as u64);
+        let mut bytes = vec![0; source.len()];
+        reader.read(regions[2], 0, &mut bytes)?;
+        assert_eq!(bytes, source.as_ref());
+        drop(image);
+        drop(device);
+        session.destroy()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::unwrap_used)]
+    fn load_with_shared_vm(
+        device: &Device,
+        peer: &Device,
+        source: &Arc<[u8]>,
+        page: u64,
+    ) -> LoadedImage {
+        assert!(matches!(
+            load_image(device, source.clone(), MemoryKind::System, 3, |_| None),
+            Err(Error::InvalidRange)
+        ));
+        let mut external = source.to_vec();
+        crate::test_support::write_u16(&mut external, 448 + 48 + 6, 0); // global is undefined
+        assert!(matches!(
+            load_image(
+                device,
+                external.clone().into(),
+                MemoryKind::System,
+                page,
+                |_| None
+            ),
+            Err(Error::UndefinedSymbol)
+        ));
+        let (owned, symbols) = load_image_with_peers(
+            device,
+            &[peer],
+            external.into(),
+            MemoryKind::DeviceLocal {
+                host_visible: true,
+                coherent: false,
+                extended_coherent: false,
+                uncached: false,
+                contiguous: false,
+            },
+            page,
+            |name| (name == "global").then_some(0x8000),
+        )
+        .unwrap();
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(symbols[0].address, owned.device_base());
+        owned
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires a GFX1201 GPU, KFD, and a bound DRM render node"]
+    #[allow(clippy::unwrap_used)]
+    fn publish_owned_and_caller_images_before_freeze() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{Executable, LoadedObject};
+        use rocddi::memory::host::host_page_size;
+        use rocddi::session::{DriverContextLifetime, Session};
+        use std::mem::ManuallyDrop;
+
+        let mut session = Session::new(DriverContextLifetime::Process)?;
+        let device = gfx1201_device(&mut session)?;
+        // A second wrapper on the same GPU exercises shared-VM publication.
+        let peer = gfx1201_device(&mut session)?;
+        let page = host_page_size()?;
+        let source: Arc<[u8]> = crate::test_support::loadable_gfx1201_code_object().into();
+        let size = CodeObject::parse(&source).unwrap().load_size().unwrap();
+        assert_eq!(size, 0x1010);
+        let owned = load_with_shared_vm(&device, &peer, &source, page);
+        let mut executable = Executable::new(false);
+        executable
+            .commit(
+                true,
+                LoadedObject {
+                    image: owned,
+                    metadata: (),
+                },
+                vec![],
+            )
+            .unwrap();
+
+        // Keep caller storage alive even if publication fails with uncertain
+        // native retirement. No test submits a dispatch from this storage.
+        let access = DeviceAccess::READ | DeviceAccess::WRITE | DeviceAccess::EXECUTE;
+        let backing =
+            ManuallyDrop::new(device.allocate(MemoryKind::System, 2 * page, page, access)?);
+        let base = backing.info().device_address;
+        let host = backing.info().host_address.unwrap() as *mut u8;
+        let capacity = usize::try_from(2 * page)?;
+        // SAFETY: The private, page-aligned backing owns the full host mapping
+        // and stays live through every publication owner below.
+        let (borrowed, symbols) = unsafe {
+            std::ptr::write_bytes(host, 0xa5, capacity);
+            load_image_at_address(&device, source.clone(), base, size, page, |_| None).unwrap()
+        };
+        assert_eq!(symbols[1].address, base + 0x1000);
+        assert_eq!(borrowed.host_range(base, size).unwrap(), None);
+        let staging = borrowed.query_host_range(base, size).unwrap().unwrap();
+        assert_eq!(borrowed.query_host_range(base - 1, 1).unwrap(), None);
+        assert_eq!(
+            borrowed.query_host_range(base + size as u64, 0).unwrap(),
+            None
+        );
+        assert_eq!(
+            borrowed.query_host_range(base + 1, size - 1).unwrap(),
+            Some(staging + 1)
+        );
+        assert!(matches!(
+            borrowed.query_host_range(base + 1, size),
+            Err(Error::InvalidRange)
+        ));
+        let mut expected = vec![0; size];
+        expected[..64].copy_from_slice(&source[544..608]);
+        expected[0x1000..0x1008].copy_from_slice(&source[608..616]);
+        // SAFETY: The borrowed image retains its immutable staging buffer.
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(staging as *const u8, size) },
+            expected
+        );
+        // SAFETY: Staging has submitted no writes to the private backing.
+        assert!(
+            unsafe { std::slice::from_raw_parts(host, capacity) }
+                .iter()
+                .all(|byte| *byte == 0xa5)
+        );
+        executable
+            .commit(
+                false,
+                LoadedObject {
+                    image: borrowed,
+                    metadata: (),
+                },
+                vec![],
+            )
+            .unwrap();
+
+        let work = executable.begin_freeze().unwrap();
+        assert_eq!(work.len(), 2);
+        let cancel = AtomicBool::new(false);
+        work[0].publish(&cancel).unwrap();
+        assert!(work[0].is_complete());
+        assert!(!work[1].is_complete());
+        assert!(matches!(executable.finish_freeze(), Err(Error::Busy)));
+        assert!(!executable.is_frozen());
+        assert!(executable.can_release());
+        drop(work);
+        for publication in executable.begin_freeze().unwrap() {
+            publication.publish(&cancel).unwrap();
+            assert!(publication.is_complete());
+        }
+        executable.finish_freeze().unwrap();
+        assert!(executable.is_frozen());
+        // SAFETY: All publication work retired and the backing remains live.
+        let bytes = unsafe { std::slice::from_raw_parts(host, capacity) };
+        assert_eq!(bytes[..size], expected);
+        assert!(bytes[size..].iter().all(|byte| *byte == 0xa5));
+        drop(executable);
+        ManuallyDrop::into_inner(backing).free()?;
+        drop(peer);
+        drop(device);
+        session.destroy()?;
+        Ok(())
+    }
 
     fn copy_failure(operands_may_be_live: bool) -> CopyFailure {
         CopyFailure {

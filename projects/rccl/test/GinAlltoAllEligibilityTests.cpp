@@ -8,10 +8,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 
 #include "algorithms/gin/gin_alltoall.h"
 #include "comm.h"
 #include "dev_runtime.h"
+#include "dev_runtime_internal.h"
+#include "graph/topo.h"
 #include "gtest/gtest.h"
 
 namespace RcclUnitTesting
@@ -130,6 +133,19 @@ TEST_F(GinAlltoAllEligibilityTest, MultiNode)
     EXPECT_FALSE(eligible(kCount));
 }
 
+// MNNVL folds a fabric pod to one node, so the host count has to reject it.
+TEST_F(GinAlltoAllEligibilityTest, PodAcrossHosts)
+{
+    if (paramRejectsAll()) GTEST_SKIP() << "a pinned param rejects every size";
+    auto topo                = std::make_unique<ncclTopoSystem>();
+    mockComm_.comm.topo      = topo.get();
+    topo->nHosts             = 1;
+    EXPECT_TRUE(eligible(kCount));
+    topo->nHosts = 2;
+    EXPECT_FALSE(eligible(kCount));
+    mockComm_.comm.topo = nullptr;
+}
+
 // markSdmaDirty packs (peer, channel) into a 64-bit mask, which caps the path at
 // kGinA2AMaxRanks (16) in gin_alltoall_sdma.cu.
 TEST_F(GinAlltoAllEligibilityTest, TooManyRanks)
@@ -191,6 +207,19 @@ TEST_F(GinAlltoAllEligibilityTest, SdmaActiveButNotDefault)
 TEST_F(GinAlltoAllEligibilityTest, GinFinalized)
 {
     mockComm_.comm.ginState.finalized = true;
+    EXPECT_FALSE(eligible(kCount));
+}
+
+// HIP leaves GPU-only multi-segment windows unregistered with GIN, so this gate
+// is what keeps them off the kernel.
+TEST_F(GinAlltoAllEligibilityTest, GpuOnlyMultiSegment)
+{
+    if (paramRejectsAll()) GTEST_SKIP() << "a pinned param rejects every size";
+    ncclDevrMemory mem{};
+    mem.maxGlobalNumSegments = 1;
+    mockComm_.window.memory = &mem;
+    EXPECT_TRUE(eligible(kCount));
+    mem.maxGlobalNumSegments = 2;
     EXPECT_FALSE(eligible(kCount));
 }
 

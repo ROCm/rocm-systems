@@ -29,15 +29,16 @@ set(_MICRO_RAS_DEFS
   RAS_DIAGNOSTICS_NET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/ras/diagnostics_net.cc"
   RAS_DIAGNOSTICS_PATHS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/ras/diagnostics_paths.cc"
   RAS_DIAGNOSTICS_PCI_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/ras/diagnostics_pci.cc"
+  RAS_DIAGNOSTICS_XID_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/ras/diagnostics_xid.cc"
   RAS_PARAM_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/ras/ras_param.cc"
   RAS_PEERS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/ras/peers.cc"
+  RAS_PROGRESS_MONITOR_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/ras/progress_monitor.cc"
   RASNET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/ras/rasnet.cc")
 
 macro(rccl_add_ras_micro_binary _name _test)
   rccl_add_unit_micro_binary(${_name} ras/${_test} ${ARGN}
     OBJECT_PREFIX rccl-ras-obj
-    COMMON_DEFS ${_MICRO_RAS_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_ras.yaml")
+    COMMON_DEFS ${_MICRO_RAS_DEFS})
 endmacro()
 
 rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasClientSupport client-support-test.cc
@@ -80,6 +81,7 @@ rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasDiagnosticsNet ras-diagnostics-n
   SOURCES
     fakes/env_fakes.cc
     fakes/nccl_fakes.cc
+    fakes/os_fakes.cc
     fakes/ras_comms_fakes.cc
     fakes/ras_diag_net_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/ras/diagnostics_checks_common.cc)
@@ -121,6 +123,14 @@ rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasDiagnostics ras-diagnostics-test
     fakes/env_fakes.cc
     fakes/nccl_fakes.cc)
 
+rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasDiagnosticsXid ras-diagnostics-xid-test.cc
+  SOURCES
+    fakes/diagnostics_fakes.cc
+    fakes/libc_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/ras_comms_fakes.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/ras/diagnostics_checks_common.cc)
+
 rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasParam ras-param-test.cc
   SOURCES
     fakes/env_fakes.cc
@@ -134,6 +144,11 @@ rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasPeers ras-peers-test.cc
     fakes/ras_message_fakes.cc
     fakes/ras_net_fakes.cc)
 
+rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasProgressMonitor ras-progress-monitor-test.cc
+  SOURCES
+    fakes/hip_fakes.cc
+    fakes/nccl_fakes.cc)
+
 rccl_add_ras_micro_binary(rccl-UnitTestsMicroRas ras-test.cc
   SOURCES
     fakes/env_fakes.cc
@@ -144,7 +159,9 @@ rccl_add_ras_micro_binary(rccl-UnitTestsMicroRas ras-test.cc
     fakes/ras_message_fakes.cc
     fakes/ras_net_fakes.cc
     fakes/ras_param_fakes.cc
-    fakes/socket_fakes.cc)
+    fakes/socket_fakes.cc
+    fakes/ras_diag_net_fakes.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/ras/diagnostics_checks_common.cc)
 
 rccl_add_ras_micro_binary(rccl-UnitTestsMicroRasRasnet rasnet-test.cc
   SOURCES

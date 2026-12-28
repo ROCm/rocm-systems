@@ -4,13 +4,15 @@
 //! Native queue event delivery and scratch fault recovery.
 
 use super::*;
+use crate::admission::InFlightToken;
 use rocddi::device::gpu::queue::{
-    AqlQueueException, aql_scratch_lanes, decode_aql_queue_exception, replace_scratch_owner,
+    AqlQueueException, aql_scratch_lanes, decode_aql_queue_exception, decode_kfd_queue_exception,
+    replace_scratch_owner,
 };
 
 /// Queue error callback detached from the registry lock before invocation.
 struct PendingCallback {
-    /// Application callback to invoke synchronously.
+    /// Application or default callback to invoke synchronously.
     callback: unsafe extern "C" fn(Status, *mut HsaQueue, *mut c_void),
     /// HSA status derived from native error details.
     status: Status,
@@ -21,25 +23,111 @@ struct PendingCallback {
 }
 
 impl PendingCallback {
+    /// Selects application policy or the session's default error handler.
+    fn new(
+        callback: QueueErrorCallback,
+        report_errors: bool,
+        status: Status,
+        queue: usize,
+        data: CallbackArg,
+    ) -> Option<Self> {
+        Some(Self {
+            callback: callback.or_else(|| {
+                report_errors.then_some(default_queue_error as unsafe extern "C" fn(_, _, _))
+            })?,
+            status,
+            queue,
+            data,
+        })
+    }
+
     /// Invokes detached callback work while the worker retains queue lifetime.
     fn invoke(self) {
-        let _scope = CallbackScope::enter();
-        // SAFETY: Queue destruction joins this worker before callback data expires.
-        unsafe { (self.callback)(self.status, self.queue as *mut HsaQueue, self.data.as_ptr()) };
+        // SAFETY: The worker join or counted handle's token retains the public
+        // queue and its callback registration until this call returns.
+        CallbackScope::run(|| unsafe {
+            (self.callback)(self.status, self.queue as *mut HsaQueue, self.data.as_ptr())
+        });
     }
+}
+
+/// Recipients admitted under the registry lock for one hardware queue error.
+enum QueueCallbacks {
+    /// An ordinary queue or the default unhandled-error policy.
+    Single(PendingCallback),
+    /// Explicit handlers on currently active borrowers of a pooled queue.
+    Counted(Vec<(PendingCallback, InFlightToken)>),
+}
+
+impl QueueCallbacks {
+    /// Retains each counted callback through delivery even if release starts
+    /// immediately after the registry lock is dropped.
+    fn counted(state: &QueueState, key: usize, status: Status) -> Option<Self> {
+        let mut callbacks = Vec::new();
+        for (&public, counted) in &state.counted_queues {
+            if counted.hardware_queue != key {
+                continue;
+            }
+            if let Some(handler) = &counted.callback {
+                let token = handler.inflight.enter()?;
+                callbacks.push((
+                    PendingCallback {
+                        callback: handler.function,
+                        status,
+                        queue: public,
+                        data: handler.data,
+                    },
+                    token,
+                ));
+            }
+        }
+        (!callbacks.is_empty()).then_some(Self::Counted(callbacks))
+    }
+
+    /// Invokes the handlers after leaving the registry lock.
+    fn invoke(self) {
+        match self {
+            Self::Single(callback) => callback.invoke(),
+            Self::Counted(callbacks) => {
+                for (callback, _token) in callbacks {
+                    callback.invoke();
+                }
+            }
+        }
+    }
+}
+
+/// Captures an unhandled AQL error without waiting on application stderr.
+unsafe extern "C" fn default_queue_error(
+    _status: Status,
+    _queue: *mut HsaQueue,
+    _data: *mut c_void,
+) {
+    // Even an unlocked stderr write can block indefinitely on a full pipe.
+    crate::core_dump::fatal_abort();
 }
 
 /// Result of processing one queue event before native rearming.
 struct QueueEventOutcome {
     /// Callback to run after leaving the registry lock, if any.
-    callback: Option<PendingCallback>,
+    callback: Option<QueueCallbacks>,
     /// Whether the native event should be armed for another notification.
     rearm: bool,
 }
 
-/// Maps a native queue error code to an HSA status.
+/// Maps the legacy CP inactive-signal payload to an HSA status.
 pub(super) fn queue_error_status(error: u64) -> Status {
-    match decode_aql_queue_exception(error) {
+    exception_status(decode_aql_queue_exception(error))
+}
+
+/// Maps the separate KFD error-event payload to an HSA status.
+pub(super) fn queue_exception_status(error: u64) -> Status {
+    exception_status(decode_kfd_queue_exception(error))
+}
+
+/// Translates a decoded native queue exception into the public HSA ABI.
+fn exception_status(exception: AqlQueueException) -> Status {
+    match exception {
         AqlQueueException::Scratch { .. } | AqlQueueException::Unknown => ERROR,
         AqlQueueException::IncompatibleArguments => INCOMPATIBLE_ARGUMENTS,
         AqlQueueException::InvalidAllocation => INVALID_ALLOCATION,
@@ -48,6 +136,7 @@ pub(super) fn queue_error_status(error: u64) -> Status {
         AqlQueueException::InvalidPacketFormat => INVALID_PACKET_FORMAT,
         AqlQueueException::InvalidArgument => INVALID_ARGUMENT,
         AqlQueueException::OutOfRegisters => OUT_OF_REGISTERS,
+        AqlQueueException::InvalidDispatchParameters => INVALID_DISPATCH_PARAMETERS,
         AqlQueueException::MemoryApertureViolation => MEMORY_APERTURE_VIOLATION,
         AqlQueueException::IllegalInstruction => ILLEGAL_INSTRUCTION,
         AqlQueueException::Exception => EXCEPTION,
@@ -56,31 +145,43 @@ pub(super) fn queue_error_status(error: u64) -> Status {
 
 /// Prepares a callback for a queue event without holding the registry lock.
 fn pending_callback(
-    runtime: &crate::runtime::HsaState,
+    runtime: &crate::session::HsaSession,
     key: usize,
     status: Status,
-) -> Option<PendingCallback> {
+) -> Option<QueueCallbacks> {
     let queue = runtime.queue_state.queues.get(&key)?;
-    Some(PendingCallback {
-        callback: queue.callback?,
+    if queue.counted_pool_key.is_some() {
+        if let Some(callbacks) = QueueCallbacks::counted(&runtime.queue_state, key, status) {
+            return Some(callbacks);
+        }
+    }
+    PendingCallback::new(
+        queue.callback,
+        runtime.config.queue_fault_message_enabled,
         status,
-        queue: queue.public_handle,
-        data: queue.callback_data,
-    })
+        queue.public_handle,
+        queue.callback_data,
+    )
+    .map(QueueCallbacks::Single)
 }
 
-/// Prepares the user error callback after a queue fault.
+/// Excludes a failed queue from reuse before any callback is admitted or deferred.
 fn pending_error_callback(
-    runtime: &mut crate::runtime::HsaState,
+    runtime: &mut crate::session::HsaSession,
     key: usize,
     status: Status,
-) -> Option<PendingCallback> {
+) -> Option<QueueCallbacks> {
+    runtime
+        .queue_state
+        .queues
+        .get_mut(&key)?
+        .terminal_error
+        .get_or_insert(status);
     if status == MEMORY_FAULT {
         // Publish the affected queue so a running system event worker can
         // attach the process fault's address and reason.
-        let details = runtime.vm_fault_details;
-        let defer_to_system = runtime.system_event_worker.is_some()
-            && !runtime.system_event_failed.load(Ordering::Acquire);
+        let details = runtime.events.fault_details();
+        let defer_to_system = runtime.events.observing();
         let queue = runtime.queue_state.queues.get_mut(&key)?;
         queue.vm_faulted = true;
         if let Some((_, address, reason)) = details.filter(|(agent, _, _)| *agent == queue.agent) {
@@ -131,7 +232,7 @@ fn handle_queue_event(key: usize, observed: SignalValue) -> Option<QueueEventOut
         // SAFETY: Backing remains owned until clearing the stopped descriptor succeeds.
         if let Err(error) = unsafe { native.clear_scratch() } {
             return Some(QueueEventOutcome {
-                callback: pending_callback(runtime, key, map_error(error)),
+                callback: pending_error_callback(runtime, key, map_error(error)),
                 rearm: false,
             });
         }
@@ -166,18 +267,18 @@ fn handle_queue_event(key: usize, observed: SignalValue) -> Option<QueueEventOut
         cooperative,
     ) = {
         let queue = runtime.queue_state.queues.get(&key)?;
-        let index = runtime.gpu_index(queue.agent)?;
+        let index = runtime.agents.gpu_index(queue.agent)?;
         let Some((private_segment_size, dispatch_id, lanes_per_group)) =
             dispatch_private_segment(queue)
         else {
             return Some(QueueEventOutcome {
-                callback: pending_callback(runtime, key, ERROR),
+                callback: pending_error_callback(runtime, key, ERROR),
                 rearm: false,
             });
         };
         (
-            runtime.gpus[index].device.clone(),
-            runtime.gpus[index].info(),
+            runtime.agents.gpus[index].device.clone(),
+            runtime.agents.gpus[index].info(),
             queue.public_handle,
             private_segment_size,
             dispatch_id,
@@ -271,7 +372,7 @@ fn handle_queue_event(key: usize, observed: SignalValue) -> Option<QueueEventOut
         ),
         Err(status) => (
             QueueEventOutcome {
-                callback: pending_callback(runtime, key, status),
+                callback: pending_error_callback(runtime, key, status),
                 rearm: false,
             },
             None,
@@ -333,7 +434,13 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
     {
         return Ok(());
     }
-    let (read, write) = queue.native.progress().map_err(map_error)?;
+    let (read, write) = queue
+        .native
+        .progress()
+        .map_err(map_error)
+        .inspect_err(|&status| {
+            queue.terminal_error.get_or_insert(status);
+        })?;
     if read == 0 {
         return Ok(());
     }
@@ -345,8 +452,11 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
     let idle = queue
         .scratch_idle_since
         .is_some_and(|since| since.elapsed() >= Duration::from_millis(100));
-    if !queue.scratch_reclaim_pending
-        && let Some(control) = queue.native.info().aql_control
+    if let Some(control) = queue
+        .native
+        .info()
+        .aql_control
+        .filter(|_| !queue.scratch_reclaim_pending)
     {
         // Use-once scratch has its own CP retirement event (512). Do not
         // overlap that protocol with asynchronous index-bound reclamation.
@@ -370,7 +480,10 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
         native.reclaim_scratch(stop),
         || native.check().is_ok(),
         &mut queue.scratch_reclaim_pending,
-    )? {
+    )
+    .inspect_err(|&status| {
+        queue.terminal_error.get_or_insert(status);
+    })? {
         return Ok(());
     }
     let old = backing.scratch.take();
@@ -420,88 +533,103 @@ pub(super) fn queue_event_worker(
     let mut reclaim_check = std::time::Instant::now();
     let mut reclaim_enabled = true;
     while !stop.load(Ordering::Acquire) && alive.load(Ordering::Acquire) {
-        let Some(_lease) = crate::runtime::enter_runtime_service() else {
+        let Some(token) = crate::admission::enter_runtime_service() else {
             thread::sleep(Duration::from_millis(1));
             continue;
         };
-        let error = signal.load_error();
-        let callback = if !observer_failure_checked && observer_failed.load(Ordering::Acquire) {
-            observer_failure_checked = true;
-            let mut guard = match lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            };
-            let Some(runtime) = guard.as_mut() else {
-                return;
-            };
-            let Some(queue) = runtime.queue_state.queues.get_mut(&key) else {
-                return;
-            };
-            if queue.vm_fault_callback_state.take_after_system_failure() {
-                pending_callback(runtime, key, MEMORY_FAULT)
+        if crate::admission::ApiLeaseScope::run(token, || {
+            let error = signal.load_error();
+            let callback = if !observer_failure_checked && observer_failed.load(Ordering::Acquire) {
+                observer_failure_checked = true;
+                let mut guard = match lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return std::ops::ControlFlow::Break(()),
+                };
+                let Some(runtime) = guard.as_mut() else {
+                    return std::ops::ControlFlow::Break(());
+                };
+                let Some(queue) = runtime.queue_state.queues.get_mut(&key) else {
+                    return std::ops::ControlFlow::Break(());
+                };
+                if queue.vm_fault_callback_state.take_after_system_failure() {
+                    pending_callback(runtime, key, MEMORY_FAULT)
+                } else {
+                    None
+                }
+            } else if error != 0 && error_armed {
+                reclaim_enabled = false;
+                error_armed = false;
+                let mut guard = match lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return std::ops::ControlFlow::Break(()),
+                };
+                let Some(runtime) = guard.as_mut() else {
+                    return std::ops::ControlFlow::Break(());
+                };
+                if !runtime.queue_state.queues.contains_key(&key) {
+                    return std::ops::ControlFlow::Break(());
+                }
+                let callback =
+                    pending_error_callback(runtime, key, queue_exception_status(error as u64));
+                signal.release_error();
+                callback
             } else {
-                None
-            }
-        } else if error != 0 && error_armed {
-            reclaim_enabled = false;
-            error_armed = false;
-            let mut guard = match lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
+                if error == 0 {
+                    error_armed = true;
+                }
+                let observed = signal.load_inactive();
+                if observed == 0 {
+                    inactive_armed = true;
+                    None
+                } else if inactive_armed {
+                    inactive_armed = false;
+                    handle_queue_event(key, observed).and_then(|outcome| {
+                        inactive_armed = outcome.rearm;
+                        reclaim_enabled &= outcome.rearm;
+                        outcome.callback
+                    })
+                } else {
+                    None
+                }
             };
-            let Some(runtime) = guard.as_mut() else {
-                return;
-            };
-            if !runtime.queue_state.queues.contains_key(&key) {
-                return;
+            if let Some(callback) = callback {
+                if stop.load(Ordering::Acquire) || !alive.load(Ordering::Acquire) {
+                    return std::ops::ControlFlow::Break(());
+                }
+                callback.invoke();
             }
-            let callback = pending_error_callback(runtime, key, queue_error_status(error as u64));
-            signal.release_error();
-            callback
+            if reclaim_enabled && reclaim_check.elapsed() >= Duration::from_millis(25) {
+                reclaim_check = std::time::Instant::now();
+                if !reclaim_and_notify(
+                    || reclaim_idle_scratch(key, stop),
+                    |status| {
+                        let callback = lock()
+                            .ok()
+                            .and_then(|guard| pending_callback(guard.as_ref()?, key, status));
+                        if let Some(callback) = callback {
+                            callback.invoke();
+                        }
+                    },
+                    stop,
+                    alive,
+                ) {
+                    return std::ops::ControlFlow::Break(());
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        })
+        .is_break()
+        {
+            return;
+        }
+        // Sleep outside admission. Checkout wakes a cached queue promptly.
+        // Keep polling even when idle for late errors, observer failure,
+        // shutdown and scratch reclamation independent of the shared mailbox.
+        if signal.cached.load(Ordering::Acquire) {
+            thread::park_timeout(Duration::from_millis(1));
         } else {
-            if error == 0 {
-                error_armed = true;
-            }
-            let observed = signal.load_inactive();
-            if observed == 0 {
-                inactive_armed = true;
-                None
-            } else if inactive_armed {
-                inactive_armed = false;
-                handle_queue_event(key, observed).and_then(|outcome| {
-                    inactive_armed = outcome.rearm;
-                    reclaim_enabled &= outcome.rearm;
-                    outcome.callback
-                })
-            } else {
-                None
-            }
-        };
-        if let Some(callback) = callback {
-            if stop.load(Ordering::Acquire) || !alive.load(Ordering::Acquire) {
-                return;
-            }
-            callback.invoke();
+            thread::sleep(Duration::from_micros(20));
         }
-        if reclaim_enabled && reclaim_check.elapsed() >= Duration::from_millis(25) {
-            reclaim_check = std::time::Instant::now();
-            if !reclaim_and_notify(
-                || reclaim_idle_scratch(key, stop),
-                |status| {
-                    let callback = lock()
-                        .ok()
-                        .and_then(|guard| pending_callback(guard.as_ref()?, key, status));
-                    if let Some(callback) = callback {
-                        callback.invoke();
-                    }
-                },
-                stop,
-                alive,
-            ) {
-                return;
-            }
-        }
-        thread::sleep(Duration::from_micros(20));
     }
 }
 
@@ -510,6 +638,338 @@ pub(super) fn queue_event_worker(
 mod tests {
     use super::*;
     use rocddi::ErrorKind;
+
+    /// Observations recorded without unwinding through the C callback boundary.
+    struct CallbackProbe {
+        status: Status,
+        queue: usize,
+        in_callback: bool,
+    }
+
+    unsafe extern "C" fn record_error(status: Status, queue: *mut HsaQueue, data: *mut c_void) {
+        // SAFETY: The test retains exclusive probe storage until invoke returns.
+        let probe = unsafe { &mut *data.cast::<CallbackProbe>() };
+        probe.status = status;
+        probe.queue = queue as usize;
+        probe.in_callback = CallbackScope::active();
+    }
+
+    #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn cached_private_queue_services_late_errors_before_reuse() {
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        let slot = rocddi::memory::storage::RetainOnDrop::new(DispatchQueue::error_slot().unwrap());
+        // SAFETY: Retain the slot through checked retirement, even on panic.
+        let queue = unsafe {
+            DispatchQueue::create(
+                HsaAgent {
+                    handle: GPU_AGENT_BASE,
+                },
+                0,
+                &slot,
+            )
+        }
+        .unwrap();
+        let key = queue.handle().as_ptr() as usize;
+        {
+            let guard = lock().unwrap();
+            let state = &guard.as_ref().unwrap().queue_state;
+            let signal = state.queues[&key].event_signal();
+            assert!(!signal.cached.load(Ordering::Acquire));
+            queue.cache(state).unwrap();
+            assert!(signal.cached.load(Ordering::Acquire));
+            assert!(queue.checkout(state));
+            assert!(!signal.cached.load(Ordering::Acquire));
+            queue.cache(state).unwrap();
+            // SAFETY: The registry retains the idle queue and its mapped
+            // signal. Inject a CP invalid-packet notification atomically.
+            unsafe { &*(signal.inactive_address as *const AmdSignal) }
+                .value
+                .store(32, Ordering::Release);
+            assert!(!queue.checkout(state));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while slot.load(Ordering::Acquire) == SUCCESS {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing idle queue error"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(slot.load(Ordering::Acquire), INVALID_PACKET_FORMAT);
+        {
+            let guard = lock().unwrap();
+            assert!(queue.checkout(&guard.as_ref().unwrap().queue_state));
+        }
+        queue.retire().unwrap();
+        drop(slot.into_inner());
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
+    }
+
+    #[test]
+    fn explicit_queue_callback_preserves_arguments_and_overrides_default_policy() {
+        for report_errors in [false, true] {
+            let mut probe = CallbackProbe {
+                status: SUCCESS,
+                queue: 0,
+                in_callback: false,
+            };
+            let mut queue_storage = [0u64; 16];
+            let queue = queue_storage.as_mut_ptr() as usize;
+            // SAFETY: The probe remains live until synchronous invocation ends.
+            let data = unsafe { CallbackArg::new((&raw mut probe).cast()) };
+            PendingCallback::new(Some(record_error), report_errors, MEMORY_FAULT, queue, data)
+                .unwrap()
+                .invoke();
+            assert_eq!(probe.status, MEMORY_FAULT);
+            assert_eq!(probe.queue, queue);
+            assert!(probe.in_callback);
+            assert!(!CallbackScope::active());
+        }
+        // SAFETY: The null argument has no storage to retain.
+        let data = unsafe { CallbackArg::new(std::ptr::null_mut()) };
+        assert!(PendingCallback::new(None, false, MEMORY_FAULT, 0, data).is_none());
+    }
+
+    #[test]
+    fn counted_callbacks_follow_live_handles_and_drain_before_release() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        let hardware = HsaQueue {
+            queue_type: QUEUE_TYPE_MULTI,
+            features: QUEUE_FEATURE_KERNEL_DISPATCH,
+            base_address: std::ptr::null_mut(),
+            doorbell_signal: HsaSignal { handle: 0 },
+            size: 64,
+            reserved: 0,
+            id: 7,
+        };
+        let key = (&raw const hardware) as usize;
+        let mut state = QueueState::new(1);
+        let mut probes = std::array::from_fn::<_, 2, _>(|_| CallbackProbe {
+            status: SUCCESS,
+            queue: 0,
+            in_callback: false,
+        });
+        // The test inspects the probes between deliveries. Derive callback
+        // pointers directly from storage without retaining mutable reborrows.
+        let handles = [&raw mut probes[0], &raw mut probes[1]].map(|probe| {
+            // SAFETY: Hardware and probes remain live through delivery and release.
+            let counted = unsafe {
+                CountedQueue::new(
+                    key,
+                    (1, 0),
+                    Some(record_error),
+                    CallbackArg::new(probe.cast()),
+                )
+            }
+            .unwrap();
+            let public = counted.public_pointer() as usize;
+            state.counted_queues.insert(public, counted);
+            public
+        });
+        let pending = QueueCallbacks::counted(&state, key, MEMORY_FAULT).unwrap();
+        let first = state.counted_queues.remove(&handles[0]).unwrap();
+        let (send, recv) = channel();
+        let release = thread::spawn(move || {
+            send.send(()).unwrap();
+            first.release();
+            send.send(()).unwrap();
+        });
+        recv.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            recv.recv_timeout(Duration::from_millis(20)),
+            Err(RecvTimeoutError::Timeout)
+        );
+        pending.invoke();
+        recv.recv_timeout(Duration::from_secs(1)).unwrap();
+        release.join().unwrap();
+        for (probe, handle) in probes.iter().zip(handles) {
+            assert_eq!(probe.queue, handle);
+            assert_eq!(probe.status, MEMORY_FAULT);
+            assert!(probe.in_callback);
+        }
+        QueueCallbacks::counted(&state, key, INVALID_PACKET_FORMAT)
+            .unwrap()
+            .invoke();
+        assert_eq!(probes[0].status, MEMORY_FAULT);
+        assert_eq!(probes[1].status, INVALID_PACKET_FORMAT);
+        state.counted_queues.remove(&handles[1]).unwrap().release();
+        assert!(QueueCallbacks::counted(&state, key, ERROR).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn private_dispatch_observes_fault_before_callback_delivery() {
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        let slot = rocddi::memory::storage::RetainOnDrop::new(DispatchQueue::error_slot().unwrap());
+        // SAFETY: Retain the slot through checked retirement, even on panic.
+        let queue = unsafe {
+            DispatchQueue::create(
+                HsaAgent {
+                    handle: GPU_AGENT_BASE,
+                },
+                0,
+                &slot,
+            )
+        }
+        .unwrap();
+        assert_eq!(queue.check(), Ok(()));
+        // Keep delivery pending, as when a system handler owns notification.
+        let key = queue.handle().as_ptr() as usize;
+        let outcome = handle_queue_event(key, 16).unwrap();
+        assert!(!outcome.rearm);
+        assert_eq!(slot.load(Ordering::Acquire), SUCCESS);
+        assert_eq!(queue.check(), Err(MEMORY_FAULT));
+        drop(outcome);
+        queue.retire().unwrap();
+        drop(slot.into_inner());
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
+    }
+
+    #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn terminal_event_excludes_a_counted_queue_even_after_its_last_release() {
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        {
+            let mut guard = lock().unwrap();
+            let runtime = guard.as_mut().unwrap();
+            runtime.queue_state.counted_queue_limit = 1;
+            runtime.config.queue_fault_message_enabled = false;
+        }
+        // SAFETY: Each call supplies writable queue storage and no callback.
+        let acquire = |output: &mut *mut HsaQueue| unsafe {
+            hsa_amd_counted_queue_acquire(
+                HsaAgent {
+                    handle: GPU_AGENT_BASE,
+                },
+                QUEUE_TYPE_MULTI,
+                AMD_QUEUE_PRIORITY_NORMAL,
+                None,
+                std::ptr::null_mut(),
+                0,
+                output,
+            )
+        };
+        let mut public = std::ptr::null_mut();
+        assert_eq!(acquire(&mut public), SUCCESS);
+        let key =
+            hardware_queue_key(&lock().unwrap().as_ref().unwrap().queue_state, public).unwrap();
+        // Inject a firmware fault observation into the frontend of an idle
+        // native queue. No failing GPU packet or native stop is required.
+        let outcome = handle_queue_event(key, 16).unwrap();
+        assert!(!outcome.rearm && outcome.callback.is_none());
+        {
+            let guard = lock().unwrap();
+            let record = &guard.as_ref().unwrap().queue_state.queues[&key];
+            assert!(record.vm_faulted && !record.shareable());
+            assert!(!record.inactivated && !record.teardown_started);
+        }
+        let mut next = std::ptr::null_mut();
+        assert_eq!(acquire(&mut next), OUT_OF_RESOURCES);
+        // SAFETY: The logical handle is still live and no work was submitted.
+        assert_eq!(unsafe { hsa_amd_counted_queue_release(public) }, SUCCESS);
+        assert_eq!(acquire(&mut next), OUT_OF_RESOURCES);
+        assert!(next.is_null());
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn default_queue_error_aborts_instead_of_dropping_notification() {
+        use std::io::Write;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Stdio;
+        use std::time::Instant;
+
+        const CHILD: &str = "ROCDDI_TEST_DEFAULT_QUEUE_ABORT";
+        if std::env::var_os(CHILD).is_some() {
+            let limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: These calls affect only this test subprocess. Suppress
+            // host core files and core-pattern helpers for the expected abort.
+            unsafe {
+                assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &raw const limit), 0);
+                assert_eq!(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0), 0);
+            }
+            // SAFETY: The default handler does not dereference either pointer.
+            let data = unsafe { CallbackArg::new(std::ptr::null_mut()) };
+            PendingCallback::new(None, true, MEMORY_FAULT, 0, data)
+                .unwrap()
+                .invoke();
+            return;
+        }
+        for blocked_stderr in [false, true] {
+            let (_reader, stderr) = if blocked_stderr {
+                let mut descriptors = [-1; 2];
+                // SAFETY: The writable array has room for both new descriptors.
+                assert_eq!(
+                    unsafe {
+                        libc::pipe2(descriptors.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK)
+                    },
+                    0
+                );
+                // SAFETY: Each successful pipe descriptor is transferred once.
+                let (reader, mut writer) = unsafe {
+                    (
+                        std::fs::File::from_raw_fd(descriptors[0]),
+                        std::fs::File::from_raw_fd(descriptors[1]),
+                    )
+                };
+                loop {
+                    if let Err(error) = writer.write(&[0; 4096]) {
+                        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+                        break;
+                    }
+                }
+                // SAFETY: This test owns the live descriptor. Restore blocking
+                // writes before passing it to the child, retaining the unread
+                // reader until the child exits so stderr cannot drain or EPIPE.
+                let flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFL) };
+                assert!(flags >= 0);
+                assert_eq!(
+                    unsafe {
+                        libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK)
+                    },
+                    0
+                );
+                (Some(reader), Stdio::from(writer))
+            } else {
+                (None, Stdio::null())
+            };
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "queue::event::tests::default_queue_error_aborts_instead_of_dropping_notification",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .stdout(Stdio::null())
+                .stderr(stderr)
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break Some(status);
+                }
+                if Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(
+                status.and_then(|status| status.signal()),
+                Some(libc::SIGABRT),
+                "default handler failed to abort with blocked_stderr={blocked_stderr}"
+            );
+        }
+    }
 
     fn error(kind: ErrorKind) -> rocddi::Error {
         rocddi::Error::Operation {
@@ -610,3 +1070,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod correlation_tests;

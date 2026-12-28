@@ -7,9 +7,10 @@
 #include "rj_arith/detail/rj_arith_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/sopp.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -31,13 +32,13 @@ void SSethaltSopp::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void SSleepSopp::execute_impl(amdgpu::Wavefront &wf) {
-  constexpr uint32_t kSleepClocksPerUnit = 64;
-  wf.issue_sleep_with_credit(kSleepClocksPerUnit *
-                             (static_cast<uint32_t>(simm16.encoding_value_) & 0x7Fu));
+  const uint32_t control = simm16.encoding_value_;
+  wf.issue_sleep_with_credit((control & 0x8000u) ? amdgpu::Wavefront::kSleepForever
+                                                 : 64u * (control & 0x7fu));
   wf.cu().request_functional_yield();
 }
 
-void SClauseSopp::execute_impl(amdgpu::Wavefront &wf) { amdgpu::execute_s_clause_sopp(*this, wf); }
+void SClauseSopp::execute_impl(amdgpu::Wavefront &wf) { (void)wf; }
 
 void SDelayAluSopp::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::execute_s_delay_alu_sopp(*this, wf);
@@ -61,11 +62,12 @@ void STrapSopp::execute_impl(amdgpu::Wavefront &wf) { amdgpu::execute_s_trap_sop
 
 void SRoundModeSopp::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t mode = wf.mode_raw();
-  if (wf.instruction_execution_failed())
+  if (wf.instruction_execution_failed()) {
     return;
-  const int status = rj_arith_s_round_mode(wf.cu().arithmetic_flags(), 0,
-                                           uint16_t(simm16.encoding_value()), &mode);
-  if (status != RJ_ARITH_SUCCESS) {
+  }
+  const int status = rj_internal_arith_s_round_mode(wf.cu().arithmetic_flags(), 0,
+                                                    uint16_t(simm16.encoding_value()), &mode);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -75,11 +77,12 @@ void SRoundModeSopp::execute_impl(amdgpu::Wavefront &wf) {
 
 void SDenormModeSopp::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t mode = wf.mode_raw();
-  if (wf.instruction_execution_failed())
+  if (wf.instruction_execution_failed()) {
     return;
-  const int status = rj_arith_s_denorm_mode(wf.cu().arithmetic_flags(), 0,
-                                            uint16_t(simm16.encoding_value()), &mode);
-  if (status != RJ_ARITH_SUCCESS) {
+  }
+  const int status = rj_internal_arith_s_denorm_mode(wf.cu().arithmetic_flags(), 0,
+                                                     uint16_t(simm16.encoding_value()), &mode);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -88,7 +91,7 @@ void SDenormModeSopp::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void SBarrierWaitSopp::execute_impl(amdgpu::Wavefront &wf) {
-  wf.set_state(amdgpu::WfState::BARRIER);
+  amdgpu::execute_s_barrier_wait_sopp(*this, wf);
 }
 
 void SCodeEndSopp::execute_impl(amdgpu::Wavefront &wf) {
@@ -164,21 +167,13 @@ void SSendmsghaltSopp::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::execute_s_sendmsghalt_sopp(*this, wf);
 }
 
-void SIncperflevelSopp::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::execute_s_incperflevel_sopp(*this, wf);
-}
+void SIncperflevelSopp::execute_impl(amdgpu::Wavefront &wf) { (void)wf; }
 
-void SDecperflevelSopp::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::execute_s_decperflevel_sopp(*this, wf);
-}
+void SDecperflevelSopp::execute_impl(amdgpu::Wavefront &wf) { (void)wf; }
 
-void STtracedataSopp::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::execute_s_ttracedata_sopp(*this, wf);
-}
+void STtracedataSopp::execute_impl(amdgpu::Wavefront &wf) { (void)wf; }
 
-void STtracedataImmSopp::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::execute_s_ttracedata_imm_sopp(*this, wf);
-}
+void STtracedataImmSopp::execute_impl(amdgpu::Wavefront &wf) { (void)wf; }
 
 void SIcacheInvSopp::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::execute_s_icache_inv_sopp(*this, wf);
