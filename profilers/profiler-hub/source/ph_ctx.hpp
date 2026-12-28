@@ -8,6 +8,7 @@
 #include "pending_futures.hpp"
 #include "profiler-hub/c/profiler_hub_types.h"
 #include "profiler-hub/cpp/reader.hpp"
+#include "track_file_store.hpp"
 #include "track_read_options.hpp"
 #include <condition_variable>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -135,6 +137,14 @@ struct ph_ctx
                                            ph_histogram_t&                                               histogram,
                                            const std::function<void(double, ph_progress_description_t)>& progress = {});
 
+    /** Self duration of one event of the source that holds @p track_id. An event
+     *  that is not a region keeps its full duration, @p end - @p start. */
+    [[nodiscard]] uint64_t self_duration_of(uint32_t        track_id,
+                                            uint64_t        event_id,
+                                            ph_event_type_t event_type,
+                                            uint64_t        start,
+                                            uint64_t        end);
+
     /** Writes every loaded source into one trimmed database. Times are absolute
      *  on source 0's clock; each other source keeps the same displayed range. */
     [[nodiscard]] ph_result_t trim_trace(uint64_t    start_ts,
@@ -201,6 +211,7 @@ private:
         std::shared_ptr<profiler_hub::reader_catalog_t>    catalog;
         std::unique_ptr<profiler_hub::format_source>       source;
         std::unique_ptr<profiler_hub::cached_track_reader> reader;
+        uint32_t                                           source_index{};
         uint32_t                                           track_offset{};
         uint32_t                                           track_count{};
         std::unordered_map<uint32_t, uint32_t>             global_of_local;
@@ -219,6 +230,11 @@ private:
         std::vector<ph_stream_hardware_link_t>             c_stream_hardware_links;
         std::vector<std::shared_ptr<profiler_hub::reader_types::node_info_t>> nodes;
         ph_node_t                                                             node{};
+
+        // Every region of the source in id order. Filled on first use, and only
+        // when the track store cannot answer.
+        std::once_flag                                    regions_once;
+        std::vector<profiler_hub::region_self_duration_t> regions;
     };
 
     ph_ctx(std::vector<accepted_source_t> accepted, std::string cache_directory);
@@ -226,6 +242,15 @@ private:
         const std::vector<std::string>& trace_paths);
 
     static size_t default_thread_pool_size();
+
+    /** Self durations of regions, in the order of @p ids. */
+    [[nodiscard]] std::vector<std::optional<uint64_t>> region_self_durations(
+        uint32_t                  source_index,
+        std::span<const uint64_t> ids);
+
+    void set_self_durations(uint32_t                  source_index,
+                            uint32_t                  event_type,
+                            std::span<ph_table_event> rows);
 
     [[nodiscard]] trace_source_t&       source_at(uint32_t index);
     [[nodiscard]] const trace_source_t& source_at(uint32_t index) const;

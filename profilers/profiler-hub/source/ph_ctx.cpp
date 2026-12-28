@@ -15,6 +15,7 @@
 #include <limits>
 #include <mutex>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -400,9 +401,10 @@ ph_ctx::open_sources()
     m_sources.reserve(m_accepted.size());
     for(const accepted_source_t& accepted : m_accepted)
     {
-        auto source     = std::make_unique<trace_source_t>();
-        source->path    = accepted.path;
-        source->uuid    = accepted.uuid;
+        auto source          = std::make_unique<trace_source_t>();
+        source->path         = accepted.path;
+        source->source_index = static_cast<uint32_t>(m_sources.size());
+        source->uuid         = accepted.uuid;
         source->source  = profiler_hub::open_format_source(profiler_hub::source_request_t{
             accepted.path,
             accepted.uuid,
@@ -982,12 +984,28 @@ ph_ctx::get_correlated_events(uint32_t        track_id,
             .type          = correlated_type,
             .nesting_depth = depth.value(),
             .track_id = global.is_valid != 0 ? static_cast<uint32_t>(global.value) : 0,
+            .self_duration = event.end_timestamp > event.start_timestamp
+                                 ? event.end_timestamp - event.start_timestamp
+                                 : 0,
         });
     }
 
     if(converted.empty())
     {
         return ph_event_list_t{ .list_size = 0, .events = nullptr };
+    }
+
+    std::vector<uint64_t> region_ids;
+    for(const ph_event_t& item : converted)
+    {
+        if(item.type == PH_EVENT_TYPE_REGION) region_ids.push_back(item.id);
+    }
+    const auto regions = region_self_durations(held.source_index, region_ids);
+    size_t     next    = 0;
+    for(ph_event_t& item : converted)
+    {
+        if(item.type != PH_EVENT_TYPE_REGION) continue;
+        item.self_duration = regions[next++].value_or(item.self_duration);
     }
 
     const std::lock_guard<std::mutex> lock{ m_correlated_events_mutex };
@@ -1288,8 +1306,121 @@ ph_ctx::read_table_events(const profiler_hub::resolved_event_query& query,
         declined = true;
         return 0;
     }
-    return origin.source->read_table_events(
+    const uint32_t count = origin.source->read_table_events(
         local, event_type, after_id, last_id, rows, capacity);
+    set_self_durations(source_index, event_type, std::span{ rows, count });
+    return count;
+}
+
+std::vector<std::optional<uint64_t>>
+ph_ctx::region_self_durations(uint32_t source_index, std::span<const uint64_t> ids)
+{
+    if(ids.empty()) return {};
+    if(m_track_store && m_track_store->ready())
+    {
+        try
+        {
+            return m_track_store->region_self_durations(source_index, ids);
+        } catch(const std::exception& failure)
+        {
+            LOG_WARNING("[Profiler-Hub] Cannot read self durations from the track "
+                        "cache: {}",
+                        failure.what());
+        }
+    }
+
+    trace_source_t& source = source_at(source_index);
+    std::call_once(source.regions_once, [&source] {
+        using profiler_hub::reader_types::track_kind_t;
+        std::vector<profiler_hub::region_self_duration_t> regions;
+        for(const auto& track : source.catalog->tracks)
+        {
+            if(!track || (track->category != track_kind_t::thread &&
+                          track->category != track_kind_t::thread_sample))
+            {
+                continue;
+            }
+            const ph_event_list_t events = source.reader->events(track, 0, 0);
+            for(uint32_t index = 0; index < events.list_size; ++index)
+            {
+                const ph_event_t& event = events.events[index];
+                if(event.type != PH_EVENT_TYPE_REGION) continue;
+                regions.push_back({ event.id, event.self_duration });
+            }
+        }
+        std::sort(regions.begin(), regions.end(), [](const auto& lhs, const auto& rhs) {
+            return lhs.id < rhs.id;
+        });
+        source.regions = std::move(regions);
+    });
+
+    std::vector<std::optional<uint64_t>> found;
+    found.reserve(ids.size());
+    for(const uint64_t id : ids)
+    {
+        const auto at = std::lower_bound(
+            source.regions.begin(),
+            source.regions.end(),
+            id,
+            [](const auto& region, uint64_t wanted) { return region.id < wanted; });
+        found.push_back(at != source.regions.end() && at->id == id
+                            ? std::optional<uint64_t>{ at->self_duration }
+                            : std::nullopt);
+    }
+    return found;
+}
+
+void
+ph_ctx::set_self_durations(uint32_t                  source_index,
+                           uint32_t                  event_type,
+                           std::span<ph_table_event> rows)
+{
+    switch(event_type)
+    {
+        case PH_EVENT_TYPE_REGION:
+        case PH_EVENT_TYPE_REGION_SAMPLE:
+        case PH_EVENT_TYPE_KERNEL_DISPATCH:
+        case PH_EVENT_TYPE_MEMORY_COPY:
+        case PH_EVENT_TYPE_MEMORY_ALLOCATE:
+        case PH_EVENT_TYPE_HIP_EVENT: break;
+        default: return;
+    }
+    for(ph_table_event& row : rows)
+    {
+        row.self_duration = row.end > row.start ? row.end - row.start : 0;
+    }
+    // Both region types are rows of the region table and share its ids.
+    if(event_type != PH_EVENT_TYPE_REGION && event_type != PH_EVENT_TYPE_REGION_SAMPLE)
+    {
+        return;
+    }
+
+    std::vector<uint64_t> ids;
+    ids.reserve(rows.size());
+    for(const ph_table_event& row : rows)
+    {
+        ids.push_back(row.id);
+    }
+    const auto found = region_self_durations(source_index, ids);
+    for(size_t index = 0; index < found.size(); ++index)
+    {
+        rows[index].self_duration = found[index].value_or(rows[index].self_duration);
+    }
+}
+
+uint64_t
+ph_ctx::self_duration_of(uint32_t        track_id,
+                         uint64_t        event_id,
+                         ph_event_type_t event_type,
+                         uint64_t        start,
+                         uint64_t        end)
+{
+    const uint64_t        duration = end > start ? end - start : 0;
+    const placed_track_t* place    = place_of(track_id);
+    if(place == nullptr || event_type != PH_EVENT_TYPE_REGION) return duration;
+    return region_self_durations(place->source_index, std::span{ &event_id, 1 })
+        .front()
+        .value_or(duration);
 }
 
 bool

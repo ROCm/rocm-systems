@@ -118,4 +118,26 @@ TEST(depth_tracker_test, reset_starts_a_new_track)
     EXPECT_EQ(tracker.depth(), 1U);
 }
 
+TEST(depth_tracker_test, place_reports_the_event_one_level_below)
+{
+    depth_tracker tracker;
+
+    EXPECT_FALSE(tracker.place(0, 10).parent.has_value());
+    const auto inner     = tracker.place(2, 5);
+    const auto innermost = tracker.place(3, 4);
+    const auto later     = tracker.place(6, 8);
+
+    ASSERT_TRUE(inner.parent.has_value());
+    EXPECT_EQ(inner.parent->index, 0U);
+    EXPECT_EQ(inner.parent->end, 10U);
+    ASSERT_TRUE(innermost.parent.has_value());
+    EXPECT_EQ(innermost.parent->index, 1U);
+    ASSERT_TRUE(later.parent.has_value());
+    EXPECT_EQ(later.parent->index, 0U);
+
+    tracker.reset();
+    tracker.place(0, 10);
+    EXPECT_EQ(tracker.place(1, 2).parent->index, 0U);
+}
+
 }  // namespace

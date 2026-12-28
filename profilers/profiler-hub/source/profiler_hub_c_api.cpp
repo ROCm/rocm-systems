@@ -137,6 +137,14 @@ get_event_details(ph_ctx_t        ctx,
                 event->track_id = track_id;
             }
             *details = fetch(ctx, track_id, event_id);
+            if(details->is_valid != 0)
+            {
+                event->self_duration = ctx->self_duration_of(track_id,
+                                                             event_id,
+                                                             expected_type,
+                                                             details->start_timestamp,
+                                                             details->end_timestamp);
+            }
             return PH_RESULT_SUCCESS;
         });
 }

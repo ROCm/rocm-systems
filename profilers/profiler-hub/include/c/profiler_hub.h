@@ -282,10 +282,11 @@ extern "C"
      *       first call: repeated calls for the same track return the same
      *       storage, so the arrays must be treated as read-only. The on-disk
      *       track cache reads that range again and the caller releases it.
-     *       Events of a whole track are ordered by ph_event_t::start. A
-     *       request with a time window gets its own private storage; its
-     *       events are the overlapping ones of the whole track, in the same
-     *       order, with the same ph_event_t::nesting_depth.
+     *       Events of a whole track are ordered by ph_event_t::start, the
+     *       longest first when several start together. A request with a time
+     *       window gets its own private storage; its events are the
+     *       overlapping ones of the whole track, in the same order, with the
+     *       same ph_event_t::nesting_depth and ph_event_t::self_duration.
      * @note An on-disk cache read checks @p future between checkpoints. A
      *       cancel during that read ends the future with PH_FUTURE_CANCELLED
      *       and leaves @p events empty.
@@ -341,7 +342,8 @@ extern "C"
      *       A later call does not invalidate an earlier result. Each call gets
      *       its own storage, safe to read concurrently.
      * @note ph_event_t::nesting_depth is the depth of that event on its own
-     *       track, the same value ph_get_track_events() reports.
+     *       track, the same value ph_get_track_events() reports. So is
+     *       ph_event_t::self_duration.
      *       ph_event_t::track_id is ph_track_t::id of that track. The track is
      *       loaded if it was not loaded already. An event that cannot be
      *       placed on a track is left out of the list.
@@ -383,8 +385,9 @@ extern "C"
     /**
      * @brief Retrieves region_data_t for @p event.
      * @param event Event identified by id and type. On success, track_id is set
-     *        to the track this row is placed on. The object must stay alive
-     *        until the call, or the future, has finished.
+     *        to the track this row is placed on, and self_duration to the self
+     *        duration of the row when details->is_valid is set. The object
+     *        must stay alive until the call, or the future, has finished.
      * @param details Out parameter. is_valid is 0 before the call returns and
      *        stays 0 when the event is not a region or the row is missing.
      * @param future Same contract as ph_get_correlated_events().

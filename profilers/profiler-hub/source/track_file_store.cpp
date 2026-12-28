@@ -24,9 +24,11 @@ namespace
 {
 
 constexpr uint32_t k_file_header_bytes   = 64;
-constexpr uint32_t k_event_record_bytes  = 40;
+constexpr uint32_t k_event_record_bytes  = 48;
 constexpr uint32_t k_sample_record_bytes = 16;
 constexpr uint32_t k_index_record_bytes  = 16;
+constexpr uint32_t k_region_record_bytes = 16;
+constexpr uint64_t k_region_block        = 512;
 constexpr char     k_meta_magic[4]       = { 'P', 'H', 'M', '1' };
 constexpr char     k_string_magic[4]     = { 'P', 'H', 'N', '1' };
 constexpr char     k_event_magic[4]      = { 'P', 'H', 'E', '1' };
@@ -45,6 +47,7 @@ struct event_record_t
     uint32_t type;
     uint32_t nesting_depth;
     uint32_t reserved;
+    uint64_t self_duration;
 };
 
 struct sample_record_t
@@ -92,6 +95,7 @@ struct sample_bucket_t
 static_assert(sizeof(event_record_t) == k_event_record_bytes);
 static_assert(sizeof(sample_record_t) == k_sample_record_bytes);
 static_assert(sizeof(depth_index_record_t) == k_index_record_bytes);
+static_assert(sizeof(region_self_duration_t) == k_region_record_bytes);
 
 class binary_writer
 {
@@ -678,11 +682,17 @@ track_file_store::write_events(uint32_t                       global_id,
             event.name == nullptr ? std::string_view{} : std::string_view{ event.name });
         record.type          = static_cast<uint32_t>(event.type);
         record.nesting_depth = event.nesting_depth;
+        record.self_duration = event.self_duration;
         deepest              = std::max(deepest, event.nesting_depth);
         end                  = std::max(end, event.end);
         records.push_back(record);
         index.push_back(
             depth_index_record_t{ record.type, record.nesting_depth, record.id });
+        if(event.type == PH_EVENT_TYPE_REGION)
+        {
+            m_regions[source_index].push_back(
+                region_self_duration_t{ event.id, event.self_duration });
+        }
     }
 
     struct live_t
@@ -831,6 +841,8 @@ track_file_store::finish_write()
         }
     }
 
+    write_region_files();
+
     const std::filesystem::path final_path =
         std::filesystem::path{ m_directory } / "timeline.meta";
     const std::filesystem::path temporary = final_path.string() + ".tmp";
@@ -961,6 +973,92 @@ track_file_store::nesting_depth_of(uint32_t        source_index,
     return found.depth;
 }
 
+void
+track_file_store::write_region_files()
+{
+    for(uint32_t source_index = 0; source_index < m_sources.size(); ++source_index)
+    {
+        auto& regions = m_regions[source_index];
+        std::sort(regions.begin(),
+                  regions.end(),
+                  [](const region_self_duration_t& lhs,
+                     const region_self_duration_t& rhs) { return lhs.id < rhs.id; });
+        binary_writer out{ std::filesystem::path{ m_directory } /
+                           region_file(source_index) };
+        if(!regions.empty())
+        {
+            out.bytes(regions.data(), regions.size() * sizeof(region_self_duration_t));
+        }
+    }
+    m_regions.clear();
+}
+
+std::vector<std::optional<uint64_t>>
+track_file_store::region_self_durations(uint32_t                  source_index,
+                                        std::span<const uint64_t> ids) const
+{
+    std::vector<std::optional<uint64_t>> found(ids.size());
+    if(ids.empty()) return found;
+
+    const std::filesystem::path path =
+        std::filesystem::path{ m_directory } / region_file(source_index);
+    const uint64_t count =
+        std::filesystem::file_size(path) / sizeof(region_self_duration_t);
+    if(count == 0) return found;
+    binary_reader in{ path };
+
+    std::vector<region_self_duration_t> block;
+    uint64_t                            block_end = 0;
+    const auto                          load      = [&](uint64_t first) {
+        block.resize(static_cast<size_t>(std::min(k_region_block, count - first)));
+        in.seek(first * sizeof(region_self_duration_t));
+        in.bytes(block.data(), block.size() * sizeof(region_self_duration_t));
+        block_end = first + block.size();
+    };
+    const auto covers = [&](uint64_t id) {
+        return !block.empty() && block.front().id <= id && id <= block.back().id;
+    };
+    const auto first_not_below = [&](uint64_t id) {
+        uint64_t low  = 0;
+        uint64_t high = count;
+        while(low < high)
+        {
+            const uint64_t middle = low + (high - low) / 2;
+            in.seek(middle * sizeof(region_self_duration_t));
+            if(in.record<region_self_duration_t>().id < id)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        return low;
+    };
+
+    for(size_t index = 0; index < ids.size(); ++index)
+    {
+        const uint64_t id = ids[index];
+        // Dense ids continue in the next block. Anything else is searched for.
+        if(!covers(id) && !block.empty() && id > block.back().id && block_end < count)
+        {
+            load(block_end);
+        }
+        if(!covers(id))
+        {
+            const uint64_t first = first_not_below(id);
+            if(first == count) continue;
+            load(first);
+        }
+        const auto at =
+            std::lower_bound(block.begin(),
+                             block.end(),
+                             id,
+                             [](const region_self_duration_t& region, uint64_t wanted) {
+                                 return region.id < wanted;
+                             });
+        if(at != block.end() && at->id == id) found[index] = at->self_duration;
+    }
+    return found;
+}
+
 ph_event_list_t
 track_file_store::events(uint32_t global_id, uint64_t start_ts, uint64_t end_ts)
 {
@@ -1069,6 +1167,12 @@ track_file_store::index_file(uint32_t global_id) const
     return "i" + std::to_string(global_id) + ".bin";
 }
 
+std::string
+track_file_store::region_file(uint32_t source_index) const
+{
+    return "r" + std::to_string(source_index) + ".bin";
+}
+
 std::vector<ph_event_t>
 track_file_store::read_events(uint32_t global_id,
                               uint64_t start_ts,
@@ -1088,7 +1192,8 @@ track_file_store::read_events(uint32_t global_id,
                            .name          = name_of(record.name_id),
                            .type          = static_cast<ph_event_type_t>(record.type),
                            .nesting_depth = record.nesting_depth,
-                           .track_id      = global_id };
+                           .track_id      = global_id,
+                           .self_duration = record.self_duration };
     };
 
     binary_reader in{ std::filesystem::path{ m_directory } / event_file(global_id) };
@@ -1369,6 +1474,7 @@ track_file_store::index_track(const track_entry_t& entry)
 void
 track_file_store::clear_tracks()
 {
+    m_regions.clear();
     m_tracks.clear();
     m_by_global.clear();
     m_by_local.clear();

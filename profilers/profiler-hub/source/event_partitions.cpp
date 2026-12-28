@@ -62,17 +62,13 @@ merge_event_partitions(std::span<const id_range>             ranges,
         }
     }
 
-    const auto by_start = [](const ph_event_t& lhs, const ph_event_t& rhs) {
-        return lhs.start < rhs.start;
-    };
-
     size_t table_begin = 0;
     for(const size_t table_end : table_ends)
     {
         common::natural_merge_sort(
             events.begin() + static_cast<std::ptrdiff_t>(table_begin),
             events.begin() + static_cast<std::ptrdiff_t>(table_end),
-            by_start);
+            starts_before);
         table_begin = table_end;
     }
     for(size_t i = 1; i < table_ends.size(); ++i)
@@ -81,7 +77,7 @@ merge_event_partitions(std::span<const id_range>             ranges,
                            events.begin() +
                                static_cast<std::ptrdiff_t>(table_ends[i - 1]),
                            events.begin() + static_cast<std::ptrdiff_t>(table_ends[i]),
-                           by_start);
+                           starts_before);
     }
 
     return events;

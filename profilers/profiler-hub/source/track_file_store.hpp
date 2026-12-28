@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -37,6 +38,13 @@ struct stored_histogram_t
     std::vector<track_t> tracks;
 };
 
+/** The self duration of one row of the region table. */
+struct region_self_duration_t
+{
+    uint64_t id;
+    uint64_t self_duration;
+};
+
 /**
  * Timeline cache for one opened trace. The directory is
  * <config>/<hex>/timeline, where the hex name is a stable hash of each
@@ -49,12 +57,15 @@ struct stored_histogram_t
  *
  * The files are little-endian. A change of k_format_version, or of the
  * source identity, makes the next open rewrite them. Version 2 drops
- * kernel, copy, and allocation rows from host thread tracks.
+ * kernel, copy, and allocation rows from host thread tracks. Version 3 adds
+ * the self duration to event records, puts the longest of several events with
+ * one start first, and adds a file per source with the self duration of each
+ * region in id order, for table rows.
  */
 class track_file_store
 {
 public:
-    static constexpr uint32_t k_format_version      = 2;
+    static constexpr uint32_t k_format_version      = 3;
     static constexpr uint32_t k_checkpoint_interval = 4096;
 
     explicit track_file_store(uint32_t checkpoint_interval = k_checkpoint_interval);
@@ -108,6 +119,15 @@ public:
                                                            uint32_t        local_id,
                                                            uint64_t        event_id,
                                                            ph_event_type_t type) const;
+
+    /**
+     * Self durations of the regions @p ids of one source, in the order of @p ids. An
+     * id that is not on any track gives an empty value. Ascending ids are read in one
+     * pass over the file.
+     */
+    [[nodiscard]] std::vector<std::optional<uint64_t>> region_self_durations(
+        uint32_t                  source_index,
+        std::span<const uint64_t> ids) const;
 
     /** Both bounds 0 returns every record. The pointers stay valid until
      *  release_events() or destruction. A window is not kept after release. */
@@ -163,6 +183,8 @@ private:
     [[nodiscard]] std::string          event_file(uint32_t global_id) const;
     [[nodiscard]] std::string          sample_file(uint32_t global_id) const;
     [[nodiscard]] std::string          index_file(uint32_t global_id) const;
+    [[nodiscard]] std::string          region_file(uint32_t source_index) const;
+    void                               write_region_files();
 
     [[nodiscard]] std::vector<ph_event_t>  read_events(uint32_t global_id,
                                                        uint64_t start_ts,
@@ -196,6 +218,9 @@ private:
     std::deque<std::string>                   m_strings;
     std::unordered_map<std::string, uint32_t> m_string_ids;
     std::mutex                                m_string_mutex;
+
+    // Collected per source while writing, and released by finish_write().
+    std::unordered_map<uint32_t, std::vector<region_self_duration_t>> m_regions;
 
     std::vector<track_entry_t>           m_tracks;
     std::unordered_map<uint32_t, size_t> m_by_global;
