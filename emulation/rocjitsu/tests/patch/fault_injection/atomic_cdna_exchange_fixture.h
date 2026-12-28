@@ -84,7 +84,7 @@ inline std::array<uint32_t, 2> native_cdna_exchange_words(const AtomicTargetCase
   const uint8_t offset0 = wide ? 8 : 4;
   const uint8_t flag = static_cast<uint8_t>(modifiers);
   const uint16_t opcode = static_cast<uint16_t>(form);
-  if (target.arch == IsaFamily::Cdna3)
+  if (target.arch == IsaFamily::Cdna3) {
     return cdna3::build_ds(opcode, {.offset0 = offset0,
                                     .offset1 = 5,
                                     .gds = flag,
@@ -93,6 +93,7 @@ inline std::array<uint32_t, 2> native_cdna_exchange_words(const AtomicTargetCase
                                     .data0 = 4,
                                     .data1 = 6,
                                     .vdst = 8});
+  }
   return cdna4::build_ds(opcode, {.offset0 = offset0,
                                   .offset1 = 5,
                                   .gds = flag,

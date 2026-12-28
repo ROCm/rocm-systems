@@ -62,6 +62,7 @@ extern "C" __global__ void matmul_mfma_16x16(const _Float16 *__restrict__ A,
   //   acc[r] holds C[row_group*4 + r][col]
   unsigned col = lane % N;
   unsigned row_group = lane / N;
-  for (unsigned r = 0; r < 4; ++r)
+  for (unsigned r = 0; r < 4; ++r) {
     C[(row_group * 4 + r) * N + col] = acc[r];
+  }
 }

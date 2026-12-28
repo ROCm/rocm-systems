@@ -12,6 +12,8 @@
 #ifndef HIP_INCLUDE_HIP_AMD_DETAIL_HOST_DEFINES_H
 #define HIP_INCLUDE_HIP_AMD_DETAIL_HOST_DEFINES_H
 
+#include "amd_hip_common.h"
+
 // Add guard to Generic Grid Launch method
 #ifndef GENERIC_GRID_LAUNCH
 #define GENERIC_GRID_LAUNCH 1
@@ -196,13 +198,18 @@ template <> struct numeric_limits<char> {
 template <> struct numeric_limits<float> {
   static constexpr bool is_specialized = true;
   static constexpr bool is_signed = true;
+#if __HIP_HAS_BUILTIN_BIT_CAST__
   static constexpr float min() noexcept {
     return __builtin_bit_cast(float, 0x00800000);
   }
-  static constexpr float lowest() noexcept { return -max(); };
   static constexpr float max() noexcept {
     return __builtin_bit_cast(float, 0x7F7FFFFF);
   }
+#else
+  static constexpr float min() noexcept { return __FLT_MIN__; }
+  static constexpr float max() noexcept { return __FLT_MAX__; }
+#endif
+  static constexpr float lowest() noexcept { return -max(); };
   static constexpr float quiet_NaN() noexcept { return __builtin_nanf(""); }
   static constexpr float infinity() noexcept { return __builtin_huge_valf(); }
 };
@@ -324,6 +331,7 @@ constexpr index_sequence<Ints...> make_index_sequence_value(index_sequence<Ints.
   return {};
 }
 
+#if __HIP_CLANG_ONLY__
 // Allows to calculate the max() and lowest() of each type. Uses __hip_internal::numeric_limits()
 // most of the time, but gets specialized for some floating point types
 template <typename T>
@@ -343,6 +351,7 @@ struct ExclusiveScanIdentity<double> {
   static constexpr double maximum() { return __builtin_bit_cast(double, 0x7FF0000000000000LL); }
   static constexpr double minimum() { return -maximum(); }
 };
+#endif  // __HIP_CLANG_ONLY__
 
 #if defined(_MSC_VER) && !defined(__clang__)
 // MSVC lacks __builtin_copysignf. Copy the sign bit of y onto x bit-for-bit;

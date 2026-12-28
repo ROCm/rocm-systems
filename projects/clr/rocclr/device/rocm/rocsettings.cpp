@@ -215,9 +215,9 @@ bool Settings::create(bool fullProfile, const amd::Isa& isa, bool enableXNACK, b
   // natively; for other devices it depends on the CP firmware, which ROCr reports once the device
   // has a queue, so Device::ResolveCpFirmwareCaps() replaces this ISA default before the device's
   // first VirtualGPU. The carveout stays gfx12.5's.
-  const bool gfx125 = (gfxipMajor == 12 && gfxipMinor >= 5);
-  ext_dispatch_packet_ = gfx125;
-  if (gfx125) {
+  // OpenCL needs standard packets to preserve exact grid sizes for non-uniform workgroups.
+  if (amd::IS_HIP && gfxipMajor == 12 && gfxipMinor >= 5) {
+    ext_dispatch_packet_ = true;
     groupMemCarveout_ = true;
   }
 

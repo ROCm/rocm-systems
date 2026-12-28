@@ -9,6 +9,7 @@
 #include "file.h"
 #include "hipfile.h"
 #include "hipfile-private.h"
+#include "hipfile-warnings.h"
 #include "state.h"
 #include "thread-pool.h"
 #include "util.h"
@@ -345,7 +346,10 @@ BatchContext::submitOperations(BatchOperations pending_ops)
         for (const auto &op : pending_ops) {
             op->markPending();
         }
+        // GCC reports a false -Warray-bounds here (GCC bug 118253)
+        HIPFILE_WARN_GCC_FALSE_ARRAY_BOUNDS_OFF
         submitted_ops.insert(pending_ops.begin(), pending_ops.end());
+        HIPFILE_WARN_GCC_FALSE_ARRAY_BOUNDS_ON
 
         // Destruction takes context_mutex before canceling the task group. Keep
         // all enqueue operations in this critical section so destroy cannot

@@ -1088,7 +1088,7 @@ graph:
     tags: [node]
   Unit_hipGraphExtMemcpyBatchNode_Positive_BroadcastPeerToPeer:
     <<: *level_2
-    tags: [node]
+    tags: [node, multigpu]
   Unit_hipGraphExtMemcpyBatchNode_Positive_AsymmetricSwap:
     <<: *level_2
     disabled:
@@ -1725,13 +1725,13 @@ graph:
     disabled:
       targets: [amd_windows, amd_linux]
       reason: "AIRUNTIME-2744 - ROCM-22772: self-skips because there are fewer than two GPUs (cross-device) -- not locally verifiable; further investigation needed; gfx1201 (amd_windows) self-skips because there are fewer than two GPUs (numDevices < 2); needs to be re-triaged on amd_linux"
-    tags: [exec]
+    tags: [exec, multigpu]
   Unit_hipGraphCrossDeviceLaunch_ExplicitNodes:
     <<: *level_default
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - gfx1201 (amd_windows) self-skips because there are fewer than two GPUs (numDevices < 2); needs to be re-triaged"
-    tags: [exec]
+    tags: [exec, multigpu]
   Unit_hipGraphStreamPool_InstantiateFootprint:
     <<: *level_default
     disabled:
@@ -1969,6 +1969,9 @@ graph:
   Unit_hipGraphAddMemAllocNode_Negative_With_Cloneed_Graph:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddMemAllocNode_Positive_BackToBackLaunchAfterTrim:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddMemFreeNode_Negative_Params:
     <<: *level_default
     tags: [node]
@@ -1992,9 +1995,6 @@ graph:
     tags: [query]
   Unit_hipDrvGraphMemcpyNodeSetParams_Positive_Basic:
     <<: *level_default
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - gfx1201 (amd_wsl) fails: false -> false; needs to be re-triaged"
     tags: [node]
   Unit_hipDrvGraphMemcpyNodeSetParams_Positive_Array:
     <<: *level_default
@@ -2059,6 +2059,9 @@ graph:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAddNodeTypeChildGraph_Positive_Basic:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAddNodeTypeChildGraph_Positive_CloneIntoSelf:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAddNodeTypeMemcpy_Positive_Basic:
@@ -2383,3 +2386,12 @@ graph:
   Unit_hipGraphExecChildGraphNodeSetParams_NodeFromUnrelatedGraphRejected:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphOwnership:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphOwnershipNegative:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphNested:
+    <<: *level_default
+    tags: [node, child]

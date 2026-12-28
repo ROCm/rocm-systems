@@ -111,6 +111,8 @@ struct rcclArchThresholds {
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
   size_t agHierSymMaxR2;
+  // AllGather only, R2 total bytes. Below this size symk is withdrawn where a DDA LL/LL128 tier can run. 0 = off.
+  size_t agSymMinR2WhenDda;
   // The same for the hierarchical AllReduce. MultiNode applies when nHosts > 1; 0 = same as arHierSymMinR2.
   size_t arHierSymMinR2;
   size_t arHierSymMinR2MultiNode;

@@ -251,11 +251,12 @@ inline double image_filter_step_truncate(double value) {
   return std::ldexp(std::trunc(mantissa * 2048), exponent - 11);
 }
 
-/// GFX11/12 spacing from the footprint's logarithms. The base span and the
+/// GFX10/11/12 spacing from the footprint's logarithms. The base span and the
 /// count coefficient have separate tables and opposite log-index rounding.
 inline double image_anisotropic_filter_step(const ImageFootprint &footprint,
                                             uint32_t max_anisotropy, uint32_t count,
-                                            uint32_t unbiased_count, bool linear_mip) {
+                                            uint32_t unbiased_count, bool linear_mip,
+                                            bool snap_span = false) {
   if (count <= 1) {
     return 0;
   }
@@ -269,7 +270,9 @@ inline double image_anisotropic_filter_step(const ImageFootprint &footprint,
   // Linear mip filtering retains one more span bit in the upper half of the
   // logarithm, even for a single-level image or a clamped LOD.
   const uint32_t unit = linear_mip || (rho % 256) < 128 ? 1 : 2;
-  uint32_t span = spans[(rho / 4) % 64] / unit * unit;
+  // With mip filtering disabled GFX10 rounds the span LOD to a
+  // whole level. The count and taper still use the fractional LOD.
+  uint32_t span = snap_span ? ((rho % 256) < 128 ? 128 : 256) : spans[(rho / 4) % 64] / unit * unit;
   if (count != unbiased_count) {
     // Bias redistributes the original footprint over fewer filters. Round the
     // count ratio in fixed7, then truncate at the ORIGINAL span's precision.

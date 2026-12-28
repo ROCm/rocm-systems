@@ -32,6 +32,7 @@ util::Result ShaderEngine::configure(const Config &config, rocjitsu::IsaFamily a
   // Inject architecture into the CU config.
   auto cu_config = config.compute_unit;
   cu_config.arch = arch;
+  set_cus_per_shader_array(config.cus_per_shader_array);
 
   // An enclosing XCD can replace the engine index and GWS store before dispatch.
   auto gws = std::make_shared<GwsDevice>();

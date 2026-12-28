@@ -9,6 +9,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx10_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_sample.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/image_transfer.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
@@ -2745,7 +2746,7 @@ void ImageGather4CLzOMimg::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void ImageGetLodMimg::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::execute_gfx10_image_get_lod(
+  amdgpu::execute_image_lod(
       wf, inst_.srsrc * 4, inst_.ssamp * 4, inst_.vdata,
       amdgpu::mimg_image_address_registers(inst_.nsa, false, inst_.vaddr, raw_encoding()),
       {.dmask = uint32_t(inst_.dmask),

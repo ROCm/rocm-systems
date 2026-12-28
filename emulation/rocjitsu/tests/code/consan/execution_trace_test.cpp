@@ -45,18 +45,21 @@ protected:
   FailureOr<Capture> roundtrip(const Capture &capture) {
     CaptureEncoder encoder;
     const FailureOr<std::vector<uint8_t>> prefix = encoder.start(capture.header, error_.emitter());
-    if (prefix.failed())
+    if (prefix.failed()) {
       return Result::failure();
+    }
     std::vector<uint8_t> bytes = prefix.value();
     for (const CapturedExecution &execution : capture.executions) {
       const FailureOr<std::vector<uint8_t>> frame = encoder.append(execution, error_.emitter());
-      if (frame.failed())
+      if (frame.failed()) {
         return Result::failure();
+      }
       bytes.insert(bytes.end(), frame.value().begin(), frame.value().end());
     }
     const FailureOr<std::vector<uint8_t>> end = encoder.finish(error_.emitter());
-    if (end.failed())
+    if (end.failed()) {
       return Result::failure();
+    }
     bytes.insert(bytes.end(), end.value().begin(), end.value().end());
     encoded_ = bytes;
     return decode_capture(bytes, error_.emitter());
@@ -81,8 +84,9 @@ TEST_F(ConSanExecutionTraceAnalysis, CompleteBoundedGroupsAndPartialWavesRoundTr
       const std::string json = render_execution_trace(result.value());
       EXPECT_NE(json.find("\"lds_analysis\":\"not_performed\""), std::string::npos);
       for (const char *forbidden :
-           {"verdict", "coverage_complete", "cross_wave", "collision", "findings"})
+           {"verdict", "coverage_complete", "cross_wave", "collision", "findings"}) {
         EXPECT_EQ(json.find(forbidden), std::string::npos);
+      }
       EXPECT_TRUE(analyze_capture(capture.value(), {}, error_.emitter()).failed());
     }
   }
@@ -295,18 +299,21 @@ TEST_F(ConSanExecutionTraceAnalysis, FreshCliSeparatesTransportGapsAndInvalidCon
     file.close();
     ASSERT_TRUE(file);
     std::vector<std::string> command = {CONSAN_ANALYZER_FIXTURE, "capture.bin", "--examples", "0"};
-    for (const char *option : options)
+    for (const char *option : options) {
       command.emplace_back(option);
+    }
     std::vector<char *> arguments;
-    for (std::string &argument : command)
+    for (std::string &argument : command) {
       arguments.push_back(argument.data());
+    }
     arguments.push_back(nullptr);
     const pid_t child = ::fork();
     ASSERT_GE(child, 0);
     if (child == 0) {
       const int output = ::open(output_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
-      if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0)
+      if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0) {
         std::_Exit(90);
+      }
       ::close(output);
       ::execv(arguments.front(), arguments.data());
       std::_Exit(91);

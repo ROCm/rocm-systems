@@ -207,6 +207,7 @@ foreach(
                 13
                 14
                 unknown-environment
+                versioned-architecture
                 distant-entry
                 site-stores
                 dense-sites
@@ -242,6 +243,14 @@ foreach(
                 set(_case_number 1)
                 set(_metadata_option
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
+                )
+            endif()
+            if(_case STREQUAL "versioned-architecture")
+                # Newer producers spell gfx942 as amdgpu9.42 and gfx90a as amdgpu9.0a.
+                string(REGEX REPLACE "^gfx(.+)(..)$" "\\1.\\2" _version ${_gpu})
+                set(_case_number 1)
+                set(_metadata_option
+                    -DCONSAN_METADATA_TARGET="amdgpu${_version}-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
             if(_case IN_LIST _publication_cases)

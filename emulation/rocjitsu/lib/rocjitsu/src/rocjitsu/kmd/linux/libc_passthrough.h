@@ -174,7 +174,8 @@ inline void host_close_fd(int fd) {
 int proc_stat_is_exited(int stat_fd);
 
 /// @brief Create a private, close-on-exec scratch descriptor with no sealing requirements.
-int create_scratch_fd(const char *name);
+/// Set discarded if a file was opened and closed before returning failure.
+int create_scratch_fd(const char *name, bool *discarded = nullptr);
 
 /// @brief Compatibility entry points for operations absent from older libc releases.
 /// @details Prefer the resolved libc wrapper. If unavailable, use the syscall

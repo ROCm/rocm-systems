@@ -36,10 +36,7 @@ MemoryPipeline::WaitCounterTokens InstructionTiming::issue_counters(const Instru
                                                                     rocjitsu::IsaFamily arch) {
   MemoryPipeline::WaitCounterTokens counters;
   if (const auto *issue = inst.amdgpu_memory_issue_info()) {
-    for (const auto obligation : issue->counter_obligations()) {
-      add_counter(counters, obligation.wait_counter_type(), obligation.counter_increment());
-    }
-    return counters;
+    return MemoryPipeline::WaitCounterTokens::from_issue(*issue);
   }
   // Without decoded obligations, apply the wait checker's per-operation rules.
   // An event with no memory counter, such as XCNT or an expert-scheduling

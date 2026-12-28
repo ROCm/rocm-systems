@@ -487,8 +487,9 @@ TEST(ConSanExecutionTraceContract, BoundsCompleteWorkgroupsAndTheExactReportBudg
   EXPECT_TRUE(plan_launch(manifest, largest, 0, 0, {}, limits).failed());
   for (const LaunchDimensions dimensions :
        {LaunchDimensions{{513 * 64, 1, 1}, {64, 1, 1}}, LaunchDimensions{{65, 1, 1}, {64, 1, 1}},
-        LaunchDimensions{{32, 2, 1}, {32, 2, 1}}, LaunchDimensions{}})
+        LaunchDimensions{{32, 2, 1}, {32, 2, 1}}, LaunchDimensions{}}) {
     EXPECT_TRUE(plan_launch(manifest, dimensions, 0, 0).failed());
+  }
   EXPECT_TRUE(plan_launch(example(), largest, 8, 0).failed());
 }
 
@@ -650,8 +651,9 @@ TEST_F(ConSanContract, PublicationWorkgroupMetadataMustPermitOneCompleteTwoWaveG
       EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
       bytes_ = encoded.value();
       put32(quota_offset() - 5 * sizeof(uint32_t), test.maximum);
-      for (size_t axis = 0; axis < test.required.size(); ++axis)
+      for (size_t axis = 0; axis < test.required.size(); ++axis) {
         put32(quota_offset() - (3 - axis) * sizeof(uint32_t), test.required[axis]);
+      }
       rehash();
       EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
       EXPECT_EQ(error_.message(), wrong_geometry);
@@ -1562,7 +1564,7 @@ TEST_F(ConSanContract, AtomicAccessRequiresASingleDwordOrQwordOnSupportedWaves) 
   Manifest manifest = example();
   SiteFacts &site = manifest.sites.front();
   site.access = AccessKind::Atomic;
-  for (const TargetProfile &target : kNativeLdsTargets)
+  for (const TargetProfile &target : kNativeLdsTargets) {
     for (const uint32_t wave : {32u, 64u}) {
       manifest.target = target.id;
       manifest.wave_size = wave;
@@ -1572,6 +1574,7 @@ TEST_F(ConSanContract, AtomicAccessRequiresASingleDwordOrQwordOnSupportedWaves) 
             << target.name << " wave" << wave << " width " << width;
       }
     }
+  }
   manifest.target = 950;
   manifest.wave_size = 64;
   for (const uint32_t width : {1u, 2u, 12u, 16u}) {
