@@ -830,7 +830,6 @@ endif()
 target_compile_definitions(
     rocprofiler-systems-timemory-config
     INTERFACE
-        TIMEMORY_PAPI_ARRAY_SIZE=12
         TIMEMORY_USE_ROOFLINE=0
         TIMEMORY_USE_ERT=0
         TIMEMORY_USE_CONTAINERS=0
@@ -882,7 +881,7 @@ set(TIMEMORY_QUIET_CONFIG ON CACHE BOOL "Make timemory configuration quieter")
 set(TIMEMORY_USE_GOTCHA ON CACHE BOOL "Enable GOTCHA support in timemory")
 set(TIMEMORY_USE_PERFETTO OFF CACHE BOOL "Disable perfetto support in timemory")
 set(TIMEMORY_USE_OMPT OFF CACHE BOOL "Enable OMPT support in timemory" FORCE)
-set(TIMEMORY_USE_PAPI ON CACHE BOOL "Enable PAPI support in timemory" FORCE)
+set(TIMEMORY_USE_PAPI OFF CACHE BOOL "Enable PAPI support in timemory" FORCE)
 set(TIMEMORY_USE_BFD
     ${ROCPROFSYS_USE_BFD}
     CACHE BOOL
@@ -1019,23 +1018,7 @@ rocprofiler_systems_restore_variables(
 )
 
 if(TARGET rocprofiler-systems-papi-build)
-    foreach(
-        _TARGET
-        PAPI::papi
-        timemory-core
-        timemory-common
-        timemory-papi-component
-        timemory-cxx
-    )
-        if(TARGET "${_TARGET}")
-            add_dependencies(${_TARGET} rocprofiler-systems-papi-build)
-        endif()
-        foreach(_LINK shared static)
-            if(TARGET "${_TARGET}-${_LINK}")
-                add_dependencies(${_TARGET}-${_LINK} rocprofiler-systems-papi-build)
-            endif()
-        endforeach()
-    endforeach()
+    add_dependencies(rocprofiler-systems-papi rocprofiler-systems-papi-build)
 endif()
 
 target_link_libraries(

@@ -333,10 +333,6 @@ target_link_libraries(
     rocprofiler-systems-papi
     INTERFACE $<BUILD_INTERFACE:${PAPI_LIBRARY}> $<BUILD_INTERFACE:${PAPI_pfm_LIBRARY}>
 )
-rocprofiler_systems_target_compile_definitions(
-    rocprofiler-systems-papi INTERFACE $<BUILD_INTERFACE:TIMEMORY_USE_PAPI=1>
-)
-
 install(
     DIRECTORY ${ROCPROFSYS_PAPI_INSTALL_DIR}/lib/
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/${PROJECT_NAME}

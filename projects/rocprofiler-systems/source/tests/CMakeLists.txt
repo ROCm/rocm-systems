@@ -41,6 +41,7 @@ set(UNIT_TEST_OBJECTS
     $<$<TARGET_EXISTS:bin-common-tests>:$<TARGET_OBJECTS:bin-common-tests>>
     $<$<TARGET_EXISTS:rocsys-tests>:$<TARGET_OBJECTS:rocsys-tests>>
     $<$<TARGET_EXISTS:instrument-tests>:$<TARGET_OBJECTS:instrument-tests>>
+    $<TARGET_OBJECTS:avail-tests>
 )
 
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:amd-smi-backend-tests>)
