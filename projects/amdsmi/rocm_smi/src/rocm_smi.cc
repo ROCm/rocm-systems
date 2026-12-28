@@ -1148,7 +1148,8 @@ static rsmi_status_t set_dev_range(uint32_t dv_ind, std::string range) {
 }
 
 // The lines that stage levels `levels` of a clock again as pp_od_clk_voltage shows them now:
-// "<letter> <level> <MHz>". A level that it does not show is left out.
+// "<letter> <level> <MHz>". A level that it does not show is left out and logged: if the GPU then
+// rejects the new limit, that limit stays staged, as it did before this undo existed.
 static std::vector<std::string> od_undo(uint32_t dv_ind, rsmi_clk_type_t type,
                                         const std::string& letter,
                                         const std::vector<uint32_t>& levels) {
@@ -1156,12 +1157,21 @@ static std::vector<std::string> od_undo(uint32_t dv_ind, rsmi_clk_type_t type,
   std::vector<std::string> lines;
   if (amd::smi::GetDevValueVec(amd::smi::kDevPowerODVoltage, dv_ind, &lines) !=
       RSMI_STATUS_SUCCESS) {
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__
+       << " | could not read pp_od_clk_voltage; a rejected limit stays staged";
+    LOG_WARN(ss);
     return undo;
   }
   for (uint32_t level : levels) {
     uint64_t mhz = 0;
     if (amd::smi::od_clock_level_mhz(lines, type, level, &mhz)) {
       undo.push_back(letter + ' ' + std::to_string(level) + ' ' + std::to_string(mhz) + '\n');
+    } else {
+      std::ostringstream ss;
+      ss << __PRETTY_FUNCTION__ << " | pp_od_clk_voltage shows no level " << level
+         << " of clock type " << type << "; a rejected limit stays staged";
+      LOG_WARN(ss);
     }
   }
   return undo;
