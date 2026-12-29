@@ -822,6 +822,9 @@ graph:
   Unit_hipStreamBeginCapture_Negative_QueryEventOfDestroyedFork:
     <<: *level_default
     tags: [capture]
+  Unit_hipStreamBeginCapture_Positive_ForksLeaveDuringEndCapture:
+    <<: *level_default
+    tags: [capture]
   Unit_hipStreamBeginCapture_Positive_DestroyOriginStreamDuringCapture:
     <<: *level_default
     tags: [capture]
