@@ -338,6 +338,7 @@ virtualMemoryManagement:
   Unit_hipMemUnmap_RemapCrossLinks: *level_default
   Unit_hipMemUnmap_DirectPath_BasicRoundTrip: *level_default
   Unit_hipMemUnmap_DirectPath_InFlightKernelDrained: *level_default
+  Unit_hipMemUnmap_RegisteredHostMemoryAfterRange: *level_default
   Unit_hipMemMapArrayAsync_Positive_Basic:
     <<: *level_default
     disabled:

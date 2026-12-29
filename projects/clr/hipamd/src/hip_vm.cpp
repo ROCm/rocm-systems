@@ -467,6 +467,12 @@ static inline address NextSubBufferPtr(const amd::Memory* mem) {
   return reinterpret_cast<address>(mem->getSvmPtr()) + mem->getSize();
 }
 
+// Finds the sub-buffer at ptr. An object at the range end or after it doesn't belong to the range,
+// it can be any other allocation, like memory from hipHostRegister()
+static inline amd::Memory* FindSubBuffer(address ptr, address range_end) {
+  return (ptr < range_end) ? amd::MemObjMap::FindMemObj(ptr) : nullptr;
+}
+
 static hipError_t ValidateSubBufferCoverage(amd::Memory* vaddr_sub_buffer_obj, size_t range_size) {
   // Validate that the requested range size is within the parent sub-buffer bounds.
   if (vaddr_sub_buffer_obj == nullptr || (vaddr_sub_buffer_obj->parent() != nullptr &&
@@ -486,7 +492,8 @@ static hipError_t ValidateSubBufferCoverage(amd::Memory* vaddr_sub_buffer_obj, s
       return hipErrorInvalidValue;
     }
     covered_size += current_sub_buffer_obj->getSize();
-    current_sub_buffer_obj = amd::MemObjMap::FindMemObj(NextSubBufferPtr(current_sub_buffer_obj));
+    current_sub_buffer_obj =
+        FindSubBuffer(NextSubBufferPtr(current_sub_buffer_obj), range_end_address);
   }
   if (covered_size != range_size) {
     return hipErrorInvalidValue;
@@ -614,7 +621,7 @@ hipError_t hipMemUnmap(void* ptr, size_t size) {
         }
       }
 
-      it = amd::MemObjMap::FindMemObj(NextSubBufferPtr(it));
+      it = FindSubBuffer(NextSubBufferPtr(it), end_addr);
     }
   }
 
@@ -644,7 +651,7 @@ hipError_t hipMemUnmap(void* ptr, size_t size) {
       if (first_cl_err == CL_SUCCESS) {
         first_cl_err = cl_err;
       }
-      vaddr_sub_obj = amd::MemObjMap::FindMemObj(next_ptr);
+      vaddr_sub_obj = FindSubBuffer(next_ptr, end_address);
       continue;
     }
 
@@ -653,7 +660,7 @@ hipError_t hipMemUnmap(void* ptr, size_t size) {
 
     // sub_obj already released inside UnmapMemObjBookkeeping (called from
     // virtualUnmap on success).
-    vaddr_sub_obj = amd::MemObjMap::FindMemObj(next_ptr);
+    vaddr_sub_obj = FindSubBuffer(next_ptr, end_address);
   }
 
   if (first_cl_err != CL_SUCCESS) {
