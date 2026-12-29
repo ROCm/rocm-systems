@@ -47,6 +47,9 @@ namespace {
 constexpr int kSlots = 1024;  // copies per round, each to its own slot of r_buf
 constexpr int kWraps = 2;
 constexpr std::chrono::seconds kStallTimeout{30};
+// Largest size without -s: two buffers of kSlots copies must fit the default 1 GiB heap, and
+// copies of 128 KiB or more can hit the ROCM-37570 queue stall on gfx942 and gfx950.
+constexpr size_t kDefaultMaxMsgSize = 64 * 1024;
 // Names this test's queue in Anvil's remote-peer map, which keeps it apart from rocSHMEM's queues.
 constexpr uint64_t kQueueKey = 0x53444D4153505154ull;
 
@@ -99,6 +102,9 @@ __global__ void SdmaSingleProducerCheck(const char* dest, const char* source, si
  * HOST TESTER CLASS METHODS
  *****************************************************************************/
 SdmaSingleProducerTester::SdmaSingleProducerTester(TesterArguments args) : Tester(args) {
+  if (!args.max_msg_size_set) {
+    max_msg_size = std::min(max_msg_size, kDefaultMaxMsgSize);
+  }
   s_buf  = (char*)alloc_test_buffer(max_msg_size * kSlots);
   r_buf  = (char*)alloc_test_buffer(max_msg_size * kSlots);
   signal = (uint64_t*)alloc_test_buffer(sizeof(uint64_t));

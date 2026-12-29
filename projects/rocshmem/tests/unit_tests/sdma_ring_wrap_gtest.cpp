@@ -64,7 +64,8 @@ class SdmaRingWrap : public ::testing::Test {
  protected:
   void SetUp() override {
     CHECK_HIP(hipSetDevice(0));
-    CHECK_HIP(hipHostMalloc(&q_, sizeof(FakeQueue), 0));
+    // Coherent, so the kernel sees the host's write that releases a stuck put.
+    CHECK_HIP(hipHostMalloc(&q_, sizeof(FakeQueue), hipHostMallocCoherent));
   }
 
   void TearDown() override { CHECK_HIP(hipHostFree(q_)); }

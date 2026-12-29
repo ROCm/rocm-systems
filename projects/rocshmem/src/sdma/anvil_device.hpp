@@ -401,7 +401,7 @@ struct SdmaQueueSingleProducerDeviceHandle : SdmaQueueDeviceHandle {
     for (int i = 0; i < nDwords; i++) {
       queueBuf[idx + i] = (uint32_t)0;
     }
-    // Not the base class's submitPacket: it waits for committedWptr, which this handle never updates.
+    // Not the base submitPacket: it waits for committedWptr, which this handle never updates.
     submitPacket(cur_index, new_index);
   }
 
