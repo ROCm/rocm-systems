@@ -336,6 +336,19 @@ class TestPartitionMemoryPending(_CliTestBase):
             ),
         )
 
+    def test_csv_appends_the_pending_columns(self) -> None:
+        lines = self._run("csv", [_RELOAD_GPU, _OLD_PACKAGE_GPU]).split()
+
+        self.assertEqual(
+            lines,
+            [
+                "gpu_id,memory_partition_caps,current_memory_partition,"
+                "pending_memory_partition,pending_action",
+                '1,"NPS1,NPS2,NPS4",NPS1,NPS2,DRIVER_RELOAD',
+                '5,"NPS1,NPS2,NPS4",NPS1,UNKNOWN,UNKNOWN',
+            ],
+        )
+
 
 class TestStaticPartitionPending(_CliTestBase):
     """``amd-smi static --partition``."""
@@ -617,6 +630,36 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
         self._assert_read_request_read(_RELOAD_GPU, "NPS8")
+        self.assertTrue(self.command.helpers.error_collector.has_errors)
+
+    def test_rejected_mode_with_an_unreadable_state_shows_not_available(self) -> None:
+        self._refuse_request(_STATUS_INVAL, readable_after=False)
+
+        self.assertEqual(
+            self._lines([_RELOAD_GPU], "NPS8"),
+            [
+                "Valid Memory partition Modes: NPS1,NPS2,NPS4",
+                "GPU: 1",
+                "MEMORY_PARTITION: [AMDSMI_STATUS_INVAL] Unable to set memory partition to NPS8",
+                "PENDING_MEMORY_PARTITION: N/A",
+                "PENDING_ACTION: N/A",
+            ],
+        )
+        self._assert_read_request_read(_RELOAD_GPU, "NPS8")
+
+    def test_refused_request_shows_the_state_read_after_the_request(self) -> None:
+        self._refuse_request(_STATUS_BUSY)
+
+        self.assertEqual(
+            self._lines([_RELOAD_GPU], "NPS2"),
+            [
+                "GPU: 1",
+                "MEMORY_PARTITION: [AMDSMI_STATUS_BUSY] Unable to set memory partition to NPS2",
+                "PENDING_MEMORY_PARTITION: NPS4",
+                "PENDING_ACTION: SYSTEM_REBOOT",
+            ],
+        )
+        self._assert_read_request_read(_RELOAD_GPU, "NPS2")
         self.assertTrue(self.command.helpers.error_collector.has_errors)
 
     def test_missing_privileges_show_the_state_read_after_the_request(self) -> None:
