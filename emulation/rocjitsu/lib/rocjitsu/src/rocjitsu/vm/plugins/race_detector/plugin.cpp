@@ -29,6 +29,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/core/lds_flush.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_footprint_cache.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/tensor_dma_issue_observation.h"
@@ -479,6 +480,8 @@ util::FailureOr<std::string_view> event_description(const EventRegistry &events,
     return "transfer from LDS into global memory";
   case LDS_OPERAND_READ:
     return "read from LDS";
+  case LDS_TO_LDS:
+    return "write from an LDS source";
   case GLOBAL_TO_VGPR:
   case VGPR_TO_GLOBAL:
   case GLOBAL_TO_SGPR:
@@ -1308,11 +1311,12 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
                                  ? activeLdsLanes & access.flat_local_lane_mask
                                  : activeLdsLanes) &
                                 ~(access.flat_dds_lane_mask | access.flat_local_oob_lane_mask);
+    const bool src2Write = d.is_ds_write_src2();
     LdsAccess ldsAccess{
         .uses_flat_lds = routed.has_value(),
         .read_modify_write =
             (routed.has_value() || access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL) &&
-            d.atomic_op != amdgpu::AtomicOp::NONE};
+            d.atomic_op != amdgpu::AtomicOp::NONE && !src2Write};
     ldsAccess.aligned_atomic_bytes = ldsAccess.read_modify_write ? d.elem_size : 0;
     // The DS barrier arrives update an LDS barrier cell (CDNA5 ISA 11.2.2).
     // Each arrival is reported through onAmdgpuLdsBarrierArrived() once the
@@ -1320,7 +1324,9 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     ldsAccess.barrier_arrive =
         ldsAccess.read_modify_write && d.atomic_op == amdgpu::AtomicOp::BARRIER_ARRIVE;
     const auto ldsOrder = ldsAccess.order(memoryOrder);
-    auto type = d.is_load ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS;
+    const auto type = src2Write   ? MemoryEventType::LDS_TO_LDS
+                      : d.is_load ? MemoryEventType::LDS_TO_VGPR
+                                  : MemoryEventType::VGPR_TO_LDS;
     if (amdgpu::cdna1_ds_atomic_nullified(d, arch, wf.vgpr_alloc())) {
       if (!obligations.empty()) {
         rs->registerEvent(instruction, type, obligations, memoryOrder);
@@ -1333,7 +1339,13 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     }
     const uint32_t perLaneBytes = d.num_elems * d.elem_size;
     const uint32_t elementBytes = d.atomic_op == amdgpu::AtomicOp::NONE ? granule : perLaneBytes;
+    const uint32_t wholeLaneBytes = elementBytes ? perLaneBytes / elementBytes * elementBytes : 0;
     const auto allocation = access.lds_allocation;
+    const uint64_t begin = allocation ? allocation->begin : 0;
+    const uint64_t allocationEnd =
+        allocation ? allocation->end : std::numeric_limits<uint64_t>::max();
+    // Both limits use the same element size, so intersect them before rounding.
+    const uint64_t end = std::min<uint64_t>(wf.lds().size_bytes(), allocationEnd);
 
     const auto bounds =
         amdgpu::indexed_ds_access_bounds(d, wf.cu().arch(), wf.lds_base(), wf.lds_size());
@@ -1347,31 +1359,72 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr,
                                                                d.ds2_per_lane_addr};
     const size_t numAddressSets = secondAccess || d.ds_src2 ? 2 : 1;
+    std::array<uint64_t, 2> setLanes{};
+    for (size_t set = 0; set < numAddressSets; ++set) {
+      setLanes[set] = ldsMask & ~(set == 0 ? d.ds_oob_lane_mask : d.ds2_oob_lane_mask);
+      if (wf.wf_size() < 64) {
+        setLanes[set] &= (1ULL << wf.wf_size()) - 1;
+      }
+    }
     // Retain each address set's own in-bounds lanes and bytes within the LDS allocation.
-    std::array<std::array<uint32_t, 64>, 2> laneBytes{};
+    std::array<std::array<uint32_t, 64>, 2> laneBytes;
+    bool laneBytesKnown = false;
+    IntervalSet intervals;
+    const bool wholeElements = perLaneBytes != 0 && wholeLaneBytes == perLaneBytes;
+    // Allocate on first use so static TLS stays small on preloaded host threads.
+    thread_local std::unique_ptr<LdsFootprintCache> footprintCache;
+    if (!footprintCache) {
+      footprintCache = std::make_unique<LdsFootprintCache>();
+    }
+    LdsFootprintCache &footprints = *footprintCache;
+    const LdsFootprintCache::Access footprint{instruction.pc(), perLaneBytes, wf.wf_size(),
+                                              setLanes, addressSets};
+    const bool cacheable = wholeElements && !d.ds_src2 && !ldsAccess.read_modify_write &&
+                           std::ranges::all_of(std::array{size_t{0}, size_t{1}}, [&](size_t set) {
+                             return !setLanes[set] || addressSets[set].size() >= wf.wf_size();
+                           });
+    const std::optional<uint64_t> base =
+        cacheable ? LdsFootprintCache::base(footprint) : std::nullopt;
+    const LdsFootprintCache::Shape *shape = base ? footprints.find(footprint, *base) : nullptr;
+    if (shape) {
+      const uint64_t lowest = *base + shape->lowest();
+      const uint64_t highest = *base + shape->highest();
+      const bool fits = lowest >= begin &&
+                        (!bounds || (bounds->contains(lowest) && bounds->contains(highest))) &&
+                        highest < end && end - highest >= perLaneBytes &&
+                        highest + perLaneBytes <= std::numeric_limits<int>::max();
+      if (fits) {
+        shape->appendTo(intervals, *base);
+      } else {
+        shape = nullptr;
+      }
+    }
     // Appending one address set at a time lets neighboring lanes merge into
     // the previous interval before the final sort.
-    IntervalSet intervals;
-    for (size_t set = 0; set < numAddressSets; ++set) {
-      const uint64_t lanes = ldsMask & ~(set == 0 ? d.ds_oob_lane_mask : d.ds2_oob_lane_mask);
-      for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-        if (!(lanes & (1ULL << lane))) {
-          continue;
-        }
+    bool everyLaneKeepsAllBytes = true;
+    for (size_t set = 0; !shape && set < numAddressSets; ++set) {
+      if (set == 0) {
+        laneBytes = {};
+        laneBytesKnown = true;
+      }
+      for (uint64_t lanes = setLanes[set]; lanes; lanes &= lanes - 1) {
+        const auto lane = static_cast<uint32_t>(std::countr_zero(lanes));
         const uint64_t address = addressSets[set][lane];
-        if ((allocation && address < allocation->begin) || (bounds && !bounds->contains(address))) {
+        if (address < begin || address >= end || (bounds && !bounds->contains(address))) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
-        auto bytes = detector->ldsBytesInRange(address, perLaneBytes, elementBytes);
-        if (allocation) {
-          bytes = allocation->retained_bytes(address, bytes, elementBytes);
-        }
+        const uint64_t available = end - address;
+        const uint64_t bytes =
+            available >= wholeLaneBytes ? wholeLaneBytes : available / elementBytes * elementBytes;
         if (bytes == 0) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
         // Interval endpoints use signed indices even when the configured LDS
         // backing is larger. Keep its counter position below.
         if (address + bytes > std::numeric_limits<int>::max()) {
+          everyLaneKeepsAllBytes = false;
           continue;
         }
         if (set == 1 && d.ds_src2) {
@@ -1382,11 +1435,17 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
         if (ldsAccess.aligned_atomic_bytes && !atomicWidth(address, bytes)) {
           ldsAccess.aligned_atomic_bytes = 0;
         }
+        everyLaneKeepsAllBytes &= bytes == perLaneBytes;
         laneBytes[set][lane] = static_cast<uint32_t>(bytes);
         intervals.append(static_cast<int>(address), static_cast<int>(address + bytes));
       }
     }
-    intervals.finalize();
+    if (!shape) {
+      intervals.finalize();
+      if (base && everyLaneKeepsAllBytes && !intervals.empty()) {
+        footprints.store(footprint, *base, intervals);
+      }
+    }
     if (traces(wf, TraceLds)) {
       const auto direction = ldsAccess.read_modify_write ? "read_write"
                              : d.is_load                 ? "read"
@@ -1395,6 +1454,18 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
       src2Reads.finalize();
       writeLdsTrace(wf, waveId, inst, "read", src2Reads);
     }
+    const auto knownLaneBytes = [&]() -> const std::array<std::array<uint32_t, 64>, 2> & {
+      if (!laneBytesKnown) {
+        laneBytes = {};
+        for (size_t set = 0; set < numAddressSets; ++set) {
+          for (uint64_t lanes = setLanes[set]; lanes; lanes &= lanes - 1) {
+            laneBytes[set][std::countr_zero(lanes)] = perLaneBytes;
+          }
+        }
+        laneBytesKnown = true;
+      }
+      return laneBytes;
+    };
     // The global pipeline validates translations before touching mixed FLAT's LDS lanes.
     // Keep the counter positions at issue, and attach the LDS bytes at access.
     const bool defer_lds =
@@ -1418,9 +1489,10 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
                              detector->mayConflict(intervals, waveId, /*isWrite=*/true, ldsOrder,
                                                    ldsAccess.aligned_atomic_bytes);
     if (defer_lds || checkReads || checkWrites) {
+      const auto &bytesByLane = knownLaneBytes();
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          const int bytes = static_cast<int>(bytesByLane[set][lane]);
           if (bytes == 0) {
             continue;
           }
@@ -1443,9 +1515,10 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     }
     // Finish WAR checks for the whole instruction before WAW can claim its PC.
     if (checkWrites && lds_waw_) {
+      const auto &bytesByLane = knownLaneBytes();
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          const int bytes = static_cast<int>(bytesByLane[set][lane]);
           if (bytes == 0) {
             continue;
           }
@@ -1757,25 +1830,38 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
 
   // A transfer has no lanes; its violations report lane -1. The core takes
   // its own range type, independent of the observation protocol.
-  std::vector<LdsByteRange> ranges;
-  ranges.reserve(issue.lds_ranges.size());
-  for (const auto &range : issue.lds_ranges) {
+  const auto clipped_range =
+      [&](const amdgpu::TensorDmaLdsRange &range) -> std::optional<Interval> {
     const uint64_t bytes = detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
-    if (bytes == 0) {
+    const uint64_t end = range.address + bytes;
+    if (bytes == 0 || end > std::numeric_limits<int>::max()) {
+      return std::nullopt;
+    }
+    return Interval{static_cast<int>(range.address), static_cast<int>(end)};
+  };
+  IntervalSet intervals;
+  for (const auto &range : issue.lds_ranges) {
+    const auto clipped = clipped_range(range);
+    if (!clipped) {
       continue;
     }
-    ranges.push_back({.address = range.address, .bytes = static_cast<uint32_t>(bytes)});
-    const int addr = static_cast<int>(range.address);
+    const int bytes = clipped->end - clipped->start;
     if (issue.is_load) {
-      detector->validateWriteAfterRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateWriteAfterRead(clipped->start, waveId, -1, bytes, ldsAccessOrder);
     } else {
-      detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
+      detector->validateRead(clipped->start, waveId, -1, bytes, ldsAccessOrder);
     }
+    intervals.append(clipped->start, clipped->end);
   }
+  intervals.finalize();
   if (traces(wf, TraceLds)) {
     std::string lds_ranges;
-    for (const auto &range : ranges) {
-      append_trace_range(lds_ranges, range.address, uint64_t{range.address} + range.bytes);
+    for (const auto &range : issue.lds_ranges) {
+      const uint64_t bytes =
+          detector->ldsBytesInRange(range.address, range.bytes, kByteGranularity);
+      if (bytes != 0) {
+        append_trace_range(lds_ranges, range.address, range.address + bytes);
+      }
     }
     util::StringDiagnostic diagnostic;
     const auto disassembly =
@@ -1787,9 +1873,13 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
                              disassembly.succeeded() ? disassembly.value() : "<unavailable>"));
   }
   if (issue.is_load && lds_waw_) {
-    for (const auto &range : ranges) {
-      detector->validateWriteAfterWrite(static_cast<int>(range.address), waveId, -1,
-                                        static_cast<int>(range.bytes), ldsAccessOrder);
+    // The first report for this instruction wins. Check WAW in issue order,
+    // after every range has been checked for WAR.
+    for (const auto &range : issue.lds_ranges) {
+      if (const auto clipped = clipped_range(range)) {
+        detector->validateWriteAfterWrite(clipped->start, waveId, -1, clipped->end - clipped->start,
+                                          ldsAccessOrder);
+      }
     }
   }
 
@@ -1802,9 +1892,9 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   // established.
   const std::array obligations{
       amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::TENSORCNT, memoryOrder}};
-  s->tensor_transfer = rs->registerLdsRangeEvent(
+  s->tensor_transfer = rs->registerEventWithIntervals(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
-      ranges, obligations, memoryOrder);
+      std::move(intervals), obligations, memoryOrder);
   if (detector->ldsFlush() && (!issue.is_load || lds_waw_) && s->tensor_transfer.isValid()) {
     check_lds_flush(wf, instruction, detector->events().ldsIntervals(s->tensor_transfer));
   }
@@ -2131,6 +2221,19 @@ BarrierRoundId roundId(const BarrierRound &round) {
 }
 
 } // namespace
+
+void RaceDetectorPlugin::onAmdgpuNamedBarrierThreshold(const amdgpu::Wavefront &wf, uint32_t id,
+                                                       NamedBarrierThresholdChange change) {
+  if (auto *race = tracked_race_state(wf)) {
+    auto *detector = race->getDetector();
+    if (change == NamedBarrierThresholdChange::Replace) {
+      detector->replaceNamedThreshold(id);
+    } else {
+      detector->namedBarrierLeft(race->getWaveId(), id,
+                                 change == NamedBarrierThresholdChange::LeaveAtZero);
+    }
+  }
+}
 
 void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,
                                                  const BarrierRound &round) {
