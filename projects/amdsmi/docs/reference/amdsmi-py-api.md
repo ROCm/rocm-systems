@@ -6446,7 +6446,7 @@ Field | Description
 `num_numa_ranges` | Number of NUMA ranges (currently `"N/A"`)
 `numa_range` | NUMA range information (currently `"N/A"`)
 `pending_mp_mode` | String of the mode a pending change switches to (e.g. `"NPS2"`), `"UNKNOWN"` when it is not reported or not recognized
-`pending_action` | String of what applies the pending change: `"DRIVER_RELOAD"` or `"SYSTEM_REBOOT"`, `"UNKNOWN"` when it is not reported or not recognized, `"NONE"` where the platform can report that no change is pending (not on bare metal Linux)
+`pending_action` | String of what applies the pending change: `"DRIVER_RELOAD"` or `"SYSTEM_REBOOT"`, `"UNKNOWN"` when it is not reported or not recognized, `"NONE"` where the platform explicitly reports that no change is pending (not on bare metal Linux)
 
 As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so `pending_mp_mode` and `pending_action` read `"UNKNOWN"`: a requested change may still be pending. See [Pending memory partition changes](/conceptual/partition.md#pending-memory-partition-changes).
 
@@ -6459,7 +6459,7 @@ Exceptions that can be thrown by `amdsmi_get_gpu_memory_partition_config` functi
 
 - `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - Data read from device was unexpected, for example a current memory partition mode this library cannot name
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - Data read from device was unexpected: the memory partition file opens but gives no current mode, or one this library cannot name
 
 Example:
 

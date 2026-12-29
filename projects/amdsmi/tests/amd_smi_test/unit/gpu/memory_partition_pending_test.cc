@@ -89,7 +89,6 @@ TEST(GpuUnit, MemoryPartitionConfigReadsThePendingLineByItsTokens) {
   }
 }
 
-// Only the file's second line is the pending line.
 TEST(GpuUnit, MemoryPartitionConfigReadsThePendingChangeFromTheSecondLine) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
@@ -130,11 +129,13 @@ TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAPendingModeThatIsTheActiveO
   }
 }
 
-// An action the library does not know must not hide that a change is pending.
+// An action the library does not know must not hide that a change is pending. The action
+// letters are upper case.
 TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"NPS1\nP: NPS2 A: X\n", "NPS1\nP: NPS2 a: D\n", "NPS1\nP: NPS2\n"}) {
+  for (const char* content : {"NPS1\nP: NPS2 A: X\n", "NPS1\nP: NPS2 A: d\n",
+                              "NPS1\nP: NPS2 A: s\n", "NPS1\nP: NPS2 a: D\n", "NPS1\nP: NPS2\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
@@ -195,7 +196,7 @@ TEST(GpuUnit, MemoryPartitionConfigRejectsAnActiveModeItCannotName) {
   }
 }
 
-// No released amdgpu driver prints the pending line: that is not "nothing pending".
+// A driver that does not print the pending line says nothing: that is not "nothing pending".
 TEST(GpuUnit, MemoryPartitionConfigReportsUnknownWithoutAPendingLine) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;

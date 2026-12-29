@@ -1086,7 +1086,7 @@ If no partition argument is provided, all partition information will be displaye
 Partition arguments:
   -h, --help               show this help message and exit
   -c, --current            display the current partition information
-  -m, --memory             display the current and pending memory partition mode and capabilities
+  -m, --memory             display memory partition capabilities, current mode, pending mode and action
   -a, --accelerator        display accelerator partition information
 
 Device Arguments:

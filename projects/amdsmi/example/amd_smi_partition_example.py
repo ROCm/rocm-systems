@@ -147,8 +147,8 @@ def print_current_partition(idx: int, gpu: Any) -> None:
         mem_config = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)
         print(f"    Memory partition : {mem_config.get('mp_mode', 'N/A')}")
         # Both pending values read UNKNOWN when the driver does not report pending changes.
-        print(f"    Pending partition: {mem_config.get('pending_mp_mode', 'N/A')}")
-        print(f"    Pending action   : {mem_config.get('pending_action', 'N/A')}")
+        print(f"    Pending partition: {mem_config.get('pending_mp_mode', 'UNKNOWN')}")
+        print(f"    Pending action   : {mem_config.get('pending_action', 'UNKNOWN')}")
     except amdsmi.AmdSmiException as e:
         print(f"    amdsmi_get_gpu_memory_partition_config: {e}")
 
@@ -252,8 +252,8 @@ def print_how_to_apply(gpu0: Any) -> None:
     else:
         # Not reported: the request was accepted, what applies it is the platform's to say.
         print(
-            "  Memory partition requested. The driver does not report what applies it;\n"
-            "  with the amdgpu drivers released so far that is a driver reload:\n"
+            "  Memory partition requested. What applies it is not reported: follow\n"
+            "  the procedure documented for your platform. To reload the driver:\n"
             "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
         )
 
@@ -336,15 +336,11 @@ def set_accelerator_partition_all_devices(
 
 
 def main() -> None:
-    mem_changed = False
-
     # -----------------------------------------------------------------------
     # Phase 1: Query state, request a memory partition, tell how to apply it.
     #
-    # The request does not change the active mode: it is applied out of band,
-    # by a driver reload or a system reboot. The session is closed
-    # (amdsmi_shut_down()) before Phase 2 re-initializes with fresh handles,
-    # and the phases below work with the mode that is active when they run.
+    # The request is applied out of band, so the phases below work with the
+    # mode that is active when they run.
     # -----------------------------------------------------------------------
     with AmdsmiSession() as session:
         if not session.is_ok():
@@ -379,12 +375,8 @@ def main() -> None:
         print(f"  Selected NPS target: {target_memory_partition.name}")
         if current_nps == target_memory_partition.name:
             print(f"\n[info] Current NPS mode is already {current_nps}; skipping the request.")
-        else:
-            mem_changed = set_memory_partition(gpus[0], target_memory_partition)
-            if mem_changed:
-                print_how_to_apply(gpus[0])
-            else:
-                print("\n[info] Memory partition request failed; nothing to apply.")
+        elif set_memory_partition(gpus[0], target_memory_partition):
+            print_how_to_apply(gpus[0])
 
     # -----------------------------------------------------------------------
     # Phase 2: Re-enumerate to get fresh handles and an accurate device count

@@ -535,8 +535,8 @@ typedef enum {
 /**
  * @brief What applies a pending memory partition (NPS) mode change.
  *
- * ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE needs a platform that can report that no
- * change is pending. The amdgpu driver cannot, so on bare metal Linux a GPU with nothing
+ * ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE needs an explicit report that no change is
+ * pending. The amdgpu driver interface has none, so on bare metal Linux a GPU with nothing
  * pending reads ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN.
  *
  * @cond @tag{gpu_bm_linux} @tag{host} @endcond
@@ -8087,8 +8087,9 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
  *  @details On bare metal Linux, @p config also reports the mode change the amdgpu driver
  *  holds pending and what applies it, when the driver reports them. All GPUs of an XGMI hive
  *  share one pending change. Each of pending_mp_mode and pending_action reads UNKNOWN when
- *  it is not reported or not recognized; that does not fail the call. An active mode this
- *  library cannot name does: ::AMDSMI_STATUS_UNEXPECTED_DATA.
+ *  it is not reported or not recognized; that does not fail the call. The call fails with
+ *  ::AMDSMI_STATUS_UNEXPECTED_DATA when the driver's memory partition file opens but gives
+ *  no active mode, or one this library cannot name.
  *
  *  @param[in] processor_handle a processor handle
  *

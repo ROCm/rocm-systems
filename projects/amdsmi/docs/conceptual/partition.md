@@ -387,24 +387,28 @@ reports it, and `amd-smi partition --memory`, `amd-smi static --partition`, and
 | :--- | :--- | :--- |
 | `DRIVER_RELOAD` | A change is pending | Stop all GPU workloads and reload the amdgpu driver |
 | `SYSTEM_REBOOT` | A change is pending | Reboot the system |
-| `UNKNOWN` | AMD SMI cannot tell whether a change is pending or what applies it | Nothing follows from this value: it is not a request to reboot. After a set call, apply the request as the platform documents (a driver reload with the amdgpu drivers released so far) |
+| `UNKNOWN` | AMD SMI could not determine what applies a change. `PENDING_MEMORY_PARTITION` tells separately whether a pending mode is known | Nothing follows from this value: it is not a request to reboot. After a successful request, follow the procedure documented for your platform (see [Operational requirements](#operational-requirements)) |
 | `NONE` | No change is pending | Nothing to apply |
 
 - Each of the two values reads `UNKNOWN` on its own when the driver does not report it, or
-  reports a mode or an action that this version of AMD SMI does not know.
-- `NONE` needs a driver that can report that nothing is pending. The amdgpu driver cannot, so
-  on bare metal Linux a GPU with nothing pending reads `UNKNOWN`, also after a pending change
-  was applied or cancelled.
+  reports a mode or an action that this version of AMD SMI does not know. Both read `UNKNOWN`
+  when the driver reports the active mode as the pending one. An older `amdsmi` Python package
+  that does not return the two values reads `UNKNOWN` in the CLI as well.
+- `NONE` needs an explicit report that nothing is pending. The interface of the amdgpu driver
+  has none, so on bare metal Linux a GPU with nothing pending reads `UNKNOWN`, also after a
+  pending change was applied or cancelled.
 - The CLI shows `N/A` for both when the memory partition configuration of the GPU cannot be
   read, for example on a GPU without memory partitions or on a secondary partition.
   `amd-smi set --memory-partition` shows `UNKNOWN` instead when the request succeeded and only
   the read after it failed.
+- A failed request leaves an earlier one in place: the result of
+  `amd-smi set --memory-partition` still shows what is pending.
 - A memory partition change applies to all GPUs of an XGMI hive, so a request made on one GPU
   is pending for all of them.
 
 ```{note}
 As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so both
-values read `UNKNOWN` on GPUs that have memory partitions.
+values read `UNKNOWN` wherever the memory partition configuration can be read.
 ```
 
 ## Workload isolation and assignment
@@ -599,17 +603,23 @@ int main() {
     amdsmi_get_gpu_accelerator_partition_profile_config(gpu, &acc_config); // supported profiles
 
     // Step 3: Request a memory partition (use a mode reported as supported in step 2)
-    amdsmi_set_gpu_memory_partition_mode(gpu, AMDSMI_MEMORY_PARTITION_NPS4);
+    if (amdsmi_set_gpu_memory_partition_mode(gpu, AMDSMI_MEMORY_PARTITION_NPS4) !=
+        AMDSMI_STATUS_SUCCESS) {
+        // Nothing new was requested. An earlier request may still be pending.
+        amdsmi_shut_down();
+        return 1;
+    }
 
     // Step 4: Apply the request out of band. Stop all GPU workloads first; applying it
     // may reset the accelerator partition. Read what applies it:
-    amdsmi_get_gpu_memory_partition_config(gpu, &mem_config);
-    // mem_config.pending_action is one of AMDSMI_MEMORY_PARTITION_PENDING_ACTION_...
-    //   DRIVER_RELOAD: `modprobe -r amdgpu` and then `modprobe amdgpu`
-    //   SYSTEM_REBOOT: reboot the system
-    //   UNKNOWN (not reported by the driver): apply it as the platform documents, a driver
-    //     reload with the amdgpu drivers released so far
-    //   NONE: nothing to apply
+    if (amdsmi_get_gpu_memory_partition_config(gpu, &mem_config) == AMDSMI_STATUS_SUCCESS) {
+        // mem_config.pending_action is one of AMDSMI_MEMORY_PARTITION_PENDING_ACTION_...
+        //   DRIVER_RELOAD: `modprobe -r amdgpu` and then `modprobe amdgpu`
+        //   SYSTEM_REBOOT: reboot the system
+        //   UNKNOWN (not reported or not recognized): follow the procedure documented
+        //     for your platform
+        //   NONE: nothing to apply
+    }  // Otherwise the request stands, and what applies it could not be read.
 
     // Step 5: Re-initialize to pull in the updated topology (new device count/handles)
     amdsmi_shut_down();
@@ -678,7 +688,8 @@ cur_profile = amdsmi.amdsmi_get_gpu_accelerator_partition_profile(gpu)
 mem_config  = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)              # current mode + supported NPS modes
 acc_config  = amdsmi.amdsmi_get_gpu_accelerator_partition_profile_config(gpu) # supported profiles
 
-# Step 3: Request a memory partition (use a mode reported as supported in step 2)
+# Step 3: Request a memory partition (use a mode reported as supported in step 2).
+# A failed request raises: step 4 does not apply then.
 amdsmi.amdsmi_set_gpu_memory_partition_mode(gpu, amdsmi.AmdSmiMemoryPartitionType.NPS4)
 
 # Step 4: Apply the request out of band. Stop all GPU workloads first; applying it
@@ -687,8 +698,8 @@ mem_config = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)
 # mem_config["pending_action"] is one of
 #   "DRIVER_RELOAD": `modprobe -r amdgpu` and then `modprobe amdgpu`
 #   "SYSTEM_REBOOT": reboot the system
-#   "UNKNOWN" (not reported by the driver): apply it as the platform documents, a driver
-#     reload with the amdgpu drivers released so far
+#   "UNKNOWN" (not reported or not recognized): follow the procedure documented for
+#     your platform
 #   "NONE": nothing to apply
 
 # Step 5: Re-initialize to pull in the updated topology (new device count/handles)
@@ -740,12 +751,12 @@ sudo amd-smi partition --accelerator -g 0
 # Step 3: Request a memory partition mode (must be a supported mode from step 2)
 sudo amd-smi set -M <NPS1|NPS2|NPS4|NPS8>
 
-# Step 4: Apply the request. PENDING_ACTION in the output of step 3 tells how:
+# Step 4: Apply the request, if step 3 succeeded. PENDING_ACTION in its output tells how:
 #   DRIVER_RELOAD: stop all GPU workloads, then
 #       sudo modprobe -r amdgpu && sudo modprobe amdgpu
 #   SYSTEM_REBOOT: reboot the system
-#   UNKNOWN (not reported by the driver): apply it as the platform documents, a driver
-#       reload with the amdgpu drivers released so far
+#   UNKNOWN (not reported or not recognized): follow the procedure documented for
+#       your platform
 #   NONE: nothing to apply
 
 # Step 5: Wait for the driver to come back up, then verify

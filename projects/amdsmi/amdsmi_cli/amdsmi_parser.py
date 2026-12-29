@@ -3616,7 +3616,7 @@ class AMDSMIParser(argparse.ArgumentParser):
 
         # Options help text
         current_help = "display the current partition information"
-        memory_help = "display the current and pending memory partition mode and capabilities"
+        memory_help = "display memory partition capabilities, current mode, pending mode and action"
         accelerator_help = "display accelerator partition information"
 
         # Create partition subparser

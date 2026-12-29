@@ -383,8 +383,8 @@ static void print_how_to_apply(amdsmi_processor_handle gpu0) {
       break;
     default:
       // Not reported: the request was accepted, what applies it is the platform's to say.
-      std::cout << "  Memory partition requested. The driver does not report what applies it;\n"
-                << "  with the amdgpu drivers released so far that is a driver reload:\n"
+      std::cout << "  Memory partition requested. What applies it is not reported: follow\n"
+                << "  the procedure documented for your platform. To reload the driver:\n"
                 << "    sudo modprobe -r amdgpu && sudo modprobe amdgpu\n";
   }
 }
@@ -476,15 +476,11 @@ static void set_accelerator_partition_all_devices(
 }
 
 int main() {
-  bool mem_changed = false;
-
   // -----------------------------------------------------------------------
   // Phase 1: Query state, request a memory partition, tell how to apply it.
   //
-  // The request does not change the active mode: it is applied out of band,
-  // by a driver reload or a system reboot. The session goes out of scope
-  // (amdsmi_shut_down()) before Phase 2 re-initializes with fresh handles,
-  // and the phases below work with the mode that is active when they run.
+  // The request is applied out of band, so the phases below work with the
+  // mode that is active when they run.
   // -----------------------------------------------------------------------
   {
     AmdsmiSession session;
@@ -524,13 +520,8 @@ int main() {
     if (current_nps == target_memory_partition) {
       std::cout << "\n[info] Current NPS mode is already " << mem_partition_type_str(current_nps)
                 << "; skipping the request.\n";
-    } else {
-      mem_changed = set_memory_partition(gpus.front(), target_memory_partition);
-      if (mem_changed) {
-        print_how_to_apply(gpus.front());
-      } else {
-        std::cout << "\n[info] Memory partition request failed; nothing to apply.\n";
-      }
+    } else if (set_memory_partition(gpus.front(), target_memory_partition)) {
+      print_how_to_apply(gpus.front());
     }
   }  // ~AmdsmiSession() -> amdsmi_shut_down()
 
