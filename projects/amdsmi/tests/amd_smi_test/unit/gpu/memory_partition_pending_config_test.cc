@@ -75,13 +75,13 @@ TEST(GpuUnit, MemoryPartitionConfigPendingModeAndActionMapToAmdsmiEnums) {
   }
 }
 
-// No second sysfs line -- the driver doesn't report pending state, so both fields are UNKNOWN,
-// not left stale from a previous call.
-TEST(GpuUnit, MemoryPartitionConfigNoPendingLineReportsUnknown) {
+// No second sysfs line -- the driver doesn't report pending state: the mode is UNKNOWN and
+// the action is the reload such a driver needs, not left stale from a previous call.
+TEST(GpuUnit, MemoryPartitionConfigNoPendingLineReportsDriverReload) {
   ScopedAmdsmiInit smi_init;
   amdsmi_memory_partition_config_t config = ReadConfig("NPS1\n");
   EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
 }
 
 TEST(GpuUnit, MemoryPartitionConfigNoneLineReportsNothingPending) {

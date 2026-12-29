@@ -355,10 +355,10 @@ Changing partition settings has strict requirements:
 
   or a full system reboot. A driver reload reconfigures **all GPUs in the hive** at once. The C
   and Python set calls return only a status: read `pending_action` from
-  `amdsmi_get_gpu_memory_partition_config()` instead. On amdgpu drivers that don't yet report
-  pending state it is `AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN` (`UNKNOWN` in Python,
-  `amd-smi partition --memory` and `amd-smi static --partition`), even while a change is
-  pending: reload the driver, or reboot where the platform requires it.
+  `amdsmi_get_gpu_memory_partition_config()` instead. An amdgpu driver that doesn't yet report
+  pending state applies a change with a driver reload, so there it is always
+  `AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD` (`DRIVER_RELOAD` in Python and the
+  CLI), whether or not a change is pending.
 
 ```{warning}
 The memory partition set call alone does not apply the change. Until the driver reloads or the
@@ -372,10 +372,10 @@ amdgpu driver that has the fix.
 `amdsmi_get_gpu_memory_partition_config()`'s `pending_mp_mode` and `pending_action` fields (and
 `amd-smi partition --memory`'s and `amd-smi static --partition`'s `PENDING_PARTITION`/
 `PENDING_ACTION` columns) report a pending change and whether it needs a driver reload or a
-system reboot, once the installed amdgpu driver reports one. Until then they report unknown
-(`UNKNOWN` in the CLI and Python), even while a change is pending. `amd-smi set --memory-partition`
-assumes a driver reload when a requested mode differs from the active one and the driver doesn't
-report its own pending state yet.
+system reboot, once the installed amdgpu driver reports one. Until then `PENDING_ACTION` is
+always `DRIVER_RELOAD`, which is how such a driver applies a change, and `PENDING_PARTITION`
+is `UNKNOWN`: whether a change is pending is not known. `amd-smi set --memory-partition` shows
+the mode it just requested as the pending one.
 
 Before [ROCm 7.0](https://github.com/ROCm/rocm-systems/blob/develop/projects/amdsmi/CHANGELOG.md#amd_smi_lib-for-rocm-700),
 the set API reloaded the driver itself. Since
@@ -528,11 +528,12 @@ struct with:
 - **`numa_range[]`** — per-range entries with `memory_type`, `start`, and `end` addresses,
   describing the physical HBM layout as seen from the current partition context.
 - **`pending_mp_mode`** — the NPS mode a pending (not yet applied) change will switch to, or
-  `AMDSMI_MEMORY_PARTITION_UNKNOWN` when none is pending or the pending state is not known:
+  `AMDSMI_MEMORY_PARTITION_UNKNOWN` when none is pending or the pending mode is not known:
   `pending_action` tells which.
 - **`pending_action`** — the action required to apply `pending_mp_mode`:
   `AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE`, `..._DRIVER_RELOAD`, or `..._SYSTEM_REBOOT`.
-  `..._UNKNOWN` when the driver doesn't report pending state yet (see the warning above).
+  Always `..._DRIVER_RELOAD` when the driver doesn't report pending state yet (see the warning
+  above), and `..._UNKNOWN` when the pending state couldn't be read.
 
 #### Setting partitions by profile index
 

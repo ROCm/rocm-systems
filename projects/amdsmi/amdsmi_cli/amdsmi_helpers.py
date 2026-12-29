@@ -2243,10 +2243,8 @@ class AMDSMIHelpers:
 
             or a full system reboot. This command reports which one
             (PENDING_ACTION: DRIVER_RELOAD or SYSTEM_REBOOT) once the request
-            completes -- trust that over a later `amd-smi partition --memory`
-            or `amd-smi static --partition` query: on amdgpu drivers that
-            don't yet report pending state, those will show UNKNOWN even while
-            this change is still pending, and this command assumes
+            completes. amdgpu drivers that don't yet report pending state
+            apply the change with a driver reload, so they always show
             DRIVER_RELOAD.
 
             This change is intended to allow users the ability to control when is

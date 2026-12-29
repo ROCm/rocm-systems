@@ -1876,18 +1876,17 @@ class SetValueCommands:
                             get_error.get_error_info(),
                         )
                     pending_action = post_set_config.get("pending_action", "UNKNOWN")
-                    reported_pending_mode = post_set_config.get(
-                        "pending_mp_mode", args.memory_partition
-                    )
-                    if pending_action == "UNKNOWN":
+                    reported_pending_mode = post_set_config.get("pending_mp_mode", "UNKNOWN")
+                    if reported_pending_mode == "UNKNOWN":
+                        # The driver doesn't say which mode is pending: go by this request.
                         if is_cancel_request:
                             # Nothing left pending: either nothing was pending before, or this
                             # driver cancels a pending change on a same-mode request.
                             pending_action = "NONE"
                             memory_partition_values = args.memory_partition
                         else:
-                            # Driver doesn't report pending state yet -- assume a reload
-                            # (historical default); wrong on platforms needing a reboot.
+                            # Such a driver applies a change with a reload; assumed too when
+                            # the re-read failed.
                             pending_action = "DRIVER_RELOAD"
                             pending_suffix = (
                                 " (pending)" if self.logger.is_human_readable_format() else ""

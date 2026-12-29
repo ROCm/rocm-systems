@@ -351,7 +351,7 @@ class TestRepeatedSetValues(_CliFixture):
                 "partition_caps": ["NPS1", "NPS2"],
                 "mp_mode": "NPS1",
                 "pending_mp_mode": "UNKNOWN",
-                "pending_action": "UNKNOWN",
+                "pending_action": "DRIVER_RELOAD",
             },
         ), mock.patch.object(amdsmi_interface, "amdsmi_set_gpu_memory_partition_mode") as setter:
             command.set_gpu(args)

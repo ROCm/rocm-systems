@@ -52,17 +52,17 @@ TEST(GpuUnit, MemoryPartitionPendingParseStaleSecondLineMatchingActiveIsNoPendin
   EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
 }
 
-// No second line at all: the driver doesn't report pending state, which is
-// unknown, not an error.
-TEST(GpuUnit, MemoryPartitionPendingParseSingleLineIsUnknown) {
+// No second line at all: a driver that doesn't report pending state. It applies
+// a change with a reload, and whether one is pending is not known.
+TEST(GpuUnit, MemoryPartitionPendingParseSingleLineIsDriverReload) {
   rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
   rsmi_memory_partition_pending_action_t pending_action =
-      RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT;
   std::vector<std::string> lines{"NPS1"};
   ASSERT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_SUCCESS);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
 }
 
 // "P: NONE" is how a driver that reports pending state says nothing is pending.
@@ -77,6 +77,7 @@ TEST(GpuUnit, MemoryPartitionPendingParseNoneLineIsNoPending) {
   EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
 }
 
+// Without the active-mode line there is no driver answer to go by.
 TEST(GpuUnit, MemoryPartitionPendingParseEmptyInputIsUnknown) {
   rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
   rsmi_memory_partition_pending_action_t pending_action =

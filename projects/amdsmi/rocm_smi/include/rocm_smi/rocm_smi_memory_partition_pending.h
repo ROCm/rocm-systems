@@ -25,15 +25,18 @@ namespace amd::smi {
 // The first line is the active mode. A driver that reports pending state adds
 // a second line: "P: NONE" when nothing is pending, or "P: <mode> A: <D|S>"
 // while a change is pending ('D' => driver reload, 'S' => system reboot).
+// A driver that doesn't report pending state has no second line.
 //
 // @param[in]  lines Lines read from current_memory_partition, in order.
 // @param[out] pending_mode The pending mode, or RSMI_MEMORY_PARTITION_UNKNOWN
-//             when there is none.
+//             when there is none or it is not known.
 // @param[out] pending_action The action for the pending mode;
 //             RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE when the second line
 //             says nothing is pending ("P: NONE", or a "P:" mode equal to the
-//             active mode); RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN when
-//             there is no second line or it does not parse.
+//             active mode); RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD
+//             when there is no second line, since a reload is how such a
+//             driver applies a change; RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN
+//             when the second line does not parse or |lines| is empty.
 // @retval RSMI_STATUS_SUCCESS |lines| has no second line or a well-formed one.
 // @retval RSMI_STATUS_UNEXPECTED_DATA the second line does not parse.
 rsmi_status_t parse_memory_partition_pending(

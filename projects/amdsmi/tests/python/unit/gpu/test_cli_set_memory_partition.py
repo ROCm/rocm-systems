@@ -181,15 +181,14 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         self,
         requested,
         current_mode=None,
-        post_set_pending_action="UNKNOWN",
+        post_set_pending_action="DRIVER_RELOAD",
         post_set_pending_mode="UNKNOWN",
         logger_format="human_readable",
     ):
         # current_mode=None makes the current-mode query fail, as on a GPU that
         # cannot report it. post_set_pending_action/post_set_pending_mode simulate
-        # what the driver reports (via the second current_memory_partition sysfs
-        # line) after the set call; "UNKNOWN" simulates every driver today, which
-        # doesn't report one.
+        # what the library returns after the set call; the defaults simulate every
+        # driver today, which has no second current_memory_partition sysfs line.
         def _config(_handle):
             if current_mode is None:
                 raise _FakeLibraryException()
@@ -273,15 +272,23 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", stdout)
 
     def test_different_mode_defaults_to_reload_advice(self):
-        # The driver doesn't report real pending state (true today) -- amdsmi
-        # falls back to the historically correct assumption that a reload
-        # is needed.
+        # The driver doesn't report pending state (true today): a reload applies
+        # the change, and the requested mode stands in for the unreported one.
         set_calls, values, stdout = self._set("NPS4", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS4"]])
         self.assertEqual(values["memory_partition"], "NPS4 (pending)")
         self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
         self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", stdout)
         self.assertNotIn("Reboot the system", stdout)
+
+    def test_unreadable_pending_state_keeps_reload_advice(self):
+        set_calls, values, stdout = self._set(
+            "NPS4", "NPS1", post_set_pending_action="UNKNOWN", post_set_pending_mode="UNKNOWN"
+        )
+        self.assertEqual(set_calls, [_MODES["NPS4"]])
+        self.assertEqual(values["memory_partition"], "NPS4 (pending)")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", stdout)
 
     def test_different_mode_uses_real_pending_action_when_driver_reports_one(self):
         set_calls, values, stdout = self._set(
@@ -368,7 +375,7 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
             "partition_caps": ["NPS1", "NPS4"],
             "mp_mode": "NPS1",
             "pending_mp_mode": "UNKNOWN",
-            "pending_action": "UNKNOWN",
+            "pending_action": "DRIVER_RELOAD",
         }
 
         def _set_mode(handle, _mode):

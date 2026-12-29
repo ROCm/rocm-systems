@@ -67,14 +67,22 @@ class TestMemoryPartitionConfigPending(unittest.TestCase):
                 self.assertEqual(config["pending_action"], name)
 
     def test_unknown_pending_state_is_not_reported_as_none(self):
-        # What a driver that doesn't report pending state yields: "nothing pending" must not
-        # be claimed for it.
+        # What an unreadable pending state yields: "nothing pending" must not be claimed for it.
         config = _memory_partition_config(
             wrapper.AMDSMI_MEMORY_PARTITION_UNKNOWN,
             wrapper.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN,
         )
         self.assertEqual(config["pending_mp_mode"], "UNKNOWN")
         self.assertEqual(config["pending_action"], "UNKNOWN")
+
+    def test_driver_without_pending_state_reads_as_reload_of_an_unknown_mode(self):
+        # `amd-smi set` tells this driver apart by the "UNKNOWN" mode.
+        config = _memory_partition_config(
+            wrapper.AMDSMI_MEMORY_PARTITION_UNKNOWN,
+            wrapper.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD,
+        )
+        self.assertEqual(config["pending_mp_mode"], "UNKNOWN")
+        self.assertEqual(config["pending_action"], "DRIVER_RELOAD")
 
     def test_unrecognized_raw_values_report_na_instead_of_raising(self):
         # A library newer than this Python build's wrapper could return a pending_mp_mode/

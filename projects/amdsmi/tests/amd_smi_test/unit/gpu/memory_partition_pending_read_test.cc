@@ -114,17 +114,17 @@ TEST(GpuUnit, MemoryPartitionPendingGetTwoLineReportsDriverReload) {
   EXPECT_EQ(action, RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
 }
 
-TEST(GpuUnit, MemoryPartitionPendingGetSingleLineReportsUnknown) {
+TEST(GpuUnit, MemoryPartitionPendingGetSingleLineReportsDriverReload) {
   FakeCard card("NPS1\n");
   ASSERT_TRUE(card.ok());
 
   char pending[16] = {};
   rsmi_memory_partition_pending_action_t action =
-      RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT;
   ASSERT_EQ(rsmi_dev_memory_partition_pending_get(card.index(), pending, sizeof(pending), &action),
             RSMI_STATUS_SUCCESS);
   EXPECT_STREQ(pending, "UNKNOWN");
-  EXPECT_EQ(action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+  EXPECT_EQ(action, RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
 }
 
 TEST(GpuUnit, MemoryPartitionPendingGetInvalidDeviceIndexIsInvalidArgs) {

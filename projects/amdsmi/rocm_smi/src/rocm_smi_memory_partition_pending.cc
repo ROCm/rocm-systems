@@ -30,6 +30,10 @@ rsmi_status_t parse_memory_partition_pending(
   *pending_mode = RSMI_MEMORY_PARTITION_UNKNOWN;
   *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN;
 
+  if (lines.size() == 1) {
+    // A driver without the pending line applies a change with a reload.
+    *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+  }
   if (lines.size() < 2) {
     return RSMI_STATUS_SUCCESS;
   }
