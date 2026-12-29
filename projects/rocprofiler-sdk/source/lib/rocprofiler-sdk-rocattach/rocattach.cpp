@@ -22,6 +22,7 @@
 
 #include "ptrace_session.hpp"
 
+#include "lib/common/attach_protocol.hpp"
 #include "lib/common/defines.hpp"
 #include "lib/common/environment.hpp"
 #include "lib/common/filesystem.hpp"
@@ -29,7 +30,6 @@
 #include "lib/common/scope_destructor.hpp"
 #include "lib/common/static_object.hpp"
 
-#include <rocprofiler-register/rocprofiler-register.h>
 #include <rocprofiler-sdk-rocattach/defines.h>
 #include <rocprofiler-sdk-rocattach/rocattach.h>
 #include <rocprofiler-sdk-rocattach/types.h>
@@ -103,12 +103,13 @@ translate_attach_rejection(uint64_t status)
 {
     switch(status)
     {
-        case ROCP_REG_ATTACH_CONFIG_MISMATCH: return ROCATTACH_STATUS_ERROR_CONFIG_MISMATCH;
-        case ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH:
+        case attach_protocol::register_config_mismatch:
+            return ROCATTACH_STATUS_ERROR_CONFIG_MISMATCH;
+        case attach_protocol::register_kernel_include_mismatch:
             return ROCATTACH_STATUS_ERROR_KERNEL_INCLUDE_MISMATCH;
-        case ROCP_REG_ATTACH_KERNEL_EXCLUDE_MISMATCH:
+        case attach_protocol::register_kernel_exclude_mismatch:
             return ROCATTACH_STATUS_ERROR_KERNEL_EXCLUDE_MISMATCH;
-        case ROCP_REG_ATTACH_KERNEL_RANGE_MISMATCH:
+        case attach_protocol::register_kernel_range_mismatch:
             return ROCATTACH_STATUS_ERROR_KERNEL_RANGE_MISMATCH;
         default: return ROCATTACH_STATUS_ERROR;
     }

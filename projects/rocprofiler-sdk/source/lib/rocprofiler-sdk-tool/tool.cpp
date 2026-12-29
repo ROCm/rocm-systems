@@ -33,6 +33,7 @@
 #include "stream_stack.hpp"
 
 #include "lib/att-tool/att_lib_wrapper.hpp"
+#include "lib/common/attach_protocol.hpp"
 #include "lib/common/environment.hpp"
 #include "lib/common/filesystem.hpp"
 #include "lib/common/logging.hpp"
@@ -64,7 +65,6 @@
 #include "lib/output/tmp_file.hpp"
 #include "lib/output/tmp_file_buffer.hpp"
 
-#include <rocprofiler-register/rocprofiler-register.h>
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/buffer_tracing.h>
 #include <rocprofiler-sdk/callback_tracing.h>
@@ -2913,14 +2913,15 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
     // comparison
     apply_core_capability_gates(requested_config);
 
+    namespace attach_protocol = rocprofiler::attach_protocol;
     if(requested_config.kernel_filter_include != original_config.kernel_filter_include)
-        return ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH;
+        return attach_protocol::kernel_include_mismatch;
     if(requested_config.kernel_filter_exclude != original_config.kernel_filter_exclude)
-        return ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH;
+        return attach_protocol::kernel_exclude_mismatch;
     if(requested_config.kernel_filter_range != original_config.kernel_filter_range)
-        return ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH;
+        return attach_protocol::kernel_range_mismatch;
     if(!tool::is_attach_invariant(requested_config, original_config))
-        return ROCP_ATTACH_RESULT_CONFIG_MISMATCH;
+        return attach_protocol::config_mismatch;
 
     tool::get_config() = std::move(requested_config);
     // If this accepted session exits without a detach, tool_fini produces its output.
@@ -2959,7 +2960,7 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
         }
     }
 
-    return ROCP_ATTACH_RESULT_SUCCESS;
+    return attach_protocol::success;
 }
 
 namespace

@@ -938,7 +938,7 @@ rollback_attachment_clients(const std::vector<attachment_client_ptr_t>& clients,
     }
 }
 
-rocprofiler_attach_result_t
+attach_protocol::result_t
 invoke_client_attaches()
 {
     ROCP_INFO << "Calling tool_attach for all registered clients. # of clients: "
@@ -947,14 +947,14 @@ invoke_client_attaches()
     if(!get_clients())
     {
         ROCP_INFO << "No registered clients to attach";
-        return ROCP_ATTACH_RESULT_ERROR;
+        return attach_protocol::error;
     }
 
     auto attachment_clients = std::vector<attachment_client_ptr_t>{};
     for(auto& itr : *get_clients())
         if(itr && itr->configured_by_attach) attachment_clients.emplace_back(&itr);
 
-    auto ret                = ROCP_ATTACH_RESULT_ERROR;
+    auto ret                = attach_protocol::error;
     auto invoked_attaches   = false;
     auto completed_attaches = std::vector<attachment_client_ptr_t>{};
     for(auto* client : attachment_clients)
@@ -971,7 +971,7 @@ invoke_client_attaches()
                                                           _contexts.data(),
                                                           _contexts.size(),
                                                           itr->configure_attach_result->tool_data));
-            if(result != ROCP_ATTACH_RESULT_SUCCESS)
+            if(result != attach_protocol::success)
             {
                 auto* attach_status = get_attach_status();
                 auto  clear_selection =
@@ -984,7 +984,7 @@ invoke_client_attaches()
                 return result;
             }
 
-            ret              = ROCP_ATTACH_RESULT_SUCCESS;
+            ret              = attach_protocol::success;
             invoked_attaches = true;
             completed_attaches.emplace_back(client);
         }
@@ -995,7 +995,7 @@ invoke_client_attaches()
                 "initial attachment session",
                 itr->get_name());
             itr->configured_by_attach = false;
-            ret                       = ROCP_ATTACH_RESULT_SUCCESS;
+            ret                       = attach_protocol::success;
         }
     }
 
@@ -1460,7 +1460,7 @@ finalize()
 #endif
 }
 
-rocprofiler_attach_result_t
+attach_protocol::result_t
 attach()
 {
     return invoke_client_attaches();

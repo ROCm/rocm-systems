@@ -22,7 +22,8 @@
 
 #pragma once
 
-#include <rocprofiler-register/rocprofiler-register.h>
+#include "lib/common/attach_protocol.hpp"
+
 #include <rocprofiler-sdk/experimental/registration.h>
 #include <rocprofiler-sdk/registration.h>
 
@@ -33,23 +34,21 @@ namespace rocprofiler
 namespace registration
 {
 // Call tool_attach for all registered clients.
-rocprofiler_attach_result_t
+attach_protocol::result_t
 attach();
 
-inline rocprofiler_attach_result_t
+inline attach_protocol::result_t
 decode_tool_attach_result(int result)
 {
     switch(result)
     {
-        case ROCP_ATTACH_RESULT_SUCCESS: return ROCP_ATTACH_RESULT_SUCCESS;
-        case ROCP_ATTACH_RESULT_CONFIG_MISMATCH: return ROCP_ATTACH_RESULT_CONFIG_MISMATCH;
-        case ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH:
-            return ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH;
-        case ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH:
-            return ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH;
-        case ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH:
-            return ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH;
-        default: return ROCP_ATTACH_RESULT_ERROR;
+        case attach_protocol::success:
+        case attach_protocol::config_mismatch:
+        case attach_protocol::kernel_include_mismatch:
+        case attach_protocol::kernel_exclude_mismatch:
+        case attach_protocol::kernel_range_mismatch:
+            return static_cast<attach_protocol::result_t>(result);
+        default: return attach_protocol::error;
     }
 }
 

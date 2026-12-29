@@ -20,11 +20,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-#include <rocprofiler-register/rocprofiler-register.h>
 #include <rocprofiler-sdk/fwd.h>
 #include <rocprofiler-sdk/registration.h>
 #include <rocprofiler-sdk/rocprofiler.h>
 
+#include "lib/common/attach_protocol.hpp"
 #include "lib/common/scope_destructor.hpp"
 #include "lib/rocprofiler-sdk/registration/attach.hpp"
 
@@ -35,23 +35,24 @@
 
 TEST(rocprofiler_lib, decode_tool_attach_result)
 {
+    namespace attach_protocol = rocprofiler::attach_protocol;
     using rocprofiler::registration::decode_tool_attach_result;
 
-    EXPECT_EQ(decode_tool_attach_result(0), ROCP_ATTACH_RESULT_SUCCESS);
-    EXPECT_EQ(decode_tool_attach_result(ROCP_ATTACH_RESULT_CONFIG_MISMATCH),
-              ROCP_ATTACH_RESULT_CONFIG_MISMATCH);
-    EXPECT_EQ(decode_tool_attach_result(ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH),
-              ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH);
-    EXPECT_EQ(decode_tool_attach_result(ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH),
-              ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH);
-    EXPECT_EQ(decode_tool_attach_result(ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH),
-              ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH);
+    EXPECT_EQ(decode_tool_attach_result(0), attach_protocol::success);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::config_mismatch),
+              attach_protocol::config_mismatch);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::kernel_include_mismatch),
+              attach_protocol::kernel_include_mismatch);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::kernel_exclude_mismatch),
+              attach_protocol::kernel_exclude_mismatch);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::kernel_range_mismatch),
+              attach_protocol::kernel_range_mismatch);
     // Both positive values were previously interpreted as an include-filter mismatch.
     EXPECT_EQ(decode_tool_attach_result(ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_STARTED),
-              ROCP_ATTACH_RESULT_ERROR);
-    EXPECT_EQ(decode_tool_attach_result(ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH),
-              ROCP_ATTACH_RESULT_ERROR);
-    EXPECT_EQ(decode_tool_attach_result(-2), ROCP_ATTACH_RESULT_ERROR);
+              attach_protocol::error);
+    EXPECT_EQ(decode_tool_attach_result(attach_protocol::register_kernel_include_mismatch),
+              attach_protocol::error);
+    EXPECT_EQ(decode_tool_attach_result(-2), attach_protocol::error);
 }
 
 TEST(rocprofiler_lib, configure_attach_uses_configure_symbol_owner)

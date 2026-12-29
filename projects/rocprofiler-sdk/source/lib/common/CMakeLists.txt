@@ -19,6 +19,7 @@ set(common_sources
     uuid_v7.cpp)
 set(common_headers
     abi.hpp
+    attach_protocol.hpp
     defines.hpp
     demangle.hpp
     dl.hpp
