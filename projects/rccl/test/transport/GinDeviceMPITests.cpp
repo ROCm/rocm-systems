@@ -422,6 +422,12 @@ std::string fabricPodMissingReason(ncclComm_t comm) {
   return "";
 }
 
+// fabricPodMissingReason agreed across ranks. Every rank must call it.
+std::string fabricPodSkipReason(ncclComm_t comm) {
+  const std::string missing = fabricPodMissingReason(comm);
+  return mpiCoordinatedSkipReason(!missing.empty(), missing.empty() ? nullptr : missing.c_str());
+}
+
 std::string sdmaGinAllReduceEnvSkipReason() {
   if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
     return "GIN-SDMA AllReduce requires NCCL_GIN_TYPE=" +
@@ -1816,8 +1822,8 @@ __device__ inline uint8_t coopAllToAllPattern(uint32_t launch, int from, int to,
 
 // Every rank puts a different slice to every other rank, the whole Coop entering each put, and checks each
 // slice it receives as soon as that peer's signal arrives. No counter, so the signal can ride the SDMA copy
-// where fused signals are enabled. Signal r counts the puts of rank r, signal nRanks the peers whose
-// destination is filled for this launch. Signals are never reset, so launch n waits for n of each.
+// where fused signals are enabled.
+// Signal r counts rank r's puts, signal nRanks the peers ready for this launch. Never reset: launch n waits for n.
 template <typename Coop>
 __global__ void putCoopAllToAllKernel(
     int rank, int nRanks, ncclWindow_t srcWin, ncclWindow_t dstWin, uint8_t* src, uint8_t* dst, size_t bytes,
@@ -1889,10 +1895,7 @@ TEST_F(GinMPIDeviceTests, Put_CoopAllToAll) {
   ncclComm_t  comm   = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
   if (requestedGinType() == NCCL_NET_DEVICE_GIN_ANVIL_SDMA && comm->topo->nHosts > 1) {
-    const std::string missing = fabricPodMissingReason(comm);
-    if (auto reason = mpiCoordinatedSkipReason(!missing.empty(), missing.empty() ? nullptr : missing.c_str());
-        !reason.empty())
-      GTEST_SKIP() << reason;
+    if (auto reason = fabricPodSkipReason(comm); !reason.empty()) GTEST_SKIP() << reason;
   }
   SKIP_IF_GIN_UNSUPPORTED();
 
@@ -9601,10 +9604,7 @@ TEST_F(GinMPIDeviceTests, MixedBackends_TwoNodeUnsetType) {
   if (fabricPodRequested()) {
     // Both opt-ins ask for Anvil across hosts, so a missing pod condition skips
     // with its reason instead of passing on the PROXY assertions below.
-    const std::string missing = fabricPodMissingReason(comm);
-    if (auto reason = mpiCoordinatedSkipReason(!missing.empty(), missing.empty() ? nullptr : missing.c_str());
-        !reason.empty())
-      GTEST_SKIP() << reason;
+    if (auto reason = fabricPodSkipReason(comm); !reason.empty()) GTEST_SKIP() << reason;
     // ROCSHMEM_GDA ranks with Anvil, so the default may be either one.
     ASSERT_MPI_EQ(true, props.ginSupport[NCCL_GIN_TYPE_ANVIL_SDMA]);
     runPutWaitRoundTrip(comm, getActiveStream(), NCCL_GIN_TYPE_ANVIL_SDMA);

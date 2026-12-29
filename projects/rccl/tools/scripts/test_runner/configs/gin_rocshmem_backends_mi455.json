@@ -1,7 +1,7 @@
 {
   "system_configurations": {
     "name": "RCCL-GIN-rocSHMEM-Backends-MI455X",
-    "description": "GIN Anvil SDMA reach across hosts on MI455X: MixedBackends_TwoNodeUnsetType on a rocSHMEM-GIN build, with and without the fabric pod opt-ins."
+    "description": "GIN Anvil SDMA reach across hosts on MI455X: MixedBackends_TwoNodeUnsetType on a rocSHMEM-GIN build, with and without the fabric pod opt-ins, and Put_CoopAllToAll over Anvil SDMA in the pod."
   },
   "paths": {
     "workdir": "${WORKDIR:-$PWD}",
@@ -69,6 +69,28 @@
         "RCCL_GIN_ANVIL_FABRIC_POD": "1",
         "RCCL_GIN_ANVIL_FABRIC_MEM": "1"
       }
+    },
+    "gin_devmpi_pod_2node_anvil": {
+      "extends": "default",
+      "description": "AICOMRCCL-4436: 2 hosts of one pod, NCCL_GIN_TYPE=7 and both pod opt-ins. Anvil SDMA carries coop puts between every pair of ranks, across the hosts too.",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_nodes": 2,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_GIN_TYPE": "7",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_MSCCL_ENABLE": "0",
+        "RCCL_GIN_ANVIL_FABRIC_POD": "1",
+        "RCCL_GIN_ANVIL_FABRIC_MEM": "1"
+      },
+      "tests": [
+        { "name": "Put_CoopAllToAll_2x1", "description": "1 rank per host: every put crosses the hosts", "test_filter": "GinMPIDeviceTests.Put_CoopAllToAll", "num_ranks": 2, "num_gpus": 1 },
+        { "name": "Put_CoopAllToAll_2x4", "description": "4 ranks per host: 7 peers per rank, 3 on its host and 4 on the other", "test_filter": "GinMPIDeviceTests.Put_CoopAllToAll", "num_ranks": 8, "num_gpus": 4 }
+      ]
     }
   },
   "test_suites": [
@@ -82,6 +104,12 @@
       "name": "GIN Device MPI Tests - MI450 pod, both opt-ins (2 nodes, type unset)",
       "description": "NCCL_GIN_TYPE unset, RCCL_GIN_ANVIL_FABRIC_POD=1 and RCCL_GIN_ANVIL_FABRIC_MEM=1: Anvil SDMA stays across the 2 hosts",
       "config": "gin_devmpi_pod_2node_optin",
+      "enabled": true
+    },
+    {
+      "name": "GIN Device MPI Tests - MI450 pod, Anvil SDMA (2 nodes, type 7, both opt-ins)",
+      "description": "NCCL_GIN_TYPE=7, RCCL_GIN_ANVIL_FABRIC_POD=1 and RCCL_GIN_ANVIL_FABRIC_MEM=1: all-to-all coop puts over Anvil SDMA across the 2 hosts",
+      "config": "gin_devmpi_pod_2node_anvil",
       "enabled": true
     }
   ]
