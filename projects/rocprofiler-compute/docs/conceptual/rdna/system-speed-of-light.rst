@@ -144,11 +144,11 @@ Bandwidth and cache metrics
 ---------------------------
 
 The peaks of the GL0 (TCP Cache), GL1, GL2 and SQC throughput metrics are estimates,
-so their percentage of peak is approximate. No public RDNA3.5 table gives them. The
-memory hierarchy runs GL0 (TCP Cache) -> GL1 -> GL2 -> GCEA. GCEA leads to VRAM on
-gfx1100, gfx1101 and gfx1102, and to system memory on gfx1103 and gfx115x. Each level's
-ceiling is one peak transfer per cycle, scaled by instance count and
-``Max SCLK``:
+so their percentage of peak is approximate. The memory hierarchy runs
+GL0 (TCP Cache) -> GL1 -> GL2 -> GCEA -> device memory.
+
+Each peak assumes that every cache makes one transfer per cycle at the maximum clock
+(``Max SCLK``):
 
 * GL0 (TCP Cache): One 128-byte cacheline per cycle per CU:
   ``CU per GPU * 128 B/cycle * Max SCLK``
@@ -193,8 +193,8 @@ Bandwidth and cache metrics
 ---------------------------
 
 The memory hierarchy runs GL0 (TCP) -> GL1 write-combining buffer -> GL2 -> Infinity Cache (MALL) -> VRAM.
-Metrics that have a peak use one transfer per cycle per instance, scaled by instance
-count and ``Max SCLK``.
+Each peak assumes that every cache makes one transfer per cycle at the maximum clock
+(``Max SCLK``).
 
 * Scalar data cache: One 64-byte request per cycle per SQC instance, so the peak is
   ``SQC per GPU * 64 B/cycle * Max SCLK``.

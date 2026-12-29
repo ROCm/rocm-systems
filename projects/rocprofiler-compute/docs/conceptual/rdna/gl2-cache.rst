@@ -9,7 +9,7 @@ GL2 cache
 =========
 
 GL2 cache (RDNA naming for what Instinct documentation refers to as L2/TCC) is the final on-chip cache for most clients before traffic reaches the memory system.
-On gfx1103 and RDNA3.5, traffic then proceeds toward system memory through GCEA. On gfx1100, gfx1101, gfx1102 and RDNA4, traffic then goes through GCEA toward the Infinity Cache and VRAM. See :doc:`gcea` for the arbiter panels and :doc:`memory-chart` for memory traffic.
+Traffic then goes through GCEA toward device memory. On GPUs with an Infinity Cache, it passes through that cache first. See :doc:`gcea` for the arbiter panels and :doc:`memory-chart` for memory traffic.
 
 For Instinct L2 (TCC) coherence, channel hashing, and fabric metrics on CDNA
 architecture-based AMD Instinct MI-Series GPUs, see :doc:`../cdna/l2-cache` under
