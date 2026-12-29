@@ -3,10 +3,8 @@
 
 #include "core/trace_cache/post_processor.hpp"
 
-#include "common/md5sum.hpp"
 #include "core/agent_manager.hpp"
 #include "core/config.hpp"
-#include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
 #include "core/perfetto/engine.hpp"
 #include "core/state.hpp"
@@ -23,8 +21,7 @@
 #include "logger/debug.hpp"
 
 #include <fmt/format.h>
-#include <profiler-hub/cpp/storage.hpp>
-#include <profiler-hub/cpp/writer.hpp>
+#include <profiler-hub/cpp/writer/writer.hpp>
 
 #include <sched.h>
 #include <sys/stat.h>
@@ -91,11 +88,8 @@ generate_rocpd_output_path(pid_t pid)
 }
 
 [[nodiscard]] std::unique_ptr<::profiler_hub::writer_t>
-make_rocpd_writer(const std::string& db_output_path, pid_t pid, pid_t ppid)
+make_rocpd_writer(const std::string& db_output_path)
 {
-    auto const uuid =
-        common::md5sum{ node_info::get_instance().id, pid, ppid }.hexdigest();
-
     // Remove any existing database file so the writer starts from a clean
     // in-memory state. This handles multiple rocprofsys_init/finalize cycles
     // in the same process (e.g. with ROCPROFSYS_USE_PID=OFF) where successive
@@ -110,8 +104,7 @@ make_rocpd_writer(const std::string& db_output_path, pid_t pid, pid_t ppid)
         std::filesystem::remove(db_output_path);
     }
 
-    return std::make_unique<::profiler_hub::writer_t>(
-        std::make_unique<::profiler_hub::storage_t>(db_output_path, uuid));
+    return std::make_unique<::profiler_hub::writer_t>(db_output_path);
 }
 
 [[nodiscard]] data::processor_storage_t
@@ -124,7 +117,7 @@ configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinat
     if(_formats.is_rocpd_enabled())
     {
         auto db_output_path = generate_rocpd_output_path(_config->_pid);
-        auto writer = make_rocpd_writer(db_output_path, _config->_pid, _config->_ppid);
+        auto writer         = make_rocpd_writer(db_output_path);
         storage.rocpd_processor =
             std::make_shared<rocpd_processor_t<profiler_hub_policy>>(
                 _config->_metadata_registry, _config->_agent_manager,
@@ -195,6 +188,10 @@ process_buffered_storage(const std::shared_ptr<data::processor_config_t>& _confi
     {
         _parser.load(_coordinator, std::move(_progress_cb));
         LOG_TRACE("Successfully loaded buffered storage: {}", _storage_filename);
+    } catch(const std::invalid_argument& exp)
+    {
+        LOG_WARNING("Invalid record in buffered storage {}: {}", _storage_filename,
+                    exp.what());
     } catch(const std::runtime_error& exp)
     {
         LOG_WARNING("Error parsing buffered storage {}: {}", _storage_filename,
