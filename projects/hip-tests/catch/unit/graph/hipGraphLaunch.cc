@@ -136,53 +136,45 @@ HIP_TEST_CASE(Unit_hipGraphLaunch_Negative_Parameters) {
  * @}
  */
 
-#if HT_AMD
 static __global__ void incrementForCaptureLaunch(int* out) { *out += 1; }
 
 /**
  * Test Description
  * ------------------------
- *    - ROCM-36553: hipGraphLaunch on a capturing stream is recorded, not executed.
+ *    - ROCM-36553: hipGraphLaunch on a capturing stream is rejected and invalidates the capture.
  */
-HIP_TEST_CASE(Unit_hipGraphLaunch_Positive_CapturingStream) {
+HIP_TEST_CASE(Unit_hipGraphLaunch_Negative_CapturingStream) {
+  const auto mode = GENERATE(hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal,
+                             hipStreamCaptureModeRelaxed);
   int* data = nullptr;
   HIP_CHECK(hipMalloc(&data, sizeof(int)));
   HIP_CHECK(hipMemset(data, 0, sizeof(int)));
   hipStream_t stream;
   HIP_CHECK(hipStreamCreate(&stream));
 
-  hipGraph_t inner = nullptr;
-  hipGraphExec_t innerExec = nullptr;
+  hipGraph_t graph = nullptr;
+  hipGraphExec_t exec = nullptr;
   HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
   incrementForCaptureLaunch<<<1, 1, 0, stream>>>(data);
-  HIP_CHECK(hipStreamEndCapture(stream, &inner));
-  HIP_CHECK(hipGraphInstantiate(&innerExec, inner, nullptr, nullptr, 0));
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
 
   hipGraph_t outer = nullptr;
-  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
-  HIP_CHECK(hipGraphLaunch(innerExec, stream));
-  HIP_CHECK(hipStreamEndCapture(stream, &outer));
-  size_t numNodes = 0;
-  HIP_CHECK(hipGraphGetNodes(outer, nullptr, &numNodes));
-  REQUIRE(numNodes == 1);
+  HIP_CHECK(hipStreamBeginCapture(stream, mode));
+  HIP_CHECK_ERROR(hipGraphLaunch(exec, stream), hipErrorStreamCaptureUnsupported);
+  HIP_CHECK_ERROR(hipStreamEndCapture(stream, &outer), hipErrorStreamCaptureInvalidated);
   int result = -1;
   HIP_CHECK(hipMemcpy(&result, data, sizeof(int), hipMemcpyDeviceToHost));
   REQUIRE(result == 0);
 
-  // The outer graph must not depend on the inner executable it was captured from.
-  hipGraphExec_t outerExec = nullptr;
-  HIP_CHECK(hipGraphInstantiate(&outerExec, outer, nullptr, nullptr, 0));
-  HIP_CHECK(hipGraphExecDestroy(innerExec));
-  HIP_CHECK(hipGraphDestroy(inner));
-  HIP_CHECK(hipGraphLaunch(outerExec, stream));
-  HIP_CHECK(hipGraphLaunch(outerExec, stream));
+  // The stream is usable again once the invalidated capture has ended.
+  HIP_CHECK(hipGraphLaunch(exec, stream));
   HIP_CHECK(hipStreamSynchronize(stream));
   HIP_CHECK(hipMemcpy(&result, data, sizeof(int), hipMemcpyDeviceToHost));
-  REQUIRE(result == 2);
+  REQUIRE(result == 1);
 
-  HIP_CHECK(hipGraphExecDestroy(outerExec));
-  HIP_CHECK(hipGraphDestroy(outer));
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
   HIP_CHECK(hipStreamDestroy(stream));
   HIP_CHECK(hipFree(data));
 }
-#endif

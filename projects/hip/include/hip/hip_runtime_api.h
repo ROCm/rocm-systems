@@ -9653,8 +9653,10 @@ hipError_t hipGraphInstantiateWithParams(hipGraphExec_t* pGraphExec, hipGraph_t 
  *
  * @param [in] graphExec - Instance of executable graph to launch.
  * @param [in] stream - Instance of stream in which to launch executable graph.
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorStreamCaptureUnsupported
  *
+ * @note A graph cannot be launched on a capturing stream. The call invalidates the capture and
+ * returns #hipErrorStreamCaptureUnsupported.
  */
 hipError_t hipGraphLaunch(hipGraphExec_t graphExec, hipStream_t stream);
 
