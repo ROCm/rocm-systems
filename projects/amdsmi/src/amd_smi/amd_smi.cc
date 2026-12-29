@@ -6487,10 +6487,12 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
 static void merge_proc_into_pid_map(std::map<uint32_t, amdsmi_proc_info_by_pid_t>& pid_map,
                                     uint32_t gpu_index, const amdsmi_proc_info_t& proc_info) {
   auto& entry = pid_map[proc_info.pid];
-  if (entry.num_gpus == 0) {
-    entry.pid = proc_info.pid;
+  entry.pid = proc_info.pid;
+  if (entry.name[0] == '\0') {
     std::memset(entry.name, 0, sizeof(entry.name));
     std::memcpy(entry.name, proc_info.name, strnlen(proc_info.name, sizeof(entry.name) - 1));
+  }
+  if (entry.container_name[0] == '\0') {
     std::memset(entry.container_name, 0, sizeof(entry.container_name));
     std::memcpy(entry.container_name, proc_info.container_name,
                 strnlen(proc_info.container_name, sizeof(entry.container_name) - 1));
