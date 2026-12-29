@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <stdexcept>
 #include <string>
 
 #include "amd_smi/amdsmi.h"
@@ -23,11 +24,20 @@ using amd::smi::testing::ScopedProcessorRegistration;
 constexpr auto kCard = "card_nps";
 constexpr auto kCurrentFile = "card_nps/device/current_memory_partition";
 
+// The directory of the fake tree. Throws, which fails the test, when the fixture has none: the
+// card's paths would then start at /.
+const std::string& RootOf(const FakeSysfsTree& tree) {
+  if (tree.root().empty()) {
+    throw std::runtime_error("the fixture has no temp directory");
+  }
+  return tree.root();
+}
+
 // A GPU registered so that the public API accepts its handle.
 class FakeGpu {
  public:
   FakeGpu()
-      : rocm_device_(sysfs_.root() + "/" + kCard),
+      : rocm_device_(RootOf(sysfs_) + "/" + kCard),
         gpu_device_(rocm_device_.index(), kCard, amdsmi_bdf_t{}, drm_),
         registration_(&gpu_device_) {}
 
