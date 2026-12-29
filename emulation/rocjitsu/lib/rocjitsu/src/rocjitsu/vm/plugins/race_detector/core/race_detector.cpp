@@ -776,11 +776,14 @@ bool RaceDetector::writerOrderedBefore(const LdsWriteRecord &writer, WaveId acce
   return !unorderedWith(writer.event, accessor, currentMemoryOrder, atomicBytes);
 }
 
+bool RaceDetector::tracksLdsWrite(EventId event) const {
+  return checkLdsWaw_ && events_.contains(event) && events_.writesLds(event) &&
+         !events_.ldsIntervals(event).empty();
+}
+
 void RaceDetector::recordLdsWrite(EventId event, MemoryOrderClass writeOrder,
                                   std::shared_ptr<const LdsStoredBytes> storedBytes) {
-  // An instruction that registers no event, such as one with no counter
-  // obligations, leaves no possible writer.
-  if (!checkLdsWaw_ || !events_.contains(event) || !events_.writesLds(event)) {
+  if (!tracksLdsWrite(event)) {
     return;
   }
   const LdsAccess &access = events_.ldsAccess(event);

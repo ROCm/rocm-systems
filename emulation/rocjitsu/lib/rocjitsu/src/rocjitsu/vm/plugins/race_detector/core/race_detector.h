@@ -177,6 +177,9 @@ public:
                      MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
                      uint8_t atomicBytes = 0) const;
 
+  /// Whether the event has an LDS write to record for write-after-write tracking.
+  bool tracksLdsWrite(EventId event) const;
+
   /// @brief Record that `event` wrote its LDS intervals, when checkLdsWaw is
   /// enabled. Call once per writing instruction, after validateWrite.
   /// @details Each LDS byte keeps its possible last writers: the writes that

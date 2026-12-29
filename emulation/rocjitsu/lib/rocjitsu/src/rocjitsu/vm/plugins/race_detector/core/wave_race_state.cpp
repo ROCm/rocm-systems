@@ -121,11 +121,11 @@ void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
 
 void WaveRaceState::recordLdsWrite(EventId event, MemoryOrderClass writeOrder,
                                    std::shared_ptr<const LdsStoredBytes> storedBytes) {
-  if (routedInstruction) {
+  if (!routedInstruction) {
+    detector->recordLdsWrite(event, writeOrder, std::move(storedBytes));
+  } else if (detector->tracksLdsWrite(event)) {
     routedLdsWrites.push_back({event, writeOrder, std::move(storedBytes)});
-    return;
   }
-  detector->recordLdsWrite(event, writeOrder, std::move(storedBytes));
 }
 
 void WaveRaceState::dispatch(const PendingWaitCount &wait_count) {
