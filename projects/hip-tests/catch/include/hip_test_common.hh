@@ -91,7 +91,19 @@ inline bool isQuickLevel() {
   } while (0)
 #endif
 
-// Not thread-safe
+namespace HipTest {
+// Set during static init, which runs on the main thread.
+inline const std::thread::id mainThreadId = std::this_thread::get_id();
+
+// Catch2 assertions aren't thread-safe and need a running test case, so passing checks are only
+// counted when both hold.
+inline bool canCountAssertion() {
+  return std::this_thread::get_id() == mainThreadId &&
+      Catch::getCurrentContext().getResultCapture() != nullptr;
+}
+}  // namespace HipTest
+
+// Not thread-safe on failure
 // REQUIRE runs on success too so Catch2 counts the check; the message is only built on failure.
 #define HIP_CHECK(error)                                                                           \
   {                                                                                                \
@@ -103,7 +115,9 @@ inline bool isQuickLevel() {
                               << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
                               << "\n    At line: " << __LINE__);                                   \
     }                                                                                              \
-    REQUIRE(hipCheckOk);                                                                           \
+    if (!hipCheckOk || HipTest::canCountAssertion()) {                                             \
+      REQUIRE(hipCheckOk);                                                                         \
+    }                                                                                              \
   }
 
 #define HIP_CHECK_IGNORED_RETURN(error, ignoredError)                                              \
@@ -122,7 +136,9 @@ inline bool isQuickLevel() {
                               << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
                               << "\n    At line: " << __LINE__);                                   \
     }                                                                                              \
-    REQUIRE(hipCheckOk);                                                                           \
+    if (!hipCheckOk || HipTest::canCountAssertion()) {                                             \
+      REQUIRE(hipCheckOk);                                                                         \
+    }                                                                                              \
   }
 
 // Threaded HIP_CHECKs
@@ -236,7 +252,9 @@ inline std::string& threadInfoMessageBuffer() {
                               << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
                               << "\n    At line: " << __LINE__);                                   \
     }                                                                                              \
-    REQUIRE(hiprtcCheckOk);                                                                        \
+    if (!hiprtcCheckOk || HipTest::canCountAssertion()) {                                          \
+      REQUIRE(hiprtcCheckOk);                                                                      \
+    }                                                                                              \
   }
 
 // Check that an expression, errorExpr, evaluates to the expected error_t, expectedError.

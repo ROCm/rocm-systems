@@ -51,7 +51,9 @@ size_t checkVectors(T* A, T* B, T* Out, size_t N, T (*F)(T a, T b), bool expectM
         UNSCOPED_INFO("Expected Mismatch but not found any");
       }
     }
-    REQUIRE(ok);
+    if (!ok || canCountAssertion()) {
+      REQUIRE(ok);
+    }
   }
 
   return mismatchCount;
@@ -93,7 +95,7 @@ void checkVectorsT(T* A, T* B, T* Out, size_t N, T (*F)(T a, T b), bool expectMa
 }
 template <typename T>  // pointer type
 bool checkArray(T* hData, T* hOutputData, size_t width, size_t height, size_t depth = 1) {
-  // Find the first mismatch; CHECK always runs so callers that ignore the result still count it.
+  // CHECK runs on a match too, so callers that ignore the result still count it.
   size_t total = width * height * depth;
   size_t offset = 0;
   while (offset < total && isEqual(hData[offset], hOutputData[offset])) {
@@ -107,7 +109,9 @@ bool checkArray(T* hData, T* hOutputData, size_t width, size_t height, size_t de
     UNSCOPED_INFO("Mismatch at [" << i << "," << j << "," << k << "]:" << getString(hData[offset])
                                   << "----" << getString(hOutputData[offset]));
   }
-  CHECK(match);
+  if (!match || canCountAssertion()) {
+    CHECK(match);
+  }
   return match;
 }
 
