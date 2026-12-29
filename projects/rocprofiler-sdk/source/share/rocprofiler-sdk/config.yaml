@@ -7913,10 +7913,9 @@ rocprofiler-sdk:
     - name: SQ_WAVE_CYCLES
       description: >-
         The cycles spent executing waves in the CUs. This value is reported per-SE
-        (aggregates of SIMD values) and is nondeterministic. Units are in quad-cycles (4 cycles) on
-        gfx9 (gfx908, gfx90a, gfx94x, gfx950) and in cycles on gfx10 and later. On gfx1250 the value
-        is reported per WGP in a 32-bit counter that saturates. Useful for determining how much time
-        is spent executing wave code vs overhead/waiting.
+        (aggregates of SIMD values) and is nondeterministic. Units are in (quad)cycles. On gfx1250
+        the value is reported per WGP. Useful for determining how much time is spent executing wave
+        code vs overhead/waiting.
       properties: []
       definitions:
         - architectures:
