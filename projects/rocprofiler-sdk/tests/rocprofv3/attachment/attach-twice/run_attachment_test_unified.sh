@@ -81,7 +81,8 @@ expect_reattach_config_rejected() {
 expect_direct_filter_rejected() {
     local option_name=$1
     local env_assignment=$2
-    local log_file="${OUTPUT_DIR}/${OUTPUT_SUBDIR}/reject-${option_name}.log"
+    local case_name=${3:-${option_name}}
+    local log_file="${OUTPUT_DIR}/${OUTPUT_SUBDIR}/reject-${case_name}.log"
     local exit_code=0
 
     # Bypass the rocprofv3 configuration cache without removing it.
@@ -91,7 +92,7 @@ expect_direct_filter_rejected() {
 
     if [ "${exit_code}" -ne 1 ] ||
         ! grep -Fq "Reattach cannot change --${option_name}" "${log_file}"; then
-        echo "Expected direct reattachment to reject --${option_name}; exit code: ${exit_code}"
+        echo "Expected direct reattachment to reject ${case_name}; exit code: ${exit_code}"
         cat "${log_file}"
         return 1
     fi
@@ -117,8 +118,11 @@ export ROCP_TOOL_ATTACH=1
 
 OUTPUT_SUBDIR="attachment-output"
 COLLECTION_ARGS=(-s -f json rocpd --stats --summary --group-by-queue)
+TEST_APP_ARGS=()
 if [ "${FILTER_REJECTION}" = true ]; then
-    COLLECTION_ARGS=(--kernel-trace -f json)
+    # Tracing sees both kernels; the original include filter selects only simple_kernel for PMC.
+    COLLECTION_ARGS=(--kernel-trace --pmc SQ_WAVES --kernel-include-regex simple_kernel -f json)
+    TEST_APP_ARGS=(--launch-extra-kernel 1 1)
 fi
 SELECTED_REGION_ARGS=(--selected-regions false --selected-regions-ref-count false)
 APP_PID=""
@@ -152,7 +156,7 @@ fi
 
 # Start the test application in the background
 echo "Launching test application: ${TEST_APP}"
-LD_PRELOAD=${ROCPROF_PRELOAD} ${TEST_APP} &
+LD_PRELOAD="${ROCPROF_PRELOAD}" "${TEST_APP}" "${TEST_APP_ARGS[@]}" &
 APP_PID=$!
 
 # Wait for the application to be ready for attachment
@@ -234,6 +238,8 @@ if [ "${FILTER_REJECTION}" = true ]; then
     expect_direct_filter_rejected kernel-include-regex "ROCPROF_KERNEL_FILTER_INCLUDE_REGEX=nonexistent_kernel"
     expect_direct_filter_rejected kernel-exclude-regex "ROCPROF_KERNEL_FILTER_EXCLUDE_REGEX=simple_kernel"
     expect_direct_filter_rejected kernel-iteration-range "ROCPROF_KERNEL_FILTER_RANGE=1"
+    expect_direct_filter_rejected kernel-iteration-range "ROCPROF_KERNEL_FILTER_RANGE=[1-]" \
+        malformed-kernel-iteration-range
 else
     # Changing either selected-region control must be rejected before a second attachment.
     expect_reattach_config_rejected selected_regions true false

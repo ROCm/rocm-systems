@@ -25,6 +25,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <unordered_set>
 
@@ -32,6 +33,7 @@ namespace
 {
 using set_t = std::unordered_set<size_t>;
 using rocprofiler::tool::get_kernel_filter_range;
+using rocprofiler::tool::matches_kernel_filter_range;
 }  // namespace
 
 TEST(kernel_filter_range, mixed_singles_and_ranges)
@@ -80,4 +82,48 @@ TEST(kernel_filter_range, malformed_range_aborts)
 TEST(kernel_filter_range, non_integer_token_aborts)
 {
     EXPECT_DEATH(get_kernel_filter_range("[a]"), "Non-integer value detected");
+}
+
+TEST(kernel_filter_range, reattach_accepts_equivalent_ranges)
+{
+    const auto accepted = set_t{1, 2, 3, 5};
+    EXPECT_TRUE(matches_kernel_filter_range("[1, [1-3], 5]", accepted));
+    EXPECT_TRUE(matches_kernel_filter_range("5, 3, 2, 1", accepted));
+    EXPECT_TRUE(matches_kernel_filter_range("", {}));
+    EXPECT_TRUE(matches_kernel_filter_range("[]", {}));
+    EXPECT_FALSE(matches_kernel_filter_range("", accepted));
+    EXPECT_FALSE(matches_kernel_filter_range("[1-3]", accepted));
+    EXPECT_FALSE(matches_kernel_filter_range("[1-4]", accepted));
+}
+
+TEST(kernel_filter_range, reattach_accepts_startup_range_endpoints)
+{
+    const auto expected = set_t{1, 2, 3};
+    for(const auto* text : {"[+1-3]", "[1-+3]", "[\t+1-\t+3]"})
+    {
+        const auto accepted = get_kernel_filter_range(text);
+        ASSERT_EQ(accepted, expected) << text;
+        EXPECT_TRUE(matches_kernel_filter_range(text, accepted)) << text;
+    }
+}
+
+TEST(kernel_filter_range, reattach_rejects_malformed_ranges)
+{
+    const auto accepted = set_t{1, 2, 3};
+    for(const auto* text : {"[1-]", "[a-2]", "1x-3", "1--3", "[1-3", "1-3]", "[3-1]"})
+        EXPECT_FALSE(matches_kernel_filter_range(text, accepted)) << text;
+    EXPECT_FALSE(matches_kernel_filter_range("[3-1]", {}));
+    EXPECT_FALSE(matches_kernel_filter_range("+1", {1}));
+    EXPECT_FALSE(matches_kernel_filter_range("[++1-3]", accepted));
+    EXPECT_FALSE(matches_kernel_filter_range("[+1-+]", accepted));
+    EXPECT_FALSE(matches_kernel_filter_range("[+1-+3x]", accepted));
+}
+
+TEST(kernel_filter_range, reattach_handles_size_t_limits)
+{
+    const auto max_index = std::numeric_limits<size_t>::max();
+    const auto max_text  = std::to_string(max_index);
+    EXPECT_TRUE(matches_kernel_filter_range(max_text + "-" + max_text, {max_index}));
+    EXPECT_FALSE(matches_kernel_filter_range(max_text + "0", {max_index}));
+    EXPECT_FALSE(matches_kernel_filter_range("1-" + max_text, {1, 2, 3}));
 }

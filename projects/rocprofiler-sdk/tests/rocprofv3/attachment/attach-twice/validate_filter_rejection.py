@@ -3,16 +3,22 @@
 # SPDX-License-Identifier: MIT
 
 
-def test_retry_captures_kernel_dispatches(json_data):
+def test_retry_preserves_kernel_filter(json_data):
     data = json_data["rocprofiler-sdk-tool"]
-    expected_ids = {
-        symbol["kernel_id"]
+    kernel_names = {
+        symbol["kernel_id"]: symbol["formatted_kernel_name"]
         for symbol in data["kernel_symbols"]
-        if "simple_kernel" in symbol["formatted_kernel_name"]
     }
-    dispatches = data["buffer_records"]["kernel_dispatch"]
+    traced_kernels = {
+        kernel_names[record["dispatch_info"]["kernel_id"]]
+        for record in data["buffer_records"]["kernel_dispatch"]
+    }
+    assert any("simple_kernel" in name for name in traced_kernels)
+    assert any("extra_kernel" in name for name in traced_kernels)
 
-    assert dispatches, "The successful retry captured no kernel dispatches"
-    assert any(
-        record["dispatch_info"]["kernel_id"] in expected_ids for record in dispatches
-    ), "The original kernel filter did not capture simple_kernel after rejection"
+    counters = data["callback_records"]["counter_collection"]
+    assert counters, "The successful retry captured no counter records"
+    for record in counters:
+        kernel_name = kernel_names[record["dispatch_data"]["dispatch_info"]["kernel_id"]]
+        assert "simple_kernel" in kernel_name, f"Collected counters for {kernel_name}"
+        assert record["records"], f"No counter samples for {kernel_name}"

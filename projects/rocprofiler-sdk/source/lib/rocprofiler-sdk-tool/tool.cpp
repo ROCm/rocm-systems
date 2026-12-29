@@ -29,6 +29,7 @@
 #include "graph_stack.hpp"
 #include "helper.hpp"
 #include "kernel_dispatch_record.hpp"
+#include "kernel_filter_range.hpp"
 #include "kernel_iteration_filter.hpp"
 #include "stream_stack.hpp"
 
@@ -2906,20 +2907,24 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
     }
     ::output_generation_thread.wlock([](auto& thread_ptr) { reset_output_thread(thread_ptr); });
 
-    const auto& original_config  = tool::get_config();
-    auto        requested_config = tool::config{};
+    namespace attach_protocol   = rocprofiler::attach_protocol;
+    const auto& original_config = tool::get_config();
+    if(!tool::matches_kernel_filter_range(
+           common::get_env(tool::kernel_filter_range_env, std::string{}),
+           original_config.kernel_filter_range))
+        return attach_protocol::kernel_range_mismatch;
+
+    // Reuse the accepted set so the constructor doesn't run the startup range parser.
+    auto requested_config = tool::config{original_config.kernel_filter_range};
 
     // re-parsing restores options that tool_init turned off, so turn them off again before the
     // comparison
     apply_core_capability_gates(requested_config);
 
-    namespace attach_protocol = rocprofiler::attach_protocol;
     if(requested_config.kernel_filter_include != original_config.kernel_filter_include)
         return attach_protocol::kernel_include_mismatch;
     if(requested_config.kernel_filter_exclude != original_config.kernel_filter_exclude)
         return attach_protocol::kernel_exclude_mismatch;
-    if(requested_config.kernel_filter_range != original_config.kernel_filter_range)
-        return attach_protocol::kernel_range_mismatch;
     if(!tool::is_attach_invariant(requested_config, original_config))
         return attach_protocol::config_mismatch;
 

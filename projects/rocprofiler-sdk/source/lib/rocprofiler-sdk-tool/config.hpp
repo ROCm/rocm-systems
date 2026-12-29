@@ -36,6 +36,7 @@
 
 #include <fmt/format.h>
 
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -105,6 +106,7 @@ struct config : output_config
     };
 
     config();
+    explicit config(std::optional<std::unordered_set<size_t>> validated_kernel_filter_range);
 
     ~config()                 = default;
     config(const config&)     = default;
