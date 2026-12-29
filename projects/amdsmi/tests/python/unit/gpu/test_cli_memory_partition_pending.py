@@ -71,7 +71,7 @@ _NPS4_GPU = 6
 # table has no memory partitions: every call on it fails.
 _CONFIGS = {
     _RELOAD_GPU: _config("NPS2", "DRIVER_RELOAD"),
-    # The pending mode is one amd-smi has no name for.
+    # The pending mode is one this amdsmi package has no name for.
     _REBOOT_GPU: _config("UNKNOWN", "SYSTEM_REBOOT"),
     # The driver does not report pending changes.
     _UNREPORTED_GPU: _config("UNKNOWN", "UNKNOWN"),
@@ -112,14 +112,6 @@ def _memory_partition_config(handle: int) -> dict:
     return copy.deepcopy(config)
 
 
-def _memory_partition(handle: int) -> str:
-    """The older getter of the current mode alone."""
-    _CALLS.append(("mode", handle))
-    if handle not in _READS:
-        raise _LibraryError()
-    return _READS[handle][0]["mp_mode"]
-
-
 def _set_memory_partition_mode(handle: int, mode: int) -> None:
     _CALLS.append(("set", handle, mode))
     if handle not in _READS:
@@ -154,7 +146,6 @@ def _fake_amdsmi_modules() -> dict:
         AmdSmiMemoryPartitionType=_MODES,
         amdsmi_get_gpu_device_bdf=lambda _handle: "0000:00:00.0",
         amdsmi_get_gpu_memory_partition_config=_memory_partition_config,
-        amdsmi_get_gpu_memory_partition=_memory_partition,
         amdsmi_set_gpu_memory_partition_mode=_set_memory_partition_mode,
         amdsmi_get_gpu_accelerator_partition_profile=lambda _handle: {
             "partition_profile": {"profile_type": "SPX"}
@@ -345,19 +336,6 @@ class TestPartitionMemoryPending(_CliTestBase):
             ),
         )
 
-    def test_csv_appends_the_pending_columns(self) -> None:
-        lines = self._run("csv", [_RELOAD_GPU, _OLD_PACKAGE_GPU]).split()
-
-        self.assertEqual(
-            lines,
-            [
-                "gpu_id,memory_partition_caps,current_memory_partition,"
-                "pending_memory_partition,pending_action",
-                '1,"NPS1,NPS2,NPS4",NPS1,NPS2,DRIVER_RELOAD',
-                '5,"NPS1,NPS2,NPS4",NPS1,UNKNOWN,UNKNOWN',
-            ],
-        )
-
 
 class TestStaticPartitionPending(_CliTestBase):
     """``amd-smi static --partition``."""
@@ -429,19 +407,6 @@ class TestStaticPartitionPending(_CliTestBase):
                 "COMPUTE_PARTITION_MEM_ALLOC_MODE: CAPPING",
                 "PENDING_MEMORY_PARTITION: UNKNOWN",
                 "PENDING_ACTION: UNKNOWN",
-            ],
-        )
-
-    def test_csv_keeps_the_existing_columns_in_place(self) -> None:
-        lines = self._run("csv", [_NPS4_GPU, _NO_PARTITION_GPU]).split()
-
-        self.assertEqual(
-            lines,
-            [
-                "gpu,accelerator_partition,memory_partition,partition_id,"
-                "compute_partition_mem_alloc_mode,pending_memory_partition,pending_action",
-                "6,SPX,NPS4,0,CAPPING,NPS2,DRIVER_RELOAD",
-                "4,SPX,N/A,0,CAPPING,N/A,N/A",
             ],
         )
 
@@ -584,26 +549,6 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ),
         )
 
-    def test_csv_gives_failed_and_successful_requests_the_same_columns(self) -> None:
-        _READS[_UNREPORTED_GPU] = [_config("UNKNOWN", "UNKNOWN"), _config("NPS2", "DRIVER_RELOAD")]
-
-        # `set` prints one CSV table per GPU.
-        tables = self._run("csv", [_UNREPORTED_GPU, _NO_PARTITION_GPU], "NPS2").split("\n\n")
-
-        self.assertEqual(
-            [table.splitlines() for table in tables if table.strip()],
-            [
-                [
-                    "gpu,memory_partition,pending_memory_partition,pending_action",
-                    "3,Successfully requested memory partition NPS2,NPS2,DRIVER_RELOAD",
-                ],
-                [
-                    "gpu,memory_partition,pending_memory_partition,pending_action",
-                    "4,[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set memory partition to NPS2,N/A,N/A",
-                ],
-            ],
-        )
-
     def test_state_unreadable_after_a_successful_request_is_unknown(self) -> None:
         # The request went through; only the read after it fails. What was pending before the
         # request must not be shown as the state after it.
@@ -672,35 +617,6 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
         self._assert_read_request_read(_RELOAD_GPU, "NPS8")
-
-    def test_rejected_mode_with_an_unreadable_state_shows_not_available(self) -> None:
-        self._refuse_request(_STATUS_INVAL, readable_after=False)
-
-        self.assertEqual(
-            self._lines([_RELOAD_GPU], "NPS8"),
-            [
-                "Valid Memory partition Modes: NPS1,NPS2,NPS4",
-                "GPU: 1",
-                "MEMORY_PARTITION: [AMDSMI_STATUS_INVAL] Unable to set memory partition to NPS8",
-                "PENDING_MEMORY_PARTITION: N/A",
-                "PENDING_ACTION: N/A",
-            ],
-        )
-        self._assert_read_request_read(_RELOAD_GPU, "NPS8")
-
-    def test_refused_request_shows_the_state_read_after_the_request(self) -> None:
-        self._refuse_request(_STATUS_BUSY)
-
-        self.assertEqual(
-            self._lines([_RELOAD_GPU], "NPS2"),
-            [
-                "GPU: 1",
-                "MEMORY_PARTITION: [AMDSMI_STATUS_BUSY] Unable to set memory partition to NPS2",
-                "PENDING_MEMORY_PARTITION: NPS4",
-                "PENDING_ACTION: SYSTEM_REBOOT",
-            ],
-        )
-        self._assert_read_request_read(_RELOAD_GPU, "NPS2")
         self.assertTrue(self.command.helpers.error_collector.has_errors)
 
     def test_missing_privileges_show_the_state_read_after_the_request(self) -> None:

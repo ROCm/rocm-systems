@@ -4,12 +4,16 @@
 
 """Pending memory partition fields of amdsmi_get_gpu_memory_partition_config() (hardware-free)."""
 
+import ctypes
 import unittest
 from unittest import mock
 
 from common.common import amdsmi
 
 _WRAPPER = amdsmi.amdsmi_wrapper
+_CONFIG_SIZE = 872
+_PENDING_MP_MODE_OFFSET = 784
+_PENDING_ACTION_OFFSET = 788
 
 
 def _config_with(*, mp_mode: int, pending_mp_mode: int, pending_action: int) -> dict:
@@ -56,9 +60,13 @@ class TestMemoryPartitionConfigPending(unittest.TestCase):
             },
         )
 
-    def test_values_the_wrapper_cannot_name_read_unknown(self) -> None:
-        # A newer library may report a mode or an action this wrapper predates.
-        self.assertEqual(self._pending(3, 99), ("UNKNOWN", "UNKNOWN"))
+    def test_pending_fields_keep_the_struct_layout(self) -> None:
+        # The two fields took the first slot of the reserved tail.
+        struct_type = _WRAPPER.struct_amdsmi_memory_partition_config_t
+        self.assertEqual(ctypes.sizeof(struct_type), _CONFIG_SIZE)
+        self.assertEqual(struct_type.pending_mp_mode.offset, _PENDING_MP_MODE_OFFSET)
+        self.assertEqual(struct_type.pending_action.offset, _PENDING_ACTION_OFFSET)
+        self.assertEqual(struct_type.reserved.offset + struct_type.reserved.size, _CONFIG_SIZE)
 
     def test_active_mode_the_wrapper_cannot_name_reads_not_available(self) -> None:
         config = _config_with(
@@ -83,9 +91,10 @@ class TestMemoryPartitionConfigPending(unittest.TestCase):
             ((nps2, unknown_action), ("NPS2", "UNKNOWN")),
             ((unknown_mode, reboot), ("UNKNOWN", "SYSTEM_REBOOT")),
             ((unknown_mode, none), ("UNKNOWN", "NONE")),
-            # A number the wrapper cannot name must not take the other value with it.
+            # A newer library may report a number this wrapper predates: it must not take
+            # the other value with it.
             ((3, reboot), ("UNKNOWN", "SYSTEM_REBOOT")),
             ((nps2, 99), ("NPS2", "UNKNOWN")),
         ):
-            with self.subTest(expected=expected):
+            with self.subTest(reported=reported):
                 self.assertEqual(self._pending(*reported), expected)
