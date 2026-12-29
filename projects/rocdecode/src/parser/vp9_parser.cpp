@@ -268,7 +268,25 @@ ParserResult Vp9VideoParser::NotifyNewSequence(Vp9UncompressedHeader *p_uncomp_h
     }
 
     video_format_params_.reconfig_options = reconfig_option_;
+
+    // 7.2.2: color_space, as the matrix_coefficients code of H.264 Table E-5. VP9 doesn't code the video format, the color
+    // primaries or the transfer characteristics.
+    static const uint8_t matrix_coefficients[] = {
+        2, // CS_UNKNOWN: Unspecified
+        5, // CS_BT_601
+        1, // CS_BT_709
+        6, // CS_SMPTE_170
+        7, // CS_SMPTE_240
+        9, // CS_BT_2020: non-constant luminance
+        2, // CS_RESERVED: Unspecified
+        0, // CS_RGB: Identity
+    };
     video_format_params_.video_signal_description = {0};
+    video_format_params_.video_signal_description.video_format = 5;             // Unspecified
+    video_format_params_.video_signal_description.video_full_range_flag = p_uncomp_header->color_config.color_range;
+    video_format_params_.video_signal_description.color_primaries = 2;          // Unspecified
+    video_format_params_.video_signal_description.transfer_characteristics = 2; // Unspecified
+    video_format_params_.video_signal_description.matrix_coefficients = matrix_coefficients[p_uncomp_header->color_config.color_space];
     video_format_params_.seqhdr_data_length = 0;
 
     // callback function with RocdecVideoFormat params filled out
@@ -589,6 +607,7 @@ ParserResult Vp9VideoParser::ParseUncompressedHeaderBody(uint8_t *p_stream, size
                 }                
             } else {
                 p_uncomp_header->color_config.color_space = CS_BT_601;
+                p_uncomp_header->color_config.color_range = kStudioSwing;
                 p_uncomp_header->color_config.subsampling_x = 1;
                 p_uncomp_header->color_config.subsampling_y = 1;
                 p_uncomp_header->color_config.bit_depth = 8;

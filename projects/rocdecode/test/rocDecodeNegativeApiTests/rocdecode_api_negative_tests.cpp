@@ -26,6 +26,7 @@ THE SOFTWARE.
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1179,9 +1180,11 @@ private:
 // A VP9 key frame, or intra only frame, of size x size pixels (VP9 bitstream specification 6.2). The uncompressed header
 // is followed by zero bytes for the compressed header and the tile data, which the parser hands to the decoder without
 // reading them. Profile 0 is written as 8 bit 4:2:0, profile 1 as 8 bit with the given subsampling (4:4:4 by default),
-// and profile 2 as 10 bit 4:2:0.
+// and profile 2 as 10 bit 4:2:0. color_space is CS_BT_709 by default. With CS_RGB, which needs profile 1, color_range and
+// the subsampling aren't coded: it is full range 4:4:4.
 std::vector<uint8_t> Vp9FormatChangeFrame(uint32_t profile, bool intra_only, uint32_t size = 64, uint32_t subsampling_x = 0,
-                                          uint32_t subsampling_y = 0) {
+                                          uint32_t subsampling_y = 0, uint32_t color_space = 2, uint32_t color_range = 0) {
+    const uint32_t kColorSpaceRgb = 7;
     HeaderBitWriter bits;
     bits.Put(2, 2);             // frame_marker
     bits.Put(profile & 1, 1);   // profile_low_bit
@@ -1200,11 +1203,15 @@ std::vector<uint8_t> Vp9FormatChangeFrame(uint32_t profile, bool intra_only, uin
         if (profile >= 2) {
             bits.Put(0, 1);     // ten_or_twelve_bit: 10 bit
         }
-        bits.Put(2, 3);         // color_space: CS_BT_709
-        bits.Put(0, 1);         // color_range
+        bits.Put(color_space, 3);
+        if (color_space != kColorSpaceRgb) {
+            bits.Put(color_range, 1);
+            if (profile == 1) {
+                bits.Put(subsampling_x, 1);
+                bits.Put(subsampling_y, 1);
+            }
+        }
         if (profile == 1) {
-            bits.Put(subsampling_x, 1);
-            bits.Put(subsampling_y, 1);
             bits.Put(0, 1);     // reserved_zero
         }
     }
@@ -1242,9 +1249,12 @@ void AppendFormatChangeObu(std::vector<uint8_t> &temporal_unit, uint32_t obu_typ
 // data of its one tile, which the parser hands to the decoder without reading it. seq_profile 1 makes it 4:4:4 instead.
 // A nonzero render_height gives the frame a render size of 64 x render_height, and bad_film_grain ends its header with
 // film grain parameters that have more luma points (15) than allowed (14), which the parser rejects after it has read the
-// rest of the header.
+// rest of the header. color_description holds color_primaries, transfer_characteristics and matrix_coefficients, or
+// nothing to leave them out of the sequence header. With the sRGB one, {1, 13, 0}, which needs seq_profile 1, color_range
+// isn't coded: it is full range.
 std::vector<uint8_t> Av1FormatChangeFrame(bool ten_bit, bool mono_chrome, uint32_t render_height = 0, bool bad_film_grain = false,
-                                          uint32_t seq_profile = 0) {
+                                          uint32_t seq_profile = 0, const std::vector<uint32_t> &color_description = {},
+                                          uint32_t color_range = 0) {
     HeaderBitWriter seq;
     seq.Put(seq_profile, 3);    // seq_profile
     seq.Put(1, 1);              // still_picture
@@ -1260,8 +1270,13 @@ std::vector<uint8_t> Av1FormatChangeFrame(bool ten_bit, bool mono_chrome, uint32
     if (seq_profile != 1) {
         seq.Put(mono_chrome, 1);  // mono_chrome, which seq_profile 1 doesn't code: it is 4:4:4
     }
-    seq.Put(0, 1);              // color_description_present_flag
-    seq.Put(0, 1);              // color_range
+    seq.Put(!color_description.empty(), 1);  // color_description_present_flag
+    for (uint32_t code : color_description) {
+        seq.Put(code, 8);
+    }
+    if (color_description != std::vector<uint32_t>{1, 13, 0}) {
+        seq.Put(color_range, 1);
+    }
     if (!mono_chrome) {
         if (seq_profile == 0) {
             seq.Put(0, 2);      // chroma_sample_position, coded only for 4:2:0
@@ -1514,6 +1529,127 @@ int RocDecodeApiNegativeTests::TestParseVideoDataFormatChange() {
                       << callbacks.keep_surfaces << " of them keeping the surfaces and " << callbacks.cropped << " with another "
                       << "display area, and " << callbacks.pictures << " pictures, " << callbacks.pictures_of_another_format
                       << " of them in another format" << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
+namespace {
+
+// video_signal_description as {video_format, video_full_range_flag, color_primaries, transfer_characteristics,
+// matrix_coefficients}
+typedef std::array<int, 5> ColorDescription;
+
+// Sequence and decode callbacks seen by TestParseVideoDataColorDescription()
+struct ColorDescriptionCallbacks {
+    std::vector<ColorDescription> sequences;  // description of each sequence callback
+    std::string reconfig_options;             // of each sequence callback: N for new surfaces, K for keeping them
+    int pictures = 0;                         // decode callbacks
+};
+
+int ROCDECAPI ColorDescriptionSequenceCallback(void *user_data, RocdecVideoFormat *video_format) {
+    ColorDescriptionCallbacks *callbacks = static_cast<ColorDescriptionCallbacks *>(user_data);
+    const auto &description = video_format->video_signal_description;
+    callbacks->sequences.push_back({description.video_format, description.video_full_range_flag, description.color_primaries,
+                                    description.transfer_characteristics, description.matrix_coefficients});
+    callbacks->reconfig_options += video_format->reconfig_options == ROCDEC_RECONFIG_KEEP_SURFACES ? "K" : "N";
+    return 1;
+}
+
+int ROCDECAPI ColorDescriptionDecodeCallback(void *user_data, RocdecPicParams *) {
+    static_cast<ColorDescriptionCallbacks *>(user_data)->pictures++;
+    return 1;
+}
+
+// For example "{5, 0, 2, 2, 1} {5, 1, 2, 2, 5}", for the failure messages
+std::string ColorDescriptionNames(const std::vector<ColorDescription> &descriptions) {
+    std::string names;
+    for (const ColorDescription &description : descriptions) {
+        names += names.empty() ? "{" : " {";
+        for (size_t i = 0; i < description.size(); i++) {
+            names += (i ? ", " : "") + std::to_string(description[i]);
+        }
+        names += "}";
+    }
+    return names.empty() ? "none" : names;
+}
+
+} // namespace
+
+int RocDecodeApiNegativeTests::TestParseVideoDataColorDescription() {
+    std::cout << "info: Executing color description test cases for the rocDecParseVideoData API" << std::endl;
+    int result = EXIT_SUCCESS;
+
+    // The sequence callback has to report the color description that the stream codes, and 5 (video_format) or 2 (the other
+    // codes), which mean unspecified, for what it doesn't code. A matrix_coefficients of 0 means that the pictures are RGB.
+    // These tests need no decoder and no GPU.
+    struct TestCase {
+        std::string name;
+        rocDecVideoCodec codec;
+        std::vector<std::vector<uint8_t>> frames;
+        std::vector<ColorDescription> expected_sequences;
+        const char *expected_reconfig_options;
+    };
+    const auto vp9_frame = [](uint32_t color_space, uint32_t color_range, uint32_t size = 64) {
+        return Vp9FormatChangeFrame(0, false, size, 0, 0, color_space, color_range);
+    };
+    const auto av1_frame = [](const std::vector<uint32_t> &color_description, uint32_t color_range, bool ten_bit = false) {
+        return Av1FormatChangeFrame(ten_bit, false, 0, false, 0, color_description, color_range);
+    };
+    std::vector<TestCase> test_cases = {
+        {"VP9 CS_RGB", rocDecVideoCodec_VP9, {Vp9FormatChangeFrame(1, false, 64, 0, 0, 7)}, {{5, 1, 2, 2, 0}}, "N"},
+        // An intra only frame of profile 0 codes no color description: it is BT.601 and, as in libvpx, limited range.
+        {"VP9 smaller intra only frame after a key frame of another color description", rocDecVideoCodec_VP9,
+         {vp9_frame(2, 1, 128), Vp9FormatChangeFrame(0, true, 64)}, {{5, 1, 2, 2, 1}, {5, 0, 2, 2, 5}}, "NK"},
+        {"AV1 without a color description, limited range", rocDecVideoCodec_AV1, {av1_frame({}, 0)}, {{5, 0, 2, 2, 2}}, "N"},
+        {"AV1 without a color description, full range", rocDecVideoCodec_AV1, {av1_frame({}, 1)}, {{5, 1, 2, 2, 2}}, "N"},
+        {"AV1 monochrome BT.709, full range", rocDecVideoCodec_AV1,
+         {Av1FormatChangeFrame(false, true, 0, false, 0, {1, 1, 1}, 1)}, {{5, 1, 1, 1, 1}}, "N"},
+        {"AV1 sRGB", rocDecVideoCodec_AV1, {Av1FormatChangeFrame(false, false, 0, false, 1, {1, 13, 0})}, {{5, 1, 1, 13, 0}}, "N"},
+        {"AV1 10 bit BT.2020 PQ", rocDecVideoCodec_AV1, {av1_frame({9, 16, 9}, 0, true)}, {{5, 0, 9, 16, 9}}, "N"},
+    };
+    // matrix_coefficients for color_space 0 to 6: CS_UNKNOWN, CS_BT_601, CS_BT_709, CS_SMPTE_170, CS_SMPTE_240, CS_BT_2020
+    // and CS_RESERVED
+    const int vp9_matrix_coefficients[] = {2, 5, 1, 6, 7, 9, 2};
+    for (int color_space = 0; color_space < 7; color_space++) {
+        for (int color_range = 0; color_range < 2; color_range++) {
+            test_cases.push_back({"VP9 color_space " + std::to_string(color_space) + ", color_range " + std::to_string(color_range), rocDecVideoCodec_VP9,
+                                  {vp9_frame(color_space, color_range)}, {{5, color_range, 2, 2, vp9_matrix_coefficients[color_space]}}, "N"});
+        }
+    }
+    for (const auto &test_case : test_cases) {
+        ColorDescriptionCallbacks callbacks;
+        RocdecParserParams params = {};
+        params.codec_type = test_case.codec;
+        params.max_num_decode_surfaces = 1;
+        params.max_display_delay = 1;
+        params.user_data = &callbacks;
+        params.pfn_sequence_callback = ColorDescriptionSequenceCallback;
+        params.pfn_decode_picture = ColorDescriptionDecodeCallback;
+        params.pfn_display_picture = FormatChangeDisplayCallback;
+        RocdecVideoParser parser_handle = nullptr;
+        rocDecStatus rocdecode_status = rocDecCreateVideoParser(&parser_handle, &params);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << test_case.name << ": rocDecCreateVideoParser returned status " << rocdecode_status << std::endl;
+            result = EXIT_FAILURE;
+            continue;
+        }
+        int errors = 0;
+        for (const auto &frame : test_case.frames) {
+            RocdecSourceDataPacket packet = {};
+            packet.payload = frame.data();
+            packet.payload_size = static_cast<uint32_t>(frame.size());
+            errors += rocDecParseVideoData(parser_handle, &packet) != ROCDEC_SUCCESS;
+        }
+        rocDecDestroyVideoParser(parser_handle);
+        if (errors != 0 || callbacks.pictures != static_cast<int>(test_case.frames.size()) ||
+            callbacks.sequences != test_case.expected_sequences || callbacks.reconfig_options != test_case.expected_reconfig_options) {
+            std::cerr << test_case.name << ": expected " << test_case.frames.size() << " pictures without an error and sequence callbacks with "
+                      << "video_signal_description " << ColorDescriptionNames(test_case.expected_sequences) << " and reconfigure options "
+                      << test_case.expected_reconfig_options << " (N new surfaces, K keep surfaces), but got " << callbacks.pictures
+                      << " pictures, " << errors << " errors, " << ColorDescriptionNames(callbacks.sequences) << " and "
+                      << callbacks.reconfig_options << std::endl;
             result = EXIT_FAILURE;
         }
     }
@@ -1882,6 +2018,7 @@ int RocDecodeApiNegativeTests::RunTests() {
         TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestFailedReconfigureDecoder() ||
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestParseVideoDataFormatChange() ||
+        TestParseVideoDataColorDescription() ||
         TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
         TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {
