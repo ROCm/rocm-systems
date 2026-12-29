@@ -1242,7 +1242,7 @@ typedef enum {
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,  //!< Pending state not known
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 1,     //!< No change is pending
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD =
-      2,  //!< Pending change requires a driver reload, or the driver doesn't report pending state
+      2,  //!< A driver reload applies a pending change
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT =
       3,  //!< Pending change requires a system reboot
 } amdsmi_memory_partition_pending_action_t;
@@ -1267,8 +1267,8 @@ typedef struct {
                                  pending or the pending mode is not known:
                                  pending_action tells which. */
   uint32_t pending_action;  /**< amdsmi_memory_partition_pending_action_t value for the
-                                 action required to apply pending_mp_mode. On a driver
-                                 that doesn't report pending state it is always
+                                 action required to apply pending_mp_mode. On an amdgpu
+                                 driver that doesn't report pending state it is always
                                  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD,
                                  with pending_mp_mode unknown: a reload is how such a
                                  driver applies a change. */
