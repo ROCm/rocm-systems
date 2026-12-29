@@ -70,17 +70,31 @@ TEST(GpuUnit, MemoryPartitionConfigReportsAPendingDriverReload) {
   EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
 }
 
-// A change to a lower mode keeps its mode and action, like a change to a higher one.
+// Each known mode is read as the active and as the pending one, and a change to a lower mode
+// keeps its mode and action like a change to a higher one.
 TEST(GpuUnit, MemoryPartitionConfigReportsAPendingSystemReboot) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  gpu.WriteCurrentFile("NPS8\nP: NPS4 A: S\n");
+  struct Change {
+    const char* content;
+    amdsmi_memory_partition_type_t active;
+    amdsmi_memory_partition_type_t pending;
+  };
+  for (const Change& change :
+       {Change{"NPS1\nP: NPS8 A: S\n", AMDSMI_MEMORY_PARTITION_NPS1, AMDSMI_MEMORY_PARTITION_NPS8},
+        Change{"NPS8\nP: NPS4 A: S\n", AMDSMI_MEMORY_PARTITION_NPS8, AMDSMI_MEMORY_PARTITION_NPS4},
+        Change{"NPS4\nP: NPS2 A: S\n", AMDSMI_MEMORY_PARTITION_NPS4, AMDSMI_MEMORY_PARTITION_NPS2},
+        Change{"NPS2\nP: NPS1 A: S\n", AMDSMI_MEMORY_PARTITION_NPS2,
+               AMDSMI_MEMORY_PARTITION_NPS1}}) {
+    SCOPED_TRACE(change.content);
+    gpu.WriteCurrentFile(change.content);
 
-  amdsmi_memory_partition_config_t config;
-  ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
-  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS8);
-  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS4);
-  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT);
+    amdsmi_memory_partition_config_t config;
+    ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.mp_mode, change.active);
+    EXPECT_EQ(config.pending_mp_mode, change.pending);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT);
+  }
 }
 
 // Tokens may be separated by any blanks, and fields after the action are not amd-smi's to read.
@@ -127,8 +141,9 @@ TEST(GpuUnit, MemoryPartitionConfigReadsThePendingChangeFromTheSecondLine) {
 TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAPendingModeThatIsTheActiveOne) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"NPS2\nP: NPS2 A: D\n", "NPS2\nP: NPS2 A: S\n",
-                              "NPS2\nP: NPS2 A: X\n", "NPS2\nP: NPS2\n"}) {
+  for (const char* content :
+       {"NPS2\nP: NPS2 A: D\n", "NPS2\nP: NPS2 A: S\n", "NPS2\nP: NPS2 A: X\n", "NPS2\nP: NPS2\n",
+        "NPS2\textra\nP: NPS2 A: S\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
@@ -141,14 +156,15 @@ TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAPendingModeThatIsTheActiveO
 }
 
 // An action the library does not know must not hide that a change is pending. The action is
-// one upper case letter.
+// one upper case letter, and its tag comes right after the mode.
 TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
   for (const char* content :
        {"NPS1\nP: NPS2 A: X\n", "NPS1\nP: NPS2 A: d\n", "NPS1\nP: NPS2 A: s\n",
         "NPS1\nP: NPS2 a: D\n", "NPS1\nP: NPS2\n", "NPS1\nP: NPS2 A: DEFER\n",
-        "NPS1\nP: NPS2 A: SOFT\n", "NPS1\nP: NPS2 A:extra D\n"}) {
+        "NPS1\nP: NPS2 A: SOFT\n", "NPS1\nP: NPS2 A:extra D\n", "NPS1\nP: NPS2 T: 30 A: D\n",
+        "NPS1\nP: NPS2 A:\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
@@ -161,12 +177,13 @@ TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
 }
 
 // The driver knows modes amd-smi has no name for, such as NPS3. A token that only starts like
-// a known mode is not that mode.
+// a known mode, or writes its number another way, is not that mode.
 TEST(GpuUnit, MemoryPartitionConfigKeepsTheActionOfAnUnknownPendingMode) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"NPS1\nP: NPS3 A: S\n", "NPS1\nP: NPS16 A: S\n",
-                              "NPS1\nP: NPS22 A: S\n", "NPS1\nP: NPS2X A: S\n"}) {
+  for (const char* content :
+       {"NPS1\nP: NPS3 A: S\n", "NPS1\nP: NPS16 A: S\n", "NPS1\nP: NPS22 A: S\n",
+        "NPS1\nP: NPS2X A: S\n", "NPS1\nP: NPS02 A: S\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
@@ -182,8 +199,9 @@ TEST(GpuUnit, MemoryPartitionConfigKeepsTheActionOfAnUnknownPendingMode) {
 TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAnUnrecognizedSecondLine) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"NPS1\np: NPS2 a: d\n", "NPS1\nX: NPS2 A: D\n", "NPS1\nP:NPS2 A:D\n",
-                              "NPS1\nNPS2\n", "NPS1\nP:extra NPS2 A: D\n"}) {
+  for (const char* content :
+       {"NPS1\np: NPS2 a: d\n", "NPS1\nX: NPS2 A: D\n", "NPS1\nP:NPS2 A:D\n", "NPS1\nNPS2\n",
+        "NPS1\nP:extra NPS2 A: D\n", "NPS1\nT: 30 P: NPS2 A: D\n", "NPS1\nP:\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
@@ -195,13 +213,13 @@ TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAnUnrecognizedSecondLine) {
   }
 }
 
-// The driver prints UNKNOWN for a mode it cannot name, and knows NPS3 and NPS6. A file that
-// gives nothing to read fails the same way.
+// The driver prints UNKNOWN for a mode it cannot name, and knows NPS3 and NPS6.
+// An empty file or a blank first line also gives no active mode.
 TEST(GpuUnit, MemoryPartitionConfigRejectsAnActiveModeItCannotName) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content :
-       {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "NPS2X\n", "NPS22\n", "\n", ""}) {
+  for (const char* content : {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "NPS2X\n", "NPS22\n", "NPS02\n",
+                              "\n", "", "\nNPS2\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
