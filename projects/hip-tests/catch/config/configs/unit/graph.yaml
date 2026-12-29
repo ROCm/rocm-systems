@@ -622,6 +622,9 @@ graph:
   Unit_hipGraphExecUpdate_CapturedSiblingOrder:
     <<: *level_default
     tags: [exec]
+  Unit_hipGraphExecUpdate_MemAllocFreeNodes:
+    <<: *level_default
+    tags: [exec]
   Unit_hipGraphExecUpdate_MultiThreadRecapture:
     <<: *level_default
     tags: [exec]

@@ -1746,6 +1746,141 @@ HIP_TEST_CASE(Unit_hipGraphExecUpdate_CapturedSiblingOrder) {
   }
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *  - Updates an executable graph that has memory allocation and free nodes. An update with the same
+ *    graph succeeds. A graph with other allocations is rejected and doesn't change the executable
+ *    graph, not even the kernel in front of the allocation.
+ * Test source
+ * ------------------------
+ *  - unit/graph/hipGraphExecUpdate.cc
+ */
+HIP_TEST_CASE(Unit_hipGraphExecUpdate_MemAllocFreeNodes) {
+  int mem_pool_support = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&mem_pool_support, hipDeviceAttributeMemoryPoolsSupported, 0));
+  if (!mem_pool_support) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kMemoryPoolUnsupported);
+  }
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<int> output(LinearAllocs::hipMalloc, 2 * sizeof(int));
+
+  auto capture = [&](hipGraph_t* graph, auto&& work) {
+    HIP_CHECK(hipStreamBeginCapture(stream.stream(), hipStreamCaptureModeGlobal));
+    work();
+    HIP_CHECK(hipStreamEndCapture(stream.stream(), graph));
+  };
+  auto store_through_temp = [&](int value) {
+    GraphExecUpdateStore<<<1, 1, 0, stream.stream()>>>(output.ptr() + 1, value);
+    int* temp = nullptr;
+    HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&temp), sizeof(int), stream.stream()));
+    GraphExecUpdateStore<<<1, 1, 0, stream.stream()>>>(temp, value);
+    GraphExecUpdateCopy<<<1, 1, 0, stream.stream()>>>(output.ptr(), temp);
+    HIP_CHECK(hipFreeAsync(temp, stream.stream()));
+  };
+  auto check_launch = [&](hipGraphExec_t exec, int expected) {
+    HIP_CHECK(hipMemset(output.ptr(), 0, 2 * sizeof(int)));
+    HIP_CHECK(hipGraphLaunch(exec, stream.stream()));
+    HIP_CHECK(hipStreamSynchronize(stream.stream()));
+    int values[2] = {};
+    HIP_CHECK(hipMemcpy(values, output.ptr(), sizeof(values), hipMemcpyDeviceToHost));
+    REQUIRE(values[0] == expected);
+    REQUIRE(values[1] == expected);
+  };
+  auto check_rejected = [&](hipGraphExec_t exec, hipGraph_t graph, hipGraphNodeType type) {
+    hipGraphNode_t error_node = nullptr;
+    hipGraphExecUpdateResult result = hipGraphExecUpdateSuccess;
+    HIP_CHECK_ERROR(hipGraphExecUpdate(exec, graph, &error_node, &result),
+                    hipErrorGraphExecUpdateFailure);
+    REQUIRE(result == hipGraphExecUpdateErrorNotSupported);
+    REQUIRE(error_node != nullptr);
+    hipGraphNodeType error_type;
+    HIP_CHECK(hipGraphNodeGetType(error_node, &error_type));
+    REQUIRE(error_type == type);
+  };
+
+  hipGraph_t graph = nullptr, new_graph = nullptr;
+  hipGraphExec_t exec = nullptr, new_exec = nullptr;
+
+  SECTION("Same graph") {
+    capture(&graph, [&] { store_through_temp(1); });
+    HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+    check_launch(exec, 1);
+    hipGraphNode_t error_node = nullptr;
+    hipGraphExecUpdateResult result = hipGraphExecUpdateError;
+    HIP_CHECK(hipGraphExecUpdate(exec, graph, &error_node, &result));
+    REQUIRE(result == hipGraphExecUpdateSuccess);
+    check_launch(exec, 1);
+  }
+
+#if HT_AMD
+  SECTION("New graph allocates and frees") {
+    capture(&graph, [&] { store_through_temp(1); });
+    HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+    check_launch(exec, 1);
+    capture(&new_graph, [&] { store_through_temp(2); });
+    check_rejected(exec, new_graph, hipGraphNodeTypeMemAlloc);
+    check_launch(exec, 1);
+    HIP_CHECK(hipGraphInstantiate(&new_exec, new_graph, nullptr, nullptr, 0));
+    check_launch(new_exec, 2);
+  }
+
+  SECTION("New child graph allocates and frees") {
+    auto capture_child = [&](hipGraph_t* parent, int value) {
+      hipGraphNodeParams params{};
+      params.type = hipGraphNodeTypeGraph;
+      params.graph.ownership = hipGraphChildGraphOwnershipMove;
+      capture(&params.graph.graph, [&] { store_through_temp(value); });
+      HIP_CHECK(hipGraphCreate(parent, 0));
+      hipGraphNode_t node = nullptr;
+      HIP_CHECK(hipGraphAddNode(&node, *parent, nullptr, 0, &params));
+    };
+    capture_child(&graph, 1);
+    HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+    check_launch(exec, 1);
+    capture_child(&new_graph, 2);
+    check_rejected(exec, new_graph, hipGraphNodeTypeGraph);
+    check_launch(exec, 1);
+    HIP_CHECK(hipGraphInstantiate(&new_exec, new_graph, nullptr, nullptr, 0));
+    check_launch(new_exec, 2);
+  }
+
+  SECTION("New graph only frees") {
+    // Both allocations are made by another graph
+    hipGraph_t alloc_graph = nullptr;
+    hipGraphExec_t alloc_exec = nullptr;
+    void *first = nullptr, *second = nullptr;
+    capture(&alloc_graph, [&] {
+      HIP_CHECK(hipMallocAsync(&first, sizeof(int), stream.stream()));
+      HIP_CHECK(hipMallocAsync(&second, sizeof(int), stream.stream()));
+    });
+    HIP_CHECK(hipGraphInstantiate(&alloc_exec, alloc_graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(alloc_exec, stream.stream()));
+
+    capture(&graph, [&] { HIP_CHECK(hipFreeAsync(first, stream.stream())); });
+    HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+    capture(&new_graph, [&] { HIP_CHECK(hipFreeAsync(second, stream.stream())); });
+    check_rejected(exec, new_graph, hipGraphNodeTypeMemFree);
+
+    HIP_CHECK(hipGraphInstantiate(&new_exec, new_graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(exec, stream.stream()));
+    HIP_CHECK(hipGraphLaunch(new_exec, stream.stream()));
+    HIP_CHECK(hipStreamSynchronize(stream.stream()));
+    HIP_CHECK(hipGraphExecDestroy(alloc_exec));
+    HIP_CHECK(hipGraphDestroy(alloc_graph));
+  }
+#endif
+
+  if (new_exec != nullptr) {
+    HIP_CHECK(hipGraphExecDestroy(new_exec));
+  }
+  if (new_graph != nullptr) {
+    HIP_CHECK(hipGraphDestroy(new_graph));
+  }
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
 __global__ void RecaptureIncrement(int* counter) { atomicAdd(counter, 1); }
 
 /**

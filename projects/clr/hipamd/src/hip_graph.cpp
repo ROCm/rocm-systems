@@ -3176,6 +3176,18 @@ hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
   }
 
   std::unique_lock<std::shared_mutex> updateLock(graphExec->execUpdateLock_);
+
+  // Memory nodes can't be updated. Check them before anything changes, because the application can
+  // keep the executable graph after a rejected update. The original graph has the same memory.
+  for (size_t i = 0; i < newGraphNodes.size(); ++i) {
+    if (newGraphNodes[i]->GetType() == oldGraphExecNodes[i]->GetType() &&
+        !oldGraphExecNodes[i]->HasSameMemory(newGraphNodes[i])) {
+      *hErrorNode_out = reinterpret_cast<hipGraphNode_t>(newGraphNodes[i]);
+      *updateResult_out = hipGraphExecUpdateErrorNotSupported;
+      HIP_RETURN(hipErrorGraphExecUpdateFailure);
+    }
+  }
+
   graphExec->BeginAQLPacketUpdates();
   MAKE_SCOPE_GUARD(endAQLPacketUpdates, [&]() { graphExec->EndAQLPacketUpdates(); });
 

@@ -531,6 +531,8 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   virtual bool HasSameTopology(const GraphNode* node) const { return true; }
   // Default false: conservatively forces SetParams for node types without an override.
   virtual bool HasSameParams(const GraphNode* node) const { return false; }
+  // Memory alloc and free nodes can't be updated and return false for a node with other memory.
+  virtual bool HasSameMemory(const GraphNode* node) const { return true; }
   virtual GraphMemcpyNodeKind GetMemcpyNodeKind() const { return GraphMemcpyNodeKind::None; }
   virtual void SetCapturedPriority(int priority) {}
   virtual void GenerateDOT(std::ostream& fout, hipGraphDebugDotFlags flag) {}
@@ -1695,6 +1697,9 @@ class ChildGraphNode : public GraphNode {
     if (!HasSameTopology(childGraph)) {
       return hipErrorInvalidValue;
     }
+    if (!HasSameMemory(childGraph)) {
+      return hipErrorNotSupported;
+    }
     return SetParamsInternal(childGraph, false);
   }
 
@@ -1741,6 +1746,23 @@ class ChildGraphNode : public GraphNode {
   bool HasSameTopology(const GraphNode* node) const override {
     const ChildGraphNode* childGraphNode = static_cast<const ChildGraphNode*>(node);
     return HasSameTopology(childGraphNode->childGraph_);
+  }
+
+  bool HasSameMemory(const Graph* childGraph) const {
+    const std::vector<Node>& newNodes = childGraph->GetNodes();
+    const std::vector<Node>& oldNodes = childGraph_->GetNodes();
+    // HasSameTopology() reports different nodes
+    for (size_t i = 0; i < std::min(newNodes.size(), oldNodes.size()); ++i) {
+      if (oldNodes[i]->GetType() == newNodes[i]->GetType() &&
+          !oldNodes[i]->HasSameMemory(newNodes[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool HasSameMemory(const GraphNode* node) const override {
+    return HasSameMemory(static_cast<const ChildGraphNode*>(node)->childGraph_);
   }
 
   virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
@@ -3942,6 +3964,16 @@ class GraphMemAllocNode final : public GraphNode {
   void GetParams(hipMemAllocNodeParams* params) const {
     std::memcpy(params, &node_params_, sizeof(hipMemAllocNodeParams));
   }
+
+  // The address belongs to the node. An alloc node of another graph has another address, which only
+  // that node can map.
+  bool HasSameMemory(const GraphNode* node) const final {
+    return node_params_.dptr == static_cast<const GraphMemAllocNode*>(node)->node_params_.dptr;
+  }
+
+  hipError_t SetParams(GraphNode* node) final {
+    return HasSameMemory(node) ? hipSuccess : hipErrorNotSupported;
+  }
 };
 
 // ================================================================================================
@@ -4032,6 +4064,14 @@ class GraphMemFreeNode : public GraphNode {
   }
 
   void GetParams(void** params) const { *params = device_ptr_; }
+
+  bool HasSameMemory(const GraphNode* node) const override {
+    return device_ptr_ == static_cast<const GraphMemFreeNode*>(node)->device_ptr_;
+  }
+
+  hipError_t SetParams(GraphNode* node) override {
+    return HasSameMemory(node) ? hipSuccess : hipErrorNotSupported;
+  }
 };
 
 class GraphDrvMemcpyNode : public GraphNode {
