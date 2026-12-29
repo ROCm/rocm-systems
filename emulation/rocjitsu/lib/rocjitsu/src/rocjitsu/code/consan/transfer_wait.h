@@ -43,10 +43,12 @@ inline std::array<uint32_t, 3> tensor_issue(AccessOrigin origin, uint8_t d0, uin
 
 // Use the same exact guest encoding during preparation and artifact verification.
 inline bool is_transfer_drain(IsaFamily arch, uint32_t word, AccessOrigin origin) {
-  if (is_tensor_transfer(origin))
+  if (is_tensor_transfer(origin)) {
     return arch == IsaFamily::Cdna5 && word == cdna5::build_sopp(cdna5::kSWaitTensorcntSopp)[0];
-  if (is_async_transfer(origin))
+  }
+  if (is_async_transfer(origin)) {
     return arch == IsaFamily::Cdna5 && word == cdna5::build_sopp(cdna5::kSWaitAsynccntSopp)[0];
+  }
   static_assert(cdna3::build_sopp(cdna3::kSWaitcntSopp) == cdna4::build_sopp(cdna4::kSWaitcntSopp));
   return origin == AccessOrigin::DirectToLds &&
          (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) &&

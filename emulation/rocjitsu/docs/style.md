@@ -190,6 +190,8 @@ check the contract.
 
 ## Formatting
 
+- Use braces around every `if`, `else`, `for`, `while`, and `do` body, even
+  when it contains a single statement.
 - The repo uses pre-commit hooks : clang-format (C++), black (Python), and
   gersemi (CMake). The config lives at the repo root
   (`rocm-systems/.pre-commit-config.yaml`). Install once, then run before every
