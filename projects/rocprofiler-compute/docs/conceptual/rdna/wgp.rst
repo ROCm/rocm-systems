@@ -147,13 +147,9 @@ Wave instruction mix
 
 .. note::
 
-   The **Instructions - Dual VALU (VOPD)** row counts ``SQ_INSTS_DUAL_VALU_WAVE32``,
-   the number of VOPD-encoded Wave32 instructions issued.
-   Each unit corresponds to one dual-issue VALU slot consumed; kernels that use VOPD
-   heavily typically show a large value relative to the **Instructions - VALU** row.
-   The exact ratio depends on ISA counting semantics for paired operations, so treat
-   the two rows as complementary signals rather than a fixed ceiling relationship.
-   For peak-rate theory and FLOPs ceilings see :ref:`rdna-dual-issue-valu`.
+   On RDNA3 and RDNA3.5, ``Instructions - Dual VALU (VOPD)`` counts the VOPD
+   instructions issued in Wave32. Compare it with ``Instructions - VALU`` to see
+   how much a kernel uses VOPD.
 
 VALU instruction mix
 --------------------

@@ -19,7 +19,7 @@ including:
 
 .. note::
 
-  * For RDNA3.5 and RDNA4, see :doc:`RDNA3-RDNA4 <../rdna/rdna-performance-model>`.
+  * For RDNA3, RDNA3.5 and RDNA4, see :doc:`RDNA3-RDNA4 <../rdna/rdna-performance-model>`.
 
   * For top-level metrics details on CDNA and RDNA architecture, see :doc:`../performance-model`.
 

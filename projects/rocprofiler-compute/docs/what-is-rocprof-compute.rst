@@ -20,7 +20,7 @@ ROCm Compute Profiler drills into a specific dispatch to explain why it runs at 
 it does, down to the hardware block level.
 
 AMD Instinct MI-Series GPUs are data center-class GPUs designed for compute and have some graphics capabilities disabled or removed.
-ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, RDNA3 GPUs (gfx1100, gfx1101 and gfx1102), and experimentally RDNA4 GPUs (gfx1200 and gfx1201). See :doc:`reference/compatible-accelerators` for the full support table.
+ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen APUs, RDNA3 GPUs (gfx1100, gfx1101 and gfx1102), and experimentally RDNA4 GPUs (gfx1200 and gfx1201). See :doc:`reference/compatible-accelerators` for the full support table.
 
 ROCm Compute Profiler is built on top of :doc:`ROCprofiler-SDK <rocprofiler-sdk:index>` to
 monitor hardware performance counters. For the full performance-model reference, see
@@ -34,9 +34,9 @@ How it works
 ROCm Compute Profiler is a Python-based tool that profiles an application in up to two
 stages: it first replays the application as many times as needed to collect the requested
 hardware counters per kernel dispatch, then, unless the selected blocks leave out roofline, runs a set
-of accelerator-specific micro-benchmarks to establish the empirical roofline. The roofline
-model is not available on accelerators pre-MI200. See :ref:`profiling-routine` for the exact
-stage breakdown.
+of accelerator-specific micro-benchmarks to establish the empirical roofline. Not every GPU
+supports the roofline model. See :ref:`Supported hardware <glance-supported-hardware>`.
+See :ref:`profiling-routine` for the exact stage breakdown.
 
 .. image:: /data/how_compute_profiler_works.png
    :width: 60%
@@ -262,23 +262,15 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
      - ✅
      - ❌
      - Roofline micro-benchmarks require MI200 or later. See :ref:`standalone-roofline`.
-   * - AMD Radeon™ GPUs (RDNA3, gfx1100, gfx1101, gfx1102)
+   * - RDNA3 (gfx110x)
      - ✅
      - ❌
-     - Counters, Speed-of-Light, and Memory Chart supported; roofline benchmarking is not supported. See :doc:`conceptual/rdna/rdna-performance-model`.
-   * - AMD Ryzen™ APUs (RDNA3, gfx1103)
-     - ✅
-     - ❌
-     - Counters, Speed-of-Light, and Memory Chart supported; roofline benchmarking is not supported. See :doc:`conceptual/rdna/rdna-performance-model`.
-   * - AMD Ryzen™ AI Max / Ryzen AI Max+ 300 and 400 Series and Ryzen AI 5/7 PRO 4xx Series (Strix/Halo, Gorgon/Halo; gfx1150/gfx1151/gfx1152/gfx1153)
+     - Roofline benchmarking is not supported. See :doc:`conceptual/rdna/rdna-performance-model`.
+   * - AMD Ryzen AI APUs (gfx115x)
      - ✅
      - ✅
      - Full feature support; roofline benchmarking for gfx1150 and gfx1152 was added in ROCm Compute Profiler 3.7.0, with the gfx1151 (Strix Halo) gap closed in 3.8.0. Uses Wave Matrix Multiply Accumulate (WMMA) in place of MFMA.
-   * - Navi 48 (RDNA4, gfx1201)
-     - ✅
-     - ✅
-     - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
-   * - Navi 44 (RDNA4, gfx1200)
+   * - RDNA4 (gfx120x)
      - ✅
      - ✅
      - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.

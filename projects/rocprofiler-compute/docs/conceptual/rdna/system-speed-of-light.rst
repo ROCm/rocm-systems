@@ -110,8 +110,6 @@ The ``VALU FLOPs`` metrics use aggregate VALU instruction counters, which includ
 FP32, and FP64 contributions together. Wave Matrix Multiply-Accumulate (WMMA) instructions follow a separate Instruction Set Architecture (ISA)
 path and are not broken out in this panel.
 
-On RDNA3, ``VALU FLOPs (F64)`` reports FP64 operations from a dedicated FP64 instruction counter.
-
 Wavefronts and FLOPs accounting
 -------------------------------
 
@@ -127,36 +125,20 @@ peak rates here as approximations. The ``VALU FLOPs`` metric in this panel scale
 Dual-issue VALU (VOPD)
 ----------------------
 
-RDNA3 and RDNA3.5 support a dual-issue path to the VALU. A pair of independent
-VALU operations can be encoded into a single instruction and issued together in
-the same cycle. The RDNA ISA refers to this encoding as Vector Operation - Dual (VOPD). Hardware
-accepts the pairing only when register, opcode, and operand constraints are
-satisfied, and the compiler emits VOPD when those constraints hold.
+RDNA3 and RDNA3.5 can issue two independent VALU operations in the same cycle,
+as one instruction. The RDNA ISA calls this encoding Vector Operation - Dual
+(VOPD). It works only in Wave32 and only for some pairs of operations.
 
-The aggregate ``VALU FLOPs`` metric in this panel uses the ``FP32`` single-issue Fused Multiply-Add (FMA) ceiling as the peak. A workload that leverages heavy VALU dual-issue,
-or that runs packed FP16, can therefore report a percentage of peak above
-100%. To gauge how much of the throughput is coming from VOPD, inspect the
-``Instructions - Dual VALU (VOPD)`` metric on the :doc:`wgp` panel, which counts
-``SQ_INSTS_DUAL_VALU_WAVE32``.
+``VALU FLOPs`` counts a dual-issued pair as one instruction, so it does not show
+the extra work. To see how much a kernel uses VOPD, check
+``Instructions - Dual VALU (VOPD)`` on the :doc:`WGP page <wgp>`.
 
 Peak theoretical VALU rates
 ---------------------------
 
-The values below are per CU, before multiplying by the CU count and the shader
-clock. These values anchor the percentage of peak reported for the FLOPs metrics.
-
-* FP32 FMA single-issue: 128 FLOPs/CU/cycle. Two SIMD32 lanes per CU
-  (``SIMD per CU``), Wave32 (``Wave Size`` 32), multiplied by two for FMA.
-* FP32 VOPD dual-issue: 256 FLOPs/CU/cycle. Paired dual-VALU instructions such
-  as ``V_DUAL_ADD_F32`` and ``V_DUAL_MUL_F32``.
-* FP16 packed FMA single-issue: 256 FLOPs/CU/cycle. Packed FP16 runs at twice
-  the FP32 rate.
-* FP16 packed VOPD dual-issue: 512 FLOPs/CU/cycle. Dual-issue packed FP16
-  pairings.
-* FP64 FMA: 4 FLOPs/CU/cycle. RDNA3 and RDNA3.5 run FP64 FMA at 1/32 of the FP32
-  single-issue FMA rate.
-* Mixed FP32 single-issue with FP16 packed dual-issue (illustrative ceiling):
-  about 384 FLOPs/CU/cycle combined (128 + 256).
+The peak of ``VALU FLOPs`` is 128 FLOPs per CU per cycle: two SIMD32 units per
+CU, 32 lanes each, and two operations for each FP32 FMA. The metric is an
+estimate, because the counter does not separate data types.
 
 Bandwidth and cache metrics
 ---------------------------

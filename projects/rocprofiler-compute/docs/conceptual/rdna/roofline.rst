@@ -8,7 +8,7 @@
 Roofline
 ========
 
-Profile mode runs the roofline benchmark unless you select blocks with ``-b`` or ``--set`` that do not include block 4. Before you compare runs, set ``STABLE_STD`` and use the same performance state for every run. See :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
+Roofline is not supported on RDNA3. On RDNA3.5 and RDNA4, profile mode runs the roofline benchmark unless you select blocks with ``-b`` or ``--set`` that do not include block 4. Before you compare runs, set ``STABLE_STD`` and use the same performance state for every run. See :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
 The benchmark measures the roofs in the
 performance state that is active, and ``STABLE_STD`` fixes lower clocks than

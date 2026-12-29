@@ -12,7 +12,7 @@ ROCm Compute Profiler makes available an extensive list of metrics to better und
 achieved application performance on AMD RDNA architectures including:
 
 * RDNA3 architecture based discrete GPUs (gfx1100, gfx1101 and gfx1102)
-* RDNA3 architecture based Ryzen APUs (gfx1103)
+* RDNA3 architecture based Ryzen™ APUs (gfx1103)
 * RDNA3.5 architecture based APUs (gfx115x)
 * RDNA4 architecture based discrete GPUs (gfx1200 and gfx1201)
 
@@ -53,10 +53,6 @@ The table provides key details for the RDNA architectures covered by these chapt
      - Discrete GPU with dedicated VRAM (gfx1100, gfx1101 and gfx1102). APU with shared system memory (gfx1103)
      - APU with shared system memory
      - Discrete GPU with dedicated VRAM
-   * - Device memory in the tool
-     - VRAM through GCEA (gfx1100, gfx1101 and gfx1102). System memory through GCEA (gfx1103)
-     - System memory through GCEA
-     - VRAM
    * - Compute organization
      - A GPU has up to 6 shader engines on gfx1100, 3 on gfx1101, 2 on gfx1102, and 1 on gfx1103. Each WGP pairs two CUs. Wave32 is the primary mode, and Wave64 is supported
      - Each WGP pairs two CUs. Wave32 is the primary mode, and Wave64 is supported
@@ -109,9 +105,7 @@ Metric chapters
 ===============
 
 The chapters below cover RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
-On discrete gfx1100, gfx1101 and gfx1102 the Memory Chart ends at GCEA toward
-VRAM. On gfx1103 Ryzen APUs the Memory Chart uses the same system-memory layout
-as gfx115x. Roofline benchmarking is not supported on RDNA3 (gfx110x).
+Roofline benchmarking is not supported on RDNA3 (gfx110x).
 
 * :doc:`system-speed-of-light`: The top-level metrics and how they count FLOPs and bandwidth.
 

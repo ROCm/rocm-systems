@@ -10,7 +10,8 @@ Memory chart
 
 The Memory chart summarizes traffic through the RDNA memory hierarchy.
 The tables below follow the path from workgroup processors and local caches
-through GL0, GL1, and GL2 to VRAM or system memory.
+through GL0, GL1, and GL2 to device memory. Device memory is the GPU's local
+memory, the memory that ``hipMalloc`` allocates.
 
 For hardware panel metrics, see :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl1-cache`,
 :doc:`gl2-cache`, and :doc:`gcea`.
@@ -240,7 +241,7 @@ Memory chart - GL2 cache
 
 .. _rdna-memory-chart-l2-to-memory:
 
-Memory chart - GCEA to system memory
+Memory chart - GCEA to device memory
 ------------------------------------
 
 .. tab-set::
@@ -252,8 +253,6 @@ Memory chart - GCEA to system memory
 
       .. jinja:: rdna3-memory-chart-gcea-to-vram-gfx110x
          :file: _templates/metrics_table.j2
-
-      On gfx1103, the Memory chart shows system memory in place of VRAM.
 
    .. tab-item:: RDNA3.5
       :sync: gfx115x
@@ -270,12 +269,12 @@ Memory chart - GCEA to system memory
 ``Memory Read Bandwidth`` and ``Memory Write Bandwidth`` count requests that L2 sends
 toward memory, including requests served or absorbed by the Infinity Cache. They
 do not measure the bytes that physically reach VRAM. A value above the VRAM
-peak does not by itself indicate an invalid counter.
+peak does not by itself indicate an invalid counter. The same applies to
+``DRAM Read Bandwidth`` and ``DRAM Write Bandwidth`` on RDNA3 and RDNA3.5 GPUs
+with an Infinity Cache.
 
 Memory chart - Infinity Cache and VRAM
 --------------------------------------
-
-In the table above, device memory on gfx1103 and gfx115x APUs is the system memory.
 
 On RDNA4, the Memory chart draws Infinity Cache and VRAM boxes with no metrics values,
 because no counter measures them. Do not infer the Infinity Cache hit rate or the
