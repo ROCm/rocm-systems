@@ -14,6 +14,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -173,6 +174,12 @@ enum class AfterComplete {
   // launch waits for the memory. The launch then completes, and the exec is destroyed while the
   // host function waits for the completion thread.
   kPoolWaitInFlight,
+  // As kReclaimed, then kBurstExecs execs are in flight and destroyed at once, so they leave many
+  // internal streams. hipDeviceSynchronize frees most of the memory those hold, and a new exec
+  // runs.
+  kSyncFreesStreams,
+  // As kReuseCycles, while another thread calls hipDeviceSynchronize in a loop.
+  kReuseDuringSync,
 };
 
 // Larger than the staging buffer, so the copy waits for its own earlier SDMA chunks while the
@@ -202,6 +209,11 @@ constexpr int kStoredValue = 42;
 // runtime's default of 4 streams for one exec.
 constexpr int kMaxSideBranches = 3;
 constexpr int kReuseCycleCount = 8;
+// Execs in flight at once in kSyncFreesStreams rows.
+constexpr int kBurstExecs = 16;
+// Resident memory a burst must add for its row to check that hipDeviceSynchronize frees it: 2 MiB
+// for each internal stream. The runtime's default buffers take 8 MiB.
+constexpr size_t kMinBurstKiB = kBurstExecs * kMaxSideBranches * 2048;
 
 // The expected outcome of a row. In every row the child process also exits before the deadline.
 struct Expected {
@@ -250,6 +262,8 @@ constexpr auto kReuseWider = AfterComplete::kReuseWider;
 constexpr auto kReuseCycles = AfterComplete::kReuseCycles;
 constexpr auto kTrimToZero = AfterComplete::kTrimToZero;
 constexpr auto kPoolWait = AfterComplete::kPoolWaitInFlight;
+constexpr auto kSyncFrees = AfterComplete::kSyncFreesStreams;
+constexpr auto kReuseDuringSync = AfterComplete::kReuseDuringSync;
 
 // Columns: description, options, side_branches, launches, use, copy, then, expected.
 const InFlightDestroyCase kInFlightDestroyCases[] = {
@@ -333,6 +347,12 @@ const InFlightDestroyCase kInFlightDestroyCases[] = {
     {"regression: destroyed in flight while the graph pool's lock is held by a launch waiting for "
      "memory freed behind a host function",
      kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kPoolWait, kRuns},
+    {"regression: 16 execs with 3 parallel branches destroyed in flight, then hipDeviceSynchronize "
+     "frees most of the memory their streams hold",
+     kGraphDestroyFirst, 3, 1, kNoUse, kNoCopy, kSyncFrees, kRuns},
+    {"corner: 8 more parallel execs destroyed in flight while another thread calls "
+     "hipDeviceSynchronize",
+     kGraphDestroyFirst, 3, 1, kNoUse, kNoCopy, kReuseDuringSync, kRuns},
     {"positive: trim and reset on device 1 while an exec destroyed on device 0 is in flight",
      kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kOtherDevice, kRuns},
 };
@@ -419,9 +439,14 @@ bool WaitReclaimed(const std::atomic<bool>& reclaimed) {
 }
 
 // Instantiates a graph of count independent kernels. Kernel i stores kStoredValue to out[i].
-void InstantiateStoreGraph(int* out, int count, hipGraph_t* graph, hipGraphExec_t* exec) {
+// With reclaimed, *reclaimed is set when the graph and the exec are both destroyed.
+void InstantiateStoreGraph(int* out, int count, hipGraph_t* graph, hipGraphExec_t* exec,
+                           std::atomic<bool>* reclaimed = nullptr) {
   int value = kStoredValue;
   HIP_CHECK(hipGraphCreate(graph, 0));
+  if (reclaimed != nullptr) {
+    RetainReclaimFlag(*graph, reclaimed);
+  }
   std::vector<int*> targets(count);
   for (int i = 0; i < count; ++i) {
     targets[i] = out + i;
@@ -593,6 +618,67 @@ void CheckStoreGraphAfterReset(int side_branches) {
   REQUIRE(result == std::vector<int>(count, kStoredValue));
   HIP_CHECK(hipGraphExecDestroy(store_exec));
   HIP_CHECK(hipGraphDestroy(store_graph));
+  HIP_CHECK(hipFree(out));
+}
+
+// This process's resident memory in KiB, which includes the kernel argument and staging buffers of
+// every stream when they are in host memory. Returns 0 where it can't be read.
+size_t ResidentKiB() {
+  size_t kib = 0;
+#if HT_LINUX
+  std::ifstream status("/proc/self/status");
+  std::string line;
+  while (std::getline(status, line)) {
+    if (std::sscanf(line.c_str(), "VmRSS: %zu", &kib) == 1) {
+      break;
+    }
+  }
+#endif
+  return kib;
+}
+
+// kSyncFreesStreams: destroys kBurstExecs execs with side_branches + 1 parallel kernels while all
+// of them are in flight, then checks that hipDeviceSynchronize frees the memory they left.
+void RunBurstThenSync(int side_branches, hipStream_t stream, RowBuffers* b) {
+  const int count = side_branches + 1;
+  int* out = nullptr;
+  HIP_CHECK(hipMalloc(&out, kBurstExecs * count * sizeof(int)));
+  HIP_CHECK(hipMemset(out, 0, kBurstExecs * count * sizeof(int)));
+  HIP_CHECK(hipDeviceSynchronize());
+  const size_t before = ResidentKiB();
+
+  // Holds every launch of the burst back.
+  hipLaunchKernelGGL(InFlightDestroyWait, dim3(1), dim3(1), 0, stream, b->release,
+                     b->timeout_ticks);
+  HIP_CHECK(hipGetLastError());
+  std::vector<std::atomic<bool>> reclaimed(kBurstExecs);
+  for (int i = 0; i < kBurstExecs; ++i) {
+    hipGraph_t graph = nullptr;
+    hipGraphExec_t exec = nullptr;
+    InstantiateStoreGraph(out + i * count, count, &graph, &exec, &reclaimed[i]);
+    HIP_CHECK(hipGraphLaunch(exec, stream));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipGraphExecDestroy(exec));
+  }
+  ReleaseOneLaunch(b->release);
+  HIP_CHECK(hipStreamSynchronize(stream));
+  for (const auto& flag : reclaimed) {
+    REQUIRE(WaitReclaimed(flag));
+  }
+  const size_t burst = ResidentKiB();
+  HIP_CHECK(hipDeviceSynchronize());
+  const size_t after = ResidentKiB();
+  std::printf("resident MiB: before %zu, after the burst %zu, after hipDeviceSynchronize %zu\n",
+              before >> 10, burst >> 10, after >> 10);
+  // A runtime that frees the streams with the execs, or keeps their buffers in device memory, has
+  // little to free here.
+  if (burst > before + kMinBurstKiB) {
+    REQUIRE(after < before + (burst - before) / 2);
+  }
+
+  std::vector<int> result(kBurstExecs * count, 0);
+  HIP_CHECK(hipMemcpy(result.data(), out, result.size() * sizeof(int), hipMemcpyDeviceToHost));
+  REQUIRE(result == std::vector<int>(result.size(), kStoredValue));
   HIP_CHECK(hipFree(out));
 }
 
@@ -882,6 +968,28 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
       REQUIRE(WaitReclaimed(reclaimed));
       RunReuseCycles(c, c.side_branches, kReuseCycleCount, device, stream, &b);
       break;
+    case kSyncFrees:
+      REQUIRE(WaitReclaimed(reclaimed));
+      RunBurstThenSync(c.side_branches, stream, &b);
+      RunReuseCycles(c, c.side_branches, 1, device, stream, &b);
+      break;
+    case kReuseDuringSync: {
+      REQUIRE(WaitReclaimed(reclaimed));
+      std::atomic<bool> stop{false};
+      // No HIP_CHECK off the main thread.
+      hipError_t synced = hipErrorUnknown;
+      std::thread synchronizer([&] {
+        synced = hipSetDevice(device);
+        while (synced == hipSuccess && !stop.load()) {
+          synced = hipDeviceSynchronize();
+        }
+      });
+      RunReuseCycles(c, c.side_branches, kReuseCycleCount, device, stream, &b);
+      stop.store(true);
+      synchronizer.join();
+      REQUIRE(synced == hipSuccess);
+      break;
+    }
     case kTrimToZero: {
       REQUIRE(WaitReclaimed(reclaimed));
       HIP_CHECK(hipDeviceGraphMemTrim(device));
@@ -1007,9 +1115,12 @@ void RunInFlightDestroyRows(const char* test_name, bool two_devices) {
  *      or more internal streams than the destroyed one left.
  *    - Regression row: the exec is destroyed while another thread's launch holds the graph
  *      pool's lock, waiting for memory freed behind a host function.
+ *    - Regression row: 16 execs in flight at once are destroyed. hipDeviceSynchronize then frees
+ *      most of the memory of the internal streams they left.
  *    - Corner rows: hipDeviceReset after an in-flight destroy, and while the launch is still in
  *      flight, then a new graph launch. A graph instantiated and launched again while its
- *      destroyed exec is in flight.
+ *      destroyed exec is in flight. Execs destroyed in flight while another thread calls
+ *      hipDeviceSynchronize.
  *    - Each row has a description and an expected outcome: the results of hipGraphExecDestroy
  *      and of the call after it, and the value the launches store.
  *    - Synchronizing before the destroy doesn't avoid it: the launch completion callback can
