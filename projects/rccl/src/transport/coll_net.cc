@@ -1492,6 +1492,7 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
   struct sendResources* resources = (struct sendResources*)(connection->transportResources);
   ncclResult_t ret = ncclSuccess;
   bool needReg = true;
+  bool crossesMappings = false;
 
   if (reqSize != sizeof(struct collnetRegInfo)) {
     WARN("Invalid CollNet register request size %d, expected %zu", reqSize, sizeof(struct collnetRegInfo));
@@ -1505,13 +1506,24 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
   int dmabuf_fd = -1;
 #if CUDART_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   /* DMA-BUF support */
-  if (resources->useGdr && resources->useDmaBuf && ncclCuMemEnable()) {
-    CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
+  // A range export covers the whole handle, so export the buffer's mapping and register at the buffer's page in it.
+  bool cuMemBuffer =
+    resources->useGdr && resources->useDmaBuf && ncclCuMemEnable() && ncclIsCuMemPtr((CUdeviceptr)info->buffer);
+  CUdeviceptr mapBase = 0;
+  size_t mapSize = 0;
+  uint64_t fdOffset = 0;
+  crossesMappings =
+    cuMemBuffer && !ncclCuMemRangeMapping((CUdeviceptr)info->buffer, info->size, &mapBase, &mapSize, &fdOffset);
+  if (crossesMappings) {
+    INFO(NCCL_NET | NCCL_REG, "Buffer %p (size %zu) is not inside one cuMem mapping: registering it without DMA-BUF",
+         (void*)info->buffer, info->size);
+  } else if (cuMemBuffer) {
+    CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, mapBase, mapSize,
                                               CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
                                               getHandleForAddressRangeFlags(resources->useGdr)),
                 ret, peermem);
     NCCLCHECKGOTO(proxyState->ncclCollNet->regMrDmaBuf(resources->collNetComm, (void*)info->buffer, info->size,
-                                                       NCCL_PTR_CUDA, 0ULL, dmabuf_fd, &handle),
+                                                       NCCL_PTR_CUDA, fdOffset, dmabuf_fd, &handle),
                   ret, peermem);
     (void)close(dmabuf_fd);
     dmabuf_fd = -1;
@@ -1526,7 +1538,7 @@ peermem:
   }
 #endif
 #if defined(__HIP_PLATFORM_AMD__)
-  if (needReg && resources->useGdr && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf &&
+  if (needReg && !crossesMappings && resources->useGdr && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf &&
       proxyState->ncclCollNet->regMrDmaBuf) {
     if (ncclHsaRegMrDmaBuf(proxyState->ncclCollNet->regMrDmaBuf, resources->collNetComm, (void*)info->buffer,
                            info->size, NCCL_PTR_CUDA, &handle)) {
@@ -1562,6 +1574,7 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
   struct recvResources* resources = (struct recvResources*)(connection->transportResources);
   ncclResult_t ret = ncclSuccess;
   bool needReg = true;
+  bool crossesMappings = false;
 
   if (reqSize != sizeof(struct collnetRegInfo)) {
     WARN("Invalid CollNet register request size %d, expected %zu", reqSize, sizeof(struct collnetRegInfo));
@@ -1574,13 +1587,24 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
   int dmabuf_fd = -1;
 #if CUDART_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   /* DMA-BUF support */
-  if (resources->useGdr && resources->useDmaBuf && ncclCuMemEnable()) {
-    CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
+  // A range export covers the whole handle, so export the buffer's mapping and register at the buffer's page in it.
+  bool cuMemBuffer =
+    resources->useGdr && resources->useDmaBuf && ncclCuMemEnable() && ncclIsCuMemPtr((CUdeviceptr)info->buffer);
+  CUdeviceptr mapBase = 0;
+  size_t mapSize = 0;
+  uint64_t fdOffset = 0;
+  crossesMappings =
+    cuMemBuffer && !ncclCuMemRangeMapping((CUdeviceptr)info->buffer, info->size, &mapBase, &mapSize, &fdOffset);
+  if (crossesMappings) {
+    INFO(NCCL_NET | NCCL_REG, "Buffer %p (size %zu) is not inside one cuMem mapping: registering it without DMA-BUF",
+         (void*)info->buffer, info->size);
+  } else if (cuMemBuffer) {
+    CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, mapBase, mapSize,
                                               CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
                                               getHandleForAddressRangeFlags(resources->useGdr)),
                 ret, peermem);
     NCCLCHECKGOTO(proxyState->ncclCollNet->regMrDmaBuf(resources->collNetComm, (void*)info->buffer, info->size,
-                                                       NCCL_PTR_CUDA, 0ULL, dmabuf_fd, &handle),
+                                                       NCCL_PTR_CUDA, fdOffset, dmabuf_fd, &handle),
                   ret, peermem);
     (void)close(dmabuf_fd);
     dmabuf_fd = -1;
@@ -1595,7 +1619,7 @@ peermem:
   }
 #endif
 #if defined(__HIP_PLATFORM_AMD__)
-  if (needReg && resources->useGdr && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf &&
+  if (needReg && !crossesMappings && resources->useGdr && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf &&
       proxyState->ncclCollNet->regMrDmaBuf) {
     if (ncclHsaRegMrDmaBuf(proxyState->ncclCollNet->regMrDmaBuf, resources->collNetComm, (void*)info->buffer,
                            info->size, NCCL_PTR_CUDA, &handle)) {

@@ -296,6 +296,13 @@ TEST_F(NetIbMsegRmaSingleMrMicrotest, RegMrSym_ExportFailsWithCuMem_RegistersThe
     return HSA_STATUS_ERROR;
   };
   ScopedHook<int()> cuMemEnable(g_cuMemEnable, [] { return 1; });
+  // The mapping starts at the exported page, so its fd offset is 0.
+  ScopedHook<hipError_t(hipDeviceptr_t*, size_t*, hipDeviceptr_t)> ranges(
+      g_hipMemGetAddressRange, [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t) {
+        *base = reinterpret_cast<hipDeviceptr_t>(16 * kPage);
+        *size = 4 * kPage;
+        return hipSuccess;
+      });
   ScopedHook restoreExport(g_hipMemGetHandleForAddressRange, g_hipMemGetHandleForAddressRange);
   CuMemExportRecorder exports;
   exports.Install();

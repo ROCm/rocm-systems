@@ -265,6 +265,79 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoSegments_UsesPublishedOwnerFd) {
   close(ownerFd);
 }
 
+// A range starting inside a mapping registers its first page at that page's offset in the handle's fd.
+TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_InteriorStart_RegistersAtTheOffsetInTheHandle) {
+  constexpr uintptr_t kHead = 0x1100;
+  const uintptr_t headPage = kHead & ~(static_cast<uintptr_t>(ncclOsGetPageSize()) - 1);
+  GinTwoSegmentScene scene;
+  ScopedHook ranges(g_hipMemGetAddressRange, AlignedSegmentRanges());
+  std::vector<uintptr_t> exported;
+  ScopedHook exportFd(g_hipMemGetHandleForAddressRange, [&exported](void* handle, hipDeviceptr_t ptr, size_t,
+                                                                     hipMemRangeHandleType, unsigned long long) {
+    exported.push_back(reinterpret_cast<uintptr_t>(ptr));
+    *static_cast<int*>(handle) = open("/dev/null", O_RDONLY);
+    return hipSuccess;
+  });
+  std::vector<std::pair<uintptr_t, uint64_t>> regs;
+  std::array<ibv_mr, 2> mrs{};
+  std::array<IbMsegMrHandle, 2> ibHandles{};
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [&](void*, void* data, size_t, int, uint64_t offset, int, uint64_t,
+                                               void** handle) {
+    const size_t i = regs.size();
+    regs.emplace_back(reinterpret_cast<uintptr_t>(data), offset);
+    ibHandles[i].mrs[0] = &mrs[i];
+    *handle = &ibHandles[i];
+    return ncclSuccess;
+  });
+  ScopedHook gather(g_ginCollAllGather, CopyGather);
+  ScopedHook deregMr(g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; });
+  GinSegLocations locations([](uintptr_t) { return false; });
+  void* handle = nullptr;
+
+  ASSERT_EQ(rcclRmaIbProxyRegMrSymDmaBuf(&scene.coll, reinterpret_cast<void*>(GinTwoSegmentScene::kSegBase + kHead),
+                                         2 * GinTwoSegmentScene::kSegBytes - kHead, NCCL_PTR_CUDA, 0, -1, 0, &handle),
+            ncclSuccess);
+  ASSERT_EQ(regs.size(), 2u);
+  EXPECT_EQ(exported, (std::vector<uintptr_t>{GinTwoSegmentScene::kSegBase + headPage,
+                                              GinTwoSegmentScene::kSegBase + GinTwoSegmentScene::kSegBytes}));
+  EXPECT_EQ(regs[0], std::make_pair(GinTwoSegmentScene::kSegBase + kHead, uint64_t{headPage}));
+  EXPECT_EQ(regs[1], std::make_pair(GinTwoSegmentScene::kSegBase + GinTwoSegmentScene::kSegBytes, uint64_t{0}));
+  ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
+}
+
+// A host VMM range reports base 0, so an interior start still registers each segment at fd offset 0.
+TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_BaseZeroRange_RegistersAtOffsetZero) {
+  constexpr uintptr_t kHead = 0x1100;
+  GinTwoSegmentScene scene;
+  ScopedHook ranges(g_hipMemGetAddressRange, [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t) {
+    *base = hipDeviceptr_t{};
+    *size = GinTwoSegmentScene::kSegBytes;
+    return hipSuccess;
+  });
+  ScopedHook exportFd(g_hipMemGetHandleForAddressRange, ExportsDevNull());
+  std::vector<uint64_t> offsets;
+  std::array<ibv_mr, 2> mrs{};
+  std::array<IbMsegMrHandle, 2> ibHandles{};
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [&](void*, void*, size_t, int, uint64_t offset, int, uint64_t,
+                                               void** handle) {
+    const size_t i = offsets.size();
+    offsets.push_back(offset);
+    ibHandles[i].mrs[0] = &mrs[i];
+    *handle = &ibHandles[i];
+    return ncclSuccess;
+  });
+  ScopedHook gather(g_ginCollAllGather, CopyGather);
+  ScopedHook deregMr(g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; });
+  GinSegLocations locations([](uintptr_t) { return false; });
+  void* handle = nullptr;
+
+  ASSERT_EQ(rcclRmaIbProxyRegMrSymDmaBuf(&scene.coll, reinterpret_cast<void*>(GinTwoSegmentScene::kSegBase + kHead),
+                                         2 * GinTwoSegmentScene::kSegBytes - kHead, NCCL_PTR_CUDA, 0, -1, 0, &handle),
+            ncclSuccess);
+  EXPECT_EQ(offsets, (std::vector<uint64_t>{0, 0}));
+  ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
+}
+
 // The builder has no segment cap: keys come from the window this transfer touches, bounded by maxWr.
 TEST_F(NetIbMsegGinMicrotest, BuildSegmentedWrs_ResolvesKeysOverTheTouchedWindowOnly) {
   constexpr int kSeg = 24;
@@ -649,6 +722,69 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OneSegmentWithGdr_RegistersByVaWith
   ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
   EXPECT_TRUE(g_hostAllocs.live.empty());
 }
+
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+// Branch: nSeg == 1, fd -1, no peermem, no ROCr export. The cuMem fd covers the whole handle, so the window
+// registers at its page's offset in it, or at 0 when the range reports base 0.
+TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OneSegmentCuMemFallback_RegistersAtTheOffsetInTheHandle) {
+  for (const bool baseZero : {false, true}) {
+    SCOPED_TRACE(baseZero ? "base 0" : "interior");
+    GinOneSegmentScene scene(/*gdrOk=*/false);
+    ScopedHook<int()> cuMemOn(g_cuMemEnable, [] { return 1; });
+    ScopedHook exportDmaBuf(g_ginExportDmaBuf, [](const void*, size_t, int*, uint64_t*) { return HSA_STATUS_ERROR; });
+    const uintptr_t segBase = baseZero ? 0 : 8 * scene.page;
+    ScopedHook ranges(g_hipMemGetAddressRange, [&](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t) {
+      *base = reinterpret_cast<hipDeviceptr_t>(segBase);
+      *size = 32 * scene.page;
+      return hipSuccess;
+    });
+    int exportedFd = -1;
+    ScopedHook exportFd(g_hipMemGetHandleForAddressRange, [&](void* handle, hipDeviceptr_t ptr, size_t,
+                                                              hipMemRangeHandleType, unsigned long long) {
+      EXPECT_EQ(reinterpret_cast<uintptr_t>(ptr), 16 * scene.page);
+      exportedFd = open("/dev/null", O_RDONLY);
+      *static_cast<int*>(handle) = exportedFd;
+      return hipSuccess;
+    });
+    void* handle = nullptr;
+
+    ASSERT_EQ(scene.Reg(&handle), ncclSuccess);
+    ASSERT_GE(exportedFd, 0);
+    EXPECT_EQ(scene.regFd, exportedFd);
+    EXPECT_EQ(scene.regOffset, baseZero ? 0u : 8 * scene.page);
+    EXPECT_EQ(fcntl(exportedFd, F_GETFD), -1) << "the exported fd is closed after registration";
+    ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
+    EXPECT_TRUE(g_hostAllocs.live.empty());
+  }
+}
+
+// Branch: as above, but the mapping lookup fails. The fd offset is unknown, so the window exports nothing.
+TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_OneSegmentCuMemFallbackWithoutMapping_ExportsNothing) {
+  GinOneSegmentScene scene(/*gdrOk=*/false);
+  ScopedHook<int()> cuMemOn(g_cuMemEnable, [] { return 1; });
+  ScopedHook exportDmaBuf(g_ginExportDmaBuf, [](const void*, size_t, int*, uint64_t*) { return HSA_STATUS_ERROR; });
+  // Only the export's lookup of the page-aligned start fails, after the segment walk found one segment.
+  ScopedHook ranges(g_hipMemGetAddressRange, [&](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t ptr) {
+    if (reinterpret_cast<uintptr_t>(ptr) == 16 * scene.page) return hipErrorInvalidValue;
+    *base = reinterpret_cast<hipDeviceptr_t>(8 * scene.page);
+    *size = 32 * scene.page;
+    return hipSuccess;
+  });
+  ScopedHook exportFd(g_hipMemGetHandleForAddressRange,
+                      [](void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long) {
+                        ADD_FAILURE() << "unexpected DMA-BUF export";
+                        return hipErrorInvalidValue;
+                      });
+  void* handle = nullptr;
+
+  ASSERT_EQ(scene.Reg(&handle), ncclSuccess);
+  EXPECT_GE(ranges.calls, 2) << "the export looked up the mapping";
+  EXPECT_EQ(scene.regFd, -1);
+  EXPECT_EQ(scene.regOffset, 0u);
+  ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
+}
+#endif
 
 // Two ranks, n segments of kSegBytes: rank r's segment s at base + r * 0x100000 + s * kSegBytes, lkey lkey0 + s,
 // rkey rkey0 + r * n + s in device slot 0.

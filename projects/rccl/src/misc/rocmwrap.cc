@@ -415,6 +415,42 @@ ncclResult_t rocmLibraryInit() {
   return initResult;
 }
 
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+bool ncclIsCuMemPtr(CUdeviceptr ptr) {
+  // Retain segfaults on hipMalloc memory before HIP 7.14, so only memory HIP reports as not legacy is retained.
+  int legacyIpcCap = 1;
+  CUdeviceptr base = 0;
+  size_t baseSize = 0;
+  // Asks at the mapping base, as register.cc does, or at ptr when host VMM reports base 0.
+  if (CUPROBE(cuMemGetAddressRange(&base, &baseSize, ptr)) != hipSuccess) base = 0;
+  if (CUPROBE(cuPointerGetAttribute((void*)&legacyIpcCap, CU_POINTER_ATTRIBUTE_IS_LEGACY_CUDA_IPC_CAPABLE,
+                                    base != 0 ? base : ptr)) != hipSuccess ||
+      legacyIpcCap) {
+    return false;
+  }
+  CUmemGenericAllocationHandle handle;
+  if (CUPROBE(cuMemRetainAllocationHandle(&handle, (void*)ptr)) != hipSuccess) return false;
+  CUCHECKIGNORE(cuMemRelease(handle));
+  return true;
+}
+
+bool ncclCuMemRangeMapping(CUdeviceptr ptr, size_t size, CUdeviceptr* base, size_t* baseSize, uint64_t* fdOffset) {
+  if (CUPROBE(cuMemGetAddressRange(base, baseSize, ptr)) != hipSuccess) return false;
+  uintptr_t start = (uintptr_t)*base, p = (uintptr_t)ptr;
+  // A host VMM mapping reports base 0 and its size from ptr, so a range inside it exports itself at offset 0.
+  if (start == 0) {
+    if (size > *baseSize) return false;
+    *base = ptr;
+    *baseSize = size;
+    *fdOffset = 0;
+    return true;
+  }
+  if (p < start || p - start > *baseSize || size > *baseSize - (p - start)) return false;
+  *fdOffset = (p & -(uintptr_t)sysconf(_SC_PAGESIZE)) - start;
+  return true;
+}
+#endif
+
 // librccl depends on libamdhip64, so this runs before HIP's own teardown and
 // leaves HIP holding the last ROCr reference.
 __attribute__((destructor)) static void rocmLibraryFini() {

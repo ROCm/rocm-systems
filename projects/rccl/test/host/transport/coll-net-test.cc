@@ -1859,6 +1859,91 @@ TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_CuMemDmaBuf_RegistersByCuMemFdWithF
   EXPECT_EQ(this->net_.regMrs.size(), 1u);
   EXPECT_EQ(this->Tracked().size(), 3u);
 }
+
+// RCCL: a hipMalloc buffer skips the range export, whose fd offset 0 is wrong, for the HSA export.
+TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_HipMallocBuffer_SkipsTheRangeExport) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  std::vector<void*> asked;
+  g_ncclIsCuMemPtr = [&asked](void* ptr) {
+    asked.push_back(ptr);
+    return false;
+  };
+  g_ncclCuMemRangeMapping = [](void*, size_t, void**, size_t*, uint64_t*) { return false; };
+  this->UseGdr(/*dmaBuf=*/true);
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  ASSERT_EQ(this->Reg(), ncclSuccess);
+
+  EXPECT_EQ(asked, std::vector<void*>({this->user_}));
+  EXPECT_TRUE(this->exports_.empty());
+  ASSERT_EQ(this->net_.regMrDmaBufs.size(), 1u);
+  ASSERT_EQ(g_exportedFds.size(), 1u);
+  EXPECT_EQ(this->net_.regMrDmaBufs[0].fd, g_exportedFds[0]);
+  EXPECT_EQ(this->net_.regMrDmaBufs[0].offset, 0x40u);
+  EXPECT_TRUE(this->net_.regMrs.empty());
+  EXPECT_EQ(this->handle_, this->user_);
+}
+
+// RCCL: a cuMem buffer inside its mapping registers the mapping's fd at the offset of the buffer's page.
+TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_InteriorCuMemBuffer_RegistersTheMappingFdAtItsOffset) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  char mapping[0x200];
+  g_ncclCuMemRangeMapping = [&mapping](void*, size_t, void** base, size_t* baseSize, uint64_t* fdOffset) {
+    *base = mapping;
+    *baseSize = sizeof(mapping);
+    *fdOffset = 0x1000;
+    return true;
+  };
+  this->UseGdr(/*dmaBuf=*/true);
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  ASSERT_EQ(this->Reg(), ncclSuccess);
+
+  ASSERT_EQ(this->exports_.size(), 1u);
+  EXPECT_EQ(this->exports_[0].ptr, static_cast<void*>(mapping));
+  EXPECT_EQ(this->exports_[0].size, sizeof(mapping));
+  ASSERT_EQ(this->net_.regMrDmaBufs.size(), 1u);
+  EXPECT_EQ(this->net_.regMrDmaBufs[0].fd, this->exports_[0].fd);
+  EXPECT_EQ(this->net_.regMrDmaBufs[0].offset, 0x1000u);
+  EXPECT_TRUE(g_exportedFds.empty());
+  EXPECT_TRUE(this->net_.regMrs.empty());
+  EXPECT_EQ(this->handle_, this->user_);
+}
+
+// RCCL: a cuMem buffer that no one mapping holds skips the range and HSA exports and tries plain regMr only.
+TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_CuMemBufferAcrossMappings_TriesPlainRegMrOnly) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  std::vector<std::pair<void*, size_t>> asked;
+  g_ncclCuMemRangeMapping = [&asked](void* ptr, size_t size, void**, size_t*, uint64_t*) {
+    asked.emplace_back(ptr, size);
+    return false;
+  };
+  this->UseGdr(/*dmaBuf=*/true);
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  ASSERT_EQ(this->Reg(), ncclSuccess);
+
+  EXPECT_EQ(asked, (std::vector<std::pair<void*, size_t>>{{this->user_, sizeof(this->user_)}}));
+  EXPECT_TRUE(this->exports_.empty());
+  EXPECT_TRUE(g_exportedFds.empty());
+  EXPECT_TRUE(this->net_.regMrDmaBufs.empty());
+  ASSERT_EQ(this->net_.regMrs.size(), 1u);
+  EXPECT_EQ(this->net_.regMrs[0].data, this->user_);
+  EXPECT_EQ(this->handle_, this->user_);
+}
+
+// RCCL: when that regMr fails, as without peermem, the buffer stays unregistered and the call still succeeds.
+TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_CuMemBufferAcrossMappings_RegMrFails_StaysUnregistered) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  g_ncclCuMemRangeMapping = [](void*, size_t, void**, size_t*, uint64_t*) { return false; };
+  this->UseGdr(/*dmaBuf=*/true);
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  this->net_.regMrResult = ncclSystemError;
+  ASSERT_EQ(this->Reg(), ncclSuccess);
+
+  EXPECT_TRUE(this->exports_.empty());
+  EXPECT_TRUE(g_exportedFds.empty());
+  EXPECT_EQ(this->net_.regMrs.size(), 1u);
+  EXPECT_EQ(this->handle_, nullptr);
+  EXPECT_TRUE(this->Tracked().empty());
+}
 #endif
 
 TYPED_TEST(CollNetProxyRegBothMicrotest, Dereg_TrackedHandle_DeregistersAndForgetsOnlyIt) {
