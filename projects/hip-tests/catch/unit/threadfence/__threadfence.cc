@@ -29,7 +29,7 @@
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Shared) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getThreadfenceIterationsForCurrentLevel();
 
   LinearAllocGuard<int> in_dev(LinearAllocs::hipMalloc, 2 * sizeof(int));
   LinearAllocGuard<int> out_dev(LinearAllocs::hipMalloc, 2 * sizeof(int));
@@ -63,7 +63,7 @@ HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Shared) {
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Global) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getThreadfenceIterationsForCurrentLevel();
 
   LinearAllocGuard<int> in_dev(LinearAllocs::hipMalloc, 2 * sizeof(int));
   LinearAllocGuard<int> out_dev(LinearAllocs::hipMalloc, 2 * sizeof(int));
@@ -97,7 +97,7 @@ HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Global) {
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Pinned) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getThreadfenceIterationsForCurrentLevel();
 
   LinearAllocGuard<int> in_host(LinearAllocs::hipHostMalloc, 2 * sizeof(int));
   LinearAllocGuard<int> out_host(LinearAllocs::hipHostMalloc, 2 * sizeof(int));
@@ -127,7 +127,7 @@ HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Pinned) {
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Managed) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getThreadfenceIterationsForCurrentLevel();
 
   LinearAllocGuard<int> in_host(LinearAllocs::hipMallocManaged, 2 * sizeof(int));
   LinearAllocGuard<int> out_host(LinearAllocs::hipMallocManaged, 2 * sizeof(int));
@@ -157,7 +157,7 @@ HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Managed) {
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit___threadfence_Positive_Basic_Peer) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getThreadfenceIterationsForCurrentLevel();
 
   const auto device_count = HipTest::getDeviceCount();
   if (device_count < 2) {

@@ -18,7 +18,7 @@
 // Helper function to run atomicAdd tests (single kernel)
 template <typename TestType>
 static void runAtomicAddTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -42,7 +42,7 @@ static void runAtomicAddTest() {
 // Helper function to run atomicAdd tests (multiple kernels)
 template <typename TestType>
 static void runAtomicAddMultiKernelTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));

@@ -20,7 +20,7 @@
 // Helper function to run unsafeAtomicAdd tests (single kernel)
 template <typename TestType>
 static void runUnsafeAtomicAddTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -46,7 +46,7 @@ static void runUnsafeAtomicAddTest() {
 // Helper function to run unsafeAtomicAdd tests (multi kernel)
 template <typename TestType>
 static void runUnsafeAtomicAddMultiKernelTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));

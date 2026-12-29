@@ -115,8 +115,8 @@ class CpuTimer : public Timer {
 template <typename Derived> class Benchmark {
  public:
   Benchmark()
-      : iterations_(TestParameterStore::instance().getIterationsForCurrentLevel()),
-        warmups_(TestParameterStore::instance().getWarmupsForCurrentLevel()),
+      : iterations_(TestParameterStore::instance().getPerfIterationsForCurrentLevel()),
+        warmups_(TestParameterStore::instance().getPerfWarmupsForCurrentLevel()),
         display_output_(!cmd_options.no_display),
         progress_bar_(cmd_options.progress) {
     benchmark_name_ = Catch::getResultCapture().getCurrentTestName();

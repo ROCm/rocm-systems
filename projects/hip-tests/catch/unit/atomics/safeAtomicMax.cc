@@ -19,7 +19,7 @@
 // Helper function to run safeAtomicMax tests for same address (single kernel)
 template <typename TestType>
 static void runSafeAtomicMaxSameAddressTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Same address " << current) {
@@ -32,7 +32,7 @@ static void runSafeAtomicMaxSameAddressTest() {
 // Helper function to run safeAtomicMax tests for adjacent addresses (single kernel)
 template <typename TestType>
 static void runSafeAtomicMaxAdjacentAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -48,7 +48,7 @@ static void runSafeAtomicMaxAdjacentAddressesTest() {
 // Helper function to run safeAtomicMax tests for scattered addresses (single kernel)
 template <typename TestType>
 static void runSafeAtomicMaxScatteredAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -65,7 +65,7 @@ static void runSafeAtomicMaxScatteredAddressesTest() {
 // Helper function to run safeAtomicMax tests for same address (multiple kernels)
 template <typename TestType>
 static void runSafeAtomicMaxMultiKernelSameAddressTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Same address " << current) {
@@ -78,7 +78,7 @@ static void runSafeAtomicMaxMultiKernelSameAddressTest() {
 // Helper function to run safeAtomicMax tests for adjacent addresses (multiple kernels)
 template <typename TestType>
 static void runSafeAtomicMaxMultiKernelAdjacentAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -94,7 +94,7 @@ static void runSafeAtomicMaxMultiKernelAdjacentAddressesTest() {
 // Helper function to run safeAtomicMax tests for scattered addresses (multiple kernels)
 template <typename TestType>
 static void runSafeAtomicMaxMultiKernelScatteredAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));

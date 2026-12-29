@@ -106,19 +106,35 @@ public:
     }
 
     /**
-     * @brief Get iterations for current test level
+     * @brief Get atomics iterations for current test level
      * @return Number of iterations
      */
-    int getIterationsForCurrentLevel() const {
-        return valueForCurrentLevel(levelIterations, defaultIterations);
+    int getAtomicsIterationsForCurrentLevel() const {
+        return valueForCurrentLevel(levelAtomicsIterations, defaultAtomicsIterations);
     }
 
     /**
-     * @brief Get warmup iterations for current test level
+     * @brief Get threadfence iterations for current test level
+     * @return Number of iterations
+     */
+    int getThreadfenceIterationsForCurrentLevel() const {
+        return valueForCurrentLevel(levelThreadfenceIterations, defaultThreadfenceIterations);
+    }
+
+    /**
+     * @brief Get performance test iterations for current test level
+     * @return Number of measured iterations
+     */
+    int getPerfIterationsForCurrentLevel() const {
+        return valueForCurrentLevel(levelPerfIterations, defaultPerfIterations);
+    }
+
+    /**
+     * @brief Get performance test warmup iterations for current test level
      * @return Number of warmup iterations
      */
-    int getWarmupsForCurrentLevel() const {
-        return valueForCurrentLevel(levelWarmups, defaultWarmups);
+    int getPerfWarmupsForCurrentLevel() const {
+        return valueForCurrentLevel(levelPerfWarmups, defaultPerfWarmups);
     }
 
     /**
@@ -178,8 +194,10 @@ public:
      */
     std::map<std::string, std::vector<size_t>> levelMemorySizes;
     std::map<std::string, std::vector<int>> levelBlockSizes;
-    std::map<std::string, int> levelIterations;
-    std::map<std::string, int> levelWarmups;
+    std::map<std::string, int> levelAtomicsIterations;
+    std::map<std::string, int> levelThreadfenceIterations;
+    std::map<std::string, int> levelPerfIterations;
+    std::map<std::string, int> levelPerfWarmups;
     std::map<std::string, int> levelCgIterations;
     std::map<std::string, uint64_t> levelMathAccuracyIterations;
     std::map<std::string, int> levelMathAccuracyMaxMemoryPercentage;
@@ -209,8 +227,10 @@ private:
                                                                   10485760,  52428800,  104857600,  524288000,
                                                                   1073741824, 2147483648};
     static constexpr std::array<int, 10> defaultBlockSizes = {32, 64, 96, 128, 192, 256, 384, 512, 768, 1024};
-    static constexpr int defaultIterations = 5;
-    static constexpr int defaultWarmups = 5;
+    static constexpr int defaultAtomicsIterations = 5;
+    static constexpr int defaultThreadfenceIterations = 1000;
+    static constexpr int defaultPerfIterations = 5;
+    static constexpr int defaultPerfWarmups = 5;
     static constexpr int defaultCgIterations = 2;
     static constexpr uint64_t defaultMathAccuracyIterations = 4294967296; // 2^32
     static constexpr int defaultMathAccuracyMaxMemoryPercentage = 80;

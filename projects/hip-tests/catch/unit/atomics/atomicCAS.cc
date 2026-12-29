@@ -17,7 +17,7 @@
 
 // Helper function to run atomicCAS tests (single kernel)
 template <typename TestType> static void runAtomicCASTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -40,7 +40,7 @@ template <typename TestType> static void runAtomicCASTest() {
 
 // Helper function to run atomicCAS tests (multiple kernels)
 template <typename TestType> static void runAtomicCASMultiKernelTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));

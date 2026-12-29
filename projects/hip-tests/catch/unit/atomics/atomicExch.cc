@@ -15,7 +15,7 @@
 
 // Helper function to run atomicExch tests for same address (compile time)
 template <typename TestType> static void runAtomicExchSameAddressCompileTimeTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Positive Same Address" << current) {
@@ -26,7 +26,7 @@ template <typename TestType> static void runAtomicExchSameAddressCompileTimeTest
 
 // Helper function to run atomicExch tests (single kernel)
 template <typename TestType> static void runAtomicExchTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -51,7 +51,7 @@ template <typename TestType> static void runAtomicExchTest() {
 
 // Helper function to run atomicExch tests (multi kernel)
 template <typename TestType> static void runAtomicExchMultiKernelTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));

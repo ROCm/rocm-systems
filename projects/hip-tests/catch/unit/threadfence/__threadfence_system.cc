@@ -45,7 +45,7 @@ __global__ void ReadKernel(int* out, int* in) {
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit___threadfence_system_Positive_Basic_Peer) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getThreadfenceIterationsForCurrentLevel();
 
   const auto device_count = HipTest::getDeviceCount();
   if (device_count < 2) {
@@ -98,7 +98,7 @@ HIP_TEST_CASE(Unit___threadfence_system_Positive_Basic_Peer) {
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit___threadfence_system_Positive_Basic_Host) {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getThreadfenceIterationsForCurrentLevel();
 
   LinearAllocGuard<int> in_host(LinearAllocs::hipHostMalloc, 2 * sizeof(int));
   LinearAllocGuard<int> out_host(LinearAllocs::hipHostMalloc, 2 * sizeof(int));

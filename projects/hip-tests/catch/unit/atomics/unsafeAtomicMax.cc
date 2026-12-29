@@ -19,7 +19,7 @@
 // Helper function to run unsafeAtomicMax tests for same address (single kernel)
 template <typename TestType>
 static void runUnsafeAtomicMaxSameAddressTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Same address " << current) {
@@ -32,7 +32,7 @@ static void runUnsafeAtomicMaxSameAddressTest() {
 // Helper function to run unsafeAtomicMax tests for adjacent addresses (single kernel)
 template <typename TestType>
 static void runUnsafeAtomicMaxAdjacentAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -48,7 +48,7 @@ static void runUnsafeAtomicMaxAdjacentAddressesTest() {
 // Helper function to run unsafeAtomicMax tests for scattered addresses (single kernel)
 template <typename TestType>
 static void runUnsafeAtomicMaxScatteredAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -65,7 +65,7 @@ static void runUnsafeAtomicMaxScatteredAddressesTest() {
 // Helper function to run unsafeAtomicMax tests for same address (multi kernel)
 template <typename TestType>
 static void runUnsafeAtomicMaxMultiKernelSameAddressTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   for (auto current = 0; current < iterations; ++current) {
     DYNAMIC_SECTION("Same address " << current) {
@@ -78,7 +78,7 @@ static void runUnsafeAtomicMaxMultiKernelSameAddressTest() {
 // Helper function to run unsafeAtomicMax tests for adjacent addresses (multi kernel)
 template <typename TestType>
 static void runUnsafeAtomicMaxMultiKernelAdjacentAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
@@ -94,7 +94,7 @@ static void runUnsafeAtomicMaxMultiKernelAdjacentAddressesTest() {
 // Helper function to run unsafeAtomicMax tests for scattered addresses (multi kernel)
 template <typename TestType>
 static void runUnsafeAtomicMaxMultiKernelScatteredAddressesTest() {
-  const auto iterations = TestParameterStore::instance().getIterationsForCurrentLevel();
+  const auto iterations = TestParameterStore::instance().getAtomicsIterationsForCurrentLevel();
 
   int warp_size = 0;
   HIP_CHECK(hipDeviceGetAttribute(&warp_size, hipDeviceAttributeWarpSize, 0));
