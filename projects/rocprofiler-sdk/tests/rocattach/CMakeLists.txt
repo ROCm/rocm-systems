@@ -622,6 +622,24 @@ rocprofiler_add_integration_execute_test(
     PASS_REGULAR_EXPRESSION "verified: grandchild pid [0-9]+ loaded the tool library"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
 
+if(TARGET rocprofiler-sdk::rocprofiler-sdk-build-flags)
+    add_executable(rocattach-listener-scan-test)
+    target_sources(rocattach-listener-scan-test PRIVATE attach_thread_test.cpp)
+    target_include_directories(rocattach-listener-scan-test
+                               PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../source")
+    target_link_libraries(
+        rocattach-listener-scan-test
+        PRIVATE rocprofiler-sdk::rocprofiler-sdk-build-flags
+                rocprofiler-sdk::rocprofiler-sdk-headers
+                rocprofiler-sdk::tests-build-flags)
+
+    rocprofiler_add_integration_execute_test(
+        rocattach-listener-scan-test-execute
+        TARGET rocattach-listener-scan-test
+        TIMEOUT 5
+        LABELS "attachment")
+endif()
+
 # A fork-only child created after attachment initialization does not inherit the parent's
 # listener. Tree attach should warn and skip that child while profiling the root and a
 # later listener-capable sibling.

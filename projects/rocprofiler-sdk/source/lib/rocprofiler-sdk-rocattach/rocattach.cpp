@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "attach_thread.hpp"
 #include "ptrace_session.hpp"
 
 #include "lib/common/defines.hpp"
@@ -36,7 +37,6 @@
 #include <rocprofiler-sdk/cxx/details/tokenize.hpp>
 
 #include <algorithm>
-#include <cerrno>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -232,66 +232,23 @@ build_environment_buffer()
     return environment_buffer;
 }
 
-struct attach_tid_result
-{
-    pid_t tid              = -1;
-    bool  listener_missing = false;
-};
-
-// An incomplete scan cannot establish that the listener is missing.
-attach_tid_result
+attach_thread_scan_result
 resolve_attach_tid(pid_t pid)
 {
-    auto            task_dir = "/proc/" + std::to_string(pid) + "/task";
-    std::error_code ec;
-    for(auto itr = fs::directory_iterator(task_dir, ec); !ec && itr != fs::directory_iterator{};
-        itr.increment(ec))
+    auto task_dir = "/proc/" + std::to_string(pid) + "/task";
+    auto result   = scan_attach_thread(task_dir);
+    if(result.tid > 0)
     {
-        // /proc/<pid>/task contains one directory per TID. A thread can exit
-        // between enumeration and opening or reading its comm file.
-        auto comm_path = itr->path() / "comm";
-        errno          = 0;
-        std::ifstream comm_file(comm_path);
-        if(!comm_file.is_open())
-        {
-            if(errno == ENOENT || errno == ESRCH) continue;
-            ec = errno ? std::error_code{errno, std::generic_category()}
-                       : std::make_error_code(std::errc::io_error);
-            break;
-        }
-
-        std::string name;
-        errno = 0;
-        if(!std::getline(comm_file, name))
-        {
-            if(errno == ENOENT || errno == ESRCH) continue;
-            ec = errno ? std::error_code{errno, std::generic_category()}
-                       : std::make_error_code(std::errc::io_error);
-            break;
-        }
-
-        if(name == "rocp-bg-attach")
-        {
-            pid_t tid = std::stoi(itr->path().filename().string());
-            ROCP_INFO << "[rocprofiler-sdk-rocattach] Found background thread TID " << tid
-                      << " for pid " << pid << " via /proc scan";
-            return {tid};
-        }
+        ROCP_INFO << "[rocprofiler-sdk-rocattach] Found background thread TID " << result.tid
+                  << " for pid " << pid << " via /proc scan";
+    }
+    else if(result.error)
+    {
+        ROCP_ERROR << "[rocprofiler-sdk-rocattach] Failed to scan " << task_dir
+                   << " for 'rocp-bg-attach' thread: " << result.error.message();
     }
 
-    if(!ec)
-    {
-        auto target_present = fs::exists(task_dir, ec);
-        if(!ec)
-        {
-            if(target_present) return {-1, true};
-            ec = std::make_error_code(std::errc::no_such_file_or_directory);
-        }
-    }
-
-    ROCP_ERROR << "[rocprofiler-sdk-rocattach] Failed to scan " << task_dir
-               << " for 'rocp-bg-attach' thread: " << ec.message();
-    return {};
+    return result;
 }
 
 rocattach_status_t
@@ -419,8 +376,8 @@ setup(int pid)
             return {ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT};
         }
 
-        auto [target_tid, listener_missing] = resolve_attach_tid(pid);
-        if(target_tid < 0) return {ROCATTACH_STATUS_ERROR, listener_missing};
+        auto [target_tid, scan_error] = resolve_attach_tid(pid);
+        if(target_tid < 0) return {ROCATTACH_STATUS_ERROR, !scan_error};
 
         ROCP_INFO << "[rocprofiler-sdk-rocattach] Attaching to PID " << pid
                   << " via background thread TID " << target_tid;

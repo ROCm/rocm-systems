@@ -217,7 +217,7 @@ The child process tree is enumerated once at attach time using ``/proc``. Proces
 
 Processes without a ``rocp-bg-attach`` listener are skipped with a warning. A fork-only worker, such as a CPU-only PyTorch DataLoader worker, does not inherit the parent's listener. The session succeeds if at least one process attaches, even if the specified PID is a launcher without a listener. Check the warnings for processes that were not profiled.
 
-Every process in the tree is profiled with the tool library selected for the target PID. For more information, see :ref:`process_attachment_tool_library`.
+Only successfully attached processes are profiled. For how the tool library is selected, see :ref:`process_attachment_tool_library`.
 
 .. _process_attachment_tool_library:
 
@@ -230,7 +230,7 @@ The profiling tool library is loaded into the target process, where it runs with
 
 #. If the target has not loaded rocprofiler-sdk, or its installation's tool library cannot be found, the tool library of the ``rocprofv3`` installation is used instead. A warning is printed when the target has loaded rocprofiler-sdk but its tool library was not found.
 
-When attaching to a process tree, the selection is made once for the target PID and used for every process in the tree.
+When attaching to a process tree, the tool library is selected once for the target PID and reused for each attachment attempt.
 
 To attach a specific tool library instead, set ``ROCPROF_ATTACH_TOOL_LIBRARY``, or pass ``-t``/``--attach-tool-library`` to ``rocprof-attach``. The value is a colon-delimited list, is used exactly as given, and is interpreted in the target's filesystem. Attachment fails if any library in the list cannot be found or loaded, and the target keeps running without profiling. ``ROCP_TOOL_LIBRARIES`` is ignored in attach mode, with a warning. A tool library that does not implement ``rocprofiler_configure_attach`` is configured by the first attach, but it cannot be detached, and later attaches to the same process fail.
 
