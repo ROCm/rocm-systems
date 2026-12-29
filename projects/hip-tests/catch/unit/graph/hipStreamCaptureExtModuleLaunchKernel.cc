@@ -238,6 +238,12 @@ HIP_TEST_CASE(Unit_hipExtLaunchKernel_StreamCapture) {
     float elapsed = 0;
     HIP_CHECK(hipEventElapsedTime(&elapsed, start, stop));
 
+    // Every launch records the stop event again.
+    HIP_CHECK(hipGraphLaunch(exec, stream));
+    HIP_CHECK_ERROR(hipEventQuery(stop), hipErrorNotReady);
+    HIP_CHECK(hipEventSynchronize(stop));
+    HIP_CHECK(hipStreamSynchronize(stream));
+
     HIP_CHECK(hipGraphExecDestroy(exec));
     HIP_CHECK(hipGraphDestroy(graph));
     HIP_CHECK(hipEventDestroy(start));
