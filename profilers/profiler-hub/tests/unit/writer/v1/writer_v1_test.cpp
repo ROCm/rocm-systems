@@ -52,6 +52,7 @@ using ::testing::NotNull;
 using ::testing::Property;
 using ::testing::StrEq;
 using ::testing::Throw;
+using ::testing::ThrowsMessage;
 using ::testing::VariantWith;
 
 static_assert(std::is_same_v<types::node_info_t, types::v1::node_info_t>);
@@ -66,6 +67,10 @@ constexpr std::size_t stream_id = 44;
 constexpr std::size_t queue_id  = 55;
 constexpr std::size_t object_id = 66;
 constexpr std::size_t symbol_id = 77;
+constexpr std::size_t other_pid = 88;  // see register_other_processes()
+
+constexpr std::int64_t other_process_row = 2;
+
 constexpr auto gpu_0 = types::agent_unique_id_t{ .agent_type = "GPU", .type_index = 0 };
 constexpr auto track_name = std::string_view{ "track" };
 
@@ -212,6 +217,18 @@ protected:
                                         .node_id    = node_id,
                                         .process_id = pid,
                                         .thread_id  = tid });
+    }
+
+    /**
+     * Registers two more processes after register_everything(). The row id of other_pid
+     * then differs from every other id in the row, so swapped columns are noticed.
+     */
+    void register_other_processes()
+    {
+        EXPECT_CALL(m_db, run_row(stmt("rocpd_info_process"), _)).Times(2);
+        m_writer->register_process_info({ .pid = other_pid + 1, .node_id = node_id });
+        m_writer->register_process_info({ .pid = other_pid, .node_id = node_id });
+        Mock::VerifyAndClearExpectations(&m_db);
     }
 
     [[nodiscard]] static types::trace_environment_t make_environment()
@@ -667,6 +684,213 @@ TEST_F(writer_v1_test, register_uses_row_ids_of_referenced_entities)
                                      .process_id        = pid });
 }
 
+TEST_F(writer_v1_test, node_binds_every_column)
+{
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_info_node"),
+                        ElementsAre(number(node_id),
+                                    number(1),
+                                    text("machine"),
+                                    text("system"),
+                                    text("host"),
+                                    text("release"),
+                                    text("version"),
+                                    text("hardware"),
+                                    text("domain"))));
+    m_writer->register_node_info({ .node_id       = node_id,
+                                   .hash          = 1,
+                                   .machine_id    = "machine",
+                                   .system_name   = "system",
+                                   .hostname      = "host",
+                                   .release       = "release",
+                                   .version       = "version",
+                                   .hardware_name = "hardware",
+                                   .domain_name   = "domain" });
+}
+
+TEST_F(writer_v1_test, agent_binds_every_column)
+{
+    register_everything();
+    register_other_processes();
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_info_agent"),
+                        ElementsAre(number(1),
+                                    number(node_id),
+                                    number(other_process_row),
+                                    text("NIC"),
+                                    number(3),
+                                    number(4),
+                                    number(5),
+                                    number(6),
+                                    text("name"),
+                                    text("model"),
+                                    text("vendor"),
+                                    text("product"),
+                                    text("user"),
+                                    text(R"({"a":1})"))));
+    m_writer->register_agent_info({ .unique_id = { .agent_type = "NIC", .type_index = 5 },
+                                    .absolute_index = 3,
+                                    .logical_index  = 4,
+                                    .uuid           = 6,
+                                    .name           = "name",
+                                    .model_name     = "model",
+                                    .vendor_name    = "vendor",
+                                    .product_name   = "product",
+                                    .user_name      = "user",
+                                    .extdata        = R"({"a":1})",
+                                    .node_id        = node_id,
+                                    .process_id     = other_pid });
+}
+
+TEST_F(writer_v1_test, pmc_binds_every_column)
+{
+    register_everything();
+    register_other_processes();
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_info_pmc"),
+                        ElementsAre(number(1),
+                                    number(node_id),
+                                    number(other_process_row),
+                                    number(0),
+                                    text("NIC"),
+                                    number(3),
+                                    number(4),
+                                    text("name"),
+                                    text("symbol"),
+                                    text("description"),
+                                    text("long description"),
+                                    text("component"),
+                                    text("units"),
+                                    text("ACCUM"),
+                                    text("block"),
+                                    text("expression"),
+                                    number(5),
+                                    number(6),
+                                    text(R"({"p":1})"))));
+    m_writer->register_pmc_info({ .unique_id   = { .name = "name", .agent_id = gpu_0 },
+                                  .target_arch = "NIC",
+                                  .event_code  = 3,
+                                  .instance_id = 4,
+                                  .symbol      = "symbol",
+                                  .description = "description",
+                                  .long_description = "long description",
+                                  .component        = "component",
+                                  .units            = "units",
+                                  .value_type       = "ACCUM",
+                                  .block            = "block",
+                                  .expression       = "expression",
+                                  .is_constant      = 5,
+                                  .is_derived       = 6,
+                                  .extdata          = R"({"p":1})",
+                                  .node_id          = node_id,
+                                  .process_id       = other_pid });
+}
+
+TEST_F(writer_v1_test, stream_binds_every_column)
+{
+    register_everything();
+    register_other_processes();
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_info_stream"),
+                        ElementsAre(number(1),
+                                    number(node_id),
+                                    number(other_process_row),
+                                    text("stream"),
+                                    text(R"({"s":1})"))));
+    m_writer->register_stream_info({ .stream_id  = 5,
+                                     .name       = "stream",
+                                     .extdata    = R"({"s":1})",
+                                     .node_id    = node_id,
+                                     .process_id = other_pid });
+}
+
+TEST_F(writer_v1_test, queue_binds_every_column)
+{
+    register_everything();
+    register_other_processes();
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_info_queue"),
+                        ElementsAre(number(1),
+                                    number(node_id),
+                                    number(other_process_row),
+                                    text("queue"),
+                                    text(R"({"q":1})"))));
+    m_writer->register_queue_info({ .queue_id   = 5,
+                                    .name       = "queue",
+                                    .extdata    = R"({"q":1})",
+                                    .node_id    = node_id,
+                                    .process_id = other_pid });
+}
+
+TEST_F(writer_v1_test, code_object_binds_every_column)
+{
+    register_everything();
+    register_other_processes();
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_info_code_object"),
+                        ElementsAre(number(67),
+                                    number(node_id),
+                                    number(other_process_row),
+                                    number(0),
+                                    text("uri"),
+                                    number(3),
+                                    number(4),
+                                    number(5),
+                                    text("MEMORY"),
+                                    text(R"({"c":1})"))));
+    m_writer->register_code_object_info({ .id           = 67,
+                                          .uri          = "uri",
+                                          .load_base    = 3,
+                                          .load_size    = 4,
+                                          .load_delta   = 5,
+                                          .storage_type = "MEMORY",
+                                          .extdata      = R"({"c":1})",
+                                          .node_id      = node_id,
+                                          .process_id   = other_pid,
+                                          .agent_id     = gpu_0 });
+}
+
+TEST_F(writer_v1_test, kernel_symbol_binds_every_column)
+{
+    register_everything();
+    register_other_processes();
+    types::kernel_symbol_info_t symbol;
+    symbol.id                        = 78;
+    symbol.name                      = "name";
+    symbol.display_name              = "display name";
+    symbol.kernel_object             = 3;
+    symbol.kernarg_segment_size      = 4;
+    symbol.kernarg_segment_alignment = 5;
+    symbol.group_segment_size        = 6;
+    symbol.private_segment_size      = 7;
+    symbol.sgpr_count                = 8;
+    symbol.arch_vgpr_count           = 9;
+    symbol.accum_vgpr_count          = 10;
+    symbol.extdata                   = R"({"k":1})";
+    symbol.node_id                   = node_id;
+    symbol.process_id                = other_pid;
+    symbol.code_obj_id               = object_id;
+
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_info_kernel_symbol"),
+                        ElementsAre(number(78),
+                                    number(node_id),
+                                    number(other_process_row),
+                                    number(object_id),
+                                    text("name"),
+                                    text("display name"),
+                                    number(3),
+                                    number(4),
+                                    number(5),
+                                    number(6),
+                                    number(7),
+                                    number(8),
+                                    number(9),
+                                    number(10),
+                                    text(R"({"k":1})"))));
+    m_writer->register_kernel_symbol_info(symbol);
+}
+
 TEST_F(writer_v1_test, register_with_unregistered_reference_writes_nothing)
 {
     EXPECT_THROW(m_writer->register_process_info({ .pid = pid, .node_id = node_id }),
@@ -780,6 +1004,36 @@ TEST_F(writer_v1_test, register_string_writes_each_string_once)
     m_writer->register_string("b");
     m_writer->register_string("a");
     EXPECT_THROW(m_writer->register_string(""), std::invalid_argument);
+}
+
+TEST_F(writer_v1_test, equal_strings_share_one_row_id)
+{
+    register_everything();
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_string"), ElementsAre(number(1), text("shared"))))
+        .Times(1);
+    m_writer->register_string("shared");
+    m_writer->register_string("shared");
+
+    auto region  = make_region();
+    region.name  = "shared";
+    region.event = make_event("shared");
+
+    // Every use, also in a later insert, refers to string row 1.
+    constexpr std::int32_t insert_count = 2;
+    EXPECT_CALL(m_db, run_row(stmt("BEGIN"), IsEmpty())).Times(insert_count);
+    EXPECT_CALL(m_db,
+                run_row(stmt("rocpd_event"), ElementsAre(_, number(1), _, _, _, _, _, _)))
+        .Times(insert_count);
+    EXPECT_CALL(
+        m_db,
+        run_row(stmt("rocpd_region"), ElementsAre(_, _, _, _, _, _, number(1), _, _)))
+        .Times(insert_count);
+    EXPECT_CALL(m_db, run_row(stmt("COMMIT"), IsEmpty())).Times(insert_count);
+    for(std::int32_t count = 0; count < insert_count; ++count)
+    {
+        m_writer->insert_region_data(region, make_environment());
+    }
 }
 
 TEST_F(writer_v1_test, register_track_interns_its_name)
@@ -968,7 +1222,9 @@ TEST_F(writer_v1_test,
     register_everything();
     const InSequence sequence;
     EXPECT_CALL(m_db, run_row(stmt("BEGIN"), IsEmpty()));
-    EXPECT_CALL(m_db, run_row(_, _)).WillOnce(Throw(std::runtime_error{ "original" }));
+    EXPECT_CALL(m_db, run_row(stmt("rocpd_string"), _));  // one row is already written
+    EXPECT_CALL(m_db, run_row(stmt("rocpd_region"), _))
+        .WillOnce(Throw(std::runtime_error{ "original" }));
     EXPECT_CALL(m_db, run_row(stmt("ROLLBACK"), IsEmpty()))
         .WillOnce(Throw(std::runtime_error{ "rollback" }));
     try
@@ -980,10 +1236,13 @@ TEST_F(writer_v1_test,
         EXPECT_STREQ(error.what(), "original");
     }
 
-    EXPECT_THROW(m_writer->register_string(track_name), std::runtime_error);
-    EXPECT_THROW(m_writer->insert_region_data(make_region(), make_environment()),
-                 std::runtime_error);
-    EXPECT_THROW(m_writer->flush_in_memory_data_to_disk(), std::runtime_error);
+    // The message tells this state from "already flushed".
+    const auto unusable =
+        ThrowsMessage<std::runtime_error>(HasSubstr("after a failed rollback"));
+    EXPECT_THAT([&] { m_writer->register_string(track_name); }, unusable);
+    EXPECT_THAT([&] { m_writer->insert_region_data(make_region(), make_environment()); },
+                unusable);
+    EXPECT_THAT([&] { m_writer->flush_in_memory_data_to_disk(); }, unusable);
 }
 
 TEST_F(writer_v1_test, bad_region_is_rejected_before_the_transaction)
@@ -1222,8 +1481,10 @@ TEST_F(writer_v1_test, zero_and_64_bit_integers_keep_all_their_bits)
     alloc.start_timestamp = 0;
     alloc.end_timestamp   = std::numeric_limits<std::int64_t>::max();
     alloc.address         = std::numeric_limits<std::uint64_t>::max();
+    alloc.size            = std::uint64_t{ 1 } << 63U;  // only the top bit
 
-    // SQLite integers are signed, so the largest unsigned value is stored as -1.
+    // SQLite integers are signed, so UINT64_MAX is stored as -1 and 2^63 as INT64_MIN.
+    // The bits are the same.
     const std::vector<value_t> expected{ number(0),
                                          number(node_id),
                                          number(0),
@@ -1234,7 +1495,7 @@ TEST_F(writer_v1_test, zero_and_64_bit_integers_keep_all_their_bits)
                                          number(0),
                                          number(std::numeric_limits<std::int64_t>::max()),
                                          number(-1),
-                                         number(0),
+                                         number(std::numeric_limits<std::int64_t>::min()),
                                          number(0),
                                          number(0),
                                          null,

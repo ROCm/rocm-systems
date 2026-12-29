@@ -229,6 +229,25 @@ protected:
     std::string m_uuid = "testuuid0000";
 };
 
+static constexpr writer_types::agent_unique_id_t gpu_0{ .agent_type = "GPU",
+                                                        .type_index = 0 };
+
+/** Needs register_node_and_process(). Code object 10 has kernel symbol 20. */
+static void
+register_gpu_and_kernel_symbol(writer_t& writer)
+{
+    writer.register_agent_info({ .unique_id = gpu_0, .node_id = 1, .process_id = 100 });
+    writer.register_code_object_info({ .id = 10, .node_id = 1, .process_id = 100 });
+
+    writer_types::kernel_symbol_info_t symbol;
+    symbol.id           = 20;
+    symbol.display_name = "kernel(int)";
+    symbol.node_id      = 1;
+    symbol.process_id   = 100;
+    symbol.code_obj_id  = 10;
+    writer.register_kernel_symbol_info(symbol);
+}
+
 TEST_F(reader_test, get_all_threads_is_readable_after_flush)
 {
     auto writer = make_writer();
@@ -1021,6 +1040,103 @@ TEST_F(reader_test, insert_kernel_dispatch_data_is_readable_after_flush)
     ASSERT_EQ(events.size(), 1);
     EXPECT_EQ(events[0].start_timestamp, 1000);
     EXPECT_EQ(events[0].end_timestamp, 2000);
+}
+
+TEST_F(reader_test, get_events_names_a_dispatch_after_its_kernel_symbol)
+{
+    auto writer = make_writer();
+    register_node_and_process(*writer);
+    register_gpu_and_kernel_symbol(*writer);
+    writer->register_thread_info({ .thread_id = 200, .node_id = 1, .process_id = 100 });
+    writer->register_queue_info({ .queue_id = 30, .node_id = 1, .process_id = 100 });
+    writer->register_stream_info({ .stream_id = 40, .node_id = 1, .process_id = 100 });
+
+    writer_types::trace_environment_t environment;
+    environment.node_id    = 1;
+    environment.process_id = 100;
+    environment.thread_id  = 200;
+    environment.agent_id   = gpu_0;
+    environment.queue_id   = 30;
+    environment.stream_id  = 40;
+
+    writer_types::kernel_dispatch_data_t dispatch;
+    dispatch.kernel_symbol_id = 20;
+    dispatch.start_timestamp  = 1000;
+    dispatch.end_timestamp    = 2000;
+    // The reader lists only records that have an event.
+    dispatch.event = writer_types::event_data_t{};
+    writer->insert_kernel_dispatch_data(dispatch, environment);
+    writer->flush_in_memory_data_to_disk();
+    writer.reset();
+
+    const auto reader = make_trace_reader();
+    const auto events = reader->get_events();
+    ASSERT_EQ(events.size(), 1);
+    EXPECT_EQ(events[0].display_name, "kernel(int)");
+    EXPECT_EQ(events[0].start_timestamp, 1000);
+    EXPECT_EQ(events[0].end_timestamp, 2000);
+    EXPECT_EQ(reader->get_event_count(), 1);
+}
+
+TEST_F(reader_test, metadata_getters_return_the_entities_of_the_trace)
+{
+    auto writer = make_writer();
+    register_node_and_process(*writer);
+    register_gpu_and_kernel_symbol(*writer);
+    writer->register_stream_info({ .stream_id = 40, .node_id = 1, .process_id = 100 });
+    writer->register_queue_info({ .queue_id = 30, .node_id = 1, .process_id = 100 });
+    writer->register_pmc_info({ .unique_id  = { .name = "occupancy", .agent_id = {} },
+                                .symbol     = "occupancy_symbol",
+                                .node_id    = 1,
+                                .process_id = 100 });
+    writer->flush_in_memory_data_to_disk();
+    writer.reset();
+
+    const auto reader = make_trace_reader();
+
+    const auto nodes = reader->get_all_nodes();
+    ASSERT_EQ(nodes.size(), 1);
+    EXPECT_EQ(nodes[0]->node_id, 1);
+    EXPECT_EQ(nodes[0]->hash, 42);
+    EXPECT_EQ(nodes[0]->machine_id, "machine-1");
+
+    const auto processes = reader->get_all_processes();
+    ASSERT_EQ(processes.size(), 1);
+    EXPECT_EQ(processes[0]->pid, 100);
+    ASSERT_NE(processes[0]->node_info, nullptr);
+    EXPECT_EQ(processes[0]->node_info->node_id, 1);
+
+    const auto agents = reader->get_all_agents();
+    ASSERT_EQ(agents.size(), 1);
+    EXPECT_EQ(agents[0]->agent_type, "GPU");
+    EXPECT_EQ(agents[0]->type_index, 0);
+    ASSERT_NE(agents[0]->process_info, nullptr);
+    EXPECT_EQ(agents[0]->process_info->pid, 100);
+
+    const auto streams = reader->get_all_streams();
+    ASSERT_EQ(streams.size(), 1);
+    ASSERT_NE(streams[0]->process_info, nullptr);
+    EXPECT_EQ(streams[0]->process_info->pid, 100);
+
+    const auto queues = reader->get_all_queues();
+    ASSERT_EQ(queues.size(), 1);
+    ASSERT_NE(queues[0]->process_info, nullptr);
+    EXPECT_EQ(queues[0]->process_info->pid, 100);
+
+    const auto code_objects = reader->get_all_code_objects();
+    ASSERT_EQ(code_objects.size(), 1);
+    EXPECT_EQ(code_objects[0]->id, 10);
+
+    const auto kernel_symbols = reader->get_all_kernel_symbols();
+    ASSERT_EQ(kernel_symbols.size(), 1);
+    EXPECT_EQ(kernel_symbols[0]->id, 20);
+    ASSERT_NE(kernel_symbols[0]->code_object_info, nullptr);
+    EXPECT_EQ(kernel_symbols[0]->code_object_info->id, 10);
+
+    const auto pmc_infos = reader->get_all_pmc_info();
+    ASSERT_EQ(pmc_infos.size(), 1);
+    EXPECT_EQ(pmc_infos[0]->name, "occupancy");
+    EXPECT_EQ(pmc_infos[0]->symbol, "occupancy_symbol");
 }
 
 }  // namespace
