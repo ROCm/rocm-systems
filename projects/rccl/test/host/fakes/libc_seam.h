@@ -127,8 +127,9 @@ sighandler_t micro_signal(int, sighandler_t);
 #define listen micro_listen
 #define accept micro_accept
 #define fcntl micro_fcntl
-#define recv micro_recv
-#define send micro_send
+// Function-like so a struct member named send/recv (ncclProxyArgs::send, ncclConnector's recv, ...) is left alone.
+#define recv(...) micro_recv(__VA_ARGS__)
+#define send(...) micro_send(__VA_ARGS__)
 #define setsockopt micro_setsockopt
 #define getaddrinfo micro_getaddrinfo
 #define freeaddrinfo micro_freeaddrinfo

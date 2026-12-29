@@ -13,6 +13,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -20,6 +21,26 @@
 #include <vector>
 
 namespace rocjitsu {
+
+/// @brief Distinguish entry-branch reach limits from malformed placement coordinates.
+enum class EntryPrologueErrorCode : uint8_t {
+  None,
+  InvalidPlan,
+  UnsupportedControlTransferRange,
+};
+
+/// @brief Plan a branch from one word of an appended DBI entry stub.
+///
+/// @details Uses the shared SOPP branch calculation after checking the stub's
+/// word-index addition. Only aligned, representable coordinates whose displacement
+/// exceeds the signed 16-bit field report UnsupportedControlTransferRange. Invalid
+/// coordinates and arithmetic overflow report InvalidPlan instead, so callers may
+/// classify a placement capacity limit without hiding a malformed plan.
+///
+/// @param error_code Optional; set to None on success and a typed cause on failure.
+[[nodiscard]] std::optional<int16_t>
+plan_dbi_entry_branch(uint64_t stub_offset, std::size_t word_index, uint64_t target,
+                      EntryPrologueErrorCode *error_code = nullptr);
 
 /// @brief SGPRs the entry prologue reserves: a persistent pair plus an
 ///        entry-only temporary pair, allocated as one aligned run.
@@ -81,6 +102,7 @@ inline constexpr std::string_view kDbiEntryPayloadName = "dbi-log-buffer";
 /// `.rocjitsu.kernarg` record has something to check against.
 struct DbiEntryPrologue {
   std::vector<uint32_t> words;
+  uint32_t original_kernarg_size = 0;           ///< Effective original argument extent.
   uint32_t payload_byte_offset = 0;             ///< Wrapper offset of the DBI payload.
   uint32_t original_kernarg_pointer_offset = 0; ///< Wrapper offset of the guest's pointer.
 };
@@ -92,8 +114,10 @@ struct DbiEntryPrologue {
 /// pointer to the rocjitsu wrapper. The emitted sequence is laid out in the
 /// implementation.
 ///
-/// @param desc The kernel's descriptor. Its kernarg_size sizes the wrapper, and
-///        it must enable ENABLE_SGPR_KERNARG_SEGMENT_PTR.
+/// @param desc The kernel's raw descriptor. It must enable
+///        ENABLE_SGPR_KERNARG_SEGMENT_PTR; a nonzero kernarg_size bounds the wrapper.
+/// @param original_kernarg_size Metadata-derived argument extent when the
+///        descriptor leaves KERNARG_SIZE unspecified; otherwise it must agree.
 /// @param arch ISA to encode for, which sets the SMEM immediate range.
 /// @param storage The run from @ref plan_dbi_entry_storage. Must be one
 ///        contiguous aligned run and must not overlap the kernarg segment pair.
@@ -104,7 +128,8 @@ struct DbiEntryPrologue {
 ///          non-AMDGPU architecture.
 [[nodiscard]] std::optional<DbiEntryPrologue>
 build_dbi_entry_prologue(const amdhsa::kernel_descriptor_t &desc, rocjitsu::IsaFamily arch,
-                         DbiEntryStorage storage, std::string *error_out = nullptr);
+                         DbiEntryStorage storage, std::string *error_out = nullptr,
+                         std::optional<uint32_t> original_kernarg_size = std::nullopt);
 
 /// @brief Everything a caller needs to place a prologue in one kernel: the
 ///        registers it owns and the words that fill them.
@@ -132,6 +157,7 @@ struct DbiEntryProloguePlan {
 [[nodiscard]] std::optional<DbiEntryProloguePlan>
 plan_dbi_entry_prologue(KernelBlockScope blocks, const amdhsa::kernel_descriptor_t &desc,
                         rocjitsu::IsaFamily arch, uint32_t kernel_sgpr_count,
-                        const RegisterSet &reserved, std::string *error_out = nullptr);
+                        const RegisterSet &reserved, std::string *error_out = nullptr,
+                        std::optional<uint32_t> original_kernarg_size = std::nullopt);
 
 } // namespace rocjitsu

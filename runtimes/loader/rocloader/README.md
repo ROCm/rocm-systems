@@ -19,6 +19,17 @@ symbols and their resolved addresses, publication order, and freeze state.
 Loading stages allocations and symbols before committing them to an executable;
 a failed commit leaves the existing executable unchanged.
 
+Kernel symbols retain the descriptor payload size for private dispatches. The
+[AMDGPU metadata note](https://llvm.org/docs/AMDGPUUsage.html#code-object-v3-metadata)
+supplies argument size and alignment by full descriptor symbol name. Early
+[V3 descriptors](https://releases.llvm.org/10.0.0/docs/AMDGPUUsage.html)
+reserved the size field. Both HSA symbol APIs report enough space for the
+larger of the note and descriptor sizes, rounded up to 16 bytes. Symbol
+parsing fails if that result exceeds the public 32-bit field. The loader
+uses at least 16-byte alignment and preserves that default for descriptor-only
+objects without a matching metadata entry. Kernels requiring greater
+alignment must declare it in the note.
+
 The frontend chooses the target device and memory kind, supplies external
 symbol addresses and opaque IDs, and retains its own ABI metadata such as HSA
 handles, source URIs, profiles, and status codes. `libhsa` is currently that

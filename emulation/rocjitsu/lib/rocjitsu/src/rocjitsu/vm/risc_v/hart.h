@@ -31,9 +31,6 @@ public:
   /// @returns true if the hart is still active.
   bool advance(simdojo::Tick now) override;
 
-  /// @brief Shutdown the hart after simulation ends.
-  void shutdown() override;
-
   /// @brief Access the hart register/memory state.
   /// @returns Reference to the hart state.
   HartState &state() { return state_; }

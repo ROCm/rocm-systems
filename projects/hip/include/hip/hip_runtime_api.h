@@ -587,8 +587,8 @@ typedef enum hipDeviceAttribute_t {
                                             ///< or -1 when NUMA isn't supported
   hipDeviceAttributeDmaBufSupported,  ///< Device supports DMABuf buffer sharing
   hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported,  ///< GPU Direct RDMA with HIP VMM is supported
-                                                       ///< (requires DMA-Buf and HIP virtual memory
-                                                       ///< management)
+                                                       ///< (requires DMA-Buf, HIP virtual memory
+                                                       ///< management and GPUDirect RDMA support)
   hipDeviceAttributeHandleTypeFabricSupported,   ///< Device supports exporting memory to a fabric handle
   hipDeviceAttributeHostAllocDmaBufSupported,  ///< Device supports host-allocated DMABuf buffer sharing
   hipDeviceAttributeGPUDirectRDMASupported,  ///< Device supports GPUDirect RDMA APIs. When set,
@@ -1665,6 +1665,8 @@ typedef enum hipGraphNodeType {
   hipGraphNodeTypeMemcpyFromSymbol = 12,   ///< MemcpyFromSymbol node
   hipGraphNodeTypeMemcpyToSymbol = 13,     ///< MemcpyToSymbol node
   hipGraphNodeTypeBatchMemOp = 14,         ///< BatchMemOp node
+  hipGraphNodeTypeMemcpyBatch = 15,        ///< Batch of 1D memcpy node; see hipMemcpyBatchAsync
+  hipGraphNodeTypeExtMemcpyBatch = 1024,   ///< Batch of 1D memcpy node; see hipExtMemcpyBatchAsync
   hipGraphNodeTypeCount
 } hipGraphNodeType;
 
@@ -1975,7 +1977,9 @@ enum hipGraphDebugDotFlags {
   hipGraphDebugDotFlagsKernelNodeAttributes =
       1 << 9, /**< Adds hipKernelNodeAttrID values to output */
   hipGraphDebugDotFlagsHandles =
-      1 << 10 /**< Adds node handles and every kernel function handle to output */
+      1 << 10, /**< Adds node handles and every kernel function handle to output */
+  hipGraphDebugDotFlagsMemcpyBatchNodeParams =
+      1 << 16 /**< Adds hipMemcpyBatchNodeParams to output */
 };
 
 /**
@@ -2133,12 +2137,33 @@ typedef struct hipMemcpyNodeParams {
   hipMemcpy3DParms copyParams;  ///< Params set for the memory copy.
 } hipMemcpyNodeParams;
 
+/** 
+ * Child graph node ownership
+ */
+typedef enum hipGraphChildGraphNodeOwnership {
+  hipGraphChildGraphOwnershipClone = 0,     ///< Default. The child graph is cloned into
+                                            ///< the node.
+  hipGraphChildGraphOwnershipMove = 1,      ///< The child graph is moved into the parent.
+                                            ///< The handle is owned by the parent and is
+                                            ///< destroyed with it. A moved graph cannot be
+                                            ///< independently instantiated or destroyed,
+                                            ///< added to a second parent, or passed to
+                                            ///< hipGraphExecUpdate. A graph that an active
+                                            ///< stream capture records into cannot be moved,
+                                            ///< and a moved graph cannot be passed to
+                                            ///< hipStreamBeginCaptureToGraph.
+  hipGraphChildGraphOwnershipInvalid = -1   ///< Returned by hipGraphNodeGetParams so the
+                                            ///< node's graph can't be reused by accident;
+                                            ///< not accepted on creation.
+} hipGraphChildGraphNodeOwnership;
 /**
  * Child graph node params
  */
 typedef struct hipChildGraphNodeParams {
   hipGraph_t graph;  ///< Either the child graph to clone into the node, or
                      ///< a handle to the graph possesed by the node used during query
+  hipGraphChildGraphNodeOwnership ownership;  ///< Clone (default) or move the child graph
+                                              ///< into the parent.
 } hipChildGraphNodeParams;
 
 /**
@@ -2163,6 +2188,62 @@ typedef struct hipMemFreeNodeParams {
 } hipMemFreeNodeParams;
 
 /**
+ * Batch memcpy node params: the arguments of #hipMemcpyBatchAsync, as a node. The node
+ * deep-copies every array, so the caller's storage need not outlive the call. Add, update and
+ * replace the node with #hipGraphAddNode, #hipGraphNodeSetParams, #hipGraphExecNodeSetParams and
+ * #hipGraphExecUpdate.
+ *
+ * The copies run as one node, unordered with respect to each other. Every copy must run on the
+ * device of the stream the graph is launched on, and host-to-host copies are rejected with
+ * #hipErrorNotSupported, because neither can be expressed as work on a single graph node.
+ */
+typedef struct hipMemcpyBatchNodeParams {
+  size_t count;                ///< Size of \p dsts, \p srcs and \p sizes. Cannot be updated in an
+                               ///< instantiated graph.
+  void** dsts;                 ///< Array of destination pointers. Can be updated in an
+                               ///< instantiated graph.
+  void** srcs;                 ///< Array of source pointers. Can be updated in an instantiated
+                               ///< graph.
+  size_t* sizes;               ///< Array of copy sizes in bytes. A size of 0 disables that copy.
+                               ///< Can be updated in an instantiated graph.
+  hipMemcpyAttributes* attrs;  ///< Array of \p numAttrs attributes, or NULL. Cannot be updated
+                               ///< in an instantiated graph.
+  size_t* attrsIdxs;           ///< Array of \p numAttrs indices of the first copy each attribute
+                               ///< applies to. Cannot be updated in an instantiated graph.
+  size_t numAttrs;             ///< Size of \p attrs and \p attrsIdxs. Cannot be updated in an
+                               ///< instantiated graph.
+  hipExecutionCtx_t ctx;       ///< Preferred execution context for the copies. Must be NULL.
+} hipMemcpyBatchNodeParams;
+
+/**
+ * Extended batch memcpy node params: the arguments of #hipExtMemcpyBatchAsync, as a node. The
+ * node deep-copies every array, so the caller's storage need not outlive the call. Add, update and
+ * replace the node with #hipGraphAddNode, #hipGraphNodeSetParams, #hipGraphExecNodeSetParams and
+ * #hipGraphExecUpdate.
+ *
+ * As with #hipExtMemcpyBatchAsync, the copies are unordered with respect to each other unless an
+ * entry waits, and the signals are applied on every launch of the graph. Every copy must run on
+ * the device of the stream the graph is launched on, and host-to-host copies are rejected with
+ * #hipErrorNotSupported, because neither can be expressed as work on a single graph node. An
+ * instantiated node keeps its count; everything else may be updated.
+ */
+typedef struct hipExtMemcpyBatchNodeParams {
+  void** dsts;                     ///< Array of \p count destination pointers.
+  void** srcs;                     ///< Array of \p count source pointers.
+  size_t* sizes;                   ///< Array of \p count copy sizes in bytes. None may be zero.
+  size_t* sizesDst;                ///< Swap entries: bytes copied from dsts[i] to srcs[i].
+                                   ///< See #hipExtMemcpyBatchAsync. NULL = symmetric.
+  hipExtMemcpyWait* waits;         ///< Array of \p count waits, or NULL. See
+                                   ///< #hipExtMemcpyBatchAsync.
+  hipExtMemcpySignal* signals;     ///< Array of \p count signals, or NULL. See
+                                   ///< #hipExtMemcpyBatchAsync.
+  size_t count;                    ///< Number of copies in the batch.
+  hipExtMemcpyAttributes* attrs;   ///< Array of \p numAttrs attributes, or NULL.
+  size_t* attrsIdxs;               ///< Array of \p numAttrs copy indices each attribute starts at.
+  size_t numAttrs;                 ///< Number of entries in \p attrs and \p attrsIdxs.
+} hipExtMemcpyBatchNodeParams;
+
+/**
  * Params for different graph nodes
  */
 typedef struct hipGraphNodeParams {
@@ -2181,6 +2262,8 @@ typedef struct hipGraphNodeParams {
     hipExternalSemaphoreWaitNodeParams extSemWait;
     hipMemAllocNodeParams alloc;
     hipMemFreeNodeParams free;
+    hipMemcpyBatchNodeParams memcpyBatch;
+    hipExtMemcpyBatchNodeParams extMemcpyBatch;
   };
 
   long long reserved2;
@@ -2985,9 +3068,10 @@ hipError_t hipIpcOpenMemHandle(void** devPtr, hipIpcMemHandle_t handle, unsigned
  * Any resources used to enable peer access will be freed if this is the
  * last mapping using them.
  *
- * @param devPtr - Device pointer returned by hipIpcOpenMemHandle
+ * @param devPtr - Device pointer returned by hipIpcOpenMemHandle. Must be the exact pointer
+ *                 returned; any other pointer results in #hipErrorInvalidValue.
  *
- * @returns #hipSuccess, #hipErrorMapFailed, #hipErrorInvalidHandle
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorMapFailed, #hipErrorInvalidHandle
  *
  * @note This IPC memory related feature API on Windows may behave differently from Linux.
  *
@@ -5207,7 +5291,7 @@ hipError_t hipHostGetFlags(unsigned int* flagsPtr, void* hostPtr);
 /**
  *  @brief Register host memory so it can be accessed from the current device.
  *
- *  @param[out] hostPtr Pointer to host memory to be registered.
+ *  @param[in] hostPtr Pointer to host memory to be registered.
  *  @param[in] sizeBytes Size of the host memory
  *  @param[in] flags  See below.
  *
@@ -5969,10 +6053,11 @@ hipError_t hipMemsetD2D8Async(hipDeviceptr_t dst, size_t dstPitch, unsigned char
  *  @brief Fills 2D memory range of 'width' 16-bit values synchronously to the specified short
  * value. Height specifies numbers of rows to set and dstPitch speicifies the number of bytes
  * between each row.
- *  @param[in] dst       Pointer to device memory
- *  @param[in] dstPitch  Pitch of dst device pointer
+ *  @param[in] dst       Pointer to device memory, aligned to 2 bytes except for one row on AMD
+ *  @param[in] dstPitch  Pitch in bytes, at least 2 * width for a nonempty fill.
+ *                       Must be a multiple of 2 except for one row on AMD.
  *  @param[in] value     value to set
- *  @param[in] width     Width of row
+ *  @param[in] width     Number of 16-bit elements to set in each row
  *  @param[in] height    Number of rows
  *  @returns #hipSuccess, #hipErrorInvalidValue
  */
@@ -5982,10 +6067,11 @@ hipError_t hipMemsetD2D16(hipDeviceptr_t dst, size_t dstPitch, unsigned short va
  *  @brief Fills 2D memory range of 'width' 16-bit values asynchronously to the specified short
  * value. Height specifies numbers of rows to set and dstPitch speicifies the number of bytes
  * between each row.
- *  @param[in] dst       Pointer to device memory
- *  @param[in] dstPitch  Pitch of dst device pointer
+ *  @param[in] dst       Pointer to device memory, aligned to 2 bytes except for one row on AMD
+ *  @param[in] dstPitch  Pitch in bytes, at least 2 * width for a nonempty fill.
+ *                       Must be a multiple of 2 except for one row on AMD.
  *  @param[in] value     value to set
- *  @param[in] width     Width of row
+ *  @param[in] width     Number of 16-bit elements to set in each row
  *  @param[in] height    Number of rows
  *  @param[in] stream    Stream Identifier
  *  @returns #hipSuccess, #hipErrorInvalidValue
@@ -5996,10 +6082,11 @@ hipError_t hipMemsetD2D16Async(hipDeviceptr_t dst, size_t dstPitch, unsigned sho
  *  @brief Fills 2D memory range of 'width' 32-bit values synchronously to the specified int value.
  * Height specifies numbers of rows to set and dstPitch speicifies the number of bytes between each
  * row.
- *  @param[in] dst       Pointer to device memory
- *  @param[in] dstPitch  Pitch of dst device pointer
+ *  @param[in] dst       Pointer to device memory, aligned to 4 bytes except for one row on AMD
+ *  @param[in] dstPitch  Pitch in bytes, at least 4 * width for a nonempty fill.
+ *                       Must be a multiple of 4 except for one row on AMD.
  *  @param[in] value     value to set
- *  @param[in] width     Width of row
+ *  @param[in] width     Number of 32-bit elements to set in each row
  *  @param[in] height    Number of rows
  *  @returns #hipSuccess, #hipErrorInvalidValue
  */
@@ -6009,10 +6096,11 @@ hipError_t hipMemsetD2D32(hipDeviceptr_t dst, size_t dstPitch, unsigned int valu
  *  @brief Fills 2D memory range of 'width' 32-bit values asynchronously to the specified int
  * value. Height specifies numbers of rows to set and dstPitch speicifies the number of bytes
  * between each row.
- *  @param[in] dst       Pointer to device memory
- *  @param[in] dstPitch  Pitch of dst device pointer
+ *  @param[in] dst       Pointer to device memory, aligned to 4 bytes except for one row on AMD
+ *  @param[in] dstPitch  Pitch in bytes, at least 4 * width for a nonempty fill.
+ *                       Must be a multiple of 4 except for one row on AMD.
  *  @param[in] value     value to set
- *  @param[in] width     Width of row
+ *  @param[in] width     Number of 32-bit elements to set in each row
  *  @param[in] height    Number of rows
  *  @param[in] stream    Stream Identifier
  *  @returns #hipSuccess, #hipErrorInvalidValue
@@ -6543,6 +6631,9 @@ hipError_t hipMemGetAddressRange(hipDeviceptr_t* pbase, size_t* psize, hipDevice
  * @param [in] stream    - stream used to enqueue operations in.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue
+ *
+ * On a capturing stream the batch is recorded as a single #hipGraphNodeTypeMemcpyBatch node
+ * instead of being performed; see #hipMemcpyBatchNodeParams.
  */
 hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t count,
                                hipMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
@@ -6552,7 +6643,8 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  * @brief Perform Batch of 1D copies with extended operation support.[BETA]
  *
  * Extended hipMemcpyBatchAsync. The operation and hints for each copy are selected
- * through attrs[i].flags (hipMemcpyFlags). Not supported during stream capture.
+ * through attrs[i].flags (hipMemcpyFlags). On a capturing stream the batch is recorded as a
+ * single #hipGraphNodeTypeExtMemcpyBatch node; see #hipExtMemcpyBatchNodeParams.
  *
  * @param [in] dsts        - Array of destination pointers.
  * @param [in] srcs        - Array of source pointers.
@@ -6571,7 +6663,7 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  * @param [in] stream      - Stream to execute on.
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported,
- *          #hipErrorInvalidResourceHandle, #hipErrorStreamCaptureUnsupported
+ *          #hipErrorInvalidResourceHandle
  *
  * A wait or signal entry returns #hipErrorInvalidValue if it is malformed (unknown op,
  * nonzero reserved field, NULL or misaligned address, address outside a HIP allocation).
@@ -9587,6 +9679,11 @@ hipError_t hipGraphUpload(hipGraphExec_t graphExec, hipStream_t stream);
  * @param [in] nodeParams - Pointer to the node parameters.
  * @returns #hipSuccess, #hipErrorInvalidValue.
  *
+ * @note @p nodeParams must be zero-initialized by the caller. Fields that are left
+ * uninitialized are still read, so stale stack contents can select unintended behavior
+ * or be rejected with #hipErrorInvalidValue. In particular #hipChildGraphNodeParams::ownership
+ * must be zeroed to get the default #hipGraphChildGraphOwnershipClone.
+ *
  */
 hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
                            const hipGraphNode_t* pDependencies, size_t numDependencies,
@@ -9612,6 +9709,24 @@ hipError_t hipGraphExecGetFlags(hipGraphExec_t graphExec, unsigned long long* fl
  *
  */
 hipError_t hipGraphNodeSetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams);
+
+/**
+ * @brief Returns a graph node's parameters.
+ *
+ * @param [in] node - Instance of the node to get parameters from.
+ * @param [out] nodeParams - Pointer to return the node's type and parameters.
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported.
+ *
+ * Any pointers returned in \p nodeParams point to memory owned by the node. That memory remains
+ * valid until the node is destroyed or its parameters are set, and must not be modified. A 1D
+ * memcpy node is described by linear #hipMemcpy3DParms. Memcpy nodes that copy to or from a
+ * symbol, driver memcpy nodes and batch memory operation nodes have no description in
+ * #hipGraphNodeParams and return #hipErrorNotSupported.
+ *
+ * @note Not yet available on the NVIDIA backend.
+ *
+ */
+hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams);
 
 /**
  * @brief Updates parameters of an executable graph's node.

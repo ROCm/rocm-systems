@@ -192,8 +192,9 @@ protected:
   }
 
   // <pci class="0x020700"><nic><net gdr="1"/></nic></pci> — a GDR-capable IB HCA.
+  // When withGinRma is true, also attach matching <gin> and <rma> children.
   struct ncclXmlNode* addNic(struct ncclXmlNode* parent, const char* busId, int dev,
-                             int gdr = 1) {
+                             int gdr = 1, bool withGinRma = false, int speed = 200000) {
     struct ncclXmlNode* pci = nullptr;
     EXPECT_EQ(xmlAddNode(xml, parent, "pci", &pci), ncclSuccess);
     EXPECT_EQ(xmlSetAttr(pci, "busid", busId), ncclSuccess);
@@ -205,8 +206,17 @@ protected:
     struct ncclXmlNode* net = nullptr;
     EXPECT_EQ(xmlAddNode(xml, nic, "net", &net), ncclSuccess);
     EXPECT_EQ(xmlSetAttrInt(net, "dev", dev), ncclSuccess);
-    EXPECT_EQ(xmlSetAttrInt(net, "speed", 200000), ncclSuccess);
+    EXPECT_EQ(xmlSetAttrInt(net, "speed", speed), ncclSuccess);
     EXPECT_EQ(xmlSetAttrInt(net, "gdr", gdr), ncclSuccess);
+    if (withGinRma) {
+      for (const char* name : {"gin", "rma"}) {
+        struct ncclXmlNode* sub = nullptr;
+        EXPECT_EQ(xmlAddNode(xml, nic, name, &sub), ncclSuccess);
+        EXPECT_EQ(xmlSetAttrInt(sub, "dev", dev), ncclSuccess);
+        EXPECT_EQ(xmlSetAttrInt(sub, "speed", speed), ncclSuccess);
+        EXPECT_EQ(xmlSetAttrInt(sub, "gdr", gdr), ncclSuccess);
+      }
+    }
     return pci;
   }
 
@@ -274,6 +284,60 @@ protected:
     addNic(cpu, nicBus, dev);
   }
 
+  // A gfx1250 GPU in gpuDomain and a NIC (net + gin + rma) in nicDomain, each on its own root port
+  // off the host bridge, as on Helios: every NIC is PATH_PHB from every GPU before the rewrite.
+  void addGpuAndGinNic(struct ncclXmlNode* cpu, int gpuDomain, int nicDomain, int dev, int rank,
+                       const char* gcn, bool addGpu = true, int speed = 200000) {
+    char gpuBus[32], nicBus[32];
+    snprintf(gpuBus, sizeof(gpuBus), "%04x:04:00.0", gpuDomain);
+    snprintf(nicBus, sizeof(nicBus), "%04x:03:00.0", nicDomain);
+    if (addGpu) addGpuPci(cpu, gpuBus, gcn, rank, rank, NCCL_TOPO_UNDEF);
+    addNic(cpu, nicBus, dev, /*gdr=*/1, /*withGinRma=*/true, speed);
+  }
+
+  // NET/GIN/RMA nodes are numbered in XML traversal order, so locate one by the PCI domain of its
+  // NIC rather than assuming that order matches the order the domains were added in.
+  static int nodeIndexForDomain(struct ncclTopoSystem* s, int type, int domain) {
+    for (int n = 0; n < s->nodes[type].count; n++) {
+      if (NCCL_BUSID_DOMAIN(s->nodes[type].nodes[n].net.busId) == (uint64_t)domain) return n;
+    }
+    return -1;
+  }
+
+  // A rejected NIC yields zero devices so every rank can report the error after its count allgather.
+  void checkCrossDomainGinNic(const char* gcn, int expectedCount, bool expectPhb = false) {
+    const uint64_t host = 0xf5;
+    struct ncclXmlNode* cpu = addSystemCpu(host);
+    addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/0, /*rank=*/0, gcn);
+    struct ncclTopoSystem* built = buildSystemWithPaths(host);
+    ASSERT_NE(built, nullptr);
+
+    if (expectPhb) {
+      struct ncclTopoNode* gpu = built->nodes[GPU].nodes;
+      for (int type : {GIN, RMA}) {
+        SCOPED_TRACE(testing::Message() << "type " << topoNodeTypeStr[type]);
+        EXPECT_EQ(gpu->paths[type][0].type, PATH_PHB);
+        EXPECT_EQ(built->nodes[type].nodes[0].paths[GPU][0].type, PATH_PHB);
+      }
+    }
+
+    std::unique_ptr<struct ncclComm> comm(new ncclComm());
+    comm->topo = built;
+    comm->rank = 0;
+    comm->nRanks = 1;
+
+    int devs[NCCL_TOPO_MAX_NODES];
+    int count = -1;
+    std::fill(std::begin(devs), std::end(devs), -1);
+    EXPECT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), ncclSuccess);
+    EXPECT_EQ(count, expectedCount);
+    count = -1;
+    std::fill(std::begin(devs), std::end(devs), -1);
+    EXPECT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), ncclSuccess);
+    EXPECT_EQ(count, expectedCount);
+    ncclTopoFree(built);
+  }
+
   // The same pair, but hung directly off one shared PCIe switch instead of the host bridge, which
   // ncclTopoSetPaths() rates PATH_PIX. That is nearer than the PATH_PXB the same-domain rewrite
   // installs, so it is the shape that shows whether the rewrite's fromType guards hold.
@@ -290,15 +354,6 @@ protected:
     addNic(pciSwitch, nicBus, dev);
   }
 
-  // NET nodes are numbered in XML traversal order, so locate one by the PCI domain of its NIC
-  // rather than assuming that order matches the order the domains were added in.
-  static int netIndexForDomain(struct ncclTopoSystem* s, int domain) {
-    for (int n = 0; n < s->nodes[NET].count; n++) {
-      if (NCCL_BUSID_DOMAIN(s->nodes[NET].nodes[n].net.busId) == (uint64_t)domain) return n;
-    }
-    return -1;
-  }
-
   // One host of a UALoE fabric clique: gfx1250 GPUs, each with a NIC under its own
   // PCIe switch, and one <xgmi> entry per local peer stamped the way xml.cc stamps amd-smi's
   // report. amd-smi only sees the GPUs of its own host, so no entry names another host's GPU, and
@@ -306,33 +361,34 @@ protected:
   // fabricBwGbps, when given, is the fabric_bw_gbps text on every entry; nullptr leaves it off, as in
   // topologies dumped before the attribute existed.
   static constexpr int kFabricGpusPerHost = 4;
-  // XML nodes addFabricHost() adds; keep in sync with it.
+  // XML nodes addFabricHost() adds without optional GIN/RMA children; keep in sync with it.
   static constexpr int kFabricGpuXmlNodes = 3;  // PCIe switch, GPU <pci>, <gpu>
   static constexpr int kFabricNicXmlNodes = 3;  // NIC <pci>, <nic>, <net>
   static constexpr int kFabricPeerEntries = kFabricGpusPerHost - 1;
   static constexpr int kFabricHostXmlNodes =
       1 /* <cpu> */ + kFabricGpusPerHost * (kFabricGpuXmlNodes + kFabricPeerEntries + kFabricNicXmlNodes);
-  static void fabricGpuBusId(int g, char* busId, size_t len) {
-    snprintf(busId, len, "0000:%02x:00.0", 0x11 + g * 0x10);
+  static void fabricGpuBusId(int g, char* busId, size_t len, int pciDomain) {
+    snprintf(busId, len, "%04x:%02x:00.0", pciDomain, 0x11 + g * 0x10);
   }
-  void addFabricHost(uint64_t hostHash, int baseRank, int fabricSupported, const char* fabricBwGbps = nullptr) {
+  void addFabricHost(uint64_t hostHash, int baseRank, int fabricSupported, const char* fabricBwGbps = nullptr,
+                     bool withGinRma = false, int pciDomain = 0) {
     struct ncclXmlNode* cpu = addSystemCpu(hostHash);
     struct ncclXmlNode* gpus[kFabricGpusPerHost] = {};
     for (int g = 0; g < kFabricGpusPerHost; g++) {
       char switchBus[32], gpuBus[32], nicBus[32];
-      snprintf(switchBus, sizeof(switchBus), "0000:%02x:00.0", 0x10 + g * 0x10);
-      fabricGpuBusId(g, gpuBus, sizeof(gpuBus));
-      snprintf(nicBus, sizeof(nicBus), "0000:%02x:00.0", 0x12 + g * 0x10);
+      snprintf(switchBus, sizeof(switchBus), "%04x:%02x:00.0", pciDomain, 0x10 + g * 0x10);
+      fabricGpuBusId(g, gpuBus, sizeof(gpuBus), pciDomain);
+      snprintf(nicBus, sizeof(nicBus), "%04x:%02x:00.0", pciDomain, 0x12 + g * 0x10);
       struct ncclXmlNode* pciSwitch = addPciBridge(cpu, switchBus);
       struct ncclXmlNode* gpuPci = addGpuPci(pciSwitch, gpuBus, "gfx1250", baseRank + g, /*dev=*/g);
       EXPECT_EQ(xmlGetSub(gpuPci, "gpu", &gpus[g]), ncclSuccess);
-      addNic(pciSwitch, nicBus, /*dev=*/g);
+      addNic(pciSwitch, nicBus, /*dev=*/g, /*gdr=*/1, withGinRma);
     }
     for (int g = 0; g < kFabricGpusPerHost; g++) {
       for (int p = 0; p < kFabricGpusPerHost; p++) {
         if (p == g) continue;
         char peerBus[32];
-        fabricGpuBusId(p, peerBus, sizeof(peerBus));
+        fabricGpuBusId(p, peerBus, sizeof(peerBus), pciDomain);
         struct ncclXmlNode* link = addGpuLink(gpus[g], peerBus, /*count=*/1, PCI_ACCELERATOR_CLASS);
         EXPECT_EQ(xmlSetAttrInt(link, "fabric_supported", fabricSupported), ncclSuccess);
         if (fabricBwGbps != nullptr) EXPECT_EQ(xmlSetAttr(link, "fabric_bw_gbps", fabricBwGbps), ncclSuccess);
@@ -1416,7 +1472,7 @@ TEST_F(TopoTest, SameDomainNetPaths_Gfx1250PromotesPhysicalDeviceAndPartitions) 
   for (int g = 0; g < built->nodes[GPU].count; g++) {
     struct ncclTopoNode* gpu = built->nodes[GPU].nodes + g;
     const int domain = (int)NCCL_BUSID_DOMAIN(NCCL_TOPO_ID_LOCAL_ID(gpu->id));
-    const int local = netIndexForDomain(built, domain);
+    const int local = nodeIndexForDomain(built, NET, domain);
     SCOPED_TRACE(testing::Message() << "gpu " << g << " domain " << domain);
     ASSERT_GE(local, 0);
     ASSERT_NE(gpu->gpu.parent, nullptr);
@@ -1518,7 +1574,7 @@ TEST_F(TopoTest, SameDomainNetPaths_Gfx1250UnpartitionedGpu) {
   for (int g = 0; g < built->nodes[GPU].count; g++) {
     struct ncclTopoNode* gpu = built->nodes[GPU].nodes + g;
     const int domain = (int)NCCL_BUSID_DOMAIN(NCCL_TOPO_ID_LOCAL_ID(gpu->id));
-    const int local = netIndexForDomain(built, domain);
+    const int local = nodeIndexForDomain(built, NET, domain);
     SCOPED_TRACE(testing::Message() << "gpu " << g << " domain " << domain);
     ASSERT_GE(local, 0);
     ASSERT_EQ(gpu->gpu.mloPart, NCCL_TOPO_UNDEF);
@@ -2447,6 +2503,259 @@ TEST_F(TopoTest, UaloeFabric_FullCliqueFitsPathFrontier) {
 
   ncclTopoFree(built);
 }
+
+// ROCM-34699 / PLAT-219049. On Helios every GPU and NIC hangs off the host bridge, so before the
+// rewrite a GPU sees all NICs of its socket at PATH_PHB. With one rank per node, GIN then opened
+// connections on ionic_0 and ionic_1 for GPU0 and spread its contexts over both, but a gfx1250 NIC
+// can only DMA the GPU in its own PCI domain, and the cross-domain transfers hard-hung the host.
+// GIN and RMA nodes now carry the NIC busId and get the same-domain rewrite NET already had.
+TEST_F(TopoTest, SameDomainGinPaths_Gfx1250PicksOnlyTheAttachedNic) {
+  const uint64_t host = 0xf4;
+  struct ncclXmlNode* cpu = addSystemCpu(host);
+  addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/1, /*dev=*/0, /*rank=*/0, "gfx1250");
+  addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/1, /*rank=*/0, "gfx1250", /*addGpu=*/false);
+
+  struct ncclTopoSystem* built = buildSystemWithPaths(host);
+  ASSERT_NE(built, nullptr);
+  ASSERT_EQ(built->nodes[GPU].count, 1);
+  ASSERT_EQ(built->nodes[GIN].count, 2);
+  ASSERT_EQ(built->nodes[RMA].count, 2);
+
+  struct ncclTopoNode* gpu = built->nodes[GPU].nodes;
+  for (int type : {GIN, RMA}) {
+    SCOPED_TRACE(testing::Message() << "type " << topoNodeTypeStr[type]);
+    const int local = nodeIndexForDomain(built, type, 1);
+    const int other = nodeIndexForDomain(built, type, 2);
+    ASSERT_GE(local, 0);
+    ASSERT_GE(other, 0);
+    EXPECT_EQ(gpu->paths[type][local].type, PATH_PXB);
+    EXPECT_EQ(built->nodes[type].nodes[local].paths[GPU][0].type, PATH_PXB);
+    EXPECT_EQ(gpu->paths[type][other].type, PATH_PHB);
+  }
+
+  std::unique_ptr<struct ncclComm> comm(new ncclComm());
+  comm->topo = built;
+  comm->rank = 0;
+  comm->nRanks = 1;
+
+  int devs[NCCL_TOPO_MAX_NODES];
+  int count = -1;
+  std::fill(std::begin(devs), std::end(devs), -1);
+  ASSERT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), ncclSuccess);
+  EXPECT_EQ(count, 1);
+  EXPECT_EQ(devs[0], built->nodes[GIN].nodes[nodeIndexForDomain(built, GIN, 1)].net.dev);
+  count = -1;
+  std::fill(std::begin(devs), std::end(devs), -1);
+  ASSERT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), ncclSuccess);
+  EXPECT_EQ(count, 1);
+  EXPECT_EQ(devs[0], built->nodes[RMA].nodes[nodeIndexForDomain(built, RMA, 1)].net.dev);
+
+  ncclTopoFree(built);
+}
+
+// ncclTopoGetLocal ranks by bandwidth before path type, so a faster cross-domain NIC would
+// outrank a same-domain NIC without pre-ranking domain filtering on gfx1250.
+TEST_F(TopoTest, SameDomainGinPaths_Gfx1250PrefersSameDomainOverFasterCrossDomain) {
+  RUN_ISOLATED_TEST(
+      "SameDomainGinPaths_Gfx1250PrefersSameDomainOverFasterCrossDomain",
+      [this]() {
+        ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
+        const uint64_t host = 0xf8;
+        struct ncclXmlNode* cpu = addSystemCpu(host);
+        addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/1, /*dev=*/0, /*rank=*/0, "gfx1250",
+                        /*addGpu=*/true, /*speed=*/100000);
+        addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/1, /*rank=*/0, "gfx1250",
+                        /*addGpu=*/false, /*speed=*/400000);
+
+        struct ncclTopoSystem* built = buildSystemWithPaths(host);
+        ASSERT_NE(built, nullptr);
+
+        // Confirm the cross-domain NIC is strictly faster (same-domain is below the 24 GB/s PCI
+        // link cap), so bandwidth-first ranking would pick dev 1 without domain filtering.
+        struct ncclTopoNode* gpu = built->nodes[GPU].nodes;
+        for (int type : {GIN, RMA}) {
+          const int local = nodeIndexForDomain(built, type, 1);
+          const int other = nodeIndexForDomain(built, type, 2);
+          ASSERT_GE(local, 0);
+          ASSERT_GE(other, 0);
+          ASSERT_LT(gpu->paths[type][local].bw, gpu->paths[type][other].bw);
+        }
+
+        std::unique_ptr<struct ncclComm> comm(new ncclComm());
+        comm->topo = built;
+        comm->rank = 0;
+        comm->nRanks = 1;
+
+        int devs[NCCL_TOPO_MAX_NODES];
+        int count = -1;
+        std::fill(std::begin(devs), std::end(devs), -1);
+        ASSERT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), ncclSuccess);
+        EXPECT_EQ(count, 1);
+        EXPECT_EQ(devs[0], 0);
+        count = -1;
+        std::fill(std::begin(devs), std::end(devs), -1);
+        ASSERT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), ncclSuccess);
+        EXPECT_EQ(count, 1);
+        EXPECT_EQ(devs[0], 0);
+
+        ncclTopoFree(built);
+      });
+}
+
+// If the only GIN NIC left for a gfx1250 GPU is in another PCI domain (for example NCCL_IB_HCA
+// names only the wrong NIC), report zero devices for the count allgather so every rank can refuse
+// the connection without hanging peers. RCCL_ALLOW_CROSS_DOMAIN_NIC=1 lifts the guard.
+TEST_F(TopoTest, CrossDomainGinNic_Gfx1250IsRefused) {
+  // RCCL_PARAM caches the override for the whole process.
+  RUN_ISOLATED_TEST(
+      "CrossDomainGinNic_Gfx1250IsRefused",
+      [this]() {
+        ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
+        checkCrossDomainGinNic("gfx1250", 0);
+      });
+}
+
+TEST_F(TopoTest, CrossDomainGinNic_Gfx1250TwoCrossDomainNicsRefused) {
+  RUN_ISOLATED_TEST(
+      "CrossDomainGinNic_Gfx1250TwoCrossDomainNicsRefused",
+      [this]() {
+        ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
+        const uint64_t host = 0xf9;
+        struct ncclXmlNode* cpu = addSystemCpu(host);
+        addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/0, /*rank=*/0, "gfx1250");
+        addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/3, /*dev=*/1, /*rank=*/0, "gfx1250",
+                        /*addGpu=*/false);
+        struct ncclTopoSystem* built = buildSystemWithPaths(host);
+        ASSERT_NE(built, nullptr);
+
+        std::unique_ptr<struct ncclComm> comm(new ncclComm());
+        comm->topo = built;
+        comm->rank = 0;
+        comm->nRanks = 1;
+
+        int devs[NCCL_TOPO_MAX_NODES];
+        int count = -1;
+        std::fill(std::begin(devs), std::end(devs), -1);
+        ASSERT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), ncclSuccess);
+        EXPECT_EQ(count, 0);
+        count = -1;
+        std::fill(std::begin(devs), std::end(devs), -1);
+        ASSERT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), ncclSuccess);
+        EXPECT_EQ(count, 0);
+        ncclTopoFree(built);
+      });
+}
+
+TEST_F(TopoTest, CrossDomainGinNic_Gfx1250ZeroBusIdFailsOpen) {
+  RUN_ISOLATED_TEST(
+      "CrossDomainGinNic_Gfx1250ZeroBusIdFailsOpen",
+      [this]() {
+        ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
+        const uint64_t host = 0xfa;
+        struct ncclXmlNode* cpu = addSystemCpu(host);
+        addGpuAndGinNic(cpu, /*gpuDomain=*/1, /*nicDomain=*/2, /*dev=*/0, /*rank=*/0, "gfx1250");
+        struct ncclTopoSystem* built = buildSystemWithPaths(host);
+        ASSERT_NE(built, nullptr);
+        for (int type : {GIN, RMA}) {
+          ASSERT_EQ(built->nodes[type].count, 1);
+          built->nodes[type].nodes[0].net.busId = 0;
+        }
+
+        std::unique_ptr<struct ncclComm> comm(new ncclComm());
+        comm->topo = built;
+        comm->rank = 0;
+        comm->nRanks = 1;
+
+        int devs[NCCL_TOPO_MAX_NODES];
+        int count = -1;
+        std::fill(std::begin(devs), std::end(devs), -1);
+        ASSERT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), ncclSuccess);
+        EXPECT_EQ(count, 1);
+        EXPECT_EQ(devs[0], 0);
+        count = -1;
+        std::fill(std::begin(devs), std::end(devs), -1);
+        ASSERT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), ncclSuccess);
+        EXPECT_EQ(count, 1);
+        EXPECT_EQ(devs[0], 0);
+        ncclTopoFree(built);
+      });
+}
+
+TEST_F(TopoTest, CrossDomainGinNic_Gfx1250OverrideAllowsIt) {
+  RUN_ISOLATED_TEST_WITH_ENV(
+      "CrossDomainGinNic_Gfx1250OverrideAllowsIt",
+      [this]() { checkCrossDomainGinNic("gfx1250", 1); },
+      {{"RCCL_ALLOW_CROSS_DOMAIN_NIC", "1"}});
+}
+
+TEST_F(TopoTest, CrossDomainGinNic_OtherArchIsAllowed) {
+  RUN_ISOLATED_TEST(
+      "CrossDomainGinNic_OtherArchIsAllowed",
+      [this]() {
+        ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
+        checkCrossDomainGinNic("gfx942", 1, /*expectPhb=*/true);
+      });
+}
+
+// MNNVL keeps GIN/RMA nodes from both hosts. Both hosts can number their first NIC dev 0, but
+// only the local host's NIC busId is relevant to the GPU's PCI-domain check.
+TEST_F(TopoTest, CrossDomainGinNic_FusedHostsMatchLocalNic) {
+  RUN_ISOLATED_TEST(
+      "CrossDomainGinNic_FusedHostsMatchLocalNic",
+      [this]() {
+        ::unsetenv("RCCL_ALLOW_CROSS_DOMAIN_NIC");
+        const uint64_t hostA = 0xf6, hostB = 0xf7;
+        ASSERT_NO_FATAL_FAILURE(resetXml(1 + 2 * (kFabricHostXmlNodes + 2 * kFabricGpusPerHost)));
+        setCrossClique(1);
+        addFabricHost(hostA, /*baseRank=*/0, /*fabricSupported=*/1, nullptr, /*withGinRma=*/true,
+                      /*pciDomain=*/2);
+        addFabricHost(hostB, /*baseRank=*/kFabricGpusPerHost, /*fabricSupported=*/1, nullptr,
+                      /*withGinRma=*/true, /*pciDomain=*/0);
+        struct ncclTopoSystem* built = buildSystemWithPaths(hostB);
+        ASSERT_NE(built, nullptr);
+
+        int localGpu = -1;
+        for (int g = 0; g < built->nodes[GPU].count; g++) {
+          if (built->nodes[GPU].nodes[g].gpu.rank == kFabricGpusPerHost) localGpu = g;
+        }
+        ASSERT_GE(localGpu, 0);
+        const int localSystemId = NCCL_TOPO_ID_SYSTEM_ID(built->nodes[GPU].nodes[localGpu].id);
+        for (int type : {GIN, RMA}) {
+          SCOPED_TRACE(topoNodeTypeStr[type]);
+          ASSERT_EQ(built->nodes[type].count, 2 * kFabricGpusPerHost);
+          int remoteNic = -1, localNic = -1;
+          for (int n = 0; n < built->nodes[type].count; n++) {
+            struct ncclTopoNode* nic = built->nodes[type].nodes + n;
+            if (nic->net.dev != 0) continue;
+            if (NCCL_TOPO_ID_SYSTEM_ID(nic->id) == localSystemId) localNic = n;
+            else remoteNic = n;
+          }
+          ASSERT_GE(remoteNic, 0);
+          ASSERT_GE(localNic, 0);
+          EXPECT_LT(remoteNic, localNic); // The old lookup matched this earlier dev 0.
+          EXPECT_EQ(NCCL_BUSID_DOMAIN(built->nodes[type].nodes[remoteNic].net.busId), 2);
+          EXPECT_EQ(NCCL_BUSID_DOMAIN(built->nodes[type].nodes[localNic].net.busId), 0);
+        }
+
+        std::unique_ptr<struct ncclComm> comm(new ncclComm());
+        comm->topo = built;
+        comm->rank = kFabricGpusPerHost;
+        comm->nRanks = 2 * kFabricGpusPerHost;
+        int devs[NCCL_TOPO_MAX_NODES];
+        int count = -1;
+        std::fill(std::begin(devs), std::end(devs), -1);
+        ASSERT_EQ(ncclTopoGetLocalGinDevs(comm.get(), devs, &count), ncclSuccess);
+        EXPECT_EQ(count, 1);
+        EXPECT_EQ(devs[0], 0);
+        count = -1;
+        std::fill(std::begin(devs), std::end(devs), -1);
+        ASSERT_EQ(ncclTopoGetLocalRmaDevs(comm.get(), devs, &count), ncclSuccess);
+        EXPECT_EQ(count, 1);
+        EXPECT_EQ(devs[0], 0);
+        ncclTopoFree(built);
+      });
+}
+
 
 #else // !(__HIP_PLATFORM_AMD__ || __HIPCC__)
 

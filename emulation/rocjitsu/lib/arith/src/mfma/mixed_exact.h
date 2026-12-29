@@ -133,8 +133,8 @@ inline void add_accumulators(const int64_t *dot24, const int32_t *dot_exp, const
 //   - Block-scaled instructions shift any active pass exponent by (scale_a + scale_b - 254),
 //     including passes where non-zero products cancel to zero, and produce NaN on scale 0xff.
 //   - Accumulators more than 25 bits below the pass exponent are discarded; NaNs canonicalize
-//     to 0xffc00000; RJ_ARITH_FP16_OVFL flushes NaN to +0.0 and clamps +-Inf to +-MAX_FLOAT
-//     after each pass.
+//     to 0xffc00000; RJ_INTERNAL_ARITH_FP16_OVFL flushes NaN to +0.0 and clamps +-Inf to
+//     +-MAX_FLOAT after each pass.
 template <int M, int K, bool Scaled>
 void mfma_mixed_exact(uint64_t controls, bool fp16_ovfl, uint32_t *const *d,
                       const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
@@ -158,8 +158,10 @@ void mfma_mixed_exact(uint64_t controls, bool fp16_ovfl, uint32_t *const *d,
   }
   int sa_exp[64]{}, sb_exp[64]{};
   if constexpr (Scaled) {
-    const int sa_shift = 8 * static_cast<int>((controls >> RJ_ARITH_MFMA_SCALE_A_BYTE_SHIFT) & 3);
-    const int sb_shift = 8 * static_cast<int>((controls >> RJ_ARITH_MFMA_SCALE_B_BYTE_SHIFT) & 3);
+    const int sa_shift =
+        8 * static_cast<int>((controls >> RJ_INTERNAL_ARITH_MFMA_SCALE_A_BYTE_SHIFT) & 3);
+    const int sb_shift =
+        8 * static_cast<int>((controls >> RJ_INTERNAL_ARITH_MFMA_SCALE_B_BYTE_SHIFT) & 3);
     for (int lane = 0; lane < 64; ++lane) {
       sa_exp[lane] = static_cast<int>((scale_a[lane] >> sa_shift) & 0xffu);
       sb_exp[lane] = static_cast<int>((scale_b[lane] >> sb_shift) & 0xffu);

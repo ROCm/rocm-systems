@@ -65,6 +65,71 @@ public:
     virtual void End(CmdBuffer* cmd_buffer, const SpmConfig* config) = 0;
 };
 
+template <typename Builder>
+class SpmPredExecBuilder
+{
+public:
+    SpmPredExecBuilder(Builder& builder, CmdBuffer* cmd_buffer, uint32_t target_xcc, bool enabled)
+    : cmd_buffer_(cmd_buffer)
+    , builder_(builder)
+    , target_xcc_(target_xcc)
+    , enabled_(enabled)
+    {
+        if(!enabled_) return;
+        pred_exec_pos_ = cmd_buffer_->DwSize();
+        builder_.BuildPredExecPacket(cmd_buffer_, target_xcc_, 0);
+        pred_exec_end_ = cmd_buffer_->DwSize();
+    }
+
+    ~SpmPredExecBuilder()
+    {
+        if(!enabled_) return;
+
+        CmdBuffer pred_exec{};
+        builder_.BuildPredExecPacket(
+            &pred_exec, target_xcc_, cmd_buffer_->DwSize() - pred_exec_end_);
+        const auto* data = static_cast<const uint32_t*>(pred_exec.Data());
+        for(size_t i = 0; i < pred_exec.DwSize(); ++i)
+            cmd_buffer_->Assign(pred_exec_pos_ + i, data[i]);
+    }
+
+private:
+    CmdBuffer* cmd_buffer_ = nullptr;
+    Builder&   builder_;
+    uint32_t   target_xcc_    = 0;
+    bool       enabled_       = false;
+    size_t     pred_exec_pos_ = 0;
+    size_t     pred_exec_end_ = 0;
+};
+
+template <typename Builder>
+class SpmCondExecBuilder
+{
+public:
+    SpmCondExecBuilder(Builder& builder, CmdBuffer* cmd_buffer, const void* cond_addr, bool enabled)
+    : cmd_buffer_(cmd_buffer)
+    , enabled_(enabled)
+    {
+        if(!enabled_) return;
+        cond_exec_pos_ = cmd_buffer_->DwSize();
+        builder.BuildCondExecPacket(cmd_buffer_, cond_addr, 0);
+        body_start_ = cmd_buffer_->DwSize();
+    }
+
+    ~SpmCondExecBuilder()
+    {
+        if(!enabled_) return;
+        cmd_buffer_->Assign(cond_exec_pos_ + 4,
+                            static_cast<uint32_t>(cmd_buffer_->DwSize() - body_start_));
+    }
+
+private:
+    CmdBuffer* cmd_buffer_    = nullptr;
+    bool       enabled_       = false;
+    size_t     cond_exec_pos_ = 0;
+    size_t     body_start_    = 0;
+};
+
 template <typename Builder, typename Primitives>
 class GpuSpmBuilder
 : public SpmBuilder
@@ -90,11 +155,99 @@ class GpuSpmBuilder
         grbm_index_value_last_ = grbm_index_value;
     }
 
+    static constexpr bool SupportsSpmPredExec()
+    {
+        return (Primitives::GFXIP_LEVEL == 9 || Primitives::GFXIP_LEVEL >= 12);
+    }
+
+    void BuildSpmTimestampCaptureForXcc(CmdBuffer*  cmd_buffer,
+                                        uint32_t    xcc_index,
+                                        SpmControl* control,
+                                        bool        capture_begin)
+    {
+        SpmPredExecBuilder<Builder> pred_exec(
+            builder, cmd_buffer, xcc_index, SupportsSpmPredExec() && xcc_number_ > 1);
+        builder.BuildReadGPUClockPacket(cmd_buffer,
+                                        capture_begin ? &control->begin_ts : &control->end_ts);
+#if defined(DEBUG_TRACE)
+        if(!capture_begin && !(Primitives::RLC_SPM_SAMPLE_CNT__ADDR == Register()))
+        {
+            builder.BuildCopyRegDataPacket(cmd_buffer,
+                                           Primitives::RLC_SPM_SAMPLE_CNT__ADDR,
+                                           &control->sample_count,
+                                           Primitives::COPY_DATA_SEL_COUNT_1DW_PRM,
+                                           true);
+        }
+#endif
+    }
+
+    void BuildSpmTimestampCapture(CmdBuffer*       cmd_buffer,
+                                  const SpmConfig* config,
+                                  bool             capture_begin)
+    {
+        if(config->control_buffer_ptr == nullptr) return;
+
+        auto*      controls  = static_cast<SpmControl*>(config->control_buffer_ptr);
+        const auto xcc_count = std::max<uint32_t>(1, config->xcc_number);
+        for(uint32_t xcc = 0; xcc < xcc_count; ++xcc)
+        {
+            auto* control = &controls[xcc];
+            BuildSpmTimestampCaptureForXcc(cmd_buffer, xcc, control, capture_begin);
+        }
+    }
+
+    void BuildSpmDispatchBeginStateForXcc(CmdBuffer*  cmd_buffer,
+                                          uint32_t    xcc_index,
+                                          SpmControl* control)
+    {
+        SpmPredExecBuilder<Builder> pred_exec(
+            builder, cmd_buffer, xcc_index, SupportsSpmPredExec() && xcc_number_ > 1);
+        builder.BuildWriteMemoryPacket(cmd_buffer, &control->ready_signal, 0, true);
+        builder.BuildWriteMemoryPacket(cmd_buffer, &control->begin_signal, 1, true);
+    }
+
+    void BuildSpmDispatchEndStateForXcc(CmdBuffer*  cmd_buffer,
+                                        uint32_t    xcc_index,
+                                        SpmControl* control)
+    {
+        SpmPredExecBuilder<Builder> pred_exec(
+            builder, cmd_buffer, xcc_index, SupportsSpmPredExec() && xcc_number_ > 1);
+        SpmCondExecBuilder<Builder> cond_exec(builder, cmd_buffer, &control->begin_signal, true);
+        builder.BuildWriteMemoryPacket(cmd_buffer, &control->begin_signal, 0, true);
+        builder.BuildWaitRegMemCommand(
+            cmd_buffer, true, reinterpret_cast<uint64_t>(&control->ready_signal), false, ~0u, 0);
+    }
+
+    void BuildSpmDispatchBeginState(CmdBuffer* cmd_buffer, const SpmConfig* config)
+    {
+        const bool wait_mode = config->spm_emit_wait_before_stop;
+        if(!wait_mode || config->control_buffer_ptr == nullptr) return;
+
+        auto*      controls  = static_cast<SpmControl*>(config->control_buffer_ptr);
+        const auto xcc_count = std::max<uint32_t>(1, config->xcc_number);
+        for(uint32_t xcc = 0; xcc < xcc_count; ++xcc)
+            BuildSpmDispatchBeginStateForXcc(cmd_buffer, xcc, &controls[xcc]);
+    }
+
+    void BuildSpmDispatchEndState(CmdBuffer* cmd_buffer, const SpmConfig* config)
+    {
+        const bool wait_mode = config->spm_emit_wait_before_stop;
+        if(!wait_mode || config->control_buffer_ptr == nullptr) return;
+
+        auto*      controls  = static_cast<SpmControl*>(config->control_buffer_ptr);
+        const auto xcc_count = std::max<uint32_t>(1, config->xcc_number);
+        for(uint32_t xcc = 0; xcc < xcc_count; ++xcc)
+            BuildSpmDispatchEndStateForXcc(cmd_buffer, xcc, &controls[xcc]);
+    }
+
+    uint32_t xcc_number_ = 1;
+
 public:
     explicit GpuSpmBuilder(const AgentInfo* agent_info)
     : SpmBuilder()
     , builder(acquire_ip_offset_table(agent_info))
     , grbm_index_value_last_(~uint32_t{0})
+    , xcc_number_(std::max<uint32_t>(1, agent_info->xcc_num))
     {}
 
     void Begin(CmdBuffer* cmd_buffer, const SpmConfig* config, const counters_vector& counters_vec)
@@ -762,10 +915,14 @@ public:
                                            Primitives::cp_perfmon_cntl_spm_start_value());
         // Issue a CSPartialFlush cmd including cache flush
         builder.BuildWriteWaitIdlePacket(cmd_buffer);
+        BuildSpmDispatchBeginState(cmd_buffer, config);
+        BuildSpmTimestampCapture(cmd_buffer, config, true);
     }
 
     void End(CmdBuffer* cmd_buffer, const SpmConfig* config)
     {
+        BuildSpmTimestampCapture(cmd_buffer, config, false);
+
         if(config->spm_force_sample_before_stop)
         {
             // Force one last RLC sample pulse before SPM stop so the current partial interval is
@@ -775,22 +932,14 @@ public:
                                                Primitives::RLC_SPM_PERFMON_CNTL__ADDR,
                                                Primitives::rlc_spm_perfmon_cntl_value(1, 0));
         }
-#if AQLPROFILE_DEBUG_LEVEL > 0
-        if(config->spm_sample_count_ptr && !(Primitives::RLC_SPM_SAMPLE_CNT__ADDR == Register()))
-        {
-            builder.BuildCopyRegDataPacket(cmd_buffer,
-                                           Primitives::RLC_SPM_SAMPLE_CNT__ADDR,
-                                           config->spm_sample_count_ptr,
-                                           Primitives::COPY_DATA_SEL_COUNT_1DW_PRM,
-                                           true);
-        }
-#endif
         // Program Grbm to broadcast messages to all shader engines
         builder.BuildWriteUConfigRegPacket(
             cmd_buffer, Primitives::GRBM_GFX_INDEX_ADDR, Primitives::grbm_broadcast_value());
         // Issue a CSPartialFlush cmd including cache flush
         builder.BuildWriteWaitIdlePacket(cmd_buffer);
-        // SPM counters stop
+        BuildSpmDispatchEndState(cmd_buffer, config);
+        // SPM counters stop. Wait mode reaches here only after its conditional wait path has
+        // completed. Non-wait mode reaches here directly because it does not use WAIT_REG_MEM.
         builder.BuildWriteUConfigRegPacket(cmd_buffer,
                                            Primitives::CP_PERFMON_CNTL_ADDR,
                                            Primitives::cp_perfmon_cntl_spm_stop_value());

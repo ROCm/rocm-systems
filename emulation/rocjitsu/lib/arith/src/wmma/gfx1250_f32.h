@@ -16,10 +16,7 @@ inline void wmma_gfx1250_f32_kernel([[maybe_unused]] uint64_t flags, uint64_t co
                                     const uint32_t *const *b, const uint32_t *const *c) {
 #if defined(__AVX2__)
   // The multiplicands can compete for NaN priority only when both contain nonfinite values.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY ||
-      gfx1250_f32_all_finite(a) || gfx1250_f32_all_finite(b)) {
-    return gfx1250_f32_direct(controls, d, a, b, c);
-  }
+  { return gfx1250_f32_direct(controls, d, a, b, c); }
 #endif
   alignas(64) float rows[16][4], columns[4][16], result[16][16];
   for (int i = 0; i < 16; ++i) {

@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi.h"
 #include "rocm_smi/rocm_smi_exception.h"
 #include "rocm_smi/rocm_smi_logger.h"
@@ -874,6 +875,9 @@ int Device::openSysfsFileStream(DevInfoTypes type, T* fs, const char* str) {
   }
 
   fs->open(sysfs_path);
+  if (type == kDevErrCntFeatures) {
+    test_hooks::RecordRasFeaturesOpen(fs->is_open());
+  }
 
   if (!fs->is_open()) {
     ss << __PRETTY_FUNCTION__ << " | Issue: Could not open - SYSFS file (" << sysfs_path << ") for "

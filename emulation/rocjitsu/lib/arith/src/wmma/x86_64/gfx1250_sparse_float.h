@@ -150,7 +150,7 @@ inline Swmmac1250Vec swmmac1250_fma(Swmmac1250Vec a, Swmmac1250Vec b, Gfx1250Pac
 }
 
 template <int Bits, bool BfA, bool BfB>
-[[gnu::noinline]] bool swmmac1250_reduce_simd(const uint32_t *const *a, const uint32_t *const *b,
+[[gnu::noinline]] void swmmac1250_reduce_simd(const uint32_t *const *a, const uint32_t *const *b,
                                               const uint32_t *const *index, float result[16][16]) {
   constexpr int K = Bits == 16 ? 64 : 128, per_word = 32 / Bits, width = swmmac1250_width;
   constexpr int group_columns = width / 4;
@@ -235,21 +235,14 @@ template <int Bits, bool BfA, bool BfB>
       }
     }
   }
-  unsigned nan = 0;
-  RJ_ARITH_UNROLL(16)
-  for (int j = 0; j < 16; ++j) {
-    nan |= _mm512_cmp_ps_mask(acc[j], acc[j], _CMP_UNORD_Q);
-  }
   swmmac1250_transpose_regs(acc, rows);
   RJ_ARITH_UNROLL(16)
   for (int r = 0; r < 16; ++r) {
     _mm512_store_ps(result[r], rows[r]);
   }
-  return nan != 0;
 #else
   alignas(64) float columns[16][16];
   swmmac1250_transpose(columns, result);
-  unsigned nan = 0;
   for (int row = 0; row < 16; row += width) {
     for (int start = 0; start < 16; start += width) {
       Swmmac1250Vec acc[width];
@@ -313,124 +306,12 @@ template <int Bits, bool BfA, bool BfB>
         }
       }
       for (int j = 0; j < width; j++) {
-        nan |= unsigned(_mm256_movemask_ps(_mm256_cmp_ps(acc[j], acc[j], _CMP_UNORD_Q)));
         std::memcpy(columns[start + j] + row, &acc[j], sizeof(acc[j]));
       }
     }
   }
   swmmac1250_transpose(result, columns);
-  return nan != 0;
 #endif
-}
-
-template <int Bits, bool Bf> inline bool swmmac1250_raw_is_nan(uint32_t raw) {
-  if constexpr (Bits == 8) {
-    return Bf ? (raw & 0x7fu) > 0x7cu : (raw & 0x7fu) == 0x7fu;
-  } else {
-    return Bf ? (raw & 0x7fffu) > 0x7f80u : (raw & 0x7fffu) > 0x7c00u;
-  }
-}
-
-template <int Bits, bool Bf> inline uint32_t swmmac1250_decode_nan_bits(uint32_t raw) {
-  if constexpr (Bits == 8) {
-    return as_bits(mfma_decode_fp8<Bf, false>(uint8_t(raw))) | 0x00400000U;
-  } else if constexpr (Bf) {
-    return (raw << 16) | 0x00400000U;
-  } else {
-    return as_bits(f16_to_float(uint16_t(raw))) | 0x00400000U;
-  }
-}
-
-// Test 16 contiguous B VGPR lanes (columns 0..15) for raw NaN in one SIMD pass.
-template <int Bits, bool Bf>
-inline uint32_t swmmac1250_b_nan_mask16(const uint32_t *b_lanes, int shift) {
-  constexpr int mag_mask = Bits == 8 ? 0x7f : 0x7fff;
-  constexpr int thresh = Bits == 8 ? (Bf ? 0x7c : 0x7e) : (Bf ? 0x7f80 : 0x7c00);
-#if defined(RJ_ARITH_TARGET_X86_64_V4)
-  const __m512i w = _mm512_srlv_epi32(_mm512_loadu_si512(b_lanes), _mm512_set1_epi32(shift));
-  const __m512i mag = _mm512_and_si512(w, _mm512_set1_epi32(mag_mask));
-  return uint32_t(_mm512_cmpgt_epi32_mask(mag, _mm512_set1_epi32(thresh)));
-#else
-  const __m128i sh = _mm_cvtsi32_si128(shift);
-  const __m256i mask = _mm256_set1_epi32(mag_mask);
-  const __m256i lim = _mm256_set1_epi32(thresh);
-  const __m256i lo = _mm256_and_si256(
-      _mm256_srl_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b_lanes)), sh), mask);
-  const __m256i hi = _mm256_and_si256(
-      _mm256_srl_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b_lanes + 8)), sh),
-      mask);
-  const uint32_t mlo =
-      uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(lo, lim))));
-  const uint32_t mhi =
-      uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(hi, lim))));
-  return mlo | (mhi << 8);
-#endif
-}
-
-// Once an accumulator becomes NaN, only a later selected NaN in A or B can
-// change its payload. At the same term, A has priority over B. A NaN made
-// solely by arithmetic has the matrix FMA's canonical negative encoding.
-// Scan only rows with NaN outputs and test all 16 B columns in parallel.
-template <int Bits, bool BfA, bool BfB>
-[[gnu::noinline]] void swmmac1250_repair_inputs(const uint32_t *const *a, const uint32_t *const *b,
-                                                const uint32_t *const *index,
-                                                const float initial[16][16], float result[16][16]) {
-  constexpr int K = Bits == 16 ? 64 : 128;
-  constexpr int per_word = 32 / Bits;
-  constexpr uint32_t elem_mask = (1u << Bits) - 1u;
-  for (int row = 0; row < 16; ++row) {
-#if defined(RJ_ARITH_TARGET_X86_64_V4)
-    const __m512 r = _mm512_load_ps(result[row]);
-    uint32_t nan_cols = uint32_t(_mm512_cmp_ps_mask(r, r, _CMP_UNORD_Q));
-#else
-    const __m256 r0 = _mm256_load_ps(result[row]);
-    const __m256 r1 = _mm256_load_ps(result[row] + 8);
-    uint32_t nan_cols = uint32_t(_mm256_movemask_ps(_mm256_cmp_ps(r0, r0, _CMP_UNORD_Q))) |
-                        (uint32_t(_mm256_movemask_ps(_mm256_cmp_ps(r1, r1, _CMP_UNORD_Q))) << 8);
-#endif
-    if (!nan_cols) {
-      continue;
-    }
-    for (int t = K / 2 - 1; t >= 0 && nan_cols; --t) {
-      const int a_idx = swmmac1250_input_index<Bits, K / 8>(row, t);
-      const uint32_t a_raw =
-          (a[a_idx / (32 * per_word)][(a_idx / per_word) % 32] >> (Bits * (a_idx % per_word))) &
-          elem_mask;
-      if (swmmac1250_raw_is_nan<Bits, BfA>(a_raw)) [[unlikely]] {
-        const float val = as_float(swmmac1250_decode_nan_bits<Bits, BfA>(a_raw));
-        while (nan_cols) {
-          const int col = __builtin_ctz(nan_cols);
-          result[row][col] = val;
-          nan_cols &= nan_cols - 1u;
-        }
-        break;
-      }
-      const int lane = row + 16 * (t / (K / 4)), local = t % (K / 4);
-      const int k = 4 * (t / 2) + int((index[local / 16][lane] >> (2 * (local % 16))) & 3u);
-      const int b_base = swmmac1250_input_index<Bits, K / 4>(0, k);
-      const uint32_t *b_lanes = b[b_base / (32 * per_word)] + (b_base / per_word) % 32;
-      const int b_shift = Bits * (b_base % per_word);
-      uint32_t hit = swmmac1250_b_nan_mask16<Bits, BfB>(b_lanes, b_shift) & nan_cols;
-      if (hit) [[unlikely]] {
-        nan_cols &= ~hit;
-        while (hit) {
-          const int col = __builtin_ctz(hit);
-          hit &= hit - 1u;
-          const uint32_t b_raw = (b_lanes[col] >> b_shift) & elem_mask;
-          result[row][col] = as_float(swmmac1250_decode_nan_bits<Bits, BfB>(b_raw));
-        }
-      }
-    }
-    while (nan_cols) {
-      const int col = __builtin_ctz(nan_cols);
-      nan_cols &= nan_cols - 1u;
-      uint32_t bits = as_bits(initial[row][col]);
-      if ((bits & 0x7fffffffU) <= 0x7f800000U) {
-        bits = 0xffc00000U;
-      }
-      result[row][col] = as_float(bits | 0x00400000U);
-    }
-  }
 }
 
 template <int Bits, bool BfA, bool BfB, int Form>
@@ -442,12 +323,8 @@ void swmmac1250_float_vector(uint64_t flags, uint32_t *const *d, const uint32_t 
                                     : Wmma1250Form::F32F16;
   alignas(64) float result[16][16];
   gfx1250_load_sparse_accumulators<form>(d, 0, result);
-  const bool any_nan = swmmac1250_reduce_simd<Bits, BfA, BfB>(a, b, index, result);
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY && any_nan) {
-    alignas(64) float initial[16][16];
-    gfx1250_load_sparse_accumulators<form>(d, 0, initial);
-    swmmac1250_repair_inputs<Bits, BfA, BfB>(a, b, index, initial, result);
-  }
+  swmmac1250_reduce_simd<Bits, BfA, BfB>(a, b, index, result);
+
   if constexpr (Form == 0) {
     for (int reg = 0; reg < 8; reg++) {
       std::memcpy(d[reg], result[reg], sizeof(result[reg]));

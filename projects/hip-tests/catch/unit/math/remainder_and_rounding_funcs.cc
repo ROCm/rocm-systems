@@ -14,7 +14,15 @@ HIP_TEST_CASE(Unit_Device_fmod_fmodf_Negative_RTC) { NegativeTestRTCWrapper<8>(k
 MATH_BINARY_WITHIN_ULP_TEST_DEF(remainder, std::remainder, 0, 0)
 HIP_TEST_CASE(Unit_Device_remainder_remainder_Negative_RTC) { NegativeTestRTCWrapper<8>(kRemainder); }
 
-MATH_BINARY_WITHIN_ULP_TEST_DEF(fdim, std::fdim, 0, 0)
+MATH_BINARY_KERNEL_DEF(fdim)
+
+// The reference is evaluated in the test's own type: a wider reference type (double for float, x87
+// long double for double) rounds twice, while std::fdim in TestType rounds once.
+HIP_TEMPLATE_TEST_CASE(Unit_Device_fdim_Accuracy_Positive, float, double) {
+  TestType (*ref)(TestType, TestType) = std::fdim;
+
+  BinaryFloatingPointTest(fdim_kernel<TestType>, ref, ULPValidatorBuilderFactory<TestType>(0));
+}
 HIP_TEST_CASE(Unit_Device_fdim_fdimf_Negative_RTC) { NegativeTestRTCWrapper<8>(kFdim); }
 
 MATH_UNARY_WITHIN_ULP_TEST_DEF(trunc, std::trunc, 0, 0)

@@ -5,7 +5,7 @@
 
 // Remaining legacy signaling comparisons commit their causes here.
 
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 namespace rocjitsu::cdna1 {
 

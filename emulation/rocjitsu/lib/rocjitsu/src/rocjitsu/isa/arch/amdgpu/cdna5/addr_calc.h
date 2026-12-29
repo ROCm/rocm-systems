@@ -8,7 +8,7 @@
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mtype.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
 
 #include <cstdint>
 #include <optional>
@@ -47,6 +47,13 @@ void flat_calculate_addresses(const VflatMachineInst &inst, amdgpu::Wavefront &w
 
 void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront &wf,
                               amdgpu::VectorMemState &d);
+
+/// @brief Whether an address is in one of the two global memory segments, whose
+/// top byte is all zeros or all ones (CDNA5 ISA 6.10).
+constexpr bool in_global_segment(uint64_t address) {
+  const uint64_t top_byte = address >> 56;
+  return top_byte == 0x00 || top_byte == 0xff;
+}
 
 /// @brief Compute an absolute async LDS address within the workgroup allocation.
 ///

@@ -68,7 +68,7 @@ inline __m512 prepare_omod_f32(__m512 value, uint32_t instruction_flags) {
   auto magnitude = _mm512_and_si512(_mm512_castps_si512(value), _mm512_set1_epi32(INT32_MAX));
   auto tiny = _mm512_cmplt_epi32_mask(magnitude, _mm512_set1_epi32(0x00800000));
   value = _mm512_mask_mov_ps(value, tiny, _mm512_setzero_ps());
-  if ((instruction_flags & RJ_ARITH_ALU_OMOD_HALF) == RJ_ARITH_ALU_OMOD_HALF) {
+  if ((instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) == RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
     auto underflow = _mm512_cmplt_epi32_mask(magnitude, _mm512_set1_epi32(0x01000000));
     auto sign = _mm512_castsi512_ps(
         _mm512_and_si512(_mm512_castps_si512(value), _mm512_set1_epi32(INT32_MIN)));
@@ -82,7 +82,7 @@ inline __m512d prepare_omod_f64(__m512d value, uint32_t instruction_flags) {
   auto magnitude = _mm512_and_si512(_mm512_castpd_si512(value), _mm512_set1_epi64(INT64_MAX));
   auto tiny = _mm512_cmplt_epi64_mask(magnitude, _mm512_set1_epi64(INT64_C(0x0010000000000000)));
   value = _mm512_mask_mov_pd(value, tiny, _mm512_setzero_pd());
-  if ((instruction_flags & RJ_ARITH_ALU_OMOD_HALF) == RJ_ARITH_ALU_OMOD_HALF) {
+  if ((instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) == RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
     auto underflow =
         _mm512_cmplt_epi64_mask(magnitude, _mm512_set1_epi64(INT64_C(0x0020000000000000)));
     auto sign = _mm512_castsi512_pd(

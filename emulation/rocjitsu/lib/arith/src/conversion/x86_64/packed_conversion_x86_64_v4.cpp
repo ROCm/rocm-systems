@@ -19,8 +19,10 @@ namespace {
 
 // Apply source modifiers and convert FP32 to the selected packed result format.
 template <PackedConversion Op> __m512i narrow(__m512i raw, uint32_t mode) {
-  raw = _mm512_and_si512(raw, _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1));
-  raw = _mm512_xor_si512(raw, _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0));
+  raw =
+      _mm512_and_si512(raw, _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1));
+  raw =
+      _mm512_xor_si512(raw, _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0));
   auto value = _mm512_castsi512_ps(raw);
   if constexpr (Op == PackedConversion::HalfRtz) {
     return _mm512_cvtepu16_epi32(_mm512_cvtps_ph(value, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC));
@@ -44,15 +46,16 @@ void packed_conversion_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mo
                                  const uint32_t *a, const uint32_t *b) {
   if constexpr (Op == PackedConversion::HalfRtz) {
     using V = conversion_simd::Lanes<32>;
-    const uint64_t rtz_flags = (flags & ~RJ_ARITH_FP_ROUND_MASK) | RJ_ARITH_FP_ROUND_ZERO;
-    constexpr uint32_t source_modifiers = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A;
+    const uint64_t rtz_flags =
+        (flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK) | RJ_INTERNAL_ARITH_FP_ROUND_ZERO;
+    constexpr uint32_t source_modifiers = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A;
     const auto output = sdwa_output_policy(flags, mode);
     for (int lane = 0; lane < 32; lane += V::size()) {
       V result =
           conversion_simd::float_to_half(V(a + lane), rtz_flags, mode & source_modifiers) |
           (conversion_simd::float_to_half(V(b + lane), rtz_flags, (mode >> 1) & source_modifiers)
            << 16);
-      if (mode & RJ_ARITH_CVT_SDWA) {
+      if (mode & RJ_INTERNAL_ARITH_CVT_SDWA) {
         result = sdwa_finalize_packed_f16(result, output);
       }
       result.store(d + lane, exec_mask >> lane);

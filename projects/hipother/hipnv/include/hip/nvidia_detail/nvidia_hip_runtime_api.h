@@ -29,8 +29,11 @@
 #define CUDA_12020 12020
 #define CUDA_12030 12030
 #define CUDA_12080 12080
+#define CUDA_12090 12090
 #define CUDA_13000 13000
 #define CUDA_13010 13010
+#define CUDA_13020 13020
+#define CUDA_13050 13050
 
 #ifdef __cplusplus
 extern "C" {
@@ -405,8 +408,16 @@ typedef enum cudaResourceViewFormat hipResourceViewFormat;
 #define hipOccupancyDefault cudaOccupancyDefault
 #define hipOccupancyDisableCachingOverride cudaOccupancyDisableCachingOverride
 
+#if CUDA_VERSION < 13000
 #define hipCooperativeLaunchMultiDeviceNoPreSync cudaCooperativeLaunchMultiDeviceNoPreSync
 #define hipCooperativeLaunchMultiDeviceNoPostSync cudaCooperativeLaunchMultiDeviceNoPostSync
+#else
+// Runtime API flags removed in CUDA 13+, use the driver API equivalents
+#define hipCooperativeLaunchMultiDeviceNoPreSync                                                   \
+  CUDA_COOPERATIVE_LAUNCH_MULTI_DEVICE_NO_PRE_LAUNCH_SYNC
+#define hipCooperativeLaunchMultiDeviceNoPostSync                                                  \
+  CUDA_COOPERATIVE_LAUNCH_MULTI_DEVICE_NO_POST_LAUNCH_SYNC
+#endif
 
 // enum CUjit_option redefines
 #define HIPRTC_JIT_MAX_REGISTERS CU_JIT_MAX_REGISTERS
@@ -1883,8 +1894,15 @@ typedef enum cudaGraphNodeType hipGraphNodeType;
 #define hipGraphNodeTypeEventRecord cudaGraphNodeTypeEventRecord
 #define hipGraphNodeTypeExtSemaphoreSignal cudaGraphNodeTypeExtSemaphoreSignal
 #define hipGraphNodeTypeExtSemaphoreWait cudaGraphNodeTypeExtSemaphoreWait
+#if CUDA_VERSION >= CUDA_11040
+#define hipGraphNodeTypeMemAlloc cudaGraphNodeTypeMemAlloc
+#define hipGraphNodeTypeMemFree cudaGraphNodeTypeMemFree
+#endif
 #define hipGraphNodeTypeMemcpyFromSymbol cudaGraphNodeTypeMemcpyFromSymbol
 #define hipGraphNodeTypeMemcpyToSymbol cudaGraphNodeTypeMemcpyToSymbol
+#if CUDA_VERSION >= CUDA_13050
+#define hipGraphNodeTypeMemcpyBatch cudaGraphNodeTypeMemcpyBatch
+#endif
 #define hipGraphNodeTypeCount cudaGraphNodeTypeCount
 
 typedef cudaHostFn_t hipHostFn_t;
@@ -1893,6 +1911,17 @@ typedef struct cudaKernelNodeParams hipKernelNodeParams;
 typedef struct cudaMemsetParams hipMemsetParams;
 #if CUDA_VERSION >= CUDA_12020
 typedef struct cudaGraphNodeParams hipGraphNodeParams;
+typedef struct cudaChildGraphNodeParams hipChildGraphNodeParams;
+#endif
+
+#if CUDA_VERSION >= CUDA_12090
+typedef enum cudaGraphChildGraphNodeOwnership hipGraphChildGraphNodeOwnership;
+#define hipGraphChildGraphOwnershipClone cudaGraphChildGraphOwnershipClone
+#define hipGraphChildGraphOwnershipMove cudaGraphChildGraphOwnershipMove
+#define hipGraphChildGraphOwnershipInvalid cudaGraphChildGraphOwnershipInvalid
+#endif
+#if CUDA_VERSION >= CUDA_13050
+typedef struct cudaMemcpyBatchNodeParams hipMemcpyBatchNodeParams;
 #endif
 
 #if CUDA_VERSION >= CUDA_11040
@@ -1994,6 +2023,9 @@ typedef enum cudaGraphDebugDotFlags hipGraphDebugDotFlags;
 #define hipGraphDebugDotFlagsExtSemasWaitNodeParams cudaGraphDebugDotFlagsExtSemasWaitNodeParams
 #define hipGraphDebugDotFlagsKernelNodeAttributes cudaGraphDebugDotFlagsKernelNodeAttributes
 #define hipGraphDebugDotFlagsHandles cudaGraphDebugDotFlagsHandles
+#if CUDA_VERSION >= CUDA_13050
+#define hipGraphDebugDotFlagsMemcpyBatchNodeParams cudaGraphDebugDotFlagsMemcpyBatchNodeParams
+#endif
 #endif
 
 #if CUDA_VERSION >= CUDA_10020
@@ -2958,6 +2990,9 @@ inline static hipError_t hipGetDeviceProperties(hipDeviceProp_t* p_prop, int dev
   p_prop->cooperativeLaunch = cdprop.cooperativeLaunch;
 #if CUDA_VERSION < 13000
   p_prop->cooperativeMultiDeviceLaunch = cdprop.cooperativeMultiDeviceLaunch;
+#else
+  // Property removed in CUDA 13+, report the feature as unsupported
+  p_prop->cooperativeMultiDeviceLaunch = 0;
 #endif
   p_prop->sharedMemPerBlockOptin = cdprop.sharedMemPerBlockOptin;
   p_prop->pageableMemoryAccessUsesHostPageTables = cdprop.pageableMemoryAccessUsesHostPageTables;
@@ -5509,6 +5544,15 @@ inline static hipError_t hipGraphExecNodeSetParams(hipGraphExec_t graphExec, hip
 inline static hipError_t hipGraphNodeSetParams(hipGraphNode_t node,
                                                hipGraphNodeParams* nodeParams) {
   return hipCUDAErrorTohipError(cudaGraphNodeSetParams(node, nodeParams));
+}
+
+inline static hipError_t hipGraphNodeGetParams(hipGraphNode_t node,
+                                               hipGraphNodeParams* nodeParams) {
+#if CUDA_VERSION >= CUDA_13020
+  return hipCUDAErrorTohipError(cudaGraphNodeGetParams(node, nodeParams));
+#else
+  return hipErrorNotSupported;
+#endif
 }
 #endif
 

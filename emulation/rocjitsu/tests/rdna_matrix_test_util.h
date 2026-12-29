@@ -9,12 +9,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_test_hooks.h"
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -24,15 +23,6 @@
 #include <utility>
 
 namespace rocjitsu::matrix_test {
-// Restore the test-only scalar dispatch override on scope exit.
-class ForceScalarGuard {
-public:
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(old_); }
-
-private:
-  bool old_ = util::force_scalar();
-};
-
 using Registers = std::array<std::array<uint32_t, 64>, 33>;
 // Reproduce the integer capture inputs, including legal sparse index pairs.
 inline Registers integer_input(uint32_t width, bool gfx12) {
@@ -111,7 +101,7 @@ inline Registers float_input(uint32_t width, uint32_t bits, bool bfloat, bool gf
 inline void
 check(rocjitsu::IsaFamily arch, uint32_t width, std::array<uint32_t, 2> words, uint32_t mode,
       const Registers &input, std::span<const Sample> expected, uint32_t output_words = 256,
-      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::Compatibility) {
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort) {
   SCOPED_TRACE(testing::Message() << "arch=" << arch << " width=" << width << " word0=" << std::hex
                                   << words[0] << " word1=" << words[1] << " mode=" << mode);
   ASSERT_NE(expected.size(), 0u);
@@ -161,7 +151,7 @@ check(rocjitsu::IsaFamily arch, uint32_t width, std::array<uint32_t, 2> words, u
 inline void
 check(rocjitsu::IsaFamily arch, uint32_t width, std::array<uint32_t, 2> words, uint32_t mode,
       const Registers &input, std::initializer_list<Sample> expected, uint32_t output_words = 256,
-      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::Compatibility) {
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort) {
   check(arch, width, words, mode, input, std::span<const Sample>(expected.begin(), expected.size()),
         output_words, semantics);
 }

@@ -48,6 +48,7 @@ struct SdmaQueueConfig {
   void *doorbell_base = nullptr;
   uint64_t last_doorbell = 0;
   bool host_accessible = false;
+  bool initially_terminal = false;
 };
 
 /// @brief Queue-consumer state published after an asynchronous service turn.
@@ -105,8 +106,10 @@ public:
   /// @returns Accepted once retained, or Faulted for a stale/terminal queue;
   /// packet blocking is retried solely by the scheduler worker.
   [[nodiscard]] QueueSubmissionStatus notify(Handle handle, uint64_t producer_cursor);
-  /// @brief Gracefully detach only after retry-critical packet state is drained.
-  [[nodiscard]] QueuePrepareCloseStatus prepare_detach(Handle handle) noexcept;
+  /// Preserve retry-critical packet state and capture the cursor for MES eviction.
+  [[nodiscard]] QueuePrepareCloseStatus
+  prepare_detach(Handle handle, QueueCloseMode mode = QueueCloseMode::Graceful,
+                 QueuePreemptionState *preemption = nullptr) noexcept;
   /// @brief Force-cancel and detach during reset or frontend teardown.
   [[nodiscard]] bool detach(Handle handle) noexcept;
 
@@ -167,7 +170,6 @@ private:
   [[nodiscard]] std::shared_ptr<QueueRecord> find_locked(uint32_t process_id,
                                                          uint32_t queue_id) const;
   [[nodiscard]] Handle allocate_locked(std::shared_ptr<QueueRecord> queue);
-  [[nodiscard]] QueuePrepareCloseStatus detach(Handle handle, bool force) noexcept;
   void ensure_worker_locked(decltype(&pthread_create) create_thread = &pthread_create);
   void worker_loop();
   void scan_host_doorbells_locked();

@@ -826,6 +826,28 @@ fail:
   return result;
 }
 
+// RCCL: whether the cuMem allocation mapped at ptr lives in host memory.
+static inline ncclResult_t rcclCuMemIsSysmemSegment(CUdeviceptr ptr, bool* isSysmem) {
+  ncclResult_t result = ncclSuccess;
+  CUmemGenericAllocationHandle handle;
+  CUmemAllocationProp prop;
+  *isSysmem = false;
+  CUCHECK(cuMemRetainAllocationHandle(&handle, (void*)ptr));
+  CUCHECKGOTO(cuMemGetAllocationPropertiesFromHandle(&prop, handle), result, exit);
+#if defined(__HIP_PLATFORM_AMD__)
+#if NCCL_CUMEM_HOST_GATE
+  // HIP rejects HostNuma. Host segments use hipMemLocationTypeHost on native
+  // ROCm 7.12 and the 7.0.2.x backport.
+  *isSysmem = prop.location.type == hipMemLocationTypeHost;
+#endif
+#else
+  *isSysmem = prop.location.type == CU_MEM_LOCATION_TYPE_HOST_NUMA;
+#endif
+exit:
+  CUCHECK(cuMemRelease(handle));
+  return result;
+}
+
 // Get the base and size of all segments that span a given user buffer
 static inline ncclResult_t ncclCuMemGetAddressRange(CUdeviceptr userBuff, size_t userBuffSize,
                                                     CUdeviceptr* mappedPtrBase, size_t* totalMappedBufferSize,
@@ -847,24 +869,7 @@ static inline ncclResult_t ncclCuMemGetAddressRange(CUdeviceptr userBuff, size_t
     CUCHECK(cuMemGetAddressRange(&baseSend, &baseSendSize, mappedPtrEnd));
 
     if (hasSysmemSegment != nullptr && *hasSysmemSegment == false) {
-      CUmemGenericAllocationHandle handle;
-      CUmemAllocationProp prop;
-      CUCHECK(cuMemRetainAllocationHandle(&handle, (void*)mappedPtrEnd));
-      CUCHECK(cuMemGetAllocationPropertiesFromHandle(&prop, handle));
-#if defined(__HIP_PLATFORM_AMD__)
-#if NCCL_CUMEM_HOST_GATE
-      // HIP rejects HostNuma. Host segments use hipMemLocationTypeHost on native
-      // ROCm 7.12 and the 7.0.2.x backport.
-      if (prop.location.type == hipMemLocationTypeHost) {
-        *hasSysmemSegment = true;
-      }
-#endif
-#else
-      if (prop.location.type == CU_MEM_LOCATION_TYPE_HOST_NUMA) {
-        *hasSysmemSegment = true;
-      }
-#endif
-      CUCHECK(cuMemRelease(handle));
+      NCCLCHECK(rcclCuMemIsSysmemSegment(mappedPtrEnd, hasSysmemSegment));
     }
 
     if (*totalMappedBufferSize == 0) {
@@ -919,6 +924,11 @@ static inline ncclResult_t ncclCuMemGetAddressRange(CUdeviceptr userBuff, size_t
   return ncclInternalError;
 }
 
+static inline ncclResult_t rcclCuMemIsSysmemSegment(CUdeviceptr ptr, bool* isSysmem) {
+  WARN("CUMEM requires ROCM_VERSION >= 7.0.0");
+  return ncclInternalError;
+}
+
 static inline ncclResult_t ncclCuMemMapAndSetAccess(void* ptr, size_t size, CUmemGenericAllocationHandle handle,
                                                     int cudaDev) {
   WARN("CUMEM requires ROCM_VERSION >= 7.0.0");
@@ -958,10 +968,13 @@ finish:
 }
 #define ncclCudaMalloc(ptr, nelem, ...) ncclCudaMallocDebug(ptr, nelem, __FILE__, __LINE__, ##__VA_ARGS__)
 
+// [RCCL] Optional work queued after the legacy (non-cuMem) zeroing memset, before its synchronize (p2p.cc priming).
+typedef ncclResult_t (*ncclCallocPostZeroFn)(const void* ptr, size_t size, cudaStream_t stream);
+
 template <typename T>
 ncclResult_t ncclCudaCallocDebug(T** ptr, size_t nelem, const char* filefunc, int line, struct ncclMemManager* manager,
                                  ncclMemType_t memType = ncclMemPersist, unsigned int flags = hipDeviceMallocDefault,
-                                 bool forceLegacy = false) {
+                                 bool forceLegacy = false, ncclCallocPostZeroFn postZero = nullptr) {
   ncclResult_t result = ncclSuccess;
   cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
   *ptr = nullptr;
@@ -984,6 +997,16 @@ ncclResult_t ncclCudaCallocDebug(T** ptr, size_t nelem, const char* filefunc, in
       if (sidestream == nullptr) CUDACHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
       CUDACHECKGOTO(hipExtMallocWithFlags((void**)ptr, nelem * ncclSizeOfT<T>(), flags), result, finish);
       CUDACHECKGOTO(cudaMemsetAsync(*ptr, 0, nelem * ncclSizeOfT<T>(), stream), result, finish);
+      if (postZero != nullptr) {
+        result = postZero(*ptr, nelem * ncclSizeOfT<T>(), stream);
+        if (result != ncclSuccess) {
+          (void)cudaStreamSynchronize(stream);
+          (void)cudaFree(*ptr);
+          *ptr = nullptr;
+          if (sidestream == nullptr) (void)cudaStreamDestroy(stream);
+          goto finish;
+        }
+      }
       CUDACHECKGOTO(cudaStreamSynchronize(stream), result, finish);
       if (sidestream == nullptr) CUDACHECKGOTO(cudaStreamDestroy(stream), result, finish);
     }

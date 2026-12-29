@@ -762,7 +762,7 @@ bool Vop2::supports_dpp_opcode() const {
          (inst_.op >= 15 && inst_.op <= 20) || (inst_.op >= 24 && inst_.op <= 30) ||
          (inst_.op >= 32 && inst_.op <= 34) || (inst_.op >= 37 && inst_.op <= 39) ||
          inst_.op == 43 || inst_.op == 47 || (inst_.op >= 50 && inst_.op <= 54) ||
-         (inst_.op >= 57 && inst_.op <= 59);
+         (inst_.op >= 57 && inst_.op <= 60);
 }
 
 bool Vop2::has_encoded_dpp() const {
