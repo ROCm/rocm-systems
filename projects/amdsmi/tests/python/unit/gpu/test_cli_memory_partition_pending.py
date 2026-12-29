@@ -13,17 +13,18 @@ import argparse
 import copy
 import io
 import json
-import os
 import types
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 
 from common.common import cli_search_order, fake_module, find_cli_dir, load_cli_module, stub_modules
 
-_CLI_DIR = find_cli_dir(*cli_search_order(os.path.dirname(os.path.abspath(__file__))))
-PARTITION_PATH = os.path.join(_CLI_DIR, "subcommands", "partition.py") if _CLI_DIR else None
-STATIC_PATH = os.path.join(_CLI_DIR, "subcommands", "static.py") if _CLI_DIR else None
-SET_VALUE_PATH = os.path.join(_CLI_DIR, "subcommands", "set_value.py") if _CLI_DIR else None
+_CLI_DIR = find_cli_dir(*cli_search_order(str(Path(__file__).resolve().parent)))
+_SUBCOMMANDS_DIR = Path(_CLI_DIR) / "subcommands" if _CLI_DIR else None
+PARTITION_PATH = _SUBCOMMANDS_DIR / "partition.py" if _SUBCOMMANDS_DIR else None
+STATIC_PATH = _SUBCOMMANDS_DIR / "static.py" if _SUBCOMMANDS_DIR else None
+SET_VALUE_PATH = _SUBCOMMANDS_DIR / "set_value.py" if _SUBCOMMANDS_DIR else None
 
 _STATUS_INVAL = 1
 _STATUS_NOT_SUPPORTED = 2
@@ -39,7 +40,7 @@ _STATUS_NAMES = {
 _MODES = {"NPS1": 1, "NPS2": 2, "NPS4": 4, "NPS8": 8}
 
 
-def _config(pending_mp_mode, pending_action, *, mp_mode="NPS1"):
+def _config(pending_mp_mode: str, pending_action: str, *, mp_mode: str = "NPS1") -> dict:
     """What amdsmi_get_gpu_memory_partition_config() returns."""
     return {
         "partition_caps": ["NPS1", "NPS2", "NPS4"],
@@ -74,14 +75,14 @@ _CONFIGS = {
 
 
 class _LibraryError(Exception):
-    def __init__(self, err_code=_STATUS_NOT_SUPPORTED):
+    def __init__(self, err_code: int = _STATUS_NOT_SUPPORTED) -> None:
         super().__init__(f"stub amdsmi error {err_code}")
         self.err_code = err_code
 
-    def get_error_code(self):
+    def get_error_code(self) -> int:
         return self.err_code
 
-    def get_error_info(self, detailed=True):
+    def get_error_info(self, detailed: bool = True) -> str:
         return _STATUS_NAMES[self.err_code]
 
 
@@ -93,7 +94,7 @@ _REQUEST_STATUS = {}
 _CALLS = []
 
 
-def _memory_partition_config(handle):
+def _memory_partition_config(handle: int) -> dict:
     _CALLS.append(("config", handle))
     reads = _READS.get(handle)
     if not reads:
@@ -104,7 +105,7 @@ def _memory_partition_config(handle):
     return copy.deepcopy(config)
 
 
-def _memory_partition(handle):
+def _memory_partition(handle: int) -> str:
     """The older getter of the current mode alone."""
     _CALLS.append(("mode", handle))
     if handle not in _READS:
@@ -112,7 +113,7 @@ def _memory_partition(handle):
     return _READS[handle][0]["mp_mode"]
 
 
-def _set_memory_partition_mode(handle, mode):
+def _set_memory_partition_mode(handle: int, mode: int) -> None:
     _CALLS.append(("set", handle, mode))
     if handle not in _READS:
         raise _LibraryError()
@@ -120,12 +121,12 @@ def _set_memory_partition_mode(handle, mode):
         raise _LibraryError(_REQUEST_STATUS[handle])
 
 
-def _items(records):
+def _items(records: list) -> list:
     """The (key, value) pairs of each record in order, which dict equality ignores."""
     return [list(record.items()) for record in records]
 
 
-def _fake_amdsmi_modules():
+def _fake_amdsmi_modules() -> dict:
     """Stub ``amdsmi`` package so the CLI modules import cleanly."""
     wrapper = fake_module(
         "amdsmi.amdsmi_wrapper",
@@ -183,51 +184,61 @@ class _Helpers:
     the real ones; what would probe the host is answered here.
     """
 
-    def __init__(self, helpers_module, errors_module):
+    def __init__(self, helpers_module: types.ModuleType, errors_module: types.ModuleType) -> None:
         self._real = helpers_module.AMDSMIHelpers
         self.error_collector = errors_module.AmdSmiErrorCollector()
 
-    def handle_gpus(self, args, logger, subcommand):
+    def handle_gpus(self, args: object, logger: object, subcommand: object) -> tuple:
         return self._real.handle_gpus(self, args, logger, subcommand)
 
-    def run_device_subcommand(self, subcommand, args, **device_kwarg):
-        return self._real.run_device_subcommand(self, subcommand, args, **device_kwarg)
+    def run_device_subcommand(
+        self, subcommand: object, args: object, **device_kwarg: object
+    ) -> None:
+        self._real.run_device_subcommand(self, subcommand, args, **device_kwarg)
 
-    def store_device_error(self, logger, device, key, message, exception=None, code=None):
-        return self._real.store_device_error(self, logger, device, key, message, exception, code)
+    def store_device_error(
+        self,
+        logger: object,
+        device: int,
+        key: str,
+        message: str,
+        exception: object = None,
+        code: object = None,
+    ) -> None:
+        self._real.store_device_error(self, logger, device, key, message, exception, code)
 
-    def increment_set_count(self):
+    def increment_set_count(self) -> None:
         pass
 
-    def get_set_count(self):
+    def get_set_count(self) -> int:
         # Not the first set, so the interactive confirmation is skipped.
         return 2
 
-    def get_gpu_id_from_device_handle(self, device_handle):
+    def get_gpu_id_from_device_handle(self, device_handle: int) -> int:
         return device_handle
 
-    def check_required_groups(self):
+    def check_required_groups(self) -> None:
         pass
 
-    def os_info(self):
+    def os_info(self) -> tuple:
         return ("linux", "x86_64")
 
-    def is_linux(self):
+    def is_linux(self) -> bool:
         return True
 
-    def is_baremetal(self):
+    def is_baremetal(self) -> bool:
         return True
 
-    def is_virtual_os(self):
+    def is_virtual_os(self) -> bool:
         return False
 
-    def is_hypervisor(self):
+    def is_hypervisor(self) -> bool:
         return False
 
-    def is_amd_hsmp_initialized(self):
+    def is_amd_hsmp_initialized(self) -> bool:
         return False
 
-    def is_amdgpu_initialized(self):
+    def is_amdgpu_initialized(self) -> bool:
         return True
 
 
@@ -238,11 +249,11 @@ class _CliTestBase(unittest.TestCase):
     MODULE_NAME = None
 
     @classmethod
-    def setUpClass(cls):
-        if not cls.MODULE_PATH or not os.path.isfile(cls.MODULE_PATH):
+    def setUpClass(cls) -> None:
+        if cls.MODULE_PATH is None or not cls.MODULE_PATH.is_file():
             raise unittest.SkipTest(f"amd-smi CLI {cls.MODULE_NAME} not found in {_CLI_DIR}")
         stub_modules(cls, _fake_amdsmi_modules())
-        cls.module = load_cli_module(cls.MODULE_NAME, cls.MODULE_PATH, _CLI_DIR)
+        cls.module = load_cli_module(cls.MODULE_NAME, str(cls.MODULE_PATH), _CLI_DIR)
         # Imported here, not at the top: they must bind to the stub amdsmi registered above.
         import amdsmi_cli_exceptions
         import amdsmi_helpers
@@ -252,13 +263,13 @@ class _CliTestBase(unittest.TestCase):
         cls.helpers_module = amdsmi_helpers
         cls.logger_module = amdsmi_logger
 
-    def setUp(self):
+    def setUp(self) -> None:
         _READS.clear()
         _READS.update({gpu: [config] for gpu, config in _CONFIGS.items()})
         _REQUEST_STATUS.clear()
         del _CALLS[:]
 
-    def _command(self, command_type, output_format):
+    def _command(self, command_type: type, output_format: str):
         command = object.__new__(command_type)
         command.helpers = _Helpers(self.helpers_module, self.errors_module)
         command.logger = self.logger_module.AMDSMILogger(
@@ -274,7 +285,7 @@ class TestPartitionMemoryPending(_CliTestBase):
     MODULE_PATH = PARTITION_PATH
     MODULE_NAME = "partition_pending_under_test"
 
-    def _run(self, output_format, gpus):
+    def _run(self, output_format: str, gpus: list) -> str:
         command = self._command(self.module.PartitionCommands, output_format)
         args = argparse.Namespace(gpu=list(gpus), current=False, memory=True, accelerator=False)
         printed = io.StringIO()
@@ -282,7 +293,7 @@ class TestPartitionMemoryPending(_CliTestBase):
             command.partition(args)
         return printed.getvalue()
 
-    def test_table_has_a_pending_mode_and_action_column(self):
+    def test_table_has_a_pending_mode_and_action_column(self) -> None:
         lines = self._run("human_readable", [_RELOAD_GPU]).strip().splitlines()
 
         self.assertEqual(
@@ -300,7 +311,7 @@ class TestPartitionMemoryPending(_CliTestBase):
             ],
         )
 
-    def test_each_gpu_shows_what_the_library_reports(self):
+    def test_each_gpu_shows_what_the_library_reports(self) -> None:
         gpus = [
             _RELOAD_GPU,
             _REBOOT_GPU,
@@ -323,7 +334,7 @@ class TestPartitionMemoryPending(_CliTestBase):
             ],
         )
 
-    def test_json_appends_the_pending_keys_to_each_gpu(self):
+    def test_json_appends_the_pending_keys_to_each_gpu(self) -> None:
         document = json.loads(self._run("json", [_REBOOT_GPU, _NO_PARTITION_GPU]))
 
         self.assertEqual(list(document), ["memory_partition"])
@@ -349,7 +360,7 @@ class TestPartitionMemoryPending(_CliTestBase):
             ),
         )
 
-    def test_csv_appends_the_pending_columns(self):
+    def test_csv_appends_the_pending_columns(self) -> None:
         lines = self._run("csv", [_RELOAD_GPU, _OLD_PACKAGE_GPU]).split()
 
         self.assertEqual(
@@ -369,7 +380,7 @@ class TestStaticPartitionPending(_CliTestBase):
     MODULE_PATH = STATIC_PATH
     MODULE_NAME = "static_pending_under_test"
 
-    def _run(self, output_format, gpus):
+    def _run(self, output_format: str, gpus: list) -> str:
         command = self._command(self.module.StaticCommands, output_format)
         command.device_handles = list(gpus)
         command.cpu_handles = []
@@ -384,11 +395,11 @@ class TestStaticPartitionPending(_CliTestBase):
             command.static(argparse.Namespace(**selectors))
         return printed.getvalue()
 
-    def test_json_partition_block_ends_with_the_pending_keys(self):
+    def test_json_partition_block_ends_with_the_pending_keys(self) -> None:
         document = json.loads(self._run("json", [_NPS4_GPU, _NO_PARTITION_GPU]))
 
         self.assertEqual(
-            _items(gpu["partition"] for gpu in document["gpu_data"]),
+            _items([gpu["partition"] for gpu in document["gpu_data"]]),
             _items(
                 [
                     {
@@ -411,7 +422,7 @@ class TestStaticPartitionPending(_CliTestBase):
             ),
         )
 
-    def test_human_readable_lists_the_pending_fields_last(self):
+    def test_human_readable_lists_the_pending_fields_last(self) -> None:
         printed = self._run("human_readable", [_REBOOT_GPU, _OLD_PACKAGE_GPU])
 
         self.assertEqual(
@@ -436,7 +447,7 @@ class TestStaticPartitionPending(_CliTestBase):
             ],
         )
 
-    def test_csv_keeps_the_existing_columns_in_place(self):
+    def test_csv_keeps_the_existing_columns_in_place(self) -> None:
         lines = self._run("csv", [_NPS4_GPU, _NO_PARTITION_GPU]).split()
 
         self.assertEqual(
@@ -449,7 +460,7 @@ class TestStaticPartitionPending(_CliTestBase):
             ],
         )
 
-    def test_current_and_pending_mode_come_from_one_config_call(self):
+    def test_current_and_pending_mode_come_from_one_config_call(self) -> None:
         self._run("json", [_RELOAD_GPU])
 
         self.assertEqual(_CALLS, [("config", _RELOAD_GPU)])
@@ -458,7 +469,7 @@ class TestStaticPartitionPending(_CliTestBase):
 class _SetArgs(types.SimpleNamespace):
     """``set`` arguments: any option not given here reads as None (not passed)."""
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> None:
         return None
 
 
@@ -468,7 +479,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
     MODULE_PATH = SET_VALUE_PATH
     MODULE_NAME = "set_value_pending_under_test"
 
-    def _run(self, output_format, gpus, mode):
+    def _run(self, output_format: str, gpus: list, mode: str) -> str:
         self.command = self._command(self.module.SetValueCommands, output_format)
         self.command.device_handles = list(gpus)
         printed = io.StringIO()
@@ -476,15 +487,15 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             self.command.set_gpu(_SetArgs(gpu=list(gpus), memory_partition=mode))
         return printed.getvalue()
 
-    def _lines(self, gpus, mode):
+    def _lines(self, gpus: list, mode: str) -> list:
         printed = self._run("human_readable", gpus, mode)
         return [line.strip() for line in printed.splitlines() if line.strip()]
 
-    def _assert_read_request_read(self, gpu, mode):
+    def _assert_read_request_read(self, gpu: int, mode: str) -> None:
         """The record of a request must come from a read made after it."""
         self.assertEqual(_CALLS, [("config", gpu), ("set", gpu, _MODES[mode]), ("config", gpu)])
 
-    def test_request_shows_the_state_the_library_reports_after_it(self):
+    def test_request_shows_the_state_the_library_reports_after_it(self) -> None:
         _READS[_UNREPORTED_GPU] = [_config("UNKNOWN", "UNKNOWN"), _config("NPS2", "SYSTEM_REBOOT")]
 
         self.assertEqual(
@@ -498,7 +509,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         )
         self._assert_read_request_read(_UNREPORTED_GPU, "NPS2")
 
-    def test_request_on_a_driver_that_does_not_report_shows_unknown(self):
+    def test_request_on_a_driver_that_does_not_report_shows_unknown(self) -> None:
         self.assertEqual(
             self._lines([_UNREPORTED_GPU], "NPS2"),
             [
@@ -509,7 +520,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
 
-    def test_request_for_the_active_mode_shows_a_change_that_stays_pending(self):
+    def test_request_for_the_active_mode_shows_a_change_that_stays_pending(self) -> None:
         # amdgpu drivers before the cancel fix keep the earlier request.
         self.assertEqual(
             self._lines([_RELOAD_GPU], "NPS1"),
@@ -522,7 +533,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         )
         self._assert_read_request_read(_RELOAD_GPU, "NPS1")
 
-    def test_request_for_the_active_mode_shows_unknown_once_nothing_is_reported(self):
+    def test_request_for_the_active_mode_shows_unknown_once_nothing_is_reported(self) -> None:
         # A driver that cancels the pending change stops reporting it.
         _READS[_RELOAD_GPU] = [_config("NPS2", "DRIVER_RELOAD"), _config("UNKNOWN", "UNKNOWN")]
 
@@ -536,7 +547,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
 
-    def test_failed_request_keeps_the_record_shape(self):
+    def test_failed_request_keeps_the_record_shape(self) -> None:
         self.assertEqual(
             self._lines([_NO_PARTITION_GPU], "NPS2"),
             [
@@ -549,7 +560,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         )
         self.assertTrue(self.command.helpers.error_collector.has_errors)
 
-    def test_each_gpu_of_one_run_shows_its_own_state(self):
+    def test_each_gpu_of_one_run_shows_its_own_state(self) -> None:
         _READS[_UNREPORTED_GPU] = [_config("UNKNOWN", "UNKNOWN"), _config("NPS2", "DRIVER_RELOAD")]
 
         self.assertEqual(
@@ -571,7 +582,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
 
-    def test_json_record_ends_with_the_pending_keys(self):
+    def test_json_record_ends_with_the_pending_keys(self) -> None:
         _READS[_UNREPORTED_GPU] = [_config("UNKNOWN", "UNKNOWN"), _config("NPS2", "DRIVER_RELOAD")]
 
         self.assertEqual(
@@ -588,7 +599,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ),
         )
 
-    def test_csv_gives_failed_and_successful_requests_the_same_columns(self):
+    def test_csv_gives_failed_and_successful_requests_the_same_columns(self) -> None:
         _READS[_UNREPORTED_GPU] = [_config("UNKNOWN", "UNKNOWN"), _config("NPS2", "DRIVER_RELOAD")]
 
         # `set` prints one CSV table per GPU.
@@ -608,7 +619,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
 
-    def test_state_unreadable_after_a_successful_request_is_unknown(self):
+    def test_state_unreadable_after_a_successful_request_is_unknown(self) -> None:
         # The request went through; only the read after it fails. What was pending before the
         # request must not be shown as the state after it.
         _READS[_RELOAD_GPU] = [_config("NPS2", "DRIVER_RELOAD"), None]
@@ -625,7 +636,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         self._assert_read_request_read(_RELOAD_GPU, "NPS4")
         self.assertFalse(self.command.helpers.error_collector.has_errors)
 
-    def test_older_amdsmi_package_without_pending_keys_shows_unknown(self):
+    def test_older_amdsmi_package_without_pending_keys_shows_unknown(self) -> None:
         self.assertEqual(
             self._lines([_OLD_PACKAGE_GPU], "NPS2"),
             [
@@ -636,12 +647,12 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
 
-    def _refuse_request(self, status):
+    def _refuse_request(self, status: int) -> None:
         """Make the request on the reload GPU fail, with a different state on the read after it."""
         _REQUEST_STATUS[_RELOAD_GPU] = status
         _READS[_RELOAD_GPU] = [_config("NPS2", "DRIVER_RELOAD"), _config("NPS4", "SYSTEM_REBOOT")]
 
-    def test_rejected_mode_shows_the_state_read_after_the_request(self):
+    def test_rejected_mode_shows_the_state_read_after_the_request(self) -> None:
         self._refuse_request(_STATUS_INVAL)
 
         self.assertEqual(
@@ -656,7 +667,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         )
         self._assert_read_request_read(_RELOAD_GPU, "NPS8")
 
-    def test_refused_request_shows_the_state_read_after_the_request(self):
+    def test_refused_request_shows_the_state_read_after_the_request(self) -> None:
         self._refuse_request(_STATUS_BUSY)
 
         self.assertEqual(
@@ -671,7 +682,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         self._assert_read_request_read(_RELOAD_GPU, "NPS2")
         self.assertTrue(self.command.helpers.error_collector.has_errors)
 
-    def test_missing_privileges_show_the_state_read_after_the_request(self):
+    def test_missing_privileges_show_the_state_read_after_the_request(self) -> None:
         self._refuse_request(_STATUS_NO_PERM)
         command = self._command(self.module.SetValueCommands, "human_readable")
         printed = io.StringIO()

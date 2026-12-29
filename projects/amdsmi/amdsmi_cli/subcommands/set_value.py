@@ -1287,7 +1287,9 @@ class SetValueCommands:
             args, parsed, source_file=file_path, prefix_messages=note
         )
 
-    def _store_pending_memory_partition(self, gpu, gpu_id, *, unreadable_value):
+    def _store_pending_memory_partition(
+        self, gpu: object, gpu_id: int, *, unreadable_value: str
+    ) -> None:
         """Add the pending memory partition change the library reports to the GPU's record."""
         pending = {"pending_memory_partition": unreadable_value, "pending_action": unreadable_value}
         try:
