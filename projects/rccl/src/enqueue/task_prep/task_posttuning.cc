@@ -398,7 +398,7 @@ static ncclResult_t postTuneRmaTaskAppend(struct ncclComm* comm, const struct nc
     }
     srcWinOffset = (char*)srcBuff - (char*)srcWinHost->userPtr;
 
-    // count * type size can wrap, so compare element counts.
+    // RCCL: count * type size can wrap, so compare element counts.
     const size_t srcBytesLeft = srcWinHost->size - srcWinOffset;
     if (count > srcBytesLeft / ncclTypeSize(datatype)) {
       WARN("ncclPutSignal: count %zu (element size %d) exceeds the %zu bytes left in the srcBuff window", count,
