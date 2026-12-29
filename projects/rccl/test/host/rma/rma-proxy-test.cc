@@ -1047,7 +1047,7 @@ TEST_F(RmaProxyAllocGraphTest, DumpState_ListsPendingDescsAcrossIndexWrapAndNone
     testing::internal::CaptureStdout();
     EXPECT_EQ(ncclSuccess, dumpRmaProxyState(&state));
     dump = testing::internal::GetCapturedStdout();
-    EXPECT_NE(std::string::npos, dump.find("Pending Descs: 0")) << dump;
+    EXPECT_NE(std::string::npos, dump.find("PI: 1, CI: 2\n        Pending Descs: 0")) << dump;
     EXPECT_EQ(std::string::npos, dump.find("Pending Descs: 4294967295")) << dump;
 
     // A full queue is as far apart as the indices can really be, so all of it is listed.
