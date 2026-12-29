@@ -8,15 +8,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Added
 
-- **Added the pending memory partition (NPS) change to `amdsmi_get_gpu_memory_partition_config()`**.  
-  - The new `pending_mp_mode` and `pending_action` report a requested mode that is not applied yet and whether a driver reload or a system reboot applies it. `amd-smi partition --memory` appends `PENDING_MEMORY_PARTITION` and `PENDING_ACTION` to its table, `amd-smi static --partition` to its partition block (in combined `static --csv` output the columns of later blocks shift), and `amd-smi set --memory-partition` to each result. Both read `UNKNOWN` when the amdgpu driver does not report pending changes, which no released driver does yet. ABI-compatible: the fields use one of the `reserved` slots in `amdsmi_memory_partition_config_t`.
+- **Added the pending memory partition (NPS) mode and action to `amdsmi_get_gpu_memory_partition_config()`**.  
+  - `amd-smi partition --memory`, `amd-smi static --partition` and `amd-smi set --memory-partition` append the new `pending_mp_mode` and `pending_action` as `PENDING_MEMORY_PARTITION` and `PENDING_ACTION` to the table, the partition block and the result. Unreported values read `UNKNOWN`, which is every value until an amdgpu driver reports pending changes; later blocks shift in combined `amd-smi static --csv` output.
 
 ### Changed
 
 - **`amd-smi set --memory-partition` reports a request instead of telling you to reload the driver**.  
-  - The result message is now `Successfully requested memory partition <mode>`, or `Memory partition is already <mode>` for the current mode; `PENDING_ACTION` shows what applies the request when the driver reports it. Update scripts that match the old messages.
+  - The result message is now `Successfully requested memory partition <mode>`, or `Memory partition is already <mode>` for the current mode. Update scripts that match the old messages.
 
-- **`amdsmi_get_gpu_memory_partition_config()` returns `AMDSMI_STATUS_UNEXPECTED_DATA` for a current memory partition mode it cannot read or name**.  
+- **`amdsmi_get_gpu_memory_partition_config()` returns `AMDSMI_STATUS_UNEXPECTED_DATA` when an open memory partition file yields no recognized current mode**.  
   - It returned `AMDSMI_STATUS_INTERNAL_EXCEPTION` before. A GPU without the driver's memory partition file still returns `AMDSMI_STATUS_NOT_SUPPORTED`.
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  

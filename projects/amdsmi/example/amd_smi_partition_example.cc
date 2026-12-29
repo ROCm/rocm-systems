@@ -74,7 +74,8 @@
   }
 }
 
-[[nodiscard]] static std::string_view mem_partition_type_str(amdsmi_memory_partition_type_t t) {
+// uint32_t: pending_mp_mode can hold a mode this build has no enumerator for.
+[[nodiscard]] static std::string_view mem_partition_type_str(uint32_t t) {
   switch (t) {
     case AMDSMI_MEMORY_PARTITION_NPS1:
       return "NPS1";
@@ -266,9 +267,9 @@ static void print_current_partition(uint32_t idx, amdsmi_processor_handle gpu) {
   if (auto ret = amdsmi_get_gpu_memory_partition_config(gpu, &mem_cfg);
       ret == AMDSMI_STATUS_SUCCESS) {
     // Both pending values read unknown when the driver does not report pending changes.
-    const auto pending_mode = static_cast<amdsmi_memory_partition_type_t>(mem_cfg.pending_mp_mode);
     std::cout << "    Memory partition : " << mem_partition_type_str(mem_cfg.mp_mode) << '\n'
-              << "    Pending partition: " << mem_partition_type_str(pending_mode) << '\n'
+              << "    Pending partition: " << mem_partition_type_str(mem_cfg.pending_mp_mode)
+              << '\n'
               << "    Pending action   : " << pending_action_str(mem_cfg.pending_action) << '\n';
   } else {
     std::cout << "    amdsmi_get_gpu_memory_partition_config: " << status_str(ret) << '\n';
@@ -382,10 +383,8 @@ static void print_how_to_apply(amdsmi_processor_handle gpu0) {
       std::cout << "  No memory partition change is pending.\n";
       break;
     default:
-      // Unknown: the request was accepted, what applies it is the platform's to say.
       std::cout << "  Memory partition requested. AMD SMI could not determine what applies it:\n"
-                << "  follow the procedure documented for your platform. To reload the driver:\n"
-                << "    sudo modprobe -r amdgpu && sudo modprobe amdgpu\n";
+                << "  follow the procedure documented for your platform.\n";
   }
 }
 

@@ -16,7 +16,9 @@ def _config_with(*, mp_mode: int, pending_mp_mode: int, pending_action: int) -> 
     """Return the public dict for a library that fills the struct with these values."""
     handle = _WRAPPER.amdsmi_processor_handle()
 
-    def _stub(_handle: object, config: object) -> int:
+    def _stub(
+        _handle: _WRAPPER.amdsmi_processor_handle, config: _WRAPPER.amdsmi_memory_partition_config_t
+    ) -> int:
         config.partition_caps.nps_flags.nps1_cap = 1
         config.partition_caps.nps_flags.nps2_cap = 1
         config.mp_mode = mp_mode

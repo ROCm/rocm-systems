@@ -8087,7 +8087,8 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
  *  @details On bare metal Linux, @p config also reports the mode change the amdgpu driver
  *  holds pending and what applies it, when the driver reports them. All GPUs of an XGMI hive
  *  share one pending change. Each of pending_mp_mode and pending_action reads UNKNOWN when
- *  it is not reported or not recognized; that does not fail the call. The call fails with
+ *  it is not reported or not recognized, and both do when the reported pending mode equals
+ *  the active mode; that does not fail the call. The call fails with
  *  ::AMDSMI_STATUS_UNEXPECTED_DATA when the driver's memory partition file opens but gives
  *  no active mode, or one this library cannot name.
  *

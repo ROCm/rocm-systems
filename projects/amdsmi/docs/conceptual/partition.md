@@ -401,8 +401,8 @@ reports it, and `amd-smi partition --memory`, `amd-smi static --partition`, and
   read, for example on a GPU without memory partitions or on a secondary partition.
   `amd-smi set --memory-partition` shows `UNKNOWN` instead when the request succeeded and only
   the read after it failed.
-- A failed request leaves an earlier one in place: the result of
-  `amd-smi set --memory-partition` still shows what is pending.
+- A refused request does not cancel an earlier request. `amd-smi set --memory-partition` reads
+  the pending state again, even after a refusal.
 - A memory partition change applies to all GPUs of an XGMI hive, so a request made on one GPU
   is pending for all of them.
 
@@ -612,14 +612,12 @@ int main() {
 
     // Step 4: Apply the request out of band. Stop all GPU workloads first; applying it
     // may reset the accelerator partition. Read what applies it:
-    if (amdsmi_get_gpu_memory_partition_config(gpu, &mem_config) == AMDSMI_STATUS_SUCCESS) {
-        // mem_config.pending_action is one of AMDSMI_MEMORY_PARTITION_PENDING_ACTION_...
-        //   DRIVER_RELOAD: `modprobe -r amdgpu` and then `modprobe amdgpu`
-        //   SYSTEM_REBOOT: reboot the system
-        //   UNKNOWN (not reported or not recognized): follow the procedure documented
-        //     for your platform
-        //   NONE: nothing to apply
-    }  // Otherwise the request stands, and what applies it could not be read.
+    if (amdsmi_get_gpu_memory_partition_config(gpu, &mem_config) != AMDSMI_STATUS_SUCCESS) {
+        // The request stands; what applies it could not be read.
+        amdsmi_shut_down();
+        return 1;
+    }
+    // mem_config.pending_action: see "Pending memory partition changes" for each value.
 
     // Step 5: Re-initialize to pull in the updated topology (new device count/handles)
     amdsmi_shut_down();
@@ -695,12 +693,7 @@ amdsmi.amdsmi_set_gpu_memory_partition_mode(gpu, amdsmi.AmdSmiMemoryPartitionTyp
 # Step 4: Apply the request out of band. Stop all GPU workloads first; applying it
 # may reset the accelerator partition. Read what applies it:
 mem_config = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)
-# mem_config["pending_action"] is one of
-#   "DRIVER_RELOAD": `modprobe -r amdgpu` and then `modprobe amdgpu`
-#   "SYSTEM_REBOOT": reboot the system
-#   "UNKNOWN" (not reported or not recognized): follow the procedure documented for
-#     your platform
-#   "NONE": nothing to apply
+# mem_config["pending_action"]: see "Pending memory partition changes" for each value.
 
 # Step 5: Re-initialize to pull in the updated topology (new device count/handles)
 amdsmi.amdsmi_shut_down()
@@ -751,7 +744,9 @@ sudo amd-smi partition --accelerator -g 0
 # Step 3: Request a memory partition mode (must be a supported mode from step 2)
 sudo amd-smi set -M <NPS1|NPS2|NPS4|NPS8>
 
-# Step 4: Apply the request, if step 3 succeeded. PENDING_ACTION in its output tells how:
+# Step 4: Apply the request for each GPU whose result in step 3 says "Successfully requested".
+# A refusal on another partition can make the command exit nonzero. PENDING_ACTION in that
+# result tells how:
 #   DRIVER_RELOAD: stop all GPU workloads, then
 #       sudo modprobe -r amdgpu && sudo modprobe amdgpu
 #   SYSTEM_REBOOT: reboot the system

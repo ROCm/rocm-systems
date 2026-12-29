@@ -5743,8 +5743,8 @@ rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partit
 /**
  *  @brief Retrieves the active memory partition mode and the pending change in one read
  *
- *  @details The driver reports a pending change on a second line of the device's
- *  memory partition file, "P: <mode> A: <D|S>" (D: driver reload, S: system reboot).
+ *  @details When present, the second line of the device's memory partition file reports
+ *  the pending change as "P: <mode> A: <D|S>" (D: driver reload, S: system reboot).
  *  Without that line the pending mode and action read as unknown. So does a line
  *  whose mode is the active one: the driver has no way to say that nothing is pending.
  *

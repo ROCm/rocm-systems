@@ -13,14 +13,22 @@ import argparse
 import copy
 import io
 import json
+import sys
 import types
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from common.common import cli_search_order, fake_module, find_cli_dir, load_cli_module, stub_modules
+from common.common import (
+    add_class_cleanup,
+    cli_search_order,
+    fake_module,
+    find_cli_dir,
+    load_cli_module,
+    stub_modules,
+)
 
-_CLI_DIR = find_cli_dir(*cli_search_order(str(Path(__file__).resolve().parent)))
+_CLI_DIR = find_cli_dir(*cli_search_order(str(Path(__file__).parent)))
 _SUBCOMMANDS_DIR = Path(_CLI_DIR) / "subcommands" if _CLI_DIR else None
 PARTITION_PATH = _SUBCOMMANDS_DIR / "partition.py" if _SUBCOMMANDS_DIR else None
 STATIC_PATH = _SUBCOMMANDS_DIR / "static.py" if _SUBCOMMANDS_DIR else None
@@ -69,7 +77,6 @@ _CONFIGS = {
     _UNREPORTED_GPU: _config("UNKNOWN", "UNKNOWN"),
     # An older amdsmi package returns the dictionary without the pending keys.
     _OLD_PACKAGE_GPU: {"partition_caps": ["NPS1", "NPS2", "NPS4"], "mp_mode": "NPS1"},
-    # The active mode is not NPS1.
     _NPS4_GPU: _config("NPS2", "DRIVER_RELOAD", mp_mode="NPS4"),
 }
 
@@ -217,20 +224,14 @@ class _Helpers:
     def get_gpu_id_from_device_handle(self, device_handle: int) -> int:
         return device_handle
 
-    def check_required_groups(self) -> None:
-        pass
-
-    def os_info(self) -> tuple:
-        return ("linux", "x86_64")
+    def os_info(self) -> str:
+        return "Linux Baremetal"
 
     def is_linux(self) -> bool:
         return True
 
     def is_baremetal(self) -> bool:
         return True
-
-    def is_virtual_os(self) -> bool:
-        return False
 
     def is_hypervisor(self) -> bool:
         return False
@@ -253,7 +254,11 @@ class _CliTestBase(unittest.TestCase):
         if cls.MODULE_PATH is None or not cls.MODULE_PATH.is_file():
             raise unittest.SkipTest(f"amd-smi CLI {cls.MODULE_NAME} not found in {_CLI_DIR}")
         stub_modules(cls, _fake_amdsmi_modules())
-        cls.module = load_cli_module(cls.MODULE_NAME, str(cls.MODULE_PATH), _CLI_DIR)
+        # The CLI modules import their siblings by bare name.
+        if _CLI_DIR not in sys.path:
+            sys.path.insert(0, _CLI_DIR)
+            add_class_cleanup(cls, sys.path.remove, _CLI_DIR)
+        cls.module = load_cli_module(cls.MODULE_NAME, str(cls.MODULE_PATH))
         # Imported here, not at the top: they must bind to the stub amdsmi registered above.
         import amdsmi_cli_exceptions
         import amdsmi_helpers
@@ -293,8 +298,16 @@ class TestPartitionMemoryPending(_CliTestBase):
             command.partition(args)
         return printed.getvalue()
 
-    def test_table_has_a_pending_mode_and_action_column(self) -> None:
-        lines = self._run("human_readable", [_RELOAD_GPU]).strip().splitlines()
+    def test_table_shows_what_the_library_reports_for_each_gpu(self) -> None:
+        gpus = [
+            _RELOAD_GPU,
+            _REBOOT_GPU,
+            _UNREPORTED_GPU,
+            _NO_PARTITION_GPU,
+            _OLD_PACKAGE_GPU,
+            _NPS4_GPU,
+        ]
+        lines = self._run("human_readable", gpus).strip().splitlines()
 
         self.assertEqual(
             [line.split() for line in lines],
@@ -307,24 +320,6 @@ class TestPartitionMemoryPending(_CliTestBase):
                     "PENDING_MEMORY_PARTITION",
                     "PENDING_ACTION",
                 ],
-                ["1", "NPS1,NPS2,NPS4", "NPS1", "NPS2", "DRIVER_RELOAD"],
-            ],
-        )
-
-    def test_each_gpu_shows_what_the_library_reports(self) -> None:
-        gpus = [
-            _RELOAD_GPU,
-            _REBOOT_GPU,
-            _UNREPORTED_GPU,
-            _NO_PARTITION_GPU,
-            _OLD_PACKAGE_GPU,
-            _NPS4_GPU,
-        ]
-        rows = self._run("human_readable", gpus).strip().splitlines()[2:]
-
-        self.assertEqual(
-            [row.split() for row in rows],
-            [
                 ["1", "NPS1,NPS2,NPS4", "NPS1", "NPS2", "DRIVER_RELOAD"],
                 ["2", "NPS1,NPS2,NPS4", "NPS1", "UNKNOWN", "SYSTEM_REBOOT"],
                 ["3", "NPS1,NPS2,NPS4", "NPS1", "UNKNOWN", "UNKNOWN"],
@@ -647,10 +642,19 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
 
-    def _refuse_request(self, status: int) -> None:
-        """Make the request on the reload GPU fail, with a different state on the read after it."""
+    def _refuse_request(self, status: int, *, readable_after: bool = True) -> None:
+        """Make the request on the reload GPU fail; the read after it differs from the one before."""
         _REQUEST_STATUS[_RELOAD_GPU] = status
-        _READS[_RELOAD_GPU] = [_config("NPS2", "DRIVER_RELOAD"), _config("NPS4", "SYSTEM_REBOOT")]
+        after = _config("NPS4", "SYSTEM_REBOOT") if readable_after else None
+        _READS[_RELOAD_GPU] = [_config("NPS2", "DRIVER_RELOAD"), after]
+
+    def _lines_without_privileges(self) -> list:
+        """What a request prints before the command raises for missing privileges."""
+        command = self._command(self.module.SetValueCommands, "human_readable")
+        printed = io.StringIO()
+        with redirect_stdout(printed), self.assertRaises(PermissionError):
+            command.set_gpu(_SetArgs(gpu=[_RELOAD_GPU], memory_partition="NPS2"))
+        return [line.strip() for line in printed.getvalue().splitlines() if line.strip()]
 
     def test_rejected_mode_shows_the_state_read_after_the_request(self) -> None:
         self._refuse_request(_STATUS_INVAL)
@@ -663,6 +667,21 @@ class TestSetMemoryPartitionPending(_CliTestBase):
                 "MEMORY_PARTITION: [AMDSMI_STATUS_INVAL] Unable to set memory partition to NPS8",
                 "PENDING_MEMORY_PARTITION: NPS4",
                 "PENDING_ACTION: SYSTEM_REBOOT",
+            ],
+        )
+        self._assert_read_request_read(_RELOAD_GPU, "NPS8")
+
+    def test_rejected_mode_with_an_unreadable_state_shows_not_available(self) -> None:
+        self._refuse_request(_STATUS_INVAL, readable_after=False)
+
+        self.assertEqual(
+            self._lines([_RELOAD_GPU], "NPS8"),
+            [
+                "Valid Memory partition Modes: NPS1,NPS2,NPS4",
+                "GPU: 1",
+                "MEMORY_PARTITION: [AMDSMI_STATUS_INVAL] Unable to set memory partition to NPS8",
+                "PENDING_MEMORY_PARTITION: N/A",
+                "PENDING_ACTION: N/A",
             ],
         )
         self._assert_read_request_read(_RELOAD_GPU, "NPS8")
@@ -684,19 +703,28 @@ class TestSetMemoryPartitionPending(_CliTestBase):
 
     def test_missing_privileges_show_the_state_read_after_the_request(self) -> None:
         self._refuse_request(_STATUS_NO_PERM)
-        command = self._command(self.module.SetValueCommands, "human_readable")
-        printed = io.StringIO()
-
-        with redirect_stdout(printed), self.assertRaises(PermissionError):
-            command.set_gpu(_SetArgs(gpu=[_RELOAD_GPU], memory_partition="NPS2"))
 
         self.assertEqual(
-            [line.strip() for line in printed.getvalue().splitlines() if line.strip()],
+            self._lines_without_privileges(),
             [
                 "GPU: 1",
                 "MEMORY_PARTITION: [AMDSMI_STATUS_NO_PERM] Command requires elevation",
                 "PENDING_MEMORY_PARTITION: NPS4",
                 "PENDING_ACTION: SYSTEM_REBOOT",
+            ],
+        )
+        self._assert_read_request_read(_RELOAD_GPU, "NPS2")
+
+    def test_missing_privileges_with_an_unreadable_state_show_not_available(self) -> None:
+        self._refuse_request(_STATUS_NO_PERM, readable_after=False)
+
+        self.assertEqual(
+            self._lines_without_privileges(),
+            [
+                "GPU: 1",
+                "MEMORY_PARTITION: [AMDSMI_STATUS_NO_PERM] Command requires elevation",
+                "PENDING_MEMORY_PARTITION: N/A",
+                "PENDING_ACTION: N/A",
             ],
         )
         self._assert_read_request_read(_RELOAD_GPU, "NPS2")

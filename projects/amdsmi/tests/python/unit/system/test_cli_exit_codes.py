@@ -1613,8 +1613,6 @@ def _build_set_specs(set_value):
             "amdsmi_get_gpu_memory_partition_config": lambda *a, **k: {
                 "partition_caps": [arg],
                 "mp_mode": arg,
-                "pending_mp_mode": "UNKNOWN",
-                "pending_action": "UNKNOWN",
             },
             "amdsmi_set_gpu_memory_partition_mode": _noop,
         }
