@@ -17,8 +17,7 @@
 
 namespace {
 
-// Driverless runners (e.g. the ASAN CI container) cannot init; any other init failure is still
-// a test failure. Each death-test child then initializes the library on its own.
+// Each death-test child initializes the library on its own.
 #define REQUIRE_AMDSMI_INIT()                                   \
   do {                                                          \
     amdsmi_status_t status = amdsmi_init(AMDSMI_INIT_AMD_GPUS); \
@@ -73,7 +72,7 @@ const amdsmi_event_handle_t kBadHandles[] = {
 
 }  // namespace
 
-TEST(GpuUnit, ReadCounterRejectsUnknownHandle) {
+TEST(GpuFunctionalReadOnly, ReadCounterRejectsUnknownHandle) {
   REQUIRE_AMDSMI_INIT();
 
   for (amdsmi_event_handle_t handle : kBadHandles) {
@@ -83,7 +82,7 @@ TEST(GpuUnit, ReadCounterRejectsUnknownHandle) {
   }
 }
 
-TEST(GpuUnit, DestroyCounterRejectsUnknownHandle) {
+TEST(GpuFunctionalReadOnly, DestroyCounterRejectsUnknownHandle) {
   REQUIRE_AMDSMI_INIT();
 
   for (amdsmi_event_handle_t handle : kBadHandles) {
@@ -93,7 +92,7 @@ TEST(GpuUnit, DestroyCounterRejectsUnknownHandle) {
   }
 }
 
-TEST(GpuUnit, ControlCounterRejectsUnknownHandle) {
+TEST(GpuFunctionalReadOnly, ControlCounterRejectsUnknownHandle) {
   REQUIRE_AMDSMI_INIT();
 
   for (amdsmi_event_handle_t handle : kBadHandles) {
