@@ -2245,7 +2245,9 @@ class AMDSMIHelpers:
             of the two applies when the driver reports it. UNKNOWN means amd-smi
             cannot tell; it is not a request to reboot.
 
-            The change applies to ALL GPUs in the hive.
+            The change applies to ALL GPUs in the hive. A driver reload also applies
+            changes pending on other GPUs: check every GPU with
+            `amd-smi partition --memory` first.
 
             Requesting the current mode asks the driver to cancel a pending mode.
             Older AMD GPU drivers ignore that request.

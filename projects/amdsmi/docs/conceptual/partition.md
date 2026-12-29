@@ -378,22 +378,23 @@ A requested memory partition mode is not active until it is applied. On bare met
 reports it, and `amd-smi partition --memory`, `amd-smi static --partition`, and
 `amd-smi set --memory-partition` show it:
 
-| C struct field and Python key | CLI | Meaning |
+| C struct field and Python key | CLI label (JSON and CSV key) | Meaning |
 | :--- | :--- | :--- |
-| `pending_mp_mode` | `PENDING_MEMORY_PARTITION` | The mode the pending change switches to |
-| `pending_action` | `PENDING_ACTION` | What applies the pending change |
+| `pending_mp_mode` | `PENDING_MEMORY_PARTITION` (`pending_memory_partition`) | The mode the pending change switches to |
+| `pending_action` | `PENDING_ACTION` (`pending_action`) | What applies the pending change |
 
 | `PENDING_ACTION` | Meaning | What to do |
 | :--- | :--- | :--- |
 | `DRIVER_RELOAD` | A change is pending | Stop all GPU workloads and reload the amdgpu driver |
 | `SYSTEM_REBOOT` | A change is pending | Reboot the system |
 | `UNKNOWN` | AMD SMI could not determine what applies a change. `PENDING_MEMORY_PARTITION` tells separately whether a pending mode is known | Do not choose a reload or reboot from `UNKNOWN` alone. After an accepted request for a different mode, use the driver guidance below. |
-| `NONE` | No change is pending | Nothing to apply |
+| `NONE` | No change is pending; `PENDING_MEMORY_PARTITION` reads `UNKNOWN` | Nothing to apply |
 
-- Each of the two values reads `UNKNOWN` on its own when the driver does not report it, or
-  reports a mode or an action that this version of AMD SMI does not know. Both read `UNKNOWN`
-  when the driver reports the active mode as the pending one. An older `amdsmi` Python package
-  that does not return the two values reads `UNKNOWN` in the CLI as well.
+- Both values read `UNKNOWN` when the driver does not report a pending change, or reports a
+  pending mode that is the active one or that this version of AMD SMI does not know. With a
+  known pending mode, `PENDING_ACTION` alone reads `UNKNOWN` when the driver reports no action
+  or one this version does not know. An older `amdsmi` Python package that does not return
+  the two values reads `UNKNOWN` in the CLI as well.
 - `NONE` needs an explicit report that nothing is pending. The interface of the amdgpu driver
   has none, so on bare metal Linux a GPU with nothing pending reads `UNKNOWN`, also after a
   pending change was applied or cancelled.
@@ -407,14 +408,17 @@ reports it, and `amd-smi partition --memory`, `amd-smi static --partition`, and
   is pending for all of them.
 - A driver reload or system reboot affects the whole host. Check the pending mode and action
   for every GPU on the host. A secondary partition's `N/A` is not a conflict; check its
-  primary partition. If the pending state is unclear, use the host's request history.
+  primary partition. If the pending state is unclear, use the host's request history: the
+  memory partition requests accepted since the amdgpu driver was loaded.
   Do not reload or reboot unless you can rule out unintended changes and conflicting actions.
 
 ```{note}
 As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so both
-values read `UNKNOWN` wherever the memory partition configuration can be read. With these drivers,
-stop all GPU workloads and reload the amdgpu driver to apply an accepted request for a different
-mode (see [Operational requirements](#operational-requirements)). With a later driver, follow
+values read `UNKNOWN` wherever the memory partition configuration can be read. These drivers
+log each accepted request for a mode other than the active one in the kernel log as
+`NPS mode change requested`. With these drivers, stop all GPU workloads and reload the amdgpu
+driver to apply an accepted request for a different mode (see
+[Operational requirements](#operational-requirements)). With a later driver, follow
 the procedure documented for that driver and platform.
 ```
 
@@ -606,7 +610,7 @@ int main() {
 
     // Steps 1-2: Query current settings and available modes (always run first)
     amdsmi_get_gpu_accelerator_partition_profile(gpu, &cur_profile, partition_ids);
-    amdsmi_get_gpu_memory_partition_config(gpu, &mem_config);              // current mode + supported NPS modes
+    amdsmi_get_gpu_memory_partition_config(gpu, &mem_config);              // current and supported NPS modes, pending change
     amdsmi_get_gpu_accelerator_partition_profile_config(gpu, &acc_config); // supported profiles
 
     // Step 3: Request NPS4. For this example, step 2 must show it as supported and not already active.
@@ -659,7 +663,7 @@ APIs, see
   profile and partition IDs.
 - {c:func}`amdsmi_set_gpu_accelerator_partition_profile` -- Set an accelerator partition by profile
   index (obtained from {c:func}`amdsmi_get_gpu_accelerator_partition_profile_config`).
-- {c:func}`amdsmi_get_gpu_memory_partition_config` -- Query the current NPS mode and supported NPS modes.
+- {c:func}`amdsmi_get_gpu_memory_partition_config` -- Query the current NPS mode, the supported NPS modes, and the pending NPS mode change.
 - {c:func}`amdsmi_set_gpu_memory_partition_mode` -- Set the NPS memory partition mode.
 
 **Original APIs** (bare metal only):
@@ -691,7 +695,7 @@ amdsmi.amdsmi_init()
 
 # Steps 1-2: Query current settings and available modes (always run first)
 cur_profile = amdsmi.amdsmi_get_gpu_accelerator_partition_profile(gpu)
-mem_config  = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)              # current mode + supported NPS modes
+mem_config  = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)              # current and supported NPS modes, pending change
 acc_config  = amdsmi.amdsmi_get_gpu_accelerator_partition_profile_config(gpu) # supported profiles
 
 # Step 3: Request NPS4. For this example, step 2 must show it as supported and not already active.

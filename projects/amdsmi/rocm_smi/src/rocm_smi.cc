@@ -6959,13 +6959,11 @@ static void parse_memory_partition_pending(const std::string& line,
     return;
   }
   const auto mode_it = mapStringToMemoryPartitionTypes.find(mode);
-  if (mode_it != mapStringToMemoryPartitionTypes.end()) {
-    // The driver interface defines no pending change to the active mode: not understood.
-    if (mode_it->second == state->current) {
-      return;
-    }
-    state->pending = mode_it->second;
+  // An unnamed mode may be a driver's "nothing pending"; a pending active mode is undefined.
+  if (mode_it == mapStringToMemoryPartitionTypes.end() || mode_it->second == state->current) {
+    return;
   }
+  state->pending = mode_it->second;
   if (action_tag != "A:") {
     return;
   }

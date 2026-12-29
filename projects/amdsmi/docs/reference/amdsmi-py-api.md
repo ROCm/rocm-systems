@@ -6448,7 +6448,7 @@ Field | Description
 `pending_mp_mode` | String of the mode a pending change switches to (e.g. `"NPS2"`), `"UNKNOWN"` when it is not reported or not recognized
 `pending_action` | String of what applies the pending change: `"DRIVER_RELOAD"` or `"SYSTEM_REBOOT"`, `"UNKNOWN"` when it is not reported or not recognized, `"NONE"` where the platform explicitly reports that no change is pending (not on bare metal Linux)
 
-As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so `pending_mp_mode` and `pending_action` read `"UNKNOWN"`: a requested change may still be pending. On bare metal Linux, both also read `"UNKNOWN"` when the reported pending mode equals the active mode. See [Pending memory partition changes](/conceptual/partition.md#pending-memory-partition-changes).
+As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so `pending_mp_mode` and `pending_action` read `"UNKNOWN"`: a requested change may still be pending. On bare metal Linux, both also read `"UNKNOWN"` when the reported pending mode is the active mode or one this library cannot name. See [Pending memory partition changes](/conceptual/partition.md#pending-memory-partition-changes).
 
 Exceptions that can be thrown by `amdsmi_get_gpu_memory_partition_config` function:
 

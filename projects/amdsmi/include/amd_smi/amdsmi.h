@@ -8078,7 +8078,8 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
                                                 amdsmi_memory_partition_type_t memory_partition);
 
 /**
- *  @brief Returns current gpu memory partition capabilities
+ *  @brief Returns the current memory partition mode, the supported NPS modes and the
+ *  pending memory partition change
  *
  *  @ingroup tagMemoryPartition
  *
@@ -8087,8 +8088,8 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
  *  @details On bare metal Linux, @p config also reports the mode change the amdgpu driver
  *  holds pending and what applies it, when the driver reports them. All GPUs of an XGMI hive
  *  share one pending change. Each of pending_mp_mode and pending_action reads UNKNOWN when
- *  it is not reported or not recognized, and both do when the reported pending mode equals
- *  the active mode; that does not fail the call.
+ *  it is not reported or not recognized, and both do when the reported pending mode is the
+ *  active mode or one this library cannot name; that does not fail the call.
  *
  *  @param[in] processor_handle a processor handle
  *
