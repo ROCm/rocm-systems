@@ -114,7 +114,7 @@ TEST(GpuUnit, MemoryPartitionPendingGetTwoLineReportsDriverReload) {
   EXPECT_EQ(action, RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
 }
 
-TEST(GpuUnit, MemoryPartitionPendingGetSingleLineReportsNoPending) {
+TEST(GpuUnit, MemoryPartitionPendingGetSingleLineReportsUnknown) {
   FakeCard card("NPS1\n");
   ASSERT_TRUE(card.ok());
 
@@ -124,7 +124,7 @@ TEST(GpuUnit, MemoryPartitionPendingGetSingleLineReportsNoPending) {
   ASSERT_EQ(rsmi_dev_memory_partition_pending_get(card.index(), pending, sizeof(pending), &action),
             RSMI_STATUS_SUCCESS);
   EXPECT_STREQ(pending, "UNKNOWN");
-  EXPECT_EQ(action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
 }
 
 TEST(GpuUnit, MemoryPartitionPendingGetInvalidDeviceIndexIsInvalidArgs) {
@@ -151,7 +151,7 @@ TEST(GpuUnit, MemoryPartitionPendingGetNullOutputsAreInvalidArgs) {
 // A genuine sysfs read failure (here: permission denied) is distinct from
 // "file absent" (-> NOT_SUPPORTED, see MemoryPartitionPendingGetSingleLine...
 // not covered here) and must propagate as its own error, not collapse into
-// the UNKNOWN/NONE "nothing pending" defaults.
+// the "unknown" defaults.
 TEST(GpuUnit, MemoryPartitionPendingGetUnreadableFileIsPermissionError) {
   FakeCard card("NPS1\nP: NPS2 A: D\n");
   ASSERT_TRUE(card.ok());

@@ -215,6 +215,8 @@ static_assert(offsetof(rsmi_gpu_metrics_t, apu_metrics) ==
 
 // config->pending_action is a straight cast from rsmi_memory_partition_pending_action_t, so the
 // values must match.
+static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN) ==
+              static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN));
 static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE) ==
               static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE));
 static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD) ==
@@ -4318,13 +4320,12 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
     }
   }
 
-  // Pending memory partition (NPS) mode change, if any. Defaults set by
-  // *config = {} above (AMDSMI_MEMORY_PARTITION_UNKNOWN / ..._PENDING_ACTION_NONE)
-  // already cover: devices/platforms where this isn't supported (rsmi_wrapper's
-  // NOT_SUPPORTED gate below leaves them untouched), and host builds.
+  // Pending memory partition (NPS) mode change, if any. *config = {} above leaves both
+  // pending fields UNKNOWN, which stands when the pending read fails or isn't supported.
   constexpr uint32_t kPendingPartitionSize = 8;
   char pending_mem_partition[kPendingPartitionSize] = {};
-  rsmi_memory_partition_pending_action_t pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
+  rsmi_memory_partition_pending_action_t pending_action =
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN;
   auto status_pending = rsmi_wrapper(rsmi_dev_memory_partition_pending_get, processor_handle, 0,
                                      pending_mem_partition, kPendingPartitionSize, &pending_action);
   ss << __PRETTY_FUNCTION__ << " | rsmi_dev_memory_partition_pending_get() returned: "
@@ -4351,7 +4352,8 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
     // line is handled one layer down: failing the whole call here would also
     // lose the current mode and caps already read above.
     ss << __PRETTY_FUNCTION__ << " | WARNING: rsmi_dev_memory_partition_pending_get() failed: "
-       << smi_amdgpu_get_status_string(status_pending, false) << "; treating as no pending change";
+       << smi_amdgpu_get_status_string(status_pending, false)
+       << "; reporting the pending state as unknown";
     LOG_WARN(ss);
   }
 

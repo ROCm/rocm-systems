@@ -3,6 +3,7 @@
 
 #include "rocm_smi/rocm_smi_memory_partition_pending.h"
 
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -27,7 +28,7 @@ rsmi_status_t parse_memory_partition_pending(
     const std::vector<std::string>& lines, rsmi_memory_partition_type_t* pending_mode,
     rsmi_memory_partition_pending_action_t* pending_action) {
   *pending_mode = RSMI_MEMORY_PARTITION_UNKNOWN;
-  *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
+  *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN;
 
   if (lines.size() < 2) {
     return RSMI_STATUS_SUCCESS;
@@ -36,11 +37,17 @@ rsmi_status_t parse_memory_partition_pending(
   const std::string active_mode = trim(lines[0]);
 
   std::istringstream iss(lines[1]);
-  std::string p_tag, p_mode, a_tag, a_code, trailing;
-  if (!(iss >> p_tag >> p_mode >> a_tag >> a_code) || (iss >> trailing) || p_tag != "P:" ||
-      a_tag != "A:") {
+  const std::vector<std::string> tokens{std::istream_iterator<std::string>(iss),
+                                        std::istream_iterator<std::string>()};
+  if (tokens == std::vector<std::string>{"P:", "NONE"}) {
+    *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
+    return RSMI_STATUS_SUCCESS;
+  }
+  if (tokens.size() != 4 || tokens[0] != "P:" || tokens[2] != "A:") {
     return RSMI_STATUS_UNEXPECTED_DATA;
   }
+  const std::string& p_mode = tokens[1];
+  const std::string& a_code = tokens[3];
 
   rsmi_memory_partition_pending_action_t action;
   if (a_code == "D") {
@@ -59,6 +66,7 @@ rsmi_status_t parse_memory_partition_pending(
   // A pending mode matching the active mode is a stale entry left behind by
   // cycling back to the original mode -- nothing is actually pending.
   if (p_mode == active_mode) {
+    *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
     return RSMI_STATUS_SUCCESS;
   }
 

@@ -181,14 +181,14 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         self,
         requested,
         current_mode=None,
-        post_set_pending_action="NONE",
-        post_set_pending_mode="NONE",
+        post_set_pending_action="N/A",
+        post_set_pending_mode="N/A",
         logger_format="human_readable",
     ):
         # current_mode=None makes the current-mode query fail, as on a GPU that
         # cannot report it. post_set_pending_action/post_set_pending_mode simulate
         # what the driver reports (via the second current_memory_partition sysfs
-        # line) after the set call; "NONE" simulates every driver today, which
+        # line) after the set call; "N/A" simulates every driver today, which
         # doesn't report one.
         def _config(_handle):
             if current_mode is None:
@@ -244,6 +244,15 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
     def test_current_mode_reports_cancel_without_reload_advice(self):
         # The request cancels a pending change, so there is nothing to reload.
         set_calls, values, stdout = self._set("NPS1", "NPS1")
+        self.assertEqual(set_calls, [_MODES["NPS1"]])
+        self.assertEqual(values["memory_partition"], "NPS1")
+        self.assertEqual(values["pending_action"], "NONE")
+        self.assertEqual(stdout, "")
+
+    def test_current_mode_on_a_reporting_driver_shows_nothing_pending(self):
+        set_calls, values, stdout = self._set(
+            "NPS1", "NPS1", post_set_pending_action="NONE", post_set_pending_mode="NONE"
+        )
         self.assertEqual(set_calls, [_MODES["NPS1"]])
         self.assertEqual(values["memory_partition"], "NPS1")
         self.assertEqual(values["pending_action"], "NONE")
@@ -358,8 +367,8 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         self.interface.amdsmi_get_gpu_memory_partition_config = lambda _handle: {
             "partition_caps": ["NPS1", "NPS4"],
             "mp_mode": "NPS1",
-            "pending_mp_mode": "NONE",
-            "pending_action": "NONE",
+            "pending_mp_mode": "N/A",
+            "pending_action": "N/A",
         }
 
         def _set_mode(handle, _mode):

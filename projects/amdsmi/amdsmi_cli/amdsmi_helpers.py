@@ -2245,7 +2245,7 @@ class AMDSMIHelpers:
             (PENDING_ACTION: DRIVER_RELOAD or SYSTEM_REBOOT) once the request
             completes -- trust that over a later `amd-smi partition --memory`
             or `amd-smi static --partition` query: on amdgpu drivers that
-            don't yet report pending state, those will show NONE even while
+            don't yet report pending state, those will show N/A even while
             this change is still pending, and this command assumes
             DRIVER_RELOAD.
 

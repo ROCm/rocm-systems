@@ -52,9 +52,9 @@ TEST(GpuUnit, MemoryPartitionPendingParseStaleSecondLineMatchingActiveIsNoPendin
   EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
 }
 
-// No second line at all (today's drivers, and any driver with nothing
-// pending) -- nothing pending, not an error.
-TEST(GpuUnit, MemoryPartitionPendingParseSingleLineIsNoPending) {
+// No second line at all: the driver doesn't report pending state, which is
+// unknown, not an error.
+TEST(GpuUnit, MemoryPartitionPendingParseSingleLineIsUnknown) {
   rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
   rsmi_memory_partition_pending_action_t pending_action =
       RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
@@ -62,10 +62,22 @@ TEST(GpuUnit, MemoryPartitionPendingParseSingleLineIsNoPending) {
   ASSERT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_SUCCESS);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+}
+
+// "P: NONE" is how a driver that reports pending state says nothing is pending.
+TEST(GpuUnit, MemoryPartitionPendingParseNoneLineIsNoPending) {
+  rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
+  rsmi_memory_partition_pending_action_t pending_action =
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+  std::vector<std::string> lines{"NPS1", "P: NONE"};
+  ASSERT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
+            RSMI_STATUS_SUCCESS);
+  EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
   EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
 }
 
-TEST(GpuUnit, MemoryPartitionPendingParseEmptyInputIsNoPending) {
+TEST(GpuUnit, MemoryPartitionPendingParseEmptyInputIsUnknown) {
   rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
   rsmi_memory_partition_pending_action_t pending_action =
       RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
@@ -73,12 +85,12 @@ TEST(GpuUnit, MemoryPartitionPendingParseEmptyInputIsNoPending) {
   ASSERT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_SUCCESS);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
 }
 
 // A second line present but not matching "P: <mode> A: <D|S>" is reported so
-// the caller can log it, but the pending state still safely defaults to "no
-// pending" rather than propagating garbage.
+// the caller can log it, and the pending state is unknown rather than
+// propagating garbage.
 TEST(GpuUnit, MemoryPartitionPendingParseMalformedSecondLineIsUnexpectedData) {
   rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
   rsmi_memory_partition_pending_action_t pending_action =
@@ -87,7 +99,7 @@ TEST(GpuUnit, MemoryPartitionPendingParseMalformedSecondLineIsUnexpectedData) {
   EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_UNEXPECTED_DATA);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
 }
 
 // Each of the following changes exactly one token of an otherwise well-formed second line, so
@@ -101,7 +113,7 @@ TEST(GpuUnit, MemoryPartitionPendingParseTrailingTokenIsUnexpectedData) {
   EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_UNEXPECTED_DATA);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
 }
 
 TEST(GpuUnit, MemoryPartitionPendingParseWrongPendingTagIsUnexpectedData) {
@@ -112,7 +124,7 @@ TEST(GpuUnit, MemoryPartitionPendingParseWrongPendingTagIsUnexpectedData) {
   EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_UNEXPECTED_DATA);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
 }
 
 TEST(GpuUnit, MemoryPartitionPendingParseWrongActionTagIsUnexpectedData) {
@@ -123,7 +135,7 @@ TEST(GpuUnit, MemoryPartitionPendingParseWrongActionTagIsUnexpectedData) {
   EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_UNEXPECTED_DATA);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
 }
 
 TEST(GpuUnit, MemoryPartitionPendingParseUnknownModeNameIsUnexpectedData) {
@@ -134,7 +146,7 @@ TEST(GpuUnit, MemoryPartitionPendingParseUnknownModeNameIsUnexpectedData) {
   EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_UNEXPECTED_DATA);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
 }
 
 TEST(GpuUnit, MemoryPartitionPendingParseUnrecognizedActionCodeIsUnexpectedData) {
@@ -144,7 +156,7 @@ TEST(GpuUnit, MemoryPartitionPendingParseUnrecognizedActionCodeIsUnexpectedData)
   EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
             RSMI_STATUS_UNEXPECTED_DATA);
   EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
 }
 
 TEST(GpuUnit, MemoryPartitionPendingParseExtraWhitespaceIsTolerated) {

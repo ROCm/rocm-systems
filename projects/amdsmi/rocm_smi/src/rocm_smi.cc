@@ -6967,7 +6967,7 @@ rsmi_status_t rsmi_dev_memory_partition_pending_get(
   // Safe defaults so these @param[inout] outputs are never left
   // uninitialized on an early-return failure path below.
   memset(pending_partition, 0, len);
-  *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
+  *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN;
 
   DEVICE_MUTEX
   std::vector<std::string> lines;
@@ -6985,10 +6985,9 @@ rsmi_status_t rsmi_dev_memory_partition_pending_get(
   rsmi_status_t parse_ret =
       amd::smi::parse_memory_partition_pending(lines, &pending_mode, pending_action);
   if (parse_ret != RSMI_STATUS_SUCCESS) {
-    // A malformed second line is logged, not fatal -- the safe "nothing
-    // pending" defaults set by parse_memory_partition_pending still apply.
+    // A malformed second line is logged, not fatal: the pending state stays unknown.
     ss << __PRETTY_FUNCTION__ << " | WARNING: current_memory_partition's second line did not"
-       << " parse as \"P: <mode> A: <D|S>\"; treating as no pending change"
+       << " parse; reporting the pending state as unknown"
        << " | Device #: " << dv_ind;
     LOG_WARN(ss);
   }

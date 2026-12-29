@@ -1875,14 +1875,15 @@ class SetValueCommands:
                             gpu_id,
                             get_error.get_error_info(),
                         )
-                    pending_action = post_set_config.get("pending_action", "NONE")
+                    pending_action = post_set_config.get("pending_action", "N/A")
                     reported_pending_mode = post_set_config.get(
                         "pending_mp_mode", args.memory_partition
                     )
-                    if pending_action == "NONE":
+                    if pending_action == "N/A":
                         if is_cancel_request:
                             # Nothing left pending: either nothing was pending before, or this
                             # driver cancels a pending change on a same-mode request.
+                            pending_action = "NONE"
                             memory_partition_values = args.memory_partition
                         else:
                             # Driver doesn't report pending state yet -- assume a reload
@@ -1892,6 +1893,8 @@ class SetValueCommands:
                                 " (pending)" if self.logger.is_human_readable_format() else ""
                             )
                             memory_partition_values = f"{args.memory_partition}{pending_suffix}"
+                    elif pending_action == "NONE":
+                        memory_partition_values = args.memory_partition
                     else:
                         # The driver reported real pending state. For a same-mode request on
                         # an older driver this can be a different, earlier-requested mode

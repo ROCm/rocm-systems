@@ -1444,9 +1444,10 @@ const _: () = {
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub enum AmdsmiMemoryPartitionPendingActionT {
-    AmdsmiMemoryPartitionPendingActionNone = 0,
-    AmdsmiMemoryPartitionPendingActionDriverReload = 1,
-    AmdsmiMemoryPartitionPendingActionSystemReboot = 2,
+    AmdsmiMemoryPartitionPendingActionUnknown = 0,
+    AmdsmiMemoryPartitionPendingActionNone = 1,
+    AmdsmiMemoryPartitionPendingActionDriverReload = 2,
+    AmdsmiMemoryPartitionPendingActionSystemReboot = 3,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]

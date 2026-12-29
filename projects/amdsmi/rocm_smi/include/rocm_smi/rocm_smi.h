@@ -446,9 +446,10 @@ typedef rsmi_memory_partition_type_t rsmi_memory_partition_type;
  * change. Mirrors ::amdsmi_memory_partition_pending_action_t.
  */
 typedef enum {
-  RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 0,           //!< No pending mode change
-  RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD = 1,  //!< Pending change needs a driver reload
-  RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT = 2,  //!< Pending change needs a system reboot
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,        //!< Pending state not known
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 1,           //!< No pending mode change
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD = 2,  //!< Pending change needs a driver reload
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT = 3,  //!< Pending change needs a system reboot
 } rsmi_memory_partition_pending_action_t;
 
 /**
@@ -5793,24 +5794,27 @@ rsmi_status_t rsmi_dev_memory_partition_set(uint32_t dv_ind,
  *  @brief Retrieves a selected device's pending memory partition (NPS) mode
  *  change, if any.
  *
- *  @details current_memory_partition's sysfs file reports a pending mode
- *  change (and the action required to apply it) on a second line, "P: <mode>
- *  A: <D|S>", while one is outstanding. This function reads and parses that
- *  second line.
+ *  @details On drivers that report pending state, current_memory_partition's
+ *  sysfs file has a second line: "P: NONE" when nothing is pending, or
+ *  "P: <mode> A: <D|S>" for a pending mode change and the action required to
+ *  apply it. This function reads and parses that second line.
  *
  *  @param[in] dv_ind a device index
  *
  *  @param[inout] pending_partition a pointer to a char string variable,
  *  which the device's pending memory partition mode will be written to
- *  ("NPS1"/"NPS2"/"NPS4"/"NPS8"/"UNKNOWN"; "UNKNOWN" when nothing is pending).
+ *  ("NPS1"/"NPS2"/"NPS4"/"NPS8"/"UNKNOWN"; "UNKNOWN" when no mode is pending
+ *  or the pending state is not known).
  *
  *  @param[in] len the length of the caller provided buffer @p pending_partition ,
  *  suggested length is 8 or greater.
  *
  *  @param[inout] pending_action a pointer to a ::rsmi_memory_partition_pending_action_t
  *  variable, which the action required to apply the pending mode (if any)
- *  will be written to. ::RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE when
- *  nothing is pending.
+ *  will be written to. ::RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE when the
+ *  driver reports that nothing is pending, and
+ *  ::RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN when it doesn't report
+ *  pending state.
  *
  *  @retval ::RSMI_STATUS_SUCCESS call was successful
  *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid

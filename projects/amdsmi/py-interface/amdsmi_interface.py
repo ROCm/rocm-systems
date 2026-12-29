@@ -5372,6 +5372,13 @@ def amdsmi_get_gpu_memory_partition_config(processor_handle: processor_handle_t)
     ):
         mem_caps_list.append("N/A")
 
+    pending_action = (
+        amdsmi_wrapper.amdsmi_memory_partition_pending_action_t__enumvalues.get(
+            config.pending_action, "N/A"
+        )
+        .replace("AMDSMI_MEMORY_PARTITION_PENDING_ACTION_", "")
+        .replace("UNKNOWN", "N/A")
+    )
     return_dict = {
         "partition_caps": mem_caps_list,
         "mp_mode": amdsmi_wrapper.amdsmi_memory_partition_type_t__enumvalues[config.mp_mode]
@@ -5383,10 +5390,9 @@ def amdsmi_get_gpu_memory_partition_config(processor_handle: processor_handle_t)
             config.pending_mp_mode, "N/A"
         )
         .replace("AMDSMI_MEMORY_PARTITION_", "")
-        .replace("UNKNOWN", "NONE"),
-        "pending_action": amdsmi_wrapper.amdsmi_memory_partition_pending_action_t__enumvalues.get(
-            config.pending_action, "N/A"
-        ).replace("AMDSMI_MEMORY_PARTITION_PENDING_ACTION_", ""),
+        # No pending mode reads NONE only when the driver says nothing is pending.
+        .replace("UNKNOWN", "NONE" if pending_action == "NONE" else "N/A"),
+        "pending_action": pending_action,
     }
     return return_dict
 
