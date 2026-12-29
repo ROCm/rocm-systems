@@ -109,9 +109,7 @@ find_program(CLANG_EXECUTABLE    NAMES amdclang++ clang++ PATHS ${ROCM_LLVM_BIN}
 find_program(OPT_EXECUTABLE      NAMES opt                PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
 find_program(LLVM_DIS_EXECUTABLE NAMES llvm-dis           PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
 find_program(LLVM_AS_EXECUTABLE  NAMES llvm-as            PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
-# Some ROCm installs ship no llvm-dis or llvm-as (stock ROCm 7.0.2 lacks both;
-# rocm/dev-ubuntu-22.04:7.2 lacks llvm-as). opt -S disassembles bitcode to
-# textual IR, and opt with no passes assembles textual IR to bitcode.
+# Some ROCm installs ship no llvm-dis or llvm-as; opt -S disassembles and opt assembles textual IR.
 if(NOT LLVM_DIS_EXECUTABLE AND OPT_EXECUTABLE)
   set(LLVM_DIS_EXECUTABLE "${OPT_EXECUTABLE}" CACHE FILEPATH "llvm-dis, or opt where ROCm has no llvm-dis" FORCE)
 endif()

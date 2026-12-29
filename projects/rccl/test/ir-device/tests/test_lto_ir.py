@@ -116,10 +116,11 @@ def _defined_text_symbols(llvm_bin, artifact):
     return syms
 
 
-def _disassemble(llvm_bin, artifact, out_ll):
-    proc = _run([_tool(llvm_bin, "llvm-dis"), artifact, "-o", out_ll])
+def _disassemble(llvm_dis, artifact, out_ll):
+    """Disassemble artifact with llvm_dis, the llvm-dis (or opt -S) command."""
+    proc = _run([*llvm_dis, artifact, "-o", out_ll])
     assert proc.returncode == 0, (
-        f"llvm-dis failed on {artifact}:\n{proc.stdout}"
+        f"{' '.join(llvm_dis)} failed on {artifact}:\n{proc.stdout}"
     )
     return out_ll
 
@@ -195,9 +196,9 @@ def facts(ir_artifacts, tmp_path_factory):
     """Disassemble both artifacts once and build a census of each."""
     out = tmp_path_factory.mktemp("ltoir_ll")
     bc_ll = _disassemble(
-        ir_artifacts.LLVM_BIN, ir_artifacts.BITCODE, str(out / "bc.ll"))
+        ir_artifacts.LLVM_DIS, ir_artifacts.BITCODE, str(out / "bc.ll"))
     lto_ll = _disassemble(
-        ir_artifacts.LLVM_BIN, ir_artifacts.LTO_IR, str(out / "ltoir.ll"))
+        ir_artifacts.LLVM_DIS, ir_artifacts.LTO_IR, str(out / "ltoir.ll"))
     return {
         "env": ir_artifacts,
         "tmp": out,
@@ -438,7 +439,7 @@ def test_no_reachable_lds(facts):
     ])
     assert proc.returncode == 0, f"diagnostic opt run failed:\n{proc.stdout}"
 
-    dce_ll = _disassemble(env.LLVM_BIN, dce, str(tmp / "ltoir.dce.ll"))
+    dce_ll = _disassemble(env.LLVM_DIS, dce, str(tmp / "ltoir.dce.ll"))
     dce_facts = ModuleFacts(dce_ll)
 
     # The oracle is only meaningful if globaldce kept the public surface.

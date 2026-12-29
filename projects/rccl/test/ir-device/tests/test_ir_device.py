@@ -31,8 +31,8 @@ _C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 
 
 def _disassemble(paths, bitcode):
-    """Textual IR of `bitcode`, from llvm-dis."""
-    return subprocess.run([os.path.join(paths.LLVM_BIN, "llvm-dis"), bitcode, "-o", "-"],
+    """Textual IR of `bitcode`, from llvm-dis (or opt -S)."""
+    return subprocess.run([*paths.LLVM_DIS, bitcode, "-o", "-"],
                           stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
 
 
