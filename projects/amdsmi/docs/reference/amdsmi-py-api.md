@@ -2026,6 +2026,56 @@ finally:
     amdsmi.amdsmi_shut_down()
 ```
 
+### amdsmi_get_gpu_process_info_self
+
+Description: Returns the calling process's usage of the given GPU, which `amdsmi_get_gpu_process_list` leaves out. It reads only the calling process's own fdinfo, so it needs no access to other processes and works inside a container with its own PID namespace. The process must have opened the handle's DRM render node, which the ROCm runtime does for every GPU it uses, so a container needs that `/dev/dri/renderD*` node as well as `/dev/kfd`. Only descriptors open on this render node are counted, so compute partitions of one GPU are reported separately. `amdsmi_get_gpu_process_list` matches fdinfo to the GPU's PCI device instead, so in a PID namespace only the first partition's list has these sizes. Memory prefers `drm-total-*` (buffer size, including non-resident allocations). On older kernels that only print `drm-memory-*`, the values are resident size and can drop when buffers are evicted without being freed. `amdsmi_get_gpu_process_list` reports `drm-memory-*` on every kernel, so the two can report different memory for the same process. A client is counted once across duplicated descriptors by its `drm-client-id`, or on kernels before 6.5 by its `pasid`; a client whose `pasid` is 0 is counted once per descriptor. Each call reads `/proc/self/fdinfo` for every descriptor the process has open, so its cost grows with the number of open descriptors.
+
+Input parameters:
+
+* `processor_handle` device which to query
+
+Output: Dictionary with the fields of an `amdsmi_get_gpu_process_list` entry
+
+Field | Description
+---|---
+`name` | Path of the calling process's executable
+`pid` | Process ID in the caller's PID namespace
+`mem` | Total memory usage on this GPU in Bytes
+`engine_usage` | `gfx` and `enc` engine usage in ns
+`memory_usage` | `gtt_mem`, `cpu_mem`, and `vram_mem` usage in Bytes
+`cu_occupancy` | Always "N/A"; KFD identifies processes by host PID
+`sdma_usage` | Always "N/A"; KFD identifies processes by host PID
+`evicted_time` | Always "N/A"; KFD identifies processes by host PID
+
+Exceptions that can be thrown by `amdsmi_get_gpu_process_info_self` function:
+
+* `AmdSmiLibraryException`, with:
+  * `AMDSMI_STATUS_NOT_INIT` if the library is not initialized
+  * `AMDSMI_STATUS_NOT_FOUND` if the handle is not known, or the calling process has not opened the device's render node
+  * `AMDSMI_STATUS_NOT_SUPPORTED` if the handle is not a GPU, has no DRM render node, or its sysfs `renderD<N>/dev` cannot be read or parsed, on WSL, or when the installed library predates this API
+  * `AMDSMI_STATUS_NO_PERM` if `/proc/self/fd` or an fdinfo entry may not be read, for example under `hidepid` or an LSM policy
+  * `AMDSMI_STATUS_FILE_ERROR` if an fdinfo entry could not be read for another reason, including the process being at its open-file limit
+  * `AMDSMI_STATUS_UNEXPECTED_DATA` if a client's counters are malformed
+* `AmdSmiParameterException` if `processor_handle` is not a processor handle
+
+Example:
+
+```python
+import amdsmi
+try:
+    amdsmi.amdsmi_init()
+    devices = amdsmi.amdsmi_get_processor_handles()
+    if len(devices) == 0:
+        print("No GPUs on machine")
+    else:
+        info = amdsmi.amdsmi_get_gpu_process_info_self(devices[0])
+        print(info["memory_usage"]["vram_mem"])
+except amdsmi.AmdSmiException as e:
+    print(e)
+finally:
+    amdsmi.amdsmi_shut_down()
+```
+
 ### amdsmi_get_gpu_total_ecc_count
 
 Description: Returns the ECC error count for the given GPU.
