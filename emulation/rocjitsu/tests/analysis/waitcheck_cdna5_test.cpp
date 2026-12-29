@@ -1803,6 +1803,91 @@ TEST(WaitcheckTest, TargetlessCdna5ModeBankWriteIsIncomplete) {
   EXPECT_EQ(gfx1251.diagnostics.front().counter, WaitCounterKind::X);
 }
 
+TEST(WaitcheckTest, Gfx1250LongBranchWithSeparatePcAndTargetPairs) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  const uint32_t end = build_s_endpgm(arch).value();
+  const uint32_t setpc = build_s_setpc_b64(4, arch).value();
+
+  for (bool backward : {false, true}) {
+    for (bool wrong_high_source : {false, true}) {
+      SCOPED_TRACE(::testing::Message()
+                   << "backward=" << backward << " wrong_high_source=" << wrong_high_source);
+      const uint32_t high_add = wrong_high_source ? 0x82058008u : 0x82058007u;
+      const uint32_t high_sub = wrong_high_source ? 0x82858008u : 0x82858007u;
+      std::vector<uint32_t> program;
+      if (backward) {
+        program.push_back(0xbfa00006u); // s_branch to the getpc at 0x1c
+      } else {
+        program = {
+            0xbe864700u,        // s_get_pc_i64 s[6:7]
+            0x810484ffu, 0x18u, // s_add_co_i32 s4, 0x18, 4
+            0x80040406u,        // s_add_co_u32 s4, s6, s4
+            high_add,           // s_add_co_ci_u32 s5, s7, 0
+            setpc,       end,   build_s_nop(0, arch).value(),
+        };
+      }
+      const uint64_t load_offset = program.size() * sizeof(uint32_t);
+      append_inst(program, global_load_b32(0, 8));
+      const uint64_t use_offset = program.size() * sizeof(uint32_t);
+      append_inst(program, v_mov_b32(1, 0));
+      append_inst(program, waitcheck_test::s_wait_loadcnt(0));
+      program.push_back(end);
+      if (backward) {
+        program.insert(program.end(), {
+                                          0xbe864700u, // s_get_pc_i64 s[6:7]
+                                          0x810484ffu,
+                                          0xffffffe0u, // s_add_co_i32 s4, -32, 4
+                                          0xbe841504u, // s_abs_i32 s4, s4
+                                          0x80840406u, // s_sub_co_u32 s4, s6, s4
+                                          high_sub,    // s_sub_co_ci_u32 s5, s7, 0
+                                          setpc,
+                                      });
+      }
+
+      const auto report = analyze_gfx1250_normal(program);
+      EXPECT_TRUE(report.supported) << report.analysis_error;
+      EXPECT_EQ(report.complete, !wrong_high_source) << report.analysis_error;
+      if (!wrong_high_source) {
+        EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+          return diagnostic.counter == WaitCounterKind::Load &&
+                 diagnostic.producer_section_offset == load_offset &&
+                 diagnostic.section_offset == use_offset;
+        })) << diagnostic_summary(report);
+      }
+    }
+  }
+}
+
+TEST(WaitcheckTest, Gfx1250SignedDeltaWithSeparatePcAndTargetPairs) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  const uint32_t end = build_s_endpgm(arch).value();
+  const uint32_t setpc = build_s_setpc_b64(4, arch).value();
+  std::vector<uint32_t> program{
+      0xbe864700u,        // s_get_pc_i64 s[6:7]
+      0x810484ffu, 0x28u, // s_add_co_i32 s4, 0x28, 4
+      0xbf038004u,        // s_cmp_ge_i32 s4, 0
+      0xbfa20004u,        // s_cbranch_scc1 to the add arm
+      0xbe841504u,        // s_abs_i32 s4, s4
+      0x80840406u,        // s_sub_co_u32 s4, s6, s4
+      0x82858007u,        // s_sub_co_ci_u32 s5, s7, 0
+      setpc,
+      0x80040406u, // s_add_co_u32 s4, s6, s4
+      0x82058007u, // s_add_co_ci_u32 s5, s7, 0
+      setpc,
+  };
+  append_inst(program, global_load_b32(0, 8)); // Both jumps target 0x30.
+  append_inst(program, v_mov_b32(1, 0));
+  append_inst(program, waitcheck_test::s_wait_loadcnt(0));
+  program.push_back(end);
+
+  const auto report = analyze_gfx1250_normal(program);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [](const auto &diagnostic) {
+    return diagnostic.counter == WaitCounterKind::Load &&
+           diagnostic.producer_section_offset == 0x30u && diagnostic.section_offset == 0x3cu;
+  })) << diagnostic_summary(report);
+}
+
 TEST(WaitcheckTest, Gfx1250IndirectCallRequiresAllocatedPhysicalLaneStash) {
   constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
   constexpr auto machine = EF_AMDGPU_MACH_AMDGCN_GFX1250;

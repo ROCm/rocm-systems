@@ -226,6 +226,7 @@ struct TempDeltaPattern {
   int64_t delta = 0;
   uint64_t end_offset = 0;
   size_t instruction_count = 0;
+  uint16_t result_pair = 0;
 };
 
 /// @brief Compact SGPR-only write mask for the indirect-PC recovery pass.
@@ -1104,6 +1105,22 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
 [[nodiscard]] bool sop1_same_sreg(const Instruction &inst, uint32_t word,
                                   amdgpu::Operation operation, uint16_t sreg);
 
+[[nodiscard]] std::optional<uint16_t> temp_delta_result_pair(const AnalysisContext &ctx,
+                                                             uint32_t low_word, uint16_t pair_lo,
+                                                             uint16_t temp_sdst) {
+  const auto result = static_cast<uint16_t>((low_word >> 16) & 0x7fu);
+  if (result == pair_lo) {
+    return result;
+  }
+  // TensileLite's gfx1250 long jumps can reuse the temporary as the low half
+  // of the result in a separate pair.
+  if (ctx.arch == rocjitsu::IsaFamily::Cdna5 && result == temp_sdst &&
+      (result + 1u < pair_lo || result > pair_lo + 1u) && ctx.has_sgprs(result, 2)) {
+    return result;
+  }
+  return std::nullopt;
+}
+
 [[nodiscard]] std::optional<TempDeltaPattern> match_temp_add_pattern(const AnalysisContext &ctx,
                                                                      size_t index,
                                                                      size_t last_index,
@@ -1160,11 +1177,13 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   if (delta < 0) {
     return std::nullopt;
   }
-  if (!sop2_sreg_inline_to_sreg(low_inst, low_word, *add_u32_opcode, pair_lo, pair_lo, temp_sdst)) {
+  const auto result = temp_delta_result_pair(ctx, low_word, pair_lo, temp_sdst);
+  if (!result ||
+      !sop2_sreg_inline_to_sreg(low_inst, low_word, *add_u32_opcode, *result, pair_lo, temp_sdst)) {
     return std::nullopt;
   }
   if (!sop2_sreg_inline_zero_to_sreg(high_inst, high_word, *addc_u32_opcode,
-                                     static_cast<uint16_t>(pair_lo + 1),
+                                     static_cast<uint16_t>(*result + 1),
                                      static_cast<uint16_t>(pair_lo + 1))) {
     return std::nullopt;
   }
@@ -1173,6 +1192,7 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
       .delta = delta,
       .end_offset = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
       .instruction_count = high_index - index + 1,
+      .result_pair = *result,
   };
 }
 
@@ -1225,12 +1245,14 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
                       temp_sdst)) {
     return std::nullopt;
   }
-  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[index + 2].word, *sub_u32_opcode, pair_lo,
-                                pair_lo, temp_sdst)) {
+  const uint32_t low_word = ctx.facts[index + 2].word;
+  const auto result = temp_delta_result_pair(ctx, low_word, pair_lo, temp_sdst);
+  if (!result ||
+      !sop2_sreg_inline_to_sreg(low_inst, low_word, *sub_u32_opcode, *result, pair_lo, temp_sdst)) {
     return std::nullopt;
   }
   if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[index + 3].word, *subb_u32_opcode,
-                                     static_cast<uint16_t>(pair_lo + 1),
+                                     static_cast<uint16_t>(*result + 1),
                                      static_cast<uint16_t>(pair_lo + 1))) {
     return std::nullopt;
   }
@@ -1239,6 +1261,7 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
       .delta = delta,
       .end_offset = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
       .instruction_count = 4,
+      .result_pair = *result,
   };
 }
 
@@ -1767,37 +1790,33 @@ std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const A
     // would NOP-erase along with the builder. Mark the value non-contiguous so
     // the whole-scope proof declines to rewrite that range.
     const bool adjacent = ctx.insts[index]->src_loc() == value->source_recovery_end_offset;
-    if (auto pattern = match_temp_add_pattern(ctx, index, block.last_index, pair_lo)) {
-      PcValue updated = *value;
-      updated.offset += pattern->delta;
-      updated.source_recovery_end_offset = pattern->end_offset;
-      updated.contiguous = updated.contiguous && adjacent;
-
-      for (size_t i = 0; i < pattern->instruction_count; ++i) {
-        invalidate_written_sgprs(ctx, index + i, state, pair_lo);
-      }
-      state.set_builder(pair_lo, updated);
-      return pattern->instruction_count;
+    auto pattern = match_temp_add_pattern(ctx, index, block.last_index, pair_lo);
+    if (!pattern) {
+      pattern = match_temp_sub_pattern(ctx, index, block.last_index, pair_lo);
     }
-    if (auto pattern = match_temp_sub_pattern(ctx, index, block.last_index, pair_lo)) {
-      PcValue updated = *value;
-      updated.offset += pattern->delta;
-      updated.source_recovery_end_offset = pattern->end_offset;
-      updated.contiguous = updated.contiguous && adjacent;
-
-      for (size_t i = 0; i < pattern->instruction_count; ++i) {
-        invalidate_written_sgprs(ctx, index + i, state, pair_lo);
-      }
-      state.set_builder(pair_lo, updated);
-      return pattern->instruction_count;
+    if (!pattern) {
+      continue;
     }
+
+    PcValue updated = *value;
+    updated.offset += pattern->delta;
+    updated.source_recovery_end_offset = pattern->end_offset;
+    // Relocation regenerates an in-place add on the GETPC pair, so require
+    // the result to stay in that pair before marking this range rewritable.
+    updated.contiguous = updated.contiguous && adjacent && pattern->result_pair == pair_lo;
+
+    for (size_t i = 0; i < pattern->instruction_count; ++i) {
+      invalidate_written_sgprs(ctx, index + i, state, pair_lo);
+    }
+    state.set_builder(pattern->result_pair, updated);
+    return pattern->instruction_count;
   }
   return std::nullopt;
 }
 
 [[nodiscard]] std::optional<size_t>
 match_signed_delta_add_consumer(const AnalysisContext &ctx, size_t first_index, size_t last_index,
-                                uint16_t pair_lo, uint16_t tmp_sreg) {
+                                uint16_t pair_lo, uint16_t tmp_sreg, uint16_t result_pair) {
   // Match the positive half of the compiler-emitted signed PC-delta template:
   //
   //   s_add_u32  pair_lo, pair_lo, tmp
@@ -1870,18 +1889,23 @@ match_signed_delta_add_consumer(const AnalysisContext &ctx, size_t first_index, 
     return std::nullopt;
   }
   const Instruction &setpc_inst = *ctx.insts[setpc_index];
-  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[low_index].word, *add_u32_opcode, pair_lo,
+  // The padding matcher protects the source and temporary. For a separate
+  // result pair, require the set-PC to follow the result write directly.
+  if (result_pair != pair_lo && setpc_index != high_index + 1) {
+    return std::nullopt;
+  }
+  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[low_index].word, *add_u32_opcode, result_pair,
                                 pair_lo, tmp_sreg)) {
     return std::nullopt;
   }
   if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[high_index].word, *addc_u32_opcode,
-                                     static_cast<uint16_t>(pair_lo + 1),
+                                     static_cast<uint16_t>(result_pair + 1),
                                      static_cast<uint16_t>(pair_lo + 1))) {
     return std::nullopt;
   }
   auto setpc_sreg =
       scalar_pc_sreg(ctx.arch, setpc_inst, ctx.facts[setpc_index].word, ScalarPcOp::SetPc64);
-  if (!setpc_sreg || *setpc_sreg != pair_lo) {
+  if (!setpc_sreg || *setpc_sreg != result_pair) {
     return std::nullopt;
   }
   return setpc_index;
@@ -1891,6 +1915,7 @@ match_signed_delta_add_consumer(const AnalysisContext &ctx, size_t first_index, 
 struct SignedDeltaSubMatch {
   size_t setpc_index = 0;    ///< Index of the subtract half's set-PC consumer.
   uint64_t recovery_end = 0; ///< One-past-end source byte of the recovery range.
+  uint16_t result_pair = 0;
   bool skipped_xcnt = false; ///< The range holds an `s_wait_xcnt` the rewrite must reproduce.
 };
 
@@ -1963,23 +1988,26 @@ match_signed_delta_sub_consumer(const AnalysisContext &ctx, size_t first_index, 
                       tmp_sreg)) {
     return std::nullopt;
   }
-  if (!sop2_sreg_inline_to_sreg(low_inst, ctx.facts[abs_index + 1].word, *sub_u32_opcode, pair_lo,
-                                pair_lo, tmp_sreg)) {
+  const uint32_t low_word = ctx.facts[abs_index + 1].word;
+  const auto result = temp_delta_result_pair(ctx, low_word, pair_lo, tmp_sreg);
+  if (!result || (*result != pair_lo && setpc_index != abs_index + 3) ||
+      !sop2_sreg_inline_to_sreg(low_inst, low_word, *sub_u32_opcode, *result, pair_lo, tmp_sreg)) {
     return std::nullopt;
   }
   if (!sop2_sreg_inline_zero_to_sreg(high_inst, ctx.facts[abs_index + 2].word, *subb_u32_opcode,
-                                     static_cast<uint16_t>(pair_lo + 1),
+                                     static_cast<uint16_t>(*result + 1),
                                      static_cast<uint16_t>(pair_lo + 1))) {
     return std::nullopt;
   }
   auto setpc_sreg =
       scalar_pc_sreg(ctx.arch, setpc_inst, ctx.facts[setpc_index].word, ScalarPcOp::SetPc64);
-  if (!setpc_sreg || *setpc_sreg != pair_lo) {
+  if (!setpc_sreg || *setpc_sreg != *result) {
     return std::nullopt;
   }
   return SignedDeltaSubMatch{
       .setpc_index = setpc_index,
       .recovery_end = high_inst.src_loc() + static_cast<uint64_t>(high_inst.size()),
+      .result_pair = *result,
       .skipped_xcnt = skipped_xcnt,
   };
 }
@@ -4147,9 +4175,13 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
     const size_t add = add_block_it->second;
     auto sub_consumer = match_signed_delta_sub_consumer(ctx, blocks[sub].first_index, arm_end(sub),
                                                         *pair_lo, tmp_sreg);
+    if (!sub_consumer) {
+      continue;
+    }
+    const uint16_t result_pair = sub_consumer->result_pair;
     auto add_consumer = match_signed_delta_add_consumer(ctx, blocks[add].first_index, arm_end(add),
-                                                        *pair_lo, tmp_sreg);
-    if (!sub_consumer || !add_consumer) {
+                                                        *pair_lo, tmp_sreg, result_pair);
+    if (!add_consumer) {
       continue;
     }
 
@@ -4179,17 +4211,18 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
         .source_sreg = *pair_lo,
         .source_recovery_begin_offset = getpc_next,
         .source_recovery_end_offset = sub_consumer->recovery_end,
+        .contiguous = result_pair == *pair_lo,
     };
 
     // Both consumers name the same range, so both must ask for the same
     // replacement: patch_recovered_builder_fixups rewrites it once and requires
     // the duplicate to agree.
-    if (auto fixup = fixup_for_value(ctx, sub_consumer->setpc_index, *pair_lo, value)) {
+    if (auto fixup = fixup_for_value(ctx, sub_consumer->setpc_index, result_pair, value)) {
       fixup->source_incomplete = incomplete;
       fixup->source_requires_xcnt_drain = sub_consumer->skipped_xcnt;
       append_unique_indexed(recovered, recovered_index, *fixup);
     }
-    if (auto fixup = fixup_for_value(ctx, *add_consumer, *pair_lo, value)) {
+    if (auto fixup = fixup_for_value(ctx, *add_consumer, result_pair, value)) {
       fixup->source_incomplete = incomplete;
       fixup->source_requires_xcnt_drain = sub_consumer->skipped_xcnt;
       append_unique_indexed(recovered, recovered_index, *fixup);
