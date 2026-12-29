@@ -1048,26 +1048,35 @@ template <typename Function> int with_keeper_connection(Function &&function) {
 
 // Called only in a private file table. Use the prepared keeper
 // without allocating a new manager or entering the shared fd registry.
-int reserve_isolated_file(int fd, size_t size) {
+// Send fd with the request, or return the keeper's file when fd is negative.
+int isolated_connection_request(const kmd::KeeperRequest &request, int fd) {
   auto *owner = keeper.load(std::memory_order_acquire);
   if (!owner || !owner->owns_current_process()) {
-    return EMFILE;
+    errno = EMFILE;
+    return -1;
   }
   bool retry = false;
   const int socket =
       owner->visit_locked(retry, [](Keeper &current) { return current.isolated_connection(); });
   if (socket < 0) {
-    return retry ? EMFILE : errno;
+    if (retry) {
+      errno = EMFILE;
+    }
+    return -1;
   }
-  const kmd::KeeperRequest request{size, O_RDWR, kmd::KeeperOperation::ReserveFile, {}};
-  const int status =
-      syscall(SYS_fcntl, socket, F_SETFL, 0) < 0 ||
-              kmd::send_keeper_descriptor(socket, &request, sizeof(request), fd) < 0 ||
-              receive_result(socket, false, nullptr) < 0
-          ? errno
-          : 0;
+  const int result = syscall(SYS_fcntl, socket, F_SETFL, 0) < 0 ||
+                             kmd::send_keeper_descriptor(socket, &request, sizeof(request), fd) < 0
+                         ? -1
+                         : receive_result(socket, fd < 0, nullptr);
+  const int error = errno;
   host_close_fd(socket);
-  return status;
+  errno = error;
+  return result;
+}
+
+int reserve_isolated_file(int fd, size_t size) {
+  const kmd::KeeperRequest request{size, O_RDWR, kmd::KeeperOperation::ReserveFile, {}};
+  return isolated_connection_request(request, fd) < 0 ? errno : 0;
 }
 
 int allocate_backing(size_t size, int sized_file = -1,
@@ -1354,20 +1363,35 @@ int populate_backing_file(int fd, const void *data, size_t size, bool reserve_sp
                        : populate_mapping(fd, data, size);
 }
 
-int publish_private_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
-                             const void *data, size_t size) {
+static int publish_isolated_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
+                                     const void *data, size_t size, bool keeper_allocates) {
   IsolatedFileTable table;
   char path[64]{};
   return table.run([&] {
     int error = table.start(-1);
     if (!error) {
       error = table.call([&] {
-        const int fd = create_scratch_fd("rocjitsu_proc_maps");
-        if (fd < 0) {
-          return errno;
+        int fd = -1;
+        if (!keeper_allocates) {
+          fd = create_scratch_fd("rocjitsu_proc_maps");
+          if (fd < 0) {
+            return errno;
+          }
+          if (const int status = reserve_isolated_file(fd, size)) {
+            if (status != ETOOMANYREFS) {
+              return status;
+            }
+            host_close_fd(fd);
+            fd = -1;
+          }
         }
-        if (const int status = reserve_isolated_file(fd, size)) {
-          return status;
+        if (fd < 0) {
+          // The keeper's descriptor limit applies to the transfer it sends.
+          const kmd::KeeperRequest request{size, O_RDWR, kmd::KeeperOperation::SnapshotFile, {}};
+          fd = isolated_connection_request(request, -1);
+          if (fd < 0) {
+            return errno;
+          }
         }
         if (populate_snapshot_mapping(fd, data, size) != 0) {
           return errno;
@@ -1386,6 +1410,31 @@ int publish_private_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &
     }
     return table.deliver_snapshot(output, path);
   });
+}
+
+int publish_proc_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
+                          const void *data, size_t size) {
+  bool low_slot;
+  const int snapshot = output.create_snapshot(&low_slot);
+  if (snapshot < 0) {
+    if (!low_slot) {
+      return -1;
+    }
+    if (PrivateKfdFd::fork_in_runtime()) {
+      errno = EAGAIN;
+      return -1;
+    }
+    return publish_isolated_snapshot(output, identity, data, size, false);
+  }
+  if (populate_backing_file(snapshot, data, size, true) == 0) {
+    identity = PrivateKfdFd::snapshot_identity(snapshot);
+    return identity ? output.reopen_snapshot() : -1;
+  }
+  if (errno != ETOOMANYREFS || PrivateKfdFd::fork_in_runtime()) {
+    return -1;
+  }
+  output.reset();
+  return publish_isolated_snapshot(output, identity, data, size, true);
 }
 
 void create_backing_files(std::span<BackingFile> files) {

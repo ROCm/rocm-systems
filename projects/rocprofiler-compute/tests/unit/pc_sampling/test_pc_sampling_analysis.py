@@ -21,15 +21,21 @@ from common import (
 )
 
 from pc_sampling import pc_sampling_analysis
+from pc_sampling.pc_sample_metrics import add_sample_metrics
 from pc_sampling.pc_samples import (
+    ISSUE_BIT_COLUMNS,
+    SAMPLE_COLUMNS,
+    STALL_BIT_COLUMNS,
+    PcSamples,
+    WorkloadPcSamples,
     load_pc_sample_records,
     pc_samples_from_sdk_json,
 )
 from pc_sampling.pc_sampling_analysis import (
-    aggregate_instruction_lines,
+    aggregate_instruction_line_groups,
     aggregate_pc_sample_records,
+    aggregate_pc_sampling,
     enrich_with_metadata,
-    load_aggregated_pc_sampling,
 )
 from rocprof_compute_analyze.analysis_db import db_analysis
 from utils import schema
@@ -42,24 +48,8 @@ from utils.parser import (
 )
 from utils.utils_common import is_only_pc_sampling
 
-PC_SAMPLING_WORKLOAD = "tests/workloads/vcopy_pc_sampling_only/MI350"
-# The capture-host paths the fixture's instruction comments name.
-VCOPY_SOURCE = "/app/projects/rocprofiler-compute/sample/vcopy.cpp"
-HIP_RUNTIME_SOURCE = (
-    "/rocm-venv/lib/python3.12/site-packages/_rocm_sdk_devel/include/hip/"
-    "amd_detail/amd_hip_runtime.h"
-)
-
 PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
 INST_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"
-
-
-@pytest.fixture(autouse=True)
-def reset_wave_size_clamp_warning():
-    """The capped-percentage warning fires once per process, so reset it."""
-    pc_sampling_analysis.WAVE_SIZE_CLAMP_WARNED = False
-
-
 HOST_TRAP_DISPLAY_COLUMNS = [
     "Kernel_Name",
     "count",
@@ -72,7 +62,26 @@ STOCHASTIC_DISPLAY_COLUMNS = [
     "issue_count",
     "stall_count",
     "wave_occupancy_percent",
+    "hole_percent",
+    "active_percent",
+    "hotspot_percent",
+    "valu_active_percent",
+    "matrix_active_percent",
     "stall_reason",
+]
+GFX942_SYS_INFO = {"gpu_arch": "gfx942", "wave_size": 64, "max_waves_per_cu": 32}
+# The samples of a worked example. Offset 0x10 is a buffer_load_dword, and offset
+# 0x20 is an s_waitcnt. Each sample holds its offset, SDK instruction type, stall
+# reason, wave_issued, the execution pipelines that issued and stalled, and its
+# wave count.
+WORKED_EXAMPLE_SAMPLES = [
+    (0x10, "TEX", None, 1, ("vmem_tex",), (), 32),
+    (0x10, "TEX", "ARBITER_WIN_EX_STALL", 0, ("vmem_tex",), ("vmem_tex",), 32),
+    (0x10, "NO_INST", "ALU_DEPENDENCY", 0, ("vmem_tex",), (), 16),
+    (0x10, "NO_INST", "ALU_DEPENDENCY", 0, (), (), 16),
+    (0x10, "NO_INST", "ALU_DEPENDENCY", 0, ("vmem_tex",), ("vmem_tex",), 32),
+    (0x20, "NO_INST", "WAITCNT", 0, (), (), 8),
+    (0x20, "NO_INST", "WAITCNT", 0, ("valu",), (), 32),
 ]
 
 
@@ -85,6 +94,12 @@ def make_instruction_line_record(
     stall_reasons: Dict[str, int],
     active_thread_percent: Optional[float],
     wave_occupancy_percent: Optional[float],
+    hole_percent: Optional[float] = None,
+    active_percent: Optional[float] = None,
+    hotspot_percent: Optional[float] = None,
+    valu_active_percent: Optional[float] = None,
+    matrix_active_percent: Optional[float] = None,
+    sample_waves: float = 1.0,
 ) -> pc_sampling_analysis.InstructionLineRecord:
     """Build one aggregated instruction line with the given counts."""
     return pc_sampling_analysis.InstructionLineRecord(
@@ -96,9 +111,129 @@ def make_instruction_line_record(
         issue_count=issue_count,
         stall_count=None if issue_count is None else total_count - issue_count,
         stall_reasons=stall_reasons,
-        inst_types={},
+        sdk_instruction_types={},
         active_thread_percent=active_thread_percent,
         wave_occupancy_percent=wave_occupancy_percent,
+        hardware_instruction_type=None,
+        sample_waves=sample_waves,
+        hole_percent=hole_percent,
+        active_percent=active_percent,
+        hotspot_percent=hotspot_percent,
+        valu_active_percent=valu_active_percent,
+        matrix_active_percent=matrix_active_percent,
+    )
+
+
+def make_stochastic_samples(
+    samples: List[tuple], kernel_id: int = 7, active_lanes: int = 64
+) -> pd.DataFrame:
+    """Build the stochastic samples of one kernel, as the native tool writes them.
+
+    Each sample is a tuple like those of WORKED_EXAMPLE_SAMPLES.
+    """
+    rows = []
+    for (
+        offset,
+        sdk_instruction_type,
+        stall_reason,
+        wave_issued,
+        issued_pipelines,
+        stalled_pipelines,
+        wave_count,
+    ) in samples:
+        row = {
+            "code_object_id": 1,
+            "code_object_offset": offset,
+            "dispatch_id": 1,
+            "kernel_id": kernel_id,
+            "wave_issued": wave_issued,
+            "exec_mask": (1 << active_lanes) - 1,
+            "wave_count": wave_count,
+            "stall_reason": stall_reason,
+            "sdk_instruction_type": sdk_instruction_type,
+        }
+        for pipeline, column in ISSUE_BIT_COLUMNS.items():
+            row[column] = pipeline.lower() in issued_pipelines
+        for pipeline, column in STALL_BIT_COLUMNS.items():
+            row[column] = pipeline.lower() in stalled_pipelines
+        rows.append(row)
+    return pd.DataFrame(rows).astype({
+        "wave_issued": "Int64",
+        "exec_mask": "UInt64",
+        "wave_count": "Float64",
+        "stall_reason": "string",
+        "sdk_instruction_type": "string",
+        **{column: "boolean" for column in ISSUE_BIT_COLUMNS.values()},
+        **{column: "boolean" for column in STALL_BIT_COLUMNS.values()},
+    })[SAMPLE_COLUMNS]
+
+
+def make_stochastic_process(
+    samples: pd.DataFrame, kernel_names: Dict[int, str], pid: int = 100
+) -> PcSamples:
+    """Wrap the samples of one process with the kernels that they name."""
+    return PcSamples(
+        pid=pid,
+        samples=samples,
+        dispatches=pd.DataFrame(),
+        kernels=pd.DataFrame({
+            "kernel_id": list(kernel_names),
+            "kernel_name": list(kernel_names.values()),
+        }),
+        load_bases={1: 0},
+        instructions={},
+        disassemblies=[],
+    )
+
+
+def make_workload_pc_samples(
+    tool_data_records: List[dict], gpu_arch: str = "gfx942"
+) -> WorkloadPcSamples:
+    """Wrap the SDK JSON records of several processes as the samples of a workload."""
+    return WorkloadPcSamples(
+        gpu_arch=gpu_arch,
+        processes=[
+            pc_samples_from_sdk_json(tool_data, []) for tool_data in tool_data_records
+        ],
+    )
+
+
+def aggregate_tool_data(
+    tool_data_records: List[dict], sys_info: Optional[Dict[str, str]] = None
+) -> List[pc_sampling_analysis.ProcessRecord]:
+    """Aggregate the SDK JSON records of several processes into process records."""
+    return aggregate_pc_sampling(
+        make_workload_pc_samples(tool_data_records), sys_info or {}
+    )
+
+
+def aggregate_records(
+    records: pd.DataFrame,
+    group_by: List[str],
+    sys_info: Dict[str, str],
+    gpu_arch: str = "gfx942",
+) -> pd.DataFrame:
+    """Add the metric columns to the samples of the SDK JSON and aggregate them."""
+    (process_samples,) = add_sample_metrics(
+        WorkloadPcSamples(
+            gpu_arch=gpu_arch,
+            processes=[make_stochastic_process(records[SAMPLE_COLUMNS], {})],
+        )
+    ).processes
+    return aggregate_pc_sample_records(
+        process_samples.samples,
+        group_by=group_by,
+        sys_info=sys_info,
+        total_waves=process_samples.samples["hotspot_waves"].sum(),
+    )
+
+
+def percents_of(record) -> Tuple[float, float, float]:
+    """Return the hotspot, hole and active percents of a record, rounded to 0.1."""
+    return (
+        round(record.hotspot_percent, 1),
+        round(record.hole_percent, 1),
+        round(record.active_percent, 1),
     )
 
 
@@ -212,7 +347,7 @@ def test_pc_sampling_collected(
 def test_aggregate_empty_records_returns_columns() -> None:
     """Aggregating an empty record df returns the expected (empty) columns."""
     empty = load_pc_sample_records(make_tool_data())
-    result = aggregate_pc_sample_records(
+    result = aggregate_records(
         empty, group_by=["code_object_id", "code_object_offset"], sys_info={}
     )
     assert result.empty
@@ -246,7 +381,7 @@ def test_aggregate_counts_issued_and_stalled() -> None:
             ]
         )
     )
-    result = aggregate_pc_sample_records(
+    result = aggregate_records(
         records, group_by=["code_object_id", "code_object_offset"], sys_info={}
     )
     row = result.iloc[0]
@@ -257,18 +392,18 @@ def test_aggregate_counts_issued_and_stalled() -> None:
 
 
 def test_aggregate_host_trap_counts_are_none() -> None:
-    """Without wave_issued info, issued/stalled counts and reasons are None."""
+    """Without wave_issued info, issued/stalled counts and reasons are missing."""
     records = load_pc_sample_records(
         make_tool_data(host_trap=[make_host_trap_record(1, 0x10, 0, dispatch_id=0)])
     )
-    result = aggregate_pc_sample_records(
+    result = aggregate_records(
         records, group_by=["code_object_id", "code_object_offset"], sys_info={}
     )
     row = result.iloc[0]
     assert row["count"] == 1
-    assert row["issue_count"] is None
-    assert row["stall_count"] is None
-    assert row["stall_reason"] is None
+    assert pd.isna(row["issue_count"])
+    assert pd.isna(row["stall_count"])
+    assert pd.isna(row["stall_reason"])
 
 
 def test_aggregate_unknown_stall_key_dropped() -> None:
@@ -287,7 +422,7 @@ def test_aggregate_unknown_stall_key_dropped() -> None:
             ]
         )
     )
-    result = aggregate_pc_sample_records(
+    result = aggregate_records(
         records, group_by=["code_object_id", "code_object_offset"], sys_info={}
     )
     assert result.iloc[0]["stall_reason"] == {}
@@ -304,7 +439,7 @@ def test_aggregate_group_by_kernel_id_separates_shared_code_object() -> None:
             kernel_dispatch=[make_dispatch(0, 100), make_dispatch(1, 101)],
         )
     )
-    result = aggregate_pc_sample_records(
+    result = aggregate_records(
         records,
         group_by=["code_object_id", "code_object_offset", "kernel_id"],
         sys_info={},
@@ -331,7 +466,7 @@ def test_aggregate_active_threads_reports_full_wave_for_all_ones_mask() -> None:
         )
     )
 
-    result = aggregate_pc_sample_records(
+    result = aggregate_records(
         records,
         group_by=["code_object_id", "code_object_offset"],
         sys_info={"wave_size": "64", "max_waves_per_cu": "32"},
@@ -381,14 +516,16 @@ def test_aggregate_wave_means_include_every_sample_regardless_of_issue_state() -
         )
     )
 
-    aggregated = aggregate_pc_sample_records(
+    aggregated = aggregate_records(
         records,
         group_by=["code_object_id", "code_object_offset"],
         sys_info={"wave_size": "64", "max_waves_per_cu": "32"},
     )
     row = aggregated.iloc[0]
 
-    assert row["active_thread_percent"] == pytest.approx((11 / 3) / 64 * 100), (
+    assert row["active_thread_percent"] == pytest.approx(
+        (1 * 2 + 2 * 7 + 8 * 20) / 29 / 64 * 100
+    ), (
         "active_thread_percent must include all samples; filtering by "
         "wave_issued, stall_reason, or inst_type is wrong"
     )
@@ -441,7 +578,7 @@ def test_aggregate_wave_measurements_follow_field_presence_not_method(
     tool_data = make_tool_data(**{method: [sample]})
     records = load_pc_sample_records(tool_data)
 
-    aggregated = aggregate_pc_sample_records(
+    aggregated = aggregate_records(
         records,
         group_by=["code_object_id", "code_object_offset"],
         sys_info={"wave_size": "64", "max_waves_per_cu": "32"},
@@ -477,43 +614,52 @@ def test_aggregate_wave_measurements_exclude_missing_fields_independently() -> N
         )
     )
 
-    aggregated = aggregate_pc_sample_records(
+    aggregated = aggregate_records(
         records,
         group_by=["code_object_id", "code_object_offset"],
         sys_info={"wave_size": "64", "max_waves_per_cu": "32"},
     )
     row = aggregated.iloc[0]
 
-    assert row["active_thread_percent"] == 3.125, (
-        "exec_mask mean must use exactly the samples carrying exec_mask"
-    )
+    assert row["active_thread_percent"] == pytest.approx(
+        (1 * 1 + 3 * 8) / (1 + 8) / 64 * 100
+    ), "exec_mask mean must use exactly the samples carrying exec_mask"
     assert row["wave_occupancy_percent"] == 37.5, (
         "wave_cnt mean must use exactly the samples carrying wave_cnt"
     )
 
 
-def test_aggregate_instruction_lines_sums_counts_and_weights_percentages() -> None:
-    """Counts are summed, and each percentage is weighted by sample count.
+def test_aggregate_instruction_line_groups_sums_counts_and_averages_percentages() -> (
+    None
+):
+    """Counts are summed. Active threads is averaged over sample_waves, and wave
+    occupancy over total_count.
 
-    An instruction line without a percentage adds no weight, and a count that
-    no instruction line has stays unknown.
+    An instruction line without a percentage adds nothing to its average, and a
+    count that no instruction line has stays unknown.
     """
-    totals = aggregate_instruction_lines([
-        make_instruction_line_record(3, 1, {"WAITCNT": 2}, None, 50.0),
-        make_instruction_line_record(5, 4, {"NONE": 1}, 80.0, 10.0),
-    ])
-    host_trap_totals = aggregate_instruction_lines([
-        make_instruction_line_record(2, None, {}, 50.0, None)
-    ])
+    totals = aggregate_instruction_line_groups({
+        "kernel": [
+            make_instruction_line_record(3, 1, {"WAITCNT": 2}, None, 50.0),
+            make_instruction_line_record(5, 4, {"NONE": 1}, 80.0, 10.0),
+        ],
+        "host trap kernel": [make_instruction_line_record(2, None, {}, 50.0, None)],
+    })
 
-    assert totals == pc_sampling_analysis.SampleCountsRecord(
+    assert totals["kernel"] == pc_sampling_analysis.SampleCountsRecord(
         total_count=8,
         issue_count=5,
         stall_count=3,
         stall_reasons={"WAITCNT": 2, "NONE": 1},
         active_thread_percent=80.0,
         wave_occupancy_percent=(50.0 * 3 + 10.0 * 5) / 8,
+        hole_percent=None,
+        active_percent=None,
+        hotspot_percent=None,
+        valu_active_percent=None,
+        matrix_active_percent=None,
     )
+    host_trap_totals = totals["host trap kernel"]
     assert (host_trap_totals.issue_count, host_trap_totals.stall_count) == (None, None)
     assert host_trap_totals.wave_occupancy_percent is None
 
@@ -536,7 +682,7 @@ def test_aggregate_wave_measurements_are_none_without_sys_info() -> None:
     )
     group_by = ["code_object_id", "code_object_offset"]
 
-    result = aggregate_pc_sample_records(records, group_by=group_by, sys_info={})
+    result = aggregate_records(records, group_by=group_by, sys_info={})
 
     assert {
         "active_thread_percent",
@@ -608,10 +754,8 @@ def test_aggregate_wave_measurements_require_usable_denominators(
         )
     )
 
-    aggregated = aggregate_pc_sample_records(
-        records,
-        group_by=["code_object_id", "code_object_offset"],
-        sys_info=sys_info,
+    aggregated = aggregate_records(
+        records, group_by=["code_object_id", "code_object_offset"], sys_info=sys_info
     )
     row = aggregated.iloc[0]
 
@@ -625,54 +769,6 @@ def test_aggregate_wave_measurements_require_usable_denominators(
         assert row["wave_occupancy_percent"] == expected_wave_occupancy_percent
 
 
-def test_aggregate_caps_active_threads_at_a_full_wave() -> None:
-    """A wave64 mask on a wave32 machine reports 100 percent, and warns."""
-    records = load_pc_sample_records(
-        make_tool_data(
-            stochastic=[
-                make_record(1, 0x10, 0, dispatch_id=0, exec_mask=2**64 - 1),
-                make_record(1, 0x20, 1, dispatch_id=0, exec_mask=0b11),
-            ]
-        )
-    )
-
-    with patch("pc_sampling.pc_sampling_analysis.console_warning") as warning_mock:
-        result = aggregate_pc_sample_records(
-            records,
-            group_by=["code_object_id", "code_object_offset"],
-            sys_info={"wave_size": "32"},
-        )
-
-    by_offset = result.set_index("code_object_offset")["active_thread_percent"]
-    assert by_offset[0x10] == 100.0
-    assert by_offset[0x20] == 6.25
-    warning_mock.assert_called_once()
-    assert "capped at 100" in warning_mock.call_args.args[0]
-
-
-def test_aggregate_warns_about_capping_only_once() -> None:
-    """A second workload with the same mismatch does not repeat the warning."""
-    records = load_pc_sample_records(
-        make_tool_data(
-            stochastic=[make_record(1, 0x10, 0, dispatch_id=0, exec_mask=2**64 - 1)]
-        )
-    )
-    aggregate_pc_sample_records(
-        records,
-        group_by=["code_object_id", "code_object_offset"],
-        sys_info={"wave_size": "32"},
-    )
-
-    with patch("pc_sampling.pc_sampling_analysis.console_warning") as warning_mock:
-        aggregate_pc_sample_records(
-            records,
-            group_by=["code_object_id", "code_object_offset"],
-            sys_info={"wave_size": "32"},
-        )
-
-    warning_mock.assert_not_called()
-
-
 def test_aggregate_caps_wave_occupancy_at_max_waves_per_cu() -> None:
     """wave_cnt exceeding max_waves_per_cu is capped at 100 percent."""
     records = load_pc_sample_records(
@@ -684,7 +780,7 @@ def test_aggregate_caps_wave_occupancy_at_max_waves_per_cu() -> None:
         )
     )
 
-    result = aggregate_pc_sample_records(
+    result = aggregate_records(
         records,
         group_by=["code_object_id", "code_object_offset"],
         sys_info={"wave_size": "64", "max_waves_per_cu": "32"},
@@ -693,24 +789,6 @@ def test_aggregate_caps_wave_occupancy_at_max_waves_per_cu() -> None:
     by_offset = result.set_index("code_object_offset")["wave_occupancy_percent"]
     assert by_offset[0x10] == 100.0
     assert by_offset[0x20] == pytest.approx(4 / 32 * 100)
-
-
-def test_aggregate_does_not_warn_when_every_mask_fits() -> None:
-    """A mask within the wave size stays silent."""
-    records = load_pc_sample_records(
-        make_tool_data(
-            stochastic=[make_record(1, 0x10, 0, dispatch_id=0, exec_mask=0b11)]
-        )
-    )
-
-    with patch("pc_sampling.pc_sampling_analysis.console_warning") as warning_mock:
-        aggregate_pc_sample_records(
-            records,
-            group_by=["code_object_id", "code_object_offset"],
-            sys_info={"wave_size": "64"},
-        )
-
-    warning_mock.assert_not_called()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -793,12 +871,12 @@ def test_enrich_kernel_name_unmapped_is_none() -> None:
 
 
 # ═══════════════════════════════════════════════════════════════
-# load_aggregated_pc_sampling
+# aggregate_pc_sampling
 # ═══════════════════════════════════════════════════════════════
 
 
-def test_load_aggregated_pc_sampling_happy_path() -> None:
-    """The helper loads, aggregates, enriches and returns the code-object tree."""
+def test_aggregate_pc_sampling_happy_path() -> None:
+    """The samples of a process become its tree of code objects and lines."""
     tool_data = make_tool_data(
         stochastic=[make_record(5, 0x10, 0, dispatch_id=0, wave_issued=True)],
         instructions=["v_mov"],
@@ -807,9 +885,7 @@ def test_load_aggregated_pc_sampling_happy_path() -> None:
         kernel_dispatch=[make_dispatch(0, 100)],
         code_objects=[make_code_object(5)],
     )
-    line = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[
-        0
-    ].instruction_lines[0]
+    line = aggregate_tool_data([tool_data])[0].code_objects[0].instruction_lines[0]
     assert line.total_count == 1
     assert line.instruction == "v_mov"
     assert line.source == "/s/a.cpp:1"
@@ -820,7 +896,7 @@ def test_load_aggregated_pc_sampling_happy_path() -> None:
 def test_wave_measurements_reach_both_the_terminal_frame_and_the_database(
     method: str,
 ) -> None:
-    """Both surfaces derive the same values from the same machine specs."""
+    """The terminal frame shows the values that the instruction line holds."""
     if method == "host_trap":
         sample = make_host_trap_record(
             5,
@@ -848,19 +924,16 @@ def test_wave_measurements_reach_both_the_terminal_frame_and_the_database(
         code_objects=[make_code_object(5)],
     )
 
-    sys_info = {"wave_size": "64", "max_waves_per_cu": "32"}
-    workload = schema.Workload(sys_info=pd.DataFrame([sys_info]))
-
-    display_frame = load_pc_sampling_data(
-        workload, [pc_samples_from_sdk_json(tool_data, [])], method
+    process_records = aggregate_tool_data(
+        [tool_data], {"wave_size": "64", "max_waves_per_cu": "32"}
     )
+
+    display_frame = load_pc_sampling_data(schema.Workload(), process_records, method)
     assert display_frame.iloc[0]["active_thread_percent"] == 6.25
     if method == "stochastic":
         assert display_frame.iloc[0]["wave_occupancy_percent"] == 25.0
 
-    line = load_aggregated_pc_sampling(
-        pc_samples_from_sdk_json(tool_data, []), sys_info
-    )[0].instruction_lines[0]
+    line = process_records[0].code_objects[0].instruction_lines[0]
     assert line.active_thread_percent == 6.25
     assert line.wave_occupancy_percent == 25.0
 
@@ -923,7 +996,7 @@ def test_load_pc_sampling_data_filtered_schema_and_sort(method: str) -> None:
     )
     tool_data = setup_pc_sampling_data(method=method)
     df = load_pc_sampling_data(
-        make_pc_sampling_workload(), [pc_samples_from_sdk_json(tool_data, [])], method
+        make_pc_sampling_workload(), aggregate_tool_data([tool_data]), method
     )
     assert list(df.columns) == expected_columns
     assert df["Kernel_Name"].tolist() == ["vecCopy"]
@@ -938,7 +1011,7 @@ def test_load_pc_sampling_data_num_rows_limit(
     """num_rows caps the kernel rows after sorting; 0 or None keeps every row."""
     df = load_pc_sampling_data(
         schema.Workload(),
-        [pc_samples_from_sdk_json(setup_pc_sampling_data(), [])],
+        aggregate_tool_data([setup_pc_sampling_data()]),
         "host_trap",
         num_rows=num_rows,
     )
@@ -996,7 +1069,7 @@ def test_load_pc_sampling_data_filtered_out_of_range_index_guards(
     tool_data = make_pc_sampling_guard_data(instructions, comments, indices)
     df = load_pc_sampling_data(
         make_pc_sampling_workload(),
-        [pc_samples_from_sdk_json(tool_data, [])],
+        aggregate_tool_data([tool_data]),
         "host_trap",
     )
     assert df["count"].tolist() == [2]
@@ -1018,7 +1091,7 @@ def test_load_pc_sampling_data_filtered_empty_string_table_keeps_the_kernel(
     with patch("utils.parser.console_warning") as console_warning_mock:
         df = load_pc_sampling_data(
             make_pc_sampling_workload(),
-            [pc_samples_from_sdk_json(tool_data, [])],
+            aggregate_tool_data([tool_data]),
             "host_trap",
         )
     assert df["Kernel_Name"].tolist() == ["vecCopy"]
@@ -1055,7 +1128,7 @@ def test_load_pc_sampling_data_filtered_multi_dispatch_groupby() -> None:
     )
     df = load_pc_sampling_data(
         make_pc_sampling_workload(),
-        [pc_samples_from_sdk_json(tool_data, [])],
+        aggregate_tool_data([tool_data]),
         "stochastic",
     )
     assert len(df) == 1
@@ -1077,7 +1150,7 @@ def test_load_pc_sampling_data_filtered_kernel_not_found() -> None:
     tool_data = setup_pc_sampling_data()
     df = load_pc_sampling_data(
         make_pc_sampling_workload("nonexistent"),
-        [pc_samples_from_sdk_json(tool_data, [])],
+        aggregate_tool_data([tool_data]),
         "host_trap",
     )
     assert df.empty
@@ -1141,7 +1214,7 @@ def test_load_pc_sampling_data_combines_code_objects_within_one_record(
     )
 
     df = load_pc_sampling_data(
-        schema.Workload(), [pc_samples_from_sdk_json(tool_data, [])], method
+        schema.Workload(), aggregate_tool_data([tool_data]), method
     )
 
     expected_columns = (
@@ -1181,7 +1254,7 @@ def test_load_pc_sampling_data_no_filter_schema_parity(method: str) -> None:
     kernel_top_df = pd.DataFrame({"Kernel_Name": ["vecCopy", "vecAdd"]})
     no_filter = load_pc_sampling_data(
         schema.Workload(),
-        [pc_samples_from_sdk_json(tool_data, [])],
+        aggregate_tool_data([tool_data]),
         method,
     )
     # Index 1 selects the second kernel-top row, not the first.
@@ -1189,7 +1262,7 @@ def test_load_pc_sampling_data_no_filter_schema_parity(method: str) -> None:
         schema.Workload(
             filter_kernel_ids=[1], dfs={PMC_KERNEL_TOP_TABLE_ID: kernel_top_df}
         ),
-        [pc_samples_from_sdk_json(tool_data, [])],
+        aggregate_tool_data([tool_data]),
         method,
     )
     assert list(no_filter.columns) == list(single.columns)
@@ -1207,7 +1280,7 @@ def test_load_pc_sampling_data_multiple_kernels_error() -> None:
     workload = schema.Workload(filter_kernel_ids=[0, 1])
     with patch("utils.parser.console_error"):
         df = load_pc_sampling_data(
-            workload, [pc_samples_from_sdk_json(tool_data, [])], "stochastic"
+            workload, aggregate_tool_data([tool_data]), "stochastic"
         )
     assert df.empty
 
@@ -1225,9 +1298,7 @@ def test_load_pc_sampling_data_single_kernel_valid() -> None:
         filter_kernel_ids=[0],
         dfs={PMC_KERNEL_TOP_TABLE_ID: pd.DataFrame({"Kernel_Name": ["vecCopy"]})},
     )
-    df = load_pc_sampling_data(
-        workload, [pc_samples_from_sdk_json(tool_data, [])], "stochastic"
-    )
+    df = load_pc_sampling_data(workload, aggregate_tool_data([tool_data]), "stochastic")
     assert not df.empty
 
 
@@ -1246,9 +1317,7 @@ def test_load_pc_sampling_data_single_kernel_out_of_bounds() -> None:
             })
         },
     )
-    df = load_pc_sampling_data(
-        workload, [pc_samples_from_sdk_json(tool_data, [])], "stochastic"
-    )
+    df = load_pc_sampling_data(workload, aggregate_tool_data([tool_data]), "stochastic")
     assert df.empty
 
 
@@ -1263,9 +1332,7 @@ def test_load_pc_sampling_data_method_not_named() -> None:
         dfs={PMC_KERNEL_TOP_TABLE_ID: pd.DataFrame({"Kernel_Name": ["vecCopy"]})},
     )
     with patch("utils.parser.console_warning") as console_warning_mock:
-        df = load_pc_sampling_data(
-            workload, [pc_samples_from_sdk_json(tool_data, [])], None
-        )
+        df = load_pc_sampling_data(workload, aggregate_tool_data([tool_data]), None)
     assert df.empty
     console_warning_mock.assert_called_once_with(
         "PC sampling: the profiling config has no PC sampling method."
@@ -1282,7 +1349,7 @@ def test_load_pc_sampling_data_no_filter_instruction_out_of_range() -> None:
         kernel_dispatch=[make_dispatch(0, 100)],
     )
     df = load_pc_sampling_data(
-        schema.Workload(), [pc_samples_from_sdk_json(tool_data, [])], "stochastic"
+        schema.Workload(), aggregate_tool_data([tool_data]), "stochastic"
     )
     assert df["count"].tolist() == [1]
 
@@ -1327,7 +1394,7 @@ def test_load_pc_sampling_data_merges_rows_by_kernel_name() -> None:
 
     df = load_pc_sampling_data(
         schema.Workload(),
-        [pc_samples_from_sdk_json(tool_data, []) for tool_data in tool_data_records],
+        aggregate_tool_data(tool_data_records),
         "host_trap",
     )
 
@@ -1358,7 +1425,7 @@ def test_load_pc_sampling_data_retains_missing_instruction_metadata() -> None:
 
     df = load_pc_sampling_data(
         schema.Workload(),
-        [pc_samples_from_sdk_json(tool_data, []) for tool_data in tool_data_records],
+        aggregate_tool_data(tool_data_records),
         "host_trap",
     )
 
@@ -1431,11 +1498,10 @@ def test_load_pc_sampling_data_merges_multi_process_rows_by_kernel() -> None:
     )
 
     df = load_pc_sampling_data(
-        schema.Workload(sys_info=pd.DataFrame([{"max_waves_per_cu": "32"}])),
-        [
-            pc_samples_from_sdk_json(first_tool_data, []),
-            pc_samples_from_sdk_json(second_tool_data, []),
-        ],
+        schema.Workload(),
+        aggregate_tool_data(
+            [first_tool_data, second_tool_data], {"max_waves_per_cu": "32"}
+        ),
         "stochastic",
     )
 
@@ -1484,10 +1550,7 @@ def test_load_pc_sampling_data_applies_top_n_across_process_rows() -> None:
 
     df = load_pc_sampling_data(
         schema.Workload(),
-        [
-            pc_samples_from_sdk_json(first_tool_data, []),
-            pc_samples_from_sdk_json(second_tool_data, []),
-        ],
+        aggregate_tool_data([first_tool_data, second_tool_data]),
         "host_trap",
         num_rows=1,
     )
@@ -1641,9 +1704,11 @@ def test_load_pc_sampling_results_rejects_duplicate_process_ids(
 
 
 def make_db_analysis(workload_path: str) -> db_analysis:
-    """Construct a db_analysis whose only populated state is _runs."""
+    """Construct a db_analysis whose only populated attribute is _runs."""
     instance = db_analysis.__new__(db_analysis)
-    instance._runs = {workload_path: schema.Workload()}
+    instance._runs = {
+        workload_path: schema.Workload(sys_info=pd.DataFrame([{"gpu_arch": "gfx90a"}]))
+    }
     return instance
 
 
@@ -1658,16 +1723,16 @@ def test_load_pc_sampling_gate(tmp_path: Path) -> None:
     assert instance.pc_sampling_collected() is True
     assert instance.pc_sampling_only() is False
     mixed = instance.load_collected_pc_samples(str(tmp_path))
-    assert [process_samples.pid for process_samples in mixed] == [42]
+    assert [process_samples.pid for process_samples in mixed.processes] == [42]
 
     instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}  # only
     assert instance.pc_sampling_only() is True
     sampling_only = instance.load_collected_pc_samples(str(tmp_path))
-    assert [process_samples.pid for process_samples in sampling_only] == [42]
+    assert [process_samples.pid for process_samples in sampling_only.processes] == [42]
 
     instance._profiling_config = {"filter_blocks": ["2"]}  # counters only
     assert instance.pc_sampling_collected() is False
-    assert instance.load_collected_pc_samples(str(tmp_path)) == []
+    assert instance.load_collected_pc_samples(str(tmp_path)).processes == []
 
 
 def test_pc_sampling_multiprocess_dispatch_statistics_include_every_row(
@@ -1682,10 +1747,8 @@ def test_pc_sampling_multiprocess_dispatch_statistics_include_every_row(
         workload,
         str(tmp_path),
         args,
-        [
-            pc_samples_from_sdk_json(tool_data, [])
-            for tool_data in make_multiprocess_dispatch_tool_data()
-        ],
+        make_workload_pc_samples(make_multiprocess_dispatch_tool_data()),
+        aggregate_tool_data(make_multiprocess_dispatch_tool_data()),
         "stochastic",
     )
 
@@ -1711,10 +1774,8 @@ def test_pc_sampling_dispatch_filter_selects_one_process(
         workload,
         str(tmp_path),
         args,
-        [
-            pc_samples_from_sdk_json(tool_data, [])
-            for tool_data in make_multiprocess_dispatch_tool_data()
-        ],
+        make_workload_pc_samples(make_multiprocess_dispatch_tool_data()),
+        aggregate_tool_data(make_multiprocess_dispatch_tool_data()),
         "stochastic",
     )
 
@@ -1740,7 +1801,8 @@ def test_build_pc_sampling_only_workload_fills_pc_sampling_table(
         workload,
         str(tmp_path),
         args,
-        [pc_samples_from_sdk_json(make_tool_data(**sample_tool_data_kwargs()), [])],
+        make_workload_pc_samples([make_tool_data(**sample_tool_data_kwargs())]),
+        aggregate_tool_data([make_tool_data(**sample_tool_data_kwargs())]),
         "stochastic",
     )
 
@@ -1748,12 +1810,12 @@ def test_build_pc_sampling_only_workload_fills_pc_sampling_table(
 
 
 # ═══════════════════════════════════════════════════════════════
-# aggregate_pc_sample_records / load_aggregated_pc_sampling
+# aggregate_pc_sample_records / aggregate_pc_sampling
 # ═══════════════════════════════════════════════════════════════
 
 
-def test_aggregate_adds_inst_type_dict() -> None:
-    """The shared aggregation carries a per-group inst_type count dict."""
+def test_aggregate_adds_sdk_instruction_type_dict() -> None:
+    """The aggregation carries a per-group SDK instruction type count dict."""
     tool_data = make_tool_data(
         stochastic=[
             make_record(5, 0x10, 0, dispatch_id=0, inst_type=f"{INST_PREFIX}VALU"),
@@ -1762,18 +1824,15 @@ def test_aggregate_adds_inst_type_dict() -> None:
         ],
     )
     records_df = load_pc_sample_records(tool_data)
-    aggregated = aggregate_pc_sample_records(
+    aggregated = aggregate_records(
         records_df, group_by=["code_object_id", "code_object_offset"], sys_info={}
     )
-    assert aggregated.iloc[0]["inst_type"] == {"VALU": 2, "FLAT": 1}
+    assert aggregated.iloc[0]["sdk_instruction_type"] == {"VALU": 2, "FLAT": 1}
 
 
 def test_normalize_missing_tool_data_returns_empty() -> None:
     """An empty tool record yields no code-object records."""
-    assert (
-        load_aggregated_pc_sampling(pc_samples_from_sdk_json(make_tool_data(), []), {})
-        == []
-    )
+    assert aggregate_tool_data([make_tool_data()])[0].code_objects == []
 
 
 def test_normalize_groups_by_code_object_with_catalog() -> None:
@@ -1802,10 +1861,7 @@ def test_normalize_groups_by_code_object_with_catalog() -> None:
         ],
     )
     records = {
-        r.code_object_id: r
-        for r in load_aggregated_pc_sampling(
-            pc_samples_from_sdk_json(tool_data, []), {}
-        )
+        r.code_object_id: r for r in aggregate_tool_data([tool_data])[0].code_objects
     }
     assert records[5].load_base == 0x1000
     assert len(records[5].instruction_lines) == 2
@@ -1830,9 +1886,7 @@ def test_normalize_attributes_line_to_kernel_via_dispatch() -> None:
         kernel_dispatch=[make_dispatch(0, 100), make_dispatch(1, 101)],
         code_objects=[make_code_object(5)],
     )
-    lines = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[
-        0
-    ].instruction_lines
+    lines = aggregate_tool_data([tool_data])[0].code_objects[0].instruction_lines
     by_offset = {line.code_object_offset: line.kernel_name for line in lines}
     assert by_offset[0x10] == "vecCopy"
     assert by_offset[0x20] == "vecAdd"
@@ -1866,16 +1920,14 @@ def test_normalize_instruction_line_counts_and_dicts() -> None:
         kernel_dispatch=[make_dispatch(0, 100)],
         code_objects=[make_code_object(5)],
     )
-    line = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[
-        0
-    ].instruction_lines[0]
+    line = aggregate_tool_data([tool_data])[0].code_objects[0].instruction_lines[0]
     assert line.code_object_offset == 0x10
     assert line.instruction == "v_mov"
     assert line.total_count == 2
     assert line.issue_count == 1
     assert line.stall_count == 1
     assert line.stall_reasons == {"WAITCNT": 1}
-    assert line.inst_types == {"VALU": 2}
+    assert line.sdk_instruction_types == {"VALU": 2}
 
 
 def test_normalize_host_trap_line_has_null_issue_stall() -> None:
@@ -1887,9 +1939,7 @@ def test_normalize_host_trap_line_has_null_issue_stall() -> None:
         kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
         code_objects=[make_code_object(5)],
     )
-    line = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[
-        0
-    ].instruction_lines[0]
+    line = aggregate_tool_data([tool_data])[0].code_objects[0].instruction_lines[0]
     assert line.total_count == 1
     assert line.issue_count is None
     assert line.stall_count is None
@@ -1905,7 +1955,7 @@ def test_normalize_unmapped_dispatch_yields_none_kernel() -> None:
         kernel_symbols=[make_kernel_symbol(100, 100, "vecCopy")],
         code_objects=[make_code_object(999)],
     )
-    record = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[0]
+    record = aggregate_tool_data([tool_data])[0].code_objects[0]
     assert record.code_object_id == 999
     assert record.instruction_lines[0].kernel_name is None
 
@@ -1920,7 +1970,7 @@ def test_calc_dispatch_data_uses_provided_tool_data(tmp_path: Path) -> None:
     instance = make_db_analysis(str(tmp_path))
     instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
     result = instance.calc_dispatch_data({
-        str(tmp_path): [pc_samples_from_sdk_json(tool_data, [])]
+        str(tmp_path): make_workload_pc_samples([tool_data])
     })
     df = result[str(tmp_path)]
     assert list(df.columns) == [
@@ -1942,7 +1992,9 @@ def test_calc_dispatch_data_warns_for_empty_pc_sampling_results(
     instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
 
     with patch("pc_sampling.pc_samples.console_warning") as warning:
-        result = instance.calc_dispatch_data({str(tmp_path): []})
+        result = instance.calc_dispatch_data({
+            str(tmp_path): make_workload_pc_samples([])
+        })
 
     assert result[str(tmp_path)].empty
     warning.assert_called_once_with(
@@ -1958,12 +2010,209 @@ def test_calc_dispatch_data_stitches_pc_sampling_tool_records(
     instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
 
     result = instance.calc_dispatch_data({
-        str(tmp_path): [
-            pc_samples_from_sdk_json(tool_data, [])
-            for tool_data in make_multiprocess_dispatch_tool_data()
-        ]
+        str(tmp_path): make_workload_pc_samples(make_multiprocess_dispatch_tool_data())
     })
 
     df = result[str(tmp_path)]
     assert df["kernel_name"].tolist() == ["vecCopy", "vecCopy", "vecCopy"]
     assert df["dispatch_id"].tolist() == [1, 2, 3]
+
+
+def test_worked_example_gives_its_percents() -> None:
+    """The percents of a buffer load and an s_waitcnt, for each line and the kernel."""
+    workload = WorkloadPcSamples(
+        gpu_arch="gfx942",
+        processes=[
+            make_stochastic_process(
+                make_stochastic_samples(WORKED_EXAMPLE_SAMPLES), {7: "kernel"}
+            )
+        ],
+    )
+
+    (process,) = aggregate_pc_sampling(workload, GFX942_SYS_INFO)
+    (code_object,) = process.code_objects
+    buffer_load, waitcnt = code_object.instruction_lines
+
+    assert buffer_load.sample_waves + waitcnt.sample_waves == 168
+    assert buffer_load.hardware_instruction_type == "VMEM_TEX"
+    assert percents_of(buffer_load) == (76.2, 28.6, 19.0)
+    assert waitcnt.hardware_instruction_type is None
+    assert percents_of(waitcnt) == (23.8, 4.8, 0.0)
+    kernel = aggregate_instruction_line_groups({
+        "kernel": code_object.instruction_lines
+    })["kernel"]
+    assert percents_of(kernel) == (100.0, 33.3, 19.0)
+
+
+def test_percents_are_shares_of_the_waves_of_every_process() -> None:
+    """A process's percents use the waves of all processes of the workload."""
+    workload = WorkloadPcSamples(
+        gpu_arch="gfx942",
+        processes=[
+            make_stochastic_process(
+                make_stochastic_samples(WORKED_EXAMPLE_SAMPLES[:1]),
+                {7: "kernel"},
+                pid=pid,
+            )
+            for pid in (100, 101)
+        ],
+    )
+
+    first_process, _ = aggregate_pc_sampling(workload, GFX942_SYS_INFO)
+
+    assert first_process.code_objects[0].instruction_lines[0].hotspot_percent == 50
+
+
+@pytest.mark.parametrize("gpu_arch", ["gfx90a", None])
+def test_samples_without_a_sample_classifier_have_only_hotspot_and_active(
+    gpu_arch: Optional[str],
+) -> None:
+    """Hole and the hardware instruction type need a sample classifier."""
+    workload = WorkloadPcSamples(
+        gpu_arch=gpu_arch,
+        processes=[
+            make_stochastic_process(
+                make_stochastic_samples(WORKED_EXAMPLE_SAMPLES), {7: "kernel"}
+            )
+        ],
+    )
+
+    with patch("pc_sampling.pc_sample_metrics.console_warning"):
+        (process,) = aggregate_pc_sampling(workload, GFX942_SYS_INFO)
+    (code_object,) = process.code_objects
+
+    assert [
+        (
+            round(line.hotspot_percent, 1),
+            line.hole_percent,
+            line.hardware_instruction_type,
+        )
+        for line in code_object.instruction_lines
+    ] == [(76.2, None, None), (23.8, None, None)]
+
+
+def test_active_threads_is_averaged_over_the_wave_count_of_each_sample() -> None:
+    """Active threads is what an average wave sees. Wave occupancy is an average
+    over the samples."""
+    samples = pd.concat(
+        [
+            make_stochastic_samples(
+                [(0x10, "VALU", None, 1, ("valu",), (), 1)], active_lanes=16
+            ),
+            make_stochastic_samples([(0x10, "VALU", None, 1, ("valu",), (), 32)]),
+        ],
+        ignore_index=True,
+    )
+    workload = WorkloadPcSamples(
+        gpu_arch="gfx942",
+        processes=[make_stochastic_process(samples, {7: "kernel"})],
+    )
+
+    (process,) = aggregate_pc_sampling(workload, GFX942_SYS_INFO)
+    (line,) = process.code_objects[0].instruction_lines
+
+    assert line.active_thread_percent == pytest.approx((16 + 32 * 64) / 33 / 64 * 100)
+    assert line.wave_occupancy_percent == pytest.approx((1 + 32) / 2 / 32 * 100)
+
+
+def test_more_active_lanes_than_the_wave_size_warns_once_per_workload() -> None:
+    """A wave64 kernel on a GPU that reports a wave size of 32 shows twice its
+    true active threads, and analyze warns once."""
+    workload = WorkloadPcSamples(
+        gpu_arch="gfx942",
+        processes=[
+            make_stochastic_process(
+                make_stochastic_samples(WORKED_EXAMPLE_SAMPLES[:1]),
+                {7: "kernel"},
+                pid=pid,
+            )
+            for pid in (100, 101)
+        ],
+    )
+
+    with patch("pc_sampling.pc_sampling_analysis.console_warning") as warning:
+        first_process, _ = aggregate_pc_sampling(
+            workload, {**GFX942_SYS_INFO, "wave_size": 32}
+        )
+
+    warning.assert_called_once()
+    (line,) = first_process.code_objects[0].instruction_lines
+    assert line.active_thread_percent == 200
+
+
+def test_aggregate_instruction_line_groups_sums_percents_and_averages_active_threads():
+    """Active threads of a group is averaged over the sample_waves of its lines."""
+    lines = [
+        make_instruction_line_record(
+            10,
+            5,
+            {},
+            25.0,
+            50.0,
+            hole_percent=1.0,
+            active_percent=2.0,
+            hotspot_percent=10.0,
+            valu_active_percent=0.5,
+            matrix_active_percent=1.5,
+            sample_waves=10,
+        ),
+        make_instruction_line_record(
+            30,
+            5,
+            {},
+            75.0,
+            50.0,
+            hole_percent=3.0,
+            active_percent=4.0,
+            hotspot_percent=30.0,
+            valu_active_percent=1.5,
+            matrix_active_percent=2.5,
+            sample_waves=30,
+        ),
+    ]
+
+    counts = aggregate_instruction_line_groups({"kernel": lines})["kernel"]
+
+    assert (
+        counts.hole_percent,
+        counts.active_percent,
+        counts.hotspot_percent,
+        counts.valu_active_percent,
+        counts.matrix_active_percent,
+    ) == (4.0, 6.0, 40.0, 2.0, 4.0)
+    assert counts.active_thread_percent == pytest.approx((25 * 10 + 75 * 30) / 40)
+
+
+def test_load_pc_sampling_data_kernel_filter_keeps_the_percents() -> None:
+    """The total covers the kernels that -k filters out."""
+    samples = pd.concat(
+        [
+            make_stochastic_samples(
+                [(0x10, "VALU", None, 1, ("valu",), (), 32)], kernel_id=7
+            ),
+            make_stochastic_samples(
+                [(0x20, "MATRIX", None, 1, ("matrix",), (), 32)] * 3, kernel_id=8
+            ),
+        ],
+        ignore_index=True,
+    )
+    process_records = aggregate_pc_sampling(
+        WorkloadPcSamples(
+            gpu_arch="gfx942",
+            processes=[make_stochastic_process(samples, {7: "vecCopy", 8: "vecAdd"})],
+        ),
+        GFX942_SYS_INFO,
+    )
+
+    table = load_pc_sampling_data(
+        make_pc_sampling_workload("vecCopy"), process_records, "stochastic"
+    )
+
+    assert table[
+        [
+            "Kernel_Name",
+            "hotspot_percent",
+            "valu_active_percent",
+            "matrix_active_percent",
+        ]
+    ].values.tolist() == [["vecCopy", 25.0, 25.0, 0.0]]

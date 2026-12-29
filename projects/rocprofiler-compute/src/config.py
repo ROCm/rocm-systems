@@ -7,6 +7,10 @@ from pathlib import Path
 rocprof_compute_home = Path(__file__).resolve().parent
 # One folder of metric view files for each metric library arch.
 metric_views_dir = rocprof_compute_home / "rocprof_compute_soc" / "metric_views"
+# Counter definitions for the GPUs that don't use the ones in rocprofiler-sdk.
+sdk_config_path = (
+    rocprof_compute_home / "rocprof_compute_soc" / "profile_configs" / "sdk_config.yaml"
+)
 # Built by tools/instruction_pipeline_generator.py, read by PC sampling analysis.
 instruction_pipelines_path = (
     rocprof_compute_home / "pc_sampling" / "instruction_pipelines.yaml"

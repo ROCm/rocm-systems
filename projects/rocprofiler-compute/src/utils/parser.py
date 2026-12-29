@@ -9,12 +9,11 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from pc_sampling.pc_samples import PcSamples
 from pc_sampling.pc_sampling_analysis import (
     InstructionLineRecord,
+    ProcessRecord,
     SampleCountsRecord,
-    aggregate_instruction_lines,
-    load_aggregated_pc_sampling,
+    aggregate_instruction_line_groups,
 )
 from rocprof_compute_soc.metric_views.loader import (
     MetricIdMap,
@@ -372,6 +371,11 @@ def _format_pc_sampling_display_frame(
         "issue_count",
         "stall_count",
         "wave_occupancy_percent",
+        "hole_percent",
+        "active_percent",
+        "hotspot_percent",
+        "valu_active_percent",
+        "matrix_active_percent",
         "stall_reason",
     ]
     columns_to_return = shared_columns + (
@@ -385,17 +389,17 @@ def _format_pc_sampling_display_frame(
 @demarcate
 def load_pc_sampling_data(
     workload: schema.Workload,
-    pc_samples: Optional[List[PcSamples]] = None,
+    process_records: Optional[List[ProcessRecord]] = None,
     pc_sampling_method: Optional[str] = None,
     num_rows: Optional[int] = None,
 ) -> pd.DataFrame:
     """Return the per-kernel table for a single kernel or all.
 
-    Loads the instruction lines of each process, then aggregates each kernel's
-    lines across all processes into one row, for all kernels (no `-k`) or a
-    single kernel (one `-k`). The output schema is identical either way.
+    Aggregates each kernel's instruction lines across all processes into one
+    row, for all kernels (no `-k`) or a single kernel (one `-k`). The output
+    schema is identical either way.
     """
-    if not pc_samples:
+    if not process_records:
         return pd.DataFrame()
 
     if pc_sampling_method is None:
@@ -424,13 +428,10 @@ def load_pc_sampling_data(
 
         kernel_name = kernel_top_df.iloc[kernel_index]["Kernel_Name"]
 
-    sys_info = (
-        workload.sys_info.iloc[0].to_dict() if not workload.sys_info.empty else {}
-    )
     instruction_lines = [
         line
-        for process_samples in pc_samples
-        for code_object in load_aggregated_pc_sampling(process_samples, sys_info)
+        for process in process_records
+        for code_object in process.code_objects
         for line in code_object.instruction_lines
     ]
     lines_by_kernel: Dict[str, List[InstructionLineRecord]] = defaultdict(list)
@@ -447,10 +448,7 @@ def load_pc_sampling_data(
         return pd.DataFrame()
 
     return _format_pc_sampling_display_frame(
-        {
-            name: aggregate_instruction_lines(lines)
-            for name, lines in lines_by_kernel.items()
-        },
+        aggregate_instruction_line_groups(lines_by_kernel),
         pc_sampling_method,
         num_rows=num_rows,
     )

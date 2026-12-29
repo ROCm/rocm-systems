@@ -55,6 +55,9 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 ### Resolved issues
 
+- Fixed `rocprofv3 --stats` being silently ignored when none of the selected output
+  formats support statistics. `rocprofv3` now warns and directs users to
+  `rocpd summary` to generate statistics from the ROCpd database.
 - Fixed process attachment when a framework such as PyTorch exposes an ambient
   `rocprofiler_configure` symbol. With attachment enabled, the listener remains available and the
   requested attachment tool is configured as a late client without stopping existing clients.

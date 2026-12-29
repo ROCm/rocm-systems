@@ -26,6 +26,10 @@ All pull requests must pass CI checks before merging. For `rocprofiler-compute`,
 > [!TIP]
 > Run our pre-commit hooks locally before pushing to catch formatting issues early. See [Using Pre-Commit Hooks](#using-pre-commit-hooks) below for setup instructions.
 
+### Adding Tests
+
+Register each test module in `CMakeLists.txt` with its own `add_test`. Add its test name to the `test_patterns` of the quickest category in `tests/test_categories.yaml` that should run it. Slower categories inherit it. [`shared/ctest/README.md`](../../shared/ctest/README.md) explains the categories.
+
 ## Adding or Changing Command-Line Options
 
 Follow these rules for every new or changed option in
@@ -529,6 +533,10 @@ When you bump `VERSION`, set `version` in each stored test workload
 (`tests/workloads/**/sysinfo.csv`) to the new version. The
 `workload-version-check` pre-commit hook (`tools/validate_workload_versions.py`)
 fails until they match.
+
+## Analyze Output
+
+Profile mode writes the workload folder, and analyze only reads it. Every file that analyze writes, debug files included, goes under the analyze output name (`--output-name`, or `rocprof_compute_<uuid>`), never into the workload folder.
 
 ## Profile Mode Dependency Policy
 

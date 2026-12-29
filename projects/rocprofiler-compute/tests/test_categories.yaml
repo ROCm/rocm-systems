@@ -56,6 +56,9 @@ test_categories:
       - test_per_kernel_isa_export
       - test_per_source_line_export
       - test_pc_sampling_csv_export
+      - test_sample_classifier
+      - test_pc_sample_metrics
+      - test_instruction_type_comparison
       - test_rocpd_data
       - test_roofline_calc
       - test_roofline_main
@@ -111,6 +114,10 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_profile_vllm_offline
+      - test_profile_vllm_online
+      - test_profile_sglang_offline
+      - test_profile_sglang_online
     rocprofiler_compute_ci_exclude:
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -123,6 +130,10 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_profile_vllm_offline
+      - test_profile_vllm_online
+      - test_profile_sglang_offline
+      - test_profile_sglang_online
     labels:
       - "quick"
       - "pre-commit"
@@ -204,9 +215,11 @@ test_categories:
       - test_per_kernel_isa_export
       - test_per_source_line_export
       - test_pc_sampling_csv_export
+      - test_sample_classifier
+      - test_pc_sample_metrics
+      - test_instruction_type_comparison
       - test_pc_sampling_analysis
       - test_pc_samples
-      - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv
       - test_csv_compression
@@ -263,6 +276,10 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_profile_vllm_offline
+      - test_profile_vllm_online
+      - test_profile_sglang_offline
+      - test_profile_sglang_online
     rocprofiler_compute_ci_exclude:
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -275,6 +292,10 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_profile_vllm_offline
+      - test_profile_vllm_online
+      - test_profile_sglang_offline
+      - test_profile_sglang_online
     labels:
       - "standard"
       - "pr"
@@ -364,9 +385,11 @@ test_categories:
       - test_per_kernel_isa_export
       - test_per_source_line_export
       - test_pc_sampling_csv_export
+      - test_sample_classifier
+      - test_pc_sample_metrics
+      - test_instruction_type_comparison
       - test_pc_sampling_analysis
       - test_pc_samples
-      - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv
       - test_csv_compression
@@ -423,6 +446,10 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_profile_vllm_offline
+      - test_profile_vllm_online
+      - test_profile_sglang_offline
+      - test_profile_sglang_online
     rocprofiler_compute_ci_exclude:
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -435,6 +462,10 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_profile_vllm_offline
+      - test_profile_vllm_online
+      - test_profile_sglang_offline
+      - test_profile_sglang_online
     labels:
       - "comprehensive"
       - "nightly"
@@ -524,9 +555,11 @@ test_categories:
       - test_per_kernel_isa_export
       - test_per_source_line_export
       - test_pc_sampling_csv_export
+      - test_sample_classifier
+      - test_pc_sample_metrics
+      - test_instruction_type_comparison
       - test_pc_sampling_analysis
       - test_pc_samples
-      - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv
       - test_csv_compression
@@ -583,6 +616,10 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_profile_vllm_offline
+      - test_profile_vllm_online
+      - test_profile_sglang_offline
+      - test_profile_sglang_online
     rocprofiler_compute_ci_exclude:
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -595,6 +632,10 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_profile_vllm_offline
+      - test_profile_vllm_online
+      - test_profile_sglang_offline
+      - test_profile_sglang_online
     labels:
       - "full"
       - "weekly"

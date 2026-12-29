@@ -250,6 +250,20 @@ class TestRocprofilerSystemsInstrument(RocprofsysTest):
         ]
         self.assert_file_exists(expected_files_paths)
 
+    @pytest.mark.timeout(240)
+    @pytest.mark.parametrize("option", ["-c", "--command"])
+    def test_simulate_command_option(self, option):
+        """Test passing the application via -c/--command instead of after '--'."""
+        ls_name, _ = get_ls_command()
+
+        result = self.run_test(
+            "baseline",
+            target=self.target,
+            run_args=["--simulate", "-v", "1", option, ls_name],
+            fail_on_not_found=True,
+        )
+        self.assert_regex(result, pass_regex=[r"command :: '[^' ]+'\.\.\."])
+
     @pytest.mark.timeout(120)
     def test_simulate_lib(self, rocprof_config):
         causal_api_lib = (

@@ -58,15 +58,7 @@ python3 -m pip install -r requirements-development.txt
 
 ## Testing
 
-Populate the <username> variable in `docker/docker-compose.therock.tarball.yml`.
-Populate the <tarball_name> variable in `docker/Dockerfile.therock.tarball` (see the comment there for the naming convention and nightly index).
-
-To quickly get the environment (bash shell) for building and testing, run the following commands:
-* `cd docker`
-* If the docker image is not available on the machine, then build the image, otherwise skip this step: `docker compose -f docker-compose.therock.tarball.yml build`
-* Launch the container, and check the name of the container: `docker compose -f docker-compose.therock.tarball.yml up --force-recreate -d `
-* Run bash shell on the launched container: `docker exec -it <container_name> bash`
-* If testing is done, kill the container: `docker container kill <container_name>`
+To get a container for building and testing, follow [`docker/README.md`](docker/README.md). It lists the Docker images and the placeholders to fill in for each one.
 
 Inside the docker container, clean, build, then install the project with tests enabled:
 ```

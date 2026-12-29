@@ -31,15 +31,15 @@ from pc_sampling.code_object_analysis import (
 )
 from pc_sampling.pc_samples import (
     PcSamples,
-    load_pc_samples,
+    WorkloadPcSamples,
     process_pc_sampling_kernel_traces,
 )
 from pc_sampling.pc_sampling_analysis import (
     SOURCE_LINE_MISSING,
     InstructionLineRecord,
     SampleCountsRecord,
-    aggregate_instruction_lines,
-    load_aggregated_pc_sampling,
+    aggregate_instruction_line_groups,
+    aggregate_pc_sampling,
 )
 from pc_sampling.per_kernel_isa_export import (
     WorkloadIsaExport,
@@ -106,7 +106,7 @@ from utils.utils_analysis import (
     impute_counters_iteration_multiplex,
     pass_tables_on_rows,
 )
-from utils.utils_common import get_uuid, get_version, normalize_filter_to_str_list
+from utils.utils_common import get_version, normalize_filter_to_str_list
 from utils.utils_counter_defs import (
     extract_counters_and_variables,
 )
@@ -345,11 +345,16 @@ class db_analysis(OmniAnalyze_Base):
         super().pre_processing()
 
         self._roofline_ceilings_per_workload = self.calc_roofline_ceilings()
-        self._pc_samples_per_workload = (
-            {path: load_pc_samples(path) for path in self._runs}
-            if self.pc_sampling_collected()
-            else {}
-        )
+        self._pc_samples_per_workload = {
+            path: self.load_collected_pc_samples(path) for path in self._runs
+        }
+        self._pc_sampling_records_per_workload = {
+            path: aggregate_pc_sampling(
+                pc_samples, self._runs[path].sys_info.iloc[0].to_dict()
+            )
+            for path, pc_samples in self._pc_samples_per_workload.items()
+        }
+        self.write_pc_sampling_debug_files(self._pc_sampling_records_per_workload)
         self._pmc_df_per_workload, self._pass_tables_per_workload = (
             self.calc_pmc_df_data()
         )
@@ -375,11 +380,7 @@ class db_analysis(OmniAnalyze_Base):
         super().run_analysis()
 
         # Initialize analysis database
-        # Create db uuid
-        if self.get_args().output_name:
-            db_name = f"{self.get_args().output_name}.db"
-        else:
-            db_name = f"rocprof_compute_{get_uuid()}.db"
+        db_name = f"{self.analyze_output_name()}.db"
         Database.init(db_name)
         console_debug(f"Initialized database: {db_name}")
 
@@ -410,9 +411,9 @@ class db_analysis(OmniAnalyze_Base):
                 workload_path,
                 {
                     kernel_name: kernel_short_name
-                    for process_samples in self._pc_samples_per_workload.get(
-                        workload_path, []
-                    )
+                    for process_samples in self._pc_samples_per_workload[
+                        workload_path
+                    ].processes
                     for kernel_name, kernel_short_name in zip(
                         process_samples.kernels["kernel_name"],
                         process_samples.kernels["kernel_short_name"],
@@ -740,10 +741,11 @@ class db_analysis(OmniAnalyze_Base):
         sampled_instructions: List[
             Tuple[orm.InstructionLine, InstructionLineRecord]
         ] = []
-        for process_samples in self._pc_samples_per_workload.get(workload_path, []):
-            pid = process_samples.pid
-
-            for code_object in load_aggregated_pc_sampling(process_samples, sys_info):
+        instruction_records_by_kernel: DefaultDict[
+            orm.Kernel, List[InstructionLineRecord]
+        ] = defaultdict(list)
+        for process in self._pc_sampling_records_per_workload[workload_path]:
+            for code_object in process.code_objects:
                 for instruction_record in code_object.instruction_lines:
                     kernel = kernel_objs.get(instruction_record.kernel_name)
                     if kernel is None:
@@ -755,7 +757,7 @@ class db_analysis(OmniAnalyze_Base):
                         instruction_record,
                         self._get_or_create_code_object_store(
                             code_object_stores,
-                            (pid, code_object.code_object_id),
+                            (process.pid, code_object.code_object_id),
                             code_object.load_base,
                             workload_obj,
                         ),
@@ -765,10 +767,15 @@ class db_analysis(OmniAnalyze_Base):
                         sys_info.get("gpu_arch"),
                     )
                     sampled_instructions.append((instruction_row, instruction_record))
+                    instruction_records_by_kernel[kernel].append(instruction_record)
 
-        # Source lines aggregate the instructions of all processes, so their
-        # states are added once every process is loaded.
+        # Source lines and kernels aggregate the instructions of all processes,
+        # so their states are added once every process is loaded.
         self._add_source_line_sample_states(sampled_instructions)
+        for kernel_row, sample_counts in aggregate_instruction_line_groups(
+            instruction_records_by_kernel
+        ).items():
+            db_analysis._add_pc_sample_state(sample_counts, kernel_row=kernel_row)
         return code_object_stores
 
     @staticmethod
@@ -815,15 +822,17 @@ class db_analysis(OmniAnalyze_Base):
         instruction: Optional[str],
         gpu_arch: Optional[str],
     ) -> Optional[orm.InstructionTypeLookup]:
-        """Return the lookup row for an instruction's execution pipeline.
+        """Return the lookup row of the instruction type that the compiler assigns.
 
         None when the mnemonic is unknown, which leaves the column NULL and
         makes the missing table entry visible.
         """
-        pipeline = InstructionPipelines.lookup(instruction, gpu_arch)
-        if pipeline is None:
+        llvm_instruction_type = InstructionPipelines.lookup(instruction, gpu_arch)
+        if llvm_instruction_type is None:
             return None
-        return Database.get_or_create_type(orm.InstructionTypeLookup, pipeline)
+        return Database.get_or_create_type(
+            orm.InstructionTypeLookup, llvm_instruction_type.value
+        )
 
     @staticmethod
     def _add_instruction_line(
@@ -854,7 +863,12 @@ class db_analysis(OmniAnalyze_Base):
         sample_state = db_analysis._add_pc_sample_state(
             instruction_record, instruction_row=instruction_row
         )
-        for text, count in instruction_record.inst_types.items():
+        if instruction_record.hardware_instruction_type is not None:
+            sample_state.hardware_instruction_type_lookup = Database.get_or_create_type(
+                orm.HardwareInstructionTypeLookup,
+                instruction_record.hardware_instruction_type,
+            )
+        for text, count in instruction_record.sdk_instruction_types.items():
             Database.get_session().add(
                 orm.InstructionSample(
                     pc_sample_state=sample_state,
@@ -887,13 +901,14 @@ class db_analysis(OmniAnalyze_Base):
                     instruction_row
                 ] = instruction_record
 
-        for (
-            source_line_row,
-            instruction_records,
-        ) in instruction_records_by_source_line.items():
+        for source_line_row, sample_counts in aggregate_instruction_line_groups({
+            source_line_row: list(instruction_records.values())
+            for source_line_row, instruction_records in (
+                instruction_records_by_source_line.items()
+            )
+        }).items():
             db_analysis._add_pc_sample_state(
-                aggregate_instruction_lines(list(instruction_records.values())),
-                source_line_row=source_line_row,
+                sample_counts, source_line_row=source_line_row
             )
 
     @staticmethod
@@ -902,8 +917,9 @@ class db_analysis(OmniAnalyze_Base):
         *,
         instruction_row: Optional[orm.InstructionLine] = None,
         source_line_row: Optional[orm.SourceLine] = None,
+        kernel_row: Optional[orm.Kernel] = None,
     ) -> orm.PCSampleState:
-        """Insert the sample state of one instruction line or one source line.
+        """Insert the sample state of one instruction line, source line or kernel.
 
         Also inserts the stall-reason counts of the sample state.
         """
@@ -913,8 +929,14 @@ class db_analysis(OmniAnalyze_Base):
             stall_count=sample_counts.stall_count,
             active_thread_percent=sample_counts.active_thread_percent,
             wave_occupancy_percent=sample_counts.wave_occupancy_percent,
+            hole_percent=sample_counts.hole_percent,
+            active_percent=sample_counts.active_percent,
+            hotspot_percent=sample_counts.hotspot_percent,
+            valu_active_percent=sample_counts.valu_active_percent,
+            matrix_active_percent=sample_counts.matrix_active_percent,
             instruction_line=instruction_row,
             source_line=source_line_row,
+            kernel=kernel_row,
         )
         Database.get_session().add(sample_state)
 
@@ -943,7 +965,7 @@ class db_analysis(OmniAnalyze_Base):
         """Add dispatched kernels' disassembly as instruction lines,
         skipping any offset already present."""
         gpu_arch = sys_info.get("gpu_arch")
-        for process_samples in self._pc_samples_per_workload.get(workload_path, []):
+        for process_samples in self._pc_samples_per_workload[workload_path].processes:
             pid = process_samples.pid
             kernel_by_symbol = self._kernel_by_symbol(process_samples, kernel_objs)
             invoked_code_object_ids = {
@@ -1440,7 +1462,7 @@ class db_analysis(OmniAnalyze_Base):
 
     def calc_dispatch_data(
         self,
-        pc_samples_per_workload: dict[str, List[PcSamples]],
+        pc_samples_per_workload: dict[str, WorkloadPcSamples],
     ) -> dict[str, pd.DataFrame]:
         dispatch_data_per_workload: dict[str, pd.DataFrame] = {}
 
@@ -1448,7 +1470,7 @@ class db_analysis(OmniAnalyze_Base):
             if self.pc_sampling_only():
                 dispatch_data_per_workload[workload_path] = (
                     self._build_pc_sampling_dispatch_data(
-                        pc_samples_per_workload.get(workload_path, []),
+                        pc_samples_per_workload[workload_path].processes,
                         self._runs[workload_path],
                     )
                 )
