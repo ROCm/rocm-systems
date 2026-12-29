@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 668 | 668 | 0 |
-| **total** | **668** | **668** | **0** |
+| `contract` | 669 | 669 | 0 |
+| **total** | **669** | **669** | **0** |
 
 ## Tier: `contract`
 
@@ -699,11 +699,12 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Ipc_HipIpcOpenEventHandle_Default_SameProcessRoundTrip` | hipIpcOpenEventHandle | opening a self-produced interprocess event handle either yields a non-null event or is skipped as an unsupported same-process operation |
 | `Contract_Ipc_HipIpcOpenMemHandle_Default_SameProcessRoundTrip` | hipIpcOpenMemHandle | opening a self-produced IPC mem handle either yields a non-null mapping or is skipped as an unsupported same-process operation |
 
-### `jit_link` (7 cases)
+### `jit_link` (8 cases)
 
 | Case | API | Asserts |
 |---|---|---|
 | `Contract_JitLink_HipLinkAddData_InvalidImage_IsRejected` | hipLinkAddData | rejects a null/invalid image and a malformed input of a valid type |
+| `Contract_JitLink_HipLinkAddData_MalformedSpirv_IsRejected` | hipLinkAddData | rejects hipJitInputSpirv input with a malformed SPIR-V header |
 | `Contract_JitLink_HipLinkAddFile_InvalidInputType_IsRejected` | hipLinkAddFile | rejects adding a file with an unsupported input type / missing file |
 | `Contract_JitLink_HipLinkComplete_NullOutputs_AreRejected` | hipLinkComplete | rejects null output image and size pointers |
 | `Contract_JitLink_HipLinkCreate_Destroy_RoundTrips` | hipLinkCreate | a created link state round-trips through hipLinkDestroy without error |

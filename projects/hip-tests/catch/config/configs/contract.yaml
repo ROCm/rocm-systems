@@ -1941,6 +1941,9 @@ contract:
   Contract_JitLink_HipLinkAddData_InvalidImage_IsRejected:
     <<: *level_0
     tags: [jit_link, P0]
+  Contract_JitLink_HipLinkAddData_MalformedSpirv_IsRejected:
+    <<: *level_0
+    tags: [jit_link, P0]
   Contract_JitLink_HipLinkAddFile_InvalidInputType_IsRejected:
     <<: *level_0
     tags: [jit_link, P0]

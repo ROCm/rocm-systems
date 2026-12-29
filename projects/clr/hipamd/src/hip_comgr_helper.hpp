@@ -117,6 +117,9 @@ void GenerateUniqueFileName(std::string& name);
 
 bool CheckIfBundled(std::string_view llvm_bitcode);
 
+// Checks the SPIR-V module header; the body is left to the translator.
+bool IsSpirvModule(std::string_view image);
+
 bool UnbundleUsingComgr(std::string_view source, const std::string& isa,
                         const std::vector<std::string>& linkOptions, std::string& buildLog,
                         std::vector<char>& unbundled_spirv_bitcode, const char* bundleEntryIDs[],

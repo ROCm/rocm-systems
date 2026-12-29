@@ -73,6 +73,19 @@ HIP_TEST_CASE(Contract_JitLink_HipLinkAddData_InvalidImage_IsRejected) {
   HIP_CHECK(hipLinkDestroy(state));
 }
 
+// @asserts: hipLinkAddData - rejects hipJitInputSpirv input with a malformed SPIR-V header
+HIP_TEST_CASE(Contract_JitLink_HipLinkAddData_MalformedSpirv_IsRejected) {
+  hipLinkState_t state = CreateLinkState();
+
+  // Valid magic and version, nonzero reserved schema word
+  const uint32_t header[] = {0x07230203, 0x00010000, 0, 1, 1};
+  REQUIRE(hipLinkAddData(state, hipJitInputSpirv, const_cast<uint32_t*>(header), sizeof(header),
+                         "malformed", 0, nullptr, nullptr) != hipSuccess);
+  (void)hipGetLastError();
+
+  HIP_CHECK(hipLinkDestroy(state));
+}
+
 // @asserts: hipLinkAddFile - rejects adding a file with an unsupported input type / missing file
 HIP_TEST_CASE(Contract_JitLink_HipLinkAddFile_InvalidInputType_IsRejected) {
   hipLinkState_t state = CreateLinkState();
