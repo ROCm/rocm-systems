@@ -1164,7 +1164,7 @@ public:
     std::optional<pthread_t> thread;
     {
       std::lock_guard lock(init_mutex_);
-      if (!local_vm_needs_exit_status_locked()) {
+      if (!local_vm_needs_exit_status_locked() && !local_vm_has_plugins_locked()) {
         return;
       }
       shutdown_requested_ = true;
@@ -6154,6 +6154,14 @@ private:
       }
     }
     return false;
+  }
+
+  /// @brief True when plugins are loaded on a VM that is still alive at process exit.
+  /// @details Plugins write their final reports when simulation stops. A runtime that
+  /// exits without closing its device descriptors never destroys the VM, so process
+  /// exit stops the engine to let those reports run.
+  bool local_vm_has_plugins_locked() const {
+    return local_vm_ && local_vm_->plugin_group_active.load(std::memory_order_acquire);
   }
 
   /// @brief Tear the local backend down iff a shutdown was requested and no

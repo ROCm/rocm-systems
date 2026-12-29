@@ -1714,8 +1714,18 @@ add_test(
         ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_wait_checking_cli.py -v
 )
 set_tests_properties(RocjitsuWaitCheckingCliTest PROPERTIES TIMEOUT 120)
+add_test(
+    NAME RocjitsuRaceSummaryAtExitTest
+    COMMAND
+        ${CMAKE_COMMAND} -E env RJ_ROCJITSU=$<TARGET_FILE:rocjitsu_bin>
+        RJ_SIM_CONFIG=${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json
+        ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_race_summary_at_exit.py -v
+)
+set_tests_properties(RocjitsuRaceSummaryAtExitTest PROPERTIES TIMEOUT 120)
 if(NOT ROCJITSU_ENABLE_INTERPOSER)
     set_tests_properties(RocjitsuWaitCheckingCliTest PROPERTIES DISABLED TRUE)
+    set_tests_properties(RocjitsuRaceSummaryAtExitTest PROPERTIES DISABLED TRUE)
     add_test(
         NAME RocjitsuInterposerDisabled
         COMMAND

@@ -696,8 +696,12 @@ util::Result RaceDetectorPlugin::initialize(const char *config_json,
   return util::Result::success();
 }
 
-RaceDetectorPlugin::~RaceDetectorPlugin() {
-  if (!initialization_failed_) {
+RaceDetectorPlugin::~RaceDetectorPlugin() { writeSummaryOnce(); }
+
+void RaceDetectorPlugin::onShutdown() { writeSummaryOnce(); }
+
+void RaceDetectorPlugin::writeSummaryOnce() {
+  if (!initialization_failed_ && !summary_written_.exchange(true)) {
     sink().write(getSummary());
   }
 }

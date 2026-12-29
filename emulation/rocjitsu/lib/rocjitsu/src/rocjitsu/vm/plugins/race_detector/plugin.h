@@ -188,6 +188,9 @@ public:
   /// Returns failure with a diagnostic for malformed configuration.
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
   ~RaceDetectorPlugin() override;
+  /// Writes the summary once simulation has stopped. A VM that stays alive until process
+  /// exit stops without being destroyed.
+  void onShutdown() override;
 
   bool observes_sgpr_reads() const override { return false; }
   bool observes_vgpr_reads() const override { return false; }
@@ -252,8 +255,11 @@ public:
   std::string getSummary() const;
 
 private:
+  void writeSummaryOnce();
+
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
+  std::atomic<bool> summary_written_{false};
   bool lds_waw_ = false;
   enum TraceEvent : uint8_t { TraceLds = 1, TraceWait = 2, TraceBarrier = 4, TraceInstruction = 8 };
   static constexpr uint8_t kDefaultTraceEvents = TraceLds | TraceWait | TraceBarrier;
