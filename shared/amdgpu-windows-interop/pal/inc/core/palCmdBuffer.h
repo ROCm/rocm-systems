@@ -644,6 +644,7 @@ struct DynamicComputeShaderInfo
 
     uint32 ldsBytesPerTg; ///< Override the amount of LDS space used per thread-group for this pipeline, in bytes.
                           ///  Zero indicates that the LDS size determined at pipeline-compilation time will be used.
+
 };
 
 /// Specifies info on how a graphics shader should use resources.
@@ -4605,6 +4606,12 @@ public:
         PerfTraceMarkerType markerType,
         uint32              markerData) = 0;
 
+    /// Forces the RLC to immediately take a streaming performance monitor (SPM) sample.
+    ///
+    /// Typically used after inserting SPM trace markers so the new marker values are captured in a sample right away.
+    /// This is a no-op on hardware which does not support forced SPM sampling.
+    virtual void CmdForceSpmSample() = 0;
+
     /// Inserts a set of SQ thread trace markers for consumption by the Radeon GPU Profiler (RGP).
     ///
     /// Only supported on Universal and Compute engines.
@@ -4724,6 +4731,30 @@ public:
         const uint32   alignT  = Util::Max<uint32>(alignment, alignof(T));
         const gpusize  gpuAddr = CmdAllocateEmbeddedData(sizeof(T), alignT, &mappedMem);
         *ppValue = mappedMem.Cast<T>();
+        return gpuAddr;
+    }
+
+    /// A convenient CmdAllocateEmbeddedData wrapper which allocates properly aligned space for a span of "T" values.
+    /// For example, the client might wish to allocate space for an array of image view resource descriptors.
+    /// This function automatically computes the correct embedded data size and alignment, and safely casts the Span.
+    ///
+    /// @param [out] pSpan        The span of "T" values is written here. Must not be nullptr.
+    /// @param [in]  numElements  How many "T" values to include in pSpan.
+    /// @param [in]  alignment    Minimum GPU address alignment of the embedded data in bytes, defaults to "alignof(T)".
+    ///                           This should only be manually specified when the GPU requires higher alignment. The
+    ///                           provided alignment is clamped to at least "alignof(T)" to satisfy CPU alignment.
+    ///
+    /// @returns The GPU address of the aligned embedded data.
+    template<typename T>
+    gpusize CmdAllocateEmbeddedSpan(
+        Util::Span<T>* pSpan,
+        uint32         numElements,
+        uint32         alignment = alignof(T))
+    {
+        Util::ByteSpan mappedMem;
+        const uint32   alignT  = Util::Max<uint32>(alignment, alignof(T));
+        const gpusize  gpuAddr = CmdAllocateEmbeddedData(numElements * sizeof(T), alignT, &mappedMem);
+        *pSpan = mappedMem.CastSpan<T>();
         return gpuAddr;
     }
 
@@ -5006,14 +5037,6 @@ public:
     {
         m_funcTable.pfnCmdDispatchAql(this, dispatchInfo, pFeedback);
     }
-
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 954
-    inline void CmdDispatchAql(
-        const DispatchAqlParams& dispatchInfo)
-    {
-        CmdDispatchAql(dispatchInfo, nullptr);
-    }
-#endif
 
     /// Starts thread-trace/counter-collection - used by GPS Shim's OpenShimInterface via DXCP
     /// Only valid for the GPU Profiler layer (which is enabled separately by the GPS Shim during usage of these

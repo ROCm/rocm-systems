@@ -31,30 +31,35 @@ template <bool Bf16> __m256 widen(__m256i words, int shift, uint32_t negate) {
 template <bool Bf16, bool PairFirst = false>
 void dot(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint32_t *a,
          const uint32_t *b, const uint32_t *c) {
-  const int a0 = instruction_flags & RJ_ARITH_DOT_LO_A_HIGH ? 16 : 0;
-  const int b0 = instruction_flags & RJ_ARITH_DOT_LO_B_HIGH ? 16 : 0;
-  const int a1 = instruction_flags & RJ_ARITH_DOT_HI_A_LOW ? 0 : 16;
-  const int b1 = instruction_flags & RJ_ARITH_DOT_HI_B_LOW ? 0 : 16;
-  const auto neg_c = _mm256_set1_epi32(instruction_flags & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0);
+  const int a0 = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH ? 16 : 0;
+  const int b0 = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH ? 16 : 0;
+  const int a1 = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW ? 0 : 16;
+  const int b1 = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW ? 0 : 16;
+  const auto neg_c =
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0);
   for (int lane = 0; lane < 32; lane += 8) {
     auto va = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
     auto vb = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
     auto acc = _mm256_castsi256_ps(_mm256_xor_si256(
         _mm256_and_si256(
             _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane)),
-            _mm256_set1_epi32(instruction_flags & RJ_ARITH_DOT_ABS_C ? 0x7fffffff : -1)),
+            _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffff : -1)),
         neg_c));
     if constexpr (PairFirst) {
-      auto low = _mm256_mul_ps(widen<Bf16>(va, a0, instruction_flags & RJ_ARITH_DOT_NEG_LO_A),
-                               widen<Bf16>(vb, b0, instruction_flags & RJ_ARITH_DOT_NEG_LO_B));
-      auto high = _mm256_mul_ps(widen<Bf16>(va, a1, instruction_flags & RJ_ARITH_DOT_NEG_HI_A),
-                                widen<Bf16>(vb, b1, instruction_flags & RJ_ARITH_DOT_NEG_HI_B));
+      auto low =
+          _mm256_mul_ps(widen<Bf16>(va, a0, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_A),
+                        widen<Bf16>(vb, b0, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_B));
+      auto high =
+          _mm256_mul_ps(widen<Bf16>(va, a1, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_A),
+                        widen<Bf16>(vb, b1, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_B));
       acc = _mm256_add_ps(_mm256_add_ps(low, high), acc);
     } else {
-      acc = _mm256_fmadd_ps(widen<Bf16>(va, a0, instruction_flags & RJ_ARITH_DOT_NEG_LO_A),
-                            widen<Bf16>(vb, b0, instruction_flags & RJ_ARITH_DOT_NEG_LO_B), acc);
-      acc = _mm256_fmadd_ps(widen<Bf16>(va, a1, instruction_flags & RJ_ARITH_DOT_NEG_HI_A),
-                            widen<Bf16>(vb, b1, instruction_flags & RJ_ARITH_DOT_NEG_HI_B), acc);
+      acc = _mm256_fmadd_ps(widen<Bf16>(va, a0, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_A),
+                            widen<Bf16>(vb, b0, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_B),
+                            acc);
+      acc = _mm256_fmadd_ps(widen<Bf16>(va, a1, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_A),
+                            widen<Bf16>(vb, b1, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_B),
+                            acc);
     }
     auto lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
                                             _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));

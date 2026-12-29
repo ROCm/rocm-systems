@@ -39,6 +39,7 @@ struct SdmaStubCall {
   void* src;
   size_t size;
   uint64_t* signal;
+  int tag;  // SdmaQueueDeviceHandle::tag of the queue the call went to
 };
 
 constexpr int kSdmaStubLogCap = 8;
@@ -53,13 +54,14 @@ struct SdmaStubLog {
 extern __device__ SdmaStubLog g_sdmaStubLog;
 
 // Returns true in record-only mode (caller skips the copy); calls past kSdmaStubLogCap only bump count.
-__device__ __forceinline__ bool sdmaStubRecord(SdmaStubOp op, void* dst, void* src, size_t size, uint64_t* signal) {
+__device__ __forceinline__ bool sdmaStubRecord(SdmaStubOp op, void* dst, void* src, size_t size, uint64_t* signal,
+                                               int tag) {
   if (!g_sdmaStubLog.recordOnly) {
     return false;
   }
   const unsigned int idx = atomicAdd(&g_sdmaStubLog.count, 1U);
   if (idx < static_cast<unsigned int>(kSdmaStubLogCap)) {
-    g_sdmaStubLog.calls[idx] = SdmaStubCall{op, dst, src, size, signal};
+    g_sdmaStubLog.calls[idx] = SdmaStubCall{op, dst, src, size, signal, tag};
   }
   return true;
 }
@@ -86,8 +88,7 @@ __device__ __forceinline__ void memcpyDevice(void* dst, const void* src, size_t 
 }
 
 __device__ __forceinline__ void put(SdmaQueueDeviceHandle& handle, void* dst, void* src, size_t size) {
-  (void)handle;
-  if (sdmaStubRecord(kSdmaStubPut, dst, src, size, nullptr)) {
+  if (sdmaStubRecord(kSdmaStubPut, dst, src, size, nullptr, handle.tag)) {
     return;
   }
   memcpyDevice(dst, src, size);
@@ -95,16 +96,14 @@ __device__ __forceinline__ void put(SdmaQueueDeviceHandle& handle, void* dst, vo
 
 __device__ __forceinline__ void putSignal(SdmaQueueDeviceHandle& handle, void* dst, void* src, size_t size,
                                           uint64_t* signal) {
-  (void)handle;
-  if (sdmaStubRecord(kSdmaStubPutSignal, dst, src, size, signal)) {
+  if (sdmaStubRecord(kSdmaStubPutSignal, dst, src, size, signal, handle.tag)) {
     return;
   }
   memcpyDevice(dst, src, size);
 }
 
 __device__ __forceinline__ void quiet(SdmaQueueDeviceHandle& handle) {
-  (void)handle;
-  sdmaStubRecord(kSdmaStubQuiet, nullptr, nullptr, 0, nullptr);
+  sdmaStubRecord(kSdmaStubQuiet, nullptr, nullptr, 0, nullptr, handle.tag);
   atomicAdd(&g_sdmaStubQuietCount, 1ULL);
   const unsigned long long entry = atomicAdd(&g_sdmaStubInQuiet, 1ULL);
   uint64_t* observed = g_sdmaStubObserveDirtyOnQuiet;

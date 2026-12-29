@@ -46,7 +46,8 @@ enum {
   ITERATIONS = 128,
   PACKET_BYTES = 64,
   PRODUCER_THREADS = 4,
-  SCRATCH_ALIGNMENT = 256
+  SCRATCH_ALIGNMENT = 4096,
+  SCRATCH_SLOT_ALIGNMENT = 1024
 };
 static const uint64_t timeout_ns = UINT64_C(5000000000);
 
@@ -131,6 +132,7 @@ struct workload {
   struct buffer completion;
   struct buffer scratch;
   uint32_t family;
+  amdf_queue_format_features_t format_features;
   uint32_t private_segment_size;
   uint32_t scratch_private_limit;
   uint32_t scratch_wave_count;
@@ -223,8 +225,10 @@ static int create_buffer(struct workload *w, struct buffer *buffer,
       amdf_memory_pair_info_t pair;
       INIT(pair, AMDF_STRUCTURE_TYPE_MEMORY_PAIR_INFO);
       CALL(w->api->memory_scope_query_pair_info(scope, &query, &pair));
-      REQUIRE(pair.release.kind == AMDF_CACHE_TRANSITION_KIND_GLOBAL);
-      REQUIRE(pair.acquire.kind == AMDF_CACHE_TRANSITION_KIND_GLOBAL);
+      REQUIRE((device_produces ? pair.release : pair.acquire).kind ==
+              AMDF_CACHE_TRANSITION_KIND_GLOBAL);
+      REQUIRE((device_produces ? pair.acquire : pair.release).kind ==
+              AMDF_CACHE_TRANSITION_KIND_RANGE);
     }
   }
 
@@ -246,9 +250,10 @@ static int create_buffer(struct workload *w, struct buffer *buffer,
   CALL(w->api->memory_map(buffer->memory, &map, &buffer->mapping));
   INIT(buffer->host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
   CALL(w->api->host_mapping_query_info(buffer->mapping, &buffer->host));
-  REQUIRE(buffer->host.cacheability ==
-          (local ? AMDF_HOST_CACHEABILITY_WRITE_COMBINED
-                 : AMDF_HOST_CACHEABILITY_WRITE_BACK));
+  REQUIRE(buffer->host.properties ==
+          (local ? AMDF_HOST_MEMORY_PROPERTY_NONE
+                 : (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                    AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK)));
   CALL(w->api->memory_query_address(
       buffer->memory, 0, AMDF_MEMORY_ADDRESS_GPU, &buffer->address));
   return 0;
@@ -292,15 +297,22 @@ static int check_pair(struct workload *w, struct buffer *buffer,
       device_produces ? &pair.release : &pair.acquire;
   const int local = w->local_mode &&
       (buffer == &w->source || buffer == &w->target);
-  REQUIRE(host_transition->kind ==
-          (local ? AMDF_CACHE_TRANSITION_KIND_GLOBAL
-                 : AMDF_CACHE_TRANSITION_KIND_NONE));
+  REQUIRE(host_transition->kind == (local ? AMDF_CACHE_TRANSITION_KIND_RANGE
+                                          : AMDF_CACHE_TRANSITION_KIND_NONE));
   if (local) {
-    REQUIRE(host_transition->executor == AMDF_CACHE_TRANSITION_EXECUTOR_HOST_DIRECT);
+    REQUIRE(host_transition->executor ==
+            (device_produces ? AMDF_CACHE_TRANSITION_EXECUTOR_HOST_DIRECT
+                             : AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API));
     REQUIRE(host_transition->host_operation ==
             (device_produces ? AMDF_HOST_CACHE_OPERATION_INVALIDATE
                              : AMDF_HOST_CACHE_OPERATION_FLUSH));
-    REQUIRE(host_transition->host_fence_after == AMDF_HOST_CACHE_FENCE_X86_MFENCE);
+    REQUIRE(host_transition->range_granularity != 0);
+    if (device_produces) {
+      REQUIRE(host_transition->host_instruction ==
+              AMDF_HOST_CACHE_INSTRUCTION_X86_CLFLUSH);
+      REQUIRE(host_transition->host_fence_after ==
+              AMDF_HOST_CACHE_FENCE_X86_MFENCE);
+    }
   }
   REQUIRE(gpu_transition->kind == AMDF_CACHE_TRANSITION_KIND_GLOBAL);
   REQUIRE(gpu_transition->executor == AMDF_CACHE_TRANSITION_EXECUTOR_QUEUE);
@@ -368,13 +380,13 @@ static int create_queue(struct workload *w, amdf_queue_producer_mode_t mode,
   CALL(w->api->user_queue_query_info(w->queue, &queue_info));
   REQUIRE(queue_info.producer_mode == mode);
   REQUIRE(queue_info.priority == priority);
-  REQUIRE(queue_info.format_features == 0);
+  REQUIRE(queue_info.format_features == w->format_features);
   CALL(w->api->user_queue_map(w->queue, NULL, &w->mapping));
   INIT(w->transport, AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO);
   CALL(w->api->user_queue_mapping_query_info(w->mapping, &w->transport));
   REQUIRE(w->transport.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
   REQUIRE(w->transport.format_version == 1);
-  REQUIRE(w->transport.format_features == 0);
+  REQUIRE(w->transport.format_features == w->format_features);
   REQUIRE(w->transport.ring_byte_length == 1024);
   REQUIRE(w->transport.index_bits == 64 && w->transport.doorbell_bits == 64);
   REQUIRE(w->transport.ring_address != 0 &&
@@ -428,18 +440,19 @@ static int prepare(struct workload *w, amdf_native_lifetime_t lifetime) {
       (uint64_t)w->gpu_endpoint.topology.xcc_count *
       w->gpu_endpoint.topology.shader_engine_count_per_xcc;
   REQUIRE(shader_engines != 0 && shader_engines <= UINT32_MAX);
-  const uint64_t maximum_scratch_waves =
-      (uint64_t)w->gpu_endpoint.compute.compute_unit_count *
+  /* Initial backing covers every engine's physical slots, including
+   * rounding for unevenly harvested compute units and wave64 dispatches. */
+  const uint64_t cus = w->gpu_endpoint.compute.compute_unit_count;
+  const uint64_t rounded_cus =
+      ((cus + shader_engines - 1) / shader_engines) * shader_engines;
+  const uint32_t slots_per_cu =
       w->gpu_endpoint.compute.maximum_scratch_wave_count_per_compute_unit;
-  REQUIRE(shader_engines <= maximum_scratch_waves);
-  w->scratch_wave_count = (uint32_t)shader_engines;
-  const uint64_t unaligned_wave_bytes =
-      (uint64_t)w->gpu_endpoint.compute.wavefront_size *
-      w->scratch_private_limit;
-  REQUIRE(unaligned_wave_bytes <= UINT64_MAX - (SCRATCH_ALIGNMENT - 1));
+  REQUIRE(rounded_cus <= UINT32_MAX / slots_per_cu);
+  w->scratch_wave_count = (uint32_t)rounded_cus * slots_per_cu;
+  const uint64_t unaligned_wave_bytes = UINT64_C(64) * w->scratch_private_limit;
   const uint64_t wave_bytes =
-      (unaligned_wave_bytes + SCRATCH_ALIGNMENT - 1) &
-      ~(uint64_t)(SCRATCH_ALIGNMENT - 1);
+      (unaligned_wave_bytes + SCRATCH_SLOT_ALIGNMENT - 1) &
+      ~(uint64_t)(SCRATCH_SLOT_ALIGNMENT - 1);
   REQUIRE(wave_bytes != 0 && w->scratch_wave_count <= UINT64_MAX / wave_bytes);
   w->scratch_byte_length = wave_bytes * w->scratch_wave_count;
 
@@ -454,21 +467,25 @@ static int prepare(struct workload *w, amdf_native_lifetime_t lifetime) {
         w->endpoint, w->family, &family));
     if (family.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL &&
         family.format_version == 1 &&
-        family.format_features == 0 &&
         (family.roles & AMDF_QUEUE_ROLE_COMPUTE) != 0 &&
         (family.roles & AMDF_QUEUE_ROLE_CACHE_CONTROL) != 0 &&
         (family.producer_modes & AMDF_QUEUE_PRODUCER_MODE_BIT_SINGLE) != 0 &&
         (family.producer_modes & AMDF_QUEUE_PRODUCER_MODE_BIT_MULTI) != 0 &&
         (family.priority_capabilities & AMDF_QUEUE_PRIORITY_CAPABILITY_LOW) !=
             0 &&
-        (family.priority_capabilities & AMDF_QUEUE_PRIORITY_CAPABILITY_NORMAL) !=
-            0 &&
+        (family.priority_capabilities &
+         AMDF_QUEUE_PRIORITY_CAPABILITY_NORMAL) != 0 &&
         (family.priority_capabilities & AMDF_QUEUE_PRIORITY_CAPABILITY_HIGH) !=
             0 &&
-        (family.cache_operations & AMDF_CACHE_OPERATIONS_RELEASE_TO_SYSTEM) != 0 &&
-        (family.cache_operations & AMDF_CACHE_OPERATIONS_ACQUIRE_FROM_SYSTEM) != 0 &&
-        (family.cache_transition_kinds & AMDF_CACHE_TRANSITION_KINDS_GLOBAL) != 0)
+        (family.cache_operations & AMDF_CACHE_OPERATIONS_RELEASE_TO_SYSTEM) !=
+            0 &&
+        (family.cache_operations & AMDF_CACHE_OPERATIONS_ACQUIRE_FROM_SYSTEM) !=
+            0 &&
+        (family.cache_transition_kinds & AMDF_CACHE_TRANSITION_KINDS_GLOBAL) !=
+            0) {
+      w->format_features = family.format_features;
       break;
+    }
   }
   REQUIRE(w->family < endpoint_info.queue_family_count);
 

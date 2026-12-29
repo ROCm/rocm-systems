@@ -28,14 +28,17 @@ inline bool isCeRuntimeDriverSupported()
            (driverVer >= 70051831 && driverVer < 70060000);
 }
 
-// Default ceARTmpBuf capacity. Matches NCCL_CE_AR_TMPBUF_DEFAULT_BYTES.
-// Per-rank chunk capacity is that size / nRanks, same as ncclCeInit.
+// The AllReduce 2-shot cap without an arch table (256 MiB). The chunk-layout tests also
+// use it as the staging size, so it must equal the default staging size.
 constexpr size_t kCeArMaxMsgBytesDefault = NCCL_CE_AR_TMPBUF_DEFAULT_BYTES;
+static_assert(kCeArMaxMsgBytesDefault == NCCL_CE_AR_STAGING_BYTES,
+              "the chunk-layout tests use kCeArMaxMsgBytesDefault as the staging size");
 
+// Per-rank slot capacity for a staging size.
 inline size_t ceAllReduceMaxChunkBytes(int nRanks,
-                                       size_t ceArMaxBytes = kCeArMaxMsgBytesDefault)
+                                       size_t stagingBytes = kCeArMaxMsgBytesDefault)
 {
-    return ceArMaxBytes / static_cast<size_t>(nRanks);
+    return ncclCeAllReduceMaxChunkBytes(nRanks, stagingBytes);
 }
 
 // Minimal ncclComm stand-in for CE AllReduce eligibility unit tests.
@@ -66,7 +69,9 @@ struct CeAllReduceMockComm
         comm.devrState.bigSize = 1;
         comm.devrState.lsaTeamSize = comm.nRanks;
         comm.devrState.lsaTeamSelf = comm.rank;
-        comm.ceColl.ceArMaxBytes  = kCeArMaxMsgBytesDefault;
+        // The mock has no bootstrap or CFT state: keep ncclSymkInitOnce from building a real
+        // dev comm when the selector probes symk (it divides by cftMcSize, then barriers).
+        comm.symkState.initialized = true;
     }
 
     ncclComm* get() { return &comm; }

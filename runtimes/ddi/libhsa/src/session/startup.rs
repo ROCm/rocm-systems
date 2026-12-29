@@ -269,13 +269,14 @@ impl HsaSession {
             .try_reserve(endpoints.len())
             .map_err(|_| OUT_OF_RESOURCES)?;
         let scratch_options = crate::queue::ScratchOptions::from_env();
-        for mut endpoint in endpoints {
+        for endpoint in endpoints {
             if endpoint.gpu().is_none() {
                 continue;
             }
-            native_session
-                .populate_endpoint(&mut endpoint)
+            let device = native_session
+                .activate_populated(&endpoint)
                 .map_err(map_error)?;
+            let endpoint = device.endpoint().clone();
             let info = endpoint.gpu().copied().ok_or(ERROR)?;
             let agent = HsaAgent {
                 handle: GPU_AGENT_BASE + pending.gpus.len() as u64,
@@ -292,7 +293,6 @@ impl HsaSession {
                     u32::try_from(cache.size_bytes).unwrap_or(u32::MAX),
                 ));
             }
-            let device = native_session.activate(&endpoint).map_err(map_error)?;
             pending
                 .debugger
                 .as_mut()
@@ -320,6 +320,7 @@ impl HsaSession {
                     gpu.pc_sampling_configurations(PcSamplingConfigurationSet::Supported)
                 }));
             pending.gpus.push(Gpu {
+                copy_dispatch: None,
                 scratch: Arc::new(scratch_options.for_gpu(&info)),
                 global_cu_mask: None,
                 cp_caps: Arc::new(Mutex::new(None)),

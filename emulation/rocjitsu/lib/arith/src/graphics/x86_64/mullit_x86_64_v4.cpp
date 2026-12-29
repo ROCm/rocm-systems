@@ -28,8 +28,9 @@ void mullit_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint64_t flags, uint32_
     auto input = [&](const uint32_t *source, unsigned modifiers) {
       auto value =
           _mm512_castsi512_ps(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(source + lane)));
-      value = _mm512_and_ps(value, bits(modifiers & RJ_ARITH_ALU_ABS_A ? 0x7fffffff : UINT32_MAX));
-      value = _mm512_xor_ps(value, bits(modifiers & RJ_ARITH_ALU_NEG_A ? 0x80000000 : 0));
+      value = _mm512_and_ps(
+          value, bits(modifiers & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fffffff : UINT32_MAX));
+      value = _mm512_xor_ps(value, bits(modifiers & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x80000000 : 0));
       return value;
     };
     auto x = input(a, mode), y = input(b, mode >> 1), z = input(c, mode >> 2);
@@ -52,11 +53,11 @@ void mullit_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint64_t flags, uint32_
       value =
           _mm512_mask_blend_ps(tiny, value, Rdna3 ? zero : _mm512_and_ps(value, bits(0x80000000)));
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       const auto unclamped = value;
       value = _mm512_min_ps(_mm512_max_ps(value, zero), _mm512_set1_ps(1.0f));
       if constexpr (Rdna3) {
-        if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+        if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
           value = _mm512_mask_blend_ps(_mm512_cmp_ps_mask(unclamped, unclamped, _CMP_UNORD_Q),
                                        value, unclamped);
         }

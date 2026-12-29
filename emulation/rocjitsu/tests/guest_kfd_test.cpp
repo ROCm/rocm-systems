@@ -5,6 +5,7 @@
 
 #include "long_path_handoff.h"
 #include "scoped_temp.h"
+#include "syscall_error_filter.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/kmd/linux/rpc.h"
@@ -13,8 +14,10 @@ RJ_DIAGNOSTIC_IGNORE_PEDANTIC
 #include "uapi/linux/kfd_ioctl.h"
 RJ_DIAGNOSTIC_POP
 
+#include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +33,8 @@ RJ_DIAGNOSTIC_POP
 #include <string_view>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <system_error>
 #include <thread>
@@ -70,16 +75,18 @@ constexpr uint64_t kAllocSize = 4096;
 // type spells that out: callers cannot be asked to handle an absence that cannot occur.
 std::filesystem::path config_handoff_dir() {
   std::vector<std::filesystem::path> tiers;
-  if (const char *inv = std::getenv("ROCJITSU_INVOCATION_DIR"); inv && *inv)
+  if (const char *inv = std::getenv("ROCJITSU_INVOCATION_DIR"); inv && *inv) {
     tiers.emplace_back(inv);
+  }
   const std::filesystem::path base(rocjitsu::rpc_default_runtime_dir());
   tiers.push_back(base / std::to_string(getpid()));
   tiers.push_back(base);
 
   std::error_code ec;
   for (const auto &tier : tiers) {
-    if (std::filesystem::exists(tier / "config_path", ec))
+    if (std::filesystem::exists(tier / "config_path", ec)) {
       return tier;
+    }
   }
   // No handoff exists yet: install into the highest-priority tier the reader probes.
   return tiers.front();
@@ -90,39 +97,46 @@ std::optional<std::string> read_active_config_json() {
 
   std::ifstream active_config(dir / "config_path");
   std::string configured_path;
-  if (!std::getline(active_config, configured_path) || configured_path.empty())
+  if (!std::getline(active_config, configured_path) || configured_path.empty()) {
     return std::nullopt;
+  }
 
   std::ifstream config(std::filesystem::absolute(configured_path).lexically_normal());
-  if (!config)
+  if (!config) {
     return std::nullopt;
+  }
   return std::string(std::istreambuf_iterator<char>(config), std::istreambuf_iterator<char>());
 }
 
 bool install_inline_dbt_config(std::string simulator_json, const char *host_isa,
                                uint32_t lds_size_kb, std::string_view external_host_config = {},
                                bool include_resolved_gpu_id = true) {
-  try {
-    const std::filesystem::path runtime = config_handoff_dir();
-    std::filesystem::create_directories(runtime);
-    const std::filesystem::path config_path = runtime / "inline_dbt_failure_config.json";
+  const std::filesystem::path runtime = config_handoff_dir();
+  std::error_code error;
+  std::filesystem::create_directories(runtime, error);
+  if (error) {
+    return false;
+  }
+  const std::filesystem::path config_path = runtime / "inline_dbt_failure_config.json";
 
-    const size_t insert_pos = simulator_json.find('{');
-    if (insert_pos == std::string::npos)
-      return false;
-    std::ostringstream dbt_guest;
-    dbt_guest << R"(
+  const size_t insert_pos = simulator_json.find('{');
+  if (insert_pos == std::string::npos) {
+    return false;
+  }
+  std::ostringstream dbt_guest;
+  dbt_guest << R"(
   "dbt_guest": {
     "enabled": true,
     "guest_isa": "gfx950",
     "host_isa": ")"
-              << host_isa << R"(",
+            << host_isa << R"(",
     "execution_backend": "simulator",)";
-    if (!external_host_config.empty())
-      dbt_guest << R"(
-    "simulator_config": ")"
-                << external_host_config << R"(",)";
+  if (!external_host_config.empty()) {
     dbt_guest << R"(
+    "simulator_config": ")"
+              << external_host_config << R"(",)";
+  }
+  dbt_guest << R"(
     "guest_device": {
       "gpu_id": 38144,
       "gfx_target_version": 90500,
@@ -135,29 +149,30 @@ bool install_inline_dbt_config(std::string simulator_json, const char *host_isa,
       "max_slots_scratch_cu": 32,
       "num_sdma_queues_per_engine": 2,
       "lds_size_kb": )"
-              << lds_size_kb << R"(
+            << lds_size_kb << R"(
     }
   },)";
-    simulator_json.insert(insert_pos + 1, dbt_guest.str());
+  simulator_json.insert(insert_pos + 1, dbt_guest.str());
 
-    std::ofstream config(config_path);
-    if (!config)
-      return false;
-    config << simulator_json;
-    config.close();
-    if (!config)
-      return false;
-
-    std::ofstream active_config(runtime / "config_path");
-    if (!active_config)
-      return false;
-    active_config << config_path.string() << '\n';
-    if (include_resolved_gpu_id)
-      active_config << "50148\n";
-    return active_config.good();
-  } catch (const std::filesystem::filesystem_error &) {
+  std::ofstream config(config_path);
+  if (!config) {
     return false;
   }
+  config << simulator_json;
+  config.close();
+  if (!config) {
+    return false;
+  }
+
+  std::ofstream active_config(runtime / "config_path");
+  if (!active_config) {
+    return false;
+  }
+  active_config << config_path.string() << '\n';
+  if (include_resolved_gpu_id) {
+    active_config << "50148\n";
+  }
+  return active_config.good();
 }
 
 using rocjitsu::test::LongPathHandoff;
@@ -179,27 +194,31 @@ LongPathHandoff relocate_active_config_to_long_path() {
   // Checked before the config is read so the skip-half test, which installs nothing, reaches
   // the environmental verdict instead of failing on the missing config below.
   if (LongPathHandoff supported = rocjitsu::test::long_path_handoff_supported(dir);
-      supported.status() != LongPathHandoff::Status::kOk)
+      supported.status() != LongPathHandoff::Status::kOk) {
     return supported;
+  }
 
   // The caller asserts the config is installed before calling, so an unreadable
   // one here is a defect in the run rather than a property of the environment.
   const auto json = read_active_config_json();
-  if (!json)
+  if (!json) {
     return LongPathHandoff::fail("no active config JSON to relocate");
+  }
   return rocjitsu::test::install_oversized_handoff(dir, *json);
 }
 
 bool read_gpu_id(const std::string &path, uint32_t *gpu_id) {
   FILE *file = fopen(path.c_str(), "r");
-  if (!file)
+  if (!file) {
     return false;
+  }
 
   unsigned parsed = 0;
   const int scanned = fscanf(file, "%u", &parsed);
   fclose(file);
-  if (scanned != 1)
+  if (scanned != 1) {
     return false;
+  }
 
   *gpu_id = static_cast<uint32_t>(parsed);
   return true;
@@ -207,25 +226,29 @@ bool read_gpu_id(const std::string &path, uint32_t *gpu_id) {
 
 std::string topology_nodes_path() {
   for (const char *path : kTopologyNodesPaths) {
-    if (access(path, R_OK | X_OK) == 0)
+    if (access(path, R_OK | X_OK) == 0) {
       return path;
+    }
   }
   return {};
 }
 
 bool guest_gpu_is_visible() {
   std::string nodes_path = topology_nodes_path();
-  if (nodes_path.empty())
+  if (nodes_path.empty()) {
     return false;
+  }
 
   DIR *dir = opendir(nodes_path.c_str());
-  if (!dir)
+  if (!dir) {
     return false;
+  }
 
   bool found = false;
   while (auto *entry = readdir(dir)) {
-    if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0)
+    if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0) {
       continue;
+    }
 
     uint32_t gpu_id = 0;
     std::string gpu_id_path = nodes_path + "/" + entry->d_name + "/gpu_id";
@@ -241,8 +264,9 @@ bool guest_gpu_is_visible() {
 
 bool read_process_aperture_count(int fd, uint32_t *count) {
   kfd_ioctl_get_process_apertures_new_args args{};
-  if (ioctl(fd, AMDKFD_IOC_GET_PROCESS_APERTURES_NEW, &args) != 0)
+  if (ioctl(fd, AMDKFD_IOC_GET_PROCESS_APERTURES_NEW, &args) != 0) {
     return false;
+  }
 
   *count = args.num_of_nodes;
   return true;
@@ -257,8 +281,9 @@ int child_process() {
     close(fd);
     return 2; // opened a GPU endpoint before exec.
   }
-  if (errno != ENODEV)
+  if (errno != ENODEV) {
     return 3; // refused, but not with the documented error.
+  }
   return 0;
 }
 
@@ -277,8 +302,9 @@ int child_reset_process(int inherited_fd, uint32_t expected_reopened_count) {
 }
 
 TEST(GuestKfdMultiprocessTest, ForkedChildrenRefuseGpuAndLeaveParentOverlayIntact) {
-  if (access(kKfdPath, R_OK | W_OK) != 0)
+  if (access(kKfdPath, R_OK | W_OK) != 0) {
     GTEST_SKIP() << kKfdPath << " is not available: " << std::strerror(errno);
+  }
 
   int parent_fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
   ASSERT_GE(parent_fd, 0);
@@ -293,8 +319,9 @@ TEST(GuestKfdMultiprocessTest, ForkedChildrenRefuseGpuAndLeaveParentOverlayIntac
     pid_t pid = fork();
     ASSERT_GE(pid, 0) << "fork failed: " << std::strerror(errno);
 
-    if (pid == 0)
+    if (pid == 0) {
       _exit(child_process());
+    }
 
     children.push_back(pid);
   }
@@ -312,8 +339,9 @@ TEST(GuestKfdMultiprocessTest, ForkedChildrenRefuseGpuAndLeaveParentOverlayIntac
 }
 
 TEST(GuestKfdMultiprocessTest, ForkedChildCannotUseInheritedGuestDriver) {
-  if (access(kKfdPath, R_OK | W_OK) != 0)
+  if (access(kKfdPath, R_OK | W_OK) != 0) {
     GTEST_SKIP() << kKfdPath << " is not available: " << std::strerror(errno);
+  }
 
   int parent_fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
   ASSERT_GE(parent_fd, 0);
@@ -327,8 +355,9 @@ TEST(GuestKfdMultiprocessTest, ForkedChildCannotUseInheritedGuestDriver) {
 
   pid_t pid = fork();
   ASSERT_GE(pid, 0) << "fork failed: " << std::strerror(errno);
-  if (pid == 0)
+  if (pid == 0) {
     _exit(child_reset_process(parent_fd, parent_count_before));
+  }
 
   int status = 0;
   ASSERT_EQ(waitpid(pid, &status, 0), pid);
@@ -344,8 +373,9 @@ TEST(GuestKfdMultiprocessTest, ForkedChildCannotUseInheritedGuestDriver) {
 }
 
 TEST(GuestKfdConcurrencyTest, ConcurrentOpenIoctlAndSysfsRedirect) {
-  if (access(kKfdPath, R_OK | W_OK) != 0)
+  if (access(kKfdPath, R_OK | W_OK) != 0) {
     GTEST_SKIP() << kKfdPath << " is not available: " << std::strerror(errno);
+  }
 
   int probe_fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
   ASSERT_GE(probe_fd, 0);
@@ -370,40 +400,88 @@ TEST(GuestKfdConcurrencyTest, ConcurrentOpenIoctlAndSysfsRedirect) {
         }
 
         kfd_ioctl_get_version_args version{};
-        if (ioctl(fd, AMDKFD_IOC_GET_VERSION, &version) != 0)
+        if (ioctl(fd, AMDKFD_IOC_GET_VERSION, &version) != 0) {
           ioctl_failures.fetch_add(1, std::memory_order_relaxed);
-        if (!guest_gpu_is_visible())
+        }
+        if (!guest_gpu_is_visible()) {
           sysfs_failures.fetch_add(1, std::memory_order_relaxed);
+        }
         close(fd);
       }
     });
   }
 
-  for (auto &thread : threads)
+  for (auto &thread : threads) {
     thread.join();
+  }
   EXPECT_EQ(open_failures.load(std::memory_order_relaxed), 0);
   EXPECT_EQ(ioctl_failures.load(std::memory_order_relaxed), 0);
   EXPECT_EQ(sysfs_failures.load(std::memory_order_relaxed), 0);
 }
 
 TEST(GuestKfdLifecycleTest, ReopensAfterLastClose) {
-  if (access(kKfdPath, R_OK | W_OK) != 0)
+  if (access(kKfdPath, R_OK | W_OK) != 0) {
     GTEST_SKIP() << kKfdPath << " is not available: " << std::strerror(errno);
+  }
 
+  std::filesystem::path retired;
   for (int attempt = 0; attempt < 2; ++attempt) {
     int fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
     ASSERT_GE(fd, 0) << "open attempt " << attempt << " failed: " << std::strerror(errno);
 
+    if (attempt == 0) {
+      // Failure to identify a live guest fd must leave a fixed target
+      // untouched and must not publish a new, unroutable open.
+      const int target = open("/dev/zero", O_RDONLY | O_CLOEXEC);
+      ASSERT_GE(target, 0);
+      std::jthread worker([&] {
+        rocjitsu::test::set_syscall_error(SYS_statx, EIO);
+        kfd_ioctl_get_version_args version{};
+        EXPECT_EQ(ioctl(fd, AMDKFD_IOC_GET_VERSION, &version), -1);
+        EXPECT_EQ(errno, EIO);
+        EXPECT_EQ(dup2(fd, target), -1);
+        EXPECT_EQ(errno, EIO);
+        EXPECT_EQ(open(kKfdPath, O_RDWR), -1);
+        EXPECT_EQ(errno, EIO);
+      });
+      worker.join();
+      EXPECT_EQ(fcntl(target, F_GETFD), FD_CLOEXEC);
+      char byte = 1;
+      EXPECT_EQ(read(target, &byte, 1), 1);
+      EXPECT_EQ(byte, 0);
+      EXPECT_EQ(close(target), 0);
+    }
     kfd_ioctl_get_version_args version{};
     EXPECT_EQ(ioctl(fd, AMDKFD_IOC_GET_VERSION, &version), 0);
     EXPECT_TRUE(guest_gpu_is_visible());
+    if (attempt == 0) {
+      const auto prefix = "rocjitsu_guest_topology_" + std::to_string(getpid()) + "_";
+      for (const auto &tree :
+           std::filesystem::directory_iterator(rocjitsu::rpc_default_runtime_dir())) {
+        if (tree.path().filename().string().starts_with(prefix)) {
+          retired = tree.path();
+        }
+      }
+      ASSERT_FALSE(retired.empty());
+      // Reproduce the directory open error from an unrelated flushing
+      // stream. Do not wait for it during final close.
+      std::jthread closer([&] {
+        rocjitsu::test::set_syscall_error(SYS_openat, EBUSY);
+        EXPECT_EQ(close(fd), 0);
+      });
+      closer.join();
+      EXPECT_TRUE(std::filesystem::exists(retired));
+      continue;
+    }
+    EXPECT_FALSE(std::filesystem::exists(retired));
     EXPECT_EQ(close(fd), 0);
   }
 }
 
 TEST(GuestKfdMemoryTest, GuestAllocationMmapOffsetIsRejected) {
-  if (access(kKfdPath, R_OK | W_OK) != 0)
+  if (access(kKfdPath, R_OK | W_OK) != 0) {
     GTEST_SKIP() << kKfdPath << " is not available: " << std::strerror(errno);
+  }
 
   int fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
   ASSERT_GE(fd, 0);
@@ -440,14 +518,16 @@ TEST(GuestKfdMemoryTest, GuestAllocationMmapOffsetIsRejected) {
 TEST(GuestKfdFailureTest, NonexistentSimulatorConfigFailsCleanly) {
   const std::string nonexistent =
       (config_handoff_dir() / "nonexistent_simulator_config.json").string();
-  ASSERT_TRUE(install_inline_dbt_config(R"({"max_ticks": 1})", "gfx942", 64, nonexistent));
+  ASSERT_TRUE(install_inline_dbt_config(R"({"config_version":1,"max_ticks": 1})", "gfx942", 64,
+                                        nonexistent));
 
   errno = 0;
   const int fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
   EXPECT_EQ(fd, -1);
   EXPECT_EQ(errno, ENODEV);
-  if (fd >= 0)
+  if (fd >= 0) {
     close(fd);
+  }
 }
 
 TEST(GuestKfdFailureTest, SimulatorHostIsaMismatchFailsCleanly) {
@@ -459,8 +539,9 @@ TEST(GuestKfdFailureTest, SimulatorHostIsaMismatchFailsCleanly) {
   const int fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
   EXPECT_EQ(fd, -1);
   EXPECT_EQ(errno, ENODEV);
-  if (fd >= 0)
+  if (fd >= 0) {
     close(fd);
+  }
 }
 
 TEST(GuestKfdFailureTest, SimulatorOversizedLdsFailsCleanly) {
@@ -472,8 +553,9 @@ TEST(GuestKfdFailureTest, SimulatorOversizedLdsFailsCleanly) {
   const int fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
   EXPECT_EQ(fd, -1);
   EXPECT_EQ(errno, ENODEV);
-  if (fd >= 0)
+  if (fd >= 0) {
     close(fd);
+  }
 }
 
 TEST(GuestKfdFailureTest, PathOnlyAutomaticDbtHandoffFailsClosed) {
@@ -485,8 +567,9 @@ TEST(GuestKfdFailureTest, PathOnlyAutomaticDbtHandoffFailsClosed) {
   const int fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
   EXPECT_EQ(fd, -1);
   EXPECT_EQ(errno, ENODEV);
-  if (fd >= 0)
+  if (fd >= 0) {
     close(fd);
+  }
 }
 
 // The KFD half of a pair. ConfigLoaderTest.ReadsRuntimeHandoffLargerThan4095Bytes drives the
@@ -499,8 +582,9 @@ TEST(GuestKfdConfigTest, ReadsRuntimeHandoffLargerThan4095Bytes) {
   // writes, so checking only at relocation time would surface that environmental limit
   // as a red install and the skip would never be reached.
   if (const LongPathHandoff supported = long_path_handoff_supported();
-      supported.status() == LongPathHandoff::Status::kSkip)
+      supported.status() == LongPathHandoff::Status::kSkip) {
     GTEST_SKIP() << "cannot build the oversized handoff here: " << supported.reason();
+  }
 
   const auto simulator_json = read_active_config_json();
   ASSERT_TRUE(simulator_json.has_value());
@@ -509,8 +593,9 @@ TEST(GuestKfdConfigTest, ReadsRuntimeHandoffLargerThan4095Bytes) {
   // A second skip site rather than a redundant one: the relocation can still find the
   // filesystem itself unable to hold the path, which the gate above cannot predict.
   const LongPathHandoff handoff = relocate_active_config_to_long_path();
-  if (handoff.status() == LongPathHandoff::Status::kSkip)
+  if (handoff.status() == LongPathHandoff::Status::kSkip) {
     GTEST_SKIP() << "cannot build the oversized handoff here: " << handoff.reason();
+  }
   ASSERT_TRUE(handoff.status() == LongPathHandoff::Status::kOk) << handoff.reason();
 
   // The overlay only comes up once GuestKfd::ensure_ready_locked() has found a topology GPU
@@ -538,8 +623,9 @@ TEST(GuestKfdConfigTest, LongPathHandoffSkipsWhenRuntimeDirIsTooDeep) {
   // 4082 bytes: one past the 4081-byte parent the helper targets, and still short
   // enough that the kernel would accept it as a path.
   std::string too_deep;
-  for (int i = 0; i < 20; ++i)
+  for (int i = 0; i < 20; ++i) {
     too_deep += "/" + std::string(200, 'd');
+  }
   too_deep += "/" + std::string(61, 'd');
   ASSERT_EQ(too_deep.size(), 4082u);
 
@@ -551,21 +637,224 @@ TEST(GuestKfdConfigTest, LongPathHandoffSkipsWhenRuntimeDirIsTooDeep) {
   EXPECT_FALSE(handoff.reason().empty());
 }
 
+// Inspect the actual installed files, bypassing the guest's path aliases.
+static int private_host_kfd(int app_fd, int keeper) {
+  for (const auto &entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+    const int fd = std::atoi(entry.path().filename().c_str());
+    if (fd == app_fd || fd == keeper) {
+      continue;
+    }
+    char name[64]{};
+    if (syscall(SYS_readlinkat, AT_FDCWD, entry.path().c_str(), name, sizeof(name) - 1) > 0 &&
+        std::string_view(name) == kKfdPath) {
+      return fd;
+    }
+  }
+  return -1;
+}
+
+// Concurrent bounded polls must not collectively prevent an idle
+// redirect even when the preferred high descriptor range is unavailable.
+static void check_concurrent_hardware_waits(int app_fd, int keeper, int pipe_read) {
+  constexpr size_t count = 4;
+  std::array<kfd_event_data, count> events{};
+  for (auto &event : events) {
+    kfd_ioctl_create_event_args create{};
+    create.event_type = KFD_IOC_EVENT_SIGNAL;
+    create.auto_reset = 1;
+    ASSERT_EQ(ioctl(app_fd, AMDKFD_IOC_CREATE_EVENT, &create), 0);
+    event.event_id = create.event_id;
+  }
+  const int original = private_host_kfd(app_fd, keeper);
+  ASSERT_GE(original, 0);
+  rlimit limit{};
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &limit), 0);
+  rlimit low{128, limit.rlim_max};
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &low), 0);
+  std::atomic<size_t> started{0};
+  std::vector<std::jthread> waiters;
+  for (auto &event : events) {
+    waiters.emplace_back([&, data = &event] {
+      kfd_ioctl_wait_events_args args{};
+      args.events_ptr = reinterpret_cast<uint64_t>(data);
+      args.num_events = 1;
+      args.timeout = 2000;
+      ++started;
+      EXPECT_EQ(ioctl(app_fd, AMDKFD_IOC_WAIT_EVENTS, &args), 0);
+      EXPECT_EQ(args.wait_result, KFD_IOC_WAIT_RESULT_COMPLETE);
+    });
+  }
+  while (started.load() < count) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  EXPECT_EQ(dup2(pipe_read, original), original);
+  for (const auto &event : events) {
+    kfd_ioctl_set_event_args signal{};
+    signal.event_id = event.event_id;
+    EXPECT_EQ(ioctl(app_fd, AMDKFD_IOC_SET_EVENT, &signal), 0);
+  }
+  waiters.clear();
+  EXPECT_EQ(close(original), 0);
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
+  for (const auto &event : events) {
+    kfd_ioctl_destroy_event_args destroy{};
+    destroy.event_id = event.event_id;
+    EXPECT_EQ(ioctl(app_fd, AMDKFD_IOC_DESTROY_EVENT, &destroy), 0);
+  }
+}
+
+static void check_hardware_wakeup(int app_fd, int keeper, int pipe_read) {
+  // A poll must still reach the same host KFD if there is no room for
+  // another descriptor. Use a missing event so no GPU work is required.
+  auto poll_missing = [&] {
+    kfd_event_data event{};
+    event.event_id = UINT32_MAX;
+    kfd_ioctl_wait_events_args args{};
+    args.events_ptr = reinterpret_cast<uint64_t>(&event);
+    args.num_events = 1;
+    return ioctl(app_fd, AMDKFD_IOC_WAIT_EVENTS, &args) < 0 ? -errno : 0;
+  };
+  const int ordinary_poll = poll_missing();
+  ASSERT_NE(ordinary_poll, -EMFILE);
+  std::jthread([&] {
+    rocjitsu::test::set_syscall_error(SYS_fcntl, EMFILE, F_DUPFD_CLOEXEC);
+    EXPECT_EQ(poll_missing(), ordinary_poll);
+  }).join();
+
+  // The kernel, not an internal KFD pin, must get the last slot.
+  // Select a physical GPU for the SMI request from the merged topology.
+  kfd_ioctl_smi_events_args smi{};
+  for (const auto &node : std::filesystem::directory_iterator(topology_nodes_path())) {
+    uint32_t id = 0;
+    if (read_gpu_id((node.path() / "gpu_id").string(), &id) && id != 0 && id != kGuestGpuId) {
+      smi.gpuid = id;
+      break;
+    }
+  }
+  ASSERT_NE(smi.gpuid, 0u);
+  // WAIT_EVENTS must leave the last spare slot free for an output
+  // descriptor, and SET_EVENT must work even with that slot in use.
+  kfd_ioctl_create_event_args create{};
+  create.event_type = KFD_IOC_EVENT_SIGNAL;
+  create.auto_reset = 1;
+  ASSERT_EQ(ioctl(app_fd, AMDKFD_IOC_CREATE_EVENT, &create), 0);
+  kfd_event_data event{};
+  event.event_id = create.event_id;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uint64_t>(&event);
+  wait.num_events = 1;
+  for (bool exhaust : {true, false}) {
+    wait.timeout = 2000;
+    const int input_flags = fcntl(STDIN_FILENO, F_GETFD);
+    const bool redirect = !exhaust && input_flags >= 0;
+    const int input = redirect ? fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3) : -1;
+    if (redirect) {
+      ASSERT_GE(input, 0);
+    }
+    const int last = fcntl(app_fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    ASSERT_GE(last, 0);
+    ASSERT_EQ(close(last), 0);
+    rlimit limit{};
+    ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &limit), 0);
+    const rlimit one{static_cast<rlim_t>(last + 1), limit.rlim_max};
+    int pin_slot = -1;
+    if (!exhaust) {
+      pin_slot = fcntl(pipe_read, F_DUPFD_CLOEXEC, 256);
+      if (pin_slot >= 0) {
+        ASSERT_EQ(close(pin_slot), 0);
+      }
+    }
+    if (redirect) {
+      ASSERT_EQ(close(STDIN_FILENO), 0);
+    }
+    const int original = private_host_kfd(app_fd, keeper);
+    ASSERT_GE(original, 0);
+    if (exhaust) {
+      ASSERT_LT(original, last);
+      ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &one), 0);
+    }
+    int waited = -1;
+    std::atomic<bool> entered{false};
+    std::jthread waiter([&] {
+      entered.store(true);
+      waited = ioctl(app_fd, AMDKFD_IOC_WAIT_EVENTS, &wait);
+    });
+    while (!entered.load()) {
+      std::this_thread::yield();
+    }
+    if (pin_slot >= 0) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      while (fcntl(pin_slot, F_GETFD) < 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+      }
+      EXPECT_GE(fcntl(pin_slot, F_GETFD), 0);
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (exhaust) {
+      const int rc = ioctl(app_fd, AMDKFD_IOC_SMI_EVENTS, &smi);
+      EXPECT_EQ(rc, 0);
+      if (rc == 0) {
+        EXPECT_EQ(smi.anon_fd, static_cast<unsigned>(last));
+        EXPECT_EQ(close(static_cast<int>(smi.anon_fd)), 0);
+      }
+      EXPECT_EQ(dup2(pipe_read, last), last);
+      EXPECT_EQ(close(last), 0);
+      // Replace the original itself between kernel polls. There is
+      // exactly one vacancy to retain KFD. The same wait must finish.
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      int result;
+      do {
+        result = dup2(pipe_read, original);
+      } while (result < 0 && errno == EBUSY && std::chrono::steady_clock::now() < deadline);
+      EXPECT_EQ(result, original);
+      EXPECT_GE(fcntl(last, F_GETFD), 0);
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (redirect) {
+      EXPECT_EQ(dup3(input, STDIN_FILENO, input_flags & FD_CLOEXEC ? O_CLOEXEC : 0), STDIN_FILENO);
+      EXPECT_EQ(close(input), 0);
+    }
+    if (pin_slot >= 0) {
+      if (pin_slot != last) {
+        // Restore an inherited pipe at the first free nonstandard slot.
+        EXPECT_EQ(dup2(pipe_read, last), last);
+        EXPECT_EQ(close(last), 0);
+      }
+      EXPECT_EQ(dup2(pipe_read, original), original);
+      // The leased host descriptor can move even during an aliased poll.
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    kfd_ioctl_set_event_args signal{};
+    signal.event_id = create.event_id;
+    const int sent = ioctl(app_fd, AMDKFD_IOC_SET_EVENT, &signal);
+    waiter.join();
+    if (exhaust || pin_slot >= 0) {
+      EXPECT_EQ(close(original), 0);
+    }
+    ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
+    EXPECT_EQ(sent, 0);
+    EXPECT_EQ(waited, 0);
+    EXPECT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_COMPLETE);
+  }
+
+  kfd_ioctl_destroy_event_args destroy{};
+  destroy.event_id = create.event_id;
+  EXPECT_EQ(ioctl(app_fd, AMDKFD_IOC_DESTROY_EVENT, &destroy), 0);
+}
+
 // Overwriting the interposer's hidden real /dev/kfd fd number via dup2 must not
 // leave a stale KFD classification behind. In guest/DBT mode open("/dev/kfd")
 // returns an app-facing dup while the real fd stays internal; if some dup2/dup3
 // target reuses that hidden number, the interposer must stop routing KFD ioctls
-// on it (GuestKfd::invalidate_primary_fd clears real_kfd_fd_ + ready_), and app
+// on it, and app
 // dups plus fresh opens must keep working via a lazily reopened real fd.
 //
-// The hidden fd number is not directly observable, so this brute-forces the
-// candidate space: it dup2's a pipe end over every low fd number (skipping the
-// ones the test itself owns). Whichever number was the hidden real fd gets
-// overwritten; the invariant under test is that KFD routing stays correct
-// regardless of which number that was.
 TEST(GuestKfdFdReuseTest, OverwritingHiddenRealFdKeepsRoutingCorrect) {
-  if (access(kKfdPath, R_OK | W_OK) != 0)
+  if (access(kKfdPath, R_OK | W_OK) != 0) {
     GTEST_SKIP() << kKfdPath << " is not available: " << std::strerror(errno);
+  }
 
   auto version_ok = [](int f) {
     kfd_ioctl_get_version_args version{};
@@ -588,21 +877,41 @@ TEST(GuestKfdFdReuseTest, OverwritingHiddenRealFdKeepsRoutingCorrect) {
   int pipefd[2];
   ASSERT_EQ(pipe(pipefd), 0);
 
-  // Overwrite every low fd number except the ones this test owns. Whichever
-  // number is the interposer's hidden real /dev/kfd fd gets clobbered here,
-  // driving invalidate_primary_fd() on that backend.
-  constexpr int kMaxProbeFd = 64;
-  for (int target = 3; target < kMaxProbeFd; ++target) {
-    if (target == app_fd || target == keeper || target == pipefd[0] || target == pipefd[1])
-      continue;
-    // dup2 onto an unopened number just creates a new dup of the pipe read end;
-    // onto an open number it atomically closes the old one first. Either way the
-    // target now names the pipe, not KFD.
-    if (dup2(pipefd[0], target) != target)
-      continue;
-    // The overwritten number must never route KFD ioctls.
-    EXPECT_FALSE(version_ok(target)) << "fd " << target << " still routed KFD after dup2 overwrite";
-    close(target);
+  // A simulated guest has no host device node to identify. Exercise
+  // replacement in the low range used by its execution backend.
+  auto overwrite = [&] {
+    constexpr int kMaxProbeFd = 64;
+    for (int target = 3; target < kMaxProbeFd; ++target) {
+      if (target == app_fd || target == keeper || target == pipefd[0] || target == pipefd[1]) {
+        continue;
+      }
+      // dup2 onto an unopened number just creates a new dup of the pipe read end;
+      // onto an open number it atomically closes the old one first. Either way the
+      // target now names the pipe, not KFD.
+      if (dup2(pipefd[0], target) != target) {
+        continue;
+      }
+      // The overwritten number must never route KFD ioctls.
+      EXPECT_FALSE(version_ok(target))
+          << "fd " << target << " still routed KFD after dup2 overwrite";
+      close(target);
+    }
+  };
+  const auto config = read_active_config_json();
+  ASSERT_TRUE(config);
+  // A simulated guest never opens or pins a real hardware descriptor.
+  if (config->find("\"simulator\"") != std::string::npos) {
+    overwrite();
+  } else {
+    ASSERT_NO_FATAL_FAILURE(check_hardware_wakeup(app_fd, keeper, pipefd[0]));
+    ASSERT_NO_FATAL_FAILURE(check_concurrent_hardware_waits(app_fd, keeper, pipefd[0]));
+    // Without a wait lease an idle redirect disarms the original.
+    // Exercise lazy recovery even if the wait moved it out of the low range.
+    const int original = private_host_kfd(app_fd, keeper);
+    ASSERT_GE(original, 0);
+    ASSERT_EQ(dup2(pipefd[0], original), original);
+    EXPECT_FALSE(version_ok(original));
+    EXPECT_EQ(close(original), 0);
   }
 
   // The surviving app dup must still route KFD, and a fresh open must succeed

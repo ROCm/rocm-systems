@@ -30,11 +30,11 @@ using namespace sdma_anvil;
 namespace {
 
 // MI300X engine counts as ROCr reports them.
-constexpr uint32_t kSpxXgmi = 14;
+constexpr uint32_t kSpxXgmi  = 14;
 constexpr uint32_t kSpxTotal = 16;
 constexpr uint32_t kDpxTotal = 8;
 constexpr uint32_t kQpxTotal = 4;
-constexpr uint32_t kCpxXgmi = 0;
+constexpr uint32_t kCpxXgmi  = 0;
 constexpr uint32_t kCpxTotal = 2;
 
 }  // namespace
@@ -67,6 +67,65 @@ TEST(AnvilEngineMap, PreferredMaskSelectsAnEvenEngine) {
   EXPECT_EQ(preferredUsableEngine(0x0002), 0);
   EXPECT_EQ(preferredUsableEngine(0x8000), 14);
   EXPECT_EQ(preferredUsableEngine(0), -1);
+}
+
+TEST(AnvilEngineMap, LeastLoadedPicksTheEvenEngineWithFewestQueues) {
+  EXPECT_EQ(leastLoadedUsableEngine({3, 0, 1, 0, 2, 0, 1, 0}), 2);
+  EXPECT_EQ(leastLoadedUsableEngine({4, 0, 4, 0, 4, 0, 0, 0}), 6);
+}
+
+TEST(AnvilEngineMap, LeastLoadedIgnoresOddEnginesAndBreaksTiesLow) {
+  EXPECT_EQ(leastLoadedUsableEngine({2, 0, 2, 0}), 0);
+  EXPECT_EQ(leastLoadedUsableEngine({1, 0, 0, 0, 0}), 2);
+}
+
+TEST(AnvilEngineMap, LeastLoadedWithUnknownEngineCountUsesEngineZero) {
+  EXPECT_EQ(leastLoadedUsableEngine({}), 0);
+}
+
+// Same choice as leastLoadedPreferredEngine over every even engine, including the unknown-load
+// fallback. A later edit that reintroduces a second loop has to keep these equal.
+TEST(AnvilEngineMap, LeastLoadedUsableMatchesEveryEvenEngine) {
+  const std::vector<std::vector<uint32_t>> loads = {
+      {}, {3, 0, 1, 0, 2, 0, 1, 0}, {4, 0, 4, 0, 4, 0, 0, 0}, {2, 0, 2, 0}, {1, 0, 0, 0, 0},
+  };
+  for (const auto& load : loads) {
+    EXPECT_EQ(leastLoadedUsableEngine(load), leastLoadedPreferredEngine(0x55555555u, load));
+  }
+}
+
+// Counting each choice before the next spreads a full mask across even engines.
+TEST(AnvilEngineMap, SuccessiveChannelsSpreadAcrossThePreferredMask) {
+  std::vector<uint32_t> load(12, 0);
+  std::vector<int> chosen;
+  for (int c = 0; c < 6; ++c) {
+    const int engine = leastLoadedPreferredEngine(0xfff, load);
+    chosen.push_back(engine);
+    ASSERT_GE(engine, 0);
+    ASSERT_LT(static_cast<size_t>(engine), load.size());
+    load[static_cast<size_t>(engine)] += 1;
+  }
+  EXPECT_EQ(chosen, (std::vector<int>{0, 2, 4, 6, 8, 10}));
+}
+
+// A mask that names every engine spreads by load instead of pinning engine 0.
+TEST(AnvilEngineMap, PreferredMaskWithLoadSelectsTheLeastLoadedEvenEngine) {
+  EXPECT_EQ(leastLoadedPreferredEngine(0xfff, {2, 0, 2, 0, 1, 0, 2, 0, 2, 0, 2, 0}), 4);
+  EXPECT_EQ(leastLoadedPreferredEngine(0xfff, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}), 0);
+  // Engines outside the mask are not picked even when idle.
+  EXPECT_EQ(leastLoadedPreferredEngine(0x0014, {0, 0, 3, 0, 1, 0, 0, 0}), 4);
+}
+
+TEST(AnvilEngineMap, PreferredSingleEngineMaskIgnoresLoad) {
+  EXPECT_EQ(leastLoadedPreferredEngine(0x0004, {0, 0, 5, 0, 0, 0}), 2);
+  // Only an odd engine preferred: the paired even engine, as preferredUsableEngine picks.
+  EXPECT_EQ(leastLoadedPreferredEngine(0x0008, {0, 0, 5, 0, 0, 0}), 2);
+}
+
+TEST(AnvilEngineMap, PreferredWithUnknownLoadUsesTheLowestPreferredEngine) {
+  EXPECT_EQ(leastLoadedPreferredEngine(0xfff, {}), 0);
+  EXPECT_EQ(leastLoadedPreferredEngine(0x0010, {}), 4);
+  EXPECT_EQ(leastLoadedPreferredEngine(0, {}), -1);
 }
 
 TEST(AnvilEngineMap, PartitionFoldsEvenWhenDoubledIdIsInRange) {
@@ -112,8 +171,7 @@ TEST(AnvilEngineMap, CpxFoldUsesOnlyEngineZero) {
 }
 
 TEST(AnvilEngineMap, FoldSeparatesPairsWhenMultipleEvenEnginesExist) {
-  EXPECT_NE(foldOamMapEngine(0, 0, 1, kDpxTotal),
-            foldOamMapEngine(0, 1, 1, kDpxTotal));
+  EXPECT_NE(foldOamMapEngine(0, 0, 1, kDpxTotal), foldOamMapEngine(0, 1, 1, kDpxTotal));
 }
 
 TEST(AnvilEngineMap, FoldTreatsUnreadableFunctionAsZero) {

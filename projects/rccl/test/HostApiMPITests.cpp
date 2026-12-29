@@ -12,6 +12,7 @@
  *   W1  - WindowRegisterDeregister: collective register/deregister lifecycle
  *   P1  - SinglePutRank0ToRank1:   basic ncclPutSignal + ncclWaitSignal
  *   G1  - GraphCaptureReplayPutWait: capture once, replay and verify repeatedly
+ *   G2  - GraphCaptureReplayPutWaitProxyPath: G1 with the peers outside one LSA team (RMA proxy)
  *   P2  - PutWithNonZeroOffset:    peerWinOffset at kSize/2
  *   P3  - PutMultipleDataTypes:    float32, int32, float16 (raw bytes)
  *   S1  - SignalOnlyNoData:        ncclSignal with no data transfer
@@ -131,6 +132,10 @@ protected:
         ncclCommCount(const_cast<HostApiTest*>(this)->getActiveCommunicator(), &n);
         return n;
     }
+
+    // Capture ncclPutSignal (rank 0 -> rank 1) / ncclWaitSignal once, then replay and verify.
+    // Callers check prerequisites first; the assertions here only return from this helper.
+    void runGraphCaptureReplayPutWait();
 };
 
 // Communicator created with ncclCommInitRankConfig so tests can raise
@@ -346,8 +351,6 @@ TEST_F(HostApiTest, SinglePutRank0ToRank1)
  */
 TEST_F(HostApiTest, GraphCaptureReplayPutWait)
 {
-    constexpr int kReplayCount = 10;
-
     if(!validateTestPrerequisites(/*min=*/2, /*max=*/2))
     {
         GTEST_SKIP() << "Need exactly 2 MPI processes";
@@ -355,6 +358,45 @@ TEST_F(HostApiTest, GraphCaptureReplayPutWait)
 
     if (auto reason = symmetricMemEnvAndRuntimeSkipReason(); !reason.empty())
         GTEST_SKIP() << reason;
+
+    runGraphCaptureReplayPutWait();
+}
+
+/**
+ * @test HostApiTest.GraphCaptureReplayPutWaitProxyPath
+ * @brief Same capture/replay as G1, but the peers must be outside one LSA team so the
+ *        put and wait go through the RMA proxy instead of the CE (copy engine) path.
+ *
+ * On one node this needs NCCL_LSA_TEAM_SIZE=1 so each rank is its own LSA team. With
+ * NCCL_NET=Socket, NCCL_IB_DISABLE=1 and NCCL_GDRCOPY_ENABLE=0 this replays a captured
+ * put with a host-backed signal through RMA/Socket. Skips when the peer is LSA-reachable,
+ * since the put would then never touch the proxy.
+ */
+TEST_F(HostApiTest, GraphCaptureReplayPutWaitProxyPath)
+{
+    if(!validateTestPrerequisites(/*min=*/2, /*max=*/2))
+    {
+        GTEST_SKIP() << "Need exactly 2 MPI processes";
+    }
+
+    if (auto reason = symmetricMemEnvAndRuntimeSkipReason(); !reason.empty())
+        GTEST_SKIP() << reason;
+
+    ncclCommProperties_t props = NCCL_COMM_PROPERTIES_INITIALIZER;
+    const bool queried = (ncclCommQueryProperties(getActiveCommunicator(), &props) == ncclSuccess);
+    ASSERT_MPI_TRUE(queried);
+    if(props.nLsaTeams < 2)
+    {
+        GTEST_SKIP() << "Peers share one LSA team, so the put would use CE, not the RMA proxy. "
+                        "Run with NCCL_LSA_TEAM_SIZE=1 on one node, or across nodes.";
+    }
+
+    runGraphCaptureReplayPutWait();
+}
+
+void HostApiTest::runGraphCaptureReplayPutWait()
+{
+    constexpr int kReplayCount = 10;
 
     const int   myRank = rank();
     ncclComm_t  comm   = getActiveCommunicator();

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/device_cache_line.h"
+
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "simdojo/components/cache.h"
@@ -75,8 +77,8 @@ private:
 /// may acquire them in the opposite order.
 class MemorySideCache : public simdojo::Component {
 public:
-  static constexpr uint32_t LINE_SIZE_BITS = 7; // 128 bytes
-  static constexpr uint32_t NUM_SETS = 65536;   // 65536 sets x 16-way x 128B = 128MB
+  static constexpr uint32_t LINE_SIZE_BITS = kDeviceCacheLineBits; // 128 bytes
+  static constexpr uint32_t NUM_SETS = 65536; // 65536 sets x 16-way x 128B = 128MB
   static constexpr uint32_t ASSOCIATIVITY = 16;
 
   using CacheStore = simdojo::Cache<LINE_SIZE_BITS, NUM_SETS, ASSOCIATIVITY>;
@@ -119,8 +121,8 @@ public:
                                           uint64_t admission_generation, uint64_t cache_identity);
 
   /// Optionally fill one MSC line fragment from a canonical peer read.
-  /// The caller must hold exact ingress, current-VM, and canonical-line
-  /// freshness authority through this call. The span must be nonempty and
+  /// The caller holds ingress, the current VM namespace and the requester
+  /// cache fill guard through this call. The span must be nonempty and
   /// contained in one line. A dirty-line refusal leaves tags and replacement
   /// order unchanged. This method never publishes a dirty victim or sends
   /// backing traffic.
@@ -167,29 +169,31 @@ public:
   /// acquire a maintenance lease, enter an effect, or access backing/VM.
   void invalidate_range_after_external_write(uint64_t addr, uint32_t size, uint32_t vmid);
 
-  void initialize() override {
+  util::Result initialize(util::DiagnosticEmitter = {}) override {
     for (const std::unique_ptr<simdojo::Port> &port : ports()) {
       if (port->direction() == simdojo::PortDirection::IN && !port->recv_event()->has_handler()) {
         port->recv_event()->set_handler([this](simdojo::Tick, simdojo::Message *message) {
           simdojo::MessageHeader &header = message->header();
           auto *data = reinterpret_cast<uint8_t *>(message->payload());
           VmAccessOutcome outcome = VmAccessOutcome::Malformed;
-          if (header.op == simdojo::MessageOp::READ)
+          if (header.op == simdojo::MessageOp::READ) {
             outcome = read(header.addr, data, header.size_bytes, header.vmid);
-          else if (header.op == simdojo::MessageOp::WRITE)
+          } else if (header.op == simdojo::MessageOp::WRITE) {
             outcome = write(header.addr, data, header.size_bytes, header.vmid);
-          else if (header.op == simdojo::MessageOp::ATOMIC) {
+          } else if (header.op == simdojo::MessageOp::ATOMIC) {
             auto *mutation = reinterpret_cast<simdojo::MemoryAtomicMutation *>(message->payload());
             outcome = mutation != nullptr
                           ? atomic_modify(header.addr, header.size_bytes, *mutation, header.vmid)
                           : VmAccessOutcome::Malformed;
           }
-          if (header.completion_status != nullptr)
+          if (header.completion_status != nullptr) {
             *header.completion_status = message_status(outcome);
+          }
           header.op = simdojo::MessageOp::RESPONSE;
         });
       }
     }
+    return util::Result::success();
   }
 
   simdojo::Port *req_port() { return req_; }
@@ -204,18 +208,19 @@ public:
       simdojo::MessageHeader &header = message->header();
       auto *data = reinterpret_cast<uint8_t *>(message->payload());
       VmAccessOutcome outcome = VmAccessOutcome::Malformed;
-      if (header.op == simdojo::MessageOp::READ)
+      if (header.op == simdojo::MessageOp::READ) {
         outcome = read(header.addr, data, header.size_bytes, header.vmid);
-      else if (header.op == simdojo::MessageOp::WRITE)
+      } else if (header.op == simdojo::MessageOp::WRITE) {
         outcome = write(header.addr, data, header.size_bytes, header.vmid);
-      else if (header.op == simdojo::MessageOp::ATOMIC) {
+      } else if (header.op == simdojo::MessageOp::ATOMIC) {
         auto *mutation = reinterpret_cast<simdojo::MemoryAtomicMutation *>(message->payload());
         outcome = mutation != nullptr
                       ? atomic_modify(header.addr, header.size_bytes, *mutation, header.vmid)
                       : VmAccessOutcome::Malformed;
       }
-      if (header.completion_status != nullptr)
+      if (header.completion_status != nullptr) {
         *header.completion_status = message_status(outcome);
+      }
       header.op = simdojo::MessageOp::RESPONSE;
     });
     cpl_ports_.push_back(raw);

@@ -1,0 +1,6 @@
+grbm.gpu_busy:
+  name: GPU Busy
+  formula: 100 * SUM(GRBM_GUI_ACTIVE) / SUM(GRBM_COUNT)
+  unit: Percent
+  description: >-
+    Percentage of Graphics Register Bus Manager cycles the GPU was active.

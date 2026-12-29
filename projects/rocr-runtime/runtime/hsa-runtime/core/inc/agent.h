@@ -214,6 +214,13 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
     return HSA_STATUS_ERROR;
   }
 
+  // @brief Preferred engine mask reported by hsa_amd_memory_get_preferred_copy_engine.
+  // May differ from the mask the runtime routes its own copies by.
+  virtual hsa_status_t QueryPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                            uint32_t* recommended_ids_mask) {
+    return DmaPreferredEngine(dst_agent, src_agent, recommended_ids_mask);
+  }
+
   // @brief Submit a batch of DMA copy operations.
   //
   // @details Takes hsa_amd_memory_copy_op_t directly from the public API.
@@ -235,6 +242,14 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
       uint32_t num_ops,
       std::vector<core::Signal*>& dep_signals) {
     return HSA_STATUS_ERROR;
+  }
+
+  // @brief Before any DmaCopyBatch of a call whose ops wait on dependencies, records on the
+  // engaged blit queue budget the queue packets DmaCopyBatch will write for @p ops, and fails
+  // as it would.
+  virtual hsa_status_t PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uint32_t num_ops,
+                                        std::vector<core::Signal*>& dep_signals) {
+    return HSA_STATUS_SUCCESS;
   }
 
   // @brief Submit DMA command to set the content of a pointer and wait

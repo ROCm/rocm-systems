@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <fmt/format.h>
@@ -12,6 +13,9 @@
 //  above should always be included first
 //
 #include "api.hpp"
+#include "backends/papi/types.hpp"
+#include "backends/papi/wrapper.hpp"
+#include "backends/posix/backend.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -35,7 +39,6 @@
 #include "core/cpu.hpp"
 #include "core/gpu.hpp"
 #include "core/library_checker.hpp"
-#include "core/locking.hpp"
 #include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
 #include "core/process_environment_info.hpp"
@@ -70,6 +73,9 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/papi_counter/papi_service.hpp"
+#include "services/papi_counter/probe_interface.hpp"
+#include "services/threads/thread_registry.hpp"
 
 #include <timemory/hash/types.hpp>
 #include <timemory/log/logger.hpp>
@@ -106,7 +112,9 @@
 #include <pthread.h>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 
@@ -133,6 +141,60 @@ get_control_session()
 {
     static auto s_instance = std::make_shared<control::session>();
     return s_instance;
+}
+
+// The events that can be counted here; warns about every other one.
+[[nodiscard]] std::vector<std::string>
+countable_cpu_hw_events(const services::papi_counter::probe_interface& probe,
+                        const std::vector<std::string>&                events)
+{
+    auto countable = probe.countable(events);
+    for(auto const& event : events)
+    {
+        if(std::ranges::find(countable, event) == countable.end())
+        {
+            LOG_WARNING("CPU HW counter {} cannot be counted here, skipping it", event);
+        }
+    }
+    return countable;
+}
+
+// Creates the CPU HW counter service when the user listed PAPI events, subscribes it to
+// the thread registry and hands it to the process sampler, its only reader.
+void
+setup_cpu_hw_counters()
+{
+    auto const events = config::get_papi_events();
+    if(events.empty())
+    {
+        return;
+    }
+    if(!get_use_process_sampling())
+    {
+        LOG_WARNING(
+            "CPU HW counters are disabled: PAPI events are configured but process "
+            "sampling is off (ROCPROFSYS_USE_PROCESS_SAMPLING).");
+        return;
+    }
+
+    auto const mode = config::get_papi_multiplexing() ? backends::papi::multiplexing::on
+                                                      : backends::papi::multiplexing::off;
+    auto       service   = std::make_shared<services::papi_counter::papi_service<
+                backends::papi::wrapper, backends::posix::backend>>();
+    auto const countable = countable_cpu_hw_events(*service, events);
+    if(countable.empty())
+    {
+        LOG_WARNING("CPU HW counters are disabled: none of the configured PAPI "
+                    "events can be counted here");
+        return;
+    }
+    service->configure(countable, mode);
+    // register_thread() throws when no event is counted per thread
+    if(!service->thread_events().empty())
+    {
+        services::threads::get_thread_registry().subscribe(service);
+    }
+    process_sampler::set_cpu_hw_counters(std::move(service));
 }
 
 void
@@ -453,23 +515,31 @@ std::mutex              external_pause_resume_callbacks_mutex;
 std::vector<callback_t> external_pause_callbacks;
 std::vector<callback_t> external_resume_callbacks;
 
+// The callbacks are invoked on a copy, without the mutex held, because a callback
+// may call rocprofsys_external_register_pause_callbacks(), which locks the same
+// mutex. A callback registered that way runs from the next pause/resume on.
+[[nodiscard]] std::vector<callback_t>
+copy_external_callbacks(const std::vector<callback_t>& callbacks)
+{
+    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
+    return callbacks;
+}
+
 void
 invoke_external_pause_callbacks()
 {
-    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
-    for(auto* _fn : external_pause_callbacks)
+    for(auto* callback : copy_external_callbacks(external_pause_callbacks))
     {
-        _fn();
+        callback();
     }
 }
 
 void
 invoke_external_resume_callbacks()
 {
-    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
-    for(auto* _fn : external_resume_callbacks)
+    for(auto* callback : copy_external_callbacks(external_resume_callbacks))
     {
-        _fn();
+        callback();
     }
 }
 
@@ -668,6 +738,15 @@ rocprofsys_init_library_hidden()
     // configure the settings
     configure_settings();
 
+    // Sampling offloads to a temporary file; fail now instead of aborting later from
+    // a sampling thread once the application is already running.
+    if(!get_use_causal() && get_use_sampling() && get_use_tmp_files() &&
+       !config::get_tmp_file("sampling")->touch())
+    {
+        LOG_CRITICAL("Cannot create the sampling temporary file. Aborting.");
+        std::exit(EXIT_FAILURE);
+    }
+
     // Disable Timemory console output for specified ranks
     if(!config::output_filtering::is_log_output_enabled_for_current_mpi_rank())
     {
@@ -774,6 +853,9 @@ rocprofsys_init_tooling_hidden(void)
             set_metadata_environment_json(dump_environment(environment));
         });
 #endif
+
+        // Before the sampler is set up and the main thread is registered
+        setup_cpu_hw_counters();
 
         if(get_use_process_sampling())
         {
@@ -890,8 +972,19 @@ rocprofsys_init_tooling_hidden(void)
             rocprofiler_sdk::create_roctx_trigger();
         }
 
+        // For a host-only workload the OpenMP runtime discovers tools after this
+        // returns, so the SDK must come up now. Re-entry here is expected and stops
+        // at the rocprofsys_init_tooling_done guard above.
+        if(get_use_ompt())
+        {
+            rocprofiler_sdk::setup();
+        }
+
+        services::threads::get_thread_registry().register_main_thread();
+
         state::process::set(
             state::process::Active);  // set to active as very last operation
+        process_sampler::start();
 
         if(g_trace_window)
         {
@@ -993,9 +1086,8 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
             "rocprofsys_init(...) called multiple times with different arguments for "
             "mode and/or is_binary_rewrite:"
             "\n    Invocation #1: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)"
-            "\n    Invocation #%i: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)",
-            _args.first.data(), std::to_string(_args.second).c_str(), _count + 1, _mode,
-            std::to_string(_is_binary_rewrite)));
+            "\n    Invocation #{}: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)",
+            _args.first, _args.second, _count + 1, _mode, _is_binary_rewrite));
     }
 
     // always the first
@@ -1026,7 +1118,19 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
         }
         if(state::process::get() == state::process::Active)
         {
-            auto _name = _argv0_c ? std::string{ _argv0_c } : config::get_exe_name();
+            // Runtime instrumentation passes an empty name, so no region has this name
+            // and there is nothing to pop. A non-empty name only comes from the
+            // rocprof-sys-dl main wrapper (binary rewrite and rocprof-sys-run), which
+            // pops and finalizes right after main() returns, so that path never reaches
+            // this finalizer from a thread-local destructor.
+            if(_argv0_c && *_argv0_c == '\0')
+            {
+                LOG_DEBUG("Skipping rocprofsys_pop_trace: no program name was provided");
+                return;
+            }
+            // rocprofsys_postinit pushes the region with the file name only
+            auto _name = path::filename(_argv0_c ? std::string{ _argv0_c }
+                                                 : config::get_exe_name());
             // if main hasn't been popped yet, pop it
             LOG_DEBUG("Running rocprofsys_pop_trace({})...", _name);
             rocprofsys_pop_trace_hidden(_name.c_str());
@@ -1087,8 +1191,10 @@ rocprofsys_reset_preload_hidden(void)
 
 //======================================================================================//
 
-extern "C" void
-rocprofsys_finalize_hidden(void)
+namespace
+{
+void
+finalize_session(rocprofiler_sdk::client_registration registration)
 {
     // Prevent multiple finalization calls (e.g., from atexit handlers after reset_state)
     if(rocprofsys_finalization_done.exchange(true))
@@ -1125,7 +1231,7 @@ rocprofsys_finalize_hidden(void)
         get_control_session()->shutdown();
 
         LOG_DEBUG("Shutting down ROCm...");
-        rocprofiler_sdk::shutdown();
+        rocprofiler_sdk::shutdown(registration);
 
         auto&      _manager = rocprofsys::trace_cache::cache_manager::get_instance();
         const auto _agents  = get_agent_manager_instance().get_agents();
@@ -1241,6 +1347,9 @@ rocprofsys_finalize_hidden(void)
         component::vaapi_gotcha::shutdown();
     }
 
+    LOG_DEBUG("Thread registry at finalization: {}",
+              services::threads::get_thread_registry().dump());
+
     if(get_use_process_sampling())
     {
         LOG_DEBUG("Shutting down background sampler...");
@@ -1280,7 +1389,7 @@ rocprofsys_finalize_hidden(void)
     }
 
     LOG_DEBUG("Shutting down ROCm...");
-    rocprofiler_sdk::shutdown();
+    rocprofiler_sdk::shutdown(registration);
 
     LOG_DEBUG("Stopping and destroying instrumentation bundles...");
     auto* _bundles = instrumentation_bundles::get();
@@ -1386,14 +1495,6 @@ rocprofsys_finalize_hidden(void)
         sampling::post_process();
     }
 
-    if(get_use_causal())
-    {
-        LOG_DEBUG("Registering causal output files...");
-        auto _base = config::get_causal_output_filename();
-        output::registry::instance().register_file(fmt::format("{}.json", _base), pid);
-        output::registry::instance().register_file(fmt::format("{}.txt", _base), pid);
-    }
-
     if(get_use_process_sampling())
     {
         LOG_DEBUG("Post-processing the system-level samples...");
@@ -1429,6 +1530,12 @@ rocprofsys_finalize_hidden(void)
             } };
         } };
 
+        // Post-processing threads are profiler threads. set(), not scoped(): push is a
+        // no-op once Completed.
+        auto const prior_thread_state = state::thread::set(state::thread::Internal);
+        const scope::destructor restore_thread_state{ [prior_thread_state]() {
+            state::thread::set(prior_thread_state);
+        } };
         _manager.post_process_bulk(_tracker);
     }
 
@@ -1536,6 +1643,19 @@ rocprofsys_finalize_hidden(void)
     // reset here. They are only reset during re-attach (in rocprofiler-sdk.cpp) when
     // explicitly preparing for a new session. Resetting them during normal exit
     // can cause crashes if cleanup code triggers reinitialization.
+}
+}  // namespace
+
+extern "C" void
+rocprofsys_finalize_hidden(void)
+{
+    finalize_session(rocprofiler_sdk::client_registration::release);
+}
+
+extern "C" void
+rocprofsys_finalize_attach_session_hidden(void)
+{
+    finalize_session(rocprofiler_sdk::client_registration::keep);
 }
 
 extern "C" void

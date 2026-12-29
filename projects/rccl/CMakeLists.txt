@@ -128,6 +128,8 @@ option(GENERATE_SYM_KERNELS                    "Generate symmetric memory kernel
 option(ENABLE_TDM_SIMPLE                       "Build the experimental gfx1250 TDM SIMPLE copy and reduce paths" OFF)
 option(ENABLE_TDM_PRIM_LL128                   "Build the experimental gfx1250 TDM LL128 user-buffer path" OFF)
 option(ENABLE_STORE_FREE_STEP_BARRIER          "gfx1250 LL and LL128 step barriers skip waiting for remote stores" ON)
+option(ENABLE_SIMPLE_STORE_FREE_STEP_START     "gfx1250 Simple's start-of-step barrier orders LDS only" ON)
+option(ENABLE_SIMPLE_BUFFER_STORE              "gfx1250 reduceCopy issues 16-byte stores as buffer stores" ON)
 option(INSTALL_DEPENDENCIES                    "Force install dependencies"                    OFF)
 option(REPORT_KERNEL_RESOURCE_USE              "Append -Rpass-analysis=kernel to CXX flags"    OFF)
 option(ROCTX                                   "Enable ROCTX"                                  ${RCCL_DEFAULT_ROCTX})
@@ -150,6 +152,15 @@ endif()
 if(NOT ENABLE_STORE_FREE_STEP_BARRIER)
   add_compile_definitions(RCCL_DISABLE_STORE_FREE_STEP_BARRIER=1)
 endif()
+
+if(NOT ENABLE_SIMPLE_STORE_FREE_STEP_START)
+  add_compile_definitions(RCCL_DISABLE_SIMPLE_STORE_FREE_STEP_START=1)
+endif()
+
+if(NOT ENABLE_SIMPLE_BUFFER_STORE)
+  add_compile_definitions(RCCL_DISABLE_SIMPLE_BUFFER_STORE=1)
+endif()
+
 # rocSHMEM integration (mutually exclusive — enabling both causes duplicate
 # rocshmem state between librccl.so and the executable at runtime):
 #   ENABLE_ROCSHMEM: alltoall_wg offload.  Links librocshmem.a into librccl.so
@@ -165,7 +176,7 @@ endif()
 set(ROCSHMEM_CMAKE_OPTIONS "" CACHE STRING     "Extra cmake options passed to the rocSHMEM ExternalProject build")
 option(ENABLE_WARP_SPEED                       "Enable WARP_SPEED optimizations"               OFF)
 option(ENABLE_RCCL_EP_TESTS                    "Build rccl_ep multi-GPU tests; needs ENABLE_MPI_TESTS and a runtime with working cuMem symmetric memory" OFF)
-option(ENABLE_RCCL_EP_IN_LIBRCCL               "Compile rccl_ep into librccl.so instead of the standalone librccl_ep.so; gfx9 only" OFF)
+option(ENABLE_RCCL_EP_IN_LIBRCCL               "Compile rccl_ep into librccl.so instead of the standalone librccl_ep.so; gfx942 and gfx950 only" OFF)
 
 # Default GPU architectures to build
 #==================================================================================================
@@ -180,6 +191,8 @@ set(DEFAULT_GPUS
       gfx1101
       gfx1102
       gfx1151
+      gfx1170
+      gfx1171
       gfx1200
       gfx1201
       gfx1250)
@@ -888,6 +901,11 @@ if(NCCL_EMIT_LLVM_IR)
   # nccl_device_header_symlinks provides the un-suffixed core.h/comm.h/gin.h
   # aliases (hipify renames them to *_tmp.h) that the verbatim IR wrapper needs.
   add_dependencies(llvm_ir copy_nccl_device_headers nccl_device_header_symlinks)
+  # A GIN build's device headers include the rocSHMEM GDA headers that
+  # copy_rocshmem_headers copies into the build tree.
+  if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
+    add_dependencies(llvm_ir copy_rocshmem_headers)
+  endif()
   # Convenience aggregate target: builds librccl.so together with the bitcode.
   add_custom_target(rccl_with_ir ALL DEPENDS rccl llvm_ir)
 endif()
@@ -895,6 +913,9 @@ if(NCCL_EMIT_LTO_IR)
   # Same staged-header dependency as llvm_ir: the LTO IR is compiled from the
   # identical translation unit, so it needs the hipify pass to have run too.
   add_dependencies(ltoir copy_nccl_device_headers nccl_device_header_symlinks)
+  if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
+    add_dependencies(ltoir copy_rocshmem_headers)
+  endif()
   # Convenience aggregate target: builds librccl.so together with the LTO IR.
   add_custom_target(rccl_with_ltoir ALL DEPENDS rccl ltoir)
 endif()

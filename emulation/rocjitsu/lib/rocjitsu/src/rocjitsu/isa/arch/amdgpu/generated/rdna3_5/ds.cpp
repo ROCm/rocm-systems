@@ -13,9 +13,11 @@
 namespace rocjitsu {
 namespace rdna3_5 {
 
-DsAddU32Ds::DsAddU32Ds(const MachineInst *inst)
-    : Ds("ds_add_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAddU32Ds)),
+DsAddrData0DsmemDsmemInOperands::DsAddrData0DsmemDsmemInOperands(std::in_place_index_t<0>,
+                                                                 std::string_view mnemonic,
+                                                                 const MachineInst *inst,
+                                                                 InstructionExecutionId id)
+    : Ds(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
       data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
       dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
@@ -28,8 +30,9 @@ DsAddU32Ds::DsAddU32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -39,6 +42,11 @@ DsAddU32Ds::DsAddU32Ds(const MachineInst *inst)
                        : amdgpu::MemoryCounterObligation{})},
       true, inst_.gds);
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+DsAddU32Ds::DsAddU32Ds(const MachineInst *inst)
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_add_u32", inst,
+                                      InstructionExecutionId::DsAddU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_ADD_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -48,38 +56,16 @@ namespace detail {
 DecodeResult decodeDsAddU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_add_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAddU32Ds>(opcode);
 }
 } // namespace detail
 
 DsSubU32Ds::DsSubU32Ds(const MachineInst *inst)
-    : Ds("ds_sub_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsSubU32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_sub_u32", inst,
+                                      InstructionExecutionId::DsSubU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_SUB_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -89,38 +75,16 @@ namespace detail {
 DecodeResult decodeDsSubU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_sub_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsSubU32Ds>(opcode);
 }
 } // namespace detail
 
 DsRsubU32Ds::DsRsubU32Ds(const MachineInst *inst)
-    : Ds("ds_rsub_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsRsubU32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_rsub_u32", inst,
+                                      InstructionExecutionId::DsRsubU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_RSUB_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -130,38 +94,16 @@ namespace detail {
 DecodeResult decodeDsRsubU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_rsub_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsRsubU32Ds>(opcode);
 }
 } // namespace detail
 
 DsIncU32Ds::DsIncU32Ds(const MachineInst *inst)
-    : Ds("ds_inc_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsIncU32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_inc_u32", inst,
+                                      InstructionExecutionId::DsIncU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_INC_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -171,38 +113,16 @@ namespace detail {
 DecodeResult decodeDsIncU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_inc_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsIncU32Ds>(opcode);
 }
 } // namespace detail
 
 DsDecU32Ds::DsDecU32Ds(const MachineInst *inst)
-    : Ds("ds_dec_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsDecU32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_dec_u32", inst,
+                                      InstructionExecutionId::DsDecU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_DEC_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -212,38 +132,16 @@ namespace detail {
 DecodeResult decodeDsDecU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_dec_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsDecU32Ds>(opcode);
 }
 } // namespace detail
 
 DsMinI32Ds::DsMinI32Ds(const MachineInst *inst)
-    : Ds("ds_min_i32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinI32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_min_i32", inst,
+                                      InstructionExecutionId::DsMinI32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_I32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -253,38 +151,16 @@ namespace detail {
 DecodeResult decodeDsMinI32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_i32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinI32Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxI32Ds::DsMaxI32Ds(const MachineInst *inst)
-    : Ds("ds_max_i32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxI32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_max_i32", inst,
+                                      InstructionExecutionId::DsMaxI32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_I32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -294,38 +170,16 @@ namespace detail {
 DecodeResult decodeDsMaxI32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_i32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxI32Ds>(opcode);
 }
 } // namespace detail
 
 DsMinU32Ds::DsMinU32Ds(const MachineInst *inst)
-    : Ds("ds_min_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinU32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_min_u32", inst,
+                                      InstructionExecutionId::DsMinU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -335,38 +189,16 @@ namespace detail {
 DecodeResult decodeDsMinU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinU32Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxU32Ds::DsMaxU32Ds(const MachineInst *inst)
-    : Ds("ds_max_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxU32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_max_u32", inst,
+                                      InstructionExecutionId::DsMaxU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -376,38 +208,16 @@ namespace detail {
 DecodeResult decodeDsMaxU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxU32Ds>(opcode);
 }
 } // namespace detail
 
 DsAndB32Ds::DsAndB32Ds(const MachineInst *inst)
-    : Ds("ds_and_b32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAndB32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_and_b32", inst,
+                                      InstructionExecutionId::DsAndB32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_AND_B32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -417,38 +227,16 @@ namespace detail {
 DecodeResult decodeDsAndB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_and_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAndB32Ds>(opcode);
 }
 } // namespace detail
 
 DsOrB32Ds::DsOrB32Ds(const MachineInst *inst)
-    : Ds("ds_or_b32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsOrB32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_or_b32", inst,
+                                      InstructionExecutionId::DsOrB32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_OR_B32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -458,38 +246,16 @@ namespace detail {
 DecodeResult decodeDsOrB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_or_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsOrB32Ds>(opcode);
 }
 } // namespace detail
 
 DsXorB32Ds::DsXorB32Ds(const MachineInst *inst)
-    : Ds("ds_xor_b32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsXorB32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_xor_b32", inst,
+                                      InstructionExecutionId::DsXorB32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_XOR_B32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -499,8 +265,9 @@ namespace detail {
 DecodeResult decodeDsXorB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_xor_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsXorB32Ds>(opcode);
 }
 } // namespace detail
@@ -522,8 +289,9 @@ DsMskorB32Ds::DsMskorB32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -542,8 +310,9 @@ namespace detail {
 DecodeResult decodeDsMskorB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_mskor_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMskorB32Ds>(opcode);
 }
 } // namespace detail
@@ -561,8 +330,9 @@ DsStoreB32Ds::DsStoreB32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -581,8 +351,9 @@ namespace detail {
 DecodeResult decodeDsStoreB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreB32Ds>(opcode);
 }
 } // namespace detail
@@ -602,8 +373,9 @@ DsStore2addrB32Ds::DsStore2addrB32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -623,8 +395,9 @@ DecodeResult decodeDsStore2addrB32Ds(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_2addr_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStore2addrB32Ds>(opcode);
 }
 } // namespace detail
@@ -644,8 +417,9 @@ DsStore2addrStride64B32Ds::DsStore2addrStride64B32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -665,8 +439,9 @@ DecodeResult decodeDsStore2addrStride64B32Ds(const MachineInst *opcode,
                                              const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_2addr_stride64_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStore2addrStride64B32Ds>(opcode);
 }
 } // namespace detail
@@ -688,8 +463,9 @@ DsCmpstoreB32Ds::DsCmpstoreB32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -709,8 +485,9 @@ DecodeResult decodeDsCmpstoreB32Ds(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_cmpstore_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCmpstoreB32Ds>(opcode);
 }
 } // namespace detail
@@ -732,8 +509,9 @@ DsCmpstoreF32Ds::DsCmpstoreF32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -753,38 +531,16 @@ DecodeResult decodeDsCmpstoreF32Ds(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_cmpstore_f32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCmpstoreF32Ds>(opcode);
 }
 } // namespace detail
 
 DsMinF32Ds::DsMinF32Ds(const MachineInst *inst)
-    : Ds("ds_min_f32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinF32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_min_f32", inst,
+                                      InstructionExecutionId::DsMinF32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_F32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -794,38 +550,16 @@ namespace detail {
 DecodeResult decodeDsMinF32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_f32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinF32Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxF32Ds::DsMaxF32Ds(const MachineInst *inst)
-    : Ds("ds_max_f32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxF32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_max_f32", inst,
+                                      InstructionExecutionId::DsMaxF32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_F32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -835,8 +569,9 @@ namespace detail {
 DecodeResult decodeDsMaxF32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_f32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxF32Ds>(opcode);
 }
 } // namespace detail
@@ -856,38 +591,16 @@ namespace detail {
 DecodeResult decodeDsNopDs(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation =
       Ds::validate_encoding("ds_nop", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsNopDs>(opcode);
 }
 } // namespace detail
 
 DsAddF32Ds::DsAddF32Ds(const MachineInst *inst)
-    : Ds("ds_add_f32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAddF32Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_add_f32", inst,
+                                      InstructionExecutionId::DsAddF32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_ADD_F32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -897,8 +610,9 @@ namespace detail {
 DecodeResult decodeDsAddF32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_add_f32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAddF32Ds>(opcode);
 }
 } // namespace detail
@@ -926,8 +640,9 @@ DecodeResult decodeDsGwsSemaReleaseAllDs(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_gws_sema_release_all", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsGwsSemaReleaseAllDs>(opcode);
 }
 } // namespace detail
@@ -956,8 +671,9 @@ namespace detail {
 DecodeResult decodeDsGwsInitDs(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_gws_init", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsGwsInitDs>(opcode);
 }
 } // namespace detail
@@ -984,8 +700,9 @@ namespace detail {
 DecodeResult decodeDsGwsSemaVDs(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_gws_sema_v", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsGwsSemaVDs>(opcode);
 }
 } // namespace detail
@@ -1014,8 +731,9 @@ namespace detail {
 DecodeResult decodeDsGwsSemaBrDs(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_gws_sema_br", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsGwsSemaBrDs>(opcode);
 }
 } // namespace detail
@@ -1042,8 +760,9 @@ namespace detail {
 DecodeResult decodeDsGwsSemaPDs(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_gws_sema_p", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsGwsSemaPDs>(opcode);
 }
 } // namespace detail
@@ -1072,8 +791,9 @@ namespace detail {
 DecodeResult decodeDsGwsBarrierDs(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_gws_barrier", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsGwsBarrierDs>(opcode);
 }
 } // namespace detail
@@ -1091,8 +811,9 @@ DsStoreB8Ds::DsStoreB8Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   data0.set_register_byte_mask(0x1);
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
@@ -1112,8 +833,9 @@ namespace detail {
 DecodeResult decodeDsStoreB8Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_b8", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreB8Ds>(opcode);
 }
 } // namespace detail
@@ -1131,8 +853,9 @@ DsStoreB16Ds::DsStoreB16Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   data0.set_register_byte_mask(0x3);
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
@@ -1152,15 +875,18 @@ namespace detail {
 DecodeResult decodeDsStoreB16Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_b16", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreB16Ds>(opcode);
 }
 } // namespace detail
 
-DsAddRtnU32Ds::DsAddRtnU32Ds(const MachineInst *inst)
-    : Ds("ds_add_rtn_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAddRtnU32Ds)),
+DsVdstAddrData0DsmemDsmemInOperands::DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index_t<0>,
+                                                                         std::string_view mnemonic,
+                                                                         const MachineInst *inst,
+                                                                         InstructionExecutionId id)
+    : Ds(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
       data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
@@ -1175,8 +901,9 @@ DsAddRtnU32Ds::DsAddRtnU32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -1186,6 +913,11 @@ DsAddRtnU32Ds::DsAddRtnU32Ds(const MachineInst *inst)
                        : amdgpu::MemoryCounterObligation{})},
       true, inst_.gds);
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+DsAddRtnU32Ds::DsAddRtnU32Ds(const MachineInst *inst)
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_add_rtn_u32", inst,
+                                          InstructionExecutionId::DsAddRtnU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_ADD_RTN_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1195,40 +927,16 @@ namespace detail {
 DecodeResult decodeDsAddRtnU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_add_rtn_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAddRtnU32Ds>(opcode);
 }
 } // namespace detail
 
 DsSubRtnU32Ds::DsSubRtnU32Ds(const MachineInst *inst)
-    : Ds("ds_sub_rtn_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsSubRtnU32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_sub_rtn_u32", inst,
+                                          InstructionExecutionId::DsSubRtnU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_SUB_RTN_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1238,40 +946,16 @@ namespace detail {
 DecodeResult decodeDsSubRtnU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_sub_rtn_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsSubRtnU32Ds>(opcode);
 }
 } // namespace detail
 
 DsRsubRtnU32Ds::DsRsubRtnU32Ds(const MachineInst *inst)
-    : Ds("ds_rsub_rtn_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsRsubRtnU32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_rsub_rtn_u32", inst,
+                                          InstructionExecutionId::DsRsubRtnU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_RSUB_RTN_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1281,40 +965,16 @@ namespace detail {
 DecodeResult decodeDsRsubRtnU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_rsub_rtn_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsRsubRtnU32Ds>(opcode);
 }
 } // namespace detail
 
 DsIncRtnU32Ds::DsIncRtnU32Ds(const MachineInst *inst)
-    : Ds("ds_inc_rtn_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsIncRtnU32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_inc_rtn_u32", inst,
+                                          InstructionExecutionId::DsIncRtnU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_INC_RTN_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1324,40 +984,16 @@ namespace detail {
 DecodeResult decodeDsIncRtnU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_inc_rtn_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsIncRtnU32Ds>(opcode);
 }
 } // namespace detail
 
 DsDecRtnU32Ds::DsDecRtnU32Ds(const MachineInst *inst)
-    : Ds("ds_dec_rtn_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsDecRtnU32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_dec_rtn_u32", inst,
+                                          InstructionExecutionId::DsDecRtnU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_DEC_RTN_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1367,40 +1003,16 @@ namespace detail {
 DecodeResult decodeDsDecRtnU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_dec_rtn_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsDecRtnU32Ds>(opcode);
 }
 } // namespace detail
 
 DsMinRtnI32Ds::DsMinRtnI32Ds(const MachineInst *inst)
-    : Ds("ds_min_rtn_i32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinRtnI32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_min_rtn_i32", inst,
+                                          InstructionExecutionId::DsMinRtnI32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_RTN_I32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1410,40 +1022,16 @@ namespace detail {
 DecodeResult decodeDsMinRtnI32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_rtn_i32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinRtnI32Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxRtnI32Ds::DsMaxRtnI32Ds(const MachineInst *inst)
-    : Ds("ds_max_rtn_i32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxRtnI32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_max_rtn_i32", inst,
+                                          InstructionExecutionId::DsMaxRtnI32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_RTN_I32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1453,40 +1041,16 @@ namespace detail {
 DecodeResult decodeDsMaxRtnI32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_rtn_i32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxRtnI32Ds>(opcode);
 }
 } // namespace detail
 
 DsMinRtnU32Ds::DsMinRtnU32Ds(const MachineInst *inst)
-    : Ds("ds_min_rtn_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinRtnU32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_min_rtn_u32", inst,
+                                          InstructionExecutionId::DsMinRtnU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_RTN_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1496,40 +1060,16 @@ namespace detail {
 DecodeResult decodeDsMinRtnU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_rtn_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinRtnU32Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxRtnU32Ds::DsMaxRtnU32Ds(const MachineInst *inst)
-    : Ds("ds_max_rtn_u32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxRtnU32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_max_rtn_u32", inst,
+                                          InstructionExecutionId::DsMaxRtnU32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_RTN_U32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1539,40 +1079,16 @@ namespace detail {
 DecodeResult decodeDsMaxRtnU32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_rtn_u32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxRtnU32Ds>(opcode);
 }
 } // namespace detail
 
 DsAndRtnB32Ds::DsAndRtnB32Ds(const MachineInst *inst)
-    : Ds("ds_and_rtn_b32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAndRtnB32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_and_rtn_b32", inst,
+                                          InstructionExecutionId::DsAndRtnB32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_AND_RTN_B32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1582,40 +1098,16 @@ namespace detail {
 DecodeResult decodeDsAndRtnB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_and_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAndRtnB32Ds>(opcode);
 }
 } // namespace detail
 
 DsOrRtnB32Ds::DsOrRtnB32Ds(const MachineInst *inst)
-    : Ds("ds_or_rtn_b32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsOrRtnB32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_or_rtn_b32", inst,
+                                          InstructionExecutionId::DsOrRtnB32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_OR_RTN_B32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1625,40 +1117,16 @@ namespace detail {
 DecodeResult decodeDsOrRtnB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_or_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsOrRtnB32Ds>(opcode);
 }
 } // namespace detail
 
 DsXorRtnB32Ds::DsXorRtnB32Ds(const MachineInst *inst)
-    : Ds("ds_xor_rtn_b32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsXorRtnB32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_xor_rtn_b32", inst,
+                                          InstructionExecutionId::DsXorRtnB32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_XOR_RTN_B32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1668,8 +1136,9 @@ namespace detail {
 DecodeResult decodeDsXorRtnB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_xor_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsXorRtnB32Ds>(opcode);
 }
 } // namespace detail
@@ -1693,8 +1162,9 @@ DsMskorRtnB32Ds::DsMskorRtnB32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -1714,40 +1184,16 @@ DecodeResult decodeDsMskorRtnB32Ds(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_mskor_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMskorRtnB32Ds>(opcode);
 }
 } // namespace detail
 
 DsStorexchgRtnB32Ds::DsStorexchgRtnB32Ds(const MachineInst *inst)
-    : Ds("ds_storexchg_rtn_b32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsStorexchgRtnB32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_storexchg_rtn_b32", inst,
+                                          InstructionExecutionId::DsStorexchgRtnB32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_STOREXCHG_RTN_B32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1758,8 +1204,9 @@ DecodeResult decodeDsStorexchgRtnB32Ds(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_storexchg_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStorexchgRtnB32Ds>(opcode);
 }
 } // namespace detail
@@ -1783,8 +1230,9 @@ DsStorexchg2addrRtnB32Ds::DsStorexchg2addrRtnB32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -1804,8 +1252,9 @@ DecodeResult decodeDsStorexchg2addrRtnB32Ds(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_storexchg_2addr_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStorexchg2addrRtnB32Ds>(opcode);
 }
 } // namespace detail
@@ -1829,8 +1278,9 @@ DsStorexchg2addrStride64RtnB32Ds::DsStorexchg2addrStride64RtnB32Ds(const Machine
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -1851,8 +1301,9 @@ DecodeResult decodeDsStorexchg2addrStride64RtnB32Ds(const MachineInst *opcode,
   Result validation =
       Ds::validate_encoding("ds_storexchg_2addr_stride64_rtn_b32",
                             reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStorexchg2addrStride64RtnB32Ds>(opcode);
 }
 } // namespace detail
@@ -1876,8 +1327,9 @@ DsCmpstoreRtnB32Ds::DsCmpstoreRtnB32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -1897,8 +1349,9 @@ DecodeResult decodeDsCmpstoreRtnB32Ds(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_cmpstore_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCmpstoreRtnB32Ds>(opcode);
 }
 } // namespace detail
@@ -1922,8 +1375,9 @@ DsCmpstoreRtnF32Ds::DsCmpstoreRtnF32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -1943,40 +1397,16 @@ DecodeResult decodeDsCmpstoreRtnF32Ds(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_cmpstore_rtn_f32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCmpstoreRtnF32Ds>(opcode);
 }
 } // namespace detail
 
 DsMinRtnF32Ds::DsMinRtnF32Ds(const MachineInst *inst)
-    : Ds("ds_min_rtn_f32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinRtnF32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_min_rtn_f32", inst,
+                                          InstructionExecutionId::DsMinRtnF32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_RTN_F32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -1986,40 +1416,16 @@ namespace detail {
 DecodeResult decodeDsMinRtnF32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_rtn_f32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinRtnF32Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxRtnF32Ds::DsMaxRtnF32Ds(const MachineInst *inst)
-    : Ds("ds_max_rtn_f32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxRtnF32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_max_rtn_f32", inst,
+                                          InstructionExecutionId::DsMaxRtnF32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_RTN_F32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2029,8 +1435,9 @@ namespace detail {
 DecodeResult decodeDsMaxRtnF32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_rtn_f32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxRtnF32Ds>(opcode);
 }
 } // namespace detail
@@ -2054,8 +1461,9 @@ DsWrapRtnB32Ds::DsWrapRtnB32Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2074,8 +1482,9 @@ namespace detail {
 DecodeResult decodeDsWrapRtnB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_wrap_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsWrapRtnB32Ds>(opcode);
 }
 } // namespace detail
@@ -2100,8 +1509,9 @@ namespace detail {
 DecodeResult decodeDsSwizzleB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_swizzle_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsSwizzleB32Ds>(opcode);
 }
 } // namespace detail
@@ -2119,10 +1529,12 @@ DsLoadB32Ds::DsLoadB32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  if (!inst_.gds)
+  }
+  if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2141,8 +1553,9 @@ namespace detail {
 DecodeResult decodeDsLoadB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadB32Ds>(opcode);
 }
 } // namespace detail
@@ -2160,8 +1573,9 @@ DsLoad2addrB32Ds::DsLoad2addrB32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2181,8 +1595,9 @@ DecodeResult decodeDsLoad2addrB32Ds(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_2addr_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoad2addrB32Ds>(opcode);
 }
 } // namespace detail
@@ -2200,8 +1615,9 @@ DsLoad2addrStride64B32Ds::DsLoad2addrStride64B32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2221,8 +1637,9 @@ DecodeResult decodeDsLoad2addrStride64B32Ds(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_2addr_stride64_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoad2addrStride64B32Ds>(opcode);
 }
 } // namespace detail
@@ -2240,10 +1657,12 @@ DsLoadI8Ds::DsLoadI8Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  if (!inst_.gds)
+  }
+  if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2262,8 +1681,9 @@ namespace detail {
 DecodeResult decodeDsLoadI8Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_i8", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadI8Ds>(opcode);
 }
 } // namespace detail
@@ -2281,10 +1701,12 @@ DsLoadU8Ds::DsLoadU8Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  if (!inst_.gds)
+  }
+  if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2303,8 +1725,9 @@ namespace detail {
 DecodeResult decodeDsLoadU8Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_u8", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadU8Ds>(opcode);
 }
 } // namespace detail
@@ -2322,10 +1745,12 @@ DsLoadI16Ds::DsLoadI16Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  if (!inst_.gds)
+  }
+  if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2344,8 +1769,9 @@ namespace detail {
 DecodeResult decodeDsLoadI16Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_i16", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadI16Ds>(opcode);
 }
 } // namespace detail
@@ -2363,10 +1789,12 @@ DsLoadU16Ds::DsLoadU16Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  if (!inst_.gds)
+  }
+  if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2385,8 +1813,9 @@ namespace detail {
 DecodeResult decodeDsLoadU16Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_u16", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadU16Ds>(opcode);
 }
 } // namespace detail
@@ -2422,8 +1851,9 @@ namespace detail {
 DecodeResult decodeDsConsumeDs(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_consume", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsConsumeDs>(opcode);
 }
 } // namespace detail
@@ -2459,8 +1889,9 @@ namespace detail {
 DecodeResult decodeDsAppendDs(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_append", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAppendDs>(opcode);
 }
 } // namespace detail
@@ -2500,15 +1931,18 @@ DecodeResult decodeDsOrderedCountDs(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_ordered_count", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsOrderedCountDs>(opcode);
 }
 } // namespace detail
 
-DsAddU64Ds::DsAddU64Ds(const MachineInst *inst)
-    : Ds("ds_add_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAddU64Ds)),
+DsAddrData0DsmemDsmemInOperands::DsAddrData0DsmemDsmemInOperands(std::in_place_index_t<1>,
+                                                                 std::string_view mnemonic,
+                                                                 const MachineInst *inst,
+                                                                 InstructionExecutionId id)
+    : Ds(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
       data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
       dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
@@ -2521,8 +1955,9 @@ DsAddU64Ds::DsAddU64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -2532,6 +1967,11 @@ DsAddU64Ds::DsAddU64Ds(const MachineInst *inst)
                        : amdgpu::MemoryCounterObligation{})},
       true, inst_.gds);
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+DsAddU64Ds::DsAddU64Ds(const MachineInst *inst)
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_add_u64", inst,
+                                      InstructionExecutionId::DsAddU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_ADD_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2541,38 +1981,16 @@ namespace detail {
 DecodeResult decodeDsAddU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_add_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAddU64Ds>(opcode);
 }
 } // namespace detail
 
 DsSubU64Ds::DsSubU64Ds(const MachineInst *inst)
-    : Ds("ds_sub_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsSubU64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_sub_u64", inst,
+                                      InstructionExecutionId::DsSubU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_SUB_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2582,38 +2000,16 @@ namespace detail {
 DecodeResult decodeDsSubU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_sub_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsSubU64Ds>(opcode);
 }
 } // namespace detail
 
 DsRsubU64Ds::DsRsubU64Ds(const MachineInst *inst)
-    : Ds("ds_rsub_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsRsubU64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_rsub_u64", inst,
+                                      InstructionExecutionId::DsRsubU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_RSUB_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2623,38 +2019,16 @@ namespace detail {
 DecodeResult decodeDsRsubU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_rsub_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsRsubU64Ds>(opcode);
 }
 } // namespace detail
 
 DsIncU64Ds::DsIncU64Ds(const MachineInst *inst)
-    : Ds("ds_inc_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsIncU64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_inc_u64", inst,
+                                      InstructionExecutionId::DsIncU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_INC_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2664,38 +2038,16 @@ namespace detail {
 DecodeResult decodeDsIncU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_inc_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsIncU64Ds>(opcode);
 }
 } // namespace detail
 
 DsDecU64Ds::DsDecU64Ds(const MachineInst *inst)
-    : Ds("ds_dec_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsDecU64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_dec_u64", inst,
+                                      InstructionExecutionId::DsDecU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_DEC_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2705,38 +2057,16 @@ namespace detail {
 DecodeResult decodeDsDecU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_dec_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsDecU64Ds>(opcode);
 }
 } // namespace detail
 
 DsMinI64Ds::DsMinI64Ds(const MachineInst *inst)
-    : Ds("ds_min_i64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinI64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_min_i64", inst,
+                                      InstructionExecutionId::DsMinI64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_I64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2746,38 +2076,16 @@ namespace detail {
 DecodeResult decodeDsMinI64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_i64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinI64Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxI64Ds::DsMaxI64Ds(const MachineInst *inst)
-    : Ds("ds_max_i64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxI64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_max_i64", inst,
+                                      InstructionExecutionId::DsMaxI64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_I64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2787,38 +2095,16 @@ namespace detail {
 DecodeResult decodeDsMaxI64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_i64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxI64Ds>(opcode);
 }
 } // namespace detail
 
 DsMinU64Ds::DsMinU64Ds(const MachineInst *inst)
-    : Ds("ds_min_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinU64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_min_u64", inst,
+                                      InstructionExecutionId::DsMinU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2828,38 +2114,16 @@ namespace detail {
 DecodeResult decodeDsMinU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinU64Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxU64Ds::DsMaxU64Ds(const MachineInst *inst)
-    : Ds("ds_max_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxU64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_max_u64", inst,
+                                      InstructionExecutionId::DsMaxU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2869,38 +2133,16 @@ namespace detail {
 DecodeResult decodeDsMaxU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxU64Ds>(opcode);
 }
 } // namespace detail
 
 DsAndB64Ds::DsAndB64Ds(const MachineInst *inst)
-    : Ds("ds_and_b64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAndB64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_and_b64", inst,
+                                      InstructionExecutionId::DsAndB64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_AND_B64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2910,38 +2152,16 @@ namespace detail {
 DecodeResult decodeDsAndB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_and_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAndB64Ds>(opcode);
 }
 } // namespace detail
 
 DsOrB64Ds::DsOrB64Ds(const MachineInst *inst)
-    : Ds("ds_or_b64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsOrB64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_or_b64", inst,
+                                      InstructionExecutionId::DsOrB64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_OR_B64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2951,38 +2171,16 @@ namespace detail {
 DecodeResult decodeDsOrB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_or_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsOrB64Ds>(opcode);
 }
 } // namespace detail
 
 DsXorB64Ds::DsXorB64Ds(const MachineInst *inst)
-    : Ds("ds_xor_b64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsXorB64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_xor_b64", inst,
+                                      InstructionExecutionId::DsXorB64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_XOR_B64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -2992,8 +2190,9 @@ namespace detail {
 DecodeResult decodeDsXorB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_xor_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsXorB64Ds>(opcode);
 }
 } // namespace detail
@@ -3015,8 +2214,9 @@ DsMskorB64Ds::DsMskorB64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3035,8 +2235,9 @@ namespace detail {
 DecodeResult decodeDsMskorB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_mskor_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMskorB64Ds>(opcode);
 }
 } // namespace detail
@@ -3054,8 +2255,9 @@ DsStoreB64Ds::DsStoreB64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3074,8 +2276,9 @@ namespace detail {
 DecodeResult decodeDsStoreB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreB64Ds>(opcode);
 }
 } // namespace detail
@@ -3095,8 +2298,9 @@ DsStore2addrB64Ds::DsStore2addrB64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3116,8 +2320,9 @@ DecodeResult decodeDsStore2addrB64Ds(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_2addr_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStore2addrB64Ds>(opcode);
 }
 } // namespace detail
@@ -3137,8 +2342,9 @@ DsStore2addrStride64B64Ds::DsStore2addrStride64B64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3158,8 +2364,9 @@ DecodeResult decodeDsStore2addrStride64B64Ds(const MachineInst *opcode,
                                              const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_2addr_stride64_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStore2addrStride64B64Ds>(opcode);
 }
 } // namespace detail
@@ -3181,8 +2388,9 @@ DsCmpstoreB64Ds::DsCmpstoreB64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3202,8 +2410,9 @@ DecodeResult decodeDsCmpstoreB64Ds(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_cmpstore_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCmpstoreB64Ds>(opcode);
 }
 } // namespace detail
@@ -3225,8 +2434,9 @@ DsCmpstoreF64Ds::DsCmpstoreF64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3246,38 +2456,16 @@ DecodeResult decodeDsCmpstoreF64Ds(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_cmpstore_f64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCmpstoreF64Ds>(opcode);
 }
 } // namespace detail
 
 DsMinF64Ds::DsMinF64Ds(const MachineInst *inst)
-    : Ds("ds_min_f64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinF64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_min_f64", inst,
+                                      InstructionExecutionId::DsMinF64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_F64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3287,38 +2475,16 @@ namespace detail {
 DecodeResult decodeDsMinF64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_f64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinF64Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxF64Ds::DsMaxF64Ds(const MachineInst *inst)
-    : Ds("ds_max_f64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxF64Ds)),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[0] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_max_f64", inst,
+                                      InstructionExecutionId::DsMaxF64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_F64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3328,15 +2494,18 @@ namespace detail {
 DecodeResult decodeDsMaxF64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_f64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxF64Ds>(opcode);
 }
 } // namespace detail
 
-DsAddRtnU64Ds::DsAddRtnU64Ds(const MachineInst *inst)
-    : Ds("ds_add_rtn_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAddRtnU64Ds)),
+DsVdstAddrData0DsmemDsmemInOperands::DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index_t<1>,
+                                                                         std::string_view mnemonic,
+                                                                         const MachineInst *inst,
+                                                                         InstructionExecutionId id)
+    : Ds(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
       data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
@@ -3351,8 +2520,9 @@ DsAddRtnU64Ds::DsAddRtnU64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3362,6 +2532,11 @@ DsAddRtnU64Ds::DsAddRtnU64Ds(const MachineInst *inst)
                        : amdgpu::MemoryCounterObligation{})},
       true, inst_.gds);
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+DsAddRtnU64Ds::DsAddRtnU64Ds(const MachineInst *inst)
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_add_rtn_u64", inst,
+                                          InstructionExecutionId::DsAddRtnU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_ADD_RTN_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3371,40 +2546,16 @@ namespace detail {
 DecodeResult decodeDsAddRtnU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_add_rtn_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAddRtnU64Ds>(opcode);
 }
 } // namespace detail
 
 DsSubRtnU64Ds::DsSubRtnU64Ds(const MachineInst *inst)
-    : Ds("ds_sub_rtn_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsSubRtnU64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_sub_rtn_u64", inst,
+                                          InstructionExecutionId::DsSubRtnU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_SUB_RTN_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3414,40 +2565,16 @@ namespace detail {
 DecodeResult decodeDsSubRtnU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_sub_rtn_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsSubRtnU64Ds>(opcode);
 }
 } // namespace detail
 
 DsRsubRtnU64Ds::DsRsubRtnU64Ds(const MachineInst *inst)
-    : Ds("ds_rsub_rtn_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsRsubRtnU64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_rsub_rtn_u64", inst,
+                                          InstructionExecutionId::DsRsubRtnU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_RSUB_RTN_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3457,40 +2584,16 @@ namespace detail {
 DecodeResult decodeDsRsubRtnU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_rsub_rtn_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsRsubRtnU64Ds>(opcode);
 }
 } // namespace detail
 
 DsIncRtnU64Ds::DsIncRtnU64Ds(const MachineInst *inst)
-    : Ds("ds_inc_rtn_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsIncRtnU64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_inc_rtn_u64", inst,
+                                          InstructionExecutionId::DsIncRtnU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_INC_RTN_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3500,40 +2603,16 @@ namespace detail {
 DecodeResult decodeDsIncRtnU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_inc_rtn_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsIncRtnU64Ds>(opcode);
 }
 } // namespace detail
 
 DsDecRtnU64Ds::DsDecRtnU64Ds(const MachineInst *inst)
-    : Ds("ds_dec_rtn_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsDecRtnU64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_dec_rtn_u64", inst,
+                                          InstructionExecutionId::DsDecRtnU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_DEC_RTN_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3543,40 +2622,16 @@ namespace detail {
 DecodeResult decodeDsDecRtnU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_dec_rtn_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsDecRtnU64Ds>(opcode);
 }
 } // namespace detail
 
 DsMinRtnI64Ds::DsMinRtnI64Ds(const MachineInst *inst)
-    : Ds("ds_min_rtn_i64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinRtnI64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_min_rtn_i64", inst,
+                                          InstructionExecutionId::DsMinRtnI64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_RTN_I64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3586,40 +2641,16 @@ namespace detail {
 DecodeResult decodeDsMinRtnI64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_rtn_i64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinRtnI64Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxRtnI64Ds::DsMaxRtnI64Ds(const MachineInst *inst)
-    : Ds("ds_max_rtn_i64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxRtnI64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_max_rtn_i64", inst,
+                                          InstructionExecutionId::DsMaxRtnI64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_RTN_I64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3629,40 +2660,16 @@ namespace detail {
 DecodeResult decodeDsMaxRtnI64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_rtn_i64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxRtnI64Ds>(opcode);
 }
 } // namespace detail
 
 DsMinRtnU64Ds::DsMinRtnU64Ds(const MachineInst *inst)
-    : Ds("ds_min_rtn_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinRtnU64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_min_rtn_u64", inst,
+                                          InstructionExecutionId::DsMinRtnU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_RTN_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3672,40 +2679,16 @@ namespace detail {
 DecodeResult decodeDsMinRtnU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_rtn_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinRtnU64Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxRtnU64Ds::DsMaxRtnU64Ds(const MachineInst *inst)
-    : Ds("ds_max_rtn_u64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxRtnU64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_max_rtn_u64", inst,
+                                          InstructionExecutionId::DsMaxRtnU64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_RTN_U64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3715,40 +2698,16 @@ namespace detail {
 DecodeResult decodeDsMaxRtnU64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_rtn_u64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxRtnU64Ds>(opcode);
 }
 } // namespace detail
 
 DsAndRtnB64Ds::DsAndRtnB64Ds(const MachineInst *inst)
-    : Ds("ds_and_rtn_b64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAndRtnB64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_and_rtn_b64", inst,
+                                          InstructionExecutionId::DsAndRtnB64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_AND_RTN_B64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3758,40 +2717,16 @@ namespace detail {
 DecodeResult decodeDsAndRtnB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_and_rtn_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAndRtnB64Ds>(opcode);
 }
 } // namespace detail
 
 DsOrRtnB64Ds::DsOrRtnB64Ds(const MachineInst *inst)
-    : Ds("ds_or_rtn_b64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsOrRtnB64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_or_rtn_b64", inst,
+                                          InstructionExecutionId::DsOrRtnB64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_OR_RTN_B64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3801,40 +2736,16 @@ namespace detail {
 DecodeResult decodeDsOrRtnB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_or_rtn_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsOrRtnB64Ds>(opcode);
 }
 } // namespace detail
 
 DsXorRtnB64Ds::DsXorRtnB64Ds(const MachineInst *inst)
-    : Ds("ds_xor_rtn_b64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsXorRtnB64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_xor_rtn_b64", inst,
+                                          InstructionExecutionId::DsXorRtnB64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_XOR_RTN_B64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3844,8 +2755,9 @@ namespace detail {
 DecodeResult decodeDsXorRtnB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_xor_rtn_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsXorRtnB64Ds>(opcode);
 }
 } // namespace detail
@@ -3869,8 +2781,9 @@ DsMskorRtnB64Ds::DsMskorRtnB64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3890,40 +2803,16 @@ DecodeResult decodeDsMskorRtnB64Ds(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_mskor_rtn_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMskorRtnB64Ds>(opcode);
 }
 } // namespace detail
 
 DsStorexchgRtnB64Ds::DsStorexchgRtnB64Ds(const MachineInst *inst)
-    : Ds("ds_storexchg_rtn_b64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsStorexchgRtnB64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_storexchg_rtn_b64", inst,
+                                          InstructionExecutionId::DsStorexchgRtnB64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_STOREXCHG_RTN_B64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -3934,8 +2823,9 @@ DecodeResult decodeDsStorexchgRtnB64Ds(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_storexchg_rtn_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStorexchgRtnB64Ds>(opcode);
 }
 } // namespace detail
@@ -3959,8 +2849,9 @@ DsStorexchg2addrRtnB64Ds::DsStorexchg2addrRtnB64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -3980,8 +2871,9 @@ DecodeResult decodeDsStorexchg2addrRtnB64Ds(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_storexchg_2addr_rtn_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStorexchg2addrRtnB64Ds>(opcode);
 }
 } // namespace detail
@@ -4005,8 +2897,9 @@ DsStorexchg2addrStride64RtnB64Ds::DsStorexchg2addrStride64RtnB64Ds(const Machine
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4027,8 +2920,9 @@ DecodeResult decodeDsStorexchg2addrStride64RtnB64Ds(const MachineInst *opcode,
   Result validation =
       Ds::validate_encoding("ds_storexchg_2addr_stride64_rtn_b64",
                             reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStorexchg2addrStride64RtnB64Ds>(opcode);
 }
 } // namespace detail
@@ -4052,8 +2946,9 @@ DsCmpstoreRtnB64Ds::DsCmpstoreRtnB64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4073,8 +2968,9 @@ DecodeResult decodeDsCmpstoreRtnB64Ds(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_cmpstore_rtn_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCmpstoreRtnB64Ds>(opcode);
 }
 } // namespace detail
@@ -4098,8 +2994,9 @@ DsCmpstoreRtnF64Ds::DsCmpstoreRtnF64Ds(const MachineInst *inst)
   dsmem.apply_fieldless_caps(false, false, false);
   dsmem_in.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4119,40 +3016,16 @@ DecodeResult decodeDsCmpstoreRtnF64Ds(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_cmpstore_rtn_f64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCmpstoreRtnF64Ds>(opcode);
 }
 } // namespace detail
 
 DsMinRtnF64Ds::DsMinRtnF64Ds(const MachineInst *inst)
-    : Ds("ds_min_rtn_f64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMinRtnF64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_min_rtn_f64", inst,
+                                          InstructionExecutionId::DsMinRtnF64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MIN_RTN_F64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -4162,40 +3035,16 @@ namespace detail {
 DecodeResult decodeDsMinRtnF64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_min_rtn_f64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMinRtnF64Ds>(opcode);
 }
 } // namespace detail
 
 DsMaxRtnF64Ds::DsMaxRtnF64Ds(const MachineInst *inst)
-    : Ds("ds_max_rtn_f64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsMaxRtnF64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_max_rtn_f64", inst,
+                                          InstructionExecutionId::DsMaxRtnF64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_MAX_RTN_F64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -4205,8 +3054,9 @@ namespace detail {
 DecodeResult decodeDsMaxRtnF64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_max_rtn_f64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsMaxRtnF64Ds>(opcode);
 }
 } // namespace detail
@@ -4224,10 +3074,12 @@ DsLoadB64Ds::DsLoadB64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  if (!inst_.gds)
+  }
+  if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4246,8 +3098,9 @@ namespace detail {
 DecodeResult decodeDsLoadB64Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadB64Ds>(opcode);
 }
 } // namespace detail
@@ -4265,8 +3118,9 @@ DsLoad2addrB64Ds::DsLoad2addrB64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4286,8 +3140,9 @@ DecodeResult decodeDsLoad2addrB64Ds(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_2addr_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoad2addrB64Ds>(opcode);
 }
 } // namespace detail
@@ -4305,8 +3160,9 @@ DsLoad2addrStride64B64Ds::DsLoad2addrStride64B64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4326,40 +3182,16 @@ DecodeResult decodeDsLoad2addrStride64B64Ds(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_2addr_stride64_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoad2addrStride64B64Ds>(opcode);
 }
 } // namespace detail
 
 DsAddRtnF32Ds::DsAddRtnF32Ds(const MachineInst *inst)
-    : Ds("ds_add_rtn_f32", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsAddRtnF32Ds)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(32, OperandType::OPR_DSMEM, 0), dsmem_in(32, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<0>, "ds_add_rtn_f32", inst,
+                                          InstructionExecutionId::DsAddRtnF32Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_ADD_RTN_F32);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -4369,8 +3201,9 @@ namespace detail {
 DecodeResult decodeDsAddRtnF32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_add_rtn_f32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAddRtnF32Ds>(opcode);
 }
 } // namespace detail
@@ -4385,8 +3218,9 @@ DsAddGsRegRtnDs::DsAddGsRegRtnDs(const MachineInst *inst)
   src_operands_[0] = &data0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4405,8 +3239,9 @@ DecodeResult decodeDsAddGsRegRtnDs(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_add_gs_reg_rtn", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsAddGsRegRtnDs>(opcode);
 }
 } // namespace detail
@@ -4421,8 +3256,9 @@ DsSubGsRegRtnDs::DsSubGsRegRtnDs(const MachineInst *inst)
   src_operands_[0] = &data0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4441,40 +3277,16 @@ DecodeResult decodeDsSubGsRegRtnDs(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_sub_gs_reg_rtn", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsSubGsRegRtnDs>(opcode);
 }
 } // namespace detail
 
 DsCondxchg32RtnB64Ds::DsCondxchg32RtnB64Ds(const MachineInst *inst)
-    : Ds("ds_condxchg32_rtn_b64", reinterpret_cast<const OpEncoding *>(inst),
-         selected_exec_fn(InstructionExecutionId::DsCondxchg32RtnB64Ds)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data0(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data0),
-      dsmem(64, OperandType::OPR_DSMEM, 0), dsmem_in(64, OperandType::OPR_DSMEM, 0) {
-  dst_operands_[0] = &vdst;
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data0;
-  dst_operands_[1] = &dsmem;
-  src_operands_[2] = &dsmem_in;
-  num_src_ = 3;
-  num_dst_ = 2;
-  dsmem.apply_fieldless_caps(false, false, false);
-  dsmem_in.apply_fieldless_caps(false, false, false);
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
-    flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
-                                       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
-                                                       : amdgpu::MemoryCompletionClass::LDS)},
-       (inst_.gds != 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::EXPCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})},
-      true, inst_.gds);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : DsVdstAddrData0DsmemDsmemInOperands(std::in_place_index<1>, "ds_condxchg32_rtn_b64", inst,
+                                          InstructionExecutionId::DsCondxchg32RtnB64Ds) {
   set_amdgpu_operation(amdgpu::Operation::DS_CONDXCHG32_RTN_B64);
   set_amdgpu_memory(inst_.gds ? amdgpu::MemoryAddressing::Gds : amdgpu::MemoryAddressing::Lds,
                     amdgpu::MemoryKind::Atomic);
@@ -4485,8 +3297,9 @@ DecodeResult decodeDsCondxchg32RtnB64Ds(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_condxchg32_rtn_b64", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsCondxchg32RtnB64Ds>(opcode);
 }
 } // namespace detail
@@ -4504,8 +3317,9 @@ DsStoreB8D16HiDs::DsStoreB8D16HiDs(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   data0.set_register_byte_mask(0x4);
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
@@ -4527,8 +3341,9 @@ DecodeResult decodeDsStoreB8D16HiDs(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_b8_d16_hi", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreB8D16HiDs>(opcode);
 }
 } // namespace detail
@@ -4546,8 +3361,9 @@ DsStoreB16D16HiDs::DsStoreB16D16HiDs(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   data0.set_register_byte_mask(0xc);
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
@@ -4569,8 +3385,9 @@ DecodeResult decodeDsStoreB16D16HiDs(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_b16_d16_hi", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreB16D16HiDs>(opcode);
 }
 } // namespace detail
@@ -4588,8 +3405,9 @@ DsLoadU8D16Ds::DsLoadU8D16Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4609,16 +3427,18 @@ namespace detail {
 DecodeResult decodeDsLoadU8D16Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_u8_d16", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadU8D16Ds>(opcode);
 }
 } // namespace detail
 
 void DsLoadU8D16Ds::implicit_uses(RegisterSet &uses) const {
   Ds::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref())
+  if (auto r = vdst.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 DsLoadU8D16HiDs::DsLoadU8D16HiDs(const MachineInst *inst)
@@ -4634,8 +3454,9 @@ DsLoadU8D16HiDs::DsLoadU8D16HiDs(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4656,16 +3477,18 @@ DecodeResult decodeDsLoadU8D16HiDs(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_u8_d16_hi", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadU8D16HiDs>(opcode);
 }
 } // namespace detail
 
 void DsLoadU8D16HiDs::implicit_uses(RegisterSet &uses) const {
   Ds::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref())
+  if (auto r = vdst.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 DsLoadI8D16Ds::DsLoadI8D16Ds(const MachineInst *inst)
@@ -4681,8 +3504,9 @@ DsLoadI8D16Ds::DsLoadI8D16Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4702,16 +3526,18 @@ namespace detail {
 DecodeResult decodeDsLoadI8D16Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_i8_d16", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadI8D16Ds>(opcode);
 }
 } // namespace detail
 
 void DsLoadI8D16Ds::implicit_uses(RegisterSet &uses) const {
   Ds::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref())
+  if (auto r = vdst.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 DsLoadI8D16HiDs::DsLoadI8D16HiDs(const MachineInst *inst)
@@ -4727,8 +3553,9 @@ DsLoadI8D16HiDs::DsLoadI8D16HiDs(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4749,16 +3576,18 @@ DecodeResult decodeDsLoadI8D16HiDs(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_i8_d16_hi", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadI8D16HiDs>(opcode);
 }
 } // namespace detail
 
 void DsLoadI8D16HiDs::implicit_uses(RegisterSet &uses) const {
   Ds::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref())
+  if (auto r = vdst.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 DsLoadU16D16Ds::DsLoadU16D16Ds(const MachineInst *inst)
@@ -4774,8 +3603,9 @@ DsLoadU16D16Ds::DsLoadU16D16Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4795,16 +3625,18 @@ namespace detail {
 DecodeResult decodeDsLoadU16D16Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_u16_d16", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadU16D16Ds>(opcode);
 }
 } // namespace detail
 
 void DsLoadU16D16Ds::implicit_uses(RegisterSet &uses) const {
   Ds::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref())
+  if (auto r = vdst.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 DsLoadU16D16HiDs::DsLoadU16D16HiDs(const MachineInst *inst)
@@ -4820,8 +3652,9 @@ DsLoadU16D16HiDs::DsLoadU16D16HiDs(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -4842,16 +3675,18 @@ DecodeResult decodeDsLoadU16D16HiDs(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_u16_d16_hi", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadU16D16HiDs>(opcode);
 }
 } // namespace detail
 
 void DsLoadU16D16HiDs::implicit_uses(RegisterSet &uses) const {
   Ds::implicit_uses(uses);
-  if (auto r = vdst.to_register_ref())
+  if (auto r = vdst.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 DsBvhStackRtnB32Ds::DsBvhStackRtnB32Ds(const MachineInst *inst)
@@ -4892,8 +3727,9 @@ DecodeResult decodeDsBvhStackRtnB32Ds(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_bvh_stack_rtn_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsBvhStackRtnB32Ds>(opcode);
 }
 } // namespace detail
@@ -4929,8 +3765,9 @@ DecodeResult decodeDsStoreAddtidB32Ds(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_addtid_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreAddtidB32Ds>(opcode);
 }
 } // namespace detail
@@ -4966,8 +3803,9 @@ DecodeResult decodeDsLoadAddtidB32Ds(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_addtid_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadAddtidB32Ds>(opcode);
 }
 } // namespace detail
@@ -4994,8 +3832,9 @@ namespace detail {
 DecodeResult decodeDsPermuteB32Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_permute_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsPermuteB32Ds>(opcode);
 }
 } // namespace detail
@@ -5023,8 +3862,9 @@ DecodeResult decodeDsBpermuteB32Ds(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_bpermute_b32", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsBpermuteB32Ds>(opcode);
 }
 } // namespace detail
@@ -5042,8 +3882,9 @@ DsStoreB96Ds::DsStoreB96Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -5062,8 +3903,9 @@ namespace detail {
 DecodeResult decodeDsStoreB96Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_b96", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreB96Ds>(opcode);
 }
 } // namespace detail
@@ -5081,8 +3923,9 @@ DsStoreB128Ds::DsStoreB128Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -5101,8 +3944,9 @@ namespace detail {
 DecodeResult decodeDsStoreB128Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_store_b128", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsStoreB128Ds>(opcode);
 }
 } // namespace detail
@@ -5120,10 +3964,12 @@ DsLoadB96Ds::DsLoadB96Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  if (!inst_.gds)
+  }
+  if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -5142,8 +3988,9 @@ namespace detail {
 DecodeResult decodeDsLoadB96Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_b96", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadB96Ds>(opcode);
 }
 } // namespace detail
@@ -5161,10 +4008,12 @@ DsLoadB128Ds::DsLoadB128Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
-  if (inst_.gds)
+  if (inst_.gds) {
     flags_ |= FIRST_ACTIVE_MEMORY_LANE;
-  if (!inst_.gds)
+  }
+  if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info(
       {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                        (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS
@@ -5183,8 +4032,9 @@ namespace detail {
 DecodeResult decodeDsLoadB128Ds(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Ds::validate_encoding(
       "ds_load_b128", reinterpret_cast<const Ds::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<DsLoadB128Ds>(opcode);
 }
 } // namespace detail

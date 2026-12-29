@@ -12,7 +12,7 @@ include_guard(GLOBAL)
 option(HIPFILE_USE_IWYU "Run include-what-you-use when compiling" OFF)
 
 if(HIPFILE_USE_IWYU)
-    find_program(IWYU_EXE NAMES include-what-you-use REQUIRED)
+    find_program(HIPFILE_IWYU_EXE NAMES include-what-you-use REQUIRED)
 
     # GoogleTest/GoogleMock expose their public API through umbrella headers
     # (gtest/gtest.h, gmock/gmock.h) but define symbols in private sub-headers.
@@ -23,11 +23,21 @@ if(HIPFILE_USE_IWYU)
     # would otherwise suggest including directly (e.g. <bits/chrono.h> for
     # std::chrono, <bits/statx-generic.h> for statx). These are not part of the
     # bundled IWYU mappings, so redirect them to their public headers.
+    # HIP declares types such as hipMemcpyKind in hip/driver_types.h, which
+    # only compiles after hip/hip_runtime_api.h (it uses hipMemoryType from
+    # there), so redirect it to hip/hip_runtime_api.h.
     set(IWYU_MAPPINGS
         "${CMAKE_CURRENT_LIST_DIR}/iwyu-gtest.imp"
+        "${CMAKE_CURRENT_LIST_DIR}/iwyu-hip.imp"
         "${CMAKE_CURRENT_LIST_DIR}/iwyu-libc.imp")
 
-    set(IWYU_COMMAND "${IWYU_EXE}")
+    # IWYU gets the same flags as the compiler, including the warning and
+    # hardening flags, so that it sees the same preprocessor configuration
+    # (_FORTIFY_SOURCE changes what glibc's headers declare). It parses
+    # with its own clang, which doesn't know every warning flag the build
+    # uses (GCC's, and those from Clang versions newer than its own), so
+    # don't warn about those.
+    set(IWYU_COMMAND "${HIPFILE_IWYU_EXE}" "-Wno-unknown-warning-option")
     foreach(mapping IN LISTS IWYU_MAPPINGS)
         if(NOT EXISTS "${mapping}")
             message(FATAL_ERROR "IWYU mapping file not found: ${mapping}")

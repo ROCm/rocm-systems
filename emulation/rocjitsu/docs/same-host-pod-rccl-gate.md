@@ -8,7 +8,7 @@ useful regressions but do not pass this gate.
 ## Topology and driver contract
 
 Run four independent nodes on one physical host. In VFIO mode, each node is
-its own QEMU guest and rocJITsu VMM. Each node has at least two modeled GPUs
+its own QEMU guest and rocjitsu VMM. Each node has at least two modeled GPUs
 and runs one RCCL process per GPU, for at least eight ranks in one
 communicator. In emulated KFD mode, run the equivalent four isolated node
 projections, at least two GPUs and one process per GPU on each node. Give each
@@ -43,47 +43,63 @@ hardware models reached through the stock register, packet, and discovery
 interfaces.
 
 The QEMU/VFIO run must also use stock QEMU and libvfio-user peer transport
-interfaces. A rocJITsu-specific extension to `VFIO_USER_DMA_MAP` does not
+interfaces. A rocjitsu-specific extension to `VFIO_USER_DMA_MAP` does not
 satisfy this gate. Peer BAR access must retain its local fabric effects and
 fail-closed lifetime checks through a standard transport path. A NET-only
 fallback does not satisfy this requirement.
 
 ## Run this gate
 
-Run both controllers from `emulation/rocjitsu` in the `rocm-systems` checkout;
-they resolve `scripts/` relative to the working directory. Use a fresh, short
+Run from `emulation/rocjitsu` with `CORPUS` set to the rocjitsu-test-corpus
+checkout. The [system CTS build instructions](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md)
+install the simulator under `$PREFIX` and build the ranks under `$BUILD/rccl`.
+The controllers live in `$CORPUS/corpus/system-cts/launchers`. Use a fresh, short
 `--output` path under `/tmp` because the daemon socket paths live below it.
 Use `configs/gfx1250_mi455x_kmd_4node_2gpu_if.json` with
-`scripts/run-rccl-pod-vfio.py` and `scripts/run-rccl-pod-emulated.py`. The
+`rccl_pod_vfio.py` and `run-rccl-pod-emulated.py`. The
 current controllers require exactly four nodes with two GPUs each, even though
 the gate's topology contract allows at least two GPUs per node. They reject a
-larger shape rather than selecting a subset. The [guest artifact recipe](../tests/guest/README.md#build-and-pack-the-guest-payloads)
-identifies the external QEMU, driver, kernel, firmware, ROCm, and RCCL inputs,
-packages the guest payload, and gives the current-build VFIO command. Supply
-matching local artifacts before using that command. Run the equivalent
-emulated KFD mode from the same directory with the current binaries:
+larger shape rather than selecting a subset. The corpus Release checks select
+each MI455X node and run the eight-rank workload in both modes. Use
+`--case four-node` with the corpus pytest entry point to repeat these checks
+locally. Build the QEMU and driver base and the two workload images with the
+[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
+The guest discovers IP blocks over PCI. If an older recipe passes
+`--ip-discovery` to `build_images.py`, omit that argument.
+The emulated KFD controller accepts the current binaries directly. Set
+`NCCL_CUMEM_ENABLE=0` as the corpus runner does to exercise the required
+`P2P/IPC` channels between local ranks.
 
 ```sh
-python3 scripts/run-rccl-pod-emulated.py \
-  --rocjitsu build-vfio/tools/rocjitsu/rocjitsu \
+NCCL_CUMEM_ENABLE=0 python3 "$CORPUS/corpus/system-cts/launchers/run-rccl-pod-emulated.py" \
+  --rocjitsu "$PREFIX/bin/rocjitsu" \
   --config configs/gfx1250_mi455x_kmd_4node_2gpu_if.json \
-  --rank-binary build-vfio/tests/hip_rccl_gfx1250_test \
+  --rank-binary "$BUILD/rccl/hip_rccl_gfx1250_test" \
   --output /tmp/rocjitsu-pod-emulated --timeout 600
 ```
 
 ### Capture source and runtime provenance
 
-Immediately before building the binaries for a fresh run, save the source
-revision, tracked changes, and untracked rocJITsu source files. Run these
-commands from `emulation/rocjitsu`, then repeat the capture after the build;
-set `pod_capture_dir=/tmp/rocjitsu-pod-evidence/source-after-build` for the
-second capture so it does not overwrite the first. If the source state changed,
-rebuild from a stable source state and repeat both captures; the two snapshots
-alone cannot show which contents the build consumed.
+Capture both checkouts immediately before and after building the binaries.
+Run these commands from `emulation/rocjitsu`. For the second capture, change
+`pod_capture_dir` to `/tmp/rocjitsu-pod-evidence/source-after-build`.
+Use the [system CTS checkout](qemu-vfio.md#run-the-system-cts) to resolve
+corpus `develop` once before building. To reproduce a CI run, select the
+commit recorded by its checkout step. Keep `VFIO_COMMIT` unchanged for
+both captures. Each requires a clean corpus at that exact commit.
+If either check fails or the simulator source changes, stabilize both
+checkouts and repeat the build and both captures. The snapshots alone cannot
+show which contents the build consumed.
 
 ```sh
+set -eu
 pod_capture_dir=/tmp/rocjitsu-pod-evidence/source-before-build
 mkdir -p "$pod_capture_dir"
+git -C "${CORPUS:?}" rev-parse HEAD > "$pod_capture_dir/corpus-commit.txt"
+git -C "$CORPUS" status --porcelain=v1 --untracked-files=all \
+  > "$pod_capture_dir/corpus-status.txt"
+test ! -s "$pod_capture_dir/corpus-status.txt"
+test "$(cat "$pod_capture_dir/corpus-commit.txt")" = "${VFIO_COMMIT:?}"
 git -C ../.. rev-parse HEAD > "$pod_capture_dir/source-commit.txt"
 git -C ../.. status --porcelain=v1 --untracked-files=all \
   > "$pod_capture_dir/source-status.txt"
@@ -96,7 +112,7 @@ tar -C ../.. --null \
 ```
 
 Archive any other untracked source named by `source-status.txt` if it affects
-the build; the tar command above covers only rocJITsu's untracked files.
+the build; the tar command above covers only rocjitsu's untracked files.
 
 The controllers hash their executable, manifest, and logs in `result.json`;
 the emulated controller also hashes itself and its node helper. Hash the VFIO
@@ -104,8 +120,8 @@ launcher and helpers, including the shared verification module, separately
 because the VFIO `result.json` does not include them:
 
 ```sh
-sha256sum scripts/run-rccl-pod-vfio.py scripts/rccl_pod_vfio.py \
-  scripts/run-vfio-guest.py \
+sha256sum "$CORPUS/corpus/system-cts/launchers/rccl_pod_vfio.py" \
+  "$PREFIX/bin/run-vfio-guest.py" \
   > /tmp/rocjitsu-pod-evidence/vfio-scripts.sha256
 ```
 
@@ -135,7 +151,7 @@ all three hashes for every rank in both modes.
 
 For VFIO, capture the same map and hashes **inside each guest** after each
 rank has loaded its libraries and before it exits. Add the probe to the staged
-copy of `tests/guest/rccl_pod_init` after it starts both ranks. Its `$!` values
+copy of `corpus/system-cts/guest/rccl_pod_init` after it starts both ranks. Its `$!` values
 identify subshells, so find the two rank processes by matching `/proc/*/exe`
 to `/opt/rocjitsu/bin/hip_rccl_gfx1250_test`; poll until each map contains all
 three libraries. Use `/tmp` for temporary files inside the guest, then print
@@ -159,11 +175,13 @@ iteration. Require the same eight-rank communicator to show both intra-node
 RCCL P2P/IPC channels and inter-node
 `NET/Socket` channels. A NET-only pass fails the gate.
 
-Broadcast, AllGather, and SendRecv currently compare their copy-only results
-with `EXPECT_NEAR` at `1e-4f`. These checks can pass a bit-different value, so
-this gate establishes tolerance-based numerical agreement, not bit-exact
-delivery for those three cases. Use exact comparisons before claiming that
-stronger property.
+The corpus rank requires exact floating-point equality for Broadcast,
+AllGather and SendRecv. AllReduce and ReduceScatter also use zero tolerance
+for two ranks. In the eight-rank pod, those reductions allow for different
+summation orders. The tolerance is `1e-4f` plus a rounding allowance based
+on the rank count and the sum of the absolute inputs. Check the comparison
+rules in `corpus/system-cts/rccl/hip_rccl_test.cpp` at the recorded corpus
+revision when interpreting results.
 
 Save rank logs and channel selections, plus fabric-effect traces identifying
 each expected directed local GPU route, committed read/write counts, and
@@ -172,7 +190,7 @@ are dropped. Bound each rank, guest, VMM, and the complete run; require clean
 rank and guest teardown, zero launcher status, and no remaining VFIO sockets.
 Record the exact manifest, guest network layout, commands and environment,
 driver source/package and module hashes, firmware and user-space versions,
-QEMU and rocJITsu binary hashes, seed, message sizes, iteration count,
+QEMU and rocjitsu binary hashes, seed, message sizes, iteration count,
 per-rank case results, channel evidence, route totals, and complete logs.
 
 The two-host cluster run and cacheable peer-coherence qualification are later

@@ -300,6 +300,19 @@ static void createOversizedMemAllocGraph(hipGraph_t* graph, hipGraphExec_t* grap
   HIP_CHECK(hipGraphInstantiate(graph_exec, *graph, nullptr, nullptr, 0));
 }
 
+// A launch-time allocation failure is reported by the launch or by the next sync. CUDA returns it
+// from the launch, and the next sync succeeds. CLR records it on the stream for the next sync
+// (#7004), and with direct dispatch also returns it from the launch.
+static void requireOomReported(hipError_t launch_ret, hipError_t sync_ret) {
+  INFO("launch " << launch_ret << ", sync " << sync_ret);
+  if (launch_ret == hipErrorOutOfMemory) {
+    REQUIRE((sync_ret == hipSuccess || sync_ret == hipErrorOutOfMemory));
+  } else {
+    REQUIRE(launch_ret == hipSuccess);
+    REQUIRE(sync_ret == hipErrorOutOfMemory);
+  }
+}
+
 static hipError_t queryUntilComplete(hipStream_t stream) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   hipError_t ret = hipErrorNotReady;
@@ -346,8 +359,7 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_LaunchOutOfMemory) {
     HIP_CHECK(hipGraphExecDestroy(graph_exec));
     HIP_CHECK(hipGraphDestroy(graph));
     HIP_CHECK(hipDeviceGraphMemTrim(0));
-    REQUIRE((launch_ret == hipSuccess || launch_ret == hipErrorOutOfMemory));
-    REQUIRE(sync_ret == hipErrorOutOfMemory);
+    requireOomReported(launch_ret, sync_ret);
   }
 
   SECTION("hipStreamSynchronize nullptr") {
@@ -356,8 +368,7 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_LaunchOutOfMemory) {
     HIP_CHECK(hipGraphExecDestroy(graph_exec));
     HIP_CHECK(hipGraphDestroy(graph));
     HIP_CHECK(hipDeviceGraphMemTrim(0));
-    REQUIRE((launch_ret == hipSuccess || launch_ret == hipErrorOutOfMemory));
-    REQUIRE(sync_ret == hipErrorOutOfMemory);
+    requireOomReported(launch_ret, sync_ret);
   }
 
   SECTION("hipStreamSynchronize nullptr observes blocking stream error") {
@@ -368,8 +379,7 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_LaunchOutOfMemory) {
     HIP_CHECK(hipGraphExecDestroy(graph_exec));
     HIP_CHECK(hipGraphDestroy(graph));
     HIP_CHECK(hipDeviceGraphMemTrim(0));
-    REQUIRE((launch_ret == hipSuccess || launch_ret == hipErrorOutOfMemory));
-    REQUIRE(sync_ret == hipErrorOutOfMemory);
+    requireOomReported(launch_ret, sync_ret);
   }
 
   SECTION("hipStreamQuery") {
@@ -416,7 +426,14 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_LaunchOutOfMemory) {
     HIP_CHECK(hipDeviceGraphMemTrim(0));
     REQUIRE((launch_ret_a == hipSuccess || launch_ret_a == hipErrorOutOfMemory));
     REQUIRE((launch_ret_b == hipSuccess || launch_ret_b == hipErrorOutOfMemory));
-    REQUIRE(sync_ret == hipErrorOutOfMemory);
+    // A launch that didn't report it leaves it to the sync (see requireOomReported)
+    const bool both_at_launch =
+        (launch_ret_a == hipErrorOutOfMemory) && (launch_ret_b == hipErrorOutOfMemory);
+    if (both_at_launch) {
+      REQUIRE((sync_ret == hipSuccess || sync_ret == hipErrorOutOfMemory));
+    } else {
+      REQUIRE(sync_ret == hipErrorOutOfMemory);
+    }
     // Null-stream sync must clear BOTH streams' latched errors, not just the one reported.
     REQUIRE(query_a == hipSuccess);
     REQUIRE(query_b == hipSuccess);
@@ -486,8 +503,7 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_LaunchOutOfMemory_ChildGraph
   HIP_CHECK(hipGraphExecDestroy(graph_exec));
   HIP_CHECK(hipGraphDestroy(graph));
   HIP_CHECK(hipDeviceGraphMemTrim(0));
-  REQUIRE((launch_ret == hipSuccess || launch_ret == hipErrorOutOfMemory));
-  REQUIRE(sync_ret == hipErrorOutOfMemory);
+  requireOomReported(launch_ret, sync_ret);
 }
 
 /**
@@ -1408,6 +1424,65 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_With_Cloneed_Graph) {
   HIP_CHECK(hipGraphExecDestroy(graphExec_2));
   HIP_CHECK(hipStreamDestroy(stream));
 }
+/**
+ * Test Description
+ * ------------------------
+ * - Launch a captured alloc -> memset -> free graph twice back-to-back, trimming graph
+ *   memory after each iteration, to race the worker thread's VA remap (no direct dispatch)
+ *   against command creation for the next launch. The second launch may be rejected with
+ *   hipErrorInvalidValue; every other launch must succeed.
+ * - The race only exists without direct dispatch (AMD_DIRECT_DISPATCH=0), which is the
+ *   default on Windows/PAL. With direct dispatch (the Linux default) the test still runs
+ *   but does not exercise the race.
+ * Test source
+ * ------------------------
+ * - /unit/graph/hipGraphAddMemAllocNode.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Positive_BackToBackLaunchAfterTrim) {
+  int mem_pool_support = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&mem_pool_support, hipDeviceAttributeMemoryPoolsSupported, 0));
+  if (!mem_pool_support) {
+    HIP_SKIP_TEST("Runtime doesn't support Memory Pool. Skip the test case.");
+  }
+
+  constexpr size_t kBytes = 256 * 1024 * 1024;
+  constexpr int kIterations = 20;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  void* dptr = nullptr;
+  HIP_CHECK(hipMallocAsync(&dptr, kBytes, stream));
+  HIP_CHECK(hipMemsetAsync(dptr, 0x5a, 4096, stream));
+  HIP_CHECK(hipFreeAsync(dptr, stream));
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+
+  for (int i = 0; i < kIterations; ++i) {
+    // A stuck alloc count from a failed launch would make this launch fail.
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    // The second launch can legitimately be rejected by the repeat-launch guard in
+    // GraphExec*::Run: without direct dispatch, the worker thread may have submitted the
+    // first launch's alloc node (alloc count > 0) but not yet its free node. Whether that
+    // happens depends on timing, so hipErrorInvalidValue must be accepted here.
+    const hipError_t second = hipGraphLaunch(graph_exec, stream);
+    INFO("iteration " << i);
+    REQUIRE((second == hipSuccess || second == hipErrorInvalidValue));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipDeviceGraphMemTrim(0));
+  }
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
 /**
  * End doxygen group GraphTest.
  * @}

@@ -823,7 +823,7 @@ static void pinned_collect_graph(hip::Graph* graph, std::vector<hip::Graph*>& se
       k.extra = kp.extra;
       out.push_back(k);
     } else if (node->GetType() == hipGraphNodeTypeGraph) {
-      pinned_collect_graph(static_cast<hip::ChildGraphNode*>(node), seen, out);
+      pinned_collect_graph(node->GetChildGraph(), seen, out);
     }
   }
 }
