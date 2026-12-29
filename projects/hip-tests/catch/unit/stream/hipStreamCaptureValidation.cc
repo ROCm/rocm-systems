@@ -129,11 +129,22 @@ HIP_TEST_CASE(Unit_hipStreamCapture_Negative_Validation) {
     HIP_CHECK(hipStreamCreate(&stream));
     HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
 
-    HIP_CHECK_ERROR(hipEventRecordWithFlags(event, stream, hipEventRecordExternal),
-                    hipErrorInvalidResourceHandle);
+    HIP_CHECK_ERROR(hipEventRecord(event, stream), hipErrorInvalidResourceHandle);
+    HIP_CHECK(hipEventRecordWithFlags(event, stream, hipEventRecordExternal));
 
+    // The rejected record leaves the capture valid, and only the external one adds a node.
     hipGraph_t graph = nullptr;
-    HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    size_t numNodes = 0;
+    HIP_CHECK(hipGraphGetNodes(graph, nullptr, &numNodes));
+    REQUIRE(numNodes == 1);
+    hipGraphExec_t exec = nullptr;
+    HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(exec, stream));
+    HIP_CHECK(hipEventSynchronize(event));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipGraphExecDestroy(exec));
+    HIP_CHECK(hipGraphDestroy(graph));
     HIP_CHECK(hipStreamDestroy(stream));
     HIP_CHECK(hipEventDestroy(event));
   }

@@ -461,8 +461,9 @@ hipError_t hipEventRecord_common(hipEvent_t event, hipStream_t stream, uint32_t 
     if (status == hipStreamCaptureStatusInvalidated) {
       return hipErrorStreamCaptureInvalidated;
     }
-    if (status == hipStreamCaptureStatusActive && e->deviceId() != hip_stream->DeviceId()) {
-      hip_stream->InvalidateCapture();
+    // As in CUDA, an external record may use another device's event, and the capture stays valid.
+    if (status == hipStreamCaptureStatusActive && flags == hipEventRecordDefault &&
+        e->deviceId() != hip_stream->DeviceId()) {
       return hipErrorInvalidResourceHandle;
     }
   }
