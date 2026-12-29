@@ -7,12 +7,11 @@
 #include "core/containers/c_array.hpp"
 #include "core/perf.hpp"
 
-#include <timemory/backends/papi.hpp>
-
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <linux/perf_event.h>
+#include <optional>
 #include <regex>
 #include <set>
 #include <string>

@@ -1997,7 +1997,7 @@ void Device::ResolveCpFirmwareCaps() {
       // The only write to settings after init. Its readers are VirtualGPUs, which call_once orders
       // after it.
       static_cast<Settings*>(settings_)->ext_dispatch_packet_ =
-          hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_EXT_DISPATCH);
+          amd::IS_HIP && hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_EXT_DISPATCH);
       // CP firmware without hint support takes a hinted handle as the signal address. Left false
       // by a runtime that does not report the AQL extension. A profiler tool hands packet
       // completion signals to ROCr, which rejects a hinted handle.
