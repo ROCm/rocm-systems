@@ -7942,12 +7942,11 @@ rsmi_status_t rsmi_read_supported_ptl_formats(uint32_t dv_ind, char* supported, 
     return ret;
   }
 
-  if (line.size() + 1 > length) {
+  if (line.size() >= length) {
     return RSMI_STATUS_UNEXPECTED_SIZE;
   }
 
-  std::strncpy(supported, line.c_str(), length);
-  supported[length - 1] = '\0';
+  std::memcpy(supported, line.c_str(), line.size() + 1);
   return RSMI_STATUS_SUCCESS;
   CATCH
 }
@@ -8011,12 +8010,11 @@ rsmi_status_t rsmi_get_gpu_ptl_formats(uint32_t dv_ind, char* format, size_t len
     return ret;
   }
 
-  if (line.size() + 1 > length) {
+  if (line.size() >= length) {
     return RSMI_STATUS_UNEXPECTED_SIZE;
   }
 
-  std::strncpy(format, line.c_str(), length);
-  format[length - 1] = '\0';
+  std::memcpy(format, line.c_str(), line.size() + 1);
   return RSMI_STATUS_SUCCESS;
   CATCH
 }

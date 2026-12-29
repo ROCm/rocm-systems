@@ -366,9 +366,13 @@ auto test_describe_drvinfo() -> void {
   std::cout << "\nEthtool describe: drvinfo shows driver, versions and bus\n";
   auto drvinfo = ethtool_drvinfo{};
   std::strncpy(drvinfo.driver, "ionic", sizeof(drvinfo.driver) - 1);
+  drvinfo.driver[sizeof(drvinfo.driver) - 1] = '\0';
   std::strncpy(drvinfo.version, "1.2.3", sizeof(drvinfo.version) - 1);
+  drvinfo.version[sizeof(drvinfo.version) - 1] = '\0';
   std::strncpy(drvinfo.fw_version, "fw-9", sizeof(drvinfo.fw_version) - 1);
+  drvinfo.fw_version[sizeof(drvinfo.fw_version) - 1] = '\0';
   std::strncpy(drvinfo.bus_info, "0001:44:00.0", sizeof(drvinfo.bus_info) - 1);
+  drvinfo.bus_info[sizeof(drvinfo.bus_info) - 1] = '\0';
 
   const auto text = smi_ethtool_describe(drvinfo);
 
@@ -606,6 +610,7 @@ auto test_devlink_describe_reporters() -> void {
   std::cout << "\nDevlink describe: reporters\n";
   auto fw = nl::DevlinkReporter{};
   std::strncpy(fw.name, "fw", sizeof(fw.name) - 1);
+  fw.name[sizeof(fw.name) - 1] = '\0';
   fw.healthy = 1;
   fw.error_count = 0;
 
