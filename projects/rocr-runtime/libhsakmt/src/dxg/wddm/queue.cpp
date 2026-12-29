@@ -775,15 +775,14 @@ hsa_status_t ComputeQueue::Init(void) {
 
 hsa_status_t ComputeQueue::Fini(void) {
   if (native_aql_) {
+    // KMD advances the HwQueue progress fence only on an EOP interrupt, and DestroyHwQueue
+    // waits for that fence, so end with a barrier whose completion signal raises one.
 #if defined(_WIN32)
-    // The fence is already up to date if the last packet raised an interrupt.
     if (sync_addr != nullptr &&
         LoadSyncValue(sync_addr) >= ring_wptr->load(std::memory_order_acquire)) {
       return HwsFini();
     }
 #endif
-    // KMD advances the HwQueue progress fence only on an EOP interrupt, and DestroyHwQueue
-    // waits for that fence, so end with a barrier whose completion signal raises one.
     SubmitIrqBarrier();
     return HwsFini();
   }
@@ -797,8 +796,8 @@ void ComputeQueue::SubmitIrqBarrier(void) {
   rocr::atomic::Store(&signal->value, int64_t{1}, std::memory_order_release);
   if (!SubmitIrqBarrierPacket(reinterpret_cast<uint64_t>(signal))) return;
 
-  // On Windows, DestroyHwQueue itself waits for the fence of this barrier. Do not wait for the
-  // signal there: the CPU can see its new value long after the fence is up to date.
+  // No wait on Windows: the CPU can see the signal long after the fence is up to date, and
+  // DestroyHwQueue already waits for the fence.
 #if defined(__linux__)
   constexpr auto kSpinTime = std::chrono::microseconds(100);
   constexpr auto kTimeout = std::chrono::milliseconds(6000);
@@ -834,8 +833,7 @@ bool ComputeQueue::SubmitIrqBarrierPacket(uint64_t completion_signal) {
 
 #if defined(_WIN32)
   if (metadata_ring_size_ != 0) {
-    // The slot can still hold the metadata of an older packet, including its event id. Mark it
-    // invalid, as ROCr does at queue creation, so that the CP does not use it for this barrier.
+    // The slot can still hold an older packet's metadata, and the CP could use its stale event id.
     constexpr size_t kHeaderStride = 64;  // Each 64-byte block of the metadata has a header.
     const size_t slot_size = metadata_ring_size_ / ring_size;
     char* slot = static_cast<char*>(ring) + ring_size * sizeof(hsa_barrier_and_packet_t) +
