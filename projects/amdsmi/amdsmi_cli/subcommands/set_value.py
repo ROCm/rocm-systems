@@ -1287,6 +1287,21 @@ class SetValueCommands:
             args, parsed, source_file=file_path, prefix_messages=note
         )
 
+    def _store_pending_memory_partition(self, gpu, gpu_id):
+        """Add the pending memory partition change the library reports to the GPU's record."""
+        pending_memory_partition = "N/A"
+        pending_action = "N/A"
+        try:
+            memory_partition_config = amdsmi_interface.amdsmi_get_gpu_memory_partition_config(gpu)
+            pending_memory_partition = memory_partition_config["pending_mp_mode"]
+            pending_action = memory_partition_config["pending_action"]
+        except amdsmi_exception.AmdSmiLibraryException as e:
+            logging.debug(
+                "Failed to get pending memory partition for GPU %s | %s", gpu_id, e.get_error_info()
+            )
+        self.logger.store_output(gpu, "pending_memory_partition", pending_memory_partition)
+        self.logger.store_output(gpu, "pending_action", pending_action)
+
     def set_gpu(
         self,
         args,
@@ -1836,18 +1851,19 @@ class SetValueCommands:
                         args.gpu, memory_partition
                     )
                     if memory_dict["current"] == args.memory_partition:
-                        # Requesting the current mode cancels a pending change: nothing to reload.
+                        # Older drivers ignore the cancel; the pending fields show the outcome.
                         out = (
                             f"Memory partition is already {args.memory_partition}; "
-                            "this request cancels any pending memory partition change."
+                            "asked the driver to cancel any pending change"
                         )
                     else:
-                        out = f"Successfully set memory partition to {args.memory_partition}, use `sudo modprobe -r amdgpu && sudo modprobe amdgpu` to reload driver"
+                        out = f"Successfully requested memory partition {args.memory_partition}"
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     out = f"[{e.get_error_info(detailed=False)}] Unable to set memory partition to {args.memory_partition}"
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                         out = "[AMDSMI_STATUS_NO_PERM] Command requires elevation"
                         self.logger.store_output(args.gpu, "memory_partition", out)
+                        self._store_pending_memory_partition(args.gpu, gpu_id)
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         raise PermissionError("Command requires elevation") from e
@@ -1856,6 +1872,7 @@ class SetValueCommands:
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "memory_partition", out, exception=e
                         )
+                        self._store_pending_memory_partition(args.gpu, gpu_id)
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1863,10 +1880,12 @@ class SetValueCommands:
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "memory_partition", out, exception=e
                         )
+                        self._store_pending_memory_partition(args.gpu, gpu_id)
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
                 self.logger.store_output(args.gpu, "memory_partition", out)
+                self._store_pending_memory_partition(args.gpu, gpu_id)
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return

@@ -345,27 +345,60 @@ Changing partition settings has strict requirements:
 - **Primary partition only** -- set calls on a secondary partition return
   `AMDSMI_STATUS_NOT_SUPPORTED`.
 - **Idle GPU** -- no workloads may run on any partition of the physical GPU.
-- **Driver reload for memory partition changes** -- after the set call succeeds, stop all GPU
-  processes and run:
+- **Driver reload or system reboot for memory partition changes** -- the set call only requests
+  the change. A driver reload applies it, or a system reboot on platforms that require one. To
+  reload the driver, stop all GPU processes and run:
 
   ```shell
   sudo modprobe -r amdgpu && sudo modprobe amdgpu
   ```
 
-  The reload reconfigures **all GPUs in the hive** at once.
+  The change reconfigures **all GPUs in the hive** at once.
 
 ```{warning}
-The memory partition set call alone does not apply the change. Until the driver reloads, the system
-keeps using the old configuration.
+The memory partition set call alone does not apply the change. Until a driver reload or a system
+reboot applies it, the system keeps using the old configuration. See
+[Pending memory partition changes](#pending-memory-partition-changes) for how to tell which one is
+needed.
 
 Setting the current memory partition again cancels a pending change. Older amdgpu drivers ignore
 that request because of a driver bug, so the next reload still applies the change; update to an
-amdgpu driver that has the fix. amd-smi cannot show whether a change is pending.
+amdgpu driver that has the fix.
 
 Before [ROCm 7.0](https://github.com/ROCm/rocm-systems/blob/develop/projects/amdsmi/CHANGELOG.md#amd_smi_lib-for-rocm-700),
 the set API reloaded the driver itself. Since
 [ROCm 7.13.0](https://github.com/ROCm/rocm-systems/blob/develop/projects/amdsmi/CHANGELOG.md#amd_smi_lib-for-rocm-7130),
 `amd-smi reset -r` is no longer available; use `modprobe` as shown above.
+```
+
+### Pending memory partition changes
+
+A requested memory partition mode stays pending until it is applied. On bare metal Linux,
+`amdsmi_get_gpu_memory_partition_config()` reports the pending change, and `amd-smi partition
+--memory`, `amd-smi static --partition`, and `amd-smi set --memory-partition` show it:
+
+| C struct field and Python key | CLI | Meaning |
+| :--- | :--- | :--- |
+| `pending_mp_mode` | `PENDING_MEMORY_PARTITION` | The mode the pending change switches to |
+| `pending_action` | `PENDING_ACTION` | What applies the pending change |
+
+| `PENDING_ACTION` | `PENDING_MEMORY_PARTITION` | Meaning | To apply the change |
+| :--- | :--- | :--- | :--- |
+| `DRIVER_RELOAD` | The requested mode | A change is pending | Stop all GPU workloads and reload the amdgpu driver |
+| `SYSTEM_REBOOT` | The requested mode | A change is pending | Reboot the system |
+| `NONE` | `NONE` | The driver reports that no change is pending | Nothing to apply |
+| `UNKNOWN` | `UNKNOWN` | The driver does not report pending changes, so one may be pending | After a set call: driver reload, or system reboot where the platform requires it |
+
+One part can read `UNKNOWN` on its own when the driver reports a mode or an action that this
+version of AMD SMI does not know. The C field `pending_mp_mode` reads
+`AMDSMI_MEMORY_PARTITION_UNKNOWN` in both of the last two rows; `pending_action` tells them apart.
+
+A memory partition change applies to all GPUs of an XGMI hive, so a request made on one GPU is
+pending for all of them.
+
+```{note}
+As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so both
+values read `UNKNOWN`. Hypervisor hosts and guests always read `UNKNOWN`.
 ```
 
 ## Workload isolation and assignment
@@ -513,6 +546,10 @@ struct with:
 - **`numa_range[]`** — per-range entries with `memory_type`, `start`, and `end` addresses,
   describing the physical HBM layout as seen from the current partition context.
 
+Two more fields, `pending_mp_mode` and `pending_action`, report a requested NPS mode that is not
+applied yet and what applies it. See
+[Pending memory partition changes](#pending-memory-partition-changes).
+
 #### Setting partitions by profile index
 
 `amdsmi_set_gpu_accelerator_partition_profile()` takes a `profile_index` from
@@ -555,13 +592,17 @@ int main() {
     amdsmi_get_gpu_memory_partition_config(gpu, &mem_config);              // current mode + supported NPS modes
     amdsmi_get_gpu_accelerator_partition_profile_config(gpu, &acc_config); // supported profiles
 
-    // Step 3: Set memory partition (use a mode reported as supported in step 2)
+    // Step 3: Request a memory partition (use a mode reported as supported in step 2)
     amdsmi_set_gpu_memory_partition_mode(gpu, AMDSMI_MEMORY_PARTITION_NPS4);
 
-    // Step 4: Reload the driver -- required to apply the memory partition change.
-    // Stop all GPU workloads first. The reload may reset the accelerator partition.
-    // The reload needs to occur out of band via calls to `modprobe -r amdgpu` and
-    // then `modprobe amdgpu`
+    // Step 4: Apply the request out of band. Stop all GPU workloads first; applying it
+    // may reset the accelerator partition. Read what applies it:
+    amdsmi_get_gpu_memory_partition_config(gpu, &mem_config);
+    // mem_config.pending_action is one of AMDSMI_MEMORY_PARTITION_PENDING_ACTION_...
+    //   DRIVER_RELOAD: `modprobe -r amdgpu` and then `modprobe amdgpu`
+    //   SYSTEM_REBOOT: reboot the system
+    //   UNKNOWN (not reported by the driver): driver reload, or system reboot where the
+    //     platform requires it
 
     // Step 5: Re-initialize to pull in the updated topology (new device count/handles)
     amdsmi_shut_down();
@@ -630,13 +671,17 @@ cur_profile = amdsmi.amdsmi_get_gpu_accelerator_partition_profile(gpu)
 mem_config  = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)              # current mode + supported NPS modes
 acc_config  = amdsmi.amdsmi_get_gpu_accelerator_partition_profile_config(gpu) # supported profiles
 
-# Step 3: Set memory partition (use a mode reported as supported in step 2)
+# Step 3: Request a memory partition (use a mode reported as supported in step 2)
 amdsmi.amdsmi_set_gpu_memory_partition_mode(gpu, amdsmi.AmdSmiMemoryPartitionType.NPS4)
 
-# Step 4: Reload the driver -- required to apply the memory partition change.
-# Stop all GPU workloads first. The reload may reset the accelerator partition.
-# The reload needs to occur out of band via calls to `modprobe -r amdgpu` and
-# then `modprobe amdgpu`
+# Step 4: Apply the request out of band. Stop all GPU workloads first; applying it
+# may reset the accelerator partition. Read what applies it:
+mem_config = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)
+# mem_config["pending_action"] is one of
+#   "DRIVER_RELOAD": `modprobe -r amdgpu` and then `modprobe amdgpu`
+#   "SYSTEM_REBOOT": reboot the system
+#   "UNKNOWN" (not reported by the driver): driver reload, or system reboot where the
+#     platform requires it
 
 # Step 5: Re-initialize to pull in the updated topology (new device count/handles)
 amdsmi.amdsmi_shut_down()
@@ -684,10 +729,15 @@ sudo amd-smi partition --current
 sudo amd-smi partition --memory
 sudo amd-smi partition --accelerator -g 0
 
-# Step 3: Set memory partition mode (must be a supported mode from step 2)
+# Step 3: Request a memory partition mode (must be a supported mode from step 2)
 sudo amd-smi set -M <NPS1|NPS2|NPS4|NPS8>
 
-# Step 4: Reload the driver (required -- must be triggered manually after set)
+# Step 4: Apply the request (required -- must be triggered manually after set).
+# PENDING_ACTION in the output of step 3 tells what applies it:
+#   DRIVER_RELOAD: the driver reload below
+#   SYSTEM_REBOOT: reboot the system instead
+#   UNKNOWN (not reported by the driver): driver reload, or system reboot where the
+#     platform requires it
 sudo modprobe -r amdgpu && sudo modprobe amdgpu
 
 # Step 5: Wait for the driver to come back up, then verify

@@ -6431,7 +6431,7 @@ finally:
 
 ### amdsmi_get_gpu_memory_partition_config
 
-Description: Get the current memory partition mode and supported NPS modes for the given GPU.
+Description: Get the current memory partition mode, the supported NPS modes, and the pending memory partition change for the given GPU.
 
 Input parameters:
 
@@ -6445,6 +6445,10 @@ Field | Description
 `mp_mode` | String of the current memory partition mode (e.g. `"NPS1"`)
 `num_numa_ranges` | Number of NUMA ranges (currently `"N/A"`)
 `numa_range` | NUMA range information (currently `"N/A"`)
+`pending_mp_mode` | String of the mode a pending change switches to (e.g. `"NPS2"`), `"NONE"` when the driver reports that no change is pending, `"UNKNOWN"` when the driver does not report it
+`pending_action` | String of what applies the pending change: `"DRIVER_RELOAD"` or `"SYSTEM_REBOOT"`, `"NONE"` when the driver reports that no change is pending, `"UNKNOWN"` when the driver does not report it
+
+As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so `pending_mp_mode` and `pending_action` read `"UNKNOWN"`: a requested change may still be pending. See [Pending memory partition changes](/conceptual/partition.md#pending-memory-partition-changes).
 
 Exceptions that can be thrown by `amdsmi_get_gpu_memory_partition_config` function:
 
@@ -6472,6 +6476,8 @@ try:
                 config = amdsmi.amdsmi_get_gpu_memory_partition_config(device)
                 print("Current mode:", config["mp_mode"])
                 print("Supported modes:", config["partition_caps"])
+                print("Pending mode:", config["pending_mp_mode"])
+                print("Pending action:", config["pending_action"])
             except amdsmi.AmdSmiException as e:
                 print(e)
                 continue
@@ -6485,7 +6491,7 @@ Refer to [amd_smi_partition_example.py](https://github.com/ROCm/rocm-systems/blo
 
 ### amdsmi_set_gpu_memory_partition_mode
 
-Description: Set the memory partition mode for the given GPU using the newer partition mode API. All GPU processes must be idle before calling this function. The change takes effect at the next driver reload. Requesting the current mode cancels a pending change; older amdgpu drivers ignore that request because of a driver bug.
+Description: Set the memory partition mode for the given GPU using the newer partition mode API. All GPU processes must be idle before calling this function. The change is only requested: a driver reload applies it, or a system reboot on platforms that require one. `amdsmi_get_gpu_memory_partition_config()` reports the pending change and what applies it when the driver reports them. Requesting the current mode cancels a pending change; older amdgpu drivers ignore that request because of a driver bug.
 
 Input parameters:
 

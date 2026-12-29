@@ -442,6 +442,25 @@ typedef rsmi_memory_partition_type_t rsmi_memory_partition_type;
 /// \endcond
 
 /**
+ * @brief What applies a pending memory partition (NPS) mode change.
+ */
+typedef enum {
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,    //!< Not reported by the driver
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE,           //!< No change is pending
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD,  //!< An amdgpu driver reload
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT,  //!< A system reboot
+} rsmi_memory_partition_pending_action_t;
+
+/**
+ * @brief The active memory partition mode and the change the driver reports as pending.
+ */
+typedef struct {
+  rsmi_memory_partition_type_t current;  //!< Active mode
+  rsmi_memory_partition_type_t pending;  //!< Mode a pending change switches to, else UNKNOWN
+  rsmi_memory_partition_pending_action_t pending_action;
+} rsmi_memory_partition_state_t;
+
+/**
  * @brief XCP resources.
  * This enum is used to identify
  * various accelerator resource types.
@@ -5721,6 +5740,31 @@ rsmi_status_t rsmi_dev_compute_partition_resource_profile_get(
  *
  */
 rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partition, uint32_t len);
+
+/**
+ *  @brief Retrieves the active memory partition mode and the pending change in one read
+ *
+ *  @details The driver reports a pending change on a second line of the device's
+ *  memory partition file, "P: <mode> A: <D|S>" (D: driver reload, S: system reboot).
+ *  Without that line the pending mode and action read as unknown. A mode equal to
+ *  the active one means nothing is pending.
+ *
+ *  @param[in] dv_ind a device index
+ *
+ *  @param[out] state the active mode and the pending change
+ *
+ *  @retval ::RSMI_STATUS_SUCCESS call was successful
+ *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
+ *  @retval ::RSMI_STATUS_UNEXPECTED_DATA the active mode read is not a known mode
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED installed software or hardware does not
+ *  support this function
+ *  @retval ::RSMI_STATUS_PERMISSION the memory partition file is not readable
+ *  @retval ::RSMI_STATUS_BUSY A resource or mutex could not be acquired
+ *  because it is already being used - device is busy
+ *
+ */
+rsmi_status_t rsmi_dev_memory_partition_state_get(uint32_t dv_ind,
+                                                  rsmi_memory_partition_state_t* state);
 
 /**
  *  @brief Retrieves the available memory partition capabilities

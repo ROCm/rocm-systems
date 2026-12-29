@@ -6946,6 +6946,66 @@ rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partit
   CATCH
 }
 
+// Reads the driver's pending line, "P: <mode> A: <D|S>". What the line does not say stays
+// unknown, so that it is never taken for "nothing pending".
+static void parse_memory_partition_pending(const std::string& line,
+                                           rsmi_memory_partition_state_t* state) {
+  std::string mode_tag;
+  std::string mode;
+  std::string action_tag;
+  std::string action;
+  std::istringstream(line) >> mode_tag >> mode >> action_tag >> action;
+  if (mode_tag != "P:") {
+    return;
+  }
+  const auto mode_it = mapStringToMemoryPartitionTypes.find(mode);
+  const rsmi_memory_partition_type_t pending = mode_it == mapStringToMemoryPartitionTypes.end()
+                                                   ? RSMI_MEMORY_PARTITION_UNKNOWN
+                                                   : mode_it->second;
+  if (pending == state->current) {
+    state->pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
+    return;
+  }
+  state->pending = pending;
+  if (action_tag != "A:") {
+    return;
+  }
+  if (action == "D") {
+    state->pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+  } else if (action == "S") {
+    state->pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT;
+  }
+}
+
+rsmi_status_t rsmi_dev_memory_partition_state_get(uint32_t dv_ind,
+                                                  rsmi_memory_partition_state_t* state) {
+  TRY if (state == nullptr) { return RSMI_STATUS_INVALID_ARGS; }
+  *state = {};
+  GET_DEV_FROM_INDX
+  DEVICE_MUTEX
+
+  std::vector<std::string> lines;
+  const rsmi_status_t ret =
+      amd::smi::ErrnoToRsmiStatus(dev->readDevInfo(amd::smi::kDevMemoryPartition, &lines));
+  if (ret != RSMI_STATUS_SUCCESS) {
+    return ret;
+  }
+
+  std::string current;
+  std::istringstream(lines.front()) >> current;
+  const auto current_it = mapStringToMemoryPartitionTypes.find(current);
+  if (current_it == mapStringToMemoryPartitionTypes.end()) {
+    return RSMI_STATUS_UNEXPECTED_DATA;
+  }
+  state->current = current_it->second;
+
+  if (lines.size() > 1) {
+    parse_memory_partition_pending(lines[1], state);
+  }
+  return RSMI_STATUS_SUCCESS;
+  CATCH
+}
+
 rsmi_status_t rsmi_dev_memory_partition_capabilities_get(uint32_t dv_ind,
                                                          char* memory_partition_caps,
                                                          uint32_t len) {

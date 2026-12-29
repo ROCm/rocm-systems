@@ -22,7 +22,8 @@
 // invalid and must not be used.
 //
 //   Memory partition (NPS mode):
-//     Requires driver reload to take effect. The driver reload
+//     Requires a driver reload to take effect, or a system reboot on
+//     platforms that need one. The driver reload
 //     tears down and rebuilds all kernel device objects, which also destroys
 //     any existing handles. amdsmi_shut_down() + amdsmi_init() is therefore
 //     mandatory before querying or changing anything further.
@@ -83,6 +84,19 @@
       return "NPS4";
     case AMDSMI_MEMORY_PARTITION_NPS8:
       return "NPS8";
+    default:
+      return "unknown";
+  }
+}
+
+[[nodiscard]] static std::string_view pending_action_str(uint32_t action) {
+  switch (action) {
+    case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE:
+      return "none";
+    case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD:
+      return "driver reload";
+    case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT:
+      return "system reboot";
     default:
       return "unknown";
   }
@@ -251,7 +265,11 @@ static void print_current_partition(uint32_t idx, amdsmi_processor_handle gpu) {
   amdsmi_memory_partition_config_t mem_cfg{};
   if (auto ret = amdsmi_get_gpu_memory_partition_config(gpu, &mem_cfg);
       ret == AMDSMI_STATUS_SUCCESS) {
-    std::cout << "    Memory partition : " << mem_partition_type_str(mem_cfg.mp_mode) << '\n';
+    // Both pending values read unknown when the driver does not report pending changes.
+    const auto pending_mode = static_cast<amdsmi_memory_partition_type_t>(mem_cfg.pending_mp_mode);
+    std::cout << "    Memory partition : " << mem_partition_type_str(mem_cfg.mp_mode) << '\n'
+              << "    Pending partition: " << mem_partition_type_str(pending_mode) << '\n'
+              << "    Pending action   : " << pending_action_str(mem_cfg.pending_action) << '\n';
   } else {
     std::cout << "    amdsmi_get_gpu_memory_partition_config: " << status_str(ret) << '\n';
   }
@@ -342,6 +360,31 @@ static void print_available_partition_modes(const std::vector<amdsmi_processor_h
   std::cout << "  amdsmi_set_gpu_memory_partition_mode(GPU 0, " << mem_partition_type_str(target)
             << "): " << status_str(ret) << '\n';
   return ret == AMDSMI_STATUS_SUCCESS;
+}
+
+// Tells how to apply the memory partition change just requested on gpu0.
+static void print_how_to_apply(amdsmi_processor_handle gpu0) {
+  amdsmi_memory_partition_config_t cfg{};
+  if (auto ret = amdsmi_get_gpu_memory_partition_config(gpu0, &cfg); ret != AMDSMI_STATUS_SUCCESS) {
+    std::cout << "  amdsmi_get_gpu_memory_partition_config: " << status_str(ret) << '\n';
+  }
+  switch (cfg.pending_action) {
+    case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD:
+      std::cout << "  Memory partition staged. Run to apply:\n"
+                << "    sudo modprobe -r amdgpu && sudo modprobe amdgpu\n";
+      break;
+    case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT:
+      std::cout << "  Memory partition staged. Reboot the system to apply.\n";
+      break;
+    case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE:
+      std::cout << "  The driver reports no pending memory partition change.\n";
+      break;
+    default:
+      // The driver does not report what applies the change.
+      std::cout << "  Memory partition staged. A driver reload applies it, or a system reboot\n"
+                << "  on platforms that require one. To reload the driver:\n"
+                << "    sudo modprobe -r amdgpu && sudo modprobe amdgpu\n";
+  }
 }
 
 // For each GPU: build the NPS→profiles map, print every entry, then demonstrate
@@ -483,8 +526,7 @@ int main() {
     } else {
       mem_changed = set_memory_partition(gpus.front(), target_memory_partition);
       if (mem_changed) {
-        std::cout << "  Memory partition staged. Run to apply:\n"
-                  << "    sudo modprobe -r amdgpu && sudo modprobe amdgpu\n";
+        print_how_to_apply(gpus.front());
       } else {
         std::cout << "\n[info] Memory partition unchanged; skipping driver reload.\n";
       }

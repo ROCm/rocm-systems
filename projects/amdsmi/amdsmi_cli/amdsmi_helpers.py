@@ -2234,24 +2234,21 @@ class AMDSMIHelpers:
 
         print("""
             ******WARNING******\n
-            After changing memory (NPS) partition modes, users MUST restart
-            (reload) the AMD GPU driver. Use modprobe to reload the driver:
+            A memory (NPS) partition mode change does not take effect right away.
+            An AMD GPU driver reload applies it, or a system reboot on platforms
+            that require one. To reload the driver:
 
                 sudo modprobe -r amdgpu
                 sudo modprobe amdgpu
 
-            This change is intended to allow users the ability to control when is
-            the best time to restart the AMD GPU driver, as it may not be desired
-            to restart the AMD GPU driver immediately after changing the
-            memory (NPS) partition mode.
+            PENDING_ACTION, here and in `amd-smi partition --memory`, shows which
+            of the two applies when the driver reports it. UNKNOWN means the
+            driver does not report it.
 
-            Please reload the AMD GPU driver AFTER successfully
-            changing the memory (NPS) partition mode. A successful driver reload
-            is REQUIRED in order to complete updating ALL GPUs in the hive to
-            the requested partition mode.
+            The change applies to ALL GPUs in the hive.
 
-            A requested mode stays pending until the next driver reload.
-            Requesting the current mode cancels a pending mode.
+            Requesting the current mode asks the driver to cancel a pending mode.
+            Older AMD GPU drivers ignore that request.
 
             ******REMINDER******
             In order to reload the AMD GPU driver, users MUST quit all GPU

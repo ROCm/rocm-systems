@@ -1475,6 +1475,7 @@ int Device::readDevInfo(DevInfoTypes type, std::vector<std::string>* val) {
     case kDevErrCntHDP:
     case kDevErrCntXGMIWAFL:
     case kDevMemPageBad:
+    case kDevMemoryPartition:
       return readDevInfoMultiLineStr(type, val);
       break;
 

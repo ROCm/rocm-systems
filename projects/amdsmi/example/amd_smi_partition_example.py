@@ -13,7 +13,8 @@
 # invalid and must not be used.
 #
 #   Memory partition (NPS mode):
-#     Requires driver reload to take effect. The driver reload
+#     Requires a driver reload to take effect, or a system reboot on
+#     platforms that need one. The driver reload
 #     tears down and rebuilds all kernel device objects, which also destroys
 #     any existing handles. amdsmi_shut_down() + amdsmi_init() is therefore
 #     mandatory before querying or changing anything further.
@@ -145,6 +146,9 @@ def print_current_partition(idx: int, gpu: Any) -> None:
     try:
         mem_config = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)
         print(f"    Memory partition : {mem_config.get('mp_mode', 'N/A')}")
+        # Both pending values read UNKNOWN when the driver does not report pending changes.
+        print(f"    Pending partition: {mem_config.get('pending_mp_mode', 'N/A')}")
+        print(f"    Pending action   : {mem_config.get('pending_action', 'N/A')}")
     except amdsmi.AmdSmiException as e:
         print(f"    amdsmi_get_gpu_memory_partition_config: {e}")
 
@@ -226,6 +230,31 @@ def set_memory_partition(gpu0: Any, target: amdsmi.AmdSmiMemoryPartitionType) ->
     except amdsmi.AmdSmiException as e:
         print(f"  amdsmi_set_gpu_memory_partition_mode(GPU 0, {target_name}): {e}")
         return False
+
+
+# Tells how to apply the memory partition change just requested on gpu0.
+def print_how_to_apply(gpu0: Any) -> None:
+    pending_action = "UNKNOWN"
+    try:
+        pending_action = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu0)["pending_action"]
+    except amdsmi.AmdSmiException as e:
+        print(f"  amdsmi_get_gpu_memory_partition_config: {e}")
+    if pending_action == "DRIVER_RELOAD":
+        print(
+            "  Memory partition staged. Run to apply:\n"
+            "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
+        )
+    elif pending_action == "SYSTEM_REBOOT":
+        print("  Memory partition staged. Reboot the system to apply.")
+    elif pending_action == "NONE":
+        print("  The driver reports no pending memory partition change.")
+    else:
+        # The driver does not report what applies the change.
+        print(
+            "  Memory partition staged. A driver reload applies it, or a system reboot\n"
+            "  on platforms that require one. To reload the driver:\n"
+            "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
+        )
 
 
 # For each GPU: build the NPS->profiles map, print every entry, then demonstrate
@@ -356,10 +385,7 @@ def main() -> None:
         else:
             mem_changed = set_memory_partition(gpus[0], target_memory_partition)
             if mem_changed:
-                print(
-                    "  Memory partition staged. Run to apply:\n"
-                    "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
-                )
+                print_how_to_apply(gpus[0])
             else:
                 print("\n[info] Memory partition unchanged; skipping driver reload.")
 

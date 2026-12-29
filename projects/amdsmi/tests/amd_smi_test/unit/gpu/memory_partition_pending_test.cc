@@ -1,0 +1,188 @@
+// Copyright Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// amdsmi_get_gpu_memory_partition_config() on a synthetic GPU whose current_memory_partition
+// file the test writes: no GPU required.
+
+#include <gtest/gtest.h>
+
+#include <string>
+
+#include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_drm.h"
+#include "amd_smi/impl/amd_smi_gpu_device.h"
+#include "test_fixture_utils.h"
+
+namespace {
+
+using amd::smi::AMDSmiDrm;
+using amd::smi::AMDSmiGPUDevice;
+using amd::smi::testing::ScopedProcessorRegistration;
+
+constexpr auto kCard = "card_nps";
+constexpr auto kCurrentFile = "card_nps/device/current_memory_partition";
+
+// A GPU registered so that the public API accepts its handle.
+class FakeGpu {
+ public:
+  FakeGpu()
+      : rocm_device_(sysfs_.root() + "/" + kCard),
+        gpu_device_(rocm_device_.index(), kCard, amdsmi_bdf_t{}, drm_),
+        registration_(&gpu_device_) {}
+
+  // What the driver's current_memory_partition shows.
+  void WriteCurrentFile(const std::string& content) { sysfs_.WriteFile(kCurrentFile, content); }
+
+  amdsmi_status_t GetConfig(amdsmi_memory_partition_config_t* config) const {
+    return amdsmi_get_gpu_memory_partition_config(registration_.handle(), config);
+  }
+
+ private:
+  FakeSysfsTree sysfs_;
+  ScopedRocmSmiDevice rocm_device_;
+  AMDSmiDrm drm_;
+  AMDSmiGPUDevice gpu_device_;
+  ScopedProcessorRegistration registration_;
+};
+
+}  // namespace
+
+TEST(GpuUnit, MemoryPartitionConfigReportsAPendingDriverReload) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  gpu.WriteCurrentFile("NPS1\nP: NPS2 A: D\n");
+
+  amdsmi_memory_partition_config_t config;
+  ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
+  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
+}
+
+TEST(GpuUnit, MemoryPartitionConfigReportsAPendingSystemReboot) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  gpu.WriteCurrentFile("NPS4\nP: NPS8 A: S\n");
+
+  amdsmi_memory_partition_config_t config;
+  ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS4);
+  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS8);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT);
+}
+
+// Tokens may be separated by any blanks, and fields after the action are not amd-smi's to read.
+TEST(GpuUnit, MemoryPartitionConfigReadsThePendingLineByItsTokens) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  for (const char* content :
+       {"NPS1\nP:\tNPS2\tA:\tD\n", "NPS1\nP: NPS2 A: D T: 30\n", "NPS1\n  P:  NPS2  A:  D"}) {
+    SCOPED_TRACE(content);
+    gpu.WriteCurrentFile(content);
+
+    amdsmi_memory_partition_config_t config;
+    ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
+  }
+}
+
+// A driver that reports the requested mode all the time shows the active one when nothing is
+// pending.
+TEST(GpuUnit, MemoryPartitionConfigReportsNothingPendingForTheActiveMode) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  gpu.WriteCurrentFile("NPS2\nP: NPS2 A: D\n");
+
+  amdsmi_memory_partition_config_t config;
+  ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
+  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+}
+
+// An action the library does not know must not hide that a change is pending.
+TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  for (const char* content : {"NPS1\nP: NPS2 A: X\n", "NPS1\nP: NPS2 a: D\n", "NPS1\nP: NPS2\n"}) {
+    SCOPED_TRACE(content);
+    gpu.WriteCurrentFile(content);
+
+    amdsmi_memory_partition_config_t config;
+    ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+  }
+}
+
+// The driver knows modes amd-smi has no name for, such as NPS3.
+TEST(GpuUnit, MemoryPartitionConfigKeepsTheActionOfAnUnknownPendingMode) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  gpu.WriteCurrentFile("NPS1\nP: NPS3 A: S\n");
+
+  amdsmi_memory_partition_config_t config;
+  ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
+  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT);
+}
+
+// A second line that is not the pending line says nothing: not even that nothing is pending.
+TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAnUnrecognizedSecondLine) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  for (const char* content :
+       {"NPS1\np: NPS2 a: d\n", "NPS1\nX: NPS2 A: D\n", "NPS1\nP:NPS2 A:D\n", "NPS1\nNPS2\n"}) {
+    SCOPED_TRACE(content);
+    gpu.WriteCurrentFile(content);
+
+    amdsmi_memory_partition_config_t config;
+    ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
+    EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+  }
+}
+
+// The driver prints UNKNOWN for a mode it cannot name, and knows NPS3 and NPS6.
+TEST(GpuUnit, MemoryPartitionConfigRejectsAnActiveModeItCannotName) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  for (const char* content : {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "\n"}) {
+    SCOPED_TRACE(content);
+    gpu.WriteCurrentFile(content);
+
+    amdsmi_memory_partition_config_t config;
+    EXPECT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_UNEXPECTED_DATA);
+    EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+    EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+  }
+}
+
+// No released amdgpu driver prints the pending line: that is not "nothing pending".
+TEST(GpuUnit, MemoryPartitionConfigReportsUnknownWithoutAPendingLine) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  gpu.WriteCurrentFile("NPS1\n");
+
+  amdsmi_memory_partition_config_t config;
+  ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
+  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+}
+
+// A GPU without memory partitions, or a secondary partition, has no file.
+TEST(GpuUnit, MemoryPartitionConfigIsNotSupportedWithoutTheFile) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+
+  amdsmi_memory_partition_config_t config;
+  EXPECT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+}

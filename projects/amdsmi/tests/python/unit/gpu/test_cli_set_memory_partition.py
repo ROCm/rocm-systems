@@ -4,10 +4,10 @@
 
 """Mock-based unit tests for the ``amd-smi set --memory-partition`` result message.
 
-A memory partition change takes effect on the next driver reload. Asking for the
-mode that is already current cancels a different mode set earlier. These tests
-stub the C library so they run without GPU hardware, and check that the CLI tells
-the user to reload only when the requested mode differs from the current one.
+A memory partition change is a request until a driver reload or a system reboot applies
+it. Asking for the mode that is already current asks the driver to cancel a different mode
+requested earlier. These tests stub the C library so they run without GPU hardware, and
+check which of the two the CLI reports.
 """
 
 import os
@@ -162,7 +162,12 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         def _config(_handle):
             if current_mode is None:
                 raise _FakeLibraryException()
-            return {"partition_caps": ["NPS1", "NPS4"], "mp_mode": current_mode}
+            return {
+                "partition_caps": ["NPS1", "NPS4"],
+                "mp_mode": current_mode,
+                "pending_mp_mode": "UNKNOWN",
+                "pending_action": "UNKNOWN",
+            }
 
         set_calls = []
         self.interface.amdsmi_get_gpu_memory_partition_config = _config
@@ -179,22 +184,20 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         cmd.set_gpu(_Args(gpu="gpu0", memory_partition=requested))
         return set_calls, logger.last_output("memory_partition")
 
-    def test_current_mode_reports_cancel_without_reload_advice(self):
-        # The request cancels a pending change, so there is nothing to reload.
+    def test_current_mode_reports_the_cancel_request(self):
+        # An older driver ignores the request, so the message does not claim a cancel.
         set_calls, message = self._set("NPS1", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
         self.assertIn("already NPS1", message)
-        self.assertIn("cancels any pending memory partition change", message)
-        self.assertNotIn("reload", message)
-        self.assertNotIn("modprobe", message)
+        self.assertIn("asked the driver to cancel any pending change", message)
 
-    def test_different_mode_reports_reload_advice(self):
+    def test_different_mode_reports_the_request(self):
+        # What applies it is in the pending action, not in the message.
         set_calls, message = self._set("NPS4", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS4"]])
-        self.assertIn("Successfully set memory partition to NPS4", message)
-        self.assertIn("modprobe -r amdgpu", message)
+        self.assertEqual(message, "Successfully requested memory partition NPS4")
 
-    def test_unreadable_current_mode_keeps_reload_advice(self):
+    def test_unreadable_current_mode_reports_the_request(self):
         set_calls, message = self._set("NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
-        self.assertIn("Successfully set memory partition to NPS1", message)
+        self.assertEqual(message, "Successfully requested memory partition NPS1")
