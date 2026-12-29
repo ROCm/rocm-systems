@@ -387,7 +387,7 @@ reports it, and `amd-smi partition --memory`, `amd-smi static --partition`, and
 | :--- | :--- | :--- |
 | `DRIVER_RELOAD` | A change is pending | Stop all GPU workloads and reload the amdgpu driver |
 | `SYSTEM_REBOOT` | A change is pending | Reboot the system |
-| `UNKNOWN` | AMD SMI could not determine what applies a change. `PENDING_MEMORY_PARTITION` tells separately whether a pending mode is known | Nothing follows from this value: it is not a request to reboot. After a successful request for a different mode, follow the procedure documented for your platform (see [Operational requirements](#operational-requirements)) |
+| `UNKNOWN` | AMD SMI could not determine what applies a change. `PENDING_MEMORY_PARTITION` tells separately whether a pending mode is known | Do not choose a reload or reboot from `UNKNOWN` alone. After an accepted request for a different mode, use the driver guidance below. |
 | `NONE` | No change is pending | Nothing to apply |
 
 - Each of the two values reads `UNKNOWN` on its own when the driver does not report it, or
@@ -405,10 +405,18 @@ reports it, and `amd-smi partition --memory`, `amd-smi static --partition`, and
   the pending state again, even after a refusal.
 - A memory partition change applies to all GPUs of an XGMI hive, so a request made on one GPU
   is pending for all of them.
+- A driver reload or system reboot affects the whole host. Check the pending mode and action on
+  the primary partitions of every hive, including hives outside the last request. A secondary
+  partition's `N/A` is not a conflict. If the driver does not report pending changes, use the
+  host's request history. Do not reload or reboot if an unintended change is pending or the
+  available information does not rule one out.
 
 ```{note}
 As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so both
-values read `UNKNOWN` wherever the memory partition configuration can be read.
+values read `UNKNOWN` wherever the memory partition configuration can be read. With these drivers,
+stop all GPU workloads and reload the amdgpu driver to apply an accepted request for a different
+mode (see [Operational requirements](#operational-requirements)). With a later driver, follow
+the procedure documented for that driver and platform.
 ```
 
 ## Workload isolation and assignment
@@ -619,7 +627,8 @@ int main() {
     }
     // mem_config.pending_action: see "Pending memory partition changes" for each value.
 
-    // Step 5: Re-initialize to pull in the updated topology (new device count/handles)
+    // Step 5: Once the change is applied, re-initialize to get the new device handles.
+    // After a system reboot, start a new process at amdsmi_init below.
     amdsmi_shut_down();
     amdsmi_init(AMDSMI_INIT_AMD_GPUS);
     // ... re-enumerate sockets and processor handles ...
@@ -695,7 +704,8 @@ amdsmi.amdsmi_set_gpu_memory_partition_mode(gpu, amdsmi.AmdSmiMemoryPartitionTyp
 mem_config = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)
 # mem_config["pending_action"]: see "Pending memory partition changes" for each value.
 
-# Step 5: Re-initialize to pull in the updated topology (new device count/handles)
+# Step 5: Once the change is applied, re-initialize to get the new device handles.
+# After a system reboot, start a new process at amdsmi_init below.
 amdsmi.amdsmi_shut_down()
 amdsmi.amdsmi_init()
 # ... re-enumerate processor handles ...
@@ -744,15 +754,17 @@ sudo amd-smi partition --accelerator -g 0
 # Step 3: Request a memory partition mode (a supported mode from step 2 that is not the current one)
 sudo amd-smi set -M <NPS1|NPS2|NPS4|NPS8>
 
-# Step 4: Even on nonzero exit, use only "Successfully requested" results. If none, skip this step.
-# Compare their PENDING_ACTION values below. If they differ, check the platform procedure first.
-# Perform any required driver reload or system reboot once for the host, not once per GPU.
-#   DRIVER_RELOAD: stop all GPU workloads, then
+# Step 4: If no result says "Successfully requested", stop here.
+# Otherwise, even on nonzero exit, check both pending fields across the host.
+sudo amd-smi partition --memory
+# Account for every hive using its primary partitions and known requests.
+# Stop if an unintended change cannot be ruled out or the required actions conflict.
+# Perform the required action once for the host:
+#   DRIVER_RELOAD: stop all GPU workloads, then run
 #       sudo modprobe -r amdgpu && sudo modprobe amdgpu
-#   SYSTEM_REBOOT: reboot the system
-#   UNKNOWN (not reported or not recognized): follow the procedure documented for
-#       your platform
-#   NONE: nothing to apply
+#   SYSTEM_REBOOT: reboot the system.
+#   UNKNOWN: use the driver guidance in "Pending memory partition changes".
+#   NONE: nothing to apply for that record.
 
 # Step 5: Wait for the driver to come back up, then verify
 # Confirm the memory partition changed as expected

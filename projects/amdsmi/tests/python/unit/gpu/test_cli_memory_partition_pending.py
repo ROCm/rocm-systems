@@ -632,6 +632,18 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
 
+    def test_older_package_without_pending_keys_shows_unknown_after_refusal(self) -> None:
+        _REQUEST_STATUS[_OLD_PACKAGE_GPU] = _STATUS_BUSY
+        self.assertEqual(
+            self._lines([_OLD_PACKAGE_GPU], "NPS2"),
+            [
+                "GPU: 5",
+                "MEMORY_PARTITION: [AMDSMI_STATUS_BUSY] Unable to set memory partition to NPS2",
+                "PENDING_MEMORY_PARTITION: UNKNOWN",
+                "PENDING_ACTION: UNKNOWN",
+            ],
+        )
+
     def _refuse_request(self, status: int, *, readable_after: bool = True) -> None:
         """Make the request on the reload GPU fail; the read after it differs from the one before."""
         _REQUEST_STATUS[_RELOAD_GPU] = status

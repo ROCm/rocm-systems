@@ -6461,6 +6461,7 @@ Exceptions that can be thrown by `amdsmi_get_gpu_memory_partition_config` functi
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_NO_PERM` - Permission denied opening the memory partition file
 - `AMDSMI_STATUS_UNEXPECTED_DATA` - Data read from device was unexpected: the memory partition file opens but gives no current mode, or one this library cannot name
+- `AMDSMI_STATUS_BUSY` - Device is busy, could not acquire resource or mutex
 
 Example:
 
