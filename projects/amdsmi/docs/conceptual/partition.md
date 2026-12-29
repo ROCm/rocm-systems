@@ -405,11 +405,10 @@ reports it, and `amd-smi partition --memory`, `amd-smi static --partition`, and
   the pending state again, even after a refusal.
 - A memory partition change applies to all GPUs of an XGMI hive, so a request made on one GPU
   is pending for all of them.
-- A driver reload or system reboot affects the whole host. Check the pending mode and action on
-  the primary partitions of every hive, including hives outside the last request. A secondary
-  partition's `N/A` is not a conflict. If the driver does not report pending changes, use the
-  host's request history. Do not reload or reboot if an unintended change is pending or the
-  available information does not rule one out.
+- A driver reload or system reboot affects the whole host. Check the pending mode and action
+  for every GPU on the host. A secondary partition's `N/A` is not a conflict; check its
+  primary partition. If the pending state is unclear, use the host's request history.
+  Do not reload or reboot unless you can rule out unintended changes and conflicting actions.
 
 ```{note}
 As of ROCm 10.4.0, no released amdgpu driver reports pending memory partition changes, so both
@@ -757,7 +756,7 @@ sudo amd-smi set -M <NPS1|NPS2|NPS4|NPS8>
 # Step 4: If no result says "Successfully requested", stop here.
 # Otherwise, even on nonzero exit, check both pending fields across the host.
 sudo amd-smi partition --memory
-# Account for every hive using its primary partitions and known requests.
+# Account for every GPU on the host, using the host's request history where needed.
 # Stop if an unintended change cannot be ruled out or the required actions conflict.
 # Perform the required action once for the host:
 #   DRIVER_RELOAD: stop all GPU workloads, then run

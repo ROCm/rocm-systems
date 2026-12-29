@@ -139,13 +139,14 @@ TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAPendingModeThatIsTheActiveO
   }
 }
 
-// An action the library does not know must not hide that a change is pending. The action
-// letters are upper case.
+// An action the library does not know must not hide that a change is pending. The action is
+// one upper case letter.
 TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
   for (const char* content : {"NPS1\nP: NPS2 A: X\n", "NPS1\nP: NPS2 A: d\n",
-                              "NPS1\nP: NPS2 A: s\n", "NPS1\nP: NPS2 a: D\n", "NPS1\nP: NPS2\n"}) {
+                              "NPS1\nP: NPS2 A: s\n", "NPS1\nP: NPS2 a: D\n", "NPS1\nP: NPS2\n",
+                              "NPS1\nP: NPS2 A: DEFER\n", "NPS1\nP: NPS2 A: SOFT\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 

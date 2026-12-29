@@ -373,11 +373,20 @@ static void print_how_to_apply(amdsmi_processor_handle gpu0) {
   }
   switch (cfg.pending_action) {
     case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD:
-      std::cout << "  Memory partition staged. Run to apply:\n"
+      std::cout << "  Memory partition staged. GPU 0 reports DRIVER_RELOAD.\n"
+                << "  Check every GPU with amd-smi partition --memory and use request history "
+                << "where needed.\n"
+                << "  Reload only if all pending changes are intended and can be applied by a "
+                << "driver reload.\n"
+                << "  Stop all GPU workloads, then run:\n"
                 << "    sudo modprobe -r amdgpu && sudo modprobe amdgpu\n";
       break;
     case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT:
-      std::cout << "  Memory partition staged. Reboot the system to apply.\n";
+      std::cout << "  Memory partition staged. GPU 0 reports SYSTEM_REBOOT.\n"
+                << "  Check every GPU with amd-smi partition --memory and use request history "
+                << "where needed.\n"
+                << "  Reboot only if all pending changes are intended and can be applied by a "
+                << "system reboot.\n";
       break;
     case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE:
       std::cout << "  No memory partition change is pending.\n";

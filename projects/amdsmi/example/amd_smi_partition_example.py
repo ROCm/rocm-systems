@@ -242,11 +242,22 @@ def print_how_to_apply(gpu0: Any) -> None:
     pending_action = mem_config.get("pending_action", "UNKNOWN")
     if pending_action == "DRIVER_RELOAD":
         print(
-            "  Memory partition staged. Run to apply:\n"
+            "  Memory partition staged. GPU 0 reports DRIVER_RELOAD.\n"
+            "  Check every GPU with amd-smi partition --memory and use request history "
+            "where needed.\n"
+            "  Reload only if all pending changes are intended and can be applied by a "
+            "driver reload.\n"
+            "  Stop all GPU workloads, then run:\n"
             "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
         )
     elif pending_action == "SYSTEM_REBOOT":
-        print("  Memory partition staged. Reboot the system to apply.")
+        print(
+            "  Memory partition staged. GPU 0 reports SYSTEM_REBOOT.\n"
+            "  Check every GPU with amd-smi partition --memory and use request history "
+            "where needed.\n"
+            "  Reboot only if all pending changes are intended and can be applied by a "
+            "system reboot."
+        )
     elif pending_action == "NONE":
         print("  No memory partition change is pending.")
     else:
