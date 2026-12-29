@@ -144,9 +144,10 @@ TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAPendingModeThatIsTheActiveO
 TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"NPS1\nP: NPS2 A: X\n", "NPS1\nP: NPS2 A: d\n",
-                              "NPS1\nP: NPS2 A: s\n", "NPS1\nP: NPS2 a: D\n", "NPS1\nP: NPS2\n",
-                              "NPS1\nP: NPS2 A: DEFER\n", "NPS1\nP: NPS2 A: SOFT\n"}) {
+  for (const char* content :
+       {"NPS1\nP: NPS2 A: X\n", "NPS1\nP: NPS2 A: d\n", "NPS1\nP: NPS2 A: s\n",
+        "NPS1\nP: NPS2 a: D\n", "NPS1\nP: NPS2\n", "NPS1\nP: NPS2 A: DEFER\n",
+        "NPS1\nP: NPS2 A: SOFT\n", "NPS1\nP: NPS2 A:extra D\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
@@ -158,25 +159,29 @@ TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
   }
 }
 
-// The driver knows modes amd-smi has no name for, such as NPS3.
+// The driver knows modes amd-smi has no name for, such as NPS3. A token that only starts like
+// a known mode is not that mode.
 TEST(GpuUnit, MemoryPartitionConfigKeepsTheActionOfAnUnknownPendingMode) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  gpu.WriteCurrentFile("NPS1\nP: NPS3 A: S\n");
+  for (const char* content : {"NPS1\nP: NPS3 A: S\n", "NPS1\nP: NPS16 A: S\n"}) {
+    SCOPED_TRACE(content);
+    gpu.WriteCurrentFile(content);
 
-  amdsmi_memory_partition_config_t config;
-  ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
-  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
-  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT);
+    amdsmi_memory_partition_config_t config;
+    ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
+    EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT);
+  }
 }
 
 // A second line that is not the pending line says nothing: not even that nothing is pending.
 TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAnUnrecognizedSecondLine) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content :
-       {"NPS1\np: NPS2 a: d\n", "NPS1\nX: NPS2 A: D\n", "NPS1\nP:NPS2 A:D\n", "NPS1\nNPS2\n"}) {
+  for (const char* content : {"NPS1\np: NPS2 a: d\n", "NPS1\nX: NPS2 A: D\n", "NPS1\nP:NPS2 A:D\n",
+                              "NPS1\nNPS2\n", "NPS1\nP:extra NPS2 A: D\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
@@ -193,7 +198,7 @@ TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAnUnrecognizedSecondLine) {
 TEST(GpuUnit, MemoryPartitionConfigRejectsAnActiveModeItCannotName) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "\n", ""}) {
+  for (const char* content : {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "NPS2X\n", "\n", ""}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
