@@ -70,15 +70,16 @@ TEST(GpuUnit, MemoryPartitionConfigReportsAPendingDriverReload) {
   EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
 }
 
+// A change to a lower mode keeps its mode and action, like a change to a higher one.
 TEST(GpuUnit, MemoryPartitionConfigReportsAPendingSystemReboot) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  gpu.WriteCurrentFile("NPS4\nP: NPS8 A: S\n");
+  gpu.WriteCurrentFile("NPS8\nP: NPS4 A: S\n");
 
   amdsmi_memory_partition_config_t config;
   ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
-  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS4);
-  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS8);
+  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS8);
+  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS4);
   EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT);
 }
 
@@ -164,7 +165,8 @@ TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
 TEST(GpuUnit, MemoryPartitionConfigKeepsTheActionOfAnUnknownPendingMode) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"NPS1\nP: NPS3 A: S\n", "NPS1\nP: NPS16 A: S\n"}) {
+  for (const char* content : {"NPS1\nP: NPS3 A: S\n", "NPS1\nP: NPS16 A: S\n",
+                              "NPS1\nP: NPS22 A: S\n", "NPS1\nP: NPS2X A: S\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
@@ -198,7 +200,8 @@ TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAnUnrecognizedSecondLine) {
 TEST(GpuUnit, MemoryPartitionConfigRejectsAnActiveModeItCannotName) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "NPS2X\n", "\n", ""}) {
+  for (const char* content :
+       {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "NPS2X\n", "NPS22\n", "\n", ""}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
