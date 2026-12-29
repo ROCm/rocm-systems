@@ -195,24 +195,14 @@ class _Helpers:
         self._real = helpers_module.AMDSMIHelpers
         self.error_collector = errors_module.AmdSmiErrorCollector()
 
-    def handle_gpus(self, args: object, logger: object, subcommand: object) -> tuple:
-        return self._real.handle_gpus(self, args, logger, subcommand)
+    def handle_gpus(self, *args: object, **kwargs: object) -> tuple:
+        return self._real.handle_gpus(self, *args, **kwargs)
 
-    def run_device_subcommand(
-        self, subcommand: object, args: object, **device_kwarg: object
-    ) -> None:
-        self._real.run_device_subcommand(self, subcommand, args, **device_kwarg)
+    def run_device_subcommand(self, *args: object, **kwargs: object) -> None:
+        self._real.run_device_subcommand(self, *args, **kwargs)
 
-    def store_device_error(
-        self,
-        logger: object,
-        device: int,
-        key: str,
-        message: str,
-        exception: object = None,
-        code: object = None,
-    ) -> None:
-        self._real.store_device_error(self, logger, device, key, message, exception, code)
+    def store_device_error(self, *args: object, **kwargs: object) -> None:
+        self._real.store_device_error(self, *args, **kwargs)
 
     def increment_set_count(self) -> None:
         pass
