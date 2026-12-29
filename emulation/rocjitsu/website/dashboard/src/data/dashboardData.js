@@ -21,7 +21,10 @@ function withReloadToken(url, reloadToken) {
 export const MAX_CONCURRENT_RUN_REQUESTS = 8;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 const DEFAULT_LOAD_TIMEOUT_MS = 60_000;
-const DEFAULT_RETRY_DELAYS_MS = [250, 750];
+const DEFAULT_INDEX_RETRY_DELAYS_MS = [250, 750];
+// One unavailable run fails the whole load, and GitHub Raw can reject a sizable fraction of
+// requests with HTTP 503 throughout a load, so each run gets more retries than the single index.
+const DEFAULT_RUN_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 5_000, 5_000, 5_000];
 const MAX_RETRY_DELAY_MS = 5_000;
 
 const loadCancellation = Symbol('dashboard-load-cancellation');
@@ -85,6 +88,28 @@ async function waitForRetry(delayMs, signal) {
   });
 }
 
+// Admits callers in arrival order while at most `limit` hold a slot.
+function createRequestSlots(limit) {
+  let free = Math.max(1, limit);
+  const waiting = [];
+  return {
+    acquire() {
+      if (free > 0) {
+        free -= 1;
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => waiting.push(resolve));
+    },
+    release() {
+      const next = waiting.shift();
+      if (next) next();
+      else free += 1;
+    },
+  };
+}
+
+// With `requestSlots`, the caller holds one slot for the whole call. The slot is given up
+// while waiting to retry so other resources keep loading, and reacquired before the retry.
 async function fetchJsonResource(url, {
   fetchImpl,
   signal,
@@ -93,7 +118,16 @@ async function fetchJsonResource(url, {
   resourceType,
   retryDelaysMs,
   random,
+  requestSlots = null,
 }) {
+  const pauseBeforeRetry = async (delayMs) => {
+    requestSlots?.release();
+    try {
+      await waitForRetry(delayMs, signal);
+    } finally {
+      await requestSlots?.acquire();
+    }
+  };
   for (let attempt = 0; ; attempt += 1) {
     throwIfCancelled(signal);
     const controller = new AbortController();
@@ -134,7 +168,7 @@ async function fetchJsonResource(url, {
           failure,
         );
       }
-      await waitForRetry(retryDelayMs(retryDelaysMs[attempt], null, random), signal);
+      await pauseBeforeRetry(retryDelayMs(retryDelaysMs[attempt], null, random));
       continue;
     }
 
@@ -153,7 +187,7 @@ async function fetchJsonResource(url, {
         throw dashboardDataError(code, failure.message, failure);
       }
       cleanup();
-      await waitForRetry(retryDelayMs(retryDelaysMs[attempt], response, random), signal);
+      await pauseBeforeRetry(retryDelayMs(retryDelaysMs[attempt], response, random));
       continue;
     }
     const contentType = response.headers?.get?.('content-type');
@@ -195,7 +229,7 @@ async function fetchJsonResource(url, {
         );
       }
       cleanup();
-      await waitForRetry(retryDelayMs(retryDelaysMs[attempt], null, random), signal);
+      await pauseBeforeRetry(retryDelayMs(retryDelaysMs[attempt], null, random));
       continue;
     }
     try {
@@ -215,7 +249,7 @@ async function fetchJsonResource(url, {
           );
         }
         cleanup();
-        await waitForRetry(retryDelayMs(retryDelaysMs[attempt], null, random), signal);
+        await pauseBeforeRetry(retryDelayMs(retryDelaysMs[attempt], null, random));
         continue;
       }
       throw dashboardDataError(
@@ -229,20 +263,6 @@ async function fetchJsonResource(url, {
   }
 }
 
-async function mapWithConcurrency(items, limit, worker) {
-  const results = new Array(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.max(1, Math.min(limit, items.length));
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      results[index] = await worker(items[index], index);
-    }
-  }));
-  return results;
-}
-
 export async function loadDashboardDataFiles({
   indexUrl,
   siteConfig = DASHBOARD_SITE_CONFIG,
@@ -253,7 +273,8 @@ export async function loadDashboardDataFiles({
   concurrency = MAX_CONCURRENT_RUN_REQUESTS,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   loadTimeoutMs = DEFAULT_LOAD_TIMEOUT_MS,
-  retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
+  // Overrides the default index and run retry schedules.
+  retryDelaysMs = null,
   random = Math.random,
   reloadAll = false,
   cacheGeneration = null,
@@ -283,7 +304,7 @@ export async function loadDashboardDataFiles({
     fetchImpl,
     signal: loadSignal,
     timeoutMs: requestTimeoutMs,
-    retryDelaysMs,
+    retryDelaysMs: retryDelaysMs ?? DEFAULT_INDEX_RETRY_DELAYS_MS,
     random,
     cache: 'no-store',
   };
@@ -298,7 +319,7 @@ export async function loadDashboardDataFiles({
     fetchImpl,
     signal: loadSignal,
     timeoutMs: requestTimeoutMs,
-    retryDelaysMs,
+    retryDelaysMs: retryDelaysMs ?? DEFAULT_RUN_RETRY_DELAYS_MS,
     random,
     // Only local mutable datasets bypass retained bodies. Production resources remain
     // immutable, and an explicit reload keeps its cache refresh/token behavior.
@@ -310,7 +331,8 @@ export async function loadDashboardDataFiles({
   let loaded = 0;
   onProgress?.({ loaded, total });
 
-  const runResults = await mapWithConcurrency(index.runFiles, concurrency, async (runFile) => {
+  const requestSlots = createRequestSlots(concurrency);
+  const runResults = await Promise.all(index.runFiles.map(async (runFile) => {
     const settle = (result) => {
       loaded += 1;
       onProgress?.({ loaded, total });
@@ -320,12 +342,14 @@ export async function loadDashboardDataFiles({
       return settle({ run: null, error: new Error(`Invalid run filename: ${String(runFile)}`) });
     }
     let result;
+    await requestSlots.acquire();
     try {
       const run = await fetchJsonResource(
         withReloadToken(new URL(runFile, immutableBaseUrl), activeCacheGeneration),
         {
         ...immutableRequest,
         resourceType: 'run file',
+        requestSlots,
         },
       );
       result = { run, error: null };
@@ -333,9 +357,11 @@ export async function loadDashboardDataFiles({
       // Cancellation is a caller decision about the whole load, never one skippable run.
       if (isLoadCancelled(error)) throw error;
       result = { run: null, error };
+    } finally {
+      requestSlots.release();
     }
     return settle(result);
-  });
+  }));
 
   throwIfCancelled(loadSignal);
   const unavailableResources = [

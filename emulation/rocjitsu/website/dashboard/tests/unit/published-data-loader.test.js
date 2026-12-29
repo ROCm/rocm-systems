@@ -241,6 +241,64 @@ test('backs off and bypasses the cached response when a run returns 503 with Ret
   }
 });
 
+test('a run waiting to retry gives up its request slot', async () => {
+  dataset = createSyntheticDataset(2);
+  const [firstRun, secondRun] = dataset.runFiles.map((runFile) => `https://dashboard.test/data/${runFile}`);
+  let firstRunAttempts = 0;
+  const { fetchImpl, state } = createFetchDouble({
+    behavior: (url) => {
+      if (url !== firstRun) return null;
+      firstRunAttempts += 1;
+      if (firstRunAttempts > 1) return null;
+      return Promise.resolve({ ok: false, status: 503, statusText: 'Service Unavailable' });
+    },
+  });
+
+  vi.useFakeTimers();
+  try {
+    const load = loadSynthetic(fetchImpl, { concurrency: 1, retryDelaysMs: [1_000], random: () => 0.5 });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(state.urls).toEqual([dataset.indexUrl, firstRun, secondRun]);
+    await vi.advanceTimersByTimeAsync(1);
+    const { data } = await load;
+    expect(state.urls).toEqual([dataset.indexUrl, firstRun, secondRun, firstRun]);
+    expect(state.peak).toBe(1);
+    expect(data.runs).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('by default a run gets more retries than the index', async () => {
+  dataset = createSyntheticDataset(1);
+  const runUrl = `https://dashboard.test/data/${dataset.runFiles[0]}`;
+  const unavailableAt = (target) => createFetchDouble({
+    behavior: (url) => (url === target
+      ? Promise.resolve({ ok: false, status: 503, statusText: 'Service Unavailable' })
+      : null),
+  });
+  const index = unavailableAt(dataset.indexUrl);
+  const run = unavailableAt(runUrl);
+
+  vi.useFakeTimers();
+  try {
+    const failures = Promise.all([
+      loadSynthetic(index.fetchImpl).catch((error) => error),
+      loadSynthetic(run.fetchImpl).catch((error) => error),
+    ]);
+    await vi.advanceTimersByTimeAsync(40_000);
+    const [indexFailure, runFailure] = await failures;
+    expect(indexFailure.message).toBe(
+      `Unable to load dashboard data index ${dataset.indexUrl} (503 Service Unavailable)`,
+    );
+    expect(runFailure.message).toContain(`Unable to load run file ${runUrl} (503 Service Unavailable)`);
+    expect(index.state.urls).toEqual(Array(3).fill(dataset.indexUrl));
+    expect(run.state.urls.filter((url) => url === runUrl)).toHaveLength(9);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('retries transient response-body failures before failing the load', async () => {
   let remainingFailures = 1;
   const { fetchImpl, state } = createFetchDouble({
