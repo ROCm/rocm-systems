@@ -99,8 +99,7 @@ def _format_unmatched_kernel_message(
             ),
             (
                 "This is a known JAX attribution gap; no immediate user action "
-                "is required. Other unattributed-kernel warnings signal a "
-                "probable defect requiring investigation or a bug report."
+                "is required."
             ),
         ]
         if kernel_names:

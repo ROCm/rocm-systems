@@ -1266,7 +1266,6 @@ launched each kernel. That call is a ``jax.jit``, ``jax.pmap``, or
      ``jax.shard_map`` calls launch their kernels this way. Those kernels
      appear under Unattributed Dispatches / JAX worker threads. The
      warning for that group says no immediate user action is required.
-     Other unmatched dispatches still mean a probable defect.
 
 Requirements
 ------------
