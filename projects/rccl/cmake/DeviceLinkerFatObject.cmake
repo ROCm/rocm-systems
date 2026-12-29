@@ -14,7 +14,8 @@ endif()
 # Builds ${DEVICE_BUILD_DIR}/<name>.o and appends it to DEVICE_LINKER_OBJECTS.
 # GPU_TARGETS (bare names, e.g. gfx942) limits the object to those of the
 # build's targets; if none of them are being built, the object is skipped.
-# On CMake >= 3.20 a compiler depfile tracks the headers every object includes.
+# On CMake >= 3.20 a compiler depfile tracks the headers the object includes. clang writes it from the host pass
+# only, so a header included only under __HIP_DEVICE_COMPILE__ or an arch macro (__gfx1250__) is not tracked.
 function(dl_add_fat_object NAME SRC)
   cmake_parse_arguments(FO "SUPPRESS_WARNINGS" ""
     "GPU_TARGETS;DEFINES;EXTRA_FLAGS;EXTRA_DEPENDS" ${ARGN})

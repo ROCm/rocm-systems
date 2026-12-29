@@ -1,13 +1,32 @@
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 
 RCCL_ROOT = Path(__file__).resolve().parents[4]
 MODULE = RCCL_ROOT / "cmake" / "DeviceLinkerFatObject.cmake"
+STAGING_MODULE = RCCL_ROOT / "cmake" / "NcclDeviceHeaders.cmake"
+
+# Stands in for amdclang++: drops `-x hip` and --offload-arch, and compiles the rest as C with cc.
+FAKE_CLANG = """
+import os, sys
+args, skip = [], False
+for arg in sys.argv[1:]:
+    if skip or arg.startswith("--offload-arch="):
+        skip = False
+        continue
+    if arg == "-x":
+        skip = True
+        continue
+    args.append(arg)
+os.execvp("cc", ["cc", "-x", "c"] + args)
+"""
 
 
 def _cmake_version():
@@ -94,6 +113,64 @@ class DeviceLinkerFatObjectCMakeTest(unittest.TestCase):
 
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("unknown arguments: DEPFILE_TRACKING", done.stderr)
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("cc") and shutil.which("ninja")
+                     and (_cmake_version() or (0, 0)) >= (3, 20),
+                     "needs cc, cmake >= 3.20 and ninja on PATH")
+class FatObjectHeaderEditRebuildTest(unittest.TestCase):
+    """Builds a fat object, with cc standing in for amdclang++, that includes an nccl_device header staged by
+    rccl_stage_nccl_device_headers as src/CMakeLists.txt stages them, and checks that the first build after an
+    edit to that header recompiles the object. Ninja checks an object's headers before the copy runs, so this
+    needs the depfile and the copies declared as BYPRODUCTS.
+    """
+
+    def _ninja(self, build):
+        return subprocess.run(["ninja", "-C", str(build)], check=True, capture_output=True, text=True).stdout
+
+    def test_header_edit_recompiles_in_the_same_build(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            src = root / "src"
+            build = root / "build"
+            hipify = src / "hipify_include"  # stands in for hipify/src/include
+            (hipify / "nccl_device" / "gin").mkdir(parents=True)
+            (hipify / "nccl_device.h").write_text('#include "nccl_device/gin/gin.h"\n')
+            header = hipify / "nccl_device" / "gin" / "gin.h"
+            header.write_text("#define GIN 1\n")
+            (src / "fat.cpp").write_text('#include "nccl_device.h"\nint gin = GIN;\n')
+            fake_clang = root / "fake_clang"
+            fake_clang.write_text(f"#!{sys.executable}\n{FAKE_CLANG}")
+            fake_clang.chmod(0o755)
+            (src / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.16)\n"
+                "project(probe NONE)\n"
+                'set(DEVICE_BUILD_DIR "${CMAKE_BINARY_DIR}/device_build")\n'
+                f'set(DL_CLANG "{fake_clang.as_posix()}")\n'
+                "set(DL_OFFLOAD_ARCH_FLAGS --offload-arch=gfx942)\n"
+                "function(dl_fat_object_flags OUT_VAR)\n"
+                '  set(${OUT_VAR} "-I${CMAKE_BINARY_DIR}/include" PARENT_SCOPE)\n'
+                "endfunction()\n"
+                f'include("{MODULE.as_posix()}")\n'
+                f'include("{STAGING_MODULE.as_posix()}")\n'
+                "set(_hipify ${CMAKE_SOURCE_DIR}/hipify_include)\n"
+                "rccl_stage_nccl_device_headers(_staged ${_hipify} ${CMAKE_BINARY_DIR}/include\n"
+                "  ${_hipify}/nccl_device.h ${_hipify}/nccl_device/gin/gin.h)\n"
+                "add_custom_target(copy_nccl_device_headers DEPENDS ${_staged})\n"
+                "dl_add_fat_object(fat ${CMAKE_SOURCE_DIR}/fat.cpp)\n"
+                "add_custom_target(fat_objects ALL DEPENDS ${DEVICE_LINKER_OBJECTS})\n"
+                # As device_linker_build: the copy is only an order-only dependency of the compile.
+                "add_dependencies(fat_objects copy_nccl_device_headers)\n"
+            )
+            subprocess.run(["cmake", "-G", "Ninja", "-S", str(src), "-B", str(build)],
+                           check=True, capture_output=True, text=True)
+            self.assertIn("DL compile: fat", self._ninja(build))
+
+            time.sleep(1.1)  # so the edit is newer than the copy on a filesystem with 1 s timestamps
+            header.write_text("#define GIN 2\n")
+
+            self.assertIn("DL compile: fat", self._ninja(build))
+            self.assertIn("no work to do", self._ninja(build))
 
 
 if __name__ == "__main__":
