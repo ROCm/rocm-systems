@@ -2376,7 +2376,7 @@ constexpr int kSupportedDriverVersion = 12050;
 constexpr int kUnsupportedDriverVersion = 12049;
 constexpr unsigned int kRejectedRmaFlags = 1u;
 constexpr uintptr_t kRmaSrcWindowBase = 0x90000000ull;
-constexpr size_t kRmaSrcWindowSize = 1ull << 20;
+constexpr size_t kRmaSrcWindowSize = 4ull << 30;
 constexpr size_t kRmaSrcOffset = 0x400;
 constexpr size_t kRmaPeerWindowSize = 1ull << 21;
 constexpr size_t kRmaPeerWinOffset = 0x800;
@@ -2733,6 +2733,32 @@ TEST_F(TaskPostTuningMicrotest, RmaTaskAppend_PutSignalSourceIsOutsideEveryWindo
 
   EXPECT_EQ(ncclInvalidArgument, rma.Run(rma.PutSignal()));
   EXPECT_TRUE(TaskPostTuning_NoRmaTasksAppended(&rma));
+}
+
+// ROCM-37647: a put may read up to the end of its source window and no further, whatever count * type size wraps to.
+TEST_F(TaskPostTuningMicrotest, RmaTaskAppend_PutSignalPastTheSourceWindow_RejectsTheTaskAndAppendsNothing) {
+  constexpr size_t kElementsLeft = (kRmaSrcWindowSize - kRmaSrcOffset) / sizeof(uint64_t);
+  constexpr size_t kLargestUnwrappedCount = SIZE_MAX / sizeof(uint64_t);
+  for (size_t count : {kElementsLeft + 1, size_t(1) << 58, kLargestUnwrappedCount, kLargestUnwrappedCount + 1,
+                       kLargestUnwrappedCount + 2}) {
+    TaskPostTuning_RmaScene rma;
+    struct ncclRawTaskRma raw = rma.PutSignal();
+    raw.rmaOp.putSignal.datatype = ncclUint64;
+    raw.rmaOp.putSignal.count = count;
+
+    EXPECT_EQ(ncclInvalidArgument, rma.Run(raw)) << "count " << count;
+    EXPECT_TRUE(TaskPostTuning_NoRmaTasksAppended(&rma)) << "count " << count;
+  }
+}
+
+TEST_F(TaskPostTuningMicrotest, RmaTaskAppend_PutSignalUpToTheEndOfTheSourceWindow_IsAccepted) {
+  TaskPostTuning_RmaScene rma;
+  struct ncclRawTaskRma raw = rma.PutSignal();
+  raw.rmaOp.putSignal.datatype = ncclUint64;
+  raw.rmaOp.putSignal.count = (kRmaSrcWindowSize - kRmaSrcOffset) / sizeof(uint64_t);
+
+  EXPECT_EQ(ncclSuccess, rma.Run(raw));
+  EXPECT_EQ(4, rma.AppendedTaskCount());
 }
 
 TEST_F(TaskPostTuningMicrotest, RmaTaskAppend_PutSignalAccepted_ResolvesThePeerHandleAndTheSourceBufferItWasGiven) {
