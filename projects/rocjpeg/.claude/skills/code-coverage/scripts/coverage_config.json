@@ -1,0 +1,14 @@
+{
+  "library": "rocjpeg",
+  "baseline2": "jenkins",
+  "exclude": "^$",
+  "stages": {
+    "ctest": "00_.*",
+    "jenkins": "01_.*",
+    "extended": "0[2-9]_.*"
+  },
+  "unreachable": {
+    "ComputeTableOffset": "constexpr, used only inside static_assert (compile time)",
+    "align": "static inline helper with no caller"
+  }
+}
