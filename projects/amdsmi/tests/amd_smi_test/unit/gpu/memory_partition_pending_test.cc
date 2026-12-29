@@ -19,6 +19,7 @@ namespace {
 
 using amd::smi::AMDSmiDrm;
 using amd::smi::AMDSmiGPUDevice;
+using amd::smi::testing::RunAsUnprivilegedUser;
 using amd::smi::testing::ScopedProcessorRegistration;
 
 constexpr auto kCard = "card_nps";
@@ -43,6 +44,8 @@ class FakeGpu {
 
   // What the driver's current_memory_partition shows.
   void WriteCurrentFile(const std::string& content) { sysfs_.WriteFile(kCurrentFile, content); }
+
+  void MakeCurrentFileUnreadable() { sysfs_.SetPermissions(kCurrentFile, 0000); }
 
   amdsmi_status_t GetConfig(amdsmi_memory_partition_config_t* config) const {
     return amdsmi_get_gpu_memory_partition_config(registration_.handle(), config);
@@ -257,4 +260,25 @@ TEST(GpuUnit, MemoryPartitionConfigIsNotSupportedWithoutTheFile) {
   EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
   EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
   EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+}
+
+// A file the caller may not read is there: that is not "not supported". Root would read it
+// anyway, so the call runs as an unprivileged user.
+TEST(GpuUnit, MemoryPartitionConfigIsNoPermForAnUnreadableFile) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  gpu.WriteCurrentFile("NPS1\nP: NPS2 A: D\n");
+  gpu.MakeCurrentFileUnreadable();
+
+  // Checked where the call runs: a failure in a forked child comes back as UNKNOWN_ERROR.
+  auto get_config = [&gpu] {
+    amdsmi_memory_partition_config_t config;
+    std::memset(&config, 0xFF, sizeof(config));
+    const amdsmi_status_t status = gpu.GetConfig(&config);
+    EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+    EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+    return status;
+  };
+  EXPECT_EQ(RunAsUnprivilegedUser(get_config), AMDSMI_STATUS_NO_PERM);
 }
