@@ -2,7 +2,7 @@
 # Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
 #
 # See LICENSE.txt for license information
-"""Lock the launch shape of the MI455 pod suites; a skip still reports green (AICOMRCCL-3444)."""
+"""Lock the launch shape of the MI455 pod suites; a skip still reports green (AICOMRCCL-3444, AICOMRCCL-4436)."""
 
 import unittest
 from pathlib import Path
@@ -21,6 +21,7 @@ class Mi455PodSuitesTest(unittest.TestCase):
         suites = {s["suite_details"]["name"]: s for s in cls.proc.parse_test_suites()}
         cls.no_opt_in = suites["GIN Device MPI Tests - MI450 pod, no opt-ins (2 nodes, type unset)"]
         cls.opt_in = suites["GIN Device MPI Tests - MI450 pod, both opt-ins (2 nodes, type unset)"]
+        cls.anvil = suites["GIN Device MPI Tests - MI450 pod, Anvil SDMA (2 nodes, type 7, both opt-ins)"]
 
     def env(self, suite, test):
         return {**self.proc.get_env_variables(), **suite.get("env_variables", {}), **test.get("env_variables", {})}
@@ -57,6 +58,21 @@ class Mi455PodSuitesTest(unittest.TestCase):
         for test in self.opt_in["tests"]:
             env = self.env(self.opt_in, test)
             for name in _OPT_INS:
+                self.assertEqual(env.get(name), "1", f"{test['name']}: {name}")
+
+    def test_anvil_suite_runs_coop_all_to_all_across_the_pod(self):
+        # Without type 7 and both opt-ins, Put_CoopAllToAll skips on 2 hosts and still reports green.
+        self.assertTrue(self.anvil["suite_details"]["enabled"])
+        tests = self.anvil["tests"]
+        self.assertEqual({t["test_filter"] for t in tests}, {"GinMPIDeviceTests.Put_CoopAllToAll"})
+        self.assertEqual(
+            sorted((t["num_ranks"], t["num_nodes"], t["num_gpus"]) for t in tests), [(2, 2, 1), (8, 2, 4)]
+        )
+        for test in tests:
+            env = self.env(self.anvil, test)
+            self.assertEqual(test["binary"], "rccl-UnitTestsMPI", test["name"])
+            self.assertEqual(env.get("NCCL_GIN_TYPE"), "7", test["name"])
+            for name in ("NCCL_GIN_ENABLE", "NCCL_MNNVL_ENABLE", "NCCL_CUMEM_ENABLE") + _OPT_INS:
                 self.assertEqual(env.get(name), "1", f"{test['name']}: {name}")
 
     def test_build_enables_rocshmem_gin_and_mpi_tests(self):
