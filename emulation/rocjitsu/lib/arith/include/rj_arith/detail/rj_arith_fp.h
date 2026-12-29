@@ -3183,14 +3183,12 @@ int rj_internal_arith_v_fma_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             const uint32_t *const *c,
                                             [[maybe_unused]] uint32_t *excp_flag_user);
-// CDNA reciprocal/root arithmetic for gfx942 and Wave32-only gfx1250 inherits
-// Rocjitsu's host-double model; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported (gfx950 uses dedicated _gfx950 entry points below). All honor guest input flushing;
-// RCP also honors output flushing. Root cores preserve output denormals. NaNs retain sign/payload:
-// gfx942 preserves signaling inputs with IEEE clear; IEEE set and gfx1250 quiet them. Output
-// modifiers apply afterward. MODE still controls OMOD gating. Active OMOD scales in the default
-// host rounding mode, then flushes subnormal/zero results to +0. All variants consume and produce
-// two VGPRs. FP status is unchanged.
+// Wave32-only gfx1250 reciprocal/root arithmetic inherits Rocjitsu's host-double model;
+// bit_exact_strict and bit_exact_strict_with_fp_status are unsupported, and FP status is unchanged.
+// MI300X-calibrated gfx942 FP64 TRANS-unit entry points qualify bit_exact_strict and
+// bit_exact_strict_with_fp_status (including active mul:2, mul:4 and div:2 under RNE or
+// input-flushed RTZ, rejecting uncaptured active FP64 roundings in strict modes). All variants
+// consume and produce two VGPRs.
 int rj_internal_arith_v_rcp_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *trapsts);

@@ -583,28 +583,8 @@ std::optional<int> open_proc_maps_snapshot(const char *path, int flags, ProcSnap
 
   result.rewrite_gpu_paths(marker, token_marker);
   const auto contents = result.text();
-  auto &output = result.file();
-  bool low_slot;
-  const int snapshot = output.create_snapshot(&low_slot);
-  if (snapshot < 0) {
-    if (!low_slot) {
-      return -1;
-    }
-    if (rocjitsu::PrivateKfdFd::fork_in_runtime()) {
-      errno = EAGAIN;
-      return -1;
-    }
-    return rocjitsu::publish_private_snapshot(output, result.identity, contents.data(),
-                                              contents.size());
-  }
-  if (rocjitsu::populate_backing_file(snapshot, contents.data(), contents.size(), true) != 0) {
-    return -1;
-  }
-  result.identity = rocjitsu::PrivateKfdFd::snapshot_identity(snapshot);
-  if (!result.identity) {
-    return -1;
-  }
-  return output.reopen_snapshot();
+  return rocjitsu::publish_proc_snapshot(result.file(), result.identity, contents.data(),
+                                         contents.size());
 }
 
 void discard_unreturned_snapshot(int fd, FileIdentity identity);

@@ -222,6 +222,10 @@ VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
   return VmAccessOutcome::Complete;
 }
 
+namespace {
+bool try_complete_dense_lds_load(Instruction &inst, Wavefront &wf, ComputeUnitCore &cu);
+} // namespace
+
 template <typename Backend, bool Record>
 VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                            bool retain_unavailable, bool routing_observed,
@@ -229,6 +233,16 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
   begin_statistics(inst.get(), wf);
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
+  // On unobserved initial CU issue, the response is private and retired
+  // immediately after completion. Fold its writeback into the LDS read.
+  if constexpr (!Record && std::is_same_v<Backend, CuMemoryPipeline<LocalMemPipeline>> &&
+                !util::Logger::group_enabled(util::Logger::GROUP_VM)) {
+    if (!routing_observed && !statistics_.track_lifecycle() && wf.raw_cu().plugin_group().empty() &&
+        try_complete_dense_lds_load(*inst, wf, wf.raw_cu())) {
+      finish_completed_access(inst, wf, counters, wf.dispatch_generation());
+      return VmAccessOutcome::Complete;
+    }
+  }
   const VmAccessOutcome access = static_cast<Backend &>(*this).initiate_access(*inst, wf);
   const PipelineEntry entry{.inst = inst.get(),
                             .wf = &wf,
@@ -2115,6 +2129,94 @@ DsAddressWindow ds_address_window(const VectorMemState &data, const Wavefront &w
   return {base, std::min(end, backing_size), alignment};
 }
 
+// Keep the shared loop separate so GCC can vectorize it even on routed issue.
+RJ_NOINLINE bool dense_ds_payloads_fit(std::span<const uint64_t> addresses, uint32_t bytes_per_lane,
+                                       uint64_t base, uint64_t end) {
+  if (end < base || bytes_per_lane > end - base) {
+    return false;
+  }
+  // Check all complete payloads before any writes. The general path handles
+  // partial granules and grows the backing if a store needs it.
+  const uint64_t limit = end - base - bytes_per_lane;
+  // Match the address width so the compiler can reduce comparisons without
+  // packing each vector of results down to bytes.
+  uint64_t invalid = 0;
+  for (uint64_t address : addresses) {
+    invalid |= address - base > limit;
+  }
+  return invalid == 0;
+}
+
+// Native DS addresses have already been calculated and routed by the instruction.
+// Read complete lane payloads directly into private register storage on writeback.
+template <unsigned Words>
+void load_dense_lds(ComputeUnitCore &cu, uint32_t dst, const uint8_t *lds,
+                    std::span<const uint64_t> addresses) {
+  std::array<uint32_t *, Words> regs;
+  for (unsigned r = 0; r < Words; ++r) {
+    regs[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst + r));
+  }
+  if constexpr (Words == 4) {
+    rj_internal_array_gather_b128(cu.host_cpu_flags(), regs.data(), lds, addresses.data(),
+                                  static_cast<int>(addresses.size()));
+    return;
+  }
+  for (size_t lane = 0; lane < addresses.size(); ++lane) {
+    for (unsigned r = 0; r < Words; ++r) {
+      std::memcpy(regs[r] + lane, lds + addresses[lane] + r * sizeof(uint32_t), sizeof(uint32_t));
+    }
+  }
+}
+
+bool try_complete_dense_lds_load(Instruction &inst, Wavefront &wf, ComputeUnitCore &cu) {
+  auto &d = *inst.data_as<VectorMemState>();
+  if (!d.is_load || d.tag() != LOCAL_MEM ||
+      inst.amdgpu_memory_addressing() != MemoryAddressing::Lds || d.atomic_op != AtomicOp::NONE ||
+      d.ds2_active || d.transpose || d.gds || d.gds_m0 || d.ordered_count || d.lds_stack_inputs ||
+      d.ds_memviol || d.flat_dds_lane_mask || d.flat_local_lane_mask ||
+      d.flat_local_oob_lane_mask || d.ds_oob_lane_mask ||
+      d.lane_mask != vgpr_writeback::prefix(wf.wf_size()) || d.exec_mask != d.lane_mask) {
+    return false;
+  }
+  // Other writeback formats have additional status, conversion or destination effects.
+  if (d.is_block_transfer || d.lds_dst || d.buffer_components || d.buffer_missing_lanes ||
+      d.texel_status || d.image_status || d.bvh) {
+    return false;
+  }
+  const auto format =
+      vgpr_writeback::format_of(d.elem_size, d.num_elems, d.sign_extend, d.d16_hi, d.d16_lo);
+  if (!format || format->elem_size != 4 || format->num_elems == 3) {
+    return false;
+  }
+
+  const uint32_t words = format->num_elems;
+  if (!cu.owns_vgpr_range(wf, d.dst_reg_base, words) ||
+      wf.overlaps_shared_vgprs(d.dst_reg_base, words)) {
+    return false;
+  }
+  const auto &lds = wf.lds();
+  const auto window = ds_address_window(d, wf, lds.size_bytes());
+  const auto backing = lds.materialized_prefix();
+  const auto addresses = std::span(d.per_lane_addr).first(wf.wf_size());
+  if (window.end > UINT32_MAX ||
+      !dense_ds_payloads_fit(addresses, words * sizeof(uint32_t), window.base,
+                             std::min<uint64_t>(window.end, backing.size()))) {
+    return false;
+  }
+
+  d.wf_size = wf.wf_size();
+  d.wg_id = wf.wg_id();
+  d.wf_id = wf.wf_id();
+  if (words == 4) {
+    load_dense_lds<4>(cu, d.dst_reg_base, backing.data(), addresses);
+  } else if (words == 2) {
+    load_dense_lds<2>(cu, d.dst_reg_base, backing.data(), addresses);
+  } else {
+    load_dense_lds<1>(cu, d.dst_reg_base, backing.data(), addresses);
+  }
+  return true;
+}
+
 constexpr unsigned kMinimumDsRun = 8;
 
 // Quickly reject scattered lanes before checking every address in the run.
@@ -2170,16 +2272,7 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
     return true;
   }
 
-  // Check all complete payloads before any writes. The general path handles
-  // partial granules and grows the backing if a store needs it.
-  const uint64_t limit = end - base - bytes_per_lane;
-  // Match the address width so the compiler can reduce comparisons without
-  // packing each vector of results down to bytes.
-  uint64_t invalid = 0;
-  for (uint64_t address : addresses) {
-    invalid |= address - base > limit;
-  }
-  if (invalid) {
+  if (!dense_ds_payloads_fit(addresses, bytes_per_lane, base, end)) {
     return false;
   }
 
