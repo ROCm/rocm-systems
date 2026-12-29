@@ -28,6 +28,7 @@
 #include "ualoe_lib.h"
 
 int ualoe_cdev_open(const char* gpu_uuid, ualoe_handle_t* handle);
+int ualoe_cdev_open_by_id(int dev_id, ualoe_handle_t* handle);
 int ualoe_cdev_close(ualoe_handle_t handle);
 int ualoe_cdev_reset(ualoe_handle_t handle);
 int ualoe_cdev_get_version(ualoe_handle_t handle, ualoe_version_t* lib_version,
@@ -39,7 +40,7 @@ int ualoe_cdev_set_accelerator_config(ualoe_handle_t handle, unsigned bitmask_si
                                       uint32_t local_accelerator_bitmask[]);
 int ualoe_cdev_set_ifoe_config(ualoe_handle_t handle, ifoe_virt_mode_e virt_mode,
                                ifoe_encap_type_e encap_type, ifoe_failover_mode_e failover_mode,
-                               ifoe_loopback_mode_e loopback_mode);
+                               ifoe_loopback_mode_e loopback_mode, unsigned num_vcs);
 int ualoe_cdev_next_config_phase(ualoe_handle_t handle, ualoe_config_phase_e next_phase);
 int ualoe_cdev_get_current_config_phase(ualoe_handle_t handle, ualoe_config_phase_e* phase);
 int ualoe_cdev_enable_accelerators(ualoe_handle_t handle, unsigned bitmask_size,
@@ -75,9 +76,12 @@ int ifoe_cdev_netport_get_state(ualoe_handle_t handle, unsigned netport_idx,
                                 ifoe_netport_state_t* state);
 int ualoe_cdev_telemetry_alloc(ualoe_handle_t handle, unsigned category_mask,
                                ualoe_telemetry_t** telemetry);
+int ualoe_cdev_telemetry_alloc_mmap(ualoe_handle_t handle, unsigned category_mask,
+                                    ualoe_telemetry_t** telemetry);
 int ualoe_cdev_telemetry_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry);
 int ualoe_cdev_telemetry_free(ualoe_handle_t handle, ualoe_telemetry_t* telemetry);
 bool ualoe_cdev_is_telem_allocated(ualoe_handle_t handle);
+int ualoe_cdev_telemetry_alloc_validate(unsigned category_mask, ualoe_telemetry_t** telemetry);
 int ualoe_cdev_l2ping_start(ualoe_handle_t handle, ualoe_ping_spec_t* spec, ualoe_ping_t** ping);
 int ualoe_cdev_l2ping_update(ualoe_handle_t handle, ualoe_ping_t* ping);
 int ualoe_cdev_l2ping_fini(ualoe_handle_t handle, ualoe_ping_t* ping);
