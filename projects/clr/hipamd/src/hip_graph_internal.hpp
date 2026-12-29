@@ -1296,6 +1296,9 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   std::atomic<bool> queue_moves_disabled_{false};  //!< Set if a launch failed
   uint64_t replay_stream_id_ = 0;                  //!< Launch stream of the replays in flight
   bool replay_streams_mixed_ = false;  //!< Replays in flight came from several launch streams
+  std::unordered_set<uint64_t> used_qids_;         //!< Reused scratch set of active queue IDs
+  std::unordered_set<uint64_t> avoid_qids_;        //!< Reused scratch set for SelectGraphQueues
+  std::vector<device::VirtualDevice*> select_vdevs_;  //!< Reused scratch list of internal streams
 };
 
 // ================================================================================================

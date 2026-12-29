@@ -783,14 +783,19 @@ class Device : public NullDevice {
                                    hsa_queue_t* preferred = nullptr,
                                    const std::unordered_set<uint64_t>* excluded_ids = nullptr);
   bool ReleaseActiveQueue(hsa_queue_t* queue, amd::CommandQueue::Priority priority);
+  struct GraphQueueMove {
+    hsa_queue_t* current = nullptr;
+    uint64_t last_slot = 0;
+    hsa_queue_t* selected = nullptr;
+  };
   //! Track how many references to a pooled queue belong to pinned graph streams
   void AdjustGraphBindings(hsa_queue_t* queue, int delta);
-  //! Move a pinned graph reference to the queue preferred for the next replay and return it.
-  //! last_slot is the last slot written by the stream. The launch stream waits for the slots of
-  //! other queues in waited_slots. Returns nullptr to keep the queue.
-  hsa_queue_t* SelectGraphQueue(hsa_queue_t* current, uint64_t last_slot,
-                                const std::unordered_set<uint64_t>& avoid, uint64_t launch_qid,
-                                const std::unordered_map<uint64_t, uint64_t>& waited_slots);
+  //! Move pinned graph references to the queues preferred for the next replay under a single
+  //! pool lock acquisition. waited_slots lists the slots of other queues the launch stream
+  //! already waits for. Sets move.selected when a stream moves, or leaves it nullptr to keep it.
+  void SelectGraphQueues(GraphQueueMove* moves, size_t count,
+                         std::unordered_set<uint64_t>& avoid, uint64_t launch_qid,
+                         const std::pair<uint64_t, uint64_t>* waited_slots, size_t waited_count);
 
   //! Look up per-queue extras (metadata ring buffer and placement).
   QueueExtras GetQueueExtras(hsa_queue_t* queue);

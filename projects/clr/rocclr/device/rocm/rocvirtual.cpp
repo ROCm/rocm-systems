@@ -2324,23 +2324,68 @@ bool VirtualGPU::ReacquireQueueExcluding(const std::unordered_set<uint64_t>& exc
 }
 
 // ================================================================================================
-void VirtualGPU::SelectGraphQueue(const std::unordered_set<uint64_t>& avoid,
-                                  device::VirtualDevice& launch) {
-  auto& launch_gpu = static_cast<VirtualGPU&>(launch);
-  const uint64_t launch_qid = launch_gpu.getQueueID();
-  std::unordered_map<uint64_t, uint64_t> waited_slots;
+void VirtualGPU::SelectGraphQueues(device::VirtualDevice* const* streams, size_t count,
+                                   std::unordered_set<uint64_t>& avoid) {
+  if (count == 0 || roc_device_.settings().max_hw_queues_ <= 1) return;
+
+  uint64_t launch_qid = 0;
+  std::pair<uint64_t, uint64_t> inline_waited[8];
+  std::vector<std::pair<uint64_t, uint64_t>> heap_waited;
+  size_t waited_count = 0;
   {
-    std::scoped_lock launch_lock(launch_gpu.execution());
-    waited_slots = launch_gpu.waited_slots_;
+    std::scoped_lock launch_lock(execution());
+    if (gpu_queue_ == nullptr) return;
+    launch_qid = gpu_queue_->id;
+    waited_count = waited_slots_.size();
+    if (waited_count <= std::size(inline_waited)) {
+      size_t idx = 0;
+      for (const auto& kv : waited_slots_) inline_waited[idx++] = kv;
+    } else {
+      heap_waited.assign(waited_slots_.begin(), waited_slots_.end());
+    }
   }
-  std::scoped_lock lock(execution());
-  if (!graph_stream_ || dedicated_queue_ || gpu_queue_ == nullptr || GetStateFlag(kCooperative) ||
-      !cuMask_.empty()) {
-    return;
+  const auto* waited_data =
+      (waited_count <= std::size(inline_waited)) ? inline_waited : heap_waited.data();
+
+  struct LockedStream {
+    VirtualGPU* vgpu = nullptr;
+    std::unique_lock<std::recursive_mutex> lock;
+  };
+  constexpr size_t kInlineStreams = 8;
+  LockedStream inline_locked[kInlineStreams];
+  Device::GraphQueueMove inline_moves[kInlineStreams];
+  std::vector<LockedStream> heap_locked;
+  std::vector<Device::GraphQueueMove> heap_moves;
+  LockedStream* locked = inline_locked;
+  Device::GraphQueueMove* moves = inline_moves;
+  if (count > kInlineStreams) {
+    heap_locked.resize(count);
+    heap_moves.resize(count);
+    locked = heap_locked.data();
+    moves = heap_moves.data();
   }
-  hsa_queue_t* queue = roc_device_.SelectGraphQueue(gpu_queue_, last_aql_packet_slot_, avoid,
-                                                    launch_qid, waited_slots);
-  if (queue != nullptr) SetGpuQueue(queue);
+
+  size_t eligible = 0;
+  for (size_t i = 0; i < count; ++i) {
+    auto* vgpu = static_cast<VirtualGPU*>(streams[i]);
+    std::unique_lock<std::recursive_mutex> lock(vgpu->execution());
+    if (!vgpu->graph_stream_ || vgpu->dedicated_queue_ || vgpu->gpu_queue_ == nullptr ||
+        vgpu->GetStateFlag(kCooperative) || !vgpu->cuMask_.empty()) {
+      continue;
+    }
+    locked[eligible] = LockedStream{vgpu, std::move(lock)};
+    moves[eligible] = Device::GraphQueueMove{vgpu->gpu_queue_, vgpu->last_aql_packet_slot_, nullptr};
+    ++eligible;
+  }
+  if (eligible == 0) return;
+
+  roc_device_.SelectGraphQueues(moves, eligible, avoid, launch_qid, waited_data, waited_count);
+
+  for (size_t i = 0; i < eligible; ++i) {
+    if (moves[i].selected != nullptr) {
+      locked[i].vgpu->SetGpuQueue(moves[i].selected);
+    }
+  }
 }
 
 // ================================================================================================

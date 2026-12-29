@@ -3520,22 +3520,25 @@ void GraphExecBase::UpdateStreams(hip::Stream* launch_stream, bool can_move) {
   auto& parallel_streams = parallel_streams_[devId];
 
   // Collect queue IDs already in use, starting with the launch stream if present.
-  std::unordered_set<uint64_t> used_qids;
+  used_qids_.clear();
   uint64_t launch_qid = 0;
   hip::Stream* skipped_stream = nullptr;
   if (launch_stream != nullptr) {
     launch_qid = launch_stream->getQueueID();
-    used_qids.insert(launch_qid);
+    used_qids_.insert(launch_qid);
     // The launch stream fills slot 0 here, so a stream added for cross-device use
     // stays idle.
     skipped_stream = (devId == captureDeviceId_) ? cross_device_stream_ : nullptr;
   }
 
-  std::unordered_set<uint64_t> avoid;
-  if (can_move) {
-    avoid = used_qids;
+  if (can_move && launch_stream != nullptr) {
+    select_vdevs_.clear();
     for (auto* stream : parallel_streams) {
-      if (stream != skipped_stream) avoid.insert(stream->getQueueID());
+      if (stream != skipped_stream) select_vdevs_.push_back(stream->vdev());
+    }
+    if (!select_vdevs_.empty()) {
+      launch_stream->vdev()->SelectGraphQueues(select_vdevs_.data(), select_vdevs_.size(),
+                                               avoid_qids_);
     }
   }
 
@@ -3543,18 +3546,14 @@ void GraphExecBase::UpdateStreams(hip::Stream* launch_stream, bool can_move) {
     if (stream == skipped_stream) {
       continue;
     }
-    if (can_move) {
-      stream->vdev()->SelectGraphQueue(avoid, *launch_stream->vdev());
-      avoid.insert(stream->getQueueID());
-    }
     uint64_t qid = stream->getQueueID();
-    // SelectGraphQueue() may choose the queue of the launch stream on purpose. While replays from
+    // SelectGraphQueues() may choose the queue of the launch stream on purpose. While replays from
     // several launch streams are in flight, the queue also keeps them in order.
     const bool keep_queue = can_move ? (qid == launch_qid) : replay_streams_mixed_;
-    if (used_qids.count(qid) > 0 && !keep_queue) {
+    if (used_qids_.count(qid) > 0 && !keep_queue) {
       // Collision: this stream shares a HW queue with the launch stream or another
       // internal stream. Re-acquire a different queue, avoiding all used ones.
-      if (stream->vdev()->ReacquireQueueExcluding(used_qids)) {
+      if (stream->vdev()->ReacquireQueueExcluding(used_qids_)) {
         qid = stream->getQueueID();
         ClPrint(amd::LOG_INFO, amd::LOG_CODE,
                 "[hipGraph] Resolved queue collision: stream reassigned to queueID %lu", qid);
@@ -3563,7 +3562,7 @@ void GraphExecBase::UpdateStreams(hip::Stream* launch_stream, bool can_move) {
                 "[hipGraph] Could not resolve queue collision for stream (best-effort)");
       }
     }
-    used_qids.insert(qid);
+    used_qids_.insert(qid);
     streams_.push_back(stream);
   }
 }
@@ -3982,6 +3981,17 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   }
   // The segments on internal streams are ordered after the previous replay through the launch
   // stream, so an internal stream can change queues between replays from one launch stream.
+  struct ReplayTracker {
+    GraphExecSegmented* exec;
+    bool handed_off = false;
+    explicit ReplayTracker(GraphExecSegmented* e) : exec(e) {}
+    ~ReplayTracker() {
+      if (!handed_off) {
+        exec->queue_moves_disabled_.store(true, std::memory_order_relaxed);
+        exec->pending_replays_.fetch_sub(1, std::memory_order_release);
+      }
+    }
+  } replay_tracker(this);
   if (pending_replays_.fetch_add(1, std::memory_order_acq_rel) == 0) {
     replay_stream_id_ = launch_stream->GetStreamId();
     replay_streams_mixed_ = false;
@@ -4090,14 +4100,16 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   cleanup->exec = this;
   cleanup->tracked = true;
   cleanup->signal_sets = std::move(launch_signal_sets);
+  replay_tracker.handed_off = true;
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
     // setCallback essentially never fails, but if it does the launch's GPU work
     // is already queued (the accumulate is enqueued and was told not to destroy
     // its signals). Drain that work, then run the same completion handling the
     // callback would have (recycle the borrowed pooled signals + drop our
     // reference) so they are not leaked and the pool does not shrink.
+    queue_moves_disabled_.store(true, std::memory_order_relaxed);
     graph_launch_stream->finish();
-    OnLaunchComplete(nullptr, CL_COMPLETE, cleanup);
+    OnLaunchComplete(nullptr, !CL_COMPLETE, cleanup);
     CallbackCommand->release();
     return hipErrorInvalidHandle;
   }

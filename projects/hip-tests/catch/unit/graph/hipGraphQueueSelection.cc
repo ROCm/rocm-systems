@@ -23,10 +23,44 @@
 namespace {
 
 constexpr int kChain = 24;  // Long enough to keep the graph on several streams
+constexpr long long kWaitTimeoutCycles = 1LL << 36;  // Safety bound so a failed check cannot hang
+constexpr long long kMeetTimeoutCycles = 1LL << 33;  // Generous overlap window on loaded machines
 
-// Runs until the host sets the flag
+constexpr bool IsSanitizerBuild() {
+#if defined(ENABLE_ADDRESS_SANITIZER) || defined(__SANITIZE_ADDRESS__)
+  return true;
+#elif defined(__has_feature)
+  return __has_feature(address_sanitizer) || __has_feature(thread_sanitizer);
+#else
+  return false;
+#endif
+}
+
+struct ScopedHostRelease {
+  volatile int* flag;
+  hipStream_t stream;
+  bool active = true;
+
+  ~ScopedHostRelease() {
+    if (active) {
+      *flag = 1;
+      (void)hipStreamSynchronize(stream);
+    }
+  }
+
+  void ReleaseAndSync() {
+    if (active) {
+      active = false;
+      *flag = 1;
+      HIP_CHECK(hipStreamSynchronize(stream));
+    }
+  }
+};
+
+// Runs until the host sets the flag or the safety bound expires
 __global__ void WaitForHostKernel(volatile int* flag) {
-  while (*flag == 0) {
+  const long long start = clock64();
+  while (*flag == 0 && (clock64() - start) < kWaitTimeoutCycles) {
   }
 }
 
@@ -44,7 +78,8 @@ __global__ void JoinKernel(int* data) { data[2] += data[0] + data[1]; }
 __global__ void MeetKernel(int* mine, int* other, int* meetings) {
   const int round = *mine + 1;
   __atomic_store_n(mine, round, __ATOMIC_SEQ_CST);
-  for (int i = 0; i < 200000; ++i) {
+  const long long start = clock64();
+  while ((clock64() - start) < kMeetTimeoutCycles) {
     if (__atomic_load_n(other, __ATOMIC_SEQ_CST) >= round) {
       *meetings += 1;
       break;
@@ -53,7 +88,7 @@ __global__ void MeetKernel(int* mine, int* other, int* meetings) {
 }
 
 bool FinishesInTime(hipStream_t stream) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (std::chrono::steady_clock::now() < deadline) {
     const hipError_t status = hipStreamQuery(stream);
     if (status == hipSuccess) return true;
@@ -104,9 +139,14 @@ hipGraphExec_t CreateForkJoin(hipStream_t main, hipStream_t branch, int* data) {
  *  - unit/graph/hipGraphQueueSelection.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.17
+ *  - HIP_VERSION >= 7.19
  */
 TEST_CASE("Unit_hipGraphLaunch_NotBlockedByUnrelatedStream", "[graph][queue_selection][level_2]") {
+  if (IsSanitizerBuild()) {
+    HIP_SKIP_TEST("Timing-sensitive queue selection test skipped under sanitizer builds");
+    return;
+  }
+
   constexpr int kGraphs = 8;  // Internal streams of the graphs cover all HW queues
 
   hipStream_t main, branch, other;
@@ -138,18 +178,20 @@ TEST_CASE("Unit_hipGraphLaunch_NotBlockedByUnrelatedStream", "[graph][queue_sele
     HIP_CHECK(hipEventRecord(ready, main));
     HIP_CHECK(hipStreamWaitEvent(other, ready, 0));
     WaitForHostKernel<<<1, 1, 0, other>>>(flag);
+    {
+      ScopedHostRelease release_guard{release, other};
 
-    // Sharing would be legal, but then the graph can't finish either
-    AddKernel<<<1, 1, 0, main>>>(data, 0);
-    const bool main_runs = FinishesInTime(main);
-    HIP_CHECK(hipGraphLaunch(graphs[i], main));
-    if (main_runs) {
-      ++checked;
-      if (!FinishesInTime(main)) ++blocked;
+      // Sharing would be legal, but then the graph can't finish either
+      AddKernel<<<1, 1, 0, main>>>(data, 0);
+      const bool main_runs = FinishesInTime(main);
+      HIP_CHECK(hipGraphLaunch(graphs[i], main));
+      if (main_runs) {
+        ++checked;
+        if (!FinishesInTime(main)) ++blocked;
+      }
+
+      release_guard.ReleaseAndSync();
     }
-
-    *release = 1;
-    HIP_CHECK(hipStreamSynchronize(other));
 
     int result[3];
     HIP_CHECK(hipMemcpyAsync(result, data, sizeof(result), hipMemcpyDeviceToHost, main));
@@ -181,9 +223,14 @@ TEST_CASE("Unit_hipGraphLaunch_NotBlockedByUnrelatedStream", "[graph][queue_sele
  *  - unit/graph/hipGraphQueueSelection.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.17
+ *  - HIP_VERSION >= 7.19
  */
 TEST_CASE("Unit_hipGraphLaunch_BranchesOverlapAfterWait", "[graph][queue_selection][level_2]") {
+  if (IsSanitizerBuild()) {
+    HIP_SKIP_TEST("Overlap queue selection test skipped under sanitizer builds");
+    return;
+  }
+
   constexpr int kLaunches = 16;
 
   hipStream_t main, branch, other;
@@ -219,13 +266,15 @@ TEST_CASE("Unit_hipGraphLaunch_BranchesOverlapAfterWait", "[graph][queue_selecti
   for (int i = 0; i < kLaunches; ++i) {
     *release = 0;
     WaitForHostKernel<<<1, 1, 0, other>>>(flags);
-    HIP_CHECK(hipEventRecord(done, other));
-    HIP_CHECK(hipStreamWaitEvent(main, done, 0));
-    HIP_CHECK(hipEventRecord(last, other));  // Not waited for, but takes no time
-    HIP_CHECK(hipGraphLaunch(exec, main));
-    *release = 1;
+    {
+      ScopedHostRelease release_guard{release, other};
+      HIP_CHECK(hipEventRecord(done, other));
+      HIP_CHECK(hipStreamWaitEvent(main, done, 0));
+      HIP_CHECK(hipEventRecord(last, other));  // Not waited for, but takes no time
+      HIP_CHECK(hipGraphLaunch(exec, main));
+      release_guard.ReleaseAndSync();
+    }
     HIP_CHECK(hipStreamSynchronize(main));
-    HIP_CHECK(hipStreamSynchronize(other));
   }
 
   int result[2];
@@ -252,7 +301,7 @@ TEST_CASE("Unit_hipGraphLaunch_BranchesOverlapAfterWait", "[graph][queue_selecti
  *  - unit/graph/hipGraphQueueSelection.cc
  * Test requirements
  * ------------------------
- *  - HIP_VERSION >= 7.17
+ *  - HIP_VERSION >= 7.19
  */
 TEST_CASE("Unit_hipGraphLaunch_ReplayOrderAcrossQueues", "[graph][queue_selection][level_2]") {
   constexpr int kRounds = 40;

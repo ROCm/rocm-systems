@@ -997,8 +997,8 @@ class VirtualGPU : public device::VirtualDevice {
   void UnpinQueue() override;
   //! Release current HW queue and acquire a new one, avoiding queues with IDs in the excluded set
   bool ReacquireQueueExcluding(const std::unordered_set<uint64_t>& excluded_ids) override;
-  void SelectGraphQueue(const std::unordered_set<uint64_t>& avoid,
-                        device::VirtualDevice& launch) override;
+  void SelectGraphQueues(device::VirtualDevice* const* streams, size_t count,
+                         std::unordered_set<uint64_t>& avoid) override;
 
   // Return pointer to PrintfDbg
   PrintfDbg* printfDbg() const { return printfdbg_; }
@@ -1245,7 +1245,7 @@ class VirtualGPU : public device::VirtualDevice {
     TrackQueueProgress(packet.completion_signal, index, skip_signal);
   }
 
-  //! Leave information about the last packet for Device::SelectGraphQueue()
+  //! Leave information about the last packet for Device::SelectGraphQueues()
   void TrackSignal(bool has_signal);
   //! Remember that this stream waits for the signal of another stream
   void TrackWait(const ProfilingSignal& signal) const;

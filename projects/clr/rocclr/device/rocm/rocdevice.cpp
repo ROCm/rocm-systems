@@ -4133,73 +4133,115 @@ void Device::AdjustGraphBindings(hsa_queue_t* queue, int delta) {
 }
 
 // ================================================================================================
-hsa_queue_t* Device::SelectGraphQueue(hsa_queue_t* current, uint64_t last_slot,
-                                      const std::unordered_set<uint64_t>& avoid,
-                                      uint64_t launch_qid,
-                                      const std::unordered_map<uint64_t, uint64_t>& waited_slots) {
+void Device::SelectGraphQueues(GraphQueueMove* moves, size_t count,
+                               std::unordered_set<uint64_t>& avoid, uint64_t launch_qid,
+                               const std::pair<uint64_t, uint64_t>* waited_slots,
+                               size_t waited_count) {
+  if (count == 0) return;
   amd::ScopedLock l(active_queue_access_);
-  for (auto& pool : queuePool_) {
-    auto src = pool.find(current);
-    if (src == pool.end()) continue;
-    if (src->second.hasDedicatedQueue_ || src->second.graphBindings <= 0) return nullptr;
 
-    // A replay can only be delayed by the packets which are already in the queue. The launch
-    // stream may wait for these packets anyway, then they are done before the replay starts.
-    enum Pending : int { kNone, kGraph, kRegular };
-    auto pending = [&](hsa_queue_t* queue) {
-      const uint64_t read = Hsa::queue_load_read_index_scacquire(queue);
-      const auto extras = queue_extras_.find(queue);
-      const auto waited = waited_slots.find(queue->id);
-      if (extras != queue_extras_.end() &&
-          extras->second.regularWork->IsPending(
-              read, (waited != waited_slots.end()) ? waited->second : kInvalidAqlSlot)) {
-        return kRegular;
-      }
-      return (Hsa::queue_load_write_index_relaxed(queue) > read) ? kGraph : kNone;
-    };
-
-    const bool on_launch_queue = current->id == launch_qid;
-    const Pending from = pending(current);
-    // Stay if the graph packets are from earlier replays of this stream
-    const bool own_pending =
-        last_slot != kInvalidAqlSlot && last_slot >= Hsa::queue_load_read_index_relaxed(current);
-    if (!on_launch_queue && (from == kNone || (from == kGraph && own_pending))) return nullptr;
-
-    auto best = pool.end();
-    auto launch = pool.end();
-    std::tuple<Pending, int, int> best_rank;
-    for (auto it = pool.begin(); it != pool.end(); ++it) {
-      if (it->second.hasDedicatedQueue_) continue;
-      if (it->first->id == launch_qid) launch = it;
-      if (it == src || avoid.count(it->first->id) > 0) continue;
-      const auto rank =
-          std::make_tuple(pending(it->first), it->second.RegularRefs(), it->second.refCount);
-      if (best == pool.end() || rank < best_rank) {
-        best = it;
-        best_rank = rank;
-      }
-    }
-
-    auto dst = pool.end();
-    if (best != pool.end() && std::get<0>(best_rank) != kRegular &&
-        (on_launch_queue || std::get<0>(best_rank) < from)) {
-      dst = best;
-    } else if (!on_launch_queue && from == kRegular) {
-      // Every other queue has unrelated work. Run the branch in order with the launch stream:
-      // that loses the overlap inside of the graph, but the graph waits only for its own stream.
-      dst = launch;
-    }
-    if (dst == pool.end()) return nullptr;
-
-    src->second.refCount--;
-    src->second.graphBindings--;
-    dst->second.refCount++;
-    dst->second.graphBindings++;
-    ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "Moved graph stream: queue id %lu -> %lu%s", current->id,
-            dst->first->id, (dst == launch) ? " (launch queue)" : "");
-    return dst->first;
+  avoid.clear();
+  avoid.insert(launch_qid);
+  for (size_t i = 0; i < count; ++i) {
+    if (moves[i].current != nullptr) avoid.insert(moves[i].current->id);
   }
-  return nullptr;
+
+  auto find_waited = [&](uint64_t qid) -> uint64_t {
+    for (size_t i = 0; i < waited_count; ++i) {
+      if (waited_slots[i].first == qid) return waited_slots[i].second;
+    }
+    return kInvalidAqlSlot;
+  };
+
+  // A replay can only be delayed by the packets which are already in the queue. The launch
+  // stream may wait for these packets anyway, then they are done before the replay starts.
+  enum Pending : int { kUnknown = -1, kNone = 0, kGraph = 1, kRegular = 2 };
+  std::pair<hsa_queue_t*, Pending> inline_cache[16];
+  std::vector<std::pair<hsa_queue_t*, Pending>> heap_cache;
+  size_t cache_len = 0;
+
+  auto compute_pending = [&](hsa_queue_t* queue) -> Pending {
+    auto* cache = (cache_len < std::size(inline_cache) && heap_cache.empty()) ? inline_cache
+                                                                              : heap_cache.data();
+    for (size_t i = 0; i < cache_len; ++i) {
+      if (cache[i].first == queue) return cache[i].second;
+    }
+    const uint64_t read = Hsa::queue_load_read_index_scacquire(queue);
+    const auto extras = queue_extras_.find(queue);
+    Pending result = kNone;
+    if (extras != queue_extras_.end() &&
+        extras->second.regularWork->IsPending(read, find_waited(queue->id))) {
+      result = kRegular;
+    } else if (Hsa::queue_load_write_index_relaxed(queue) > read) {
+      result = kGraph;
+    }
+    if (heap_cache.empty() && cache_len < std::size(inline_cache)) {
+      inline_cache[cache_len++] = {queue, result};
+    } else {
+      if (heap_cache.empty()) {
+        heap_cache.assign(inline_cache, inline_cache + cache_len);
+      }
+      heap_cache.emplace_back(queue, result);
+      cache_len = heap_cache.size();
+    }
+    return result;
+  };
+
+  for (size_t i = 0; i < count; ++i) {
+    hsa_queue_t* current = moves[i].current;
+    if (current == nullptr) continue;
+
+    for (auto& pool : queuePool_) {
+      auto src = pool.find(current);
+      if (src == pool.end()) continue;
+      if (pool.size() <= 1 || src->second.hasDedicatedQueue_ || src->second.graphBindings <= 0) {
+        break;
+      }
+
+      const bool on_launch_queue = current->id == launch_qid;
+      const Pending from = compute_pending(current);
+      // Stay if the graph packets are from earlier replays of this stream
+      const bool own_pending = moves[i].last_slot != kInvalidAqlSlot &&
+                               moves[i].last_slot >= Hsa::queue_load_read_index_relaxed(current);
+      if (!on_launch_queue && (from == kNone || (from == kGraph && own_pending))) break;
+
+      auto best = pool.end();
+      auto launch = pool.end();
+      std::tuple<Pending, int, int> best_rank;
+      for (auto it = pool.begin(); it != pool.end(); ++it) {
+        if (it->second.hasDedicatedQueue_) continue;
+        if (it->first->id == launch_qid) launch = it;
+        if (it == src || avoid.count(it->first->id) > 0) continue;
+        const auto rank = std::make_tuple(compute_pending(it->first), it->second.RegularRefs(),
+                                          it->second.refCount);
+        if (best == pool.end() || rank < best_rank) {
+          best = it;
+          best_rank = rank;
+        }
+      }
+
+      auto dst = pool.end();
+      if (best != pool.end() && std::get<0>(best_rank) != kRegular &&
+          (on_launch_queue || std::get<0>(best_rank) < from)) {
+        dst = best;
+      } else if (!on_launch_queue && from == kRegular) {
+        // Every other queue has unrelated work. Run the branch in order with the launch stream:
+        // that loses the overlap inside of the graph, but the graph waits only for its own stream.
+        dst = launch;
+      }
+      if (dst == pool.end()) break;
+
+      src->second.refCount--;
+      src->second.graphBindings--;
+      dst->second.refCount++;
+      dst->second.graphBindings++;
+      moves[i].selected = dst->first;
+      avoid.insert(dst->first->id);
+      ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "Moved graph stream: queue id %lu -> %lu%s",
+              current->id, dst->first->id, (dst == launch) ? " (launch queue)" : "");
+      break;
+    }
+  }
 }
 
 // ================================================================================================
