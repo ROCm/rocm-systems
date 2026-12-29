@@ -1459,15 +1459,14 @@ std::vector<amd::CommandQueue*> Device::getActiveQueues() {
       // it->first isn't safe
       continue;
     }
-    if (it->first->referenceCount() == 0) {
+    // The caller needs a reference, because Stream::Destroy() can run at any time. Another thread
+    // can also drop the last reference right now, so the check and the retain have to be one step.
+    if (it->first->tryRetain()) {
+      result.push_back(it->first);
+    } else {
       // It is being terminated in HostQueue::terminate().
       // We should not wait for commands in a queue being terminated.
       it->second = false;
-    } else {
-      assert(it->second);
-      // In case the queue will be destroyed in Stream::Destroy().
-      it->first->retain();
-      result.push_back(it->first);
     }
   }
 

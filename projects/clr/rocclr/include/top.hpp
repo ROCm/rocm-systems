@@ -172,6 +172,11 @@ class ReferenceCountedObject {
   uint referenceCount() const { return referenceCount_.load(std::memory_order_relaxed); }
 
   uint retain();
+  //! Takes a reference, unless the last one is gone and the object is being destroyed.
+  //! @note release() sets the count back to 1 before it deletes the object. So this is only safe if
+  //! terminate() makes sure that the caller can't find the object any more, for example by removing
+  //! it from a list under the lock that the caller holds
+  bool tryRetain();
   uint release();
 };
 

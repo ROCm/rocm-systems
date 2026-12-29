@@ -148,6 +148,16 @@ uint ReferenceCountedObject::retain() {
   return prev + 1;
 }
 
+bool ReferenceCountedObject::tryRetain() {
+  uint count = referenceCount_.load(std::memory_order_relaxed);
+  while (count != 0) {
+    if (referenceCount_.compare_exchange_weak(count, count + 1, std::memory_order_relaxed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 uint ReferenceCountedObject::release() {
   uint newCount = referenceCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
   if (newCount == 0) {
