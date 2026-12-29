@@ -31,6 +31,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Added the analyze debug option `--debug-pc-sampling-instruction-types`. It writes the instruction type that the compiler assigns to each sampled instruction next to its `Hardware instruction type`.
 
+* Added a guide for profiling SGLang workloads and its caveats.
+
 ### Changed
 
 * Analyze mode accepts numpy versions from 1.26.4 to 2.5.x. It previously required exactly 1.26.4, or 2.5.2 on Python 3.13 and newer.
