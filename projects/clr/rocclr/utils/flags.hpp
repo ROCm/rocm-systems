@@ -279,7 +279,8 @@ release(uint, DEBUG_HIP_DYNAMIC_QUEUES, 1,                                    \
 release(bool, DEBUG_HIP_IGNORE_STREAM_PRIORITY, true,                         \
         "Treat all streams as normal priority")                               \
 release(uint, HIP_SKIP_ABORT_ON_GPU_ERROR, true,                              \
-        "Set this to true, to avoid host side abort for GPU errors")          \
+        "Set this to true, to avoid host side abort for GPU errors."          \
+        " On Linux, a kernel abort() or failed assert() always aborts it")    \
 release(bool, HIP_FORCE_SPIRV_CODEOBJECT, false,                              \
         "Force use of SPIRV instead of device specific code object.")         \
 release(uint, DEBUG_CLR_BATCH_CPU_SYNC_SIZE, 16,                              \

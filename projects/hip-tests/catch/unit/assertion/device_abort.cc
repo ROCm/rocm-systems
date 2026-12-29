@@ -28,11 +28,21 @@ struct ExeResult {
 
 // Runs deviceAbort_exe in the given mode with the runtime asked to skip aborts on GPU errors.
 ExeResult RunDeviceAbortExe(const std::string& mode) {
-  hip::SpawnProc proc("deviceAbort_exe", true);
+  hip::SpawnProc proc("deviceAbort_exe", true, true);
   proc.setEnv("HIP_SKIP_ABORT_ON_GPU_ERROR", "1");
+  proc.setEnv("AMD_LOG_LEVEL", "2");  // needed by IsAbortReportingUnsupported
   const int exitCode = proc.run(mode);
   return {exitCode, proc.getOutput()};
 }
+
+// Returns true if the runtime logged that the driver cannot report why a kernel stopped.
+bool IsAbortReportingUnsupported(const std::string& output) {
+  return output.find("cannot tell if the kernel aborted: HSA_STATUS_ERROR_NOT_SUPPORTED") !=
+         std::string::npos;
+}
+
+constexpr char kAbortReportingUnsupported[] =
+    "the driver does not support exception debugging, so kernel aborts cannot be detected.";
 
 }  // namespace
 
@@ -43,6 +53,7 @@ ExeResult RunDeviceAbortExe(const std::string& mode) {
  *    HIP_SKIP_ABORT_ON_GPU_ERROR=1.
  *  - Expects the child to be terminated by SIGABRT: a device-side abort always aborts the host
  *    process.
+ *  - Skipped if the driver cannot report that a kernel aborted.
  * Test source
  * ------------------------
  *  - unit/assertion/device_abort.cc
@@ -53,6 +64,9 @@ ExeResult RunDeviceAbortExe(const std::string& mode) {
 HIP_TEST_CASE(Unit_DeviceAbort_Positive_AbortTerminatesProcess) {
   const ExeResult result = RunDeviceAbortExe("abort");
   INFO("deviceAbort_exe abort output: " << result.output);
+  if (IsAbortReportingUnsupported(result.output)) {
+    HIP_SKIP_TEST(kAbortReportingUnsupported);
+  }
   REQUIRE(result.exitCode == kSigAbrtExitCode);
 }
 
@@ -62,6 +76,7 @@ HIP_TEST_CASE(Unit_DeviceAbort_Positive_AbortTerminatesProcess) {
  *  - Launches a kernel with a failing assert() in a child process with a core file limit of 0
  *    and HIP_SKIP_ABORT_ON_GPU_ERROR=1.
  *  - Expects the child to be terminated by SIGABRT, as for abort().
+ *  - Skipped if the driver cannot report that a kernel aborted.
  * Test source
  * ------------------------
  *  - unit/assertion/device_abort.cc
@@ -72,6 +87,9 @@ HIP_TEST_CASE(Unit_DeviceAbort_Positive_AbortTerminatesProcess) {
 HIP_TEST_CASE(Unit_DeviceAbort_Positive_AssertTerminatesProcess) {
   const ExeResult result = RunDeviceAbortExe("assert");
   INFO("deviceAbort_exe assert output: " << result.output);
+  if (IsAbortReportingUnsupported(result.output)) {
+    HIP_SKIP_TEST(kAbortReportingUnsupported);
+  }
   REQUIRE(result.exitCode == kSigAbrtExitCode);
 }
 

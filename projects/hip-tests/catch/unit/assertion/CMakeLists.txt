@@ -31,5 +31,8 @@ elseif(HIP_PLATFORM MATCHES "amd")
                           LINKER_LIBS hiprtc::hiprtc)
     if(UNIX)
         add_dependencies(AssertionTest deviceAbort_exe)
+        if(TARGET device_abort)  # STANDALONE_TESTS per-file target
+            add_dependencies(device_abort deviceAbort_exe)
+        endif()
     endif()
 endif()
