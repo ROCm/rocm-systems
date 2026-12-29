@@ -729,7 +729,9 @@ protected:
       gws_wait_yield_requested_ = false;
     }
     const uint32_t quantum =
-        result.ran ? pending.quantum : (debugging ? kDebugFunctionalQuantum : functional_quantum());
+        result.ran ? pending.quantum
+                   : (debugging ? kDebugFunctionalQuantum
+                                : std::min(dispatch_step_limit_, functional_quantum()));
     uint32_t remaining = result.ran ? pending.remaining : quantum;
     uint32_t checkpoint = 0;
     if (shareable && !result.ran && quantum != UINT32_MAX && work->rank < work->workers) {
@@ -1002,12 +1004,15 @@ public:
   using RetirementHandler = std::function<void(std::span<const RetiredWorkgroup>)>;
   /// Bind before execution. Retirement is delivered after releasing the wave-state lock.
   void set_retirement_handler(RetirementHandler handler) { retire_ = std::move(handler); }
-  /// The queue scheduler either drives CUs from a worker pool or retries on this event.
-  void set_dispatch_driver(bool workers, simdojo::Event &retry) {
-    workers = workers && !externally_driven();
-    dispatch_worker_owned_ = workers;
-    capacity_event_ = workers ? nullptr : &retry;
-    set_pool_driven(workers);
+  /// A nonzero thread budget lets the CP drive batches and refill after each
+  /// batch. Only parallel workers exclude direct issue. Self-driven and
+  /// externally driven CUs notify the CP when they free capacity.
+  void set_dispatch_driver(uint32_t batch_threads, uint32_t step_limit, simdojo::Event &retry) {
+    const bool batched = batch_threads != 0 && !externally_driven();
+    dispatch_worker_owned_ = batched && batch_threads > 1;
+    dispatch_step_limit_ = batched ? step_limit : UINT32_MAX;
+    capacity_event_ = batched ? nullptr : &retry;
+    set_pool_driven(batched);
   }
 
   struct QueueFaultSink {
@@ -2854,6 +2859,7 @@ protected:
   RetirementHandler retire_;
   simdojo::Event *capacity_event_ = nullptr;
   bool dispatch_worker_owned_ = false;
+  uint32_t dispatch_step_limit_ = UINT32_MAX;
   const QueueFaultSink *queue_fault_sink_ = nullptr;
   const ClusterOperations *cluster_ = nullptr;
   /// See set_shader_engine_scratch_operations().

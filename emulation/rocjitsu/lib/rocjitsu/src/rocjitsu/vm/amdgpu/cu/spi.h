@@ -456,12 +456,12 @@ public:
 
       ComputeUnitCore *selected = nullptr;
       for (uint32_t half = 0; half < 2; ++half) {
-        auto *candidate = ((next_wgp_half_ + half) & 1u) == 0 ? wgp.cu0 : wgp.cu1;
+        auto *candidate = ((wgp.next_half + half) & 1u) == 0 ? wgp.cu0 : wgp.cu1;
         if (candidate->fits_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
             candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
                                             entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           selected = candidate;
-          next_wgp_half_ = (next_wgp_half_ + half + 1) & 1u;
+          wgp.next_half = (wgp.next_half + half + 1) & 1u;
           break;
         }
       }
@@ -540,6 +540,9 @@ private:
     Lds lds;
     uint32_t next_lds_alloc = 0;
     uint32_t active_workgroups = 0;
+    // A shared cursor would revisit the same half of each pair when the
+    // engine has an even number of WGPs.
+    uint32_t next_half = 0;
   };
 
   struct WgpReservation {
@@ -569,7 +572,6 @@ private:
   std::vector<std::unique_ptr<WgpResource>> wgps_;
   std::vector<size_t> cu_to_wgp_;
   size_t next_wgp_ = 0;
-  uint32_t next_wgp_half_ = 0;
   std::unordered_map<uint64_t, WgpReservation> resident_wgp_workgroups_;
   std::vector<std::deque<WgRequest>> pipe_queues_;
   size_t next_pipe_ = 0;
