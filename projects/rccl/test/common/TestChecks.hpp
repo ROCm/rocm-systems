@@ -12,6 +12,7 @@
  * - HIP error checking (HIP_CHECK, HIP_EXPECT, HIP_TEST_CHECK_GTEST_FAIL,
  *                        HIPCHECK, HIP_TEST_CHECK)
  * - NCCL error checking (RCCL_TEST_CHECK, RCCL_TEST_CHECK_GTEST_FAIL)
+ * - GTest helper control flow (GTEST_SKIP_OR_RETURN)
  *
  * MPI-only (requires MPI_TESTS_ENABLED):
  * - MPI error checking (MPICHECK with 3 overload variants)
@@ -213,6 +214,22 @@
     }                                                                                          \
     while(0)
 
+/**
+ * @def GTEST_SKIP_OR_RETURN
+ * @brief Honor a bool setup helper from a TEST_F/TEST_P body.
+ *
+ * If @p reason is non-empty, GTEST_SKIP with that message. Otherwise return
+ * (a fatal assertion in the helper already failed the test).
+ *
+ * Usage: if (!setupHelper()) GTEST_SKIP_OR_RETURN(skipReason_);
+ */
+#define GTEST_SKIP_OR_RETURN(reason)                                    \
+    do                                                                  \
+    {                                                                   \
+        if(!(reason).empty()) GTEST_SKIP() << (reason);                 \
+        return;                                                         \
+    } while(0)
+
 // ============================================================================
 // MPI-only macros — require MPI_TESTS_ENABLED
 // ============================================================================
@@ -340,6 +357,23 @@ inline std::string mpiCoordinatedSkipReason(bool localSkip, const char* localRea
  * Tests that request RAIL should use SKIP_IF_GIN_REQUIRES(NCCL_GIN_CONNECTION_RAIL).
  */
 #define SKIP_IF_GIN_UNSUPPORTED() SKIP_IF_GIN_REQUIRES(NCCL_GIN_CONNECTION_FULL)
+
+// True when the condition holds on any rank. Use before acting on a per-rank
+// verdict: a rank that returns alone strands its peers in the next collective.
+inline bool mpiAnyRank(bool local)
+{
+    int v = local ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    return v != 0;
+}
+
+// True only when the condition holds on every rank.
+inline bool mpiAllRanks(bool local)
+{
+    int v = local ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    return v != 0;
+}
 
 // Debug Logging Macros (TEST_*)
 
@@ -503,6 +537,33 @@ inline std::string mpiCoordinatedSkipReason(bool localSkip, const char* localRea
  * @brief MPI-aware version of ASSERT_FALSE
  */
 #define ASSERT_MPI_FALSE(condition) ASSERT_MPI_TRUE(!(condition))
+
+// True once the running test recorded a GTEST_SKIP. Test::IsSkipped() turns false when the test also has a failure,
+// so a rank with an earlier EXPECT failure would miss the skip another rank's ASSERT_MPI_* failure gave it.
+inline bool rcclTestSkipRecorded()
+{
+    const ::testing::TestInfo* info = ::testing::UnitTest::GetInstance()->current_test_info();
+    if(info == nullptr) return false;
+    const ::testing::TestResult* result = info->result();
+    for(int i = 0; i < result->total_part_count(); i++)
+    {
+        if(result->GetTestPartResult(i).skipped()) return true;
+    }
+    return false;
+}
+
+/**
+ * @def ASSERT_MPI_HELPER
+ * @brief ASSERT_NO_FATAL_FAILURE for a helper that uses ASSERT_MPI_*. The ranks that only skipped return here
+ *        too, instead of entering the next collective without the failing rank.
+ */
+#define ASSERT_MPI_HELPER(statement)                                                         \
+    do                                                                                        \
+    {                                                                                         \
+        ASSERT_NO_FATAL_FAILURE(statement);                                                   \
+        if(rcclTestSkipRecorded()) return;                                                    \
+    }                                                                                         \
+    while(0)
 
 /**
  * @def ASSERT_MPI_EQ

@@ -27,11 +27,13 @@ subtrees:
     - file: how-to/kernel-naming-filtering
     - file: how-to/rocprofv3-io-options
     - file: how-to/using-rocprofv3-avail
+    - file: how-to/using-rocprofv3-doctor
     - file: how-to/using-rocprofv3-process-attachment
     - file: how-to/using-rocpd-output-format
     - file: how-to/using-rocprofiler-sdk-roctx
     - file: how-to/using-rocprofv3-with-mpi
     - file: how-to/using-rocprofv3-with-openmp
+    - file: how-to/using-rocprofv3-with-inference-frameworks
     - file: how-to/using-pc-sampling
     - file: how-to/cdna3-cdna4-pc-sampling
     - file: how-to/using-thread-trace
@@ -64,6 +66,8 @@ subtrees:
       title: Streaming Performance Monitor (SPM)
     - file: api-reference/kernel_replay
       title: Kernel replay (experimental)
+    - file: api-reference/range_replay
+      title: Range replay (experimental)
     - file: api-reference/rocprofiler-sdk_api_reference
       subtrees:
       - entries:
@@ -130,6 +134,18 @@ subtrees:
           title: Downstream tools
         - file: conceptual/kernel_replay/kernel_replay_callback_api_design
           title: Design history
+    - file: conceptual/range_replay/index
+      title: Range replay (experimental)
+      subtrees:
+      - entries:
+        - file: conceptual/range_replay/range_replay_callback_api
+          title: Callback API and tool configuration
+        - file: conceptual/range_replay/range_replay_soundness
+          title: Soundness and declining
+        - file: conceptual/range_replay/range_replay_host
+          title: Host replay (sigsetjmp / siglongjmp)
+        - file: conceptual/range_replay/range_replay_performance
+          title: Performance
   - caption: License
     entries:
     - file: license

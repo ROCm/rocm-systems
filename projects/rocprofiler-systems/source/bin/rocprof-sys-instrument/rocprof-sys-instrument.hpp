@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/path.hpp"
+#include "common/string_utility.hpp"
 #include "core/common_types.hpp"
 #include "core/demangler.hpp"
 #include "function_signature.hpp"
@@ -88,39 +89,6 @@ private:
 //
 //======================================================================================//
 //
-struct rocprofsys_snippet_vec
-{
-    using entry_type = std::vector<rocprofsys_call_expr>;
-    using value_type = std::vector<call_expr_pointer_t>;
-
-    template <typename... Args>
-    void generate(procedure_t* func, Args&&... args)
-    {
-        auto       _expr = rocprofsys_call_expr(std::forward<Args>(args)...);
-        auto const _call = _expr.get(func);
-        if(_call)
-        {
-            m_entries.push_back(_expr);
-            m_data.push_back(_call);
-            // m_data.push_back(entry_type{ _call, _expr });
-        }
-    }
-
-    void append(snippet_vec_t& _obj)
-    {
-        for(auto const& itr : m_data)
-        {
-            _obj.push_back(itr.get());
-        }
-    }
-
-private:
-    entry_type m_entries;
-    value_type m_data;
-};
-//
-//======================================================================================//
-//
 static inline bool
 rocprofsys_get_is_executable(const std::string& _cmd, bool _default_v)
 {
@@ -162,7 +130,7 @@ rocprofsys_get_address_space(patch_pointer_t const& _bpatch, int _cmdc, char** _
         {
             errprintf(-127,
                       "'%s' is a text file. rocprof-sys only supports instrumenting "
-                      "binary files",
+                      "binary files\n",
                       _name.c_str());
         }
 
@@ -186,10 +154,10 @@ rocprofsys_get_address_space(patch_pointer_t const& _bpatch, int _cmdc, char** _
         auto       _imported     = std::vector<strpair_t>{};
         auto       _exported     = std::vector<strpair_t>{};
         auto const _get_env_pair = [](const std::string& _full) {
-            auto const _pos = _full.find('=');
-            if(_pos < _full.length())
+            if(auto const parsed = rocprofsys::utility::string::split_key_value(_full))
             {
-                return std::make_pair(_full.substr(0, _pos), _full.substr(_pos + 1));
+                return std::make_pair(std::string{ parsed->key },
+                                      std::string{ parsed->value });
             }
             return strpair_t{};
         };
@@ -214,13 +182,12 @@ rocprofsys_get_address_space(patch_pointer_t const& _bpatch, int _cmdc, char** _
             verbprintf(4, "[env] %s=%s\n", itr.first.c_str(), itr.second.c_str());
         }
 
-        if(_cmdc < 1) errprintf(-127, "No command provided");
-
+        // Empty _cmdc is rejected in main before this helper is called.
         if(is_text_file(_cmdv[0]))
         {
             errprintf(-1,
                       "'%s' is a text file. rocprof-sys only supports instrumenting "
-                      "binary files",
+                      "binary files\n",
                       _cmdv[0]);
         }
 
@@ -258,10 +225,6 @@ rocprofsys_get_address_space(patch_pointer_t const& _bpatch, int _cmdc, char** _
 //
 std::string&
 rocprofsys_get_exe_realpath();
-//
-std::optional<std::string>
-rocprofsys_get_origin(const char*        _name,
-                      std::vector<int>&& _open_modes = { (RTLD_LAZY | RTLD_NOLOAD) });
 //
 std::vector<std::string>
 rocprofsys_get_link_map(const char* _lib, const std::string& _exclude_linked_by = {},
@@ -321,7 +284,8 @@ insert_instr(address_space_t* mutatee, const std::vector<point_t*>& _points, Tp 
         {
             continue;
         }
-        mutatee->insertSnippet(*_trace, *itr);
+        const std::unique_ptr<snippet_handle_t> handle{ mutatee->insertSnippet(*_trace,
+                                                                               *itr) };
         ++_n;
     }
 
@@ -350,8 +314,8 @@ insert_instr(address_space_t* mutatee, procedure_t* funcToInstr, Tp traceFunc,
         return false;
     }
 
-    std::vector<point_t*>* _points = nullptr;
-    auto                   _trace  = traceFunc.get();
+    std::unique_ptr<std::vector<point_t*>> _points;
+    auto                                   _trace = traceFunc.get();
 
     ROCPROFSYS_ADD_LOG_ENTRY("Searching for loop instrumentation points in function",
                              get_name(funcToInstr));
@@ -364,16 +328,18 @@ insert_instr(address_space_t* mutatee, procedure_t* funcToInstr, Tp traceFunc,
     {
         if(traceLoc == BPatch_entry)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument));
         }
         else if(traceLoc == BPatch_exit)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument));
         }
     }
     else
     {
-        _points = funcToInstr->findPoint(traceLoc);
+        _points.reset(funcToInstr->findPoint(traceLoc));
     }
 
     if(_points == nullptr)
@@ -412,7 +378,8 @@ insert_instr(address_space_t* mutatee, procedure_t* funcToInstr, Tp traceFunc,
         {
             continue;
         }
-        mutatee->insertSnippet(*_trace, *itr);
+        const std::unique_ptr<snippet_handle_t> handle{ mutatee->insertSnippet(*_trace,
+                                                                               *itr) };
         ++_n;
     }
 
@@ -470,7 +437,9 @@ insert_instr(address_space_t* mutatee, Tp traceFunc, procedure_loc_t traceLoc,
     switch(traceLoc)
     {
         case BPatch_entry:
-        case BPatch_exit: return (mutatee->insertSnippet(*_trace, *_point) != nullptr);
+        case BPatch_exit:
+            return (std::unique_ptr<snippet_handle_t>{
+                        mutatee->insertSnippet(*_trace, *_point) } != nullptr);
         default:
         {
             verbprintf(0, "Warning! trace location type %i not supported\n",

@@ -2,40 +2,36 @@
 // SPDX-License-Identifier: MIT
 
 #include "library/sampling.hpp"
+#include "common/clocks.hpp"
 #include "common/env_vars.hpp"
+#include "common/spin_mutex.hpp"
 #include "common/units/power.hpp"
 #include "core/common.hpp"
 #include "core/components/fwd.hpp"
 #include "core/config.hpp"
 #include "core/demangler.hpp"
-#include "core/locking.hpp"
 #include "core/node_info.hpp"
 #include "core/perf.hpp"
 #include "core/state.hpp"
 #include "core/trace_cache/cache_manager.hpp"
+#include "core/trace_cache/metadata_registry.hpp"
 #include "core/utility.hpp"
 #include "library/components/backtrace.hpp"
 #include "library/components/backtrace_metrics.hpp"
 #include "library/components/backtrace_timestamp.hpp"
 #include "library/components/callchain.hpp"
 #include "library/perf.hpp"
-#include "library/pmc/sampler.hpp"
+#include "library/process_sampler.hpp"
 #include "library/runtime.hpp"
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
-#include "library/tracing/annotation.hpp"
 #include <algorithm>
 #include <cstdint>
 
-#include <timemory/backends/papi.hpp>
 #include <timemory/backends/threading.hpp>
 #include <timemory/components/data_tracker/components.hpp>
 #include <timemory/components/macros.hpp>
-#include <timemory/components/papi/extern.hpp>
-#include <timemory/components/papi/papi_array.hpp>
-#include <timemory/components/papi/papi_vector.hpp>
-#include <timemory/components/timing/backends.hpp>
 #include <timemory/components/trip_count/extern.hpp>
 #include <timemory/macros.hpp>
 #include <timemory/math.hpp>
@@ -62,6 +58,7 @@
 #include <array>
 #include <atomic>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <initializer_list>
@@ -77,6 +74,7 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <unistd.h>
 
 namespace rocprofsys::sampling
 {
@@ -84,7 +82,6 @@ using ::tim::sampling::dynamic;
 using ::tim::sampling::overflow;
 using ::tim::sampling::timer;
 
-using hw_counters               = component::backtrace_metrics::hw_counters;
 using signal_type_instances     = thread_data<std::set<int>, category::sampling>;
 using sampler_running_instances = thread_data<bool, category::sampling>;
 using bundle_t =
@@ -128,13 +125,6 @@ namespace rocprofsys::sampling
 namespace
 {
 using sampler_allocator_t = sampler_t::allocator_t;
-
-template <typename Category>
-inline std::string
-get_category_track_name(std::uint64_t tid)
-{
-    return std::string(trait::name<Category>::value) + "_" + std::to_string(tid);
-}
 
 std::string
 generate_call_stack_json(const tim::unwind::processed_entry& stack_entry)
@@ -208,22 +198,20 @@ void
 metadata_initialize_thread_info(size_t tid)
 {
     const auto& _thread_info = thread_info::get(tid, SequentTID);
-    if(!_thread_info)
+    if(!_thread_info || !_thread_info->index_data)
     {
         throw std::runtime_error(fmt::format("No valid thread info for tid={}", tid));
     }
-    if(!_thread_info)
-    {
-        return;
-    }
 
-    trace_cache::get_metadata_registry().add_thread_info(
-        { .parent_process_id = getppid(),
-          .process_id        = getpid(),
-          .thread_id = static_cast<size_t>(_thread_info->index_data->system_value),
-          .start     = static_cast<std::uint32_t>(_thread_info->get_start()),
-          .end       = static_cast<std::uint32_t>(_thread_info->get_stop()),
-          .extdata   = "{}" });
+    auto const thread_id = static_cast<size_t>(_thread_info->index_data->system_value);
+    trace_cache::get_metadata_registry().ensure_thread(thread_id, [&] {
+        return trace_cache::info::thread{ .parent_process_id = getppid(),
+                                          .process_id        = getpid(),
+                                          .thread_id         = thread_id,
+                                          .start             = _thread_info->get_start(),
+                                          .end               = _thread_info->get_stop(),
+                                          .extdata           = "{}" };
+    });
 }
 
 void
@@ -246,10 +234,9 @@ metadata_initialize_track(std::int64_t tid)
     const auto& _overflow_track_name =
         get_track_name<category::overflow_sampling>(*_thread_info);
 
-    trace_cache::get_metadata_registry().add_track(
-        { .track_name = _timer_track_name, .thread_id = thread_id, .extdata = "{}" });
-    trace_cache::get_metadata_registry().add_track(
-        { .track_name = _overflow_track_name, .thread_id = thread_id, .extdata = "{}" });
+    auto& registry = trace_cache::get_metadata_registry();
+    registry.ensure_track(_timer_track_name, thread_id);
+    registry.ensure_track(_overflow_track_name, thread_id);
 }
 
 // Added
@@ -536,11 +523,11 @@ get_offload_file()
     return _v;
 }
 
-locking::atomic_mutex&
+spin_mutex&
 get_offload_mutex()
 {
-    static auto _v = locking::atomic_mutex{};
-    return _v;
+    static auto s_mutex = spin_mutex{};
+    return s_mutex;
 }
 
 using sampler_bundle_t = sampler_t::bundle_type;
@@ -560,9 +547,9 @@ offload_buffer(std::int64_t _seq, sampler_buffer_t&& _buf)
         std::exit(1);
     }
 
-    // use homemade atomic_mutex/atomic_lock since contention will be low
+    // use spin_mutex since contention will be low
     // and using pthread_lock might trigger our wrappers
-    auto const  _lk   = locking::atomic_lock{ get_offload_mutex() };
+    auto const  lock  = std::lock_guard{ get_offload_mutex() };
     auto const& _file = get_offload_file();
 
     if(!_file)
@@ -606,9 +593,9 @@ load_offload_buffer(std::int64_t _thread_idx)
         return _data;
     }
 
-    // use homemade atomic_mutex/atomic_lock since contention will be low
+    // use spin_mutex since contention will be low
     // and using pthread_lock might trigger our wrappers
-    auto const  _lk   = locking::atomic_lock{ get_offload_mutex() };
+    auto const  lock  = std::lock_guard{ get_offload_mutex() };
     auto const& _file = get_offload_file();
     if(!_file)
     {
@@ -751,7 +738,7 @@ configure(bool _setup, std::int64_t _tid)
 
         if(_signal_types->contains(get_sampling_realtime_signal()))
         {
-            _sampler->configure(timer{ get_sampling_realtime_signal(), CLOCK_REALTIME,
+            _sampler->configure(timer{ get_sampling_realtime_signal(), CLOCK_BOOTTIME,
                                        SIGEV_THREAD_ID, get_sampling_realtime_freq(),
                                        get_sampling_realtime_delay(), _tid,
                                        threading::get_sys_tid() });
@@ -795,12 +782,6 @@ configure(bool _setup, std::int64_t _tid)
             _pe.disabled                 = 1;
             _pe.inherit                  = 0;
 
-            if(_pe.type == PERF_TYPE_SOFTWARE)
-            {
-                _pe.use_clockid = 1;
-                _pe.clockid     = CLOCK_REALTIME;
-            }
-
             auto _perf_open_error =
                 _perf_sampler->open(_pe, _info->index_data->system_value);
 
@@ -808,9 +789,17 @@ configure(bool _setup, std::int64_t _tid)
             {
                 LOG_CRITICAL("perf backend for overflow failed to activate: {}",
                              *_perf_open_error);
-                ::rocprofsys::state::process::set(
-                    ::rocprofsys::state::process::Finalized);
-                std::exit(1);
+                // Keep the state below Finalized so the exit hook still runs
+                // rocprofsys_finalize(). During startup nothing else joins the process
+                // sampler, so stop it here: a joinable thread destroyed in exit() calls
+                // std::terminate().
+                _perf_sampler.reset();
+                if(::rocprofsys::state::process::get() !=
+                   ::rocprofsys::state::process::Active)
+                {
+                    ::rocprofsys::process_sampler::shutdown();
+                }
+                std::exit(EXIT_FAILURE);
             }
 
             _perf_sampler->set_ready_signal(get_sampling_overflow_signal());
@@ -1003,10 +992,6 @@ configure(bool _setup, std::int64_t _tid)
 }
 
 void
-post_process_perfetto(std::int64_t, const std::vector<timer_sampling_data>&,
-                      const std::vector<overflow_sampling_data>&);
-
-void
 post_process_timemory(std::int64_t, const std::vector<timer_sampling_data>&,
                       const std::vector<overflow_sampling_data>&);
 
@@ -1014,8 +999,6 @@ void
 store_sampling_data_in_cache(std::int64_t                               _tid,
                              const std::vector<timer_sampling_data>&    _timer_data,
                              const std::vector<overflow_sampling_data>& _overflow_data);
-
-auto static_strings = std::set<std::string>{};
 
 struct pause_interval_t
 {
@@ -1326,10 +1309,6 @@ post_process()
             auto const _timer_data    = parse_timer_data(i, _init, _data);
             auto const _overflow_data = parse_overflow_data(i, _init, _data);
 
-            if(get_use_perfetto())
-            {
-                post_process_perfetto(i, _timer_data, _overflow_data);
-            }
             if(get_use_timemory())
             {
                 post_process_timemory(i, _timer_data, _overflow_data);
@@ -1393,35 +1372,27 @@ parse_timer_data(std::int64_t _tid, const bundle_t* _init,
     const auto* _last = _init;
     for(const auto& itr : _data)
     {
-        auto const* _bt_data      = itr->get<backtrace>();
-        auto const* _bt_time      = itr->get<backtrace_timestamp>();
-        auto const* _bt_metrics   = itr->get<backtrace_metrics>();
-        const auto* _last_metrics = _last->get<backtrace_metrics>();
+        auto const* bt_data = itr->get<backtrace>();
+        auto const* bt_time = itr->get<backtrace_timestamp>();
 
-        if(!_bt_data || !_bt_time || _bt_data->empty() || _bt_time->get_tid() != _tid)
+        if(!bt_data || !bt_time || bt_data->empty() || bt_time->get_tid() != _tid)
         {
             continue;
         }
 
         auto _ret  = timer_sampling_data{};
-        _ret.m_tid = _bt_time->get_tid();
+        _ret.m_tid = bt_time->get_tid();
         _ret.m_beg = _last->get<backtrace_timestamp>()->get_timestamp();
-        _ret.m_end = _bt_time->get_timestamp();
+        _ret.m_end = bt_time->get_timestamp();
 
-        _ret.m_stack = backtrace::filter_and_patch(_bt_data->get());
-        if constexpr(tim::trait::is_available<hw_counters>::value)
+        _ret.m_stack = backtrace::filter_and_patch(bt_data->get());
+
+        // a previous sample without metrics would make the delta a running total
+        const auto* metrics  = itr->get<backtrace_metrics>();
+        const auto* previous = _last->get<backtrace_metrics>();
+        if(metrics && previous && *previous)
         {
-            auto const _hw_counters_enabled = [](const auto* _bt_v) {
-                return (_bt_v != nullptr) &&
-                       (*_bt_v)(type_list<backtrace_metrics::hw_counters>{}) &&
-                       (*_bt_v)(category::thread_hardware_counter{});
-            };
-
-            if(_bt_metrics && _last_metrics && _hw_counters_enabled(_bt_metrics) &&
-               _hw_counters_enabled(_last_metrics))
-            {
-                _ret.m_metrics = (*_bt_metrics) - (*_last_metrics);
-            }
+            _ret.m_metrics = (*metrics) - (*previous);
         }
 
         if(!spans_pause_interval(_ret.m_beg, _ret.m_end))
@@ -1487,296 +1458,6 @@ parse_overflow_data(std::int64_t                  _tid, const bundle_t*,
 }
 
 void
-post_process_perfetto(std::int64_t                               _tid,
-                      const std::vector<timer_sampling_data>&    _timer_data,
-                      const std::vector<overflow_sampling_data>& _overflow_data)
-{
-    auto _valid_metrics = backtrace_metrics::valid_array_t{};
-
-    for(const auto& itr : _timer_data)
-    {
-        _valid_metrics |= itr.m_metrics.get_valid();
-    }
-
-    if(trait::runtime_enabled<backtrace_metrics>::get())
-    {
-        if(get_debug_sampling())
-        {
-            LOG_DEBUG("[{}] Post-processing metrics for perfetto...", _tid);
-        }
-        backtrace_metrics::init_perfetto(_tid, _valid_metrics);
-        for(const auto& itr : _timer_data)
-        {
-            itr.m_metrics.post_process_perfetto(_tid, 0.5 * (itr.m_beg + itr.m_end));
-        }
-        backtrace_metrics::fini_perfetto(_tid, _valid_metrics);
-    }
-
-    if(get_debug_sampling())
-    {
-        LOG_DEBUG("[{}] Post-processing backtraces for perfetto...", _tid);
-    }
-
-    const auto& _thread_info = thread_info::get(_tid, SequentTID);
-    if(!_thread_info)
-    {
-        throw std::runtime_error(fmt::format("No valid thread info for tid={}", _tid));
-    }
-    if(!_thread_info)
-    {
-        return;
-    }
-
-    auto _overflow_event =
-        get_setting_value<std::string>(std::string{ env_vars::SAMPLING_OVERFLOW_EVENT })
-            .value_or("");
-
-    if(!_overflow_event.empty() && !_overflow_data.empty())
-    {
-        auto _beg_ns = std::max(_overflow_data.front().m_beg, _thread_info->get_start());
-        auto _end_ns = std::min(_overflow_data.back().m_end, _thread_info->get_stop());
-
-        const auto _overflow_prefix = std::string_view{ "PERF_COUNT_" };
-        const auto _overflow_pos    = _overflow_event.find(_overflow_prefix);
-        if(_overflow_pos != std::string::npos)
-        {
-            _overflow_event =
-                _overflow_event.substr(_overflow_pos + _overflow_prefix.length());
-        }
-
-        const auto* _main_name =
-            static_strings
-                .emplace(fmt::format("{} samples [rocprof-sys]", _overflow_event))
-                .first->c_str();
-
-        auto const _track = tracing::get_perfetto_track(
-            category::overflow_sampling{},
-            [](auto _seq_id, auto _sys_id) {
-                return fmt::format("Thread {} Overflow (S) {}", _seq_id, _sys_id);
-            },
-            _thread_info->index_data->sequent_value,
-            _thread_info->index_data->system_value);
-
-        tracing::push_perfetto_track(category::overflow_sampling{}, _main_name, _track,
-                                     _beg_ns, [&](::perfetto::EventContext ctx) {
-                                         if(config::get_perfetto_annotations())
-                                         {
-                                             tracing::add_perfetto_annotation(
-                                                 ctx, "begin_ns", _beg_ns);
-                                         }
-                                     });
-
-        for(const auto& itr : _overflow_data)
-        {
-            auto _beg = itr.m_beg;
-            auto _end = itr.m_end;
-
-            if(!_thread_info->is_valid_lifetime({ _beg, _end }))
-            {
-                continue;
-            }
-
-            for(const auto& iitr : itr.m_stack)
-            {
-                const auto* _name =
-                    static_strings.emplace(rocprofsys::utility::demangle(iitr.name))
-                        .first->c_str();
-                tracing::push_perfetto_track(
-                    category::overflow_sampling{}, _name, _track, _beg,
-                    [&](::perfetto::EventContext ctx) {
-                        if(config::get_perfetto_annotations())
-                        {
-                            tracing::add_perfetto_annotation(ctx, "file", iitr.location);
-                            tracing::add_perfetto_annotation(
-                                ctx, "pc", fmt::format("{:X}", iitr.address));
-                            tracing::add_perfetto_annotation(
-                                ctx, "line_address",
-                                fmt::format("{:X}", iitr.line_address));
-                            if(iitr.lineinfo)
-                            {
-                                auto _lines = iitr.lineinfo.lines;
-                                std::ranges::reverse(_lines);
-                                size_t _n = 0;
-                                for(const auto& line : _lines)
-                                {
-                                    auto const _label = fmt::format("lineinfo-{}", _n++);
-                                    tracing::add_perfetto_annotation(
-                                        ctx, _label.c_str(),
-                                        fmt::format(
-                                            "{}@{}:{}",
-                                            rocprofsys::utility::demangle(line.name),
-                                            line.location, line.line));
-                                }
-                            }
-                        }
-                    });
-                tracing::pop_perfetto_track(category::overflow_sampling{}, _name, _track,
-                                            _end);
-            }
-        }
-
-        tracing::pop_perfetto_track(category::overflow_sampling{}, _main_name, _track,
-                                    _end_ns, [&](::perfetto::EventContext ctx) {
-                                        if(config::get_perfetto_annotations())
-                                        {
-                                            tracing::add_perfetto_annotation(
-                                                ctx, "end_ns", _end_ns);
-                                        }
-                                    });
-    }
-
-    if(!_timer_data.empty())
-    {
-        auto _beg_ns = std::max(_timer_data.front().m_beg, _thread_info->get_start());
-        auto _end_ns = std::min(_timer_data.back().m_end, _thread_info->get_stop());
-
-        auto const _track = tracing::get_perfetto_track(
-            category::timer_sampling{},
-            [](auto _seq_id, auto _sys_id) {
-                return fmt::format("Thread {} (S) {}", _seq_id, _sys_id);
-            },
-            _thread_info->index_data->sequent_value,
-            _thread_info->index_data->system_value);
-
-        tracing::push_perfetto_track(category::timer_sampling{}, "samples [rocprof-sys]",
-                                     _track, _beg_ns, [&](::perfetto::EventContext ctx) {
-                                         if(config::get_perfetto_annotations())
-                                         {
-                                             tracing::add_perfetto_annotation(
-                                                 ctx, "begin_ns", _beg_ns);
-                                         }
-                                     });
-
-        auto _labels = backtrace_metrics::get_hw_counter_labels(_tid);
-        for(const auto& itr : _timer_data)
-        {
-            size_t        _ncount = 0;
-            std::uint64_t _beg    = itr.m_beg;
-            std::uint64_t _end    = itr.m_end;
-            if(!_thread_info->is_valid_lifetime({ _beg, _end }))
-            {
-                continue;
-            }
-
-            for(const auto& iitr : itr.m_stack)
-            {
-                auto _ncur = _ncount++;
-                // the begin/end + HW counters will be same for entire call-stack so
-                // only annotate the top and the bottom functions to keep the data
-                // consumption low
-                bool _include_common = (_ncur == 0 || _ncur + 1 == itr.m_stack.size());
-
-                // Only annotate HW counters when first or last and HW counters are
-                // not empty
-                bool _include_hw =
-                    _include_common && !itr.m_metrics.get_hw_counters().empty();
-
-                // annotations common to both modes
-                auto _common_annotate = [&](::perfetto::EventContext& ctx,
-                                            bool                      _is_last) {
-                    if(_include_common && _is_last)
-                    {
-                        tracing::add_perfetto_annotation(ctx, "begin_ns", _beg);
-                        tracing::add_perfetto_annotation(ctx, "end_ns", _end);
-                    }
-
-                    if(_include_hw)
-                    {
-                        // current values when read
-                        auto _hw_cnt_vals = itr.m_metrics.get_hw_counters();
-                        for(size_t i = 0; i < _labels.size(); ++i)
-                        {
-                            tracing::add_perfetto_annotation(ctx, _labels.at(i),
-                                                             _hw_cnt_vals.at(i));
-                        }
-                    }
-                };
-
-                if(get_sampling_include_inlines() && iitr.lineinfo)
-                {
-                    auto _lines = iitr.lineinfo.lines;
-                    std::ranges::reverse(_lines);
-                    size_t _n = 0;
-                    for(const auto& line : _lines)
-                    {
-                        const auto* _name =
-                            static_strings
-                                .emplace(rocprofsys::utility::demangle(line.name))
-                                .first->c_str();
-                        auto _info = fmt::format("{}:{}", line.location, line.line);
-                        tracing::push_perfetto_track(
-                            category::timer_sampling{}, _name, _track, _beg,
-                            [&](::perfetto::EventContext ctx) {
-                                if(config::get_perfetto_annotations())
-                                {
-                                    _common_annotate(ctx, (_n == 0 && _ncur == 0) ||
-                                                              (_n + 1 == _lines.size()));
-                                    tracing::add_perfetto_annotation(ctx, "file",
-                                                                     iitr.location);
-                                    tracing::add_perfetto_annotation(ctx, "lineinfo",
-                                                                     _info);
-                                    tracing::add_perfetto_annotation(ctx, "inlined",
-                                                                     (_n++ > 0));
-                                }
-                            });
-                        tracing::pop_perfetto_track(category::timer_sampling{}, _name,
-                                                    _track, _end);
-                    }
-                }
-                else
-                {
-                    const auto* _name = static_strings.emplace(iitr.name).first->c_str();
-                    tracing::push_perfetto_track(
-                        category::timer_sampling{}, _name, _track, _beg,
-                        [&](::perfetto::EventContext ctx) {
-                            if(config::get_perfetto_annotations())
-                            {
-                                _common_annotate(ctx, true);
-                                tracing::add_perfetto_annotation(ctx, "file",
-                                                                 iitr.location);
-                                tracing::add_perfetto_annotation(
-                                    ctx, "pc", fmt::format("{:X}", iitr.address));
-                                tracing::add_perfetto_annotation(
-                                    ctx, "line_address",
-                                    fmt::format("{:X}", iitr.line_address));
-                                if(iitr.lineinfo)
-                                {
-                                    auto _lines = iitr.lineinfo.lines;
-                                    std::ranges::reverse(_lines);
-                                    size_t _n = 0;
-                                    for(const auto& line : _lines)
-                                    {
-                                        auto const _label =
-                                            fmt::format("lineinfo-{}", _n++);
-                                        tracing::add_perfetto_annotation(
-                                            ctx, _label.c_str(),
-                                            fmt::format(
-                                                "{}@{}:{}",
-                                                rocprofsys::utility::demangle(line.name),
-                                                line.location, line.line));
-                                    }
-                                }
-                            }
-                        });
-
-                    tracing::pop_perfetto_track(category::timer_sampling{}, _name, _track,
-                                                _end);
-                }
-            }
-        }
-
-        tracing::pop_perfetto_track(category::timer_sampling{}, "samples [rocprof-sys]",
-                                    _track, _end_ns, [&](::perfetto::EventContext ctx) {
-                                        if(config::get_perfetto_annotations())
-                                        {
-                                            tracing::add_perfetto_annotation(
-                                                ctx, "end_ns", _end_ns);
-                                        }
-                                    });
-    }
-}
-
-void
 post_process_timemory(std::int64_t                               _tid,
                       const std::vector<timer_sampling_data>&    _timer_data,
                       const std::vector<overflow_sampling_data>& _overflow_data)
@@ -1834,7 +1515,7 @@ post_process_timemory(std::int64_t                               _tid,
     for(const auto& itr : _timer_data)
     {
         using bundle_t = tim::lightweight_tuple<comp::trip_count, sampling_wall_clock,
-                                                sampling_cpu_clock, hw_counters>;
+                                                sampling_cpu_clock>;
 
         const double _elapsed_wc = (itr.m_end - itr.m_beg);
 
@@ -1873,23 +1554,12 @@ post_process_timemory(std::int64_t                               _tid,
 
                 if(_cc && _metrics && _metrics(category::thread_cpu_time{}))
                 {
-                    const double _elapsed_cc = _metrics.get_cpu_timestamp();
+                    const auto elapsed_cpu =
+                        static_cast<double>(_metrics.get_cpu_time().count()) /
+                        static_cast<double>(sampling_cpu_clock::get_unit());
 
-                    _cc->set_value(_elapsed_cc / sampling_cpu_clock::get_unit());
-                    _cc->set_accum(_elapsed_cc / sampling_cpu_clock::get_unit());
-                }
-            }
-
-            if constexpr(tim::trait::is_available<hw_counters>::value)
-            {
-                auto* _hw_counter = iitr.get<hw_counters>();
-
-                if(_hw_counter && _metrics &&
-                   _metrics(type_list<backtrace_metrics::hw_counters>{}) &&
-                   _metrics(category::thread_hardware_counter{}))
-                {
-                    _hw_counter->set_value(_metrics.get_hw_counters());
-                    _hw_counter->set_accum(_metrics.get_hw_counters());
+                    _cc->set_value(elapsed_cpu);
+                    _cc->set_accum(elapsed_cpu);
                 }
             }
 
@@ -2055,51 +1725,6 @@ struct sampling_initialization
 };
 }  // namespace
 void
-postfork_parent_reinit()
-{
-    if(config::get_use_process_sampling())
-    {
-        pmc::postfork_parent_reinit();
-    }
-}
-
-void
-postfork_child_cleanup()
-{
-    if(config::get_use_process_sampling())
-    {
-        pmc::postfork_child_cleanup();
-    }
-}
-
-void
-prefork_lock_pmc_sampler()
-{
-    if(config::get_use_process_sampling() && config::get_use_amd_smi())
-    {
-        pmc::prefork_lock_sampler();
-    }
-}
-
-void
-postfork_parent_unlock_pmc_sampler()
-{
-    if(config::get_use_process_sampling() && config::get_use_amd_smi())
-    {
-        pmc::postfork_parent_unlock_sampler();
-    }
-}
-
-void
-postfork_child_reset_pmc_sampler_lock()
-{
-    if(config::get_use_process_sampling() && config::get_use_amd_smi())
-    {
-        pmc::postfork_child_reset_sampler_lock();
-    }
-}
-
-void
 pause()
 {
     const std::scoped_lock timer_lk{ g_timer_state_mutex };
@@ -2112,7 +1737,7 @@ pause()
     }
 
     LOG_DEBUG("Pausing sampling...");
-    pending_pause_ts.store(tim::get_clock_real_now<std::uint64_t, std::nano>());
+    pending_pause_ts.store(clocks::timeline::now_ns());
     block_samples();
     set_sampler_timers(timer_state::stopped);
 }
@@ -2130,13 +1755,13 @@ resume()
     }
 
     LOG_DEBUG("Resuming sampling...");
-    auto const _pause_ts  = pending_pause_ts.exchange(0);
-    auto const _resume_ts = tim::get_clock_real_now<std::uint64_t, std::nano>();
-    if(_pause_ts > 0)
+    auto const pause_ts  = pending_pause_ts.exchange(0);
+    auto const resume_ts = clocks::timeline::now_ns();
+    if(pause_ts > 0)
     {
         auto const _lk = std::lock_guard<std::mutex>{ pause_mutex };
         pause_intervals.push_back(
-            pause_interval_t{ .pause_ts = _pause_ts, .resume_ts = _resume_ts });
+            pause_interval_t{ .pause_ts = pause_ts, .resume_ts = resume_ts });
     }
 
     set_sampler_timers(timer_state::running);

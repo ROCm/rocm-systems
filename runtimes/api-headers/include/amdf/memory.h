@@ -10,44 +10,100 @@
 extern "C" {
 #endif
 
-/// Physical placement class of a memory profile or live attachment.
+/// Native allocation domain of a memory profile or live attachment. Selection
+/// establishes the backing's origin; it does not pin physical residency against
+/// OS eviction. Access and host-mapping guarantees hold throughout its
+/// lifetime.
 typedef uint32_t amdf_memory_class_t;
 enum amdf_memory_class_e {
   /// No placement class. This value is never accepted by memory creation.
   AMDF_MEMORY_CLASS_UNKNOWN = 0,
   /// System memory accessible through a host mapping, including borrowed pages.
   AMDF_MEMORY_CLASS_SYSTEM = 1,
-  /// Device-local physical memory that may not be host visible.
+  /// Device-local allocation domain that may not be host visible.
   AMDF_MEMORY_CLASS_LOCAL = 2,
   /// Native-private storage qualified by its live scope owner.
   AMDF_MEMORY_CLASS_PRIVATE = 3,
 };
+
+/// Additional initial placement required from an allocating profile.
+/// Scope selection already establishes SYSTEM or device-local storage. These
+/// constraints refine that choice without selecting device consumers.
+typedef uint32_t amdf_memory_placement_kind_t;
+enum amdf_memory_placement_kind_e {
+  /// No additional placement beyond the selected scope and profile.
+  AMDF_MEMORY_PLACEMENT_KIND_NONE = 0,
+  /// Fresh host pages reside on one operating-system NUMA node. Construction
+  /// fails instead of allocating on another node. This does not move borrowed
+  /// or imported pages and does not change the allocating thread's policy.
+  AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA = 1,
+};
+
+/// Set of supported explicit placement kinds, with bit 1 << kind set. NONE
+/// needs no capability bit and is always valid for an allocating profile.
+typedef uint32_t amdf_memory_placement_kinds_t;
+
+/// Required or achieved refinement of an allocation's initial placement.
+typedef struct amdf_memory_placement_t {
+  /// Placement constraint; NONE is the zero-initialized default.
+  amdf_memory_placement_kind_t kind;
+  /// Operating-system NUMA node number for HOST_NUMA; zero for NONE. This is
+  /// an OS topology coordinate, not a GPU endpoint or a scope ordinal. Native
+  /// allocation can fail if the node is unavailable or disallowed by policy.
+  uint32_t node;
+} amdf_memory_placement_t;
 
 /// Required or achieved properties of a memory attachment.
 typedef uint64_t amdf_memory_flags_t;
 enum amdf_memory_flag_bits_e {
   /// The allocation can be explicitly mapped for host access.
   AMDF_MEMORY_FLAG_HOST_VISIBLE = UINT64_C(1) << 0,
-  /// The physical placement is local to the attached device.
+  /// The allocation domain is local to the attached device. Unified SYSTEM
+  /// storage may also provide this property; it does not require a separate
+  /// device-only heap. Host visibility and cache policy remain independent.
   AMDF_MEMORY_FLAG_DEVICE_LOCAL = UINT64_C(1) << 1,
   /// The physical backing can be exported and attached to another device.
   AMDF_MEMORY_FLAG_SHAREABLE = UINT64_C(1) << 2,
   /// The allocation can hold directly published user-mode queue state.
   AMDF_MEMORY_FLAG_QUEUE_STORAGE = UINT64_C(1) << 3,
   /// Host and device access requires no explicit host cache transition.
+  /// Device cache transitions and atomic access are separate capabilities.
   AMDF_MEMORY_FLAG_HOST_COHERENT = UINT64_C(1) << 4,
   /// A stable device address is established before creation returns.
   AMDF_MEMORY_FLAG_DEVICE_ADDRESS = UINT64_C(1) << 5,
+  /// Native mapping-source handles are prepared before construction returns.
+  /// This access may supply ordinary backing to stable address reservations.
+  /// It does not transfer backing ownership or track installed aliases.
+  AMDF_MEMORY_FLAG_MAPPING_SOURCE = UINT64_C(1) << 6,
+  /// Backing can supply independently replaceable WRITE_BACK host aliases.
+  /// Native source handles are prepared during construction. This property
+  /// does not follow from HOST_VISIBLE or a device's MAPPING_SOURCE access.
+  AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE = UINT64_C(1) << 7,
+  /// memory_map supplies ordinary host pages usable as native file-I/O
+  /// buffers, including page-pinned direct I/O. File alignment, resource
+  /// admission, completion, and durability remain caller responsibilities.
+  /// This does not imply storage-to-VRAM, RDMA, or absence of storage-stack
+  /// copies. Other aliases do not inherit this property.
+  AMDF_MEMORY_FLAG_HOST_FILE_IO = UINT64_C(1) << 8,
+  /// Data accesses through this device attachment use an uncached GPU mapping.
+  /// Placement, host cacheability, atomic operations and observer reach remain
+  /// independent. Ordering and visibility still follow memory pair queries.
+  AMDF_MEMORY_FLAG_DEVICE_UNCACHED = UINT64_C(1) << 9,
+  /// The native device address for each byte equals the corresponding pointer
+  /// in the explicit host mapping. This is an attachment property: other
+  /// address kinds and independently registered or imported storage may use
+  /// aliases.
+  AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY = UINT64_C(1) << 10,
 };
 
-/// Exact device page-table access granted to one memory attachment.
+/// Exact page-table access granted to one memory attachment or projection.
 typedef uint32_t amdf_memory_access_t;
 enum amdf_memory_access_bit_e {
-  /// Device loads are permitted from the attachment.
+  /// Loads are permitted from the attachment or projection.
   AMDF_MEMORY_ACCESS_READ = 1u << 0,
-  /// Device stores are permitted to the attachment.
+  /// Stores are permitted to the attachment or projection.
   AMDF_MEMORY_ACCESS_WRITE = 1u << 1,
-  /// Device instruction fetches are permitted from the attachment.
+  /// Instruction fetches are permitted from the attachment or projection.
   AMDF_MEMORY_ACCESS_EXECUTE = 1u << 2,
 };
 
@@ -61,6 +117,8 @@ enum amdf_memory_address_kind_e {
   /// XDNA firmware buffer arguments or scoped instruction-storage addresses.
   /// This is not an address to place directly in a shim DMA descriptor.
   AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE = 2,
+  /// A process host pointer, returned by a host reservation projection.
+  AMDF_MEMORY_ADDRESS_HOST = 3,
 };
 
 /// Set of address kinds, with bit `1 << amdf_memory_address_kind_t` set for
@@ -76,23 +134,44 @@ enum amdf_memory_map_flag_bits_e {
   AMDF_MEMORY_MAP_FLAG_WRITE = 1u << 1,
 };
 
-/// Atomic operations supported by queues and target memory.
+/// Atomic transactions supported by execution sites and target memory.
+/// Integer operations act on the physical word width selected by their table.
+/// A composed operation requires the transactions it actually emits: a CAS loop
+/// does not require native support for the arithmetic inside that loop. These
+/// integer masks make no floating-point or packed/subword atomic promise.
 typedef uint64_t amdf_atomic_operations_t;
 enum amdf_atomic_operation_bits_e {
   /// Waits until an atomic value satisfies a supported condition.
   AMDF_ATOMIC_OPERATION_WAIT = UINT64_C(1) << 0,
-  /// Atomic store.
+  /// Naturally aligned atomic store, without read-modify-write. Support does
+  /// not authorize implementing a store with a stronger atomic transaction.
   AMDF_ATOMIC_OPERATION_STORE = UINT64_C(1) << 1,
   /// No-result atomic addition.
   AMDF_ATOMIC_OPERATION_ADD = UINT64_C(1) << 2,
   /// No-result atomic subtraction.
   AMDF_ATOMIC_OPERATION_SUBTRACT = UINT64_C(1) << 3,
-  /// Atomic bitwise AND.
+  /// No-result atomic bitwise AND.
   AMDF_ATOMIC_OPERATION_AND = UINT64_C(1) << 4,
-  /// Atomic bitwise OR.
+  /// No-result atomic bitwise OR.
   AMDF_ATOMIC_OPERATION_OR = UINT64_C(1) << 5,
-  /// Atomic bitwise XOR.
+  /// No-result atomic bitwise XOR.
   AMDF_ATOMIC_OPERATION_XOR = UINT64_C(1) << 6,
+  /// Naturally aligned atomic load, without read-modify-write.
+  AMDF_ATOMIC_OPERATION_LOAD = UINT64_C(1) << 7,
+  /// Compare/exchange returning the observed old word on success or failure.
+  AMDF_ATOMIC_OPERATION_COMPARE_EXCHANGE = UINT64_C(1) << 8,
+  /// Unconditional exchange returning the old word.
+  AMDF_ATOMIC_OPERATION_EXCHANGE = UINT64_C(1) << 9,
+  /// Atomic addition returning the old word.
+  AMDF_ATOMIC_OPERATION_FETCH_ADD = UINT64_C(1) << 10,
+  /// Atomic subtraction returning the old word.
+  AMDF_ATOMIC_OPERATION_FETCH_SUBTRACT = UINT64_C(1) << 11,
+  /// Atomic bitwise AND returning the old word.
+  AMDF_ATOMIC_OPERATION_FETCH_AND = UINT64_C(1) << 12,
+  /// Atomic bitwise OR returning the old word.
+  AMDF_ATOMIC_OPERATION_FETCH_OR = UINT64_C(1) << 13,
+  /// Atomic bitwise XOR returning the old word.
+  AMDF_ATOMIC_OPERATION_FETCH_XOR = UINT64_C(1) << 14,
 };
 
 /// Atomic wait conditions supported by one queue command representation.
@@ -134,7 +213,7 @@ enum amdf_atomic_scope_e {
   AMDF_ATOMIC_SCOPE_DEVICE = 1,
   /// One correlated device fabric.
   AMDF_ATOMIC_SCOPE_FABRIC = 2,
-  /// Host and every reported device participant.
+  /// System-wide atomic scope, including host CPUs and devices.
   AMDF_ATOMIC_SCOPE_SYSTEM = 3,
 };
 
@@ -145,6 +224,45 @@ typedef struct amdf_atomic_reach_t {
   /// Largest mutually atomic scope for naturally aligned 64-bit accesses.
   amdf_atomic_scope_t scope_64;
 } amdf_atomic_reach_t;
+
+/// Qualified transactions by naturally aligned physical width and scope.
+/// Each cell is independent; a wider-scope instruction that silently executes
+/// at a narrower scope is absent from the wider cell. Zero means no supported
+/// transaction, not an error or a request to discover capabilities by
+/// execution. Atomic-cell guarantees do not replace payload release/acquire
+/// ordering.
+typedef struct amdf_memory_atomic_capabilities_t {
+  /// Qualified 32-bit transactions at device scope.
+  amdf_atomic_operations_t device_scope_32;
+  /// Qualified 64-bit transactions at device scope.
+  amdf_atomic_operations_t device_scope_64;
+  /// Qualified 32-bit transactions at fabric scope.
+  amdf_atomic_operations_t fabric_scope_32;
+  /// Qualified 64-bit transactions at fabric scope.
+  amdf_atomic_operations_t fabric_scope_64;
+  /// Qualified 32-bit transactions at system scope.
+  amdf_atomic_operations_t system_scope_32;
+  /// Qualified 64-bit transactions at system scope.
+  amdf_atomic_operations_t system_scope_64;
+} amdf_memory_atomic_capabilities_t;
+
+/// Optional output of memory_scope_query_device_profile or
+/// memory_query_access_info. The former guarantees the requested contract; the
+/// latter describes the established access. Permissions constrain every cell:
+/// LOAD/WAIT require read, STORE requires write, and RMW requires both.
+/// This qualifies shader instructions on the selected backing. Mutual atomicity
+/// with another site additionally requires the corresponding pair query. The
+/// query neither changes memory policy nor constructs native resources.
+typedef struct amdf_memory_program_atomics_t {
+  /// Must be AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS.
+  amdf_structure_type_t type;
+  /// Must be at least sizeof(amdf_memory_program_atomics_t).
+  uint32_t structure_size;
+  /// Optional output extension chain. No extensions are currently defined.
+  void* next;
+  /// Qualified shader transactions for this exact device access.
+  amdf_memory_atomic_capabilities_t operations;
+} amdf_memory_program_atomics_t;
 
 /// Native representation carried by one external-memory value.
 typedef uint32_t amdf_external_memory_type_t;
@@ -279,6 +397,26 @@ enum amdf_external_memory_support_flag_bits_e {
   AMDF_EXTERNAL_MEMORY_SUPPORT_FLAG_FOREIGN_API = 1u << 4,
 };
 
+/// Independent guarantees about CPU access to a host mapping. Requests name
+/// required guarantees; query results name established guarantees. An absent
+/// bit makes no promise about that property, including its opposite. Reported
+/// guarantees hold for the mapping lifetime, including permitted native
+/// migration. Device coherence and release/acquire operations are separate
+/// contracts.
+typedef uint32_t amdf_host_memory_properties_t;
+enum amdf_host_memory_properties_e {
+  /// No additional CPU caching guarantees required or established.
+  AMDF_HOST_MEMORY_PROPERTY_NONE = 0,
+  /// CPU reads use caches.
+  AMDF_HOST_MEMORY_PROPERTY_READ_CACHED = UINT32_C(1) << 0,
+  /// CPU reads bypass caches.
+  AMDF_HOST_MEMORY_PROPERTY_READ_UNCACHED = UINT32_C(1) << 1,
+  /// CPU writes use write-back caching. Producers also report READ_CACHED.
+  AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK = UINT32_C(1) << 2,
+  /// CPU writes may combine into bursts. Producers also report READ_UNCACHED.
+  AMDF_HOST_MEMORY_PROPERTY_WRITE_COMBINED = UINT32_C(1) << 3,
+};
+
 /// Type-specific import and export limits within one memory profile.
 typedef struct amdf_external_memory_support_t {
   /// External-memory representation described by this entry.
@@ -293,6 +431,11 @@ typedef struct amdf_external_memory_support_t {
   uint64_t byte_length_alignment;
   /// Maximum logical byte length, or zero for no type-specific limit.
   uint64_t maximum_byte_length;
+  /// Additional CPU mapping guarantees for imports using this exact transport
+  /// and provenance. These refine the profile-wide host mapping guarantees.
+  amdf_host_memory_properties_t host_properties;
+  /// Reserved; must be zero.
+  uint32_t reserved;
 } amdf_external_memory_support_t;
 
 /// Maximum external-memory support entries in one profile.
@@ -304,20 +447,6 @@ typedef struct amdf_external_memory_support_t {
 
 /// Indicates that a profile or attachment has no ordinary address domain.
 #define AMDF_ADDRESS_DOMAIN_ORDINAL_NONE UINT32_MAX
-
-/// Host cache behavior of a mapped allocation.
-typedef uint32_t amdf_host_cacheability_t;
-enum amdf_host_cacheability_e {
-  /// The provider cannot describe the mapping's cache behavior.
-  AMDF_HOST_CACHEABILITY_UNKNOWN = 0,
-  /// Ordinary host write-back caching. Device coherence is a separate property
-  /// of the device's access, not of this CPU mapping.
-  AMDF_HOST_CACHEABILITY_WRITE_BACK = 2,
-  /// Host write-combined caching intended for sequential stores.
-  AMDF_HOST_CACHEABILITY_WRITE_COMBINED = 3,
-  /// Uncached host access.
-  AMDF_HOST_CACHEABILITY_UNCACHED = 4,
-};
 
 /// Limits for one way of constructing a memory attachment.
 ///
@@ -336,12 +465,13 @@ typedef struct amdf_memory_construction_capabilities_t {
   /// Required caller-owned host-pointer alignment for registration, or zero
   /// when the operation consumes no host pointer.
   uint64_t registered_host_pointer_alignment;
-  /// Required cache class of caller-owned pages for REGISTER, or UNKNOWN
-  /// when this operation consumes no caller pages. This is a caller-established
-  /// property of the source mapping, not inferred from its pointer value.
-  amdf_host_cacheability_t registered_host_cacheability;
-  /// Reserved for compatible growth and always zero.
-  uint32_t reserved;
+  /// Required CPU mapping guarantees of caller-owned pages for REGISTER, or
+  /// zero when this operation consumes no caller pages. The caller establishes
+  /// these source properties; they are never inferred from the pointer value.
+  amdf_host_memory_properties_t registered_host_properties;
+  /// Explicit placement constraints supported by CREATE; zero for REGISTER
+  /// and IMPORT. No bit promises that a node remains online or has capacity.
+  amdf_memory_placement_kinds_t placement_kinds;
   /// Power-of-two base alignment guaranteed when callers request no stronger
   /// alignment.
   uint64_t minimum_alignment;
@@ -378,7 +508,8 @@ typedef struct amdf_memory_access_requirements_t {
   amdf_memory_access_t access;
   /// Reserved for compatible growth; must be zero.
   uint32_t reserved;
-  /// Required access properties: QUEUE_STORAGE, HOST_COHERENT, DEVICE_ADDRESS.
+  /// Required access properties: QUEUE_STORAGE, HOST_COHERENT, DEVICE_ADDRESS,
+  /// MAPPING_SOURCE, DEVICE_UNCACHED, HOST_ADDRESS_IDENTITY.
   amdf_memory_flags_t flags;
   /// Interfaces whose complete logical-range addresses must be established.
   amdf_memory_address_kinds_t address_kinds;
@@ -399,7 +530,7 @@ typedef struct amdf_memory_access_capabilities_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_memory_access_capabilities_t)`.
   uint32_t structure_size;
-  /// Optional output extension chain. No extensions are currently defined.
+  /// Optional amdf_memory_program_atomics_t output extension.
   void* next;
   /// Permissions present for every construction of this contract.
   amdf_memory_access_t guaranteed_access;
@@ -419,6 +550,31 @@ typedef struct amdf_memory_access_capabilities_t {
   amdf_memory_address_kinds_t address_kinds;
 } amdf_memory_access_capabilities_t;
 
+/// Properties established for an exact host view.
+typedef uint32_t amdf_host_mapping_features_t;
+enum amdf_host_mapping_feature_bits_e {
+  /// Native file operations can access and pin this ordinary host view.
+  /// File completion publishes reads into the buffer; file writes consume
+  /// previously system-visible bytes. FILE_IO pair queries describe the
+  /// device-side visibility operations. The caller retains the mapping and
+  /// backing until every accepted I/O and final reader has completed.
+  AMDF_HOST_MAPPING_FEATURE_FILE_IO = UINT32_C(1) << 0,
+  /// Ordinary CPU atomic accesses are supported through this mapping, subject
+  /// to its read/write permissions and the CPU's instruction widths and
+  /// alignment requirements. This excludes device apertures that cannot
+  /// accept CPU atomic transactions. It does not establish atomicity with any
+  /// device; exact pair reach and device operation support remain independent.
+  AMDF_HOST_MAPPING_FEATURE_ATOMIC_ACCESS = UINT32_C(1) << 1,
+  /// Native buffered file reads and writes can access this host view without
+  /// pinning its pages. HOST pair queries describe the required visibility
+  /// operations around the completed I/O, just as for ordinary CPU accesses.
+  /// The caller retains the mapping and backing until every accepted I/O and
+  /// final reader has completed. This does not permit direct I/O or registered
+  /// buffers. FILE_IO also permits buffered I/O with its FILE_IO pair protocol,
+  /// even when this bit is absent. Neither feature selects a transfer policy.
+  AMDF_HOST_MAPPING_FEATURE_BUFFERED_FILE_IO = UINT32_C(1) << 2,
+};
+
 /// Range and access capabilities of explicit host mappings.
 typedef struct amdf_host_mapping_capabilities_t {
   /// Maximum logical mapping length in bytes.
@@ -429,7 +585,11 @@ typedef struct amdf_host_mapping_capabilities_t {
   uint64_t byte_length_granularity;
   /// Host read and write requests accepted by the profile.
   amdf_memory_map_flags_t supported_access;
-  /// Reserved for future use and always zero.
+  /// Features guaranteed for views returned by memory_map on this profile.
+  amdf_host_mapping_features_t features;
+  /// CPU access guarantees common to every host view from this profile.
+  amdf_host_memory_properties_t properties;
+  /// Reserved; must be zero.
   uint32_t reserved;
 } amdf_host_mapping_capabilities_t;
 
@@ -458,6 +618,11 @@ typedef struct amdf_memory_profile_t {
   amdf_memory_flags_t guaranteed_flags;
   /// Properties which callers may require from this profile.
   amdf_memory_flags_t supported_flags;
+  /// Cached native prerequisite status. OK means the construction route was
+  /// available at discovery, not that capacity is reserved. An unavailable
+  /// optional route retains its native reason without failing profile queries
+  /// or unrelated routes. Construction remains authoritative.
+  amdf_status_t availability;
   /// Provider-owned physical allocation limits, or all-zero without CREATE.
   amdf_memory_construction_capabilities_t allocation;
   /// Caller-owned host registration limits, or all-zero without REGISTER.
@@ -486,6 +651,16 @@ enum amdf_memory_scope_kind_e {
   AMDF_MEMORY_SCOPE_KIND_PRIVATE = 2,
 };
 
+/// Physical storage and observation properties of a borrowed scope.
+typedef uint32_t amdf_memory_scope_flags_t;
+enum amdf_memory_scope_flag_bits_e {
+  /// Shares general system RAM with the instance's SYSTEM scope. Multiple
+  /// profiles or endpoint-local views do not contribute additional capacity.
+  AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED = UINT32_C(1) << 0,
+  /// Supports memory_scope_sample_observation without waiting for device work.
+  AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES = UINT32_C(1) << 1,
+};
+
 /// Complete immutable facts of one borrowed storage scope.
 typedef struct amdf_memory_scope_info_t {
   /// Must be `AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO`.
@@ -500,7 +675,32 @@ typedef struct amdf_memory_scope_info_t {
   uint32_t memory_profile_count;
   /// Physical storage endpoint for LOCAL; all zero otherwise.
   amdf_endpoint_id_t physical_endpoint_id;
+  /// Physical storage capacity captured at discovery, or zero when unknown.
+  /// All profiles of this scope share these bytes. This is neither an
+  /// allocation limit nor a reservation or currently available budget.
+  uint64_t capacity_byte_length;
+  /// Physical sharing and native observation capabilities.
+  amdf_memory_scope_flags_t flags;
+  /// Reserved; zero.
+  uint32_t reserved;
 } amdf_memory_scope_info_t;
+
+/// Explicit snapshot of native memory capacity and allocation headroom.
+/// Other processes, reclaimable system pages, and native residency budgets may
+/// affect availability. The values promise neither a successful allocation nor
+/// residency, and sampling introduces no ordering with submitted work.
+typedef struct amdf_memory_scope_observation_t {
+  /// Must be `AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_OBSERVATION`.
+  amdf_structure_type_t type;
+  /// Must be at least `sizeof(amdf_memory_scope_observation_t)`.
+  uint32_t structure_size;
+  /// Optional output extension chain. No extensions are currently defined.
+  void* next;
+  /// Current physical capacity in bytes; may change after discovery.
+  uint64_t capacity_byte_length;
+  /// Current native allocation headroom, no greater than physical capacity.
+  uint64_t available_byte_length;
+} amdf_memory_scope_observation_t;
 
 /// Parameters obtaining one backing and all requested live-device accesses.
 typedef struct amdf_memory_create_info_t {
@@ -516,7 +716,8 @@ typedef struct amdf_memory_create_info_t {
   uint32_t memory_profile_ordinal;
   /// Number of entries in accesses; zero requests CPU-only system memory.
   uint32_t access_count;
-  /// Required backing properties: HOST_VISIBLE, DEVICE_LOCAL and SHAREABLE.
+  /// Required backing properties: HOST_VISIBLE, DEVICE_LOCAL, SHAREABLE and
+  /// HOST_MAPPING_SOURCE and HOST_FILE_IO.
   amdf_memory_flags_t required_flags;
   /// Logical byte length established for every requested consumer. Native
   /// allocation rounding is reported separately and grants no additional
@@ -529,19 +730,25 @@ typedef struct amdf_memory_create_info_t {
   /// keeps this address range backed by the same live pages through
   /// `memory_destroy`. A failed native detach can leave registrations live;
   /// that error does not authorize recycling the source. Registration does
-  /// not take ownership.
+  /// not take ownership. Construction may maintain every CPU cache line
+  /// intersecting this logical range; the caller excludes concurrent access
+  /// to those lines until construction returns, including through aliases.
   void* registered_host_pointer;
   /// Caller-ordered consumers, consumed during the call and not retained.
   /// Devices must be unique and belong to the scope's instance. NULL at zero
   /// count. Each device remains a caller-enforced lifetime dependency.
   const amdf_memory_device_access_t* accesses;
-  /// Cache class of registered_host_pointer, or UNKNOWN for CREATE. The caller
-  /// establishes this property from the source allocation/mapping contract and
-  /// keeps it unchanged while registered. A pointer alone does not establish a
-  /// cache class. UNKNOWN and unsupported classes are rejected for REGISTER.
-  amdf_host_cacheability_t registered_host_cacheability;
+  /// CPU mapping guarantees of registered_host_pointer, or zero for CREATE.
+  /// The caller establishes these from the source allocation/mapping contract
+  /// and keeps them unchanged while registered. They must include the profile's
+  /// registration requirements; a pointer alone establishes no guarantee.
+  amdf_host_memory_properties_t registered_host_properties;
   /// Reserved for compatible growth; must be zero.
   uint32_t reserved;
+  /// Additional required placement for CREATE. NONE preserves the selected
+  /// profile's ordinary policy. REGISTER requires NONE because the caller
+  /// already owns the pages; this operation never relocates them.
+  amdf_memory_placement_t placement;
 } amdf_memory_create_info_t;
 
 /// Immutable backing properties of one live memory resource.
@@ -561,7 +768,8 @@ typedef struct amdf_memory_info_t {
   uint32_t access_count;
   /// Reserved for compatible growth; always zero.
   uint32_t reserved;
-  /// Achieved backing properties: HOST_VISIBLE, DEVICE_LOCAL and SHAREABLE.
+  /// Achieved backing properties: HOST_VISIBLE, DEVICE_LOCAL, SHAREABLE and
+  /// HOST_MAPPING_SOURCE.
   amdf_memory_flags_t flags;
   /// Byte offset of logical byte zero in the physical backing.
   uint64_t source_byte_offset;
@@ -578,7 +786,30 @@ typedef struct amdf_memory_info_t {
   uint64_t native_allocation_granularity;
   /// Identity shared by attachments to the same physical backing, when known.
   amdf_physical_memory_id_t physical_backing_id;
+  /// Enforced placement of owned backing. NONE makes no additional guarantee
+  /// about registered/imported pages, even when their source has placement.
+  amdf_memory_placement_t placement;
 } amdf_memory_info_t;
+
+/// Cleanup outcome of memory destruction or failed construction rollback.
+/// This record owns no resource and creates no retry obligation. It is written
+/// on every call when requested, including when the operation itself fails.
+typedef struct amdf_memory_release_info_t {
+  /// First native cleanup error, or OK when cleanup succeeded or was
+  /// unnecessary. Construction returns its original error independently of this
+  /// value.
+  amdf_status_t status;
+  /// Allocation-owned native payload bytes whose relinquishment was not
+  /// established before metadata was consumed. Includes native rounding and
+  /// backing preserved after a failed consumer detach; excludes empty address
+  /// reservations and driver/library metadata. This is a conservative capacity
+  /// charge, not a measurement of resident pages or immediate OS availability.
+  /// REGISTER and IMPORT report zero because their backing belongs to another
+  /// owner. Zero does not grant permission to recycle registered/imported
+  /// source storage after a cleanup error; the source lifetime contract still
+  /// applies.
+  uint64_t abandoned_byte_length;
+} amdf_memory_release_info_t;
 
 /// Immutable facts of one established device access to a memory resource.
 typedef struct amdf_memory_access_info_t {
@@ -586,7 +817,7 @@ typedef struct amdf_memory_access_info_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_memory_access_info_t)`.
   uint32_t structure_size;
-  /// Optional output extension chain. No extensions are currently defined.
+  /// Optional amdf_memory_program_atomics_t output extension.
   void* next;
   /// Resource-local ordinal identifying this access.
   uint32_t ordinal;
@@ -594,8 +825,9 @@ typedef struct amdf_memory_access_info_t {
   amdf_memory_access_t access;
   /// Identity of the required live consumer, not an allocation owner.
   amdf_device_id_t device_id;
-  /// Established access properties: QUEUE_STORAGE, HOST_COHERENT and
-  /// DEVICE_ADDRESS. Backing properties belong to amdf_memory_info_t.
+  /// Established access properties: QUEUE_STORAGE, HOST_COHERENT,
+  /// DEVICE_ADDRESS, MAPPING_SOURCE, DEVICE_UNCACHED and
+  /// HOST_ADDRESS_IDENTITY. Backing properties belong to amdf_memory_info_t.
   amdf_memory_flags_t flags;
   /// Supported atomic operations on naturally aligned 32-bit words.
   amdf_atomic_operations_t atomic_operations_32;
@@ -625,7 +857,8 @@ typedef struct amdf_memory_import_info_t {
   uint32_t memory_profile_ordinal;
   /// Number of entries in accesses.
   uint32_t access_count;
-  /// Required backing properties: HOST_VISIBLE, DEVICE_LOCAL and SHAREABLE.
+  /// Required backing properties: HOST_VISIBLE, DEVICE_LOCAL, SHAREABLE and
+  /// HOST_MAPPING_SOURCE.
   amdf_memory_flags_t required_flags;
   /// Minimum power-of-two destination device-address alignment, or zero for
   /// profile policy. A nonzero external source offset must be divisible by
@@ -798,11 +1031,11 @@ typedef struct amdf_host_mapping_info_t {
   void* next;
   /// Achieved host read and write access.
   amdf_memory_map_flags_t flags;
-  /// Host cache behavior of the mapped pages.
-  amdf_host_cacheability_t cacheability;
+  /// Established CPU mapping guarantees, independent of visibility recipes.
+  amdf_host_memory_properties_t properties;
   /// First mapped byte borrowed until `host_mapping_destroy` is called.
   void* pointer;
-  /// Byte offset of `pointer` within the logical memory attachment.
+  /// Byte offset of `pointer` within its memory or reservation owner.
   uint64_t memory_byte_offset;
   /// Mapped byte length.
   uint64_t byte_length;
@@ -812,8 +1045,8 @@ typedef struct amdf_host_mapping_info_t {
   uint64_t byte_length_granularity;
   /// Host cache-line length in bytes, or zero when not applicable.
   uint32_t cache_line_size;
-  /// Reserved for future use and always zero.
-  uint32_t reserved;
+  /// Properties of this exact view, independent of other aliases or bindings.
+  amdf_host_mapping_features_t features;
   /// Available host flush operation, independent of any consumer's coherence.
   /// UNKNOWN means unsupported; NONE means no cache operation is necessary.
   amdf_cache_transition_t flush;
@@ -829,9 +1062,19 @@ enum amdf_memory_site_kind_e {
   AMDF_MEMORY_SITE_KIND_DEVICE = 0,
   /// A live host mapping, including its range and CPU cache behavior.
   AMDF_MEMORY_SITE_KIND_HOST = 1,
+  /// OS-managed native file-buffer access through value.host.mapping. The
+  /// view must report FILE_IO. A file read is a memory producer; a file write
+  /// is a memory consumer. The caller supplies I/O completion and excludes
+  /// conflicting access. This site owns no file, queue, or I/O request and
+  /// does not describe raw-controller DMA or mutual atomic access. Views
+  /// reporting only BUFFERED_FILE_IO use HOST sites instead.
+  AMDF_MEMORY_SITE_KIND_FILE_IO = 2,
+  /// Shader execution through one initialized device access, independent of
+  /// the queue engine that launches the program.
+  AMDF_MEMORY_SITE_KIND_PROGRAM = 3,
 };
 
-/// One concrete device access or host mapping in a pair query.
+/// One concrete device, CPU, or native file-buffer access in a pair query.
 typedef struct amdf_memory_site_t {
   /// Must be `AMDF_STRUCTURE_TYPE_MEMORY_SITE`.
   amdf_structure_type_t type;
@@ -854,20 +1097,50 @@ typedef struct amdf_memory_site_t {
       /// Exact queue family used for access and cache transitions.
       uint32_t queue_family_ordinal;
     } device;
-    /// Host mapping supplying memory identity, range and cache behavior.
-    amdf_host_mapping_t* host_mapping;
+    /// Exact shader access; no queue family is required.
+    struct {
+      /// Memory containing the immutable device access.
+      amdf_memory_t* memory;
+      /// Resource-local access ordinal identifying the consuming device.
+      uint32_t access_ordinal;
+      /// Must be zero.
+      uint32_t reserved;
+    } program;
+    /// CPU or file-buffer view and the backing being qualified for that view.
+    struct {
+      /// Live mapping supplying the address range and immutable cache policy.
+      amdf_host_mapping_t* mapping;
+      /// Backing to qualify for a reservation view. Required for a reservation
+      /// view; NULL for a view created by memory_map, which knows its backing.
+      /// The query is conditional on corresponding bytes being installed. It
+      /// neither inspects current bindings nor retains this memory.
+      amdf_memory_t* source_memory;
+    } host;
   } value;
 } amdf_memory_site_t;
 
+/// Properties of a prospective access, independent of backing placement.
+typedef uint32_t amdf_memory_profile_site_flags_t;
+enum amdf_memory_profile_site_flag_e {
+  /// HOST describes memory_reservation_map instead of memory_map. The backing
+  /// must be prepared with HOST_MAPPING_SOURCE and permit the requested host
+  /// access. The query describes the reservation alias's CPU cache protocol,
+  /// conditional on corresponding source bytes being installed. It reserves
+  /// no addresses, allocates no backing, and inspects no current mappings.
+  AMDF_MEMORY_PROFILE_SITE_FLAG_HOST_RESERVATION = UINT32_C(1) << 0,
+};
+
 /// One prospective access within a scope/profile construction contract.
-/// DEVICE names an exact queue family; it does not qualify shader/program-side
-/// cache operations. HOST names a view created through memory_map on that
-/// backing.
+/// DEVICE names an exact queue family. PROGRAM names a shader access, whose
+/// release/acquire recipes execute in the program. HOST normally names a view
+/// created through memory_map;
+/// HOST_RESERVATION selects the independently mapped reservation view. FILE_IO
+/// names memory_map on that backing and requires its reported view feature.
 typedef struct amdf_memory_profile_site_t {
   /// Selects the active member of value.
   amdf_memory_site_kind_t kind;
-  /// Reserved for compatible growth; must be zero.
-  uint32_t reserved;
+  /// View qualification; zero selects the backing's ordinary access.
+  amdf_memory_profile_site_flags_t flags;
   /// Local execution site or intended host-view permissions.
   union {
     /// Device access in the query's caller-ordered live consumer array.
@@ -877,6 +1150,13 @@ typedef struct amdf_memory_profile_site_t {
       /// Exact queue family of that device's endpoint.
       uint32_t queue_family_ordinal;
     } device;
+    /// Shader access in the caller-ordered live consumer array.
+    struct {
+      /// Index into the query's accesses array.
+      uint32_t access_ordinal;
+      /// Must be zero.
+      uint32_t reserved;
+    } program;
     /// Required host read and write permissions.
     amdf_memory_map_flags_t host_access;
   } value;
@@ -901,8 +1181,8 @@ typedef struct amdf_memory_profile_pair_query_t {
   /// Caller-ordered live consumers, as used by construction; NULL at zero
   /// count.
   const amdf_memory_device_access_t* accesses;
-  /// Source mapping cache class for REGISTER; UNKNOWN for other operations.
-  amdf_host_cacheability_t registered_host_cacheability;
+  /// Source CPU mapping guarantees for REGISTER; zero for other operations.
+  amdf_host_memory_properties_t registered_host_properties;
   /// Reserved for compatible growth; must be zero.
   uint32_t reserved;
   /// Exact import transport, or zero for CREATE and REGISTER profiles.
@@ -935,7 +1215,7 @@ typedef struct amdf_memory_pair_info_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_memory_pair_info_t)`.
   uint32_t structure_size;
-  /// Optional output extension chain. No extensions are currently defined.
+  /// Optional amdf_memory_pair_atomics_t output extension.
   void* next;
   /// Direct reach and mapping-source capabilities.
   amdf_memory_pair_flags_t flags;
@@ -945,12 +1225,33 @@ typedef struct amdf_memory_pair_info_t {
   amdf_cache_transition_t acquire;
   /// Width-specific mutually atomic reach shared by both execution sites. This
   /// does not imply operation support; callers also intersect both the queue
-  /// family and target-memory operation masks.
+  /// family and target-memory operation masks. Other mapped accesses retain
+  /// their own operation and reach requirements; a mapping alone does not
+  /// grant atomic support.
   amdf_atomic_reach_t atomic_reach;
   /// Informational fixed transition cost in nanoseconds. The value is valid
   /// only when `AMDF_MEMORY_PAIR_FLAG_FIXED_COST_KNOWN` is set.
   uint64_t estimated_fixed_cost_nanoseconds;
 } amdf_memory_pair_info_t;
+
+/// Optional output of either memory-pair query. Every combination of producer
+/// and consumer transactions in a matching width/scope cell is mutually atomic
+/// on corresponding bytes of the queried backing. An empty side makes no
+/// promise for that cell. Pair guarantees are not transitive to other sites.
+/// Separate release/acquire recipes in the base result govern payload
+/// visibility.
+typedef struct amdf_memory_pair_atomics_t {
+  /// Must be AMDF_STRUCTURE_TYPE_MEMORY_PAIR_ATOMICS.
+  amdf_structure_type_t type;
+  /// Must be at least sizeof(amdf_memory_pair_atomics_t).
+  uint32_t structure_size;
+  /// Optional output extension chain. No extensions are currently defined.
+  void* next;
+  /// Producer transactions qualified against every corresponding consumer bit.
+  amdf_memory_atomic_capabilities_t producer;
+  /// Consumer transactions qualified against every corresponding producer bit.
+  amdf_memory_atomic_capabilities_t consumer;
+} amdf_memory_pair_atomics_t;
 
 #ifdef __cplusplus
 }  // extern "C"

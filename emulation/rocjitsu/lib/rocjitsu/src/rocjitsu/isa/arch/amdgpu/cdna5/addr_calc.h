@@ -8,6 +8,7 @@
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mtype.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
 
 #include <cstdint>
 #include <optional>
@@ -47,6 +48,13 @@ void flat_calculate_addresses(const VflatMachineInst &inst, amdgpu::Wavefront &w
 void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront &wf,
                               amdgpu::VectorMemState &d);
 
+/// @brief Whether an address is in one of the two global memory segments, whose
+/// top byte is all zeros or all ones (CDNA5 ISA 6.10).
+constexpr bool in_global_segment(uint64_t address) {
+  const uint64_t top_byte = address >> 56;
+  return top_byte == 0x00 || top_byte == 0xff;
+}
+
 /// @brief Compute an absolute async LDS address within the workgroup allocation.
 ///
 /// @returns amdgpu::kInvalidLdsAddress when any byte in the access is outside
@@ -54,6 +62,21 @@ void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront 
 /// cannot be represented in 32 bits.
 uint32_t async_lds_lane_address(const VglobalMachineInst &inst, const amdgpu::Wavefront &wf,
                                 uint32_t lds_operand, uint32_t access_size_bytes);
+
+/// @brief The LDS bytes one lane of an async store reads.
+struct AsyncLdsSource {
+  uint32_t address = amdgpu::kInvalidLdsAddress; ///< Absolute LDS address, or invalid.
+  uint32_t bytes = 0; ///< Leading bytes read from address; the rest read zero.
+};
+
+/// @brief Compute the LDS source of one async store lane.
+///
+/// @returns the absolute address and the leading bytes of the access inside
+/// the wave's allocation; bytes past it read zero. That out-of-range behavior
+/// is a modeling choice: the ISA specifies it for async loads only. A lane that
+/// reads no bytes returns amdgpu::kInvalidLdsAddress.
+AsyncLdsSource async_lds_lane_source(const VglobalMachineInst &inst, const amdgpu::Wavefront &wf,
+                                     uint32_t lds_operand, uint32_t access_size_bytes);
 
 void flat_calculate_addresses(const VscratchMachineInst &inst, amdgpu::Wavefront &wf,
                               amdgpu::VectorMemState &d);
@@ -69,10 +92,12 @@ void ds_calculate_addresses_all_lanes(const VdsMachineInst &inst, amdgpu::Wavefr
                                       amdgpu::VectorMemState &d);
 
 inline amdgpu::Mtype mtype_from_bits(bool sc0, bool sc1) {
-  if (sc1)
+  if (sc1) {
     return amdgpu::Mtype::UC;
-  if (sc0)
+  }
+  if (sc0) {
     return amdgpu::Mtype::CC;
+  }
   return amdgpu::Mtype::RW;
 }
 

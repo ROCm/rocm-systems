@@ -44,6 +44,10 @@ A process only accepts an attachment if ``rocprofiler-register`` loaded the atta
 
   Because this behavior is compiled into ``librocprofiler-register.so``, the target process must load the rebuilt library for the change to take effect. For the full build and install procedure, see the `rocprofiler-register README <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-register#build-and-installation>`_.
 
+Attachment support is initialized independently of launch-time profiling. If profiling is already
+active in the target process, attaching starts the requested tool without interrupting the existing
+profiling session. Detaching stops only the attached tool.
+
 .. _process_attachment_permissions:
 
 Obtain permission to trace the target process
@@ -97,15 +101,11 @@ The Python file ``rocprof-attach`` can be directly called to attach to a specifi
 
 In the preceding example, the ``rocprof-attach`` will attach to the process with PID 12345 and the library ``path/to/your-tool-library.so`` will be loaded by ROCprofiler-SDK from within that process. ``detach`` will be called after 5000 milliseconds and ``rocprof-attach`` will exit when detachment is complete.
 
-By default, ``rocprof-attach`` attaches to the target process and all of its descendant processes. To attach only to the specified PID, pass ``--attach-children=false``:
+By default, ``rocprof-attach`` attempts to attach to the target process and all of its descendant processes. Processes without an attachment listener are skipped with a warning. To attach only to the specified PID, pass ``--attach-children=false``:
 
 .. code-block:: bash
 
    $ rocprof-attach -p 12345 -t path/to/your-tool-library.so --attach-children=false
-
-The PID specified with ``rocprof-attach -p`` (or ``rocprofv3 --attach``) is the root of the attachment operation and must have attachment support enabled. The process tree is snapshotted first, but the root is attached before any descendants are attempted. If any part of root attachment fails, the operation returns immediately without attempting the snapshotted descendants. Therefore, passing a non-attachable launcher as the root will not attach its child processes, even when those children support attachment.
-
-After the root attaches successfully, descendants without an attachment listener are skipped with a warning. This commonly applies to CPU-only workers created with ``fork()`` after the parent started its listener, because threads aren't inherited across ``fork()``. Skipped descendants aren't profiled. A fork-only child that performs GPU work must initialize its own attachment support before it can be attached.
 
 More information can be found by invoking ``rocprof-attach -h``
 
@@ -137,7 +137,7 @@ The attach function performs the entire attachment process, including attachment
 - **attach_library**: Optional - Tool library to use for attachment and detachment.
    - Default works for nearly all applications.
    - If unspecified, defaults to the absolute path of ``librocprofiler-sdk-rocattach.so``.
-- **attach_children**: Optional - Specifies whether to attach to the target process and all of its descendant processes.
+- **attach_children**: Optional - Specifies whether to attempt attachment to the target process and all of its descendant processes.
    - Defaults to ``True``; pass ``False`` to attach only to the specified PID.
 
 C Functions
@@ -148,13 +148,13 @@ The C library ``librocprofiler-sdk-rocattach.so`` defines attach and detach func
 .. code-block:: cpp
 
    extern "C" {
-       // Attach to a process and all of its descendant processes
+       // Attempt to attach to a process and all of its descendant processes
        rocattach_status_t rocattach_attach_tree(int pid) ROCATTACH_API;
 
        // Attach to a single process only
        rocattach_status_t rocattach_attach(int pid) ROCATTACH_API;
 
-       // Detach from a process and all of its descendant processes
+       // Detach from the processes attached by the matching tree call
        rocattach_status_t rocattach_detach_tree(int pid) ROCATTACH_API;
 
        // Detach from a single process (or all sessions when pid=0)
@@ -163,12 +163,12 @@ The C library ``librocprofiler-sdk-rocattach.so`` defines attach and detach func
 
 **Function Details:**
 
-- **rocattach_attach_tree(int pid)**: Attaches to a process and all of its descendants.
-   - Snapshots the full process tree rooted at ``pid`` via ``/proc`` before attaching.
-   - Attempts the root first and returns immediately if any part of root attachment fails.
-   - After the root succeeds, attachment proceeds through the snapshot in breadth-first order.
-   - A descendant without an attachment listener is skipped with a warning and doesn't affect the return status.
-   - Other descendant attachment failures are logged and attachment continues with the remaining processes; the return status reflects the last error seen.
+- **rocattach_attach_tree(int pid)**: Attempts to attach to a process and all of its descendants.
+   - Enumerates the full process tree rooted at ``pid`` via ``/proc`` before attaching.
+   - Attachment proceeds in breadth-first order from the root.
+   - Processes without an attachment listener are skipped with a warning. Other individual failures are logged as errors. In both cases, attachment continues with the remaining processes.
+   - Returns ``ROCATTACH_STATUS_SUCCESS`` if at least one process in the tree attached, even if the root did not. The attached processes are recorded for ``rocattach_detach_tree``.
+   - Returns the status of the last failure if no process attached. Nothing is recorded in that case.
    - The process tree is snapshotted at the time of the call; processes spawned after this point are not included.
 
 - **rocattach_attach(int pid)**: Attaches to a single process only.
@@ -176,11 +176,11 @@ The C library ``librocprofiler-sdk-rocattach.so`` defines attach and detach func
    - Doesn't attach to child processes.
    - When profiling applications that spawn child processes, use ``rocattach_attach_tree`` instead.
 
-- **rocattach_detach_tree(int pid)**: Detaches the tree attachment rooted at ``pid``.
-   - Uses the process list recorded by the corresponding ``rocattach_attach_tree`` call; it doesn't rescan ``/proc``.
-   - Detaches only processes that attached successfully. Skipped or failed descendants aren't recorded.
-   - Processes created after the attachment snapshot aren't detached.
+- **rocattach_detach_tree(int pid)**: Detaches from the processes attached by the matching tree call.
+   - Detaches exactly the processes recorded by the ``rocattach_attach_tree`` call for the same ``pid``; ``/proc`` is not re-enumerated.
+   - Returns ``ROCATTACH_STATUS_ERROR_INVALID_ARGUMENT`` if no tree attachment is recorded for ``pid``.
    - Symmetric counterpart to ``rocattach_attach_tree``; use these two together.
+   - Reentrant: the sessions lock is held only while the recorded list is taken and during each per-process detach, so concurrent calls from multiple threads are safe.
 
 - **rocattach_detach(int pid)**: Detaches from a single process.
    - Takes the target process ID as a parameter.

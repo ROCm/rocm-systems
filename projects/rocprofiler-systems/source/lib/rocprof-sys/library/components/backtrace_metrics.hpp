@@ -11,17 +11,19 @@
 #include "library/thread_data.hpp"
 
 #include <timemory/components/base.hpp>
-#include <timemory/components/papi/papi_array.hpp>
-#include <timemory/components/papi/types.hpp>
 #include <timemory/mpl/concepts.hpp>
 #include <timemory/utility/type_list.hpp>
 #include <timemory/variadic/types.hpp>
+
+#include <fmt/format.h>
 
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <set>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace rocprofsys
@@ -33,19 +35,13 @@ namespace component
 {
 struct backtrace_metrics : comp::empty_base
 {
-    static constexpr size_t num_hw_counters = TIMEMORY_PAPI_ARRAY_SIZE;
-
-    using clock_type        = std::chrono::steady_clock;
     using value_type        = void;
-    using hw_counters       = tim::component::papi_array<num_hw_counters>;
-    using hw_counter_data_t = hw_counters::value_type;
     using system_clock      = std::chrono::system_clock;
     using system_time_point = system_clock::time_point;
 
     using categories_t =
         type_list<category::thread_cpu_time, category::thread_peak_memory,
-                  category::thread_context_switch, category::thread_page_fault,
-                  category::thread_hardware_counter, hw_counters>;
+                  category::thread_context_switch, category::thread_page_fault>;
     static constexpr size_t num_categories = std::tuple_size<categories_t>::value;
     using valid_array_t                    = std::bitset<num_categories>;
 
@@ -61,10 +57,7 @@ struct backtrace_metrics : comp::empty_base
     backtrace_metrics& operator=(backtrace_metrics&&) noexcept = default;
 
     static void configure(bool, std::int64_t _tid = threading::get_id());
-    static void init_perfetto(std::int64_t _tid, valid_array_t);
-    static void fini_perfetto(std::int64_t _tid, valid_array_t);
     static void init_cache(std::int64_t _tid, valid_array_t);
-    static std::vector<std::string> get_hw_counter_labels(std::int64_t);
 
     template <typename Tp>
     static bool get_valid(Tp, valid_array_t);
@@ -87,14 +80,12 @@ struct backtrace_metrics : comp::empty_base
         requires(!concepts::is_type_listing<Tp>::value)
     bool operator()(type_list<Tp>) const;
 
-    auto        get_valid() const { return m_valid; }
-    auto        get_cpu_timestamp() const { return m_cpu; }
-    auto        get_peak_memory() const { return m_mem_peak; }
-    auto        get_context_switches() const { return m_ctx_swch; }
-    auto        get_page_faults() const { return m_page_flt; }
-    const auto& get_hw_counters() const { return m_hw_counter; }
+    [[nodiscard]] auto get_valid() const { return m_valid; }
+    [[nodiscard]] auto get_cpu_time() const { return m_cpu_time; }
+    [[nodiscard]] auto get_peak_memory() const { return m_mem_peak; }
+    [[nodiscard]] auto get_context_switches() const { return m_ctx_swch; }
+    [[nodiscard]] auto get_page_faults() const { return m_page_flt; }
 
-    void post_process_perfetto(std::int64_t _tid, std::uint64_t _ts) const;
     void cache_backtrace_data(std::int64_t _tid, std::uint64_t _ts) const;
 
     backtrace_metrics& operator-=(const backtrace_metrics&);
@@ -106,12 +97,11 @@ struct backtrace_metrics : comp::empty_base
     }
 
 private:
-    valid_array_t     m_valid;
-    std::int64_t      m_cpu        = 0;
-    std::int64_t      m_mem_peak   = 0;
-    std::int64_t      m_ctx_swch   = 0;
-    std::int64_t      m_page_flt   = 0;
-    hw_counter_data_t m_hw_counter = {};
+    valid_array_t            m_valid;
+    std::chrono::nanoseconds m_cpu_time = {};
+    std::int64_t             m_mem_peak = 0;
+    std::int64_t             m_ctx_swch = 0;
+    std::int64_t             m_page_flt = 0;
 };
 
 template <typename Tp>

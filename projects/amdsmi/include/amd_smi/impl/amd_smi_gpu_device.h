@@ -41,7 +41,6 @@ namespace amd::smi {
  */
 
 constexpr auto kIFOE_DRIVER_BASE_PATH = std::string_view("/sys/bus/pci/drivers/ifoe/");
-constexpr auto kUALOE_BASE_PATH = std::string_view("/sys/class/drm/");
 constexpr auto kUALOE_UALINK_DIRECTORY = std::string_view("/device/ualink");
 constexpr auto kUALOE_LINK_TYPE = std::string_view("link_type");
 constexpr auto kUALOE_ACCEL_ID = std::string_view("accel_id");
@@ -133,8 +132,10 @@ class AMDSmiGPUDevice : public AMDSmiProcessor {
   const std::string& get_gpu_path() const;
   amdsmi_bdf_t get_bdf();
   bool check_if_drm_is_supported() { return drm_.check_if_drm_is_supported(); }
+  bool has_libdrm() const { return drm_.has_libdrm(); }
   uint32_t get_vendor_id();
-  const GPUComputeProcessList_t& amdgpu_get_compute_process_list(
+  amdsmi_status_t amdgpu_get_compute_process_list(
+      GPUComputeProcessList_t& compute_process_list,
       ComputeProcessListType_t list_type = ComputeProcessListType_t::kAllProcessesOnDevice);
   amdsmi_status_t amdgpu_query_cpu_affinity(std::string& cpu_affinity) const;
 
@@ -167,17 +168,16 @@ class AMDSmiGPUDevice : public AMDSmiProcessor {
   IGPUBackend* backend_ = nullptr;
   uint32_t gpu_id_;
   std::string path_;
-  amdsmi_bdf_t bdf_;
+  amdsmi_bdf_t bdf_{};
   FabricBDFList_t fabric_bdf_list_;
-  uint32_t vendor_id_;
+  uint32_t vendor_id_{};
   AMDSmiDrm& drm_;
   uint32_t card_index_;
   uint32_t drm_render_minor_;
-  uint64_t kfd_gpu_id_;  // Used to decode vram usage for KFD processes
-  GPUComputeProcessList_t compute_process_list_;
+  uint64_t kfd_gpu_id_;   // Used to decode vram usage for KFD processes
   std::string gpu_uuid_;  // Device UUID for UALoE identification
-  int32_t get_compute_process_list_impl(GPUComputeProcessList_t& compute_process_list,
-                                        ComputeProcessListType_t list_type);
+  amdsmi_status_t get_compute_process_list_impl(GPUComputeProcessList_t& compute_process_list,
+                                                ComputeProcessListType_t list_type);
   void populate_ifoe_fabric_bdf_list();
   // UALoE — session is opened lazily on the first get_ualoe_handle() call
   void open_ualoe_session();

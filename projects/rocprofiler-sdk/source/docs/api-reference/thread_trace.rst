@@ -83,13 +83,17 @@ The configuration parameters are described here:
 
 - ROCPROFILER_THREAD_TRACE_PARAMETER_SHADER_ENGINE_MASK: Configures the Shader Engine (SE) mask, which determines the SEs to be traced. This is a bitmask where each bit corresponds to a SE. For MI3xx, each hex digit corresponds to an XCD. It's highly recommended to trace only one SE at a time to avoid data loss.
 
-- ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU: Configures the target Compute Unit (CU) or WGP. Instruction tracing can only operate on a single CU or WGP at a time. The same target is used for all SEs in ``ROCPROFILER_THREAD_TRACE_PARAMETER_SHADER_ENGINE_MASK``.
+- ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU: Configures the target Compute Unit (CU) or WGP. Instruction tracing can only operate on a single CU or WGP at a time. The same target is used for all SEs in ``ROCPROFILER_THREAD_TRACE_PARAMETER_SHADER_ENGINE_MASK``. A negative value selects one available on all traced SEs.
 
 - ROCPROFILER_THREAD_TRACE_PARAMETER_SIMD_SELECT: Configures SIMD selection. For gfx9, this is a bitmask where each bit corresponds to a SIMD lane. For example, 0xF selects all SIMD lanes in the ``target_cu``. For gfx10, gfx11, and gfx12, this selects a single SIMD ID to trace. Results are taken mod4 for compatibility with gfx9 so 0xF selects SIMD3 of the target WGP.
 
 - ROCPROFILER_THREAD_TRACE_PARAMETER_BUFFER_SIZE: Configures the buffer size. This buffer is shared among all SEs specified in ROCPROFILER_THREAD_TRACE_PARAMETER_SHADER_ENGINE_MASK. There is a minimal side effect to specifying a larger buffer size, except for increased VRAM usage.
 
 - ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE: Controls when the profiler allocates thread trace queues, signals, and memory for each configured GPU. See `Resource initialization modes`_ below.
+
+- ROCPROFILER_THREAD_TRACE_PARAMETER_EXEC_MASK_TRACE: Enables instruction-level EXEC mask population count tracking on gfx12 and later when nonzero (default: zero, disabled). Enabling it on architectures older than gfx12 returns ``ROCPROFILER_STATUS_ERROR_AGENT_ARCH_NOT_SUPPORTED``. It requires instruction tracing; combining it with nonzero ``ROCPROFILER_THREAD_TRACE_PARAMETER_NO_DETAIL`` returns ``ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT``.
+
+With EXEC tracking enabled, decoded wave records contain ``execmask_size`` entries in ``execmask``. Each entry gives the writing instruction's index in ``instructions_array``, its timestamp, and the number of active lanes in the new mask. These fields require a recent decoder library. Before accessing either field, check at runtime that ``wave.size >= offsetof(rocprofiler_thread_trace_decoder_wave_t, execmask_size) + sizeof(wave.execmask_size)``; an older decoder's wave record is smaller.
 
 
 The thread trace can be configured in two primary modes: device-wide or per-dispatch, as described in the following sections.

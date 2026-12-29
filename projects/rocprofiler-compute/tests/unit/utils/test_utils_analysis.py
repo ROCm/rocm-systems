@@ -4,7 +4,6 @@
 """Unit tests for utils/utils_analysis.py."""
 
 import gzip
-import math
 import os
 from pathlib import Path
 
@@ -14,14 +13,104 @@ import pytest
 
 import utils.utils_analysis as utils_analysis
 from utils.utils_analysis import (
-    CallTreeNode,
-    KernelStats,
-    NodeRollup,
-    build_call_trees,
-    build_operator_summary,
-    parse_top_level_location,
-    rollup_node_stats,
+    COUNTER_RESULTS_COLUMNS,
+    assign_native_ids,
+    find_native_artifacts,
+    join_native_counters,
+    number_gpus_by_node,
+    process_rocpd_csv,
+    split_counters_by_pass,
 )
+
+ALL_NATIVE_KINDS = ("counters", "dispatch", "kernel_symbols", "agents")
+DISPATCH_FIELDS = {
+    "Kernel_Name": "kernel_a",
+    "Grid_Size": 64,
+    "Workgroup_Size": 64,
+    "LDS_Per_Workgroup": 0,
+    "GPU_ID": 0,
+    "Scratch_Per_Workitem": 0,
+    "Arch_VGPR": 8,
+    "Accum_VGPR": 0,
+    "SGPR": 8,
+    "Kernel_ID": 0,
+}
+# Pass 1 copies SQ_WAVES from pass 0 and misses dispatch 2.
+TWO_PASS_COUNTER_ROWS = [
+    ("pmc_perf_0", 1, "SQ_WAVES", 4, 0, 10),
+    ("pmc_perf_0", 1, "GRBM_GUI_ACTIVE", 100, 0, 10),
+    ("pmc_perf_0", 2, "SQ_WAVES", 8, 20, 30),
+    ("pmc_perf_0", 2, "GRBM_GUI_ACTIVE", 200, 20, 30),
+    ("pmc_perf_1", 1, "SQ_WAVES", 6, 100, 130),
+    ("pmc_perf_1", 1, "SQ_BUSY_CYCLES", 50, 100, 130),
+]
+
+
+def counter_rows(rows):
+    """Long counter rows from (pass, dispatch, counter, value, start, end)."""
+    return pd.DataFrame([
+        {
+            **DISPATCH_FIELDS,
+            "Pass_Key": pass_key,
+            "Dispatch_ID": dispatch_id,
+            "Counter_Name": counter_name,
+            "Counter_Value": counter_value,
+            "Start_Timestamp": start,
+            "End_Timestamp": end,
+        }
+        for pass_key, dispatch_id, counter_name, counter_value, start, end in rows
+    ])
+
+
+def native_counters(*rows):
+    """Native counter rows as (dispatch_id, counter_name, counter_value)."""
+    return pd.DataFrame([
+        {
+            "dispatch_id": dispatch_id,
+            "counter_name": counter_name,
+            "counter_value": counter_value,
+        }
+        for dispatch_id, counter_name, counter_value in rows
+    ])
+
+
+def native_dispatches(*dispatch_ids, kernel_id=7, start=1000):
+    # The correlation id is offset so a test cannot mistake it for the
+    # dispatch id.
+    return pd.DataFrame([
+        {
+            "dispatch_id": dispatch_id,
+            "gpu_id": 2,
+            "kernel_id": kernel_id,
+            "grid_size": 1048576,
+            "workgroup_size": 256,
+            "lds_per_workgroup": 0,
+            "scratch_per_workitem": 0,
+            "start_timestamp": start + dispatch_id,
+            "end_timestamp": start + dispatch_id + 500,
+            "correlation_id": dispatch_id + 500,
+        }
+        for dispatch_id in dispatch_ids
+    ])
+
+
+def native_symbols(kernel_id=7):
+    return pd.DataFrame([
+        {
+            "kernel_id": kernel_id,
+            "kernel_name": "vecCopy(double*, int)",
+            "kernel_short_name": "vecCopy",
+            "arch_vgpr": 4,
+            "accum_vgpr": 4,
+            "sgpr": 16,
+        }
+    ])
+
+
+def touch_native_process(workload_dir, fbase, pid, kinds):
+    for kind in kinds:
+        (workload_dir / f"{kind}_{fbase}_{pid}.csv.gz").touch()
+
 
 # =============================================================================
 # TESTS FOR EMPTY WORKLOAD
@@ -597,19 +686,8 @@ def test_impute_counters_iteration_multiplex(tmp_path: Path) -> None:
 
     df = pd.DataFrame(data)
 
-    # For "kernel" policy
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
-    # Sort by Dispatch_ID to ensure consistent order
-    result = result.sort_values(by="Dispatch_ID")
-    assert isinstance(result, pd.DataFrame)
-    assert len(result) == 3  # Ensure same number of rows
-    # Assert Counter1 and Counter2 imputed for first two dispatches
-    assert result["Counter2"].iloc[0] == 500
-    assert result["Counter1"].iloc[1] == 100
-
-    # For "kernel_launch_params" policy
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
     # Sort by Dispatch_ID to ensure consistent order
     result = result.sort_values(by="Dispatch_ID")
@@ -640,74 +718,8 @@ def test_impute_counters_iteration_multiplex(tmp_path: Path) -> None:
 
     df = pd.DataFrame(data)
 
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
-    )
-    # Sort by Dispatch_ID to ensure consistent order
-    result = result.sort_values(by="Dispatch_ID")
-
-    assert isinstance(result, pd.DataFrame)
-    assert len(result) == 3  # Ensure same number of rows
-    # No imputation possible
-    assert pd.isna(result["Counter2"].iloc[0])
-    assert pd.isna(result["Counter1"].iloc[1])
-    assert pd.isna(result["Counter2"].iloc[2])
-
-    # Test multi_kernel
-    data = {
-        "Dispatch_ID": [1, 2, 3],
-        "GPU_ID": [0, 0, 0],
-        "Grid_Size": [1024, 1024, 512],
-        "Workgroup_Size": [64, 64, 64],
-        "LDS_Per_Workgroup": [32, 32, 32],
-        "Scratch_Per_Workitem": [0, 0, 0],
-        "Arch_VGPR": [16, 16, 16],
-        "Accum_VGPR": [0, 0, 0],
-        "SGPR": [32, 32, 32],
-        "Kernel_Name": ["kernel_a", "kernel_b", "kernel_a"],
-        "Start_Timestamp": [1000, 1200, 1400],
-        "End_Timestamp": [1500, 1700, 1900],
-        "Kernel_ID": [1, 1, 1],
-        "Counter1": [100, None, None],
-        "Counter2": [None, 500, 300],
-    }
-
-    df = pd.DataFrame(data)
-
-    # For "kernel" policy
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
-    # Sort by Dispatch_ID to ensure consistent order
-    result = result.sort_values(by="Dispatch_ID")
-    # Assert Counter1 and Counter2 imputed for first and last dispatches
-    assert result["Counter2"].iloc[0] == 300
-    assert result["Counter1"].iloc[2] == 100
-
-    assert isinstance(result, pd.DataFrame)
-    assert len(result) == 3  # Ensure same number of rows
-
-    # For "kernel_launch_params" policy
-    data = {
-        "Dispatch_ID": [1, 2, 3],
-        "GPU_ID": [0, 0, 0],
-        "Grid_Size": [1024, 1024, 1024],
-        "Workgroup_Size": [64, 64, 32],
-        "LDS_Per_Workgroup": [32, 24, 32],
-        "Scratch_Per_Workitem": [0, 0, 0],
-        "Arch_VGPR": [16, 16, 16],
-        "Accum_VGPR": [0, 0, 0],
-        "SGPR": [32, 32, 32],
-        "Kernel_Name": ["kernel_a", "kernel_a", "kernel_a"],
-        "Start_Timestamp": [1000, 1200, 1400],
-        "End_Timestamp": [1500, 1700, 1900],
-        "Kernel_ID": [1, 1, 1],
-        "Counter1": [100, None, 300],
-        "Counter2": [None, 500, None],
-    }
-
-    df = pd.DataFrame(data)
-
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
     # Sort by Dispatch_ID to ensure consistent order
     result = result.sort_values(by="Dispatch_ID")
@@ -743,8 +755,8 @@ def test_impute_counters_iteration_multiplex(tmp_path: Path) -> None:
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
     result = result.sort_values(by="Dispatch_ID")
 
@@ -780,422 +792,9 @@ def test_impute_counters_iteration_multiplex(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_parse_location_normal():
-    assert parse_top_level_location("10@main.py:60/#10@main.py:21") == "main.py:60"
-
-
-def test_parse_location_single_entry():
-    assert parse_top_level_location("5@train.py:42") == "train.py:42"
-
-
-def test_parse_location_nan():
-    assert parse_top_level_location(float("nan")) == "unknown:0"
-
-
-def test_parse_location_none():
-    assert parse_top_level_location(None) == "unknown:0"
-
-
-def test_parse_location_empty():
-    assert parse_top_level_location("") == "unknown:0"
-    assert parse_top_level_location("   ") == "unknown:0"
-
-
-def test_parse_location_no_at_sign():
-    assert parse_top_level_location("no_at_sign") == "unknown:0"
-
-
-def test_parse_location_no_colon():
-    assert parse_top_level_location("10@mainpy") == "unknown:0"
-
-
-def test_kernel_stats_defaults_min_max_to_none():
-    stats = KernelStats()
-    assert stats.min_duration_ns is None
-    assert stats.max_duration_ns is None
-
-
-def test_call_tree_node_defaults_dispatch_stats_to_none():
-    node = CallTreeNode(name="x")
-    assert node.min_dispatch_ns is None
-    assert node.max_dispatch_ns is None
-    assert node.mean_dispatch_ns is None
-
-
-def test_call_tree_node_call_count_is_property_of_invocation_ids():
-    node = CallTreeNode(name="x")
-    assert node.call_count == 0
-    node.invocation_ids.add("ctx1")
-    node.invocation_ids.add("ctx2")
-    assert node.call_count == 2
-
-
-def test_rollup_leaf_node():
-    node = CallTreeNode(name="leaf")
-    node.kernels["kern_a"] = KernelStats(launches=2, total_duration_ns=1000.0)
-    rollup = rollup_node_stats(node)
-    assert rollup.launches == 2
-    assert rollup.total_duration_ns == 1000.0
-    assert node.kernel_launches == 2
-
-
-def test_rollup_leaf_node_with_no_min_max_returns_none():
-    node = CallTreeNode(name="leaf")
-    node.kernels["kern"] = KernelStats(launches=1, total_duration_ns=0.0)
-    rollup = rollup_node_stats(node)
-    assert isinstance(rollup, NodeRollup)
-    assert rollup.min_dispatch_ns is None
-    assert rollup.max_dispatch_ns is None
-    assert node.min_dispatch_ns is None
-    assert node.max_dispatch_ns is None
-    assert node.mean_dispatch_ns == 0.0
-
-
-def test_rollup_leaf_node_with_zero_launches_has_mean_none():
-    node = CallTreeNode(name="leaf")
-    rollup = rollup_node_stats(node)
-    assert rollup.launches == 0
-    assert node.mean_dispatch_ns is None
-
-
-def test_rollup_propagates_min_max_from_kernel_stats():
-    node = CallTreeNode(name="leaf")
-    node.kernels["k"] = KernelStats(
-        launches=2,
-        total_duration_ns=3000.0,
-        min_duration_ns=1000.0,
-        max_duration_ns=2000.0,
-    )
-    rollup_node_stats(node)
-    assert node.min_dispatch_ns == 1000.0
-    assert node.max_dispatch_ns == 2000.0
-    assert node.mean_dispatch_ns == 1500.0
-
-
-def test_rollup_parent_rolls_up_children():
-    child = CallTreeNode(name="child")
-    child.kernels["kern_a"] = KernelStats(launches=3, total_duration_ns=3000.0)
-    parent = CallTreeNode(name="parent")
-    parent.children["child"] = child
-    parent.kernels["kern_b"] = KernelStats(launches=1, total_duration_ns=500.0)
-    rollup_node_stats(parent)
-    assert parent.kernel_launches == 4
-    assert child.kernel_launches == 3
-
-
-def test_rollup_deep_hierarchy():
-    grandchild = CallTreeNode(name="grandchild")
-    grandchild.kernels["k"] = KernelStats(launches=1, total_duration_ns=100.0)
-    child = CallTreeNode(name="child")
-    child.children["grandchild"] = grandchild
-    child.kernels["k2"] = KernelStats(launches=2, total_duration_ns=200.0)
-    root = CallTreeNode(name="root")
-    root.children["child"] = child
-    rollup_node_stats(root)
-    assert grandchild.kernel_launches == 1
-    assert child.kernel_launches == 3
-    assert root.kernel_launches == 3
-
-
-def test_build_call_trees_empty_df():
-    assert build_call_trees(pd.DataFrame()) == {}
-
-
-def test_build_call_trees_missing_columns():
-    assert build_call_trees(pd.DataFrame([{"Operator_Name": "a"}])) == {}
-
-
-def test_build_call_trees_single_dispatch():
-    df = pd.DataFrame([
-        {
-            "Operator_Name": "torch.nn.Linear",
-            "Kernel_Name": "gemm_kernel",
-            "Context_Id": "10@train.py:42",
-            "Start_Timestamp_kernel": 1000,
-            "End_Timestamp_kernel": 2000,
-        }
-    ])
-    call_trees = build_call_trees(df)
-    assert "train.py:42" in call_trees
-    assert call_trees["train.py:42"].kernel_launches == 1
-    assert "torch.nn.Linear" in call_trees["train.py:42"].children
-
-
-def test_build_call_trees_hierarchy_split():
-    df = pd.DataFrame([
-        {
-            "Operator_Name": "aten/linear/addmm",
-            "Kernel_Name": "gemm_kernel",
-            "Context_Id": "10@file.py:1",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 1000,
-        }
-    ])
-    call_trees = build_call_trees(df)
-    root = call_trees["file.py:1"]
-    assert "aten" in root.children
-    assert "linear" in root.children["aten"].children
-    assert "addmm" in root.children["aten"].children["linear"].children
-
-
-def test_build_call_trees_multiple_dispatches_same_kernel():
-    rows = [
-        {
-            "Operator_Name": "op_a",
-            "Kernel_Name": "kern",
-            "Context_Id": "10@f.py:1",
-            "Start_Timestamp_kernel": i * 1000,
-            "End_Timestamp_kernel": (i + 1) * 1000,
-        }
-        for i in range(3)
-    ]
-    call_trees = build_call_trees(pd.DataFrame(rows))
-    assert call_trees["f.py:1"].kernel_launches == 3
-    assert call_trees["f.py:1"].children["op_a"].kernels["kern"].launches == 3
-
-
-def test_build_call_trees_dedup_identical_timestamps():
-    row = {
-        "Operator_Name": "op",
-        "Kernel_Name": "kern",
-        "Context_Id": "10@f.py:1",
-        "Start_Timestamp_kernel": 1000,
-        "End_Timestamp_kernel": 2000,
-    }
-    assert build_call_trees(pd.DataFrame([row, row]))["f.py:1"].kernel_launches == 1
-
-
-def test_build_call_trees_no_context_id():
-    df = pd.DataFrame([
-        {
-            "Operator_Name": "op",
-            "Kernel_Name": "kern",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 1000,
-        }
-    ])
-    assert "unknown:0" in build_call_trees(df)
-
-
-def test_build_call_trees_duration_rollup():
-    df = pd.DataFrame([
-        {
-            "Operator_Name": "parent/child",
-            "Kernel_Name": "kern_a",
-            "Context_Id": "10@f.py:1",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 1_000_000,
-        },
-        {
-            "Operator_Name": "parent",
-            "Kernel_Name": "kern_b",
-            "Context_Id": "10@f.py:1",
-            "Start_Timestamp_kernel": 2_000_000,
-            "End_Timestamp_kernel": 3_000_000,
-        },
-    ])
-    call_trees = build_call_trees(df)
-    root = call_trees["f.py:1"]
-    assert root.kernel_launches == 2
-    assert root.children["parent"].kernel_launches == 2
-    assert root.children["parent"].children["child"].kernel_launches == 1
-
-
-def test_build_call_trees_multiple_source_locations():
-    df = pd.DataFrame([
-        {
-            "Operator_Name": "op_a",
-            "Kernel_Name": "kern",
-            "Context_Id": "10@a.py:1",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 1000,
-        },
-        {
-            "Operator_Name": "op_b",
-            "Kernel_Name": "kern",
-            "Context_Id": "10@b.py:2",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 1000,
-        },
-    ])
-    call_trees = build_call_trees(df)
-    assert "a.py:1" in call_trees
-    assert "b.py:2" in call_trees
-
-
 # ---------------------------------------------------------------------------
 # build_operator_summary
 # ---------------------------------------------------------------------------
-
-
-_OPERATOR_SUMMARY_COLUMNS = [
-    "Operator",
-    "Location",
-    "Calls",
-    "Dispatches",
-    "Dispatches_Per_Call",
-    "Total_GPU",
-    "Pct_Total_GPU",
-    "Mean_Per_Call",
-    "Mean_Per_Dispatch",
-    "Min_Dispatch",
-    "Max_Dispatch",
-]
-
-
-def _build_summary_from_dataframe(rows):
-    call_trees = build_call_trees(pd.DataFrame(rows))
-    return build_operator_summary(call_trees)
-
-
-def test_build_operator_summary_empty_input_returns_empty_with_full_schema():
-    summary = build_operator_summary({})
-    assert list(summary.columns) == _OPERATOR_SUMMARY_COLUMNS
-    assert summary.empty
-
-
-def test_build_operator_summary_skips_synthetic_location_root():
-    summary = _build_summary_from_dataframe([
-        {
-            "Operator_Name": "op_a",
-            "Kernel_Name": "kern",
-            "Context_Id": "10@f.py:1",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 1_000_000,
-        }
-    ])
-    assert "f.py:1" not in summary["Operator"].tolist()
-    assert "op_a" in summary["Operator"].tolist()
-
-
-def test_build_operator_summary_row_values_for_single_dispatch():
-    summary = _build_summary_from_dataframe([
-        {
-            "Operator_Name": "op_a",
-            "Kernel_Name": "kern",
-            "Context_Id": "10@f.py:1",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 2_000_000,
-        }
-    ])
-    row = summary.loc[summary["Operator"] == "op_a"].iloc[0]
-    assert row["Location"] == "f.py:1"
-    assert row["Calls"] == 1
-    assert row["Dispatches"] == 1
-    assert row["Dispatches_Per_Call"] == 1.0
-    assert row["Total_GPU"] == pytest.approx(2.0)
-    assert row["Pct_Total_GPU"] == pytest.approx(100.0)
-    assert row["Mean_Per_Call"] == pytest.approx(2.0)
-    assert row["Mean_Per_Dispatch"] == pytest.approx(2.0)
-    assert row["Min_Dispatch"] == pytest.approx(2.0)
-    assert row["Max_Dispatch"] == pytest.approx(2.0)
-
-
-def test_build_operator_summary_sort_by_total_descending():
-    summary = _build_summary_from_dataframe([
-        {
-            "Operator_Name": "small_op",
-            "Kernel_Name": "kern",
-            "Context_Id": "10@f.py:1",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 1_000_000,
-        },
-        {
-            "Operator_Name": "big_op",
-            "Kernel_Name": "kern",
-            "Context_Id": "20@f.py:2",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 10_000_000,
-        },
-    ])
-    operators_in_order = summary["Operator"].tolist()
-    assert operators_in_order.index("big_op") < operators_in_order.index("small_op")
-
-
-def test_build_operator_summary_pct_total_gpu_sums_to_100_at_top_level():
-    summary = _build_summary_from_dataframe([
-        {
-            "Operator_Name": "op_a",
-            "Kernel_Name": "kern",
-            "Context_Id": "10@f.py:1",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 3_000_000,
-        },
-        {
-            "Operator_Name": "op_b",
-            "Kernel_Name": "kern",
-            "Context_Id": "20@f.py:2",
-            "Start_Timestamp_kernel": 0,
-            "End_Timestamp_kernel": 1_000_000,
-        },
-    ])
-    op_a_pct = summary.loc[summary["Operator"] == "op_a", "Pct_Total_GPU"].iloc[0]
-    op_b_pct = summary.loc[summary["Operator"] == "op_b", "Pct_Total_GPU"].iloc[0]
-    assert op_a_pct == pytest.approx(75.0)
-    assert op_b_pct == pytest.approx(25.0)
-
-
-def test_build_operator_summary_pct_total_gpu_is_nan_when_grand_total_zero():
-    root = CallTreeNode(name="f.py:1")
-    op = CallTreeNode(name="op")
-    op.kernel_launches = 1
-    op.total_duration_ms = 0.0
-    op.invocation_ids.add("ctx")
-    root.children["op"] = op
-    summary = build_operator_summary({"f.py:1": root})
-    pct = summary.loc[summary["Operator"] == "op", "Pct_Total_GPU"].iloc[0]
-    assert math.isnan(pct)
-
-
-def test_build_operator_summary_min_max_mean_are_nan_when_no_dispatch_stats():
-    root = CallTreeNode(name="f.py:1")
-    op = CallTreeNode(name="op")
-    op.kernel_launches = 1
-    op.total_duration_ms = 5.0
-    op.invocation_ids.add("ctx")
-    root.children["op"] = op
-    summary = build_operator_summary({"f.py:1": root})
-    row = summary.loc[summary["Operator"] == "op"].iloc[0]
-    assert math.isnan(row["Min_Dispatch"])
-    assert math.isnan(row["Max_Dispatch"])
-    assert math.isnan(row["Mean_Per_Dispatch"])
-
-
-def test_build_operator_summary_calls_nan_when_no_invocation_ids():
-    root = CallTreeNode(name="f.py:1")
-    op = CallTreeNode(name="torch.ops.x")
-    op.kernel_launches = 2
-    op.total_duration_ms = 4.0
-    op.mean_dispatch_ns = 2_000_000.0
-    op.min_dispatch_ns = 2_000_000.0
-    op.max_dispatch_ns = 2_000_000.0
-    root.children["torch.ops.x"] = op
-    summary = build_operator_summary({"f.py:1": root})
-    row = summary.loc[summary["Operator"] == "torch.ops.x"].iloc[0]
-    assert math.isnan(row["Calls"])
-    assert math.isnan(row["Dispatches_Per_Call"])
-    assert math.isnan(row["Mean_Per_Call"])
-    assert row["Dispatches"] == 2
-
-
-# get_matrix_ops_type Tests
-##############################################################################
-
-
-def test_get_matrix_ops_type():
-    """
-    CDNA2/3/4 GPU series should return MFMA.
-    Non-CDNA GPU series should return WMMA, including unknown series or empty str.
-    """
-    from utils.utils_analysis import get_matrix_ops_type
-
-    assert get_matrix_ops_type("MI200") == "MFMA"
-    assert get_matrix_ops_type("MI300") == "MFMA"
-    assert get_matrix_ops_type("MI350") == "MFMA"
-
-    assert get_matrix_ops_type("navi3") == "WMMA"
-    assert get_matrix_ops_type("unknown_series") == "WMMA"
-    assert get_matrix_ops_type("") == "WMMA"
 
 
 # =============================================================================
@@ -1217,8 +816,8 @@ def seed_perfmon_files(tmp_path: Path, count: int) -> None:
         (perfmon / f"pmc_perf_{i}.yaml").touch()
 
 
-def test_impute_multiplex_kernel_policy(tmp_path: Path) -> None:
-    """Test imputation with kernel policy on a single kernel."""
+def test_impute_multiplex_single_kernel(tmp_path: Path) -> None:
+    """Test imputation on a single kernel."""
 
     data = {
         "Dispatch_ID": [1, 2, 3],
@@ -1240,43 +839,8 @@ def test_impute_multiplex_kernel_policy(tmp_path: Path) -> None:
 
     df = pd.DataFrame(data)
 
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
-
-    # Sort by Dispatch_ID to ensure consistent order
-    result = result.sort_values(by="Dispatch_ID")
-    assert isinstance(result, pd.DataFrame)
-    assert len(result) == 3  # Ensure same number of rows
-
-    # Assert Counter2 imputed for first dispatch, Counter1 imputed for second dispatch
-    assert result["Counter2"].iloc[0] == 500
-    assert result["Counter1"].iloc[1] == 100
-
-
-def test_impute_multiplex_kernel_launch_params_policy(tmp_path: Path) -> None:
-    """Test imputation with kernel_launch_params policy on a single kernel."""
-
-    data = {
-        "Dispatch_ID": [1, 2, 3],
-        "GPU_ID": [0, 0, 0],
-        "Grid_Size": [1024, 512, 1024],
-        "Workgroup_Size": [64, 64, 64],
-        "LDS_Per_Workgroup": [32, 32, 32],
-        "Scratch_Per_Workitem": [0, 0, 0],
-        "Arch_VGPR": [16, 16, 16],
-        "Accum_VGPR": [0, 0, 0],
-        "SGPR": [32, 32, 32],
-        "Kernel_Name": ["kernel_a", "kernel_a", "kernel_a"],
-        "Start_Timestamp": [1000, 1200, 1400],
-        "End_Timestamp": [1500, 1700, 1900],
-        "Kernel_ID": [1, 1, 1],
-        "Counter1": [100, None, None],
-        "Counter2": [None, 500, 300],
-    }
-
-    df = pd.DataFrame(data)
-
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
 
     # Sort by Dispatch_ID to ensure consistent order
@@ -1290,8 +854,8 @@ def test_impute_multiplex_kernel_launch_params_policy(tmp_path: Path) -> None:
     assert len(result) == 3
 
 
-def test_impute_multiplex_kernel_launch_params_no_imputation(tmp_path: Path) -> None:
-    """Test imputation with kernel_launch_params when no imputation is possible."""
+def test_impute_multiplex_no_imputation(tmp_path: Path) -> None:
+    """Test imputation when no imputation is possible."""
 
     data = {
         "Dispatch_ID": [1, 2, 3],
@@ -1316,8 +880,8 @@ def test_impute_multiplex_kernel_launch_params_no_imputation(tmp_path: Path) -> 
     num_counter_bucket = 2
     seed_perfmon_files(tmp_path, count=num_counter_bucket)
 
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
 
     # Sort by Dispatch_ID to ensure consistent order
@@ -1336,46 +900,10 @@ def test_impute_multiplex_kernel_launch_params_no_imputation(tmp_path: Path) -> 
     assert pd.isna(result["Counter2"].iloc[2])
 
 
-def test_impute_multiplex_multi_kernel_kernel_policy(tmp_path: Path) -> None:
-    """Test imputation with kernel policy on multiple kernels."""
-
-    data = {
-        "Dispatch_ID": [1, 2, 3],
-        "GPU_ID": [0, 0, 0],
-        "Grid_Size": [1024, 1024, 512],
-        "Workgroup_Size": [64, 64, 64],
-        "LDS_Per_Workgroup": [32, 32, 32],
-        "Scratch_Per_Workitem": [0, 0, 0],
-        "Arch_VGPR": [16, 16, 16],
-        "Accum_VGPR": [0, 0, 0],
-        "SGPR": [32, 32, 32],
-        "Kernel_Name": ["kernel_a", "kernel_b", "kernel_a"],
-        "Start_Timestamp": [1000, 1200, 1400],
-        "End_Timestamp": [1500, 1700, 1900],
-        "Kernel_ID": [1, 1, 1],
-        "Counter1": [100, None, None],
-        "Counter2": [None, 500, 300],
-    }
-
-    df = pd.DataFrame(data)
-
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
-
-    # Sort by Dispatch_ID to ensure consistent order
-    result = result.sort_values(by="Dispatch_ID")
-
-    # Assert Counter1 and Counter2 imputed for first and last dispatches
-    assert result["Counter2"].iloc[0] == 300
-    assert result["Counter1"].iloc[2] == 100
-
-    assert isinstance(result, pd.DataFrame)
-    assert len(result) == 3  # Ensure same number of rows
-
-
-def test_impute_multiplex_multi_kernel_kernel_launch_params_no_imputation(
+def test_impute_multiplex_multi_kernel_no_imputation(
     tmp_path: Path,
 ) -> None:
-    """Test imputation with kernel_launch_params when no imputation is possible."""
+    """Test imputation when no imputation is possible."""
 
     data = {
         "Dispatch_ID": [1, 2, 3],
@@ -1400,8 +928,8 @@ def test_impute_multiplex_multi_kernel_kernel_launch_params_no_imputation(
     num_counter_bucket = 2
     seed_perfmon_files(tmp_path, count=num_counter_bucket)
 
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
 
     # Sort by Dispatch_ID to ensure consistent order
@@ -1422,7 +950,7 @@ def test_impute_multiplex_multi_kernel_kernel_launch_params_no_imputation(
 
 def test_fewer_dispatches_single_kernel(tmp_path: Path) -> None:
     """
-    Test imputation with kernel policy on a single kernel with
+    Test imputation on a single kernel with
     fewer dispatches than buckets.
 
     1 kernel, 3 counters, only 2 dispatches (missing C3 bucket).
@@ -1452,7 +980,9 @@ def test_fewer_dispatches_single_kernel(tmp_path: Path) -> None:
     # C1, C2, C3 form 3 round-robin buckets but the kernel only had 2 dispatches.
     num_counter_bucket = 3
     seed_perfmon_files(tmp_path, count=num_counter_bucket)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID")
 
     assert isinstance(result, pd.DataFrame)
@@ -1470,7 +1000,7 @@ def test_fewer_dispatches_single_kernel(tmp_path: Path) -> None:
 
 def test_fewer_dispatches_multiple_kernels_both_incomplete(tmp_path: Path) -> None:
     """
-    Test imputation with kernel policy on multiple kernels, both incomplete.
+    Test imputation on multiple kernels, both incomplete.
 
     kernel_a: buckets {C1}, {C2} (missing C3)
     kernel_b: buckets {C1}, {C2} (missing C3)
@@ -1499,7 +1029,9 @@ def test_fewer_dispatches_multiple_kernels_both_incomplete(tmp_path: Path) -> No
     # C1, C2, C3 form 3 round-robin buckets but each kernel has only 2 dispatches.
     num_counter_bucket = 3
     seed_perfmon_files(tmp_path, count=num_counter_bucket)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID")
 
     assert isinstance(result, pd.DataFrame)
@@ -1524,7 +1056,7 @@ def test_fewer_dispatches_multiple_kernels_both_incomplete(tmp_path: Path) -> No
 
 def test_fewer_dispatches_one_incomplete_one_complete(tmp_path: Path) -> None:
     """
-    Test imputation with kernel policy on one kernel incomplete, second complete.
+    Test imputation on one kernel incomplete, second complete.
 
     kernel_a: 2 dispatches (missing C3 bucket)
     kernel_b: 3 dispatches covering all 3 buckets
@@ -1559,7 +1091,9 @@ def test_fewer_dispatches_one_incomplete_one_complete(tmp_path: Path) -> None:
     # C1, C2, C3 form 3 round-robin buckets; kernel_a has only 2 dispatches.
     num_counter_bucket = 3
     seed_perfmon_files(tmp_path, count=num_counter_bucket)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID")
 
     assert isinstance(result, pd.DataFrame)
@@ -1587,10 +1121,9 @@ def test_fewer_dispatches_one_incomplete_one_complete(tmp_path: Path) -> None:
 
 def test_fewer_dispatches_same_kernel_different_launch_params(tmp_path: Path) -> None:
     """
-    Test imputation with kernel_launch_params on the same kernel
-    with different launch params.
+    Test imputation on the same kernel with different launch params.
 
-    kernel_launch_params policy splits into 2 groups, each incomplete.
+    Launch params split the kernel into 2 groups, each incomplete.
     Config 1 (Grid=1024, WG=64, LDS=32): buckets {C1}, {C2}
     Config 2 (Grid=512,  WG=32, LDS=16): buckets {C1}, {C2}
     """
@@ -1623,8 +1156,8 @@ def test_fewer_dispatches_same_kernel_different_launch_params(tmp_path: Path) ->
     # C1, C2, C3 form 3 round-robin buckets but each launch config has 2 dispatches.
     num_counter_bucket = 3
     seed_perfmon_files(tmp_path, count=num_counter_bucket)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
     result = result.sort_values(by="Dispatch_ID")
 
@@ -1652,9 +1185,8 @@ def test_fewer_dispatches_same_kernel_one_incomplete_one_complete(
     tmp_path: Path,
 ) -> None:
     """
-    Test imputation with kernel_launch_params on one config incomplete, other complete.
+    Test imputation on one config incomplete, other complete.
 
-    kernel_launch_params policy:
     Config 1 (Grid=1024, WG=64, LDS=32): 2 dispatches (missing C3 bucket)
     Config 2 (Grid=512,  WG=32, LDS=16): 3 dispatches (all 3 buckets)
     """
@@ -1688,8 +1220,8 @@ def test_fewer_dispatches_same_kernel_one_incomplete_one_complete(
     # C1, C2, C3 form 3 round-robin buckets; the first launch config has 2 dispatches.
     num_counter_bucket = 3
     seed_perfmon_files(tmp_path, count=num_counter_bucket)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
     result = result.sort_values(by="Dispatch_ID")
 
@@ -1718,7 +1250,7 @@ def test_fewer_dispatches_same_kernel_one_incomplete_one_complete(
 
 def test_incomplete_last_group_single_kernel(tmp_path: Path) -> None:
     """
-    Test imputation with kernel policy on a single kernel with incomplete last group.
+    Test imputation on a single kernel with incomplete last group.
 
     1 kernel, 2 counters, 3 dispatches (2 buckets, 1 full round + 1 trailing).
     The trailing subgroup uses previous_fill_values to fill its gaps.
@@ -1743,7 +1275,9 @@ def test_incomplete_last_group_single_kernel(tmp_path: Path) -> None:
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID")
 
     assert isinstance(result, pd.DataFrame)
@@ -1763,7 +1297,7 @@ def test_incomplete_last_group_single_kernel(tmp_path: Path) -> None:
 
 def test_incomplete_last_group_multiple_kernels_both_incomplete(tmp_path: Path) -> None:
     """
-    Test imputation with kernel policy on multiple kernels,
+    Test imputation on multiple kernels,
     both with incomplete last groups.
 
     kernel_a: 4 dispatches, 3 buckets {C1},{C2},{C3} (incomplete last)
@@ -1820,7 +1354,9 @@ def test_incomplete_last_group_multiple_kernels_both_incomplete(tmp_path: Path) 
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID")
 
     assert isinstance(result, pd.DataFrame)
@@ -1864,7 +1400,7 @@ def test_incomplete_last_group_multiple_kernels_both_incomplete(tmp_path: Path) 
 
 def test_incomplete_last_group_one_incomplete_other_complete(tmp_path: Path) -> None:
     """
-    Test imputation with kernel policy on one kernel incomplete, second kernel complete.
+    Test imputation on one kernel incomplete, second kernel complete.
 
     kernel_a: 4 dispatches, 3 buckets {C1},{C2},{C3} (incomplete last)
     kernel_b: 6 dispatches, 3 buckets {C1},{C2},{C3} (2 complete rounds)
@@ -1934,7 +1470,9 @@ def test_incomplete_last_group_one_incomplete_other_complete(tmp_path: Path) -> 
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID")
 
     assert isinstance(result, pd.DataFrame)
@@ -1983,10 +1521,9 @@ def test_incomplete_last_group_same_kernel_different_launch_params(
     tmp_path: Path,
 ) -> None:
     """
-    Test imputation with kernel_launch_params on the same kernel
-    with different launch params.
+    Test imputation on the same kernel with different launch params.
 
-    kernel_launch_params policy, both configs have incomplete last subgroups.
+    Both configs have incomplete last subgroups.
     Config 1 (Grid=1024, WG=64, LDS=32): 3 dispatches, 2 buckets
     Config 2 (Grid=512,  WG=32, LDS=16): 3 dispatches, 2 buckets
     """
@@ -2017,8 +1554,8 @@ def test_incomplete_last_group_same_kernel_different_launch_params(
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
     result = result.sort_values(by="Dispatch_ID")
 
@@ -2047,10 +1584,8 @@ def test_incomplete_last_group_same_kernel_one_incomplete_one_complete(
     tmp_path: Path,
 ) -> None:
     """
-    Test imputation with kernel_launch_params on the same kernel
-    with one config incomplete, other complete.
+    Test imputation on the same kernel with one config incomplete, other complete.
 
-    kernel_launch_params policy:
     Config 1 (Grid=1024, WG=64, LDS=32): 3 dispatches, incomplete last
     Config 2 (Grid=512,  WG=32, LDS=16): 4 dispatches, 2 complete rounds
     """
@@ -2082,8 +1617,8 @@ def test_incomplete_last_group_same_kernel_one_incomplete_one_complete(
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
     result = result.sort_values(by="Dispatch_ID")
 
@@ -2112,7 +1647,7 @@ def test_incomplete_last_group_same_kernel_one_incomplete_one_complete(
 
 def test_complete_last_group_single_kernel(tmp_path: Path) -> None:
     """
-    Test imputation with kernel policy on a single kernel with complete last group.
+    Test imputation on a single kernel with complete last group.
 
     1 kernel, 2 counters, 4 dispatches (2 complete rounds of 2 buckets).
     All imputation happens within subgroups; previous_fill_values fallback
@@ -2138,7 +1673,9 @@ def test_complete_last_group_single_kernel(tmp_path: Path) -> None:
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID")
 
     assert isinstance(result, pd.DataFrame)
@@ -2159,7 +1696,7 @@ def test_complete_last_group_single_kernel(tmp_path: Path) -> None:
 
 def test_complete_last_group_multiple_kernels_both_complete(tmp_path: Path) -> None:
     """
-    Test imputation with kernel policy on multiple kernels, both complete.
+    Test imputation on multiple kernels, both complete.
 
     kernel_a: 6 dispatches, 3 buckets {C1},{C2},{C3}, 2 complete rounds
     kernel_b: 6 dispatches, 3 buckets {C1},{C2},{C3}, 2 complete rounds
@@ -2289,7 +1826,9 @@ def test_complete_last_group_multiple_kernels_both_complete(tmp_path: Path) -> N
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID")
 
     assert isinstance(result, pd.DataFrame)
@@ -2344,10 +1883,9 @@ def test_complete_last_group_same_kernel_different_launch_params(
     tmp_path: Path,
 ) -> None:
     """
-    Test imputation with kernel_launch_params on the same kernel
-    with different launch params.
+    Test imputation on the same kernel with different launch params.
 
-    kernel_launch_params policy, both configs have 2 complete rounds.
+    Both configs have 2 complete rounds.
     Config 1 (Grid=1024, WG=64, LDS=32): 4 dispatches
     Config 2 (Grid=512,  WG=32, LDS=16): 4 dispatches
     """
@@ -2380,8 +1918,8 @@ def test_complete_last_group_same_kernel_different_launch_params(
     }
 
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df, "kernel_launch_params", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
     )
     result = result.sort_values(by="Dispatch_ID")
 
@@ -2439,7 +1977,7 @@ def test_impute_counters_iteration_multiplex_missing_kernel_name(
     }
     df_no_kn = pd.DataFrame(data_no_kernel_name)
     with pytest.raises(KeyError):
-        utils_analysis.impute_counters_iteration_multiplex(df_no_kn, "kernel", tmp_path)
+        utils_analysis.impute_counters_iteration_multiplex(df_no_kn, tmp_path)
 
 
 def test_impute_counters_iteration_multiplex_empty_dataframe(tmp_path: Path) -> None:
@@ -2463,8 +2001,8 @@ def test_impute_counters_iteration_multiplex_empty_dataframe(tmp_path: Path) -> 
         "C2": [],
     }
     df_empty = pd.DataFrame(data_empty)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df_empty, "kernel", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df_empty, tmp_path
     )
 
     # Empty-group fallback preserves the input schema with zero rows.
@@ -2499,8 +2037,8 @@ def test_impute_counters_iteration_multiplex_all_counters_nan(tmp_path: Path) ->
         "C2": [None, None, None],
     }
     df_all_nan = pd.DataFrame(data_all_nan)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df_all_nan, "kernel", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df_all_nan, tmp_path
     )
 
     # Group was dropped (no valid counters) -- empty schema-aligned frame.
@@ -2533,54 +2071,14 @@ def test_impute_counters_iteration_multiplex_no_counter_columns(tmp_path: Path) 
         "Kernel_ID": [1, 1],
     }
     df_no_counters = pd.DataFrame(data_no_counters)
-    result = utils_analysis.impute_counters_iteration_multiplex(
-        df_no_counters, "kernel", tmp_path
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df_no_counters, tmp_path
     )
 
     # Group was dropped (no counter columns exist) -- empty schema-aligned frame.
     assert isinstance(result, pd.DataFrame)
     assert list(result.columns) == list(df_no_counters.columns)
     assert len(result) == 0
-
-
-def test_impute_counters_iteration_multiplex_unrecognized_policy(
-    tmp_path: Path,
-) -> None:
-    """
-    Test imputation when the policy is unrecognized.
-    Any policy other than "kernel" falls through to the else branch
-    (same as "kernel_launch_params"). The output must match exactly.
-    """
-
-    data_policy = {
-        "Dispatch_ID": [1, 2, 3],
-        "GPU_ID": [0, 0, 0],
-        "Grid_Size": [1024, 1024, 1024],
-        "Workgroup_Size": [64, 64, 64],
-        "LDS_Per_Workgroup": [32, 32, 32],
-        "Scratch_Per_Workitem": [0, 0, 0],
-        "Arch_VGPR": [16, 16, 16],
-        "Accum_VGPR": [0, 0, 0],
-        "SGPR": [32, 32, 32],
-        "Kernel_Name": ["kernel_a", "kernel_a", "kernel_a"],
-        "Start_Timestamp": [1000, 1200, 1400],
-        "End_Timestamp": [1500, 1700, 1900],
-        "Kernel_ID": [1, 1, 1],
-        "C1": [100, None, None],
-        "C2": [None, 500, 300],
-    }
-    df_policy = pd.DataFrame(data_policy)
-    result_invalid = utils_analysis.impute_counters_iteration_multiplex(
-        df_policy, "invalid_policy", tmp_path
-    )
-    result_klp = utils_analysis.impute_counters_iteration_multiplex(
-        df_policy, "kernel_launch_params", tmp_path
-    )
-    assert isinstance(result_invalid, pd.DataFrame)
-    pd.testing.assert_frame_equal(
-        result_invalid.sort_values(by="Dispatch_ID").reset_index(drop=True),
-        result_klp.sort_values(by="Dispatch_ID").reset_index(drop=True),
-    )
 
 
 def test_incomplete_dispatches_nullify_counter_values(tmp_path: Path) -> None:
@@ -2624,7 +2122,9 @@ def test_incomplete_dispatches_nullify_counter_values(tmp_path: Path) -> None:
     # C1, C2, C3 form 3 round-robin buckets but the kernel only had 2 dispatches.
     num_counter_bucket = 3
     seed_perfmon_files(tmp_path, count=num_counter_bucket)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID").reset_index(drop=True)
 
     assert isinstance(result, pd.DataFrame)
@@ -2681,7 +2181,9 @@ def test_undersampled_kernel_nullified_against_perfmon_file_count(
         "C2": [20, 40],
     }
     df = pd.DataFrame(data)
-    result = utils_analysis.impute_counters_iteration_multiplex(df, "kernel", tmp_path)
+    result, _pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        df, tmp_path
+    )
     result = result.sort_values(by="Dispatch_ID").reset_index(drop=True)
 
     assert pd.isna(result["C1"].iloc[0])
@@ -2692,3 +2194,174 @@ def test_undersampled_kernel_nullified_against_perfmon_file_count(
     # Timestamps and kernel name preserved for Top Stats.
     assert result["Start_Timestamp"].iloc[0] == 1000
     assert result["Kernel_Name"].iloc[0] == "kernel_a"
+
+
+# =============================================================================
+# TESTS FOR NATIVE COUNTER ARTIFACTS
+# =============================================================================
+
+
+def test_find_native_artifacts_sorts_by_counter_set_then_pid(tmp_path):
+    touch_native_process(tmp_path, "pmc_perf_0", 200, ALL_NATIVE_KINDS)
+    touch_native_process(tmp_path, "pmc_perf_0", 100, ALL_NATIVE_KINDS)
+    touch_native_process(tmp_path, "pmc_perf_1", 300, ALL_NATIVE_KINDS)
+
+    artifacts = find_native_artifacts(tmp_path)
+
+    assert [(a.fbase, a.pid) for a in artifacts] == [
+        ("pmc_perf_0", 100),
+        ("pmc_perf_0", 200),
+        ("pmc_perf_1", 300),
+    ]
+
+
+def test_find_native_artifacts_ignores_the_rocpd_csvs(tmp_path):
+    (tmp_path / "results_pmc_perf_0.csv.gz").touch()
+    (tmp_path / "rocpd_kernel_symbols_pmc_perf_0.csv.gz").touch()
+
+    assert find_native_artifacts(tmp_path) == []
+
+
+def test_find_native_artifacts_skips_an_incomplete_set(tmp_path):
+    touch_native_process(tmp_path, "pmc_perf_0", 100, ("counters",))
+
+    assert find_native_artifacts(tmp_path) == []
+
+
+def test_number_gpus_by_node_numbers_every_node_once_in_order():
+    agents = pd.DataFrame({"node_id": [5, 2, 3, 2]})
+
+    assert number_gpus_by_node(agents) == {2: 0, 3: 1, 5: 2}
+
+
+def test_join_native_counters_takes_dispatch_and_symbol_columns():
+    row = join_native_counters(
+        native_counters((1, "SQ_WAVES", 10)),
+        native_dispatches(1),
+        native_symbols(),
+        pid=100,
+    ).iloc[0]
+
+    assert row["Correlation_Id"] == 501
+    assert row["Grid_Size"] == 1048576
+    assert row["Kernel_Name"] == "vecCopy(double*, int)"
+    assert row["Arch_VGPR"] == 4
+    assert row["SGPR"] == 16
+    assert row["Start_Timestamp"] == 1001
+    assert row["GUID"] == 100
+
+
+def test_join_native_counters_drops_a_counter_without_a_dispatch():
+    joined = join_native_counters(
+        native_counters((1, "SQ_WAVES", 10), (2, "SQ_WAVES", 20)),
+        native_dispatches(1),
+        native_symbols(),
+        pid=100,
+    )
+
+    assert joined["Counter_Value"].tolist() == [10]
+
+
+def test_join_native_counters_drops_a_dispatch_without_a_symbol():
+    joined = join_native_counters(
+        native_counters((1, "SQ_WAVES", 10)),
+        native_dispatches(1, kernel_id=9),
+        native_symbols(kernel_id=7),
+        pid=100,
+    )
+
+    assert joined.empty
+
+
+def test_assign_native_ids_numbers_dispatches_across_processes():
+    # Both processes number their own dispatches from 1.
+    counter_set = pd.concat(
+        [
+            join_native_counters(
+                native_counters((1, "SQ_WAVES", 10)),
+                native_dispatches(1, start=start),
+                native_symbols(),
+                pid=pid,
+            )
+            for pid, start in ((100, 1000), (200, 5000))
+        ],
+        ignore_index=True,
+    )
+
+    numbered = assign_native_ids(counter_set)
+
+    assert numbered["Dispatch_ID"].tolist() == [1, 2]
+    # Same kernel in both processes, so one kernel id.
+    assert numbered["Kernel_ID"].tolist() == [0, 0]
+    assert numbered.columns.tolist() == COUNTER_RESULTS_COLUMNS
+
+
+def test_assign_native_ids_numbers_dispatches_in_launch_order():
+    # Rows arrive in completion order, and dispatch ids restart in each process.
+    counter_set = pd.concat(
+        [
+            join_native_counters(
+                native_counters((dispatch_id, "SQ_WAVES", pid + dispatch_id)),
+                native_dispatches(dispatch_id, start=pid * 10),
+                native_symbols(),
+                pid=pid,
+            )
+            for pid, dispatch_id in ((200, 1), (100, 2), (100, 1), (200, 2))
+        ],
+        ignore_index=True,
+    )
+
+    numbered = assign_native_ids(counter_set)
+
+    assert numbered["Dispatch_ID"].tolist() == [1, 2, 3, 4]
+    assert numbered["Counter_Value"].tolist() == [101, 102, 201, 202]
+
+
+def test_process_rocpd_csv_keeps_first_pass_of_copied_counter():
+    """A counter collected by two passes keeps the first pass's value."""
+    merged, _slot_to_id = process_rocpd_csv(counter_rows(TWO_PASS_COUNTER_ROWS))
+
+    assert merged["SQ_WAVES"].tolist() == [4, 8]
+    assert merged["SQ_BUSY_CYCLES"].tolist()[0] == 50
+
+
+def test_split_counters_by_pass_keeps_each_pass_values():
+    """Each pass table has only its own counters and timestamps."""
+    rows = counter_rows(TWO_PASS_COUNTER_ROWS)
+    merged, _slot_to_id = process_rocpd_csv(rows)
+
+    pass_tables = split_counters_by_pass(rows, merged)
+
+    assert list(pass_tables) == ["pmc_perf_0", "pmc_perf_1"]
+    second = pass_tables["pmc_perf_1"]
+    assert "GRBM_GUI_ACTIVE" not in second
+    assert second["Kernel_Name"].tolist() == ["kernel_a", "kernel_a"]
+    assert second["SQ_WAVES"].tolist()[0] == 6
+    assert (second["End_Timestamp"] - second["Start_Timestamp"]).tolist()[0] == 30
+    # The pass missed dispatch 2.
+    assert pd.isna(second["SQ_WAVES"].iloc[1])
+
+
+def test_impute_by_pass_copies_one_launch_per_round(tmp_path: Path) -> None:
+    """Each pass table takes that pass's counters from one launch per round."""
+    launches = pd.DataFrame({
+        "Dispatch_ID": [1, 2, 3, 4],
+        "Kernel_Name": ["kernel_a"] * 4,
+        "Grid_Size": [1024] * 4,
+        "Workgroup_Size": [64] * 4,
+        "LDS_Per_Workgroup": [0] * 4,
+        "SQ_WAVES": [1, 2, 3, 4],
+        "SQ_BUSY_CYCLES": [10, None, 30, None],
+        "TA_BUSY": [None, 20, None, 40],
+    })
+
+    imputed, pass_tables = utils_analysis.impute_counters_iteration_multiplex(
+        launches, tmp_path
+    )
+
+    assert len(imputed) == 4
+    first, second = pass_tables.values()
+    assert first["SQ_WAVES"].tolist() == [1, 1, 3, 3]
+    assert first["SQ_BUSY_CYCLES"].tolist() == [10, 10, 30, 30]
+    assert second["SQ_WAVES"].tolist() == [2, 2, 4, 4]
+    assert second["TA_BUSY"].tolist() == [20, 20, 40, 40]

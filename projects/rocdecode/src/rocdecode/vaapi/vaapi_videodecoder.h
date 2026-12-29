@@ -57,9 +57,7 @@ THE SOFTWARE.
 
 #include <va/va.h>
 #include <va/va_drmcommon.h>
-#ifdef ROCDECODE_USE_DLOPEN_VA
 #include "vaapi_loader.h"
-#endif
 #include "../../commons.h"
 #include "../../../api/rocdecode/rocdecode.h"
 
@@ -91,6 +89,35 @@ typedef enum {
 } ComputePartition;
 #endif
 
+/**
+ * @brief Capabilities of a single VLD-capable VA profile.
+ *
+ * Filled by DecodeSurfaceAttribs() from the VASurfaceAttrib list of a VLD config, so that
+ * both platforms share one VA_FOURCC_* -> rocDecVideoSurfaceFormat mapping. On Linux the
+ * record is transient, probed on demand by CheckDecCapForCodecType(). On Windows the probe
+ * VADisplay is terminated as soon as GetVaContext() has finished enumerating profiles, so
+ * the record is cached and every later capability query is answered from it rather than
+ * from the VA driver. See VaContext::ProbeAllProfileCaps().
+ */
+typedef struct {
+    uint32_t rt_format_attrib;
+    // rocDecVideoSurfaceFormat bitmask derived from the VA_FOURCC_* values reported by
+    // VASurfaceAttribPixelFormat.
+    uint32_t output_format_mask;
+    uint32_t max_width;
+    uint32_t max_height;
+    uint32_t min_width;
+    uint32_t min_height;
+} VaProfileCaps;
+
+/**
+ * @brief Decodes the VASurfaceAttrib list of a VLD config into a VaProfileCaps record.
+ *
+ * Fields with no matching attribute in the list are left untouched, so pass a value-
+ * initialized record to get zeros for anything the driver does not report.
+ */
+void DecodeSurfaceAttribs(const VASurfaceAttrib *attr_list, unsigned int attr_count, VaProfileCaps &caps);
+
 typedef struct {
     int device_id;
     std::string gpu_uuid;
@@ -99,6 +126,8 @@ typedef struct {
     int drm_fd;
 #else
     LUID adapter_luid;
+    // Capabilities of every VLD-capable profile, probed once while the probe display was alive.
+    std::unordered_map<VAProfile, VaProfileCaps> profile_caps;
 #endif
     VADisplay va_display;
     hipDeviceProp_t hip_dev_prop;
@@ -121,7 +150,7 @@ public:
     VaapiVideoDecoder(RocDecoderCreateInfo &decoder_create_info);
     ~VaapiVideoDecoder();
     rocDecStatus InitializeDecoder();
-    rocDecStatus SubmitDecode(RocdecPicParams *pPicParams);
+    rocDecStatus SubmitDecode(const RocdecPicParams *pPicParams);
     rocDecStatus GetDecodeStatus(int pic_idx, RocdecDecodeStatus* decode_status);
 #ifndef _WIN32
     rocDecStatus ExportSurface(int pic_idx, VADRMPRIMESurfaceDescriptor &va_drm_prime_surface_desc);
@@ -135,6 +164,9 @@ public:
     rocDecStatus ReconfigureDecoder(RocdecReconfigureDecoderInfo *reconfig_params);
 
 private:
+    // Keeps the VA loader alive until this decoder's destructor has made its last VA call,
+    // even if VaContext is destroyed first (e.g. a decoder released from a static object at exit).
+    std::shared_ptr<VaapiLoader> va_loader_;
     RocDecoderCreateInfo decoder_create_info_;
     bool output_surface_format_override_;
     VADisplay va_display_;
@@ -158,11 +190,16 @@ private:
     void SetNativeOutputFormat();
     void ValidateOutputFormat();
     void CheckOutputFormat();
-    bool IsCodecConfigSupported(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format);
+    // Returns ROCDEC_NOT_SUPPORTED if the caps report the codec config as unsupported or don't include output_format, or
+    // the error from rocDecGetDecoderCaps if the query fails. Also returns the caps it queried in decode_caps.
+    rocDecStatus CheckCodecConfigSupport(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format, RocdecDecodeCaps &decode_caps);
     rocDecStatus CreateDecoderConfig();
     rocDecStatus CreateSurfaces();
     rocDecStatus CreateContext();
+    rocDecStatus DestroySurfacesAndContext();
     rocDecStatus DestroyDataBuffers();
+    // A failed reconfiguration leaves the decoder without a VA context until a later reconfiguration succeeds
+    bool IsConfigured() const { return va_context_id_ != 0; }
 };
 
 // The VaContext singleton class providing access to the the GPU VA services
@@ -178,6 +215,7 @@ public:
     rocDecStatus GetVaContext(int device_id, uint32_t *va_ctx_id);
     rocDecStatus GetVaDisplay(uint32_t va_ctx_id, VADisplay *va_display);
     rocDecStatus CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap);
+    std::shared_ptr<VaapiLoader> GetVaLoader() { return va_loader_; }
 #ifdef _WIN32
     rocDecStatus GetAdapterLuid(int device_id, LUID *adapter_luid);
 #endif
@@ -198,18 +236,21 @@ private:
     // GPU PCI BDF -> render node index / compute partition (primary match key).
     std::unordered_map<std::string, int> gpu_pci_bdf_to_render_nodes_map_;
     std::unordered_map<std::string, ComputePartition> gpu_pci_bdf_to_compute_partition_map_;
+#else
+    // Probes the capabilities of every VLD-capable profile into profile_caps. Must be called
+    // with the probe display still alive and the mutex held; a failure on an individual profile
+    // is skipped rather than propagated, leaving that profile reported as unsupported.
+    void ProbeAllProfileCaps(uint32_t va_ctx_idx);
 #endif
     VaContext();
     VaContext(const VaContext&) = delete;
     VaContext& operator = (const VaContext) = delete;
     ~VaContext();
 
-#ifdef ROCDECODE_USE_DLOPEN_VA
-    // Exclusively owns the dlopen handle and VA function pointer table.
-    // VaContext is a singleton so there is exactly one instance; unique_ptr
-    // is correct here. Outlives all VADisplay handles.
-    std::unique_ptr<VaapiLoader> va_loader_;
-#endif
+    // Owns the dlopen handle and VA function pointer table, shared with every
+    // VaapiVideoDecoder so the loader outlives all VADisplay handles regardless
+    // of whether VaContext or a decoder is destroyed last.
+    std::shared_ptr<VaapiLoader> va_loader_;
 
     rocDecStatus InitHIP(int device_id, hipDeviceProp_t& hip_dev_prop);
 #ifndef _WIN32

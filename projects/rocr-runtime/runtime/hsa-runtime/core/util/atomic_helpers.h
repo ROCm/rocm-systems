@@ -161,10 +161,10 @@ void __atomic_compare_exchange(
     T* object, typename std::remove_volatile<T>::type* expected,
     typename std::remove_volatile<T>::type* val, int arg0, int arg1, int arg2) {
   if constexpr (sizeof(T) == 8) {
-    InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(object),
+    *expected = InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(object),
       *val, *expected);
   } else {
-    InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(object),
+    *expected = InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(object),
       *val, *expected);
   }
 }
@@ -279,7 +279,7 @@ static __forceinline void Fence(std::memory_order order=std::memory_order_seq_cs
 
 template <class T>
 static __forceinline void BasicCheck(const T* ptr) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   constexpr bool value = __atomic_always_lock_free(sizeof(T), 0);
   static_assert(value, "Atomic type may not be compatible with peripheral atomics.");
 #endif

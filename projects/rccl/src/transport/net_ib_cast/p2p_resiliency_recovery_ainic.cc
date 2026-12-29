@@ -28,6 +28,14 @@ ncclResult_t IbCastPortRecoveryQpsRestoreAinic(struct ncclIbPortRecoveryContext*
     if (localQp->devIndex != recoveryContext->devIndex) {
       continue;
     }
+    int devIndex, qpIdxInDev;
+    NCCLCHECK(IbCastQpStripe(qpIndex, recoveryContext->resCtx->baseComm->vProps.ndevs, &devIndex, &qpIdxInDev));
+    if (devIndex != localQp->devIndex) {
+      WARN("NET/IB: %s: QP %d has devIndex %d but striping over %d devices places it on device %d (comm=%p)", __func__,
+           qpIndex, localQp->devIndex, recoveryContext->resCtx->baseComm->vProps.ndevs, devIndex,
+           recoveryContext->resCtx->baseComm);
+      return ncclInternalError;
+    }
 
     uint32_t oldQpn = localQp->qp->qp_num;
     INFO(NCCL_NET, "NET/IB: %s: Destroying QP %d on device %d (comm=%p, old_qp_num=%u)", __func__, qpIndex,
@@ -44,6 +52,8 @@ ncclResult_t IbCastPortRecoveryQpsRestoreAinic(struct ncclIbPortRecoveryContext*
     IbCastBuildDataQpCreateAttr(recoveryContext->resCtx->baseComm, recoveryContext->devIndex, &createAttr);
     createAttr.channelId = localQp->channelId;
     createAttr.isDataQp = localQp->isDataQp;
+    createAttr.isRMA = localQp->isRMA;
+    createAttr.rmaIdx = localQp->rmaIdx;
     // isCtsEnabled and ctsQpSlot are left at 0 (from memset in IbCastBuildDataQpCreateAttr).
     // CTS offload is disabled when resiliency features are enabled (init.cc).
     // TODO - QP sharing:
@@ -51,6 +61,9 @@ ncclResult_t IbCastPortRecoveryQpsRestoreAinic(struct ncclIbPortRecoveryContext*
     //        to analyze and set sharing accordingly for this QP during recovery restore.
     //        identify if it is primary or secondary comm and set sharing attributes accordingly.
     IbCastQpCreateAttrInitSharing(&createAttr);
+    // Restore the connect-time per-device ordinal that InitSharing reset, so
+    // UDMA SplitConnection puts the recreated QP back on its original pipeline.
+    createAttr.qpIdx = qpIdxInDev;
     NCCLCHECK(IbCastQpCreate(localQp, &createAttr));
     localQp->telQpStats = telQpStats;
 
@@ -83,6 +96,8 @@ ncclResult_t IbCastPortRecoveryQpsRestoreAinic(struct ncclIbPortRecoveryContext*
         flushCreateAttr.maxSendWorkRequest = NET_IB_MAX_REQUESTS;
         flushCreateAttr.channelId = flushQp->channelId;
         flushCreateAttr.isDataQp = flushQp->isDataQp;
+        flushCreateAttr.isRMA = flushQp->isRMA;
+        flushCreateAttr.rmaIdx = flushQp->rmaIdx;
         // Loopback flush QP carries no classification, as at connect time.
         flushCreateAttr.isP2p = 0;
         // TODO - QP sharing:

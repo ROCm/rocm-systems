@@ -31,8 +31,9 @@ extern "C" __global__ void matmul_mfma(const float *__restrict__ A, const float 
                                        float *__restrict__ C, unsigned N) {
   constexpr unsigned TILE = 4;
   unsigned tiles_per_row = N / TILE;
-  if (blockIdx.x >= tiles_per_row * tiles_per_row)
+  if (blockIdx.x >= tiles_per_row * tiles_per_row) {
     return;
+  }
   unsigned tile_row = blockIdx.x / tiles_per_row;
   unsigned tile_col = blockIdx.x % tiles_per_row;
   unsigned lane = threadIdx.x % TILE;
@@ -53,6 +54,7 @@ extern "C" __global__ void matmul_mfma(const float *__restrict__ A, const float 
   // Write the accumulated tile back to C.
   // AMD MFMA convention: register index = row, lane index = column.
   // acc[j] holds row j of the tile; lane selects the column within that row.
-  for (unsigned j = 0; j < TILE; ++j)
+  for (unsigned j = 0; j < TILE; ++j) {
     C[(row_base + j) * N + col_base + lane] = acc[j];
+  }
 }

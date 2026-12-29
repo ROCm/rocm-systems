@@ -76,7 +76,7 @@ public:
         APPEND_COMMAND_WRAPPER(cmdBuf, pm4mec_event_write_cmd);
     }
 
-    void BuildWriteWaitIdlePacket(CmdBuffer* cmdbuf) { BuildBarrierCommand(cmdbuf); }
+    void BuildWriteWaitIdlePacket(CmdBuffer* cmdbuf) override { BuildBarrierCommand(cmdbuf); }
 
     void BuildCacheFlushPacket(CmdBuffer* cmdbuf, size_t addr, size_t size)
     {
@@ -223,7 +223,7 @@ public:
         APPEND_COMMAND_WRAPPER(cmdbuf, pm4mec_copy_data_cmd);
     }
 
-    void BuildWriteConfigRegPacket(CmdBuffer* cmdbuf, uint32_t addr, uint32_t value)
+    void BuildWriteConfigRegPacket(CmdBuffer* cmdbuf, uint32_t addr, uint32_t value) override
     {
         return IsPrivilegedConfigReg(addr) ? BuildWritePConfigRegPacket(cmdbuf, addr, value)
                                            : BuildWriteUConfigRegPacket(cmdbuf, addr, value);
@@ -351,7 +351,32 @@ public:
         }
     }
 
-    void BuildNopPacket(CmdBuffer* cmdbuf, uint32_t num_dwords)
+    void BuildWriteMemoryPacket(CmdBuffer* cmdbuf, const void* dst_addr, uint32_t value, bool wait)
+    {
+        uint32_t header = MakePacket3Header(PACKET3_WRITE_DATA, 5 * sizeof(uint32_t));
+        uint32_t dword2 = 0;
+        dword2 |= PACKET3_WRITE_DATA__DST_SEL(PACKET3_WRITE_DATA__DST_SEL__MEMORY);
+        dword2 |=
+            PACKET3_WRITE_DATA__ADDR_INCR(PACKET3_WRITE_DATA__ADDR_INCR__DO_NOT_INCREMENT_ADDRESS);
+        dword2 |= wait ? PACKET3_WRITE_DATA__WR_CONFIRM(
+                             PACKET3_WRITE_DATA__WR_CONFIRM__WAIT_FOR_WRITE_CONFIRMATION)
+                       : PACKET3_WRITE_DATA__WR_CONFIRM(
+                             PACKET3_WRITE_DATA__WR_CONFIRM__DO_NOT_WAIT_FOR_WRITE_CONFIRMATION);
+        uint32_t dword3    = PACKET3_WRITE_DATA__DST_MEM_ADDR_LO((PtrLow32(dst_addr) >> 2));
+        uint32_t dword4    = PACKET3_WRITE_DATA__DST_MEM_ADDR_HI(PtrHigh32(dst_addr));
+        uint32_t packet[5] = {header, dword2, dword3, dword4, value};
+        APPEND_COMMAND_WRAPPER(cmdbuf, packet);
+        BuildNopPacket(cmdbuf, 1);
+    }
+
+    void BuildCondExecPacket(CmdBuffer* cmdbuf, const void* cond_addr, uint32_t exec_count)
+    {
+        uint32_t header    = MakePacket3Header(PACKET3_COND_EXEC, 5 * sizeof(uint32_t));
+        uint32_t packet[5] = {header, PtrLow32(cond_addr), PtrHigh32(cond_addr), 0, exec_count};
+        APPEND_COMMAND_WRAPPER(cmdbuf, packet);
+    }
+
+    void BuildNopPacket(CmdBuffer* cmdbuf, uint32_t num_dwords) override
     {
         uint32_t header = MakePacket3Header(PACKET3_NOP, num_dwords * sizeof(uint32_t));
         APPEND_COMMAND_WRAPPER(cmdbuf, header);
@@ -362,9 +387,18 @@ public:
         }
     }
 
-    void BuildThreadTraceEventFinish(CmdBuffer* cmdBuf) {}
+    void BuildThreadTraceEventFinish(CmdBuffer* cmdBuf) override
+    {
+        const uint32_t packet[] = {
+            MakePacket3Header(PACKET3_EVENT_WRITE, 2 * sizeof(uint32_t)),
+            PACKET3_EVENT_WRITE__EVENT_TYPE(THREAD_TRACE_FINISH) |
+                PACKET3_EVENT_WRITE__EVENT_INDEX(PACKET3_EVENT_WRITE__EVENT_INDEX__OTHER)};
+        APPEND_COMMAND_WRAPPER(cmdBuf, packet);
+    }
 
-    void BuildIndirectBufferCmd(CmdBuffer* cmdbuf, const void* cmd_addr, std::size_t cmd_size)
+    void BuildIndirectBufferCmd(CmdBuffer*  cmdbuf,
+                                const void* cmd_addr,
+                                std::size_t cmd_size) override
     {
         // Verify the address is 4-byte aligned
         assert(!(uintptr_t(cmd_addr) & 0x3) && "IndirectBuffer address must be 4 byte aligned");

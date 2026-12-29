@@ -11,17 +11,29 @@
 #include "TestChecks.hpp"
 #include "ResourceGuards.hpp"
 #include "SymmetricMemPrereq.hpp"
+#include "DeviceBufferHelpers.hpp"
 
 #include "nccl_device.h"
 #include "comm.h"
+#include "rccl_float8.h"
 
+#include <hip/hip_fp16.h>
+
+#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 #include <regex>
 #include <string>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <vector>
+
+// NCCL_PARAM(EnqueueRearchEnable, ...) in src/enqueue/enqueue.cc generates this externally-linkable accessor.
+// It is cached for the process lifetime, so the PAT lazy-init tests report which enqueue path they ran on.
+int64_t ncclParamEnqueueRearchEnable();
 
 using namespace MPITestConstants;
 using namespace RCCLTestGuards;
@@ -115,23 +127,42 @@ protected:
 };
 
 class PatLazyInitMPITest : public MPITestBase
-{};
+{
+protected:
+    void SetUp() override
+    {
+        MPITestBase::SetUp();
+        // getHostHash reads NCCL_HOSTID once per process, so this id holds for later tests too.
+        const char* perRank = getenv("RCCL_TEST_PAT_HOST_PER_RANK");
+        if(perRank != nullptr && atoi(perRank) == 1)
+        {
+            const std::string hostId = "pat-" + std::to_string(MPIEnvironment::world_rank);
+            hostGuard_ = std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_HOSTID", hostId.c_str());
+        }
+    }
+
+    void TearDown() override
+    {
+        MPITestBase::TearDown();
+        hostGuard_.reset();
+    }
+
+    // Empty when RCCL sees one rank per node, which PAT requires. nNodes is the same on every rank.
+    static std::string patIneligibleReason(const ncclComm* comm)
+    {
+        if(comm->nNodes == comm->nRanks) return "";
+        return "PAT needs one rank per node, got nNodes=" + std::to_string(comm->nNodes) +
+               " nRanks=" + std::to_string(comm->nRanks) +
+               "; on one host set RCCL_TEST_PAT_HOST_PER_RANK=1";
+    }
+
+private:
+    std::unique_ptr<MPIHelpers::MpiEnvGuard> hostGuard_;
+};
 
 TEST_F(PatLazyInitMPITest, DefersConnectionUntilFirstCollective)
 {
     ASSERT_MPI_TRUE(validateTestPrerequisites(/*min_processes=*/4));
-
-    MPI_Comm local_comm;
-    ASSERT_MPI_EQ(MPI_SUCCESS,
-                  MPI_Comm_split_type(
-                      MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &local_comm));
-    int local_size = 0;
-    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_size(local_comm, &local_size));
-    ASSERT_MPI_EQ(MPI_SUCCESS, MPI_Comm_free(&local_comm));
-    if(local_size != 1)
-    {
-        GTEST_SKIP() << "PAT requires exactly one MPI rank per node";
-    }
 
     MPIHelpers::MpiEnvGuard debug("NCCL_DEBUG", "INFO");
     MPIHelpers::MpiEnvGuard debug_subsys("NCCL_DEBUG_SUBSYS", "INIT");
@@ -140,6 +171,8 @@ TEST_F(PatLazyInitMPITest, DefersConnectionUntilFirstCollective)
     MPIHelpers::MpiEnvGuard algorithm("NCCL_ALGO", "PAT");
     MPIHelpers::MpiEnvGuard protocol("NCCL_PROTO", "SIMPLE");
     MPIHelpers::MpiEnvGuard cumem("NCCL_CUMEM_ENABLE", "0");
+    // On the legacy path direct AllGather takes this small AllGather before PAT sees it.
+    MPIHelpers::MpiEnvGuard direct_ag("RCCL_DIRECT_ALLGATHER_DISABLE", "1");
     MPIHelpers::TestLogAssertionContext log_ctx(
         MPIHelpers::makeNcclDebugFileAssertionOptions(getTestMpiRank()));
 
@@ -147,6 +180,12 @@ TEST_F(PatLazyInitMPITest, DefersConnectionUntilFirstCollective)
 
     ncclComm_t comm = getActiveCommunicator();
     ASSERT_MPI_TRUE(comm != nullptr);
+    // Gate on RCCL's view of the topology, so per-rank NCCL_HOSTID on a single host still qualifies.
+    const std::string ineligible = patIneligibleReason(comm);
+    if(!ineligible.empty())
+    {
+        GTEST_SKIP() << ineligible;
+    }
     ASSERT_MPI_FALSE(comm->initAlgoChannels[NCCL_ALGO_PAT]);
 
     const std::string init_log = log_ctx.readNcclDebugLog();
@@ -187,6 +226,92 @@ struct PatTestEnv
     MPIHelpers::MpiEnvGuard cumem{"NCCL_CUMEM_ENABLE", "0"};
     MPIHelpers::MpiEnvGuard hag{"RCCL_HIERARCHICAL_ALLGATHER", "0"};
 };
+
+// The first PAT collective connects PAT lazily on the enqueue path. Inside a graph capture that connect
+// must run in relaxed capture mode, because transport setup cannot be captured. Legacy enqueue swaps the
+// mode in group.cc and the rearch path in task_posttuning.cc. NCCL_ENQUEUE_REARCH_ENABLE is cached for the
+// process lifetime, so the launch environment picks the path; test_categories_mpi.yaml runs both.
+TEST_F(PatLazyInitMPITest, FirstReduceScatterInsideGraphCaptureConnectsPat)
+{
+    ASSERT_MPI_TRUE(validateTestPrerequisites(/*min_processes=*/4));
+
+    // The launch environment picks the enqueue path; fail if the cached param disagrees with it.
+    const char*   rearchEnv      = getenv("NCCL_ENQUEUE_REARCH_ENABLE");
+    const int64_t expectedRearch = rearchEnv != nullptr ? atoll(rearchEnv) : 0;
+    ASSERT_MPI_EQ(expectedRearch, ncclParamEnqueueRearchEnable());
+    TEST_INFO("Enqueue path: %s", ncclParamEnqueueRearchEnable() ? "rearch" : "legacy");
+
+    PatTestEnv env;
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    ncclComm_t comm = getActiveCommunicator();
+    ASSERT_MPI_TRUE(comm != nullptr);
+    const std::string ineligible = patIneligibleReason(comm);
+    if(!ineligible.empty())
+    {
+        GTEST_SKIP() << ineligible;
+    }
+    ASSERT_MPI_FALSE(comm->initAlgoChannels[NCCL_ALGO_PAT]);
+
+    const int        nranks = MPIEnvironment::world_size;
+    constexpr size_t kCount = 1024;
+    void*            sendBuf = nullptr;
+    void*            recvBuf = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendBuf, nranks * kCount * sizeof(float)));
+    auto sendGuard = makeDeviceBufferAutoGuard(sendBuf);
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvBuf, kCount * sizeof(float)));
+    auto recvGuard = makeDeviceBufferAutoGuard(recvBuf);
+    // Block b holds (rank + 1) * (b + 1), so a block scattered to the wrong rank changes the result.
+    std::vector<float> sendHost(nranks * kCount);
+    for(int block = 0; block < nranks; ++block)
+        std::fill_n(sendHost.begin() + block * kCount, kCount,
+                    static_cast<float>((getTestMpiRank() + 1) * (block + 1)));
+    ASSERT_MPI_EQ(hipSuccess,
+                  hipMemcpy(sendBuf, sendHost.data(), sendHost.size() * sizeof(float), hipMemcpyHostToDevice));
+
+    hipGraph_t     graph     = nullptr;
+    hipGraphExec_t graphExec = nullptr;
+    bool           captureActive = false;
+    auto           graphCleanup  = makeScopeGuard([&]() {
+        if(captureActive)
+        {
+            hipGraph_t abandonedGraph = nullptr;
+            if(hipStreamEndCapture(getActiveStream(), &abandonedGraph) == hipSuccess && abandonedGraph)
+                (void)hipGraphDestroy(abandonedGraph);
+        }
+        if(graphExec) (void)hipGraphExecDestroy(graphExec);
+        if(graph) (void)hipGraphDestroy(graph);
+    });
+
+    // Global mode is the strictest: any non-capturable call during the connect invalidates the capture.
+    const hipError_t captureBeginStatus =
+        hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeGlobal);
+    captureActive = (captureBeginStatus == hipSuccess);
+    ASSERT_MPI_EQ(hipSuccess, captureBeginStatus);
+    const ncclResult_t enqueueStatus =
+        ncclReduceScatter(sendBuf, recvBuf, kCount, ncclFloat, ncclSum, comm, getActiveStream());
+    const hipError_t captureEndStatus = hipStreamEndCapture(getActiveStream(), &graph);
+    if(captureEndStatus == hipSuccess) captureActive = false;
+    ASSERT_MPI_EQ(ncclSuccess, enqueueStatus);
+    ASSERT_MPI_EQ(hipSuccess, captureEndStatus);
+    ASSERT_MPI_TRUE(comm->initAlgoChannels[NCCL_ALGO_PAT]);
+    ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+
+    const float expected =
+        static_cast<float>((getTestMpiRank() + 1) * (nranks * (nranks + 1) / 2));
+    std::vector<float> recvHost(kCount);
+    for(int launch = 0; launch < 2; ++launch)
+    {
+        ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, kCount * sizeof(float)));
+        ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess,
+                      hipMemcpy(recvHost.data(), recvBuf, kCount * sizeof(float), hipMemcpyDeviceToHost));
+        size_t wrong = 0;
+        for(float v : recvHost) wrong += (v != expected);
+        EXPECT_EQ(0u, wrong) << "launch " << launch << ": expected every element to be " << expected;
+        ASSERT_MPI_TRUE(wrong == 0);
+    }
+}
 
 class PatSharedConnectionMPITest : public MPITestBase
 {
@@ -666,6 +791,552 @@ TEST_F(PatSharedConnectionMPITest, GroupedReduceScatterAndAllGatherOnOneCommunic
         ASSERT_MPI_EQ(size_t{0}, ag_mismatches);
     }
 }
+
+namespace
+{
+    enum class SizeTier
+    {
+        Short,
+        Large,
+        Count
+    };
+
+    constexpr const char* kSizeTierNames[] = {"short", "large"};
+    static_assert(sizeof(kSizeTierNames) / sizeof(kSizeTierNames[0])
+                      == static_cast<size_t>(SizeTier::Count),
+                  "kSizeTierNames needs one entry per SizeTier");
+
+    constexpr const char* kDtypeNames[] = {"int8",
+                                           "uint8",
+                                           "int32",
+                                           "uint32",
+                                           "int64",
+                                           "uint64",
+                                           "fp16",
+                                           "fp32",
+                                           "fp64",
+                                           "bf16",
+                                           "fp8e4m3",
+                                           "fp8e5m2"};
+    static_assert(sizeof(kDtypeNames) / sizeof(kDtypeNames[0])
+                      == static_cast<size_t>(ncclNumTypes),
+                  "kDtypeNames needs one entry per ncclDataType_t");
+
+    constexpr const char* sizeTierName(SizeTier tier)
+    {
+        return kSizeTierNames[static_cast<size_t>(tier)];
+    }
+
+    constexpr const char* dtypeName(ncclDataType_t dtype)
+    {
+        return kDtypeNames[static_cast<size_t>(dtype)];
+    }
+
+    struct DtypeSizeCase
+    {
+        ncclDataType_t dtype;
+        SizeTier       sizeTier;
+    };
+
+    constexpr DtypeSizeCase kShortTierCases[] = {
+        {ncclInt8, SizeTier::Short},
+        {ncclUint8, SizeTier::Short},
+        {ncclInt32, SizeTier::Short},
+        {ncclUint32, SizeTier::Short},
+        {ncclInt64, SizeTier::Short},
+        {ncclUint64, SizeTier::Short},
+        {ncclFloat16, SizeTier::Short},
+        {ncclFloat32, SizeTier::Short},
+        {ncclFloat64, SizeTier::Short},
+        {ncclBfloat16, SizeTier::Short},
+        {ncclFloat8e4m3, SizeTier::Short},
+        {ncclFloat8e5m2, SizeTier::Short},
+    };
+
+    constexpr DtypeSizeCase kLargeTierCases[] = {
+        {ncclFloat32, SizeTier::Large},
+        {ncclBfloat16, SizeTier::Large},
+        {ncclFloat8e4m3, SizeTier::Large},
+    };
+
+    std::vector<DtypeSizeCase> allDtypeSizeCases()
+    {
+        std::vector<DtypeSizeCase> cases(std::begin(kShortTierCases), std::end(kShortTierCases));
+        cases.insert(cases.end(), std::begin(kLargeTierCases), std::end(kLargeTierCases));
+        return cases;
+    }
+
+    // Unequal on purpose: a uniform bucket size would let a per-plan sizing bug cancel out across the burst.
+    constexpr size_t kBucketCounts[] = {64, 128, 256, 512, 1024, 2048};
+    constexpr size_t kBucketCountsPeriod = sizeof(kBucketCounts) / sizeof(kBucketCounts[0]);
+
+    constexpr size_t largestBucketCount()
+    {
+        size_t largest = 0;
+        for(size_t i = 0; i < kBucketCountsPeriod; ++i)
+        {
+            if(kBucketCounts[i] > largest)
+            {
+                largest = kBucketCounts[i];
+            }
+        }
+        return largest;
+    }
+
+    constexpr size_t kLargestBucket = largestBucketCount();
+
+    constexpr int kNcclStatusOffset = 1000;
+
+    template <typename T>
+    T makeStorageValue(int value)
+    {
+        return static_cast<T>(value);
+    }
+
+    template <>
+    __half makeStorageValue<__half>(int value)
+    {
+        return __float2half(static_cast<float>(value));
+    }
+
+    template <>
+    hip_bfloat16 makeStorageValue<hip_bfloat16>(int value)
+    {
+        return hip_bfloat16(static_cast<float>(value));
+    }
+
+    template <>
+    rccl_float8 makeStorageValue<rccl_float8>(int value)
+    {
+        return rccl_float8(static_cast<float>(value));
+    }
+
+    template <>
+    rccl_bfloat8 makeStorageValue<rccl_bfloat8>(int value)
+    {
+        return rccl_bfloat8(static_cast<float>(value));
+    }
+
+    template <typename T>
+    float storageValueAsFloat(T value)
+    {
+        return static_cast<float>(value);
+    }
+
+    template <>
+    float storageValueAsFloat<__half>(__half value)
+    {
+        return __half2float(value);
+    }
+}
+
+class PersistentCommunicatorMPITest
+    : public MPITestBase
+    , public ::testing::WithParamInterface<DtypeSizeCase>
+{
+protected:
+    // A reduced element sums at most nranks 0/1 terms, and fp8e5m2 holds consecutive integers exactly only up to 8.
+    static constexpr int kMaxRanksAssumed = 8;
+
+    static constexpr int    kSteps           = 64;
+    static constexpr int    kGradientBuckets = 24;
+    static constexpr size_t kParamCount      = 1024;
+    static constexpr size_t kActivationCount = 1024;
+    static constexpr size_t kMetricCount     = 64;
+    static constexpr size_t kShortShardCount = 4096;
+
+    // Large enough to outrun the GPU caches; every ncclTypeSize divides it, so the element count is exact.
+    static constexpr size_t kLargeShardBytes = 2 * 1024 * 1024;
+
+    // 29 gives each fill its own residue (see assert); 15 ones of 29 let the reduced sum hit every value 0..nranks.
+    static constexpr size_t kContributionModulus   = 29;
+    static constexpr size_t kContributionThreshold = 15;
+
+    static_assert(kGradientBuckets + 4 <= static_cast<int>(kContributionModulus),
+                  "kContributionModulus must leave a residue per bucket and payload buffer");
+
+    // Modulus + 1 puts bucket b at residue b, so reducing the wrong bucket cannot match a neighbour's payload.
+    static constexpr size_t kBucketStride = kContributionModulus + 1;
+
+    // Distinct residues give distinct fills only while every buffer holds at least kContributionModulus elements.
+    static constexpr size_t kParamIndexBase      = static_cast<size_t>(kGradientBuckets);
+    static constexpr size_t kGradIndexBase       = kParamIndexBase + 1;
+    static constexpr size_t kActivationIndexBase = kParamIndexBase + 2;
+    static constexpr size_t kMetricIndexBase     = kParamIndexBase + 3;
+
+    static size_t bucketCount(int bucket)
+    {
+        return kBucketCounts[static_cast<size_t>(bucket) % kBucketCountsPeriod];
+    }
+
+    static size_t bucketIndex(int bucket, size_t element)
+    {
+        return static_cast<size_t>(bucket) * kBucketStride + element;
+    }
+
+    // Step-keyed so a no-op collective leaves stale data; rank-keyed so a dropped plus doubled rank changes the sum.
+    static int contribution(int step, int rank, size_t index)
+    {
+        return ((index + static_cast<size_t>(step) + static_cast<size_t>(rank))
+                    % kContributionModulus
+                < kContributionThreshold)
+                   ? 1
+                   : 0;
+    }
+
+    using ReducedContributionTable = std::array<int, kContributionModulus>;
+
+    static ReducedContributionTable makeReducedContributionTable(int nranks)
+    {
+        ReducedContributionTable table{};
+        for(size_t phase = 0; phase < kContributionModulus; ++phase)
+        {
+            int sum = 0;
+            for(int r = 0; r < nranks; ++r)
+            {
+                sum += contribution(/*step=*/0, r, phase);
+            }
+            table[phase] = sum;
+        }
+        return table;
+    }
+
+    static int reducedContribution(const ReducedContributionTable& table, int step, size_t index)
+    {
+        return table[(index + static_cast<size_t>(step)) % kContributionModulus];
+    }
+
+    template <typename T>
+    void runPersistentCommunicatorCase(ncclDataType_t dtype, size_t shard_count);
+};
+
+template <typename T>
+void PersistentCommunicatorMPITest::runPersistentCommunicatorCase(ncclDataType_t dtype, size_t shard_count)
+{
+    ncclComm_t comm = getActiveCommunicator();
+    ASSERT_MPI_TRUE(comm != nullptr);
+    hipStream_t stream = getActiveStream();
+    ASSERT_MPI_TRUE(stream != nullptr);
+
+    const int rank      = comm->rank;
+    const int nranks    = comm->nRanks;
+    const int next_rank = (rank + 1) % nranks;
+    const int prev_rank = (rank - 1 + nranks) % nranks;
+
+    const size_t total_grad = shard_count * static_cast<size_t>(nranks);
+
+    void* param_buffer = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&param_buffer, kParamCount * sizeof(T)));
+    auto param_guard = makeDeviceBufferAutoGuard(param_buffer);
+
+    std::vector<void*>                 bucket_buffers(kGradientBuckets, nullptr);
+    std::vector<DeviceBufferAutoGuard> bucket_guards;
+    bucket_guards.reserve(kGradientBuckets);
+    for(int b = 0; b < kGradientBuckets; ++b)
+    {
+        ASSERT_MPI_EQ(hipSuccess, hipMalloc(&bucket_buffers[b], bucketCount(b) * sizeof(T)));
+        bucket_guards.push_back(makeDeviceBufferAutoGuard(bucket_buffers[b]));
+    }
+
+    void* grad_flat  = nullptr;
+    void* grad_shard = nullptr;
+    void* grad_full  = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&grad_flat, total_grad * sizeof(T)));
+    auto grad_flat_guard = makeDeviceBufferAutoGuard(grad_flat);
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&grad_shard, shard_count * sizeof(T)));
+    auto grad_shard_guard = makeDeviceBufferAutoGuard(grad_shard);
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&grad_full, total_grad * sizeof(T)));
+    auto grad_full_guard = makeDeviceBufferAutoGuard(grad_full);
+
+    void* activation_send = nullptr;
+    void* activation_recv = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&activation_send, kActivationCount * sizeof(T)));
+    auto activation_send_guard = makeDeviceBufferAutoGuard(activation_send);
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&activation_recv, kActivationCount * sizeof(T)));
+    auto activation_recv_guard = makeDeviceBufferAutoGuard(activation_recv);
+
+    void* metric_send = nullptr;
+    void* metric_recv = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&metric_send, kMetricCount * sizeof(T)));
+    auto metric_send_guard = makeDeviceBufferAutoGuard(metric_send);
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&metric_recv, kMetricCount * sizeof(T)));
+    auto metric_recv_guard = makeDeviceBufferAutoGuard(metric_recv);
+
+    std::vector<T> host_param(kParamCount);
+    std::vector<T> host_bucket(kLargestBucket);
+    std::vector<T> host_grad(total_grad);
+    std::vector<T> host_shard(shard_count);
+    std::vector<T> host_full(total_grad);
+    std::vector<T> host_activation(kActivationCount);
+    std::vector<T> host_metric(kMetricCount);
+
+    const ReducedContributionTable reduced_table = makeReducedContributionTable(nranks);
+
+    TEST_INFO("persistent communicator: %d steps, %d ranks, %d fused AllReduce buckets/step, "
+              "%zu elements (%zu KiB) ReduceScatter+AllGather/step",
+              kSteps,
+              nranks,
+              kGradientBuckets,
+              total_grad,
+              total_grad * sizeof(T) / 1024);
+
+    for(int step = 0; step < kSteps; ++step)
+    {
+        SCOPED_TRACE("step " + std::to_string(step));
+
+        for(size_t i = 0; i < kParamCount; ++i)
+        {
+            host_param[i] = makeStorageValue<T>(contribution(step, rank, kParamIndexBase + i));
+        }
+        for(size_t i = 0; i < total_grad; ++i)
+        {
+            host_grad[i] = makeStorageValue<T>(contribution(step, rank, kGradIndexBase + i));
+        }
+        for(size_t i = 0; i < kActivationCount; ++i)
+        {
+            host_activation[i]
+                = makeStorageValue<T>(contribution(step, rank, kActivationIndexBase + i));
+        }
+        for(size_t i = 0; i < kMetricCount; ++i)
+        {
+            host_metric[i] = makeStorageValue<T>(contribution(step, rank, kMetricIndexBase + i));
+        }
+
+        // Not asserted per call: each ASSERT_MPI_EQ is an MPI_Allreduce, and an early return would leave a group open.
+        int  step_status = 0;
+        auto recordHip   = [&step_status](hipError_t status) {
+            if(status != hipSuccess && step_status == 0)
+            {
+                step_status = static_cast<int>(status);
+            }
+        };
+        auto recordNccl = [&step_status](ncclResult_t status) {
+            if(status != ncclSuccess && step_status == 0)
+            {
+                step_status = kNcclStatusOffset + static_cast<int>(status);
+            }
+        };
+
+        recordHip(hipMemcpy(
+            param_buffer, host_param.data(), kParamCount * sizeof(T), hipMemcpyHostToDevice));
+        recordHip(hipMemcpy(
+            grad_flat, host_grad.data(), total_grad * sizeof(T), hipMemcpyHostToDevice));
+        recordHip(hipMemcpy(activation_send,
+                            host_activation.data(),
+                            kActivationCount * sizeof(T),
+                            hipMemcpyHostToDevice));
+        recordHip(hipMemcpy(
+            metric_send, host_metric.data(), kMetricCount * sizeof(T), hipMemcpyHostToDevice));
+        for(int b = 0; b < kGradientBuckets; ++b)
+        {
+            const size_t count = bucketCount(b);
+            for(size_t i = 0; i < count; ++i)
+            {
+                host_bucket[i] = makeStorageValue<T>(contribution(step, rank, bucketIndex(b, i)));
+            }
+            recordHip(hipMemcpy(
+                bucket_buffers[b], host_bucket.data(), count * sizeof(T), hipMemcpyHostToDevice));
+        }
+
+        recordNccl(ncclBroadcast(
+            param_buffer, param_buffer, kParamCount, dtype, /*root=*/0, comm, stream));
+
+        recordNccl(ncclGroupStart());
+        for(int b = 0; b < kGradientBuckets; ++b)
+        {
+            recordNccl(ncclAllReduce(bucket_buffers[b],
+                                     bucket_buffers[b],
+                                     bucketCount(b),
+                                     dtype,
+                                     ncclSum,
+                                     comm,
+                                     stream));
+        }
+        recordNccl(ncclGroupEnd());
+
+        recordNccl(
+            ncclReduceScatter(grad_flat, grad_shard, shard_count, dtype, ncclSum, comm, stream));
+        recordNccl(ncclAllGather(grad_shard, grad_full, shard_count, dtype, comm, stream));
+
+        recordNccl(ncclGroupStart());
+        recordNccl(ncclSend(activation_send, kActivationCount, dtype, next_rank, comm, stream));
+        recordNccl(ncclRecv(activation_recv, kActivationCount, dtype, prev_rank, comm, stream));
+        recordNccl(ncclGroupEnd());
+
+        recordNccl(ncclReduce(
+            metric_send, metric_recv, kMetricCount, dtype, ncclSum, /*root=*/0, comm, stream));
+
+        // Checked before the sync: a rank whose enqueue failed has nothing to drain and runs ahead while peers hang.
+        EXPECT_EQ(0, step_status) << "rank " << rank;
+        ASSERT_MPI_EQ(0, step_status);
+
+        recordHip(hipStreamSynchronize(stream));
+
+        recordHip(hipMemcpy(
+            host_param.data(), param_buffer, kParamCount * sizeof(T), hipMemcpyDeviceToHost));
+        recordHip(hipMemcpy(
+            host_shard.data(), grad_shard, shard_count * sizeof(T), hipMemcpyDeviceToHost));
+        recordHip(hipMemcpy(
+            host_full.data(), grad_full, total_grad * sizeof(T), hipMemcpyDeviceToHost));
+        recordHip(hipMemcpy(host_activation.data(),
+                            activation_recv,
+                            kActivationCount * sizeof(T),
+                            hipMemcpyDeviceToHost));
+        recordHip(hipMemcpy(
+            host_metric.data(), metric_recv, kMetricCount * sizeof(T), hipMemcpyDeviceToHost));
+
+        size_t      mismatches     = 0;
+        const char* first_phase    = nullptr;
+        size_t      first_index    = 0;
+        float       first_expected = 0.0f;
+        float       first_actual   = 0.0f;
+
+        auto check = [&](const char* phase, size_t index, float expected, float actual) {
+            if(expected == actual)
+            {
+                return;
+            }
+            if(mismatches == 0)
+            {
+                first_phase    = phase;
+                first_index    = index;
+                first_expected = expected;
+                first_actual   = actual;
+            }
+            ++mismatches;
+        };
+
+        if(step_status == 0)
+        {
+            for(size_t i = 0; i < kParamCount; ++i)
+            {
+                check("broadcast_param",
+                      kParamIndexBase + i,
+                      static_cast<float>(contribution(step, /*rank=*/0, kParamIndexBase + i)),
+                      storageValueAsFloat(host_param[i]));
+            }
+
+            for(int b = 0; b < kGradientBuckets; ++b)
+            {
+                const size_t     count         = bucketCount(b);
+                const hipError_t bucket_status = hipMemcpy(host_bucket.data(),
+                                                           bucket_buffers[b],
+                                                           count * sizeof(T),
+                                                           hipMemcpyDeviceToHost);
+                recordHip(bucket_status);
+                if(bucket_status != hipSuccess)
+                {
+                    continue;
+                }
+                for(size_t i = 0; i < count; ++i)
+                {
+                    const size_t index = bucketIndex(b, i);
+                    check("allreduce_bucket",
+                          index,
+                          static_cast<float>(reducedContribution(reduced_table, step, index)),
+                          storageValueAsFloat(host_bucket[i]));
+                }
+            }
+
+            for(size_t i = 0; i < shard_count; ++i)
+            {
+                const size_t index
+                    = kGradIndexBase + static_cast<size_t>(rank) * shard_count + i;
+                check("reducescatter_shard",
+                      index,
+                      static_cast<float>(reducedContribution(reduced_table, step, index)),
+                      storageValueAsFloat(host_shard[i]));
+            }
+
+            for(size_t i = 0; i < total_grad; ++i)
+            {
+                const size_t index = kGradIndexBase + i;
+                check("allgather_grad_full",
+                      index,
+                      static_cast<float>(reducedContribution(reduced_table, step, index)),
+                      storageValueAsFloat(host_full[i]));
+            }
+
+            for(size_t i = 0; i < kActivationCount; ++i)
+            {
+                check("p2p_activation",
+                      kActivationIndexBase + i,
+                      static_cast<float>(
+                          contribution(step, prev_rank, kActivationIndexBase + i)),
+                      storageValueAsFloat(host_activation[i]));
+            }
+
+            if(rank == 0)
+            {
+                for(size_t i = 0; i < kMetricCount; ++i)
+                {
+                    const size_t index = kMetricIndexBase + i;
+                    check("reduce_metric",
+                          index,
+                          static_cast<float>(reducedContribution(reduced_table, step, index)),
+                          storageValueAsFloat(host_metric[i]));
+                }
+            }
+        }
+
+        ncclResult_t async_error = ncclSuccess;
+        recordNccl(ncclCommGetAsyncError(comm, &async_error));
+        recordNccl(async_error);
+
+        EXPECT_EQ(size_t{0}, mismatches)
+            << "rank " << rank << ", first mismatch in phase "
+            << (first_phase != nullptr ? first_phase : "none") << " at payload index "
+            << first_index << ": expected " << first_expected << ", got " << first_actual;
+        EXPECT_EQ(0, step_status) << "rank " << rank;
+        ASSERT_MPI_TRUE(mismatches == 0 && step_status == 0);
+    }
+}
+
+TEST_P(PersistentCommunicatorMPITest, HeterogeneousCollectiveAndP2pSequenceOnOneCommunicator)
+{
+    const DtypeSizeCase& test_case = GetParam();
+    SCOPED_TRACE(std::string("dtype=") + dtypeName(test_case.dtype)
+                 + " tier=" + sizeTierName(test_case.sizeTier));
+
+    // Single node: the cache-coherence defect this targets is on intra-node P2P, which a multi-host job routes via NET.
+    SKIP_UNLESS_MPI_PREREQS(/*min_processes=*/2,
+                            /*max_processes=*/kMaxRanksAssumed,
+                            kNoPowerOfTwoRequired,
+                            /*min_nodes=*/1,
+                            kRequireSingleNode);
+
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+
+    const size_t shard_count
+        = (test_case.sizeTier == SizeTier::Large)
+              ? kLargeShardBytes / static_cast<size_t>(ncclTypeSize(test_case.dtype))
+              : kShortShardCount;
+
+    switch(test_case.dtype)
+    {
+    case ncclInt8: runPersistentCommunicatorCase<int8_t>(test_case.dtype, shard_count); break;
+    case ncclUint8: runPersistentCommunicatorCase<uint8_t>(test_case.dtype, shard_count); break;
+    case ncclInt32: runPersistentCommunicatorCase<int32_t>(test_case.dtype, shard_count); break;
+    case ncclUint32: runPersistentCommunicatorCase<uint32_t>(test_case.dtype, shard_count); break;
+    case ncclInt64: runPersistentCommunicatorCase<int64_t>(test_case.dtype, shard_count); break;
+    case ncclUint64: runPersistentCommunicatorCase<uint64_t>(test_case.dtype, shard_count); break;
+    case ncclFloat16: runPersistentCommunicatorCase<__half>(test_case.dtype, shard_count); break;
+    case ncclFloat32: runPersistentCommunicatorCase<float>(test_case.dtype, shard_count); break;
+    case ncclFloat64: runPersistentCommunicatorCase<double>(test_case.dtype, shard_count); break;
+    case ncclBfloat16: runPersistentCommunicatorCase<hip_bfloat16>(test_case.dtype, shard_count); break;
+    case ncclFloat8e4m3: runPersistentCommunicatorCase<rccl_float8>(test_case.dtype, shard_count); break;
+    case ncclFloat8e5m2: runPersistentCommunicatorCase<rccl_bfloat8>(test_case.dtype, shard_count); break;
+    default: FAIL() << "no storage type mapped for datatype " << static_cast<int>(test_case.dtype);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(DtypeSizeCases,
+                         PersistentCommunicatorMPITest,
+                         ::testing::ValuesIn(allDtypeSizeCases()),
+                         [](const ::testing::TestParamInfo<DtypeSizeCase>& info) {
+                             return std::string(dtypeName(info.param.dtype)) + "_"
+                                    + sizeTierName(info.param.sizeTier);
+                         });
 
 /**
  * @class TrafficClassMPITest
@@ -1662,8 +2333,8 @@ TEST_F(GinRmaContextMPITest, RmaAndGinFinalizeWithSplitComm)
     ASSERT_MPI_TRUE(parent != nullptr);
     ASSERT_MPI_TRUE(parent->sharedRes != nullptr);
 
-    if(parent->sharedRes->ginState.numActiveBackends == 0 ||
-       parent->sharedRes->ginState.backends[0].ginInstance == nullptr ||
+    if(parent->ginState.numActiveBackends == 0 ||
+       parent->ginState.backends[0].ginInstance == nullptr ||
        parent->rmaState.rmaProxyState.ncclRma == nullptr)
     {
         GTEST_SKIP() << "Requires both the GIN and RMA plugins enabled on this host";
@@ -1671,7 +2342,7 @@ TEST_F(GinRmaContextMPITest, RmaAndGinFinalizeWithSplitComm)
 
     // One internal backend serves both roles, so the contexts are distinct
     // only when RMA owns a separate field.
-    void* ginInstance = parent->sharedRes->ginState.backends[0].ginInstance;
+    void* ginInstance = parent->ginState.backends[0].ginInstance;
     ASSERT_MPI_TRUE(ginInstance != nullptr);
     ASSERT_MPI_TRUE(parent->rmaContext != nullptr);
     ASSERT_MPI_TRUE(ginInstance != parent->rmaContext);
@@ -1684,7 +2355,7 @@ TEST_F(GinRmaContextMPITest, RmaAndGinFinalizeWithSplitComm)
 
     struct ncclComm* child = splitComm;
     ASSERT_MPI_TRUE(child->sharedRes == parent->sharedRes);
-    ASSERT_MPI_TRUE(child->sharedRes->ginState.backends[0].ginInstance == ginInstance);
+    ASSERT_MPI_TRUE(child->ginState.backends[0].ginInstance == ginInstance);
     ASSERT_MPI_TRUE(child->rmaContext == parent->rmaContext);
 
     // Destroy the parent first so the child holds the last reference and
@@ -1936,6 +2607,160 @@ TEST_F(GraphStreamOrderingConfigMPITest, DisabledOrderingGraphCaptureSmoke)
         // rank cannot leave the others waiting in the next iteration's collective asserts.
         EXPECT_NEAR(result, expected, 1e-3f) << "graph " << i;
         ASSERT_MPI_TRUE(result >= expected - 1e-3f && result <= expected + 1e-3f);
+    }
+}
+
+// Defined in rccl_wrap.cc; rccl_common.h declares only the threshold.
+RCCL_PARAM_DECLARE(DirectReduceScatterDisable);
+
+// Direct ReduceScatter (gfx950, 2-16 nodes, PXN on) splits recvcount across the grid with a remainder.
+class DirectReduceScatterMPITest : public MPITestBase
+{};
+
+namespace
+{
+// The grid comes from the tuner: kDrsSweep consecutive counts hit remainder == grid - 1 for any
+// grid up to kDrsSweep; 8191 does for powers of two, 27719 for grids 2-12. The sweep covers every
+// grid only while multi-node channels stay capped at 64; raise kDrsSweep if that cap grows.
+constexpr size_t   kDrsSweep      = 64;
+constexpr size_t   kDrsExtra[]    = {8191, 27719};
+constexpr size_t   kDrsGuard      = 256;
+constexpr size_t   kDrsMinBytes   = 131072; // 2-node window in rcclUseReduceScatterDirect
+constexpr size_t   kDrsMaxBytes   = 2097152;
+constexpr uint32_t kDrsSentinel   = 0xA5A5A5A5u;
+constexpr int      kDrsMaxRanks   = 128;
+
+// j indexes the full send buffer, so each rank, destination slice and element is distinct.
+int32_t drsSumValue(int rank, int /*nRanks*/, size_t j)
+{
+    return static_cast<int32_t>((j * 131 + static_cast<size_t>(rank) * 7919) % 1000003);
+}
+
+// The rank that holds the minimum rotates with j.
+float drsMinValue(int rank, int nRanks, size_t j)
+{
+    return static_cast<float>((j * 37 % 4093) * kDrsMaxRanks + (rank + j) % nRanks);
+}
+} // namespace
+
+TEST_F(DirectReduceScatterMPITest, NonGridMultipleCountsMatchHostReference)
+{
+    SKIP_UNLESS_MPI_PREREQS(kMinProcessesForMPI, kNoProcessLimit, kNoPowerOfTwoRequired, /*min_nodes=*/2);
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+
+    ncclComm_t comm   = getActiveCommunicator();
+    int        rank   = -1;
+    int        nRanks = 0;
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommUserRank(comm, &rank));
+    ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(comm, &nRanks));
+
+    // Read the gates the way the selector does (ncclGetEnv also sees nccl.conf and empty values).
+    const int64_t threshold = rcclParamDirectReduceScatterThreshold();
+    const int     nNodes    = comm->nNodes;
+    const char* why        = nullptr;
+    if(comm->archName == nullptr || strstr(comm->archName, "gfx950") == nullptr)
+        why = "Direct ReduceScatter runs only on gfx950";
+    else if(nNodes != 2 && nNodes != 4 && nNodes != 8 && nNodes != 16)
+        why = "Direct ReduceScatter needs 2, 4, 8 or 16 nodes";
+    else if(rcclNcclAlgoEnvIsSet())
+        why = "NCCL_ALGO bypasses the RCCL algorithm selector";
+    else if(rcclParamDirectReduceScatterDisable() != 0)
+        why = "RCCL_DIRECT_REDUCE_SCATTER_DISABLE is set";
+    else if(threshold != -1 && threshold < static_cast<int64_t>(kDrsMaxBytes))
+        why = "RCCL_DIRECT_REDUCE_SCATTER_THRESHOLD is below the sweep's 2 MiB top";
+    else if(comm->pxnDisable != 0) // resolved by ncclPxnDisable during init
+        why = "Direct ReduceScatter needs PXN; set NCCL_PXN_DISABLE=0";
+    else if(nRanks > kDrsMaxRanks)
+        why = "reference values assume at most 128 ranks";
+    const std::string skip = mpiCoordinatedSkipReason(why != nullptr, why);
+    if(!skip.empty())
+    {
+        GTEST_SKIP() << skip;
+    }
+
+    const size_t        rowBytes = sizeof(float) * nRanks;
+    const size_t        first    = (kDrsMinBytes + rowBytes - 1) / rowBytes;
+    std::vector<size_t> counts;
+    for(size_t c = first; c < first + kDrsSweep; ++c)
+        counts.push_back(c);
+    for(size_t c : kDrsExtra)
+    {
+        if(c > counts.back())
+            counts.push_back(c);
+    }
+    while(!counts.empty() && counts.back() * rowBytes > kDrsMaxBytes)
+        counts.pop_back();
+    ASSERT_MPI_TRUE(counts.size() > kDrsSweep / 2);
+    const size_t maxCount = counts.back();
+
+    void* sendBuf = nullptr;
+    void* recvBuf = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendBuf, maxCount * nRanks * sizeof(float)));
+    auto sendGuard = makeDeviceBufferAutoGuard(sendBuf);
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvBuf, (maxCount + kDrsGuard) * sizeof(float)));
+    auto recvGuard = makeDeviceBufferAutoGuard(recvBuf);
+
+    int algo = -1, proto = -1, maxChannels = -1;
+
+    auto runCase = [&](auto tag, ncclDataType_t dt, ncclRedOp_t op, size_t count, auto valueFn) {
+        using T = decltype(tag);
+        static_assert(sizeof(T) == sizeof(uint32_t), "sentinel is 32-bit");
+
+        std::vector<T> hostSend(count * nRanks);
+        for(size_t j = 0; j < hostSend.size(); ++j)
+            hostSend[j] = valueFn(rank, nRanks, j);
+        ASSERT_MPI_EQ(hipSuccess,
+                      hipMemcpy(sendBuf, hostSend.data(), hostSend.size() * sizeof(T), hipMemcpyHostToDevice));
+        ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0xA5, (count + kDrsGuard) * sizeof(T)));
+
+        ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, dt, op, sendBuf, recvBuf,
+                                                       /*graphCapturing=*/0, &algo, &proto, &maxChannels));
+        EXPECT_EQ(static_cast<int>(RCCL_DIRECT_REDUCESCATTER), algo) << "count " << count << " op " << op;
+        ASSERT_MPI_EQ(static_cast<int>(RCCL_DIRECT_REDUCESCATTER), algo);
+
+        ASSERT_MPI_EQ(ncclSuccess, ncclReduceScatter(sendBuf, recvBuf, count, dt, op, comm, getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+
+        std::vector<T> hostRecv(count + kDrsGuard);
+        ASSERT_MPI_EQ(hipSuccess,
+                      hipMemcpy(hostRecv.data(), recvBuf, hostRecv.size() * sizeof(T), hipMemcpyDeviceToHost));
+
+        size_t bad = 0;
+        for(size_t i = 0; i < count; ++i)
+        {
+            const size_t j      = static_cast<size_t>(rank) * count + i;
+            T            expect = valueFn(0, nRanks, j);
+            for(int r = 1; r < nRanks; ++r)
+            {
+                const T v = valueFn(r, nRanks, j);
+                expect    = (op == ncclSum) ? static_cast<T>(expect + v) : (v < expect ? v : expect);
+            }
+            if(hostRecv[i] != expect && bad++ == 0)
+            {
+                ADD_FAILURE() << "count " << count << " op " << op << " elem " << i << ": got " << hostRecv[i]
+                              << " want " << expect;
+            }
+        }
+        size_t guardBad = 0;
+        for(size_t i = count; i < hostRecv.size(); ++i)
+        {
+            uint32_t bits;
+            memcpy(&bits, &hostRecv[i], sizeof(bits));
+            guardBad += (bits != kDrsSentinel);
+        }
+        EXPECT_EQ(0u, bad) << "count " << count << " op " << op << ": wrong elements";
+        EXPECT_EQ(0u, guardBad) << "count " << count << " op " << op << ": write past recvcount";
+        ASSERT_MPI_TRUE(bad == 0 && guardBad == 0);
+    };
+
+    for(size_t count : counts)
+    {
+        runCase(int32_t{}, ncclInt32, ncclSum, count, drsSumValue);
+        if(HasFatalFailure() || IsSkipped())
+            return;
+        runCase(float{}, ncclFloat32, ncclMin, count, drsMinValue);
+        if(HasFatalFailure() || IsSkipped())
+            return;
     }
 }
 

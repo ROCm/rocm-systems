@@ -6,15 +6,18 @@
 ///
 /// Compiled with hipcc. Requires LD_PRELOAD=librocjitsu.so.
 
+#include <algorithm>
 #include <array>
 #include <hip/hip_runtime.h>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-#include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <dlfcn.h>
+#include <unistd.h>
 
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
@@ -34,8 +37,9 @@ TEST(HipMemcpyTest, RoundTripFloat) {
   constexpr size_t bytes = N * sizeof(float);
 
   std::vector<float> src(N), dst(N, 0.0f);
-  for (int i = 0; i < N; ++i)
+  for (int i = 0; i < N; ++i) {
     src[i] = static_cast<float>(i + 1) * 1.5f;
+  }
 
   float *d_buf = nullptr;
   HIP_ASSERT(hipMalloc(&d_buf, bytes));
@@ -43,24 +47,29 @@ TEST(HipMemcpyTest, RoundTripFloat) {
   HIP_ASSERT(hipMemcpy(d_buf, src.data(), bytes, hipMemcpyHostToDevice));
   HIP_ASSERT(hipMemcpy(dst.data(), d_buf, bytes, hipMemcpyDeviceToHost));
 
-  for (int i = 0; i < N; ++i)
+  for (int i = 0; i < N; ++i) {
     EXPECT_FLOAT_EQ(dst[i], src[i]) << "mismatch at index " << i;
+  }
 
   (void)hipFree(d_buf);
 }
 
 namespace {
 
+__global__ void add_to_host_counter(uint32_t *target) { atomicAdd(target, 1u); }
+
 __global__ void write_reused_lds(uint32_t words, uint32_t cookie) {
   extern __shared__ volatile uint32_t lds[];
-  for (uint32_t i = threadIdx.x; i < words; i += blockDim.x)
+  for (uint32_t i = threadIdx.x; i < words; i += blockDim.x) {
     lds[i] = cookie ^ i;
+  }
 }
 
 __global__ void read_reused_lds(uint32_t *output, uint32_t words) {
   extern __shared__ volatile uint32_t lds[];
-  for (uint32_t i = threadIdx.x; i < words; i += blockDim.x)
+  for (uint32_t i = threadIdx.x; i < words; i += blockDim.x) {
     output[i] = lds[i];
+  }
 }
 
 } // namespace
@@ -97,14 +106,16 @@ TEST(HipMemcpyTest, MaskedStreamLdsReuse) {
       HIP_ASSERT(hipGetLastError());
       HIP_ASSERT(hipStreamSynchronize(streams[i]));
       HIP_ASSERT(hipMemcpy(host.data(), output, bytes, hipMemcpyDeviceToHost));
-      for (uint32_t word = 0; word < words; ++word)
+      for (uint32_t word = 0; word < words; ++word) {
         ASSERT_EQ(host[word], cookie ^ word)
             << "round=" << round << " stream=" << i << " word=" << word;
+      }
     }
   }
   HIP_ASSERT(hipFree(output));
-  for (hipStream_t stream : streams)
+  for (hipStream_t stream : streams) {
     HIP_ASSERT(hipStreamDestroy(stream));
+  }
 }
 
 TEST(HipMemcpyTest, RoundTripInt) {
@@ -112,8 +123,9 @@ TEST(HipMemcpyTest, RoundTripInt) {
   constexpr size_t bytes = N * sizeof(int);
 
   std::vector<int> src(N), dst(N, 0);
-  for (int i = 0; i < N; ++i)
+  for (int i = 0; i < N; ++i) {
     src[i] = i * 42 + 7;
+  }
 
   int *d_buf = nullptr;
   HIP_ASSERT(hipMalloc(&d_buf, bytes));
@@ -121,10 +133,115 @@ TEST(HipMemcpyTest, RoundTripInt) {
   HIP_ASSERT(hipMemcpy(d_buf, src.data(), bytes, hipMemcpyHostToDevice));
   HIP_ASSERT(hipMemcpy(dst.data(), d_buf, bytes, hipMemcpyDeviceToHost));
 
-  for (int i = 0; i < N; ++i)
+  for (int i = 0; i < N; ++i) {
     EXPECT_EQ(dst[i], src[i]) << "mismatch at index " << i;
+  }
 
   (void)hipFree(d_buf);
+}
+
+// A transient failure to read kernel permissions would fault SDMA and
+// poison subsequent copies on the same queue.
+TEST(HipMemcpyTest, RegisteredCopyDuringStandardClose) {
+  using Hook = void (*)(void (*)(int, void *), void *);
+  const auto hook = reinterpret_cast<Hook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  ASSERT_NE(hook, nullptr);
+  constexpr size_t bytes = 1024 * 1024;
+  std::vector<uint32_t> source(bytes / sizeof(uint32_t)), target(source.size());
+  for (size_t i = 0; i != source.size(); ++i) {
+    source[i] = static_cast<uint32_t>((i * 29) ^ (i >> 12));
+  }
+  uint32_t *device = nullptr;
+  HIP_ASSERT(hipMalloc(&device, bytes));
+  HIP_ASSERT(hipMemcpy(device, source.data(), bytes, hipMemcpyHostToDevice));
+  HIP_ASSERT(hipHostRegister(target.data(), bytes, hipHostRegisterDefault));
+  void *mapped = nullptr;
+  HIP_ASSERT(hipHostGetDevicePointer(&mapped, target.data(), 0));
+  auto update = [&] {
+    add_to_host_counter<<<1, 64>>>(static_cast<uint32_t *>(mapped));
+    HIP_ASSERT(hipGetLastError());
+    HIP_ASSERT(hipDeviceSynchronize());
+    EXPECT_EQ(target[0], 64u);
+  };
+  update(); // Initialize the compute queue before pausing the close.
+  bool overlapped = false;
+  auto copy = [&] {
+    overlapped = true;
+    HIP_ASSERT(hipMemcpy(target.data(), device, bytes, hipMemcpyDeviceToHost));
+    EXPECT_EQ(target, source);
+    update();
+  };
+  const int saved = dup(STDIN_FILENO);
+  ASSERT_GE(saved, 0);
+  hook(
+      [](int slot, void *arg) {
+        EXPECT_EQ(slot, STDIN_FILENO);
+        // HIP may request a scratch allocation during the copy. Keep
+        // this recursive request on the closing thread while the SDMA
+        // and compute workers access the registered pages.
+        (*static_cast<decltype(copy) *>(arg))();
+      },
+      &copy);
+  ASSERT_EQ(close(STDIN_FILENO), 0);
+  ASSERT_EQ(dup2(saved, STDIN_FILENO), STDIN_FILENO);
+  ASSERT_EQ(close(saved), 0);
+  EXPECT_TRUE(overlapped);
+  std::fill(target.begin(), target.end(), 0);
+  HIP_ASSERT(hipMemcpy(target.data(), device, bytes, hipMemcpyDeviceToHost));
+  EXPECT_EQ(target, source);
+  HIP_ASSERT(hipHostUnregister(target.data()));
+  HIP_ASSERT(hipFree(device));
+}
+
+TEST(HipMemcpyTest, VmmShareableAliasesRoundTrip) {
+  hipMemAllocationProp property{};
+  property.type = hipMemAllocationTypePinned;
+  property.location.type = hipMemLocationTypeDevice;
+  property.location.id = 0;
+  property.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
+  size_t granularity = 0;
+  HIP_ASSERT(
+      hipMemGetAllocationGranularity(&granularity, &property, hipMemAllocationGranularityMinimum));
+  ASSERT_GT(granularity, 0u);
+
+  hipMemGenericAllocationHandle_t allocation{}, imported{};
+  HIP_ASSERT(hipMemCreate(&allocation, granularity, &property, 0));
+  int shared_fd = -1;
+  HIP_ASSERT(hipMemExportToShareableHandle(&shared_fd, allocation,
+                                           hipMemHandleTypePosixFileDescriptor, 0));
+  ASSERT_GE(shared_fd, 0);
+  HIP_ASSERT(hipMemImportFromShareableHandle(
+      &imported, reinterpret_cast<void *>(static_cast<intptr_t>(shared_fd)),
+      hipMemHandleTypePosixFileDescriptor));
+
+  void *original_address = nullptr;
+  void *imported_address = nullptr;
+  HIP_ASSERT(hipMemAddressReserve(&original_address, granularity, 0, nullptr, 0));
+  HIP_ASSERT(hipMemAddressReserve(&imported_address, granularity, 0, nullptr, 0));
+  HIP_ASSERT(hipMemMap(original_address, granularity, 0, allocation, 0));
+  HIP_ASSERT(hipMemMap(imported_address, granularity, 0, imported, 0));
+  hipMemAccessDesc access{};
+  access.location = property.location;
+  access.flags = hipMemAccessFlagsProtReadWrite;
+  HIP_ASSERT(hipMemSetAccess(original_address, granularity, &access, 1));
+  HIP_ASSERT(hipMemSetAccess(imported_address, granularity, &access, 1));
+
+  std::vector<uint8_t> source(granularity), result(granularity);
+  for (size_t index = 0; index < granularity; ++index) {
+    source[index] = static_cast<uint8_t>(index * 17 + index / 4096);
+  }
+  HIP_ASSERT(hipMemcpy(original_address, source.data(), granularity, hipMemcpyHostToDevice));
+  HIP_ASSERT(hipMemcpy(result.data(), imported_address, granularity, hipMemcpyDeviceToHost));
+  EXPECT_EQ(result, source);
+
+  HIP_ASSERT(hipMemUnmap(imported_address, granularity));
+  HIP_ASSERT(hipMemUnmap(original_address, granularity));
+  HIP_ASSERT(hipMemAddressFree(imported_address, granularity));
+  HIP_ASSERT(hipMemAddressFree(original_address, granularity));
+  HIP_ASSERT(hipMemRelease(imported));
+  // The exporting allocation may close this descriptor during its teardown.
+  ASSERT_EQ(close(shared_fd), 0);
+  HIP_ASSERT(hipMemRelease(allocation));
 }
 
 /// @brief Round-trips a pageable buffer large enough to take HIP's pinned path.
@@ -151,8 +268,9 @@ TEST(HipMemcpyTest, RoundTripPageableAbovePinThreshold) {
   // Knuth's multiplicative hash. The index is narrowed first so the multiply
   // wraps in 32 bits; computing it in size_t would leave a 64-bit product whose
   // top half survives the shift and cannot be represented as an int.
-  for (size_t i = 0; i < N; ++i)
+  for (size_t i = 0; i < N; ++i) {
     src[i] = static_cast<int>((static_cast<uint32_t>(i) * 2654435761u) >> 1);
+  }
 
   int *d_buf = nullptr;
   HIP_ASSERT(hipMalloc(&d_buf, bytes));
@@ -161,8 +279,9 @@ TEST(HipMemcpyTest, RoundTripPageableAbovePinThreshold) {
   HIP_ASSERT(hipMemcpy(dst.data(), d_buf, bytes, hipMemcpyDeviceToHost));
 
   size_t mismatches = 0;
-  for (size_t i = 0; i < N; ++i)
+  for (size_t i = 0; i < N; ++i) {
     mismatches += static_cast<size_t>(dst[i] != src[i]);
+  }
   EXPECT_EQ(mismatches, 0u);
 
   (void)hipFree(d_buf);
@@ -173,8 +292,9 @@ TEST(HipMemcpyTest, DeviceToDevice) {
   constexpr size_t bytes = N * sizeof(float);
 
   std::vector<float> src(N), dst(N, 0.0f);
-  for (int i = 0; i < N; ++i)
+  for (int i = 0; i < N; ++i) {
     src[i] = static_cast<float>(i) * 3.14f;
+  }
 
   float *d_src = nullptr, *d_dst = nullptr;
   HIP_ASSERT(hipMalloc(&d_src, bytes));
@@ -184,8 +304,9 @@ TEST(HipMemcpyTest, DeviceToDevice) {
   HIP_ASSERT(hipMemcpy(d_dst, d_src, bytes, hipMemcpyDeviceToDevice));
   HIP_ASSERT(hipMemcpy(dst.data(), d_dst, bytes, hipMemcpyDeviceToHost));
 
-  for (int i = 0; i < N; ++i)
+  for (int i = 0; i < N; ++i) {
     EXPECT_FLOAT_EQ(dst[i], src[i]) << "mismatch at index " << i;
+  }
 
   (void)hipFree(d_src);
   (void)hipFree(d_dst);

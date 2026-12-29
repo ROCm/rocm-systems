@@ -9,17 +9,10 @@
 Panel Config:
   id: 400
   title: Roofline
-  description: |-
-    Roofline model metrics for gfx1250 performance analysis. Includes compute
-    performance rates and memory bandwidth at each level of the hierarchy.
-
   data source:
-
   - metric_table:
       id: 401
       title: Roofline Performance Rates
-      cli_style: Roofline
-      tui_style: Roofline
       header:
         metric: Metric
         value: Value
@@ -94,14 +87,7 @@ Panel Config:
           value: 4096 * SUM(SQ_VALU_WMMA_FLOP_I8_sum) / SUM(End_Timestamp - Start_Timestamp)
           unit: GIOP/s
           peak: $WMMAI8Ops_empirical_peak
-        # WMMA IOPs (Int4):
-        #   value: SUM((((SQ_VALU_WMMA_FLOP_I4_sum * 8192)) / ((End_Timestamp - Start_Timestamp) / 1e9))) / SUM(1e9)
-        #   unit: GIOP/s
-        #   peak: $WMMAI4Ops_empirical_peak
 
-        # =====================================================================
-        # Memory Bandwidth - Sections 3.4, 3.7, 3.8, 3.9
-        # =====================================================================
         HBM Bandwidth:
           value: 32 * SUM(GC_EA_SE_SARB_DRAM_RD_SIZE_REQ_sum + GC_EA_SE_SARB_DRAM_WR_SIZE_REQ_sum) / SUM(End_Timestamp - Start_Timestamp)
           unit: GB/s
@@ -122,8 +108,6 @@ Panel Config:
   - metric_table:
       id: 402
       title: Roofline Plot Points
-      cli_style: Roofline
-      tui_style: Roofline
       header:
         metric: Metric
         value: Value
@@ -132,16 +116,19 @@ Panel Config:
         # Arithmetic Intensity relative to each memory level
         # Note: Using both VALU and WMMA FLOPs for total compute
         AI HBM:
-          value: SUM(SP_VALU_FLOPS_FP16_sum + SP_VALU_FLOPS_FP32_sum + SP_VALU_FLOPS_FP64_sum + SP_VALU_FLOPS_FP16_TRANS_sum + SP_VALU_FLOPS_FP32_TRANS_sum + SP_VALU_FLOPS_FP64_TRANS_sum + SQ_VALU_WMMA_FLOP_FP16_sum * 2048 + SQ_VALU_WMMA_FLOP_BF16_sum * 2048 + SQ_VALU_WMMA_FLOP_FP32_sum * 128 + SQ_VALU_WMMA_FLOP_FP64_sum * 64 + SQ_VALU_WMMA_FLOP_FP8_sum * 4096 + SQ_VALU_WMMA_FLOP_FP6_sum * 8192 + SQ_VALU_WMMA_FLOP_FP4_sum * 8192 + SQ_VALU_WMMA_FLOP_F6F4_sum * 8192) / (32 * SUM(GC_EA_SE_SARB_DRAM_RD_SIZE_REQ_sum + GC_EA_SE_SARB_DRAM_WR_SIZE_REQ_sum))
+          value: SUM($sp_flops + $wmma_flops) / SUM($hbm_bytes)
           unit: FLOPs/Byte
         AI GL2:
-          value: SUM(SP_VALU_FLOPS_FP16_sum + SP_VALU_FLOPS_FP32_sum + SP_VALU_FLOPS_FP64_sum + SP_VALU_FLOPS_FP16_TRANS_sum + SP_VALU_FLOPS_FP32_TRANS_sum + SP_VALU_FLOPS_FP64_TRANS_sum + SQ_VALU_WMMA_FLOP_FP16_sum * 2048 + SQ_VALU_WMMA_FLOP_BF16_sum * 2048 + SQ_VALU_WMMA_FLOP_FP32_sum * 128 + SQ_VALU_WMMA_FLOP_FP64_sum * 64 + SQ_VALU_WMMA_FLOP_FP8_sum * 4096 + SQ_VALU_WMMA_FLOP_FP6_sum * 8192 + SQ_VALU_WMMA_FLOP_FP4_sum * 8192 + SQ_VALU_WMMA_FLOP_F6F4_sum * 8192) / (128 * SUM(TX_VMW_GL1_REQ_READ_sum + TX_VMW_GL1_REQ_WRITE_sum + TX_VMW_GL1_REQ_ATOMIC_WITH_RET_sum + TX_VMW_GL1_REQ_ATOMIC_WITHOUT_RET_sum))
+          value: SUM($sp_flops + $wmma_flops) / SUM($gl2_bytes)
           unit: FLOPs/Byte
         AI GL0:
-          value: SUM(SP_VALU_FLOPS_FP16_sum + SP_VALU_FLOPS_FP32_sum + SP_VALU_FLOPS_FP64_sum + SP_VALU_FLOPS_FP16_TRANS_sum + SP_VALU_FLOPS_FP32_TRANS_sum + SP_VALU_FLOPS_FP64_TRANS_sum + SQ_VALU_WMMA_FLOP_FP16_sum * 2048 + SQ_VALU_WMMA_FLOP_BF16_sum * 2048 + SQ_VALU_WMMA_FLOP_FP32_sum * 128 + SQ_VALU_WMMA_FLOP_FP64_sum * 64 + SQ_VALU_WMMA_FLOP_FP8_sum * 4096 + SQ_VALU_WMMA_FLOP_FP6_sum * 8192 + SQ_VALU_WMMA_FLOP_FP4_sum * 8192 + SQ_VALU_WMMA_FLOP_F6F4_sum * 8192) / SUM(TX_VCA_CACHE_LOAD_BANDWIDTH_BYTES_sum + TX_VCA_CACHE_STORE_BANDWIDTH_BYTES_sum + TX_VCA_CACHE_ATOMIC_BANDWIDTH_BYTES_sum)
+          value: SUM($sp_flops + $wmma_flops) / SUM($gl0_bytes)
+          unit: FLOPs/Byte
+        AI LDS:
+          value: SUM($sp_flops + $wmma_flops) / SUM($lds_bytes)
           unit: FLOPs/Byte
         Performance (GFLOPs):
-          value: SUM(SP_VALU_FLOPS_FP16_sum + SP_VALU_FLOPS_FP32_sum + SP_VALU_FLOPS_FP64_sum + SP_VALU_FLOPS_FP16_TRANS_sum + SP_VALU_FLOPS_FP32_TRANS_sum + SP_VALU_FLOPS_FP64_TRANS_sum + SQ_VALU_WMMA_FLOP_FP16_sum * 2048 + SQ_VALU_WMMA_FLOP_BF16_sum * 2048 + SQ_VALU_WMMA_FLOP_FP32_sum * 128 + SQ_VALU_WMMA_FLOP_FP64_sum * 64 + SQ_VALU_WMMA_FLOP_FP8_sum * 4096 + SQ_VALU_WMMA_FLOP_FP6_sum * 8192 + SQ_VALU_WMMA_FLOP_FP4_sum * 8192 + SQ_VALU_WMMA_FLOP_F6F4_sum * 8192) / (SUM(End_Timestamp - Start_Timestamp) / 1e9) / 1e9
+          value: $sp_flop_rate + $wmma_flop_rate
           unit: GFLOP/s
 
   metrics_description:
@@ -196,9 +183,6 @@ Panel Config:
     WMMA IOPs (Int8): >-
       Achieved Int8 WMMA throughput.
 
-    # WMMA IOPs (Int4): >-
-    #   Achieved Int4 WMMA throughput.
-
     HBM Bandwidth: >-
       Total HBM bandwidth. The peak empirically measured bandwidth reflects
       peak single-direction (read-only) bandwidth, so write-heavy or mixed
@@ -220,6 +204,9 @@ Panel Config:
 
     AI GL0: >-
       Arithmetic intensity relative to GL0 data bandwidth.
+
+    AI LDS: >-
+      Arithmetic intensity relative to LDS bandwidth.
 
     Performance (GFLOPs): >-
       Total achieved compute throughput combining all VALU and WMMA FLOPs.

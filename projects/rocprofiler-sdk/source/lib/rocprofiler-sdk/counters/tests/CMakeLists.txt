@@ -61,8 +61,16 @@ target_link_libraries(
             rocprofiler-sdk::rocprofiler-sdk-hsa-runtime)
 
 set(ROCPROFILER_LIB_COUNTER_TEST_SOURCES
-    metrics_test.cpp evaluate_ast_test.cpp dimension.cpp core.cpp code_object_loader.cpp
-    device_counting.cpp firmware_restrictions_test.cpp local_context.cpp)
+    metrics_test.cpp
+    evaluate_ast_test.cpp
+    dimension.cpp
+    core.cpp
+    code_object_loader.cpp
+    device_counting.cpp
+    firmware_restrictions_test.cpp
+    queue_hooks_test.cpp
+    per_agent_scoping_test.cpp
+    local_context.cpp)
 set(ROCPROFILER_LIB_COUNTER_TEST_HEADERS code_object_loader.hpp device_counting.hpp)
 
 add_executable(counter-tests)
@@ -91,7 +99,7 @@ set(_ROCPROFILER_SHARE_DIR
 rocprofiler_add_unit_test(
     TARGET counter-tests
     SOURCES ${ROCPROFILER_LIB_COUNTER_TEST_SOURCES}
-    TIMEOUT 45
+    TIMEOUT 60
     ENVIRONMENT
         "ROCPROFILER_METRICS_PATH=${_ROCPROFILER_SHARE_DIR}"
         "LD_LIBRARY_PATH=${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}:${CMAKE_LIBRARY_OUTPUT_DIRECTORY}:${CMAKE_INSTALL_PREFIX}/lib:${CMAKE_INSTALL_PREFIX}/llvm/lib:${ROCM_PATH}/lib:${ROCM_PATH}/llvm/lib:$ENV{LD_LIBRARY_PATH}"

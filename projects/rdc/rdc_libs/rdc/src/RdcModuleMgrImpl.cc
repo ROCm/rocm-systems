@@ -53,7 +53,6 @@ rdc_status_t RdcModuleMgrImpl::insert_modules(std::shared_ptr<T> ptr) {
   return RDC_ST_OK;
 }
 
-// base case
 template <typename T>
 rdc_status_t RdcModuleMgrImpl::insert_modules() {
   static_assert(std::is_base_of_v<RdcDiagnostic, T> || std::is_base_of_v<RdcTelemetry, T>);
@@ -66,41 +65,34 @@ rdc_status_t RdcModuleMgrImpl::insert_modules() {
   }
 }
 
-// recursive case
-template <typename T, typename R, typename... TArgs>
-rdc_status_t RdcModuleMgrImpl::insert_modules() {
-  rdc_status_t status = insert_modules<T>();
-  rdc_status_t status_recursive = insert_modules<R, TArgs...>();
-  if (status == RDC_ST_OK) {
-    status = status_recursive;
-  }
-  return status;
-}
-
 RdcModuleMgrImpl::RdcModuleMgrImpl(const RdcMetricFetcherPtr& fetcher) : fetcher_(fetcher) {
   // this module has a unique constructor and must be initialized explicitly
+  // RDC reads no GPU field without it, so the handler cannot start without it either.
   try {
     auto smi_module = std::make_shared<RdcSmiLib>(fetcher);
     insert_modules(smi_module);
   } catch (RdcException& e) {
     RDC_LOG(RDC_ERROR, "Failed to insert module: " << typeid(RdcSmiLib).name() << "\n" << e.what());
+    throw;
   }
 
   // all other modules get initialized by insert_modules
-  insert_modules<RdcRocrLib, RdcRocpLib>();
+  insert_modules<RdcRocrLib>();
+  insert_modules<RdcRocpLib>();
 }
 
+// Each module is made once, on first use, whichever threads ask for it at the same time.
 RdcTelemetryPtr RdcModuleMgrImpl::get_telemetry_module() {
-  if (rdc_telemetry_module_ == nullptr) {
+  std::call_once(telemetry_module_once_, [this] {
     rdc_telemetry_module_.reset(new RdcTelemetryModule(telemetry_modules_));
-  }
+  });
   return rdc_telemetry_module_;
 }
 
 RdcDiagnosticPtr RdcModuleMgrImpl::get_diagnostic_module() {
-  if (rdc_diagnostic_module_ == nullptr) {
+  std::call_once(diagnostic_module_once_, [this] {
     rdc_diagnostic_module_.reset(new RdcDiagnosticModule(diagnostic_modules_));
-  }
+  });
   return rdc_diagnostic_module_;
 }
 

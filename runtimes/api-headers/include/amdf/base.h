@@ -64,20 +64,14 @@ static inline void amdf_abort(void) { abort(); }
 extern "C" {
 #endif
 
-/// Version number identifying compatible public API tables and structures.
+/// Version number identifying a compatible public API layout and contract.
 typedef uint32_t amdf_abi_version_t;
 
-/// The original libamdf ABI version.
-#define AMDF_ABI_VERSION_1 ((amdf_abi_version_t)1)
+/// Constructs an ABI version number for API negotiation.
+#define AMDF_ABI_VERSION(N) ((amdf_abi_version_t)(N))
 
-/// Memory visibility qualification and explicit registered-page cacheability.
-#define AMDF_ABI_VERSION_2 ((amdf_abi_version_t)2)
-
-/// Exact prospective CREATE payload geometry in construction capabilities.
-#define AMDF_ABI_VERSION_3 ((amdf_abi_version_t)3)
-
-/// The most recent ABI version described by this header.
-#define AMDF_ABI_VERSION_LATEST AMDF_ABI_VERSION_3
+/// Latest ABI version implemented by these headers.
+#define AMDF_ABI_VERSION_LATEST AMDF_ABI_VERSION(20)
 
 /// The unmangled symbol used to acquire the immutable API table.
 #define AMDF_QUERY_API_SYMBOL "amdf_query_api"
@@ -212,6 +206,26 @@ enum amdf_structure_type_e {
   AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES = 20,
   /// An `amdf_memory_profile_pair_query_t` input structure.
   AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_PAIR_QUERY = 21,
+  /// Live address-domain reservation and mapping limits.
+  AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CAPABILITIES = 22,
+  /// Explicit live consumers and geometry for a stable reservation.
+  AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CREATE_INFO = 23,
+  /// Cached stable address and alias-domain facts for one consumer.
+  AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_ACCESS_INFO = 24,
+  /// Host CPU locality captured while opening an endpoint.
+  AMDF_STRUCTURE_TYPE_ENDPOINT_HOST_LOCALITY = 25,
+  /// An `amdf_memory_scope_observation_t` output structure.
+  AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_OBSERVATION = 26,
+  /// PCI attachment address captured while opening an endpoint.
+  AMDF_STRUCTURE_TYPE_ENDPOINT_PCI_ADDRESS = 27,
+  /// Shader atomic capabilities of one prospective or established access.
+  AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS = 28,
+  /// Exact operation sets sharing atomicity between two memory sites.
+  AMDF_STRUCTURE_TYPE_MEMORY_PAIR_ATOMICS = 29,
+  /// Live queue-family placement and host-publication requirements.
+  AMDF_STRUCTURE_TYPE_QUEUE_FAMILY_PLACEMENT_INFO = 30,
+  /// An optional CPU observation of native kernel-queue progress.
+  AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION = 31,
 };
 
 /// Identifier of an optional API table compiled into the providing library.
@@ -221,6 +235,8 @@ enum amdf_extension_id_e {
   AMDF_EXTENSION_XDNA = 1,
   /// GPU endpoint qualification and execution services.
   AMDF_EXTENSION_GPU = 2,
+  /// Portable timing and observation services, independent of device families.
+  AMDF_EXTENSION_OBSERVATION = 3,
 };
 
 /// Common prefix of every extensible input structure.
@@ -530,7 +546,8 @@ typedef struct amdf_endpoint_info_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_endpoint_info_t)`.
   uint32_t structure_size;
-  /// Optional output extension chain. No extensions are defined in ABI v1.
+  /// Optional `amdf_endpoint_host_locality_t` or
+  /// `amdf_endpoint_pci_address_t` output extension.
   void* next;
   /// Opaque identity used to open this endpoint.
   amdf_endpoint_id_t id;
@@ -547,6 +564,51 @@ typedef struct amdf_endpoint_info_t {
   /// Cached native identity for matching other API providers before activation.
   amdf_endpoint_native_identity_t native_identity;
 } amdf_endpoint_info_t;
+
+/// Host CPU locality captured by `endpoint_open` without device activation.
+///
+/// Append to `amdf_endpoint_info_t::next`. This is a native topology hint,
+/// independent of GPU memory placement and queue topology. The caller owns
+/// affinity policy, including application overrides and allowed CPU sets.
+/// The snapshot does not follow later CPU hotplug or topology changes.
+typedef struct amdf_endpoint_host_locality_t {
+  /// Must be `AMDF_STRUCTURE_TYPE_ENDPOINT_HOST_LOCALITY`.
+  amdf_structure_type_t type;
+  /// Must be at least `sizeof(amdf_endpoint_host_locality_t)`.
+  uint32_t structure_size;
+  /// Must be NULL; additional endpoint outputs require another query.
+  void* next;
+  /// OS NUMA node with online host CPUs at the endpoint's attachment, or
+  /// UINT32_MAX when unavailable or when that node has no online CPUs.
+  /// Zero is a valid node. This is neither a GPU memory node nor a Windows
+  /// processor group, and does not imply permission to run on those CPUs.
+  uint32_t numa_node;
+} amdf_endpoint_host_locality_t;
+
+/// PCI attachment address cached by `endpoint_open` without device activation.
+///
+/// Append to `amdf_endpoint_info_t::next`. This identifies the endpoint's
+/// physical PCI function, independently of its logical/native adapter index.
+/// It conveys no native handle, access guarantee, or ownership.
+typedef struct amdf_endpoint_pci_address_t {
+  /// Must be `AMDF_STRUCTURE_TYPE_ENDPOINT_PCI_ADDRESS`.
+  amdf_structure_type_t type;
+  /// Must be at least `sizeof(amdf_endpoint_pci_address_t)`.
+  uint32_t structure_size;
+  /// Must be NULL; additional endpoint output extensions require another query.
+  void* next;
+  /// One when all address components are known; zero clears every component.
+  /// Zero is a valid domain, bus, device, or function when available is one.
+  uint32_t available;
+  /// PCI domain or segment number, in the range 0..65535.
+  uint32_t domain;
+  /// PCI bus number, in the range 0..255.
+  uint32_t bus;
+  /// PCI device number on the bus, in the range 0..31.
+  uint32_t device;
+  /// PCI function number, in the range 0..7.
+  uint32_t function;
+} amdf_endpoint_pci_address_t;
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -96,7 +96,7 @@ include(utils)
 set(PKG_VERSION_GIT_TAG_PREFIX "rdc_pkg_ver")
 # Provide git to utilities
 find_program(GIT NAMES git)
-get_version_from_tag("1.4.0" ${PKG_VERSION_GIT_TAG_PREFIX} GIT)
+get_version_from_tag("1.6.0" ${PKG_VERSION_GIT_TAG_PREFIX} GIT)
 # VERSION_* variables should be set by get_version_from_tag
 message("Package version: ${VERSION_STRING}")
 
@@ -121,6 +121,11 @@ option(BUILD_TESTS "Build test suite" OFF)
 
 # When cmake -DBUILD_EXAMPLES=off, it will not build RDC examples
 option(BUILD_EXAMPLES "Build examples" OFF)
+
+# ThreadSanitizer race tests (tests/race); need BUILD_TESTS and a compiler with
+# -fsanitize=thread. CI builds them with AMD clang. On kernels with 32 bits of
+# mmap entropy, GCC's ThreadSanitizer needs `setarch -R` to run them.
+option(RDC_BUILD_RACE_TESTS "Build the ThreadSanitizer race tests" OFF)
 
 # Enable shared libraries for gtest
 option(BUILD_SHARED_LIBS "Build shared library (.so) or not." ON)
@@ -161,6 +166,12 @@ set(CMAKE_INSTALL_MESSAGE LAZY)
 
 # this must go after some CMAKE_* variables
 project(${RDC} VERSION "${VERSION_STRING}" HOMEPAGE_URL "https://github.com/RadeonOpenCompute/rdc")
+# rdci -v and rdcd -v print this version.
+set(RDC_VERSION_DEFINITIONS
+    RDC_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    RDC_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    RDC_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+)
 
 # Include CMAKE_INSTALL_* variables
 # this must go after project()
@@ -273,12 +284,6 @@ if(${ADDRESS_SANITIZER})
     endif()
 endif()
 
-# Create a configure file to get version info from within library
-configure_file(
-    "${PROJECT_SOURCE_DIR}/src/${RDC}64Config.in"
-    "${PROJECT_SOURCE_DIR}/include/rdc/${RDC}64Config.h"
-)
-
 if(BUILD_STANDALONE)
     # Compile .proto files
     file(GLOB PROTOB_DEF_SRC_FILES "protos/*.proto")
@@ -330,6 +335,38 @@ if(BUILD_STANDALONE)
     # these packages are later used in server and client targets
     find_package(protobuf HINTS ${GRPC_ROOT} CONFIG REQUIRED)
     find_package(gRPC ${GRPC_DESIRED_VERSION} HINTS ${GRPC_ROOT} CONFIG REQUIRED)
+    # gRPC and protobuf linked in, as TheRock links them: librdc_client.so then carries a copy
+    # of its own (rdc_libs/rdc_client/CMakeLists.txt). With a shared protobuf the process must
+    # hold one copy of the generated code, so a mix counts as shared. A wrong answer either way
+    # crashes the client tests, so a library type that is neither static nor shared stops the
+    # configure. Set RDC_GRPC_LINKED_IN for such a gRPC: ON when gRPC and protobuf are static
+    # libraries, else OFF.
+    get_target_property(RDC_GRPC_TYPE gRPC::grpc++ TYPE)
+    get_target_property(RDC_PROTOBUF_TYPE protobuf::libprotobuf TYPE)
+    set(RDC_GRPC_LINKED_IN_FROM "the library types")
+    if(DEFINED RDC_GRPC_LINKED_IN)
+        set(RDC_GRPC_LINKED_IN_FROM "-DRDC_GRPC_LINKED_IN")
+    elseif(RDC_GRPC_TYPE STREQUAL "STATIC_LIBRARY" AND RDC_PROTOBUF_TYPE STREQUAL "STATIC_LIBRARY")
+        set(RDC_GRPC_LINKED_IN ON)
+    elseif(
+        RDC_GRPC_TYPE MATCHES "^(STATIC|SHARED)_LIBRARY$"
+        AND RDC_PROTOBUF_TYPE MATCHES "^(STATIC|SHARED)_LIBRARY$"
+    )
+        set(RDC_GRPC_LINKED_IN OFF)
+    else()
+        message(
+            FATAL_ERROR
+            "gRPC::grpc++ is ${RDC_GRPC_TYPE} and protobuf::libprotobuf is "
+            "${RDC_PROTOBUF_TYPE}: cannot tell whether they are linked in. Configure "
+            "with -DRDC_GRPC_LINKED_IN=ON if both are static libraries, else with "
+            "-DRDC_GRPC_LINKED_IN=OFF."
+        )
+    endif()
+    message(
+        STATUS
+        "gRPC::grpc++ ${RDC_GRPC_TYPE}, protobuf ${RDC_PROTOBUF_TYPE}: linked in "
+        "${RDC_GRPC_LINKED_IN} (from ${RDC_GRPC_LINKED_IN_FROM})"
+    )
 
     # Don't print grpc install because it floods the terminal
     set(OLD_CMAKE_INSTALL_MESSAGE ${CMAKE_INSTALL_MESSAGE})
@@ -394,6 +431,18 @@ if(BUILD_TESTS)
     # build root, not just from tests/unit.
     enable_testing()
     add_subdirectory("tests/unit")
+    add_subdirectory("tests/fake_amdsmi")
+    if(RDC_BUILD_RACE_TESTS)
+        if(ADDRESS_SANITIZER OR CMAKE_CXX_FLAGS MATCHES "fsanitize=[a-z,]*(address|memory)")
+            message(
+                FATAL_ERROR
+                "RDC_BUILD_RACE_TESTS cannot be combined with AddressSanitizer or MemorySanitizer"
+            )
+        endif()
+        add_subdirectory("tests/race")
+    endif()
+elseif(RDC_BUILD_RACE_TESTS)
+    message(FATAL_ERROR "RDC_BUILD_RACE_TESTS needs BUILD_TESTS=ON")
 endif()
 
 if(BUILD_EXAMPLES)

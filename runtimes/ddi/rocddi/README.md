@@ -1,145 +1,178 @@
+<!-- Copyright (c) 2026 Advanced Micro Devices, Inc. -->
 <!-- SPDX-License-Identifier: MIT -->
 
 # rocddi
 
-rocddi is a private Rust device interface for ROCm runtime frontends. It
-models passive topology endpoints, explicit activation, memory, and resource
-ownership. GPU execution, PCI attachment, and operating-system handles enter
-through separate capabilities and platform modules.
+rocddi is the private Rust device layer used by
+[libamdf](../libamdf/README.md) and [libhsa](../libhsa/README.md). It owns
+hardware discovery, driver contexts, device activation, and native memory and
+queue resources. The frontends own their C APIs, public handles, and runtime
+policy. rocddi is an `rlib`; it exports no C API and promises no stable Rust
+interface.
 
-This crate belongs to the four-package `runtimes` Cargo workspace. The runtime
-components are early-access and outside the repository default installation. The `rocddi` crate is an `rlib`. It installs
-no headers, exports no C symbols, and promises no stable Rust ABI.
+## Runtime model
 
-The only native implementation is the Linux KFD/DRM GPU backend on x86-64
-and AArch64. Public topology and memory records keep Linux and GPU fields in
-kind- or platform-specific modules. Private driver traits separate provider,
-host allocation, general allocation, virtual memory, GPU queue, and GPU
-profiling services. The common provider session and host and device
-allocation owners accept a fake CPU provider in tests. Those tests cover
-discovery, activation, foreign endpoints, allocation, busy teardown, and
-failed cleanup without KFD, DRM, or PCI. Fake GPU queue and detached
-virtual-memory providers check foreign-session rejection, mapping occupancy,
-cleanup retry, and the order in which native owners and providers are dropped.
-The public `Session` selects the native backend for the build target. Both C
-frontends route Linux interop through platform modules. Another OS needs its
-own backend and frontend adapters.
+A `Session` is a frontend's scope for discovery, activation, and driver
+shutdown. Creating one constructs an instance of each compiled backend
+without activating a device or acquiring a GPU context. Session clones share
+those driver instances. Discovery returns passive `Endpoint` snapshots.
+`Session::populate_endpoint` adds optional facts to the same endpoint record,
+then `Session::activate` returns a `Device` that owns its driver state. Both
+operations revalidate discovered facts. GPU
+operations require the checked `Device::gpu` view. Each discovery reads
+current backend topology; endpoint records can become stale. Separate sessions
+have independent driver identities. Sessions using
+`DriverContextLifetime::Process` reuse the native primary KFD context.
 
-## Architecture
+`driver::linux_kfd::KfdConfiguration` owns the XNACK request and debugger
+registration options. Frontends assemble one complete value and pass it to
+`Session::configure`, which accepts a `DriverConfiguration` value, selects the
+installed driver by configuration type, and checks exclusive registry and
+driver ownership. The private `ConfigurableDriver` trait uses an associated
+configuration type to replace the driver's complete pending configuration
+before GPU activation. Each backend owns its options and validation, so
+KFD-specific data and native behavior remain in `linux_kfd`.
+Debugger registration descriptors preserve the frontend's unsafe obligation
+to keep the native record valid for the process lifetime.
 
-The peer frontends and shared package are:
+Activation applies required or preferred settings under the native context
+lock. `GpuDevice::xnack_enabled()` queries the effective mode through private
+provider dispatch; GPUs sharing a native KFD context share this mode. An absent
+option makes no native request, so it does not clear settings in an already
+active shared context.
 
-- `ddi/libamdf`, which implements the AMDF v3 table ABI and builds
-  `libamdf.a`;
-- `hsa/libhsa`, which implements early-access HSA and AMD HSA extension
-  entry points;
-- the workspace-root `rocddi-frontends` package, which links both entry
-  point sets into one Linux shared object and packages it under AMDF and
-  HSA library names. It is the workspace's only shared release artifact.
+`DriverContextLifetime::Process` permits a process-owned driver context to
+survive session shutdown; `DriverContextLifetime::Session` requires the context
+and its bindings to be released with the session.
 
-Build the shared runtime with CMake from `runtimes` as shown below. Its
-`libamdf.so`, `libamdf.so.0`, and `libhsa_runtime64.so` aliases resolve to
-the same `libhsa-runtime64.so.1` image and one rocddi process context. The
-package retains its exact KFD and DRM file owners through process exit, so its
-shared object uses `NODELETE`. The last active frontend
-session disables KFD runtime enablement without closing the retained VM.
-The AMDF static library remains a separate build with its own process context.
-It is not a shared-process substitute for the shared image.
+`Session::state` observes one shared `Open`, `Retiring`, or `Closed` lifecycle.
+`begin_retirement` closes admission across every session clone and derived
+device or resource handle. Already admitted transactions can finish, including
+nested core calls and publication of their resource owners. Cleanup and
+completion operations remain available. Native calls run outside lifecycle
+locks; published raw queue producer pointers still require the frontend to
+stop producers before destruction.
 
-The frontends own public handles, statuses, callbacks, initialization and
-shutdown, ABI validation, loaders, and tooling semantics. rocddi owns only
-shared native mechanisms and their resource lifetimes. Neither frontend may
-depend on the other.
+`try_close` returns `RetirementOutcome::Busy` while clones, driver-backed
+resources, notification leases, or admitted operations remain. A busy open
+session stays open. Once retiring, it admits no new transactions; native
+cleanup failures return `Failed` and preserve the unfinished driver owners
+for retry. `Closed` means this session's obligations are discharged, even if
+another session or the backend's process owner retains the native context.
+`SessionRetirement::try_close` preserves this same state after a frontend has
+removed its public handle. `destroy` and `try_destroy` retain the older
+`Result` interface. See the [safety guide](docs/safety.md) for ownership rules.
 
-The core source is organized by ownership domain:
+The private `HsaSession` and `AmdfSession` frontend owners each compose their
+own native `Session`. They share its implementation and related native
+services while retaining independent public ownership and lifecycle policy.
+`memory::storage::RetainOnDrop` supplies explicit retention for both frontends
+and `SessionRetirement`; it releases no owner until the caller authorizes it.
 
-- `session.rs` owns the root session lifetime and cross-device coordination;
-- `topology/` owns passive endpoint metadata. `EndpointKind` separates CPU,
-  GPU, NPU, and future endpoint kinds; PCI attachment is optional, while
-  `topology::platform::linux` carries KFD and DRM identities and procfs/sysfs
-  host facts needed by Linux compatibility frontends;
-- `device.rs` owns explicitly activated endpoint state, core lifecycle checks,
-  and kind-neutral introspection. `gpu/` is the checked GPU capability view and
-  exposes GPU queues and profiling, with KFD events below `gpu::event::linux`;
-- `memory/` owns provider-generic allocation, address-reservation, and
-  mapping owners. `memory::interop::linux` contains DMA-BUF, KFD IPC, and KFD
-  SVM contracts used to exchange backing with Linux APIs and other processes;
-- `driver/` is the private downward-facing platform contract, with the current
-  Linux KFD and DRM implementation under `driver/builtin/linux_kfd/`. Linux
-  memory and event interop have separate driver contracts so future platform
-  backends do not need to implement file-descriptor or KFD event operations.
+HSA begins core retirement after its tool preparation, callbacks, and unload
+have finished. It then releases frontend resources and GPU owners before
+attempting core closure. Its HSA initialization reference count and session generation identity
+remain frontend policy; native retirement outcomes determine whether another
+generation may start. Configuration and native activation constraints remain
+per driver, so activating one backend does not freeze another backend's
+configuration.
 
-The [safety boundary and resource state guide](docs/safety.md) records the
-native reachability rules shared by the core and both adapters.
+The current backend is Linux KFD/DRM on x86-64 and AArch64. It discovers GPU
+endpoints; rocddi has no CPU or NPU device backend yet. Host-only memory works
+without an activated GPU. Availability of GPU operations depends on the
+discovered device and driver capabilities.
 
-A topology endpoint is passive metadata. It is not an activated `Device` and
-does not authorize native execution or memory operations. The current backend
-publishes only GPU endpoints, but GPU geometry and queue capabilities live in
-the `Gpu` endpoint-kind payload instead of being mandatory universal fields.
-Likewise, Linux identities and sharing mechanisms stay in Linux-specific
-extensions rather than defining the core endpoint or memory contracts.
+On Linux, sessions and native owners retain their creating-process identity.
+An owner inherited by `fork` rejects new work before entering its copied
+mutexes, issuing ioctls, or releasing its parent's mappings. The first session
+or KFD connection attempt pins the runtime image to its process. A fork child
+cannot open a GPU connection through that image, even if the parent created
+only a passive session or the connection attempt failed. The child must `exec`
+before GPU use. A new passive session may still be constructed in the child.
+Linux uses private wipe-on-fork pages for process witnesses and falls back to
+PID plus PID-namespace identity for native owners when that advice is
+unavailable.
+These checks do not make an arbitrary library call from a multithreaded fork
+child a substitute for `exec`.
 
-### Ambiguous queue creation
+`topology::host::graph_snapshot` returns a `HostTopologyGraphSnapshot` with
+CPU identity, online CPUs, NUMA domains, memory capacity, and cache records as
+passive OS facts. `Session::topology_graph_snapshot` combines these observations
+with driver contributions in a `TopologyGraphSnapshot`. The OS reads are
+best-effort and are not one atomic topology generation. A host domain is not
+an endpoint or activated `Device`; frontends decide how to expose it.
+`host::clock` reads the live profiling timebase. `host::cache` qualifies a
+recipe for one mapping policy, and the mapping owner keeps the entire line
+cover live through maintenance. Cache geometry from topology does not qualify
+that operation. `memory::host` owns host allocations and reservations.
 
-Native queue creation borrows frontend-owned GPU addresses. HSA supplies an
-inactive/error signal allocation and optional scratch allocation; AMDF may
-borrow a public scratch memory object. The core owns the ring, pointer and EOP
-backing, context storage, device VM, and KFD connection.
+## Code layout
 
-Before a successful native CREATE, an ordinary error releases acquired core
-backing and the frontend drops its borrowed resources. If a later step fails
-with a known queue ID, the core destroys that queue before releasing backing.
-An EFAULT from CREATE can conceal a live queue ID, and a failed rollback
-DESTROY may leave the queue live. In either case the core reports
-`QueueBackingMayBeLive` for uncertain native ownership and retains its native
-dependency graph without replaying an unknown or possibly recycled ID.
-Both frontends pass external owners through `create_queue_with_dependencies`.
-The core protects those owners before invoking native creation. On an uncertain
-CREATE result or unwind, it retains them; on success it returns them with the
-queue for the frontend to keep through destruction.
-HSA supplies its signal event, signal storage, and scratch. AMDF supplies a
-scratch memory child borrow that prevents public memory destruction. HSA's
-installed KFD mailbox page has process lifetime. No public queue handle is
-issued after failed creation. If a later unpublished rollback fails or
-unwinds, `abandon_unpublished_with_dependencies` retains both the queue and
-external owners. Uncertain resources remain retained until process teardown
-unless a future recovery mechanism proves release.
+- `session.rs` coordinates driver instances and their context lifetime;
+  `topology/` holds passive endpoint and host topology, while `host/` groups
+  the live profiling clock and cache recipes.
+- `driver.rs` defines configuration routing and private backend contracts;
+  `driver/linux_kfd/` implements the current GPU backend and owns its native
+  configuration types.
+- `device/` owns activated devices, events, GPU queues, copies, and profiling.
+- The Linux GPU event service owns KFD's first signal-page transaction across
+  AMDF and HSA. Direct native queue owners retain frontend-supplied signal and
+  scratch backing through proven native retirement.
+- `memory/storage/` owns runtime records; `memory/host.rs` provides host-only
+  backing; `memory/device/` owns device-qualified allocations, registrations,
+  and virtual mappings; `memory/interop/` holds platform sharing interfaces.
+- `os/` provides host services used by the core and the Linux backend.
 
-Scripted KFD tests in `src/driver/builtin/linux_kfd/tests/queue.rs` inject
-CREATE EFAULT and rollback DESTROY failures; a creation-closure panic covers
-an unwind. The tests verify that uncertain KFD outcomes retain native backing
-and the external owner, an unwind retains the external owner, certain failure
-releases that owner, and success returns it to the caller. Both frontends use
-these shared ownership operations. The
-[GFX1201 C ABI fault probes](tests/gpu/README.md) exercise ambiguous CREATE
-and failed rollback through both frontends.
+## Private queues and copy storage
 
-Public API declarations live separately under `../../api-headers/include`. The
-[runtime API headers README](../../api-headers/README.md) records their
-authoritative sources and synchronization rules.
+An activated GPU reuses one private AQL queue for executable cache publication.
+Publication waits for both completion and packet consumption before rearming
+the signal. The queue and command page can stay allocated until device teardown.
+This moves some queue destruction time to shutdown.
 
-## Build and validation
+On Linux x86-64 with GFX1201 and qualified SDMA 7.0.1, default copies
+prefer system-memory KFD rings. Each activated GPU can retain eight idle
+default copy contexts. Four slots can acquire direct rings. Further concurrent
+copies use independent DRM submissions so they can make progress without
+creating and destroying a KFD queue for each transfer. Explicit engines keep
+their separate DRM contexts. A direct slot can use DRM if ring creation
+reports definite unavailability before publication.
 
-Run all commands in this section from `runtimes`:
+A submitted copy is never replayed. The direct GFX12.0 path
+polls for up to 1 ms, then sleeps between checks. If that submission has not
+retired after five seconds, the caller receives a failure with potentially
+live operands. DRM submissions keep their existing native wait policy. See the
+hardware caveat below.
 
-```sh
-cargo build --workspace --locked
-cargo build --workspace --release --locked
-cargo test --workspace --all-targets --all-features --locked
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo fmt --all --check
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-python3 ddi/libamdf/tests/abi/check_layout.py
-python3 hsa/libhsa/tests/abi/check_layout.py
-cmake -S . -B /tmp/rocddi-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build /tmp/rocddi-cmake
-```
+GFX12.0 groups up to 16 contiguous linear packets per row and submission.
+The first and last GPU timestamps occupy separate storage from the command
+bytes on the retained page. A copy context can keep one completed system
+download buffer of at most 1 MiB. Reuse requires proven retirement.
 
-The CMake build from `runtimes/` stages the same combined shared image and
-AMDF static archive. Native allocations, virtual mappings, and frontend pools
-use the queried host page size, including on 64 KiB page hosts. GPU execution
-on a 64 KiB AArch64 KFD host remains a separate qualification step.
+## Build and verification
 
-The native C probes under `ddi/libamdf/tests/abi` and the GPU examples
-under `ddi/libamdf/examples` can be built directly when those checks are
-needed. GPU execution requires `/dev/kfd` and DRM render-node access.
+See the [workspace instructions](../../README.md) for CMake and Cargo commands.
+The Rust unit and integration tests cover host contracts. The ignored GPU CTS
+cases require a qualified host and do not run in the default suite. The runtime
+is early-access and is not part of the repository's default build or installation.
+
+### GFX1201 KFD queue tests
+
+The SDMA copy and AQL barrier cases require both a GPU completion signal and
+queue consumption. For a local ring, the producer completes posted PCIe writes
+before making commands visible to the engine. Where supported, the tests check
+for a cached GPU VM fault before publishing commands and report fault and
+execution status on timeout. A fault alone establishes neither a device reset
+nor queue retirement. The tests retain the queue and its dependencies when
+retirement is uncertain.
+
+On one GFX1201 host running Linux 6.17, repeated runs alternating SDMA and
+AQL in fresh processes sometimes stalled, including with a system-memory SDMA
+ring. In one diagnostic run with a local AQL ring and global work synchronization,
+`AMDGPU_INFO_GPUVM_FAULT` reported status `0x800830` on GFX hub 0 before
+the producer reserved a slot or rang the doorbell. The reported address
+matched the base of the system-memory queue control page. The ring started
+one 4 KiB page above it and the end-of-pipe buffer one page below it.
+A later run in one process with a readback after local ring initialization
+passed 20 rounds of all six cases. The cause of the fault and any connection
+to the other stalls remain unresolved.

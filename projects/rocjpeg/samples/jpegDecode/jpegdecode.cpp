@@ -51,14 +51,16 @@ int main(int argc, char **argv) {
     uint64_t num_jpegs_with_411_subsampling = 0;
     uint64_t num_jpegs_with_unknown_subsampling = 0;
     uint64_t num_jpegs_with_unsupported_resolution = 0;
+    bool generate_md5 = false;
+    std::string md5_check_path;
 
-    RocJpegUtils::ParseCommandLine(input_path, output_file_path, save_images, device_id, rocjpeg_backend, decode_params, nullptr, nullptr, argc, argv);
+    RocJpegUtils::ParseCommandLine(input_path, output_file_path, save_images, device_id, rocjpeg_backend, decode_params, nullptr, nullptr, argc, argv,
+                                   nullptr, &generate_md5, &md5_check_path);
+    RocJpegMd5Checker md5_checker(md5_check_path);
 
     bool is_roi_valid = false;
     uint32_t roi_width;
     uint32_t roi_height;
-    roi_width = decode_params.crop_rectangle.right - decode_params.crop_rectangle.left;
-    roi_height = decode_params.crop_rectangle.bottom - decode_params.crop_rectangle.top;
 
     if (!RocJpegUtils::GetFilePaths(input_path, file_paths, is_dir, is_file)) {
         std::cerr << "ERROR: Failed to get input file paths!" << std::endl;
@@ -110,9 +112,10 @@ int main(int argc, char **argv) {
 
         CHECK_ROCJPEG(rocJpegGetImageInfo(rocjpeg_handle, rocjpeg_stream_handle, &num_components, &subsampling, widths, heights));
 
-        if (roi_width > 0 && roi_height > 0 && roi_width <= widths[0] && roi_height <= heights[0]) {
-            is_roi_valid = true;
-        }
+        RocJpegDecodeParams image_decode_params = RocJpegUtils::FitCropToImage(decode_params, widths[0], heights[0]);
+        roi_width = image_decode_params.crop_rectangle.right - image_decode_params.crop_rectangle.left;
+        roi_height = image_decode_params.crop_rectangle.bottom - image_decode_params.crop_rectangle.top;
+        is_roi_valid = roi_width > 0 && roi_height > 0;
 
         rocjpeg_utils.GetChromaSubsamplingStr(subsampling, chroma_sub_sampling);
         std::cout << "Input image resolution: " << widths[0] << "x" << heights[0] << std::endl;
@@ -139,7 +142,7 @@ int main(int argc, char **argv) {
                 return EXIT_FAILURE;
         }
 
-        if (rocjpeg_utils.GetChannelPitchAndSizes(decode_params, subsampling, widths, heights, num_channels, output_image, channel_sizes)) {
+        if (rocjpeg_utils.GetChannelPitchAndSizes(image_decode_params, subsampling, widths, heights, num_channels, output_image, channel_sizes)) {
             std::cerr << "ERROR: Failed to get the channel pitch and sizes" << std::endl;
             return EXIT_FAILURE;
         }
@@ -154,27 +157,34 @@ int main(int argc, char **argv) {
                 CHECK_HIP(hipMalloc(&output_image.channel[i], channel_sizes[i]));
             }
         }
+        if (generate_md5) {
+            RocJpegUtils::ClearOutputImage(&output_image, num_channels, channel_sizes);
+        }
 
         if (is_roi_valid) {
             std::cout << "Cropped image resolution: " << roi_width << "x" <<  roi_height << std::endl;
         }
         std::cout << "Decoding started, please wait! ... " << std::endl;
         auto start_time = std::chrono::high_resolution_clock::now();
-        CHECK_ROCJPEG(rocJpegDecode(rocjpeg_handle, rocjpeg_stream_handle, &decode_params, &output_image));
+        CHECK_ROCJPEG(rocJpegDecode(rocjpeg_handle, rocjpeg_stream_handle, &image_decode_params, &output_image));
         auto end_time = std::chrono::high_resolution_clock::now();
         double time_per_image_in_milli_sec = std::chrono::duration<double, std::milli>(end_time - start_time).count();
         double image_size_in_mpixels = (static_cast<double>(widths[0]) * static_cast<double>(heights[0]) / 1000000);
         image_count++;
 
+        //if ROI is present, need to pass roi_width and roi_height
+        uint32_t width = is_roi_valid ? roi_width : widths[0];
+        uint32_t height = is_roi_valid ? roi_height : heights[0];
         if (save_images) {
             std::string image_save_path = output_file_path;
-            //if ROI is present, need to pass roi_width and roi_height
-            uint32_t width = is_roi_valid ? roi_width : widths[0];
-            uint32_t height = is_roi_valid ? roi_height : heights[0];
             if (is_dir) {
                 rocjpeg_utils.GetOutputFileExt(decode_params.output_format, base_file_name, width, height, subsampling, image_save_path);
             }
             rocjpeg_utils.SaveImage(image_save_path, &output_image, width, height, subsampling, decode_params.output_format);
+        }
+
+        if (generate_md5) {
+            md5_checker.CheckImage(&output_image, width, height, subsampling, decode_params.output_format, file_path);
         }
 
         std::cout << "Average processing time per image (ms): " << time_per_image_in_milli_sec << std::endl;
@@ -227,8 +237,11 @@ int main(int argc, char **argv) {
         std::cout << std::endl;
     }
 
+    uint64_t num_skipped_images = num_bad_jpegs + num_jpegs_with_411_subsampling + num_jpegs_with_unknown_subsampling + num_jpegs_with_unsupported_resolution;
+    bool md5_check_failed = generate_md5 && !md5_checker.Finish(num_skipped_images, is_dir, decode_params.output_format);
+
     CHECK_ROCJPEG(rocJpegDestroy(rocjpeg_handle));
     CHECK_ROCJPEG(rocJpegStreamDestroy(rocjpeg_stream_handle));
     std::cout << "Decoding completed!" << std::endl;
-    return EXIT_SUCCESS;
+    return md5_check_failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }

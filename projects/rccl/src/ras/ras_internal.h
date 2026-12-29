@@ -15,6 +15,10 @@
 
 #define RAS_COLLECTIVE_LEG_TIMEOUT_SEC 5
 #define RAS_COLLECTIVE_EXTRA_TIMEOUT_SEC RAS_COLLECTIVE_LEG_TIMEOUT_SEC
+// [RCCL] How often a teardown waiting for init-time diagnostics checks whether the communicator was aborted.
+#define RAS_DIAG_INIT_ABORT_POLL_MS 50
+// Allow a short job to receive an in-flight request without waiting a full leg for a lost one.
+#define RAS_DIAG_INIT_DELIVERY_GRACE_MS 100
 
 // End of the client section; everything below is meant for the NCCL threads only.
 #ifndef NCCL_RAS_CLIENT
@@ -56,6 +60,12 @@ struct rasCommId {
   uint64_t hostHash, pidHash; // These are the hashes of the *first* rank (comm->peerInfo[0]).
 };
 
+struct rasDiagRequest {
+  bool hasCommFilter;
+  uint32_t generation; // Distinguishes init-time reports for concurrent children with the same hash.
+  struct rasCommId commFilter; // Valid only when hasCommFilter is true.
+};
+
 // Payload of a collective request message (RAS_MSG_COLLREQ).
 struct rasCollRequest {
   union ncclSocketAddress rootAddr;
@@ -82,10 +92,7 @@ struct rasCollRequest {
       struct rasCommId skipMissingRanksComms[0]; // Variable length, sorted.
 #endif
     } comms;
-    struct {
-      bool hasCommFilter;          // If true, only the communicator below contributes diagnostics.
-      struct rasCommId commFilter; // Valid only when hasCommFilter is true.
-    } diag;
+    struct rasDiagRequest diag;
   };
 };
 
@@ -202,6 +209,15 @@ static inline size_t rasMsgLength(rasMsgType type, rasCollectiveType collType = 
   return 0;
 }
 
+// Floor for the length prefix that precedes an incoming message.
+#define RAS_MSG_MINLEN ((int)sizeof(rasMsgType))
+
+// Upper bound on the length prefix of an incoming message.  The largest legitimate RAS message is a peers update,
+// which costs sizeof(struct rasPeerInfo) (~48 bytes) per NCCL process, so this covers clusters far larger than
+// anything RAS is deployed on, while stopping a hostile or malfunctioning peer from making us allocate gigabytes
+// per socket.
+#define RAS_MSG_MAXLEN (256*1024*1024)
+
 // How much to enlarge any RAS array by if we run out of space.
 #define RAS_INCREMENT 4
 
@@ -253,10 +269,15 @@ static inline size_t rasMsgLength(rasMsgType type, rasCollectiveType collType = 
 struct rasMsgMeta {
   struct rasMsgMeta* next;
   int64_t enqueueTime;
+  struct rasDiagRequest initDiag; // Local completion identity on the final reply only. Never sent on the wire.
   int offset; // Progress sending the message (including the message size itself (an int, which is sent first)).
   int length; // Length of the message (*excluding* the message size).
   struct rasMsg msg; // Variable length.
 };
+
+static inline struct rasMsgMeta* rasMsgMetadata(struct rasMsg* msg) {
+  return (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+}
 
 // Describes an ongoing collective RAS operation (apart from broadcasts, which don't need a response).
 // For every collective operation, each participating RAS thread will create its own.
@@ -268,6 +289,7 @@ struct rasCollective {
   uint64_t rootId;
 
   rasCollectiveType type;
+  struct rasDiagRequest initDiag; // Copied into the outbound reply before the collective is freed.
 
   int64_t timeout;
   bool timeoutWarned;
@@ -548,6 +570,9 @@ ncclResult_t rasMsgAlloc(struct rasMsg** msg, size_t msgLen);
 void rasMsgFree(struct rasMsg* msg);
 void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t msgLen, bool front = false);
 ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allSent);
+void rasConnFlushMsgs(struct rasConnection* conn); // [RCCL]
+void rasDiagInitReceived(const struct rasCommId& filter, uint32_t generation); // [RCCL]
+void rasDiagInitFinished(const struct rasCommId& filter, uint32_t generation); // [RCCL]
 ncclResult_t rasMsgRecv(struct rasSocket* sock, struct rasMsg** msg, bool* closed);
 ncclResult_t rasMsgHandle(struct rasMsg* msg, struct rasSocket* sock);
 void rasMsgHandleBCDeadPeer(struct rasCollRequest** pReq, size_t* pReqLen, bool* pDone);

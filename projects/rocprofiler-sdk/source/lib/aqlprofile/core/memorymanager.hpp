@@ -257,12 +257,12 @@ public:
     , copy_fn(_copy_fn)
     {}
 
-    void* AddExtraOutputBuf()
+    void* AddSqttOutputBuf(uint64_t size)
     {
         aqlprofile_buffer_desc_flags_t flags{};
         flags.device_access = true;
         flags.memory_hint   = AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT;
-        extra_output_buffers.emplace_back(AllocMemory(outputbuf_size, flags));
+        extra_output_buffers.emplace_back(AllocMemory(size, flags));
         return extra_output_buffers.back().get();
     }
 
@@ -302,23 +302,6 @@ public:
         trace_control_buf                       = AllocMemory(size, flags);
     }
 
-    const std::vector<hsa_ven_amd_aqlprofile_parameter_t>& GetATTParams() const
-    {
-        return att_params;
-    }
-    void CopyATTParams(hsa_ven_amd_aqlprofile_parameter_t* params, size_t count)
-    {
-        for(size_t i = 0; i < count; i++)
-            this->att_params.push_back(params[i]);
-        for(auto& param : att_params)
-        {
-            if(param.parameter_name == HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET)
-                target_cu = param.value;
-            else if(param.parameter_name == HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION)
-                simd_mask = param.value;
-        }
-    }
-
     template <typename Type>
     Type* GetTraceControlBuf() const
     {
@@ -330,21 +313,19 @@ public:
         return size == 0 ? HSA_STATUS_SUCCESS : this->copy_fn(dst, src, size, this->userdata);
     }
 
-    int  GetSimdMask() const { return simd_mask; }
     bool isDoubleBuffer() const
     {
         return !extra_cmd_buffers.empty() && !extra_output_buffers.empty();
     }
 
     pm4_builder::TraceConfig config{};
-    std::atomic<size_t>      buffer_swaps{0};
+    std::vector<size_t>      buffer_swaps{};
+    // Per SE: bytes to skip at the start of the buffer being written, from WPTR.READ_OFFSET (gfx9).
+    std::vector<uint64_t> read_offsets{};
 
 protected:
-    int                                             target_cu = -1;
-    int                                             simd_mask = 0xF;
-    aqlprofile_memory_copy_t                        copy_fn;
-    std::vector<hsa_ven_amd_aqlprofile_parameter_t> att_params;
-    std::unique_ptr<void, MemoryDeleter>            trace_control_buf = nullptr;
+    aqlprofile_memory_copy_t             copy_fn;
+    std::unique_ptr<void, MemoryDeleter> trace_control_buf = nullptr;
 
     std::vector<std::unique_ptr<void, MemoryDeleter>> extra_output_buffers{};
     std::vector<std::unique_ptr<void, MemoryDeleter>> extra_cmd_buffers{};
@@ -377,7 +358,7 @@ public:
                      aqlprofile_memory_alloc_callback_t   alloc,
                      aqlprofile_memory_dealloc_callback_t dealloc,
                      void*                                data)
-    : MemoryManager(agent, alloc, dealloc, data)
+    : MemoryManager(hsa_agent, alloc, dealloc, data)
     {
         this->agent_handle = aql_agent;
     }
@@ -390,23 +371,22 @@ public:
         outputbuf_size    = size;
     }
 
-    // DEBUG_TRACE-only buffer for copying out RLC_SPM_SAMPLE_CNT.
-    // This is used during SPM integration-test debugging to compare the hardware
-    // sample-pulse count against the number of received segments. For a successful
-    // run, those two numbers should match.
-    void CreateSampleCountBuf()
+    void CreateControlBuf(size_t size)
     {
         aqlprofile_buffer_desc_flags_t flags{};
         flags.host_access   = true;
         flags.device_access = true;
-        flags.memory_hint   = AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT;
-        sample_count_buf_   = AllocMemory(sizeof(uint32_t), flags);
+        control_buf_        = AllocMemory(size, flags);
     }
 
-    void* GetSampleCountBuf() const { return sample_count_buf_.get(); }
+    template <typename Type>
+    Type* GetControlBuf() const
+    {
+        return reinterpret_cast<Type*>(control_buf_.get());
+    }
 
     pm4_builder::TraceConfig config{};
 
 private:
-    std::unique_ptr<void, MemoryDeleter> sample_count_buf_ = nullptr;
+    std::unique_ptr<void, MemoryDeleter> control_buf_ = nullptr;
 };

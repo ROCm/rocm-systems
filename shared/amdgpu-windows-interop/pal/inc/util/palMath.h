@@ -80,6 +80,12 @@ constexpr uint32 FloatToBits(float f)
     return std::bit_cast<uint32>(f);
 }
 
+/// Returns a floating point value by reinterpreting the raw bits of an unsigned integer.
+constexpr float BitsToFloat(uint32 u)
+{
+    return std::bit_cast<float>(u);
+}
+
 /// Assigns the bits contained in an unsigned integer to the float pointer location
 inline void SetBitsToFloat(float* f, uint32 u)
 {
@@ -233,6 +239,18 @@ constexpr int32 SFixedRoundToInt32(int32 value, uint8 n)
 constexpr uint64 MulU32AsU64(uint32 a, uint32 b)
 {
     return static_cast<uint64>(a) * static_cast<uint64>(b);
+}
+
+/// @brief Multiplies two 32-bit unsigned integers as size_t (platform-dependent) integers and returns the result
+///        as a size_t integer.
+///
+/// @param [in] a   First 32-bit unsigned integer.
+/// @param [in] b   Second 32-bit unsigned integer.
+///
+/// @return size_t integer result of the multiplication.
+constexpr size_t MulU32AsSizeT(uint32 a, uint32 b)
+{
+    return static_cast<size_t>(a) * static_cast<size_t>(b);
 }
 
 } // Math

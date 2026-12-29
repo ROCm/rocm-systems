@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Copyright Advanced Micro Devices, Inc.
+
+# Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 """Run the rocprofiler-systems project's installed CTest suite.
 
@@ -9,6 +10,8 @@ pytest suite (see share/rocprofiler-systems/tests/CTestTestfile.cmake). This
 script discovers the installed test directory and invokes ``ctest`` against it.
 """
 
+from __future__ import annotations
+
 import argparse
 import logging
 import os
@@ -17,6 +20,7 @@ import subprocess
 from pathlib import Path
 
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 PROJECT_NAME = "rocprofiler-systems"
 
@@ -93,6 +97,8 @@ def build_env(
     env["ROCM_PATH"] = str(rocm_path)
     env["ROCPROFSYS_INSTALL_DIR"] = str(install_dir)
     env["ROCPROFSYS_TEST_DIR"] = str(tests_dir)
+    # Only read by sanitizer builds; a caller-provided value wins.
+    env.setdefault("LSAN_OPTIONS", f"suppressions={tests_dir / 'rocprof-sys-lsan.supp'}")
 
     examples_lib_dir = install_dir / "share" / PROJECT_NAME / "examples" / "lib"
     prepend_path(env, "LD_LIBRARY_PATH", examples_lib_dir)
@@ -120,7 +126,7 @@ def run_tests(tests_dir: Path, env: dict[str, str]) -> None:
         "--tests-regex",
         f"^{PROJECT_NAME}-pytest-config$",
     ]
-    logging.info(f"++ Exec [{tests_dir}]$ {format_command(config_cmd)}")
+    logger.info(f"++ Exec [{tests_dir}]$ {format_command(config_cmd)}")
     subprocess.run(config_cmd, cwd=tests_dir, check=True, env=env)
 
     # The tier label already encodes the always-excluded tests/labels, so we
@@ -133,7 +139,7 @@ def run_tests(tests_dir: Path, env: dict[str, str]) -> None:
         "until-pass:3",
     ]
 
-    logging.info(f"++ Exec [{tests_dir}]$ {format_command(cmd)}")
+    logger.info(f"++ Exec [{tests_dir}]$ {format_command(cmd)}")
     subprocess.run(cmd, cwd=tests_dir, check=True, env=env)
 
 

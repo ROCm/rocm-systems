@@ -82,20 +82,19 @@ rocattach_status_t
 rocattach_get_version_triplet(rocattach_version_triplet_t* info) ROCATTACH_API ROCATTACH_NONNULL(1);
 
 /**
- * @brief Attach to a process ID and all of its descendant processes
+ * @brief Attempt to attach to a process ID and all of its descendant processes
  *
- * Snapshots the full process tree rooted at `pid` (via /proc), then attempts to attach to each
- * process. The root PID is attempted first and must have attachment support. If any part of root
- * attachment fails, descendants are not attempted, even if some descendants support attachment.
- * After the root succeeds, attachment proceeds through the snapshot breadth-first. Descendants
- * without an attachment listener are skipped with a warning. Other descendant failures are logged,
- * attachment continues with the remaining processes, and the return status reflects the last error
- * seen.
+ * Snapshots the process tree rooted at `pid` (via /proc) and attempts attachment breadth-first.
+ * Processes without an attachment listener are skipped with a warning. Other individual failures
+ * are logged as errors and do not stop attachment to the remaining processes. The processes that
+ * attached, which need not include the root, are recorded for rocattach_detach_tree().
  *
  * @param [in] pid Root process ID to attach to
  * @return ::rocattach_status_t
- * @retval ::ROCATTACH_STATUS_SUCCESS Root and all listener-capable descendants attached
- * successfully
+ * @retval ::ROCATTACH_STATUS_SUCCESS At least one process in the tree attached. Call
+ * rocattach_detach_tree() with the same `pid` to detach them.
+ * @retval other No process in the tree attached; the status is that of the last failure. Nothing
+ * is recorded, so rocattach_detach_tree() is not needed.
  */
 rocattach_status_t
 rocattach_attach_tree(int pid) ROCATTACH_API;

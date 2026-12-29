@@ -1,7 +1,8 @@
 /*
  * ACCL Profiler Plugin — Combined GPU kernel + proxy/network decomposition.
  *
- * Subscribes to: Coll, KernelCh, ProxyOp, ProxyStep
+ * Subscribes to: Coll, KernelCh, ProxyOp, ProxyStep, and CollApi, P2pApi and P2p
+ * for the collectives RCCL runs as per-peer Send/Recv tasks.
  * Output: JSONL with per-collective timing decomposition.
  *
  * Build: see README.md or CMakeLists.txt
@@ -9,7 +10,10 @@
 
 #include "accl_profiler.h"
 
+#include <ctype.h>
 #include <errno.h>
+#include <limits.h>
+#include <stddef.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -19,39 +23,145 @@
 
 static ncclDebugLogger_t gLogFn;
 
+// INFO stays on NCCL_PROFILE (0x4000): routine chatter, opt-in. WARN uses
+// NCCL_ALL, as RCCL's own WARN does -- the default subsys mask is
+// INIT|BOOTSTRAP|ENV, so a NCCL_PROFILE warning is dropped unless the user set
+// NCCL_DEBUG_SUBSYS, and every warning here reports lost profiling data.
 #define ACCL_INFO(...)  do { if (gLogFn) gLogFn(4, 0x4000, __func__, __LINE__, __VA_ARGS__); } while(0)
-#define ACCL_WARN(...)  do { if (gLogFn) gLogFn(3, 0x4000, __func__, __LINE__, __VA_ARGS__); } while(0)
-
-// Env vars
-static size_t gMinMsgSize = 0;  // ACCL_PROFILER_MIN_SIZE_BYTES
+#define ACCL_WARN(...)  do { if (gLogFn) gLogFn(3, ~0UL, __func__, __LINE__, __VA_ARGS__); } while(0)
 
 static inline const char* safeStr(const char* s) { return s ? s : ""; }
 
-// Forward declarations for cross-referenced pool functions
-static void acclFreeProxyOp(struct acclCommContext* ctx, struct acclProxyOpInfo* op);
-
-static void acclFreeCollProxyOps(struct acclCommContext* ctx,
-                                 struct acclCollInfo* coll) {
-  for (int i = 0; i < coll->nProxyOps; i++) {
-    int idx = coll->proxyOpIndices[i];
-    if (idx >= 0 && idx < ACCL_PROXY_OP_POOL_SIZE) {
-      acclFreeProxyOp(ctx, &ctx->proxyOpPool[idx]);
-    }
+// Parse ACCL_PROFILER_MIN_SIZE_BYTES. Returns the threshold, or 0 with *bad set
+// for anything that is not a plain non-negative decimal integer fitting size_t.
+// atol() failed silently in both directions: "-1" became SIZE_MAX, which filters
+// out every collective and leaves an empty file that reads as a clean run, while
+// "abc" became 0, indistinguishable from a deliberate 0.
+static size_t acclParseMinSize(const char* env, int* bad) {
+  *bad = 0;
+  const char* p = env;
+  // isspace, not just ' ' and '\t': strtoull skips the whole whitespace class,
+  // so a leading '\n' or '\v' would otherwise walk past the sign check below
+  // and let "-1" through as ULLONG_MAX without setting ERANGE.
+  while (isspace((unsigned char)*p)) {
+    p++;
   }
+  // An all-blank value is the usual shell idiom for "off", not a typo, so it
+  // takes the default without complaint.
+  if (*p == '\0') {
+    return 0;
+  }
+  // strtoull accepts a leading '-' and wraps it to a huge positive, which is the
+  // silent filter-everything case above, so reject the sign before parsing.
+  if (*p == '-') {
+    *bad = 1;
+    return 0;
+  }
+  errno = 0;
+  char* end = NULL;
+  unsigned long long v = strtoull(p, &end, 10);
+  if (end == p || errno == ERANGE) {
+    *bad = 1;
+    return 0;
+  }
+  while (isspace((unsigned char)*end)) {
+    end++;
+  }
+  if (*end != '\0') {
+    *bad = 1;
+    return 0;
+  }
+#if SIZE_MAX < ULLONG_MAX
+  if (v > (unsigned long long)SIZE_MAX) {
+    *bad = 1;
+    return 0;
+  }
+#endif
+  return (size_t)v;
+}
+
+// mkdir -p for the output directory. Returns 0 on success, -1 with errno set.
+// A bare mkdir() only ever creates the last component, so the multi-level path
+// the README documents fails ENOENT whenever two or more levels are missing.
+static int acclMkdirRecursive(const char* path) {
+  if (!path || !path[0]) { errno = EINVAL; return -1; }
+  char buf[1024];
+  size_t len = strlen(path);
+  if (len >= sizeof(buf)) { errno = ENAMETOOLONG; return -1; }
+  memcpy(buf, path, len + 1);
+  // Trailing slashes would make the loop try to create the same level twice.
+  while (len > 1 && buf[len - 1] == '/') buf[--len] = '\0';
+  // Start at buf+1 so a leading '/' is never mkdir'd as the empty string.
+  for (char* p = buf + 1; *p; p++) {
+    if (*p != '/') continue;
+    *p = '\0';
+    if (mkdir(buf, 0755) != 0 && errno != EEXIST) return -1;
+    *p = '/';
+  }
+  if (mkdir(buf, 0755) != 0 && errno != EEXIST) return -1;
+  return 0;
 }
 
 // ============================================================================
 // Per-communicator pool allocators
 // ============================================================================
 
+// Under the pool's mutex: one more slot in use, and the peak so far.
+static inline void acclPoolTake(int* inUse, int* highWater) {
+  if (++*inUse > *highWater) *highWater = *inUse;
+}
+
+// Release one context reference. The last holder tears the context down, so a
+// callback that outlives acclPluginFinalize still finds live mutexes and file.
+static void acclCtxUnref(struct acclCommContext* ctx) {
+  if (__atomic_sub_fetch(&ctx->refCount, 1, __ATOMIC_SEQ_CST) != 0) {
+    return;
+  }
+  pthread_mutex_lock(&ctx->outputMutex);
+  if (ctx->outputFile) {
+    fclose(ctx->outputFile);
+    ctx->outputFile = NULL;
+  }
+  pthread_mutex_unlock(&ctx->outputMutex);
+  for (int i = 0; i < ACCL_COLL_POOL_SIZE; i++) {
+    pthread_mutex_destroy(&ctx->collPool[i].mutex);
+  }
+  for (int i = 0; i < ACCL_PROXY_OP_POOL_SIZE; i++) {
+    pthread_mutex_destroy(&ctx->proxyOpPool[i].mutex);
+  }
+  pthread_mutex_destroy(&ctx->outputMutex);
+  pthread_mutex_destroy(&ctx->collPoolMutex);
+  pthread_mutex_destroy(&ctx->proxyOpPoolMutex);
+  pthread_mutex_destroy(&ctx->proxyStepPoolMutex);
+  // Including graph-captured calls, which are never released on their own: a
+  // replay after the communicator is gone is already a use-after-free in RCCL.
+  for (struct acclFanoutCall* call = ctx->fanoutAll; call;) {
+    struct acclFanoutCall* next = call->nextAll;
+    free(call);
+    call = next;
+  }
+  pthread_mutex_destroy(&ctx->apiMutex);
+  free(ctx);
+}
+
 static struct acclCollInfo* acclAllocColl(struct acclCommContext* ctx) {
   pthread_mutex_lock(&ctx->collPoolMutex);
   for (int i = 0; i < ACCL_COLL_POOL_SIZE; i++) {
     if (!ctx->collPoolUsed[i]) {
       ctx->collPoolUsed[i] = 1;
-      memset(&ctx->collPool[i], 0, sizeof(ctx->collPool[i]));
-      pthread_mutex_init(&ctx->collPool[i].mutex, NULL);
+      // Clear around the mutex, never through it, and hold it while clearing: a
+      // stale KernelCh stop writes nKernelChCompleted under this lock, and that
+      // path does not take collPoolMutex. POSIX does not define copying a
+      // pthread_mutex_t.
+      struct acclCollInfo* slot = &ctx->collPool[i];
+      const size_t muOff = offsetof(struct acclCollInfo, mutex);
+      const size_t muEnd = muOff + sizeof(slot->mutex);
+      pthread_mutex_lock(&slot->mutex);
+      memset(slot, 0, muOff);
+      memset((char*)slot + muEnd, 0, sizeof(*slot) - muEnd);
+      pthread_mutex_unlock(&slot->mutex);
       __atomic_add_fetch(&ctx->refCount, 1, __ATOMIC_SEQ_CST);
+      acclPoolTake(&ctx->collPoolInUse, &ctx->collPoolHighWater);
       pthread_mutex_unlock(&ctx->collPoolMutex);
       return &ctx->collPool[i];
     }
@@ -74,14 +184,25 @@ static struct acclCollInfo* acclAllocColl(struct acclCommContext* ctx) {
 
 static void acclFreeColl(struct acclCommContext* ctx, struct acclCollInfo* coll) {
   if (!coll) return;
-  pthread_mutex_destroy(&coll->mutex);
   pthread_mutex_lock(&ctx->collPoolMutex);
   int idx = (int)(coll - ctx->collPool);
   if (idx >= 0 && idx < ACCL_COLL_POOL_SIZE) {
     ctx->collPoolUsed[idx] = 0;
+    ctx->collPoolInUse--;
   }
   pthread_mutex_unlock(&ctx->collPoolMutex);
-  __atomic_sub_fetch(&ctx->refCount, 1, __ATOMIC_SEQ_CST);
+  acclCtxUnref(ctx);
+}
+
+// Shared tail of both proxy allocators: count the drop, warn once per pool.
+static void acclProxyPoolExhausted(uint64_t* dropped, int* warned,
+                                   const char* noun, int poolSize) {
+  __atomic_add_fetch(dropped, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_exchange_n(warned, 1, __ATOMIC_SEQ_CST) == 0) {
+    ACCL_WARN("ACCL Profiler: proxy %s pool exhausted (%d slots). Proxy timing for this "
+              "communicator is now INCOMPLETE. Further drops are counted in the "
+              "end-of-run summary only.", noun, poolSize);
+  }
 }
 
 static struct acclProxyOpInfo* acclAllocProxyOp(struct acclCommContext* ctx) {
@@ -89,26 +210,44 @@ static struct acclProxyOpInfo* acclAllocProxyOp(struct acclCommContext* ctx) {
   for (int i = 0; i < ACCL_PROXY_OP_POOL_SIZE; i++) {
     if (!ctx->proxyOpPoolUsed[i]) {
       ctx->proxyOpPoolUsed[i] = 1;
-      memset(&ctx->proxyOpPool[i], 0, sizeof(ctx->proxyOpPool[i]));
-      pthread_mutex_init(&ctx->proxyOpPool[i].mutex, NULL);
+      __atomic_add_fetch(&ctx->refCount, 1, __ATOMIC_SEQ_CST);
+      // Clear around the mutex, never through it, and hold it while clearing: a
+      // stale ProxyStep stop reads generation under this lock, so the clear
+      // must not run beside it. POSIX does not define copying a pthread_mutex_t.
+      struct acclProxyOpInfo* slot = &ctx->proxyOpPool[i];
+      const size_t muOff = offsetof(struct acclProxyOpInfo, mutex);
+      const size_t muEnd = muOff + sizeof(slot->mutex);
+      pthread_mutex_lock(&slot->mutex);
+      uint64_t gen = slot->generation;
+      memset(slot, 0, muOff);
+      memset((char*)slot + muEnd, 0, sizeof(*slot) - muEnd);
+      // One tenancy per alloc. A step that outlived the previous tenant is
+      // rejected at stop rather than charged to this one.
+      slot->generation = gen + 1;
+      pthread_mutex_unlock(&slot->mutex);
+      acclPoolTake(&ctx->proxyOpPoolInUse, &ctx->proxyOpPoolHighWater);
       pthread_mutex_unlock(&ctx->proxyOpPoolMutex);
-      return &ctx->proxyOpPool[i];
+      return slot;
     }
   }
   pthread_mutex_unlock(&ctx->proxyOpPoolMutex);
-  ACCL_WARN("ACCL Profiler: proxy op pool exhausted (%d slots)", ACCL_PROXY_OP_POOL_SIZE);
+  acclProxyPoolExhausted(&ctx->droppedProxyOps, &ctx->proxyOpPoolWarned,
+                         "op", ACCL_PROXY_OP_POOL_SIZE);
   return NULL;
 }
 
 static void acclFreeProxyOp(struct acclCommContext* ctx, struct acclProxyOpInfo* op) {
   if (!op) return;
-  pthread_mutex_destroy(&op->mutex);
+  // Not destroyed here: a ProxyStep stop still locks it after the slot is
+  // released. Destroyed once in acclCtxUnref, with the last context reference.
   pthread_mutex_lock(&ctx->proxyOpPoolMutex);
   int idx = (int)(op - ctx->proxyOpPool);
   if (idx >= 0 && idx < ACCL_PROXY_OP_POOL_SIZE) {
     ctx->proxyOpPoolUsed[idx] = 0;
+    ctx->proxyOpPoolInUse--;
   }
   pthread_mutex_unlock(&ctx->proxyOpPoolMutex);
+  acclCtxUnref(ctx);
 }
 
 static struct acclProxyStepInfo* acclAllocProxyStep(struct acclCommContext* ctx) {
@@ -116,13 +255,16 @@ static struct acclProxyStepInfo* acclAllocProxyStep(struct acclCommContext* ctx)
   for (int i = 0; i < ACCL_PROXY_STEP_POOL_SIZE; i++) {
     if (!ctx->proxyStepPoolUsed[i]) {
       ctx->proxyStepPoolUsed[i] = 1;
+      __atomic_add_fetch(&ctx->refCount, 1, __ATOMIC_SEQ_CST);
       memset(&ctx->proxyStepPool[i], 0, sizeof(ctx->proxyStepPool[i]));
+      acclPoolTake(&ctx->proxyStepPoolInUse, &ctx->proxyStepPoolHighWater);
       pthread_mutex_unlock(&ctx->proxyStepPoolMutex);
       return &ctx->proxyStepPool[i];
     }
   }
   pthread_mutex_unlock(&ctx->proxyStepPoolMutex);
-  ACCL_WARN("ACCL Profiler: proxy step pool exhausted (%d slots)", ACCL_PROXY_STEP_POOL_SIZE);
+  acclProxyPoolExhausted(&ctx->droppedProxySteps, &ctx->proxyStepPoolWarned,
+                         "step", ACCL_PROXY_STEP_POOL_SIZE);
   return NULL;
 }
 
@@ -132,8 +274,41 @@ static void acclFreeProxyStep(struct acclCommContext* ctx, struct acclProxyStepI
   int idx = (int)(step - ctx->proxyStepPool);
   if (idx >= 0 && idx < ACCL_PROXY_STEP_POOL_SIZE) {
     ctx->proxyStepPoolUsed[idx] = 0;
+    ctx->proxyStepPoolInUse--;
   }
   pthread_mutex_unlock(&ctx->proxyStepPoolMutex);
+  acclCtxUnref(ctx);
+}
+
+// Charge `elapsed` to the state the step was IN over that interval. RCCL
+// announces a state on ENTRY (src/transport/net.cc:1783,1849,1877,2059,2092,
+// 2187), so the interval that just closed belongs to the previously announced
+// state, not to the one being entered.
+static void acclProxyStepChargeState(struct acclProxyStepInfo* step, int state, uint64_t elapsed) {
+  switch (state) {
+  case ncclProfilerProxyStepSendGPUWait:
+    step->gpuWaitUs += elapsed;
+    break;
+  case ncclProfilerProxyStepSendPeerWait_v4:
+    step->peerWaitUs += elapsed;
+    break;
+  case ncclProfilerProxyStepSendWait:
+    step->sendWaitUs += elapsed;
+    break;
+  case ncclProfilerProxyStepRecvWait:
+    step->recvWaitUs += elapsed;
+    break;
+  case ncclProfilerProxyStepRecvFlushWait:
+    step->flushWaitUs += elapsed;
+    break;
+  case ncclProfilerProxyStepRecvGPUWait:
+    step->gpuRecvWaitUs += elapsed;
+    break;
+  default:
+    // -1 before the first transition: the buffer-post/irecv-post interval that
+    // precedes it belongs to no named state, so it is deliberately dropped.
+    break;
+  }
 }
 
 // ============================================================================
@@ -177,6 +352,11 @@ static double acclBusBwFactor(const char* func, int nRanks) {
   return 1.0;
 }
 
+// Expansions of ACCL_DECOMP_FIELDS (accl_profiler.h) used by acclWriteRecord().
+#define ACCL_DECOMP_KEY(ctype, key, fmt, member)      "\"" #key "\":" fmt ","
+#define ACCL_DECOMP_KEY_LAST(ctype, key, fmt, member) "\"" #key "\":" fmt
+#define ACCL_DECOMP_ARG(ctype, key, fmt, member)      , rec->member
+
 // ============================================================================
 // JSON output for a completed collective
 // ============================================================================
@@ -202,18 +382,7 @@ static void acclWriteRecord(struct acclCommContext* ctx,
     "\"coll_algobw_gbs\":%.6f,\"coll_busbw_gbs\":%.6f,"
     "\"coll_timing_source\":\"%s\","
     "\"decomposition\":{"
-      "\"enqueue_to_kernel_us\":%.2f,"
-      "\"gpu_kernel_avg_us\":%.2f,"
-      "\"gpu_kernel_min_us\":%.2f,"
-      "\"gpu_kernel_max_us\":%.2f,"
-      "\"proxy_gpu_wait_us\":%.2f,"
-      "\"proxy_network_us\":%.2f,"
-      "\"proxy_peer_wait_us\":%.2f,"
-      "\"proxy_flush_us\":%.2f,"
-      "\"proxy_gpu_recv_wait_us\":%.2f,"
-      "\"n_proxy_ops\":%d,"
-      "\"n_send_ops\":%d,"
-      "\"n_recv_ops\":%d"
+      ACCL_DECOMP_FIELDS(ACCL_DECOMP_KEY, ACCL_DECOMP_KEY_LAST)
     "},",
     rec->rank, rec->nRanks,
     safeStr(rec->func), (unsigned long)rec->seqNumber, rec->msgSizeBytes,
@@ -221,19 +390,8 @@ static void acclWriteRecord(struct acclCommContext* ctx,
     rec->nChannels, rec->nChannelsRaw,
     rec->totalExecUs,
     algoBw, busBw,
-    rec->hasGpuTiming ? "gpu_globaltimer" : "cpu_wallclock",
-    rec->enqueueToKernelUs,
-    rec->gpuKernelUs,
-    rec->gpuKernelMinUs,
-    rec->gpuKernelMaxUs,
-    rec->proxyGpuWaitUs,
-    rec->proxyNetworkUs,
-    rec->proxyPeerWaitUs,
-    rec->proxyFlushUs,
-    rec->proxyGpuRecvWaitUs,
-    rec->nProxyOps,
-    rec->nSendOps,
-    rec->nRecvOps
+    rec->hasGpuTiming ? "gpu_globaltimer" : "cpu_wallclock"
+    ACCL_DECOMP_FIELDS(ACCL_DECOMP_ARG, ACCL_DECOMP_ARG)
   );
 
   // Kernel events array
@@ -334,30 +492,31 @@ static void acclFinalizeCollective(struct acclCollInfo* coll) {
       ? (double)(coll->tsCollStopUs - coll->tsCollStartUs) : 0;
   }
 
-  // Proxy decomposition
-  double totalGpuWait = 0, totalNetwork = 0, totalPeerWait = 0;
-  double totalFlush = 0, totalGpuRecvWait = 0;
-  int nSend = 0, nRecv = 0;
+  // A fan-out launch's descriptor carries no channel count of its own; report
+  // the distinct channels its tasks ran on.
+  if (coll->isFanout) rec.nChannels = (uint16_t)nKernelEvents;
 
-  for (int i = 0; i < coll->nProxyOps; i++) {
-    int opIdx = coll->proxyOpIndices[i];
-    if (opIdx < 0 || opIdx >= ACCL_PROXY_OP_POOL_SIZE) continue;
-    struct acclProxyOpInfo* op = &ctx->proxyOpPool[opIdx];
-    totalGpuWait += (double)op->totalGpuWaitUs;
-    totalNetwork += (double)op->totalNetworkUs;
-    totalPeerWait += (double)op->totalPeerWaitUs;
-    totalFlush += (double)op->totalFlushUs;
-    totalGpuRecvWait += (double)op->totalGpuRecvWaitUs;
-    if (op->isSend) nSend++; else nRecv++;
-  }
+  // Each component is averaged over the op class that can produce it, not over
+  // every proxy op: send ops only pass through SendGPUWait/SendPeerWait/SendWait
+  // and recv ops only through RecvWait/RecvFlushWait/RecvGPUWait, so dividing a
+  // one-sided total by nProxyOps scales it by that class's share of the mix. On
+  // a ring (one send + one recv op per channel) these are per-channel costs --
+  // the same scale as gpu_kernel_avg_us. No lock: the caller won the finalize
+  // claim, after which no op stop folds into this coll.
+  int nSend = coll->nSendOps, nRecv = coll->nRecvOps;
 
-  int nOps = coll->nProxyOps;
-  rec.proxyGpuWaitUs = nOps > 0 ? totalGpuWait / nOps : 0;
-  rec.proxyNetworkUs = nOps > 0 ? totalNetwork / nOps : 0;
-  rec.proxyPeerWaitUs = nOps > 0 ? totalPeerWait / nOps : 0;
-  rec.proxyFlushUs = nOps > 0 ? totalFlush / nOps : 0;
-  rec.proxyGpuRecvWaitUs = nOps > 0 ? totalGpuRecvWait / nOps : 0;
-  rec.nProxyOps = nOps;
+  // A zero denominator only happens when the class has no ops at all, in which
+  // case its numerator is zero too, so reporting 0 states the truth rather than
+  // papering over a division; the guard exists only to avoid 0/0.
+  double meanSendNet = nSend > 0 ? (double)coll->sendNetworkUs / nSend : 0;
+  double meanRecvNet = nRecv > 0 ? (double)coll->recvNetworkUs / nRecv : 0;
+
+  rec.proxyGpuWaitUs = nSend > 0 ? (double)coll->sendGpuWaitUs / nSend : 0;
+  rec.proxyNetworkUs = meanSendNet + meanRecvNet;
+  rec.proxyPeerWaitUs = nSend > 0 ? (double)coll->sendPeerWaitUs / nSend : 0;
+  rec.proxyFlushUs = nRecv > 0 ? (double)coll->recvFlushUs / nRecv : 0;
+  rec.proxyGpuRecvWaitUs = nRecv > 0 ? (double)coll->recvGpuWaitUs / nRecv : 0;
+  rec.nProxyOps = nSend + nRecv;
   rec.nSendOps = nSend;
   rec.nRecvOps = nRecv;
 
@@ -369,7 +528,7 @@ static void acclFinalizeCollective(struct acclCollInfo* coll) {
 static inline int acclShouldFinalize(struct acclCollInfo* coll) {
   if (coll->finalized) return 0;
   if (!coll->collStopped) return 0;
-  if (coll->nKernelChCompleted < coll->nChannels) return 0;
+  if (coll->nKernelChCompleted < coll->nKernelChExpected) return 0;
   if (coll->nProxyOpsCompleted < coll->nProxyOpsStarted) return 0;
   coll->finalized = 1;
   return 1;
@@ -378,8 +537,80 @@ static inline int acclShouldFinalize(struct acclCollInfo* coll) {
 static void acclFinalizeAndFree(struct acclCommContext* ctx,
                                 struct acclCollInfo* coll) {
   acclFinalizeCollective(coll);
-  acclFreeCollProxyOps(ctx, coll);
   acclFreeColl(ctx, coll);
+}
+
+// ============================================================================
+// Fan-out calls (collectives RCCL lowers to per-peer Send/Recv tasks)
+// ============================================================================
+
+static __thread struct acclCollApiStub tlsCollApi;
+static uint64_t gCtxSerial;  // last acclCommContext::serial handed out; 0 is never one
+
+// Under ctx->apiMutex.
+static struct acclFanoutCall* acclAllocFanoutCall(struct acclCommContext* ctx) {
+  struct acclFanoutCall* call = ctx->fanoutFree;
+  if (call) {
+    ctx->fanoutFree = call->nextFree;
+  } else {
+    call = (struct acclFanoutCall*)calloc(1, sizeof(*call));
+    if (!call) return NULL;
+    call->nextAll = ctx->fanoutAll;
+    ctx->fanoutAll = call;
+  }
+  struct acclFanoutCall* all = call->nextAll;
+  memset(call, 0, sizeof(*call));
+  call->nextAll = all;
+  call->type = ncclProfileP2pApi;
+  return call;
+}
+
+// Under ctx->apiMutex.
+static void acclFanoutCallUnref(struct acclCommContext* ctx, struct acclFanoutCall* call) {
+  if (--call->refCount > 0) return;
+  call->nextFree = ctx->fanoutFree;
+  ctx->fanoutFree = call;
+}
+
+// Join the launch this call's tasks are being started into, or open a new one.
+// A launch starts every task of the call once, whichever kernel plans RCCL split
+// them across, and a captured call's replay starts them all again, so counting
+// the tasks marks where one launch ends and the next begins. No task of the open
+// launch can stop it before the last one has started, so its slot is still its.
+static struct acclCollInfo* acclJoinFanoutLaunch(struct acclCommContext* ctx,
+                                                 struct acclFanoutCall* call,
+                                                 uint8_t nChannels) {
+  pthread_mutex_lock(&ctx->apiMutex);
+  struct acclCollInfo* coll = call->openLaunch;
+  if (call->launchTasks == 0) {
+    // With the pool full, acclAllocColl counts the drop. The rest of this
+    // launch's tasks then get no handle either: no partial record.
+    coll = acclAllocColl(ctx);
+    if (coll) {
+      coll->type = ncclProfileColl;
+      coll->isFanout = 1;
+      coll->func = call->func;
+      coll->algo = "P2P";
+      coll->proto = "";
+      // Per launch, in launch order: a replayed graph restarts the same call,
+      // and accl_report.py orders samples by coll_sn to drop warmups.
+      coll->seqNumber = ctx->fanoutSeq++;
+      coll->msgSizeBytes = (size_t)acclDatatypeSize(call->datatype) * call->count;
+      coll->nTasksExpected = call->nTasks;
+      coll->nKernelChExpected = nChannels;
+      coll->tsCollStartUs = acclGetTimeUs();
+      coll->commCtx = ctx;
+    }
+    call->openLaunch = coll;
+  } else if (coll) {
+    pthread_mutex_lock(&coll->mutex);
+    coll->nKernelChExpected += nChannels;
+    pthread_mutex_unlock(&coll->mutex);
+  }
+  if (++call->launchTasks == call->nTasks) call->launchTasks = 0;
+  if (!call->graphCaptured) acclFanoutCallUnref(ctx, call);
+  pthread_mutex_unlock(&ctx->apiMutex);
+  return coll;
 }
 
 // ============================================================================
@@ -392,15 +623,36 @@ __hidden ncclResult_t acclPluginInit(void** context, uint64_t commHash,
                                      ncclDebugLogger_t logfn) {
   gLogFn = logfn;
 
-  const char* env;
-  if ((env = getenv("ACCL_PROFILER_MIN_SIZE_BYTES")) != NULL) {
-    gMinMsgSize = (size_t)atol(env);
-  }
-
   struct acclCommContext* ctx = (struct acclCommContext*)calloc(1, sizeof(*ctx));
   if (!ctx) return ncclSuccess;
 
+  // Read into the context, not a file static: with several communicators in one
+  // process a static is last-init-wins, and because the assignment is
+  // conditional it is also never reset once set.
+  const char* env;
+  if ((env = getenv("ACCL_PROFILER_MIN_SIZE_BYTES")) != NULL) {
+    int badMinSize = 0;
+    ctx->minMsgSize = acclParseMinSize(env, &badMinSize);
+    if (badMinSize) {
+      // Fail open, to 0 rather than a guess: too large a threshold profiles
+      // nothing and no summary field marks that file as wrong, while 0 shows up
+      // as more data than asked for.
+      ACCL_WARN("ACCL Profiler: ACCL_PROFILER_MIN_SIZE_BYTES=\"%s\" is not a "
+                "non-negative byte count; ignoring it and profiling every "
+                "collective. A negative or out-of-range value would otherwise "
+                "filter out every collective and leave an empty output file.",
+                env);
+    }
+  }
+
   ctx->refCount = 1;
+  ctx->serial = __atomic_add_fetch(&gCtxSerial, 1, __ATOMIC_RELAXED);
+  for (int i = 0; i < ACCL_COLL_POOL_SIZE; i++) {
+    pthread_mutex_init(&ctx->collPool[i].mutex, NULL);
+  }
+  for (int i = 0; i < ACCL_PROXY_OP_POOL_SIZE; i++) {
+    pthread_mutex_init(&ctx->proxyOpPool[i].mutex, NULL);
+  }
   ctx->commHash = commHash;
   ctx->rank = rank;
   ctx->nRanks = nRanks;
@@ -411,31 +663,56 @@ __hidden ncclResult_t acclPluginInit(void** context, uint64_t commHash,
   pthread_mutex_init(&ctx->collPoolMutex, NULL);
   pthread_mutex_init(&ctx->proxyOpPoolMutex, NULL);
   pthread_mutex_init(&ctx->proxyStepPoolMutex, NULL);
+  pthread_mutex_init(&ctx->apiMutex, NULL);
 
   // Open output file (write mode — fresh file per init to avoid stale data)
   const char* outDir = getenv("ACCL_PROFILER_OUTPUT_DIR");
-  if (!outDir) outDir = "/tmp";
+  // Empty as well as unset: "" would assemble a path at the filesystem root.
+  if (!outDir || !outDir[0]) outDir = "/tmp";
 
   char hostname[256] = {0};
   gethostname(hostname, sizeof(hostname) - 1);
 
-  mkdir(outDir, 0755);
+  // fopen() below reports only ENOENT on the assembled filename, which does not
+  // say the directory is the problem, so keep this errno to name the real cause.
+  int dirErrno = (acclMkdirRecursive(outDir) == 0) ? 0 : errno;
 
-  snprintf(ctx->outputPath, sizeof(ctx->outputPath),
+  int pathLen = snprintf(ctx->outputPath, sizeof(ctx->outputPath),
     "%s/accl_profiler_rank%d_%s_pid%d_0x%lx.jsonl",
     outDir, rank, hostname, (int)getpid(), (unsigned long)commHash);
-  ctx->outputFile = fopen(ctx->outputPath, "w");
-  if (!ctx->outputFile) {
-    ACCL_WARN("ACCL Profiler: Failed to open %s: %s", ctx->outputPath, strerror(errno));
+  if (pathLen < 0 || (size_t)pathLen >= sizeof(ctx->outputPath)) {
+    // Truncation cuts the rank/pid/hash suffix, so every rank in the job would
+    // open one shared name and interleave records. Refuse the path instead.
+    ACCL_WARN("ACCL Profiler: ACCL_PROFILER_OUTPUT_DIR is too long: output path "
+              "needs %d bytes but only %zu are available. No profiling output "
+              "will be written.", pathLen, sizeof(ctx->outputPath));
+    ctx->outputPath[0] = '\0';
+    ctx->outputFile = NULL;
+  } else {
+    ctx->outputFile = fopen(ctx->outputPath, "w");
+    if (!ctx->outputFile) {
+      int openErrno = errno;
+      if (dirErrno != 0) {
+        ACCL_WARN("ACCL Profiler: cannot create output directory %s (from "
+                  "ACCL_PROFILER_OUTPUT_DIR): %s. No profiling output will be "
+                  "written.", outDir, strerror(dirErrno));
+      } else {
+        ACCL_WARN("ACCL Profiler: Failed to open %s: %s", ctx->outputPath,
+                  strerror(openErrno));
+      }
+    }
   }
 
   *context = ctx;
+  // CollApi, P2pApi and P2p tie the Send/Recv tasks of a collective RCCL lowered
+  // to P2P (AlltoAll, Gather, Scatter, Direct AllGather) back to that call.
   *eActivationMask = ncclProfileColl | ncclProfileKernelCh
-                   | ncclProfileProxyOp | ncclProfileProxyStep;
+                   | ncclProfileProxyOp | ncclProfileProxyStep
+                   | ncclProfileCollApi | ncclProfileP2pApi | ncclProfileP2p;
 
   ACCL_INFO("ACCL Profiler: init rank=%d nRanks=%d nNodes=%d "
             "output=%s minSize=%zu",
-            rank, nRanks, nNodes, ctx->outputPath, gMinMsgSize);
+            rank, nRanks, nNodes, ctx->outputPath, ctx->minMsgSize);
   return ncclSuccess;
 }
 
@@ -450,52 +727,148 @@ __hidden ncclResult_t acclPluginFinalize(void* context) {
   for (int i = 0; i < ACCL_COLL_POOL_SIZE; i++) {
     if (ctx->collPoolUsed[i]) {
       struct acclCollInfo* coll = &ctx->collPool[i];
-      if (!coll->finalized) {
-        // Never reached its completion predicate — teardown skipped one or more
-        // of its kernel-channel events. Count it so the loss is visible; no
-        // record is emitted for it.
-        ctx->leakedCollectives++;
-        acclFreeCollProxyOps(ctx, coll);
-      }
+      // Take the claim under the lock every writer uses, not collPoolMutex. An
+      // already-claimed slot belongs to a thread between acclShouldFinalize and
+      // acclFreeColl, which releases the slot and its reference itself; touching
+      // it here double-releases both. Read and set in one critical section so no
+      // writer can claim a slot this drain has decided to release.
+      pthread_mutex_lock(&coll->mutex);
+      int claimed = coll->finalized;
       coll->finalized = 1;
-      pthread_mutex_destroy(&coll->mutex);
+      pthread_mutex_unlock(&coll->mutex);
+      if (claimed) {
+        // Its owner is between acclShouldFinalize and acclWriteRecord, and the
+        // file closes below -- after which acclWriteRecord drops every write.
+        // That record may never reach disk, so count it rather than let a run
+        // that lost one still read as clean.
+        ctx->inflightCollectives++;
+        continue;
+      }
+      // Never reached its completion predicate — teardown skipped one or more of
+      // its kernel-channel events. Count it so the loss is visible; no record is
+      // emitted for it.
+      ctx->leakedCollectives++;
       ctx->collPoolUsed[i] = 0;
+      ctx->collPoolInUse--;
       __atomic_sub_fetch(&ctx->refCount, 1, __ATOMIC_SEQ_CST);
     }
   }
   pthread_mutex_unlock(&ctx->collPoolMutex);
 
-  // Write drop summary and close output before tearing down mutexes.
+  // Count, but deliberately do NOT release, proxy ops and steps still held at
+  // finalize: an op or step whose stop never arrived. Every other op and step
+  // is released at its own stop, so nothing here belongs to a coll the drain
+  // above already handled.
+  //
+  // Draining them would be a use-after-free. Unlike the profiler thread's work
+  // queue, which ncclProfilerThreadDestroy quiesces and purges by context
+  // before we are called, proxy op and step callbacks are issued straight from
+  // the proxy progress thread (src/plugin/profiler.cc:748,783,794,812,845), and
+  // that thread is shared through comm->sharedRes: ncclProxyDestroy only tears
+  // it down for the last comm using it, so a split-comm teardown finalizes this
+  // context with events for it still in flight. Releasing their references here
+  // could take refCount to zero and free the context under a live caller.
+  //
+  // So the reference stays, and whichever stop arrives last frees the context.
+  // If a stop never arrives -- an aborted proxy thread -- this context is
+  // retained for the life of the process. The cost is bounded: one
+  // acclCommContext per affected communicator, and the output file is closed
+  // below regardless, so no descriptor is held.
+  pthread_mutex_lock(&ctx->collPoolMutex);
+  int collHighWater = ctx->collPoolHighWater;
+  pthread_mutex_unlock(&ctx->collPoolMutex);
+
+  pthread_mutex_lock(&ctx->proxyOpPoolMutex);
+  for (int i = 0; i < ACCL_PROXY_OP_POOL_SIZE; i++) {
+    if (ctx->proxyOpPoolUsed[i]) ctx->outstandingProxyOps++;
+  }
+  int opHighWater = ctx->proxyOpPoolHighWater;
+  pthread_mutex_unlock(&ctx->proxyOpPoolMutex);
+
+  pthread_mutex_lock(&ctx->proxyStepPoolMutex);
+  for (int i = 0; i < ACCL_PROXY_STEP_POOL_SIZE; i++) {
+    if (ctx->proxyStepPoolUsed[i]) ctx->outstandingProxySteps++;
+  }
+  int stepHighWater = ctx->proxyStepPoolHighWater;
+  pthread_mutex_unlock(&ctx->proxyStepPoolMutex);
+
+  // Write the drop summary while the output file is still open, under the lock
+  // acclWriteRecord uses, so the summary cannot land inside a record. The file
+  // is closed by acclCtxUnref once the last reference goes away.
+  pthread_mutex_lock(&ctx->outputMutex);
   if (ctx->outputFile) {
     // Emit the summary unconditionally, including on a clean run: a consumer
     // that finds no summary line cannot distinguish "nothing was lost" from
     // "the process died before finalize".
-    int complete = (ctx->droppedCollectives == 0 && ctx->leakedCollectives == 0);
+    uint64_t dOps   = __atomic_load_n(&ctx->droppedProxyOps, __ATOMIC_SEQ_CST);
+    uint64_t dSteps = __atomic_load_n(&ctx->droppedProxySteps, __ATOMIC_SEQ_CST);
+    uint64_t sSteps = __atomic_load_n(&ctx->staleProxySteps, __ATOMIC_SEQ_CST);
+    // Complete only if nothing was lost anywhere. Proxy loss understates the
+    // decomposition with no marker on the affected records, and ferror() is the
+    // one place a discarded fprintf failure (ENOSPC, EIO) is still visible, so
+    // both clear the flag.
+    int writeError = ferror(ctx->outputFile) != 0;
+    int complete = (ctx->droppedCollectives == 0 && ctx->leakedCollectives == 0 &&
+                    ctx->inflightCollectives == 0 &&
+                    dOps == 0 && dSteps == 0 && sSteps == 0 &&
+                    ctx->outstandingProxyOps == 0 &&
+                    ctx->outstandingProxySteps == 0 &&
+                    !writeError);
     fprintf(ctx->outputFile,
       "{\"summary\":{\"dropped_collectives\":%lu,\"leaked_collectives\":%lu,"
-      "\"pool_size\":%d,\"complete\":%s}}\n",
+      "\"inflight_collectives\":%lu,"
+      "\"dropped_proxy_ops\":%lu,\"dropped_proxy_steps\":%lu,\"stale_proxy_steps\":%lu,"
+      "\"outstanding_proxy_ops\":%lu,\"outstanding_proxy_steps\":%lu,"
+      "\"write_error\":%s,"
+      "\"coll_pool_size\":%d,\"proxy_op_pool_size\":%d,\"proxy_step_pool_size\":%d,"
+      "\"coll_pool_high_water\":%d,\"proxy_op_pool_high_water\":%d,"
+      "\"proxy_step_pool_high_water\":%d,\"complete\":%s}}\n",
       (unsigned long)ctx->droppedCollectives,
       (unsigned long)ctx->leakedCollectives,
-      ACCL_COLL_POOL_SIZE, complete ? "true" : "false");
+      (unsigned long)ctx->inflightCollectives,
+      (unsigned long)dOps, (unsigned long)dSteps, (unsigned long)sSteps,
+      (unsigned long)ctx->outstandingProxyOps,
+      (unsigned long)ctx->outstandingProxySteps,
+      writeError ? "true" : "false",
+      ACCL_COLL_POOL_SIZE, ACCL_PROXY_OP_POOL_SIZE, ACCL_PROXY_STEP_POOL_SIZE,
+      collHighWater, opHighWater, stepHighWater,
+      complete ? "true" : "false");
     fflush(ctx->outputFile);
     if (!complete) {
-      ACCL_WARN("ACCL Profiler: rank=%d output INCOMPLETE — %lu collectives dropped "
-                "(pool exhausted), %lu slots leaked (teardown-skipped kernel events)",
+      ACCL_WARN("ACCL Profiler: rank=%d output INCOMPLETE: %lu collectives dropped "
+                "(coll pool exhausted), %lu slots leaked (teardown-skipped kernel "
+                "events), %lu collectives in flight at finalize (record may be "
+                "missing), %lu proxy ops dropped, %lu proxy steps dropped, %lu proxy "
+                "steps stale (parent slot reissued), %lu proxy ops and %lu proxy steps "
+                "still outstanding, write_error=%d",
                 ctx->rank, (unsigned long)ctx->droppedCollectives,
-                (unsigned long)ctx->leakedCollectives);
+                (unsigned long)ctx->leakedCollectives,
+                (unsigned long)ctx->inflightCollectives,
+                (unsigned long)dOps, (unsigned long)dSteps, (unsigned long)sSteps,
+                (unsigned long)ctx->outstandingProxyOps,
+                (unsigned long)ctx->outstandingProxySteps, writeError);
     }
+    if (writeError) {
+      // Say it separately: when writes are failing the summary above may not
+      // reach disk at all, so the log is the only channel left.
+      ACCL_WARN("ACCL Profiler: rank=%d hit a write error on %s; the records on "
+                "disk are truncated", ctx->rank, ctx->outputPath);
+    }
+    // Close here rather than leaving it to acclCtxUnref. A context held by an
+    // outstanding proxy op or step is not freed at finalize and may never be,
+    // so deferring would hold a descriptor for the life of the process -- and
+    // descriptors, unlike the fixed-size context, are a shared process limit.
+    // Nothing legitimate is lost: the summary above is the documented last line
+    // of the file, so a record written after it would violate that contract,
+    // and acclWriteRecord already drops writes once outputFile is NULL.
     fclose(ctx->outputFile);
     ctx->outputFile = NULL;
   }
+  pthread_mutex_unlock(&ctx->outputMutex);
 
-  // Tear down context only after refcount reaches zero.
-  if (__atomic_sub_fetch(&ctx->refCount, 1, __ATOMIC_SEQ_CST) == 0) {
-    pthread_mutex_destroy(&ctx->outputMutex);
-    pthread_mutex_destroy(&ctx->collPoolMutex);
-    pthread_mutex_destroy(&ctx->proxyOpPoolMutex);
-    pthread_mutex_destroy(&ctx->proxyStepPoolMutex);
-    free(ctx);
-  }
+  // Drop the init reference. Outstanding proxy ops and steps hold their own, so
+  // the context survives here exactly when one of them may still be delivered.
+  acclCtxUnref(ctx);
   return ncclSuccess;
 }
 
@@ -511,7 +884,7 @@ __hidden ncclResult_t acclPluginStartEvent(void* context, void** eHandle,
   if (eDescr->type == ncclProfileColl) {
     // Check message size filter
     size_t msgSize = (size_t)acclDatatypeSize(eDescr->coll.datatype) * eDescr->coll.count;
-    if (msgSize < gMinMsgSize) {
+    if (msgSize < ctx->minMsgSize) {
       *eHandle = NULL;
       return ncclSuccess;
     }
@@ -537,9 +910,16 @@ __hidden ncclResult_t acclPluginStartEvent(void* context, void** eHandle,
     // acclShouldFinalize() at coll-stop and free the slot while the proxy
     // thread is still delivering KernelCh events into it — RCCL fires coll-stop
     // immediately after ncclProxyStart(), not after the collective completes.
+    //
+    // FIXME: Remove when Addon collectives gain KernelCh event support.
+    // RCCL Addon collectives (DDA, GIN-SDMA) do not support KernelCh events and report nChannels=0, nWarps=0.
+    // So if both nChannels=0 and nWarps=0, this is an Addon collective and the reported 0 is real.
+    // Otherwise, promote reported 0 to ACCL_MAX_CHANNELS as above.
+    bool isAddonCollective = (eDescr->coll.nChannels == 0 && eDescr->coll.nWarps == 0);
     coll->nChannelsRaw = eDescr->coll.nChannels;
-    coll->nChannels = eDescr->coll.nChannels ? eDescr->coll.nChannels
-                                             : ACCL_MAX_CHANNELS;
+    coll->nChannels = (eDescr->coll.nChannels || isAddonCollective) ? eDescr->coll.nChannels
+                                                                    : ACCL_MAX_CHANNELS;
+    coll->nKernelChExpected = coll->nChannels;
     coll->msgSizeBytes = msgSize;
     coll->tsCollStartUs = acclGetTimeUs();
     coll->commCtx = ctx;
@@ -568,11 +948,17 @@ __hidden ncclResult_t acclPluginStartEvent(void* context, void** eHandle,
 
     pthread_mutex_lock(&coll->mutex);
     struct acclKernelChInfo* kch = &coll->kernelCh[chId];
-    kch->type = ncclProfileKernelCh;
-    kch->parentObj = coll;
-    kch->channelId = chId;
-    kch->startGpuClk = eDescr->kernelCh.pTimer;
-    kch->tsStartUs = acclGetTimeUs();
+    uint64_t pTimer = eDescr->kernelCh.pTimer;
+    if (kch->tsStartUs == 0) {
+      kch->type = ncclProfileKernelCh;
+      kch->parentObj = coll;
+      kch->channelId = chId;
+      kch->startGpuClk = pTimer;
+      kch->tsStartUs = acclGetTimeUs();
+    } else if (pTimer != 0 && (kch->startGpuClk == 0 || pTimer < kch->startGpuClk)) {
+      // Another task of a fan-out launch on this channel: widen the span.
+      kch->startGpuClk = pTimer;
+    }
     coll->nKernelChStarted++;
     pthread_mutex_unlock(&coll->mutex);
 
@@ -624,11 +1010,93 @@ __hidden ncclResult_t acclPluginStartEvent(void* context, void** eHandle,
     step->type = ncclProfileProxyStep;
     step->parentObj = eDescr->parentObj;
     step->commCtx = ctx;
+    // Pin the parent's current tenancy: its slot can be freed and reissued
+    // before this step stops, and only the generation separates the two.
+    struct acclProxyOpInfo* parentOp = (struct acclProxyOpInfo*)eDescr->parentObj;
+    if (parentOp) {
+      pthread_mutex_lock(&parentOp->mutex);
+      step->parentGen = parentOp->generation;
+      pthread_mutex_unlock(&parentOp->mutex);
+    }
     step->step = eDescr->proxyStep.step;
     step->tsStartUs = acclGetTimeUs();
     step->lastStateTs = step->tsStartUs;
+    step->prevState = -1;
 
     *eHandle = step;
+    return ncclSuccess;
+  }
+
+  if (eDescr->type == ncclProfileCollApi) {
+    // Collective calls report one. The stub records it so a P2pApi event
+    // starting inside can attach to it; nothing is allocated unless one does.
+    struct acclCollApiStub* stub = &tlsCollApi;
+    // A bracket still open here never got its stop. Abandon it without
+    // touching its call: its communicator may be gone. The call is freed with
+    // its context.
+    stub->type = ncclProfileCollApi;
+    stub->ctx = ctx;
+    stub->ctxSerial = ctx->serial;
+    stub->open = 1;
+    stub->func = eDescr->collApi.func;
+    stub->datatype = eDescr->collApi.datatype;
+    stub->count = eDescr->collApi.count;
+    stub->graphCaptured = eDescr->collApi.graphCaptured;
+    stub->call = NULL;
+    *eHandle = stub;
+    return ncclSuccess;
+  }
+
+  if (eDescr->type == ncclProfileP2pApi) {
+    // Only a Send/Recv posted inside an open CollApi bracket is part of a
+    // fanned-out collective; a user's own Send/Recv stays unprofiled. The
+    // serial tells this context from a freed one at the same address.
+    struct acclCollApiStub* stub = &tlsCollApi;
+    if (!stub->open || stub->ctx != ctx || stub->ctxSerial != ctx->serial ||
+        (size_t)acclDatatypeSize(stub->datatype) * stub->count < ctx->minMsgSize) {
+      *eHandle = NULL;
+      return ncclSuccess;
+    }
+    pthread_mutex_lock(&ctx->apiMutex);
+    struct acclFanoutCall* call = stub->call;
+    if (!call) {
+      call = acclAllocFanoutCall(ctx);
+      if (call) {
+        call->func = stub->func;
+        call->datatype = stub->datatype;
+        call->count = stub->count;
+        call->graphCaptured = stub->graphCaptured;
+        call->refCount = 1;  // the bracket's; released at CollApi stop
+        stub->call = call;
+      } else {
+        // Its tasks will arrive with no parent and no record will be written.
+        pthread_mutex_lock(&ctx->collPoolMutex);
+        ctx->droppedCollectives++;
+        pthread_mutex_unlock(&ctx->collPoolMutex);
+        stub->open = 0;
+      }
+    }
+    if (call) {
+      // If the call's enqueue fails partway, RCCL discards the whole group before launch, so
+      // none of its tasks starts a P2p event. These references then stay, and the call is
+      // freed with its context; it writes no record and takes no pool slot.
+      call->nTasks++;
+      call->refCount++;  // this task's; released when its P2p event starts
+    }
+    pthread_mutex_unlock(&ctx->apiMutex);
+    *eHandle = call;
+    return ncclSuccess;
+  }
+
+  if (eDescr->type == ncclProfileP2p) {
+    void* parent = eDescr->parentObj;
+    if (!parent || *(uint64_t*)parent != ncclProfileP2pApi) {
+      *eHandle = NULL;
+      return ncclSuccess;
+    }
+    // With KernelCh enabled RCCL reports p2p.nChannels as the number of KernelCh
+    // events this task will post, which is what completion has to count.
+    *eHandle = acclJoinFanoutLaunch(ctx, (struct acclFanoutCall*)parent, eDescr->p2p.nChannels);
     return ncclSuccess;
   }
 
@@ -641,16 +1109,42 @@ __hidden ncclResult_t acclPluginStopEvent(void* eHandle) {
 
   uint64_t type = *(uint64_t*)eHandle;
 
+  if (type == ncclProfileCollApi) {
+    // Close the bracket. Its reference on the fan-out call was what kept the
+    // call alive while its tasks were still being posted.
+    struct acclCollApiStub* stub = (struct acclCollApiStub*)eHandle;
+    if (stub->open && stub->call) {
+      struct acclCommContext* ctx = (struct acclCommContext*)stub->ctx;
+      pthread_mutex_lock(&ctx->apiMutex);
+      acclFanoutCallUnref(ctx, stub->call);
+      pthread_mutex_unlock(&ctx->apiMutex);
+    }
+    stub->open = 0;
+    stub->call = NULL;
+    return ncclSuccess;
+  }
+
+  if (type == ncclProfileP2pApi) {
+    // The task's reference lives until its P2p event starts, not until here.
+    return ncclSuccess;
+  }
+
   if (type == ncclProfileColl) {
+    // Also the P2p stop of every task of a fan-out launch, which shares the slot.
     struct acclCollInfo* coll = (struct acclCollInfo*)eHandle;
     struct acclCommContext* ctx = (struct acclCommContext*)coll->commCtx;
-    coll->tsCollStopUs = acclGetTimeUs();
+    uint64_t now = acclGetTimeUs();
 
     pthread_mutex_lock(&coll->mutex);
     if (coll->finalized) {
       pthread_mutex_unlock(&coll->mutex);
       return ncclSuccess;
     }
+    if (coll->isFanout && ++coll->nTasksStopped < coll->nTasksExpected) {
+      pthread_mutex_unlock(&coll->mutex);
+      return ncclSuccess;
+    }
+    coll->tsCollStopUs = now;
     coll->collStopped = 1;
     int shouldFinalize = acclShouldFinalize(coll);
     pthread_mutex_unlock(&coll->mutex);
@@ -689,16 +1183,30 @@ __hidden ncclResult_t acclPluginStopEvent(void* eHandle) {
 
     if (coll) {
       pthread_mutex_lock(&coll->mutex);
-      int opIdx = (int)(op - ctx->proxyOpPool);
-      if (coll->nProxyOps < ACCL_MAX_PROXY_OPS) {
-        coll->proxyOpIndices[coll->nProxyOps] = opIdx;
-        coll->nProxyOps++;
-      } else {
+      if (coll->finalized) {
+        pthread_mutex_unlock(&coll->mutex);
         acclFreeProxyOp(ctx, op);
+        return ncclSuccess;
       }
+      // Fold into the coll and free the slot now, not at finalize, which waits
+      // on late KernelCh stops; RCCL stops all of an op's steps first (net.cc).
+      pthread_mutex_lock(&op->mutex);
+      if (op->isSend) {
+        coll->nSendOps++;
+        coll->sendGpuWaitUs += op->totalGpuWaitUs;
+        coll->sendPeerWaitUs += op->totalPeerWaitUs;
+        coll->sendNetworkUs += op->totalNetworkUs;
+      } else {
+        coll->nRecvOps++;
+        coll->recvFlushUs += op->totalFlushUs;
+        coll->recvGpuWaitUs += op->totalGpuRecvWaitUs;
+        coll->recvNetworkUs += op->totalNetworkUs;
+      }
+      pthread_mutex_unlock(&op->mutex);
       coll->nProxyOpsCompleted++;
       int shouldFinalize = acclShouldFinalize(coll);
       pthread_mutex_unlock(&coll->mutex);
+      acclFreeProxyOp(ctx, op);
       if (shouldFinalize) {
         acclFinalizeAndFree(ctx, coll);
       }
@@ -711,21 +1219,36 @@ __hidden ncclResult_t acclPluginStopEvent(void* eHandle) {
   if (type == ncclProfileProxyStep) {
     struct acclProxyStepInfo* step = (struct acclProxyStepInfo*)eHandle;
     step->tsStopUs = acclGetTimeUs();
+    // Close the last state: no further transition is announced, so the interval
+    // from the last transition to the stop belongs to the state still in effect
+    // (SendWait on the send side, RecvGPUWait on the recv side).
+    acclProxyStepChargeState(step, step->prevState, step->tsStopUs - step->lastStateTs);
+    step->prevState = -1;
 
-    // Accumulate step timing into parent proxy op under lock
+    // Accumulate step timing into parent proxy op under lock, but only while
+    // the op is still the tenant this step started under. The slot is freed
+    // from three paths a step knows nothing about, so it can be reissued
+    // first; charging a stale step to the new tenant is silent corruption of
+    // an unrelated collective's decomposition, so drop it and count it.
     struct acclProxyOpInfo* op = (struct acclProxyOpInfo*)step->parentObj;
+    int stale = 0;
     if (op) {
       pthread_mutex_lock(&op->mutex);
-      op->totalGpuWaitUs += step->gpuWaitUs;
-      op->totalPeerWaitUs += step->peerWaitUs;
-      op->totalNetworkUs += step->sendWaitUs + step->recvWaitUs;
-      op->totalFlushUs += step->flushWaitUs;
-      op->totalGpuRecvWaitUs += step->gpuRecvWaitUs;
-      op->stepsCompleted++;
+      if (op->generation == step->parentGen) {
+        op->totalGpuWaitUs += step->gpuWaitUs;
+        op->totalPeerWaitUs += step->peerWaitUs;
+        op->totalNetworkUs += step->sendWaitUs + step->recvWaitUs;
+        op->totalFlushUs += step->flushWaitUs;
+        op->totalGpuRecvWaitUs += step->gpuRecvWaitUs;
+        op->stepsCompleted++;
+      } else {
+        stale = 1;
+      }
       pthread_mutex_unlock(&op->mutex);
     }
 
     struct acclCommContext* ctx = (struct acclCommContext*)step->commCtx;
+    if (stale) __atomic_add_fetch(&ctx->staleProxySteps, 1, __ATOMIC_SEQ_CST);
     acclFreeProxyStep(ctx, step);
     return ncclSuccess;
   }
@@ -742,8 +1265,13 @@ __hidden ncclResult_t acclPluginRecordEventState(void* eHandle,
 
   if (type == ncclProfileKernelCh && (int)eState == (int)ncclProfilerKernelChStop) {
     struct acclKernelChInfo* kch = (struct acclKernelChInfo*)eHandle;
-    if (eStateArgs) {
-      kch->stopGpuClk = eStateArgs->kernelCh.pTimer;
+    struct acclCollInfo* coll = (struct acclCollInfo*)kch->parentObj;
+    if (eStateArgs && coll) {
+      // Latest wins: on a fan-out launch several events share this channel slot.
+      uint64_t pTimer = eStateArgs->kernelCh.pTimer;
+      pthread_mutex_lock(&coll->mutex);
+      if (pTimer > kch->stopGpuClk) kch->stopGpuClk = pTimer;
+      pthread_mutex_unlock(&coll->mutex);
     }
     return ncclSuccess;
   }
@@ -751,30 +1279,14 @@ __hidden ncclResult_t acclPluginRecordEventState(void* eHandle,
   // ProxyStep state transitions — accumulate time per state
   if (type == ncclProfileProxyStep) {
     struct acclProxyStepInfo* step = (struct acclProxyStepInfo*)eHandle;
+    // RCCL signals a state on ENTRY, so the interval that just closed was spent
+    // in step->prevState, not eState. Confirmed against the emission sites in
+    // src/transport/net.cc and against plugins/profiler/example, whose spans run
+    // ts(state) -> ts(next state). The final interval is charged at step stop.
     uint64_t now = acclGetTimeUs();
-    uint64_t elapsed = now - step->lastStateTs;
+    acclProxyStepChargeState(step, step->prevState, now - step->lastStateTs);
     step->lastStateTs = now;
-
-    switch ((int)eState) {
-    case ncclProfilerProxyStepSendGPUWait:
-      step->gpuWaitUs += elapsed;
-      break;
-    case ncclProfilerProxyStepSendPeerWait_v4:
-      step->peerWaitUs += elapsed;
-      break;
-    case ncclProfilerProxyStepSendWait:
-      step->sendWaitUs += elapsed;
-      break;
-    case ncclProfilerProxyStepRecvWait:
-      step->recvWaitUs += elapsed;
-      break;
-    case ncclProfilerProxyStepRecvFlushWait:
-      step->flushWaitUs += elapsed;
-      break;
-    case ncclProfilerProxyStepRecvGPUWait:
-      step->gpuRecvWaitUs += elapsed;
-      break;
-    }
+    step->prevState = (int)eState;
     return ncclSuccess;
   }
 

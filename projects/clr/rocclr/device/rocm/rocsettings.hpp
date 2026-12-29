@@ -36,9 +36,9 @@ class Settings : public device::Settings {
       uint barrier_value_packet_ : 1;  //!< Barrier value packet functionality
       uint dynamic_queues_ : 2;        //!< Dynamic queues: 0=off, 1=Depth, 2=1+dedicated null
       uint blocking_blit_ : 1;         //!< Blit ops can be blocking on CPU
-      uint queue_pipe_dist_ : 1;       //!< gfx94x queue pipe distribution
-      uint ext_dispatch_packet_ : 1;   //!< Uses new ext dispatch packet for all launches
+      uint queue_pipe_dist_ : 1;       //!< Queue pipe distribution
       uint aql_barrier_opt_ : 1;       //!< Per-stream barrier-bit optimization
+      uint split_end_marker_ : 1;      //!< Graph end markers resolve waits on a packet of their own
       uint reserved_ : 17;
     };
     uint value_;
@@ -58,19 +58,20 @@ class Settings : public device::Settings {
   size_t pinnedXferSize_;     //!< Pinned buffer size for transfer
   size_t pinnedMinXferSize_;  //!< Minimal buffer size for pinned transfer
 
-  size_t sdmaCopyThreshold_;   //!< Use SDMA to copy above this size
-  size_t sdma_p2p_threshold_;  //!< Use SDMA in P2P above this size
-
   uint32_t hmmFlags_;       //!< HMM functionality control flags
   uint32_t limit_blit_wg_;  //!< The number of workgroups for blit execution
   uint32_t max_hw_queues_;  //!< Effective maximum HW queues (accounts for null stream reservation)
+
+  //! Uses new ext dispatch packet for all launches. Not a bitfield: Device::ResolveCpFirmwareCaps()
+  //! writes it after init, while other threads may read the bitfields.
+  bool ext_dispatch_packet_;
 
   //! Default constructor
   Settings();
 
   //! Creates settings
   bool create(bool fullProfile, const amd::Isa& isa, bool enableXNACK, bool coop_groups = false,
-              bool isXgmi = false, bool isAPU = false);
+              bool pcieStoresNeedFlush = true, bool isAPU = false);
 
  private:
   //! Disable copy constructor
@@ -84,7 +85,7 @@ class Settings : public device::Settings {
 
   //! Determine how kernel arguments should be implemented given ASIC (host
   //! memory, device memory, device memory with memory ordering workaround)
-  void setKernelArgImpl(const amd::Isa& isa, bool isXgmi);
+  void setKernelArgImpl(const amd::Isa& isa, bool pcieStoresNeedFlush);
 };
 
 /*@}*/  // namespace amd::roc

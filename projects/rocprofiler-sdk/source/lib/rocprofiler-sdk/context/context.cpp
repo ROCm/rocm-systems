@@ -78,6 +78,15 @@ using context_snapshot_ptr_t = std::shared_ptr<const registered_context_storage>
 
 constexpr auto invalid_client_idx = std::numeric_limits<uint32_t>::max();
 
+// Agents whose SQTT hardware a context programs, for either dispatch or device thread trace.
+std::unordered_set<rocprofiler_agent_id_t>
+get_thread_trace_agents(const context& ctx)
+{
+    if(ctx.dispatch_thread_trace) return ctx.dispatch_thread_trace->configured_agents();
+    if(ctx.device_thread_trace) return ctx.device_thread_trace->configured_agents();
+    return {};
+}
+
 uint64_t
 get_contexts_offset()
 {
@@ -326,6 +335,20 @@ spm_dispatch_counter_collection_service::intersects(
     return false;
 }
 
+bool
+dispatch_counter_collection_service::intersects(
+    const dispatch_counter_collection_service& rhs) const
+{
+    if(agents.empty() || rhs.agents.empty()) return true;
+    const auto& small = (agents.size() < rhs.agents.size()) ? agents : rhs.agents;
+    const auto& large = (agents.size() < rhs.agents.size()) ? rhs.agents : agents;
+    for(const auto& agent_id : small)
+    {
+        if(large.count(agent_id) > 0) return true;
+    }
+    return false;
+}
+
 registered_contexts_snapshot::registered_contexts_snapshot(context_snapshot_ptr_t&& data)
 : m_data{std::move(data)}
 {
@@ -523,6 +546,14 @@ start_context(rocprofiler_context_id_t context_id)
         // its way out, or hand back a slot that the stop is about to clear.
         wait_for_stopping_contexts(_lk);
 
+        const auto att_agents       = get_thread_trace_agents(*cfg);
+        auto       att_agents_clash = [&att_agents](const context& other) {
+            if(att_agents.empty()) return false;
+            for(auto agent_id : get_thread_trace_agents(other))
+                if(att_agents.count(agent_id) > 0) return true;
+            return false;
+        };
+
         auto current_contexts = context_array_t{};
         for(const auto* itr : get_active_contexts(current_contexts))
         {
@@ -530,9 +561,14 @@ start_context(rocprofiler_context_id_t context_id)
             {
                 return ROCPROFILER_STATUS_SUCCESS;
             }
-            else if(cfg->dispatch_counter_collection && itr->dispatch_counter_collection)
+            else if(cfg->dispatch_counter_collection && itr->dispatch_counter_collection &&
+                    cfg->dispatch_counter_collection->intersects(*itr->dispatch_counter_collection))
             {
-                // conflicting context
+                // Conflicting context. Two counter-collection contexts can run concurrently as
+                // long as they target disjoint sets of GPU agents -- the hardware counters they
+                // program are per-agent, so contexts that never touch the same agent cannot
+                // contend. A context with no agent restriction claims every agent and therefore
+                // still conflicts with any other counter-collection context.
                 return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
             }
             else if(cfg->dispatch_spm && itr->dispatch_spm &&
@@ -540,6 +576,13 @@ start_context(rocprofiler_context_id_t context_id)
             {
                 // Two SPM dispatch contexts can run concurrently as long as they target disjoint
                 // sets of GPU agents. A context with no agent restriction claims every agent.
+                return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
+            }
+            else if(att_agents_clash(*itr))
+            {
+                // Two thread trace contexts (dispatch or device) can run concurrently as long as
+                // they target disjoint sets of GPU agents. Both program the same per-agent SQTT
+                // hardware, so overlapping agent sets would corrupt each other's traces.
                 return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
             }
         }
@@ -625,6 +668,7 @@ start_context(rocprofiler_context_id_t context_id)
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
     if(cfg->pc_sampler) status = rocprofiler::pc_sampling::start_service(cfg);
 #endif
+    if(cfg->device_spm) status = rocprofiler::SPM::spm_start_agent_ctx(cfg);
 
     return status;
 }
@@ -672,8 +716,10 @@ stop_context(rocprofiler_context_id_t idx)
         if(auto* _cv = get_contexts_cv()) _cv->notify_all();
     }};
 
-    // Phase two, unlocked: the service teardowns below call hsa::queue_controller_sync(), an
-    // unbounded wait on in-flight GPU work. Holding get_contexts_mutex() across it stalls every
+    // Phase two, unlocked: the service teardowns below call hsa::queue_controller_sync(), a
+    // bounded wait on in-flight GPU work -- it gives up after a slice and reports that it did,
+    // so teardown has to stay safe for completions that land after it returns rather than rely
+    // on the drain having finished. Holding get_contexts_mutex() across it stalls every
     // context lifecycle operation in the process behind one context's dispatches, and it puts the
     // mutex on the far side of a wait that the completion path has to get through -- so any future
     // completion-path read that took the mutex would deadlock rather than merely block.
@@ -724,6 +770,10 @@ stop_context(rocprofiler_context_id_t idx)
     if(_expected->device_counter_collection)
     {
         rocprofiler::counters::stop_agent_ctx(const_cast<context*>(_expected));
+    }
+    if(_expected->device_spm)
+    {
+        rocprofiler::SPM::spm_stop_agent_ctx(_expected);
     }
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0

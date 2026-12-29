@@ -27,31 +27,37 @@ endif()
 set(INSTALL_GTEST OFF CACHE BOOL "Don't install GoogleTest")
 set(GTEST_HAS_ABSL OFF CACHE BOOL "Don't use Abseil for GoogleTest")
 
-# We use find_package manually instead of FIND_PACKAGE_ARGS with
-# FetchContent_Declare, since FIND_PACKAGE_ARGS was introduced in CMake
-# version 3.24, which is unavailable on some operating systems:
-# https://cmake.org/cmake/help/latest/module/FetchContent.html
+# We call find_package() ourselves instead of passing FIND_PACKAGE_ARGS to
+# FetchContent_Declare, so that sanitizer builds skip a system GoogleTest
+# and always fetch it.
 if(HIPFILE_GTEST_TRY_SYSTEM)
     find_package(GTest QUIET)
 endif()
 
 if(NOT GTest_FOUND)
-    # CMAKE_CXX_CLANG_TIDY runs on all CMake targets after it is set, including those
-    # fetched via FetchContent. clang-tidy should not run on 3rd party code at all.
-    set(_hipfile_saved_cxx_clang_tidy "${CMAKE_CXX_CLANG_TIDY}")
-    unset(CMAKE_CXX_CLANG_TIDY)
+    # CMAKE_CXX_CLANG_TIDY and CMAKE_<LANG>_INCLUDE_WHAT_YOU_USE run on all CMake
+    # targets after they are set, including those fetched via FetchContent.
+    # clang-tidy and include-what-you-use should not run on 3rd party code at all,
+    # so turn them off inside a block, which restores them when it ends.
+    # Set them to empty rather than unset() them: unset() would expose a cache
+    # entry of the same name, such as one set with -D on the command line.
+    # Targets and cache variables aren't scoped by the block, so the GoogleTest
+    # targets and settings outlive it. googletest_SOURCE_DIR is read below.
+    block(PROPAGATE googletest_SOURCE_DIR)
+        set(CMAKE_CXX_CLANG_TIDY "")
+        set(CMAKE_C_INCLUDE_WHAT_YOU_USE "")
+        set(CMAKE_CXX_INCLUDE_WHAT_YOU_USE "")
 # lint_cmake: -readability/wonkycase
-    FetchContent_Declare(
-      googletest
-      URL https://github.com/google/googletest/releases/download/v1.17.0/googletest-1.17.0.tar.gz
-      URL_HASH SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c
-      DOWNLOAD_EXTRACT_TIMESTAMP true
-      SYSTEM
-    )
-    FetchContent_MakeAvailable(googletest)
+        FetchContent_Declare(
+          googletest
+          URL https://github.com/google/googletest/releases/download/v1.17.0/googletest-1.17.0.tar.gz
+          URL_HASH SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c
+          DOWNLOAD_EXTRACT_TIMESTAMP true
+          SYSTEM
+        )
+        FetchContent_MakeAvailable(googletest)
 # lint_cmake: +readability/wonkycase
-    set(CMAKE_CXX_CLANG_TIDY "${_hipfile_saved_cxx_clang_tidy}")
-    unset(_hipfile_saved_cxx_clang_tidy)
+    endblock()
 endif()
 
 if(googletest_SOURCE_DIR)
@@ -94,9 +100,9 @@ foreach(gtest_target GTest::gtest GTest::gmock)
     # via -isystem. clang-tidy suppresses diagnostics from system headers by
     # default, which keeps GoogleTest's macros and templates from polluting our
     # test builds with warnings we can't fix. The SYSTEM keyword passed to
-    # FetchContent_Declare only takes effect on CMake >= 3.25, and a system
-    # find_package(GTest) is not guaranteed to mark them either, so set the
-    # property here directly to cover every path.
+    # FetchContent_Declare marks a fetched GoogleTest's headers, but a system
+    # find_package(GTest) is not guaranteed to, so set the property here
+    # directly to cover every path.
     set_target_properties(${gtest_target} PROPERTIES
         INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
             "$<TARGET_PROPERTY:${gtest_target},INTERFACE_INCLUDE_DIRECTORIES>")
@@ -104,54 +110,43 @@ endforeach()
 
 include(GoogleTest)
 
-# Absolute path to the LeakSanitizer suppression file. Only applied when
-# building with the (non-TSAN) sanitizers.
-set(HIPFILE_LSAN_SUPPRESSIONS_FILE "${HIPFILE_ROOT_PATH}/cmake/lsan-suppressions.supp")
-
+# Calls gtest_discover_tests() with the same arguments, then gives each
+# discovered test the sanitizer runtime options and, in a coverage build, its
+# own LLVM profile file.
 function(hipfile_gtest_discover_tests target)
-    set(forwarded_args ${ARGV})
+    gtest_discover_tests(${ARGV})
 
-    # When the address sanitizer is on, force every discovered test to load the
-    # LSan suppression file via LSAN_OPTIONS. We splice an ENVIRONMENT entry into
-    # the PROPERTIES list that gtest_discover_tests applies to each test case, so
-    # the suppression travels with the test regardless of how ctest is invoked.
-    if(HIPFILE_USE_SANITIZERS)
-        set(lsan_env "LSAN_OPTIONS=suppressions=${HIPFILE_LSAN_SUPPRESSIONS_FILE}")
-        list(FIND forwarded_args "PROPERTIES" props_idx)
-        if(props_idx EQUAL -1)
-            list(APPEND forwarded_args PROPERTIES ENVIRONMENT "${lsan_env}")
-        else()
-            # Insert ENVIRONMENT right after the PROPERTIES keyword so it joins
-            # the existing property name/value pairs the caller passed.
-            math(EXPR insert_idx "${props_idx} + 1")
-            list(INSERT forwarded_args ${insert_idx} ENVIRONMENT "${lsan_env}")
-        endif()
-    endif()
-
-    cmake_language(CALL gtest_discover_tests ${forwarded_args})
-
+    hipfile_get_sanitizer_test_environment(environment)
     if(HIPFILE_USE_CODE_COVERAGE)
-        set(options)
-        set(oneValueArgs TEST_LIST)
-        set(multiValueArgs)
-        cmake_parse_arguments(PARSE_ARGV 0 arg "${options}" "${oneValueArgs}" "${multiValueArgs}")
-        if(NOT arg_TEST_LIST)
-            # Set to target name if not specified. This will result in collisions
-            # if we run the same test binary in different configurations without
-            # specifying a test list.
-            set(arg_TEST_LIST ${target})
-        endif()
-
-        set(coverage_include_file "${CMAKE_CURRENT_BINARY_DIR}/${arg_TEST_LIST}_coverage_include.cmake")
-        set_property(
-            DIRECTORY APPEND PROPERTY
-            TEST_INCLUDE_FILES
-            "${HIPFILE_ROOT_PATH}/cmake/HipFileSetCoverageFile.cmake"
-            "${coverage_include_file}"
-        )
-
-        file(WRITE "${coverage_include_file}"
-            "hipfile_set_coverage_file(\"${arg_TEST_LIST}\" \"${CMAKE_CURRENT_BINARY_DIR}\")"
-        )
+        set(coverage_directory "${CMAKE_CURRENT_BINARY_DIR}")
+    else()
+        set(coverage_directory "")
     endif()
+    if(NOT environment AND coverage_directory STREQUAL "")
+        return()
+    endif()
+
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "TEST_LIST" "")
+    if(NOT arg_TEST_LIST)
+        # gtest_discover_tests()'s default. It collides if the same test
+        # program is discovered more than once in a directory without a
+        # TEST_LIST.
+        set(arg_TEST_LIST "${target}_TESTS")
+    endif()
+
+    # The tests aren't known until ctest runs, so ctest sets their
+    # environment itself, after gtest_discover_tests()'s own include file
+    # has added them.
+    set(environment_include_file "${CMAKE_CURRENT_BINARY_DIR}/${arg_TEST_LIST}_environment_include.cmake")
+    set_property(
+        DIRECTORY APPEND PROPERTY
+        TEST_INCLUDE_FILES
+        "${HIPFILE_ROOT_PATH}/cmake/HipFileSetTestEnvironment.cmake"
+        "${environment_include_file}"
+    )
+
+    # A bracket argument keeps the list and the quotes in it intact
+    file(WRITE "${environment_include_file}"
+        "hipfile_set_test_environment(\"${arg_TEST_LIST}\" [==[${environment}]==] \"${coverage_directory}\")\n"
+    )
 endfunction()

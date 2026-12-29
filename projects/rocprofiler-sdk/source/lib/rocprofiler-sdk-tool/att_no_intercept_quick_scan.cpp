@@ -34,6 +34,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <memory>
@@ -50,6 +51,9 @@ namespace att_no_intercept
 {
 namespace
 {
+// Chunk ordering and cross-chunk stitching (chunk_completed, chunk_requested, chunk_data) assume a
+// single shader engine per agent, since chunks are numbered per SE. tool_init rejects multi-SE
+// masks for --att-no-intercept.
 void
 wait_for_prior_chunks(agent_state_t& state, uint64_t chunk_index)
 {
@@ -77,7 +81,7 @@ struct scan_context_t
     uint64_t chunk_index          = 0;
     uint64_t first_valid_offset   = 0;
     int      remaining_dispatches = 0;
-    int      first_flush_count    = 2;
+    int      first_flush_count    = 3;
 };
 
 std::shared_ptr<std::atomic<size_t>>
@@ -136,7 +140,7 @@ handle_dispatch(scan_context_t&                                    context,
     auto& state = *context.state;
 
     // Latch first valid dispatch, taking consecutive kernels into consideration
-    if(--context.remaining_dispatches == 0) context.first_flush_count = 2;
+    if(--context.remaining_dispatches == 0) context.first_flush_count = 3;
 
     ROCP_TRACE << "Received dispatch: " << dispatch.entry_point.code_object_id << " / "
                << dispatch.entry_point.address << " at me/pipe " << int(dispatch.me_id) << "/"
@@ -201,7 +205,7 @@ handle_event(scan_context_t& context, const rocprofiler_thread_trace_decoder_eve
 
     if(is_flush || trace.flush_count > 0) trace.flush_count++;
 
-    if(trace.flush_count == 2)
+    if(trace.flush_count == 3)
     {
         ROCP_INFO << "End cut trace at byte: " << event.byte_offset;
         trace.offset_end = event.byte_offset;
@@ -342,6 +346,16 @@ backend_create(agent_state_t& state)
     }
 
     status = rocprof_trace_decoder_quick_scan(state.decoder, 0, nullptr, 0, nullptr, nullptr);
+    if(status == ROCPROFILER_THREAD_TRACE_DECODER_STATUS_ERROR_NOT_IMPLEMENTED)
+    {
+        ROCP_ERROR << "--att-no-intercept requires a host CPU with AVX-512 support (AVX512F, "
+                      "AVX512BW and AVX512VBMI), which this system does not have. Consider "
+                      "--att --selected-regions instead, which has similar performance "
+                      "characteristics but requires marking the traced regions with "
+                      "roctxProfilerResume/roctxProfilerPause. See the rocprofv3 thread trace "
+                      "documentation for details.";
+        std::exit(EXIT_FAILURE);
+    }
     if(status != ROCPROFILER_THREAD_TRACE_DECODER_STATUS_SUCCESS)
     {
         auto msg = fmt::format("ATT no-intercept quick-scan support is unavailable for "
@@ -425,9 +439,7 @@ send_overlapping_requests(scan_context_t&             context,
         for(auto& range : ranges)
             if(range.offset_begin < offset) offset = std::max(offset, range.offset_end);
 
-        std::vector<uint8_t> ret_data{};
-        ret_data.resize(offset);
-        std::memcpy(ret_data.data(), scan_data, offset);
+        auto ret_data = std::vector<uint8_t>(scan_data, scan_data + offset);
 
         ROCP_INFO << "Request send: " << chunk_index << " with size " << ret_data.size();
 
@@ -480,6 +492,14 @@ backend_shader_data(agent_state_t&                         state,
             shader_data.chunk_index,
             shader_data.read_offset,
             shader_data.data_size);
+
+        // Still count the chunk and answer a pending request from the previous one, otherwise
+        // later chunks stall in wait_for_prior_chunks and the previous chunk never wakes up.
+        auto context        = scan_context_t{};
+        context.state       = &state;
+        context.chunk_index = shader_data.chunk_index;
+        auto no_ranges      = std::vector<trace_range_t>{};
+        send_overlapping_requests(context, nullptr, 0, no_ranges, true);
         return;
     }
 

@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocprof-sys-instrument.hpp"
+#include "backends/posix/backend.hpp"
 #include "common/defines.h"
 #include "common/delimit.hpp"
 #include "common/env_vars.hpp"
 #include "common/environment.hpp"
 #include "common/path.hpp"
+#include "common/string_utility.hpp"
 #include "core/demangler.hpp"
 #include "dl/dl.hpp"
+#include "dynamic_dependency_listing.hpp"
 #include "fwd.hpp"
 #include "internal_libs.hpp"
 #include "log.hpp"
@@ -28,14 +31,17 @@
 #include <timemory/utility/signals.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <iomanip>
+#include <iostream>
 #include <iterator>
 #include <map>
 #include <regex>
@@ -290,6 +296,7 @@ auto _activate =
 //
 int
 main(int argc, char** argv)
+try
 {
     argv0 = argv[0];
 
@@ -420,6 +427,26 @@ main(int argc, char** argv)
     {
         _argv[i] = nullptr;
     }
+
+    // release the argument copies on every return path (e.g. --help, parse errors)
+    struct argv_guard
+    {
+        int&    argc_ref;
+        int&    cmdc_ref;
+        char**& argv_ref;
+        char**& cmdv_ref;
+
+        ~argv_guard()
+        {
+            std::for_each(argv_ref, argv_ref + argc_ref, std::free);
+            delete[] argv_ref;
+            std::for_each(cmdv_ref, cmdv_ref + cmdc_ref, std::free);
+            delete[] cmdv_ref;
+        }
+    };
+    const argv_guard argv_cleanup{
+        .argc_ref = argc, .cmdc_ref = _cmdc, .argv_ref = _argv, .cmdv_ref = _cmdv
+    };
 
     auto copy_str = [](char*& _dst, const char* _src) { _dst = strdup(_src); };
 
@@ -680,6 +707,11 @@ main(int argc, char** argv)
                           "Input executable and arguments (if '-- <CMD>' not provided)")
             .count(1)
             .action([&](parser_t& p) {
+                // the parser runs this action once per alias (-c and --command)
+                if(_cmdc > 0)
+                {
+                    return;
+                }
                 auto keys = p.get<strvec_t>("c");
                 if(keys.empty())
                 {
@@ -689,7 +721,9 @@ main(int argc, char** argv)
                 keys.at(0) = path::realpath(get_absolute_filepath(keys.at(0)));
                 mutname    = keys.at(0);
                 _cmdc      = keys.size();
-                _cmdv      = new char*[_cmdc];
+                delete[] _cmdv;
+                _cmdv        = new char*[_cmdc + 1];
+                _cmdv[_cmdc] = nullptr;
                 for(int i = 0; i < _cmdc; ++i)
                 {
                     copy_str(_cmdv[i], keys.at(i).c_str());
@@ -1167,6 +1201,28 @@ main(int argc, char** argv)
         return -1;
     }
 
+    // fail before any configuration/Dyninst work when there is nothing to instrument
+    if(_cmdc == 0)
+    {
+        parser.print_help(extra_help);
+        fprintf(stderr, "\nError! No command for dynamic instrumentation. Did you "
+                        "forget '--' before the application? Use "
+                        "\n\trocprof-sys-instrument <OPTIONS> -- <COMMAND> <ARGS>\nE.g. "
+                        "\n\trocprof-sys-instrument -o foo.inst -- ./foo\nwill output an "
+                        "instrumented version of 'foo' executable to 'foo.inst'\n");
+        return EXIT_FAILURE;
+    }
+
+    // mutname was resolved against the search paths in the argument pre-scan
+    if(!path::is_regular_file(mutname))
+    {
+        fprintf(stderr,
+                "Error! Application '%s' does not exist or is not a regular "
+                "file. Nothing to instrument.\n",
+                _cmdv[0]);
+        return EXIT_FAILURE;
+    }
+
     if(parser.exists("config"))
     {
         struct rocprofsys_env_config_s
@@ -1486,16 +1542,6 @@ main(int argc, char** argv)
     //                              MAIN
     //
     //----------------------------------------------------------------------------------//
-
-    if(_cmdc == 0)
-    {
-        parser.print_help(extra_help);
-        fprintf(stderr, "\nError! No command for dynamic instrumentation. Use "
-                        "\n\trocprof-sys-instrument <OPTIONS> -- <COMMAND> <ARGS>\nE.g. "
-                        "\n\trocprof-sys-instrument -o foo.inst -- ./foo\nwill output an "
-                        "instrumented version of 'foo' executable to 'foo.inst'\n");
-        return EXIT_FAILURE;
-    }
 
     verbprintf(1, "instrumentation target: %s\n", mutname.c_str());
 
@@ -2084,14 +2130,14 @@ main(int argc, char** argv)
     //
     //----------------------------------------------------------------------------------//
 
-    std::vector<point_t*>*       main_entr_points = nullptr;
-    std::vector<point_t*> const* main_exit_points = nullptr;
+    std::unique_ptr<std::vector<point_t*>> main_entr_points;
+    std::unique_ptr<std::vector<point_t*>> main_exit_points;
 
     if(main_func)
     {
         verbprintf(2, "Finding main function entry/exit... ");
-        main_entr_points = main_func->findPoint(BPatch_entry);
-        main_exit_points = main_func->findPoint(BPatch_exit);
+        main_entr_points.reset(main_func->findPoint(BPatch_entry));
+        main_exit_points.reset(main_func->findPoint(BPatch_exit));
         verbprintf(2, "Done\n");
     }
 
@@ -2189,17 +2235,18 @@ main(int argc, char** argv)
 
     for(auto const& itr : env_vars)
     {
-        auto const _pos = itr.find('=');
-        if(_pos == std::string::npos)
+        auto const parsed = rocprofsys::utility::string::split_key_value(itr);
+        if(!parsed)
         {
             errprintf(0, "environment variable %s not in form VARIABLE=VALUE\n",
                       itr.c_str());
+            continue;
         }
-        auto const _var = itr.substr(0, _pos);
-        auto const _val = itr.substr(_pos + 1);
-        rocprofsys::set_env(_var.c_str(), _val, 0);
-        auto _expr = rocprofsys_call_expr(_var, _val);
-        env_variables.emplace_back(_expr.get(env_func));
+        auto const key   = std::string{ parsed->key };
+        auto const value = std::string{ parsed->value };
+        rocprofsys::set_env(key.c_str(), value, 0);
+        auto expression = rocprofsys_call_expr(key, value);
+        env_variables.emplace_back(expression.get(env_func));
     }
 
     //----------------------------------------------------------------------------------//
@@ -2333,7 +2380,8 @@ main(int argc, char** argv)
             if(main_entr_points)
             {
                 verbprintf(1, "Adding main entry snippets...\n");
-                addr_space->insertSnippet(_init_sequence, *main_entr_points);
+                const std::unique_ptr<snippet_handle_t> handle{ addr_space->insertSnippet(
+                    _init_sequence, *main_entr_points) };
             }
             else
             {
@@ -2386,14 +2434,22 @@ main(int argc, char** argv)
         }
     }
 
-    if(main_exit_points)
+    // An optimized main can end with a tail call (jmp) instead of a ret. Dyninst reports
+    // that jmp as an exit point, but main has not finished there: finalizing at that
+    // point shuts the tracing session down before the program does its work.
+    auto const main_end_points = filter_tail_call_points(main_exit_points.get());
+
+    if(!main_end_points.empty())
     {
         verbprintf(1, "Adding main exit snippets...\n");
-        // insert_instr(addr_space, *main_exit_points, _fini_sequence, BPatch_exit);
-        addr_space->insertSnippet(_fini_sequence, *main_exit_points);
+        // insert_instr(addr_space, main_end_points, _fini_sequence, BPatch_exit);
+        const std::unique_ptr<snippet_handle_t> handle{ addr_space->insertSnippet(
+            _fini_sequence, main_end_points) };
     }
     else
     {
+        verbprintf(
+            1, "Main has no exit point besides tail calls. Adding fini callbacks...\n");
         for(auto* itr : _objs)
         {
             if(itr->name().find("librocprof-sys") != std::string::npos)
@@ -2750,31 +2806,35 @@ main(int argc, char** argv)
             }
         }
 
-        if(main_func)
+        // read_dynamic_dependencies should not be called on static executables
+        if(main_func && !is_static_exe)
         {
-            verbprintf(0, "Getting linked libraries for %s...\n", cmdv0.c_str());
-            verbprintf(0, "Consider instrumenting the relevant libraries...\n");
-            verbprintf(0, "\n");
+            // no newline: will append result later
+            verbprintf(0, "Getting linked libraries for %s... ", cmdv0.c_str());
 
-            auto cmdv_envp = std::array<char*, 2>{};
-            cmdv_envp.fill(nullptr);
-            cmdv_envp.at(0) = strdup("LD_TRACE_LOADED_OBJECTS=1");
-            auto       ldd  = tim::popen::popen(cmdv0.c_str(), nullptr, cmdv_envp.data());
-            auto const linked_libs = tim::popen::read_ldd_fork(ldd);
-            auto const perr        = tim::popen::pclose(ldd);
-            for(auto& itr : cmdv_envp)
+            constexpr auto k_dep_read_timeout = std::chrono::milliseconds{ 3000 };
+            const auto linked_libs = rocprofsys::instrument::read_dynamic_dependencies<
+                rocprofsys::backends::posix::backend>(cmdv0, k_dep_read_timeout);
+            if(!linked_libs)
             {
-                ::free(itr);
+                verbprintf_bare(0, "Error\n");
             }
-
-            if(perr != 0)
+            else
             {
-                perror("Error in rocprofsys_fork");
+                if(linked_libs->empty())
+                {
+                    verbprintf_bare(0, "Not found\n");
+                }
+                else
+                {
+                    verbprintf_bare(0, "Done\n");
+                    verbprintf(0, "Consider instrumenting the relevant libraries:\n");
+                    for(const auto& lib_path : *linked_libs)
+                    {
+                        verbprintf(0, "\t%s\n", lib_path.c_str());
+                    }
+                }
             }
-
-            for(const auto& itr : linked_libs)
-                verbprintf(0, "\t%s\n", itr.c_str());
-
             verbprintf(0, "\n");
         }
     }
@@ -2846,18 +2906,6 @@ main(int argc, char** argv)
         }
     }
 
-    // cleanup
-    for(int i = 0; i < argc; ++i)
-    {
-        free(_argv[i]);
-    }
-    delete[] _argv;
-    for(int i = 0; i < _cmdc; ++i)
-    {
-        free(_cmdv[i]);
-    }
-    delete[] _cmdv;
-
     verbprintf(0, "End of rocprof-sys\n");
     verbprintf((code != 0) ? 0 : 1, "Exit code: %i\n", code);
 
@@ -2867,6 +2915,10 @@ main(int argc, char** argv)
         log_ofs->close();
     }
     return code;
+} catch(const std::exception& err)
+{
+    std::cerr << "[rocprof-sys] error: " << err.what() << '\n';
+    return EXIT_FAILURE;
 }
 
 //======================================================================================//
@@ -2882,22 +2934,24 @@ query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc, flow_graph_t* cf
         return false;
     }
 
-    std::vector<point_t*>* _points = nullptr;
+    std::unique_ptr<std::vector<point_t*>> _points;
 
     if(cfGraph && loopToInstrument)
     {
         if(traceLoc == BPatch_entry)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument));
         }
         else if(traceLoc == BPatch_exit)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument));
         }
     }
     else
     {
-        _points = funcToInstr->findPoint(traceLoc);
+        _points.reset(funcToInstr->findPoint(traceLoc));
     }
 
     if(_points == nullptr)
@@ -2940,7 +2994,7 @@ query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc, flow_graph_t* cf
         cfGraph = funcToInstr->getCFG();
     }
 
-    std::vector<point_t*>* _points = nullptr;
+    std::unique_ptr<std::vector<point_t*>> _points;
 
     if((cfGraph && loopToInstrument) ||
        (traceLoc == BPatch_locLoopEntry || traceLoc == BPatch_locLoopExit))
@@ -2956,11 +3010,13 @@ query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc, flow_graph_t* cf
 
         if(traceLoc == BPatch_entry || traceLoc == BPatch_locLoopEntry)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument));
         }
         else if(traceLoc == BPatch_exit || traceLoc == BPatch_locLoopExit)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument));
         }
         else
         {
@@ -2970,7 +3026,7 @@ query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc, flow_graph_t* cf
     }
     else
     {
-        _points = funcToInstr->findPoint(traceLoc);
+        _points.reset(funcToInstr->findPoint(traceLoc));
     }
 
     if(_points == nullptr)

@@ -61,6 +61,7 @@ add_subdirectory(spm)
 add_subdirectory(tracing)
 add_subdirectory(kernel_dispatch)
 add_subdirectory(kernel_replay)
+add_subdirectory(range_replay)
 add_subdirectory(kfd)
 add_subdirectory(rccl)
 add_subdirectory(rocdecode)
@@ -204,5 +205,3 @@ set_target_properties(
 if(ROCPROFILER_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
-
-add_subdirectory(rocprofiler-avail)

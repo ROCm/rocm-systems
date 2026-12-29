@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stop_token>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
@@ -75,12 +76,20 @@ public:
   [[nodiscard]] bool reconfigure(Config config);
   /// @brief Discard retry and terminal state while preserving the configuration.
   void reset();
-  /// @brief Convert an escaped packet callback into durable terminal queue state.
-  void latch_callback_failure() noexcept;
+  /// @brief Cancel deferred packet work when its queue is force-closed.
+  void cancel_in_flight() noexcept;
 
   [[nodiscard]] bool in_flight() const;
+  /// Permanent destruction can discard a saved COND_EXE decision and finished
+  /// indirect children. Only a partially committed operation or cursor must drain.
+  [[nodiscard]] bool can_destroy() const {
+    return !continuation_.has_partial_effects() && !publication_pending();
+  }
   [[nodiscard]] bool publication_pending() const { return cursor_journal_.publication_pending(); }
   [[nodiscard]] uint64_t cursor() const { return cursor_journal_.cursor(); }
+  [[nodiscard]] std::optional<uint64_t> initialized_cursor() const {
+    return cursor_journal_.initialized() ? std::optional{cursor()} : std::nullopt;
+  }
   [[nodiscard]] std::optional<Status> terminal() const { return terminal_; }
   [[nodiscard]] const Config &config() const { return config_; }
 
@@ -88,7 +97,10 @@ private:
   [[nodiscard]] SdmaRingStatus initialize_cursor();
   [[nodiscard]] SdmaRingStatus ensure_packet_bytes(uint64_t producer, std::size_t required_bytes);
   [[nodiscard]] SdmaRingStatus publish_cursor();
-  [[nodiscard]] SdmaRingStatus latch(SdmaRingStatus outcome);
+  [[nodiscard]] SdmaRingStatus latch(SdmaRingStatus outcome,
+                                     std::optional<uint32_t> malformed_header = std::nullopt);
+  [[nodiscard]] MemoryIngressAdmission admit_control(uint64_t address, std::size_t size,
+                                                     VmAccessKind access) const;
   void clear_packet();
   void clear_in_flight();
 
@@ -96,14 +108,18 @@ private:
   SdmaRingConfig config_;
   CircularRingReader ring_reader_;
   ConsumerCursorJournal cursor_journal_;
+  SdmaMemoryIngressHandler ingress_handler_;
+  std::stop_token stop_;
   SdmaPacketProcessor packet_processor_;
   SdmaPacketContinuation continuation_;
   std::optional<GpuVmAccess> access_;
   std::vector<std::byte> packet_bytes_;
-  std::size_t packet_fetch_progress_ = 0;
+  CircularRingReadProgress packet_fetch_progress_;
   std::vector<uint32_t> packet_words_;
+  uint64_t packet_start_cursor_ = 0;
   std::optional<SdmaPacketProcessResult> pending_retirement_;
   std::optional<SdmaRingStatus> terminal_after_publication_;
+  std::optional<uint32_t> terminal_packet_header_;
   std::optional<SdmaRingStatus> terminal_;
 };
 

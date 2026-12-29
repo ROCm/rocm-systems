@@ -250,3 +250,110 @@ TEST(IntervalSet, OverlapsRangeSingleByte) {
   EXPECT_FALSE(s.overlapsRange(99, 100));
   EXPECT_FALSE(s.overlapsRange(104, 105));
 }
+
+// --- firstOverlap tests ---
+
+TEST(IntervalSet, FirstOverlapEmpty) {
+  IntervalSet s;
+  EXPECT_EQ(s.firstOverlap(0, 10), std::nullopt);
+}
+
+TEST(IntervalSet, FirstOverlapIsTheLowestSharedByte) {
+  IntervalSet s;
+  s.append(10, 20);
+  s.finalize();
+  // Query starts before the interval: the overlap begins at the interval.
+  EXPECT_EQ(s.firstOverlap(0, 15), 10);
+  // Query starts inside the interval: the overlap begins at the query.
+  EXPECT_EQ(s.firstOverlap(12, 30), 12);
+  // Query covers the interval.
+  EXPECT_EQ(s.firstOverlap(5, 25), 10);
+  // The last byte only.
+  EXPECT_EQ(s.firstOverlap(19, 20), 19);
+}
+
+TEST(IntervalSet, FirstOverlapNone) {
+  IntervalSet s;
+  s.append(10, 20);
+  s.finalize();
+  EXPECT_EQ(s.firstOverlap(0, 10), std::nullopt);
+  EXPECT_EQ(s.firstOverlap(20, 30), std::nullopt);
+}
+
+TEST(IntervalSet, FirstOverlapOfAnEmptyQueryIsNone) {
+  IntervalSet s;
+  s.append(10, 20);
+  s.finalize();
+  // An empty query contains no bytes, even inside a stored interval.
+  EXPECT_EQ(s.firstOverlap(15, 15), std::nullopt);
+  EXPECT_EQ(s.firstOverlap(10, 10), std::nullopt);
+  // A reversed query is empty too.
+  EXPECT_EQ(s.firstOverlap(18, 12), std::nullopt);
+}
+
+TEST(IntervalSet, FirstOverlapSkipsIntervalsBeforeTheQueryAndGaps) {
+  IntervalSet s;
+  s.append(0, 4);
+  s.append(10, 14);
+  s.append(20, 24);
+  s.finalize();
+  // The interval at 0 ends before the query; the gap 14-20 is uncovered.
+  EXPECT_EQ(s.firstOverlap(5, 30), 10);
+  EXPECT_EQ(s.firstOverlap(14, 30), 20);
+  EXPECT_EQ(s.firstOverlap(4, 10), std::nullopt);
+}
+
+// Sets larger than the inline capacity move to the heap and keep every interval.
+TEST(IntervalSet, GrowsBeyondInlineCapacity) {
+  constexpr int kCount = static_cast<int>(SmallIntervalVector::kInlineCapacity) + 3;
+  IntervalSet s;
+  for (int i = kCount - 1; i >= 0; --i) {
+    s.append(i * 10, i * 10 + 4);
+  }
+  s.finalize();
+  ASSERT_EQ(s.size(), static_cast<size_t>(kCount));
+  EXPECT_EQ(s.getTotalBytes(), 4 * kCount);
+  int expected = 0;
+  for (const Interval &interval : s) {
+    EXPECT_EQ(interval.start, expected);
+    EXPECT_EQ(interval.end, expected + 4);
+    expected += 10;
+  }
+  EXPECT_TRUE(s.overlapsRange((kCount - 1) * 10, (kCount - 1) * 10 + 1));
+}
+
+// Merging a heap-stored set down to a few intervals keeps the merged result.
+TEST(IntervalSet, FinalizeMergesHeapSetBelowInlineCapacity) {
+  IntervalSet s;
+  for (int i = 0; i < 8; ++i) {
+    s.append(i * 8 + 4, i * 8 + 8);
+  }
+  for (int i = 0; i < 8; ++i) {
+    s.append(i * 8, i * 8 + 4);
+  }
+  s.finalize();
+  ASSERT_EQ(s.size(), 1u);
+  EXPECT_EQ(s.begin()->start, 0);
+  EXPECT_EQ(s.begin()->end, 64);
+}
+
+TEST(IntervalSet, MoveLeavesSourceEmpty) {
+  for (int count : {2, 9}) {
+    IntervalSet source;
+    for (int i = 0; i < count; ++i) {
+      source.append(i * 10, i * 10 + 2);
+    }
+    IntervalSet copy = source;
+    IntervalSet moved = std::move(source);
+    EXPECT_TRUE(source.empty()) << count;
+    EXPECT_EQ(moved.size(), static_cast<size_t>(count));
+    EXPECT_EQ(copy.size(), static_cast<size_t>(count));
+    EXPECT_TRUE(moved.contains((count - 1) * 10 + 1));
+    IntervalSet assigned;
+    assigned.append(500, 501);
+    assigned = std::move(moved);
+    EXPECT_TRUE(moved.empty()) << count;
+    EXPECT_EQ(assigned.size(), static_cast<size_t>(count));
+    EXPECT_FALSE(assigned.contains(500));
+  }
+}

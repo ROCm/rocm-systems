@@ -15,9 +15,9 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace rocjitsu {
 
@@ -72,16 +72,21 @@ std::optional<RegClass> special_class_from_name(std::string_view name) {
                          [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   const std::string_view n = lower;
   auto starts_with = [&](std::string_view prefix) { return n.substr(0, prefix.size()) == prefix; };
-  if (starts_with("exec"))
+  if (starts_with("exec")) {
     return RegClass::EXEC; // exec, exec_lo, exec_hi
-  if (starts_with("vcc"))
+  }
+  if (starts_with("vcc")) {
     return RegClass::VCC; // vcc, vcc_lo, vcc_hi
-  if (starts_with("flat_scratch"))
+  }
+  if (starts_with("flat_scratch")) {
     return RegClass::FLAT_SCRATCH; // flat_scratch_lo/hi/all
-  if (n == "m0")
+  }
+  if (n == "m0") {
     return RegClass::M0;
-  if (n == "scc" || n == "src_scc")
+  }
+  if (n == "scc" || n == "src_scc") {
     return RegClass::SCC;
+  }
   return std::nullopt;
 }
 
@@ -93,8 +98,9 @@ void note_operand(const Operand &op, ProbeClobberSummary &summary) {
     note_special_state(summary, ref->cls);
     return;
   }
-  if (auto cls = special_class_from_name(op.name()))
+  if (auto cls = special_class_from_name(op.name())) {
     note_special_state(summary, *cls);
+  }
 }
 
 // Scan every explicit operand and flag special-state register classes. This is
@@ -102,14 +108,19 @@ void note_operand(const Operand &op, ProbeClobberSummary &summary) {
 void scan_special_state(const Instruction &inst, ProbeClobberSummary &summary) {
   for (int i = 0; i < inst.num_dst_operands(); ++i) {
     const Operand *op = inst.dst_operand(i);
-    if (op == nullptr)
+    if (op == nullptr) {
       continue;
+    }
     note_operand(*op, summary);
   }
   for (int i = 0; i < inst.num_src_operands(); ++i) {
-    const Operand *op = inst.src_operand(i);
-    if (op == nullptr)
+    if (!inst.tracks_explicit_source(i)) {
       continue;
+    }
+    const Operand *op = inst.src_operand(i);
+    if (op == nullptr) {
+      continue;
+    }
     note_operand(*op, summary);
   }
 }
@@ -117,11 +128,12 @@ void scan_special_state(const Instruction &inst, ProbeClobberSummary &summary) {
 } // namespace
 
 std::optional<ProbeClobberSummary> build_probe_clobber_summary(const ProbeCallable &callable,
+                                                               uint8_t wave_size,
                                                                std::string *error_out) {
   const auto &registry = default_isa_target_registry();
   if (callable.target != ROCJITSU_CODE_TARGET_INVALID) {
     const IsaTargetDescriptor *descriptor = registry.find(callable.target);
-    if (descriptor == nullptr || descriptor->architecture_id != callable.arch) {
+    if (descriptor == nullptr || descriptor->family != callable.arch) {
       report(error_out, "probe target does not match the probe architecture");
       return std::nullopt;
     }
@@ -134,13 +146,7 @@ std::optional<ProbeClobberSummary> build_probe_clobber_summary(const ProbeCallab
     return std::nullopt;
   }
 
-  // One extra zero word of slack so the decoder can always read a trailing
-  // second word for an 8-byte instruction whose first word is the last body
-  // word. build_probe_callable already verified the body decodes cleanly and is
-  // not truncated; this guards the independent decode here. See probe_callable.
-  const size_t num_words = callable.body_words.size();
-  std::vector<uint32_t> words(num_words + 1, 0);
-  std::ranges::copy(callable.body_words, words.begin());
+  const std::span<const uint32_t> body(callable.body_words);
 
   ProbeClobberSummary summary;
   // probe_callable rejects private/scratch access, so this stays false. Kept as
@@ -148,9 +154,13 @@ std::optional<ProbeClobberSummary> build_probe_clobber_summary(const ProbeCallab
   summary.uses_private_segment = false;
 
   size_t w = 0;
-  while (w < num_words) {
+  while (w < body.size()) {
     util::StringDiagnostic decode_error;
-    DecodeResult decoded = decoder->decode(&words[w], decode_error.emitter());
+    // Bounded by the words left in the body, so a truncated trailing
+    // instruction fails to decode rather than reading past the copy. See
+    // build_probe_callable, which applies the same bound.
+    DecodeResult decoded =
+        decoder->decode_window(body.subspan(w), w * sizeof(uint32_t), decode_error.emitter());
     if (decoded.failed()) {
       const std::string message = "failed to decode probe body at word " + std::to_string(w) +
                                   " while summarizing clobbers: " + decode_error.message();
@@ -158,21 +168,12 @@ std::optional<ProbeClobberSummary> build_probe_clobber_summary(const ProbeCallab
       return std::nullopt;
     }
     std::unique_ptr<Instruction> inst = std::move(decoded).value();
-    const int size = inst->size();
-    if (size != 4 && size != 8) {
-      report(error_out, "probe body instruction has an unexpected size");
-      return std::nullopt;
-    }
-    const size_t inst_words = static_cast<size_t>(size) / sizeof(uint32_t);
-    if (w + inst_words > num_words) {
-      report(error_out, "probe body instruction extends past the copied body");
-      return std::nullopt;
-    }
+    const size_t inst_words = static_cast<size_t>(inst->size()) / sizeof(uint32_t);
 
     // Ordinary clobbers (SGPR/VGPR/AccVGPR), including implicit defs. Special
     // singletons in du.defs are projected out — they are summarized separately
     // via scan_special_state below and must not enter ordinary_clobbers.
-    const InstDefUse du(*inst);
+    const InstDefUse du(*inst, wave_size);
     summary.ordinary_clobbers |= du.defs.ordinary_only();
 
     scan_special_state(*inst, summary);

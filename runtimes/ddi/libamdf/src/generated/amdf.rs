@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
-// Snapshot generated from the pinned AMDF headers. Do not edit by hand.
-// Source: api-headers/include/amdf/ at upstream 4aa34130de44c45d68a48575cebfd0ff0610c461.
+// ABI snapshot from the pinned AMDF headers, checked by tests/abi/check_layout.py.
+// Source: api-headers/include/amdf/ at hrx-system 5fbb30ba847ffadf872e3f2fe527ad4f36f69180.
 //! AMDF C ABI declarations. See api-headers/README.md.
 //!
 //! Zero defaults initialize storage only. Callers must set structure tags,
@@ -117,6 +117,11 @@ pub const AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES: amdf_structure_type_t 
 
 pub const AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_PAIR_QUERY: amdf_structure_type_t = 21;
 
+pub const AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CAPABILITIES: amdf_structure_type_t = 22;
+pub const AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CREATE_INFO: amdf_structure_type_t = 23;
+pub const AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_ACCESS_INFO: amdf_structure_type_t = 24;
+pub const AMDF_STRUCTURE_TYPE_ENDPOINT_HOST_LOCALITY: amdf_structure_type_t = 25;
+
 pub type amdf_extension_id_t = u32;
 
 pub type amdf_extension_id_e = ::core::ffi::c_uint;
@@ -124,6 +129,8 @@ pub type amdf_extension_id_e = ::core::ffi::c_uint;
 pub const AMDF_EXTENSION_XDNA: amdf_extension_id_t = 1;
 
 pub const AMDF_EXTENSION_GPU: amdf_extension_id_t = 2;
+
+pub const AMDF_EXTENSION_OBSERVATION: amdf_extension_id_t = 3;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -212,6 +219,12 @@ impl Default for amdf_memory_scope_t {
 pub struct amdf_memory_t {
     _opaque: [u8; 0],
 }
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_reservation_t {
+    _opaque: [u8; 0],
+}
 impl Default for amdf_memory_t {
     fn default() -> Self {
         // SAFETY: ABI records contain only integer values, raw pointers,
@@ -272,9 +285,16 @@ impl Default for amdf_kernel_queue_t {
     }
 }
 
+pub type amdf_native_lifetime_t = u32;
+
+pub type amdf_native_lifetime_e = ::core::ffi::c_uint;
+
+pub const AMDF_NATIVE_LIFETIME_PROCESS: amdf_native_lifetime_t = 0;
+
+pub const AMDF_NATIVE_LIFETIME_INSTANCE: amdf_native_lifetime_t = 1;
+
 pub type amdf_allocator_allocate_fn_t =
     Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, u64, u64) -> *mut ::core::ffi::c_void>;
-
 pub type amdf_allocator_resize_fn_t = Option<
     unsafe extern "C" fn(
         *mut ::core::ffi::c_void,
@@ -284,7 +304,6 @@ pub type amdf_allocator_resize_fn_t = Option<
         u64,
     ) -> *mut ::core::ffi::c_void,
 >;
-
 pub type amdf_allocator_free_fn_t =
     Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut ::core::ffi::c_void)>;
 
@@ -298,19 +317,14 @@ pub struct amdf_allocator_t {
 }
 impl Default for amdf_allocator_t {
     fn default() -> Self {
-        // SAFETY: ABI records contain only integer values, raw pointers,
-        // nullable function pointers, and aggregates of those types.
-        unsafe { ::core::mem::zeroed() }
+        Self {
+            user_data: ::core::ptr::null_mut(),
+            allocate: None,
+            resize: None,
+            free: None,
+        }
     }
 }
-
-pub type amdf_native_lifetime_t = u32;
-
-pub type amdf_native_lifetime_e = ::core::ffi::c_uint;
-
-pub const AMDF_NATIVE_LIFETIME_PROCESS: amdf_native_lifetime_t = 0;
-
-pub const AMDF_NATIVE_LIFETIME_INSTANCE: amdf_native_lifetime_t = 1;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -518,6 +532,21 @@ pub struct amdf_endpoint_info_t {
     pub queue_family_count: u32,
     pub native_identity: amdf_endpoint_native_identity_t,
 }
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_endpoint_host_locality_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub numa_node: u32,
+}
+impl Default for amdf_endpoint_host_locality_t {
+    fn default() -> Self {
+        // SAFETY: This ABI record permits all-zero storage.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
 impl Default for amdf_endpoint_info_t {
     fn default() -> Self {
         // SAFETY: ABI records contain only integer values, raw pointers,
@@ -538,6 +567,18 @@ pub const AMDF_MEMORY_CLASS_LOCAL: amdf_memory_class_t = 2;
 
 pub const AMDF_MEMORY_CLASS_PRIVATE: amdf_memory_class_t = 3;
 
+pub type amdf_memory_placement_kind_t = u32;
+pub type amdf_memory_placement_kinds_t = u32;
+pub const AMDF_MEMORY_PLACEMENT_KIND_NONE: amdf_memory_placement_kind_t = 0;
+pub const AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA: amdf_memory_placement_kind_t = 1;
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_memory_placement_t {
+    pub kind: amdf_memory_placement_kind_t,
+    pub node: u32,
+}
+
 pub type amdf_memory_flags_t = u64;
 
 pub type amdf_memory_flag_bits_e = ::core::ffi::c_uint;
@@ -553,6 +594,9 @@ pub const AMDF_MEMORY_FLAG_QUEUE_STORAGE: amdf_memory_flags_t = 8;
 pub const AMDF_MEMORY_FLAG_HOST_COHERENT: amdf_memory_flags_t = 16;
 
 pub const AMDF_MEMORY_FLAG_DEVICE_ADDRESS: amdf_memory_flags_t = 32;
+pub const AMDF_MEMORY_FLAG_MAPPING_SOURCE: amdf_memory_flags_t = 64;
+pub const AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE: amdf_memory_flags_t = 128;
+pub const AMDF_MEMORY_FLAG_HOST_FILE_IO: amdf_memory_flags_t = 256;
 
 pub type amdf_memory_access_t = u32;
 
@@ -573,6 +617,7 @@ pub const AMDF_MEMORY_ADDRESS_GPU: amdf_memory_address_kind_t = 0;
 pub const AMDF_MEMORY_ADDRESS_XDNA_DMA: amdf_memory_address_kind_t = 1;
 
 pub const AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE: amdf_memory_address_kind_t = 2;
+pub const AMDF_MEMORY_ADDRESS_HOST: amdf_memory_address_kind_t = 3;
 
 pub type amdf_memory_address_kinds_t = u64;
 
@@ -771,6 +816,8 @@ pub struct amdf_external_memory_support_t {
     pub source_offset_alignment: u64,
     pub byte_length_alignment: u64,
     pub maximum_byte_length: u64,
+    pub host_properties: amdf_host_memory_properties_t,
+    pub reserved: u32,
 }
 impl Default for amdf_external_memory_support_t {
     fn default() -> Self {
@@ -780,26 +827,14 @@ impl Default for amdf_external_memory_support_t {
     }
 }
 
-pub type amdf_host_cacheability_t = u32;
-
-pub type amdf_host_cacheability_e = ::core::ffi::c_uint;
-
-pub const AMDF_HOST_CACHEABILITY_UNKNOWN: amdf_host_cacheability_t = 0;
-
-pub const AMDF_HOST_CACHEABILITY_WRITE_BACK: amdf_host_cacheability_t = 2;
-
-pub const AMDF_HOST_CACHEABILITY_WRITE_COMBINED: amdf_host_cacheability_t = 3;
-
-pub const AMDF_HOST_CACHEABILITY_UNCACHED: amdf_host_cacheability_t = 4;
-
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct amdf_memory_construction_capabilities_t {
     pub maximum_byte_length: u64,
     pub byte_length_granularity: u64,
     pub registered_host_pointer_alignment: u64,
-    pub registered_host_cacheability: amdf_host_cacheability_t,
-    pub reserved: u32,
+    pub registered_host_properties: amdf_host_memory_properties_t,
+    pub placement_kinds: amdf_memory_placement_kinds_t,
     pub minimum_alignment: u64,
     pub maximum_alignment: u64,
     pub native_byte_length_granularity: u64,
@@ -883,6 +918,9 @@ impl Default for amdf_memory_access_capabilities_t {
     }
 }
 
+pub type amdf_host_mapping_features_t = u32;
+pub const AMDF_HOST_MAPPING_FEATURE_FILE_IO: amdf_host_mapping_features_t = 1;
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct amdf_host_mapping_capabilities_t {
@@ -890,6 +928,8 @@ pub struct amdf_host_mapping_capabilities_t {
     pub byte_offset_granularity: u64,
     pub byte_length_granularity: u64,
     pub supported_access: amdf_memory_map_flags_t,
+    pub features: amdf_host_mapping_features_t,
+    pub properties: amdf_host_memory_properties_t,
     pub reserved: u32,
 }
 impl Default for amdf_host_mapping_capabilities_t {
@@ -911,6 +951,7 @@ pub struct amdf_memory_profile_t {
     pub roles: amdf_memory_profile_roles_t,
     pub guaranteed_flags: amdf_memory_flags_t,
     pub supported_flags: amdf_memory_flags_t,
+    pub availability: amdf_status_t,
     pub allocation: amdf_memory_construction_capabilities_t,
     pub registration: amdf_memory_construction_capabilities_t,
     pub import: amdf_memory_construction_capabilities_t,
@@ -946,6 +987,9 @@ pub struct amdf_memory_scope_info_t {
     pub kind: amdf_memory_scope_kind_t,
     pub memory_profile_count: u32,
     pub physical_endpoint_id: amdf_endpoint_id_t,
+    pub capacity_byte_length: u64,
+    pub flags: amdf_memory_scope_flags_t,
+    pub reserved: u32,
 }
 impl Default for amdf_memory_scope_info_t {
     fn default() -> Self {
@@ -968,8 +1012,9 @@ pub struct amdf_memory_create_info_t {
     pub minimum_alignment: u64,
     pub registered_host_pointer: *mut ::core::ffi::c_void,
     pub accesses: *const amdf_memory_device_access_t,
-    pub registered_host_cacheability: amdf_host_cacheability_t,
+    pub registered_host_properties: amdf_host_memory_properties_t,
     pub reserved: u32,
+    pub placement: amdf_memory_placement_t,
 }
 impl Default for amdf_memory_create_info_t {
     fn default() -> Self {
@@ -996,6 +1041,14 @@ pub struct amdf_memory_info_t {
     pub native_allocation_byte_length: u64,
     pub native_allocation_granularity: u64,
     pub physical_backing_id: amdf_physical_memory_id_t,
+    pub placement: amdf_memory_placement_t,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_memory_release_info_t {
+    pub status: amdf_status_t,
+    pub abandoned_byte_length: u64,
 }
 impl Default for amdf_memory_info_t {
     fn default() -> Self {
@@ -1198,14 +1251,14 @@ pub struct amdf_host_mapping_info_t {
     pub structure_size: u32,
     pub next: *mut ::core::ffi::c_void,
     pub flags: amdf_memory_map_flags_t,
-    pub cacheability: amdf_host_cacheability_t,
+    pub properties: amdf_host_memory_properties_t,
     pub pointer: *mut ::core::ffi::c_void,
     pub memory_byte_offset: u64,
     pub byte_length: u64,
     pub byte_offset_granularity: u64,
     pub byte_length_granularity: u64,
     pub cache_line_size: u32,
-    pub reserved: u32,
+    pub features: amdf_host_mapping_features_t,
     pub flush: amdf_cache_transition_t,
     pub invalidate: amdf_cache_transition_t,
 }
@@ -1224,6 +1277,7 @@ pub type amdf_memory_site_kind_e = ::core::ffi::c_uint;
 pub const AMDF_MEMORY_SITE_KIND_DEVICE: amdf_memory_site_kind_t = 0;
 
 pub const AMDF_MEMORY_SITE_KIND_HOST: amdf_memory_site_kind_t = 1;
+pub const AMDF_MEMORY_SITE_KIND_FILE_IO: amdf_memory_site_kind_t = 2;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -1242,9 +1296,23 @@ impl Default for amdf_memory_site_t__value__device {
 
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct amdf_memory_site_t__value__host {
+    pub mapping: *mut amdf_host_mapping_t,
+    pub source_memory: *mut amdf_memory_t,
+}
+impl Default for amdf_memory_site_t__value__host {
+    fn default() -> Self {
+        // SAFETY: This ABI record permits all-zero storage.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub union amdf_memory_site_t__value {
     pub device: amdf_memory_site_t__value__device,
-    pub host_mapping: *mut amdf_host_mapping_t,
+    pub program: amdf_memory_site_t__value__program,
+    pub host: amdf_memory_site_t__value__host,
 }
 impl Default for amdf_memory_site_t__value {
     fn default() -> Self {
@@ -1290,6 +1358,7 @@ impl Default for amdf_memory_profile_site_t__value__device {
 #[derive(Copy, Clone)]
 pub union amdf_memory_profile_site_t__value {
     pub device: amdf_memory_profile_site_t__value__device,
+    pub program: amdf_memory_profile_site_t__value__program,
     pub host_access: amdf_memory_map_flags_t,
 }
 impl Default for amdf_memory_profile_site_t__value {
@@ -1304,7 +1373,7 @@ impl Default for amdf_memory_profile_site_t__value {
 #[derive(Copy, Clone)]
 pub struct amdf_memory_profile_site_t {
     pub kind: amdf_memory_site_kind_t,
-    pub reserved: u32,
+    pub flags: amdf_memory_profile_site_flags_t,
     pub value: amdf_memory_profile_site_t__value,
 }
 impl Default for amdf_memory_profile_site_t {
@@ -1325,7 +1394,7 @@ pub struct amdf_memory_profile_pair_query_t {
     pub access_count: u32,
     pub required_flags: amdf_memory_flags_t,
     pub accesses: *const amdf_memory_device_access_t,
-    pub registered_host_cacheability: amdf_host_cacheability_t,
+    pub registered_host_properties: amdf_host_memory_properties_t,
     pub reserved: u32,
     pub external_memory_type: amdf_external_memory_type_t,
     pub external_memory_reserved: u32,
@@ -1540,6 +1609,7 @@ pub struct amdf_user_queue_info_t {
     pub format_features: amdf_queue_format_features_t,
     pub producer_mode: amdf_queue_producer_mode_t,
     pub priority: amdf_queue_priority_t,
+    pub placement: amdf_queue_placement_t,
     pub capabilities: amdf_user_queue_capabilities_t,
     pub roles: amdf_queue_roles_t,
     pub metadata: amdf_queue_metadata_format_t,
@@ -1574,6 +1644,8 @@ pub struct amdf_user_queue_mapping_info_t {
     pub doorbell_address: u64,
     pub index_bits: u32,
     pub doorbell_bits: u32,
+    pub host_publish_executor: amdf_cache_transition_executor_t,
+    pub host_publish_fence: amdf_host_cache_fence_t,
     pub metadata: amdf_queue_metadata_format_t,
     pub metadata_ring_address: u64,
     pub metadata_ring_byte_length: u64,
@@ -1619,6 +1691,8 @@ pub struct amdf_kernel_queue_info_t {
     pub command_type: amdf_queue_command_type_t,
     pub maximum_pending_submission_count: u32,
     pub maximum_command_count: u32,
+    pub notification_types: amdf_native_event_types_t,
+    pub capabilities: amdf_kernel_queue_capabilities_t,
 }
 impl Default for amdf_kernel_queue_info_t {
     fn default() -> Self {
@@ -1643,6 +1717,51 @@ impl Default for amdf_kernel_queue_status_t {
     fn default() -> Self {
         // SAFETY: ABI records contain only integer values, raw pointers,
         // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+pub type amdf_native_event_type_t = u32;
+
+pub type amdf_native_event_type_e = ::core::ffi::c_uint;
+
+pub const AMDF_NATIVE_EVENT_TYPE_NONE: amdf_native_event_type_t = 0;
+
+pub const AMDF_NATIVE_EVENT_TYPE_EVENTFD: amdf_native_event_type_t = 1;
+
+pub const AMDF_NATIVE_EVENT_TYPE_WIN32_EVENT: amdf_native_event_type_t = 2;
+
+pub type amdf_native_event_types_t = u64;
+
+pub type amdf_native_event_type_bits_e = ::core::ffi::c_uint;
+
+pub const AMDF_NATIVE_EVENT_TYPE_BIT_EVENTFD: amdf_native_event_types_t = 2;
+
+pub const AMDF_NATIVE_EVENT_TYPE_BIT_WIN32_EVENT: amdf_native_event_types_t = 4;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union amdf_native_event_payload_t {
+    pub file_descriptor: i64,
+    pub native_handle: *mut ::core::ffi::c_void,
+}
+impl Default for amdf_native_event_payload_t {
+    fn default() -> Self {
+        // SAFETY: ABI payload permits its all-zero representation as storage.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_native_event_t {
+    pub r#type: amdf_native_event_type_t,
+    pub reserved: u32,
+    pub payload: amdf_native_event_payload_t,
+}
+impl Default for amdf_native_event_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain integer values and a pointer union.
         unsafe { ::core::mem::zeroed() }
     }
 }
@@ -1693,6 +1812,13 @@ pub struct amdf_api_t {
             *mut amdf_queue_family_info_t,
         ) -> amdf_status_t,
     >,
+    pub device_query_queue_family_placement_info: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            u32,
+            *mut amdf_queue_family_placement_info_t,
+        ) -> amdf_status_t,
+    >,
     pub device_destroy: Option<unsafe extern "C" fn(*mut amdf_device_t) -> amdf_status_t>,
     pub instance_enumerate_memory_scopes: Option<
         unsafe extern "C" fn(
@@ -1731,6 +1857,7 @@ pub struct amdf_api_t {
             *mut amdf_memory_scope_t,
             *const amdf_memory_create_info_t,
             *mut *mut amdf_memory_t,
+            *mut amdf_memory_release_info_t,
         ) -> amdf_status_t,
     >,
     pub memory_import: Option<
@@ -1739,6 +1866,7 @@ pub struct amdf_api_t {
             *const amdf_memory_import_info_t,
             *mut amdf_external_memory_t,
             *mut *mut amdf_memory_t,
+            *mut amdf_memory_release_info_t,
         ) -> amdf_status_t,
     >,
     pub memory_query_info:
@@ -1788,7 +1916,9 @@ pub struct amdf_api_t {
     >,
     pub host_mapping_destroy:
         Option<unsafe extern "C" fn(*mut amdf_host_mapping_t) -> amdf_status_t>,
-    pub memory_destroy: Option<unsafe extern "C" fn(*mut amdf_memory_t) -> amdf_status_t>,
+    pub memory_destroy: Option<
+        unsafe extern "C" fn(*mut amdf_memory_t, *mut amdf_memory_release_info_t) -> amdf_status_t,
+    >,
     pub kernel_queue_query_info: Option<
         unsafe extern "C" fn(
             *mut amdf_kernel_queue_t,
@@ -1821,6 +1951,8 @@ pub struct amdf_api_t {
             *mut amdf_user_queue_mapping_info_t,
         ) -> amdf_status_t,
     >,
+    pub user_queue_mapping_flush:
+        Option<unsafe extern "C" fn(*mut amdf_user_queue_mapping_t) -> amdf_status_t>,
     pub user_queue_mapping_destroy:
         Option<unsafe extern "C" fn(*mut amdf_user_queue_mapping_t) -> amdf_status_t>,
     pub user_queue_query_status: Option<
@@ -1845,6 +1977,82 @@ pub struct amdf_api_t {
             *mut amdf_memory_scope_t,
             *const amdf_memory_profile_pair_query_t,
             *mut amdf_memory_pair_info_t,
+        ) -> amdf_status_t,
+    >,
+    pub kernel_queue_refresh_status: Option<
+        unsafe extern "C" fn(
+            *mut amdf_kernel_queue_t,
+            *mut amdf_kernel_queue_status_t,
+        ) -> amdf_status_t,
+    >,
+    pub kernel_queue_request_notification: Option<
+        unsafe extern "C" fn(
+            *mut amdf_kernel_queue_t,
+            u64,
+            *const amdf_native_event_t,
+        ) -> amdf_status_t,
+    >,
+    pub device_query_memory_reservation_capabilities: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            u32,
+            *mut amdf_memory_reservation_capabilities_t,
+        ) -> amdf_status_t,
+    >,
+    pub instance_query_host_memory_reservation_capabilities: Option<
+        unsafe extern "C" fn(
+            *mut amdf_instance_t,
+            *mut amdf_memory_reservation_capabilities_t,
+        ) -> amdf_status_t,
+    >,
+    pub memory_reservation_create: Option<
+        unsafe extern "C" fn(
+            *mut amdf_instance_t,
+            *const amdf_memory_reservation_create_info_t,
+            *mut *mut amdf_memory_reservation_t,
+        ) -> amdf_status_t,
+    >,
+    pub memory_reservation_map: Option<
+        unsafe extern "C" fn(
+            *mut amdf_memory_reservation_t,
+            u32,
+            *const amdf_memory_map_info_t,
+            *mut *mut amdf_host_mapping_t,
+        ) -> amdf_status_t,
+    >,
+    pub memory_reservation_query_access_info: Option<
+        unsafe extern "C" fn(
+            *mut amdf_memory_reservation_t,
+            u32,
+            *mut amdf_memory_reservation_access_info_t,
+        ) -> amdf_status_t,
+    >,
+    pub memory_reservation_update: Option<
+        unsafe extern "C" fn(
+            *mut amdf_memory_reservation_t,
+            u32,
+            u32,
+            *const amdf_memory_mapping_update_t,
+        ) -> amdf_status_t,
+    >,
+    pub memory_reservation_detach:
+        Option<unsafe extern "C" fn(*mut amdf_memory_reservation_t, u32) -> amdf_status_t>,
+    pub memory_reservation_destroy:
+        Option<unsafe extern "C" fn(*mut amdf_memory_reservation_t) -> amdf_status_t>,
+    pub kernel_queue_update_memory: Option<
+        unsafe extern "C" fn(
+            *mut amdf_kernel_queue_t,
+            *mut amdf_memory_reservation_t,
+            u32,
+            u32,
+            *const amdf_memory_mapping_update_t,
+            *mut u64,
+        ) -> amdf_status_t,
+    >,
+    pub memory_scope_sample_observation: Option<
+        unsafe extern "C" fn(
+            *mut amdf_memory_scope_t,
+            *mut amdf_memory_scope_observation_t,
         ) -> amdf_status_t,
     >,
 }
@@ -1883,6 +2091,7 @@ pub const AMDF_GPU_DEVICE_FEATURE_DEVICE_RECREATION: amdf_gpu_device_features_t 
 pub const AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY: amdf_gpu_device_features_t = 4;
 
 pub const AMDF_GPU_DEVICE_FEATURE_HOST_VISIBLE_LOCAL_MEMORY: amdf_gpu_device_features_t = 8;
+pub const AMDF_GPU_DEVICE_FEATURE_NATIVE_EVENTS: amdf_gpu_device_features_t = 16;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -1940,6 +2149,8 @@ pub struct amdf_gpu_endpoint_info_t {
     pub asic_revision: u32,
     pub compute: amdf_gpu_endpoint_info_t__compute,
     pub topology: amdf_gpu_endpoint_info_t__topology,
+    pub unique_id: u64,
+    pub execution_resources: amdf_gpu_execution_resource_geometry_t,
 }
 impl Default for amdf_gpu_endpoint_info_t {
     fn default() -> Self {
@@ -1989,11 +2200,28 @@ pub const AMDF_GPU_PM4_FORMAT_FEATURE_ACQUIRE_MEM_GCR: amdf_queue_format_feature
 
 pub type amdf_gpu_sdma_format_feature_bits_e = ::core::ffi::c_uint;
 
-pub const AMDF_GPU_SDMA_FORMAT_FEATURE_GCR: amdf_queue_format_features_t = 1;
+pub const AMDF_GPU_SDMA_FORMAT_FEATURE_USER_GCR: amdf_queue_format_features_t = 1;
 
 pub const AMDF_GPU_SDMA_FORMAT_FEATURE_FENCE_SYSTEM: amdf_queue_format_features_t = 2;
 
 pub const AMDF_GPU_SDMA_FORMAT_FEATURE_MEMORY_SCOPE: amdf_queue_format_features_t = 4;
+
+pub const AMDF_GPU_SDMA_FORMAT_FEATURE_FENCE_MEMORY_TYPE: amdf_queue_format_features_t = 8;
+
+pub const AMDF_GPU_SDMA_FORMAT_FEATURE_COPY_LINEAR_RECT: amdf_queue_format_features_t = 16;
+
+pub const AMDF_GPU_SDMA_FORMAT_FEATURE_COPY_LINEAR_RECT_EXTENDED_Z: amdf_queue_format_features_t =
+    32;
+
+pub const AMDF_GPU_SDMA_FORMAT_FEATURE_COPY_LINEAR_RECT_WIDE: amdf_queue_format_features_t = 64;
+
+pub type amdf_gpu_aql_format_feature_bits_e = ::core::ffi::c_uint;
+
+pub const AMDF_GPU_AQL_FORMAT_FEATURE_BARRIER_VALUE: amdf_queue_format_features_t = 16;
+pub const AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS: amdf_queue_format_features_t = 32;
+
+pub type amdf_gpu_user_queue_flags_t = u32;
+pub const AMDF_GPU_USER_QUEUE_FLAG_DISPATCH_TIMESTAMPS: amdf_gpu_user_queue_flags_t = 1;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -2022,8 +2250,9 @@ pub struct amdf_gpu_user_queue_create_info_t {
     pub next: *const ::core::ffi::c_void,
     pub queue_family_ordinal: u32,
     pub priority: amdf_queue_priority_t,
+    pub placement: amdf_queue_placement_t,
     pub producer_mode: amdf_queue_producer_mode_t,
-    pub reserved: u32,
+    pub flags: amdf_gpu_user_queue_flags_t,
     pub required_capabilities: amdf_user_queue_capabilities_t,
     pub ring_byte_length: u64,
     pub scratch: amdf_gpu_queue_scratch_t,
@@ -2060,7 +2289,7 @@ pub struct amdf_gpu_kernel_queue_create_info_t {
     pub structure_size: u32,
     pub next: *const ::core::ffi::c_void,
     pub queue_family_ordinal: u32,
-    pub reserved: u32,
+    pub maximum_pending_submission_count: u32,
 }
 impl Default for amdf_gpu_kernel_queue_create_info_t {
     fn default() -> Self {
@@ -2127,6 +2356,53 @@ pub struct amdf_gpu_api_t {
             *mut *mut amdf_user_queue_t,
         ) -> amdf_status_t,
     >,
+    pub device_query_queue_clock_info: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            u32,
+            *mut amdf_observation_clock_info_t,
+        ) -> amdf_status_t,
+    >,
+    pub device_query_clock_sample: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            u32,
+            *mut amdf_observation_clock_sample_t,
+        ) -> amdf_status_t,
+    >,
+    pub event_create: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            *const amdf_gpu_event_create_info_t,
+            *mut *mut amdf_gpu_event_t,
+        ) -> amdf_status_t,
+    >,
+    pub event_query_info: Option<
+        unsafe extern "C" fn(*mut amdf_gpu_event_t, *mut amdf_gpu_event_info_t) -> amdf_status_t,
+    >,
+    pub event_signal: Option<unsafe extern "C" fn(*mut amdf_gpu_event_t) -> amdf_status_t>,
+    pub event_wait: Option<unsafe extern "C" fn(*mut amdf_gpu_event_t, u64) -> amdf_status_t>,
+    pub event_destroy: Option<unsafe extern "C" fn(*mut amdf_gpu_event_t) -> amdf_status_t>,
+    pub user_queue_query_scratch: Option<
+        unsafe extern "C" fn(
+            *mut amdf_user_queue_t,
+            *mut amdf_gpu_aql_scratch_request_t,
+        ) -> amdf_status_t,
+    >,
+    pub user_queue_resume_scratch: Option<
+        unsafe extern "C" fn(
+            *mut amdf_user_queue_t,
+            *const amdf_gpu_queue_scratch_t,
+        ) -> amdf_status_t,
+    >,
+    pub user_queue_trim_scratch:
+        Option<unsafe extern "C" fn(*mut amdf_user_queue_t) -> amdf_status_t>,
+    pub user_queue_set_dispatch_timestamps:
+        Option<unsafe extern "C" fn(*mut amdf_user_queue_t, u32) -> amdf_status_t>,
+    pub user_queue_inactivate:
+        Option<unsafe extern "C" fn(*mut amdf_user_queue_t) -> amdf_status_t>,
+    pub kernel_queue_inactivate:
+        Option<unsafe extern "C" fn(*mut amdf_kernel_queue_t) -> amdf_status_t>,
 }
 impl Default for amdf_gpu_api_t {
     fn default() -> Self {
@@ -2283,6 +2559,7 @@ pub struct amdf_xdna_device_info_t__instruction {
     pub address_alignment: u32,
     pub byte_length_granularity: u32,
     pub format: amdf_xdna_binary_format_info_t,
+    pub features: amdf_xdna_instruction_features_t,
 }
 impl Default for amdf_xdna_device_info_t__instruction {
     fn default() -> Self {
@@ -2376,7 +2653,7 @@ pub struct amdf_xdna_kernel_queue_create_info_t {
     pub structure_size: u32,
     pub next: *const ::core::ffi::c_void,
     pub queue_family_ordinal: u32,
-    pub reserved: u32,
+    pub maximum_pending_submission_count: u32,
 }
 impl Default for amdf_xdna_kernel_queue_create_info_t {
     fn default() -> Self {
@@ -2481,6 +2758,65 @@ pub struct amdf_xdna_api_t {
         ) -> amdf_status_t,
     >,
     pub context_destroy: Option<unsafe extern "C" fn(*mut amdf_xdna_context_t) -> amdf_status_t>,
+    pub device_query_firmware_trace_info: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            *mut amdf_xdna_firmware_trace_info_t,
+        ) -> amdf_status_t,
+    >,
+    pub device_configure_firmware_trace: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            u32,
+            amdf_xdna_firmware_trace_categories_t,
+        ) -> amdf_status_t,
+    >,
+    pub device_read_firmware_trace: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            u32,
+            u64,
+            *mut ::core::ffi::c_void,
+            u32,
+            *mut amdf_observation_read_result_t,
+        ) -> amdf_status_t,
+    >,
+    pub context_query_result_buffer_info: Option<
+        unsafe extern "C" fn(
+            *mut amdf_xdna_context_t,
+            *mut amdf_xdna_result_buffer_info_t,
+        ) -> amdf_status_t,
+    >,
+    pub context_attach_result_buffer: Option<
+        unsafe extern "C" fn(
+            *mut amdf_xdna_context_t,
+            *const amdf_xdna_result_buffer_binding_t,
+        ) -> amdf_status_t,
+    >,
+    pub context_collect_result_buffer: Option<
+        unsafe extern "C" fn(
+            *mut amdf_xdna_context_t,
+            *const amdf_xdna_result_buffer_binding_t,
+        ) -> amdf_status_t,
+    >,
+    pub context_detach_result_buffer: Option<
+        unsafe extern "C" fn(
+            *mut amdf_xdna_context_t,
+            *const amdf_xdna_result_buffer_binding_t,
+        ) -> amdf_status_t,
+    >,
+    pub device_query_timer_clock_info: Option<
+        unsafe extern "C" fn(
+            *mut amdf_device_t,
+            *mut amdf_observation_clock_info_t,
+        ) -> amdf_status_t,
+    >,
+    pub context_query_firmware_trace_info: Option<
+        unsafe extern "C" fn(
+            *mut amdf_xdna_context_t,
+            *mut amdf_xdna_context_firmware_trace_info_t,
+        ) -> amdf_status_t,
+    >,
 }
 impl Default for amdf_xdna_api_t {
     fn default() -> Self {
@@ -2492,13 +2828,10 @@ impl Default for amdf_xdna_api_t {
 
 pub const AMDF_QUERY_API_SYMBOL: &[u8] = b"amdf_query_api\0";
 
-pub const AMDF_ABI_VERSION_1: amdf_abi_version_t = 1;
+pub const AMDF_ABI_VERSION_LATEST: amdf_abi_version_t = 20;
 
-pub const AMDF_ABI_VERSION_2: amdf_abi_version_t = 2;
-
-pub const AMDF_ABI_VERSION_3: amdf_abi_version_t = 3;
-
-pub const AMDF_ABI_VERSION_LATEST: amdf_abi_version_t = 3;
+pub const AMDF_GPU_PM4_FORMAT_FEATURE_DISPATCH_SCRATCH: amdf_queue_format_features_t = 1 << 3;
+pub const AMDF_GPU_SDMA_FORMAT_FEATURE_SUBMISSION_GCR: amdf_queue_format_features_t = 1 << 7;
 
 pub const AMDF_ADDRESS_DOMAIN_ORDINAL_NONE: u32 = 4294967295;
 
@@ -2510,11 +2843,22 @@ pub const AMDF_EXTERNAL_MEMORY_TYPE_COUNT: ::core::ffi::c_uint = 5;
 
 pub const AMDF_GPU_EXTENSION_VERSION_1: ::core::ffi::c_uint = 1;
 
-pub const AMDF_GPU_EXTENSION_VERSION_LATEST: ::core::ffi::c_uint = 1;
+pub const AMDF_GPU_EXTENSION_VERSION_2: ::core::ffi::c_uint = 2;
+pub const AMDF_GPU_EXTENSION_VERSION_3: ::core::ffi::c_uint = 3;
+pub const AMDF_GPU_EXTENSION_VERSION_LATEST: ::core::ffi::c_uint = 6;
+
+pub const AMDF_OBSERVATION_EXTENSION_VERSION_1: ::core::ffi::c_uint = 1;
+pub const AMDF_OBSERVATION_EXTENSION_VERSION_LATEST: ::core::ffi::c_uint = 1;
+pub const AMDF_STRUCTURE_TYPE_GPU_EVENT_CREATE_INFO: amdf_structure_type_t = 0x0002_0008;
+pub const AMDF_STRUCTURE_TYPE_GPU_EVENT_INFO: amdf_structure_type_t = 0x0002_0009;
 
 pub const AMDF_GPU_PM4_QUEUE_FORMAT_VERSION_1: ::core::ffi::c_uint = 1;
 
 pub const AMDF_GPU_SDMA_QUEUE_FORMAT_VERSION_1: ::core::ffi::c_uint = 1;
+
+pub const AMDF_GPU_AQL_QUEUE_FORMAT_VERSION_1: ::core::ffi::c_uint = 1;
+
+pub const AMDF_GPU_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT: ::core::ffi::c_uint = 4096;
 
 pub const AMDF_MEMORY_PROFILE_EXTERNAL_SUPPORT_CAPACITY: ::core::ffi::c_uint = 5;
 
@@ -2554,12 +2898,629 @@ pub const AMDF_TIMEOUT_INFINITE: u64 = 18446744073709551615;
 
 pub const AMDF_XDNA_EXTENSION_VERSION_1: ::core::ffi::c_uint = 1;
 
-pub const AMDF_XDNA_EXTENSION_VERSION_LATEST: ::core::ffi::c_uint = 1;
+pub const AMDF_XDNA_EXTENSION_VERSION_2: ::core::ffi::c_uint = 2;
+pub const AMDF_XDNA_EXTENSION_VERSION_3: ::core::ffi::c_uint = 3;
+pub const AMDF_XDNA_EXTENSION_VERSION_LATEST: ::core::ffi::c_uint = 3;
 
 pub const AMDF_XDNA_PHYSICAL_COLUMN_ORIGIN_ANY: u32 = 4294967295;
 
 pub const AMDF_XDNA_QUEUE_FORMAT_VERSION_1: ::core::ffi::c_uint = 1;
 
+pub const AMDF_XDNA_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT: ::core::ffi::c_uint = 128;
+
 pub const AMDF_XDNA_TARGET_ID_CAPACITY: ::core::ffi::c_uint = 64;
 
 pub const AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1: ::core::ffi::c_uint = 1;
+
+// ABI v11 additions. Every record below is compared against the C header by
+// the layout probe before this snapshot is accepted.
+macro_rules! zero_default {
+    ($($name:ident),+ $(,)?) => {$ (
+        impl Default for $name {
+            fn default() -> Self {
+                // SAFETY: The ABI record permits an all-zero storage value.
+                unsafe { ::core::mem::zeroed() }
+            }
+        }
+    )+ };
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_reservation_capabilities_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub supported_access: amdf_memory_access_t,
+    pub required_access: amdf_memory_access_t,
+    pub address_domain_ordinal: u32,
+    pub supported_flags: amdf_memory_reservation_flags_t,
+    pub maximum_byte_length: u64,
+    pub reservation_granularity: u64,
+    pub maximum_alignment: u64,
+    pub mapping_granularity: u64,
+    pub minimum_address: u64,
+    pub maximum_address: u64,
+    pub required_source_flags: amdf_memory_flags_t,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_reservation_access_t {
+    pub device: *mut amdf_device_t,
+    pub address_domain_ordinal: u32,
+    pub access: amdf_memory_access_t,
+    pub mapping_granularity: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_reservation_create_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *const ::core::ffi::c_void,
+    pub byte_length: u64,
+    pub minimum_alignment: u64,
+    pub access_count: u32,
+    pub flags: amdf_memory_reservation_flags_t,
+    pub accesses: *const amdf_memory_reservation_access_t,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_reservation_access_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub device_id: amdf_device_id_t,
+    pub ordinal: u32,
+    pub mapping_access_ordinal: u32,
+    pub address_domain_ordinal: u32,
+    pub access: amdf_memory_access_t,
+    pub address_kind: amdf_memory_address_kind_t,
+    pub reserved: u32,
+    pub address: u64,
+    pub byte_length: u64,
+    pub mapping_granularity: u64,
+    pub reset_epoch: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_mapping_update_t {
+    pub target_byte_offset: u64,
+    pub byte_length: u64,
+    pub memory: *mut amdf_memory_t,
+    pub memory_access_ordinal: u32,
+    pub access: amdf_memory_access_t,
+    pub source_byte_offset: u64,
+    pub previous_memory: *mut amdf_memory_t,
+    pub previous_memory_access_ordinal: u32,
+    pub reserved: u32,
+    pub previous_source_byte_offset: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_observation_clock_info_t {
+    pub frequency_hz: u64,
+    pub counter_bit_count: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_observation_clock_sample_t__host {
+    pub before: u64,
+    pub timestamp: u64,
+    pub after: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_observation_clock_sample_t__system {
+    pub timestamp: u64,
+    pub frequency_hz: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_observation_clock_sample_t {
+    pub clock: amdf_observation_clock_info_t,
+    pub timestamp: u64,
+    pub host: amdf_observation_clock_sample_t__host,
+    pub system: amdf_observation_clock_sample_t__system,
+}
+
+pub type amdf_observation_read_flags_t = u32;
+pub const AMDF_OBSERVATION_READ_FLAG_GAP: amdf_observation_read_flags_t = 1;
+pub const AMDF_OBSERVATION_READ_FLAG_RESTART: amdf_observation_read_flags_t = 2;
+pub const AMDF_OBSERVATION_READ_FLAG_DISCARDED: amdf_observation_read_flags_t = 4;
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_observation_read_result_t {
+    pub next_position: u64,
+    pub byte_offset: u64,
+    pub byte_length: u64,
+    pub lost_byte_length: u64,
+    pub flags: amdf_observation_read_flags_t,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_observation_api_t {
+    pub structure_size: u32,
+    pub extension_version: u32,
+    pub query_host_clock_info:
+        Option<unsafe extern "C" fn(*mut amdf_observation_clock_info_t) -> amdf_status_t>,
+    pub query_host_clock: Option<unsafe extern "C" fn(*mut u64) -> amdf_status_t>,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_gpu_event_t {
+    _opaque: [u8; 0],
+}
+pub type amdf_gpu_event_format_t = u32;
+pub const AMDF_GPU_EVENT_FORMAT_NONE: amdf_gpu_event_format_t = 0;
+pub const AMDF_GPU_EVENT_FORMAT_KFD_SIGNAL: amdf_gpu_event_format_t = 1;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_gpu_event_create_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *const ::core::ffi::c_void,
+    pub reserved: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_gpu_event_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub device_id: amdf_device_id_t,
+    pub reset_epoch: u64,
+    pub format: amdf_gpu_event_format_t,
+    pub format_version: u32,
+    pub publication_modes: amdf_queue_publication_modes_t,
+    pub mailbox_address: u64,
+    pub trigger_data: u32,
+    pub interrupt_context: u32,
+}
+
+pub const AMDF_STRUCTURE_TYPE_XDNA_RESULT_BUFFER_INFO: amdf_structure_type_t = 0x0001_000f;
+pub const AMDF_STRUCTURE_TYPE_XDNA_FIRMWARE_TRACE_INFO: amdf_structure_type_t = 0x0001_000e;
+pub const AMDF_STRUCTURE_TYPE_XDNA_CONTEXT_FIRMWARE_TRACE_INFO: amdf_structure_type_t = 0x0001_0010;
+pub const AMDF_XDNA_FIRMWARE_CONTEXT_ID_UNASSIGNED: u32 = u32::MAX;
+pub const AMDF_XDNA_FIRMWARE_TRACE_FORMAT_2_0: u32 = 0x200;
+
+pub type amdf_xdna_result_buffer_binding_mode_t = u32;
+pub const AMDF_XDNA_RESULT_BUFFER_BINDING_WHOLE_MEMORY: amdf_xdna_result_buffer_binding_mode_t = 1;
+pub const AMDF_XDNA_RESULT_BUFFER_BINDING_RANGE: amdf_xdna_result_buffer_binding_mode_t = 2;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_xdna_result_buffer_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub memory_scope: *mut amdf_memory_scope_t,
+    pub memory_profile_ordinal: u32,
+    pub binding_mode: amdf_xdna_result_buffer_binding_mode_t,
+    pub minimum_byte_length: u64,
+    pub maximum_byte_length: u64,
+    pub byte_offset_alignment: u64,
+    pub byte_length_granularity: u64,
+    pub timer_clock: amdf_observation_clock_info_t,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_xdna_result_buffer_binding_t {
+    pub memory: *mut amdf_memory_t,
+    pub access_ordinal: u32,
+    pub reserved: u32,
+    pub byte_offset: u64,
+    pub byte_length: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_xdna_timer_record_t__timestamp {
+    pub high: u32,
+    pub low: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_xdna_timer_record_t {
+    pub id: u32,
+    pub timestamp: amdf_xdna_timer_record_t__timestamp,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_xdna_context_firmware_trace_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub firmware_context_id: u32,
+    pub reserved: u32,
+}
+
+pub type amdf_xdna_firmware_trace_categories_t = u32;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_SCHEDULING: amdf_xdna_firmware_trace_categories_t = 1;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_MAILBOX: amdf_xdna_firmware_trace_categories_t = 2;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_CLOCK_POWER: amdf_xdna_firmware_trace_categories_t = 4;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_SUSPEND_RESUME: amdf_xdna_firmware_trace_categories_t =
+    8;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_ERRORS: amdf_xdna_firmware_trace_categories_t = 16;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_PDI_LOAD: amdf_xdna_firmware_trace_categories_t = 32;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_FAST_POWER: amdf_xdna_firmware_trace_categories_t = 64;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_L2: amdf_xdna_firmware_trace_categories_t = 128;
+pub const AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_PREEMPTION: amdf_xdna_firmware_trace_categories_t = 256;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_xdna_firmware_trace_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub enabled: u32,
+    pub categories: amdf_xdna_firmware_trace_categories_t,
+    pub format_version: u32,
+    pub buffer_alignment: u32,
+    pub minimum_buffer_byte_length: u32,
+    pub recommended_buffer_byte_length: u32,
+    pub clock: amdf_observation_clock_info_t,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct amdf_xdna_firmware_trace_event_t {
+    pub timestamp: u64,
+    pub arguments: u64,
+    pub event_id: u32,
+    pub sequence: u32,
+}
+
+pub const AMDF_XDNA_FIRMWARE_TRACE_EVENT_COMMAND_BEGIN: u32 = 0;
+pub const AMDF_XDNA_FIRMWARE_TRACE_EVENT_COMMAND_END: u32 = 1;
+pub const AMDF_XDNA_FIRMWARE_TRACE_EVENT_CONTEXT_CREATE: u32 = 2;
+pub const AMDF_XDNA_FIRMWARE_TRACE_EVENT_CONTEXT_DELETE: u32 = 3;
+
+zero_default!(
+    amdf_memory_reservation_capabilities_t,
+    amdf_memory_reservation_access_t,
+    amdf_memory_reservation_create_info_t,
+    amdf_memory_reservation_access_info_t,
+    amdf_memory_mapping_update_t,
+    amdf_observation_api_t,
+    amdf_gpu_event_create_info_t,
+    amdf_gpu_event_info_t,
+    amdf_xdna_result_buffer_info_t,
+    amdf_xdna_result_buffer_binding_t,
+    amdf_xdna_context_firmware_trace_info_t,
+    amdf_xdna_firmware_trace_info_t,
+);
+pub const AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_OBSERVATION: amdf_structure_type_t = 26;
+pub const AMDF_STRUCTURE_TYPE_ENDPOINT_PCI_ADDRESS: amdf_structure_type_t = 27;
+pub const AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS: amdf_structure_type_t = 28;
+pub const AMDF_STRUCTURE_TYPE_MEMORY_PAIR_ATOMICS: amdf_structure_type_t = 29;
+pub const AMDF_STRUCTURE_TYPE_QUEUE_FAMILY_PLACEMENT_INFO: amdf_structure_type_t = 30;
+pub const AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION: amdf_structure_type_t = 31;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_endpoint_pci_address_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub available: u32,
+    pub domain: u32,
+    pub bus: u32,
+    pub device: u32,
+    pub function: u32,
+}
+impl Default for amdf_endpoint_pci_address_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+pub const AMDF_MEMORY_FLAG_DEVICE_UNCACHED: amdf_memory_flags_t = 512;
+pub const AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY: amdf_memory_flags_t = 1024;
+pub const AMDF_ATOMIC_OPERATION_LOAD: amdf_atomic_operations_t = 128;
+pub const AMDF_ATOMIC_OPERATION_COMPARE_EXCHANGE: amdf_atomic_operations_t = 256;
+pub const AMDF_ATOMIC_OPERATION_EXCHANGE: amdf_atomic_operations_t = 512;
+pub const AMDF_ATOMIC_OPERATION_FETCH_ADD: amdf_atomic_operations_t = 1024;
+pub const AMDF_ATOMIC_OPERATION_FETCH_SUBTRACT: amdf_atomic_operations_t = 2048;
+pub const AMDF_ATOMIC_OPERATION_FETCH_AND: amdf_atomic_operations_t = 4096;
+pub const AMDF_ATOMIC_OPERATION_FETCH_OR: amdf_atomic_operations_t = 8192;
+pub const AMDF_ATOMIC_OPERATION_FETCH_XOR: amdf_atomic_operations_t = 16384;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_atomic_capabilities_t {
+    pub device_scope_32: amdf_atomic_operations_t,
+    pub device_scope_64: amdf_atomic_operations_t,
+    pub fabric_scope_32: amdf_atomic_operations_t,
+    pub fabric_scope_64: amdf_atomic_operations_t,
+    pub system_scope_32: amdf_atomic_operations_t,
+    pub system_scope_64: amdf_atomic_operations_t,
+}
+impl Default for amdf_memory_atomic_capabilities_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_program_atomics_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub operations: amdf_memory_atomic_capabilities_t,
+}
+impl Default for amdf_memory_program_atomics_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+pub type amdf_host_memory_properties_t = u32;
+pub const AMDF_HOST_MEMORY_PROPERTY_NONE: amdf_host_memory_properties_t = 0;
+pub const AMDF_HOST_MEMORY_PROPERTY_READ_CACHED: amdf_host_memory_properties_t = 1;
+pub const AMDF_HOST_MEMORY_PROPERTY_READ_UNCACHED: amdf_host_memory_properties_t = 2;
+pub const AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK: amdf_host_memory_properties_t = 4;
+pub const AMDF_HOST_MEMORY_PROPERTY_WRITE_COMBINED: amdf_host_memory_properties_t = 8;
+pub const AMDF_HOST_MAPPING_FEATURE_ATOMIC_ACCESS: amdf_host_mapping_features_t = 2;
+pub const AMDF_HOST_MAPPING_FEATURE_BUFFERED_FILE_IO: amdf_host_mapping_features_t = 4;
+
+pub type amdf_memory_scope_flags_t = u32;
+pub const AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED: amdf_memory_scope_flags_t = 1;
+pub const AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES: amdf_memory_scope_flags_t = 2;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_scope_observation_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub capacity_byte_length: u64,
+    pub available_byte_length: u64,
+}
+impl Default for amdf_memory_scope_observation_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+pub const AMDF_MEMORY_SITE_KIND_PROGRAM: amdf_memory_site_kind_t = 3;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_site_t__value__program {
+    pub memory: *mut amdf_memory_t,
+    pub access_ordinal: u32,
+    pub reserved: u32,
+}
+impl Default for amdf_memory_site_t__value__program {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+pub type amdf_memory_profile_site_flags_t = u32;
+pub const AMDF_MEMORY_PROFILE_SITE_FLAG_HOST_RESERVATION: amdf_memory_profile_site_flags_t = 1;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_profile_site_t__value__program {
+    pub access_ordinal: u32,
+    pub reserved: u32,
+}
+impl Default for amdf_memory_profile_site_t__value__program {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_memory_pair_atomics_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub producer: amdf_memory_atomic_capabilities_t,
+    pub consumer: amdf_memory_atomic_capabilities_t,
+}
+impl Default for amdf_memory_pair_atomics_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+pub type amdf_memory_reservation_flags_t = u32;
+pub const AMDF_MEMORY_RESERVATION_FLAG_REQUIRE_COMMON_ADDRESS: amdf_memory_reservation_flags_t = 1;
+
+pub type amdf_queue_placement_t = u32;
+pub const AMDF_QUEUE_PLACEMENT_DEFAULT: amdf_queue_placement_t = 0;
+pub const AMDF_QUEUE_PLACEMENT_HOST_LOCAL: amdf_queue_placement_t = 1;
+pub const AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL: amdf_queue_placement_t = 2;
+pub const AMDF_QUEUE_PLACEMENT_COUNT: amdf_queue_placement_t = 3;
+
+pub type amdf_queue_placement_capabilities_t = u32;
+pub const AMDF_QUEUE_PLACEMENT_CAPABILITY_HOST_LOCAL: amdf_queue_placement_capabilities_t = 2;
+pub const AMDF_QUEUE_PLACEMENT_CAPABILITY_DEVICE_LOCAL: amdf_queue_placement_capabilities_t = 4;
+
+pub type amdf_queue_host_publication_flags_t = u32;
+pub const AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN: amdf_queue_host_publication_flags_t = 0;
+pub const AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN: amdf_queue_host_publication_flags_t = 1;
+pub const AMDF_QUEUE_HOST_PUBLICATION_FLAG_DEVICE_READ: amdf_queue_host_publication_flags_t = 2;
+pub const AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL: amdf_queue_host_publication_flags_t = 4;
+pub const AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH: amdf_user_queue_capabilities_t = 4;
+pub const AMDF_USER_QUEUE_CAPABILITY_EXECUTION_RESOURCE_SELECTION: amdf_user_queue_capabilities_t =
+    8;
+pub const AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION: amdf_user_queue_capabilities_t =
+    16;
+pub const AMDF_KERNEL_QUEUE_CAPABILITY_PROGRESS_OBSERVATION: amdf_kernel_queue_capabilities_t = 8;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_queue_family_placement_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub ordinal: u32,
+    pub placement_capabilities: amdf_queue_placement_capabilities_t,
+    pub host_publication: [amdf_queue_host_publication_flags_t; 3],
+}
+impl Default for amdf_queue_family_placement_info_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_kernel_queue_progress_observation_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub address: *const u64,
+}
+impl Default for amdf_kernel_queue_progress_observation_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_gpu_execution_resource_geometry_t {
+    pub compute_units_per_resource: u32,
+    pub group_count: u32,
+    pub minimum_selected_resources_per_group: u32,
+}
+impl Default for amdf_gpu_execution_resource_geometry_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+pub type amdf_gpu_architecture_t = u32;
+pub const AMDF_GPU_ARCHITECTURE_UNKNOWN: amdf_gpu_architecture_t = 0;
+pub const AMDF_GPU_ARCHITECTURE_GCN: amdf_gpu_architecture_t = 1;
+pub const AMDF_GPU_ARCHITECTURE_RDNA: amdf_gpu_architecture_t = 2;
+pub const AMDF_GPU_ARCHITECTURE_CDNA: amdf_gpu_architecture_t = 3;
+pub const AMDF_GPU_PM4_FORMAT_FEATURE_COMPUTE_PRIV: amdf_queue_format_features_t = 2;
+pub const AMDF_GPU_PM4_FORMAT_FEATURE_COMPUTE_TRAP_PRESENT: amdf_queue_format_features_t = 4;
+pub const AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE: amdf_queue_format_features_t = 64;
+pub const AMDF_GPU_AQL_FORMAT_FEATURE_SGPR_TRAP_RESERVE_16: amdf_queue_format_features_t = 128;
+pub const AMDF_GPU_AQL_FORMAT_FEATURE_SGPR_TRAP_RESERVE_0: amdf_queue_format_features_t = 256;
+pub const AMDF_GPU_AQL_FORMAT_FEATURE_FRESH_KERNARG_ACQUIRE: amdf_queue_format_features_t = 512;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_gpu_aql_scratch_service_info_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *const ::core::ffi::c_void,
+    pub event: *mut amdf_gpu_event_t,
+}
+impl Default for amdf_gpu_aql_scratch_service_info_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_gpu_aql_scratch_request_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *mut ::core::ffi::c_void,
+    pub dispatch_index: u64,
+    pub byte_length: u64,
+    pub private_segment_byte_length: u32,
+    pub wavefront_size: u32,
+    pub wave_count: u32,
+    pub reserved: u32,
+    pub host_notification_address: u64,
+}
+impl Default for amdf_gpu_aql_scratch_request_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_gpu_queue_execution_resource_selection_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *const ::core::ffi::c_void,
+    pub resource_count: u32,
+    pub resource_ordinals: *const u32,
+}
+impl Default for amdf_gpu_queue_execution_resource_selection_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+
+pub type amdf_xdna_instruction_features_t = u32;
+pub const AMDF_XDNA_INSTRUCTION_FEATURE_LOAD_PDI: amdf_xdna_instruction_features_t = 1;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct amdf_xdna_kernel_queue_instruction_requirements_t {
+    pub r#type: amdf_structure_type_t,
+    pub structure_size: u32,
+    pub next: *const ::core::ffi::c_void,
+    pub features: amdf_xdna_instruction_features_t,
+}
+impl Default for amdf_xdna_kernel_queue_instruction_requirements_t {
+    fn default() -> Self {
+        // SAFETY: ABI records contain only integer values, raw pointers,
+        // nullable function pointers, and aggregates of those types.
+        unsafe { ::core::mem::zeroed() }
+    }
+}
+pub const AMDF_GPU_EXTENSION_VERSION_4: u32 = 4;
+pub const AMDF_GPU_EXTENSION_VERSION_5: u32 = 5;
+pub const AMDF_GPU_EXTENSION_VERSION_6: u32 = 6;
+pub const AMDF_STRUCTURE_TYPE_GPU_AQL_SCRATCH_REQUEST: u32 = 131083;
+pub const AMDF_STRUCTURE_TYPE_GPU_AQL_SCRATCH_SERVICE_INFO: u32 = 131082;
+pub const AMDF_STRUCTURE_TYPE_GPU_QUEUE_EXECUTION_RESOURCE_SELECTION: u32 = 131084;
+pub const AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_INSTRUCTION_REQUIREMENTS: u32 = 65553;

@@ -11,6 +11,7 @@ isolation this layout exists to provide.
 import shutil
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from typing import List
 from unittest.mock import patch
 
 import common
@@ -19,6 +20,7 @@ from common import ROOT
 from conftest import ProfileModeImportGuard
 
 from tests.integration.common import gpu_soc, inject_mpirun
+from utils.mi_gpu_spec import mi_gpu_specs
 
 # Exit code rocprof-compute uses when the SDK reports the GPU firmware is too old.
 OUTDATED_FIRMWARE_EXIT_CODE = 3
@@ -34,9 +36,31 @@ if not rocprof_compute_script_path.exists():
 rocprof_compute_script_path = str(rocprof_compute_script_path)
 
 
+def experimental_gpu_options(gpu_arch: str) -> List[str]:
+    """Return ["--experimental"] if the GPU under test is experimental, else []."""
+    if gpu_arch in mi_gpu_specs.get_experimental_archs():
+        return ["--experimental"]
+    return []
+
+
+def run_main_in_process(command_line: List[str]) -> int:
+    """Run rocprof-compute main() in the pytest process and return its exit code.
+
+    Stubs set_signal_handlers so tests never change the signal handling of pytest.
+    """
+    with pytest.raises(SystemExit) as exit_info:
+        with patch("sys.argv", command_line):
+            rocprof_compute = SourceFileLoader(
+                "rocprof-compute", rocprof_compute_script_path
+            ).load_module()
+            with patch.object(rocprof_compute, "set_signal_handlers", lambda: None):
+                rocprof_compute.main()
+    return exit_info.value.code
+
+
 @pytest.fixture(scope="session")
 def gpu_soc_info():
-    """(arch, model) probed from rocminfo once per session, ('', '') with no GPU."""
+    """(arch, series) probed from rocminfo once per session, ('', '') with no GPU."""
     return gpu_soc()
 
 
@@ -48,12 +72,12 @@ def gpu_arch(gpu_soc_info):
 
 @pytest.fixture(scope="session")
 def soc(gpu_soc_info):
-    """GPU model string, e.g. 'MI300'."""
+    """GPU series string, e.g. 'MI300'."""
     return gpu_soc_info[1]
 
 
 @pytest.fixture
-def binary_handler_profile_rocprof_compute(request):
+def binary_handler_profile_rocprof_compute(request, gpu_arch):
     """
     Fixture to run rocprof-compute profile command.
 
@@ -105,6 +129,7 @@ def binary_handler_profile_rocprof_compute(request):
             )
         baseline_opts = [
             "rocprof-compute",
+            *experimental_gpu_options(gpu_arch),
             "profile",
             "-VVV",
         ]
@@ -167,30 +192,22 @@ def binary_handler_profile_rocprof_compute(request):
 
             return process.returncode
 
-        # Default single-rank mode: patch sys.argv and call main() directly
+        # Default single-rank mode: call main() directly
         # Guard imports during profile execution (test-time enforcement)
-        with pytest.raises(SystemExit) as e:
-            with patch(
-                "sys.argv",
-                command_rocprof_compute,
-            ):
-                with ProfileModeImportGuard():
-                    rocprof_compute = SourceFileLoader(
-                        "rocprof-compute", rocprof_compute_script_path
-                    ).load_module()
-                    rocprof_compute.main()
-        if e.value.code == OUTDATED_FIRMWARE_EXIT_CODE:
+        with ProfileModeImportGuard():
+            exit_code = run_main_in_process(command_rocprof_compute)
+        if exit_code == OUTDATED_FIRMWARE_EXIT_CODE:
             pytest.skip(OUTDATED_FIRMWARE_SKIP_REASON)
         # verify run status
         if check_success:
-            assert e.value.code == 0
-        return e.value.code
+            assert exit_code == 0
+        return exit_code
 
     return _handler
 
 
 @pytest.fixture
-def binary_handler_analyze_rocprof_compute():
+def binary_handler_analyze_rocprof_compute(gpu_arch):
     """
     Fixture to run rocprof-compute analyze command.
 
@@ -202,16 +219,11 @@ def binary_handler_analyze_rocprof_compute():
     """
 
     def _handler(arguments):
-        with pytest.raises(SystemExit) as e:
-            with patch(
-                "sys.argv",
-                ["rocprof-compute", *arguments],
-            ):
-                # Load module (no guard needed for analyze mode)
-                rocprof_compute = SourceFileLoader(
-                    "rocprof-compute", rocprof_compute_script_path
-                ).load_module()
-                rocprof_compute.main()
-        return e.value.code
+        # No import guard needed for analyze mode
+        return run_main_in_process([
+            "rocprof-compute",
+            *experimental_gpu_options(gpu_arch),
+            *arguments,
+        ])
 
     return _handler

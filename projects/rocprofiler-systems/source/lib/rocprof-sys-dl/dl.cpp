@@ -21,6 +21,7 @@
 #include "common/invoke.hpp"
 #include "common/path.hpp"
 #include "common/setup.hpp"
+#include "common/string_utility.hpp"
 #include "dl/dl.hpp"
 #include "rocprofiler-systems/annotation.h"
 #include "rocprofiler-systems/categories.h"
@@ -493,6 +494,11 @@ private:
     std::string m_causal_api_lib;
 };
 
+// Thread-local flag: set to true inside get_indirect() just before its
+// static-init guard for s_instance locks, so rocprofsys_preload() can detect
+// and skip a re-entrant call on the same thread.
+thread_local bool g_get_indirect_in_progress = false;
+
 inline indirect&
 get_indirect() ROCPROFSYS_INTERNAL_API;
 
@@ -501,12 +507,14 @@ get_indirect()
 {
     rocprofsys_preinit_library();
 
-    static auto const _libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
-    static auto const _libcausal =
+    static auto const k_libomni = get_env(env_vars::LIBRARY, "librocprof-sys.so");
+    static auto const k_libcausal =
         get_env(env_vars::CAUSAL_API_LIBRARY, "librocprof-sys-causal-api.so");
-    static auto const _libdlib  = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
-    static auto*      _instance = new indirect{ _libomni, _libcausal, _libdlib };
-    return *_instance;
+    static auto const k_libdlib = get_env(env_vars::DL_LIBRARY, "librocprof-sys-dl.so");
+    g_get_indirect_in_progress  = true;
+    static auto* s_instance     = new indirect{ k_libomni, k_libcausal, k_libdlib };
+    g_get_indirect_in_progress  = false;
+    return *s_instance;
 }
 
 auto&
@@ -1353,6 +1361,16 @@ rocprofsys_preload()
     {
         reset_rocprofsys_preload();
         rocprofsys_preinit_library();
+
+#if defined(ROCPROFSYS_USE_OMPT) && ROCPROFSYS_USE_OMPT > 0
+        // Resolves ompt_start_tool_f before the OpenMP runtime searches for an OMPT tool.
+        // Skip if get_indirect() is already in progress on this thread to avoid
+        // re-entering its static-init guard (recursive_init_error).
+        if(get_env(env_vars::USE_OMPT, false) && !g_get_indirect_in_progress)
+        {
+            (void) get_indirect();
+        }
+#endif
     }
 
     return _preload;
@@ -1612,14 +1630,14 @@ extern "C"
                 {
                     continue;
                 }
-                auto const _pos = _env_v.find('=');
-                if(_pos < _env_v.length())
+                if(auto const parsed =
+                       rocprofsys::utility::string::split_key_value(_env_v))
                 {
-                    auto const _var = std::string{ _env_v }.substr(0, _pos);
-                    auto const _val = std::string{ _env_v }.substr(_pos + 1);
+                    auto const key   = std::string{ parsed->key };
+                    auto const value = std::string{ parsed->value };
                     ROCPROFSYS_DL_LOG(1, "%s(%s, %s)\n", "rocprofsys_set_env",
-                                      _var.c_str(), _val.c_str());
-                    setenv(_var.c_str(), _val.c_str(), 0);
+                                      key.c_str(), value.c_str());
+                    setenv(key.c_str(), value.c_str(), 0);
                 }
             }
         }

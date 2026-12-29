@@ -164,6 +164,10 @@ HIP_TEST_CASE(Unit_hipMemcpyParam2D_Negative_Parameters) {
     NegativeTests(dst_alloc.ptr(), dst_alloc.pitch(), src_alloc.ptr(), src_alloc.pitch(),
                   dst_alloc.width(), dst_alloc.height(), hipMemcpyDeviceToDevice);
   }
+
+  SECTION("pCopy == nullptr") {
+    HIP_CHECK_ERROR(hipMemcpyParam2D(nullptr), hipErrorInvalidValue);
+  }
 }
 
 HIP_TEST_CASE(Unit_hipMemcpyParam2D_Capture) {

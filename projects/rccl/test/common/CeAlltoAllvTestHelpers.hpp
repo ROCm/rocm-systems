@@ -34,12 +34,17 @@ inline bool isCeRuntimeDriverSupported()
 struct CeAlltoAllvMockComm
 {
     ncclComm comm{};
+    // Non-symmetric windows carry their RMA handle directly; ncclHierCeAvailable requires one on both.
+    ncclDevrWindow sendWinStorage{};
+    ncclDevrWindow recvWinStorage{};
 
     CeAlltoAllvMockComm() { reset(); }
 
     void reset()
     {
         std::memset(&comm, 0, sizeof(comm));
+        sendWinStorage.rmaHostWins[0] = &sendWinStorage;
+        recvWinStorage.rmaHostWins[0] = &recvWinStorage;
         comm.nNodes            = 1;
         comm.nRanks            = 4;
         comm.rank              = 0;
@@ -47,8 +52,8 @@ struct CeAlltoAllvMockComm
         comm.config.CTAPolicy  = NCCL_CTA_POLICY_ZERO;
         // Keep mock LSA state initialized so eligibility does not inspect absent topology.
         comm.devrState.bigSize = 1;
-        comm.devrState.lsaSize = comm.nRanks;
-        comm.devrState.lsaSelf = comm.rank;
+        comm.devrState.lsaTeamSize = comm.nRanks;
+        comm.devrState.lsaTeamSelf = comm.rank;
     }
 
     // Multi-node local-only LSA so ncclHierCeAvailable can pass (bigSize skips CUDA init).
@@ -67,15 +72,20 @@ struct CeAlltoAllvMockComm
         // globalRmaProxySupport, and ncclRmaProxyEnabled reads it directly, so
         // setting only hostRmaSupport would describe a comm that cannot exist.
         comm.globalRmaProxySupport = true;
+        // init.cc sets globalRmaProxySupport from a nonzero rmaBaseStride; 1 is the
+        // cross-NIC (world-connected) case that hierarchical CE AlltoAll requires.
+        comm.rmaBaseStride    = 1;
         comm.config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         comm.config.numRmaCtx = 1;
         comm.maxLocalRanks    = localRanks;
         comm.devrState.bigSize = 1;
-        comm.devrState.lsaSize = localRanks;
-        comm.devrState.lsaSelf = 0;
+        comm.devrState.lsaTeamSize = localRanks;
+        comm.devrState.lsaTeamSelf = 0;
     }
 
     ncclComm* get() { return &comm; }
+    ncclDevrWindow* sendWin() { return &sendWinStorage; }
+    ncclDevrWindow* recvWin() { return &recvWinStorage; }
 };
 
 } // namespace RcclUnitTesting

@@ -36,8 +36,10 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/pci/interrupt_ring.h"
 #include "rocjitsu/vm/amdgpu/pci/register_aperture.h"
+#include "rocjitsu/vm/amdgpu/queue_doorbell.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -54,6 +56,7 @@ namespace rocjitsu {
 class PciMemoryAccess {
 public:
   virtual ~PciMemoryAccess() = default;
+  [[nodiscard]] virtual bool supports_translated_local_cache() const { return false; }
 
   /// @brief Capture the exact PCI peer generation backing retained VM state.
   /// @details The returned session never retargets when a later peer attaches.
@@ -70,6 +73,17 @@ public:
   compare_exchange_vram(uint64_t offset, uint32_t width, uint64_t expected, uint64_t desired) = 0;
   [[nodiscard]] virtual bool read_register(uint64_t byte_offset, uint32_t &value) = 0;
   [[nodiscard]] virtual bool write_register(uint64_t byte_offset, uint32_t value) = 0;
+  /// @brief Apply the graphics block's selected VMID register bank to shader CUs.
+  [[nodiscard]] virtual bool program_shader_apertures(uint32_t vmid, uint64_t shared_base,
+                                                      uint64_t shared_limit, uint64_t private_base,
+                                                      uint64_t private_limit) {
+    (void)vmid;
+    (void)shared_base;
+    (void)shared_limit;
+    (void)private_base;
+    (void)private_limit;
+    return false;
+  }
   [[nodiscard]] virtual bool deliver_interrupt(const InterruptEntry &entry) = 0;
 };
 
@@ -86,13 +100,7 @@ struct RegisterClaim {
   uint32_t count = 1;         ///< Consecutive registers claimed.
 };
 
-/// @brief What a block did with a deferred doorbell notification.
-enum class DoorbellDisposition : uint8_t {
-  Ignored,  ///< The doorbell does not belong to this block.
-  Complete, ///< The block consumed the notification without deferred work.
-  Retry,    ///< A transient dependency prevented completion; retry this block only.
-  Faulted,  ///< The notification or its retained work failed terminally.
-};
+using amdgpu::DoorbellDisposition;
 
 /// @brief One published block instance's registers, addressed as its own
 ///        headers address them.
@@ -123,6 +131,11 @@ public:
   /// @returns Its byte offset in the aperture, or nothing when the block does
   ///          not publish that segment or the register falls outside.
   [[nodiscard]] std::optional<uint64_t> resolve(uint32_t segment_index, uint32_t dword) const;
+
+  /// @brief Address a bus-remapped register by absolute BAR dword offset.
+  /// @details Some NBIF registers are exposed through a fixed BAR remap rather
+  /// than the discovery record's register segments.
+  [[nodiscard]] IpRegisterWindow absolute_remap() const;
 
   /// @brief Model a register at its power-on value.
   /// @copydetails resolve
@@ -178,6 +191,11 @@ public:
   /// all once and refuse a profile in which two models claim the same register.
   [[nodiscard]] virtual std::vector<RegisterClaim> claims() const = 0;
 
+  /// @brief Resolve one claim through the window this model actually owns.
+  [[nodiscard]] std::optional<uint64_t> resolve_claim(const RegisterClaim &claim) const {
+    return registers_.resolve(claim.segment_index, claim.first_dword);
+  }
+
   /// @brief Return every claimed register to its power-on value.
   /// @retval false Some register could not be modelled; it has been reported.
   virtual bool reset() = 0;
@@ -199,6 +217,16 @@ public:
     (void)width;
     (void)memory;
     return DoorbellDisposition::Ignored;
+  }
+
+  /// @brief Capture an effect after a register write has reached storage.
+  /// @details A queue or VM transition may need to wait for guest DMA. Its
+  /// completion runs after dropping the command and transport locks, in the
+  /// admitting frontend epoch. Only the register owner may return work.
+  [[nodiscard]] virtual std::function<void()> begin_register_write(uint64_t byte_offset, uint32_t,
+                                                                   PciMemoryAccess &memory) {
+    observe_register_write(byte_offset, memory);
+    return {};
   }
 
   /// @brief Observe a modelled register write after it has reached storage.

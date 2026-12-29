@@ -35,11 +35,20 @@ extern std::function<ncclResult_t(int /*cudaArch*/, int /*maxSharedMem*/, size_t
 // src/misc/coll_trace.cc: comm teardown tears the trace ring down through this.
 extern std::function<ncclResult_t(struct ncclComm*)> g_collTraceDestroy;
 
+// src/ras/ras.cc: init registers the init-time RAS diagnostics and teardown waits for them through these.
+extern std::function<ncclResult_t(struct ncclComm*)> g_ncclRunRasDiagnostics;
+extern std::function<void(struct ncclComm*)> g_ncclRasCommExpectDiagnostics;
+extern std::function<void(const struct ncclComm*)> g_ncclRasCommWaitDiagnostics;
+extern std::function<ncclResult_t(struct ncclComm*)> g_ncclDdaIpcCommClosePeerMappings;
+
 extern std::function<ncclResult_t(struct ncclComm*)> g_ncclProfilerThreadDestroy;
 extern std::function<ncclResult_t(struct ncclComm*)> g_ncclProfilerPluginFinalize;
 
 // src/plugin/tuner.cc: commCleanup unloads the tuner plugin through this.
 extern std::function<ncclResult_t(struct ncclComm*)> g_ncclTunerPluginUnload;
+
+// src/allocator.cc: ce_coll.cc allocates its staging buffers here; the default aborts.
+extern std::function<ncclResult_t(void**, size_t)> g_ncclMemAlloc;
 
 // src/misc/mem_manager.cc: commFree releases the single-node size arrays here.
 extern std::function<ncclResult_t(void*)> g_ncclMemFree;
@@ -50,10 +59,10 @@ extern std::function<ncclResult_t(ncclComm_t)> g_ncclCommDestroy;
 // rcclEnsureHierarchicalComms creates its two child communicators through this API.
 extern std::function<ncclResult_t(ncclComm_t, int, int, ncclComm_t*, ncclConfig_t*)> g_ncclCommSplit;
 
-// src/channel.cc: the fake initChannel does NOT allocate ring->userRanks/rankToIndex like the real one;
-// callers must supply storage.
-extern ncclResult_t g_initChannelResult;
-extern int g_initChannelLastId;
+// Host-hierarchical AllReduce sets up DDA fabric on its child comms through these. Defaults: no fabric path, and an
+// init that must not be reached.
+extern std::function<bool(struct ncclComm*)> g_ncclDdaUseFabricPath;
+extern std::function<ncclResult_t(struct ncclComm*)> g_ncclDdaFabricCommInit;
 
 // commCleanup() ordering oracle (init.cc:3696). The block is pure ordering + error propagation, so the
 // oracle is the call-order log, not any return code. Every teardown step appends its own name in call
@@ -63,6 +72,15 @@ extern int g_initChannelLastId;
 // note a failing commFree bails before free(comm), so such a test must free it itself.
 extern std::vector<std::string> g_cleanupCallOrder;
 extern ncclResult_t g_ncclCeFinalizeResult;
+
+// src/init.cc commFree records these and returns the first GIN error after the
+// sharedRes frees. ncclRmaProxyFinalize still returns immediately.
+extern ncclResult_t g_ncclGinFinalizeResult;
+extern int g_ncclGinFinalizeCalls;
+extern ncclResult_t g_ncclGinHostFinalizeResult;
+extern int g_ncclGinHostFinalizeCalls;
+extern ncclResult_t g_ncclRmaProxyFinalizeResult;
+extern int g_ncclRmaProxyFinalizeCalls;
 // src/plugin/tuner.cc: the comm commCleanup forwarded to ncclTunerPluginUnload.
 extern struct ncclComm* g_ncclTunerPluginUnloadLastComm;
 

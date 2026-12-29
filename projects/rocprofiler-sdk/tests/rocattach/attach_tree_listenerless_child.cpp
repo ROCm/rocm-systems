@@ -192,7 +192,7 @@ main(int argc, char** argv)
 {
     if(argc != 3)
     {
-        std::cerr << "usage: " << argv[0] << " <attachment-test> <tool-library>\n";
+        std::cerr << "Test FAILED: usage: " << argv[0] << " <attachment-test> <tool-library>\n";
         return 1;
     }
 
@@ -254,10 +254,9 @@ main(int argc, char** argv)
         return 1;
     }
 
-    auto status = cleanup(SIGKILL);
-    if(!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL)
+    if(cleanup(SIGINT) != 0)
     {
-        std::cerr << "Test FAILED: target process did not terminate\n";
+        std::cerr << "Test FAILED: target process did not exit successfully\n";
         return 1;
     }
 

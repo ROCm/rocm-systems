@@ -34,6 +34,13 @@ extern ncclResult_t g_commEnsureReadyResult;
 // ncclGetEnvCtaPolicy (init.cc:231): NCCL_CONFIG_UNDEF_INT means no override, so comm policy stands.
 extern int g_envCtaPolicy;  // UNDRIVEN
 
+// ncclCommCount / ncclCommUserRank. Default to the comm's own nRanks / rank.
+extern std::function<ncclResult_t(const ncclComm_t, int*)> g_commCount;
+extern std::function<ncclResult_t(const ncclComm_t, int*)> g_commUserRank;
+
+// rcclFp8RsWidenScratch (init.cc): the fp8 widened ReduceScatter's persistent scratch. Fails loudly by default.
+extern std::function<ncclResult_t(struct ncclComm*, size_t, float**)> g_rcclFp8RsWidenScratch;
+
 // Restore every comm_fakes seam to its default. Call from a fixture TearDown.
 void ResetCommFakes();
 

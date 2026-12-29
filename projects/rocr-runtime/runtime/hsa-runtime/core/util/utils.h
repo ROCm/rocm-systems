@@ -49,7 +49,8 @@
 #include "stddef.h"
 #include "stdlib.h"
 #include "stdarg.h"
-#if defined(__linux__)
+#include "string.h"
+#if defined(__linux__) || defined(__FreeBSD__)
 #include "unistd.h"
 #endif
 #include <assert.h>
@@ -59,6 +60,10 @@
 #include <sstream>
 #include <thread>
 #include <locale>
+
+#ifndef __has_builtin
+#define __has_builtin(x) 0
+#endif
 
 #if defined(__GNUC__)
 #if defined(__i386__) || defined(__x86_64__)
@@ -73,9 +78,9 @@
 #include "intrin.h"
 #endif
 
+#include "core/util/logging.h"
+
 namespace rocr {
-extern FILE* log_file;
-extern uint8_t log_flags[8];
 
 typedef unsigned int uint;
 typedef uint64_t uint64;
@@ -86,7 +91,6 @@ typedef uint64_t uint64;
 // 4KB page size
 #define DEFAULT_GPU_PAGE_SIZE (1 << 12)
 
-void log_printf(const char* file, int line, const char* format, ...);
 
 #if defined(__GNUC__)
 #define __forceinline __inline__ __attribute__((always_inline))
@@ -131,7 +135,7 @@ static __forceinline unsigned long long int strtoull(const char* str,
   do {                                                                                             \
   } while (false)
 #else
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #define debug_warning_n(exp, limit)                                                                \
   do {                                                                                             \
     static std::atomic<unsigned int> count(0);                                                              \
@@ -207,21 +211,35 @@ static __forceinline unsigned long long int strtoull(const char* str,
 
 #define __FILENAME__ (strrchr(__FILE__, '/') ? strrchr(__FILE__, '/') + 1 : __FILE__)
 
+// Legacy LogPrint macro - redirects to new logging system
+// Maps legacy flags to new Log categories.
+// Emits at DEBUG, not INFO: every legacy caller is a per-packet AQL or SDMA
+// dump, and HSA_LOG_LEVEL=3 is documented as general operational info.
 #define LogPrint(flag, format, ...)                                                                \
   do {                                                                                             \
-    if (hsa_flag_isset64(log_flags, flag))                                                         \
-      rocr::log_printf(__FILENAME__, __LINE__, format, ##__VA_ARGS__);                             \
-  } while (false);
-
-#define LogSignalDuration(flag, signal, msg)                                                       \
-  do {                                                                                             \
-    if (hsa_flag_isset64(log_flags, flag)) {                                                       \
-      amd_signal_t* amd_signal = reinterpret_cast<amd_signal_t*>(signal.handle);                   \
-      rocr::log_printf(__FILENAME__, __LINE__,                                                     \
-        "%s Signal = (0x%lx), ticks start/end = %lu / %lu, Ticks elapsed = %lu", msg, signal,      \
-        amd_signal->start_ts, amd_signal->end_ts, amd_signal->end_ts - amd_signal->start_ts);      \
+    uint64_t _mask = 0;                                                                            \
+    switch (flag) {                                                                                \
+      case HSA_AMD_LOG_FLAG_AQL:                                                                   \
+        _mask = rocr::LOG_INFO_CAT;                                                                \
+        break;                                                                                     \
+      case HSA_AMD_LOG_FLAG_SDMA:                                                                  \
+        _mask = rocr::LOG_INFO_CAT;                                                                \
+        break;                                                                                     \
+      case HSA_AMD_LOG_FLAG_INFO:                                                                  \
+        _mask = rocr::LOG_INFO_CAT;                                                                \
+        break;                                                                                     \
+      case HSA_AMD_LOG_FLAG_MEM:                                                                   \
+        _mask = rocr::LOG_MEM;                                                                     \
+        break;                                                                                     \
+      case HSA_AMD_LOG_FLAG_ERROR:                                                                 \
+        _mask = rocr::LOG_ERROR_CAT;                                                               \
+        break;                                                                                     \
+      default:                                                                                     \
+        _mask = rocr::LOG_INFO_CAT;                                                                \
+        break;                                                                                     \
     }                                                                                              \
-  } while (false);
+    LogDebug(_mask, format, ##__VA_ARGS__);                                                        \
+  } while (false)
 
 // A macro to remove unused variable warnings
 #define UNUSED(x) (void)(x)
@@ -422,6 +440,90 @@ static __forceinline std::string& rtrim(std::string& s) {
 
 static __forceinline std::string& trim(std::string& s) { return ltrim(rtrim(s)); }
 
+static __forceinline void cpu_relax() {
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__) || defined(__powerpc64__)
+  _mm_pause();
+#elif __has_builtin(__builtin_arm_yield)
+  __builtin_arm_yield();
+#elif __has_builtin(__builtin_riscv_pause)
+  __builtin_riscv_pause();
+#else
+#warning "No cpu_relax() implementation for this processor"
+#endif
+}
+
+static __forceinline void store_fence() {
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__) || defined(__powerpc64__)
+  _mm_sfence();
+#elif __has_builtin(__builtin_arm_dmb)
+  __builtin_arm_dmb(0x2);  // oshst
+#elif defined(__riscv)
+  __asm__ __volatile__("fence ow, ow" ::: "memory");
+#else
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+static __forceinline void memory_fence() {
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__) || defined(__powerpc64__)
+  _mm_mfence();
+#elif __has_builtin(__builtin_arm_dsb)
+  __builtin_arm_dsb(0xf);  // sy
+#elif defined(__riscv)
+  __asm__ __volatile__("fence iorw, iorw" ::: "memory");
+#else
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+/// @brief: Copies @p size bytes, a multiple of 16, to the 16-byte aligned @p dst without
+/// allocating its lines in the CPU cache. Ordered only by a later store_fence().
+static __forceinline void nontemporal_copy(void* dst, const void* src, size_t size) {
+  assert((reinterpret_cast<uintptr_t>(dst) & 15) == 0 && (size & 15) == 0 &&
+         "nontemporal_copy needs a 16-byte aligned dst and a multiple of 16 bytes");
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__) || defined(__powerpc64__)
+  auto* dst_chunks = static_cast<__m128i*>(dst);
+  auto* src_chunks = static_cast<const __m128i*>(src);
+  for (size_t chunk_idx = 0; chunk_idx < size / sizeof(__m128i); ++chunk_idx)
+    _mm_stream_si128(&dst_chunks[chunk_idx], _mm_loadu_si128(&src_chunks[chunk_idx]));
+#else
+  memcpy(dst, src, size);
+#endif
+}
+
+static __forceinline void cacheline_flush(const void* p) {
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__) || defined(__powerpc64__)
+  _mm_clflush(p);
+#elif defined(__aarch64__) && (defined(__linux__) || defined(__FreeBSD__))
+  __asm__ __volatile__("dc civac, %0" ::"r"(p) : "memory");
+#else
+#warning "No cacheline_flush() implementation for this processor"
+  (void)p;
+#endif
+}
+
+/// @brief: Evicts the cache line holding @p p from the CPU caches without waiting for it:
+/// CLFLUSHOPT where @p clflushopt says the CPU has it, which later loads and stores don't wait
+/// for, else CLFLUSH.
+static __forceinline void cacheline_evict(const void* p, bool clflushopt) {
+#if defined(_MSC_VER)
+  if (clflushopt)
+    _mm_clflushopt(const_cast<void*>(p));
+  else
+    _mm_clflush(p);
+#elif defined(__x86_64__) || defined(__i386__)
+  if (clflushopt) {
+    auto* line = static_cast<volatile char*>(const_cast<void*>(p));
+    __asm__ __volatile__("clflushopt %0" : "+m"(*line));
+  } else {
+    _mm_clflush(p);
+  }
+#else
+  (void)clflushopt;
+  cacheline_flush(p);
+#endif
+}
+
 /// @brief: Flush the cachelines associated with the
 /// provided address, offset, and length
 /// @param: base(Input), base address to flush
@@ -452,7 +554,7 @@ inline void FlushCpuCache(const void* base, size_t offset, size_t len) {
   cur += offset;
   uintptr_t lastline = (uintptr_t)(cur + len - 1) | (cacheline_size - 1);
   do {
-    _mm_clflush((const void*)cur);
+    cacheline_flush(cur);
     cur += cacheline_size;
   } while (cur <= (const char*)lastline);
 }

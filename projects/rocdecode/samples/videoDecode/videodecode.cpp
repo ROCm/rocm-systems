@@ -20,6 +20,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
 
+#include <algorithm>
 #include <iostream>
 #include <fstream>
 #include <cstring>
@@ -282,9 +283,22 @@ int main(int argc, char **argv) {
         #endif            
         }
 
-        if(!viddec->CodecSupported(device_id, rocdec_codec_id, bit_depth)) {
-            std::cerr << "Error: rocDecode doesn't support codec!" << std::endl;
+        // Query the decode capabilities directly so the failure status can be reported. A codec the GPU's VCN doesn't
+        // support (e.g. AV1 on gfx90a) is skipped with exit code 77, the conventional skip code; a failed query is an
+        // error.
+        RocdecDecodeCaps decode_caps = {};
+        decode_caps.device_id = device_id;
+        decode_caps.codec_type = rocdec_codec_id;
+        decode_caps.chroma_format = rocDecVideoChromaFormat_420;
+        decode_caps.bit_depth_minus_8 = bit_depth - 8;
+        rocDecStatus caps_status = rocDecGetDecoderCaps(&decode_caps);
+        if (caps_status != ROCDEC_SUCCESS) {
+            std::cerr << "Error: rocDecGetDecoderCaps failed: " << rocDecGetErrorName(caps_status) << std::endl;
             return 1;
+        }
+        if (!decode_caps.is_supported) {
+            std::cout << "info: Codec not supported on GPU, skipping!" << std::endl;
+            return 77;
         }
         std::string device_name, gcn_arch_name;
         int pci_bus_id, pci_domain_id, pci_device_id;
@@ -306,6 +320,8 @@ int main(int argc, char **argv) {
         double total_dec_time = 0;
         bool first_frame = true;
         MD5Generator *md5_generator = nullptr;
+        // Frames output so far, counting those the reconfigure flush callback output.
+        auto frames_done = [&]() { return n_frame + static_cast<uint32_t>(viddec->GetNumOfFlushedFrames()); };
 
         // initialize reconfigure params: the following is configured to dump to output which is relevant for this sample
         reconfig_params.p_fn_reconfigure_flush = ReconfigureFlushCallback;
@@ -361,6 +377,8 @@ int main(int argc, char **argv) {
             if (n_video_bytes == 0) {
                 pkg_flags |= ROCDEC_PKT_ENDOFSTREAM;
             }
+            // A reconfigure inside DecodeFrame flushes frames through the callback; keep those within -f too.
+            reconfig_user_struct.frames_left = FramesLeft(num_decoded_frames, frames_done());
             n_frame_returned = viddec->DecodeFrame(pvideo, n_video_bytes, pkg_flags, pts, &decoded_pics);
 
             // get output surface info after the first decoded frame
@@ -368,7 +386,7 @@ int main(int argc, char **argv) {
                 std::cerr << "Error: Failed to get Output Surface Info!" << std::endl;
                 break;
             }
-            for (int i = 0; i < n_frame_returned && (!num_decoded_frames || n_frame < num_decoded_frames); i++) {
+            for (int i = 0; i < n_frame_returned && FramesLeft(num_decoded_frames, frames_done()) > 0; i++) {
                 pframe = viddec->GetFrame(&pts);
                 if (b_generate_md5 && pframe) {
                     md5_generator->UpdateMd5ForFrame(pframe, surf_info);
@@ -384,12 +402,14 @@ int main(int argc, char **argv) {
             auto time_per_decode = std::chrono::duration<double, std::milli>(end_time - start_time).count();
             total_dec_time += time_per_decode;
             n_pic_decoded += decoded_pics;
-            if (num_decoded_frames && num_decoded_frames <= n_frame) {
+            if (FramesLeft(num_decoded_frames, frames_done()) == 0) {
                 break;
             }
         } while (n_video_bytes);
         
-        n_frame += viddec->GetNumOfFlushedFrames();
+        n_frame = frames_done();
+        // In -m 3 the decoder counts the pictures pending at a reconfigure itself, without the callback.
+        if (num_decoded_frames) n_frame = std::min(n_frame, num_decoded_frames);
         std::cout << "info: Total pictures decoded: " << n_pic_decoded << std::endl;
         std::cout << "info: Total frames output/displayed: " << n_frame << std::endl;
         if (n_frame == 0) {

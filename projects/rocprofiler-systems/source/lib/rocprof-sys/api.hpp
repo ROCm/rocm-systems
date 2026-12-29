@@ -50,25 +50,21 @@ extern "C"
     /// stops an instrumentation region (user-defined)
     int rocprofsys_pop_region(const char*) ROCPROFSYS_PUBLIC_API;
 
-    /// starts an instrumentation region in a user-defined category and (optionally)
-    /// adds annotations to the perfetto trace.
+    /// starts an instrumentation region in a user-defined category
     int rocprofsys_push_category_region(rocprofsys_category_t, const char*,
                                         rocprofsys_annotation_t*,
                                         size_t) ROCPROFSYS_PUBLIC_API;
 
-    /// stops an instrumentation region in a user-defined category and (optionally)
-    /// adds annotations to the perfetto trace.
+    /// stops an instrumentation region in a user-defined category
     int rocprofsys_pop_category_region(rocprofsys_category_t, const char*,
                                        rocprofsys_annotation_t*,
                                        size_t) ROCPROFSYS_PUBLIC_API;
 
-    /// starts a Python instrumentation region and (optionally) adds annotations to the
-    /// perfetto trace.
+    /// starts a Python instrumentation region
     int rocprofsys_push_category_region_python(const char*, rocprofsys_annotation_t*,
                                                size_t) ROCPROFSYS_PUBLIC_API;
 
-    /// stops a Python instrumentation region and (optionally) adds annotations to the
-    /// perfetto trace.
+    /// stops a Python instrumentation region
     int rocprofsys_pop_category_region_python(const char*, rocprofsys_annotation_t*,
                                               size_t) ROCPROFSYS_PUBLIC_API;
 
@@ -93,6 +89,7 @@ extern "C"
     bool rocprofsys_init_tooling_hidden(void) ROCPROFSYS_HIDDEN_API;
     void rocprofsys_init_hidden(const char*, bool, const char*) ROCPROFSYS_HIDDEN_API;
     void rocprofsys_finalize_hidden(void) ROCPROFSYS_HIDDEN_API;
+    void rocprofsys_finalize_attach_session_hidden(void) ROCPROFSYS_HIDDEN_API;
     void rocprofsys_set_finalization_done_hidden(void) ROCPROFSYS_HIDDEN_API;
     void rocprofsys_reset_for_reattach_hidden(void) ROCPROFSYS_HIDDEN_API;
     void rocprofsys_reset_preload_hidden(void) ROCPROFSYS_HIDDEN_API;

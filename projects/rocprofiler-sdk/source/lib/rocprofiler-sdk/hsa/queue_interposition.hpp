@@ -256,10 +256,11 @@ hw_queue_drained(uint64_t real_rdid, uint64_t next_submit_pos)
 uint64_t
 close_admission_and_snapshot_locked(QueueState& state);
 
-/// Wait, bounded by an absolute kfd::steady_now_ns() deadline, until this queue's
-/// hardware read index has caught up with the sampled submit position `P`, so
-/// every packet in that snapshot -- hence every registered START -- has been
-/// consumed by the CP before the caller decides anything was lost.
+/// Wait, bounded by an absolute kfd::steady_now_ns() deadline, until the CP has
+/// retired every packet before the sampled submit position `P` -- its read index
+/// has caught up with `P`, or every slot the read index has not yet passed is back
+/// to INVALID -- so every packet in that snapshot, hence every registered START,
+/// has been consumed by the CP before the caller decides anything was lost.
 ///
 /// False on deadline; true immediately when real_rdid is null or P is already
 /// drained. _locked: the caller holds state.drain_mu, so real_rdid cannot be freed
@@ -308,15 +309,24 @@ void
 interposition_fini();
 
 /**
- * @brief Wait, bounded, for in-flight completions to retire
+ * @brief Wait for in-flight completions to retire
  *
  * Leaves the monitor running, so it is safe on paths where the SDK keeps operating
  * (context stop, code-object unload). Waits on the in-flight counter rather than the monitor
- * state, since batches already handed to the record emitter outlive the monitor thread. The
- * wait is bounded in every case and warns on expiry rather than hanging.
+ * state, since batches already handed to the record emitter outlive the monitor thread. Returns
+ * the batches still in flight when the wait expires, so zero means drained.
  */
-void
-interposition_sync();
+uint64_t
+interposition_sync(const uint64_t timeout_ns = 0);
+
+/**
+ * @brief Report the in-flight completions without waiting for them
+ *
+ * The non-blocking counterpart to @ref interposition_sync, reading the same counter. Zero means a
+ * drain would not have waited on this source.
+ */
+uint64_t
+interposition_peek_inflight();
 
 /**
  * @brief Create the wake signal and launch the completion-monitor thread

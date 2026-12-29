@@ -9,21 +9,18 @@ What is ROCm Compute Profiler?
 ******************************
 
 ROCm Compute Profiler is a kernel-level profiling tool for machine learning and high
-performance computing (HPC) workloads running on AMD Instinct™ GPUs. It measures how
+performance computing (HPC) workloads running on AMD Instinct™ GPUs, AMD Ryzen™ APUs, and select AMD Radeon™ GPUs. It measures how
 efficiently a single GPU kernel dispatch uses the underlying hardware: compute unit
 occupancy, cache and memory bandwidth utilization, instruction mix, and achieved versus
 peak arithmetic throughput.
 
-This kernel-level view matters once you already know *which* kernel is worth optimizing.
+This kernel-level view matters once you already know which kernel is worth optimizing.
 Where ROCm Systems Profiler characterizes an entire application to find where time goes,
 ROCm Compute Profiler drills into a specific dispatch to explain why it runs at the speed
 it does, down to the hardware block level.
 
-AMD Instinct MI-Series GPUs are data center-class GPUs designed for
-compute and have some graphics capabilities disabled or removed.
-ROCm Compute Profiler primarily targets use with
-:doc:`GPUs in the AMD Instinct MI300, MI200, and MI100 Series <rocm:conceptual/gpu-arch>`.
-Development is in progress to support Radeon™ (RDNA) GPUs.
+AMD Instinct MI-Series GPUs are data center-class GPUs designed for compute and have some graphics capabilities disabled or removed.
+ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, and experimentally RDNA4 GPUs (gfx1200 and gfx1201). See :doc:`reference/compatible-accelerators` for the full support table.
 
 ROCm Compute Profiler is built on top of :doc:`ROCprofiler-SDK <rocprofiler-sdk:index>` to
 monitor hardware performance counters. For the full performance-model reference, see
@@ -36,7 +33,7 @@ How it works
 
 ROCm Compute Profiler is a Python-based tool that profiles an application in up to two
 stages: it first replays the application as many times as needed to collect the requested
-hardware counters per kernel dispatch, then, unless disabled with ``--no-roof``, runs a set
+hardware counters per kernel dispatch, then, unless the selected blocks leave out roofline, runs a set
 of accelerator-specific micro-benchmarks to establish the empirical roofline. The roofline
 model is not available on accelerators pre-MI200. See :ref:`profiling-routine` for the exact
 stage breakdown.
@@ -53,12 +50,6 @@ Counter collection is performed by injecting two libraries into the target proce
    Because associating counters with a specific kernel dispatch requires serializing dispatches, kernels launched on separate HIP streams on the same GPU don't execute concurrently while profiling. Profiled kernel duration and utilization metrics reflect this serialized execution, not the concurrent behavior of a normal run. See the full warning and its consequences in :doc:`how-to/profile/mode`.
 
 Once counters are collected, ROCm Compute Profiler derives higher-level metrics, such as utilizations and ratios, from the raw counter values to populate the analysis views described next.
-
-ROCm Compute Profiler standalone GUI analyzer (experimental)
--------------------------------------------------------------
-
-ROCm Compute Profiler provides a :doc:`standalone GUI <how-to/analyze/standalone-gui>` to
-enable basic performance analysis.
 
 .. _glance-key-features:
 
@@ -156,11 +147,11 @@ The following are key ``profile`` and ``analyze`` commands:
 
      $ rocprof-compute profile -n my_run -k vecCopy -- ./app
 
-* To profile only the 1st, 2nd, and 3rd dispatch of each kernel:
+* To profile only the 1st, 2nd, and 3rd iteration of each kernel:
 
   .. code-block:: shell-session
 
-     $ rocprof-compute profile -n my_run -d 1 2 3 -- ./app
+     $ rocprof-compute profile -n my_run --kernel-iteration-range 1:3 -- ./app
 
 * To profile only the counters needed for specific analysis report blocks, which speeds up the profiling run:
 
@@ -168,11 +159,11 @@ The following are key ``profile`` and ``analyze`` commands:
 
      $ rocprof-compute profile -n my_run -b 2 5 -- ./app
 
-* To run only the roofline micro-benchmarks, skipping standard counter collection:
+* To collect only roofline data, skipping other counter collection:
 
   .. code-block:: shell-session
 
-     $ rocprof-compute profile -n my_run --roof-only -- ./app
+     $ rocprof-compute profile -n my_run --roofline -- ./app
 
 * To analyze a profiled run in the terminal:
 
@@ -275,6 +266,14 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
      - ✅
      - ✅
      - Full feature support; roofline benchmarking for gfx1150 and gfx1152 was added in ROCm Compute Profiler 3.7.0, with the gfx1151 (Strix Halo) gap closed in 3.8.0. Uses Wave Matrix Multiply Accumulate (WMMA) in place of MFMA.
+   * - Navi 48 (RDNA4, gfx1201)
+     - ✅
+     - ✅
+     - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
+   * - Navi 44 (RDNA4, gfx1200)
+     - ✅
+     - ✅
+     - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
    * - AMD Instinct MI50, MI60 (Vega 20)
      - ❌
      - ❌

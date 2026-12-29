@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file def_use_chain.h
-/// @brief Instruction-level register def/use extraction for DBT dataflow.
+/// @brief Instruction-level register def/use extraction for DBT and DBI analyses.
 ///
 /// @details This is the bridge between decoded instructions and CFG-aware
 /// liveness. Operand membership determines direction: dst operands define
@@ -34,7 +34,11 @@
 
 #pragma once
 
+#include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/register_set.h"
+
+#include <cstdint>
+#include <optional>
 
 namespace rocjitsu {
 
@@ -52,14 +56,45 @@ class InstDefUse {
 public:
   /// @brief Extract explicit operand register refs.
   /// @param inst Decoded instruction whose operands have stable lifetimes.
-  InstDefUse(const Instruction &inst, const Gfx1250VgprMsbAnalysis *vgpr_msb = nullptr,
+  /// @param wave_size Wave width in lanes the instruction executes at, 32 or 64.
+  ///        At 32, an SGPR operand marked Operand::is_wave_mask() is narrowed to
+  ///        the one SGPR the instruction accesses. At 64 every operand keeps its
+  ///        decoded width. Required because neither width is safe for every
+  ///        consumer: a too-wide def over-kills in liveness.
+  InstDefUse(const Instruction &inst, uint8_t wave_size,
+             const Gfx1250VgprMsbAnalysis *vgpr_msb = nullptr,
+             UnknownVgprDefPolicy unknown_vgpr_defs = UnknownVgprDefPolicy::Omit);
+  /// @brief Extract explicit operand register refs, placing each gfx1250 VGPR
+  /// operand in the bank @p vgpr_msb_banks selects for its operand role.
+  /// @details For a caller that follows a wave's MODE.VGPR_MSB in program
+  /// order, as a sequencer decoding ahead of the CU does, rather than over a
+  /// CFG. An operand outside VGPR_MSB addressing (VgprMsbRole::None) is in
+  /// bank 0. For an operand whose role's bank is unknown, a use reads all four
+  /// banks, and a definition follows @p unknown_vgpr_defs.
+  /// @param inst Decoded instruction whose operands have stable lifetimes.
+  /// @param wave_size Wave width in lanes the instruction executes at, 32 or 64.
+  /// @param vgpr_msb_banks The bank of each operand role before @p inst
+  ///        executes, in S_SET_VGPR_MSB field order (src0, src1, src2, dst).
+  /// @param unknown_vgpr_defs How a definition of unknown bank is recorded.
+  InstDefUse(const Instruction &inst, uint8_t wave_size, const amdgpu::VgprMsbBanks &vgpr_msb_banks,
              UnknownVgprDefPolicy unknown_vgpr_defs = UnknownVgprDefPolicy::Omit);
 
   RegisterSet defs; ///< Registers written (ordinary lanes + special singletons).
   RegisterSet uses; ///< Registers read before defs (ordinary lanes + special singletons).
+  std::optional<RegisterRef>
+      conditional_vgpr_def; ///< May be written, but never an unconditional kill.
   bool has_exec_masked_vector_def =
       false; ///< True if the instruction doesn't ignore EXEC and has a vector def.
   bool has_predicated_def = false; ///< True if defs preserve old values on some paths.
+
+private:
+  /// @brief Shared body of the public constructors.
+  /// @details A VGPR operand's bank comes from @p vgpr_msb_analysis if it is
+  /// set, else from @p vgpr_msb_banks if that is set. With neither, VGPRs are
+  /// not banked.
+  InstDefUse(const Instruction &inst, uint8_t wave_size,
+             const Gfx1250VgprMsbAnalysis *vgpr_msb_analysis,
+             const amdgpu::VgprMsbBanks *vgpr_msb_banks, UnknownVgprDefPolicy unknown_vgpr_defs);
 };
 
 } // namespace rocjitsu

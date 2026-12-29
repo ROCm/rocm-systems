@@ -143,6 +143,7 @@ void Device::Reset() {
     }
   }
   flags_ = hipDeviceScheduleSpin;
+  devices()[0]->UpdateGroupMemCarveout(-1);
   destroyAllStreams();
 
   // Clear hostcall allocations to avoid ~Device() accessing freed Memory objects later.
@@ -157,19 +158,34 @@ void Device::WaitActiveStreams(hip::Stream* blocking_stream, bool wait_null_stre
   amd::Command::EventWaitList eventWaitList(0);
   bool submitMarker = false;
   std::vector<amd::CommandQueue*> activeQueues;
+  void* wait_signal = nullptr;
 
-  auto waitForStream = [&submitMarker, &eventWaitList](hip::Stream* stream) {
+  auto waitForStream = [&](hip::Stream* stream) {
     if (amd::Command* command = stream->getLastQueuedCommand(true)) {
       amd::Event& event = command->event();
-      // Check HW status of the ROCclr event.
+      // Check the HW status of the ROCclr event only when the command isn't known complete: a
+      // signal in device memory takes a read across the bus, and the last command of an idle
+      // stream stays queued, so every launch checks it again.
       // Note: not all ROCclr modes support HW status
-      bool ready = stream->device().IsHwEventReady(event);
+      bool ready = (command->status() == CL_COMPLETE);
       if (!ready) {
-        ready = (command->status() == CL_COMPLETE);
+        ready = stream->device().IsHwEventReady(event);
       }
+      // Cache maintenance, not ordering: never skipped by the blocking tracker.
       submitMarker |= stream->vdev()->isFenceDirty();
       if (!ready) {
         command->notifyCmdQueue();
+        if (wait_null_stream) {
+          // The HW signal the marker below would wait on (as in IsHwEventReady).
+          void* signal =
+              (event.NotifyEvent() != nullptr) ? event.NotifyEvent()->HwEvent() : event.HwEvent();
+          if (blocking_stream->IsBlockedOn(signal)) {
+            // This stream already waits on the same signal; skip the redundant marker.
+            command->release();
+            return;
+          }
+          wait_signal = signal;
+        }
         eventWaitList.push_back(command);
       } else {
         command->release();
@@ -203,6 +219,11 @@ void Device::WaitActiveStreams(hip::Stream* blocking_stream, bool wait_null_stre
     auto* marker = new amd::Marker(*blocking_stream, kMarkerDisableFlush, eventWaitList);
     marker->enqueue();
     marker->release();
+  }
+
+  // Publish only once the marker is queued, so a racing launch can't skip ahead of it
+  if (wait_signal != nullptr) {
+    blocking_stream->SetBlockedOn(wait_signal);
   }
 
   // Release all active commands; safe after the marker was enqueued
@@ -280,9 +301,52 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
       }
     }
   }
+  // Take the busy streams' tails before waiting for any of them. Finishing the streams one by one
+  // would also wait for what other threads submit to the later streams meanwhile: about the sum
+  // of the streams' busy times instead of the longest one.
+  // 1. Split the streams. One with nothing pending at this check is finished right away; finish()
+  // reads its last command again, so it also waits for work another thread queued after the check.
+  // A busy one is kept in its order
+  std::vector<hip::Stream*> busy;
+  busy.reserve(streams.size());
   for (auto* stream : streams) {
-    stream->finish(cpu_wait);
-    stream->release();
+    amd::Command* last = stream->getLastQueuedCommand(true);
+    const bool pending = (last != nullptr) && (last->status() != CL_COMPLETE);
+    if (last != nullptr) {
+      last->release();
+    }
+    if (pending) {
+      busy.push_back(stream);
+    } else {
+      stream->finish(cpu_wait);
+      stream->release();
+    }
+  }
+  // 2. Take every busy stream's tail, then wait for each. With direct dispatch, a tail marker with
+  // CPU wait would wait for the GPU in enqueue() and delay the next streams' tails, so it is only
+  // submitted here (defer_cpu_wait); the first WaitFinish() on it (normally this thread's) waits
+  // and completes its batch. This keeps the CPU wait for every tail: a marker without it is
+  // completed by the async handler after a GPU interrupt, which is later. Without direct dispatch
+  // enqueue() doesn't wait (the queue's worker thread runs the marker), and SubmitFinish() ignores
+  // defer_cpu_wait. With one busy stream this behaves as finish()
+  struct Tail {
+    amd::Command* command;
+    bool cpu_wait;
+  };
+  std::vector<Tail> tails;
+  tails.reserve(busy.size());
+  for (auto* stream : busy) {
+    // cpu_wait is kept per stream, as finish() does: SubmitFinish() may force it on for this
+    // stream (DEBUG_HIP_BLOCK_SYNC), and WaitFinish() must get the same value
+    Tail tail{nullptr, cpu_wait};
+    tail.command = stream->SubmitFinish(tail.cpu_wait, /*defer_cpu_wait=*/true);
+    tails.push_back(tail);
+  }
+  for (size_t i = 0; i < busy.size(); ++i) {
+    if (tails[i].command != nullptr) {
+      busy[i]->WaitFinish(tails[i].command, tails[i].cpu_wait);
+    }
+    busy[i]->release();
   }
   // Release freed memory for all memory pools on the device
   ReleaseFreedMemory();
@@ -565,7 +629,7 @@ hipError_t hipDeviceGetName(char* name, int len, hipDevice_t device) {
 
   // Only copy partial name if size of `dest` is smaller than size of `src` including
   // trailing zero byte
-  const auto memcpySize = (len <= (nameLen + 1) ? (len - 1) : nameLen);
+  const auto memcpySize = (static_cast<size_t>(len) <= (nameLen + 1) ? (len - 1) : nameLen);
   ::memcpy(name, info.boardName_, memcpySize);
   name[memcpySize] = '\0';
 
@@ -604,14 +668,13 @@ hipError_t hipDeviceGetLuid(char* luid, unsigned int* deviceNodeMask, hipDevice_
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  if (IS_LINUX) {
-    // The LUID is a Windows/DXGI adapter concept; unsupported elsewhere and the
-    // output parameters are left untouched.
-    HIP_RETURN(hipErrorNotSupported);
-  }
-
   auto* deviceHandle = g_devices[device]->devices()[0];
   const auto& info = deviceHandle->info();
+
+  // No WDDM/DXGI adapter behind this device, so no LUID to report.
+  if (info.luidLowPart_ == 0 && info.luidHighPart_ == 0) {
+    HIP_RETURN(hipErrorNotSupported);
+  }
 
   // The LUID is an 8-byte value formed from the low and high parts reported by the backend.
   static_assert(sizeof(info.luidLowPart_) + sizeof(info.luidHighPart_) == 8,
@@ -620,6 +683,33 @@ hipError_t hipDeviceGetLuid(char* luid, unsigned int* deviceNodeMask, hipDevice_
   memcpy(&luid[sizeof(info.luidLowPart_)], &info.luidHighPart_, sizeof(info.luidHighPart_));
   *deviceNodeMask = info.luidDeviceNodeMask_;
 
+  HIP_RETURN(hipSuccess);
+}
+
+// ================================================================================================
+hipError_t hipDeviceGetExecAffinitySupport(int* pi, hipExecAffinityType type, hipDevice_t dev) {
+  HIP_INIT_API(hipDeviceGetExecAffinitySupport, pi, type, dev);
+  if (pi == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (dev < 0 || static_cast<size_t>(dev) >= g_devices.size()) {
+    HIP_RETURN(hipErrorInvalidDevice);
+  }
+  auto* deviceHandle = g_devices[dev]->devices()[0];
+  const bool isWgp = deviceHandle->settings().enableWgpMode_;
+  switch (type) {
+    case hipExecAffinityTypeCUCount:
+      *pi = 1;
+      break;
+    case hipExtExecAffinityTypeGranularityCU:
+      *pi = isWgp ? 0 : 1;
+      break;
+    case hipExtExecAffinityTypeGranularityWGP:
+      *pi = isWgp ? 1 : 0;
+      break;
+    default:
+      HIP_RETURN(hipErrorInvalidValue);
+  }
   HIP_RETURN(hipSuccess);
 }
 
@@ -636,11 +726,11 @@ hipError_t ihipGetDeviceProperties(hipDeviceProp_t* props, int device) {
 
   constexpr auto kPixelSizeMax = 16;
   constexpr auto kInt32Max = static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
-  hipDeviceProp_tR0600 deviceProps = {0};
+  hipDeviceProp_tR0600 deviceProps = {};
 
   const auto& info = deviceHandle->info();
   const auto& isa = deviceHandle->isa();
-  ::strncpy(deviceProps.name, info.boardName_, sizeof(info.boardName_));
+  ::snprintf(deviceProps.name, sizeof(deviceProps.name), "%s", info.boardName_);
   memcpy(deviceProps.uuid.bytes, info.uuid_, sizeof(info.uuid_));
   deviceProps.totalGlobalMem = info.globalMemSize_;
   const size_t ldsPerMultiprocessor = static_cast<size_t>(info.localMemSizePerCU_) *
@@ -767,7 +857,7 @@ hipError_t ihipGetDeviceProperties(hipDeviceProp_t* props, int device) {
   // Caching behavior
   deviceProps.globalL1CacheSupported = 1;
   deviceProps.localL1CacheSupported = 1;
-  deviceProps.persistingL2CacheMaxSize = info.l2CacheSize_;
+  deviceProps.persistingL2CacheMaxSize = info.persistingL2CacheMaxSize_;
   deviceProps.reservedSharedMemPerBlock = 0;
   deviceProps.sharedMemPerBlockOptin = info.localMemSizePerCU_;
 
@@ -805,11 +895,17 @@ hipError_t ihipGetDeviceProperties(hipDeviceProp_t* props, int device) {
   // Mapping HIP array
   deviceProps.deferredMappingHipArraySupported = 0;
   // RDMA options
-  deviceProps.gpuDirectRDMASupported = (info.dmabufSupported_ && info.largeBar_) ? 1 : 0;
   // Set option if we have a HDP register
   deviceProps.gpuDirectRDMAFlushWritesOptions =
       hip::ihipRdmaFlushWritesOptions(info.hdpMemFlushCntl);
   deviceProps.gpuDirectRDMAWritesOrdering = hip::ihipRdmaWritesOrdering();
+  // RDMA is only usable if an inbound write can be made visible, either by native ordering or
+  // by a flush.
+  const bool rdmaVisibilityPath =
+      (deviceProps.gpuDirectRDMAWritesOrdering != hipGPUDirectRDMAWritesOrderingNone) ||
+      (deviceProps.gpuDirectRDMAFlushWritesOptions != 0);
+  deviceProps.gpuDirectRDMASupported =
+      (info.dmabufSupported_ && info.largeBar_ && rdmaVisibilityPath) ? 1 : 0;
   // The LUID is a Windows/DXGI adapter concept; the backend reports a zero LUID
   // and zero node mask on platforms without a WDDM adapter.
   *reinterpret_cast<uint32_t*>(&deviceProps.luid[0]) = info.luidLowPart_;
@@ -850,7 +946,7 @@ hipError_t hipGetDevicePropertiesR0000(hipDeviceProp_tR0000* prop, int device) {
 
   constexpr auto kPixelSizeMax = 16;
   constexpr auto kInt32Max = static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
-  hipDeviceProp_tR0000 deviceProps = {0};
+  hipDeviceProp_tR0000 deviceProps = {};
 
   const auto& info = deviceHandle->info();
   const auto& isa = deviceHandle->isa();

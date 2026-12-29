@@ -3,8 +3,6 @@
 
 #include "rocjitsu/vm/plugins/throughput/plugin.h"
 
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-
 #include <algorithm>
 #include <format>
 #include <memory>
@@ -14,10 +12,6 @@ namespace rocjitsu::plugins::throughput {
 namespace {
 
 constexpr size_t family_index(InstructionFamily family) { return static_cast<size_t>(family); }
-
-bool has_prefix(std::string_view mnemonic, std::string_view prefix) {
-  return mnemonic.starts_with(prefix);
-}
 
 std::string json_escape(std::string_view value) {
   std::string escaped;
@@ -85,66 +79,37 @@ ThroughputPlugin::ThroughputPlugin(const char * /*config_json*/) : ExecutionPlug
 ThroughputPlugin::~ThroughputPlugin() { onShutdown(); }
 
 InstructionFamily ThroughputPlugin::classify(const Instruction &inst) {
-  const std::string_view mnemonic = inst.mnemonic();
-
-  if (inst.is_mfma() || has_prefix(mnemonic, "v_mfma_") || has_prefix(mnemonic, "v_smfmac_") ||
-      has_prefix(mnemonic, "v_wmma_") || has_prefix(mnemonic, "v_swmmac_"))
-    return InstructionFamily::Matrix;
-
-  if (inst.is_memory_op()) {
-    if (const auto *state = inst.data()) {
-      if (state->tag() == amdgpu::LOCAL_MEM)
-        return InstructionFamily::Lds;
-      if (state->tag() == amdgpu::GLOBAL_MEM || state->tag() == amdgpu::SCALAR_MEM)
-        return InstructionFamily::Global;
-    }
-
-    // These fallbacks keep synthetic/model-only instructions useful even when
-    // they do not carry execution-pipeline state.
-    if (has_prefix(mnemonic, "ds_"))
-      return InstructionFamily::Lds;
-    return InstructionFamily::Global;
-  }
-
-  constexpr uint64_t control_flags = BRANCH | COND_BRANCH | INDIRECT_BRANCH | INDIRECT_CALL |
-                                     PROGRAM_TERMINATOR | WAITCNT | BARRIER;
-  if ((inst.flags() & control_flags) != 0 || has_prefix(mnemonic, "s_nop") ||
-      has_prefix(mnemonic, "s_sleep") || has_prefix(mnemonic, "s_delay"))
-    return InstructionFamily::Control;
-  if (has_prefix(mnemonic, "s_"))
-    return InstructionFamily::Scalar;
-  if (has_prefix(mnemonic, "v_"))
-    return InstructionFamily::Vector;
-  return InstructionFamily::Other;
+  return classify_instruction(inst);
 }
 
 std::string_view ThroughputPlugin::family_name(InstructionFamily family) {
-  constexpr std::array<std::string_view, kInstructionFamilyCount> names = {
-      "scalar", "vector", "matrix", "lds", "global", "control", "other"};
-  const size_t index = family_index(family);
-  return index < names.size() ? names[index] : "other";
+  return instruction_family_name(family);
 }
 
 uint64_t ThroughputPlugin::total(const InstructionCounts &counts) {
   uint64_t result = 0;
-  for (const uint64_t count : counts)
+  for (const uint64_t count : counts) {
     result += count;
+  }
   return result;
 }
 
 void ThroughputPlugin::add(InstructionCounts &destination, const InstructionCounts &source) {
-  for (size_t i = 0; i < destination.size(); ++i)
+  for (size_t i = 0; i < destination.size(); ++i) {
     destination[i] += source[i];
+  }
 }
 
 void ThroughputPlugin::finish_instruction(ThroughputWavefrontState &state, Clock::time_point end) {
-  if (!state.instruction_active)
+  if (!state.instruction_active) {
     return;
+  }
   const auto elapsed =
       std::chrono::duration_cast<std::chrono::nanoseconds>(end - state.instruction_begin).count();
-  if (elapsed > 0)
+  if (elapsed > 0) {
     state.execution_nanoseconds[family_index(state.active_family)] +=
         static_cast<uint64_t>(elapsed);
+  }
   state.instruction_active = false;
 }
 
@@ -203,8 +168,9 @@ void ThroughputPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
 void ThroughputPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
   const Clock::time_point end = Clock::now();
   auto iter = dispatches_.find(dispatch_id);
-  if (iter == dispatches_.end())
+  if (iter == dispatches_.end()) {
     return;
+  }
 
   DispatchState &state = iter->second;
   const double wall_seconds = state.begun ? seconds_between(state.begin, end) : 0.0;
@@ -214,7 +180,7 @@ void ThroughputPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
   add(aggregate_counts_, state.counts);
   add(aggregate_execution_nanoseconds_, state.execution_nanoseconds);
   add(aggregate_untimed_instructions_, state.untimed_instructions);
-  dispatch_seconds_sum_ += wall_seconds;
+  dispatch_durations_.record(wall_seconds);
   ++completed_dispatches_;
   if (!have_active_window_) {
     first_begin_ = state.begun ? state.begin : end;
@@ -227,12 +193,13 @@ void ThroughputPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
 }
 
 void ThroughputPlugin::onShutdown() {
-  if (summary_emitted_)
+  if (summary_emitted_) {
     return;
+  }
   summary_emitted_ = true;
   const double wall_seconds = have_active_window_ ? seconds_between(first_begin_, last_end_) : 0.0;
   emit_record("summary", nullptr, aggregate_counts_, aggregate_execution_nanoseconds_,
-              aggregate_untimed_instructions_, wall_seconds, dispatch_seconds_sum_);
+              aggregate_untimed_instructions_, wall_seconds, dispatch_durations_.sum());
 }
 
 void ThroughputPlugin::emit_record(std::string_view record, const KernelDispatchInfo *info,
@@ -261,8 +228,9 @@ void ThroughputPlugin::emit_record(std::string_view record, const KernelDispatch
                         wall_seconds, instruction_count, mips(instruction_count, wall_seconds));
 
   for (size_t i = 0; i < counts.size(); ++i) {
-    if (i != 0)
+    if (i != 0) {
       output += ',';
+    }
     const double execution_seconds = nanoseconds_to_seconds(execution_nanoseconds[i]);
     const bool complete = untimed_instructions[i] == 0;
     output += std::format(

@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -20,7 +21,6 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-#include <iostream>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -30,6 +30,7 @@
 #include "rocm_smi/rocm_smi_board_temp.h"
 #include "rocm_smi/rocm_smi_common.h"  // Should go before rocm_smi.h
 #include "rocm_smi/rocm_smi_counters.h"
+#include "rocm_smi/rocm_smi_cpu_link.h"
 #include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_exception.h"
 #include "rocm_smi/rocm_smi_gpu_metrics.h"
@@ -45,7 +46,8 @@ using amd::smi::getRSMIStatusString;
 using amd::smi::monitorTypesToString;
 
 static const uint32_t kMaxOverdriveLevel = 20;
-static const float kEnergyCounterResolution = 15.3F;
+// Energy counter unit: 2^-16 joules, expressed in microjoules per count.
+static const float kEnergyCounterResolution = 15.2587890625F;
 
 static const std::map<rsmi_clk_type_t, std::string> kClkStateMap = {
     {RSMI_CLK_TYPE_SYS, "SCLK"},   {RSMI_CLK_TYPE_DF, "DFCLK"}, {RSMI_CLK_TYPE_DCEF, "DCEFCLK"},
@@ -456,15 +458,14 @@ rsmi_status_t rsmi_init(uint64_t flags) {
       smi.Initialize(flags);
     } catch (const amd::smi::rsmi_exception& e) {
       smi.Cleanup();
-      if (e.error_code() == RSMI_INITIALIZATION_ERROR &&
-          !strcmp(e.what(), "Failed to initialize rocm_smi library (KFD node discovery).")) {
+      if (e.error_code() == RSMI_STATUS_DRIVER_NOT_LOADED) {
         // This system does not actually have ROCM drivers set up
         // We were probably just called through dependency, just report the
         // error and log without complaining loudly.
         std::ostringstream ss;
         ss << "Exception caught: " << e.what() << ".";
         LOG_INFO(ss);
-        return RSMI_STATUS_NOT_SUPPORTED;
+        return RSMI_STATUS_DRIVER_NOT_LOADED;
       }
       throw amd::smi::rsmi_exception(RSMI_STATUS_INIT_ERROR, __FUNCTION__);
     } catch (...) {
@@ -488,28 +489,6 @@ rsmi_status_t rsmi_shut_down(void) {
 
   if (smi.ref_count() == 0) {
     return RSMI_STATUS_INIT_ERROR;
-  }
-
-  // Release any device mutexes that are being held
-#if DEBUG
-  int ret = 0;
-#endif
-  for (uint32_t i = 0; i < smi.devices().size(); ++i) {
-#if DEBUG
-    ret = pthread_mutex_unlock(smi.devices()[i]->mutex());
-    if (ret != EPERM) {  // We expect to get EPERM if the lock has already
-                         // been released
-      if (ret == 0) {
-        std::cout << "WARNING: Unlocked monitor_devices lock; "
-                  << "it should have already been unlocked." << std::endl;
-      } else {
-        std::cout << "WARNING: pthread_mutex_unlock() returned " << ret << " for device " << i
-                  << " in rsmi_shut_down()" << std::endl;
-      }
-    }
-#else
-    (void)pthread_mutex_unlock(smi.devices()[i]->mutex());
-#endif
   }
 
   (void)smi.ref_count_dec();
@@ -553,32 +532,6 @@ rsmi_status_t rsmi_num_monitor_devices(uint32_t* num_devices) {
   amd::smi::RocmSMI& smi = amd::smi::RocmSMI::getInstance();
 
   *num_devices = static_cast<uint32_t>(smi.devices().size());
-  return RSMI_STATUS_SUCCESS;
-  CATCH
-}
-
-rsmi_status_t rsmi_num_nic_monitor_devices(uint32_t* num_devices) {
-  TRY assert(num_devices != nullptr);
-  if (num_devices == nullptr) {
-    return RSMI_STATUS_INVALID_ARGS;
-  }
-
-  amd::smi::RocmSMI& smi = amd::smi::RocmSMI::getInstance();
-
-  *num_devices = static_cast<uint32_t>(smi.nic_devices().size());
-  return RSMI_STATUS_SUCCESS;
-  CATCH
-}
-
-rsmi_status_t rsmi_num_switch_monitor_devices(uint32_t* num_devices) {
-  TRY assert(num_devices != nullptr);
-  if (num_devices == nullptr) {
-    return RSMI_STATUS_INVALID_ARGS;
-  }
-
-  amd::smi::RocmSMI& smi = amd::smi::RocmSMI::getInstance();
-
-  *num_devices = static_cast<uint32_t>(smi.switch_devices().size());
   return RSMI_STATUS_SUCCESS;
   CATCH
 }
@@ -734,8 +687,9 @@ rsmi_status_t rsmi_dev_ecc_count_get(uint32_t dv_ind, rsmi_gpu_block_t block,
   DEVICE_MUTEX
 
   ret = GetDevValueVec(type, dv_ind, &val_vec);
-  if (val_vec.size() < 2) ret = RSMI_STATUS_FILE_ERROR;
-
+  if (ret == RSMI_STATUS_SUCCESS && val_vec.size() < 2) {
+    ret = RSMI_STATUS_UNEXPECTED_DATA;
+  }
   if (ret != RSMI_STATUS_SUCCESS) {
     if (ret == RSMI_STATUS_FILE_ERROR) {
       ss << __PRETTY_FUNCTION__ << " | ======= end ======="
@@ -830,40 +784,6 @@ rsmi_status_t rsmi_dev_pci_id_get(uint32_t dv_ind, uint64_t* bdfid) {
   CATCH
 }
 
-rsmi_status_t rsmi_nic_dev_pci_id_get(uint32_t dv_ind, uint64_t* bdfid) {
-  TRY std::ostringstream ss;
-  ss << __PRETTY_FUNCTION__ << "| ======= start =======";
-  LOG_TRACE(ss);
-
-  GET_NIC_DEV_FROM_INDX
-
-  uint64_t domain = 0;
-  *bdfid = amd::smi::bdfid_from_domain(dev->bdfid(), domain);
-
-  ss << __PRETTY_FUNCTION__ << " | ======= end ======="
-     << ", reporting RSMI_STATUS_SUCCESS";
-  LOG_TRACE(ss);
-  return RSMI_STATUS_SUCCESS;
-  CATCH
-}
-
-rsmi_status_t rsmi_switch_dev_pci_id_get(uint32_t dv_ind, uint64_t* bdfid) {
-  TRY std::ostringstream ss;
-  ss << __PRETTY_FUNCTION__ << "| ======= start =======";
-  LOG_TRACE(ss);
-
-  GET_SWITCH_DEV_FROM_INDX
-
-  uint64_t domain = 0;
-  *bdfid = amd::smi::bdfid_from_domain(dev->bdfid(), domain);
-
-  ss << __PRETTY_FUNCTION__ << " | ======= end ======="
-     << ", reporting RSMI_STATUS_SUCCESS";
-  LOG_TRACE(ss);
-  return RSMI_STATUS_SUCCESS;
-  CATCH
-}
-
 rsmi_status_t rsmi_topo_numa_affinity_get(uint32_t dv_ind, int32_t* numa_node) {
   TRY rsmi_status_t ret;
 
@@ -899,8 +819,11 @@ static rsmi_status_t get_id(uint32_t dv_ind, amd::smi::DevInfoTypes typ, uint16_
     return ret;
   }
 
+  // amdgpu prints xgmi_physical_id in decimal ("%u\n"); every other id read here is hex.
+  const int base = (typ == amd::smi::kDevXGMIPhysicalID) ? 10 : 16;
+
   errno = 0;
-  val_u64 = strtoul(val_str.c_str(), nullptr, 16);
+  val_u64 = strtoul(val_str.c_str(), nullptr, base);
   assert(errno == 0);
   if (errno != 0) {
     return amd::smi::ErrnoToRsmiStatus(errno);
@@ -1167,13 +1090,20 @@ rsmi_status_t rsmi_dev_pcie_slot_type_get(uint32_t dv_ind, rsmi_pcie_slot_type_t
   int ret = dev->readDevInfo(amd::smi::kDevBoardInfo, "type", value);
   if (ret != 0) return RSMI_STATUS_NOT_SUPPORTED;
 
-  *type = RSMI_PCIE_SLOT_PCIE;
-  if (value.compare("oam") == 0)
+  if (value.compare("oam") == 0) {
     *type = RSMI_PCIE_SLOT_OAM;
-  else if (value.compare("cem") == 0)
+  } else if (value.compare("cem") == 0) {
     *type = RSMI_PCIE_SLOT_CEM;
-  else if (value.compare("unknown") == 0)
+  } else if (value.compare("eam") == 0) {
+    *type = RSMI_PCIE_SLOT_EAM;
+  } else if (value.compare("unknown") == 0) {
     *type = RSMI_PCIE_SLOT_UNKNOWN;
+  } else {
+    // A board type newer than this library
+    ss << __PRETTY_FUNCTION__ << " | unrecognized board type: " << value;
+    LOG_INFO(ss);
+    *type = RSMI_PCIE_SLOT_UNKNOWN;
+  }
   return RSMI_STATUS_SUCCESS;
 
   CATCH
@@ -2085,19 +2015,35 @@ rsmi_status_t rsmi_dev_firmware_version_get(uint32_t dv_ind, rsmi_fw_block_t blo
   CATCH
 }
 
-static std::string bitfield_to_freq_string(uint64_t bitf, uint32_t num_supported) {
-  std::string bf_str;
-  std::bitset<RSMI_MAX_NUM_FREQUENCIES> bs(bitf);
-
+// Build the space-separated DPM-level string for pp_dpm_* from a bitmask: bit N
+// selects level N (e.g. 0b101 -> "0 2 "). Bits above the highest settable level
+// are dropped before writing so an out-of-range level never gets requested.
+// The deep-sleep level ('S') is counted in num_supported but is not writable,
+// so it is excluded from the settable range. Throws RSMI_STATUS_UNEXPECTED_DATA
+// if the device reports zero settable levels (this should not happen on any
+// supported ASIC), or RSMI_STATUS_INVALID_ARGS if the mask selects no
+// settable level.
+static std::string bitfield_to_freq_string(uint64_t bitf, uint32_t num_supported,
+                                           bool has_deep_sleep = false) {
   if (num_supported > RSMI_MAX_NUM_FREQUENCIES) {
     throw amd::smi::rsmi_exception(RSMI_STATUS_INVALID_ARGS, __FUNCTION__);
   }
 
-  for (uint32_t i = 0; i < num_supported; ++i) {
+  uint32_t settable = (has_deep_sleep && num_supported > 0) ? num_supported - 1 : num_supported;
+  if (settable == 0) {
+    throw amd::smi::rsmi_exception(RSMI_STATUS_UNEXPECTED_DATA, __FUNCTION__);
+  }
+
+  std::string bf_str;
+  std::bitset<RSMI_MAX_NUM_FREQUENCIES> bs(bitf);
+  for (uint32_t i = 0; i < settable; ++i) {
     if (bs[i]) {
       bf_str += std::to_string(i);
       bf_str += " ";
     }
+  }
+  if (bf_str.empty()) {
+    throw amd::smi::rsmi_exception(RSMI_STATUS_INVALID_ARGS, __FUNCTION__);
   }
   return bf_str;
 }
@@ -2125,6 +2071,18 @@ rsmi_status_t rsmi_dev_gpu_clk_freq_set(uint32_t dv_ind, rsmi_clk_type_t clk_typ
     return RSMI_STATUS_INVALID_ARGS;
   }
 
+  amd::smi::RocmSMI& smi = amd::smi::RocmSMI::getInstance();
+  assert(dv_ind < smi.devices().size());
+  std::shared_ptr<amd::smi::Device> dev = smi.devices()[dv_ind];
+  assert(dev != nullptr);
+
+  std::string sysfs_path = dev->get_sys_file_path_by_type(dev_type, true);
+  bool read_only = false;
+  // Dont try to set on pp_dpm* files that are read only
+  if (amd::smi::isReadOnlyForAll(sysfs_path, &read_only) == 0 && read_only) {
+    return RSMI_STATUS_NOT_SUPPORTED;
+  }
+
   ret = rsmi_dev_gpu_clk_freq_get(dv_ind, clk_type, &freqs);
 
   if (ret != RSMI_STATUS_SUCCESS) {
@@ -2136,46 +2094,26 @@ rsmi_status_t rsmi_dev_gpu_clk_freq_set(uint32_t dv_ind, rsmi_clk_type_t clk_typ
     return RSMI_STATUS_UNEXPECTED_SIZE;
   }
 
-  // Deep sleep entry (index 0 in pp_dpm_sclk marked with 'S') is not a real
-  // DPM level; subtract it from the valid count so the bitmask only covers
-  // actual DPM levels.  Bitmask bit i maps to sysfs DPM level i, which
-  // corresponds to freqs.frequency[i] when has_deep_sleep is false, or
-  // freqs.frequency[i+1] when has_deep_sleep is true.
-  if (freqs.num_supported > 0) {
-    uint32_t max_levels = freqs.num_supported;
-    if (freqs.has_deep_sleep) {
-      max_levels--;
-    }
-    uint64_t valid_mask = (max_levels > 0) ? (1ULL << max_levels) - 1 : 0;
-    if (freq_bitmask == 0 || (freq_bitmask & ~valid_mask)) {
-      return RSMI_STATUS_INVALID_ARGS;
-    }
+  // Logged before bitfield_to_freq_string()/perf-level-set so this context is
+  // captured even if a later step fails or throws (e.g. no settable level).
+  std::string clock_name = kClkStateMap.find(clk_type)->second;
+  ss << __PRETTY_FUNCTION__ << " | Requested clock frequency set for device " << dv_ind << "for "
+     << clock_name << "\n : mask=0x" << std::hex << freq_bitmask << std::dec
+     << ", num_supported=" << freqs.num_supported
+     << ", deep_sleep=" << (freqs.has_deep_sleep ? "Y" : "N") << ", current=" << freqs.current
+     << " | freqs[0.." << freqs.num_supported << "):";
+  for (uint32_t fi = 0; fi < freqs.num_supported && fi < RSMI_MAX_NUM_FREQUENCIES; ++fi) {
+    ss << " [" << fi << "]=" << freqs.frequency[fi];
   }
+  LOG_DEBUG(ss);
 
-  amd::smi::RocmSMI& smi = amd::smi::RocmSMI::getInstance();
-
-  // Above call to rsmi_dev_get_gpu_clk_freq should have emitted an error if
-  // assert below is not true
-  assert(dv_ind < smi.devices().size());
-
-  std::shared_ptr<amd::smi::Device> dev = smi.devices()[dv_ind];
-  assert(dev != nullptr);
-
-  // If the sysfs node is read-only, force DPM level is not supported
-  std::string sysfs_path = dev->get_sys_file_path_by_type(dev_type, true);
-  bool read_only = false;
-  int ro_ret = amd::smi::isReadOnlyForAll(sysfs_path, &read_only);
-  if (ro_ret != 0) {
-    return amd::smi::ErrnoToRsmiStatus(ro_ret);
-  }
-  if (read_only) {
-    return RSMI_STATUS_NOT_SUPPORTED;
-  }
-
-  // bitfield_to_freq_string iterates [0, num_supported), but the validation
-  // above already guarantees no bits are set beyond the valid DPM range, so
-  // the extra iteration over the deep sleep index (if present) is harmless.
-  std::string freq_enable_str = bitfield_to_freq_string(freq_bitmask, freqs.num_supported);
+  // The deep-sleep pseudo-level ('S') is counted in freqs.num_supported but is
+  // not a writable pp_dpm_* label, so it is excluded from the settable range.
+  std::string freq_enable_str =
+      bitfield_to_freq_string(freq_bitmask, freqs.num_supported, freqs.has_deep_sleep);
+  ss << __PRETTY_FUNCTION__ << " | About to try writing clock frequency mask for device " << dv_ind
+     << " for " << clock_name << ": freq_enable_str=|" << freq_enable_str << "|";
+  LOG_DEBUG(ss);
 
   ret = rsmi_dev_perf_level_set_v1(dv_ind, RSMI_DEV_PERF_LEVEL_MANUAL);
   if (ret != RSMI_STATUS_SUCCESS) {
@@ -2184,14 +2122,10 @@ rsmi_status_t rsmi_dev_gpu_clk_freq_set(uint32_t dv_ind, rsmi_clk_type_t clk_typ
 
   rsmi_status_t status;
   status = amd::smi::ErrnoToRsmiStatus(dev->writeDevInfo(dev_type, freq_enable_str));
-
-  if (status == RSMI_STATUS_PERMISSION) {
-    bool post_read_only = false;
-    amd::smi::isReadOnlyForAll(sysfs_path, &post_read_only);
-    if (post_read_only) {
-      return RSMI_STATUS_NOT_SUPPORTED;
-    }
-  }
+  ss << __PRETTY_FUNCTION__ << " | Wrote clock frequency mask for device " << dv_ind << " for "
+     << clock_name << ": freq_enable_str=|" << freq_enable_str << "|"
+     << "; returned: " << amd::smi::getRSMIStatusString(status, false);
+  LOG_DEBUG(ss);
 
   return status;
 
@@ -3297,6 +3231,140 @@ rsmi_status_t rsmi_dev_npm_info_get(uint32_t dv_ind, uintptr_t node_handle,
   CATCH
 }
 
+rsmi_status_t rsmi_dev_npm_balancing_mode_get(uint32_t dv_ind, uintptr_t node_handle,
+                                              rsmi_npm_balancing_mode_t* mode) {
+  TRY std::ostringstream ss;
+  ss << __PRETTY_FUNCTION__ << "| ======= start =======, dv_ind=" << dv_ind;
+  LOG_TRACE(ss);
+
+  if (mode == nullptr) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  CHK_SUPPORT_NAME_ONLY(mode)
+
+  DEVICE_MUTEX
+
+  if (node_handle == 0) {
+    ss << __PRETTY_FUNCTION__ << " | node_handle == 0 -> returning "
+       << getRSMIStatusString(RSMI_STATUS_INVALID_ARGS);
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  std::string* board_path_str = reinterpret_cast<std::string*>(node_handle);
+  if (board_path_str == nullptr || board_path_str->empty()) {
+    ss << __PRETTY_FUNCTION__ << " | invalid/empty board path in node_handle";
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  std::string mode_str;
+  rsmi_status_t ret = amd::smi::get_npm_board_mode(*board_path_str, &mode_str);
+  if (ret != RSMI_STATUS_SUCCESS) {
+    ss << __PRETTY_FUNCTION__ << " | get_npm_board_mode failed: " << getRSMIStatusString(ret);
+    LOG_INFO(ss);
+    return ret;
+  }
+
+  *mode = (mode_str == "2") ? RSMI_NPM_BALANCING_MODE_FREQUENCY_BALANCING
+                            : RSMI_NPM_BALANCING_MODE_POWER_BALANCING;
+
+  ss << __PRETTY_FUNCTION__ << " | ======= end ======= | returning "
+     << getRSMIStatusString(RSMI_STATUS_SUCCESS);
+  LOG_TRACE(ss);
+  return RSMI_STATUS_SUCCESS;
+  CATCH
+}
+
+rsmi_status_t rsmi_dev_npm_balancing_mode_set(uint32_t dv_ind, uintptr_t node_handle,
+                                              rsmi_npm_balancing_mode_t mode) {
+  TRY std::ostringstream ss;
+  ss << __PRETTY_FUNCTION__ << "| ======= start =======, dv_ind=" << dv_ind << ", mode=" << mode;
+  LOG_TRACE(ss);
+
+  REQUIRE_ROOT_ACCESS
+
+  CHECK_DV_IND_RANGE
+
+  DEVICE_MUTEX
+
+  if (node_handle == 0) {
+    ss << __PRETTY_FUNCTION__ << " | node_handle == 0 -> returning "
+       << getRSMIStatusString(RSMI_STATUS_INVALID_ARGS);
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  std::string* board_path_str = reinterpret_cast<std::string*>(node_handle);
+  if (board_path_str == nullptr || board_path_str->empty()) {
+    ss << __PRETTY_FUNCTION__ << " | invalid/empty board path in node_handle";
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  if (mode != RSMI_NPM_BALANCING_MODE_POWER_BALANCING &&
+      mode != RSMI_NPM_BALANCING_MODE_FREQUENCY_BALANCING) {
+    ss << __PRETTY_FUNCTION__ << " | invalid mode=" << mode << " -> returning "
+       << getRSMIStatusString(RSMI_STATUS_INVALID_ARGS);
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  // supported_mode is not yet implemented on all platforms, so its absence
+  // (RSMI_STATUS_NOT_SUPPORTED) must not block the write. Any other read
+  // failure (e.g. corrupt content) fails closed with RSMI_STATUS_SETTING_UNAVAILABLE,
+  // since we can't confirm the requested mode is allowed.
+  uint64_t supported_modes = 0;
+  rsmi_status_t supported_ret =
+      amd::smi::get_npm_supported_modes(*board_path_str, &supported_modes);
+  if (supported_ret != RSMI_STATUS_NOT_SUPPORTED) {
+    if (supported_ret != RSMI_STATUS_SUCCESS) {
+      ss << __PRETTY_FUNCTION__
+         << " | get_npm_supported_modes failed: " << getRSMIStatusString(supported_ret, false)
+         << " -> rejecting write (fail closed)";
+      LOG_ERROR(ss);
+      return RSMI_STATUS_SETTING_UNAVAILABLE;
+    }
+    if ((supported_modes & (1ULL << static_cast<unsigned>(mode))) == 0) {
+      ss << __PRETTY_FUNCTION__ << " | mode=" << mode
+         << " not in supported_modes bitmask=" << supported_modes << " -> returning "
+         << getRSMIStatusString(RSMI_STATUS_SETTING_UNAVAILABLE);
+      LOG_ERROR(ss);
+      return RSMI_STATUS_SETTING_UNAVAILABLE;
+    }
+  }
+
+  // Fail closed and NEVER touch sysfs when NPM is disabled on this node.
+  // Unlike rsmi_dev_npm_limit_set()'s analogous check (which returns
+  // RSMI_STATUS_INVALID_ARGS), balancing mode requires RSMI_STATUS_NOT_SUPPORTED
+  // here so it surfaces as AMDSMI_STATUS_NOT_SUPPORTED at the public API.
+  bool npm_enabled = false;
+  rsmi_status_t status_ret = amd::smi::get_npm_board_status(*board_path_str, &npm_enabled);
+  if (status_ret != RSMI_STATUS_SUCCESS) {
+    ss << __PRETTY_FUNCTION__
+       << " | get_npm_board_status failed: " << getRSMIStatusString(status_ret, false)
+       << " -> rejecting write (fail closed)";
+    LOG_ERROR(ss);
+    return RSMI_STATUS_NOT_SUPPORTED;
+  }
+  if (!npm_enabled) {
+    ss << __PRETTY_FUNCTION__ << " | NPM disabled on this node -> returning "
+       << getRSMIStatusString(RSMI_STATUS_NOT_SUPPORTED);
+    LOG_ERROR(ss);
+    return RSMI_STATUS_NOT_SUPPORTED;
+  }
+
+  std::string mode_str = (mode == RSMI_NPM_BALANCING_MODE_FREQUENCY_BALANCING) ? "2" : "1";
+  rsmi_status_t ret = amd::smi::set_npm_board_mode(*board_path_str, mode_str);
+
+  ss << __PRETTY_FUNCTION__ << " | ======= end ======= | returning "
+     << getRSMIStatusString(ret, false);
+  LOG_TRACE(ss);
+  return ret;
+  CATCH
+}
+
 rsmi_status_t rsmi_dev_npm_limit_set(uint32_t dv_ind, uintptr_t node_handle, uint64_t limit) {
   TRY std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << "| ======= start =======, dv_ind=" << dv_ind << ", limit=" << limit;
@@ -3373,6 +3441,48 @@ rsmi_status_t rsmi_dev_npm_limit_set(uint32_t dv_ind, uintptr_t node_handle, uin
      << getRSMIStatusString(ret, false);
   LOG_TRACE(ss);
   return ret;
+  CATCH
+}
+
+rsmi_status_t rsmi_dev_npm_supported_balancing_modes_get(uint32_t dv_ind, uintptr_t node_handle,
+                                                         uint64_t* bitmask) {
+  TRY std::ostringstream ss;
+  ss << __PRETTY_FUNCTION__ << "| ======= start =======, dv_ind=" << dv_ind;
+  LOG_TRACE(ss);
+
+  if (bitmask == nullptr) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  CHK_SUPPORT_NAME_ONLY(bitmask)
+
+  DEVICE_MUTEX
+
+  if (node_handle == 0) {
+    ss << __PRETTY_FUNCTION__ << " | node_handle == 0 -> returning "
+       << getRSMIStatusString(RSMI_STATUS_INVALID_ARGS);
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  std::string* board_path_str = reinterpret_cast<std::string*>(node_handle);
+  if (board_path_str == nullptr || board_path_str->empty()) {
+    ss << __PRETTY_FUNCTION__ << " | invalid/empty board path in node_handle";
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  rsmi_status_t ret = amd::smi::get_npm_supported_modes(*board_path_str, bitmask);
+  if (ret != RSMI_STATUS_SUCCESS) {
+    ss << __PRETTY_FUNCTION__ << " | get_npm_supported_modes failed: " << getRSMIStatusString(ret);
+    LOG_INFO(ss);
+    return ret;
+  }
+
+  ss << __PRETTY_FUNCTION__ << " | ======= end ======= | returning "
+     << getRSMIStatusString(RSMI_STATUS_SUCCESS);
+  LOG_TRACE(ss);
+  return RSMI_STATUS_SUCCESS;
   CATCH
 }
 
@@ -3687,19 +3797,8 @@ rsmi_status_t rsmi_dev_fan_speed_get(uint32_t dv_ind, uint32_t sensor_ind, int64
 
   DEVICE_MUTEX
 
-  // On gpu_od GPUs (Navi3x+), hwmon pwm1 does not reflect the actual fan speed.
-  // Read the FAN_MINIMUM_PWM value from the gpu_od sysfs instead.
-  std::string fan_ctrl_path = dev->get_gpu_od_fan_min_pwm_path();
-  if (amd::smi::FileExists(fan_ctrl_path.c_str())) {
-    uint64_t current_pwm = 0;
-    int parse_ret = amd::smi::ParseGpuOdFanCurrentPwm(fan_ctrl_path, &current_pwm);
-    if (parse_ret == 0) {
-      *speed = static_cast<int64_t>(current_pwm);
-      return RSMI_STATUS_SUCCESS;
-    }
-  }
-
-  // Legacy hwmon path
+  // hwmon pwm1 is the running fan duty cycle. The gpu_od fan_minimum_pwm node is
+  // only a user-set curve floor (0 by default), so it must not be read here.
   ret = get_dev_mon_value(amd::smi::kMonFanSpeed, dv_ind, sensor_ind, speed);
 
   return ret;
@@ -3844,20 +3943,8 @@ rsmi_status_t rsmi_dev_fan_speed_max_get(uint32_t dv_ind, uint32_t sensor_ind,
   CHK_SUPPORT_SUBVAR_ONLY(max_speed, sensor_ind)
   DEVICE_MUTEX
 
-  // On gpu_od GPUs (Navi3x+), the effective max fan speed is the OD_RANGE
-  // maximum from fan_minimum_pwm, not the hwmon pwm1_max (which is always 255).
-  std::string fan_ctrl_path = dev->get_gpu_od_fan_min_pwm_path();
-  if (amd::smi::FileExists(fan_ctrl_path.c_str())) {
-    uint64_t od_min_pwm = 0;
-    uint64_t od_max_pwm = 0;
-    int parse_ret = amd::smi::ParseGpuOdFanRange(fan_ctrl_path, &od_min_pwm, &od_max_pwm);
-    if (parse_ret == 0) {
-      *max_speed = od_max_pwm;
-      return RSMI_STATUS_SUCCESS;
-    }
-  }
-
-  // Legacy hwmon path
+  // Pair with rsmi_dev_fan_speed_get: the running duty cycle comes from hwmon
+  // pwm1, so its max must be hwmon pwm1_max, not the gpu_od OD_RANGE limit.
   ret = get_dev_mon_value(amd::smi::kMonMaxFanSpeed, dv_ind, sensor_ind,
                           reinterpret_cast<int64_t*>(max_speed));
 
@@ -4656,6 +4743,13 @@ rsmi_status_t rsmi_utilization_count_get(uint32_t dv_ind,
   rsmi_gpu_metrics_t gpu_metrics;
   uint16_t val_counter(0);
 
+  // The firmware's accumulators are 32 bits and the field is 64 bits wide, so its all-ones
+  // "not available" marker arrives as 0xFFFFFFFF, not as the 64-bit maximum.
+  auto is_unavailable = [](uint64_t acc) {
+    return acc == std::numeric_limits<uint32_t>::max() ||
+           acc == std::numeric_limits<uint64_t>::max();
+  };
+
   ret = rsmi_dev_gpu_metrics_info_get(dv_ind, &gpu_metrics);
   if (ret != RSMI_STATUS_SUCCESS) {
     return ret;
@@ -4665,34 +4759,32 @@ rsmi_status_t rsmi_utilization_count_get(uint32_t dv_ind,
     switch (utilization_counters[index].type) {
       case RSMI_COARSE_GRAIN_GFX_ACTIVITY:
       case RSMI_FINE_GRAIN_GFX_ACTIVITY:
+        if (utilization_counters[index].type == RSMI_COARSE_GRAIN_GFX_ACTIVITY &&
+            is_unavailable(gpu_metrics.gfx_activity_acc)) {
+          return RSMI_STATUS_NOT_SUPPORTED;
+        }
         val_counter = 1;
         utilization_counters[index].value = gpu_metrics.gfx_activity_acc;
-        utilization_counters[index].fine_value[0] =
-            (gpu_metrics.gfx_activity_acc !=
-             std::numeric_limits<decltype(gpu_metrics.gfx_activity_acc)>::max())
-                ? gpu_metrics.gfx_activity_acc
-                : std::numeric_limits<uint64_t>::max();
+        utilization_counters[index].fine_value[0] = is_unavailable(gpu_metrics.gfx_activity_acc)
+                                                        ? std::numeric_limits<uint64_t>::max()
+                                                        : gpu_metrics.gfx_activity_acc;
         utilization_counters[index].fine_value_count =
-            (gpu_metrics.gfx_activity_acc ==
-             std::numeric_limits<decltype(gpu_metrics.gfx_activity_acc)>::max())
-                ? 0
-                : val_counter;
+            is_unavailable(gpu_metrics.gfx_activity_acc) ? 0 : val_counter;
         break;
 
       case RSMI_COARSE_GRAIN_MEM_ACTIVITY:
       case RSMI_FINE_GRAIN_MEM_ACTIVITY:
+        if (utilization_counters[index].type == RSMI_COARSE_GRAIN_MEM_ACTIVITY &&
+            is_unavailable(gpu_metrics.mem_activity_acc)) {
+          return RSMI_STATUS_NOT_SUPPORTED;
+        }
         val_counter = 1;
         utilization_counters[index].value = gpu_metrics.mem_activity_acc;
-        utilization_counters[index].fine_value[0] =
-            (gpu_metrics.mem_activity_acc !=
-             std::numeric_limits<decltype(gpu_metrics.mem_activity_acc)>::max())
-                ? gpu_metrics.mem_activity_acc
-                : std::numeric_limits<uint64_t>::max();
+        utilization_counters[index].fine_value[0] = is_unavailable(gpu_metrics.mem_activity_acc)
+                                                        ? std::numeric_limits<uint64_t>::max()
+                                                        : gpu_metrics.mem_activity_acc;
         utilization_counters[index].fine_value_count =
-            (gpu_metrics.mem_activity_acc ==
-             std::numeric_limits<decltype(gpu_metrics.mem_activity_acc)>::max())
-                ? 0
-                : val_counter;
+            is_unavailable(gpu_metrics.mem_activity_acc) ? 0 : val_counter;
         break;
 
       case RSMI_COARSE_DECODER_ACTIVITY:
@@ -5241,15 +5333,17 @@ rsmi_status_t rsmi_compute_process_info_get(rsmi_process_info_t* procs, uint32_t
     }
 
     for (uint32_t i = 0; i < procs_found; ++i) {
-      auto proc_err_code = amd::smi::GetProcessInfoForPID(procs[i].process_id, &procs[i], &gpu_set);
-      // Non-fatal: if a process disappeared between enumeration
-      // and info collection (ESRCH), zero-fill stats but keep process_id
+      const auto pid = procs[i].process_id;
+      auto proc_err_code = amd::smi::GetProcessInfoForPID(pid, &procs[i], &gpu_set);
+      // Non-fatal: if a process exited between enumeration and info
+      // collection, zero-fill stats but keep process_id.
       // cu_occupancy uses KFD_STATS_INVALID to signal N/A.
-      if (proc_err_code == ESRCH) {
-        const auto pid = procs[i].process_id;
+      if (amd::smi::KfdProcessExitedDuringRead(pid, proc_err_code)) {
         procs[i] = rsmi_process_info_t{pid, 0, 0, KFD_STATS_INVALID, 0};
       } else if (proc_err_code) {
-        return amd::smi::ErrnoToRsmiStatus(proc_err_code);
+        // Still running but unreadable: keep it with every stat not available,
+        // as the amdsmi process list does.
+        procs[i] = amd::smi::MakeUnavailableProcessInfo(pid);
       }
     }
   }
@@ -5406,7 +5500,8 @@ rsmi_status_t rsmi_compute_process_info_by_pid_get(uint32_t pid, rsmi_process_in
   int err = amd::smi::GetProcessInfoForPID(pid, proc, &gpu_set);
 
   if (err) {
-    return amd::smi::ErrnoToRsmiStatus(err);
+    return amd::smi::KfdProcessExitedDuringRead(pid, err) ? RSMI_STATUS_NOT_FOUND
+                                                          : amd::smi::ErrnoToRsmiStatus(err);
   }
 
   return RSMI_STATUS_SUCCESS;
@@ -5425,7 +5520,8 @@ rsmi_status_t rsmi_compute_process_info_by_device_get(uint32_t pid, uint32_t dv_
   int err = amd::smi::GetProcessInfoForPID(pid, proc, &gpu_set);
 
   if (err) {
-    return amd::smi::ErrnoToRsmiStatus(err);
+    return amd::smi::KfdProcessExitedDuringRead(pid, err) ? RSMI_STATUS_NOT_FOUND
+                                                          : amd::smi::ErrnoToRsmiStatus(err);
   }
 
   return RSMI_STATUS_SUCCESS;
@@ -5703,6 +5799,43 @@ rsmi_status_t rsmi_topo_get_link_type(uint32_t dv_ind_src, uint32_t dv_ind_dst, 
   }
 
   return status;
+  CATCH
+}
+
+rsmi_status_t rsmi_topo_get_cpu_links(uint32_t dv_ind, uint32_t* num_links,
+                                      rsmi_cpu_link_t* links) {
+  TRY
+
+      GET_DEV_AND_KFDNODE_FROM_INDX
+
+      if (num_links == nullptr) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
+  std::vector<amd::smi::GpuCpuLink> cpu_links;
+  if (amd::smi::DiscoverGpuCpuLinks(kfd_node->node_index(), &cpu_links) != 0) {
+    return RSMI_STATUS_FILE_ERROR;
+  }
+
+  uint32_t capacity = *num_links;
+  *num_links = static_cast<uint32_t>(cpu_links.size());
+  for (uint32_t i = 0; i < cpu_links.size() && links != nullptr && i < capacity; i++) {
+    links[i] = rsmi_cpu_link_t{};
+    links[i].numa_node_id = cpu_links[i].numa_node_id;
+    switch (cpu_links[i].type) {
+      case amd::smi::IOLINK_TYPE_XGMI:
+        links[i].type = RSMI_IOLINK_TYPE_XGMI;
+        break;
+      case amd::smi::IOLINK_TYPE_PCIEXPRESS:
+        links[i].type = RSMI_IOLINK_TYPE_PCIEXPRESS;
+        break;
+      default:
+        links[i].type = RSMI_IOLINK_TYPE_UNDEFINED;
+        break;
+    }
+  }
+
+  return RSMI_STATUS_SUCCESS;
   CATCH
 }
 
@@ -6660,7 +6793,6 @@ rsmi_status_t rsmi_dev_memory_partition_set(uint32_t dv_ind,
   std::string newMemoryPartition = mapRSMIToStringMemoryPartitionTypes.at(memory_partition);
   std::string currentMemoryPartition;
 
-  // do nothing if memory_partition is the current mode
   rsmi_status_t ret_get = get_memory_partition(dv_ind, currentMemoryPartition);
   // we can try to set, even if we get unexpected data
   if (ret_get != RSMI_STATUS_SUCCESS && ret_get != RSMI_STATUS_UNEXPECTED_DATA) {
@@ -6674,19 +6806,8 @@ rsmi_status_t rsmi_dev_memory_partition_set(uint32_t dv_ind,
     LOG_ERROR(ss);
     return ret_get;
   }
-  rsmi_memory_partition_type_t currRSMIMemoryPartition =
-      mapStringToMemoryPartitionTypes.at(currentMemoryPartition);
-  if (currRSMIMemoryPartition == memory_partition) {
-    ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
-       << " | Success - no change, current memory partition was already requested"
-       << " setting"
-       << " | Device #: " << dv_ind
-       << " | Type: " << amd::smi::Device::get_type_string(amd::smi::kDevMemoryPartition)
-       << " | Data: " << newMemoryPartition
-       << " | Returning = " << getRSMIStatusString(RSMI_STATUS_SUCCESS, false);
-    LOG_TRACE(ss);
-    return RSMI_STATUS_SUCCESS;
-  }
+  const bool is_current_mode =
+      mapStringToMemoryPartitionTypes.at(currentMemoryPartition) == memory_partition;
 
   // is this an available mode to set to?
   std::string memory_capabilities_str = "unknown";
@@ -6725,12 +6846,30 @@ rsmi_status_t rsmi_dev_memory_partition_set(uint32_t dv_ind,
   }
 
   GET_DEV_FROM_INDX
+  // Write the current mode too: it cancels a different mode requested earlier,
+  // which would otherwise apply at the next driver reload.
   int ret = dev->writeDevInfo(amd::smi::kDevMemoryPartition, newMemoryPartition);
   rsmi_status_t status = amd::smi::ErrnoToRsmiStatus(ret);
 
+  // Single-mode GPUs expose the file without write bits, so nothing can be pending
+  // there; a read-only mount (EROFS) keeps the write bits and is reported.
+  struct stat attr = {};
+  if (is_current_mode && status == RSMI_STATUS_PERMISSION &&
+      stat(dev->get_sys_file_path_by_type(amd::smi::kDevMemoryPartition).c_str(), &attr) == 0 &&
+      (attr.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) == 0) {
+    ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
+       << " | Success - requested mode is already current; write returned "
+       << getRSMIStatusString(status, false) << " | Device #: " << dv_ind
+       << " | Type: " << amd::smi::Device::get_type_string(amd::smi::kDevMemoryPartition)
+       << " | Data: " << newMemoryPartition
+       << " | Returning = " << getRSMIStatusString(RSMI_STATUS_SUCCESS, false);
+    LOG_INFO(ss);
+    return RSMI_STATUS_SUCCESS;
+  }
   if (status != RSMI_STATUS_SUCCESS) {
     if (status == RSMI_STATUS_PERMISSION) {
-      status = RSMI_STATUS_NOT_SUPPORTED;  // already verified permissions
+      // Root was checked above, so the driver or a read-only /sys refused the write.
+      status = RSMI_STATUS_NOT_SUPPORTED;
     }
     ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
        << " | Fail "
@@ -6784,7 +6923,7 @@ rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partit
     return ret;
   }
 
-  std::size_t buff_size = returning_memory_partition.copy(memory_partition, len);
+  std::size_t buff_size = returning_memory_partition.copy(memory_partition, len - 1);
   memory_partition[buff_size] = '\0';
 
   if (len < (returning_memory_partition.size() + 1)) {

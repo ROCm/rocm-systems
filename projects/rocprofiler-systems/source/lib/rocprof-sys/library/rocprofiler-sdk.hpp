@@ -6,28 +6,22 @@
 #include <memory>
 
 #include "core/control/session.hpp"
-#include "core/timemory.hpp"
-
-#include <vector>
 
 namespace rocprofsys::rocprofiler_sdk
 {
-using hardware_counter_info = ::tim::hardware_counters::info;
 
 void
 setup();
 
-void
-shutdown();
+/// What shutdown() does with this tool's rocprofiler-sdk client registration.
+enum class client_registration
+{
+    release,  ///< The process is ending: ask the SDK to finalize the client.
+    keep,     ///< An attach session is ending: stay registered for the next attach.
+};
 
 void
-config();
-
-void
-post_process();
-
-void
-sample();
+shutdown(client_registration registration);
 
 void
 start();
@@ -45,11 +39,9 @@ void
 set_session(std::shared_ptr<control::session> sess);
 
 void
-create_roctx_client();
+create_roctx_trigger();
 
 void
 reset_sdk_session_guards();
 
-std::vector<hardware_counter_info>
-get_rocm_events_info();
 }  // namespace rocprofsys::rocprofiler_sdk

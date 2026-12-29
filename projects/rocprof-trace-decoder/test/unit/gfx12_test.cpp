@@ -262,12 +262,24 @@ TEST(Gfx12OtherSimdMapTest, AtBlockStoreReturnsVmem)
 TEST(Gfx12TokenGeneratorTest, ConstructorThrowsOnNullBuffer)
 {
     EXPECT_THROW(gfx12::TokenGenerator(nullptr, 100, 0, 0), std::exception);
+    EXPECT_THROW(gfx12::TokenGenerator(nullptr, 100, 0, 0, false), std::exception);
 }
 
 TEST(Gfx12TokenGeneratorTest, ConstructorThrowsOnZeroSize)
 {
     uint8_t buffer[16] = {0};
     EXPECT_THROW(gfx12::TokenGenerator(buffer, 0, 0, 0), std::exception);
+    EXPECT_THROW(gfx12::TokenGenerator(buffer, 0, 0, 0, false), std::exception);
+}
+
+TEST(Gfx12TokenGeneratorTest, ConstructorThrowsOnTruncatedHeader)
+{
+    uint8_t buffer[sizeof(header_type)] = {};
+    for (size_t size = 1; size < sizeof(buffer); ++size)
+    {
+        EXPECT_THROW(gfx12::TokenGenerator(buffer, size, 0, 0), std::exception);
+        EXPECT_NO_THROW(gfx12::TokenGenerator(buffer, size, 0, 0, false));
+    }
 }
 
 TEST(Gfx12TokenGeneratorTest, SmallBufferProcessesWithoutCrash)
@@ -319,6 +331,91 @@ TEST(Gfx12TokenGeneratorTest, SafeReaderRecordsRealtimeTimestamp)
     EXPECT_EQ(gen.realtime.front().realtime_clock, ts.time);
 }
 
+// The padded (fast) and unpadded (tail) read loops must treat realtime timestamps the same way:
+// duplicates on the same shader clock are merged, and the token is handed to the parser.
+TEST(Gfx12TokenGeneratorTest, TailLoopMatchesPaddedLoopForRealtimeTimestamp)
+{
+    gfx12::timestamp_type ts{};
+    ts.header = 0b0000001;
+    ts.rt = 1;
+    ts.pl = 0;
+    ts.time = 0x1000ull;
+
+    // 16 bytes: the first timestamp is read by the padded loop, the second by the tail loop.
+    std::array<uint8_t, 2 * sizeof(uint64_t)> buffer{};
+    std::memcpy(buffer.data(), &ts.raw, sizeof(ts.raw));
+    std::memcpy(buffer.data() + sizeof(ts.raw), &ts.raw, sizeof(ts.raw));
+
+    gfx12::TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+
+    auto first = gen.next();
+    EXPECT_EQ(first.type, RdnaType::TIMESTAMP);
+    EXPECT_EQ(first.contents, ts.raw);
+
+    auto second = gen.next();
+    EXPECT_EQ(second.type, RdnaType::TIMESTAMP);
+    EXPECT_EQ(second.contents, ts.raw);
+
+    ASSERT_EQ(gen.realtime.size(), 1u);
+    EXPECT_EQ(gen.realtime.front().realtime_clock, ts.time);
+}
+
+// After a WAVE_START_EXT with WSM != 3 exactly one extension byte is skipped; the tokens that
+// follow must still be decoded.
+TEST(Gfx12TokenGeneratorTest, WaveStartExtExtensionByteDoesNotSwallowStream)
+{
+    header_type header{};
+    header.header = 0b0010001;
+    header.version = 4;
+    header.WSM = 0;
+
+    std::array<uint8_t, 8 + 5 + 1 + 3 + 16> buffer{};
+    std::memcpy(buffer.data(), &header.raw, sizeof(header.raw));
+    buffer[8] = 0b11100;     // WAVE_START_EXT, 40 bits
+    buffer[13] = 0xFF;       // extension byte, must be skipped whatever it holds
+    buffer[14] = 0b01100001; // EVENT, 24 bits
+
+    gfx12::TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+
+    int events = 0;
+    for (int i = 0; i < 64 && gen.nextValid(); i++)
+        if (gen.next().type == RdnaType::EVENT) events++;
+
+    EXPECT_EQ(events, 1);
+}
+
+// A NEW_PC token is 72 bits: its last byte must be read even when it ends the buffer.
+TEST(Gfx12TokenGeneratorTest, NewPcAtEndOfBufferKeepsWaveAndPc)
+{
+    header_type header{};
+    header.header = 0b0010001;
+    header.version = 4;
+    header.WSM = 3;
+
+    gfx12::new_pc_type pc{};
+    pc.wave = 7;
+    pc.pc = 0x123456;
+
+    std::array<uint8_t, 8 + 9> buffer{};
+    std::memcpy(buffer.data(), &header.raw, sizeof(header.raw));
+    buffer[8] = 0b0100001; // NEW_PC_GFX12
+    std::memcpy(buffer.data() + 9, &pc.raw, sizeof(pc.raw));
+
+    gfx12::TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+
+    bool found = false;
+    for (int i = 0; i < 16 && gen.nextValid(); i++)
+    {
+        auto token = gen.next();
+        if (token.type != RdnaType::NEW_PC_GFX12) continue;
+        found = true;
+        gfx12::new_pc_type decoded{.raw = token.contents};
+        EXPECT_EQ(decoded.wave, 7u);
+        EXPECT_EQ(decoded.pc, 0x123456u);
+    }
+    EXPECT_TRUE(found);
+}
+
 // Edge case tests for field boundaries
 TEST(Gfx12WaveStartEdgeCaseTest, MaxFieldValues)
 {
@@ -347,14 +444,14 @@ TEST(Gfx12InstEdgeCaseTest, MaxFieldValues)
     inst.raw = 0;
     inst.tm = 7;     // Max for 3-bit
     inst.w64h = 1;   // Max for 1-bit
-    inst.wid = 31;   // Max for 5-bit
+    inst.raw |= (31ull << 7);
     inst.inst = 255; // Max for 8-bit
 
     inst_type_common common = inst.get();
 
     EXPECT_EQ(common.tm, 7);
     EXPECT_EQ(common.w64h, 1);
-    EXPECT_EQ(common.wid, 31);
+    EXPECT_EQ(common.wid, 15);
     EXPECT_EQ(common.inst, 255);
 }
 

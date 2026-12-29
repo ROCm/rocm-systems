@@ -1,6 +1,6 @@
 The debugging environment variables in HIP are collected in the following table. For
 more information, check :doc:`hip:how-to/logging`, :doc:`hip:how-to/debugging`
-and :doc:`GPU isolation <rocm:conceptual/gpu-isolation>`.
+and :doc:`GPU isolation <rocm:reference/system-optimization/gpu-isolation>`.
 
 .. _hip-env-debug:
 .. list-table::
@@ -92,12 +92,19 @@ and :doc:`GPU isolation <rocm:conceptual/gpu-isolation>`.
         | 2: Wait for completion after enqueue.
         | 3: Both
 
+    * - | ``DEBUG_CLR_SERIALIZE_AQL_HEADER_PUBLISH``
+        | Serialize AQL header publication per physical HSA queue for debugging.
+      - ``0``
+      - | 0: Disabled (default).
+        | 1: Publish AQL packet headers in reservation order.
+        | ROCr only; potential slight performance overhead.
+
     * - | ``GPU_MAX_HW_QUEUES``
         | The maximum number of hardware queues allocated per device.
       - ``4``
       - | The recommended maximum value for this setting is 4.
         | The variable controls how many independent hardware queues HIP runtime can create per process,
         | per device. If an application allocates more HIP streams than this number, then HIP runtime reuses
-        | the same hardware queues for the new streams in a round-robin manner. Note that this maximum
-        | number does not apply to hardware queues that are created for CU-masked HIP streams, or
-        | cooperative queues for HIP Cooperative Groups (single queue per device).
+        | the same hardware queues for the new streams in a round-robin manner. Note: this limit excludes
+        | hardware queues created for CU-masked HIP streams and cooperative queues for HIP Cooperative
+        | Groups (one per device). Setting this value above 4 may result in unpredictable performance.

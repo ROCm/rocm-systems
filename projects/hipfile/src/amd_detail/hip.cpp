@@ -6,7 +6,9 @@
 #include "context.h"
 #include "hip.h"
 
-#include <cstdlib>
+#include <cerrno>
+#include <cstdint>
+#include <limits>
 #include <system_error>
 
 namespace hipFile {
@@ -37,6 +39,18 @@ getHipAmdFileWritePtr()
     return hipAmdFileWritePtr;
 }
 
+/// Converts a nonzero status from hipAmdFileRead()/hipAmdFileWrite(), an errno
+/// value of either sign, to a positive errno value. The most negative int32_t
+/// has no positive counterpart, so it becomes EIO.
+static int
+statusToErrno(int32_t status)
+{
+    if (status == std::numeric_limits<int32_t>::min()) {
+        return EIO;
+    }
+    return status < 0 ? -status : status;
+}
+
 /// Throws Hip::RuntimeError(error) if error != hipSuccess
 template <typename ExceptionType>
 static inline hipError_t
@@ -63,31 +77,68 @@ Hip::hipMemcpy(void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind)
 }
 
 void
+Hip::hipMemcpyWithStream(void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind,
+                         hipStream_t stream) const
+{
+    (void)throwOnHipError<Hip::RuntimeError>(::hipMemcpyWithStream(dst, src, sizeBytes, kind, stream));
+}
+
+void
 Hip::hipStreamSynchronize(hipStream_t stream) const
 {
     (void)throwOnHipError<Hip::RuntimeError>(::hipStreamSynchronize(stream));
 }
 
-void *
-Hip::hipHostMalloc(size_t size, unsigned int flags) const
+hipStream_t
+Hip::hipStreamCreateWithPriority(unsigned int flags, int priority) const
 {
-    void *host_ptr;
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostMalloc(&host_ptr, size, flags));
-    return host_ptr;
+    hipStream_t stream;
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamCreateWithPriority(&stream, flags, priority));
+    return stream;
+}
+
+HipStreamPriorityRange
+Hip::hipDeviceGetStreamPriorityRange() const
+{
+    HipStreamPriorityRange range{};
+    (void)throwOnHipError<Hip::RuntimeError>(
+        ::hipDeviceGetStreamPriorityRange(&range.least, &range.greatest));
+    return range;
+}
+
+int
+Hip::hipStreamGetPriority(hipStream_t stream) const
+{
+    int priority{};
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamGetPriority(stream, &priority));
+    return priority;
 }
 
 void
-Hip::hipHostFree(void *ptr) const
+Hip::hipStreamDestroy(hipStream_t stream) const
 {
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostFree(ptr));
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamDestroy(stream));
+}
+
+void
+Hip::hipStreamWaitValue64(hipStream_t stream, uint64_t *ptr, uint64_t value, unsigned int flags,
+                          uint64_t mask) const
+{
+    (void)throwOnHipError<Hip::RuntimeError>(::hipStreamWaitValue64(stream, ptr, value, flags, mask));
 }
 
 void *
-Hip::hipHostGetDevicePointer(void *hstPtr, unsigned int flags) const
+Hip::hipExtMallocWithFlags(size_t size, unsigned int flags) const
 {
     void *dev_ptr;
-    (void)throwOnHipError<Hip::RuntimeError>(::hipHostGetDevicePointer(&dev_ptr, hstPtr, flags));
+    (void)throwOnHipError<Hip::RuntimeError>(::hipExtMallocWithFlags(&dev_ptr, size, flags));
     return dev_ptr;
+}
+
+void
+Hip::hipFree(void *ptr) const
+{
+    (void)throwOnHipError<Hip::RuntimeError>(::hipFree(ptr));
 }
 
 HipMemAddressRange
@@ -121,7 +172,7 @@ Hip::hipAmdFileRead(hipAmdFileHandle_t handle, void *devicePtr, uint64_t size, i
 {
     static const hipAmdFileRead_t hipAmdFileReadPtr{getHipAmdFileReadPtr()};
     uint64_t                      bytes_read{};
-    int                           status{};
+    int32_t                       status{};
 
     if (!hipAmdFileReadPtr) {
         throw Hip::SymbolNotFound("Could not find hipAmdFileRead()");
@@ -130,7 +181,7 @@ Hip::hipAmdFileRead(hipAmdFileHandle_t handle, void *devicePtr, uint64_t size, i
     auto hip_error{(*hipAmdFileReadPtr)(handle, devicePtr, size, file_offset, &bytes_read, &status)};
 
     if (status) {
-        throw std::system_error(abs(status), std::generic_category());
+        throw std::system_error(statusToErrno(status), std::generic_category());
     }
     else if (hip_error) {
         throw Hip::RuntimeError(hip_error);
@@ -153,7 +204,7 @@ Hip::hipAmdFileWrite(hipAmdFileHandle_t handle, void *devicePtr, uint64_t size, 
     auto hip_error{(*hipAmdFileWritePtr)(handle, devicePtr, size, file_offset, &bytes_written, &status)};
 
     if (status) {
-        throw std::system_error(abs(status), std::generic_category());
+        throw std::system_error(statusToErrno(status), std::generic_category());
     }
     else if (hip_error) {
         throw Hip::RuntimeError(hip_error);
@@ -166,14 +217,6 @@ void
 Hip::hipLaunchHostFunc(hipStream_t stream, hipHostFn_t fn, void *user_data) const
 {
     (void)throwOnHipError<Hip::RuntimeError>(::hipLaunchHostFunc(stream, fn, user_data));
-}
-
-void
-Hip::hipLaunchKernel(const void *function_address, dim3 numBlocks, dim3 dimBlocks, void **args,
-                     size_t sharedMemBytes, hipStream_t stream) const
-{
-    (void)throwOnHipError<Hip::RuntimeError>(
-        ::hipLaunchKernel(function_address, numBlocks, dimBlocks, args, sharedMemBytes, stream));
 }
 
 int
@@ -226,5 +269,11 @@ Hip::hipDeviceGetUuid(int device_id) const
     hipUUID uuid{};
     (void)throwOnHipError<Hip::RuntimeError>(::hipDeviceGetUuid(&uuid, device_id));
     return uuid;
+}
+
+hipError_t
+Hip::hipGetLastError() const
+{
+    return ::hipGetLastError();
 }
 }

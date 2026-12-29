@@ -244,9 +244,6 @@ rocprofiler_systems_add_option(ROCPROFSYS_USE_BFD
     "Enable BFD support (map call-stack samples to LOC)" ON
 )
 rocprofiler_systems_add_option(ROCPROFSYS_USE_MPI "Enable MPI support" OFF)
-rocprofiler_systems_add_option(ROCPROFSYS_USE_PAPI "Enable HW counter support via PAPI"
-    ON
-)
 rocprofiler_systems_add_option(
     ROCPROFSYS_USE_MPI_HEADERS
     "Enable wrapping MPI functions w/o enabling MPI dependency" ON
@@ -259,8 +256,10 @@ rocprofiler_systems_add_option(ROCPROFSYS_BUILD_DYNINST "Build dyninst from subm
 rocprofiler_systems_add_option(ROCPROFSYS_BUILD_ELFUTILS "Build elfutils from submodule"
     OFF
 )
-rocprofiler_systems_add_option(ROCPROFSYS_BUILD_LIBIBERTY "Build libiberty from submodule"
-    OFF
+rocprofiler_systems_add_tristate_option(
+    ROCPROFSYS_BUILD_LIBIBERTY
+    "Build libiberty from binutils sources (ON: always, OFF: require system copy, AUTO: system copy, else build)"
+    "OFF"
 )
 rocprofiler_systems_add_option(ROCPROFSYS_BUILD_LIBUNWIND
     "Build libunwind from submodule" ON
@@ -285,9 +284,7 @@ rocprofiler_systems_add_option(ROCPROFSYS_BUILD_GTEST
     "Enable building googletest library internally" ON
 )
 
-if(ROCPROFSYS_USE_PAPI)
-    rocprofiler_systems_add_option(ROCPROFSYS_BUILD_PAPI "Build PAPI from submodule" ON)
-endif()
+rocprofiler_systems_add_option(ROCPROFSYS_BUILD_PAPI "Build PAPI from submodule" ON)
 
 if(ROCPROFSYS_USE_PYTHON)
     rocprofiler_systems_add_option(ROCPROFSYS_BUILD_PYTHON
@@ -582,6 +579,16 @@ install(
     FILES "${PROJECT_SOURCE_DIR}/source/bin/common/presets/schema.json"
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/presets
     COMPONENT setup
+)
+
+# Agent skills (see skills/)
+install(
+    DIRECTORY skills/
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/skills
+    COMPONENT setup
+    USE_SOURCE_PERMISSIONS
+    PATTERN "evals" EXCLUDE
+    PATTERN "__pycache__" EXCLUDE
 )
 
 # ------------------------------------------------------------------------------#

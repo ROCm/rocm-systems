@@ -27,7 +27,7 @@
 /// Currently AISCP_CHUNK_SIZE is defined to match the maximum IO size on Linux
 /// (MAX_RW_COUNT).
 #ifndef AISCP_CHUNK_SIZE
-#define AISCP_CHUNK_SIZE 0x7ffff000LU
+#define AISCP_CHUNK_SIZE 0x7ffff000
 #endif
 
 /// @brief Open and register a file
@@ -41,7 +41,7 @@ static int
 open_file(const char *path, int flags, mode_t mode, int *fd, hipFileHandle_t *handle)
 {
     hipFileError_t hipfile_err;
-    hipFileDescr_t descr;
+    hipFileDescr_t descr{};
 
     *fd = open(path, flags | O_DIRECT, mode);
     if (-1 == *fd) {
@@ -112,7 +112,7 @@ main(int argc, char *argv[])
 
     if (argc != 3) {
         fprintf(stderr, "Usage: %s SOURCE DEST\n", argv[0]);
-        exit(1);
+        return EXIT_FAILURE;
     }
 
     src_path = argv[1];
@@ -127,7 +127,7 @@ main(int argc, char *argv[])
         file_size  = static_cast<size_t>(statbuf.st_size);
         block_size = static_cast<size_t>(statbuf.st_blksize);
         if (!is_power_of_two(block_size)) {
-            fprintf(stderr, "Blocksize is not a power of two (%zu)", block_size);
+            fprintf(stderr, "Blocksize is not a power of two (%zu)\n", block_size);
             goto program_exit;
         }
     }
@@ -146,10 +146,10 @@ main(int argc, char *argv[])
         goto close_dst;
     }
 
-    buffer_size = align_up(std::min(file_size, AISCP_CHUNK_SIZE), block_size);
+    buffer_size = align_up(std::min<size_t>(file_size, AISCP_CHUNK_SIZE), block_size);
     hip_err     = hipMalloc(&devbuf, buffer_size);
     if (hipSuccess != hip_err) {
-        fprintf(stderr, "Could not allocate device buffer (%d)", hip_err);
+        fprintf(stderr, "Could not allocate device buffer (%d)\n", hip_err);
         goto close_src;
     }
 
@@ -179,6 +179,7 @@ main(int argc, char *argv[])
 
     if (-1 == ftruncate(dst_fd, static_cast<off_t>(file_size))) {
         fprintf(stderr, "Could not truncate %s (%zu) (%s)\n", dst_path, file_size, strerror(errno));
+        goto free_devbuf;
     }
 
     exit_status = EXIT_SUCCESS;
@@ -186,7 +187,7 @@ main(int argc, char *argv[])
 free_devbuf:
     hip_err = hipFree(devbuf);
     if (hipSuccess != hip_err) {
-        fprintf(stderr, "Could free device buffer (%d)\n", hip_err);
+        fprintf(stderr, "Could not free device buffer (%d)\n", hip_err);
         exit_status = EXIT_FAILURE;
     }
 
