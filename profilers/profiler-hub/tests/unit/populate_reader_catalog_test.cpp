@@ -137,7 +137,7 @@ TEST_F(populate_reader_catalog_test,
                                          reader_types::trace_format_t{
                                              reader_types::trace_schema_t::rocpd,
                                              version_t{ 3, 0, 0 } } };
-    drop_table(std::string{ "rocpd_info_node_" } + std::string{ test::trace_uuid });
+    drop_table("rocpd_info_node_" + test::read_trace_table_uuid(m_db_path));
 
     EXPECT_ANY_THROW(populate_reader_catalog(workers, connections, *catalog));
 

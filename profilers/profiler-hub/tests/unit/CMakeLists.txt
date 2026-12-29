@@ -4,10 +4,7 @@
 include(gtest)
 
 set(UNIT_TEST_SOURCES
-    insert_query_builders_test.cpp
-    table_insert_query_test.cpp
     table_select_query_test.cpp
-    entity_utility_test.cpp
     json_serializer_test.cpp
     writer_test.cpp
     reader_test.cpp
@@ -70,7 +67,9 @@ target_compile_definitions(
 # copy to compile out when the schema 2 reader is off.
 target_compile_definitions(
     profiler-hub_unit_tests
-    PRIVATE PROFILER_HUB_ENABLE_ROCPD_V2=$<BOOL:${PROFILER_HUB_ENABLE_ROCPD_V2}>
+    PRIVATE
+        PROFILER_HUB_ENABLE_ROCPD_V2=$<BOOL:${PROFILER_HUB_ENABLE_ROCPD_V2}>
+        PROFILER_HUB_WRITER_API_VERSION=1
 )
 
 if(PH_USE_NOMUTEX_OPTIMIZATION)
@@ -129,5 +128,3 @@ gtest_discover_tests(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     PROPERTIES LABELS "unit"
 )
-
-add_subdirectory(writer/v1)

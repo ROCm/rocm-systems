@@ -4,8 +4,8 @@
 #pragma once
 
 // Frozen: the layout of these structs is part of the write API v1 and never changes after
-// release. This is the writer's own copy; the reader's profiler_hub::shared_types is
-// separate and free to change.
+// release. This is the writer's own copy; the reader's types in
+// profiler_hub::reader_types are separate and free to change.
 
 #include <cstddef>
 #include <deque>

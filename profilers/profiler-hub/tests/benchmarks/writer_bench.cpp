@@ -1,9 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer_old.hpp"
-#include "profiler-hub/cpp/writer_types_old.hpp"
+#include "profiler-hub/cpp/writer/writer.hpp"
 #include <profiler-hub/cpp/version.hpp>
 
 #include <benchmark/benchmark.h>
@@ -17,7 +15,7 @@
 namespace
 {
 
-using namespace profiler_hub::writer_types_old;
+using namespace profiler_hub::writer_types;
 
 // ============================================================================
 // Benchmark Configuration
@@ -216,16 +214,13 @@ public:
     {
         m_database_path =
             "benchmark_writer_" + std::to_string(state.thread_index()) + ".db";
-        m_uuid    = std::to_string(state.thread_index());
-        m_storage = std::make_unique<profiler_hub::storage_t>(m_database_path, m_uuid);
-        m_writer  = std::make_shared<profiler_hub::writer_old_t>(std::move(m_storage));
+        m_writer = std::make_shared<profiler_hub::writer_t>(m_database_path);
         setup_schema();
     }
 
     void TearDown(const benchmark::State&) override
     {
         m_writer.reset();
-        m_storage.reset();
         std::remove(m_database_path.c_str());
     }
 
@@ -281,12 +276,10 @@ protected:
         m_gpu_agent_id = gpu_agent;
     }
 
-    std::string                                 m_database_path;
-    std::string                                 m_uuid;
-    std::unique_ptr<profiler_hub::storage_t>    m_storage;
-    std::shared_ptr<profiler_hub::writer_old_t> m_writer;
-    trace_environment_t                         m_trace_env;
-    agent_unique_id_t                           m_gpu_agent_id;
+    std::string                             m_database_path;
+    std::shared_ptr<profiler_hub::writer_t> m_writer;
+    trace_environment_t                     m_trace_env;
+    agent_unique_id_t                       m_gpu_agent_id;
 };
 
 // ============================================================================
@@ -301,15 +294,12 @@ public:
     {
         m_database_path =
             "benchmark_registration_" + std::to_string(state.thread_index()) + ".db";
-        m_uuid    = std::to_string(state.thread_index());
-        m_storage = std::make_unique<profiler_hub::storage_t>(m_database_path, m_uuid);
-        m_writer  = std::make_shared<profiler_hub::writer_old_t>(std::move(m_storage));
+        m_writer = std::make_shared<profiler_hub::writer_t>(m_database_path);
     }
 
     void TearDown(const benchmark::State&) override
     {
         m_writer.reset();
-        m_storage.reset();
         std::remove(m_database_path.c_str());
     }
 
@@ -320,10 +310,8 @@ public:
     }
 
 protected:
-    std::string                                 m_database_path;
-    std::string                                 m_uuid;
-    std::unique_ptr<profiler_hub::storage_t>    m_storage;
-    std::shared_ptr<profiler_hub::writer_old_t> m_writer;
+    std::string                             m_database_path;
+    std::shared_ptr<profiler_hub::writer_t> m_writer;
 };
 
 // Benchmark: Register multiple threads
