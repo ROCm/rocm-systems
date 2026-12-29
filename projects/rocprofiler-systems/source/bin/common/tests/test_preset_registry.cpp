@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <stdlib.h>
 #include <string>
 
 using rocprofsys::preset_registry;
@@ -154,6 +155,27 @@ TEST_F(preset_registry_test, get_settings_returns_nullopt_for_invalid_json)
     preset_registry registry;
     auto const      settings = registry.get_settings(filepath);
     EXPECT_FALSE(settings.has_value());
+}
+
+TEST_F(preset_registry_test, unknown_sampling_timer_rejects_only_that_preset)
+{
+    temp_dir   dir;
+    auto const bad = dir.write_file("bad-timer.json",
+                                    R"({"sampling": {"timer": {"value": "nonsense"}}})");
+    dir.write_file("gpu-trace.json", gpu_preset_json);
+    ::setenv(env_vars::PRESET_DIR, dir.path().c_str(), 1);
+
+    preset_registry    registry;
+    std::ostringstream oss;
+    registry.list("run", oss);
+    auto const bad_settings  = registry.get_settings(bad);
+    auto const good_settings = registry.get_settings("gpu-trace");
+    ::unsetenv(env_vars::PRESET_DIR);
+
+    EXPECT_FALSE(bad_settings.has_value());
+    EXPECT_TRUE(good_settings.has_value());
+    EXPECT_NE(oss.str().find("gpu-trace"), std::string::npos);
+    EXPECT_EQ(oss.str().find("bad-timer"), std::string::npos);
 }
 
 TEST_F(preset_registry_test, explain_finds_by_name)

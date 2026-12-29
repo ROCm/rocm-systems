@@ -13,9 +13,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <exception>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
+#include <string_view>
 
 namespace rocprofsys
 {
@@ -77,6 +81,20 @@ collect_enabled_names(const nlohmann::json& obj)
     return result;
 }
 
+void
+warn_preset(std::string_view filepath, const std::exception& error)
+{
+    std::cerr << "[rocprof-sys] WARNING: Failed to parse preset '" << filepath
+              << "': " << error.what() << '\n';
+}
+
+void
+warn_embedded_preset(std::string_view name, const std::exception& error)
+{
+    std::cerr << "[rocprof-sys] WARNING: Failed to parse embedded preset '" << name
+              << "': " << error.what() << '\n';
+}
+
 preset_registry::preset_info
 extract_metadata(const nlohmann::json& content)
 {
@@ -132,8 +150,10 @@ preset_registry::load_embedded()
             m_presets[name]    = std::move(info);
         } catch(const nlohmann::json::exception& e)
         {
-            std::cerr << "[rocprof-sys] WARNING: Failed to parse embedded preset '"
-                      << entry.name << "': " << e.what() << '\n';
+            warn_embedded_preset(entry.name, e);
+        } catch(const std::invalid_argument& e)
+        {
+            warn_embedded_preset(entry.name, e);
         }
     }
 }
@@ -183,8 +203,11 @@ preset_registry::load_file(const std::string& filepath)
         return info;
     } catch(const nlohmann::json::exception& e)
     {
-        std::cerr << "[rocprof-sys] WARNING: Failed to parse preset '" << filepath
-                  << "': " << e.what() << '\n';
+        warn_preset(filepath, e);
+        return std::nullopt;
+    } catch(const std::invalid_argument& e)
+    {
+        warn_preset(filepath, e);
         return std::nullopt;
     }
 }

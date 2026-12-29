@@ -689,6 +689,24 @@ class TestPresetFile(RocprofsysTest):
             ],
         )
 
+    def test_timer_selects_the_sampler_clock(self, target, tmp_path):
+        """sampling.timer "realtime" samples by wall time and not by CPU time."""
+        preset_file = tmp_path / "realtime.json"
+        preset_file.write_text(
+            json.dumps({"sampling": {"enabled": True, "timer": {"value": "realtime"}}})
+        )
+        result = self.run_test(
+            "baseline",
+            target=target,
+            run_args=[f"--preset={preset_file}", "--", "ls"],
+            fail_on_not_found=True,
+        )
+        self.assert_regex(
+            result,
+            pass_regex=[r"Sampler for thread 0 will be triggered .*of wall-time"],
+            fail_regex=[r"Sampler for thread \d+ will be triggered .*of CPU-time"],
+        )
+
     def test_without_metadata_name_uses_filepath(self, target, tmp_path):
         """A valid preset file lacking metadata.name loads; the name falls back to the path."""
         preset_file = tmp_path / "noname.json"

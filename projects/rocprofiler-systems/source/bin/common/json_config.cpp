@@ -14,6 +14,8 @@
 #include <concepts>
 #include <set>
 #include <sstream>
+#include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace rocprofsys::json_config
@@ -21,6 +23,17 @@ namespace rocprofsys::json_config
 
 namespace
 {
+struct sampling_timer
+{
+    std::string_view name;
+    std::string_view env_var;
+};
+
+constexpr auto k_sampling_timers = std::array{
+    sampling_timer{ .name = "cputime", .env_var = env_vars::SAMPLING_CPUTIME },
+    sampling_timer{ .name = "realtime", .env_var = env_vars::SAMPLING_REALTIME },
+};
+
 /// Split a comma-separated string, trimming whitespace and lowercasing each token.
 std::vector<std::string>
 split_csv_lowercase(const std::string& input)
@@ -174,6 +187,49 @@ resolve_value(std::map<std::string, std::string>& result, const nlohmann::json& 
     }
 }
 
+namespace
+{
+// Like -S: naming any timer writes every timer setting, on or off.
+void
+resolve_sampling_timer(std::map<std::string, std::string>& result,
+                       const nlohmann::json&               sampling)
+{
+    if(!sampling.contains("timer"))
+    {
+        return;
+    }
+
+    auto const value = extract_setting_value(sampling["timer"]);
+    if(!value)
+    {
+        return;
+    }
+
+    auto const names = split_csv_lowercase(*value);
+    for(const auto& name : names)
+    {
+        if(std::ranges::find(k_sampling_timers, name, &sampling_timer::name) ==
+           k_sampling_timers.end())
+        {
+            throw std::invalid_argument("Unknown sampling timer '" + name +
+                                        "'. Allowed values: cputime, realtime, "
+                                        "or both separated by a comma");
+        }
+    }
+
+    if(names.empty())
+    {
+        return;
+    }
+
+    for(const auto& timer : k_sampling_timers)
+    {
+        result[std::string{ timer.env_var }] =
+            std::ranges::find(names, timer.name) != names.end() ? "true" : "false";
+    }
+}
+}  // namespace
+
 std::map<std::string, std::string>
 resolve_schema_config(const nlohmann::json& config)
 {
@@ -210,7 +266,7 @@ resolve_schema_config(const nlohmann::json& config)
     {
         const auto& sampling = config["sampling"];
         resolve_enabled(result, sampling, "enabled", env_vars::USE_SAMPLING);
-        resolve_value(result, sampling, "timer", env_vars::SAMPLING_TIMER);
+        resolve_sampling_timer(result, sampling);
         resolve_value(result, sampling, "frequency_hz", env_vars::SAMPLING_FREQ);
         resolve_value(result, sampling, "delay_sec", env_vars::SAMPLING_DELAY);
         resolve_value(result, sampling, "duration_sec", env_vars::SAMPLING_DURATION);
@@ -774,13 +830,32 @@ export_tracing_section(nlohmann::json&                           config,
 }
 
 void
+export_sampling_timer(nlohmann::json&                           config,
+                      const std::map<std::string, std::string>& env_map)
+{
+    std::vector<std::string> names;
+    for(const auto& timer : k_sampling_timers)
+    {
+        if(auto value = lookup(env_map, timer.env_var); value && is_truthy(*value))
+        {
+            names.emplace_back(timer.name);
+        }
+    }
+
+    if(!names.empty())
+    {
+        config["sampling"]["timer"]["value"] = join_with(names, ',');
+    }
+}
+
+void
 export_sampling_section(nlohmann::json&                           config,
                         const std::map<std::string, std::string>& env_map)
 {
     export_section_enabled(config, env_map, env_vars::USE_SAMPLING, "sampling");
     export_int_value(config, env_map, env_vars::SAMPLING_FREQ, "sampling",
                      "frequency_hz");
-    export_string_value(config, env_map, env_vars::SAMPLING_TIMER, "sampling", "timer");
+    export_sampling_timer(config, env_map);
     export_double_value(config, env_map, env_vars::SAMPLING_DELAY, "sampling",
                         "delay_sec");
     export_double_value(config, env_map, env_vars::SAMPLING_DURATION, "sampling",

@@ -502,7 +502,7 @@
                 },
                 "timer": {
                     "$ref": "#/$defs/stringValueField",
-                    "description": "Timer type: 'cputime' (CPU-bound) or 'realtime' (I/O-bound)"
+                    "description": "Timer type: 'cputime' (CPU-bound), 'realtime' (I/O-bound), or both separated by a comma"
                 }
             },
             "type": "object"

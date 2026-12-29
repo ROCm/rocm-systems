@@ -18,6 +18,7 @@ json_value_to_string(const nlohmann::json& val);
 
 /**
  * Resolves a JSON config into a flat map of ROCPROFSYS_* env vars.
+ * @throws std::invalid_argument if a setting has a value that is not allowed.
  */
 [[nodiscard]] std::map<std::string, std::string>
 resolve_config(const nlohmann::json& config);

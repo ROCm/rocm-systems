@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <fstream>
+#include <stdexcept>
 #include <string>
 
 using namespace rocprofsys::json_config;
@@ -62,10 +63,112 @@ TEST_F(json_config_test, resolves_sampling_section)
     auto result = resolve_config(j);
 
     EXPECT_EQ(result.at(env_vars::USE_SAMPLING), "true");
-    EXPECT_EQ(result.at(env_vars::SAMPLING_TIMER), "realtime");
+    EXPECT_EQ(result.at(env_vars::SAMPLING_CPUTIME), "false");
+    EXPECT_EQ(result.at(env_vars::SAMPLING_REALTIME), "true");
     EXPECT_EQ(result.at(env_vars::SAMPLING_FREQ), "200");
     EXPECT_EQ(result.at(env_vars::SAMPLING_CPUS), "0-3");
     EXPECT_EQ(result.at(env_vars::SAMPLING_DELAY), std::to_string(1.5));
+}
+
+namespace
+{
+nlohmann::json
+timer_config(const std::string& timer)
+{
+    return { { "sampling", { { "timer", { { "value", timer } } } } } };
+}
+}  // namespace
+
+TEST_F(json_config_test, resolves_sampling_timer_to_both_settings)
+{
+    struct test_case
+    {
+        std::string timer;
+        std::string cputime;
+        std::string realtime;
+    };
+
+    for(const auto& [timer, cputime, realtime] :
+        { test_case{ .timer = "cputime", .cputime = "true", .realtime = "false" },
+          test_case{ .timer = "realtime", .cputime = "false", .realtime = "true" },
+          test_case{ .timer = "cputime,realtime", .cputime = "true", .realtime = "true" },
+          test_case{
+              .timer = " RealTime , CPUTIME ", .cputime = "true", .realtime = "true" } })
+    {
+        SCOPED_TRACE(timer);
+        auto const result = resolve_config(timer_config(timer));
+
+        EXPECT_EQ(result.at(env_vars::SAMPLING_CPUTIME), cputime);
+        EXPECT_EQ(result.at(env_vars::SAMPLING_REALTIME), realtime);
+    }
+}
+
+TEST_F(json_config_test, empty_sampling_timer_writes_no_setting)
+{
+    auto const result = resolve_config(timer_config(""));
+
+    EXPECT_FALSE(result.contains(env_vars::SAMPLING_CPUTIME));
+    EXPECT_FALSE(result.contains(env_vars::SAMPLING_REALTIME));
+}
+
+TEST_F(json_config_test, unknown_sampling_timer_is_an_error)
+{
+    try
+    {
+        auto const result = resolve_config(timer_config("cputime,nonsense"));
+        FAIL() << "expected std::invalid_argument";
+    } catch(const std::invalid_argument& e)
+    {
+        EXPECT_EQ(std::string{ e.what() },
+                  "Unknown sampling timer 'nonsense'. Allowed values: cputime, "
+                  "realtime, or both separated by a comma");
+    }
+}
+
+TEST_F(json_config_test, exports_sampling_timer_from_the_enabled_settings)
+{
+    struct test_case
+    {
+        std::string cputime;
+        std::string realtime;
+        std::string timer;
+    };
+
+    for(const auto& [cputime, realtime, timer] :
+        { test_case{ .cputime = "true", .realtime = "false", .timer = "cputime" },
+          test_case{ .cputime = "OFF", .realtime = "ON", .timer = "realtime" },
+          test_case{
+              .cputime = "true", .realtime = "true", .timer = "cputime,realtime" } })
+    {
+        SCOPED_TRACE(timer);
+        auto const config =
+            env_vars_to_json_schema({ { env_vars::SAMPLING_CPUTIME, cputime },
+                                      { env_vars::SAMPLING_REALTIME, realtime } });
+
+        EXPECT_EQ(config.at("sampling").at("timer").at("value"), timer);
+    }
+}
+
+TEST_F(json_config_test, exports_no_sampling_timer_when_none_is_enabled)
+{
+    auto const config =
+        env_vars_to_json_schema({ { env_vars::USE_SAMPLING, "true" },
+                                  { env_vars::SAMPLING_CPUTIME, "false" },
+                                  { env_vars::SAMPLING_REALTIME, "false" } });
+
+    EXPECT_FALSE(config.at("sampling").contains("timer"));
+}
+
+TEST_F(json_config_test, sampling_timer_survives_a_round_trip)
+{
+    for(const auto* timer : { "realtime", "cputime,realtime" })
+    {
+        SCOPED_TRACE(timer);
+        auto const exported =
+            env_vars_to_json_schema(resolve_config(timer_config(timer)));
+
+        EXPECT_EQ(exported.at("sampling").at("timer").at("value"), timer);
+    }
 }
 
 // Test new schema format - domains.gpu section

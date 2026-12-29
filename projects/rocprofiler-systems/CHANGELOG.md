@@ -58,6 +58,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed `sampling.timer` in a JSON preset having no effect, so `"realtime"` sampled CPU
+  time. It accepts `cputime`, `realtime`, or both separated by a comma. A preset with any
+  other value is now rejected. `rocprof-sys-avail -F json` and `--export-config` write
+  `timer` from `ROCPROFSYS_SAMPLING_CPUTIME` and `ROCPROFSYS_SAMPLING_REALTIME`.
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a
   hardware counter was requested (for example `-C perf::INSTRUCTIONS`). PAPI
   `perf_event_uncore` events are no longer enumerated at initialization.
