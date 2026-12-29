@@ -816,6 +816,35 @@ TEST_F(KinetoSourceTable, SummariesNoMatch)
     rows.front().name = "stale";
     EXPECT_TRUE(opened.source->summarize_name_durations(nowhere, region, rows));
     EXPECT_TRUE(rows.empty());
+
+    // A type the table does not serve, or one the query does not ask for, is also an
+    // answer of no rows.
+    for(const std::uint32_t type :
+        { static_cast<std::uint32_t>(PH_EVENT_TYPE_REGION_SAMPLE),
+          static_cast<std::uint32_t>(PH_EVENT_TYPE_PMC_COUNTER),
+          memory_value })
+    {
+        rows.assign(1, name_duration_summary_t{});
+        EXPECT_TRUE(opened.source->summarize_name_durations({}, type, rows)) << type;
+        EXPECT_TRUE(rows.empty()) << "type " << type;
+    }
+
+    resolved_event_query kernels_only;
+    kernels_only.event_types = { kernel };
+    rows.assign(1, name_duration_summary_t{});
+    EXPECT_TRUE(opened.source->summarize_name_durations(kernels_only, region, rows));
+    EXPECT_TRUE(rows.empty());
+
+    // A region has no agent, and a string filter that matched nothing matches no row.
+    rows.assign(1, name_duration_summary_t{});
+    EXPECT_TRUE(opened.source->summarize_name_durations(with_agent(1), region, rows));
+    EXPECT_TRUE(rows.empty());
+
+    resolved_event_query no_string;
+    no_string.has_string_filter = true;
+    rows.assign(1, name_duration_summary_t{});
+    EXPECT_TRUE(opened.source->summarize_name_durations(no_string, region, rows));
+    EXPECT_TRUE(rows.empty());
 }
 
 // KB-34
