@@ -64,8 +64,8 @@ def print_separator(title: str = "") -> None:
 # Scoped amdsmi session. Calls amdsmi_init on __enter__ and amdsmi_shut_down
 # on __exit__. Re-enumerate (new instance) after any partition change that
 # alters device topology:
-#   - Memory partition change requires a driver reload, which destroys all
-#     kernel device objects and invalidates every processor handle.
+#   - A driver reload to apply a memory partition change invalidates existing GPU handles.
+#     On platforms that require a system reboot, the process ends.
 #   - Accelerator partition change changes the number of visible logical
 #     devices (e.g. SPX: 1 per GPU -> DPX: 2 per GPU), so the handle list
 #     built at amdsmi_init is stale even without a driver reload.

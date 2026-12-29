@@ -8088,16 +8088,22 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
  *  holds pending and what applies it, when the driver reports them. All GPUs of an XGMI hive
  *  share one pending change. Each of pending_mp_mode and pending_action reads UNKNOWN when
  *  it is not reported or not recognized, and both do when the reported pending mode equals
- *  the active mode; that does not fail the call. The call fails with
- *  ::AMDSMI_STATUS_UNEXPECTED_DATA when the driver's memory partition file opens but gives
- *  no active mode, or one this library cannot name.
+ *  the active mode; that does not fail the call.
  *
  *  @param[in] processor_handle a processor handle
  *
  *  @param[out] config reference to the memory partition config.
  *  Must be allocated by user.
  *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ *  @retval ::AMDSMI_STATUS_SUCCESS call was successful
+ *  @retval ::AMDSMI_STATUS_INVAL the provided arguments are not valid
+ *  @retval ::AMDSMI_STATUS_NOT_SUPPORTED the query is not supported, for example when the
+ *  driver's memory partition file is absent
+ *  @retval ::AMDSMI_STATUS_NO_PERM permission denied opening the memory partition file
+ *  @retval ::AMDSMI_STATUS_UNEXPECTED_DATA the memory partition file opens but gives no
+ *  active mode, or one this library cannot name
+ *  @retval ::AMDSMI_STATUS_BUSY device is busy, a resource or mutex could not be acquired
+ *  @return ::amdsmi_status_t
  */
 amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle processor_handle,
                                                        amdsmi_memory_partition_config_t* config);

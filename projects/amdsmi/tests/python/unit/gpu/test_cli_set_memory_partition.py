@@ -162,12 +162,7 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         def _config(_handle):
             if current_mode is None:
                 raise _FakeLibraryException()
-            return {
-                "partition_caps": ["NPS1", "NPS4"],
-                "mp_mode": current_mode,
-                "pending_mp_mode": "UNKNOWN",
-                "pending_action": "UNKNOWN",
-            }
+            return {"partition_caps": ["NPS1", "NPS4"], "mp_mode": current_mode}
 
         set_calls = []
         self.interface.amdsmi_get_gpu_memory_partition_config = _config

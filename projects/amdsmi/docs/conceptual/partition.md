@@ -387,7 +387,7 @@ reports it, and `amd-smi partition --memory`, `amd-smi static --partition`, and
 | :--- | :--- | :--- |
 | `DRIVER_RELOAD` | A change is pending | Stop all GPU workloads and reload the amdgpu driver |
 | `SYSTEM_REBOOT` | A change is pending | Reboot the system |
-| `UNKNOWN` | AMD SMI could not determine what applies a change. `PENDING_MEMORY_PARTITION` tells separately whether a pending mode is known | Nothing follows from this value: it is not a request to reboot. After a successful request, follow the procedure documented for your platform (see [Operational requirements](#operational-requirements)) |
+| `UNKNOWN` | AMD SMI could not determine what applies a change. `PENDING_MEMORY_PARTITION` tells separately whether a pending mode is known | Nothing follows from this value: it is not a request to reboot. After a successful request for a different mode, follow the procedure documented for your platform (see [Operational requirements](#operational-requirements)) |
 | `NONE` | No change is pending | Nothing to apply |
 
 - Each of the two values reads `UNKNOWN` on its own when the driver does not report it, or
@@ -602,7 +602,7 @@ int main() {
     amdsmi_get_gpu_memory_partition_config(gpu, &mem_config);              // current mode + supported NPS modes
     amdsmi_get_gpu_accelerator_partition_profile_config(gpu, &acc_config); // supported profiles
 
-    // Step 3: Request a memory partition (use a mode reported as supported in step 2)
+    // Step 3: Request NPS4. For this example, step 2 must show it as supported and not already active.
     if (amdsmi_set_gpu_memory_partition_mode(gpu, AMDSMI_MEMORY_PARTITION_NPS4) !=
         AMDSMI_STATUS_SUCCESS) {
         // Nothing new was requested. An earlier request may still be pending.
@@ -686,7 +686,7 @@ cur_profile = amdsmi.amdsmi_get_gpu_accelerator_partition_profile(gpu)
 mem_config  = amdsmi.amdsmi_get_gpu_memory_partition_config(gpu)              # current mode + supported NPS modes
 acc_config  = amdsmi.amdsmi_get_gpu_accelerator_partition_profile_config(gpu) # supported profiles
 
-# Step 3: Request a memory partition (use a mode reported as supported in step 2).
+# Step 3: Request NPS4. For this example, step 2 must show it as supported and not already active.
 # A failed request raises: step 4 does not apply then.
 amdsmi.amdsmi_set_gpu_memory_partition_mode(gpu, amdsmi.AmdSmiMemoryPartitionType.NPS4)
 
@@ -741,12 +741,12 @@ sudo amd-smi partition --current
 sudo amd-smi partition --memory
 sudo amd-smi partition --accelerator -g 0
 
-# Step 3: Request a memory partition mode (must be a supported mode from step 2)
+# Step 3: Request a memory partition mode (a supported mode from step 2 that is not the current one)
 sudo amd-smi set -M <NPS1|NPS2|NPS4|NPS8>
 
-# Step 4: Apply the request for each GPU whose result in step 3 says "Successfully requested".
-# A refusal on another partition can make the command exit nonzero. PENDING_ACTION in that
-# result tells how:
+# Step 4: Even on nonzero exit, use only "Successfully requested" results. If none, skip this step.
+# Compare their PENDING_ACTION values below. If they differ, check the platform procedure first.
+# Perform any required driver reload or system reboot once for the host, not once per GPU.
 #   DRIVER_RELOAD: stop all GPU workloads, then
 #       sudo modprobe -r amdgpu && sudo modprobe amdgpu
 #   SYSTEM_REBOOT: reboot the system

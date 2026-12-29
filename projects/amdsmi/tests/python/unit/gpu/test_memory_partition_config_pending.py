@@ -83,6 +83,9 @@ class TestMemoryPartitionConfigPending(unittest.TestCase):
             ((nps2, unknown_action), ("NPS2", "UNKNOWN")),
             ((unknown_mode, reboot), ("UNKNOWN", "SYSTEM_REBOOT")),
             ((unknown_mode, none), ("UNKNOWN", "NONE")),
+            # A number the wrapper cannot name must not take the other value with it.
+            ((3, reboot), ("UNKNOWN", "SYSTEM_REBOOT")),
+            ((nps2, 99), ("NPS2", "UNKNOWN")),
         ):
             with self.subTest(expected=expected):
                 self.assertEqual(self._pending(*reported), expected)
