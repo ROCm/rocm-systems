@@ -12,10 +12,10 @@ namespace {
 // amd::smi::testing::ScopedOverride), never while another thread may be using the library.
 // Production only reads the paths, possibly from several threads. The atomic open counters are the
 // values production also writes.
-std::string g_sysfs_drm_root = "/sys/class/drm";
-std::string g_app_tmp_dir = "/tmp";
-std::string g_kfd_nodes_path_root = "/sys/class/kfd/kfd/topology/nodes";
-std::string g_proc_root = "/proc";
+std::string& g_sysfs_drm_root = *new std::string("/sys/class/drm");
+std::string& g_app_tmp_dir = *new std::string("/tmp");
+std::string& g_kfd_nodes_path_root = *new std::string("/sys/class/kfd/kfd/topology/nodes");
+std::string& g_proc_root = *new std::string("/proc");
 std::atomic<uint32_t> g_ras_features_opens_attempted{0};
 std::atomic<uint32_t> g_ras_features_opens_succeeded{0};
 }  // namespace

@@ -6,6 +6,6 @@
 
 #include "smi_nic_stats.h"
 
-extern const StatTable_t kPensandoStatTable;
+extern const StatTable_t& kPensandoStatTable;
 
 #endif  // AMDSMI_UNIFIED_VENDORS_PENSANDO_STATS_H_

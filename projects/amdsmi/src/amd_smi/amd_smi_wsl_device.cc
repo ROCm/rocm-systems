@@ -155,7 +155,7 @@ static amdsmi_status_t hsakmt_to_amdsmi(HSAKMT_STATUS s) {
 }
 
 // Placeholder DRM instance for WSL devices — WSL has no /dev/dri.
-static AMDSmiDrm g_wsl_drm;
+static AMDSmiDrm& g_wsl_drm = *new AMDSmiDrm();
 
 }  // namespace
 

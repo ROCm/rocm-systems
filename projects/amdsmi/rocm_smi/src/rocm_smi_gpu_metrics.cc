@@ -131,225 +131,239 @@ std::string stringfy_metric_header_version(const AMDGpuMetricsHeader_v1_t& metri
 //  version 1.7: 263
 //  version 1.8: 264
 //  version 1.9: 265
-const AMDGpuMetricVersionTranslationTbl_t amdgpu_metric_version_translation_table{
-    {join_metrics_version(1, 0), AMDGpuMetricVersionFlags_t::kGpuMetricV10},
-    {join_metrics_version(1, 1), AMDGpuMetricVersionFlags_t::kGpuMetricV11},
-    {join_metrics_version(1, 2), AMDGpuMetricVersionFlags_t::kGpuMetricV12},
-    {join_metrics_version(1, 3), AMDGpuMetricVersionFlags_t::kGpuMetricV13},
-    {join_metrics_version(1, 4), AMDGpuMetricVersionFlags_t::kGpuMetricV14},
-    {join_metrics_version(1, 5), AMDGpuMetricVersionFlags_t::kGpuMetricV15},
-    {join_metrics_version(1, 6), AMDGpuMetricVersionFlags_t::kGpuMetricV16},
-    {join_metrics_version(1, 7), AMDGpuMetricVersionFlags_t::kGpuMetricV17},
-    {join_metrics_version(1, 8), AMDGpuMetricVersionFlags_t::kGpuMetricV18},
-    {join_metrics_version(1, 9),
-     AMDGpuMetricVersionFlags_t::kGpuMetricDynV19Plus},  // Dynamic GPU Metrics v1.9+
-    {join_metrics_version(2, 4), AMDGpuMetricVersionFlags_t::kApuMetricV24},  // APU Metrics v2.4
-    {join_metrics_version(3, 0), AMDGpuMetricVersionFlags_t::kApuMetricV30},  // APU Metrics v3.0
-};
+static const auto& amdgpu_metric_version_translation_table =
+    *new AMDGpuMetricVersionTranslationTbl_t{
+        {join_metrics_version(1, 0), AMDGpuMetricVersionFlags_t::kGpuMetricV10},
+        {join_metrics_version(1, 1), AMDGpuMetricVersionFlags_t::kGpuMetricV11},
+        {join_metrics_version(1, 2), AMDGpuMetricVersionFlags_t::kGpuMetricV12},
+        {join_metrics_version(1, 3), AMDGpuMetricVersionFlags_t::kGpuMetricV13},
+        {join_metrics_version(1, 4), AMDGpuMetricVersionFlags_t::kGpuMetricV14},
+        {join_metrics_version(1, 5), AMDGpuMetricVersionFlags_t::kGpuMetricV15},
+        {join_metrics_version(1, 6), AMDGpuMetricVersionFlags_t::kGpuMetricV16},
+        {join_metrics_version(1, 7), AMDGpuMetricVersionFlags_t::kGpuMetricV17},
+        {join_metrics_version(1, 8), AMDGpuMetricVersionFlags_t::kGpuMetricV18},
+        {join_metrics_version(1, 9),
+         AMDGpuMetricVersionFlags_t::kGpuMetricDynV19Plus},  // Dynamic GPU Metrics v1.9+
+        {join_metrics_version(2, 4),
+         AMDGpuMetricVersionFlags_t::kApuMetricV24},  // APU Metrics v2.4
+        {join_metrics_version(3, 0),
+         AMDGpuMetricVersionFlags_t::kApuMetricV30},  // APU Metrics v3.0
+    };
 
 //  version 1.0: 256
 //  version 1.1: 257
-const AMDGpuMetricVersionTranslationTbl_t amdgpu_partition_metric_version_translation_table{
-    {join_metrics_version(1, 0), AMDGpuMetricVersionFlags_t::kGpuXcpMetricV10},
-    {join_metrics_version(1, 1),
-     AMDGpuMetricVersionFlags_t::kGpuXcpMetricDynV11Plus},  // Dynamic XCP Metrics
-};
+static const auto& amdgpu_partition_metric_version_translation_table =
+    *new AMDGpuMetricVersionTranslationTbl_t{
+        {join_metrics_version(1, 0), AMDGpuMetricVersionFlags_t::kGpuXcpMetricV10},
+        {join_metrics_version(1, 1),
+         AMDGpuMetricVersionFlags_t::kGpuXcpMetricDynV11Plus},  // Dynamic XCP Metrics
+    };
 
 /**
  *
  */
-const AMDGpuMetricsClassIdTranslationTbl_t amdgpu_metrics_class_id_translation_table{
-    {AMDGpuMetricsClassId_t::kGpuMetricHeader, "Header"},
-    {AMDGpuMetricsClassId_t::kGpuMetricTemperature, "Temperature"},
-    {AMDGpuMetricsClassId_t::kGpuMetricUtilization, "Utilization"},
-    {AMDGpuMetricsClassId_t::kGpuMetricPowerEnergy, "Power/Energy"},
-    {AMDGpuMetricsClassId_t::kGpuMetricAverageClock, "Average Clock"},
-    {AMDGpuMetricsClassId_t::kGpuMetricCurrentClock, "Current Clock"},
-    {AMDGpuMetricsClassId_t::kGpuMetricThrottleStatus, "Throttle"},
-    {AMDGpuMetricsClassId_t::kGpuMetricGfxClkLockStatus, "Gfx Clock Lock"},
-    {AMDGpuMetricsClassId_t::kGpuMetricCurrentFanSpeed, "Current Fan Speed"},
-    {AMDGpuMetricsClassId_t::kGpuMetricLinkWidthSpeed, "Link/Bandwidth/Speed"},
-    {AMDGpuMetricsClassId_t::kGpuMetricVoltage, "Voltage"},
-    {AMDGpuMetricsClassId_t::kGpuMetricTimestamp, "Timestamp"},
-    {AMDGpuMetricsClassId_t::kGpuMetricThrottleResidency, "Throttler Residency"},
-    {AMDGpuMetricsClassId_t::kGpuMetricPartition, "Partition Number"},
-    {AMDGpuMetricsClassId_t::kGpuMetricXcpStats, "XCP Stats"},
-};
+static const auto& amdgpu_metrics_class_id_translation_table =
+    *new AMDGpuMetricsClassIdTranslationTbl_t{
+        {AMDGpuMetricsClassId_t::kGpuMetricHeader, "Header"},
+        {AMDGpuMetricsClassId_t::kGpuMetricTemperature, "Temperature"},
+        {AMDGpuMetricsClassId_t::kGpuMetricUtilization, "Utilization"},
+        {AMDGpuMetricsClassId_t::kGpuMetricPowerEnergy, "Power/Energy"},
+        {AMDGpuMetricsClassId_t::kGpuMetricAverageClock, "Average Clock"},
+        {AMDGpuMetricsClassId_t::kGpuMetricCurrentClock, "Current Clock"},
+        {AMDGpuMetricsClassId_t::kGpuMetricThrottleStatus, "Throttle"},
+        {AMDGpuMetricsClassId_t::kGpuMetricGfxClkLockStatus, "Gfx Clock Lock"},
+        {AMDGpuMetricsClassId_t::kGpuMetricCurrentFanSpeed, "Current Fan Speed"},
+        {AMDGpuMetricsClassId_t::kGpuMetricLinkWidthSpeed, "Link/Bandwidth/Speed"},
+        {AMDGpuMetricsClassId_t::kGpuMetricVoltage, "Voltage"},
+        {AMDGpuMetricsClassId_t::kGpuMetricTimestamp, "Timestamp"},
+        {AMDGpuMetricsClassId_t::kGpuMetricThrottleResidency, "Throttler Residency"},
+        {AMDGpuMetricsClassId_t::kGpuMetricPartition, "Partition Number"},
+        {AMDGpuMetricsClassId_t::kGpuMetricXcpStats, "XCP Stats"},
+    };
 
-const AMDGpuMetricsUnitTypeTranslationTbl_t amdgpu_metrics_unit_type_translation_table{
-    // kGpuMetricTemperature counters
-    {AMDGpuMetricsUnitType_t::kMetricTempEdge, "TempEdge"},
-    {AMDGpuMetricsUnitType_t::kMetricTempHotspot, "TempHotspot"},
-    {AMDGpuMetricsUnitType_t::kMetricTempMem, "TempMem"},
-    {AMDGpuMetricsUnitType_t::kMetricTempVrGfx, "TempVrGfx"},
-    {AMDGpuMetricsUnitType_t::kMetricTempVrSoc, "TempVrSoc"},
-    {AMDGpuMetricsUnitType_t::kMetricTempVrMem, "TempVrMem"},
-    {AMDGpuMetricsUnitType_t::kMetricTempHbm, "TempHbm"},
-    {AMDGpuMetricsUnitType_t::kMetricTempGfx, "TempGfx"},
-    {AMDGpuMetricsUnitType_t::kMetricTempSoc, "TempSoc"},
-    {AMDGpuMetricsUnitType_t::kMetricTempCore, "TempCore"},
-    {AMDGpuMetricsUnitType_t::kMetricTempL3, "TempL3"},
-    {AMDGpuMetricsUnitType_t::kMetricTempSkin, "TempSkin"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgTempGfx, "AvgTempGfx"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgTempSoc, "AvgTempSoc"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgTempCore, "AvgTempCore"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgTempL3, "AvgTempL3"},
+static const auto& amdgpu_metrics_unit_type_translation_table =
+    *new AMDGpuMetricsUnitTypeTranslationTbl_t{
+        // kGpuMetricTemperature counters
+        {AMDGpuMetricsUnitType_t::kMetricTempEdge, "TempEdge"},
+        {AMDGpuMetricsUnitType_t::kMetricTempHotspot, "TempHotspot"},
+        {AMDGpuMetricsUnitType_t::kMetricTempMem, "TempMem"},
+        {AMDGpuMetricsUnitType_t::kMetricTempVrGfx, "TempVrGfx"},
+        {AMDGpuMetricsUnitType_t::kMetricTempVrSoc, "TempVrSoc"},
+        {AMDGpuMetricsUnitType_t::kMetricTempVrMem, "TempVrMem"},
+        {AMDGpuMetricsUnitType_t::kMetricTempHbm, "TempHbm"},
+        {AMDGpuMetricsUnitType_t::kMetricTempGfx, "TempGfx"},
+        {AMDGpuMetricsUnitType_t::kMetricTempSoc, "TempSoc"},
+        {AMDGpuMetricsUnitType_t::kMetricTempCore, "TempCore"},
+        {AMDGpuMetricsUnitType_t::kMetricTempL3, "TempL3"},
+        {AMDGpuMetricsUnitType_t::kMetricTempSkin, "TempSkin"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgTempGfx, "AvgTempGfx"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgTempSoc, "AvgTempSoc"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgTempCore, "AvgTempCore"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgTempL3, "AvgTempL3"},
 
-    // kGpuMetricUtilization counters
-    {AMDGpuMetricsUnitType_t::kMetricAvgGfxActivity, "AvgGfxActivity"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgUmcActivity, "AvgUmcActivity"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgMmActivity, "AvgMmActivity"},
-    {AMDGpuMetricsUnitType_t::kMetricGfxActivityAccumulator, "GfxActivityAcc"},
-    {AMDGpuMetricsUnitType_t::kMetricMemActivityAccumulator, "MemActivityAcc"},
-    {AMDGpuMetricsUnitType_t::kMetricVcnActivity, "VcnActivity"},   /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricJpegActivity, "JpegActivity"}, /* v1.5 */
-    {AMDGpuMetricsUnitType_t::kMetricAvgIpuActivity, "AvgIpuActivity"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgCoreC0Activity, "AvgCoreC0Activity"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgDramReads, "AvgDramReads"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgDramWrites, "AvgDramWrites"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgIpuReads, "AvgIpuReads"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgIpuWrites, "AvgIpuWrites"},
+        // kGpuMetricUtilization counters
+        {AMDGpuMetricsUnitType_t::kMetricAvgGfxActivity, "AvgGfxActivity"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgUmcActivity, "AvgUmcActivity"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgMmActivity, "AvgMmActivity"},
+        {AMDGpuMetricsUnitType_t::kMetricGfxActivityAccumulator, "GfxActivityAcc"},
+        {AMDGpuMetricsUnitType_t::kMetricMemActivityAccumulator, "MemActivityAcc"},
+        {AMDGpuMetricsUnitType_t::kMetricVcnActivity, "VcnActivity"},   /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricJpegActivity, "JpegActivity"}, /* v1.5 */
+        {AMDGpuMetricsUnitType_t::kMetricAvgIpuActivity, "AvgIpuActivity"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgCoreC0Activity, "AvgCoreC0Activity"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgDramReads, "AvgDramReads"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgDramWrites, "AvgDramWrites"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgIpuReads, "AvgIpuReads"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgIpuWrites, "AvgIpuWrites"},
 
-    // kGpuMetricAverageClock counters
-    {AMDGpuMetricsUnitType_t::kMetricAvgGfxClockFrequency, "AvgGfxClockFrequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgSocClockFrequency, "AvgSocClockFrequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgUClockFrequency, "AvgUClockFrequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgVClock0Frequency, "AvgVClock0Frequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgDClock0Frequency, "AvgDClock0Frequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgVClock1Frequency, "AvgVClock1Frequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgDClock1Frequency, "AvgDClock1Frequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgFClockFrequency, "AvgFClockFrequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgVpeClockFrequency, "AvgVpeClockFrequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgIpuClockFrequency, "AvgIpuClockFrequency"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgMpIpuClockFrequency, "AvgMpIpuClockFrequency"},
+        // kGpuMetricAverageClock counters
+        {AMDGpuMetricsUnitType_t::kMetricAvgGfxClockFrequency, "AvgGfxClockFrequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgSocClockFrequency, "AvgSocClockFrequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgUClockFrequency, "AvgUClockFrequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgVClock0Frequency, "AvgVClock0Frequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgDClock0Frequency, "AvgDClock0Frequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgVClock1Frequency, "AvgVClock1Frequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgDClock1Frequency, "AvgDClock1Frequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgFClockFrequency, "AvgFClockFrequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgVpeClockFrequency, "AvgVpeClockFrequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgIpuClockFrequency, "AvgIpuClockFrequency"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgMpIpuClockFrequency, "AvgMpIpuClockFrequency"},
 
-    // kGpuMetricCurrentClock counters
-    {AMDGpuMetricsUnitType_t::kMetricCurrGfxClock, "CurrGfxClock"}, /* v1.4: Changed to array */
-    {AMDGpuMetricsUnitType_t::kMetricCurrSocClock, "CurrSocClock"}, /* v1.4: Changed to array */
-    {AMDGpuMetricsUnitType_t::kMetricCurrUClock, "CurrUClock"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrVClock0, "CurrVClock0"}, /* v1.4: Changed to array */
-    {AMDGpuMetricsUnitType_t::kMetricCurrDClock0, "CurrDClock0"}, /* v1.4: Changed to array */
-    {AMDGpuMetricsUnitType_t::kMetricCurrVClock1, "CurrVClock1"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrDClock1, "CurrDClock1"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrFClock, "CurrFClock"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrCoreClock, "CurrCoreClock"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrL3Clock, "CurrL3Clock"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrCoreMaxFrequency, "CurrCoreMaxFrequency"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrGfxMaxFrequency, "CurrGfxMaxFrequency"},
+        // kGpuMetricCurrentClock counters
+        {AMDGpuMetricsUnitType_t::kMetricCurrGfxClock, "CurrGfxClock"}, /* v1.4: Changed to array */
+        {AMDGpuMetricsUnitType_t::kMetricCurrSocClock, "CurrSocClock"}, /* v1.4: Changed to array */
+        {AMDGpuMetricsUnitType_t::kMetricCurrUClock, "CurrUClock"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrVClock0, "CurrVClock0"}, /* v1.4: Changed to array */
+        {AMDGpuMetricsUnitType_t::kMetricCurrDClock0, "CurrDClock0"}, /* v1.4: Changed to array */
+        {AMDGpuMetricsUnitType_t::kMetricCurrVClock1, "CurrVClock1"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrDClock1, "CurrDClock1"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrFClock, "CurrFClock"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrCoreClock, "CurrCoreClock"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrL3Clock, "CurrL3Clock"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrCoreMaxFrequency, "CurrCoreMaxFrequency"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrGfxMaxFrequency, "CurrGfxMaxFrequency"},
 
-    // kGpuMetricThrottleStatus counters
-    {AMDGpuMetricsUnitType_t::kMetricThrottleStatus, "ThrottleStatus"},
-    {AMDGpuMetricsUnitType_t::kMetricIndepThrottleStatus, "IndepThrottleStatus"},
+        // kGpuMetricThrottleStatus counters
+        {AMDGpuMetricsUnitType_t::kMetricThrottleStatus, "ThrottleStatus"},
+        {AMDGpuMetricsUnitType_t::kMetricIndepThrottleStatus, "IndepThrottleStatus"},
 
-    // kGpuMetricGfxClkLockStatus counters
-    {AMDGpuMetricsUnitType_t::kMetricGfxClkLockStatus, "GfxClkLockStatus"}, /* v1.4 */
+        // kGpuMetricGfxClkLockStatus counters
+        {AMDGpuMetricsUnitType_t::kMetricGfxClkLockStatus, "GfxClkLockStatus"}, /* v1.4 */
 
-    // kGpuMetricCurrentFanSpeed counters
-    {AMDGpuMetricsUnitType_t::kMetricCurrFanSpeed, "CurrFanSpeed"},
-    {AMDGpuMetricsUnitType_t::kMetricFanPwm, "FanPwm"},
+        // kGpuMetricCurrentFanSpeed counters
+        {AMDGpuMetricsUnitType_t::kMetricCurrFanSpeed, "CurrFanSpeed"},
+        {AMDGpuMetricsUnitType_t::kMetricFanPwm, "FanPwm"},
 
-    // kGpuMetricLinkWidthSpeed counters
-    {AMDGpuMetricsUnitType_t::kMetricPcieLinkWidth, "PcieLinkWidth"},
-    {AMDGpuMetricsUnitType_t::kMetricPcieLinkSpeed, "PcieLinkSpeed"},
-    {AMDGpuMetricsUnitType_t::kMetricPcieBandwidthAccumulator, "PcieBandwidthAcc"},       /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricPcieBandwidthInst, "PcieBandwidthInst"},             /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricXgmiLinkWidth, "XgmiLinkWidth"},                     /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricXgmiLinkSpeed, "XgmiLinkSpeed"},                     /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricXgmiReadDataAccumulator, "XgmiReadDataAcc"},         /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricXgmiWriteDataAccumulator, "XgmiWriteDataAcc"},       /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricPcieL0RecovCountAccumulator, "PcieL0RecovCountAcc"}, /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricPcieReplayCountAccumulator, "PcieReplayCountAcc"},   /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricPcieReplayRollOverCountAccumulator,
-     "PcieReplayRollOverCountAcc"},                                                       /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricPcieNakSentCountAccumulator, "PcieNakSentCountAcc"}, /* v1.5 */
-    {AMDGpuMetricsUnitType_t::kMetricPcieNakReceivedCountAccumulator,
-     "PcieNakRcvdCountAcc"}, /* v1.5 */
+        // kGpuMetricLinkWidthSpeed counters
+        {AMDGpuMetricsUnitType_t::kMetricPcieLinkWidth, "PcieLinkWidth"},
+        {AMDGpuMetricsUnitType_t::kMetricPcieLinkSpeed, "PcieLinkSpeed"},
+        {AMDGpuMetricsUnitType_t::kMetricPcieBandwidthAccumulator, "PcieBandwidthAcc"}, /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricPcieBandwidthInst, "PcieBandwidthInst"},       /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricXgmiLinkWidth, "XgmiLinkWidth"},               /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricXgmiLinkSpeed, "XgmiLinkSpeed"},               /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricXgmiReadDataAccumulator, "XgmiReadDataAcc"},   /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricXgmiWriteDataAccumulator, "XgmiWriteDataAcc"}, /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricPcieL0RecovCountAccumulator,
+         "PcieL0RecovCountAcc"}, /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricPcieReplayCountAccumulator,
+         "PcieReplayCountAcc"}, /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricPcieReplayRollOverCountAccumulator,
+         "PcieReplayRollOverCountAcc"}, /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricPcieNakSentCountAccumulator,
+         "PcieNakSentCountAcc"}, /* v1.5 */
+        {AMDGpuMetricsUnitType_t::kMetricPcieNakReceivedCountAccumulator,
+         "PcieNakRcvdCountAcc"}, /* v1.5 */
 
-    // kGpuMetricPowerEnergy counters
-    {AMDGpuMetricsUnitType_t::kMetricAvgSocketPower, "AvgSocketPower"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrSocketPower, "CurrSocketPower"}, /* v1.4 */
-    {AMDGpuMetricsUnitType_t::kMetricEnergyAccumulator, "EnergyAcc"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgCpuPower, "AvgCpuPower"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgSocPower, "AvgSocPower"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgGfxPower, "AvgGfxPower"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgCorePower, "AvgCorePower"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgIpuPower, "AvgIpuPower"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgApuPower, "AvgApuPower"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgDgpuPower, "AvgDgpuPower"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgAllCorePower, "AvgAllCorePower"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgSysPower, "AvgSysPower"},
-    {AMDGpuMetricsUnitType_t::kMetricStapmPowerLimit, "StapmPowerLimit"},
-    {AMDGpuMetricsUnitType_t::kMetricCurrentStapmPowerLimit, "CurrentStapmPowerLimit"},
+        // kGpuMetricPowerEnergy counters
+        {AMDGpuMetricsUnitType_t::kMetricAvgSocketPower, "AvgSocketPower"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrSocketPower, "CurrSocketPower"}, /* v1.4 */
+        {AMDGpuMetricsUnitType_t::kMetricEnergyAccumulator, "EnergyAcc"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgCpuPower, "AvgCpuPower"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgSocPower, "AvgSocPower"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgGfxPower, "AvgGfxPower"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgCorePower, "AvgCorePower"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgIpuPower, "AvgIpuPower"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgApuPower, "AvgApuPower"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgDgpuPower, "AvgDgpuPower"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgAllCorePower, "AvgAllCorePower"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgSysPower, "AvgSysPower"},
+        {AMDGpuMetricsUnitType_t::kMetricStapmPowerLimit, "StapmPowerLimit"},
+        {AMDGpuMetricsUnitType_t::kMetricCurrentStapmPowerLimit, "CurrentStapmPowerLimit"},
 
-    // kGpuMetricVoltage counters
-    {AMDGpuMetricsUnitType_t::kMetricVoltageSoc, "VoltageSoc"},
-    {AMDGpuMetricsUnitType_t::kMetricVoltageGfx, "VoltageGfx"},
-    {AMDGpuMetricsUnitType_t::kMetricVoltageMem, "VoltageMem"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgCpuVoltage, "AvgCpuVoltage"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgSocVoltage, "AvgSocVoltage"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgGfxVoltage, "AvgGfxVoltage"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgCpuCurrent, "AvgCpuCurrent"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgSocCurrent, "AvgSocCurrent"},
-    {AMDGpuMetricsUnitType_t::kMetricAvgGfxCurrent, "AvgGfxCurrent"},
+        // kGpuMetricVoltage counters
+        {AMDGpuMetricsUnitType_t::kMetricVoltageSoc, "VoltageSoc"},
+        {AMDGpuMetricsUnitType_t::kMetricVoltageGfx, "VoltageGfx"},
+        {AMDGpuMetricsUnitType_t::kMetricVoltageMem, "VoltageMem"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgCpuVoltage, "AvgCpuVoltage"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgSocVoltage, "AvgSocVoltage"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgGfxVoltage, "AvgGfxVoltage"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgCpuCurrent, "AvgCpuCurrent"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgSocCurrent, "AvgSocCurrent"},
+        {AMDGpuMetricsUnitType_t::kMetricAvgGfxCurrent, "AvgGfxCurrent"},
 
-    // kGpuMetricTimestamp counters
-    {AMDGpuMetricsUnitType_t::kMetricTSClockCounter, "TSClockCounter"},
-    {AMDGpuMetricsUnitType_t::kMetricTSFirmware, "TSFirmware"},
-    {AMDGpuMetricsUnitType_t::kMetricTimeFilterAlphaValue, "TimeFilterAlphaValue"},
+        // kGpuMetricTimestamp counters
+        {AMDGpuMetricsUnitType_t::kMetricTSClockCounter, "TSClockCounter"},
+        {AMDGpuMetricsUnitType_t::kMetricTSFirmware, "TSFirmware"},
+        {AMDGpuMetricsUnitType_t::kMetricTimeFilterAlphaValue, "TimeFilterAlphaValue"},
 
-    // kGpuMetricThrottleResidency counters
-    {AMDGpuMetricsUnitType_t::kMetricAccumulationCounter, "AccumulationCounter"}, /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricProchotResidencyAccumulator,
-     "ProchotResidencyAccumulator"},                                                      /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricPPTResidencyAccumulator, "PPTResidencyAccumulator"}, /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricSocketThmResidencyAccumulator,
-     "SocketThmResidencyAccumulator"}, /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricVRThmResidencyAccumulator,
-     "VRThmResidencyAccumulator"}, /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricHBMThmResidencyAccumulator,
-     "HBMThmResidencyAccumulator"}, /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyProchot, "ThrottleResidencyProchot"},
-    {AMDGpuMetricsUnitType_t::kMetricThrottleResidencySpl, "ThrottleResidencySpl"},
-    {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyFppt, "ThrottleResidencyFppt"},
-    {AMDGpuMetricsUnitType_t::kMetricThrottleResidencySppt, "ThrottleResidencySppt"},
-    {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyThmCore, "ThrottleResidencyThmCore"},
-    {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyThmGfx, "ThrottleResidencyThmGfx"},
-    {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyThmSoc, "ThrottleResidencyThmSoc"},
+        // kGpuMetricThrottleResidency counters
+        {AMDGpuMetricsUnitType_t::kMetricAccumulationCounter, "AccumulationCounter"}, /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricProchotResidencyAccumulator,
+         "ProchotResidencyAccumulator"}, /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricPPTResidencyAccumulator,
+         "PPTResidencyAccumulator"}, /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricSocketThmResidencyAccumulator,
+         "SocketThmResidencyAccumulator"}, /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricVRThmResidencyAccumulator,
+         "VRThmResidencyAccumulator"}, /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricHBMThmResidencyAccumulator,
+         "HBMThmResidencyAccumulator"}, /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyProchot, "ThrottleResidencyProchot"},
+        {AMDGpuMetricsUnitType_t::kMetricThrottleResidencySpl, "ThrottleResidencySpl"},
+        {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyFppt, "ThrottleResidencyFppt"},
+        {AMDGpuMetricsUnitType_t::kMetricThrottleResidencySppt, "ThrottleResidencySppt"},
+        {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyThmCore, "ThrottleResidencyThmCore"},
+        {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyThmGfx, "ThrottleResidencyThmGfx"},
+        {AMDGpuMetricsUnitType_t::kMetricThrottleResidencyThmSoc, "ThrottleResidencyThmSoc"},
 
-    // kGpuMetricPartition
-    {AMDGpuMetricsUnitType_t::kGpuMetricNumPartition, "numPartition"}, /* v1.6 */
+        // kGpuMetricPartition
+        {AMDGpuMetricsUnitType_t::kGpuMetricNumPartition, "numPartition"}, /* v1.6 */
 
-    // kGpuMetricXcpStats
-    {AMDGpuMetricsUnitType_t::kMetricGfxBusyInst, "GfxBusyInst"}, /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricJpegBusy, "JpegBusy"},       /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricVcnBusy, "VcnBusy"},         /* v1.6 */
-    {AMDGpuMetricsUnitType_t::kMetricGfxBusyAcc, "GfxBusyAcc"},   /* v1.6 */
+        // kGpuMetricXcpStats
+        {AMDGpuMetricsUnitType_t::kMetricGfxBusyInst, "GfxBusyInst"}, /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricJpegBusy, "JpegBusy"},       /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricVcnBusy, "VcnBusy"},         /* v1.6 */
+        {AMDGpuMetricsUnitType_t::kMetricGfxBusyAcc, "GfxBusyAcc"},   /* v1.6 */
 
-    // kGpuMetricLinkWidthSpeed
-    {AMDGpuMetricsUnitType_t::kMetricPcieLCPerfOtherEndRecov, "PcieLCPerfOtherEndRecov"}, /* v1.6 */
+        // kGpuMetricLinkWidthSpeed
+        {AMDGpuMetricsUnitType_t::kMetricPcieLCPerfOtherEndRecov,
+         "PcieLCPerfOtherEndRecov"}, /* v1.6 */
 
-    {AMDGpuMetricsUnitType_t::kMetricXgmiLinkStatus, "XgmiLinkStatus"},     /* v1.7 */
-    {AMDGpuMetricsUnitType_t::kMetricVramMaxBandwidth, "VramMaxBandwidth"}, /* v1.7 */
-    {AMDGpuMetricsUnitType_t::kMetricGfxBelowHostLimitAccumulator,
-     "GfxBelowHostLimitAccumulator"}, /* v1.7 */
+        {AMDGpuMetricsUnitType_t::kMetricXgmiLinkStatus, "XgmiLinkStatus"},     /* v1.7 */
+        {AMDGpuMetricsUnitType_t::kMetricVramMaxBandwidth, "VramMaxBandwidth"}, /* v1.7 */
+        {AMDGpuMetricsUnitType_t::kMetricGfxBelowHostLimitAccumulator,
+         "GfxBelowHostLimitAccumulator"}, /* v1.7 */
 
-    // kGpuMetricXcpStats v1.8
-    {AMDGpuMetricsUnitType_t::kMetricGfxLowUtilitizationAcc, "GfxLowUtilitizationAcc"}, /* v1.8 */
-    {AMDGpuMetricsUnitType_t::kMetricGfxBelowHostLimitTotalAcc,
-     "GfxBelowHostLimitTotalAcc"},                                                        /* v1.8 */
-    {AMDGpuMetricsUnitType_t::kMetricGfxBelowHostLimitPptAcc, "GfxBelowHostLimitPptAcc"}, /* v1.8 */
-    {AMDGpuMetricsUnitType_t::kMetricGfxBelowHostLimitThmAcc, "GfxBelowHostLimitThmAcc"}, /* v1.8 */
+        // kGpuMetricXcpStats v1.8
+        {AMDGpuMetricsUnitType_t::kMetricGfxLowUtilitizationAcc,
+         "GfxLowUtilitizationAcc"}, /* v1.8 */
+        {AMDGpuMetricsUnitType_t::kMetricGfxBelowHostLimitTotalAcc,
+         "GfxBelowHostLimitTotalAcc"}, /* v1.8 */
+        {AMDGpuMetricsUnitType_t::kMetricGfxBelowHostLimitPptAcc,
+         "GfxBelowHostLimitPptAcc"}, /* v1.8 */
+        {AMDGpuMetricsUnitType_t::kMetricGfxBelowHostLimitThmAcc,
+         "GfxBelowHostLimitThmAcc"}, /* v1.8 */
 
-    // New temperature unit types (v1.9+)
-    {AMDGpuMetricsUnitType_t::kMetricTempMid, "TempMid"}, /* v1.9+ */
-    {AMDGpuMetricsUnitType_t::kMetricTempAid, "TempAid"}, /* v1.9+ */
-    {AMDGpuMetricsUnitType_t::kMetricTempXcd, "TempXcd"}, /* v1.9+ */
+        // New temperature unit types (v1.9+)
+        {AMDGpuMetricsUnitType_t::kMetricTempMid, "TempMid"}, /* v1.9+ */
+        {AMDGpuMetricsUnitType_t::kMetricTempAid, "TempAid"}, /* v1.9+ */
+        {AMDGpuMetricsUnitType_t::kMetricTempXcd, "TempXcd"}, /* v1.9+ */
 
-    {AMDGpuMetricsUnitType_t::kMetricXgmiReadBandwidthAccumulator,
-     "XgmiReadBandwidthAcc"}, /* v1.9+ */
-    {AMDGpuMetricsUnitType_t::kMetricXgmiWriteBandwidthAccumulator,
-     "XgmiWriteBandwidthAcc"}, /* v1.9+ */
-};
+        {AMDGpuMetricsUnitType_t::kMetricXgmiReadBandwidthAccumulator,
+         "XgmiReadBandwidthAcc"}, /* v1.9+ */
+        {AMDGpuMetricsUnitType_t::kMetricXgmiWriteBandwidthAccumulator,
+         "XgmiWriteBandwidthAcc"}, /* v1.9+ */
+    };
 
 // Non-logging classification shared by translate_header_to_flag_version() and
 // is_gpu_metrics_version_supported(), so the version a caller is told about and

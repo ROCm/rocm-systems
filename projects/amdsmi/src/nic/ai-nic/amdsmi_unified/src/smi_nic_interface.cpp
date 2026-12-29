@@ -1096,7 +1096,7 @@ void smi_nic_telemetry_from_snapshot_for_testing(
   telemetry->port_split.split_count = snapshot.port_split.split_count;
 }
 
-static DevlinkFactory_t g_devlink_factory;
+static auto& g_devlink_factory = *new DevlinkFactory_t();
 
 namespace {
 

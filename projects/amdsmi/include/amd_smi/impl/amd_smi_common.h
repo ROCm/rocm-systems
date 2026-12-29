@@ -23,7 +23,7 @@ extern "C" {
 
 namespace amd::smi {
 
-const std::map<unsigned, amdsmi_vram_type_t> vram_type_map = {
+inline const auto& vram_type_map = *new std::map<unsigned, amdsmi_vram_type_t>{
     {0, AMDSMI_VRAM_TYPE_UNKNOWN}, {1, AMDSMI_VRAM_TYPE_GDDR1},  {2, AMDSMI_VRAM_TYPE_DDR2},
     {3, AMDSMI_VRAM_TYPE_GDDR3},   {4, AMDSMI_VRAM_TYPE_GDDR4},  {5, AMDSMI_VRAM_TYPE_GDDR5},
     {6, AMDSMI_VRAM_TYPE_HBM},     {7, AMDSMI_VRAM_TYPE_DDR3},   {8, AMDSMI_VRAM_TYPE_DDR4},
@@ -37,7 +37,7 @@ amdsmi_vram_type_t vram_type_value(unsigned type);
 
 #ifdef ENABLE_ESMI_LIB
 // Define a map of esmi status codes to amdsmi status codes
-const std::map<esmi_status_t, amdsmi_status_t> esmi_status_map = {
+inline const auto& esmi_status_map = *new std::map<esmi_status_t, amdsmi_status_t>{
     {ESMI_SUCCESS, AMDSMI_STATUS_SUCCESS},
     {ESMI_INITIALIZED, AMDSMI_STATUS_SUCCESS},
     {ESMI_INVALID_INPUT, AMDSMI_STATUS_INVAL},
@@ -66,7 +66,7 @@ amdsmi_status_t esmi_to_amdsmi_status(esmi_status_t status);
 #endif
 
 // Define a map of smi nic status codes to amdsmi status codes
-const std::map<smi_nic_status_t, amdsmi_status_t> ainic_status_map = {
+inline const auto& ainic_status_map = *new std::map<smi_nic_status_t, amdsmi_status_t>{
     {SMI_NIC_STATUS_SUCCESS, AMDSMI_STATUS_SUCCESS},
     {SMI_NIC_STATUS_ERROR, AMDSMI_STATUS_API_FAILED},
     {SMI_NIC_STATUS_WRONG_PARAM, AMDSMI_STATUS_INVAL},

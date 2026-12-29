@@ -6,6 +6,6 @@
 
 #include "smi_nic_stats.h"
 
-extern const StatTable_t kBroadcomStatTable;
+extern const StatTable_t& kBroadcomStatTable;
 
 #endif  // AMDSMI_UNIFIED_VENDORS_BROADCOM_STATS_H_

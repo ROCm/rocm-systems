@@ -99,17 +99,17 @@ class RocmSMI {
   void GetEnvVariables(void);
   std::shared_ptr<Monitor> FindMonitor(std::string monitor_path);
 
-  RocmSMI_env_vars env_vars_;
+  RocmSMI_env_vars env_vars_{};
   uint64_t init_options_;
-  uint32_t euid_;
+  uint32_t euid_ = 0;
 
   int kfd_notif_evt_fh_;
   std::mutex kfd_notif_evt_fh_mutex_;
   uint32_t kfd_notif_evt_fh_refcnt_;  // Access to this should be protected
                                       // by kfd_notif_evt_fh_mutex_
   std::mutex bootstrap_mutex_;
-  uint32_t ref_count_;  // Access to this should be protected
-                        // by bootstrap_mutex_
+  uint32_t ref_count_ = 0;  // Access to this should be protected
+                            // by bootstrap_mutex_
 };
 
 }  // namespace amd::smi

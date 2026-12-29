@@ -414,7 +414,8 @@ RocmSMI::~RocmSMI() = default;
 RocmSMI& RocmSMI::getInstance(uint64_t flags) {
   // Assume c++11 or greater. static objects will be created by only 1 thread
   // and creation will be thread-safe.
-  static RocmSMI singleton(flags);
+  // Never destroyed: other threads may still be inside the library when the process exits.
+  static RocmSMI& singleton = *new RocmSMI(flags);
   return singleton;
 }
 

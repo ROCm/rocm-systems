@@ -49,7 +49,7 @@ static const char* kXGMIDOutBound3FName = "xgmi_link3_data_outbound";
 static const char* kXGMIDOutBound4FName = "xgmi_link4_data_outbound";
 static const char* kXGMIDOutBound5FName = "xgmi_link5_data_outbound";
 
-static const std::map<rsmi_event_type_t, const char*> kEventFNameMap = {
+static const auto& kEventFNameMap = *new std::map<rsmi_event_type_t, const char*>{
     {RSMI_EVNT_XGMI_0_NOP_TX, kDFEvtCake0PcsOutTxMetaFName},
     {RSMI_EVNT_XGMI_0_REQUEST_TX, kDFEvtCake0FtiReqAllocFName},
     {RSMI_EVNT_XGMI_0_RESPONSE_TX, kDFEvtCake0FtiRspAllocFName},
@@ -67,7 +67,7 @@ static const std::map<rsmi_event_type_t, const char*> kEventFNameMap = {
     {RSMI_EVNT_XGMI_DATA_OUT_5, kXGMIDOutBound5FName},
 };
 
-static const std::map<rsmi_event_group_t, const char*> kEvtGrpFNameMap = {
+static const auto& kEvtGrpFNameMap = *new std::map<rsmi_event_group_t, const char*>{
     {RSMI_EVNT_GRP_XGMI, kEvGrpDataFabricFName},
     {RSMI_EVNT_GRP_XGMI_DATA_OUT, kEvGrpAmdGpuFName},
     {RSMI_EVNT_GRP_INVALID, "bogus"},

@@ -13,6 +13,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed a crash when a process exits while other threads are still calling AMD SMI**.  
+  - A process that called `exit()` without `amdsmi_shut_down()` while other threads were inside AMD SMI calls (for example `amdsmi_get_gpu_asic_info()`, `amdsmi_get_temp_metric()` or `amdsmi_get_gpu_metrics_info()`) could crash with a segmentation fault or a double free. Such a process now exits cleanly.
+
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 

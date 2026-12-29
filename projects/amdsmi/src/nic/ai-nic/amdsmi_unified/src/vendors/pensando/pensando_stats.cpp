@@ -4,7 +4,7 @@
 #include "pensando_stats.h"
 
 // clang-format off
-const StatTable_t kPensandoStatTable = {
+const StatTable_t& kPensandoStatTable = *new StatTable_t{
     // Default (32): frames_rx_* and octets_rx_* (20), frames_tx_* and octets_tx_* (11),
     // frames_tx_truncated. Verified present on all 9 ports, b36-2 (kernel 6.14).
     {"frames_rx_ok", StatTier_t::Default},

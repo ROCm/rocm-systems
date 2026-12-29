@@ -537,19 +537,19 @@ std::vector<uint64_t> AMDSmiGPUDevice::get_bitmask_from_local_cpulist(uint32_t d
 namespace gpu_device::details {
 
 using UALoeLinkTypeMap_t = std::map<std::string_view, amdsmi_fabric_type_t>;
-inline const auto UALoeLinkTypeMap =
-    UALoeLinkTypeMap_t{{"ualoe", amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UALOE},
-                       {"ualink", amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UALINK}};
+inline const auto& UALoeLinkTypeMap =
+    *new UALoeLinkTypeMap_t{{"ualoe", amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UALOE},
+                            {"ualink", amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UALINK}};
 
 using UALoeAddressModeTypeMap_t = std::map<std::string_view, amdsmi_fabric_npa_address_mode_t>;
-inline const auto UALoeAddressModeTypeMap = UALoeAddressModeTypeMap_t{
+inline const auto& UALoeAddressModeTypeMap = *new UALoeAddressModeTypeMap_t{
     {"aliasing", amdsmi_fabric_npa_address_mode_t::AMDSMI_FABRIC_NPA_ADDRESS_MODE_SOURCE_ALIASING},
     {"identification",
      amdsmi_fabric_npa_address_mode_t::AMDSMI_FABRIC_NPA_ADDRESS_MODE_SOURCE_IDENTIFICATION}};
 
 using UALoeAcceleratorStateTypeMap_t =
     std::map<std::string_view, amdsmi_fabric_accelerator_vpod_state_t>;
-inline const auto UALoeAcceleratorStateTypeMap = UALoeAcceleratorStateTypeMap_t{
+inline const auto& UALoeAcceleratorStateTypeMap = *new UALoeAcceleratorStateTypeMap_t{
     {"unconfigured",
      amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNCONFIGURED},
     {"configured",

@@ -59,7 +59,7 @@ ROCmLogging::Logger::~Logger() {
 
 // Updated to Meyers Singleton pattern
 ROCmLogging::Logger* ROCmLogging::Logger::getInstance() noexcept {
-  static Logger instance;  // Thread-safe since C++11, no dynamic allocation
+  static auto& instance = *new Logger();  // Never destroyed; see RocmSMI::getInstance()
   return &instance;
 }
 

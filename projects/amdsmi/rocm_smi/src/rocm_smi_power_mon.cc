@@ -16,7 +16,7 @@ namespace amd::smi {
 static const char* kPowerMonPMName = "amdgpu_pm_info";
 
 // Using this map in case we add other files from dri directory to parse.
-static const std::map<PowerMonTypes, const char*> kMonitorNameMap = {
+static const auto& kMonitorNameMap = *new std::map<PowerMonTypes, const char*>{
     {kPowerMaxGPUPower, kPowerMonPMName},
 };
 

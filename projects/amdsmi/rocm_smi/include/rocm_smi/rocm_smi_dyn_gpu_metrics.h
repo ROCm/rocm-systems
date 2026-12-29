@@ -209,7 +209,7 @@ struct AMDGpuDynamicTranslationTextInfo_t {
 using AMDGpuMetricAttributeIdTranslationTable_t =
     std::unordered_map<AMDGpuMetricAttributeId_t, AMDGpuDynamicTranslationTextInfo_t>;
 
-static const auto AMDGpuMetricAttributeIdToString = AMDGpuMetricAttributeIdTranslationTable_t{
+inline const auto& AMDGpuMetricAttributeIdToString = *new AMDGpuMetricAttributeIdTranslationTable_t{
     {AMDGpuMetricAttributeId_t::TEMPERATURE_HOTSPOT,
      {"TEMPERATURE_HOTSPOT", "Temperature of the GPU hotspot"}},
     {AMDGpuMetricAttributeId_t::TEMPERATURE_MEM,
@@ -361,7 +361,7 @@ enum class AMDGpuMetricUnitType_t {
 using AMDGpuMetricUnitTypeTranslationTable_t =
     std::unordered_map<AMDGpuMetricUnitType_t, AMDGpuDynamicTranslationTextInfo_t>;
 
-static const auto AMDGpuMetricUnitTypeToString = AMDGpuMetricUnitTypeTranslationTable_t{
+inline const auto& AMDGpuMetricUnitTypeToString = *new AMDGpuMetricUnitTypeTranslationTable_t{
     {AMDGpuMetricUnitType_t::NONE, {"NONE", "No unit"}},
     {AMDGpuMetricUnitType_t::CELSIUS, {"CELSIUS", "Temperature (°C)"}},
     {AMDGpuMetricUnitType_t::CELSIUS_ACCUMULATOR,
@@ -701,7 +701,7 @@ constexpr auto amdgpu_metrics_decode_attr(std::uint64_t encoded_attr) noexcept
  *  It contains a list of metric instances with their respective attributes and initial values.
  *  This schema is used to define the structure of the GPU metrics that can be collected.
  */
-static const auto AMDGpuMetricsBaseSchema = details::AMDGpuMetricSchemaMapType_t{
+inline const auto& AMDGpuMetricsBaseSchema = *new details::AMDGpuMetricSchemaMapType_t{
     {details::AMDGpuMetricAttributeId_t::TEMPERATURE_HOTSPOT,
      details::AMDGpuMetricAttributeData_t{
          details::AMDGpuMetricAttributeInstance_t(

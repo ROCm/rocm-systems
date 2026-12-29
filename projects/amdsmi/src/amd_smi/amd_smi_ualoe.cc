@@ -31,7 +31,7 @@ extern "C" {
 /**
  * @brief Complete telemetry ID to string mapping using unordered_map for O(1) lookup
  */
-static const std::unordered_map<uint64_t, const char*> telemetry_id_map = {
+static const auto& telemetry_id_map = *new std::unordered_map<uint64_t, const char*>{
     {IFOE_TELEM_ID_IFOE_SDP_TX_PACK_WR_REQ, "IFOE_SDP_TX_PACK_WR_REQ"},
     {IFOE_TELEM_ID_IFOE_SDP_TX_PACK_RD_REQ, "IFOE_SDP_TX_PACK_RD_REQ"},
     {IFOE_TELEM_ID_IFOE_SDP_TX_PACK_ATM_REQ, "IFOE_SDP_TX_PACK_ATM_REQ"},

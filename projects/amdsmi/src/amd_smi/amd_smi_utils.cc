@@ -1545,7 +1545,7 @@ auto log_driver_package_debug(std::string_view caller, std::string_view message)
 // distros may stop at the build), or an rpm VERSION-RELEASE such as 6.16.13.000000-2412345.el9.
 auto parse_package_version(std::string_view package_version)
     -> std::optional<AmdgpuPackageVersion> {
-  static const auto regex = std::regex{R"(^(\d+\.\d+\.\d+)((?:\.\d+)*)-(\d+)(?:\..*)?$)"};
+  static const auto& regex = *new std::regex{R"(^(\d+\.\d+\.\d+)((?:\.\d+)*)-(\d+)(?:\..*)?$)"};
 
   // Longer text cannot be a version, and std::regex recurses once per character.
   if (package_version.size() >= AMDSMI_MAX_STRING_LENGTH) {
@@ -1562,7 +1562,7 @@ auto parse_package_version(std::string_view package_version)
 
 // amdgpu-kmod modules report A.B.C; DKMS modules report A.B.C.D.
 auto parse_module_version(std::string_view module_version) -> std::optional<AmdgpuModuleVersion> {
-  static const auto regex = std::regex{R"(^(\d+\.\d+\.\d+)(?:\.(\d+))?$)"};
+  static const auto& regex = *new std::regex{R"(^(\d+\.\d+\.\d+)(?:\.(\d+))?$)"};
 
   if (module_version.size() >= AMDSMI_MAX_STRING_LENGTH) {
     return std::nullopt;

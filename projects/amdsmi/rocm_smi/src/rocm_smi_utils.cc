@@ -37,7 +37,7 @@
 #include "rocm_smi/rocm_smi_main.h"
 
 namespace amd::smi {
-const std::string kTmpFilePrefix = "rocmsmi_";
+static const std::string& kTmpFilePrefix = *new std::string("rocmsmi_");
 
 // Return 0 if same file, 1 if not, and -1 for error
 int SameFile(const std::string fileA, const std::string fileB) {
