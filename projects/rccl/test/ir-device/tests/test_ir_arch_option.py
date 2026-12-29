@@ -205,13 +205,15 @@ def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_subdir, rocm_tools, wan
         f"disassemble rule {dis_lines}, want {dis_cmd!r} on librccl_device.bc.optimized")
 
 
+# rocm_has_only_clang_and_opt is stock ROCm 7.0.2's llvm/bin.
 @pytest.mark.parametrize("rocm_tools, want_dis", [
     (("clang++", "opt", "llvm-dis", "llvm-nm"), ("llvm-dis",)),
-    (("clang++", "opt", "llvm-nm"), ("opt", "-S")),
-], ids=["rocm_has_no_llvm_as", "rocm_has_no_llvm_dis_or_as"])
+    (("clang++", "opt"), ("opt", "-S")),
+], ids=["rocm_has_no_llvm_as", "rocm_has_only_clang_and_opt"])
 def test_conftest_does_not_require_llvm_dis_or_as(tmp_path, monkeypatch, rocm_tools, want_dis):
     """conftest._find_llvm_bin and _missing_static_prerequisite accept a ROCm
-    without llvm-dis or llvm-as, and _llvm_dis_cmd falls back to opt -S."""
+    without llvm-dis or llvm-as, _llvm_dis_cmd falls back to opt -S, and only
+    callers asking for llvm-nm (ir_artifacts) need it."""
     import importlib.util
 
     conftest_path = os.path.join(os.path.dirname(__file__), "conftest.py")
@@ -231,6 +233,8 @@ def test_conftest_does_not_require_llvm_dis_or_as(tmp_path, monkeypatch, rocm_to
     assert found == str(llvm_bin)
     monkeypatch.setattr(conftest, "LLVM_BIN", found)
     assert conftest._missing_static_prerequisite() is None
+    nm_reason = conftest._missing_static_prerequisite(extra_tools=("llvm-nm",))
+    assert (nm_reason is None) == ("llvm-nm" in rocm_tools), nm_reason
     assert conftest._llvm_dis_cmd(found) == [str(llvm_bin / want_dis[0]), *want_dis[1:]]
 
 

@@ -206,20 +206,21 @@ def _missing_prerequisite():
     return None
 
 
-def _missing_static_prerequisite():
+def _missing_static_prerequisite(extra_tools=()):
     """Reason string if the static IR analyses cannot run, else None.
 
     Deliberately weaker than _missing_prerequisite(): inspecting the emitted
     artifacts needs only the ROCm LLVM tools and the hipify staging dir. No
     GoogleTest, and no GPU -- cross-compiling for --offload-arch does not
-    require the device to be present.
+    require the device to be present. extra_tools names LLVM tools beyond
+    LLVM_TOOLS that the caller runs (stock ROCm 7.0.2 has no llvm-nm).
     """
     if not os.path.isfile(IR_IMPL_SRC):
         return f"nccl_device_wrapper__impl.h not found at {IR_IMPL_SRC}"
     reason = _missing_bitcode_prerequisite()
     if reason:
         return reason
-    for tool in ("clang++", "opt", "llvm-nm"):
+    for tool in extra_tools:
         path = os.path.join(LLVM_BIN, tool)
         if not os.path.isfile(path):
             return f"{tool} not found at {path} (install the ROCm LLVM tools)"
@@ -554,7 +555,7 @@ def ir_artifacts():
     rebuilt through the standalone Makefile so dependency timestamps -- not
     the mere existence of a file -- decide whether they are current.
     """
-    reason = _missing_static_prerequisite()
+    reason = _missing_static_prerequisite(extra_tools=("llvm-nm",))
     if reason:
         pytest.skip(f"IR artifact analyses skipped: {reason}")
 

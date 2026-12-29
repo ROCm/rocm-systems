@@ -49,7 +49,8 @@ will reuse it. GoogleTest is taken from `GTEST_ROOT` (the RCCL build installs
 it under `build/release/gtest`, or point at a system install such as `/usr`).
 The ROCm LLVM tools (`clang++`, `opt`; `llvm-dis` and `llvm-as` optional, falling back to `opt -S` and `opt`) are taken from
 `$ROCM_PATH/llvm/bin`, `$ROCM_PATH/lib/llvm/bin` or the directory
-`$ROCM_PATH/bin/amdclang++` resolves into.
+`$ROCM_PATH/bin/amdclang++` resolves into. `test_lto_ir.py` also needs `llvm-nm`
+there, so it is skipped on a ROCm without one (stock ROCm 7.0.2, for example).
 
 ## Configuration (environment variables)
 
