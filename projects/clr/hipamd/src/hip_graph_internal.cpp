@@ -2465,6 +2465,11 @@ size_t GraphExecSegmented::PacketBatch::findAndCachePacketSlot(OwnedPatch& owned
 }
 
 // ================================================================================================
+static bool IsHiddenHeapRequired(hip::GraphNode* node) {
+  return node->GetType() == hipGraphNodeTypeKernel &&
+         static_cast<hip::GraphKernelNode*>(node)->HasHiddenHeap();
+}
+
 hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSlots) {
   hipError_t status = hipSuccess;
 
@@ -2505,15 +2510,6 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
     while (i < segment.nodes.size()) {
       auto& node = segment.nodes[i];
 
-      // Check if kernel node requires hidden heap and set it for the entire graph
-      if (node->GetType() == hipGraphNodeTypeKernel) {
-        static bool initialized = false;
-        if (!initialized && reinterpret_cast<hip::GraphKernelNode*>(node)->HasHiddenHeap()) {
-          SetHiddenHeap();
-          initialized = true;
-        }
-      }
-
       if (node->GraphCaptureEnabled()) {
         // Start of a new batch
         PacketBatch newBatch;
@@ -2537,6 +2533,9 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
         const size_t batchEnd = i + batchNodeCount;
         for (size_t j = i; j < batchEnd; ++j) {
           auto& currentNode = segment.nodes[j];
+          if (IsHiddenHeapRequired(currentNode)) {
+            SetHiddenHeap();
+          }
           const size_t rangeIndex = newBatch.nodeRanges.size();
           const size_t startIndex = newBatch.dispatchPackets.size();
           const bool nodeEnabled = currentNode->GetEnabled() != 0;
@@ -2583,6 +2582,9 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
         i = batchEnd;
       } else {
         // Non-capturable node
+        if (IsHiddenHeapRequired(node)) {
+          SetHiddenHeap();
+        }
         currentSegBatch.has_uncaptured_nodes = true;
         currentSegBatch.node_capture_status[i] = false;
         ++i;
@@ -2631,6 +2633,10 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
                   "status=%d",
                   status);
           return status;
+        }
+        // The child now includes the heap requirements of all its descendants.
+        if (childGraphExec->HasHiddenHeap()) {
+          SetHiddenHeap();
         }
       }
     }
@@ -2746,6 +2752,15 @@ hipError_t GraphExecSegmented::CaptureAQLPackets() {
 hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   if (node->GetType() == hipGraphNodeTypeGraph) {
     return hipSuccess;
+  }
+  // Only the root runs HiddenHeapInit(), even when the updated kernel is nested.
+  if (IsHiddenHeapRequired(node)) {
+    auto* exec = this;
+    while (exec != nullptr && !exec->HasHiddenHeap()) {
+      exec->SetHiddenHeap();
+      auto* owner = exec->GetOwningNode();
+      exec = owner ? static_cast<GraphExecSegmented*>(owner->GetParentGraph()) : nullptr;
+    }
   }
   auto rebuildPackets = [&]() {
     for (auto* packetBatch : updatedPacketBatches_) {

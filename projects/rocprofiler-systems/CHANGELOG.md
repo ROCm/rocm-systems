@@ -8,6 +8,22 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Changed
 
+- The timemory PAPI components (`papi_array`, `papi_vector`) were removed. The
+  `ROCPROFSYS_PAPI_FAIL_ON_ERROR`, `ROCPROFSYS_PAPI_OVERFLOW`, `ROCPROFSYS_PAPI_QUIET` and
+  `ROCPROFSYS_PAPI_THREADING` settings are deprecated: they have no effect and log a
+  warning when set. The events in `ROCPROFSYS_PAPI_EVENTS` are now collected by process
+  sampling (`ROCPROFSYS_USE_PROCESS_SAMPLING`), at `ROCPROFSYS_PROCESS_SAMPLING_FREQ`: one
+  track per thread and event, and one per process-wide event. A counter is written as its
+  change since the previous sample. `ROCPROFSYS_PAPI_MULTIPLEXING` remains.
+  Per-thread counter tracks are named `Thread <event> [<thread index>] (S)`, using the
+  PAPI event name instead of its short description (`[tid <thread id>]` for a thread
+  without a thread index). A configured event that cannot be counted on the machine is
+  skipped with a warning; the other events are still counted.
+  `rocprof-sys-avail -H -c CPU` now lists only the events that can be counted on the machine.
+  `appio` and `infiniband` PAPI events are no longer counted.
+- Every sampling run now writes the per-thread CPU time, page fault, context switch and
+  peak memory tracks. They were previously written only when `ROCPROFSYS_PAPI_EVENTS`
+  was set, so traces are larger with unchanged settings.
 - Process sampling runs each source (CPU, GPU AMD SMI, AI NIC, hipFile, GPU perf counters)
   on its own thread (`omni.<source>`), so a slow source no longer delays the others.
   Per-source frequency settings will follow; all sources use
@@ -33,6 +49,12 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `libiomp5`, `libomptarget`, `flang-rt`, and `libFortranRuntime`). These libraries are not
   application code, instrumenting them is very slow, and OpenMP and Fortran runtime
   activity is already traced through OMPT. The exclusions are reported at verbosity 3.
+
+### Removed
+
+- The `ROCPROFSYS_USE_PAPI` CMake option. PAPI support is now always built, and
+  `-DROCPROFSYS_USE_PAPI=OFF` is ignored. `ROCPROFSYS_BUILD_PAPI` still selects between
+  the bundled submodule (`ON`, default) and an installed PAPI (`OFF`).
 
 ### Resolved issues
 
@@ -101,6 +123,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `ROCPROFSYS_SAMPLING_DELAY` aborting the profiled application with `SIGABRT`.
   `rocprof-sys-run` and `rocprof-sys-sample` now print an `Invalid value` error and exit
   with code 1 before the application starts.
+- Fixed `rocprofsys_register_source` using about 340 KB of memory per call, even with
+  `ROCPROFSYS_USE_CODE_COVERAGE` off, and code coverage taking quadratic time to finalize
+  at exit. Registering a source no longer allocates an entry in every per-thread slot,
+  and finalization no longer scans the registered sources linearly for each entry.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3.0
 
