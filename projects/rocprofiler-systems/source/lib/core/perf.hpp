@@ -5,10 +5,9 @@
 
 #include "common/defines.h"
 
-#include <timemory/backends/papi.hpp>
-
 #include <cstdint>
 #include <linux/perf_event.h>
+#include <string_view>
 
 #if __GLIBC__ == 2 && __GLIBC_MINOR__ < 30
 #    include <sys/syscall.h>
