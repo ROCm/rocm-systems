@@ -418,8 +418,11 @@ hipError_t hipLaunchByPtr(const void* hostFunction) {
   ihipExec_t exec;
   PlatformState::Instance().PopExec(exec);
 
-  const auto* stream = reinterpret_cast<hip::Stream*>(exec.hStream_);
-  const auto deviceId = stream ? stream->DeviceId() : ihipGetDevice();
+  if (!hip::isValid(exec.hStream_)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
+  const auto deviceId = hip::Stream::DeviceId(exec.hStream_);
   if (deviceId == -1) {
     LogPrintfError("Wrong DeviceId: %d", deviceId);
     HIP_RETURN(hipErrorNoDevice);
