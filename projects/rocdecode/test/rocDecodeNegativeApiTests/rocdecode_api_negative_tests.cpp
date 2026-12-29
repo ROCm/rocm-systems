@@ -1520,6 +1520,161 @@ int RocDecodeApiNegativeTests::TestParseVideoDataFormatChange() {
     return result;
 }
 
+namespace {
+
+// ue(v) of H.264 clause 9.1
+void PutUe(HeaderBitWriter &bits, uint32_t value) {
+    int leading_zeros = 0;
+    while ((value + 1) >> (leading_zeros + 1)) {
+        leading_zeros++;
+    }
+    bits.Put(value + 1, 2 * leading_zeros + 1);
+}
+
+// Appends an Annex B NAL unit. The payloads below need no emulation prevention bytes.
+void AppendNalUnit(std::vector<uint8_t> &access_unit, uint8_t header, HeaderBitWriter &payload) {
+    payload.Put(1, 1);  // rbsp_stop_one_bit
+    access_unit.insert(access_unit.end(), {0, 0, 1, header});
+    access_unit.insert(access_unit.end(), payload.Bytes().begin(), payload.Bytes().end());
+}
+
+// An access unit with a sequence parameter set of the High 4:4:4 Predictive profile (64x64, 8 bit 4:2:0), a picture
+// parameter set and an IDR picture. The slice header is followed by no slice data, which the parser hands to the decoder
+// without reading it. lossless is qpprime_y_zero_transform_bypass_flag, the only thing that differs between the two.
+std::vector<uint8_t> AvcLosslessTestPicture(bool lossless) {
+    HeaderBitWriter sps;
+    sps.Put(244, 8);        // profile_idc
+    sps.Put(0, 8);          // constraint_set flags, reserved_zero_2bits
+    sps.Put(10, 8);         // level_idc
+    PutUe(sps, 0);          // seq_parameter_set_id
+    PutUe(sps, 1);          // chroma_format_idc: 4:2:0
+    PutUe(sps, 0);          // bit_depth_luma_minus8
+    PutUe(sps, 0);          // bit_depth_chroma_minus8
+    sps.Put(lossless, 1);   // qpprime_y_zero_transform_bypass_flag
+    sps.Put(0, 1);          // seq_scaling_matrix_present_flag
+    PutUe(sps, 0);          // log2_max_frame_num_minus4
+    PutUe(sps, 2);          // pic_order_cnt_type
+    PutUe(sps, 1);          // max_num_ref_frames
+    sps.Put(0, 1);          // gaps_in_frame_num_value_allowed_flag
+    PutUe(sps, 3);          // pic_width_in_mbs_minus1
+    PutUe(sps, 3);          // pic_height_in_map_units_minus1
+    sps.Put(3, 2);          // frame_mbs_only_flag, direct_8x8_inference_flag
+    sps.Put(0, 2);          // frame_cropping_flag, vui_parameters_present_flag
+
+    HeaderBitWriter pps;
+    PutUe(pps, 0);          // pic_parameter_set_id
+    PutUe(pps, 0);          // seq_parameter_set_id
+    pps.Put(0, 2);          // entropy_coding_mode_flag, bottom_field_pic_order_in_frame_present_flag
+    PutUe(pps, 0);          // num_slice_groups_minus1
+    PutUe(pps, 0);          // num_ref_idx_l0_default_active_minus1
+    PutUe(pps, 0);          // num_ref_idx_l1_default_active_minus1
+    pps.Put(0, 3);          // weighted_pred_flag, weighted_bipred_idc
+    PutUe(pps, 0);          // pic_init_qp_minus26
+    PutUe(pps, 0);          // pic_init_qs_minus26
+    PutUe(pps, 0);          // chroma_qp_index_offset
+    pps.Put(0, 3);          // deblocking_filter_control_present_flag, constrained_intra_pred_flag, redundant_pic_cnt_present_flag
+
+    HeaderBitWriter slice;
+    PutUe(slice, 0);        // first_mb_in_slice
+    PutUe(slice, 7);        // slice_type: I
+    PutUe(slice, 0);        // pic_parameter_set_id
+    slice.Put(0, 4);        // frame_num
+    PutUe(slice, 0);        // idr_pic_id
+    slice.Put(0, 2);        // no_output_of_prior_pics_flag, long_term_reference_flag
+    PutUe(slice, 0);        // slice_qp_delta
+
+    std::vector<uint8_t> access_unit;
+    AppendNalUnit(access_unit, 0x67, sps);
+    AppendNalUnit(access_unit, 0x68, pps);
+    AppendNalUnit(access_unit, 0x65, slice);
+    return access_unit;
+}
+
+// Callbacks seen by TestParseVideoDataAvcLossless()
+struct AvcLosslessCallbacks {
+    int sequences = 0;
+    int pictures = 0;
+    int displayed = 0;
+};
+
+int ROCDECAPI AvcLosslessSequenceCallback(void *user_data, RocdecVideoFormat *) {
+    static_cast<AvcLosslessCallbacks *>(user_data)->sequences++;
+    return 1;
+}
+
+int ROCDECAPI AvcLosslessDecodeCallback(void *user_data, RocdecPicParams *) {
+    static_cast<AvcLosslessCallbacks *>(user_data)->pictures++;
+    return 1;
+}
+
+int ROCDECAPI AvcLosslessDisplayCallback(void *user_data, RocdecParserDispInfo *) {
+    static_cast<AvcLosslessCallbacks *>(user_data)->displayed++;
+    return 1;
+}
+
+} // namespace
+
+int RocDecodeApiNegativeTests::TestParseVideoDataAvcLossless() {
+    std::cout << "info: Executing H.264 lossless test cases for the rocDecParseVideoData API" << std::endl;
+    int result = EXIT_SUCCESS;
+
+    // VA-API would decode H.264 lossless pictures to wrong pixels without an error, so rocDecParseVideoData has to return
+    // an error for them and never hand them to the decode callback. The pictures around them, and streams of the same
+    // profile without lossless coding, still have to decode. These tests need no decoder and no GPU.
+    const struct {
+        const char *name;
+        std::vector<bool> lossless;    // of each picture
+        const char *expected_results;  // S for each picture that rocDecParseVideoData has to accept, E for each one it has to reject
+        int expected_sequences;        // sequence callbacks
+        int expected_pictures;         // decode and display callbacks
+    } test_cases[] = {
+        {"High 4:4:4 Predictive profile without lossless coding", {false, false}, "SS", 1, 2},
+        {"lossless", {true, true}, "EE", 0, 0},
+        {"lossless, then not", {true, false}, "ES", 1, 1},
+        {"lossless coding turned on and off by sequence parameter sets with the same id and size", {false, true, true, false}, "SEES", 2, 2},
+    };
+    for (const auto &test_case : test_cases) {
+        AvcLosslessCallbacks callbacks;
+        RocdecParserParams params = {};
+        params.codec_type = rocDecVideoCodec_AVC;
+        params.max_num_decode_surfaces = 1;
+        params.max_display_delay = 1;
+        params.user_data = &callbacks;
+        params.pfn_sequence_callback = AvcLosslessSequenceCallback;
+        params.pfn_decode_picture = AvcLosslessDecodeCallback;
+        params.pfn_display_picture = AvcLosslessDisplayCallback;
+        RocdecVideoParser parser_handle = nullptr;
+        rocDecStatus rocdecode_status = rocDecCreateVideoParser(&parser_handle, &params);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << test_case.name << ": rocDecCreateVideoParser returned status " << rocdecode_status << std::endl;
+            result = EXIT_FAILURE;
+            continue;
+        }
+        std::string results;
+        for (bool lossless : test_case.lossless) {
+            const std::vector<uint8_t> access_unit = AvcLosslessTestPicture(lossless);
+            RocdecSourceDataPacket packet = {};
+            packet.payload = access_unit.data();
+            packet.payload_size = static_cast<uint32_t>(access_unit.size());
+            results += rocDecParseVideoData(parser_handle, &packet) == ROCDEC_SUCCESS ? "S" : "E";
+        }
+        RocdecSourceDataPacket packet = {};
+        packet.flags = ROCDEC_PKT_ENDOFSTREAM;
+        rocdecode_status = rocDecParseVideoData(parser_handle, &packet);
+        rocDecDestroyVideoParser(parser_handle);
+        if (rocdecode_status != ROCDEC_SUCCESS || results != test_case.expected_results || callbacks.sequences != test_case.expected_sequences ||
+            callbacks.pictures != test_case.expected_pictures || callbacks.displayed != test_case.expected_pictures) {
+            std::cerr << "H.264 " << test_case.name << ": expected results " << test_case.expected_results << " (S success, E error), status "
+                      << ROCDEC_SUCCESS << " at the end of the stream, " << test_case.expected_sequences << " sequence callbacks and "
+                      << test_case.expected_pictures << " pictures decoded and displayed, but got results " << results << ", status "
+                      << rocdecode_status << ", " << callbacks.sequences << " sequence callbacks, " << callbacks.pictures
+                      << " pictures decoded and " << callbacks.displayed << " displayed" << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
 int RocDecodeApiNegativeTests::TestinvalidDestroyVideoParser() {
     std::cout << "info: Executing negative test cases for the rocDecDestroyVideoParser API" << std::endl;
     // Scenario 1: Pass nullptr for parser_handle
@@ -1882,6 +2037,7 @@ int RocDecodeApiNegativeTests::RunTests() {
         TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestFailedReconfigureDecoder() ||
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestParseVideoDataFormatChange() ||
+        TestParseVideoDataAvcLossless() ||
         TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
         TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {

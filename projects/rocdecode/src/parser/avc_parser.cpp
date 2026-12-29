@@ -463,6 +463,13 @@ bool AvcVideoParser::IsNewPicture(const AvcSliceHeader *prev_slice_header, const
 
 ParserResult AvcVideoParser::NotifyNewSps(AvcSeqParameterSet *p_sps) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(p_sps));
+    // Neither VA-API nor the VCN decode message has a way to pass this flag on, so the pictures would be decoded to wrong
+    // pixels without an error. 4:2:2 and 4:4:4 are left to the app: the sequence callback reports the chroma format.
+    if (p_sps->qpprime_y_zero_transform_bypass_flag && p_sps->chroma_format_idc <= 1) {
+        ErrorLog(g_rocdec_logger, "H.264 lossless coding (qpprime_y_zero_transform_bypass_flag equal to 1) is not supported.");
+        FunctionExitLog(g_rocdec_logger);
+        return PARSER_NOT_SUPPORTED;
+    }
     video_format_params_.codec = rocDecVideoCodec_AVC;
     video_format_params_.frame_rate.numerator = frame_rate_.numerator;
     video_format_params_.frame_rate.denominator = frame_rate_.denominator;
@@ -1736,6 +1743,12 @@ ParserResult AvcVideoParser::ActivateParameterSets(uint32_t pps_id) {
         dpb_buffer_.dpb_size = dpb_size;
         dpb_buffer_.dpb_size = dpb_buffer_.dpb_size > AVC_MAX_DPB_FRAMES ? AVC_MAX_DPB_FRAMES : dpb_buffer_.dpb_size;
         CheckAndAdjustDecBufPoolSize(dpb_buffer_.dpb_size);
+        new_seq_activated_ = true;
+    }
+
+    // A new SPS can turn on lossless coding with the same id, dimensions and DPB size. Start a new sequence for it too, so
+    // that NotifyNewSps() rejects it.
+    if (p_sps->qpprime_y_zero_transform_bypass_flag && p_sps->chroma_format_idc <= 1) {
         new_seq_activated_ = true;
     }
 
