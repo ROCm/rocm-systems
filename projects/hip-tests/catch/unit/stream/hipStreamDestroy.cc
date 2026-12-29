@@ -99,8 +99,15 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_WithPendingWork) {
  */
 HIP_TEST_CASE(Unit_hipStreamDestroy_CapturingStreamFromOtherThread) {
   hipStream_t capturing, other;
+  hipEvent_t event;
+  hipMemPool_t pool;
   HIP_CHECK(hipStreamCreate(&capturing));
   HIP_CHECK(hipStreamCreate(&other));
+  HIP_CHECK(hipDeviceGetDefaultMemPool(&pool, 0));
+  // Recorded and complete before the capture, so event queries reach the thread's capture list.
+  HIP_CHECK(hipEventCreate(&event));
+  HIP_CHECK(hipEventRecord(event, other));
+  HIP_CHECK(hipEventSynchronize(event));
   HIP_CHECK(hipStreamBeginCapture(capturing, hipStreamCaptureModeThreadLocal));
 
   hipError_t destroyed = hipErrorUnknown;
@@ -108,11 +115,18 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_CapturingStreamFromOtherThread) {
   destroyer.join();
   REQUIRE(destroyed == hipSuccess);
 
-  void* memory = nullptr;
-  HIP_CHECK(hipMalloc(&memory, 256));
-  HIP_CHECK(hipStreamQuery(other));
-  HIP_CHECK(hipStreamSynchronize(other));
-  HIP_CHECK(hipFree(memory));
+  // Each section makes one of these the first call to look at the capture list.
+  SECTION("allocation") {
+    void* memory = nullptr;
+    HIP_CHECK(hipMalloc(&memory, 256));
+    HIP_CHECK(hipFree(memory));
+  }
+  SECTION("stream") { HIP_CHECK(hipStreamSynchronize(other)); }
+  SECTION("event query") { HIP_CHECK(hipEventQuery(event)); }
+  SECTION("event synchronize") { HIP_CHECK(hipEventSynchronize(event)); }
+  SECTION("memory pool") { HIP_CHECK(hipDeviceSetMemPool(0, pool)); }
+
+  HIP_CHECK(hipEventDestroy(event));
   HIP_CHECK(hipStreamDestroy(other));
 }
 #endif

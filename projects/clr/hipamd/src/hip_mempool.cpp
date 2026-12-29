@@ -46,7 +46,7 @@ hipError_t hipDeviceSetMemPool(int device, hipMemPool_t mem_pool) {
   if ((mem_pool == nullptr) || (static_cast<size_t>(device) >= g_devices.size())) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
   auto poolDevice = reinterpret_cast<hip::MemoryPool*>(mem_pool)->Device();
@@ -314,7 +314,7 @@ hipError_t hipMemPoolCreate(hipMemPool_t* mem_pool, const hipMemPoolProps* pool_
   if (IS_WINDOWS && pool_props->handleTypes == hipMemHandleTypePosixFileDescriptor) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
   auto device = g_devices[pool_props->location.id];
@@ -330,7 +330,7 @@ hipError_t hipMemPoolDestroy(hipMemPool_t mem_pool) {
   if (mem_pool == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
   hip::MemoryPool* hip_mem_pool = reinterpret_cast<hip::MemoryPool*>(mem_pool);

@@ -648,7 +648,7 @@ hipError_t hipDeviceSetCacheConfig(hipFuncCache_t cacheConfig) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
 
@@ -698,7 +698,7 @@ hipError_t hipDeviceSetSharedMemConfig(hipSharedMemConfig config) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  if (!hip::tls.capture_streams_.empty() || !g_captureStreams.empty()) {
+  if (hip::ThreadHasCapture() || !g_captureStreams.empty()) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
 
