@@ -34,12 +34,40 @@ std::vector<uint8_t> MakePattern(size_t bytes, uint8_t seed) {
   return pattern;
 }
 
+// floor(2^64 / golden ratio), the 64-bit multiplicative-hash constant. The top byte of the
+// product depends on every bit of i, so the fill never repeats with a power-of-two period and a
+// source offset that is wrong by any amount (including one truncated at 2^32) is detected.
+constexpr uint64_t kFillHashMultiplier = 0x9E3779B97F4A7C15ull;
+
 __global__ void FillPattern(unsigned char* buf, size_t n, unsigned int salt) {
   for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < n;
        i += static_cast<size_t>(gridDim.x) * blockDim.x) {
-    buf[i] = static_cast<unsigned char>((i * 2654435761u) >> 13) ^ static_cast<unsigned char>(salt);
+    // Shift by 56 (64 - 8) to keep the top byte of the 64-bit product.
+    buf[i] = static_cast<unsigned char>((static_cast<uint64_t>(i) * kFillHashMultiplier) >> 56) ^
+             static_cast<unsigned char>(salt);
   }
 }
+
+// A device allocation for the large and near-capacity cases. hipMemGetInfo is only a snapshot,
+// so the allocation itself can still run out of memory; that skips the test instead of failing it.
+class SkippingDeviceAlloc {
+ public:
+  explicit SkippingDeviceAlloc(size_t bytes) {
+    const hipError_t status = hipMalloc(reinterpret_cast<void**>(&ptr_), bytes);
+    if (status == hipErrorOutOfMemory) {
+      static_cast<void>(hipGetLastError());
+      HIP_SKIP_TEST("Device allocation failed with hipErrorOutOfMemory");
+    }
+    HIP_CHECK(status);
+  }
+  ~SkippingDeviceAlloc() { static_cast<void>(hipFree(ptr_)); }
+  SkippingDeviceAlloc(const SkippingDeviceAlloc&) = delete;
+  SkippingDeviceAlloc& operator=(const SkippingDeviceAlloc&) = delete;
+  unsigned char* ptr() const { return ptr_; }
+
+ private:
+  unsigned char* ptr_ = nullptr;
+};
 
 // Counts bytes of dst that differ from src inside [dst_off, dst_off + len) or from the
 // sentinel outside of it.
@@ -56,9 +84,12 @@ __global__ void CountMismatches(const unsigned char* src, size_t src_off, const 
 }
 
 // Copies `size` bytes device to device with the API at the given offsets, then verifies the
-// copied range and the guard bytes around it on the device. Skips when free memory is short.
+// copied range and the guard bytes around it on the device. The destination range starts kGuard
+// bytes into its allocation, so there are at least kGuard - dst_off guard bytes on both sides.
+// Skips when free memory is short or an allocation runs out of memory.
 void LargeDeviceCopy(size_t size, size_t src_off, size_t dst_off) {
   const size_t total = size + 2 * kGuard;
+  const size_t dst_start = kGuard + dst_off;
   size_t free_mem = 0, total_mem = 0;
   HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
   INFO("size " << size << " src_off " << src_off << " dst_off " << dst_off << " free " << free_mem);
@@ -67,8 +98,8 @@ void LargeDeviceCopy(size_t size, size_t src_off, size_t dst_off) {
   }
 
   StreamGuard stream(Streams::created);
-  LinearAllocGuard<unsigned char> src(LinearAllocs::hipMalloc, total);
-  LinearAllocGuard<unsigned char> dst(LinearAllocs::hipMalloc, total);
+  SkippingDeviceAlloc src(total);
+  SkippingDeviceAlloc dst(total);
   LinearAllocGuard<unsigned long long> bad(LinearAllocs::hipMalloc, sizeof(unsigned long long));
 
   FillPattern<<<1024, 256>>>(src.ptr(), total, static_cast<unsigned int>(size));
@@ -78,11 +109,11 @@ void LargeDeviceCopy(size_t size, size_t src_off, size_t dst_off) {
   HIP_CHECK(hipDeviceSynchronize());
 
   hipMemcpyAttributes attr = MakeAttr();
-  HIP_CHECK(hipMemcpyWithAttributesAsync(dst.ptr() + dst_off, src.ptr() + src_off, size, &attr,
+  HIP_CHECK(hipMemcpyWithAttributesAsync(dst.ptr() + dst_start, src.ptr() + src_off, size, &attr,
                                          stream.stream()));
   HIP_CHECK(hipStreamSynchronize(stream.stream()));
 
-  CountMismatches<<<4096, 256>>>(src.ptr(), src_off, dst.ptr(), dst_off, size, total, bad.ptr());
+  CountMismatches<<<4096, 256>>>(src.ptr(), src_off, dst.ptr(), dst_start, size, total, bad.ptr());
   HIP_CHECK(hipGetLastError());
   unsigned long long bad_h = 0;
   HIP_CHECK(hipMemcpy(&bad_h, bad.ptr(), sizeof(bad_h), hipMemcpyDeviceToHost));
@@ -276,7 +307,7 @@ HIP_TEST_CASE(Unit_hipMemcpyWithAttributesAsync_Large_DeviceToDevice) {
 /**
  * Test Description
  * ------------------------
- * - A device to device copy between two buffers that together take about 90% of the free device
+ * - A device to device copy between two buffers that together take about 80% of the free device
  *   memory: the copied range matches the source and the guard bytes are untouched.
  * Test source
  * ------------------------
@@ -285,8 +316,9 @@ HIP_TEST_CASE(Unit_hipMemcpyWithAttributesAsync_Large_DeviceToDevice) {
 HIP_TEST_CASE(Unit_hipMemcpyWithAttributesAsync_NearCapacity_DeviceToDevice) {
   size_t free_mem = 0, total_mem = 0;
   HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
-  // Each buffer is 45% of free memory, rounded down to a page, less the guard bytes.
-  const size_t per_buffer = (free_mem / 100 * 45) & ~size_t{4095};
+  // Each buffer is 40% of free memory, rounded down to a page, less the guard bytes. 80% in
+  // total leaves headroom for runtime and scratch allocations.
+  const size_t per_buffer = (free_mem / 100 * 40) & ~size_t{4095};
   if (per_buffer <= 2 * kGuard + 4096) {
     HIP_SKIP_TEST("Not enough free device memory");
   }

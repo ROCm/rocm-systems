@@ -30,12 +30,41 @@ hipMemcpy3DBatchOp MakePointerToPointerOp(void* source, void* destination, hipEx
   return op;
 }
 
+// floor(2^64 / golden ratio), the 64-bit multiplicative-hash constant. The top byte of the
+// product depends on every bit of i, so the fill never repeats with a power-of-two period and a
+// source offset that is wrong by any amount (including a layer offset truncated at 2^32) is
+// detected.
+constexpr uint64_t kFillHashMultiplier = 0x9E3779B97F4A7C15ull;
+
 __global__ void FillPattern(unsigned char* buf, size_t n, unsigned int salt) {
   for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < n;
        i += static_cast<size_t>(gridDim.x) * blockDim.x) {
-    buf[i] = static_cast<unsigned char>((i * 2654435761u) >> 13) ^ static_cast<unsigned char>(salt);
+    // Shift by 56 (64 - 8) to keep the top byte of the 64-bit product.
+    buf[i] = static_cast<unsigned char>((static_cast<uint64_t>(i) * kFillHashMultiplier) >> 56) ^
+             static_cast<unsigned char>(salt);
   }
 }
+
+// A device allocation for the large and near-capacity cases. hipMemGetInfo is only a snapshot,
+// so the allocation itself can still run out of memory; that skips the test instead of failing it.
+class SkippingDeviceAlloc {
+ public:
+  explicit SkippingDeviceAlloc(size_t bytes) {
+    const hipError_t status = hipMalloc(reinterpret_cast<void**>(&ptr_), bytes);
+    if (status == hipErrorOutOfMemory) {
+      static_cast<void>(hipGetLastError());
+      HIP_SKIP_TEST("Device allocation failed with hipErrorOutOfMemory");
+    }
+    HIP_CHECK(status);
+  }
+  ~SkippingDeviceAlloc() { static_cast<void>(hipFree(ptr_)); }
+  SkippingDeviceAlloc(const SkippingDeviceAlloc&) = delete;
+  SkippingDeviceAlloc& operator=(const SkippingDeviceAlloc&) = delete;
+  unsigned char* ptr() const { return ptr_; }
+
+ private:
+  unsigned char* ptr_ = nullptr;
+};
 
 // Walks every byte of the destination allocation. Bytes inside the copied volume must match the
 // source byte at the same (x, y, z); bytes in row or layer padding must still be the sentinel.
@@ -60,7 +89,7 @@ __global__ void CountMismatches3D(const unsigned char* src, size_t src_row, size
 
 // Copies a width x height x depth byte volume device to device with row and layer padding that
 // differs between source and destination, then verifies the whole destination allocation on the
-// device. Skips when free memory is short.
+// device. Skips when free memory is short or an allocation runs out of memory.
 void LargeVolumeCopy(size_t width, size_t height, size_t depth) {
   const size_t src_row = width + 13, src_layer_rows = height + 1;
   const size_t dst_row = width + 29, dst_layer_rows = height + 2;
@@ -75,8 +104,8 @@ void LargeVolumeCopy(size_t width, size_t height, size_t depth) {
   }
 
   StreamGuard stream(Streams::created);
-  LinearAllocGuard<unsigned char> src(LinearAllocs::hipMalloc, src_total);
-  LinearAllocGuard<unsigned char> dst(LinearAllocs::hipMalloc, dst_total);
+  SkippingDeviceAlloc src(src_total);
+  SkippingDeviceAlloc dst(dst_total);
   LinearAllocGuard<unsigned long long> bad(LinearAllocs::hipMalloc, sizeof(unsigned long long));
   FillPattern<<<1024, 256>>>(src.ptr(), src_total, static_cast<unsigned int>(depth));
   HIP_CHECK(hipGetLastError());
@@ -351,7 +380,7 @@ HIP_TEST_CASE(Unit_hipMemcpy3DWithAttributesAsync_Large_DeviceToDevice) {
  * Test Description
  * ------------------------
  * - A device to device copy of a padded byte volume whose source and destination allocations
- *   together take about 90% of the free device memory: every byte of the destination matches the
+ *   together take about 80% of the free device memory: every byte of the destination matches the
  *   source inside the volume and the sentinel in the padding.
  * Test source
  * ------------------------
@@ -363,7 +392,7 @@ HIP_TEST_CASE(Unit_hipMemcpy3DWithAttributesAsync_NearCapacity_DeviceToDevice) {
   constexpr size_t kLayerBytes = (kWidth + 29) * (kHeight + 2);
   size_t free_mem = 0, total_mem = 0;
   HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
-  const size_t depth = (free_mem / 100 * 45) / kLayerBytes;
+  const size_t depth = (free_mem / 100 * 40) / kLayerBytes;
   if (depth == 0) {
     HIP_SKIP_TEST("Not enough free device memory");
   }
