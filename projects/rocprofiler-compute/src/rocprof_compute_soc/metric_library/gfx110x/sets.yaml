@@ -2,7 +2,6 @@ compute_thruput_flops:
   title: Compute Throughput FLOPS
   metrics:
   - compute.valu_flops
-  - compute.valu_flops_f64
 launch_stats:
   title: Launch Stats
   metrics:

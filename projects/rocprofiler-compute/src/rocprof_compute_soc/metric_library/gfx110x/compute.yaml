@@ -107,12 +107,6 @@ compute.lds_parameter_load_insts:
   description: >-
     Number of LDS parameter load instructions. These load shader input parameters that
     have been staged in LDS for efficient access by the wavefront.
-compute.total_flops:
-  name: Performance (GFLOPs)
-  formula: SUM($wave_size * SQ_INSTS_VALU_sum) / (SUM(End_Timestamp - Start_Timestamp) / 1e9) / 1e9
-  unit: GFLOP/s
-  description: >-
-    Achieved compute throughput in billions of floating-point operations per second.
 compute.total_insts:
   name: Total Instructions
   formula: AVG(SQ_INSTS_ALL_sum)
@@ -124,12 +118,6 @@ compute.valu_flops:
   unit: GFLOP/s
   description: Floating-point operations per second on the VALU.
   peak: $max_sclk * $cu_per_gpu * 128 / 1000
-compute.valu_flops_f64:
-  name: VALU FLOPs (F64)
-  formula: SUM(SQ_INSTS_VALU_DP_sum * $wave_size) / SUM(End_Timestamp - Start_Timestamp)
-  unit: GFLOP/s
-  description: 64-bit floating-point operations per second on the VALU.
-  peak: $max_sclk * $cu_per_gpu * 4 / 1000
 compute.wave32_lds_parameter_load_insts:
   name: WAVE32 LDS Parameter Load Instructions
   formula: AVG(SQ_INSTS_WAVE32_LDS_PARAM_LOAD_sum)
