@@ -119,10 +119,10 @@ class DeviceLinkerFatObjectCMakeTest(unittest.TestCase):
                      and (_cmake_version() or (0, 0)) >= (3, 20),
                      "needs cc, cmake >= 3.20 and ninja on PATH")
 class FatObjectHeaderEditRebuildTest(unittest.TestCase):
-    """Builds a fat object, with cc standing in for amdclang++, that includes an nccl_device header staged by
+    """Builds fat objects, with cc standing in for amdclang++, that include nccl_device headers staged by
     rccl_stage_nccl_device_headers as src/CMakeLists.txt stages them, and checks that the first build after an
-    edit to that header recompiles the object. Ninja checks an object's headers before the copy runs, so this
-    needs the depfile and the copies declared as BYPRODUCTS.
+    edit to a header recompiles the object that includes it. Ninja checks an object's headers before the copy
+    runs, so this needs the depfile and the copies declared as an OUTPUT or BYPRODUCTS.
     """
 
     def _ninja(self, build):
@@ -135,10 +135,14 @@ class FatObjectHeaderEditRebuildTest(unittest.TestCase):
             build = root / "build"
             hipify = src / "hipify_include"  # stands in for hipify/src/include
             (hipify / "nccl_device" / "gin").mkdir(parents=True)
-            (hipify / "nccl_device.h").write_text('#include "nccl_device/gin/gin.h"\n')
-            header = hipify / "nccl_device" / "gin" / "gin.h"
-            header.write_text("#define GIN 1\n")
-            (src / "fat.cpp").write_text('#include "nccl_device.h"\nint gin = GIN;\n')
+            gin = hipify / "nccl_device" / "gin" / "gin.h"
+            gin.write_text("#define GIN 1\n")
+            # nccl_device.h is copied apart from nccl_device/. Its includer gets no other staged header, which on
+            # CMake < 3.26 (copy_directory rewrites every copy) would otherwise rebuild it anyway.
+            top = hipify / "nccl_device.h"
+            top.write_text("#define TOP 1\n")
+            (src / "gin.cpp").write_text('#include "nccl_device/gin/gin.h"\nint gin = GIN;\n')
+            (src / "top.cpp").write_text('#include "nccl_device.h"\nint top = TOP;\n')
             fake_clang = root / "fake_clang"
             fake_clang.write_text(f"#!{sys.executable}\n{FAKE_CLANG}")
             fake_clang.chmod(0o755)
@@ -157,20 +161,22 @@ class FatObjectHeaderEditRebuildTest(unittest.TestCase):
                 "rccl_stage_nccl_device_headers(_staged ${_hipify} ${CMAKE_BINARY_DIR}/include\n"
                 "  ${_hipify}/nccl_device.h ${_hipify}/nccl_device/gin/gin.h)\n"
                 "add_custom_target(copy_nccl_device_headers DEPENDS ${_staged})\n"
-                "dl_add_fat_object(fat ${CMAKE_SOURCE_DIR}/fat.cpp)\n"
+                "dl_add_fat_object(fat_gin ${CMAKE_SOURCE_DIR}/gin.cpp)\n"
+                "dl_add_fat_object(fat_top ${CMAKE_SOURCE_DIR}/top.cpp)\n"
                 "add_custom_target(fat_objects ALL DEPENDS ${DEVICE_LINKER_OBJECTS})\n"
                 # As device_linker_build: the copy is only an order-only dependency of the compile.
                 "add_dependencies(fat_objects copy_nccl_device_headers)\n"
             )
             subprocess.run(["cmake", "-G", "Ninja", "-S", str(src), "-B", str(build)],
                            check=True, capture_output=True, text=True)
-            self.assertIn("DL compile: fat", self._ninja(build))
+            self.assertIn("DL compile: fat_top", self._ninja(build))
 
-            time.sleep(1.1)  # so the edit is newer than the copy on a filesystem with 1 s timestamps
-            header.write_text("#define GIN 2\n")
+            for header, text, obj in ((gin, "#define GIN 2\n", "fat_gin"), (top, "#define TOP 2\n", "fat_top")):
+                time.sleep(1.1)  # so the edit is newer than the copy on a filesystem with 1 s timestamps
+                header.write_text(text)
 
-            self.assertIn("DL compile: fat", self._ninja(build))
-            self.assertIn("no work to do", self._ninja(build))
+                self.assertIn(f"DL compile: {obj}", self._ninja(build), header.name)
+                self.assertIn("no work to do", self._ninja(build), header.name)
 
 
 if __name__ == "__main__":

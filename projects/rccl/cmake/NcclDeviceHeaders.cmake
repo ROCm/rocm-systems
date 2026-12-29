@@ -30,11 +30,12 @@ function(rccl_stage_nccl_device_headers OUT_VAR FROM TO)
     )
   else()
     # On older CMake, copy_directory is unconditional and can retrigger rebuilds.
-    # Use a touched stamp to keep OUTPUT >= DEPENDS after successful staging.
+    # Use a touched stamp to keep OUTPUT >= DEPENDS after successful staging; nccl_device.h's copy is then a
+    # BYPRODUCT too.
     set(_output "${TO}/.nccl_device_headers.stamp")
     add_custom_command(
       OUTPUT ${_output}
-      BYPRODUCTS ${_byproducts}
+      BYPRODUCTS "${TO}/nccl_device.h" ${_byproducts}
       COMMAND ${CMAKE_COMMAND} -E make_directory "${TO}"
       COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FROM}/nccl_device.h" "${TO}/"
       COMMAND ${CMAKE_COMMAND} -E copy_directory "${FROM}/nccl_device" "${TO}/nccl_device"
