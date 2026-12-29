@@ -1,11 +1,3 @@
-gl0.ai:
-  name: GL0 Arithmetic Intensity
-  formula: SUM($wave_size * SQ_INSTS_VALU_sum) / (64 * SUM(TCP_REQ_sum))
-  unit: FLOPs/Byte
-  description: >-
-    Arithmetic Intensity relative to the L0 cache (TCP). Higher values indicate more
-    compute operations per byte of data loaded, suggesting compute-bound behavior. Lower
-    values suggest memory-bound behavior limited by L0 bandwidth.
 gl0.busy:
   name: GL0 Busy (TCP)
   formula: 100 * SUM(TCP_GATE_EN2) / SUM(GRBM_GUI_ACTIVE * MAX(1, TO_INT($cu_per_gpu / 2)))

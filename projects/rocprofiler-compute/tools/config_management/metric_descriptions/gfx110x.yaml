@@ -25,10 +25,6 @@ System Speed-of-Light:
       plain: Floating-point operations per second on the VALU.
       rst: Floating-point operations per second on the VALU.
       unit: GFLOP/s
-    VALU FLOPs (F64):
-      plain: 64-bit floating-point operations per second on the VALU.
-      rst: 64-bit floating-point operations per second on the VALU.
-      unit: GFLOP/s
     IPC:
       plain: Average number of instructions per active WGP cycle.
       rst: Average number of instructions per active WGP cycle.
@@ -98,27 +94,6 @@ System Speed-of-Light:
       plain: The number of bytes per second the scalar data cache (sL1D) reads from the GL1 cache. Scalar operations load uniform data shared across all threads in a wavefront, making efficient caching critical for performance.
       rst: The number of bytes per second the scalar data cache (sL1D) reads from the GL1 cache. Scalar operations load uniform data shared across all threads in a wavefront, making efficient caching critical for performance.
       unit: GB/s
-  Roofline Plot Points:
-    AI L2:
-      plain: Arithmetic Intensity relative to the L2 cache. This metric shows compute density relative to L2 cache traffic. Higher values indicate better data reuse upstream of L2, while lower values suggest heavy traffic into L2.
-      rst: Arithmetic Intensity relative to the L2 cache. This metric shows compute density relative to L2 cache traffic. Higher values indicate better data reuse upstream of L2, while lower values suggest heavy traffic into L2.
-      unit: FLOPs/Byte
-    AI L1:
-      plain: Arithmetic Intensity relative to the L1 cache. This metric shows compute density relative to L1 cache traffic. Higher values indicate better data reuse upstream of L1, while lower values suggest heavy traffic into L1.
-      rst: Arithmetic Intensity relative to the L1 cache. This metric shows compute density relative to L1 cache traffic. Higher values indicate better data reuse upstream of L1, while lower values suggest heavy traffic into L1.
-      unit: FLOPs/Byte
-    AI L0:
-      plain: Arithmetic Intensity relative to the L0 cache (TCP). Higher values indicate more compute operations per byte of data loaded, suggesting compute-bound behavior. Lower values suggest memory-bound behavior limited by L0 bandwidth.
-      rst: Arithmetic Intensity relative to the L0 cache (TCP). Higher values indicate more compute operations per byte of data loaded, suggesting compute-bound behavior. Lower values suggest memory-bound behavior limited by L0 bandwidth.
-      unit: FLOPs/Byte
-    AI LDS:
-      plain: Arithmetic Intensity relative to the Local Data Share (LDS). Higher values indicate more compute per byte of LDS traffic, suggesting effective reuse of shared data within a workgroup. Lower values suggest memory-bound behavior limited by LDS bandwidth or bank-conflict pressure.
-      rst: Arithmetic Intensity relative to the Local Data Share (LDS). Higher values indicate more compute per byte of LDS traffic, suggesting effective reuse of shared data within a workgroup. Lower values suggest memory-bound behavior limited by LDS bandwidth or bank-conflict pressure.
-      unit: FLOPs/Byte
-    Performance (GFLOPs):
-      plain: Achieved compute throughput in billions of floating-point operations per second.
-      rst: Achieved compute throughput in billions of floating-point operations per second.
-      unit: GFLOP/s
 Memory Chart:
   Instruction Cache:
     L1I Requests:

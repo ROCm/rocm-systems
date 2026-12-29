@@ -1632,13 +1632,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 139
-    - architectures:
-      - gfx1100
-      - gfx1101
-      - gfx1102
-      - gfx1103
-      block: SQ
-      event: 182
   - name: SQ_INSTS_VALU_TRANS
     description: ''
     properties: []
@@ -2783,10 +2776,6 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
-      - gfx1100
-      - gfx1101
-      - gfx1102
-      - gfx1103
       expression: reduce(SQ_INSTS_VALU_DP,sum)
   - name: SQ_INSTS_VALU_TRANS_sum
     description: ''
