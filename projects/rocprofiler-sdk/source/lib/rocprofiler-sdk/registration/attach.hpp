@@ -25,6 +25,7 @@
 #include "lib/common/attach_protocol.hpp"
 
 #include <rocprofiler-sdk/experimental/registration.h>
+#include <rocprofiler-sdk/fwd.h>
 #include <rocprofiler-sdk/registration.h>
 
 #include <dlfcn.h>
@@ -33,9 +34,17 @@ namespace rocprofiler
 {
 namespace registration
 {
-// Call tool_attach for all registered clients.
+// Internal attachment-tool configuration invoked by rocprofiler-register.
+rocprofiler_status_t
+configure_attachment_tools(const char*);
+
+// Invoke tool_attach, when provided, only for clients configured by attachment.
 attach_protocol::result_t
 attach();
+
+// Invoke tool_detach, when provided, only for clients configured by attachment.
+rocprofiler_status_t
+detach();
 
 inline attach_protocol::result_t
 decode_tool_attach_result(int result)

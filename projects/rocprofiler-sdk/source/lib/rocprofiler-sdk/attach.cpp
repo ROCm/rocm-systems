@@ -21,7 +21,6 @@
 // SOFTWARE.
 
 #include "lib/rocprofiler-sdk/registration/attach.hpp"
-#include "lib/rocprofiler-sdk/registration.hpp"
 
 #include <rocprofiler-sdk/defines.h>
 #include <rocprofiler-sdk/fwd.h>

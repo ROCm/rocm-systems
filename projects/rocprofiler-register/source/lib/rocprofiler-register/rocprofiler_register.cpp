@@ -917,9 +917,7 @@ struct attach_environment
 {
     void set(const char* name, const char* value)
     {
-        const auto* previous = std::getenv(name);
-        changes.emplace_back(
-            name, previous ? std::optional<std::string>{ previous } : std::nullopt);
+        changes.emplace_back(name, common::get_env_optional(name));
         setenv(name, value, 1);
     }
 
@@ -1471,6 +1469,8 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
     {
         case ROCP_ATTACH_RESULT_SUCCESS:
             if(prev_tool_lib_path.empty()) prev_tool_lib_path = tool_lib_path;
+            // Rollback is only for failed attaches. Detach does not restore the
+            // environment changes from a successful attach.
             environment.commit();
             return ROCP_REG_SUCCESS;
         case ROCP_ATTACH_RESULT_CONFIG_MISMATCH: return ROCP_REG_ATTACH_CONFIG_MISMATCH;
