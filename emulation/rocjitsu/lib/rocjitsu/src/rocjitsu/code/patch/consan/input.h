@@ -22,6 +22,8 @@ namespace rocjitsu::consan {
 
 enum class InputErrorCode {
   None,
+  /// The code object contains no code (ElfAssumption::ContainsCode).
+  NothingToRewrite,
   InvalidImage,
   UnsupportedTarget,
   UnsupportedEntry,
