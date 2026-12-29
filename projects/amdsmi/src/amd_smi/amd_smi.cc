@@ -113,8 +113,6 @@ static amdsmi_memory_partition_type_t amdsmi_memory_partition_from_rsmi(
 static amdsmi_memory_partition_pending_action_t amdsmi_pending_action_from_rsmi(
     rsmi_memory_partition_pending_action_t action) {
   switch (action) {
-    case RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE:
-      return AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
     case RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD:
       return AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
     case RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT:

@@ -5373,20 +5373,18 @@ def amdsmi_get_gpu_memory_partition_config(processor_handle: processor_handle_t)
         mem_caps_list.append("N/A")
 
     # A newer library may report a value this wrapper has no name for.
+    modes = amdsmi_wrapper.amdsmi_memory_partition_type_t__enumvalues
+    mp_mode = modes.get(config.mp_mode, "UNKNOWN").replace("AMDSMI_MEMORY_PARTITION_", "")
+    pending_mp_mode = modes.get(config.pending_mp_mode, "UNKNOWN").replace(
+        "AMDSMI_MEMORY_PARTITION_", ""
+    )
     pending_action = amdsmi_wrapper.amdsmi_memory_partition_pending_action_t__enumvalues.get(
         config.pending_action, "UNKNOWN"
     ).replace("AMDSMI_MEMORY_PARTITION_PENDING_ACTION_", "")
-    pending_mp_mode = amdsmi_wrapper.amdsmi_memory_partition_type_t__enumvalues.get(
-        config.pending_mp_mode, "UNKNOWN"
-    ).replace("AMDSMI_MEMORY_PARTITION_", "")
-    if pending_mp_mode == "UNKNOWN" and pending_action == "NONE":
-        pending_mp_mode = "NONE"
 
     return_dict = {
         "partition_caps": mem_caps_list,
-        "mp_mode": amdsmi_wrapper.amdsmi_memory_partition_type_t__enumvalues[config.mp_mode]
-        .replace("AMDSMI_MEMORY_PARTITION_", "")
-        .replace("UNKNOWN", "N/A"),
+        "mp_mode": mp_mode.replace("UNKNOWN", "N/A"),
         "num_numa_ranges": "N/A",
         "numa_range": "N/A",
         "pending_mp_mode": pending_mp_mode,

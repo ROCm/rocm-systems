@@ -12,7 +12,7 @@ from common.common import amdsmi
 _WRAPPER = amdsmi.amdsmi_wrapper
 
 
-def _config_with(mp_mode, pending_mp_mode, pending_action) -> dict:
+def _config_with(*, mp_mode, pending_mp_mode, pending_action) -> dict:
     """Return the public dict for a library that fills the struct with these values."""
     handle = _WRAPPER.amdsmi_processor_handle()
 
@@ -31,16 +31,18 @@ def _config_with(mp_mode, pending_mp_mode, pending_action) -> dict:
 class TestMemoryPartitionConfigPending(unittest.TestCase):
     def _pending(self, pending_mp_mode, pending_action):
         config = _config_with(
-            _WRAPPER.AMDSMI_MEMORY_PARTITION_NPS1, pending_mp_mode, pending_action
+            mp_mode=_WRAPPER.AMDSMI_MEMORY_PARTITION_NPS1,
+            pending_mp_mode=pending_mp_mode,
+            pending_action=pending_action,
         )
         return config["pending_mp_mode"], config["pending_action"]
 
     def test_pending_change_reports_its_mode_and_action(self):
         self.assertEqual(
             _config_with(
-                _WRAPPER.AMDSMI_MEMORY_PARTITION_NPS1,
-                _WRAPPER.AMDSMI_MEMORY_PARTITION_NPS2,
-                _WRAPPER.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD,
+                mp_mode=_WRAPPER.AMDSMI_MEMORY_PARTITION_NPS1,
+                pending_mp_mode=_WRAPPER.AMDSMI_MEMORY_PARTITION_NPS2,
+                pending_action=_WRAPPER.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD,
             ),
             {
                 "partition_caps": ["NPS1", "NPS2"],
@@ -52,28 +54,33 @@ class TestMemoryPartitionConfigPending(unittest.TestCase):
             },
         )
 
-    def test_nothing_pending_reads_none(self):
-        self.assertEqual(
-            self._pending(
-                _WRAPPER.AMDSMI_MEMORY_PARTITION_UNKNOWN,
-                _WRAPPER.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE,
-            ),
-            ("NONE", "NONE"),
-        )
-
     def test_values_the_wrapper_cannot_name_read_unknown(self):
         # A newer library may report a mode or an action this wrapper predates.
         self.assertEqual(self._pending(3, 99), ("UNKNOWN", "UNKNOWN"))
 
-    def test_unreported_parts_read_unknown(self):
+    def test_active_mode_the_wrapper_cannot_name_reads_not_available(self):
+        config = _config_with(
+            mp_mode=3,
+            pending_mp_mode=_WRAPPER.AMDSMI_MEMORY_PARTITION_NPS2,
+            pending_action=_WRAPPER.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT,
+        )
+
+        self.assertEqual(
+            (config["mp_mode"], config["pending_mp_mode"], config["pending_action"]),
+            ("N/A", "NPS2", "SYSTEM_REBOOT"),
+        )
+
+    def test_each_value_is_named_on_its_own(self):
         unknown_mode = _WRAPPER.AMDSMI_MEMORY_PARTITION_UNKNOWN
         unknown_action = _WRAPPER.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN
         nps2 = _WRAPPER.AMDSMI_MEMORY_PARTITION_NPS2
         reboot = _WRAPPER.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT
+        none = _WRAPPER.AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE
         for reported, expected in (
             ((unknown_mode, unknown_action), ("UNKNOWN", "UNKNOWN")),
             ((nps2, unknown_action), ("NPS2", "UNKNOWN")),
             ((unknown_mode, reboot), ("UNKNOWN", "SYSTEM_REBOOT")),
+            ((unknown_mode, none), ("UNKNOWN", "NONE")),
         ):
             with self.subTest(expected=expected):
                 self.assertEqual(self._pending(*reported), expected)

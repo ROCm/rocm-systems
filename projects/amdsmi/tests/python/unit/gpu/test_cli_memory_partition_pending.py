@@ -5,8 +5,8 @@
 """Pending memory partition state in ``amd-smi partition --memory``, ``amd-smi static
 --partition`` and ``amd-smi set --memory-partition``.
 
-The C library is stubbed. The CLI, its helpers and its logger are the real ones, so every
-test reads what a user sees.
+The C library is stubbed, and so are the helper methods that probe the host. The commands,
+the per-GPU loop and the logger are the real ones, so every test reads what a user sees.
 """
 
 import argparse
@@ -36,37 +36,35 @@ _STATUS_NAMES = {
 # Stand-ins for the AmdSmiMemoryPartitionType members, which `set` looks up by name.
 _MODES = {"NPS1": 1, "NPS2": 2, "NPS4": 4, "NPS8": 8}
 
+
+def _config(pending_mp_mode, pending_action):
+    """What amdsmi_get_gpu_memory_partition_config() returns for a GPU in NPS1."""
+    return {
+        "partition_caps": ["NPS1", "NPS2"],
+        "mp_mode": "NPS1",
+        "pending_mp_mode": pending_mp_mode,
+        "pending_action": pending_action,
+    }
+
+
 # Device handles, which are also the GPU IDs. Not 0: the CLI reads a falsy handle as "no
 # device selected".
-_PENDING_GPU = 1
-_IDLE_GPU = 2
+_RELOAD_GPU = 1
+_REBOOT_GPU = 2
 _OLD_DRIVER_GPU = 3
 _NO_PARTITION_GPU = 4
+_OLD_PACKAGE_GPU = 5
 
-# What amdsmi_get_gpu_memory_partition_config() returns for each GPU before a test changes it.
-# One missing from the table has no memory partitions: every call on it fails.
+# What the library reports for each GPU before a test changes it. One missing from the table
+# has no memory partitions: every call on it fails.
 _CONFIGS = {
-    # The driver reports a change to NPS2 that a driver reload applies.
-    _PENDING_GPU: {
-        "partition_caps": ["NPS1", "NPS2"],
-        "mp_mode": "NPS1",
-        "pending_mp_mode": "NPS2",
-        "pending_action": "DRIVER_RELOAD",
-    },
-    # The driver reports that nothing is pending.
-    _IDLE_GPU: {
-        "partition_caps": ["NPS1", "NPS2"],
-        "mp_mode": "NPS1",
-        "pending_mp_mode": "NONE",
-        "pending_action": "NONE",
-    },
+    _RELOAD_GPU: _config("NPS2", "DRIVER_RELOAD"),
+    # The pending mode is one amd-smi has no name for.
+    _REBOOT_GPU: _config("UNKNOWN", "SYSTEM_REBOOT"),
     # The driver does not report pending changes.
-    _OLD_DRIVER_GPU: {
-        "partition_caps": ["NPS1", "NPS2"],
-        "mp_mode": "NPS1",
-        "pending_mp_mode": "UNKNOWN",
-        "pending_action": "UNKNOWN",
-    },
+    _OLD_DRIVER_GPU: _config("UNKNOWN", "UNKNOWN"),
+    # An older amdsmi package returns the dictionary without the pending keys.
+    _OLD_PACKAGE_GPU: {"partition_caps": ["NPS1", "NPS2"], "mp_mode": "NPS1"},
 }
 
 
@@ -82,13 +80,13 @@ class _LibraryError(Exception):
         return _STATUS_NAMES[self.err_code]
 
 
-# The fake driver: each GPU's state, the calls made, and whether a request for the active mode
-# cancels a pending change (amdgpu drivers before the fix ignore it).
+# The stubbed library: what it reports for each GPU now, what it reports once a GPU took a
+# request (when a test says so), and the calls made.
 _STATE = {}
+_AFTER_REQUEST = {}
 _CONFIG_READS = []
 _MODE_READS = []
 _SET_CALLS = []
-_DRIVER = types.SimpleNamespace(cancels=True)
 
 
 def _memory_partition_config(handle):
@@ -110,14 +108,8 @@ def _set_memory_partition_mode(handle, mode):
     _SET_CALLS.append((handle, mode))
     if handle not in _STATE:
         raise _LibraryError()
-    config = _STATE[handle]
-    if config["pending_action"] == "UNKNOWN":
-        return  # This driver takes the request and reports nothing.
-    requested = next(name for name, value in _MODES.items() if value == mode)
-    if requested != config["mp_mode"]:
-        config.update(pending_mp_mode=requested, pending_action="DRIVER_RELOAD")
-    elif _DRIVER.cancels:
-        config.update(pending_mp_mode="NONE", pending_action="NONE")
+    if handle in _AFTER_REQUEST:
+        _STATE[handle] = _AFTER_REQUEST[handle]
 
 
 def _fake_amdsmi_modules():
@@ -174,7 +166,8 @@ def _fake_amdsmi_modules():
 class _Helpers:
     """The slice of ``AMDSMIHelpers`` the three commands and the logger reach for.
 
-    The loop that turns one invocation into one call per GPU is the real one.
+    The loop that turns one invocation into one call per GPU and the error bookkeeping are
+    the real ones; what would probe the host is answered here.
     """
 
     def __init__(self, helpers_module, errors_module):
@@ -238,6 +231,7 @@ class _CliTestBase(unittest.TestCase):
         cls.interface, modules = _fake_amdsmi_modules()
         stub_modules(cls, modules)
         cls.module = load_cli_module(cls.MODULE_NAME, cls.MODULE_PATH, _CLI_DIR)
+        # Imported here, not at the top: they must bind to the stub amdsmi registered above.
         import amdsmi_cli_exceptions
         import amdsmi_helpers
         import amdsmi_logger
@@ -249,10 +243,10 @@ class _CliTestBase(unittest.TestCase):
     def setUp(self):
         _STATE.clear()
         _STATE.update(copy.deepcopy(_CONFIGS))
+        _AFTER_REQUEST.clear()
         del _CONFIG_READS[:]
         del _MODE_READS[:]
         del _SET_CALLS[:]
-        _DRIVER.cancels = True
 
     def _command(self, command_type, output_format):
         command = object.__new__(command_type)
@@ -279,7 +273,7 @@ class TestPartitionMemoryPending(_CliTestBase):
         return printed.getvalue()
 
     def test_table_has_a_pending_mode_and_action_column(self):
-        lines = self._run("human_readable", [_PENDING_GPU]).strip().splitlines()
+        lines = self._run("human_readable", [_RELOAD_GPU]).strip().splitlines()
 
         self.assertEqual(
             [line.split() for line in lines],
@@ -296,33 +290,34 @@ class TestPartitionMemoryPending(_CliTestBase):
             ],
         )
 
-    def test_each_gpu_shows_what_its_driver_reports(self):
-        gpus = [_PENDING_GPU, _IDLE_GPU, _OLD_DRIVER_GPU, _NO_PARTITION_GPU]
+    def test_each_gpu_shows_what_the_library_reports(self):
+        gpus = [_RELOAD_GPU, _REBOOT_GPU, _OLD_DRIVER_GPU, _NO_PARTITION_GPU, _OLD_PACKAGE_GPU]
         rows = self._run("human_readable", gpus).strip().splitlines()[2:]
 
         self.assertEqual(
             [row.split() for row in rows],
             [
                 ["1", "NPS1,NPS2", "NPS1", "NPS2", "DRIVER_RELOAD"],
-                ["2", "NPS1,NPS2", "NPS1", "NONE", "NONE"],
+                ["2", "NPS1,NPS2", "NPS1", "UNKNOWN", "SYSTEM_REBOOT"],
                 ["3", "NPS1,NPS2", "NPS1", "UNKNOWN", "UNKNOWN"],
                 ["4", "N/A", "N/A", "N/A", "N/A"],
+                ["5", "NPS1,NPS2", "NPS1", "UNKNOWN", "UNKNOWN"],
             ],
         )
 
     def test_json_adds_the_pending_keys_to_each_gpu(self):
-        document = json.loads(self._run("json", [_PENDING_GPU, _NO_PARTITION_GPU]))
+        document = json.loads(self._run("json", [_REBOOT_GPU, _NO_PARTITION_GPU]))
 
         self.assertEqual(
             document,
             {
                 "memory_partition": [
                     {
-                        "gpu_id": 1,
+                        "gpu_id": 2,
                         "memory_partition_caps": "NPS1,NPS2",
                         "current_memory_partition": "NPS1",
-                        "pending_memory_partition": "NPS2",
-                        "pending_action": "DRIVER_RELOAD",
+                        "pending_memory_partition": "UNKNOWN",
+                        "pending_action": "SYSTEM_REBOOT",
                     },
                     {
                         "gpu_id": 4,
@@ -336,7 +331,7 @@ class TestPartitionMemoryPending(_CliTestBase):
         )
 
     def test_csv_appends_the_pending_columns(self):
-        lines = self._run("csv", [_PENDING_GPU, _OLD_DRIVER_GPU]).split()
+        lines = self._run("csv", [_RELOAD_GPU, _OLD_PACKAGE_GPU]).split()
 
         self.assertEqual(
             lines,
@@ -344,7 +339,7 @@ class TestPartitionMemoryPending(_CliTestBase):
                 "gpu_id,memory_partition_caps,current_memory_partition,"
                 "pending_memory_partition,pending_action",
                 '1,"NPS1,NPS2",NPS1,NPS2,DRIVER_RELOAD',
-                '3,"NPS1,NPS2",NPS1,UNKNOWN,UNKNOWN',
+                '5,"NPS1,NPS2",NPS1,UNKNOWN,UNKNOWN',
             ],
         )
 
@@ -371,7 +366,7 @@ class TestStaticPartitionPending(_CliTestBase):
         return printed.getvalue()
 
     def test_json_partition_block_ends_with_the_pending_keys(self):
-        document = json.loads(self._run("json", [_PENDING_GPU, _NO_PARTITION_GPU]))
+        document = json.loads(self._run("json", [_RELOAD_GPU, _NO_PARTITION_GPU]))
 
         self.assertEqual(
             [gpu["partition"] for gpu in document["gpu_data"]],
@@ -396,7 +391,7 @@ class TestStaticPartitionPending(_CliTestBase):
         )
 
     def test_human_readable_lists_the_pending_fields_last(self):
-        printed = self._run("human_readable", [_IDLE_GPU, _OLD_DRIVER_GPU])
+        printed = self._run("human_readable", [_REBOOT_GPU, _OLD_PACKAGE_GPU])
 
         self.assertEqual(
             [line.strip() for line in printed.splitlines() if line.strip()],
@@ -407,9 +402,9 @@ class TestStaticPartitionPending(_CliTestBase):
                 "MEMORY_PARTITION: NPS1",
                 "PARTITION_ID: 0",
                 "COMPUTE_PARTITION_MEM_ALLOC_MODE: CAPPING",
-                "PENDING_MEMORY_PARTITION: NONE",
-                "PENDING_ACTION: NONE",
-                "GPU: 3",
+                "PENDING_MEMORY_PARTITION: UNKNOWN",
+                "PENDING_ACTION: SYSTEM_REBOOT",
+                "GPU: 5",
                 "PARTITION:",
                 "ACCELERATOR_PARTITION: SPX",
                 "MEMORY_PARTITION: NPS1",
@@ -421,7 +416,7 @@ class TestStaticPartitionPending(_CliTestBase):
         )
 
     def test_csv_keeps_the_existing_columns_in_place(self):
-        lines = self._run("csv", [_PENDING_GPU, _NO_PARTITION_GPU]).split()
+        lines = self._run("csv", [_RELOAD_GPU, _NO_PARTITION_GPU]).split()
 
         self.assertEqual(
             lines,
@@ -433,10 +428,10 @@ class TestStaticPartitionPending(_CliTestBase):
             ],
         )
 
-    def test_current_and_pending_mode_come_from_one_read(self):
-        self._run("json", [_PENDING_GPU])
+    def test_current_and_pending_mode_come_from_one_config_call(self):
+        self._run("json", [_RELOAD_GPU])
 
-        self.assertEqual(_CONFIG_READS, [_PENDING_GPU])
+        self.assertEqual(_CONFIG_READS, [_RELOAD_GPU])
         self.assertEqual(_MODE_READS, [])
 
 
@@ -465,45 +460,55 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         printed = self._run("human_readable", gpus, mode)
         return [line.strip() for line in printed.splitlines() if line.strip()]
 
-    def test_request_shows_the_pending_change_the_driver_reports(self):
+    def test_request_shows_the_state_the_library_reports_after_it(self):
+        _AFTER_REQUEST[_OLD_DRIVER_GPU] = _config("NPS2", "SYSTEM_REBOOT")
+
         self.assertEqual(
-            self._lines([_IDLE_GPU], "NPS2"),
+            self._lines([_OLD_DRIVER_GPU], "NPS2"),
             [
-                "GPU: 2",
+                "GPU: 3",
                 "MEMORY_PARTITION: Successfully requested memory partition NPS2",
                 "PENDING_MEMORY_PARTITION: NPS2",
-                "PENDING_ACTION: DRIVER_RELOAD",
+                "PENDING_ACTION: SYSTEM_REBOOT",
             ],
         )
-        self.assertEqual(_SET_CALLS, [(_IDLE_GPU, _MODES["NPS2"])])
+        self.assertEqual(_SET_CALLS, [(_OLD_DRIVER_GPU, _MODES["NPS2"])])
 
-    # The sentence says what was asked; the values under it say what came of it.
-    _ASKED_TO_CANCEL = (
-        "MEMORY_PARTITION: Memory partition is already NPS1; "
-        "asked the driver to cancel any pending change"
-    )
-
-    def test_request_for_the_active_mode_shows_the_cancel(self):
+    def test_request_on_a_driver_that_does_not_report_shows_unknown(self):
         self.assertEqual(
-            self._lines([_PENDING_GPU], "NPS1"),
+            self._lines([_OLD_DRIVER_GPU], "NPS2"),
             [
-                "GPU: 1",
-                self._ASKED_TO_CANCEL,
-                "PENDING_MEMORY_PARTITION: NONE",
-                "PENDING_ACTION: NONE",
+                "GPU: 3",
+                "MEMORY_PARTITION: Successfully requested memory partition NPS2",
+                "PENDING_MEMORY_PARTITION: UNKNOWN",
+                "PENDING_ACTION: UNKNOWN",
             ],
         )
 
-    def test_request_for_the_active_mode_shows_a_cancel_the_driver_ignored(self):
-        _DRIVER.cancels = False
-
+    def test_request_for_the_active_mode_shows_a_change_that_stays_pending(self):
+        # amdgpu drivers before the cancel fix keep the earlier request.
         self.assertEqual(
-            self._lines([_PENDING_GPU], "NPS1"),
+            self._lines([_RELOAD_GPU], "NPS1"),
             [
                 "GPU: 1",
-                self._ASKED_TO_CANCEL,
+                "MEMORY_PARTITION: Memory partition is already NPS1",
                 "PENDING_MEMORY_PARTITION: NPS2",
                 "PENDING_ACTION: DRIVER_RELOAD",
+            ],
+        )
+        self.assertEqual(_SET_CALLS, [(_RELOAD_GPU, _MODES["NPS1"])])
+
+    def test_request_for_the_active_mode_shows_a_change_the_driver_dropped(self):
+        # The driver stops reporting a change it cancelled.
+        _AFTER_REQUEST[_RELOAD_GPU] = _config("UNKNOWN", "UNKNOWN")
+
+        self.assertEqual(
+            self._lines([_RELOAD_GPU], "NPS1"),
+            [
+                "GPU: 1",
+                "MEMORY_PARTITION: Memory partition is already NPS1",
+                "PENDING_MEMORY_PARTITION: UNKNOWN",
+                "PENDING_ACTION: UNKNOWN",
             ],
         )
 
@@ -520,22 +525,13 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         )
         self.assertTrue(self.command.helpers.error_collector.has_errors)
 
-    def test_request_on_a_driver_that_does_not_report_shows_unknown(self):
+    def test_each_gpu_of_one_run_shows_its_own_state(self):
+        _AFTER_REQUEST[_OLD_DRIVER_GPU] = _config("NPS2", "DRIVER_RELOAD")
+
         self.assertEqual(
-            self._lines([_OLD_DRIVER_GPU], "NPS2"),
+            self._lines([_OLD_DRIVER_GPU, _NO_PARTITION_GPU, _REBOOT_GPU], "NPS2"),
             [
                 "GPU: 3",
-                "MEMORY_PARTITION: Successfully requested memory partition NPS2",
-                "PENDING_MEMORY_PARTITION: UNKNOWN",
-                "PENDING_ACTION: UNKNOWN",
-            ],
-        )
-
-    def test_each_gpu_of_one_run_shows_its_own_state(self):
-        self.assertEqual(
-            self._lines([_IDLE_GPU, _NO_PARTITION_GPU, _OLD_DRIVER_GPU], "NPS2"),
-            [
-                "GPU: 2",
                 "MEMORY_PARTITION: Successfully requested memory partition NPS2",
                 "PENDING_MEMORY_PARTITION: NPS2",
                 "PENDING_ACTION: DRIVER_RELOAD",
@@ -544,19 +540,21 @@ class TestSetMemoryPartitionPending(_CliTestBase):
                 "to NPS2",
                 "PENDING_MEMORY_PARTITION: N/A",
                 "PENDING_ACTION: N/A",
-                "GPU: 3",
+                "GPU: 2",
                 "MEMORY_PARTITION: Successfully requested memory partition NPS2",
                 "PENDING_MEMORY_PARTITION: UNKNOWN",
-                "PENDING_ACTION: UNKNOWN",
+                "PENDING_ACTION: SYSTEM_REBOOT",
             ],
         )
 
     def test_json_record_adds_the_pending_keys(self):
+        _AFTER_REQUEST[_OLD_DRIVER_GPU] = _config("NPS2", "DRIVER_RELOAD")
+
         self.assertEqual(
-            json.loads(self._run("json", [_IDLE_GPU], "NPS2")),
+            json.loads(self._run("json", [_OLD_DRIVER_GPU], "NPS2")),
             [
                 {
-                    "gpu": 2,
+                    "gpu": 3,
                     "memory_partition": "Successfully requested memory partition NPS2",
                     "pending_memory_partition": "NPS2",
                     "pending_action": "DRIVER_RELOAD",
@@ -565,15 +563,17 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         )
 
     def test_csv_gives_failed_and_successful_requests_the_same_columns(self):
+        _AFTER_REQUEST[_OLD_DRIVER_GPU] = _config("NPS2", "DRIVER_RELOAD")
+
         # `set` prints one CSV table per GPU.
-        tables = self._run("csv", [_IDLE_GPU, _NO_PARTITION_GPU], "NPS2").split("\n\n")
+        tables = self._run("csv", [_OLD_DRIVER_GPU, _NO_PARTITION_GPU], "NPS2").split("\n\n")
 
         self.assertEqual(
             [table.splitlines() for table in tables if table.strip()],
             [
                 [
                     "gpu,memory_partition,pending_memory_partition,pending_action",
-                    "2,Successfully requested memory partition NPS2,NPS2,DRIVER_RELOAD",
+                    "3,Successfully requested memory partition NPS2,NPS2,DRIVER_RELOAD",
                 ],
                 [
                     "gpu,memory_partition,pending_memory_partition,pending_action",
@@ -582,9 +582,9 @@ class TestSetMemoryPartitionPending(_CliTestBase):
             ],
         )
 
-    def test_state_that_cannot_be_read_back_shows_not_available(self):
+    def test_state_unreadable_after_a_successful_request_is_unknown(self):
         # The request went through; only the read after it fails.
-        reads = iter([dict(_CONFIGS[_IDLE_GPU])])
+        reads = iter([_config("UNKNOWN", "UNKNOWN")])
 
         def _first_read_only(_handle):
             try:
@@ -601,15 +601,26 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         )
 
         self.assertEqual(
-            self._lines([_IDLE_GPU], "NPS2"),
+            self._lines([_OLD_DRIVER_GPU], "NPS2"),
             [
-                "GPU: 2",
+                "GPU: 3",
                 "MEMORY_PARTITION: Successfully requested memory partition NPS2",
-                "PENDING_MEMORY_PARTITION: N/A",
-                "PENDING_ACTION: N/A",
+                "PENDING_MEMORY_PARTITION: UNKNOWN",
+                "PENDING_ACTION: UNKNOWN",
             ],
         )
         self.assertFalse(self.command.helpers.error_collector.has_errors)
+
+    def test_older_amdsmi_package_without_pending_keys_shows_unknown(self):
+        self.assertEqual(
+            self._lines([_OLD_PACKAGE_GPU], "NPS2"),
+            [
+                "GPU: 5",
+                "MEMORY_PARTITION: Successfully requested memory partition NPS2",
+                "PENDING_MEMORY_PARTITION: UNKNOWN",
+                "PENDING_ACTION: UNKNOWN",
+            ],
+        )
 
     def _reject_requests_with(self, status):
         def _rejected(_handle, _mode):
@@ -627,7 +638,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         self._reject_requests_with(_STATUS_INVAL)
 
         self.assertEqual(
-            self._lines([_PENDING_GPU], "NPS8"),
+            self._lines([_RELOAD_GPU], "NPS8"),
             [
                 "Valid Memory partition Modes: NPS1,NPS2",
                 "GPU: 1",
@@ -643,7 +654,7 @@ class TestSetMemoryPartitionPending(_CliTestBase):
         printed = io.StringIO()
 
         with redirect_stdout(printed), self.assertRaises(PermissionError):
-            command.set_gpu(_SetArgs(gpu=[_PENDING_GPU], memory_partition="NPS2"))
+            command.set_gpu(_SetArgs(gpu=[_RELOAD_GPU], memory_partition="NPS2"))
 
         self.assertEqual(
             [line.strip() for line in printed.getvalue().splitlines() if line.strip()],

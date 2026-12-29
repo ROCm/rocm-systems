@@ -2242,8 +2242,8 @@ class AMDSMIHelpers:
                 sudo modprobe amdgpu
 
             PENDING_ACTION, here and in `amd-smi partition --memory`, shows which
-            of the two applies when the driver reports it. UNKNOWN means the
-            driver does not report it.
+            of the two applies when the driver reports it. UNKNOWN means amd-smi
+            cannot tell; it is not a request to reboot.
 
             The change applies to ALL GPUs in the hive.
 

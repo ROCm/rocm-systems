@@ -366,7 +366,9 @@ static void print_available_partition_modes(const std::vector<amdsmi_processor_h
 static void print_how_to_apply(amdsmi_processor_handle gpu0) {
   amdsmi_memory_partition_config_t cfg{};
   if (auto ret = amdsmi_get_gpu_memory_partition_config(gpu0, &cfg); ret != AMDSMI_STATUS_SUCCESS) {
-    std::cout << "  amdsmi_get_gpu_memory_partition_config: " << status_str(ret) << '\n';
+    std::cout << "  Memory partition requested; its pending state could not be read: "
+              << status_str(ret) << '\n';
+    return;
   }
   switch (cfg.pending_action) {
     case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD:
@@ -377,12 +379,12 @@ static void print_how_to_apply(amdsmi_processor_handle gpu0) {
       std::cout << "  Memory partition staged. Reboot the system to apply.\n";
       break;
     case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE:
-      std::cout << "  The driver reports no pending memory partition change.\n";
+      std::cout << "  No memory partition change is pending.\n";
       break;
     default:
-      // The driver does not report what applies the change.
-      std::cout << "  Memory partition staged. A driver reload applies it, or a system reboot\n"
-                << "  on platforms that require one. To reload the driver:\n"
+      // Not reported: the request was accepted, what applies it is the platform's to say.
+      std::cout << "  Memory partition requested. The driver does not report what applies it;\n"
+                << "  with the amdgpu drivers released so far that is a driver reload:\n"
                 << "    sudo modprobe -r amdgpu && sudo modprobe amdgpu\n";
   }
 }
@@ -477,13 +479,12 @@ int main() {
   bool mem_changed = false;
 
   // -----------------------------------------------------------------------
-  // Phase 1: Query state, set memory partition, reload driver if changed.
+  // Phase 1: Query state, request a memory partition, tell how to apply it.
   //
-  // If memory partition is successfully changed, a driver reload follows and
-  // the session goes out of scope (amdsmi_shut_down()) before Phase 2
-  // re-initializes with fresh handles. If memory partition cannot be changed,
-  // the driver reload is skipped and accelerator partition changes are
-  // attempted immediately within this same session.
+  // The request does not change the active mode: it is applied out of band,
+  // by a driver reload or a system reboot. The session goes out of scope
+  // (amdsmi_shut_down()) before Phase 2 re-initializes with fresh handles,
+  // and the phases below work with the mode that is active when they run.
   // -----------------------------------------------------------------------
   {
     AmdsmiSession session;
@@ -522,22 +523,22 @@ int main() {
               << '\n';
     if (current_nps == target_memory_partition) {
       std::cout << "\n[info] Current NPS mode is already " << mem_partition_type_str(current_nps)
-                << "; skipping set and driver reload.\n";
+                << "; skipping the request.\n";
     } else {
       mem_changed = set_memory_partition(gpus.front(), target_memory_partition);
       if (mem_changed) {
         print_how_to_apply(gpus.front());
       } else {
-        std::cout << "\n[info] Memory partition unchanged; skipping driver reload.\n";
+        std::cout << "\n[info] Memory partition request failed; nothing to apply.\n";
       }
     }
   }  // ~AmdsmiSession() -> amdsmi_shut_down()
 
   // -----------------------------------------------------------------------
-  // Phase 2: Re-enumerate to get fresh handles and accurate device count after
-  // the driver reload (triggered by the memory partition change). Display the
-  // current state and capture the accelerator profiles compatible with the
-  // active NPS mode.
+  // Phase 2: Re-enumerate to get fresh handles and an accurate device count
+  // (they change once a memory partition request has been applied). Display
+  // the current state and capture the accelerator profiles compatible with
+  // the active NPS mode.
   //
   // Accelerator-partition structs (amdsmi_accelerator_partition_profile_t) are
   // plain data with no embedded handles, so they remain valid across
@@ -549,10 +550,10 @@ int main() {
     AmdsmiSession session;
     auto gpus = get_all_gpu_handles();
     if (gpus.empty()) {
-      std::cout << "No GPUs found after driver reload.\n";
+      std::cout << "No GPUs found after re-initialization.\n";
       return 0;
     }
-    std::cout << "Found " << gpus.size() << " GPU(s) after driver reload.\n";
+    std::cout << "Found " << gpus.size() << " GPU(s) after re-initialization.\n";
 
     print_current_partition_info(gpus);
     print_available_partition_modes(gpus);

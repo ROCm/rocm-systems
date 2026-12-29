@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <string>
 
 #include "amd_smi/amdsmi.h"
@@ -75,30 +76,58 @@ TEST(GpuUnit, MemoryPartitionConfigReportsAPendingSystemReboot) {
 TEST(GpuUnit, MemoryPartitionConfigReadsThePendingLineByItsTokens) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content :
-       {"NPS1\nP:\tNPS2\tA:\tD\n", "NPS1\nP: NPS2 A: D T: 30\n", "NPS1\n  P:  NPS2  A:  D"}) {
+  for (const char* content : {"NPS1\nP:\tNPS2\tA:\tD\n", "NPS1\nP: NPS2 A: D T: 30\n",
+                              "NPS1\n  P:  NPS2  A:  D", "NPS1 extra\nP: NPS2 A: D\n"}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
     amdsmi_memory_partition_config_t config;
     ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
     EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
     EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
   }
 }
 
-// A driver that reports the requested mode all the time shows the active one when nothing is
-// pending.
-TEST(GpuUnit, MemoryPartitionConfigReportsNothingPendingForTheActiveMode) {
+// Only the file's second line is the pending line.
+TEST(GpuUnit, MemoryPartitionConfigReadsThePendingChangeFromTheSecondLine) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  gpu.WriteCurrentFile("NPS2\nP: NPS2 A: D\n");
+  for (const char* content : {"NPS1\nP: NPS2 A: D\nP: NPS4 A: S\n", "NPS1\nP: NPS2 A: D\n\n\n"}) {
+    SCOPED_TRACE(content);
+    gpu.WriteCurrentFile(content);
 
+    amdsmi_memory_partition_config_t config;
+    ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
+    EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD);
+  }
+
+  gpu.WriteCurrentFile("NPS1\n\nP: NPS2 A: D\n");
   amdsmi_memory_partition_config_t config;
   ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
-  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
+  EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
   EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
-  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+}
+
+// The driver has no way to say that nothing is pending, so a pending mode that is the active
+// one is not read as that, whatever follows it.
+TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAPendingModeThatIsTheActiveOne) {
+  ScopedAmdsmiInit smi_init;
+  FakeGpu gpu;
+  for (const char* content : {"NPS2\nP: NPS2 A: D\n", "NPS2\nP: NPS2 A: S\n",
+                              "NPS2\nP: NPS2 A: X\n", "NPS2\nP: NPS2\n"}) {
+    SCOPED_TRACE(content);
+    gpu.WriteCurrentFile(content);
+
+    amdsmi_memory_partition_config_t config;
+    ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
+    EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+    EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
+  }
 }
 
 // An action the library does not know must not hide that a change is pending.
@@ -111,6 +140,7 @@ TEST(GpuUnit, MemoryPartitionConfigKeepsThePendingModeOfAnUnknownAction) {
 
     amdsmi_memory_partition_config_t config;
     ASSERT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_NPS1);
     EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_NPS2);
     EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN);
   }
@@ -146,15 +176,18 @@ TEST(GpuUnit, MemoryPartitionConfigReportsUnknownForAnUnrecognizedSecondLine) {
   }
 }
 
-// The driver prints UNKNOWN for a mode it cannot name, and knows NPS3 and NPS6.
+// The driver prints UNKNOWN for a mode it cannot name, and knows NPS3 and NPS6. A file that
+// gives nothing to read fails the same way.
 TEST(GpuUnit, MemoryPartitionConfigRejectsAnActiveModeItCannotName) {
   ScopedAmdsmiInit smi_init;
   FakeGpu gpu;
-  for (const char* content : {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "\n"}) {
+  for (const char* content : {"UNKNOWN\n", "NPS3\nP: NPS1 A: D\n", "\n", ""}) {
     SCOPED_TRACE(content);
     gpu.WriteCurrentFile(content);
 
+    // What the caller's buffer held must not survive the failure.
     amdsmi_memory_partition_config_t config;
+    std::memset(&config, 0xFF, sizeof(config));
     EXPECT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_UNEXPECTED_DATA);
     EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
     EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
@@ -181,6 +214,7 @@ TEST(GpuUnit, MemoryPartitionConfigIsNotSupportedWithoutTheFile) {
   FakeGpu gpu;
 
   amdsmi_memory_partition_config_t config;
+  std::memset(&config, 0xFF, sizeof(config));
   EXPECT_EQ(gpu.GetConfig(&config), AMDSMI_STATUS_NOT_SUPPORTED);
   EXPECT_EQ(config.mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
   EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);

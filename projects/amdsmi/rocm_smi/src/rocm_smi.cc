@@ -6959,14 +6959,13 @@ static void parse_memory_partition_pending(const std::string& line,
     return;
   }
   const auto mode_it = mapStringToMemoryPartitionTypes.find(mode);
-  const rsmi_memory_partition_type_t pending = mode_it == mapStringToMemoryPartitionTypes.end()
-                                                   ? RSMI_MEMORY_PARTITION_UNKNOWN
-                                                   : mode_it->second;
-  if (pending == state->current) {
-    state->pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
-    return;
+  if (mode_it != mapStringToMemoryPartitionTypes.end()) {
+    // The driver interface defines no pending change to the active mode: not understood.
+    if (mode_it->second == state->current) {
+      return;
+    }
+    state->pending = mode_it->second;
   }
-  state->pending = pending;
   if (action_tag != "A:") {
     return;
   }

@@ -535,10 +535,14 @@ typedef enum {
 /**
  * @brief What applies a pending memory partition (NPS) mode change.
  *
+ * ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE needs a platform that can report that no
+ * change is pending. The amdgpu driver cannot, so on bare metal Linux a GPU with nothing
+ * pending reads ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN.
+ *
  * @cond @tag{gpu_bm_linux} @tag{host} @endcond
  */
 typedef enum {
-  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,        //!< Not reported by the driver
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,        //!< Not reported or not recognized
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 1,           //!< No change is pending
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD = 2,  //!< An amdgpu driver reload
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT = 3,  //!< A system reboot
@@ -1260,8 +1264,8 @@ typedef struct {
     uint64_t end;
   } numa_range[AMDSMI_MAX_NUM_NUMA_NODES];
   uint32_t pending_mp_mode; /**< Mode (::amdsmi_memory_partition_type_t) a pending change switches
-                                 to; AMDSMI_MEMORY_PARTITION_UNKNOWN when none is pending or the
-                                 driver does not report it: pending_action tells which */
+                                 to; AMDSMI_MEMORY_PARTITION_UNKNOWN when it is not reported, not
+                                 recognized, or no change is pending: see pending_action */
   uint32_t pending_action;  //!< ::amdsmi_memory_partition_pending_action_t
   uint64_t reserved[10];
 } amdsmi_memory_partition_config_t;
@@ -8047,7 +8051,7 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition(amdsmi_processor_handle processo
  *  device's memory partition setting. This function does not allow any concurrent operations.
  *  Device must be idle and have no workloads when performing set partition operations.
  *
- *  On @platform{gpu_bm_linux} the new setting is only requested: an AMDGPU driver reload
+ *  On bare metal Linux the new setting is only requested: an AMDGPU driver reload
  *  applies it, or a system reboot on platforms that require one.
  *  ::amdsmi_get_gpu_memory_partition_config() reports the pending change and what applies
  *  it when the driver reports them.
@@ -8080,10 +8084,11 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
  *
  *  @platform{gpu_bm_linux} @platform{host} @platform{guest_1vf} @platform{guest_mvf}
  *
- *  @details On @platform{gpu_bm_linux}, @p config also reports the mode change the driver
- *  holds pending and what applies it. All GPUs of an XGMI hive share one pending change.
- *  With a driver that does not report pending changes, and always on host and guest,
- *  pending_action is ::AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN.
+ *  @details On bare metal Linux, @p config also reports the mode change the amdgpu driver
+ *  holds pending and what applies it, when the driver reports them. All GPUs of an XGMI hive
+ *  share one pending change. Each of pending_mp_mode and pending_action reads UNKNOWN when
+ *  it is not reported or not recognized; that does not fail the call. An active mode this
+ *  library cannot name does: ::AMDSMI_STATUS_UNEXPECTED_DATA.
  *
  *  @param[in] processor_handle a processor handle
  *
@@ -8109,7 +8114,7 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
  *  device's memory partition setting. This function does not allow any concurrent operations.
  *  Device must be idle and have no workloads when performing set partition operations.
  *
- *  On @platform{gpu_bm_linux} the new setting is only requested: an AMDGPU driver reload
+ *  On bare metal Linux the new setting is only requested: an AMDGPU driver reload
  *  applies it, or a system reboot on platforms that require one.
  *  ::amdsmi_get_gpu_memory_partition_config() reports the pending change and what applies
  *  it when the driver reports them.

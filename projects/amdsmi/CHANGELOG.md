@@ -9,12 +9,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 ### Added
 
 - **Added the pending memory partition (NPS) change to `amdsmi_get_gpu_memory_partition_config()`**.  
-  - The new `pending_mp_mode` and `pending_action` report a requested mode that is not applied yet and whether a driver reload or a system reboot applies it. `amd-smi partition --memory`, `amd-smi static --partition` and `amd-smi set --memory-partition` show them as `PENDING_MEMORY_PARTITION` and `PENDING_ACTION`, added after the existing JSON keys and CSV columns. Both read `UNKNOWN` with an amdgpu driver that does not report pending changes, which is every driver released so far. ABI-compatible: the fields use one of the `reserved` slots in `amdsmi_memory_partition_config_t`.
+  - The new `pending_mp_mode` and `pending_action` report a requested mode that is not applied yet and whether a driver reload or a system reboot applies it. `amd-smi partition --memory`, `amd-smi static --partition` and `amd-smi set --memory-partition` show them as `PENDING_MEMORY_PARTITION` and `PENDING_ACTION`, after the existing keys and columns of each record. Both read `UNKNOWN` when the amdgpu driver does not report pending changes, which no released driver does yet. ABI-compatible: the fields use one of the `reserved` slots in `amdsmi_memory_partition_config_t`.
 
 ### Changed
 
 - **`amd-smi set --memory-partition` reports a request instead of telling you to reload the driver**.  
-  - The result message is now `Successfully requested memory partition <mode>`, because some platforms apply the change with a system reboot instead; `PENDING_ACTION` shows which one when the driver reports it. A request for the current mode now reads `asked the driver to cancel any pending change`, since older drivers ignore it. Update scripts that match the old messages.
+  - The result message is now `Successfully requested memory partition <mode>`, or `Memory partition is already <mode>` for the current mode; `PENDING_ACTION` shows what applies the request when the driver reports it. Update scripts that match the old messages.
+
+- **`amdsmi_get_gpu_memory_partition_config()` returns `AMDSMI_STATUS_UNEXPECTED_DATA` for a current memory partition mode it cannot name**.  
+  - It returned `AMDSMI_STATUS_INTERNAL_EXCEPTION` before.
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.

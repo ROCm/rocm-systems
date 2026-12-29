@@ -7,7 +7,7 @@
 A memory partition change is a request until a driver reload or a system reboot applies
 it. Asking for the mode that is already current asks the driver to cancel a different mode
 requested earlier. These tests stub the C library so they run without GPU hardware, and
-check which of the two the CLI reports.
+check that the CLI tells the two requests apart without claiming their outcome.
 """
 
 import os
@@ -184,12 +184,11 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         cmd.set_gpu(_Args(gpu="gpu0", memory_partition=requested))
         return set_calls, logger.last_output("memory_partition")
 
-    def test_current_mode_reports_the_cancel_request(self):
+    def test_current_mode_is_requested_without_claiming_a_cancel(self):
         # An older driver ignores the request, so the message does not claim a cancel.
         set_calls, message = self._set("NPS1", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
-        self.assertIn("already NPS1", message)
-        self.assertIn("asked the driver to cancel any pending change", message)
+        self.assertEqual(message, "Memory partition is already NPS1")
 
     def test_different_mode_reports_the_request(self):
         # What applies it is in the pending action, not in the message.
