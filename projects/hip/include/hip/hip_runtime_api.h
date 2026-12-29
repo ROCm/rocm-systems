@@ -11312,8 +11312,10 @@ template <typename F> inline hipError_t hipOccupancyMaxPotentialBlockSize(int* g
                                                                           int* blockSize, F kernel,
                                                                           size_t dynSharedMemPerBlk,
                                                                           uint32_t blockSizeLimit) {
-  return hipOccupancyMaxPotentialBlockSize(gridSize, blockSize, (hipFunction_t)kernel,
-                                           dynSharedMemPerBlk, blockSizeLimit);
+  // Both casts are needed to select the C API; otherwise this template calls itself.
+  return hipOccupancyMaxPotentialBlockSize(gridSize, blockSize,
+                                           reinterpret_cast<const void*>(kernel),
+                                           dynSharedMemPerBlk, static_cast<int>(blockSizeLimit));
 }
 
 /**
