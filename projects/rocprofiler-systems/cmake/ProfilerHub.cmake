@@ -37,11 +37,26 @@ option(ROCPROFSYS_PROFILER_HUB_LINK_STATIC "Link profiler-hub statically" OFF)
 # ------------------------------------------------------------------------------
 # 1.0.0 is the first release guaranteed to contain writer API v1. Installed 0.3.0 packages
 # exist without it, so they must not be accepted.
+set(_PROFILER_HUB_MIN_VERSION_FLOOR "1.0.0")
 set(ROCPROFSYS_PROFILER_HUB_MIN_VERSION
-    "1.0.0"
+    "${_PROFILER_HUB_MIN_VERSION_FLOOR}"
     CACHE STRING
     "Minimum profiler-hub package version; older installs fall back to in-tree or git sources"
 )
+
+# A new default does not replace a cached value, so an existing build directory can still
+# hold an older minimum. Raise it to the floor; higher values are kept.
+if(ROCPROFSYS_PROFILER_HUB_MIN_VERSION VERSION_LESS _PROFILER_HUB_MIN_VERSION_FLOOR)
+    message(
+        STATUS
+        "[profiler-hub] Raising ROCPROFSYS_PROFILER_HUB_MIN_VERSION from "
+        "'${ROCPROFSYS_PROFILER_HUB_MIN_VERSION}' to ${_PROFILER_HUB_MIN_VERSION_FLOOR}"
+    )
+    set_property(
+        CACHE ROCPROFSYS_PROFILER_HUB_MIN_VERSION
+        PROPERTY VALUE "${_PROFILER_HUB_MIN_VERSION_FLOOR}"
+    )
+endif()
 
 set(_PROFILER_HUB_IS_EXTERNAL FALSE)
 set(_PROFILER_HUB_SOURCE_DIR "")
