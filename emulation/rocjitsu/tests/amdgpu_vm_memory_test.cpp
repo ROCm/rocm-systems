@@ -1351,6 +1351,90 @@ TEST(GpuMemoryThreadingTest, ExclusiveProbeDrainsContendedBackingReaders) {
   EXPECT_EQ(stripe.lock_copy(/*write=*/false).mutex(), primary);
 }
 
+TEST(GpuMemoryThreadingTest, ConcurrentWritersWaitForTheSameRowLease) {
+  using Access = amdgpu::LegacyAddressSpaceTestAccess;
+  constexpr size_t width = amdgpu::kMaxMemoryTransactionBytes;
+  rocjitsu::test::ScopedHostMappingObservation unobserved(false);
+  alignas(KfdProcess::kPageSize) std::array<uint8_t, 2 * width> storage{};
+  auto *first = Access::backing_atomic_mutex_for(storage.data());
+  auto *second = Access::backing_atomic_mutex_for(storage.data() + width);
+  ASSERT_NE(first, second);
+  const auto first_key = Access::backing_key_for(storage.data());
+  const auto second_key = Access::backing_key_for(storage.data() + width);
+  Access::RowLease reader;
+  ASSERT_TRUE(reader.try_admit(first_key));
+  ASSERT_TRUE(reader.try_admit(second_key));
+  // A failed exclusive probe must leave admission visible to the next writer.
+  EXPECT_FALSE(std::unique_lock(*first, std::try_to_lock).owns_lock());
+  EXPECT_FALSE(std::unique_lock(*second, std::try_to_lock).owns_lock());
+  std::barrier start(3);
+  const auto write = [&](auto *stripe, uint8_t *destination) {
+    start.arrive_and_wait();
+    std::unique_lock writer(*stripe);
+    *destination = 1;
+  };
+  auto left = std::async(std::launch::async, write, first, storage.data());
+  auto right = std::async(std::launch::async, write, second, storage.data() + width);
+  start.arrive_and_wait();
+  const auto delay = std::chrono::milliseconds(10);
+  EXPECT_EQ(left.wait_for(delay), std::future_status::timeout);
+  EXPECT_EQ(right.wait_for(delay), std::future_status::timeout);
+  // Both writers can be waiting on the same reader slot.
+  reader.release();
+  left.get();
+  right.get();
+  ASSERT_TRUE(reader.try_admit(first_key));
+  ASSERT_TRUE(reader.try_admit(second_key));
+  EXPECT_EQ(storage.front(), 1);
+  EXPECT_EQ(storage[width], 1);
+}
+
+TEST(GpuMemoryThreadingTest, TaggedStorePreservesExclusionForOtherRowReaders) {
+  using Access = amdgpu::LegacyAddressSpaceTestAccess;
+  rocjitsu::test::ScopedHostMappingObservation unobserved(false);
+  alignas(KfdProcess::kPageSize) std::array<uint8_t, 2 * KfdProcess::kPageSize> storage{};
+  auto *host = storage.data() + KfdProcess::kPageSize - 1;
+  const auto key = Access::backing_key_for(host);
+  const auto other = Access::colliding_row_region(key);
+  ASSERT_NE(key, other);
+  auto &stripe = *Access::backing_atomic_mutex_for(host);
+  { std::lock_guard clear(stripe); }
+
+  // A write crossing two mappings may land on just one hashed stripe.
+  // Its exclusion must cover both regions even when the indices match.
+  const auto split = Access::split_copy_stripes(host, key, other);
+  ASSERT_EQ(split.first, split.last);
+  EXPECT_EQ(split.single_granule_key, UINTPTR_MAX);
+
+  Access::RowLease reader;
+  // Leave a stale admission for the unrelated store on the same stripe.
+  // Changing the region must retire the corresponding reader epoch.
+  ASSERT_TRUE(reader.try_admit(other));
+  ASSERT_TRUE(reader.try_admit(key));
+  auto unrelated = std::async(std::launch::async,
+                              [&] { auto writer = stripe.lock_copy(/*write=*/true, other); });
+  const auto status = unrelated.wait_for(std::chrono::seconds(2));
+  if (status != std::future_status::ready) {
+    reader.release();
+  }
+  unrelated.get();
+  ASSERT_EQ(status, std::future_status::ready);
+
+  // The unrelated store must leave the original row gate open. A writer
+  // using the row's canonical key must still wait for this live admission.
+  std::promise<void> started;
+  auto ready = started.get_future();
+  auto alias = std::async(std::launch::async, [&] {
+    started.set_value();
+    auto writer = stripe.lock_copy(/*write=*/true, key);
+  });
+  ready.wait();
+  const auto blocked = alias.wait_for(std::chrono::milliseconds(10));
+  reader.release();
+  alias.get();
+  EXPECT_EQ(blocked, std::future_status::timeout);
+}
+
 TEST(GpuMemoryThreadingTest, SplitMappedAtomicLocksEveryBackingStripe) {
   rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
   constexpr uint32_t kPid = 7;
@@ -2178,6 +2262,48 @@ TEST(GpuMemoryTest, LocalUcWordsRequireCurrentPolicyAndStopAtGrantRetirement) {
   EXPECT_EQ(dst, (std::array<uint32_t, 4>{11, 22, 0, 0}));
 }
 
+TEST(GpuMemoryTest, WideStridedReadsPreservePageSplitsAndDestinationGaps) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  Mem memory;
+  // Reverse the host pages and change ownership at the GPU page boundary.
+  auto *host = memory.bytes.data();
+  for (size_t i = 0; i < memory.bytes.size(); ++i) {
+    host[i] = static_cast<uint8_t>(i + i / 251);
+  }
+  memory.process.map_pages(Mem::kRead, host + Mem::kPage, Mem::kPage, Mtype::UC,
+                           KfdProcess::HostExtentOwner::DriverSealedRam);
+  memory.process.map_pages(Mem::kRead + Mem::kPage, host, 256);
+  const auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  constexpr VmStridedRead read{Mem::kRead + Mem::kPage - 128, 1536, 640, 1024};
+  std::array<std::byte, 3 * read.dst_pitch> dst;
+  dst.fill(std::byte{0x5a});
+  auto expected = dst;
+  for (const auto malformed :
+       {VmStridedRead{read.address + 1, 1536, 640, 1024},
+        VmStridedRead{read.address, 1537, 640, 1024}, VmStridedRead{read.address, 1536, 640, 0},
+        VmStridedRead{read.address, 1536, 640, 512},
+        VmStridedRead{read.address, UINT64_MAX - 127, 640, 1024}}) {
+    EXPECT_EQ(access->try_read_strided(malformed, dst), 0u);
+    EXPECT_EQ(dst, expected);
+  }
+  // The first span ends at the GPU page. The next span starts a fresh
+  // 256-byte read there, and the third is outside the partial mapping.
+  std::memcpy(expected.data(), host + 2 * Mem::kPage - 128, 128);
+  std::memcpy(expected.data() + 128, host, 256);
+  EXPECT_EQ(access->try_read_strided(read, dst), 384u);
+  EXPECT_EQ(dst, expected);
+  memory.process.map_pages(Mem::kRead + Mem::kPage, host, Mem::kPage);
+  std::memcpy(expected.data() + 128, host, read.row_bytes - 128);
+  for (size_t row = 1; row < 3; ++row) {
+    std::memcpy(expected.data() + row * read.dst_pitch, host + row * read.stride - 128,
+                read.row_bytes);
+  }
+  EXPECT_EQ(access->try_read_strided(read, dst), dst.size());
+  EXPECT_EQ(dst, expected);
+}
+
 TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMappedAlias) {
   using namespace amdgpu;
   using Mem = StridedReadMemory;
@@ -2327,6 +2453,44 @@ TEST(GpuMemoryThreadingTest, StridedReadWaitsForBothHostStripesOfOneTransaction)
   }
 }
 
+TEST(GpuMemoryThreadingTest, StridedReadWaitsForInteriorStripeOfWideRow) {
+  using namespace amdgpu;
+  using Mem = StridedReadMemory;
+  constexpr size_t granule = kMaxMemoryTransactionBytes;
+  constexpr size_t width = 3 * granule, stride = 4 * granule;
+  for (const auto owner :
+       {KfdProcess::HostExtentOwner::Application, KfdProcess::HostExtentOwner::DriverSealedRam}) {
+    Mem fixture;
+    auto *host = fixture.bytes.data();
+    auto *middle = host + granule;
+    fixture.process.map_pages(Mem::kRead, host, stride + width, Mtype::RW, owner);
+    const auto access = fixture.vm.snapshot(fixture.handle);
+    ASSERT_TRUE(access);
+    std::array<std::byte, 2 * width> dst{};
+    const auto copy = [&] {
+      return access->try_read_strided({Mem::kRead, stride, width, width}, dst);
+    };
+    // Warm the reader gates before an exclusive update to the middle of
+    // the first row. Its first and last backing stripes remain open.
+    ASSERT_EQ(copy(), dst.size());
+    std::promise<void> started;
+    auto ready = started.get_future();
+    std::unique_lock lock(*GpuMemoryTestAccess::backing_atomic_mutex_for(middle));
+    auto read = std::async(std::launch::async, [&] {
+      started.set_value();
+      return copy();
+    });
+    ready.wait();
+    const auto status = read.wait_for(std::chrono::milliseconds(10));
+    std::fill_n(middle, granule, 0x5a);
+    lock.unlock();
+    ASSERT_EQ(read.get(), dst.size());
+    EXPECT_EQ(status, std::future_status::timeout);
+    EXPECT_TRUE(std::ranges::all_of(std::span(dst).subspan(granule, granule),
+                                    [](std::byte x) { return x == std::byte{0x5a}; }));
+  }
+}
+
 #if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
 TEST(GpuMemoryTest, StridedReadPublishesOnlyRowsBeforeAHostFault) {
   using namespace amdgpu;
@@ -2357,6 +2521,21 @@ TEST(GpuMemoryTest, StridedReadPublishesOnlyRowsBeforeAHostFault) {
     ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 4u);
     for (size_t i = 0; i < dst.size(); ++i) {
       ASSERT_EQ(dst[i], i < 4 * width ? expected[i] : std::byte{0x5a}) << i;
+    }
+    // The same page boundary can fall in the middle of a wide row.
+    // Keep its completed span and publish none of the faulting span.
+    constexpr size_t start = 2 * Mem::kPage - 128, bytes = 1024;
+    std::array<std::byte, bytes> wide;
+    wide.fill(std::byte{0x5a});
+    auto prefix = wide;
+    std::memcpy(prefix.data(), host + start, 128);
+    EXPECT_EQ(access->try_read_strided({Mem::kRead + start, 0, bytes, bytes}, wide), 128u);
+    EXPECT_EQ(wide, prefix);
+    // A fault must also release reader admission for the failed row.
+    {
+      std::unique_lock writer(*GpuMemoryTestAccess::backing_atomic_mutex_for(host + 4 * stride),
+                              std::try_to_lock);
+      EXPECT_TRUE(writer.owns_lock());
     }
     // The refused row reports its fault through the ordinary read.
     EXPECT_NE(access->read(Mem::kRead + 4 * stride, std::span(dst).subspan(4 * width, width)),
@@ -2431,31 +2610,36 @@ TEST(GpuMemoryTest, StridedReadRunsMixOwnersPagesAndExtents) {
   }
 }
 
-TEST(GpuMemoryThreadingTest, StridedReadStopsAtTheRowAfterItsGrantRetires) {
+template <size_t Width> void check_strided_read_retirement(size_t offset = 0) {
   using namespace amdgpu;
   using Mem = StridedReadMemory;
-  constexpr size_t width = kMaxMemoryTransactionBytes, stride = 4 * width, rows = 6;
+  constexpr size_t width = Width, stride = 4 * kMaxMemoryTransactionBytes, rows = 6;
   for (const auto owner :
        {KfdProcess::HostExtentOwner::Application, KfdProcess::HostExtentOwner::DriverSealedRam}) {
     Mem fixture;
     std::fill(fixture.bytes.begin(), fixture.bytes.end(), 0x33);
-    fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), Mem::kPage, Mtype::RW, owner);
+    fixture.process.map_pages(Mem::kRead, fixture.bytes.data(), fixture.bytes.size(), Mtype::RW,
+                              owner);
     std::optional<GpuVmAccess> access = fixture.vm.snapshot(fixture.handle);
     ASSERT_TRUE(access);
     std::array<std::byte, rows * width> dst;
     dst.fill(std::byte{0x5a});
-    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), rows);
+    const auto copy = [&] {
+      return access->try_read_strided({Mem::kRead + offset, stride, width, width}, dst);
+    };
+    ASSERT_EQ(copy(), dst.size());
     dst.fill(std::byte{0x5a});
 
-    // The read admits the first row and then waits for its backing stripe.
-    // Retiring the grant meanwhile must decline every later row, although the
+    // The read admits the first span and then waits for its backing stripe.
+    // Retiring the grant meanwhile must decline every later span, although the
     // whole run resolved while the grant was live.
     std::promise<void> started;
     auto ready = started.get_future();
-    std::unique_lock lock(*GpuMemoryTestAccess::backing_atomic_mutex_for(fixture.bytes.data()));
+    std::unique_lock lock(
+        *GpuMemoryTestAccess::backing_atomic_mutex_for(fixture.bytes.data() + offset));
     auto read = std::async(std::launch::async, [&] {
       started.set_value();
-      return access->try_read_rows(Mem::kRead, stride, width, dst);
+      return copy();
     });
     ready.wait();
     const auto status = read.wait_for(std::chrono::milliseconds(20));
@@ -2464,12 +2648,31 @@ TEST(GpuMemoryThreadingTest, StridedReadStopsAtTheRowAfterItsGrantRetires) {
     lock.unlock();
     const size_t copied = read.get();
     EXPECT_EQ(status, std::future_status::timeout);
-    // A reader that had not yet admitted the first row copies nothing.
-    ASSERT_LE(copied, 1u);
+    // A reader that had not yet admitted the first span copies nothing.
+    const size_t first_span =
+        std::min({width, GpuVmAccess::kMaxContiguousBytes, Mem::kPage - offset});
+    ASSERT_TRUE(copied == 0 || copied == first_span);
     for (size_t i = 0; i < dst.size(); ++i) {
-      ASSERT_EQ(dst[i], i < copied * width ? std::byte{0x33} : std::byte{0x5a}) << i;
+      ASSERT_EQ(dst[i], i < copied ? std::byte{0x33} : std::byte{0x5a}) << i;
     }
   }
+}
+
+TEST(GpuMemoryThreadingTest, StridedReadStopsAtTheRowAfterItsGrantRetires) {
+  check_strided_read_retirement<amdgpu::kMaxMemoryTransactionBytes>();
+}
+
+TEST(GpuMemoryThreadingTest, WideStridedReadKeepsOnlyTheAdmittedSpanAfterGrantRetirement) {
+  check_strided_read_retirement<amdgpu::GpuVmAccess::kMaxContiguousBytes +
+                                amdgpu::kMaxMemoryTransactionBytes>();
+}
+
+TEST(GpuMemoryThreadingTest, WideStridedReadRechecksGrantAcrossPageBoundary) {
+  // The first admitted span ends early at the GPU page boundary. A retired
+  // grant cannot authorize any byte of the next page.
+  constexpr size_t prefix = amdgpu::kMaxMemoryTransactionBytes;
+  check_strided_read_retirement<amdgpu::GpuVmAccess::kMaxContiguousBytes + prefix>(
+      StridedReadMemory::kPage - prefix);
 }
 
 TEST(GpuMemoryTest, StridedReadsMatchOrdinaryReadsAcrossL2Writeback) {
