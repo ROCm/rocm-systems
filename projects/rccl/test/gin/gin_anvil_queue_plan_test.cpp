@@ -102,6 +102,31 @@ TEST(GinAnvilQueuePlan, SeventyTwoGpusSpreadOverEightRemoteSets) {
   for (int i = 0; i < 8; ++i) EXPECT_EQ(count.at(keys[i]), i < 4 ? 9 : 8) << "set " << i;
 }
 
+// A 32-GPU all-gather, as 4 hosts of 8 GPUs or 8 hosts of 4, on 16 engines (MI450) and on 12. Done
+// directly, its communicator fills every engine by itself, which leaves no engine for armed puts.
+// Done in two levels, the cross-host communicator, created after the per-host one, adds one set
+// per remote GPU.
+TEST(GinAnvilQueuePlan, ThirtyTwoGpuAllGatherLayouts) {
+  struct Case {
+    int perHost;
+    uint32_t engines;
+    int directSets;
+    int crossHostSets;
+  };
+  const Case cases[] = {{8, 16, 8, 3}, {8, 12, 4, 3}, {4, 16, 12, 7}, {4, 12, 8, 7}};
+  for (const Case& c : cases) {
+    const int hosts = 32 / c.perHost;
+    std::unordered_map<uint64_t, uint64_t> direct;
+    const int sets = ginAnvilPlanRemoteQueues(gpuKeys(32 - c.perHost), c.perHost, 1, c.engines, direct);
+    EXPECT_EQ(sets, c.directSets) << c.perHost << " per host, " << c.engines << " engines";
+    EXPECT_EQ(c.perHost + sets, static_cast<int>(c.engines)) << c.perHost << " per host";
+
+    std::unordered_map<uint64_t, uint64_t> crossHost;
+    EXPECT_EQ(ginAnvilPlanRemoteQueues(gpuKeys(hosts - 1), c.perHost, 1, c.engines, crossHost), c.crossHostSets)
+        << c.perHost << " per host, " << c.engines << " engines";
+  }
+}
+
 // A later communicator over some of the same GPUs, listed in another order, keeps their sets,
 // including a GPU that only shares one.
 TEST(GinAnvilQueuePlan, LaterCommunicatorKeepsEarlierPlacements) {
