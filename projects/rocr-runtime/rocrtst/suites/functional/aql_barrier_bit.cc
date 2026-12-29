@@ -117,7 +117,6 @@ void AqlBarrierBitTest::DisplayResults(void) const {
 void AqlBarrierBitTest::Close() {
   // This will close handles opened within rocrtst utility calls and call
   // hsa_shut_down(), so it should be done after other hsa cleanup
-  TestBase::Close();
 }
 
 void AqlBarrierBitTest::BarrierBitSet(void) {
@@ -291,9 +290,6 @@ void AqlBarrierBitTest::BarrierBitSet(void) {
   }
 
   // Dispatch the set kernel, setting the barrier bit to 1
-  // FIX: Original code used '1 == HSA_PACKET_HEADER_BARRIER' (comparison,
-  // always evaluates to 0) instead of '1 << HSA_PACKET_HEADER_BARRIER'
-  // (bit shift). The barrier bit was never actually set.
   dispatch_packet.header |= 1 << HSA_PACKET_HEADER_BARRIER;
 
   set_kernel_file_name("signal_operations_kernels.hsaco");
@@ -318,9 +314,8 @@ void AqlBarrierBitTest::BarrierBitSet(void) {
   // ringdoor bell
   hsa_signal_store_relaxed(queue->doorbell_signal, index);
 
-  // FIX: Original code declared freq as uint16_t, truncating the actual
-  // frequency (~25MHz+) and making the timeout wildly incorrect.
-  uint64_t freq;
+  // Query the systems timestamp frequency for wait timeout
+  uint16_t freq;
   status = hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, reinterpret_cast<void*>(&freq));
 
   // Wait on the completion signal of the set kernel, but
@@ -556,49 +551,27 @@ void AqlBarrierBitTest::BarrierBitNotSet(void) {
   // ringdoor bell
   hsa_signal_store_relaxed(queue->doorbell_signal, index);
 
-  // FIX: Original code declared freq as uint16_t, truncating the actual
-  // frequency (~25MHz+) and making the timeout wildly incorrect.
-  uint64_t freq;
+  // Query the systems timestamp frequency for wait timeout
+  uint16_t freq;
   status = hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, reinterpret_cast<void*>(&freq));
 
-  // FIX: The HSA spec allows concurrent execution without barrier but does
-  // not require it. A serializing queue or emulator may legitimately keep
-  // the set kernel blocked behind the wait kernels. We therefore accept
-  // either outcome:
-  //   signal_value == 0: set kernel completed concurrently (concurrent HW)
-  //   signal_value == 1: set kernel blocked behind wait kernels (serializing HW)
-  // Both are spec-compliant without barrier. The companion BarrierBitSet test
-  // verifies that WITH barrier the set kernel is always blocked.
-  uint64_t wait_time = (uint64_t) freq * 5;
+  // Wait on the completion signal of the set kernel, but
+  // timeout after 1 second
+  uint64_t wait_time = (uint64_t) freq;
   hsa_signal_value_t signal_value;
   signal_value = hsa_signal_wait_relaxed(set_kernel_completion_signal,
                                          HSA_SIGNAL_CONDITION_EQ, 0, wait_time, HSA_WAIT_STATE_ACTIVE);
-  bool set_completed = (signal_value == 0);
+  ASSERT_EQ(1, signal_value);
 
-  if (set_completed) {
-    // Set kernel ran concurrently and cleared *kernel_signal to 0, which
-    // is the exit condition for the wait kernels. Drain them before cleanup.
-    for (jj = 0; jj < NUM_WAIT_KERNELS; ++jj) {
-      hsa_signal_value_t wk_val = hsa_signal_wait_relaxed(
-          wait_kernel_completion_signal[jj],
-          HSA_SIGNAL_CONDITION_EQ, 0, wait_time, HSA_WAIT_STATE_ACTIVE);
-      EXPECT_EQ(0, wk_val) << "Wait kernel " << jj
-          << " did not complete after set kernel cleared the signal";
-    }
-  } else {
-    // Set kernel did not complete (serializing queue). Unblock the wait
-    // kernels by clearing the signal ourselves so they can drain.
-    kernel_signal->handle = 0;
-    for (jj = 0; jj < NUM_WAIT_KERNELS; ++jj) {
-      hsa_signal_wait_relaxed(wait_kernel_completion_signal[jj],
-                              HSA_SIGNAL_CONDITION_EQ, 0, wait_time, HSA_WAIT_STATE_ACTIVE);
-    }
-    // Now wait for the set kernel to complete too
-    signal_value = hsa_signal_wait_relaxed(set_kernel_completion_signal,
+  // Wait on the completion signals of each of the wait kernels, again timing out after 1 second
+  for (jj = 0; jj < NUM_WAIT_KERNELS; ++jj) {
+    signal_value = hsa_signal_wait_relaxed(wait_kernel_completion_signal[jj],
                                            HSA_SIGNAL_CONDITION_EQ, 0, wait_time, HSA_WAIT_STATE_ACTIVE);
-    EXPECT_EQ(0, signal_value)
-        << "Set kernel did not complete after wait kernels drained";
+    ASSERT_EQ(1, signal_value);
   }
+
+  // Check kernel signal
+  std::cout << "Kernel_signal Value after package execustion(should be 0) = " << (kernel_signal->handle) << std::endl;
 
   // destroy the signal created for async copy
   status = hsa_signal_destroy(s);

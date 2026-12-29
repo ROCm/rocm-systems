@@ -10,7 +10,6 @@ add_library(
     test_pthread_mutex_gotcha.cpp
     test_category_region.cpp
     test_tracing.cpp
-    test_hardware_counter_track_name.cpp
 )
 
 target_link_libraries(

@@ -13,6 +13,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <poll.h>
 #include <pthread.h>
@@ -613,6 +614,20 @@ void *watch_lease(void *argument) {
                          static_cast<off_t>(request.size)) == 0
                    ? 0
                    : errno;
+    } else if (!region && request.operation == KeeperOperation::SnapshotFile && incoming < 0 &&
+               request.mode == O_RDWR && request.size &&
+               request.size <= static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
+      descriptor = create_scratch_fd("rocjitsu_proc_maps");
+      if (descriptor < 0) {
+        result = errno;
+      } else if (host_call(libc_passthrough().fallocate, ::fallocate, descriptor, 0, 0,
+                           static_cast<off_t>(request.size)) != 0) {
+        result = errno;
+        host_close_fd(descriptor);
+        descriptor = -1;
+      } else {
+        result = 0;
+      }
     } else if (!region && (request.operation == KeeperOperation::SizeFile || batch_file)) {
       if (incoming >= 0) {
         result = host_call(libc_passthrough().ftruncate, ::ftruncate, incoming, request.size) == 0
