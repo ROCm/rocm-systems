@@ -3722,18 +3722,18 @@ amdsmi_status_t amdsmi_get_processor_type(amdsmi_processor_handle processor_hand
                                           amdsmi_processor_type_t* processor_type);
 
 /**
- *  @brief Get a string identifier for the given processor.
+ *  @brief Get the index of a CPU socket or CPU core as a decimal string.
  *
  *  @ingroup tagProcDiscovery
  *
- *  @platform{gpu_bm_linux} @platform{cpu_bm}
+ *  @platform{cpu_bm}
  *
- *  @details This function writes the processor's index into @p name as a decimal
- *  string (for example "0", "1", "2"). The index is the processor's zero-based
- *  position in the library's processor list, the same order used by
- *  ::amdsmi_get_processor_handles. A valid @p processor_handle must be provided.
+ *  @details Writes the zero-based index of the CPU socket or CPU core into @p name
+ *  (for example "0", "1", "2"). Core indices are relative to their socket, so cores
+ *  on different sockets can share the same index. Other processor types, including
+ *  GPUs, are not supported.
  *
- *  @param[in] processor_handle a processor handle
+ *  @param[in] processor_handle A CPU socket or CPU core handle.
  *
  *  @param[in] len The length of the caller-provided buffer @p name.
  *
