@@ -3,7 +3,7 @@
 #
 # See LICENSE.txt for more license information
 
-"""GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
+"""GIN examples 01, 03 and 07 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
 launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
 at init; and the harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
 
@@ -27,7 +27,8 @@ from nccl.core import NcclGinType  # noqa: E402
 from nccl.core.device import flydsl as rccl_fly  # noqa: E402
 
 EXAMPLES_DIR = os.path.join(os.path.dirname(__file__), os.pardir, "examples", "flydsl")
-EXAMPLES = {"01_gin_put_signal.py": [], "03_gin_barrier_ops.py": ["--soak-rounds", "50"]}
+EXAMPLES = {"01_gin_put_signal.py": [], "03_gin_barrier_ops.py": ["--soak-rounds", "50"],
+            "07_gin_allgather.py": ["--max", str(1 << 20)]}
 GIN_TYPES = {"proxy": NcclGinType.PROXY, "sdma": NcclGinType.ANVIL_SDMA}
 # Below the subprocess timeout, so the example's own launcher kills its ranks on a hang.
 EXAMPLE_TIMEOUT_S = 1500
@@ -63,7 +64,7 @@ def test_gin_example(backend, example):
 
 @pytest.mark.parametrize("example", sorted(EXAMPLES))
 def test_gin_example_host_ops(example):
-    """01 and 03 over proxy with GIN_HOST_OPS=1: GinRank builds its buffers and patterns on the
+    """01, 03 and 07 over proxy with GIN_HOST_OPS=1: GinRank builds its buffers and patterns on the
     host, and every check compares host copies (a GPU tensor compared with a host pattern
     raises). 03 soaks 5 rounds, not 50: each round copies its buffers through the host."""
     args = ["--soak-rounds", "5"] if example.startswith("03") else EXAMPLES[example]

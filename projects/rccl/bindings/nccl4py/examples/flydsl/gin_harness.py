@@ -597,7 +597,7 @@ class GinRank:
     """One rank's communicator, window, device communicator and scratch."""
 
     def __init__(self, rank: int, nranks: int, uid, slot_bytes: int, backend: str,
-                 world_gin_barriers: int = 0):
+                 world_gin_barriers: int = 0, signals: int = NUM_SIGNALS):
         self.rank, self.nranks, self.slot = rank, nranks, slot_bytes
         self.device = torch.device("cuda", rank % torch.cuda.device_count())
         torch.cuda.set_device(self.device)
@@ -620,7 +620,7 @@ class GinRank:
             reqs = nccl.NCCLDevCommRequirements(
                 gin_connection_type=nccl.NcclGinConnectionType.FULL,
                 gin_context_count=1,
-                gin_signal_count=NUM_SIGNALS,
+                gin_signal_count=signals,
                 gin_counter_count=1,
                 world_gin_barrier_count=world_gin_barriers or None,
             )
