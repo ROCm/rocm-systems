@@ -185,6 +185,12 @@ const char* ihipGetErrorName(hipError_t hip_error) {
       return "hipErrorInvalidChannelDescriptor";
     case hipErrorInvalidTexture:
       return "hipErrorInvalidTexture";
+    case hipErrorInvalidResourceType:
+      return "hipErrorInvalidResourceType";
+    case hipErrorInvalidResourceConfiguration:
+      return "hipErrorInvalidResourceConfiguration";
+    case hipErrorStreamDetached:
+      return "hipErrorStreamDetached";
     case hipErrorTbd:
       return "hipErrorTbd";
     case hipErrorInvalidClusterSize:
@@ -343,6 +349,12 @@ const char* ihipGetErrorString(hipError_t hip_error) {
       return "invalid resource description of texture passed to the api";
     case hipErrorInvalidTexture:
       return "invalid texture object passed to the api";
+    case hipErrorInvalidResourceType:
+      return "invalid resource type";
+    case hipErrorInvalidResourceConfiguration:
+      return "invalid resource configuration";
+    case hipErrorStreamDetached:
+      return "stream is detached";
     case hipErrorRuntimeMemory:
       return "runtime memory call returned error";
     case hipErrorRuntimeOther:
