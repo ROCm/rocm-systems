@@ -205,14 +205,15 @@ TEST(MetricsUpdater, DestructorStopsTheLoops) {
   EXPECT_EQ(table->updates(), after) << "an update ran after the updater was destroyed";
 }
 
-// stop() waits for the notification listen in progress, so a listen must be short.
-TEST(MetricsUpdater, NotificationListensAreShort) {
+// A notification read that waits for events keeps those it took in AMD SMI until the wait
+// ends, and a job's stop, which applies the events that have arrived, would wait for it.
+TEST(MetricsUpdater, NotificationReadsDoNotWait) {
   auto table = std::make_shared<TestWatchTable>();
   RdcMetricsUpdaterImpl updater(table, 1000);
   updater.start();
-  ASSERT_TRUE(table->wait_for_listen()) << "no notification listen started";
+  ASSERT_TRUE(table->wait_for_listen()) << "no notification read started";
   updater.stop();
-  EXPECT_LE(table->longest_listen_ms(), 1000u) << "a listen longer than 1 s delays stop()";
+  EXPECT_EQ(table->longest_listen_ms(), 0u) << "a notification read waited for events";
 }
 
 // With nothing due, the update loop sleeps for its longest wait (100 ms by default)

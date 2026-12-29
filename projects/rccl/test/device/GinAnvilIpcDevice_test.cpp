@@ -34,6 +34,9 @@ __global__ void kernelIpcPutRoundtrip(uint8_t* dst, const uint8_t* src, int nbyt
   nccl::gin::anvil::ipcPut(dst, src, static_cast<size_t>(nbytes));
 }
 
+// Not zero: ipcPut's remainder holders start at zero, so a stray remainder store past the end shows.
+constexpr uint8_t kIpcDstFill = 0xAB;
+
 TEST_F(GinAnvilIpcDeviceTest, IpcPut_RoundtripSizes) {
   constexpr int kMax = 24;
   std::vector<uint8_t> pattern(kMax);
@@ -44,7 +47,7 @@ TEST_F(GinAnvilIpcDeviceTest, IpcPut_RoundtripSizes) {
   d_src.copyFrom(pattern);
 
   for (int n : {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 24}) {
-    d_dst.zero();
+    HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kMax));
     kernelIpcPutRoundtrip<<<1, 1>>>(d_dst.ptr, d_src.ptr, n);
     syncAndCheck();
     auto got = d_dst.copyTo();
@@ -52,7 +55,41 @@ TEST_F(GinAnvilIpcDeviceTest, IpcPut_RoundtripSizes) {
       EXPECT_EQ(got[static_cast<size_t>(i)], pattern[static_cast<size_t>(i)]) << "n=" << n << " i=" << i;
     }
     for (int i = n; i < kMax; ++i) {
-      EXPECT_EQ(got[static_cast<size_t>(i)], 0) << "tail n=" << n;
+      EXPECT_EQ(got[static_cast<size_t>(i)], kIpcDstFill) << "tail n=" << n;
+    }
+  }
+}
+
+// Guard bytes around dst must stay untouched.
+TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
+  constexpr int kGuard = 32;
+  constexpr int kMax = 1024 + 37;
+  constexpr int kBuf = kGuard + 16 + kMax + kGuard;
+  std::vector<uint8_t> pattern(kBuf);
+  for (int i = 0; i < kBuf; ++i) pattern[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 131 + (i >> 8) * 7 + 1);
+
+  DeviceBuffer<uint8_t> d_src(kBuf);
+  DeviceBuffer<uint8_t> d_dst(kBuf);
+  d_src.copyFrom(pattern);
+
+  for (int n : {1, 8, 15, 16, 17, 24, 31, 40, 61, 64, 77, 91, 99, 112, 120, 127, 128, 129, 136, 143, 144, 255, 256,
+                300, 1024, kMax}) {
+    for (int srcOff : {0, 1, 4, 8, 13}) {
+      for (int dstOff : {0, 3, 8}) {
+        HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kBuf));
+        kernelIpcPutRoundtrip<<<1, 1>>>(d_dst.ptr + kGuard + dstOff, d_src.ptr + kGuard + srcOff, n);
+        syncAndCheck();
+        auto got = d_dst.copyTo();
+        int bad = 0;
+        for (int i = 0; i < kBuf && bad < 4; ++i) {
+          const int j = i - kGuard - dstOff;
+          const uint8_t expect = (j >= 0 && j < n) ? pattern[static_cast<size_t>(kGuard + srcOff + j)] : kIpcDstFill;
+          if (got[static_cast<size_t>(i)] != expect) {
+            ++bad;
+            ADD_FAILURE() << "n=" << n << " srcOff=" << srcOff << " dstOff=" << dstOff << " byte " << j;
+          }
+        }
+      }
     }
   }
 }

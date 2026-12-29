@@ -6,6 +6,7 @@
 #include "common/env_vars.hpp"
 #include "common/path.hpp"
 #include "core/config.hpp"
+#include "library/coverage/aggregation.hpp"
 #include "library/coverage/impl.hpp"
 #include "library/thread_data.hpp"
 #include <algorithm>
@@ -40,10 +41,6 @@ using coverage_thread_data_type =
 //
 using coverage_data_vector = std::vector<coverage_data>;
 //
-using coverage_data_map =
-    uomap_t<std::string_view,
-            uomap_t<std::string_view, std::map<size_t, coverage_data_vector::iterator>>>;
-//
 using coverage_thread_data =
     rocprofsys::thread_data<coverage_thread_data_type, code_coverage>;
 //
@@ -73,6 +70,9 @@ get_coverage_count(std::int64_t _tid = tim::threading::get_id())
 {
     return coverage_thread_data::instance(construct_on_thread{ _tid });
 }
+//
+// constant-initialized and trivially destructible: usable during static init and exit
+constinit std::mutex g_registration_mutex;
 }  // namespace
 
 //--------------------------------------------------------------------------------------//
@@ -80,7 +80,7 @@ get_coverage_count(std::int64_t _tid = tim::threading::get_id())
 void
 post_process()
 {
-    using data_tuple_t = coverage_data::data_tuple_t;
+    auto lock = std::lock_guard<std::mutex>{ g_registration_mutex };
 
     if(get_post_processed())
     {
@@ -104,40 +104,28 @@ post_process()
 
     auto _data = coverage_thread_data_type{};
     {
-        auto       _coverage_map = coverage_data_map{};
-        auto const _find         = [&_coverage_data, &_coverage_map](data_tuple_t&& _v) {
-            auto&      _cache = _coverage_map[std::get<0>(_v)][std::get<1>(_v)];
-            auto const mitr   = _cache.find(std::get<2>(_v));
-            if(mitr != _cache.end())
-            {
-                return std::make_pair(mitr->second, true);
-            }
+        auto coverage_map = build_coverage_index(_coverage_data);
 
-            for(auto itr = _coverage_data.begin(); itr != _coverage_data.end(); ++itr)
-            {
-                if(*itr == _v)
-                {
-                    _cache[std::get<2>(_v)] = itr;
-                    return std::make_pair(itr, true);
-                }
-            }
-            return std::make_pair(_coverage_data.end(), false);
-        };
-
-        for(size_t i = 0; i < coverage_thread_data::size(); ++i)
+        // Skip unconstructed slots: finalization must not construct per-thread maps.
+        for(const auto& slot : *coverage_thread_data::get())
         {
-            const auto& _thr_data = *get_coverage_count(i);
-            for(const auto& file : _thr_data)
+            if(!slot)
+            {
+                continue;
+            }
+            for(const auto& file : *slot)
             {
                 for(const auto& func : file.second)
                 {
                     for(const auto& addr : func.second)
                     {
                         _data[file.first][func.first][addr.first] += addr.second;
-                        auto&& _v = _find({ file.first, func.first, addr.first });
-                        if(_v.second)
+                        auto&& match =
+                            find_coverage(coverage_map, _coverage_data,
+                                          { file.first, func.first, addr.first });
+                        if(match.second)
                         {
-                            _v.first->count += addr.second;
+                            match.first->count += addr.second;
                         }
                         else
                         {
@@ -170,37 +158,7 @@ post_process()
 
     std::ranges::sort(_coverage_data, std::greater<coverage_data>{});
 
-    {
-        auto       _tmp_map     = coverage_data_map{};
-        auto       _tmp         = std::decay_t<decltype(_coverage_data)>{};
-        auto const _find_in_tmp = [&_tmp, &_tmp_map](const auto& _v) {
-            auto&      _cache = _tmp_map[_v.module][_v.function];
-            auto const mitr   = _cache.find(_v.address);
-            if(mitr != _cache.end())
-            {
-                return std::make_pair(mitr->second, true);
-            }
-
-            for(auto titr = _tmp.begin(); titr != _tmp.end(); ++titr)
-            {
-                if(titr->source == _v.source && titr->address != _v.address &&
-                   titr->count == _v.count)
-                {
-                    _cache[_v.address] = titr;
-                    return std::make_pair(titr, true);
-                }
-            }
-            return std::make_pair(_tmp.end(), false);
-        };
-        for(auto&& itr : _coverage_data)
-        {
-            if(!_find_in_tmp(itr).second)
-            {
-                _tmp.emplace_back(itr);
-            }
-        }
-        std::swap(_coverage_data, _tmp);
-    }
+    deduplicate_by_source(_coverage_data);
 
     LOG_INFO("code coverage :: {:.2f}%", _coverage() * 100.0);
     LOG_INFO("module coverage :: {:.2f}%", _coverage(code_coverage::MODULE) * 100.0);
@@ -300,6 +258,13 @@ rocprofsys_register_source_hidden(const char* file, const char* func, size_t lin
     LOG_DEBUG("[0x{:X}] :: {:20s} :: {:20s}:{} :: {}", (unsigned int) address, func, file,
               line, source);
 
+    auto lock = std::lock_guard<std::mutex>{ coverage::g_registration_mutex };
+
+    if(coverage::get_post_processed())
+    {
+        return;
+    }
+
     coverage::get_coverage_data().emplace_back(
         coverage_data{ .count    = size_t{ 0 },
                        .address  = address,
@@ -312,12 +277,6 @@ rocprofsys_register_source_hidden(const char* file, const char* func, size_t lin
     coverage::get_code_coverage().possible.modules.emplace(file);
     coverage::get_code_coverage().possible.functions.emplace(func);
     coverage::get_code_coverage().possible.addresses.emplace(address);
-
-    // initialize
-    for(size_t i = 0; i < coverage::coverage_thread_data::size(); ++i)
-    {
-        (*coverage::get_coverage_count(i))[file][func].emplace(address, 0);
-    }
 }
 
 //--------------------------------------------------------------------------------------//

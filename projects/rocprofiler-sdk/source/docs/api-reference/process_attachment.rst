@@ -44,6 +44,10 @@ A process only accepts an attachment if ``rocprofiler-register`` loaded the atta
 
   Because this behavior is compiled into ``librocprofiler-register.so``, the target process must load the rebuilt library for the change to take effect. For the full build and install procedure, see the `rocprofiler-register README <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-register#build-and-installation>`_.
 
+Attachment support is initialized independently of launch-time profiling. If profiling is already
+active in the target process, attaching starts the requested tool without interrupting the existing
+profiling session. Detaching stops only the attached tool.
+
 .. _process_attachment_permissions:
 
 Obtain permission to trace the target process

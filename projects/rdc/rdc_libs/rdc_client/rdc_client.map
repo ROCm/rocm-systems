@@ -1,0 +1,8 @@
+/* The symbols librdc_client.so exports when gRPC is linked in: only the entry point that
+   librdc_bootstrap looks up. Its copy of gRPC and protobuf stays its own. */
+{
+  global:
+    make_handler;
+  local:
+    *;
+};

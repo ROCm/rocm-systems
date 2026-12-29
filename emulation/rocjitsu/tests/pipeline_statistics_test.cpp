@@ -44,8 +44,9 @@ int64_t read_pipeline_statistic(const stats::Scope &scope, std::string_view name
       continue;
     }
     const auto record = flexbuffers::GetRoot(builder.GetBuffer()).AsMap();
-    if (record["metric_id"].AsString().str() != scope.name() + ":" + std::string(name))
+    if (record["metric_id"].AsString().str() != scope.name() + ":" + std::string(name)) {
       continue;
+    }
     const std::string value = record["value"].AsString().str();
     int64_t parsed = 0;
     const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
@@ -95,8 +96,9 @@ protected:
   MemoryAccessCompletion
   complete_access(Instruction &, Wavefront &,
                   const MemoryAccessCompletionFactory &take_completion) override {
-    if (completion_outcome == MemoryAccessCompletion::Deferred)
+    if (completion_outcome == MemoryAccessCompletion::Deferred) {
       completions_.push_back(take_completion());
+    }
     return completion_outcome;
   }
 
