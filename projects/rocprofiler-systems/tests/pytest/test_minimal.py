@@ -403,6 +403,12 @@ def pthreads_rules(validation_rules_dir: Path) -> list[Path]:
 
 
 @pytest.fixture
+def thread_metrics_rules(validation_rules_dir: Path) -> list[Path]:
+    rules_dir = validation_rules_dir / "minimal"
+    return [rules_dir / "thread-metrics-rules.json"]
+
+
+@pytest.fixture
 def main_end_rules(validation_rules_dir: Path) -> list[Path]:
     rules_dir = validation_rules_dir / "minimal"
     return [rules_dir / "main-end-rules.json"]
@@ -697,6 +703,37 @@ class TestMinimal(RocprofsysTest):
             rules_files=orphaned_worker_rules,
         )
 
+    # Without the fix the target never exits, so do not wait the default 300 s.
+    @pytest.mark.timeout(60)
+    def test_pause_callback_reentrant_register(self):
+        """
+        A pause or resume callback may call
+        rocprofsys_external_register_pause_callbacks(). The callbacks used to
+        run with the callback mutex held, so that call deadlocked the
+        trace-window thread and finalization then waited on it forever.
+
+        The window opens and closes while the target runs, so both the resume
+        and the pause callback are exercised. The target counts a callback only
+        after its register call returned, and `late` counts the callback that
+        was registered from inside the resume callback.
+        """
+        result = self.run_test(
+            "sys_run",
+            "minimal-pause-callback",
+            env={
+                "ROCPROFSYS_USE_SAMPLING": "OFF",
+                "ROCPROFSYS_TRACE_DELAY": "0.3",
+                "ROCPROFSYS_TRACE_DURATION": "0.5",
+            },
+        )
+        self.assert_regex(
+            result,
+            subtest_name="Callbacks that register callbacks return",
+            pass_regex=[
+                r"pause_callback: pause=[1-9]\d* resume=[1-9]\d* late=[1-9]\d*",
+            ],
+        )
+
     SLEEP_ITERATIONS = 60
 
     def _run_sleep_interrupts(self, env_overrides: dict[str, str]):
@@ -790,6 +827,38 @@ class TestMinimal(RocprofsysTest):
             pass_regex=[r"Sampler for thread \d+ will be triggered .*of CPU-time"],
         )
         _assert_cputime_samples_after_resume(result)
+
+    @pytest.mark.rocpd("rocpd_env")
+    def test_sampled_thread_metrics(self, rocpd_env, thread_metrics_rules):
+        """
+        Every sampled thread gets CPU time, page fault, context switch and peak
+        memory counter tracks, without any hardware counter being configured.
+        """
+        result = self.run_test(
+            "sys_run",
+            "parallel-overhead",
+            env={
+                **rocpd_env,
+                "ROCPROFSYS_USE_SAMPLING": "ON",
+                "ROCPROFSYS_PAPI_EVENTS": "",
+            },
+            run_args=self.CPU_WORKLOAD_ARGS,
+        )
+        self.assert_perfetto(
+            result,
+            subtest_name="Perfetto thread metric tracks",
+            counter_names_present=[
+                "thread_cpu_time",
+                "thread_page_fault",
+                "thread_context_switch",
+                "thread_peak_memory",
+            ],
+        )
+        self.assert_rocpd(
+            result,
+            subtest_name="ROCpd thread metric events",
+            rules_files=thread_metrics_rules,
+        )
 
     # 2 worker threads + thread 0 (main), all spawned before TRACE_DELAY elapses.
     WORKLOAD_THREAD_COUNT = 3

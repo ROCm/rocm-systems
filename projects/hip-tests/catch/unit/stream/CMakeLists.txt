@@ -31,10 +31,12 @@ set(TEST_SRC
     hipStreamImplicitSync.cc
     # TODO renable it TheRock is not finding it
     hipStreamCopyAttributes.cc
+    hipStreamCUMaskValidation.cc
   )
 
 if(HIP_PLATFORM MATCHES "amd")
   set(TEST_SRC ${TEST_SRC} hipStreamGetCUMask.cc hipStreamWithCUMask.cc
+               hipStreamCUMaskEnforcement.cc
                hipStreamACb_MultiThread.cc hipStreamWaitEvent.cc
 	       hipStreamGetFlags_spt.cc
                hipStreamGetPriority_spt.cc

@@ -135,3 +135,13 @@ void rj_array_writeback_lanes_baseline(uint32_t format, uint32_t *const *destina
     return;
   }
 }
+
+void rj_array_gather_b128_baseline(uint32_t *const *destinations, const uint8_t *source,
+                                   const uint64_t *offsets, int count) {
+  for (int lane = 0; lane < count; ++lane) {
+    const uint8_t *row = source + offsets[lane];
+    for (unsigned r = 0; r < 4; ++r) {
+      destinations[r][lane] = rocjitsu::array::baseline::load_u32(row + r * sizeof(uint32_t));
+    }
+  }
+}
