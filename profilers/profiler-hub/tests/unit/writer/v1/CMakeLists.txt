@@ -21,13 +21,13 @@ target_include_directories(
 )
 
 # The static library: the database interface the tests mock is hidden in the shared one.
-# It does not pass on its in-tree dependencies, so they are listed here. SQLite is not
-# among them: these tests never use the default storage factory.
+# It does not pass on its in-tree dependencies, so they are listed here.
 target_link_libraries(
     profiler-hub_writer_v1_tests
     PRIVATE
         profiler-hub-static
         profiler-hub_queries
+        profiler-hub-sqlite3
         fmt::fmt
         spdlog::spdlog
         GTest::gtest
