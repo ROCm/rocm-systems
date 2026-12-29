@@ -87,7 +87,7 @@ class _LibraryError(Exception):
 
 # The stubbed library. _READS lists what the successive config reads of each GPU return: the
 # last entry repeats, and None is a read that fails. _REQUEST_STATUS is the status a request
-# on a GPU fails with. _CALLS is every library call, in order.
+# on a GPU fails with. _CALLS records the memory partition reads and requests, in order.
 _READS = {}
 _REQUEST_STATUS = {}
 _CALLS = []

@@ -382,9 +382,9 @@ static void print_how_to_apply(amdsmi_processor_handle gpu0) {
       std::cout << "  No memory partition change is pending.\n";
       break;
     default:
-      // Not reported: the request was accepted, what applies it is the platform's to say.
-      std::cout << "  Memory partition requested. What applies it is not reported: follow\n"
-                << "  the procedure documented for your platform. To reload the driver:\n"
+      // Unknown: the request was accepted, what applies it is the platform's to say.
+      std::cout << "  Memory partition requested. AMD SMI could not determine what applies it:\n"
+                << "  follow the procedure documented for your platform. To reload the driver:\n"
                 << "    sudo modprobe -r amdgpu && sudo modprobe amdgpu\n";
   }
 }

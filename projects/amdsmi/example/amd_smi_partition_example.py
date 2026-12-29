@@ -250,10 +250,10 @@ def print_how_to_apply(gpu0: Any) -> None:
     elif pending_action == "NONE":
         print("  No memory partition change is pending.")
     else:
-        # Not reported: the request was accepted, what applies it is the platform's to say.
+        # Unknown: the request was accepted, what applies it is the platform's to say.
         print(
-            "  Memory partition requested. What applies it is not reported: follow\n"
-            "  the procedure documented for your platform. To reload the driver:\n"
+            "  Memory partition requested. AMD SMI could not determine what applies it:\n"
+            "  follow the procedure documented for your platform. To reload the driver:\n"
             "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
         )
 

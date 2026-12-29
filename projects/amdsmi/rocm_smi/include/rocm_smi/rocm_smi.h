@@ -445,7 +445,7 @@ typedef rsmi_memory_partition_type_t rsmi_memory_partition_type;
  * @brief What applies a pending memory partition (NPS) mode change.
  */
 typedef enum {
-  RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,    //!< Not reported by the driver
+  RSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,    //!< Not reported or not recognized
   RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD,  //!< An amdgpu driver reload
   RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT,  //!< A system reboot
 } rsmi_memory_partition_pending_action_t;
