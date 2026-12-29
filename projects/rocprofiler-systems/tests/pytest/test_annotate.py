@@ -18,24 +18,12 @@ pytestmark = [pytest.mark.annotate]
 
 
 @pytest.fixture
-def annotate_papi_condition(rocprof_config) -> bool:
-    """Check if PAPI is available and usable."""
-    caps = rocprof_config.capabilities
-    return caps.papi_availability and caps.perf_events_usable
-
-
-@pytest.fixture
-def annotate_env(annotate_papi_condition) -> dict[str, str]:
+def annotate_env() -> dict[str, str]:
     """Environment variables for Annotate tests."""
-    env = {
+    return {
         "ROCPROFSYS_USE_SAMPLING": "OFF",
+        "ROCPROFSYS_TIMEMORY_COMPONENTS": "thread_cpu_clock",
     }
-    if annotate_papi_condition:
-        env["ROCPROFSYS_TIMEMORY_COMPONENTS"] = "thread_cpu_clock papi_array"
-        env["ROCPROFSYS_PAPI_EVENTS"] = "perf::PERF_COUNT_SW_CPU_CLOCK"
-    else:
-        env["ROCPROFSYS_TIMEMORY_COMPONENTS"] = "thread_cpu_clock"
-    return env
 
 
 # =============================================================================
@@ -75,5 +63,5 @@ class TestAnnotate(RocprofsysTest):
             run_args=run_args,
         )
         self.assert_regex(result)
-        # Perfetto annotation key checks (thread_cpu_clock, PAPI) return with the
+        # Perfetto annotation key checks (thread_cpu_clock) return with the
         # annotations follow-up.

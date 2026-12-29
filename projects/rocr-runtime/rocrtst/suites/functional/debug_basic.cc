@@ -45,9 +45,7 @@
 
 #include <fcntl.h>
 #include <algorithm>
-#include <chrono>
 #include <iostream>
-#include <thread>
 #include <vector>
 #include <memory>
 
@@ -309,7 +307,7 @@ void DebugBasicTest::VectorAddDebugTrapTest(hsa_agent_t cpuAgent,
   // ringdoor bell
   hsa_signal_store_relaxed(queue->doorbell_signal, index);
 
-  // Wait briefly for the signal — the trap should prevent completion.
+  // wait for the signal long enough for the debug trap event to happen
   hsa_signal_value_t completion;
   completion = hsa_signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_LT, 1,
                                          0xffffff, HSA_WAIT_STATE_ACTIVE);
@@ -317,17 +315,7 @@ void DebugBasicTest::VectorAddDebugTrapTest(hsa_agent_t cpuAgent,
   // completion signal should not be changed.
   ASSERT_EQ(completion, 1);
 
-  // FIX: The error callback may fire asynchronously after the signal wait
-  // returns. On some GPUs (e.g. gfx942) the callback arrives later than
-  // the signal timeout. Poll with a 5-second deadline to give it time.
-  if (!user_data.trap_triggered) {
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!user_data.trap_triggered &&
-           std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-  }
-
+  // trap should be triggered
   ASSERT_EQ(user_data.trap_triggered, true);
 
   hsa_signal_store_relaxed(signal, 1);

@@ -63,6 +63,13 @@ TEST(FaultLdsWrongAddress, WrongKernelRetainsDirectSourceLookupDiagnostics) {
       std::vector<Elf64_Shdr> sections(header.e_shnum);
       std::memcpy(sections.data(), image.data() + header.e_shoff,
                   sections.size() * sizeof(Elf64_Shdr));
+      // .rodata grows with its LOAD, so the write after the descriptor stays in one data section
+      // (ElfAssumption::LoaderWritesInData).
+      const std::vector<Elf64_Shdr>::iterator descriptors =
+          std::ranges::find(sections, rodata.p_offset, &Elf64_Shdr::sh_offset);
+      ASSERT_NE(descriptors, sections.end());
+      ASSERT_EQ(descriptors->sh_addr + descriptors->sh_size, place);
+      descriptors->sh_size += sizeof(uint32_t);
       const Elf64_Rela relocation = {
           .r_offset = place, .r_info = (uint64_t{1} << 32) | R_AMDGPU_ABS32_LO, .r_addend = 0};
       const Elf64_Shdr section = {.sh_name = 0,
