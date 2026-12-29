@@ -700,6 +700,9 @@ namespace hip {
     void ParkGraphStream(Stream* stream);
     /// Takes a stream kept by ParkGraphStream(), or returns nullptr
     Stream* TakeGraphStream();
+    /// Destroys the streams kept by ParkGraphStream() beyond what one graph exec can use.
+    /// Waits for queue work, so a completion callback must not call it.
+    void FreeSurplusGraphStreams();
     /// Counts a graph launch as in flight on this device, until EndGraphLaunch()
     void BeginGraphLaunch() { ++graph_launches_; }
     /// Called once the launch's completion callback is done with the device

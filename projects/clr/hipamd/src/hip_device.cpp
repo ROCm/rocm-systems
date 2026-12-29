@@ -280,6 +280,32 @@ Stream* Device::TakeGraphStream() {
 }
 
 // ================================================================================================
+void Device::FreeSurplusGraphStreams() {
+  // One exec has at most this many internal streams.
+  const size_t keep = DEBUG_HIP_FORCE_GRAPH_QUEUES;
+  std::vector<Stream*> surplus;
+  {
+    std::unique_lock lock(streamSetLock_);
+    if (idle_graph_streams_.size() <= keep) {
+      return;
+    }
+    // TakeGraphStream() takes from the back, so free the ones that have been idle longest.
+    const auto end = idle_graph_streams_.end() - keep;
+    surplus.assign(idle_graph_streams_.begin(), end);
+    idle_graph_streams_.erase(idle_graph_streams_.begin(), end);
+    // Under the same lock, so a concurrent destroyAllStreams() doesn't destroy them too.
+    for (auto* stream : surplus) {
+      streamSet_.erase(stream);
+    }
+  }
+  for (auto* stream : surplus) {
+    stream->finish();
+    constexpr bool kForceDestroy = true;
+    hip::Stream::Destroy(stream, kForceDestroy);
+  }
+}
+
+// ================================================================================================
 void Device::destroyAllStreams() {
   std::vector<Stream*> toBeDeleted;
   {
