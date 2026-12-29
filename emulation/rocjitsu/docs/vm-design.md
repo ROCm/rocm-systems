@@ -182,21 +182,23 @@ Every lookup checks the complete freshly fetched word window and VMID. A decode
 can outlive the issuing CU and its decoder. It holds no wave or CU references
 between issues. Ordinary memory instructions return to the lending cache only
 after synchronous writeback and wait-counter release. Retry and deferred
-completion retain exclusive ownership in the pipeline. Tensor DMA continuations
-and debugger execution bypass reuse.
+completion retain exclusive ownership in the pipeline. A completed tensor
+transfer can return its decode and storage for reuse. An outstanding tensor
+request keeps both until it finishes. Debugger execution bypasses reuse.
 
-Each CU keeps one slot for retired scalar memory state and one for retired
-vector memory state. Synchronous memory instructions can reuse these slots
-across different decodes. Retirement hides the state from observers, releases
-the VM snapshot and image-sampling state, and clears the transfer and request
-buffers. The next instruction takes exclusive ownership and resets all semantic
-fields to their constructor defaults before publishing new state.
+Each CU keeps separate slots for retired scalar, vector and tensor memory
+state. Synchronous memory instructions can reuse these slots across different
+decodes. Retirement hides the state from observers, releases the VM snapshot
+and image-sampling state, and clears the transfer and request buffers. Each
+new tensor issue reads its descriptor again. Resizing the cleared payload
+zero-fills the masked bytes before the transfer publishes its tile to LDS.
 
-Each buffer can retain up to 4 KiB of capacity. The two scalar buffers and six
-vector buffers in these slots can therefore retain up to 32 KiB per CU in
-total. This excludes fixed state, decoded instructions and in-flight requests.
-Larger transfers still execute normally and release oversized buffers at
-retirement.
+Each scalar and vector buffer can retain up to 4 KiB of capacity. The two
+scalar buffers and six vector buffers can therefore retain up to 32 KiB per
+CU. The tensor slot can retain another 4 KiB of element records and 64 KiB
+of payload. The combined limit is 100 KiB per CU, excluding fixed state,
+decoded instructions and in-flight requests. Larger transfers still execute
+normally and release oversized buffers at retirement.
 
 ### SDMA queue execution
 

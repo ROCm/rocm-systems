@@ -29,7 +29,7 @@ public:
     const bool owner =
         live_clause && wf.clause_kind_ != 0 && cu.clause_owners_[wf.clause_kind_] == &wf;
     return fb::CreateGfx10WaveScheduling(
-        builder, wf.ready_cycle_, wf.nop_ready_cycle_, wf.sleep_cycles_, wf.prefetch_lines_,
+        builder, wf.ready_cycle_, wf.nop_ready_cycle_, wf.sleep_cycles(), wf.prefetch_lines_,
         wf.clause_remaining_, live_clause ? wf.clause_kind_ : 0,
         live_clause ? wf.clause_interval_ : 0, live_clause ? wf.clause_run_ : 0, owner,
         wf.use_system_clock_, wf.state() == amdgpu::WfState::BARRIER, cu.active_wgs_.contains(key),
@@ -101,7 +101,7 @@ public:
 
     wf.ready_cycle_ = saved.ready_cycle();
     wf.nop_ready_cycle_ = saved.nop_ready_cycle();
-    wf.sleep_cycles_ = saved.sleep_cycles();
+    wf.set_sleep_cycles(saved.sleep_cycles());
     // Restored CUs have cold instruction caches, so the first fetch must
     // issue the prefetch again even if its address matches the old cache hint.
     wf.set_instruction_prefetch(saved.prefetch_lines());

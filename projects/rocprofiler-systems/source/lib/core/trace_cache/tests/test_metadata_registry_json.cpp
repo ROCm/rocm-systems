@@ -267,6 +267,8 @@ make_column(std::string_view base, std::uint32_t category, bool hardware)
                                       .is_derived  = !hardware } };
 }
 
+constexpr std::uint64_t k_counted_thread = 4242;
+
 [[nodiscard]] std::vector<counter_schema>
 make_schemas()
 {
@@ -280,7 +282,8 @@ make_schemas()
                .agent_index    = 0,
                .target_arch    = "NIC",
                .event_category = "ainic",
-               .columns        = { make_column("rx", 1, false) } } };
+               .columns        = { make_column("rx", 1, false) },
+               .thread_id      = k_counted_thread } };
 }
 
 // The SDK renamed rocp_agent to agent_id in ROCm 6.4.

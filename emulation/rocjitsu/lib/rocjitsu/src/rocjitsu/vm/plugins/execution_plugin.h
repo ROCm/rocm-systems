@@ -113,6 +113,24 @@ public:
   virtual void onAmdgpuImageFeedbackQualified(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
 };
 
+/// Changes to the threshold of a named barrier, independent of its signal count.
+enum class NamedBarrierThresholdChange {
+  Replace,     ///< INIT or SIGNAL assigns a nonzero threshold, even if unchanged.
+  Decrement,   ///< LEAVE lowers the threshold.
+  LeaveAtZero, ///< LEAVE can still complete a round when the threshold is zero.
+};
+
+/// @brief Observes the threshold changes that can affect later named barrier waits.
+class AmdgpuNamedBarrierThresholdObserver {
+public:
+  virtual ~AmdgpuNamedBarrierThresholdObserver() = default;
+  /// @brief The wave updated named barrier `id` or left it at threshold zero.
+  /// @details Fires before the instruction can signal or complete a round. Uses the
+  /// same threading and subscription rules as ExecutionPlugin::onAmdgpuBarrierSignaled().
+  virtual void onAmdgpuNamedBarrierThreshold(const amdgpu::Wavefront &wf, uint32_t id,
+                                             NamedBarrierThresholdChange change) = 0;
+};
+
 /// One round of one barrier: the signals counted between two completions.
 /// Passed to the split-barrier hooks so a plugin can match each wave's signal
 /// and wait to the round that ordered them.

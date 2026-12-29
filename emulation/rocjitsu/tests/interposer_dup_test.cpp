@@ -1059,8 +1059,19 @@ TEST(InterposerDupTest, LiveSvmDenialEndsOnHostVmaReplacement) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+// How the test reuses a closing stream's descriptor number after libc
+// releases it and before rocjitsu retires the route.
+enum class SlotReuse {
+  None,
+  // Reopen and close the vacant number.
+  Vacant,
+  // Another file takes the number first and keeps it through retirement.
+  Occupied,
+};
+
 void check_final_close_reports_deferred_writeback_failure(bool use_drm, bool use_snapshot,
-                                                          bool stream = false, bool reuse = false) {
+                                                          bool stream = false,
+                                                          SlotReuse reuse = SlotReuse::None) {
   using FailNext = int (*)();
   using RequestShutdown = void (*)();
   auto fail_next = reinterpret_cast<FailNext>(
@@ -1117,6 +1128,14 @@ void check_final_close_reports_deferred_writeback_failure(bool use_drm, bool use
   grant.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
   ASSERT_EQ(ioctl(kfd, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &grant), 0) << std::strerror(errno);
   ASSERT_GT(alias_count(), 0);
+  int fd = drm >= 0 ? drm : kfd;
+  if (reuse != SlotReuse::None) {
+    // Keep the stream slot above ordinary background opens during teardown.
+    const int stream_fd = fcntl(fd, F_DUPFD_CLOEXEC, 64);
+    ASSERT_GE(stream_fd, 64);
+    ASSERT_EQ(close(fd), 0);
+    fd = stream_fd;
+  }
   const int refs_before = ref_count();
   ASSERT_GT(refs_before, 0);
   void *snapshot = use_snapshot ? hold_snapshot() : nullptr;
@@ -1146,40 +1165,71 @@ void check_final_close_reports_deferred_writeback_failure(bool use_drm, bool use
     closer.join();
     ASSERT_TRUE(observed_wait) << "final close did not wait for the in-flight snapshot";
   } else {
-    const int fd = drm >= 0 ? drm : kfd;
     if (stream) {
       auto *file = fdopen(fd, "r");
       ASSERT_NE(file, nullptr);
-      bool reused = false;
-      if (reuse) {
+      struct Reuse {
+        bool occupied;
+        bool called = false;
+        int slot = -1;
+        int replacement = -1;
+        int ends[2] = {-1, -1};
+      } state{reuse == SlotReuse::Occupied};
+      if (reuse != SlotReuse::None) {
         using Hook = void (*)(void (*)(int, void *), void *);
         auto hook = reinterpret_cast<Hook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
         ASSERT_NE(hook, nullptr);
         hook(
             +[](int slot, void *arg) {
-              // Linux has detached the file before the interposer can
-              // reconcile its route. Close the replacement first.
+              auto &state = *static_cast<Reuse *>(arg);
+              state.called = true;
+              state.slot = slot;
+              if (state.occupied) {
+                // Occupy the number as another thread can. The sanitizer
+                // runtime makes its pipe with calls rocjitsu does not observe.
+                ASSERT_EQ(syscall(SYS_pipe2, state.ends, O_CLOEXEC), 0);
+                ASSERT_EQ(syscall(SYS_fcntl, state.ends[0], F_DUPFD_CLOEXEC, slot), slot);
+                ASSERT_EQ(syscall(SYS_close, state.ends[0]), 0);
+                state.ends[0] = slot;
+              }
+              // Reuse the slot detached by libc without replacing a file
+              // that another thread acquired in the meantime.
               const int next = open("/dev/null", O_RDONLY | O_CLOEXEC);
               ASSERT_GE(next, 0);
+              const int replacement = next == slot ? next : fcntl(next, F_DUPFD_CLOEXEC, slot);
               if (next != slot) {
-                ASSERT_EQ(dup2(next, slot), slot);
                 EXPECT_EQ(close(next), 0);
               }
-              EXPECT_EQ(close(slot), 0);
-              *static_cast<bool *>(arg) = true;
+              ASSERT_GE(replacement, 0);
+              state.replacement = replacement;
+              EXPECT_EQ(close(replacement), 0);
             },
-            &reused);
+            &state);
       }
       close_result = fclose(file);
-      if (reuse) {
-        const int saved = errno;
-        EXPECT_TRUE(reused);
-        errno = saved;
+      close_error = errno;
+      if (reuse != SlotReuse::None) {
+        EXPECT_TRUE(state.called);
+      }
+      if (reuse == SlotReuse::Vacant) {
+        EXPECT_EQ(state.replacement, state.slot);
+      }
+      if (reuse == SlotReuse::Occupied) {
+        EXPECT_GT(state.replacement, state.slot);
+        // Neither the hook nor route retirement closed the pipe.
+        struct stat occupant {};
+        struct stat writer {};
+        EXPECT_EQ(syscall(SYS_fstat, state.ends[0], &occupant), 0);
+        EXPECT_EQ(syscall(SYS_fstat, state.ends[1], &writer), 0);
+        EXPECT_EQ(occupant.st_dev, writer.st_dev);
+        EXPECT_EQ(occupant.st_ino, writer.st_ino);
+        EXPECT_EQ(close(state.ends[0]), 0);
+        EXPECT_EQ(close(state.ends[1]), 0);
       }
     } else {
       close_result = close(fd);
+      close_error = errno;
     }
-    close_error = errno;
   }
   EXPECT_EQ(close_result, -1);
   EXPECT_EQ(close_error, ENOMEM);
@@ -1234,11 +1284,16 @@ TEST(InterposerDupTest, FinalKfdStreamCloseReportsDeferredWritebackFailure) {
 }
 
 TEST(InterposerDupTest, ReusedKfdStreamReportsDeferredWritebackFailure) {
-  check_final_close_reports_deferred_writeback_failure(false, false, true, true);
+  check_final_close_reports_deferred_writeback_failure(false, false, true, SlotReuse::Vacant);
 }
 
 TEST(InterposerDupTest, ReusedDrmStreamReportsDeferredWritebackFailure) {
-  check_final_close_reports_deferred_writeback_failure(true, false, true, true);
+  check_final_close_reports_deferred_writeback_failure(true, false, true, SlotReuse::Vacant);
+}
+
+// The hook must leave a file that another thread placed in the slot.
+TEST(InterposerDupTest, OccupiedDrmStreamSlotReportsDeferredWritebackFailure) {
+  check_final_close_reports_deferred_writeback_failure(true, false, true, SlotReuse::Occupied);
 }
 
 TEST(InterposerDupTest, FinalDrmCloseReportsDeferredWritebackFailure) {
