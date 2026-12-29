@@ -397,7 +397,6 @@ ComputeQueue::ComputeQueue(WDDMDevice* device, void* ring, uint64_t ring_size,
   doorbell_ptr_ = reinterpret_cast<uint64_t*>(doorbell_mem->GpuAddress());
   *doorbell_ptr_ = 0;
 
-#if defined(__linux__)
   static_assert(sizeof(*doorbell_ptr_) <= kIrqBarrierSignalOffset &&
                     kIrqBarrierSignalOffset % alignof(amd_signal_t) == 0 &&
                     kIrqBarrierMailboxOffset + sizeof(uint32_t) <= 4096,
@@ -414,7 +413,6 @@ ComputeQueue::ComputeQueue(WDDMDevice* device, void* ring, uint64_t ring_size,
     irq_barrier_signal_->event_mailbox_ptr = reinterpret_cast<uint64_t>(page + kIrqBarrierMailboxOffset);
     irq_barrier_signal_->event_id = kIrqBarrierEventId;
   }
-#endif
 
   // Native AQL submission bypasses the PM4 translation thread.
   if (!native_aql_) {
@@ -776,18 +774,22 @@ hsa_status_t ComputeQueue::Init(void) {
 }
 
 hsa_status_t ComputeQueue::Fini(void) {
-#if defined(__linux__)
   if (native_aql_) {
+#if defined(_WIN32)
+    // The fence is already up to date if the last packet raised an interrupt.
+    if (sync_addr != nullptr &&
+        LoadSyncValue(sync_addr) >= ring_wptr->load(std::memory_order_acquire)) {
+      return HwsFini();
+    }
+#endif
     // KMD advances the HwQueue progress fence only on an EOP interrupt, and DestroyHwQueue
     // waits for that fence, so end with a barrier whose completion signal raises one.
     SubmitIrqBarrier();
     return HwsFini();
   }
-#endif
   return use_hws ? HwsFini() : SwsFini();
 }
 
-#if defined(__linux__)
 void ComputeQueue::SubmitIrqBarrier(void) {
   amd_signal_t* signal = irq_barrier_signal_;
   if (signal == nullptr) return;
@@ -795,6 +797,9 @@ void ComputeQueue::SubmitIrqBarrier(void) {
   rocr::atomic::Store(&signal->value, int64_t{1}, std::memory_order_release);
   if (!SubmitIrqBarrierPacket(reinterpret_cast<uint64_t>(signal))) return;
 
+  // On Windows, DestroyHwQueue itself waits for the fence of this barrier. Do not wait for the
+  // signal there: the CPU can see its new value long after the fence is up to date.
+#if defined(__linux__)
   constexpr auto kSpinTime = std::chrono::microseconds(100);
   constexpr auto kTimeout = std::chrono::milliseconds(6000);
   constexpr auto kMaxSleep = std::chrono::milliseconds(1);
@@ -813,6 +818,7 @@ void ComputeQueue::SubmitIrqBarrier(void) {
     std::this_thread::sleep_for(sleep_time);
     sleep_time = std::min<std::chrono::microseconds>(sleep_time * 2, kMaxSleep);
   }
+#endif
 }
 
 bool ComputeQueue::SubmitIrqBarrierPacket(uint64_t completion_signal) {
@@ -825,6 +831,22 @@ bool ComputeQueue::SubmitIrqBarrierPacket(uint64_t completion_signal) {
     pr_err("ring wptr moved during queue destroy, wptr=%" PRIx64 "\n", index);
     return false;
   }
+
+#if defined(_WIN32)
+  if (metadata_ring_size_ != 0) {
+    // The slot can still hold the metadata of an older packet, including its event id. Mark it
+    // invalid, as ROCr does at queue creation, so that the CP does not use it for this barrier.
+    constexpr size_t kHeaderStride = 64;  // Each 64-byte block of the metadata has a header.
+    const size_t slot_size = metadata_ring_size_ / ring_size;
+    char* slot = static_cast<char*>(ring) + ring_size * sizeof(hsa_barrier_and_packet_t) +
+        (index % ring_size) * slot_size;
+    for (size_t offset = 0; offset < slot_size; offset += kHeaderStride) {
+      rocr::atomic::Store(reinterpret_cast<uint32_t*>(slot + offset),
+                          static_cast<uint32_t>(HSA_PACKET_TYPE_INVALID),
+                          std::memory_order_release);
+    }
+  }
+#endif
 
   auto* packet = reinterpret_cast<hsa_barrier_and_packet_t*>(
       static_cast<char*>(ring) + (index % ring_size) * sizeof(hsa_barrier_and_packet_t));
@@ -843,7 +865,6 @@ bool ComputeQueue::SubmitIrqBarrierPacket(uint64_t completion_signal) {
   RingDoorbell(index);
   return true;
 }
-#endif
 
 hsa_status_t ComputeQueue::PreSubmit(void) {
   if (!device->WaitPagingFence(this)) return HSA_STATUS_ERROR;
