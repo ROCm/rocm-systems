@@ -7,6 +7,7 @@ target_sources(
     PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/build_storage.cpp
         ${CMAKE_CURRENT_LIST_DIR}/build_storage.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/default_storage_factory.cpp
         ${CMAKE_CURRENT_LIST_DIR}/storage_factory.cpp
         ${CMAKE_CURRENT_LIST_DIR}/insert_sql_types.hpp
         ${CMAKE_CURRENT_LIST_DIR}/schema.cpp
