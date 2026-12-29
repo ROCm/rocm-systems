@@ -45,11 +45,7 @@ constexpr unsigned int DEFAULT_QUEUE_PERCENTAGE = 100;
 constexpr int MAX_RETRIES                       = 1 << 30;
 constexpr bool BREAK_ON_RETRIES                 = false;
 
-// Workaround for ROCM-37570: on MI300X / MI355X an SDMA engine can stop fetching from a user queue
-// for good when long copies are queued back to back and the write pointer is not 32-byte aligned.
-// There, a submission with a copy of at least SDMA_PAD_MIN_COPY_BYTES starts with a NOP that makes
-// it end on a 32-byte boundary. The NOP costs engine time, and shorter copies have not shown the
-// stall, so they are not padded. Remove this once the engine or its firmware is fixed.
+// ROCM-37570: on gfx942/gfx950 an SDMA queue can stall unless long copies end 32-byte aligned.
 #if defined(__gfx942__) || defined(__gfx950__)
 constexpr bool SDMA_PAD_LONG_COPIES = true;
 #else
@@ -201,7 +197,7 @@ struct SdmaQueueDeviceHandle {
     return (uptoIndex - cachedHwReadIndex) < queue_size_in_bytes;
   }
 
-  // Bytes to put before `size_in_bytes` of packets at `index` so that they end SDMA_PAD_ALIGN-aligned
+  // NOP bytes before `size_in_bytes` of packets at `index` so that they end SDMA_PAD_ALIGN-aligned
   __device__ __forceinline__ static uint64_t EndAlignPad(uint64_t index, size_t size_in_bytes) {
     return (SDMA_PAD_ALIGN - (index + size_in_bytes) % SDMA_PAD_ALIGN) % SDMA_PAD_ALIGN;
   }
@@ -212,8 +208,7 @@ struct SdmaQueueDeviceHandle {
     return ReserveQueueSpace(size_in_bytes, offset, pad, false);
   }
 
-  // Reserves `offset` bytes up to the end of the ring (0 unless the packets would cross it), then
-  // `pad` bytes (0 unless align_end), then size_in_bytes. The caller fills offset and pad with NOPs.
+  // Reserves `offset` (rest of the ring on a wrap) and `pad` bytes for NOPs, then size_in_bytes.
   __device__ __forceinline__ uint64_t ReserveQueueSpace(const size_t size_in_bytes,
                                                         uint64_t& offset, uint64_t& pad,
                                                         bool align_end) {
@@ -251,8 +246,7 @@ struct SdmaQueueDeviceHandle {
     return cur_index;
   }
 
-  // Fills `size_in_bytes` (a multiple of 4, not crossing the end of the ring) at pendingWptr with
-  // one NOP. The first DWORD encodes the NOP count per SDMA spec; remaining DWORDs are zero.
+  // One NOP of `size_in_bytes` (a multiple of 4, within the ring) at pendingWptr.
   __device__ __forceinline__ void placeNop(uint32_t* const ring, uint64_t& pendingWptr,
                                            uint64_t size_in_bytes) {
     const uint32_t numDwords            = size_in_bytes / sizeof(uint32_t);
@@ -547,11 +541,9 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
   uint64_t pendingWptr = base;
   uint32_t* const ring = handle.queueBuf;
 
-  if (align_end) {
-    handle.placeNop(ring, pendingWptr, offset);
-    handle.placeNop(ring, pendingWptr, pad);
-    offset = 0;
-  }
+  handle.placeNop(ring, pendingWptr, offset);
+  handle.placeNop(ring, pendingWptr, pad);
+  offset = 0;
 
   if constexpr (PUT_EN) {
     auto copy_packet = CreateCopyPacket(src, dst, size);

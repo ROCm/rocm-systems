@@ -22,8 +22,7 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
-// Runs the real SDMA put on a queue whose ring, pointers and doorbell are plain host memory, then
-// decodes the ring. No SDMA engine is involved. Covers the ROCM-37570 padding of long copies.
+// ROCM-37570 padding: runs the real put on a queue in host memory and decodes the ring, no engine.
 
 #include <cstdint>
 #include <cstring>
@@ -35,6 +34,8 @@
 
 namespace {
 
+using sdma_anvil::SDMA_PAD_ALIGN;
+using sdma_anvil::SDMA_PAD_MIN_COPY_BYTES;
 using sdma_anvil::SDMA_QUEUE_SIZE;
 using sdma_anvil::SdmaQueueDeviceHandle;
 using sdma_anvil::SdmaQueueSingleProducerDeviceHandle;
@@ -119,9 +120,11 @@ class SdmaPad : public ::testing::Test {
 
     // Bytes the NOPs would take without the workaround: only the rest of the ring on a wrap.
     const uint64_t room = SDMA_QUEUE_SIZE - start % SDMA_QUEUE_SIZE;
-    if (pads_ && size >= 128 * 1024) {
-      EXPECT_EQ(end % 32, 0u) << "a long copy must end 32-byte aligned";
-      EXPECT_LT(at - start, at / SDMA_QUEUE_SIZE == start / SDMA_QUEUE_SIZE ? 32 : room + 32);
+    if (pads_ && size >= SDMA_PAD_MIN_COPY_BYTES) {
+      EXPECT_EQ(end % SDMA_PAD_ALIGN, 0u) << "a long copy must end 32-byte aligned";
+      EXPECT_LT(at - start, at / SDMA_QUEUE_SIZE == start / SDMA_QUEUE_SIZE
+                                ? SDMA_PAD_ALIGN
+                                : room + SDMA_PAD_ALIGN);
     } else {
       EXPECT_EQ(at - start, packets > room ? room : 0);
     }
@@ -133,7 +136,8 @@ class SdmaPad : public ::testing::Test {
       // gfx1250 fuses the signal into the copy packet, which this decoder does not read.
       if (with_signal && !pads_)
         continue;
-      for (size_t size : {size_t{4}, size_t{128 * 1024 - 1}, size_t{128 * 1024}, size_t{1} << 20}) {
+      for (size_t size :
+           {size_t{4}, SDMA_PAD_MIN_COPY_BYTES - 1, SDMA_PAD_MIN_COPY_BYTES, size_t{1} << 20}) {
         for (uint64_t start = 0; start < 32; start += 4) {
           check<Handle>(start, size, with_signal);
         }
