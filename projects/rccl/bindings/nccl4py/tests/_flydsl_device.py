@@ -7,23 +7,16 @@
 
 from __future__ import annotations
 
-import os
-
 import flydsl.expr as fx
 
 from nccl.core.device.flydsl import _bitcode, ops
 
+import _flydsl_bitcode_checks
+
 
 def have_symbols(symbols):
-    """True if the bitcode defines every symbol, for a module's skip gates.
-
-    ``_bitcode.has_symbols`` is False for any unusable bitcode. That is the
-    right answer when none was asked for, but with ``$RCCL_DEVICE_BC`` set, a
-    mistyped path or a missing ``llvm-dis`` would skip every test: raise then.
-    """
-    if os.environ.get("RCCL_DEVICE_BC"):
-        return _bitcode.exported_symbols().issuperset(symbols)
-    return _bitcode.has_symbols(symbols)
+    """``_flydsl_bitcode_checks.have_symbols`` on the package's bitcode."""
+    return _flydsl_bitcode_checks.have_symbols(_bitcode, symbols)
 
 
 def store_i32(addr, idx, val):

@@ -3,7 +3,8 @@
 #
 # See LICENSE.txt for more license information
 
-"""CPU-only tests for bitcode resolution and slimming in ``_bitcode.py``.
+"""CPU-only tests for bitcode resolution and slimming in ``_bitcode.py``,
+and for the bitcode checks in ``_flydsl_bitcode_checks.py``.
 
 ``_bitcode.py`` is loaded by path, as in the other flydsl tests.  The text
 checks need no tools; ``test_slim_*`` needs ``llvm-as``, ``llvm-dis`` and
@@ -22,6 +23,8 @@ import types
 from pathlib import Path
 
 import pytest
+
+from _flydsl_bitcode_checks import have_symbols, nonscalar_shims
 
 _BITCODE_PY = (Path(__file__).resolve().parents[1]
                / "nccl" / "core" / "device" / "flydsl" / "_bitcode.py")
@@ -127,6 +130,31 @@ def test_strip_retain_pins():
     assert "@llvm.used" not in out and "@llvm.compiler.used" not in out
     assert "@kept = global i32 0" in out
     assert '"retain"' not in out and "nounwind" in out
+
+
+# ---------------------------------------------------------------------------
+# Checks the GPU tests gate on
+# ---------------------------------------------------------------------------
+
+def test_gates_raise_on_an_unusable_explicit_bitcode(monkeypatch, tmp_path):
+    """A bad ``$RCCL_DEVICE_BC`` is an error; no bitcode at all is a skip."""
+    monkeypatch.setenv("RCCL_DEVICE_BC", str(tmp_path / "missing.bc"))
+    with pytest.raises(B.RcclBitcodeError, match=r"RCCL_DEVICE_BC"):
+        have_symbols(B, ["ncclDevComm_Rank"])
+    monkeypatch.delenv("RCCL_DEVICE_BC")
+    monkeypatch.setenv("RCCL_HOME", str(tmp_path))
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path))
+    assert not have_symbols(B, ["ncclDevComm_Rank"])
+
+
+@pytest.mark.parametrize("param,ok", [
+    ("i32 noundef %0", True), ("ptr noundef captures(none) %0", True),
+    ("%struct.ncclTeam %0", False), ("[2 x i32] %0", False), ("{ i32, i32 } %0", False),
+    ("<{ i32, i8 }> %0", False), ("ptr byval(%struct.ncclTeam) align 4 %0", False),
+])
+def test_nonscalar_shims_finds_every_by_value_form(param, ok):
+    shims, bad = nonscalar_shims(B, f"define void @ncclFoo_P(ptr %s, {param}, i32 %1) #0 {{\n")
+    assert len(shims) == 1 and (not bad) == ok
 
 
 # ---------------------------------------------------------------------------
