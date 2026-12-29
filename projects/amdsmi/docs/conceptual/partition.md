@@ -356,7 +356,7 @@ Changing partition settings has strict requirements:
   or a full system reboot. A driver reload reconfigures **all GPUs in the hive** at once. The C
   and Python set calls return only a status: read `pending_action` from
   `amdsmi_get_gpu_memory_partition_config()` instead. On amdgpu drivers that don't yet report
-  pending state it is `AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN` (`N/A` in Python,
+  pending state it is `AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN` (`UNKNOWN` in Python,
   `amd-smi partition --memory` and `amd-smi static --partition`), even while a change is
   pending: reload the driver, or reboot where the platform requires it.
 
@@ -373,7 +373,7 @@ amdgpu driver that has the fix.
 `amd-smi partition --memory`'s and `amd-smi static --partition`'s `PENDING_PARTITION`/
 `PENDING_ACTION` columns) report a pending change and whether it needs a driver reload or a
 system reboot, once the installed amdgpu driver reports one. Until then they report unknown
-(`N/A` in the CLI and Python), even while a change is pending. `amd-smi set --memory-partition`
+(`UNKNOWN` in the CLI and Python), even while a change is pending. `amd-smi set --memory-partition`
 assumes a driver reload when a requested mode differs from the active one and the driver doesn't
 report its own pending state yet.
 

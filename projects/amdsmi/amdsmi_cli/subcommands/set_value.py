@@ -1875,11 +1875,11 @@ class SetValueCommands:
                             gpu_id,
                             get_error.get_error_info(),
                         )
-                    pending_action = post_set_config.get("pending_action", "N/A")
+                    pending_action = post_set_config.get("pending_action", "UNKNOWN")
                     reported_pending_mode = post_set_config.get(
                         "pending_mp_mode", args.memory_partition
                     )
-                    if pending_action == "N/A":
+                    if pending_action == "UNKNOWN":
                         if is_cancel_request:
                             # Nothing left pending: either nothing was pending before, or this
                             # driver cancels a pending change on a same-mode request.

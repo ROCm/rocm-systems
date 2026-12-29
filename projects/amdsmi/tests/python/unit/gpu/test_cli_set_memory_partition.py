@@ -181,14 +181,14 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         self,
         requested,
         current_mode=None,
-        post_set_pending_action="N/A",
-        post_set_pending_mode="N/A",
+        post_set_pending_action="UNKNOWN",
+        post_set_pending_mode="UNKNOWN",
         logger_format="human_readable",
     ):
         # current_mode=None makes the current-mode query fail, as on a GPU that
         # cannot report it. post_set_pending_action/post_set_pending_mode simulate
         # what the driver reports (via the second current_memory_partition sysfs
-        # line) after the set call; "N/A" simulates every driver today, which
+        # line) after the set call; "UNKNOWN" simulates every driver today, which
         # doesn't report one.
         def _config(_handle):
             if current_mode is None:
@@ -367,8 +367,8 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         self.interface.amdsmi_get_gpu_memory_partition_config = lambda _handle: {
             "partition_caps": ["NPS1", "NPS4"],
             "mp_mode": "NPS1",
-            "pending_mp_mode": "N/A",
-            "pending_action": "N/A",
+            "pending_mp_mode": "UNKNOWN",
+            "pending_action": "UNKNOWN",
         }
 
         def _set_mode(handle, _mode):
