@@ -1334,6 +1334,7 @@ if(BUILD_TESTS)
     endif()
 
     add_executable(rccl-UnitTestsMPI ${MPI_TEST_SOURCE_FILES})
+    target_compile_definitions(rccl-UnitTestsMPI PRIVATE $<$<CONFIG:Debug>:RCCL_TEST_GIN_RS_DEBUG>)
 
     # No ${PROJECT_SOURCE_DIR}/src here: it would precede RCCL_COMMON_INCLUDE_DIRS
     # below, which carries ${PROJECT_BINARY_DIR}/hipify/src, so every graph/,
