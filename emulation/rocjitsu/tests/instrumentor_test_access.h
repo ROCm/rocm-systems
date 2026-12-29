@@ -23,6 +23,10 @@ struct InstrumentorTestAccess {
   static const void *callable_state_analysis(const Instrumentor &instr) {
     return instr.callable_state_analysis_.get();
   }
+  // The private layout a replacement batch with probes is analyzed in, or null.
+  static const AmdGpuCodeObject *analysis_object(const Instrumentor &instr) {
+    return instr.analysis_object_.get();
+  }
 };
 
 } // namespace rocjitsu

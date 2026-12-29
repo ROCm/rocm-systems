@@ -3,7 +3,9 @@
 
 #include "rocjitsu/code/patch/consan/prepare.h"
 
+#include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/consan/image/artifact.h"
+#include "rocjitsu/code/patch/code_object_patcher.h"
 #include "util/diagnostic.h"
 #include "util/log.h"
 #include "util/utf8.h"
@@ -32,6 +34,8 @@ std::string_view reason_name(InputErrorCode code) {
   switch (code) {
   case InputErrorCode::None:
     return "none";
+  case InputErrorCode::NothingToRewrite:
+    return "nothing_to_rewrite";
   case InputErrorCode::InvalidImage:
     return "invalid_image";
   case InputErrorCode::UnsupportedTarget:
@@ -168,6 +172,16 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
   const FailureOr<NativeImageInventory> inventory =
       inspect_native_image(original, target.name, diagnostic.emitter());
   if (inventory.failed()) {
+    // Native inspection also refuses an object with no code, which has nothing to instrument.
+    const AmdGpuCodeObject object(original.data(), original.size());
+    ElfAssumption broken = ElfAssumption::OneExecutableText;
+    if (RewritableCodeObject::verify(object, broken).failed() &&
+        broken == ElfAssumption::ContainsCode) {
+      error = {.code = InputErrorCode::NothingToRewrite,
+               .text_offset = {},
+               .message = std::string(elf_assumption_message(broken))};
+      return Result::failure();
+    }
     error = {
         .code = InputErrorCode::InvalidImage, .text_offset = {}, .message = diagnostic.message()};
     return Result::failure();

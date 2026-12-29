@@ -165,6 +165,8 @@ TEST_F(kfd_resource_test, sdma_copy_boundaries)
         auto* src = memory->allocate(max_copy_size, kfd::kfd_memory_kind_t::host);
         auto* gpu = memory->allocate(max_copy_size, kfd::kfd_memory_kind_t::device);
         auto* dst = memory->allocate(max_copy_size, kfd::kfd_memory_kind_t::host);
+        ASSERT_NE(gpu, nullptr);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(gpu) % (2 * 1024 * 1024), 0);
         std::memset(src, 0x3C, max_copy_size);
         std::memset(dst, 0xC3, max_copy_size);
 
@@ -238,6 +240,31 @@ TEST_F(kfd_resource_test, concurrent_copy_reuse)
             memory->deallocate(entry.src);
         }
     }
+}
+
+TEST_F(kfd_resource_test, close_drains_short_aql_queue)
+{
+    const auto& agent  = hsa::get_queue_controller()->get_supported_agents().begin()->second;
+    auto        memory = kfd::kfd_memory_pool_t::create(*agent.get_rocp_agent());
+    ASSERT_NE(memory, nullptr);
+    auto queue = kfd::kfd_aql_queue_t::create(memory);
+    ASSERT_NE(queue, nullptr);
+    auto completion = kfd::kfd_signal_t::create(memory);
+    ASSERT_NE(completion, nullptr);
+
+    // A single packet can retire without triggering a read-index writeback.
+    hsa_ext_amd_aql_pm4_packet_t packet{};
+    packet.header = HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE;
+    completion->reset();
+    if(!queue->submit(packet, completion->handle()))
+    {
+        completion->reset(0);
+        FAIL() << "AQL submission failed";
+    }
+    EXPECT_TRUE(queue->close());
+    EXPECT_EQ(completion->abi()->value, 0);
+    EXPECT_TRUE(queue->close());
+    EXPECT_FALSE(queue->submit(packet, {}));
 }
 
 TEST_F(kfd_resource_test, invalid_arguments_and_closed_queue)

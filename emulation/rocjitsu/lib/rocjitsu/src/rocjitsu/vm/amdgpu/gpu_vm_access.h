@@ -224,6 +224,14 @@ struct VmLocalGrant {
   uint64_t generation = 0;
 };
 
+/// Disjoint source rows and their spacing in a simulator-owned destination.
+struct VmStridedRead {
+  uint64_t address;
+  uint64_t stride;
+  size_t row_bytes;
+  size_t dst_pitch;
+};
+
 /// Copied local policy. The snapshot identified by identity() owns the counters
 /// and must be live whenever covers() is called on a populated view.
 class VmLocalGrantView {
@@ -994,6 +1002,11 @@ public:
                                       std::size_t &completed_bytes, VmTransferToken &token,
                                       bool allow_deferred, const VmTransferMaintenance &maintenance,
                                       const VmTransferIngress &ingress = {}) const;
+  /// @brief Try a complete local execute read under a previously acquired grant.
+  /// Refusal has no effects. The caller must still probe before reading a
+  /// wider span than the instruction itself through the ordinary path.
+  [[nodiscard]] bool try_fetch_granted(VmLocalGrantView grant, uint64_t address,
+                                       std::span<std::byte> bytes) const;
   /// @brief Try one translated span with all-or-nothing refusal.
   /// @details Refusal leaves both bytes and backing untouched. It does not
   /// report a guest fault; the caller must issue its original smaller accesses.
@@ -1021,6 +1034,11 @@ public:
   /// The caller supplies simulator-owned storage disjoint from guest memory.
   [[nodiscard]] size_t try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
                                      std::span<std::byte> dst) const;
+  /// Copy a prefix in ordinary contiguous read spans. Returns the destination
+  /// byte offset reached, skipping the untouched gap after each completed row.
+  /// Recheck the grant before each span. A refused or faulting span stays untouched.
+  /// The destination must be simulator-owned and disjoint from guest memory.
+  [[nodiscard]] size_t try_read_strided(const VmStridedRead &read, std::span<std::byte> dst) const;
   /// Copied policy only; never refreshes metadata or authorizes a transfer.
   [[nodiscard]] std::optional<Mtype> cached_private_ram_mtype(uint64_t address,
                                                               const VmMtypeCache &cache) const;

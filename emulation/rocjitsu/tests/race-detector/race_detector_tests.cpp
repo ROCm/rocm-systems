@@ -2811,6 +2811,46 @@ TEST(RaceDetector, SplitBarrier_HistoryBoundsKeepNewRangesAndBoundaryBytes) {
   expectOneLdsRace(b, /*wave=*/1, /*addr=*/3, /*isWrite=*/true);
 }
 
+// At threshold three, both departures are needed for wave 2's single signal
+// to complete the round.
+TEST(RaceDetector, SplitBarrier_WaitAcquiresBothDeparturesThatLoweredTheThreshold) {
+  RaceTestBuilder builder(/*numWaves=*/3, kWave32);
+  const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
+  dsWrite(builder, 0, kX);
+  builder.waitDscnt(0, 0);
+  builder.leaveNamedBarrier(0, round.namedId, /*alreadyZero=*/false);
+  dsWrite(builder, 1, kY);
+  builder.waitDscnt(1, 0);
+  builder.leaveNamedBarrier(1, round.namedId, /*alreadyZero=*/false);
+  builder.signal(2, round);
+  builder.completeRound(round, {2});
+  builder.waitPassed(2, round);
+  builder.checkLdsRead(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
+  builder.checkLdsRead(/*wave=*/2, /*lane=*/0, kY, /*bytes=*/4);
+  EXPECT_EQ(builder.raceCount(), 0);
+}
+
+// The first departure lowers the threshold from one to zero. Wave 2 rejoins,
+// discarding that notification. In the emulator the next departure notifies
+// wave 2 again without a signal.
+TEST(RaceDetector, SplitBarrier_WaitAcquiresOnlyTheDepartureThatNotifiedAtZero) {
+  RaceTestBuilder builder(/*numWaves=*/3, kWave32);
+  const BarrierRoundId first = RaceTestBuilder::namedRound(1, 0);
+  const BarrierRoundId second = RaceTestBuilder::namedRound(1, 1);
+  dsWrite(builder, 0, kX);
+  builder.waitDscnt(0, 0);
+  builder.leaveNamedBarrier(0, first.namedId, /*alreadyZero=*/false);
+  builder.completeRound(first, {1, 2});
+  dsWrite(builder, 1, kY);
+  builder.waitDscnt(1, 0);
+  builder.leaveNamedBarrier(1, second.namedId, /*alreadyZero=*/true);
+  builder.completeRound(second, {2});
+  builder.waitPassed(2, second);
+  builder.checkLdsRead(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
+  builder.checkLdsRead(/*wave=*/2, /*lane=*/0, kY, /*bytes=*/4);
+  expectOneLdsRace(builder, /*wave=*/2, kX, /*isWrite=*/false);
+}
+
 // ===== Reads of a barrier's signal count =====
 //
 // s_get_barrier_state returns how many signals the round in progress has
