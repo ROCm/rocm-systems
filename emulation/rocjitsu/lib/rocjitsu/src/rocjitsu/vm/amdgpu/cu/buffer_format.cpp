@@ -225,8 +225,9 @@ namespace {
 bool has_defined_store_selectors(uint32_t selectors) {
   for (uint32_t i = 0; i < 4; ++i) {
     const uint32_t s = (selectors >> (3 * i)) & 7u;
-    if (s == 2u || s == 3u)
+    if (s == 2u || s == 3u) {
       return false;
+    }
   }
   return true;
 }
@@ -237,13 +238,16 @@ util::FailureOr<uint32_t> resolve_store_selectors(const Format &f, uint32_t sele
                                                   BufferFormatEncoding encoding,
                                                   bool image_store = false) {
   const uint32_t channels = f.component_count();
-  if (!channels)
+  if (!channels) {
     return util::Result::failure();
+  }
   if (!image_store && encoding != BufferFormatEncoding::Gfx9) {
-    if (!has_defined_store_selectors(selectors))
+    if (!has_defined_store_selectors(selectors)) {
       return util::Result::failure();
-    if (channels == 1 && f.widths[0] == 32 && f.number == Number::Float && selectors == 0)
+    }
+    if (channels == 1 && f.widths[0] == 32 && f.number == Number::Float && selectors == 0) {
       return 4u << 9;
+    }
     return selectors;
   }
   constexpr uint32_t identity = 4 | (5 << 3) | (6 << 6) | (7 << 9);
@@ -278,36 +282,45 @@ uint32_t rdna_store_component(const Format &f, uint32_t channels, uint32_t selec
                               uint32_t channel, std::span<const uint32_t> components,
                               uint32_t component_mask, BufferStoreMissingChannel missing) {
   const auto read_shader = [&](uint32_t slot) -> uint32_t {
-    if (component_mask & (1u << slot))
+    if (component_mask & (1u << slot)) {
       return components[slot];
-    if (missing == BufferStoreMissingChannel::ReplicateFirst && (component_mask & 1u))
+    }
+    if (missing == BufferStoreMissingChannel::ReplicateFirst && (component_mask & 1u)) {
       return components[0];
+    }
     return 0;
   };
   const auto eval_sel = [&](uint32_t sel, bool reverse) -> uint32_t {
-    if (sel == 0u)
+    if (sel == 0u) {
       return 0;
-    if (sel == 1u)
+    }
+    if (sel == 1u) {
       return buffer_format_is_integer(f.number) ? 1u : 0x3f800000u;
+    }
     const uint32_t slot = reverse ? (7u - sel) : (sel - 4u);
     return read_shader(slot);
   };
   const uint32_t s0 = selectors & 7u;
   const uint32_t s1 = (selectors >> 3) & 7u;
   const uint32_t s2 = (selectors >> 6) & 7u;
-  if (channels == 1u)
+  if (channels == 1u) {
     return read_shader(s0 == 4u ? 0u : 3u);
+  }
   if (channels == 2u) {
-    if (s2 >= 4u)
+    if (s2 >= 4u) {
       return read_shader((channel == 0u) == (s0 == 4u) ? 0u : 3u);
-    if (s1 >= 4u)
+    }
+    if (s1 >= 4u) {
       return read_shader((channel == 0u) == (s0 == 4u) ? 0u : 1u);
+    }
     return read_shader(channel == 0u ? 0u : 3u);
   }
-  if (channels == 3u)
+  if (channels == 3u) {
     return eval_sel((selectors >> (3 * channel)) & 7u, false);
-  if (s1 == 5u)
+  }
+  if (s1 == 5u) {
     return eval_sel((selectors >> (3 * channel)) & 7u, false);
+  }
   return eval_sel((selectors >> (3 * (3u - channel))) & 7u, true);
 }
 
@@ -331,10 +344,11 @@ void pack_format(const Format &f, uint32_t selectors, std::span<const uint32_t> 
     uint32_t component = 0;
     if (image_store && raw) {
       // PCK stores are word based, including the second DWORD of a 64-bit texel.
-      if (component_mask & (1u << i))
+      if (component_mask & (1u << i)) {
         component = components[i];
-      else if (missing == BufferStoreMissingChannel::ReplicateFirst && (component_mask & 1u))
+      } else if (missing == BufferStoreMissingChannel::ReplicateFirst && (component_mask & 1u)) {
         component = components[0];
+      }
     } else if (rdna_format(encoding) ||
                (!image_store && encoding == BufferFormatEncoding::Gfx1250)) {
       component =
@@ -371,20 +385,23 @@ void pack_format(const Format &f, uint32_t selectors, std::span<const uint32_t> 
 
 uint32_t BufferFormat::wrap_load_selectors(uint32_t selectors) const {
   const uint32_t count = component_count();
-  if (!count || count == 4)
+  if (!count || count == 4) {
     return selectors;
+  }
   for (uint32_t component = 0; component < 4; ++component) {
     const uint32_t shift = 3 * component;
     const uint32_t select = (selectors >> shift) & 7;
-    if (select >= 4)
+    if (select >= 4) {
       selectors = (selectors & ~(7u << shift)) | ((4 + (select - 4) % count) << shift);
+    }
   }
   return selectors;
 }
 
 bool image_store_selectors_supported(const BufferFormat &format, uint32_t selectors, bool rdna) {
-  if (rdna)
+  if (rdna) {
     return has_defined_store_selectors(selectors);
+  }
   return resolve_store_selectors(format, selectors, BufferFormatEncoding::Gfx11, true).succeeded();
 }
 
@@ -437,16 +454,19 @@ util::FailureOr<BufferFormat> decode_image_texel_format(uint32_t format,
   using enum BufferNumberFormat;
   // GFX10 uses IDs 133..144 for these GFX11/12 texture formats.
   const bool legacy = gfx10_format(encoding);
-  if (legacy && (format < 133 || format > 144))
+  if (legacy && (format < 133 || format > 144)) {
     return decode(format, encoding);
-  if (!rdna_format(encoding))
+  }
+  if (!rdna_format(encoding)) {
     return decode(format, encoding);
+  }
   switch (legacy ? format - 65 : format) {
   case 67:
     return Format{{9, 9, 9, 0}, Float, BufferFormat::Packing::Rgb9E5};
   case 75:
-    if (legacy)
+    if (legacy) {
       return util::Result::failure();
+    }
     return Format{{32, 0, 0, 0}, Float};
   case 80:
     return Format{{8, 0, 0, 0}, Uint, BufferFormat::Packing::Stencil32};
@@ -496,8 +516,9 @@ util::FailureOr<bool> prepare_image_format(VectorMemState &d) {
     return util::Result::failure();
   }
   const auto decoded = decode_image_texel_format(d.buffer_format, d.buffer_format_encoding);
-  if (decoded.failed())
+  if (decoded.failed()) {
     return util::Result::failure();
+  }
   d.decoded_buffer_format = decoded.value();
   d.elem_size = d.decoded_buffer_format.byte_size();
   return d.elem_size != 0;
@@ -549,8 +570,9 @@ util::FailureOr<bool> prepare_buffer_format(Wavefront &wf, VectorMemState &d, ui
     // Typed stores bypass descriptor DST_SEL and map shader channels 0..channels-1 directly.
     const uint32_t channels = d.decoded_buffer_format.component_count();
     uint32_t typed_selectors = 0;
-    for (uint32_t i = 0; i < channels; ++i)
+    for (uint32_t i = 0; i < channels; ++i) {
       typed_selectors |= (i + 4u) << (3 * i);
+    }
     d.buffer_selectors = typed_selectors;
   }
   if (!d.is_load && format < 0) {
@@ -830,19 +852,23 @@ std::array<uint32_t, 4> image_tap_values(const VectorMemState &state, uint32_t l
 }
 
 uint32_t reduce_image_channel(uint32_t a, uint32_t b, Number number, bool minimum) {
-  if (number == Number::Uint)
+  if (number == Number::Uint) {
     return minimum ? std::min(a, b) : std::max(a, b);
+  }
   if (number == Number::Sint) {
     const auto x = std::bit_cast<int32_t>(a), y = std::bit_cast<int32_t>(b);
     return std::bit_cast<uint32_t>(minimum ? std::min(x, y) : std::max(x, y));
   }
   const float x = std::bit_cast<float>(a), y = std::bit_cast<float>(b);
-  if (std::isnan(x))
+  if (std::isnan(x)) {
     return b;
-  if (std::isnan(y))
+  }
+  if (std::isnan(y)) {
     return a;
-  if (x == 0.0f && y == 0.0f)
+  }
+  if (x == 0.0f && y == 0.0f) {
     return minimum ? (a | b) : (a & b);
+  }
   return (minimum ? y < x : y > x) ? b : a;
 }
 
@@ -851,8 +877,9 @@ std::array<uint32_t, 4> image_sample_values(const VectorMemState &state, uint32_
     return {};
   }
   std::array<uint32_t, 4> selected{};
-  if (rdna_non_depth_comparison(state))
+  if (rdna_non_depth_comparison(state)) {
     return non_depth_comparison_result(state, state.image_sample->gather);
+  }
   if (state.image_sample->packed_row) {
     uint32_t byte = 0;
     for (const auto &tap : state.image_sample->taps) {
@@ -867,8 +894,9 @@ std::array<uint32_t, 4> image_sample_values(const VectorMemState &state, uint32_
   }
   const auto unfiltered = [&](std::array<uint32_t, 4> values) {
     if (state.buffer_d16 && rdna_format(state.buffer_format_encoding) && !state.image_bc) {
-      for (auto &bits : values)
+      for (auto &bits : values) {
         bits = rdna_unfiltered_d16_bits(state.decoded_buffer_format, bits);
+      }
     }
     return values;
   };
@@ -894,9 +922,10 @@ std::array<uint32_t, 4> image_sample_values(const VectorMemState &state, uint32_
       } else {
         std::array<double, 4> values{}, weights{};
         for (unsigned j = 0; j < 4; ++j) {
-          if (j != index)
+          if (j != index) {
             values[j] =
                 std::bit_cast<float>(image_tap_values(state, lane, state.image_sample->taps[j])[0]);
+          }
         }
         weights[index] = 1;
         ImageFootprintFilter filter(state, 0);
@@ -910,8 +939,9 @@ std::array<uint32_t, 4> image_sample_values(const VectorMemState &state, uint32_
     const bool minimum = state.image_sample->filter_mode == 1;
     bool first = true;
     for (const auto &tap : state.image_sample->taps) {
-      if (!tap.weights[lane] || (tap.missing_corner_mask & (uint64_t{1} << lane)))
+      if (!tap.weights[lane] || (tap.missing_corner_mask & (uint64_t{1} << lane))) {
         continue;
+      }
       const auto values = image_tap_values(state, lane, tap);
       if (first) {
         selected = values;
@@ -932,8 +962,9 @@ std::array<uint32_t, 4> image_sample_values(const VectorMemState &state, uint32_
   if (const auto taps = state.image_sample->filter_footprint_size) {
     std::array<ImageFootprintFilter, 4> filters{};
     const unsigned count = state.image_sample->filter_counts[lane];
-    for (unsigned i = 0; i < state.buffer_components; ++i)
+    for (unsigned i = 0; i < state.buffer_components; ++i) {
       filters[i] = ImageFootprintFilter(state, i, std::bit_floor(count));
+    }
     for (size_t first = 0; first < state.image_sample->taps.size(); first += taps) {
       std::array<std::array<double, 4>, 4> channels{};
       std::array<double, 4> weights{};
@@ -964,8 +995,9 @@ std::array<uint32_t, 4> image_sample_values(const VectorMemState &state, uint32_
         filters[component].add(channels[component], weights, corner);
       }
     }
-    for (unsigned i = 0; i < state.buffer_components; ++i)
+    for (unsigned i = 0; i < state.buffer_components; ++i) {
       selected[i] = filters[i].result(state.buffer_d16, !preserve_single_tap);
+    }
     return selected;
   } else {
     uint32_t contributors = 0;

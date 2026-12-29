@@ -31,8 +31,9 @@ TEST(ConSanApplicationCatalog, RoundTripsSelectedAndNativeIdentityWithoutRuntime
   const FailureOr<ApplicationCatalog> decoded = decode_application_catalog(encoded.value());
   ASSERT_TRUE(decoded.succeeded());
   EXPECT_EQ(decoded.value(), catalog);
-  for (size_t extent = 0; extent < encoded.value().size(); ++extent)
+  for (size_t extent = 0; extent < encoded.value().size(); ++extent) {
     EXPECT_TRUE(decode_application_catalog(std::span(encoded.value()).first(extent)).failed());
+  }
 }
 
 TEST(ConSanApplicationCatalog, ChecksumAndRecordEnumsAreBothValidated) {

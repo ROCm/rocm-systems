@@ -30,8 +30,9 @@ FailureOr<AtomicSelection> select_legacy(const FaultMutationContext &source,
                                          FaultMutationError &error, size_t ordinal = 0) {
   const FailureOr<AtomicInventory> inventory =
       discover_atomic_wrong_address(source, "test_kernel", error);
-  if (inventory.failed())
+  if (inventory.failed()) {
     return Result::failure();
+  }
   return select_atomic_wrong_address(inventory.value(), {.exact = std::nullopt, .ordinal = ordinal},
                                      error);
 }
@@ -452,8 +453,9 @@ TEST(FaultLegacyAtomicNative, Rdna3AddCasReturnModesMatchNativeAssemblerGoldens)
        .replacement = {0xe0d0700cu, 0x07c20204u}},
   }};
   for (const LegacyAtomicTargetCase &target : test::kLegacyAtomicTargetCases) {
-    if (target.cdna)
+    if (target.cdna) {
       continue;
+    }
     SCOPED_TRACE(target.name);
     for (const NativeGolden &golden : cases) {
       SCOPED_TRACE(test::legacy_atomic_mnemonic(target, golden.form));
@@ -514,8 +516,9 @@ TEST(FaultLegacyAtomicNative, Rdna3IgnoredVdstSixNonreturningFormsKeepFullGuests
        .replacement = {0xdcd0a00cu, 0x067c0204u}},
   }};
   for (const LegacyAtomicTargetCase &target : test::kLegacyAtomicTargetCases) {
-    if (target.cdna)
+    if (target.cdna) {
       continue;
+    }
     SCOPED_TRACE(target.name);
     for (const IgnoredVdstGolden &golden : cases) {
       SCOPED_TRACE(test::legacy_atomic_mnemonic(target, golden.form));
@@ -557,8 +560,9 @@ TEST_P(FaultLegacyAtomic, IgnoredFlatBit12KeepsUnsignedOffsetAndCannotHideOverfl
       for (bool padding : {false, true}) {
         SCOPED_TRACE(padding);
         std::array<uint32_t, 2> words = test::legacy_atomic_words(target, form, offset);
-        if (padding)
+        if (padding) {
           words[0] |= 0x1000u;
+        }
         const std::vector<uint8_t> image =
             test::make_legacy_atomic_sequence_elf(target, {words[0], words[1]});
         const FaultMutationContext source(image);
