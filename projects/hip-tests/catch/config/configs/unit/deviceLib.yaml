@@ -423,6 +423,9 @@ deviceLib:
   Unit_ocp_fp4_to_bfloat16raw_signed_zero_host:
     <<: *level_default
     tags: [types]
+  Unit_ocp_fp4_decode_all_encodings_device:
+    <<: *level_default
+    tags: [types]
   Unit_ocp_fp6_to_halfraw_signed_zero_host:
     <<: *level_default
     tags: [types]
