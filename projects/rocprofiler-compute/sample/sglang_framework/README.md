@@ -2,7 +2,7 @@
 
 These samples run SGLang inference on one GPU. The SGLang images in [`docker/README.md`](../../docker/README.md) can run them.
 
-- `sglang_inference.py`: offline inference with `sgl.Engine`. It loads the model, runs one warmup prompt, then runs the sample prompts and prints the answers.
+- `sglang_inference.py`: offline inference in a single process, without `sgl.Engine`, so that a profiler can collect its counters. It loads the model, runs one warmup prompt, then runs the sample prompts and prints the answers.
 - `sglang_server.py`: starts an SGLang server. The server replaces the sample's process, so it keeps the same process ID.
 - `sglang_client.py`: waits until the server is ready, then sends the sample prompts and prints the answers.
 - `sglang_common.py`: the settings that the other samples share, such as the model, the port, and the prompts. Edit them here.

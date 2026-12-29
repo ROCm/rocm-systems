@@ -16,9 +16,11 @@ python tools/sglang_framework/profile_sglang_offline.py
 python tools/sglang_framework/profile_sglang_online.py
 ```
 
-## Known issue: no counter data collected
+## Known issue: no counter data with `sgl.Engine`
 
-`profile_sglang_offline.py` collects no counter data. The profile ends with "No GPU kernel data collected", and analyze then fails with `KeyError: 'Kernel_Name'`. SGLang runs the GPU kernels in a scheduler child process, and rocprof-compute collects no counters from that process.
+rocprof-compute collects no counter data from a workload that uses `sgl.Engine`. The profile ends with "No GPU kernel data collected", and analyze then fails with `KeyError: 'Kernel_Name'`. `sgl.Engine` runs the GPU kernels in a scheduler child process, and rocprof-compute collects no counters from that process.
+
+Run the model in the profiled process instead, as `sglang_inference.py` does. [Profile SGLang workloads](https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#profile-sglang-workloads) has the details.
 
 ## Known issue: online profiling is not supported
 
