@@ -1305,7 +1305,10 @@ performance counter data.
 To profile vLLM V1 workloads on a single GPU, set
 ``VLLM_ENABLE_V1_MULTIPROCESSING=0`` before launching ROCm Compute Profiler.
 The vLLM workload then inherits the setting and runs the model in the profiled
-process, which exits normally and writes its counter data. For example:
+process, which exits normally and writes its counter data. For example, to
+profile the `vllm_inference.py
+<https://github.com/ROCm/rocm-systems/blob/develop/projects/rocprofiler-compute/sample/vllm_framework/vllm_inference.py>`__
+sample:
 
 .. code-block:: shell-session
 
@@ -1314,7 +1317,7 @@ process, which exits normally and writes its counter data. For example:
        --iteration-multiplexing \
        --speed-of-light \
        --name vllm-offline -- \
-       python offline_inference.py
+       python vllm_inference.py
 
 .. important::
 
@@ -1328,6 +1331,41 @@ process, which exits normally and writes its counter data. For example:
    it runs, so the collected counter data remains representative. It does
    affect end-to-end throughput, because work that normally overlaps across two
    processes is serialized into one.
+
+.. _profile-sglang-workloads:
+
+Profile SGLang workloads
+========================
+
+The SGLang ``Engine`` class runs GPU kernels in a scheduler process separate
+from the process that creates the engine, even on a single GPU. ROCm Compute
+Profiler collects no data from that scheduler process. The profiling run
+therefore reports success while leaving no GPU kernel dispatch or performance
+counter data. There is no known SGLang setting that turns the scheduler process
+off.
+
+To profile an SGLang workload on a single GPU, run the model in the profiled
+process instead of using ``Engine``. The `sglang_inference.py
+<https://github.com/ROCm/rocm-systems/blob/develop/projects/rocprofiler-compute/sample/sglang_framework/sglang_inference.py>`__
+sample shows how. For example:
+
+.. code-block:: shell-session
+
+   $ rocprof-compute profile \
+       --iteration-multiplexing \
+       --speed-of-light \
+       --name sglang-offline -- \
+       python sglang_inference.py
+
+.. important::
+
+   This workaround applies to single-GPU runs. When the model is split across
+   several GPUs, SGLang starts a separate process for each GPU.
+
+.. note::
+
+   The sample does not use the SGLang scheduler, so the profile does not cover
+   scheduling or request batching.
 
 .. _iteration-multiplexing:
 

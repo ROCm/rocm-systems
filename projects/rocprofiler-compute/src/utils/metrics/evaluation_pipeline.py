@@ -21,6 +21,7 @@ from utils.metrics.metric_evaluator import (
     counter_table_index,
 )
 from utils.mi_gpu_spec import mi_gpu_specs
+from utils.specs import MachineSpecsCDNA, spec_family_for_arch
 from utils.utils_analysis import PEAK_COL_PREFERENCE, VALUE_COL_PREFERENCE
 from utils.utils_common import SUPPORTED_FIELD
 from utils.utils_counter_defs import extract_counters_and_variables
@@ -50,7 +51,6 @@ def create_sys_vars(sys_info: pd.Series) -> Dict[str, Union[int, float]]:
     # Present for every arch; warn when missing or zero.
     required_sys_vars = [
         ("se_per_gpu", int),
-        ("pipes_per_gpu", int),
         ("cu_per_gpu", int),
         ("simd_per_cu", int),
         ("sqc_per_gpu", int),
@@ -63,11 +63,15 @@ def create_sys_vars(sys_info: pd.Series) -> Dict[str, Union[int, float]]:
         ("wave_size", int),
         ("total_l2_chan", int),
     ]
+    # Only CDNA metrics use pipes_per_gpu
+    if spec_family_for_arch(sys_info_dict.get("gpu_arch")) is MachineSpecsCDNA:
+        required_sys_vars.append(("pipes_per_gpu", int))
     # Arch-specific; silently skipped when the column is absent.
     optional_sys_vars = [
         ("num_memory_channels", float),
         ("num_gl1c", int),
         ("num_xcd", int),
+        ("mem_data_rate", int),
     ]
 
     for var_name, var_type in required_sys_vars:

@@ -13,8 +13,13 @@ using namespace rocprofiler_compute_tool;
 
 namespace
 {
-constexpr const char* kHeader = "dispatch_id,code_object_id,code_object_offset,exec_mask,"
-                                "wave_issued,inst_type,stall_reason,wave_count\n";
+constexpr const char* kHeader =
+    "dispatch_id,code_object_id,code_object_offset,exec_mask,"
+    "wave_issued,inst_type,stall_reason,wave_count,"
+    "arb_state_issue_valu,arb_state_issue_matrix,arb_state_issue_lds,arb_state_issue_scalar,"
+    "arb_state_issue_vmem_tex,arb_state_issue_flat,arb_state_issue_misc,"
+    "arb_state_stall_valu,arb_state_stall_matrix,arb_state_stall_lds,arb_state_stall_scalar,"
+    "arb_state_stall_vmem_tex,arb_state_stall_flat,arb_state_stall_misc\n";
 
 std::filesystem::path test_directory()
 {
@@ -34,12 +39,12 @@ pc_sample_record_t make_host_trap_sample()
 
 pc_sample_record_t make_stochastic_sample(rocprofiler_pc_sampling_instruction_not_issued_reason_t stall_reason)
 {
-    auto sample         = make_host_trap_sample();
-    sample.stochastic   = true;
-    sample.wave_issued  = 0;
-    sample.inst_type    = ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_VALU;
-    sample.stall_reason = stall_reason;
-    sample.wave_count   = 12;
+    auto sample                       = make_host_trap_sample();
+    sample.stochastic                 = true;
+    sample.wave_issued                = 0;
+    sample.inst_type                  = ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_VALU;
+    sample.snapshot.reason_not_issued = stall_reason;
+    sample.wave_count                 = 12;
     return sample;
 }
 }  // namespace
@@ -61,7 +66,7 @@ TEST_F(TestPcSampleWriter, HostTrapSample_LeavesTheStochasticColumnsEmpty)
 {
     m_samples = {make_host_trap_sample()};
 
-    EXPECT_EQ(format(), std::string{kHeader} + "7,2,6704,18446744073709551615,,,,\n");
+    EXPECT_EQ(format(), std::string{kHeader} + "7,2,6704,18446744073709551615,,,,,,,,,,,,,,,,,,\n");
 }
 
 TEST_F(TestPcSampleWriter, StochasticSample_WritesTheSdkEnumNames)
@@ -71,7 +76,28 @@ TEST_F(TestPcSampleWriter, StochasticSample_WritesTheSdkEnumNames)
                                              "REASON_WAITCNT");
     m_samples = {make_stochastic_sample(ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_WAITCNT)};
 
-    EXPECT_EQ(format(), std::string{kHeader} + "7,2,6704,18446744073709551615,0,TYPE_VALU,REASON_WAITCNT,12\n");
+    EXPECT_EQ(format(),
+              std::string{kHeader} + "7,2,6704,18446744073709551615,0,TYPE_VALU,REASON_WAITCNT,12,"
+                                     "0,0,0,0,0,0,0,0,0,0,0,0,0,0\n");
+}
+
+TEST_F(TestPcSampleWriter, StochasticSample_WritesTheIssueAndStallBitsOfEachPipeline)
+{
+    m_sdk_wrapper.set_instruction_type_name(ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_VALU, "TYPE_VALU");
+    m_sdk_wrapper.set_not_issued_reason_name(ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_WAITCNT,
+                                             "REASON_WAITCNT");
+    auto sample = make_stochastic_sample(ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_WAITCNT);
+    sample.snapshot.arb_state_issue_valu     = 1;
+    sample.snapshot.arb_state_issue_lds      = 1;
+    sample.snapshot.arb_state_issue_vmem_tex = 1;
+    sample.snapshot.arb_state_issue_misc     = 1;
+    sample.snapshot.arb_state_stall_lds      = 1;
+    sample.snapshot.arb_state_stall_misc     = 1;
+    m_samples                                = {sample};
+
+    EXPECT_EQ(format(),
+              std::string{kHeader} + "7,2,6704,18446744073709551615,0,TYPE_VALU,REASON_WAITCNT,12,"
+                                     "1,0,1,0,1,0,1,0,0,1,0,0,0,1\n");
 }
 
 TEST_F(TestPcSampleWriter, UnknownStallReason_LeavesItsColumnEmpty)
@@ -79,7 +105,9 @@ TEST_F(TestPcSampleWriter, UnknownStallReason_LeavesItsColumnEmpty)
     m_sdk_wrapper.set_instruction_type_name(ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_VALU, "TYPE_VALU");
     m_samples = {make_stochastic_sample(ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_LAST)};
 
-    EXPECT_EQ(format(), std::string{kHeader} + "7,2,6704,18446744073709551615,0,TYPE_VALU,,12\n");
+    EXPECT_EQ(format(),
+              std::string{kHeader} + "7,2,6704,18446744073709551615,0,TYPE_VALU,,12,"
+                                     "0,0,0,0,0,0,0,0,0,0,0,0,0,0\n");
 }
 
 TEST_F(TestPcSampleWriter, NoSamples_WritesNoFile)

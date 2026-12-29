@@ -25,14 +25,23 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * The analysis database and its CSV exports include the metric ID of each metric.
 
+* Added hole, active and hotspot percents to stochastic PC sampling. They show where the waves spent their time, and how much of that time was lost.
+  * The PC sampling table and `pc_sampling_summary.csv` show them for each kernel, together with VALU active and MATRIX active.
+  * The per-kernel ISA and per-source-line CSV files show them for each instruction and each source line.
+
+* Added the `Hardware instruction type` column to the per-kernel ISA CSV files. It shows the execution pipeline that the hardware reported for each instruction, for stochastic PC sampling.
+
+* Added the analyze debug option `--debug-pc-sampling-instruction-types`. It writes the instruction type that the compiler assigns to each sampled instruction next to its `Hardware instruction type`.
+
+* Added a guide for profiling SGLang workloads and its caveats.
+
+* Added the WGP Utilization metric for gfx115x.
+
 ### Changed
 
 * Analyze mode accepts numpy versions from 1.26.4 to 2.5.x. It previously required exactly 1.26.4, or 2.5.2 on Python 3.13 and newer.
 
 * The analyze option `--decimal` is now the debug option `--debug-table-decimal`, which sets the decimals of the analyze tables.
-
-* WGP Utilization on gfx110x and gfx115x uses
-  `100 * SQ_BUSY_CYCLES_avr / GRBM_GUI_ACTIVE`.
 
 * The Memory Chart now uses the same metric names as the metric tables.
   * Scratch Allocation is in bytes per work-item, and LDS Allocation is in bytes, as in the Wavefront panel.
@@ -52,6 +61,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * The System Speed-of-Light block has three tables on every architecture: GPU Speed-of-Light, Compute Throughput and Memory Throughput.
 
 * Analyze warns when a workload comes from a different ROCm Compute Profiler version. Analyzing such a workload is not supported.
+
+* For stochastic PC sampling, `active_thread_percent` is now a weighted average, where the weight of a sample is its wave occupancy. It shows what an average wave sees, so its values change.
 
 * When ML API trace analysis stops because the profiling runs of a workload differ, the error now says how to fix it.
 
@@ -99,6 +110,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Fixed Memory Chart values that did not match the same metrics in the analyze tables.
 
 * Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
+
+* Fixed Wavefront Occupancy reading too high in the gfx115x Memory Chart.
 
 ### Upcoming changes
 

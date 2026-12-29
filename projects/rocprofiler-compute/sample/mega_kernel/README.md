@@ -21,10 +21,10 @@
 
 | GPU Series | Architecture | GFXIP | Key Features |
 |------------|--------------|-------|--------------|
-| **gfx1100** | RDNA3 | gfx1100 | Wave32; shared `gfx110x` metrics / Memory Chart |
+| **gfx1100** | RDNA3 | gfx1100 | Wave32 |
 | **gfx1101** | RDNA3 | gfx1101 | Same as gfx1100 |
 | **gfx1102** | RDNA3 | gfx1102 | Same as gfx1100 |
-| **gfx1103** | RDNA3 | gfx1103 | Ryzen APU; same shared `gfx110x` configs |
+| **gfx1103** | RDNA3 | gfx1103 | Ryzen APU |
 
 ### RDNA 3.5(gfx115x-class APU)
 

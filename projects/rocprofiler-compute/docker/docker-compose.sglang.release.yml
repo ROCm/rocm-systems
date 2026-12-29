@@ -1,0 +1,23 @@
+services:
+  rocprofiler-compute-sglang-release-<username>: # service name
+    build:
+      context: ../../../
+      dockerfile: projects/rocprofiler-compute/docker/Dockerfile.sglang.release
+    image: rocprofiler-compute-sglang-release-<username>
+    # Uncomment for environments using ROCR_VISIBLE_DEVICES env. var. to forward it to container
+    # environment:
+    #   ROCR_VISIBLE_DEVICES: ${ROCR_VISIBLE_DEVICES}
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    security_opt:
+      - seccomp:unconfined
+    # SGLang passes data between processes through /dev/shm, and the Docker
+    # default /dev/shm holds only 64 MB.
+    ipc: host
+    volumes:
+      - ../../../:/app
+    tty: true
+    stdin_open: true
+    cap_add:
+      - SYS_PTRACE

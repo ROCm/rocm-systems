@@ -13,7 +13,7 @@ ARCH_BINS := $(addprefix mega_kernel_test_,$(ARCHES))
 #   - MI300/MI300X (CDNA3): gfx942
 #   - MI350/MI355X (CDNA4): gfx950
 #
-#   RDNA3 gfx110x (shared rocprof-compute configs):
+#   RDNA3 gfx110x:
 #   - gfx1100 (RDNA3 dGPU)
 #   - gfx1101 (RDNA3 dGPU)
 #   - gfx1102 (RDNA3 dGPU)
@@ -134,7 +134,7 @@ help:
 	@echo "    gfx942  - MI300/MI300X (CDNA3): + FP8/BF8 (FNUZ-style cvt), TF32, Sparse MFMA"
 	@echo "    gfx950  - MI350/MI355X (CDNA4): + FP6/FP4, OCP FP8/BF8 paths where applicable, Async LDS, Dual-Issue"
 	@echo ""
-	@echo "  RDNA3 (gfx110x shared analysis configs):"
+	@echo "  RDNA3 (gfx110x):"
 	@echo "    gfx1100 - RDNA3 dGPU"
 	@echo "    gfx1101 - RDNA3 dGPU"
 	@echo "    gfx1102 - RDNA3 dGPU"

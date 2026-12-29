@@ -56,6 +56,8 @@ class MIGPUSpecs:
     _perfmon_config: Dict[str, Any] = {}  # key: gpu_arch
     # key: gpu_arch, GL2C channels (arch default)
     _l2_banks_dict: Dict[str, int] = {}
+    # key: gpu_arch, the arch's entry in mi_gpu_spec.yaml
+    _arch_entries: Dict[str, Dict[str, Any]] = {}
 
     # key: gpu_model, identifies die specs, and allows for reverse search of gpu arch
     # and gpu series by model identifier
@@ -123,6 +125,9 @@ class MIGPUSpecs:
             |-- architecture (list)
                     |-- perfmon_config
                     |-- l2_banks (GL2C channels; arch default)
+                    |-- lds_banks_per_cu (LDS banks per compute unit)
+                    |-- pipes_per_gpu (scheduler pipes per GPU, CDNA)
+                    |-- mem_data_rate (data transfers per memory clock)
                     |-- gpu model
                     |-- chip_ids
                         | -- physical
@@ -161,6 +166,7 @@ class MIGPUSpecs:
                 curr_gpu_arch = archs.get("gpu_arch")
 
                 cls._gpu_series_dict[curr_gpu_arch] = curr_gpu_series
+                cls._arch_entries[curr_gpu_arch] = archs
                 if archs.get("experimental"):
                     cls._experimental_archs.add(curr_gpu_arch)
                 if archs.get("sdk_counter_definitions", False):
@@ -491,6 +497,11 @@ class MIGPUSpecs:
             f"{gpu_arch}" + (f" / {gpu_model}" if gpu_model else ""),
         )
         return arch_value
+
+    @classmethod
+    def get_arch_value(cls, gpu_arch: str, key: str) -> Optional[int]:
+        """Return the number under key for gpu_arch in mi_gpu_spec.yaml, if any."""
+        return cls._arch_entries.get(gpu_arch, {}).get(key)
 
     @classmethod
     def get_chip_id_dict(cls) -> Dict[int, str]:

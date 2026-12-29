@@ -83,8 +83,8 @@ def is_gfx115x(gpu_arch: Optional[str]) -> bool:
 def is_gfx110x(gpu_arch: Optional[str]) -> bool:
     """Return True if gpu_arch is a gfx110x (RDNA 3) architecture.
 
-    Covers RDNA3 dGPUs (gfx1100–gfx1102) and Ryzen APUs (gfx1103). Shared
-    analysis configs live under ``gfx110x/``.
+    Covers RDNA3 dGPUs (gfx1100 to gfx1102) and Ryzen APUs (gfx1103). Shared
+    analysis configs live under gfx110x/.
     """
     return bool(gpu_arch and gpu_arch.startswith("gfx110"))
 

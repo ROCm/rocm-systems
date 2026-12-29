@@ -320,6 +320,7 @@ class RocProfCompute_Base:
             profiler_options=options,
             workload_dir=args.output_directory,
             arch=self._soc.get_arch(),
+            sdk_config=self._soc.sdk_counter_config(),
             ml_api_trace_enabled=args.trace_ml_api is not None,
             retain_rocpd_output=args.retain_rocpd_output,
         )

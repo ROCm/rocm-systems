@@ -996,7 +996,7 @@ main(int argc, char** argv)
             printf("  - RDNA3 gfx110x: gfx1100 / gfx1101 / gfx1102 dGPU, "
                    "gfx1103 Ryzen APU\n");
             printf("  - Wave32 native, WGP architecture\n");
-            printf("  - No gfx110x-specific code path yet; generic tests only\n");
+            printf("  - Generic tests only\n");
             break;
 
         case 7:  // gfx1250

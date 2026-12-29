@@ -3,6 +3,7 @@
 
 import sys
 from pathlib import Path
+from typing import Dict, List
 
 from membw_analysis.engine import run_membw_analysis
 from ml_api_tracing.analyze.orchestrator import (
@@ -13,6 +14,7 @@ from ml_api_tracing.analyze.orchestrator import (
     validate_operator_trace_options,
 )
 from ml_api_tracing.analyze.output import list_operators, show_matched_operator_report
+from pc_sampling.pc_sampling_analysis import ProcessRecord, aggregate_pc_sampling
 from rocprof_compute_analyze.analysis_base import OmniAnalyze_Base
 from rocprof_compute_soc.metric_views.loader import selects_roofline
 from roofline.roofline_main import ROOFLINE_SUPPORTED, Roofline
@@ -38,6 +40,7 @@ class cli_analysis(OmniAnalyze_Base):
         listing_requested = args.list_operators is not None
         filter_requested = args.operator is not None and not listing_requested
 
+        process_records_per_workload: Dict[str, List[ProcessRecord]] = {}
         for path_info in args.path:
             workload = self._runs[path_info[0]]
             profiling_config = (
@@ -46,6 +49,10 @@ class cli_analysis(OmniAnalyze_Base):
                 else file_io.load_profiling_config(path_info[0])
             )
             pc_samples = self.load_collected_pc_samples(path_info[0])
+            process_records = aggregate_pc_sampling(
+                pc_samples, workload.sys_info.iloc[0].to_dict()
+            )
+            process_records_per_workload[path_info[0]] = process_records
             pc_sampling_method = profiling_config.get("pc_sampling_method")
 
             # No counters collected -- derive scaffolding from the PC sampling
@@ -58,7 +65,12 @@ class cli_analysis(OmniAnalyze_Base):
                     " skipped",
                 )
                 self.build_pc_sampling_only_workload(
-                    workload, path_info[0], args, pc_samples, pc_sampling_method
+                    workload,
+                    path_info[0],
+                    args,
+                    pc_samples,
+                    process_records,
+                    pc_sampling_method,
                 )
                 continue
 
@@ -125,7 +137,7 @@ class cli_analysis(OmniAnalyze_Base):
             )
             workload.pc_sampling = parser.load_pc_sampling_data(
                 workload,
-                pc_samples,
+                process_records,
                 pc_sampling_method,
                 num_rows=args.pc_sampling_rows,
             )
@@ -133,6 +145,7 @@ class cli_analysis(OmniAnalyze_Base):
             if self.membw_analysis_collected():
                 workload.membw_result = run_membw_analysis(workload.dfs, gpu_arch)
 
+        self.write_pc_sampling_debug_files(process_records_per_workload)
         if listing_requested:
             sys.exit(0)
 

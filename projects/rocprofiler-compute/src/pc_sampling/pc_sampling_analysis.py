@@ -1,45 +1,50 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Aggregate PC samples into instruction lines."""
+"""Aggregate PC samples into instruction lines, and instruction lines into
+groups such as source lines and kernels."""
 
 from collections import Counter
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, Hashable, List, NamedTuple, Optional
 
-import numpy as np
 import pandas as pd
 
-from pc_sampling.pc_samples import PcSamples
+from pc_sampling.instruction_types import StallReason
+from pc_sampling.pc_sample_metrics import (
+    INSTRUCTION_KEY,
+    WAVE_COUNT_METRICS,
+    add_sample_metrics,
+)
+from pc_sampling.pc_samples import PcSamples, WorkloadPcSamples
 from utils.logger import console_warning
-
-PC_SAMPLING_NOT_ISSUE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
-PC_SAMPLING_INST_TYPE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"
-
-# Canonical not-issued stall reasons (rocprofiler-sdk enum, prefix stripped).
-# Reasons outside this set are dropped during aggregation.
-STALL_REASON_KEYS = frozenset({
-    "NONE",
-    "NO_INSTRUCTION_AVAILABLE",
-    "ALU_DEPENDENCY",
-    "WAITCNT",
-    "INTERNAL_INSTRUCTION",
-    "BARRIER_WAIT",
-    "ARBITER_NOT_WIN",
-    "ARBITER_WIN_EX_STALL",
-    "OTHER_WAIT",
-    "SLEEP_WAIT",
-    "LAST",
-})
 
 SOURCE_LINE_MISSING = "N/A"
 
-MAX_ACTIVE_THREAD_PERCENT = 100.0
 MAX_WAVE_OCCUPANCY_PERCENT = 100.0
 
-# A kernel built for wave64 running on a device that reports a wave size of 32
-# sets more lanes than that size. Nothing in the sampled data says which wave
-# size a kernel was built for, so the percentage is capped and warned about once.
-WAVE_SIZE_CLAMP_WARNED = False
+PERCENT_COLUMNS = [f"{metric}_percent" for metric in WAVE_COUNT_METRICS]
+# The columns of each group that aggregate_pc_sample_records returns
+AGGREGATED_COLUMNS = [
+    "count",
+    "issue_count",
+    "stall_count",
+    "stall_reason",
+    "sdk_instruction_type",
+    "active_thread_percent",
+    "wave_occupancy_percent",
+    "hardware_instruction_type",
+    "sample_waves",
+    *PERCENT_COLUMNS,
+]
+# The columns of instruction lines that hold no value until a sample sets them
+INSTRUCTION_LINE_DTYPES = {
+    "issue_count": "Int64",
+    "stall_count": "Int64",
+    "active_thread_percent": "Float64",
+    "wave_occupancy_percent": "Float64",
+    "sample_waves": "Float64",
+    **{column: "Float64" for column in PERCENT_COLUMNS},
+}
 
 
 class InstructionLineRecord(NamedTuple):
@@ -50,12 +55,26 @@ class InstructionLineRecord(NamedTuple):
     instruction: Optional[str]
     source: str
     total_count: int
+    # Host trap samples do not say whether the wave issued.
     issue_count: Optional[int]
     stall_count: Optional[int]
-    stall_reasons: dict[str, int]
-    inst_types: dict[str, int]
+    stall_reasons: Dict[str, int]
+    sdk_instruction_types: Dict[str, int]
     active_thread_percent: Optional[float]
     wave_occupancy_percent: Optional[float]
+    # The execution pipeline reported by the hardware for the instruction
+    hardware_instruction_type: Optional[str]
+    # The waves that the samples stand for. A group averages the active threads
+    # of its instruction lines in proportion to these waves.
+    sample_waves: float
+    # Percents of the waves of all samples of the workload: the waves that were
+    # lost (hole), that issued (active), all of them (hotspot), and those that
+    # issued on the VALU and MATRIX execution pipelines.
+    hole_percent: Optional[float]
+    active_percent: Optional[float]
+    hotspot_percent: Optional[float]
+    valu_active_percent: Optional[float]
+    matrix_active_percent: Optional[float]
 
 
 class CodeObjectRecord(NamedTuple):
@@ -63,7 +82,14 @@ class CodeObjectRecord(NamedTuple):
 
     code_object_id: int
     load_base: Optional[int]
-    instruction_lines: list[InstructionLineRecord]
+    instruction_lines: List[InstructionLineRecord]
+
+
+class ProcessRecord(NamedTuple):
+    """The sampled code objects of one process."""
+
+    pid: int
+    code_objects: List[CodeObjectRecord]
 
 
 class SampleCountsRecord(NamedTuple):
@@ -76,92 +102,114 @@ class SampleCountsRecord(NamedTuple):
     stall_reasons: Dict[str, int]
     active_thread_percent: Optional[float]
     wave_occupancy_percent: Optional[float]
+    hole_percent: Optional[float]
+    active_percent: Optional[float]
+    hotspot_percent: Optional[float]
+    valu_active_percent: Optional[float]
+    matrix_active_percent: Optional[float]
+
+
+def aggregate_pc_sampling(
+    workload: WorkloadPcSamples, sys_info: Dict[str, Any]
+) -> List[ProcessRecord]:
+    """Aggregate the samples of every process of a workload into instruction lines.
+
+    Each sample is grouped by code object, offset and kernel. Every hole, active
+    and hotspot percent is a share of the waves of all samples of the workload,
+    so the share of a kernel does not change when -k filters other kernels out.
+    """
+    workload = add_sample_metrics(workload)
+    wave_size = pd.to_numeric(sys_info.get("wave_size"), errors="coerce")
+    # rocminfo reports one wave size per GPU, so a wave64 kernel on a GPU that
+    # reports 32 shows twice its true active threads.
+    if any(
+        (process_samples.samples["active_lanes"] > wave_size).any()
+        for process_samples in workload.processes
+    ):
+        console_warning(
+            "PC sampling: some samples have more active lanes than the wave size "
+            f"of {wave_size} that rocminfo reports for this GPU. Their kernels were "
+            "built for wave64, so their active_thread_percent is twice the true "
+            "value."
+        )
+    total_waves = sum(
+        process_samples.samples["hotspot_waves"].sum()
+        for process_samples in workload.processes
+    )
+    return [
+        ProcessRecord(
+            pid=process_samples.pid,
+            code_objects=_aggregate_process(process_samples, sys_info, total_waves),
+        )
+        for process_samples in workload.processes
+    ]
 
 
 def aggregate_pc_sample_records(
-    records_df: pd.DataFrame,
-    group_by: list[str],
-    sys_info: dict[str, Any],
+    samples: pd.DataFrame,
+    group_by: List[str],
+    sys_info: Dict[str, Any],
+    total_waves: float,
 ) -> pd.DataFrame:
-    """Group normalized records into per-group counts, stall reasons, inst types."""
+    """Return one row of AGGREGATED_COLUMNS per group of samples.
+
+    samples holds the columns that add_sample_metrics adds.
+    """
     # All samples in a group share one kernel_id. Keep it when it is not a
     # group key.
     carried = [] if "kernel_id" in group_by else ["kernel_id"]
-    if records_df.empty:
-        return pd.DataFrame(
-            columns=[
-                *group_by,
-                "count",
-                "issue_count",
-                "stall_count",
-                "stall_reason",
-                "inst_type",
-                "active_thread_percent",
-                "wave_occupancy_percent",
-                *carried,
-            ]
-        )
-
-    records_with_active_lanes = records_df.assign(
-        active_lanes=_count_set_bits(records_df["exec_mask"])
+    samples = samples.assign(
+        # wave_issued is 1 when the wave issued, so 1 - wave_issued counts stalls.
+        stalled=1 - samples["wave_issued"],
+        # Each sample adds its active lanes once per wave that it stands for.
+        lane_waves=samples["active_lanes"] * samples["sample_waves"],
+        lane_sample_waves=samples["sample_waves"].where(
+            samples["active_lanes"].notna()
+        ),
     )
-    aggregations = {
-        "count": ("code_object_offset", "size"),
-        "issue_count": ("wave_issued", _aggregate_issue_count),
-        "stall_count": ("wave_issued", _aggregate_stall_count),
-        "stall_reason": ("stall_reason", _aggregate_stall_reason),
-        "inst_type": ("inst_type", _aggregate_inst_type),
-        # mean skips missing values, so a sample without the field does not
-        # count against the ones that have it.
-        "active_thread_percent": ("active_lanes", "mean"),
-        "wave_occupancy_percent": ("wave_cnt", "mean"),
-    }
-    for column in carried:
-        aggregations[column] = (column, "first")
+    # dropna=False keeps the samples of an unmapped kernel_id.
+    groups = samples.groupby(group_by, dropna=False)
+    summed_columns = [
+        "wave_issued",
+        "stalled",
+        "sample_waves",
+        "lane_waves",
+        "lane_sample_waves",
+        *(f"{metric}_waves" for metric in WAVE_COUNT_METRICS),
+    ]
+    aggregated = groups.agg(
+        count=("code_object_offset", "size"),
+        stall_reason=("stall_reason", _count_stall_reasons),
+        sdk_instruction_type=("sdk_instruction_type", _count_values),
+        mean_wave_count=("wave_count", "mean"),
+        # All samples of a group share one instruction.
+        hardware_instruction_type=("execution_pipeline", "first"),
+        **{column: (column, "first") for column in carried},
+    ).join(groups[summed_columns].sum(min_count=1))
 
-    # dropna=False keeps samples whose kernel_id is unmapped (None) instead of
-    # silently dropping them from the all-kernel view.
-    aggregated = records_with_active_lanes.groupby(
-        group_by, as_index=False, dropna=False
-    ).agg(**aggregations)
-
-    # A spec missing from sysinfo.csv reads as NaN, which carries through the
-    # division and leaves that percentage unknown.
-    wave_size = pd.to_numeric(sys_info.get("wave_size"), errors="coerce")
-    max_waves_per_cu = pd.to_numeric(sys_info.get("max_waves_per_cu"), errors="coerce")
-    active_thread_percent = aggregated["active_thread_percent"] / wave_size * 100
-
-    global WAVE_SIZE_CLAMP_WARNED
-    if (
-        not WAVE_SIZE_CLAMP_WARNED
-        and (active_thread_percent > MAX_ACTIVE_THREAD_PERCENT).any()
-    ):
-        WAVE_SIZE_CLAMP_WARNED = True
-        console_warning(
-            "PC sampling: some instructions set more lanes than the wave size "
-            "reported for this machine, so their active thread percent was "
-            f"capped at {MAX_ACTIVE_THREAD_PERCENT:.0f}."
-        )
-
-    # An unknown percentage stays unknown rather than becoming a capped one.
-    aggregated["active_thread_percent"] = np.minimum(
-        active_thread_percent, MAX_ACTIVE_THREAD_PERCENT
+    # A spec missing from sysinfo.csv leaves the percent that it divides unknown.
+    wave_size, max_waves_per_cu = pd.to_numeric(
+        pd.Series([sys_info.get("wave_size"), sys_info.get("max_waves_per_cu")]),
+        errors="coerce",
+    ).astype("Float64")
+    # A workload without stochastic samples has no waves to share out.
+    percent_per_wave = 100 / total_waves if total_waves else pd.NA
+    aggregated = aggregated.assign(
+        issue_count=aggregated["wave_issued"],
+        stall_count=aggregated["stalled"],
+        active_thread_percent=aggregated["lane_waves"]
+        / aggregated["lane_sample_waves"]
+        / wave_size
+        * 100,
+        wave_occupancy_percent=(
+            aggregated["mean_wave_count"] / max_waves_per_cu * 100
+        ).clip(upper=MAX_WAVE_OCCUPANCY_PERCENT),
+        **{
+            f"{metric}_percent": aggregated[f"{metric}_waves"] * percent_per_wave
+            for metric in WAVE_COUNT_METRICS
+        },
     )
-    wave_occupancy_percent = np.minimum(
-        aggregated["wave_occupancy_percent"] / max_waves_per_cu * 100,
-        MAX_WAVE_OCCUPANCY_PERCENT,
-    )
-    # np.minimum on an object-dtype NaN silently replaces it with the bound
-    # (100.0) because the underlying Python comparison nan < 100.0 is False.
-    # Active thread percent is already Float64 from _count_set_bits; wave
-    # occupancy comes from the mean of a nullable column whose raw dtype
-    # depends on the input, so force both to a nullable float type so that
-    # NaN stays NaN through the cap.
-    aggregated["wave_occupancy_percent"] = wave_occupancy_percent.astype("Float64")
-    aggregated["active_thread_percent"] = aggregated["active_thread_percent"].astype(
-        "Float64"
-    )
-    return aggregated
+    return aggregated.reset_index()[[*group_by, *AGGREGATED_COLUMNS, *carried]]
 
 
 def enrich_with_metadata(
@@ -197,163 +245,143 @@ def enrich_with_metadata(
     return df
 
 
-def load_aggregated_pc_sampling(
-    pc_samples: PcSamples,
-    sys_info: dict[str, Any],
-) -> list[CodeObjectRecord]:
-    """Build the code object records that the analysis database inserts.
+def aggregate_instruction_line_groups(
+    lines_by_group: Dict[Hashable, List[InstructionLineRecord]],
+) -> Dict[Hashable, SampleCountsRecord]:
+    """Aggregate each group of instruction lines, such as one source line or one
+    kernel.
+
+    Counts and percents are sums. Active threads is averaged over the waves that
+    the samples stand for, and wave occupancy over the samples.
+    """
+    group_keys = list(lines_by_group)
+    lines = pd.DataFrame(
+        [record for records in lines_by_group.values() for record in records],
+        columns=InstructionLineRecord._fields,
+    ).astype(INSTRUCTION_LINE_DTYPES)
+    # Each instruction line adds its average once per wave or sample behind it.
+    lines = lines.assign(
+        group=[
+            position
+            for position, records in enumerate(lines_by_group.values())
+            for _ in records
+        ],
+        thread_numerator=lines["active_thread_percent"] * lines["sample_waves"],
+        thread_denominator=lines["sample_waves"].where(
+            lines["active_thread_percent"].notna()
+        ),
+        occupancy_numerator=lines["wave_occupancy_percent"] * lines["total_count"],
+        occupancy_denominator=lines["total_count"].where(
+            lines["wave_occupancy_percent"].notna()
+        ),
+    )
+    groups = lines.groupby("group")
+    sums = groups[
+        [
+            "total_count",
+            "issue_count",
+            "stall_count",
+            "thread_numerator",
+            "thread_denominator",
+            "occupancy_numerator",
+            "occupancy_denominator",
+            *PERCENT_COLUMNS,
+        ]
+    ].sum(min_count=1)
+    aggregated = sums.assign(
+        stall_reasons=groups["stall_reasons"].agg(_sum_counts),
+        active_thread_percent=sums["thread_numerator"] / sums["thread_denominator"],
+        wave_occupancy_percent=sums["occupancy_numerator"]
+        / sums["occupancy_denominator"],
+    )
+    return {
+        group_keys[position]: SampleCountsRecord(**{
+            field: getattr(row, field) for field in SampleCountsRecord._fields
+        })
+        for position, row in zip(aggregated.index, _with_none_for_missing(aggregated))
+    }
+
+
+def _aggregate_process(
+    process_samples: PcSamples, sys_info: Dict[str, Any], total_waves: float
+) -> List[CodeObjectRecord]:
+    """Build the code object records of one process.
 
     Samples are grouped by code object, offset and kernel, so each instruction
     line belongs to the kernel of its dispatch.
     """
-    aggregated_df = aggregate_pc_sample_records(
-        pc_samples.samples,
-        group_by=["code_object_id", "code_object_offset", "kernel_id"],
-        sys_info=sys_info,
-    )
-    aggregated_df = enrich_with_metadata(
-        aggregated_df,
-        pc_samples,
+    aggregated = enrich_with_metadata(
+        aggregate_pc_sample_records(
+            process_samples.samples,
+            group_by=[*INSTRUCTION_KEY, "kernel_id"],
+            sys_info=sys_info,
+            total_waves=total_waves,
+        ),
+        process_samples,
         attach={"instruction", "source_line", "kernel_name"},
     )
-
-    records = []
-    for code_object_id, group in aggregated_df.groupby("code_object_id", dropna=False):
-        records.append(
-            CodeObjectRecord(
-                code_object_id=int(code_object_id),
-                load_base=pc_samples.load_bases.get(code_object_id),
-                instruction_lines=[
-                    _to_instruction_line_record(row) for row in group.itertuples()
-                ],
-            )
+    return [
+        CodeObjectRecord(
+            code_object_id=int(code_object_id),
+            load_base=process_samples.load_bases.get(code_object_id),
+            instruction_lines=[
+                InstructionLineRecord(
+                    code_object_offset=row.code_object_offset,
+                    kernel_name=row.kernel_name,
+                    instruction=row.instruction,
+                    source=row.source_line,
+                    total_count=row.count,
+                    issue_count=row.issue_count,
+                    stall_count=row.stall_count,
+                    stall_reasons=row.stall_reason or {},
+                    sdk_instruction_types=row.sdk_instruction_type or {},
+                    active_thread_percent=row.active_thread_percent,
+                    wave_occupancy_percent=row.wave_occupancy_percent,
+                    hardware_instruction_type=row.hardware_instruction_type,
+                    sample_waves=row.sample_waves,
+                    **{column: getattr(row, column) for column in PERCENT_COLUMNS},
+                )
+                for row in _with_none_for_missing(code_object_lines)
+            ],
         )
-    return records
-
-
-def aggregate_instruction_lines(
-    instruction_records: List[InstructionLineRecord],
-) -> SampleCountsRecord:
-    """Aggregate the counts of a group of instruction lines.
-
-    Counts and stall reasons are summed. Each percentage is averaged, weighted
-    by the sample count of each instruction line. An instruction line without
-    the percentage adds no weight.
-    """
-    stall_reasons = Counter()
-    for instruction_record in instruction_records:
-        stall_reasons.update(instruction_record.stall_reasons)
-
-    return SampleCountsRecord(
-        total_count=sum(record.total_count for record in instruction_records),
-        issue_count=_sum_known([record.issue_count for record in instruction_records]),
-        stall_count=_sum_known([record.stall_count for record in instruction_records]),
-        stall_reasons=dict(stall_reasons),
-        active_thread_percent=_sample_weighted_average(
-            instruction_records, lambda record: record.active_thread_percent
-        ),
-        wave_occupancy_percent=_sample_weighted_average(
-            instruction_records, lambda record: record.wave_occupancy_percent
-        ),
-    )
-
-
-def _sum_known(counts: List[Optional[int]]) -> Optional[int]:
-    """Return the sum of the known counts, or None when no count is known."""
-    known_counts = [count for count in counts if count is not None]
-    return sum(known_counts) if known_counts else None
-
-
-def _sample_weighted_average(
-    instruction_records: List[InstructionLineRecord],
-    percent_of: Callable[[InstructionLineRecord], Optional[float]],
-) -> Optional[float]:
-    """Average one percentage of instruction lines, weighted by sample count."""
-    weighted_percents = [
-        (percent_of(record), record.total_count)
-        for record in instruction_records
-        if percent_of(record) is not None
+        for code_object_id, code_object_lines in aggregated.groupby(
+            "code_object_id", dropna=False
+        )
     ]
-    if not weighted_percents:
+
+
+def _with_none_for_missing(frame: pd.DataFrame) -> List[Any]:
+    """Return the rows of a frame as named tuples, with None for missing values."""
+    return list(frame.astype(object).where(frame.notna(), None).itertuples(index=False))
+
+
+def _count_stall_reasons(stall_reasons: pd.Series) -> Optional[Dict[str, int]]:
+    """Count the stall reasons of a group, most frequent first.
+
+    None for host trap samples, which have no stall reasons. A reason outside
+    StallReason is dropped.
+    """
+    present = stall_reasons.dropna()
+    if present.empty:
         return None
-    return sum(percent * count for percent, count in weighted_percents) / sum(
-        count for _, count in weighted_percents
+    return (
+        present[present.isin([reason.value for reason in StallReason])]
+        .value_counts()
+        .to_dict()
     )
 
 
-def _to_instruction_line_record(row: Any) -> InstructionLineRecord:  # noqa: ANN401
-    """Convert one aggregated dataframe row into an InstructionLineRecord."""
-    return InstructionLineRecord(
-        code_object_offset=int(row.code_object_offset),
-        kernel_name=row.kernel_name,
-        instruction=row.instruction,
-        source=row.source_line,
-        total_count=int(row.count),
-        issue_count=None if pd.isna(row.issue_count) else int(row.issue_count),
-        stall_count=None if pd.isna(row.stall_count) else int(row.stall_count),
-        stall_reasons={} if pd.isna(row.stall_reason) else row.stall_reason,
-        inst_types={} if pd.isna(row.inst_type) else row.inst_type,
-        active_thread_percent=(
-            None
-            if pd.isna(row.active_thread_percent)
-            else float(row.active_thread_percent)
-        ),
-        wave_occupancy_percent=(
-            None
-            if pd.isna(row.wave_occupancy_percent)
-            else float(row.wave_occupancy_percent)
-        ),
-    )
-
-
-def _count_set_bits(exec_masks: pd.Series) -> pd.Series:
-    """Count the set lanes of every mask, leaving missing masks missing."""
-    set_bits = pd.Series(pd.NA, index=exec_masks.index, dtype="Float64")
-    present = exec_masks.notna()
-    masks = np.asarray(exec_masks[present], dtype=np.uint64)
-    if masks.size:
-        # One byte per column, so each row unpacks to the 64 bits of one mask.
-        bits = np.unpackbits(masks.view(np.uint8).reshape(-1, 8), axis=1)
-        set_bits[present] = bits.sum(axis=1)
-    return set_bits
-
-
-def _aggregate_issue_count(wave_issued: pd.Series) -> Optional[int]:
-    """Sum issued waves; None when no wave_issued info exists (host_trap)."""
-    if wave_issued.isnull().all():
-        return None
-    return int(wave_issued.sum())
-
-
-def _aggregate_stall_count(wave_issued: pd.Series) -> Optional[int]:
-    """Count not-issued waves; None when no wave_issued info exists (host_trap)."""
-    if wave_issued.isnull().all():
-        return None
-    return int(wave_issued.count() - wave_issued.sum())
-
-
-def _aggregate_stall_reason(stall_reason: pd.Series) -> Optional[dict[str, int]]:
-    """Count valid not-issued stall reasons as a descending {reason: count} dict.
-
-    None when no stall info exists (host_trap). Reasons outside
-    ``STALL_REASON_KEYS`` (e.g. malformed or unknown enum values) are dropped.
-    """
-    present = stall_reason.dropna()
+def _count_values(values: pd.Series) -> Optional[Dict[str, int]]:
+    """Count the values of a group, most frequent first. None when all are missing."""
+    present = values.dropna()
     if present.empty:
         return None
-    stripped = present.str[len(PC_SAMPLING_NOT_ISSUE_PREFIX) :]
-    valid = stripped[stripped.isin(STALL_REASON_KEYS)]
-    return valid.value_counts().to_dict()
+    return present.value_counts().to_dict()
 
 
-def _aggregate_inst_type(inst_type: pd.Series) -> Optional[dict[str, int]]:
-    """Count sampled instruction types as a descending {type: count} dict.
-
-    None when no inst_type info exists. The raw SDK enum prefix is stripped so
-    stored values read as VALU, FLAT, NO_INST, etc.
-    """
-    present = inst_type.dropna()
-    if present.empty:
-        return None
-    stripped = present.str[len(PC_SAMPLING_INST_TYPE_PREFIX) :]
-    return stripped.value_counts().to_dict()
+def _sum_counts(counts: pd.Series) -> Dict[str, int]:
+    """Sum the counts of several {name: count} dicts, name by name."""
+    total = Counter()
+    for count_by_name in counts:
+        total.update(count_by_name)
+    return dict(total)

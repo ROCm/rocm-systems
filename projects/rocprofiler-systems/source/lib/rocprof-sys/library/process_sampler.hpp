@@ -12,6 +12,11 @@ namespace rocprofsys::collection
 class source_interface;
 }  // namespace rocprofsys::collection
 
+namespace rocprofsys::services::papi_counter
+{
+class service_interface;
+}  // namespace rocprofsys::services::papi_counter
+
 namespace rocprofsys::process_sampler
 {
 /**
@@ -26,6 +31,11 @@ add_source(std::unique_ptr<collection::source_interface> source);
  * sampling duration and the set-up of a thread the source creates. */
 [[nodiscard]] collection::source_options
 make_source_options();
+
+/** Gives the sampler the CPU HW counter service. It is kept for every later setup(),
+ * so call it before the first one. A forked child abandons it. */
+void
+set_cpu_hw_counters(std::shared_ptr<services::papi_counter::service_interface> service);
 
 /** (Re)builds the sampler with the default sources and the queued ones. Nothing is
  * sampled until start(). */
