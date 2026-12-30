@@ -9,6 +9,7 @@
 #include <hip_test_kernels.hh>
 #include <resource_guards.hh>
 #include <utils.hh>
+#include <algorithm>
 #include <thread>
 #include <atomic>
 
@@ -1119,17 +1120,13 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunchKeepsOtherExecMemor
 /**
  * Test Description
  * ------------------------
- *  - Regression test for the busy_reuse refcount underflow: when two execs each
- *    contain a same-exec alloc+fill+free pair and are launched alternately, the
- *    FreeNode for each pair decrements the pool refcount.  Before the fix,
- *    VirtualMemAllocNode::submit() detected the physical still in busy_heap_
- *    (remap-skip) and set busy_reuse=true, skipping AllocateMemory and therefore
- *    skipping IncrementRefCount.  The subsequent FreeNode's DecrementRefCount
- *    then underflowed the uint32_t refcount from 0 to 0xFFFFFFFF, making the
- *    physical unfree-able and leaking usedCurrent after a trim.
- *  - Fix: busy_reuse is removed; AllocateMemory is always called with the hint so
- *    the pool's hint-path returns the same physical (remap-skip preserved) and
- *    IncrementRefCount is called on every launch.
+ *  - Two execs, each with its own alloc -> fill -> copy-out -> free sequence, are
+ *    launched alternately on two streams without intermediate synchronization, so
+ *    one exec's freed physical memory may be reused by the other before the first
+ *    exec relaunches.
+ *  - Each exec's copied-out data must hold its own fill value (no aliasing between
+ *    the two allocations), and after both execs are destroyed and the pool trimmed,
+ *    usedCurrent must return to baseline (no allocation left pinned in the pool).
  * Test source
  * ------------------------
  *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
@@ -1153,11 +1150,17 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegressi
   StreamGuard sgA(Streams::created), sgB(Streams::created);
   hipStream_t streamA = sgA.stream(), streamB = sgB.stream();
 
-  // Exec A: alloc(VA_A) + fill(VA_A, kValueA) + free(VA_A) — same-exec pair
+  float* outA = nullptr;
+  float* outB = nullptr;
+  HIP_CHECK(hipMalloc(&outA, kAllocSize));
+  HIP_CHECK(hipMalloc(&outB, kAllocSize));
+
+  // Exec A: alloc(VA_A) + fill(VA_A, kValueA) + copy to outA + free(VA_A)
   HIP_CHECK(hipStreamBeginCapture(streamA, hipStreamCaptureModeGlobal));
   float* pA = nullptr;
   HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&pA), kAllocSize, streamA));
   fillKernel<<<gridSize, kBlockSize, 0, streamA>>>(pA, kValueA, numElems);
+  HIP_CHECK(hipMemcpyAsync(outA, pA, kAllocSize, hipMemcpyDeviceToDevice, streamA));
   HIP_CHECK(hipFreeAsync(pA, streamA));
   hipGraph_t gA = nullptr;
   HIP_CHECK(hipStreamEndCapture(streamA, &gA));
@@ -1165,11 +1168,12 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegressi
   HIP_CHECK(hipGraphInstantiate(&eA, gA, nullptr, nullptr, 0));
   HIP_CHECK(hipGraphDestroy(gA));
 
-  // Exec B: alloc(VA_B) + fill(VA_B, kValueB) + free(VA_B) — same-exec pair
+  // Exec B: alloc(VA_B) + fill(VA_B, kValueB) + copy to outB + free(VA_B)
   HIP_CHECK(hipStreamBeginCapture(streamB, hipStreamCaptureModeGlobal));
   float* pB = nullptr;
   HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&pB), kAllocSize, streamB));
   fillKernel<<<gridSize, kBlockSize, 0, streamB>>>(pB, kValueB, numElems);
+  HIP_CHECK(hipMemcpyAsync(outB, pB, kAllocSize, hipMemcpyDeviceToDevice, streamB));
   HIP_CHECK(hipFreeAsync(pB, streamB));
   hipGraph_t gB = nullptr;
   HIP_CHECK(hipStreamEndCapture(streamB, &gB));
@@ -1177,9 +1181,6 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegressi
   HIP_CHECK(hipGraphInstantiate(&eB, gB, nullptr, nullptr, 0));
   HIP_CHECK(hipGraphDestroy(gB));
 
-  // Interleave A and B launches — each FreeNode must call DecrementRefCount once
-  // per launch, balanced by AllocateMemory's IncrementRefCount.  Eight rounds is
-  // enough to detect the underflow (refcount 0 → 0xFFFFFFFF after the second launch).
   constexpr int kRounds = 8;
   for (int i = 0; i < kRounds; ++i) {
     HIP_CHECK(hipGraphLaunch(eA, streamA));
@@ -1188,11 +1189,18 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegressi
   HIP_CHECK(hipStreamSynchronize(streamA));
   HIP_CHECK(hipStreamSynchronize(streamB));
 
+  std::vector<float> host(numElems);
+  HIP_CHECK(hipMemcpy(host.data(), outA, kAllocSize, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(host.begin(), host.end(), [&](float v) { return v == kValueA; }));
+  HIP_CHECK(hipMemcpy(host.data(), outB, kAllocSize, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(host.begin(), host.end(), [&](float v) { return v == kValueB; }));
+
   HIP_CHECK(hipGraphExecDestroy(eA));
   HIP_CHECK(hipGraphExecDestroy(eB));
+  HIP_CHECK(hipFree(outA));
+  HIP_CHECK(hipFree(outB));
 
-  // After trim, the pool must return to baseline.  If the refcount underflowed the
-  // physical is pinned in busy_heap_ forever and usedCurrent > baseline.
+  // A physical left with a stale refcount is never released by trim.
   HIP_CHECK(hipDeviceGraphMemTrim(device));
   const uint64_t usedAfter = queryGraphMem(device).usedCurrent;
   REQUIRE(usedAfter == baseline);
@@ -1204,9 +1212,8 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegressi
  *  - Verifies that AutoFreeOnLaunch reclaims each exec's previous allocation
  *    before the alloc node runs again, keeping usedCurrent stable across
  *    multiple launches of an exec that has an unmatched alloc node (no
- *    matching free node in the same exec).  Without the fix, usedCurrent
- *    would grow by kAllocSize on every relaunch because the old physical was
- *    never returned to the pool before the new one was acquired.
+ *    matching free node in the same exec): usedCurrent must not grow by
+ *    kAllocSize on each relaunch.
  * Test source
  * ------------------------
  *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
@@ -1266,9 +1273,8 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeReclaimsUsedCurrent) {
  * ------------------------
  *  - Two-GPU AutoFreeOnLaunch: each device gets its own exec with an unmatched alloc node
  *    and hipGraphInstantiateFlagAutoFreeOnLaunch.  Each exec is launched kLaunches times and
- *    the AutoFreeOnLaunch path must free and reallocate on each launch.  Verifies that the
- *    per-device pool lookup correctly routes each physical back to its owning pool and that
- *    cross-device pointer ownership does not collide.
+ *    the AutoFreeOnLaunch path must free and reallocate on each launch, keeping each
+ *    device's usedCurrent stable and returning both to baseline after free + trim.
  *  - Skipped if fewer than two GPUs are available.
  * Test source
  * ------------------------
@@ -1361,12 +1367,10 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch) {
 /**
  * Test Description
  * ------------------------
- *  - Two-GPU cross-device pool routing: device 0 and device 1 each have an exec with an
- *    unmatched alloc node and AutoFreeOnLaunch.  Both are launched together, then device 0's
- *    exec is relaunched alone.  The FreeNodeAllocations loop must route each physical back to
- *    its owning device's pool (via phys->getUserData().deviceId), not to the launching exec's
- *    device.  Verifies that device 1's usedCurrent is unchanged when only device 0's exec
- *    relaunches (no cross-device pool contamination).
+ *  - Two-GPU isolation: device 0 and device 1 each have an exec with an unmatched alloc
+ *    node and AutoFreeOnLaunch.  Both are launched once, then device 0's exec is
+ *    relaunched alone.  AutoFreeOnLaunch on device 0 must not free or otherwise affect
+ *    device 1's live allocation: device 1's usedCurrent is unchanged.
  *  - Skipped if fewer than two GPUs are available.
  * Test source
  * ------------------------
@@ -1376,7 +1380,7 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch) {
  *  - HIP_VERSION >= 7.14
  *  - 2 GPUs
  */
-HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_CrossDevicePoolRouting) {
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeIsolation) {
   int numDevices = 0;
   HIP_CHECK(hipGetDeviceCount(&numDevices));
   if (numDevices < 2) {
@@ -1462,6 +1466,219 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_CrossDevicePoolRouting) {
 
   HIP_CHECK(hipStreamDestroy(stream0));
   HIP_CHECK(hipStreamDestroy(stream1));
+}
+
+// Adds alloc -> fill(value) nodes with no free node to `graph`; returns the allocation address.
+static void* addAllocFillNodes(hipGraph_t graph, int device, size_t bytes, float value) {
+  hipMemAllocNodeParams allocParam;
+  memset(&allocParam, 0, sizeof(allocParam));
+  allocParam.bytesize = bytes;
+  allocParam.poolProps.allocType = hipMemAllocationTypePinned;
+  allocParam.poolProps.location.id = device;
+  allocParam.poolProps.location.type = hipMemLocationTypeDevice;
+  hipGraphNode_t allocNode;
+  HIP_CHECK(hipGraphAddMemAllocNode(&allocNode, graph, nullptr, 0, &allocParam));
+  REQUIRE(allocParam.dptr != nullptr);
+
+  void* dptr = allocParam.dptr;
+  int64_t numElems = static_cast<int64_t>(bytes / sizeof(float));
+  void* kernelArgs[] = {&dptr, &value, &numElems};
+  hipKernelNodeParams kernelParam;
+  memset(&kernelParam, 0, sizeof(kernelParam));
+  kernelParam.func = reinterpret_cast<void*>(fillKernel);
+  kernelParam.gridDim = dim3(static_cast<unsigned>((numElems + kBlockSize - 1) / kBlockSize));
+  kernelParam.blockDim = dim3(kBlockSize);
+  kernelParam.kernelParams = kernelArgs;
+  hipGraphNode_t kernelNode;
+  HIP_CHECK(hipGraphAddKernelNode(&kernelNode, graph, &allocNode, 1, &kernelParam));
+  return dptr;
+}
+
+static void requireFilled(const void* dptr, size_t bytes, float expected) {
+  std::vector<float> host(bytes / sizeof(float));
+  HIP_CHECK(hipMemcpy(host.data(), dptr, bytes, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(host.begin(), host.end(), [&](float v) { return v == expected; }));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - An exec instantiated without AutoFreeOnLaunch whose allocation escapes the graph
+ *    (no free node) cannot be relaunched while that allocation is live, and can be
+ *    relaunched once the application frees it with hipFreeAsync or hipFree.
+ *  - The hipFreeAsync section relaunches immediately after the stream-ordered free,
+ *    without synchronizing, which is legal and must succeed.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_ExternalFreeAllowsRelaunch) {
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  constexpr float kValue = 5.0f;
+  constexpr int kRelaunches = 3;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  void* dptr = addAllocFillNodes(graph, device, kAllocSize, kValue);
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&exec, graph, 0));
+
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  requireFilled(dptr, kAllocSize, kValue);
+
+  // The previous launch's allocation is still live.
+  HIP_CHECK_ERROR(hipGraphLaunch(exec, stream), hipErrorInvalidValue);
+  (void)hipGetLastError();
+
+  SECTION("hipFreeAsync") {
+    for (int i = 0; i < kRelaunches; ++i) {
+      HIP_CHECK(hipFreeAsync(dptr, stream));
+      HIP_CHECK(hipGraphLaunch(exec, stream));
+    }
+    HIP_CHECK(hipStreamSynchronize(stream));
+  }
+
+  SECTION("hipFree") {
+    for (int i = 0; i < kRelaunches; ++i) {
+      HIP_CHECK(hipFree(dptr));
+      HIP_CHECK(hipGraphLaunch(exec, stream));
+      HIP_CHECK(hipStreamSynchronize(stream));
+    }
+  }
+
+  requireFilled(dptr, kAllocSize, kValue);
+
+  HIP_CHECK(hipFreeAsync(dptr, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - The allocation made by one graph is freed by a free node in a different graph.
+ *    The allocating exec is relaunched after each free, both with and without
+ *    AutoFreeOnLaunch.
+ *  - Each relaunch must succeed and produce valid data, usedCurrent must stay stable
+ *    across rounds, and after both execs are destroyed and the pool is trimmed,
+ *    usedCurrent must return to baseline.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_FreeInDifferentGraph) {
+  const unsigned long long flags = GENERATE(
+      0ULL, static_cast<unsigned long long>(hipGraphInstantiateFlagAutoFreeOnLaunch));
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  constexpr float kValue = 9.0f;
+  constexpr int kRounds = 4;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  const uint64_t baseline = queryGraphMem(device).usedCurrent;
+
+  hipGraph_t allocGraph = nullptr;
+  HIP_CHECK(hipGraphCreate(&allocGraph, 0));
+  void* dptr = addAllocFillNodes(allocGraph, device, kAllocSize, kValue);
+
+  hipGraph_t freeGraph = nullptr;
+  HIP_CHECK(hipGraphCreate(&freeGraph, 0));
+  hipGraphNode_t freeNode;
+  HIP_CHECK(hipGraphAddMemFreeNode(&freeNode, freeGraph, nullptr, 0, dptr));
+
+  hipGraphExec_t allocExec = nullptr;
+  hipGraphExec_t freeExec = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&allocExec, allocGraph, flags));
+  HIP_CHECK(hipGraphInstantiateWithFlags(&freeExec, freeGraph, 0));
+
+  uint64_t usedAfterFirstRound = 0;
+  for (int i = 0; i < kRounds; ++i) {
+    HIP_CHECK(hipGraphLaunch(allocExec, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    requireFilled(dptr, kAllocSize, kValue);
+
+    HIP_CHECK(hipGraphLaunch(freeExec, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+
+    const uint64_t used = queryGraphMem(device).usedCurrent;
+    if (i == 0) {
+      usedAfterFirstRound = used;
+    } else {
+      REQUIRE(used == usedAfterFirstRound);
+    }
+  }
+
+  HIP_CHECK(hipGraphExecDestroy(freeExec));
+  HIP_CHECK(hipGraphExecDestroy(allocExec));
+  HIP_CHECK(hipGraphDestroy(freeGraph));
+  HIP_CHECK(hipGraphDestroy(allocGraph));
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - While a created stream is capturing in global mode, hipMallocAsync and hipFreeAsync
+ *    on the null stream must fail cleanly instead of crashing, and the pre-existing
+ *    allocation must remain valid to free afterwards.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_NullStreamAsyncDuringGlobalCapture) {
+  HIP_CHECK(hipSetDevice(0));
+
+  constexpr size_t kAllocSize = 1024 * 1024;
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  void* live = nullptr;
+  HIP_CHECK(hipMallocAsync(&live, kAllocSize, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+
+  SECTION("hipMallocAsync") {
+    void* ptr = nullptr;
+    REQUIRE(hipMallocAsync(&ptr, kAllocSize, nullptr) != hipSuccess);
+  }
+
+  SECTION("hipFreeAsync") {
+    REQUIRE(hipFreeAsync(live, nullptr) != hipSuccess);
+  }
+
+  // The illegal null-stream call may invalidate the capture; either outcome is acceptable.
+  hipGraph_t graph = nullptr;
+  if (hipStreamEndCapture(stream, &graph) == hipSuccess && graph != nullptr) {
+    HIP_CHECK(hipGraphDestroy(graph));
+  }
+  (void)hipGetLastError();
+
+  HIP_CHECK(hipFreeAsync(live, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
 }
 
 /**

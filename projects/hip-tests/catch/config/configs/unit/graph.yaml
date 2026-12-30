@@ -2242,7 +2242,16 @@ graph:
   Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch:
     <<: *level_default
     tags: [node]
-  Unit_hipGraphAllocNodeMemReuse_TwoGPU_CrossDevicePoolRouting:
+  Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeIsolation:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_ExternalFreeAllowsRelaunch:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_FreeInDifferentGraph:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_NullStreamAsyncDuringGlobalCapture:
     <<: *level_default
     tags: [node]
   Unit_hipGraph_SimpleGraphWithKernel_kernel_arg_prefetch:
