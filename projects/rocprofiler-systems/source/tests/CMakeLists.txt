@@ -35,12 +35,14 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:lib-components-tests>
     $<TARGET_OBJECTS:library-collector-slot-tests>
     $<TARGET_OBJECTS:library-source-factory-tests>
+    $<TARGET_OBJECTS:lib-coverage-tests>
     $<TARGET_OBJECTS:rocprofiler-sdk-components-unit-tests>
     $<TARGET_OBJECTS:buffered-domains-unit-tests>
     $<TARGET_OBJECTS:callback-domains-unit-tests>
     $<$<TARGET_EXISTS:bin-common-tests>:$<TARGET_OBJECTS:bin-common-tests>>
     $<$<TARGET_EXISTS:rocsys-tests>:$<TARGET_OBJECTS:rocsys-tests>>
     $<$<TARGET_EXISTS:instrument-tests>:$<TARGET_OBJECTS:instrument-tests>>
+    $<TARGET_OBJECTS:avail-tests>
 )
 
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:amd-smi-backend-tests>)
@@ -51,8 +53,10 @@ list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:pmc-cpu-reader-tests>)
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:procfs-backend-tests>)
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:posix-backend-tests>)
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:hipfile-backend-tests>)
+list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:papi-backend-tests>)
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:pmc-hipfile-reader-tests>)
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:pmc-pollers-tests>)
+list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:papi-counter-service-tests>)
 list(
     APPEND UNIT_TEST_OBJECTS
     $<$<TARGET_EXISTS:rocprofiler-sdk-backend-tests>:$<TARGET_OBJECTS:rocprofiler-sdk-backend-tests>>
