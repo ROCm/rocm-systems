@@ -386,8 +386,9 @@ def _rank_1_dies(rank, nranks, uid, backend, barrier):
 def _rank_1_dies_in_barrier(rank, nranks, uid, backend, barrier):
     if rank == 1:
         threading.Timer(1, os.kill, (os.getpid(), signal.SIGKILL)).start()
-        barrier.wait()
-    time.sleep(5)
+    else:
+        time.sleep(3)
+    barrier.wait()
     return "done"
 
 
@@ -413,16 +414,19 @@ def test_run_ranks_reports_a_dead_rank(monkeypatch):
 
 def test_run_ranks_returns_when_a_rank_dies_in_the_barrier(monkeypatch):
     """Rank 1 is killed asleep in barrier.wait(), so aborting that barrier waits for a wake-up
-    that never comes; run_ranks still returns both results."""
+    that never comes and keeps its lock; rank 0, which reaches the barrier later, is killed
+    well before the timeout and run_ranks returns both results."""
     h = _run_ranks_harness(monkeypatch)
     results = {}
+    start = time.monotonic()
     t = threading.Thread(target=lambda: results.update(
-        h.run_ranks(_rank_1_dies_in_barrier, 2, None, timeout=60)), daemon=True)
+        h.run_ranks(_rank_1_dies_in_barrier, 2, None, timeout=120)), daemon=True)
     t.start()
-    t.join(120)
+    t.join(180)
     assert not t.is_alive(), "run_ranks is stuck aborting the barrier"
+    assert time.monotonic() - start < 60, results
     assert results[1] == ("error", "rank 1: killed by SIGKILL before reporting a result")
-    assert results[0] == ("ok", "done")
+    assert results[0] == ("error", "rank 0: killed, its barrier is stuck on dead rank 1")
 
 
 def _parked(server, table, key):

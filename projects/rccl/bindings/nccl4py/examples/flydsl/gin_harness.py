@@ -913,6 +913,7 @@ def _recv_exact(conn, n):
 
 _server = None
 _runs = 0
+ABORT_GRACE_S = 5   # how long run_ranks lets a dead rank's barrier abort take before giving up on it
 
 
 class NodesBarrier:
@@ -989,7 +990,8 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
     Returns ``{rank: (status, result)}`` for this node's ranks, with status
     ``ok``, ``unavailable`` (the backend did not come up) or ``error`` (result
     is the traceback). A rank that dies unreported is marked ``error`` and its
-    barrier is aborted.
+    barrier is aborted; if that abort is still blocked after ABORT_GRACE_S (the
+    rank died in the barrier), this node's other ranks are killed.
     """
     if nranks % nodes:
         raise ValueError(f"{nranks} ranks do not split evenly over {nodes} nodes")
@@ -1023,7 +1025,7 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
              for r in ranks}
     for p in procs.values():
         p.start()
-    results = {}
+    results, aborts = {}, []
     deadline = time.monotonic() + timeout
     while len(results) < len(ranks) and time.monotonic() < deadline:
         # Results are queued before exit, so a rank gone before an empty get died unreported.
@@ -1044,7 +1046,16 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
                     how = f"killed by signal {-code}"
             results[r] = ("error", f"rank {r}: {how} before reporting a result")
             # abort() waits, untimed, for every sleeper to wake; a rank dead in wait() never does.
-            threading.Thread(target=barriers[r].abort, daemon=True).start()
+            aborting = threading.Thread(target=barriers[r].abort, daemon=True)
+            aborting.start()
+            aborts.append((r, aborting, time.monotonic()))
+        # A stuck abort keeps the barrier's lock, so this node's other ranks cannot get past it.
+        stuck = [r for r, t, t0 in aborts if t.is_alive() and time.monotonic() - t0 > ABORT_GRACE_S]
+        for r in ranks:
+            if stuck and r not in results:
+                procs[r].kill()
+                results[r] = ("error", f"rank {r}: killed, its barrier is stuck on dead rank "
+                                       f"{stuck[0]}")
     for r in ranks:
         results.setdefault(r, ("error", f"rank {r}: no result within {timeout:.0f} s"))
     for p in procs.values():
