@@ -30,10 +30,14 @@
 #include <stdexcept>
 #include <sys/syscall.h>
 #include <system_error>
+#include <timemory/components/base.hpp>
 #include <timemory/components/gotcha/backends.hpp>
 #include <timemory/hash/types.hpp>
 #include <timemory/mpl/concepts.hpp>
+#include <timemory/mpl/quirks.hpp>
 #include <timemory/mpl/types.hpp>
+#include <timemory/process/process.hpp>
+#include <timemory/utility/type_list.hpp>
 #include <timemory/utility/types.hpp>
 #include <tuple>
 #include <unistd.h>

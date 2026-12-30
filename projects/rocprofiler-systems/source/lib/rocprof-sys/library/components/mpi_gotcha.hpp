@@ -7,6 +7,11 @@
 #include "core/common.hpp"
 #include "core/mpi.hpp"
 #include "core/timemory.hpp"
+#include <timemory/components/base.hpp>
+#include <timemory/components/gotcha/backends.hpp>
+#include <timemory/components/gotcha/components.hpp>
+#include <timemory/utility/types.hpp>
+#include <timemory/variadic/component_tuple.hpp>
 
 #include <cstdint>
 #include <mutex>

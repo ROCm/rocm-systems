@@ -15,8 +15,9 @@
 #include <fmt/ranges.h>
 
 #include <algorithm>
-#include <timemory/environment.hpp>
 #include <timemory/log/color.hpp>
+#include <timemory/log/logger.hpp>
+#include <timemory/log/macros.hpp>
 #include <timemory/utility/argparse.hpp>
 #include <timemory/utility/console.hpp>
 

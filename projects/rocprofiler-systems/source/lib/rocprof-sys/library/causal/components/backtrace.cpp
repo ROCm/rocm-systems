@@ -16,11 +16,7 @@
 #include "library/tracing.hpp"
 #include <cstdint>
 
-#include <timemory/components/timing/wall_clock.hpp>
-#include <timemory/mpl/concepts.hpp>
 #include <timemory/mpl/type_traits.hpp>
-#include <timemory/mpl/types.hpp>
-#include <timemory/process/threading.hpp>
 #include <timemory/utility/backtrace.hpp>
 
 #include "logger/debug.hpp"

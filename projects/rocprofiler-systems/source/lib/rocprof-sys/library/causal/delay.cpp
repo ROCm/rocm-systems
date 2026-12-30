@@ -15,10 +15,11 @@
 
 #include "logger/debug.hpp"
 
-#include <timemory/components/macros.hpp>
-#include <timemory/mpl/concepts.hpp>
-#include <timemory/mpl/types.hpp>
+#include <timemory/data/statistics.hpp>
+#include <timemory/manager.hpp>
 #include <timemory/process/threading.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
+#include <timemory/utility/types.hpp>
 
 #include <atomic>
 #include <chrono>

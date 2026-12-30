@@ -3,6 +3,8 @@
 
 #include "core/perfetto/sinks/single_file_sink.hpp"
 #include "core/perfetto/sinks/file_output.hpp"
+#include "core/timemory.hpp"
+#include <timemory/backends/dmp.hpp>
 
 #include "core/config.hpp"
 #include "core/output/output_summary.hpp"

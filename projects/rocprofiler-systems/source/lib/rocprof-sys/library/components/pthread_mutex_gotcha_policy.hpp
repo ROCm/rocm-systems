@@ -17,7 +17,6 @@
 #include <tuple>
 #include <type_traits>
 
-#include <timemory/backends/threading.hpp>
 #include <timemory/components/gotcha/backends.hpp>
 #include <timemory/components/gotcha/components.hpp>
 #include <timemory/mpl/macros.hpp>

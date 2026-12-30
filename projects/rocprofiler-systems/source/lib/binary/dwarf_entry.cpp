@@ -6,6 +6,8 @@
 #include "core/binary/fwd.hpp"
 #include "core/timemory.hpp"
 #include "core/utility.hpp"
+#include <timemory/tpls/cereal/cereal/archives/json.hpp>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
 
 #include <dwarf.h>
 #include <elfutils/libdw.h>

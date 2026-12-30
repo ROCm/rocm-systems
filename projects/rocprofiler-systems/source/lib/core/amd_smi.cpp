@@ -11,6 +11,7 @@
 #include "core/config.hpp"
 #include "core/gpu.hpp"
 #include "timemory.hpp"
+#include <timemory/settings/settings.hpp>
 
 #include "logger/debug.hpp"
 

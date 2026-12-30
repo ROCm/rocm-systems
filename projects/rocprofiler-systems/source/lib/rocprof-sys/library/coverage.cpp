@@ -6,6 +6,8 @@
 #include "common/env_vars.hpp"
 #include "common/path.hpp"
 #include "core/config.hpp"
+#include "core/setting_value.hpp"
+#include "core/timemory.hpp"
 #include "library/coverage/aggregation.hpp"
 #include "library/coverage/impl.hpp"
 #include "library/thread_data.hpp"
@@ -13,7 +15,10 @@
 #include <cstdint>
 
 #include <fmt/format.h>
-#include <timemory/backends/threading.hpp>
+#include <timemory/mpl/policy.hpp>
+#include <timemory/operations/types/file_output_message.hpp>
+#include <timemory/process/threading.hpp>
+#include <timemory/settings/settings.hpp>
 #include <timemory/tpls/cereal/cereal.hpp>
 
 #include "logger/debug.hpp"

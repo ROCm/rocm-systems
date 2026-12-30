@@ -5,9 +5,9 @@
 
 #include "common/defines.h"
 
-#include <timemory/backends/threading.hpp>
 #include <timemory/mpl/type_traits.hpp>
 #include <timemory/operations/types.hpp>
+#include <timemory/process/threading.hpp>
 #include <timemory/utility/type_list.hpp>
 
 namespace rocprofsys::component

@@ -8,6 +8,7 @@
 #include "core/common.hpp"
 #include "core/concepts.hpp"
 #include "core/config.hpp"
+#include "core/setting_value.hpp"
 #include "core/state.hpp"
 #include "core/utility.hpp"
 #include "library/causal/components/backtrace.hpp"
@@ -20,12 +21,15 @@
 #include "library/thread_info.hpp"
 #include <cstdint>
 
-#include <timemory/mpl/types.hpp>
-#include <timemory/sampling/allocator.hpp>
+#include <timemory/data/ring_buffer.hpp>
+#include <timemory/mpl/type_traits.hpp>
+#include <timemory/operations/types.hpp>
+#include <timemory/operations/types/init.hpp>
+#include <timemory/process/threading.hpp>
 #include <timemory/sampling/overflow.hpp>
 #include <timemory/sampling/sampler.hpp>
 #include <timemory/sampling/timer.hpp>
-#include <timemory/utility/backtrace.hpp>
+#include <timemory/signals/signal_mask.hpp>
 #include <timemory/variadic.hpp>
 
 #include "logger/debug.hpp"

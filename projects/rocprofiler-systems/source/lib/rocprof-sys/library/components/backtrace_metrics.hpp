@@ -10,10 +10,11 @@
 #include "library/components/backtrace.hpp"
 #include "library/thread_data.hpp"
 
-#include <timemory/components/base.hpp>
+#include <timemory/components/base/declaration.hpp>
 #include <timemory/mpl/concepts.hpp>
+#include <timemory/mpl/types.hpp>
+#include <timemory/process/threading.hpp>
 #include <timemory/utility/type_list.hpp>
-#include <timemory/variadic/types.hpp>
 
 #include <fmt/format.h>
 

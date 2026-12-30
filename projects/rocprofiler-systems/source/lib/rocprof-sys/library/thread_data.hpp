@@ -15,7 +15,10 @@
 #include "library/thread_data_growth.hpp"
 #include "library/thread_deleter.hpp"
 
-#include <timemory/utility/types.hpp>
+#include <timemory/components/user_bundle/components.hpp>
+#include <timemory/data/ring_buffer_allocator.hpp>
+#include <timemory/process/threading.hpp>
+#include <timemory/variadic/component_bundle.hpp>
 
 #include <array>
 #include <cstdint>

@@ -10,18 +10,12 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 
-#include <timemory/backends/dmp.hpp>
-#include <timemory/backends/mpi.hpp>
-#include <timemory/backends/process.hpp>
-#include <timemory/backends/threading.hpp>
 #include <timemory/components/rusage/backends.hpp>
+#include <timemory/mpl/quirks.hpp>
+#include <timemory/operations/definition.hpp>
 #include <timemory/process/process.hpp>
-#include <timemory/sampling/allocator.hpp>
-#include <timemory/settings.hpp>
-#include <timemory/settings/types.hpp>
-#include <timemory/utility/argparse.hpp>
-#include <timemory/utility/declaration.hpp>
-#include <timemory/utility/signals.hpp>
+#include <timemory/storage/definition.hpp>
+#include <timemory/variadic/definition.hpp>
 
 #include "logger/debug.hpp"
 

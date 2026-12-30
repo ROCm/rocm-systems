@@ -6,6 +6,7 @@
 #include "common/defines.h"
 #include "core/common.hpp"
 #include "core/timemory.hpp"
+#include <timemory/components/base.hpp>
 
 #include <cstdint>
 #include <future>

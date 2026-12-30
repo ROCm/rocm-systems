@@ -12,7 +12,13 @@
 
 #include <memory>
 #include <optional>
+#include <timemory/manager/declaration.hpp>
+#include <timemory/mpl/type_traits.hpp>
+#include <timemory/operations/definition.hpp>
+#include <timemory/storage/definition.hpp>
+#include <timemory/storage/types.hpp>
 #include <timemory/utility/types.hpp>
+#include <timemory/variadic/definition.hpp>
 
 #include "logger/debug.hpp"
 

@@ -10,7 +10,6 @@
 #include "core/config.hpp"
 #include "core/demangler.hpp"
 #include "core/state.hpp"
-#include "core/timemory.hpp"
 #include "core/utility.hpp"
 #include "library/causal/sampling.hpp"
 #include "library/runtime.hpp"
@@ -18,15 +17,10 @@
 #include "library/thread_data.hpp"
 #include <cstdint>
 
-#include <timemory/components/io/components.hpp>
-#include <timemory/components/network/types.hpp>
-#include <timemory/components/rusage/components.hpp>
-#include <timemory/components/timing/components.hpp>
-#include <timemory/enum.h>
 #include <timemory/hash/types.hpp>
-#include <timemory/mpl/concepts.hpp>
 #include <timemory/mpl/type_traits.hpp>
-#include <timemory/types.hpp>
+#include <timemory/operations.hpp>
+#include <timemory/process/threading.hpp>
 
 #include "logger/debug.hpp"
 

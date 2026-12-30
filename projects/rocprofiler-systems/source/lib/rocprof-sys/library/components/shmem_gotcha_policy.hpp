@@ -10,8 +10,8 @@
 
 #include <timemory/components/gotcha/backends.hpp>
 #include <timemory/components/gotcha/components.hpp>
+#include <timemory/variadic/component_bundle.hpp>
 #include <timemory/variadic/lightweight_tuple.hpp>
-#include <timemory/variadic/types.hpp>
 
 namespace rocprofsys
 {

@@ -9,8 +9,10 @@
 #include "library/thread_data.hpp"
 #include <cstdint>
 
+#include <timemory/data/ring_buffer_allocator.hpp>
 #include <timemory/hash/types.hpp>
-#include <timemory/mpl/type_traits.hpp>
+#include <timemory/operations/types/base_printer.hpp>
+#include <timemory/utility/types.hpp>
 
 namespace rocprofsys::causal::component
 {

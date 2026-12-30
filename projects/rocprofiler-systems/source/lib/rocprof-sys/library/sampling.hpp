@@ -6,14 +6,11 @@
 #include "common/defines.h"
 #include "core/common.hpp"
 #include "core/components/fwd.hpp"
-#include "core/timemory.hpp"
 #include "library/components/backtrace.hpp"
 #include "library/components/backtrace_metrics.hpp"
 #include "library/components/backtrace_timestamp.hpp"
 #include "library/components/callchain.hpp"
 #include "library/thread_data.hpp"
-
-#include <timemory/variadic/types.hpp>
 
 #include <cstdint>
 #include <memory>

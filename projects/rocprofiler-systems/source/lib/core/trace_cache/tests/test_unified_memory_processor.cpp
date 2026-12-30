@@ -13,7 +13,8 @@
 #include <cstdint>
 
 #include <nlohmann/json.hpp>
-#include <timemory/settings.hpp>
+#include <timemory/mpl/types.hpp>
+#include <timemory/settings/settings.hpp>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>

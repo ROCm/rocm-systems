@@ -8,8 +8,6 @@
 #include "library/runtime.hpp"
 #include "library/thread_info.hpp"
 
-#include <timemory/backends/threading.hpp>
-
 namespace rocprofsys
 {
 template struct component_bundle_cache_impl<instrumentation_bundle_t>;

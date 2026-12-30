@@ -9,11 +9,6 @@
 #include "core/binary/fwd.hpp"
 #include "library/causal/fwd.hpp"
 
-#include <timemory/hash/types.hpp>
-#include <timemory/unwind/dlinfo.hpp>
-#include <timemory/unwind/stack.hpp>
-#include <timemory/utility/procfs/maps.hpp>
-
 #include <cstddef>
 #include <cstdint>
 #include <dlfcn.h>

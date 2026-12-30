@@ -5,16 +5,6 @@
 
 #include "log.hpp"
 
-#include <timemory/backends/process.hpp>
-#include <timemory/environment.hpp>
-#include <timemory/mpl/apply.hpp>
-#include <timemory/mpl/concepts.hpp>
-#include <timemory/mpl/policy.hpp>
-#include <timemory/tpls/cereal/archives.hpp>
-#include <timemory/tpls/cereal/cereal.hpp>
-#include <timemory/utility/argparse.hpp>
-#include <timemory/variadic/macros.hpp>
-
 #include <BPatch.h>
 #include <BPatch_Vector.h>
 #include <BPatch_addressSpace.h>
@@ -55,6 +45,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <timemory/tpls/cereal/cereal/cereal.hpp>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>

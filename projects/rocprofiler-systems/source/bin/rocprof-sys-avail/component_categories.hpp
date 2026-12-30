@@ -11,7 +11,9 @@
 
 #include <timemory/components/types.hpp>
 #include <timemory/enum.h>
-#include <timemory/utility/types.hpp>
+#include <timemory/mpl/concepts.hpp>
+#include <timemory/mpl/type_traits.hpp>
+#include <timemory/utility/type_list.hpp>
 
 #include <set>
 #include <string>

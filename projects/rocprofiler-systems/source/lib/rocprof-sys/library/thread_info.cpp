@@ -7,14 +7,17 @@
 #include "core/concepts.hpp"
 #include "core/config.hpp"
 #include "core/state.hpp"
+#include "core/timemory.hpp"
 #include "core/utility.hpp"
 #include "library/causal/delay.hpp"
 #include "library/runtime.hpp"
 #include "library/thread_data.hpp"
 #include "library/thread_data_growth.hpp"
 
-#include <timemory/backends/threading.hpp>
+#include <timemory/backends/dmp.hpp>
+#include <timemory/process/process.hpp>
 #include <timemory/process/threading.hpp>
+#include <timemory/utility/locking.hpp>
 
 #include "logger/debug.hpp"
 

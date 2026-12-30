@@ -8,12 +8,14 @@
 #include "core/config.hpp"
 #include "core/demangler.hpp"
 #include "core/output/output_summary.hpp"
+#include "core/setting_value.hpp"
 #include "core/trace_cache/data_types.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "core/wall_clock_report.hpp"
 #include "library/thread_info.hpp"
 #include "logger/debug.hpp"
+#include <timemory/settings.hpp>
 
 #include <fmt/format.h>
 

@@ -16,6 +16,7 @@
 #include "core/components/fwd.hpp"
 #include "core/config.hpp"
 #include "core/node_info.hpp"
+#include "core/setting_value.hpp"
 #include "core/trace_cache/cache_manager.hpp"
 #include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/sample_type.hpp"
@@ -23,12 +24,18 @@
 #include "library/runtime.hpp"
 
 #include <timemory/api/kokkosp.hpp>
-#include <timemory/backends/process.hpp>
+#include <timemory/components/macros.hpp>
 #include <timemory/hash/types.hpp>
+#include <timemory/manager/manager.hpp>
 #include <timemory/mpl/concepts.hpp>
 #include <timemory/mpl/type_traits.hpp>
+#include <timemory/mpl/types.hpp>
+#include <timemory/process/process.hpp>
+#include <timemory/settings/settings.hpp>
 #include <timemory/utility/procfs/maps.hpp>
 #include <timemory/utility/types.hpp>
+#include <timemory/variadic/auto_tuple.hpp>
+#include <timemory/variadic/definition.hpp>
 
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>

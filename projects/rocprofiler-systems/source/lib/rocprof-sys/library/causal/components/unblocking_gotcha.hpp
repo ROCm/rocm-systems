@@ -7,8 +7,11 @@
 #include "core/common.hpp"
 #include "core/timemory.hpp"
 
-#include <timemory/components/gotcha/backends.hpp>
+#include <timemory/components/base/declaration.hpp>
+#include <timemory/components/gotcha/components.hpp>
 #include <timemory/mpl/macros.hpp>
+#include <timemory/mpl/type_traits.hpp>
+#include <timemory/utility/type_list.hpp>
 
 #include <array>
 #include <cstddef>

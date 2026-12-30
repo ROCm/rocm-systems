@@ -3,25 +3,25 @@
 
 #pragma once
 
+// Include the <timemory/...> header which defines each symbol you use.
 #include "common.hpp"
 #include "common/defines.h"
 #include "components/fwd.hpp"
 
-#include <timemory/api.hpp>
-#include <timemory/backends/process.hpp>
-#include <timemory/backends/threading.hpp>
-#include <timemory/components.hpp>
-#include <timemory/config.hpp>
-#include <timemory/environment.hpp>
-#include <timemory/manager.hpp>
-#include <timemory/mpl.hpp>
-#include <timemory/operations.hpp>
-#include <timemory/runtime.hpp>
-#include <timemory/settings.hpp>
-#include <timemory/storage.hpp>
-#include <timemory/utility.hpp>
-#include <timemory/utility/signals.hpp>
-#include <timemory/variadic.hpp>
+namespace tim
+{
+struct settings;
+namespace audit
+{}
+namespace component
+{}
+namespace dmp
+{}
+namespace operation
+{}
+namespace quirk
+{}
+}  // namespace tim
 
 namespace rocprofsys
 {

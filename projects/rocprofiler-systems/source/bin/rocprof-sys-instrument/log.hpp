@@ -6,6 +6,7 @@
 #include "common/join.hpp"
 
 #include <timemory/log/color.hpp>
+#include <timemory/unwind/stack.hpp>
 #include <timemory/utility/backtrace.hpp>
 
 #include <cstdint>

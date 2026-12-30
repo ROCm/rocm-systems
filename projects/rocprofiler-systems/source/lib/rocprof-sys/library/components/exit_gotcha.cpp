@@ -5,12 +5,10 @@
 #include "core/common.hpp"
 #include "core/config.hpp"
 #include "core/state.hpp"
-#include "core/timemory.hpp"
 #include "library/runtime.hpp"
 
-#include <timemory/backends/threading.hpp>
 #include <timemory/process/threading.hpp>
-#include <timemory/utility/types.hpp>
+#include <timemory/variadic/definition.hpp>
 
 #include "logger/debug.hpp"
 

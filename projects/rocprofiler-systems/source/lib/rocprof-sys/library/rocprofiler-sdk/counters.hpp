@@ -8,7 +8,13 @@
 #include "library/rocprofiler-sdk/fwd.hpp"
 #include <cstdint>
 
+#include <timemory/components/data_tracker/components.hpp>
+#include <timemory/macros.hpp>
+#include <timemory/manager/declaration.hpp>
+#include <timemory/mpl/type_traits.hpp>
+#include <timemory/operations/types.hpp>
 #include <timemory/utility/types.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/buffer_tracing.h>

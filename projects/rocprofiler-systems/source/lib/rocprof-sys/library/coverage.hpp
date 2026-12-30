@@ -4,7 +4,6 @@
 #pragma once
 
 #include <timemory/mpl/concepts.hpp>
-#include <timemory/tpls/cereal/cereal.hpp>
 #include <timemory/tpls/cereal/cereal/cereal.hpp>
 
 #include <cstddef>

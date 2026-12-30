@@ -9,6 +9,7 @@
 #include "dwarf_entry.hpp"
 #include "symbol.hpp"
 
+#include <timemory/unwind/bfd.hpp>
 #include <timemory/utility/procfs/maps.hpp>
 
 #include <cstdint>

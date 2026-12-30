@@ -7,6 +7,12 @@
 
 #include <timemory/components/base.hpp>
 #include <timemory/components/gotcha/backends.hpp>
+#include <timemory/components/gotcha/components.hpp>
+#include <timemory/operations.hpp>
+#include <timemory/storage.hpp>
+#include <timemory/variadic/component_tuple.hpp>
+#include <timemory/variadic/definition.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include <csignal>
 #include <sys/types.h>

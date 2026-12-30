@@ -12,19 +12,17 @@
 #include "common/environment.hpp"
 #include <algorithm>
 #include <fmt/format.h>
-#include <timemory/backends/process.hpp>
-#include <timemory/backends/threading.hpp>
 // Provides inline tim::get_env<bool>/<std::string> specialization definitions before
 // mpl/policy.hpp pulls in mpl/type_traits.hpp, which calls get_env<bool> via
 // TIMEMORY_REPORT_ENV_QUERY. libpyrocprofsys.so does not link against timemory-cxx-static
 // so it cannot rely on librocprof-sys.so exporting these symbols.
 #include <timemory/environment/definition.hpp>
-#include <timemory/mpl/apply.hpp>
+#include <timemory/log/macros.hpp>
 #include <timemory/mpl/policy.hpp>
 #include <timemory/operations/types/file_output_message.hpp>
 #include <timemory/tpls/cereal/cereal.hpp>
+#include <timemory/tpls/cereal/cereal/archives/json.hpp>
 #include <timemory/utility/types.hpp>
-#include <timemory/variadic/macros.hpp>
 
 #include <pybind11/detail/common.h>
 #include <pybind11/operators.h>

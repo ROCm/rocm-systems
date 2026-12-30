@@ -10,10 +10,9 @@
 #include "library/runtime.hpp"
 #include <cstdint>
 
-#include <timemory/backends/threading.hpp>
 #include <timemory/components/macros.hpp>
-#include <timemory/mpl/concepts.hpp>
-#include <timemory/utility/types.hpp>
+#include <timemory/variadic/definition.hpp>
+#include <timemory/variadic/lightweight_tuple.hpp>
 
 #include <cstddef>
 #include <cstdlib>

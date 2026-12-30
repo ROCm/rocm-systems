@@ -11,13 +11,10 @@
 #include "library/causal/fwd.hpp"
 #include "library/perf.hpp"
 
-#include <timemory/components/base.hpp>
-#include <timemory/mpl/concepts.hpp>
-#include <timemory/tpls/cereal/cereal/cereal.hpp>
-#include <timemory/utility/unwind.hpp>
-
 #include <chrono>
 #include <cstdint>
+
+#include <timemory/components/base/declaration.hpp>
 
 namespace rocprofsys::causal::component
 {

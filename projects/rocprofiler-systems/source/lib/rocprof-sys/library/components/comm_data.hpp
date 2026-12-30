@@ -10,11 +10,12 @@
 #include "library/components/category_region.hpp"
 #include <cstdint>
 
-#include <timemory/api/macros.hpp>
+#include <timemory/components/base.hpp>
+#include <timemory/components/data_tracker/components.hpp>
 #include <timemory/components/gotcha/backends.hpp>
-#include <timemory/components/macros.hpp>
 #include <timemory/operations/types/set.hpp>
 #include <timemory/utility/types.hpp>
+#include <timemory/variadic/auto_tuple.hpp>
 
 #include <optional>
 

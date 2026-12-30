@@ -12,10 +12,14 @@
 #include "library/runtime.hpp"
 #include "library/sampling.hpp"
 
-#include <timemory/backends/process.hpp>
-#include <timemory/backends/threading.hpp>
-#include <timemory/mpl/types.hpp>
+#include <timemory/backends/dmp.hpp>
+#include <timemory/macros.hpp>
+#include <timemory/operations/definition.hpp>
 #include <timemory/process/process.hpp>
+#include <timemory/process/threading.hpp>
+#include <timemory/settings/settings.hpp>
+#include <timemory/storage/definition.hpp>
+#include <timemory/variadic/definition.hpp>
 
 #include "logger/debug.hpp"
 #include "services/threads/thread_registry.hpp"
