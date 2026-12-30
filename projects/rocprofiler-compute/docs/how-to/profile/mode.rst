@@ -939,7 +939,7 @@ random input sizes. Analyze stops with this error:
 
 .. code-block:: text
 
-   ERROR [analysis] PassMarkerMismatchError (1): The profiling runs of this workload differ. See /home/auser/ml_api_trace_diagnostics.txt.
+   ERROR [analysis] PassMarkerMismatchError (1): The profiling runs of this workload differ. See ml_api_trace_diagnostics.txt.
 
 The details are in ``ml_api_trace_diagnostics.txt``:
 
@@ -965,7 +965,7 @@ with this error:
 
 .. code-block:: text
 
-   ERROR [analysis] PassMarkerMismatchError (1): The first profiling run launched extra operators or kernels. See /home/auser/ml_api_trace_diagnostics.txt.
+   ERROR [analysis] PassMarkerMismatchError (1): The first profiling run launched extra operators or kernels. See ml_api_trace_diagnostics.txt.
 
 The details are in ``ml_api_trace_diagnostics.txt``:
 
