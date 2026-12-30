@@ -266,6 +266,22 @@ TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamInRelaxedCaptureMo
   EXPECT_EQ(hipStreamCaptureModeGlobal, currentMode);
 }
 
+TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamWhenCaptureModeExchangeFails) {
+  ncclComm* comm = AddComm(1, 10);
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(comm));
+
+  int exchangeCalls = 0;
+  const std::thread::id callerThread = std::this_thread::get_id();
+  g_hipThreadExchangeStreamCaptureMode = [&](hipStreamCaptureMode*) {
+    if (std::this_thread::get_id() == callerThread) exchangeCalls++;
+    return hipErrorUnknown;
+  };
+
+  EXPECT_EQ(ncclSuccess, ncclProgressCounterMonitorDestroy(comm));
+  EXPECT_EQ(1, streamSyncs_);
+  EXPECT_EQ(1, exchangeCalls);
+}
+
 TEST_F(RasProgressMonitorMicrotest, InitFailsWhenTheDeviceCannotBeSelected) {
   setDeviceResult_ = hipErrorInvalidDevice;
   EXPECT_EQ(ncclUnhandledCudaError, ncclProgressCounterMonitorInit(AddComm(1, 10)));
