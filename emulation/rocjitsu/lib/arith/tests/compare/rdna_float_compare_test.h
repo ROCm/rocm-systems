@@ -30,9 +30,10 @@ void check_pre_gfx12_compare(Call call, Call numeric) {
     write_compare_operand(input.v + 2, 0, Bits, compare_class_value<Bits>(8), half);
     write_compare_operand(input.v + 2, 1, Bits, compare_class_value<Bits>(8), half);
   }
-  const uint64_t accepted = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A |
-                            RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP |
-                            (Bits == 16 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B : 0);
+  const uint64_t accepted =
+      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_A |
+      RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_CLAMP |
+      (Bits == 16 ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B : 0);
   expect_alu_invalid_flags<Bits != 64>(
       [&](uint64_t flags, uint64_t mode) {
         Mask result = ~Mask(0);
@@ -50,10 +51,10 @@ void check_pre_gfx12_compare(Call call, Call numeric) {
                          : scenario == 4                ? Mask(1)
                          : scenario == 5                ? Mask(0)
                                                         : ~Mask(0);
-        uint64_t mode = scenario == 3 || scenario == 5 ? RJ_ARITH_ALU_CLAMP : 0;
-        mode |= RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_B;
+        uint64_t mode = scenario == 3 || scenario == 5 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0;
+        mode |= RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_B;
         if ((scenario == 1 || scenario == 7) && Bits == 16) {
-          mode |= RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B;
+          mode |= RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B;
         }
         if (scenario == 6) {
           mode |= dpp_modes[0];
@@ -62,47 +63,55 @@ void check_pre_gfx12_compare(Call call, Call numeric) {
           mode |= dpp_modes[6];
         }
         const uint64_t flags =
-            cpu | semantics | (scenario ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) |
-            ((scenario & 1) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE : 0);
+            cpu | semantics | (scenario ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0) |
+            ((scenario & 1)
+                 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_IEEE_MODE
+                 : 0);
         const uint64_t numeric_flags =
-            (flags & ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_SEMANTICS_MASK)) |
-            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+            (flags & ~(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_SEMANTICS_MASK)) |
+            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
         Mask expected = ~Mask(0);
-        ASSERT_EQ(numeric(numeric_flags, exec_mask, mode, &expected, input.v, input.v + 2, nullptr),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(numeric(numeric_flags, exec_mask, mode, &expected,
+                          input.template operand < Bits == 64 ? 2 : 1 > (0),
+                          input.template operand < Bits == 64 ? 2 : 1 > (2), nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         uint32_t expected_status = 0x100;
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-            (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+            (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
           comparison_mask<Lanes>(mode, exec_mask, [&](int source, int lane) {
             constexpr uint64_t mag = (1ULL << (Bits - 1)) - 1;
             const uint64_t x =
-                compare_operand(input.v, source, Bits, mode & RJ_ARITH_ALU_HIGH_A) & mag;
+                compare_operand(input.v, source, Bits, mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) & mag;
             const uint64_t y =
-                compare_operand(input.v + 2, lane, Bits, mode & RJ_ARITH_ALU_HIGH_B) & mag;
+                compare_operand(input.v + 2, lane, Bits, mode & RJ_INTERNAL_ARITH_ALU_HIGH_B) & mag;
             const uint64_t inf = compare_infinity<Bits>();
             auto invalid = [&](uint64_t v) {
-              return v > inf && ((mode & RJ_ARITH_ALU_CLAMP) || !(v & compare_quiet_bit<Bits>()));
+              return v > inf &&
+                     ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) || !(v & compare_quiet_bit<Bits>()));
             };
             if (invalid(x) || invalid(y)) {
-              expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+              expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
             }
-            if (!(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && x < inf && y < inf &&
+            if (!(flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && x < inf && y < inf &&
                 ((x && !(x & inf)) || (y && !(y & inf)))) {
-              expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+              expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
             }
             return false;
           });
         }
         for (int aliasing_register : {-1, 0, 2}) {
-          expect_comparison(input, expected, RJ_ARITH_SUCCESS, aliasing_register,
-                            [&](auto &registers, Mask *result) {
-                              uint32_t status = 0x100;
-                              int error = call(flags, exec_mask, mode, result,
-                                               exec_mask ? registers.v : nullptr,
-                                               exec_mask ? registers.v + 2 : nullptr, &status);
-                              EXPECT_EQ(status, expected_status);
-                              return error;
-                            });
+          expect_comparison(
+              input, expected, RJ_INTERNAL_ARITH_SUCCESS, aliasing_register,
+              [&](auto &registers, Mask *result) {
+                uint32_t status = 0x100;
+                int error = call(
+                    flags, exec_mask, mode, result,
+                    exec_mask ? registers.template operand < Bits == 64 ? 2 : 1 > (0) : nullptr,
+                    exec_mask ? registers.template operand < Bits == 64 ? 2 : 1 > (2) : nullptr,
+                    &status);
+                EXPECT_EQ(status, expected_status);
+                return error;
+              });
         }
       }
     }

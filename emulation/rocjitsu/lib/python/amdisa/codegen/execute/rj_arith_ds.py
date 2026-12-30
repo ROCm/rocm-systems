@@ -39,9 +39,9 @@ def gen_ds(ctx: ExecuteContext) -> str | None:
             offset
             + f'  amdgpu::arith::execute_ds_swizzle(wf, {flags}, {dst[0]}, {src[0]}, offset);'
         )
-    api = 'rj_arith_' + mnemonic.lower()
+    func = 'rj_internal_arith_' + mnemonic.lower()
     # CDNA and gfx12 span Wave64; older Radeon profiles use two 32-lane groups.
-    wave64 = api + (
+    wave64 = func + (
         '_gfx12'
         if arch not in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
         and mnemonic != 'DS_BPERMUTE_FI_B32'
@@ -51,6 +51,6 @@ def gen_ds(ctx: ExecuteContext) -> str | None:
     inactive = '_FI_' in mnemonic
     return offset + (
         f'  amdgpu::arith::execute_ds_permute<{str(backward).lower()}, {str(inactive).lower()}>(\n'
-        f'      wf, {wave_api(api, 32)}, {wave_api(wave64, 64)}, {flags},\n'
+        f'      wf, {wave_api(func, 32)}, {wave_api(wave64, 64)}, {flags},\n'
         f'      {dst[0]}, {src[0]}, {src[1]}, offset);'
     )

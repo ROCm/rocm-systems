@@ -56,11 +56,11 @@ template <bool Masked>
 template <uint32_t Format, bool ZeroOtherHalf, bool Masked>
 [[gnu::always_inline]] inline void store_16(uint32_t *const *dst, const uint8_t *src, int offset,
                                             __mmask16 k) {
-  if constexpr (Format == RJ_ARRAY_WB_B32) {
+  if constexpr (Format == RJ_INTERNAL_ARRAY_WB_B32) {
     const uint8_t *s = src + static_cast<size_t>(offset) * 4;
     const __m512i v = Masked ? _mm512_maskz_loadu_epi32(k, s) : _mm512_loadu_si512(s);
     store512<Masked>(dst[0] + offset, k, v);
-  } else if constexpr (Format == RJ_ARRAY_WB_B64) {
+  } else if constexpr (Format == RJ_INTERNAL_ARRAY_WB_B64) {
     const uint8_t *s = src + static_cast<size_t>(offset) * 8;
     const __m512i a =
         Masked ? _mm512_maskz_loadu_epi64(static_cast<__mmask8>(k), s) : _mm512_loadu_si512(s);
@@ -72,7 +72,7 @@ template <uint32_t Format, bool ZeroOtherHalf, bool Masked>
         _mm512_setr_epi32(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31);
     store512<Masked>(dst[0] + offset, k, _mm512_permutex2var_epi32(a, even, b));
     store512<Masked>(dst[1] + offset, k, _mm512_permutex2var_epi32(a, odd, b));
-  } else if constexpr (Format == RJ_ARRAY_WB_B96) {
+  } else if constexpr (Format == RJ_INTERNAL_ARRAY_WB_B96) {
     const uint8_t *s = src + static_cast<size_t>(offset) * 12;
     __m512i a, b, c;
     if constexpr (Masked) {
@@ -89,7 +89,7 @@ template <uint32_t Format, bool ZeroOtherHalf, bool Masked>
     store512<Masked>(dst[0] + offset, k, b96_column<0>(a, b, c));
     store512<Masked>(dst[1] + offset, k, b96_column<1>(a, b, c));
     store512<Masked>(dst[2] + offset, k, b96_column<2>(a, b, c));
-  } else if constexpr (Format == RJ_ARRAY_WB_B128) {
+  } else if constexpr (Format == RJ_INTERNAL_ARRAY_WB_B128) {
     const uint8_t *s = src + static_cast<size_t>(offset) * 16;
     __m512i x0, x1, x2, x3;
     if constexpr (Masked) {
@@ -119,15 +119,19 @@ template <uint32_t Format, bool ZeroOtherHalf, bool Masked>
     store512<Masked>(dst[2] + offset, k, _mm512_permutexvar_epi32(idx, u2));
     store512<Masked>(dst[3] + offset, k, _mm512_permutexvar_epi32(idx, u3));
   } else {
-    constexpr bool kIs8 = Format == RJ_ARRAY_WB_U8 || Format == RJ_ARRAY_WB_I8 ||
-                          Format == RJ_ARRAY_WB_D16_LO_U8 || Format == RJ_ARRAY_WB_D16_LO_I8 ||
-                          Format == RJ_ARRAY_WB_D16_HI_U8 || Format == RJ_ARRAY_WB_D16_HI_I8;
-    constexpr bool kSign = Format == RJ_ARRAY_WB_I8 || Format == RJ_ARRAY_WB_I16 ||
-                           Format == RJ_ARRAY_WB_D16_LO_I8 || Format == RJ_ARRAY_WB_D16_HI_I8;
-    constexpr bool kD16Lo = Format == RJ_ARRAY_WB_D16_LO_U8 || Format == RJ_ARRAY_WB_D16_LO_I8 ||
-                            Format == RJ_ARRAY_WB_D16_LO_B16;
-    constexpr bool kD16Hi = Format == RJ_ARRAY_WB_D16_HI_U8 || Format == RJ_ARRAY_WB_D16_HI_I8 ||
-                            Format == RJ_ARRAY_WB_D16_HI_B16;
+    constexpr bool kIs8 =
+        Format == RJ_INTERNAL_ARRAY_WB_U8 || Format == RJ_INTERNAL_ARRAY_WB_I8 ||
+        Format == RJ_INTERNAL_ARRAY_WB_D16_LO_U8 || Format == RJ_INTERNAL_ARRAY_WB_D16_LO_I8 ||
+        Format == RJ_INTERNAL_ARRAY_WB_D16_HI_U8 || Format == RJ_INTERNAL_ARRAY_WB_D16_HI_I8;
+    constexpr bool kSign =
+        Format == RJ_INTERNAL_ARRAY_WB_I8 || Format == RJ_INTERNAL_ARRAY_WB_I16 ||
+        Format == RJ_INTERNAL_ARRAY_WB_D16_LO_I8 || Format == RJ_INTERNAL_ARRAY_WB_D16_HI_I8;
+    constexpr bool kD16Lo = Format == RJ_INTERNAL_ARRAY_WB_D16_LO_U8 ||
+                            Format == RJ_INTERNAL_ARRAY_WB_D16_LO_I8 ||
+                            Format == RJ_INTERNAL_ARRAY_WB_D16_LO_B16;
+    constexpr bool kD16Hi = Format == RJ_INTERNAL_ARRAY_WB_D16_HI_U8 ||
+                            Format == RJ_INTERNAL_ARRAY_WB_D16_HI_I8 ||
+                            Format == RJ_INTERNAL_ARRAY_WB_D16_HI_B16;
     __m512i h;
     if constexpr (kIs8) {
       const __m128i x = Masked ? _mm_maskz_loadu_epi8(k, src + offset)
@@ -216,53 +220,54 @@ void rj_array_writeback_lanes_x86_64_v4(uint32_t format, uint32_t *const *destin
                                         const uint8_t *source, int count, uint64_t element_mask,
                                         uint32_t flags) {
   using namespace rocjitsu::array::x86_64_v4;
-  const bool zero_other = (flags & RJ_ARRAY_WB_FLAG_ZERO_OTHER_HALF) != 0;
+  const bool zero_other = (flags & RJ_INTERNAL_ARRAY_WB_FLAG_ZERO_OTHER_HALF) != 0;
   switch (format) {
-  case RJ_ARRAY_WB_B32:
-    return run_format<RJ_ARRAY_WB_B32, false>(destinations, source, count, element_mask);
-  case RJ_ARRAY_WB_B64:
-    return run_format<RJ_ARRAY_WB_B64, false>(destinations, source, count, element_mask);
-  case RJ_ARRAY_WB_B96:
-    return run_format<RJ_ARRAY_WB_B96, false>(destinations, source, count, element_mask);
-  case RJ_ARRAY_WB_B128:
-    return run_format<RJ_ARRAY_WB_B128, false>(destinations, source, count, element_mask);
-  case RJ_ARRAY_WB_U8:
-    return run_format<RJ_ARRAY_WB_U8, false>(destinations, source, count, element_mask);
-  case RJ_ARRAY_WB_I8:
-    return run_format<RJ_ARRAY_WB_I8, false>(destinations, source, count, element_mask);
-  case RJ_ARRAY_WB_U16:
-    return run_format<RJ_ARRAY_WB_U16, false>(destinations, source, count, element_mask);
-  case RJ_ARRAY_WB_I16:
-    return run_format<RJ_ARRAY_WB_I16, false>(destinations, source, count, element_mask);
-  case RJ_ARRAY_WB_D16_LO_U8:
-    return zero_other ? run_format<RJ_ARRAY_WB_U8, false>(destinations, source, count, element_mask)
-                      : run_format<RJ_ARRAY_WB_D16_LO_U8, false>(destinations, source, count,
-                                                                 element_mask);
-  case RJ_ARRAY_WB_D16_LO_I8:
-    return zero_other
-               ? run_format<RJ_ARRAY_WB_D16_LO_I8, true>(destinations, source, count, element_mask)
-               : run_format<RJ_ARRAY_WB_D16_LO_I8, false>(destinations, source, count,
-                                                          element_mask);
-  case RJ_ARRAY_WB_D16_LO_B16:
-    return zero_other
-               ? run_format<RJ_ARRAY_WB_U16, false>(destinations, source, count, element_mask)
-               : run_format<RJ_ARRAY_WB_D16_LO_B16, false>(destinations, source, count,
-                                                           element_mask);
-  case RJ_ARRAY_WB_D16_HI_U8:
-    return zero_other
-               ? run_format<RJ_ARRAY_WB_D16_HI_U8, true>(destinations, source, count, element_mask)
-               : run_format<RJ_ARRAY_WB_D16_HI_U8, false>(destinations, source, count,
-                                                          element_mask);
-  case RJ_ARRAY_WB_D16_HI_I8:
-    return zero_other
-               ? run_format<RJ_ARRAY_WB_D16_HI_I8, true>(destinations, source, count, element_mask)
-               : run_format<RJ_ARRAY_WB_D16_HI_I8, false>(destinations, source, count,
-                                                          element_mask);
-  case RJ_ARRAY_WB_D16_HI_B16:
-    return zero_other
-               ? run_format<RJ_ARRAY_WB_D16_HI_B16, true>(destinations, source, count, element_mask)
-               : run_format<RJ_ARRAY_WB_D16_HI_B16, false>(destinations, source, count,
-                                                           element_mask);
+  case RJ_INTERNAL_ARRAY_WB_B32:
+    return run_format<RJ_INTERNAL_ARRAY_WB_B32, false>(destinations, source, count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_B64:
+    return run_format<RJ_INTERNAL_ARRAY_WB_B64, false>(destinations, source, count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_B96:
+    return run_format<RJ_INTERNAL_ARRAY_WB_B96, false>(destinations, source, count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_B128:
+    return run_format<RJ_INTERNAL_ARRAY_WB_B128, false>(destinations, source, count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_U8:
+    return run_format<RJ_INTERNAL_ARRAY_WB_U8, false>(destinations, source, count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_I8:
+    return run_format<RJ_INTERNAL_ARRAY_WB_I8, false>(destinations, source, count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_U16:
+    return run_format<RJ_INTERNAL_ARRAY_WB_U16, false>(destinations, source, count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_I16:
+    return run_format<RJ_INTERNAL_ARRAY_WB_I16, false>(destinations, source, count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_D16_LO_U8:
+    return zero_other ? run_format<RJ_INTERNAL_ARRAY_WB_U8, false>(destinations, source, count,
+                                                                   element_mask)
+                      : run_format<RJ_INTERNAL_ARRAY_WB_D16_LO_U8, false>(destinations, source,
+                                                                          count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_D16_LO_I8:
+    return zero_other ? run_format<RJ_INTERNAL_ARRAY_WB_D16_LO_I8, true>(destinations, source,
+                                                                         count, element_mask)
+                      : run_format<RJ_INTERNAL_ARRAY_WB_D16_LO_I8, false>(destinations, source,
+                                                                          count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_D16_LO_B16:
+    return zero_other ? run_format<RJ_INTERNAL_ARRAY_WB_U16, false>(destinations, source, count,
+                                                                    element_mask)
+                      : run_format<RJ_INTERNAL_ARRAY_WB_D16_LO_B16, false>(destinations, source,
+                                                                           count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_D16_HI_U8:
+    return zero_other ? run_format<RJ_INTERNAL_ARRAY_WB_D16_HI_U8, true>(destinations, source,
+                                                                         count, element_mask)
+                      : run_format<RJ_INTERNAL_ARRAY_WB_D16_HI_U8, false>(destinations, source,
+                                                                          count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_D16_HI_I8:
+    return zero_other ? run_format<RJ_INTERNAL_ARRAY_WB_D16_HI_I8, true>(destinations, source,
+                                                                         count, element_mask)
+                      : run_format<RJ_INTERNAL_ARRAY_WB_D16_HI_I8, false>(destinations, source,
+                                                                          count, element_mask);
+  case RJ_INTERNAL_ARRAY_WB_D16_HI_B16:
+    return zero_other ? run_format<RJ_INTERNAL_ARRAY_WB_D16_HI_B16, true>(destinations, source,
+                                                                          count, element_mask)
+                      : run_format<RJ_INTERNAL_ARRAY_WB_D16_HI_B16, false>(destinations, source,
+                                                                           count, element_mask);
   default:
     return;
   }

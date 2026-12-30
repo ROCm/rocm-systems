@@ -276,7 +276,7 @@ uint32_t Signal::WaitMultiple(uint32_t signal_count, const hsa_signal_t* hsa_sig
   MAKE_SCOPE_GUARD([&]() {
     if (signal_count > small_size) delete[] evts;
   });
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   uint64_t event_age[unique_evts];
 #else
   auto event_age = reinterpret_cast<uint64_t*>(_alloca(unique_evts * sizeof(unique_evts)));
@@ -422,7 +422,7 @@ uint32_t Signal::WaitAnyExceptions(uint32_t signal_count, const hsa_signal_t* hs
   std::sort(evts, evts + signal_count);
   HsaEvent** end = std::unique(evts, evts + signal_count);
   unique_evts = uint32_t(end - evts);
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   uint64_t event_age[unique_evts];
 #else
   auto event_age = reinterpret_cast<uint64_t*>(_alloca(unique_evts * sizeof(uint64_t)));
@@ -547,10 +547,15 @@ hsa_status_t SignalBatch::Create(uint32_t count, const hsa_signal_value_t* initi
                                  hsa_signal_t* signals) {
   const size_t arena_bytes = size_t(count) * sizeof(SharedSignal);
 
+  // An arena of up to 2 MiB is a page run of a shared block (AllocateSignalArena), which is always
+  // non-paged and uncached; NonPaged and Uncached here only apply to a larger arena, which gets an
+  // allocation of its own
   void* arena = nullptr;
   hsa_status_t status = Runtime::runtime_singleton_->AllocateMemory(
       region, arena_bytes,
-      MemoryRegion::AllocateNonPaged | (uncached ? MemoryRegion::AllocateUncached : 0), &arena);
+      MemoryRegion::AllocateNonPaged | (uncached ? MemoryRegion::AllocateUncached : 0) |
+          MemoryRegion::AllocateSignalArena,
+      &arena);
   if (status != HSA_STATUS_SUCCESS) return status;
   MAKE_NAMED_SCOPE_GUARD(arenaGuard, [&]() { Runtime::runtime_singleton_->FreeMemory(arena); });
 

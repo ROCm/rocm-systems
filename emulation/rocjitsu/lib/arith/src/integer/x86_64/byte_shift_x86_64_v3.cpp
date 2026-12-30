@@ -14,7 +14,7 @@ namespace rocjitsu::arith {
 template <bool Signed>
 void byte_shift_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                           const uint32_t *b, const uint32_t *c) {
-  const int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   for (int lane = 0; lane < 32; lane += 8) {
     auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
     auto y = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));

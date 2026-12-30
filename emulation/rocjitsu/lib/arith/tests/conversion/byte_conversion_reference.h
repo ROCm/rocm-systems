@@ -16,7 +16,7 @@ inline uint32_t byte_conversion_reference(int byte, uint32_t raw, uint32_t mode)
   // Encode twice the mathematical result as an integer; even div:2 is exact.
   const unsigned shifts[] = {1, 2, 3, 0};
   unsigned twice = ((raw >> (8 * byte)) & 255) << shifts[(mode >> 6) & 3];
-  if ((mode & RJ_ARITH_ALU_CLAMP) && twice > 2) {
+  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) && twice > 2) {
     twice = 2;
   }
   if (!twice) {
@@ -36,10 +36,10 @@ inline uint32_t nibble_offset_reference(uint32_t raw, uint32_t mode) {
   unsigned magnitude = negative ? 16 - nibble : nibble;
   const int powers[] = {-4, -3, -2, -5};
   int power = powers[(mode >> 6) & 3];
-  if (!magnitude || ((mode & RJ_ARITH_ALU_CLAMP) && negative)) {
+  if (!magnitude || ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) && negative)) {
     return 0;
   }
-  if ((mode & RJ_ARITH_ALU_CLAMP) && magnitude > (1u << -power)) {
+  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) && magnitude > (1u << -power)) {
     return 0x3f800000;
   }
   int top = 0;
@@ -53,10 +53,10 @@ inline uint32_t nibble_offset_reference(uint32_t raw, uint32_t mode) {
 // Convert FP32 to the selected destination byte, preserving the other bytes.
 inline uint32_t byte_pack_reference(uint32_t raw, uint32_t selection, uint32_t original,
                                     uint32_t mode) {
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     raw &= 0x7fffffff;
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     raw ^= 0x80000000;
   }
   uint32_t magnitude = raw & 0x7fffffff, byte = 0;

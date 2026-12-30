@@ -37,7 +37,12 @@ def test_with_fake_accepts_exactly_the_fakes_knobs_without_the_file_knobs():
     )
     listed = set(re.findall(r'"(RDC_FAKE_[A-Z0-9_]+)"', table.group(1)))
     assert set(gates.FILE_KNOBS) <= knobs
-    assert listed == knobs - set(gates.FILE_KNOBS)
+    allowed = knobs - set(gates.FILE_KNOBS)
+    assert listed == allowed, (
+        f"kKnobs in {s2.UNIT_TEST} must name each RDC_FAKE_* knob of {s2.FAKE} except "
+        f"{' and '.join(gates.FILE_KNOBS)}: add {sorted(allowed - listed) or 'nothing'}, "
+        f"remove {sorted(listed - allowed) or 'nothing'}"
+    )
 
 
 @needs_build
@@ -80,7 +85,12 @@ def test_dangerous_references_of_the_base_match_the_documented_list(tmp_path):
         base = objs[tu]["base"]
         assert base is not None, f"{tu} does not compile: {objs[tu]['log'][-500:]}"
         found = {short(k) for keys in base["dangerous"].values() for k in keys}
-        assert found == documented, tu
+        assert found == documented, (
+            f"{gates.G7_TUS[tu]}: the functions that reference file, process or network calls "
+            f"changed; in DANGEROUS_BASE_FUNCTIONS[{tu!r}] of "
+            f"projects/rdc/tools/dme_sync/gates.py, add {sorted(found - documented) or 'nothing'} "
+            f"and remove {sorted(documented - found) or 'nothing'}"
+        )
 
 
 @needs_build

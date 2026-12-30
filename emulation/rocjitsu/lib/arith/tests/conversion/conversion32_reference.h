@@ -45,15 +45,15 @@ inline uint32_t conversion32_reference(int op, uint32_t raw, uint32_t mode) {
     uint32_t encoded = (negative ? 0x80000000 : 0) |
                        (uint32_t(int(exponent) + 127 + scale[(mode >> 6) & 3]) << 23) |
                        (significand & 0x7fffff);
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       return negative ? 0 : encoded > 0x3f800000 ? 0x3f800000 : encoded;
     }
     return encoded;
   }
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     raw &= 0x7fffffff;
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     raw ^= 0x80000000;
   }
   bool negative = raw >> 31;

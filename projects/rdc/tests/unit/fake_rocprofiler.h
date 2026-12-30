@@ -29,6 +29,7 @@ THE SOFTWARE.
 #define TESTS_UNIT_FAKE_ROCPROFILER_H_
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,9 @@ bool any_context_active();
 void register_again();
 // Starts every context that has a counting service, which calls the service with its user_data.
 void start_registered_contexts();
+// Runs `hook` in each hsa_shut_down() from now on, nothing with an empty hook. configure()
+// clears it.
+void on_hsa_shut_down(std::function<void()> hook);
 
 }  // namespace rdc_fake_rocp
 

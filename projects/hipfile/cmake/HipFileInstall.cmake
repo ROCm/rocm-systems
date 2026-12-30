@@ -113,9 +113,13 @@ set(target_list hip::hipfile)
 # Kitware recommends making the namespace match the package name
 # to work with the Common Package Specification, but since the
 # rest of ROCm doesn't do that, we'll stick with hip::
+#
+# The exported target links hip::host, so the package config has to find
+# the hip package before it can load the target
 rocm_export_targets(
     TARGETS ${target_list}
     NAMESPACE hip::
+    DEPENDS PACKAGE hip
 )
 
 # CPack license setup

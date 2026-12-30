@@ -7,6 +7,7 @@
 #include "concurrent_dispatch_fuzz_core.h"
 #include "decode_fuzz_core.h"
 #include "execution_fuzz_core.h"
+#include "waitcheck_fuzz_core.h"
 
 #include "rocjitsu/isa/decoder.h"
 
@@ -21,6 +22,7 @@ constexpr std::array kTargets = {
     TargetDescriptor{FuzzTarget::Execution, "execution"},
     TargetDescriptor{FuzzTarget::CodeObject, "code-object"},
     TargetDescriptor{FuzzTarget::ConcurrentDispatch, "concurrent-dispatch"},
+    TargetDescriptor{FuzzTarget::Waitcheck, "waitcheck"},
 };
 
 util::FailureOr<uint64_t> run_decode(std::span<const uint8_t> payload,
@@ -98,7 +100,8 @@ std::optional<FuzzTarget> selected_target(uint8_t selector) {
 }
 
 util::FailureOr<std::optional<DispatchResult>> run_input(std::span<const uint8_t> input,
-                                                         util::DiagnosticEmitter diagnostic) {
+                                                         util::DiagnosticEmitter diagnostic,
+                                                         waitcheck_fuzz::Analyze analyze) {
   if (input.empty() || input.size() > kMaxInputSize) {
     return diagnostic.emit() << "multiplexer fuzz input has an invalid size";
   }
@@ -121,6 +124,14 @@ util::FailureOr<std::optional<DispatchResult>> run_input(std::span<const uint8_t
   case FuzzTarget::ConcurrentDispatch:
     work_units = run_concurrent_dispatch(payload, diagnostic);
     break;
+  case FuzzTarget::Waitcheck: {
+    const auto report = waitcheck_fuzz::run_input(payload, diagnostic, analyze);
+    if (report.failed()) {
+      return util::Result::failure();
+    }
+    work_units = report.value().instructions_analyzed;
+    break;
+  }
   }
   if (work_units.failed()) {
     return util::Result::failure();
@@ -173,6 +184,11 @@ util::FailureOr<std::vector<std::vector<uint8_t>>> seed_corpus(util::DiagnosticE
   concurrent_seed.insert(concurrent_seed.begin(),
                          static_cast<uint8_t>(FuzzTarget::ConcurrentDispatch));
   seeds.push_back(std::move(concurrent_seed));
+
+  for (auto &seed : waitcheck_fuzz::seed_corpus()) {
+    seed.insert(seed.begin(), static_cast<uint8_t>(FuzzTarget::Waitcheck));
+    seeds.push_back(std::move(seed));
+  }
   return seeds;
 }
 } // namespace rocjitsu::multiplexer_fuzz

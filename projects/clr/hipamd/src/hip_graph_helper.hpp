@@ -61,6 +61,9 @@ hipError_t ihipResolveGraphClusterDimensions(hipFunction_t f, int deviceId, dim3
 hipError_t ihipMemset_validate(amd::Memory* dstMemory, int64_t value, size_t valueSize,
                                size_t sizeBytes, size_t offset);
 
+hipError_t ihipMemset2D_validate(void* dst, size_t pitch, size_t width, size_t height,
+                                 size_t elementSize, size_t& widthBytes);
+
 hipError_t ihipMemset3D_validate(hipPitchedPtr pitchedDevPtr, amd::Memory* memory, size_t offset,
                                  int value, hipExtent extent, size_t sizeBytes);
 
@@ -83,7 +86,7 @@ hipError_t ihipMemsetCommand(amd::Command*& command, amd::Memory* dstMemory, int
 
 hipError_t ihipMemset3DCommand(amd::Command*& command, hipPitchedPtr pitchedDevPtr,
                                amd::Memory* memory, size_t offset, int value, hipExtent extent,
-                               hip::Stream* stream, size_t elementSize = 1);
+                               hip::Stream* stream, size_t elementSize, bool isAsync);
 
 // Helper functions for hip_graph to maintain vector behavior
 inline hipError_t ihipMemsetCommand(std::vector<amd::Command*>& commands, amd::Memory* dstMemory,
@@ -104,7 +107,7 @@ inline hipError_t ihipMemset3DCommand(std::vector<amd::Command*>& commands,
                                       hip::Stream* stream, size_t elementSize = 1) {
   amd::Command* command = nullptr;
   hipError_t status = ihipMemset3DCommand(command, pitchedDevPtr, memory, offset, value, extent,
-                                          stream, elementSize);
+                                          stream, elementSize, true);
   if (status == hipSuccess && command != nullptr) {
     commands.push_back(command);
   }

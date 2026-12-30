@@ -2,8 +2,9 @@
 #
 # SPDX-License-Identifier: MIT
 
+include_guard(GLOBAL)
+
 include(HipFileCompilerOptions)
-include(CheckLinkerFlag)
 
 # Add a library using hipFile build conventions. Shared vs. static
 # is decided by the BUILD_SHARED_LIBS option and only one can
@@ -53,7 +54,7 @@ function(hipfile_add_libraries)
     endforeach()
 
     if(BUILD_TESTING)
-        target_compile_definitions(${arg_NAME} PRIVATE AIS_TESTING)
+        target_compile_definitions(${arg_NAME} PRIVATE HIPFILE_TESTING)
     endif()
 
     if(arg_DETAIL STREQUAL "nvidia")
@@ -90,17 +91,15 @@ function(hipfile_add_libraries)
         )
         target_link_libraries(${arg_NAME} PRIVATE ${CUFILE_LIBRARY})
     endif()
-    target_link_libraries(${arg_NAME} PRIVATE hip::host)
 
-    # Add link options (mainly for hardening)
-    check_linker_flag(CXX "-Wl,-z,noexecstack" LINKER_SUPPORTS_NOEXECSTACK)
-    if(LINKER_SUPPORTS_NOEXECSTACK)
-        target_link_options(${arg_NAME} PRIVATE "-Wl,-z,noexecstack")
-    endif()
+    # PUBLIC, since the public header includes <hip/hip_runtime_api.h>,
+    # which needs hip::host's include directory and platform definition
+    target_link_libraries(${arg_NAME} PUBLIC hip::host)
 
     # Add the common include path
     target_include_directories(${arg_NAME} PRIVATE "${HIPFILE_ROOT_PATH}/shared")
 
-    # Set compiler flags
+    # Set compiler and linker flags
     hipfile_set_compiler_flags(${arg_NAME})
+    hipfile_set_linker_flags(${arg_NAME})
 endfunction()

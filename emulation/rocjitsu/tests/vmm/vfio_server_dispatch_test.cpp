@@ -3,6 +3,10 @@
 
 #include "scoped_temp.h"
 #include "test_paths.h"
+#include "vfio_host_test_client.h"
+
+#include <linux/pci_regs.h>
+#include <linux/vfio.h>
 
 #include "embedded_schema.h"
 #include "rocjitsu/config/config_loader.h"
@@ -203,7 +207,7 @@ public:
     }
     std::vector<std::string> socket_paths;
     for (uint32_t function_index = 0; function_index < function_count; ++function_index) {
-      socket_paths.push_back(std::format("{}/gpu{}.sock", runtime_.path(), function_index));
+      socket_paths.push_back(socket_path(function_index));
     }
 
     std::array<int, 2> ready_pipe{-1, -1};
@@ -255,6 +259,10 @@ public:
       return testing::AssertionFailure() << "the server did not report that it was ready";
     }
     return testing::AssertionSuccess();
+  }
+
+  std::string socket_path(uint32_t index) const {
+    return std::format("{}/gpu{}.sock", runtime_.path(), index);
   }
 
   /// @brief The dispatch width the server reported for each function, in order.
@@ -316,6 +324,50 @@ private:
   std::vector<uint32_t> widths_;
   uint32_t workers_started_ = 0;
 };
+
+TEST(VfioServerDispatch, AdvertisesBothAtomicWidthsOnlyForFunctionalPeerRoutes) {
+  constexpr uint32_t widths = PCI_EXP_DEVCAP2_ATOMIC_COMP32 | PCI_EXP_DEVCAP2_ATOMIC_COMP64;
+  for (const bool infinity_fabric : {true, false}) {
+    const char *profile = infinity_fabric ? "gfx1250_mi455x_kmd_4node_2gpu_if.json"
+                                          : "gfx1250_mi455x_4gpu_scaleup.json";
+    std::string config;
+    ASSERT_TRUE(config_asking_for(rocjitsu::test::config_path(profile), 1, config));
+    if (infinity_fabric) {
+      config.insert(config.find('{') + 1, R"("local_node":"node0",)");
+    }
+    const uint32_t count = infinity_fabric ? 2 : 4;
+    ReportingServer server;
+    ASSERT_TRUE(server.start(config, count));
+    std::vector<rocjitsu::test::VfioUserClient> clients(count);
+    for (uint32_t index = 0; index < count; ++index) {
+      SCOPED_TRACE(std::format("{} function {}", profile, index));
+      auto &client = clients[index];
+      ASSERT_TRUE(client.connect(server.socket_path(index)));
+      const auto read = [&](uint32_t offset, auto &word) {
+        return client.region_read(VFIO_PCI_CONFIG_REGION_INDEX, offset,
+                                  std::as_writable_bytes(std::span(&word, 1)));
+      };
+      uint8_t cap = 0;
+      ASSERT_TRUE(read(PCI_CAPABILITY_LIST, cap));
+      std::array<bool, 256> visited{};
+      for (;;) {
+        ASSERT_GE(cap, 0x40);
+        ASSERT_FALSE(visited[cap]);
+        visited[cap] = true;
+        uint8_t id = 0;
+        ASSERT_TRUE(read(cap + PCI_CAP_LIST_ID, id));
+        if (id == PCI_CAP_ID_EXP) {
+          break;
+        }
+        ASSERT_TRUE(read(cap + PCI_CAP_LIST_NEXT, cap));
+      }
+      uint32_t capabilities = 0;
+      ASSERT_TRUE(read(cap + PCI_EXP_DEVCAP2, capabilities));
+      EXPECT_EQ(capabilities & widths, infinity_fabric ? widths : 0u);
+    }
+    ASSERT_TRUE(server.stop());
+  }
+}
 
 constexpr uint32_t kGroupedFunctions = 4;
 

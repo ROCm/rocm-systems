@@ -29,18 +29,17 @@ inline void execute_cdna1_binary32(Inst &inst, Wavefront &wave, FloatBinary32Fun
   if (wave.instruction_execution_failed()) {
     return;
   }
-  modifiers |=
-      uint64_t(inst.sdwa_omod_) * RJ_ARITH_ALU_OMOD_2 | (inst.sdwa_clamp_ ? RJ_ARITH_ALU_CLAMP : 0);
+  modifiers |= uint64_t(inst.sdwa_omod_) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
+               (inst.sdwa_clamp_ ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
   flags = float32_flags(wave, flags, rdna3);
-  modifiers |= RJ_ARITH_ALU_SDWA;
+  modifiers |= RJ_INTERNAL_ARITH_ALU_SDWA;
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   uint32_t results[64]{}, causes = 0;
   uint32_t *d = results;
-  const int error =
-      wave.wf_size() == 32
-          ? wave32(flags, uint32_t(exec_mask), modifiers, &d, &a.data, &b.data, &causes)
-          : wave64(flags, exec_mask, modifiers, &d, &a.data, &b.data, &causes);
-  if (error != RJ_ARITH_SUCCESS) {
+  const int error = wave.wf_size() == 32
+                        ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, b.data, &causes)
+                        : wave64(flags, exec_mask, modifiers, d, a.data, b.data, &causes);
+  if (error != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }

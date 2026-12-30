@@ -189,6 +189,7 @@ public:
     ///
     /// @returns The contents of the view as a Span; same as Span<T>(Data(), Length()).
     operator Span<const CharT>() const { return Span<const CharT>(Data(), Length()); }
+    operator ConstByteSpan() const { return ConstByteSpan::FromArray(Data(), Length()); }
     ///@}
 
 private:

@@ -5,6 +5,8 @@
 #include "target_fixture.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
+#include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/consan/encoding.h"
@@ -472,8 +474,9 @@ TEST(ConSanTerminalExit, ReplaysAdjacentDeallocationAndEndpgmAfterCallback) {
   const Section &text = *prepared.text_sections().front();
   const uint8_t *pair = original.data() + input.value().text_file_offset + terminal.deallocation;
   size_t copies = 0;
-  for (size_t offset = 0; offset + 8 <= text.size(); offset += 4)
+  for (size_t offset = 0; offset + 8 <= text.size(); offset += 4) {
     copies += std::memcmp(text.data() + offset, pair, 8) == 0;
+  }
   EXPECT_EQ(copies, 1u);
   const std::vector<uint8_t> invalid =
       test::read_fixture(test::target_fixture_path(mode, "native-48"));
@@ -986,7 +989,8 @@ TEST_P(ConSanTargetStatic, EquivalentMetadataEnvironmentsPreserveTargetAndAbiVal
   const test::TargetMode mode = GetParam();
   const TargetProfile &target = *target_profile(mode.target);
   std::vector<uint8_t> original_text;
-  for (const std::string_view fixture : {"native-1", "native-unknown-environment"}) {
+  for (const std::string_view fixture :
+       {"native-1", "native-unknown-environment", "native-versioned-architecture"}) {
     SCOPED_TRACE(fixture);
     const std::vector<uint8_t> original =
         test::read_fixture(test::target_fixture_path(mode, fixture));
@@ -1009,7 +1013,7 @@ TEST_P(ConSanTargetStatic, EquivalentMetadataEnvironmentsPreserveTargetAndAbiVal
                                        image_error.emitter())
                     .succeeded())
         << image_error.message();
-    if (fixture == "native-1") {
+    if (fixture != "native-unknown-environment") {
       continue;
     }
 
@@ -1147,6 +1151,97 @@ TEST_P(ConSanTargetStatic, AssemblyLoweringPreservesConcreteIdentityAndLoadableI
     const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
     ASSERT_TRUE(decoded.succeeded());
     EXPECT_EQ(decoded.value(), prepared.value().manifest);
+  }
+}
+
+TEST_P(ConSanTargetStatic, WorkgroupXyzPreservesDescriptorAndRejectsOtherInputModes) {
+  const test::TargetMode mode = GetParam();
+  const TargetProfile &target = *target_profile(mode.target);
+  constexpr std::string_view entry = "lds_producer_consumer";
+  namespace kd = rocjitsu::amdhsa;
+  for (const unsigned version : {4u, 5u, 6u}) {
+    for (const bool packed : {false, true}) {
+      const std::string name = test::xyz_fixture_name(packed, version);
+      SCOPED_TRACE(name);
+      const std::vector<uint8_t> original =
+          test::read_fixture(test::target_fixture_path(mode, name));
+      InputError error;
+      const FailureOr<InputProgram> input = build_input_program(original, target, entry, error);
+      ASSERT_TRUE(input.succeeded()) << error.message;
+      EXPECT_EQ(input.value().code_object_abi, version);
+      const KernelDescriptorInfo &kernel = input.value().kernel;
+      const uint32_t rsrc2 = kernel.descriptor.compute_pgm_rsrc2;
+      EXPECT_EQ(RJ_AMDHSA_BITS_GET(rsrc2, kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID),
+                packed ? 2u : 0u);
+      constexpr uint32_t xyz = kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X |
+                               kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                               kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+      EXPECT_EQ(rsrc2 & xyz, xyz);
+      const FailureOr<PreparedArtifact> prepared = prepare(original, target, entry, error);
+      ASSERT_TRUE(prepared.succeeded()) << error.message;
+      const std::vector<uint8_t> &image = prepared.value().image;
+      AmdGpuCodeObject object(image.data(), image.size());
+      ASSERT_TRUE(object.is_valid());
+      ASSERT_EQ(object.text_sections().size(), 1u);
+      const Section &text = *object.text_sections().front();
+      const std::vector<KernelDescriptorInfo> kernels = scan_kernel_descriptors(
+          image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
+      ASSERT_EQ(kernels.size(), 1u);
+      EXPECT_EQ(kernels.front().descriptor.compute_pgm_rsrc2, rsrc2);
+      EXPECT_EQ(kernels.front().descriptor.kernel_code_properties,
+                kernel.descriptor.kernel_code_properties);
+
+      EXPECT_TRUE(build_image_entry_program(original, target, entry, error, {}, FlatPolicy::Likely,
+                                            ScopeKind::ExecutionTrace)
+                      .failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
+
+      const auto expect_rejected = [&](const kd::kernel_descriptor_t &descriptor) {
+        std::vector<uint8_t> changed = original;
+        std::memcpy(changed.data() + kernel.descriptor_file_offset, &descriptor,
+                    sizeof(descriptor));
+        EXPECT_TRUE(build_input_program(changed, target, entry, error).failed());
+        EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry) << error.message;
+      };
+      for (const uint32_t toggle :
+           {uint32_t{3} << kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID_SHIFT,
+            uint32_t{1} << kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID_SHIFT,
+            uint32_t{kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X},
+            uint32_t{kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y},
+            uint32_t{kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z},
+            uint32_t{kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO}}) {
+        kd::kernel_descriptor_t descriptor = kernel.descriptor;
+        descriptor.compute_pgm_rsrc2 ^= toggle;
+        expect_rejected(descriptor);
+      }
+      if (target.id == 1100 && mode.wave_size == 32) {
+        kd::kernel_descriptor_t descriptor = kernel.descriptor;
+        set_kernel_descriptor_user_sgpr_count(target.arch, descriptor, 12);
+        expect_rejected(descriptor);
+        EXPECT_EQ(error.message, "gfx1100 wave32 requires input SGPR padding");
+      }
+      const FailureOr<kd::MetadataDocument> metadata = kd::MetadataDocument::parse(original);
+      ASSERT_TRUE(metadata.succeeded());
+      const kd::MetadataValue *metadata_version = metadata.value().root().field("amdhsa.version");
+      ASSERT_NE(metadata_version, nullptr);
+      ASSERT_EQ(metadata_version->array.size(), 2u);
+      const kd::MetadataValue &minor = metadata_version->array[1];
+      ASSERT_EQ(minor.kind, kd::MetadataValue::Kind::Integer);
+      ASSERT_EQ(minor.integer_bytes, 0u);
+      const size_t payload_offset = metadata.value().payload().data() - original.data();
+
+      // The assembler no longer emits V3. Keep the synthetic image's ELF ABI
+      // and metadata version consistent so a missing XYZ guard admits it.
+      std::vector<uint8_t> v3 = original;
+      v3[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V3;
+      v3[payload_offset + minor.offset] = 0;
+      const FailureOr<kd::MetadataDocument> v3_metadata = kd::MetadataDocument::parse(v3);
+      ASSERT_TRUE(v3_metadata.succeeded());
+      ASSERT_TRUE(kd::inspect_code_object_version(v3, v3_metadata.value().root()).succeeded());
+      ASSERT_TRUE(build_input_program(v3, target, entry, error).failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
+      EXPECT_EQ(error.message, "unsupported workitem or workgroup entry inputs");
+    }
   }
 }
 

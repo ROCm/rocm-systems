@@ -51,8 +51,8 @@ inline uint32_t integer_minmax_reference(Select operation, uint32_t a, uint32_t 
     int64_t sum = std::clamp<int64_t>(values[0] + values[1], signed_order ? INT32_MIN : 0,
                                       signed_order ? INT32_MAX : int64_t(UINT32_MAX));
     int64_t value = maximum ? std::max(sum, values[2]) : std::min(sum, values[2]);
-    return uint32_t(signed_order && (mode & RJ_ARITH_ALU_CLAMP) ? std::max(value, int64_t(0))
-                                                                : value);
+    return uint32_t(
+        signed_order && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) ? std::max(value, int64_t(0)) : value);
   }
   int instruction = int(operation);
   int64_t values[] = {a, b, c};

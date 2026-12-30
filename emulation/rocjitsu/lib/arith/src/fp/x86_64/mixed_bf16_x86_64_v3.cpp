@@ -12,7 +12,7 @@
 void rocjitsu::arith::mixed_bf16_x86_64_v3(MixedFma destination, uint32_t exec_mask, uint32_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            const uint32_t *c) {
-  const bool clamp = mode & RJ_ARITH_ALU_CLAMP;
+  const bool clamp = mode & RJ_INTERNAL_ARITH_ALU_CLAMP;
 
   for (int lane = 0; lane < 32; lane += 8) {
     const auto x = mixed_bf16_input8(a + lane, mode);

@@ -74,6 +74,8 @@ RocJpegStatus ROCJPEGAPI rocJpegStreamCreate(RocJpegStreamHandle *jpeg_stream_ha
  *         - ROCJPEG_STATUS_INVALID_PARAMETER if data or jpeg_stream_handle is nullptr,
  *           or if length is greater than UINT32_MAX.
  *         - ROCJPEG_STATUS_BAD_JPEG if the JPEG stream is invalid.
+ *         - ROCJPEG_STATUS_JPEG_NOT_SUPPORTED if the JPEG stream is a valid baseline JPEG that codes the image
+ *           in more than one scan.
  */
 RocJpegStatus ROCJPEGAPI rocJpegStreamParse(const unsigned char *data, size_t length, RocJpegStreamHandle jpeg_stream_handle) {
     FunctionEntryLogWithArgs(g_rocjpeg_logger, RocJpegFmtPtr(data) + ", " + ROCJPEG_TOSTR(length) + ", " + RocJpegFmtPtr(jpeg_stream_handle));
@@ -94,7 +96,8 @@ RocJpegStatus ROCJPEGAPI rocJpegStreamParse(const unsigned char *data, size_t le
     if (!rocjpeg_stream_handle->rocjpeg_stream->ParseJpegStream(data, static_cast<uint32_t>(length))) {
         ErrorLog(g_rocjpeg_logger, "Failed to parse JPEG stream");
         FunctionExitLog(g_rocjpeg_logger);
-        return ROCJPEG_STATUS_BAD_JPEG;
+        return rocjpeg_stream_handle->rocjpeg_stream->IsStreamNotSupported() ? ROCJPEG_STATUS_JPEG_NOT_SUPPORTED
+                                                                             : ROCJPEG_STATUS_BAD_JPEG;
     }
     FunctionExitLog(g_rocjpeg_logger);
     return ROCJPEG_STATUS_SUCCESS;
@@ -147,7 +150,18 @@ RocJpegStatus ROCJPEGAPI rocJpegCreate(RocJpegBackend backend, int device_id, Ro
         return ROCJPEG_STATUS_NOT_INITIALIZED;
     }
     *handle = rocjpeg_handle;
-    RocJpegStatus ret = static_cast<RocJpegDecoderHandle *>(rocjpeg_handle)->rocjpeg_decoder->InitializeDecoder();
+    RocJpegStatus ret;
+    // An exception must not leave this C API: the caller gets the handle and an error status, as for any other
+    // initialization failure, and destroys the handle with rocJpegDestroy.
+    try {
+        ret = static_cast<RocJpegDecoderHandle *>(rocjpeg_handle)->rocjpeg_decoder->InitializeDecoder();
+    } catch (const std::exception& e) {
+        CriticalLog(g_rocjpeg_logger, "Error: Failed to initialize the rocJPEG decoder, " + ROCJPEG_STR(e.what()));
+        ret = ROCJPEG_STATUS_NOT_INITIALIZED;
+    } catch (...) {
+        CriticalLog(g_rocjpeg_logger, "Error: Failed to initialize the rocJPEG decoder");
+        ret = ROCJPEG_STATUS_NOT_INITIALIZED;
+    }
     FunctionExitLog(g_rocjpeg_logger);
     return ret;
 }

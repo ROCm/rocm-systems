@@ -1255,6 +1255,26 @@ RocJpegStatus RocJpegVappiDecoder::SetSurfaceAsIdle(VASurfaceID surface_id) {
 }
 
 /**
+ * @brief Returns the number N of a /dev/dri entry named renderD<N>, or -1 for any other name.
+ *
+ * Any file can appear in /dev/dri (for example in a container), so a name that only starts with "renderD", such as
+ * "renderD", "renderDabc", "renderD-1" or a number of more than 9 digits, is not a render node and is skipped.
+ */
+static int ParseRenderNodeId(const std::string& filename) {
+    static const std::string render_node_prefix = "renderD";
+    if (filename.compare(0, render_node_prefix.size(), render_node_prefix) != 0) {
+        return -1;
+    }
+    std::string digits = filename.substr(render_node_prefix.size());
+    // At most 9 digits, so std::stoi can neither throw nor overflow.
+    if (digits.empty() || digits.size() > 9 ||
+        !std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c); })) {
+        return -1;
+    }
+    return std::stoi(digits);
+}
+
+/**
  * @brief Retrieves GPU UUIDs and maps them to render node IDs and compute partitions.
  *
  * This function iterates through all render nodes in the /dev/dri directory,
@@ -1271,10 +1291,9 @@ void RocJpegVappiDecoder::GetGpuUuids() {
         // Iterate through all render nodes
         while ((entry = readdir(dir)) != nullptr) {
             std::string filename = entry->d_name;
-            // Check if the file name starts with "renderD"
-            if (filename.find("renderD") == 0) {
-                // Extract the integer part from the render node name (e.g., 128 from renderD128)
-                int render_id = std::stoi(filename.substr(7));
+            // Extract the render node ID from the name (e.g., 128 from renderD128), skipping other entries
+            int render_id = ParseRenderNodeId(filename);
+            if (render_id >= 0) {
                 std::string sys_device_path = "/sys/class/drm/" + filename + "/device";
                 struct stat info;
                 if (stat(sys_device_path.c_str(), &info) == 0) {
@@ -1360,14 +1379,9 @@ std::string RocJpegVappiDecoder::GetFirstAvailableDrmNode() {
     struct dirent* entry;
     while ((entry = readdir(dir)) != nullptr) {
         std::string filename = entry->d_name;
-        if (filename.find("renderD") == 0 && filename.size() > 7) {
-            try {
-                int render_id = std::stoi(filename.substr(7));
-                if (min_render_id < 0 || render_id < min_render_id) {
-                    min_render_id = render_id;
-                }
-            } catch (...) {
-            }
+        int render_id = ParseRenderNodeId(filename);
+        if (render_id >= 0 && (min_render_id < 0 || render_id < min_render_id)) {
+            min_render_id = render_id;
         }
     }
     closedir(dir);

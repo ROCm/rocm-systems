@@ -17,10 +17,10 @@ inline int gfx1250_half_index(int index, int k) {
 }
 // Apply the instruction's absolute-value then negate controls to C's encoding.
 inline float gfx1250_accumulator(uint32_t word, uint64_t controls) {
-  if (controls & RJ_ARITH_WMMA_ABS_C) {
+  if (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
     word &= 0x7fffffffU;
   }
-  if (controls & RJ_ARITH_WMMA_NEG_C) {
+  if (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
     word ^= 0x80000000U;
   }
   return as_float(word);
@@ -32,7 +32,7 @@ inline float gfx1250_read_c(const uint32_t *const *c, int row, int col, uint64_t
   constexpr bool packed = Form == Wmma1250Form::F16 || Form == Wmma1250Form::Bf16;
   int lane = col + 16 * (row / 8);
   if constexpr (packed) {
-    if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_INTERNAL_ARITH_WMMA_INLINE_C) {
       return gfx1250_accumulator(c[0][0], controls);
     }
     uint16_t half = uint16_t(c[row % 8 / 2][lane] >> (16 * (row % 2)));
@@ -55,7 +55,7 @@ inline void gfx1250_write_result(uint64_t flags, uint32_t *const *d, const float
       if constexpr (packed) {
         auto narrow = [&](float x) {
           if constexpr (Form == Wmma1250Form::F16) {
-            const bool saturate = saturate_f16 || ((flags & RJ_ARITH_FP16_OVFL));
+            const bool saturate = saturate_f16 || ((flags & RJ_INTERNAL_ARITH_FP16_OVFL));
             uint16_t value = float_to_f16(x, saturate);
             // The WMMA saturation rule also applies to an infinite accumulator.
             if (saturate && (value & 0x7fffU) == 0x7c00U) {
@@ -64,7 +64,7 @@ inline void gfx1250_write_result(uint64_t flags, uint32_t *const *d, const float
             return value;
           } else {
             uint16_t value = uint16_t(as_bits(x) >> 16);
-            if ((flags & RJ_ARITH_FP16_OVFL) && (value & 0x7fffU) == 0x7f80U) {
+            if ((flags & RJ_INTERNAL_ARITH_FP16_OVFL) && (value & 0x7fffU) == 0x7f80U) {
               value = uint16_t((value & 0x8000U) | 0x7f7fU);
             }
             return value;

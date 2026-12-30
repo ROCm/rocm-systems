@@ -42,7 +42,7 @@ constexpr uint32_t kAsyncTeamToEnd = ~0u;
 
 // A non-default cache policy used to prove the cp template argument threads all
 // the way through the async instructions without breaking correctness.
-constexpr CachePolicy kAltCachePolicy = createCachePolicy(TemporalHint::NT, MemScope::DEV);
+constexpr CachePolicy kAltCachePolicy = cachePolicy<TemporalHint::NT, MemScope::DEV>;
 
 // ---------------------------------------------------------------------------
 //  Device kernels: thin wrappers so a whole block (or a team) drives one copy.

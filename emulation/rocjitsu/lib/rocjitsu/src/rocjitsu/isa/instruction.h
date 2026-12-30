@@ -32,6 +32,10 @@
 
 namespace rocjitsu {
 
+namespace amdgpu {
+enum class WaitCounterKind : uint8_t;
+}
+
 /// @brief Instruction property flags.
 enum InstFlags : uint64_t {
   /// @brief Unconditional branch.
@@ -176,7 +180,13 @@ enum InstFlags : uint64_t {
   /// @brief Memory data uses D16 register packing, including whole packed tuples.
   /// @details This describes register data layout, not whether a particular
   /// destination preserves bytes. A packed pair can write a complete DWORD.
-  D16_MEMORY_DATA = (1ULL << 56)
+  D16_MEMORY_DATA = (1ULL << 56),
+  /// The target cannot supply a repeatable value for an explicit VALU source.
+  NONDETERMINISTIC_VALU_SOURCE = (1ULL << 57),
+  /// @brief On a validated target decode, listed operands cover every register
+  /// access except implicit EXEC, VCC, SCC and M0. Dynamic addressing,
+  /// allocation and delegates still require issue-time checks.
+  EXPLICIT_REGISTER_ACCESSES = (1ULL << 58)
 };
 
 class BasicBlock;
@@ -324,8 +334,9 @@ public:
   /// @details Decoded operands are immutable after construction, except for
   /// temporary read delegation through ScopedOperandDelegate on the execution
   /// thread. The decoded instruction must not execute concurrently while bound.
-  /// Decoded instructions without active DynamicInstState may be reused across
-  /// waves. Executors must read register values,
+  /// Completed heap-allocated decodes may outlive the decoder and CU that
+  /// produced them and run on other CUs of the same ISA family and target.
+  /// Do not retain references to an issuing CU or wave. Read register values,
   /// EXEC and other execution state from the current context, and restore any
   /// temporary operand delegates before returning. Put persistent per-issue
   /// state in DynamicInstState; retire_data() must hide completed state before
@@ -427,6 +438,25 @@ public:
     return family != IsaFamily::Invalid &&
            static_cast<IsaFamily>(builtin_operand_family_) == family;
   }
+
+  /// @brief Listed SGPRs for SALU or VGPRs for VALU, before wave-dependent remapping.
+  /// Implicit and fieldless accesses require separate checks. Zero width is an empty range.
+  class AluOperandSpan {
+  public:
+    static constexpr unsigned kMaxWidth = sizeof(uint64_t);
+    bool known() const { return width <= kMaxWidth; }
+    uint8_t first = 0;
+    uint8_t width = UINT8_MAX;
+  };
+  [[nodiscard]] const AluOperandSpan &alu_operand_span() const { return alu_span_; }
+
+  /// @brief A single memory counter with a statically decoded threshold.
+  struct ImmediateWait {
+    amdgpu::WaitCounterKind counter{};
+    uint8_t threshold = UINT8_MAX;
+    bool known() const { return threshold != UINT8_MAX; }
+  };
+  [[nodiscard]] ImmediateWait immediate_wait() const { return immediate_wait_; }
 
   /// @brief Canonical AMDGPU operation, independent of display encoding suffixes.
   /// @details VOPD exposes the X operation here and the Y operation separately.
@@ -743,6 +773,14 @@ protected:
 
   /// @brief Size of the instruction's encoding in bytes.
   int size_ = 0;
+
+private:
+  // Keep both summaries in the padding before the operand pointers.
+  static_assert(sizeof(AluOperandSpan) + sizeof(ImmediateWait) <= 4);
+  AluOperandSpan alu_span_;
+  ImmediateWait immediate_wait_;
+
+protected:
   /// @brief Instruction's source operands (max 6). KEEP IN SYNC with
   /// CodeGenerator._SRC_OPERANDS_CAPACITY (the generator's overflow tripwire
   /// mirrors this size); resize both together.

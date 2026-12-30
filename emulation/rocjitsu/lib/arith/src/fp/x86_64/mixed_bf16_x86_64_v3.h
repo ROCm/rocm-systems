@@ -14,16 +14,16 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Decode eight raw mixed operands, then apply their source ABS/NEG modifiers.
 inline __m256 mixed_bf16_input8(const uint32_t *source, uint32_t mode) {
   auto bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(source));
-  if (mode & RJ_ARITH_MIX_BF16_A) {
-    if (mode & RJ_ARITH_ALU_HIGH_A) {
+  if (mode & RJ_INTERNAL_ARITH_MIX_BF16_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) {
       bits = _mm256_srli_epi32(bits, 16);
     }
     bits = _mm256_slli_epi32(bits, 16);
   }
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     bits = _mm256_and_si256(bits, _mm256_set1_epi32(0x7fffffff));
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     bits = _mm256_xor_si256(bits, _mm256_set1_epi32(INT32_MIN));
   }
   return _mm256_castsi256_ps(bits);

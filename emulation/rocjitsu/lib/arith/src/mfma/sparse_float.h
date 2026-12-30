@@ -108,7 +108,7 @@ void sparse_float_row(const float *values, const float (*right)[Columns], const 
 // Preserve the inherited q/slot reduction order and stage all results before stores.
 template <int M, int K, int Bits, bool BfA, bool BfB, bool Fnuz>
 void smfmac_float_kernel(uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                         const uint32_t *const *index, bool clamp_overflow) {
+                         const uint32_t *index, bool clamp_overflow) {
   constexpr bool wide = M * K * Bits == 16384;
   constexpr auto layout = Bits == 16 ? (wide ? SmfmacLayout::Cdna4F16 : SmfmacLayout::Cdna3F16)
                                      : (wide ? SmfmacLayout::Cdna4Fp8 : SmfmacLayout::Cdna3Fp8);
@@ -130,7 +130,7 @@ void smfmac_float_kernel(uint32_t *const *d, const uint32_t *const *a, const uin
       auto loc = smfmac_sparse_loc<layout, M, K>(row, t / 2, t % 2);
       values[t] =
           left[(loc.element / per_word * 64 + loc.lane) * per_word + loc.element % per_word];
-      selected[t] = 4 * (t / 2) + int(index[0][loc.lane] >> (4 * loc.nibble + 2 * (t % 2)) & 3);
+      selected[t] = 4 * (t / 2) + int(index[loc.lane] >> (4 * loc.nibble + 2 * (t % 2)) & 3);
     }
     for (int col = 0; col < M; ++col) {
       auto out = mfma_output<M, 1>(row, col, 0);

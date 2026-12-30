@@ -52,11 +52,12 @@ def test_shared_dense_forms_bind_both_public_wave_widths(arch, result, factors):
     name = f'V_WMMA_{result}_16X16X16_{factors}'
     body = gen_dense_wmma(context(name, arch))
     suffix = '_gfx12' if arch == 'rdna4' else ''
-    api = 'rj_arith_' + name.lower()
-    assert f'lanes == 32 ? {api}_w32{suffix} : {api}_w64{suffix}' in body
-    assert_routes_to(body, api, suffix)
+    func = 'rj_internal_arith_' + name.lower()
+    assert f'if (lanes == 32) execute({func}_w32{suffix});' in body
+    assert f'else execute({func}_w64{suffix});' in body
+    assert_routes_to(body, func, suffix)
     declarations = public_headers()
-    for function in (api + '_w32' + suffix, api + '_w64' + suffix):
+    for function in (func + '_w32' + suffix, func + '_w64' + suffix):
         assert re.search(r'\bint ' + function + r'\(', declarations)
     assert 'exec_mask' not in body
     assert 'arithmetic_flags()' in body
@@ -69,7 +70,7 @@ def test_other_architectures_keep_their_existing_generators(arch):
 
 def test_packed_rdna3_preserves_half_selection_and_inline_replication():
     body = gen_dense_wmma(context('V_WMMA_F16_16X16X16_F16', 'rdna3'))
-    assert 'RJ_ARITH_WMMA_HIGH_C_D' in body
+    assert 'RJ_INTERNAL_ARITH_WMMA_HIGH_C_D' in body
     assert 'high ? 0xc : 0x3' in body
     assert 'inline_word<false>' in body
     assert '8, 256 / lanes' in body

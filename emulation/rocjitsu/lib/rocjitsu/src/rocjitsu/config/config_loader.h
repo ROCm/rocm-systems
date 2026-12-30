@@ -349,6 +349,10 @@ simdojo::ExecMode parse_exec_mode(const std::string &mode_str);
 util::Result validate_config(const std::string &json_path, const std::string &schema_text,
                              util::DiagnosticEmitter emit_error);
 
+/// @brief Validate an in-memory config with the same checks as validate_config().
+util::Result validate_config_from_string(const std::string &json, const std::string &schema_text,
+                                         util::DiagnosticEmitter emit_error);
+
 /// @brief Load simulation config from a JSON file.
 /// @details File-reading, parsing, KFD/DBT device conversion, architecture/target
 /// validation, CU resource limits, system-graph validation, node selection, component-range,

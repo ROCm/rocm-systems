@@ -48,8 +48,9 @@ constexpr uint32_t kNoGpu = std::numeric_limits<uint32_t>::max();
 constexpr uint64_t kNotAvailable = std::numeric_limits<uint64_t>::max();
 
 uint32_t gpu_count = 8;
-uint32_t missing_gpu = kNoGpu;   // get_processor_handle_from_id() fails for this GPU
-uint32_t failing_peer = kNoGpu;  // AMD SMI link queries to this GPU fail
+uint32_t missing_gpu = kNoGpu;       // get_processor_handle_from_id() fails for this GPU
+uint32_t failing_peer = kNoGpu;      // AMD SMI link queries to this GPU fail
+uint32_t partitions_per_socket = 2;  // 2 as in CPX mode on two-GPU sockets, 1 as in SPX mode
 
 amdsmi_processor_handle handle_of(uint32_t index) {
   return reinterpret_cast<amdsmi_processor_handle>(static_cast<uintptr_t>(index) + 1);
@@ -95,6 +96,7 @@ class RdcTopologyLinkTest : public ::testing::Test {
     gpu_count = 8;
     missing_gpu = kNoGpu;
     failing_peer = kNoGpu;
+    partitions_per_socket = 2;
   }
 
   amd::rdc::RdcTopologyLinkImpl topology_{nullptr, std::make_shared<FakeMetricFetcher>()};
@@ -107,6 +109,13 @@ namespace amd {
 namespace rdc {
 amdsmi_status_t get_processor_handle_from_id(uint32_t gpu_id,
                                              amdsmi_processor_handle* processor_handle) {
+  // Each socket holds partitions_per_socket of the GPUs: partition instance k of socket s is
+  // GPU partitions_per_socket * s + k.
+  const rdc_entity_info_t info = rdc_get_info_from_entity_index(gpu_id);
+  if (info.entity_role == RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+    if (info.instance_index >= partitions_per_socket) return AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS;
+    gpu_id = partitions_per_socket * info.device_index + info.instance_index;
+  }
   if (gpu_id >= gpu_count || gpu_id == missing_gpu) return AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS;
   *processor_handle = handle_of(gpu_id);
   return AMDSMI_STATUS_SUCCESS;
@@ -186,6 +195,67 @@ TEST_F(RdcTopologyLinkTest, ReportsLinksOfTheRequestedGpu) {
       EXPECT_EQ(link.hops, xgmi ? 1u : 2u);
       EXPECT_EQ(link.link_type, xgmi ? RDC_IOLINK_TYPE_XGMI : RDC_IOLINK_TYPE_PCIEXPRESS);
       EXPECT_EQ(link.is_p2p_accessible, xgmi);
+    }
+  }
+}
+
+TEST_F(RdcTopologyLinkTest, APartitionInstanceHasNoLinkToItsOwnGpu) {
+  // The entry of the GPU that a partition instance names is the "no link to itself" entry; the
+  // other partition of the same socket is a peer.
+  const struct {
+    uint32_t socket, instance, gpu;
+  } kInstances[] = {{0, 0, 0}, {1, 1, 3}, {3, 0, 6}};
+  for (const auto& p : kInstances) {
+    SCOPED_TRACE("partition instance " + std::to_string(p.socket) + "." +
+                 std::to_string(p.instance));
+    rdc_entity_info_t info = {};
+    info.device_type = RDC_DEVICE_TYPE_GPU;
+    info.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+    info.device_index = p.socket;
+    info.instance_index = p.instance;
+    rdc_device_topology_t topo;
+    ASSERT_EQ(topology_.rdc_device_topology_get(rdc_get_entity_index_from_info(info), &topo),
+              RDC_ST_OK);
+    ASSERT_EQ(topo.num_of_gpus, gpu_count);
+    EXPECT_EQ(topo.numa_node, p.gpu / kGpusPerHive);
+    for (uint32_t peer = 0; peer < gpu_count; ++peer) {
+      SCOPED_TRACE("peer " + std::to_string(peer));
+      const rdc_topology_link_info_t& link = topo.link_infos[peer];
+      EXPECT_EQ(link.gpu_index, peer);
+      if (peer == p.gpu) {
+        ExpectNotAvailable(link);
+      } else {
+        EXPECT_EQ(link.weight, weight_of(p.gpu, peer));
+      }
+    }
+  }
+}
+
+// In SPX mode, a GPU's one partition instance, gS.0, is GPU S: its entry for GPU S is the "no link
+// to itself" entry, and every other GPU is a peer.
+TEST_F(RdcTopologyLinkTest, ThePartitionInstanceOfAGpuWithOnePartitionHasNoLinkToItsGpu) {
+  partitions_per_socket = 1;
+  for (uint32_t socket : {0u, 3u, 7u}) {
+    SCOPED_TRACE("partition instance " + std::to_string(socket) + ".0");
+    rdc_entity_info_t info = {};
+    info.device_type = RDC_DEVICE_TYPE_GPU;
+    info.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+    info.device_index = socket;
+    info.instance_index = 0;
+    rdc_device_topology_t topo;
+    ASSERT_EQ(topology_.rdc_device_topology_get(rdc_get_entity_index_from_info(info), &topo),
+              RDC_ST_OK);
+    ASSERT_EQ(topo.num_of_gpus, gpu_count);
+    EXPECT_EQ(topo.numa_node, socket / kGpusPerHive);
+    for (uint32_t peer = 0; peer < gpu_count; ++peer) {
+      SCOPED_TRACE("peer " + std::to_string(peer));
+      const rdc_topology_link_info_t& link = topo.link_infos[peer];
+      EXPECT_EQ(link.gpu_index, peer);
+      if (peer == socket) {
+        ExpectNotAvailable(link);
+      } else {
+        EXPECT_EQ(link.weight, weight_of(socket, peer));
+      }
     }
   }
 }

@@ -4,6 +4,7 @@
 #ifndef ROCJITSU_UTIL_BIG_INT_H_
 #define ROCJITSU_UTIL_BIG_INT_H_
 
+#include <cassert>
 #include <compare>
 #include <cstdint>
 
@@ -94,6 +95,7 @@ public:
 
   friend constexpr fallback_uint128_t operator/(fallback_uint128_t dividend,
                                                 fallback_uint128_t divisor) {
+    assert(divisor != 0);
     // Restoring long division, one quotient bit per step from the top. The
     // remainder never exceeds the dividend bits shifted in so far, so the
     // shift cannot overflow.

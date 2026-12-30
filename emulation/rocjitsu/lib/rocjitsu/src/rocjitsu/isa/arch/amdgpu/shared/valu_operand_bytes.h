@@ -21,6 +21,12 @@ constexpr bool has_wide_true16_dependencies(IsaFamily arch) {
          arch == IsaFamily::Cdna5;
 }
 
+// RDNA4 packed/stochastic FP8 narrowing preserves bytes in its destination VGPR.
+inline bool fp8_partial_destination(Operation op) {
+  return op == Operation::V_CVT_PK_FP8_F32 || op == Operation::V_CVT_PK_BF8_F32 ||
+         op == Operation::V_CVT_SR_FP8_F32 || op == Operation::V_CVT_SR_BF8_F32;
+}
+
 // VOP3 encodes the high-half select outside the decoded VGPR operand.
 inline uint8_t valu_operand_bytes(const Instruction &inst, const Operand &op, int index) {
   // GFX11 and GFX12 share the VOP3 prefix and OPSEL layout.

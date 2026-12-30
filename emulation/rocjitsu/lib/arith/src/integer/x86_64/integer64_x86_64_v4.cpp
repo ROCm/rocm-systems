@@ -34,12 +34,12 @@ void integer64_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
     __m512i result;
     if constexpr (Op == Integer64::Add) {
       result = _mm512_add_epi64(x, y);
-      if (mode & RJ_ARITH_ALU_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         result = _mm512_mask_set1_epi64(result, _mm512_cmplt_epu64_mask(result, x), -1);
       }
     } else if constexpr (Op == Integer64::Sub) {
       result = _mm512_sub_epi64(x, y);
-      if (mode & RJ_ARITH_ALU_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         result = _mm512_mask_set1_epi64(result, _mm512_cmplt_epu64_mask(x, y), 0);
       }
     } else if constexpr (Op == Integer64::Mul) {

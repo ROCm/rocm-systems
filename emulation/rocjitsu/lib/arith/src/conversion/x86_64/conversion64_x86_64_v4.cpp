@@ -54,8 +54,10 @@ void conversion64_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
       auto high = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[1] + lane));
       auto raw = _mm512_or_si512(_mm512_cvtepu32_epi64(low),
                                  _mm512_slli_epi64(_mm512_cvtepu32_epi64(high), 32));
-      raw = _mm512_and_si512(raw, _mm512_set1_epi64(mode & RJ_ARITH_ALU_ABS_A ? INT64_MAX : -1));
-      raw = _mm512_xor_si512(raw, _mm512_set1_epi64(mode & RJ_ARITH_ALU_NEG_A ? INT64_MIN : 0));
+      raw = _mm512_and_si512(
+          raw, _mm512_set1_epi64(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT64_MAX : -1));
+      raw = _mm512_xor_si512(raw,
+                             _mm512_set1_epi64(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT64_MIN : 0));
       auto value = _mm512_castsi512_pd(raw);
       __m256i output;
       if constexpr (Op == Conversion64::DoubleToUnsigned) {

@@ -88,8 +88,9 @@ private:
 util::Result run(std::vector<Benchmark> &cases, const Options &options, FILE *progress) {
   int measured = 0;
   for (auto &b : cases) {
-    if (b.api_status != RJ_ARITH_SUCCESS && b.api_status != RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS &&
-        b.api_status != RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS) {
+    if (b.api_status != RJ_INTERNAL_ARITH_SUCCESS &&
+        b.api_status != RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS &&
+        b.api_status != RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS) {
       std::fprintf(stderr, "%s: invalid benchmark request (%d)\n", b.instruction.c_str(),
                    b.api_status);
       return util::Result::failure();

@@ -201,11 +201,11 @@ rocDecStatus VaapiVideoDecoder::InitializeDecoder() {
 
     // Before initializing the VAAPI, first check to see if the requested codec config is supported
     RocdecDecodeCaps decode_caps = {};
-    if (!IsCodecConfigSupported(decoder_create_info_.device_id, decoder_create_info_.codec_type, decoder_create_info_.chroma_format,
-        decoder_create_info_.bit_depth_minus_8, decoder_create_info_.output_format, decode_caps)) {
-        CriticalLog(g_rocdec_logger, "The codec config combination is not supported.");
+    rocdec_status = CheckCodecConfigSupport(decoder_create_info_.device_id, decoder_create_info_.codec_type, decoder_create_info_.chroma_format,
+        decoder_create_info_.bit_depth_minus_8, decoder_create_info_.output_format, decode_caps);
+    if (rocdec_status != ROCDEC_SUCCESS) {
         FunctionExitLog(g_rocdec_logger);
-        return ROCDEC_NOT_SUPPORTED;
+        return rocdec_status;
     }
     // A coded size outside the range in the caps would only fail later, when the VA surfaces or context are created,
     // and be reported as a runtime error. A maximum of 0 means the driver reported none, so it isn't checked.
@@ -256,12 +256,17 @@ rocDecStatus VaapiVideoDecoder::InitializeDecoder() {
     return rocdec_status;
 }
 
-rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
+rocDecStatus VaapiVideoDecoder::SubmitDecode(const RocdecPicParams *pPicParams) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(pPicParams));
     void *pic_params_ptr, *iq_matrix_ptr, *slice_params_ptr;
     uint32_t pic_params_size, iq_matrix_size, slice_params_size;
     bool scaling_list_enabled = false;
     VASurfaceID curr_surface_id;
+    // The picture indices are converted to VA surface IDs in this copy, so the caller's RocdecPicParams is only read,
+    // whether the call succeeds or fails, and can be submitted again (to retry, or to another decoder).
+    auto va_pic_params = pPicParams->pic_params;
+    // VA surface IDs of the AV1 anchor frames, since anchor_frames_list points to the caller's array
+    std::vector<int> va_anchor_frames;
 
     if (!IsConfigured()) {
         ErrorLog(g_rocdec_logger, "The VAAPI decoder has no valid configuration; a previous reconfiguration failed.");
@@ -279,21 +284,21 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
     // Upload data buffers
     switch (decoder_create_info_.codec_type) {
         case rocDecVideoCodec_HEVC: {
-            pPicParams->pic_params.hevc.curr_pic.pic_idx = curr_surface_id;
+            va_pic_params.hevc.curr_pic.pic_idx = curr_surface_id;
             for (int i = 0; i < 15; i++) {
-                if (pPicParams->pic_params.hevc.ref_frames[i].pic_idx != 0xFF) {
-                    if (pPicParams->pic_params.hevc.ref_frames[i].pic_idx >= va_surface_ids_.size() || pPicParams->pic_params.hevc.ref_frames[i].pic_idx < 0) {
+                if (va_pic_params.hevc.ref_frames[i].pic_idx != 0xFF) {
+                    if (va_pic_params.hevc.ref_frames[i].pic_idx >= va_surface_ids_.size() || va_pic_params.hevc.ref_frames[i].pic_idx < 0) {
                         ErrorLog(g_rocdec_logger, "Reference frame index exceeded the VAAPI surface pool limit.");
                         FunctionExitLog(g_rocdec_logger);
                         return ROCDEC_INVALID_PARAMETER;
                     }
-                    pPicParams->pic_params.hevc.ref_frames[i].pic_idx = va_surface_ids_[pPicParams->pic_params.hevc.ref_frames[i].pic_idx];
+                    va_pic_params.hevc.ref_frames[i].pic_idx = va_surface_ids_[va_pic_params.hevc.ref_frames[i].pic_idx];
                 }
             }
-            pic_params_ptr = (void*)&pPicParams->pic_params.hevc;
+            pic_params_ptr = (void*)&va_pic_params.hevc;
             pic_params_size = sizeof(RocdecHevcPicParams);
 
-            if (pPicParams->pic_params.hevc.pic_fields.bits.scaling_list_enabled_flag) {
+            if (va_pic_params.hevc.pic_fields.bits.scaling_list_enabled_flag) {
                 scaling_list_enabled = true;
                 iq_matrix_ptr = (void*)&pPicParams->iq_matrix.hevc;
                 iq_matrix_size = sizeof(RocdecHevcIQMatrix);
@@ -312,18 +317,18 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
         }
 
         case rocDecVideoCodec_AVC: {
-            pPicParams->pic_params.avc.curr_pic.pic_idx = curr_surface_id;
+            va_pic_params.avc.curr_pic.pic_idx = curr_surface_id;
             for (int i = 0; i < 16; i++) {
-                if (pPicParams->pic_params.avc.ref_frames[i].pic_idx != 0xFF) {
-                    if (pPicParams->pic_params.avc.ref_frames[i].pic_idx >= va_surface_ids_.size() || pPicParams->pic_params.avc.ref_frames[i].pic_idx < 0) {
+                if (va_pic_params.avc.ref_frames[i].pic_idx != 0xFF) {
+                    if (va_pic_params.avc.ref_frames[i].pic_idx >= va_surface_ids_.size() || va_pic_params.avc.ref_frames[i].pic_idx < 0) {
                         ErrorLog(g_rocdec_logger, "Reference frame index exceeded the VAAPI surface pool limit.");
                         FunctionExitLog(g_rocdec_logger);
                         return ROCDEC_INVALID_PARAMETER;
                     }
-                    pPicParams->pic_params.avc.ref_frames[i].pic_idx = va_surface_ids_[pPicParams->pic_params.avc.ref_frames[i].pic_idx];
+                    va_pic_params.avc.ref_frames[i].pic_idx = va_surface_ids_[va_pic_params.avc.ref_frames[i].pic_idx];
                 }
             }
-            pic_params_ptr = (void*)&pPicParams->pic_params.avc;
+            pic_params_ptr = (void*)&va_pic_params.avc;
             pic_params_size = sizeof(RocdecAvcPicParams);
 
             scaling_list_enabled = true;
@@ -343,16 +348,16 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
 
         case rocDecVideoCodec_VP9: {
             for (int i = 0; i < 8; i++) {
-                if (pPicParams->pic_params.vp9.reference_frames[i] != 0xFF) {
-                    if (pPicParams->pic_params.vp9.reference_frames[i] >= va_surface_ids_.size()) {
+                if (va_pic_params.vp9.reference_frames[i] != 0xFF) {
+                    if (va_pic_params.vp9.reference_frames[i] >= va_surface_ids_.size()) {
                         ErrorLog(g_rocdec_logger, "Reference frame index exceeded the VAAPI surface pool limit.");
                         FunctionExitLog(g_rocdec_logger);
                         return ROCDEC_INVALID_PARAMETER;
                     }
-                    pPicParams->pic_params.vp9.reference_frames[i] = va_surface_ids_[pPicParams->pic_params.vp9.reference_frames[i]];
+                    va_pic_params.vp9.reference_frames[i] = va_surface_ids_[va_pic_params.vp9.reference_frames[i]];
                 }
             }
-            pic_params_ptr = (void*)&pPicParams->pic_params.vp9;
+            pic_params_ptr = (void*)&va_pic_params.vp9;
             pic_params_size = sizeof(RocdecVp9PicParams);
             slice_params_ptr = (void*)pPicParams->slice_params.vp9;
             slice_params_size = sizeof(RocdecVp9SliceParams);
@@ -365,38 +370,43 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
         }
 
         case rocDecVideoCodec_AV1: {
-            pPicParams->pic_params.av1.current_frame = curr_surface_id;
+            va_pic_params.av1.current_frame = curr_surface_id;
 
-            if (pPicParams->pic_params.av1.current_display_picture != 0xFF) {
-                if (pPicParams->pic_params.av1.current_display_picture >= va_surface_ids_.size() || pPicParams->pic_params.av1.current_display_picture < 0) {
+            if (va_pic_params.av1.current_display_picture != 0xFF) {
+                if (va_pic_params.av1.current_display_picture >= va_surface_ids_.size() || va_pic_params.av1.current_display_picture < 0) {
                     ErrorLog(g_rocdec_logger, "Current display picture index exceeded the VAAPI surface pool limit.");
                     FunctionExitLog(g_rocdec_logger);
                     return ROCDEC_INVALID_PARAMETER;
                 }
-                pPicParams->pic_params.av1.current_display_picture = va_surface_ids_[pPicParams->pic_params.av1.current_display_picture];
+                va_pic_params.av1.current_display_picture = va_surface_ids_[va_pic_params.av1.current_display_picture];
             }
 
-            for (int i = 0; i < pPicParams->pic_params.av1.anchor_frames_num; i++) {
-                if (pPicParams->pic_params.av1.anchor_frames_list[i] >= va_surface_ids_.size() || pPicParams->pic_params.av1.anchor_frames_list[i] < 0) {
-                    ErrorLog(g_rocdec_logger, "Anchor frame index exceeded the VAAPI surface pool limit.");
-                    FunctionExitLog(g_rocdec_logger);
-                    return ROCDEC_INVALID_PARAMETER;
+            if (va_pic_params.av1.anchor_frames_num > 0) {
+                va_anchor_frames.resize(va_pic_params.av1.anchor_frames_num);
+                for (int i = 0; i < va_pic_params.av1.anchor_frames_num; i++) {
+                    int anchor_frame_idx = pPicParams->pic_params.av1.anchor_frames_list[i];
+                    if (anchor_frame_idx >= va_surface_ids_.size() || anchor_frame_idx < 0) {
+                        ErrorLog(g_rocdec_logger, "Anchor frame index exceeded the VAAPI surface pool limit.");
+                        FunctionExitLog(g_rocdec_logger);
+                        return ROCDEC_INVALID_PARAMETER;
+                    }
+                    va_anchor_frames[i] = va_surface_ids_[anchor_frame_idx];
                 }
-                pPicParams->pic_params.av1.anchor_frames_list[i] = va_surface_ids_[pPicParams->pic_params.av1.anchor_frames_list[i]];
+                va_pic_params.av1.anchor_frames_list = va_anchor_frames.data();
             }
 
             for (int i = 0; i < 8; i++) {
-                if (pPicParams->pic_params.av1.ref_frame_map[i] != 0xFF) {
-                    if (pPicParams->pic_params.av1.ref_frame_map[i] >= va_surface_ids_.size() || pPicParams->pic_params.av1.ref_frame_map[i] < 0) {
+                if (va_pic_params.av1.ref_frame_map[i] != 0xFF) {
+                    if (va_pic_params.av1.ref_frame_map[i] >= va_surface_ids_.size() || va_pic_params.av1.ref_frame_map[i] < 0) {
                         ErrorLog(g_rocdec_logger, "Reference frame index exceeded the VAAPI surface pool limit.");
                         FunctionExitLog(g_rocdec_logger);
                         return ROCDEC_INVALID_PARAMETER;
                     }
-                    pPicParams->pic_params.av1.ref_frame_map[i] = va_surface_ids_[pPicParams->pic_params.av1.ref_frame_map[i]];
+                    va_pic_params.av1.ref_frame_map[i] = va_surface_ids_[va_pic_params.av1.ref_frame_map[i]];
                 }
             }
 
-            pic_params_ptr = (void*)&pPicParams->pic_params.av1;
+            pic_params_ptr = (void*)&va_pic_params.av1;
             pic_params_size = sizeof(RocdecAv1PicParams);
 
             slice_params_ptr = (void*)pPicParams->slice_params.av1;
@@ -596,16 +606,28 @@ rocDecStatus VaapiVideoDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo 
     return rocdec_status;
 }
 
-bool VaapiVideoDecoder::IsCodecConfigSupported(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format, RocdecDecodeCaps &decode_caps) {
+rocDecStatus VaapiVideoDecoder::CheckCodecConfigSupport(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format, RocdecDecodeCaps &decode_caps) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(device_id) + ", " + ROCDEC_TOSTR(codec_type) + ", " +
                              ROCDEC_TOSTR(chroma_format) + ", " + ROCDEC_TOSTR(bit_depth_minus8) + ", " + ROCDEC_TOSTR(output_format));
     decode_caps.device_id = device_id;
     decode_caps.codec_type = codec_type;
     decode_caps.chroma_format = chroma_format;
     decode_caps.bit_depth_minus_8 = bit_depth_minus8;
-    bool supported = (rocDecGetDecoderCaps(&decode_caps) == ROCDEC_SUCCESS) && (decode_caps.is_supported != false) && ((decode_caps.output_format_mask & (1 << output_format)) != 0);
+    // A failed query, such as for a device_id that doesn't exist, says nothing about the codec config. Return its error, as
+    // rocDecGetDecoderCaps does, so a device or setup problem isn't reported as an unsupported codec.
+    rocDecStatus rocdec_status = rocDecGetDecoderCaps(&decode_caps);
+    if (rocdec_status != ROCDEC_SUCCESS) {
+        CriticalLog(g_rocdec_logger, "Failed to query the decode capabilities of device_id " + ROCDEC_TOSTR(device_id) + ".");
+        FunctionExitLog(g_rocdec_logger);
+        return rocdec_status;
+    }
+    if (decode_caps.is_supported == 0 || (decode_caps.output_format_mask & (1 << output_format)) == 0) {
+        CriticalLog(g_rocdec_logger, "The codec config combination is not supported.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_SUPPORTED;
+    }
     FunctionExitLog(g_rocdec_logger);
-    return supported;
+    return ROCDEC_SUCCESS;
 }
 
 rocDecStatus VaapiVideoDecoder::CreateDecoderConfig() {
@@ -1301,6 +1323,16 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
+    // Clear every OUT field first. Only a supported configuration fills them in, at the end, so every other return
+    // leaves them 0, as documented for an unsupported configuration, instead of the values from an earlier query on
+    // the same struct or whatever an uninitialized struct held.
+    dec_cap->is_supported = 0;
+    dec_cap->num_decoders = 0;
+    dec_cap->output_format_mask = 0;
+    dec_cap->max_width = 0;
+    dec_cap->max_height = 0;
+    dec_cap->min_width = 0;
+    dec_cap->min_height = 0;
     rocDecStatus rocdec_status = ROCDEC_SUCCESS;
     uint32_t va_ctx_id;
     rocdec_status = GetVaContext(dec_cap->device_id, &va_ctx_id);
@@ -1339,18 +1371,10 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
                  ROCDEC_TOSTR(va_contexts_[va_ctx_id].device_id) + " out of " +
                  ROCDEC_TOSTR(va_contexts_[va_ctx_id].num_va_profiles) + " VA profile(s) advertised. "
                  "No capability can be reported; this is not a statement that the GPU lacks a decoder.");
-        dec_cap->is_supported = 0;
-        dec_cap->num_decoders = 0;
-        dec_cap->output_format_mask = 0;
-        dec_cap->max_width = 0;
-        dec_cap->max_height = 0;
-        dec_cap->min_width = 0;
-        dec_cap->min_height = 0;
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_INITIALIZED;
     }
 
-    dec_cap->is_supported = 1; // init value
     VAProfile va_profile = VAProfileNone;
     switch (dec_cap->codec_type) {
         case rocDecVideoCodec_HEVC: {
@@ -1388,7 +1412,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
             break;
         }
         default: {
-            dec_cap->is_supported = 0;
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_SUCCESS;
         }
@@ -1399,13 +1422,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
     // video post-processing entrypoint), so it would pass the profile-list match below and then fail
     // vaCreateConfig() for VAEntrypointVLD. Treat it as an unsupported codec configuration instead.
     if (va_profile == VAProfileNone) {
-        dec_cap->is_supported = 0;
-        dec_cap->num_decoders = 0;
-        dec_cap->output_format_mask = 0;
-        dec_cap->max_width = 0;
-        dec_cap->max_height = 0;
-        dec_cap->min_width = 0;
-        dec_cap->min_height = 0;
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_SUCCESS;
     }
@@ -1418,7 +1434,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
     }
     if (i == va_contexts_[va_ctx_id].num_va_profiles) {
-        dec_cap->is_supported = 0;
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_SUCCESS;
     }
@@ -1457,13 +1472,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
     {
         auto it = va_contexts_[va_ctx_id].profile_caps.find(va_profile);
         if (it == va_contexts_[va_ctx_id].profile_caps.end()) {
-            dec_cap->is_supported = 0;
-            dec_cap->num_decoders = 0;
-            dec_cap->output_format_mask = 0;
-            dec_cap->max_width = 0;
-            dec_cap->max_height = 0;
-            dec_cap->min_width = 0;
-            dec_cap->min_height = 0;
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_SUCCESS;
         }
@@ -1481,7 +1489,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
     switch (dec_cap->chroma_format) {
         case rocDecVideoChromaFormat_Monochrome: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & VA_RT_FORMAT_YUV400) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1489,7 +1496,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case rocDecVideoChromaFormat_420: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420_12)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1497,7 +1503,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case rocDecVideoChromaFormat_422: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10 | VA_RT_FORMAT_YUV422_12)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1505,14 +1510,12 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case rocDecVideoChromaFormat_444: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV444_10 | VA_RT_FORMAT_YUV444_12)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
             break;
         }
         default: {
-            dec_cap->is_supported = 0;
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_SUCCESS;
         }
@@ -1521,7 +1524,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
     switch (dec_cap->bit_depth_minus_8) {
         case 0: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV400)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1529,7 +1531,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case 2: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV422_10 | VA_RT_FORMAT_YUV444_10)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1537,19 +1538,18 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case 4: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV420_12 | VA_RT_FORMAT_YUV422_12 | VA_RT_FORMAT_YUV444_12)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
             break;
         }
         default: {
-            dec_cap->is_supported = 0;
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_SUCCESS;
         }
     }
 
+    dec_cap->is_supported = 1;
     dec_cap->num_decoders = va_contexts_[va_ctx_id].num_dec_engines;
     dec_cap->output_format_mask = va_contexts_[va_ctx_id].output_format_mask;
     // Check to ensure 10-bit output format is not set for an 8-bit stream
