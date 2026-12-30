@@ -3056,6 +3056,7 @@ static ncclResult_t windowDeregisterNonSym(struct ncclComm* comm, struct ncclWin
       if (ret == ncclSuccess) ret = cleanupRet;
       if (!forceCleanup) goto fail;
     }
+    memset(win->rmaHostWins, 0, sizeof(win->rmaHostWins)); // a retry must not release them again
   }
 
   // Undo stage 1: intra-node IPC peer mappings.
@@ -3089,13 +3090,9 @@ static ncclResult_t windowDeregisterNonSym(struct ncclComm* comm, struct ncclWin
     stream = nullptr;
   }
 
-  {
-    ncclResult_t cleanupRet = ncclCommDeregister(comm, win->localRegHandle);
-    if (cleanupRet != ncclSuccess) {
-      if (ret == ncclSuccess) ret = cleanupRet;
-      if (!forceCleanup) goto fail;
-    }
-  }
+  // The handle is dead once its shadow entry is freed, so drop the window even if
+  // this fails, as symWindowDestroy does. ncclRegCleanup releases what is left.
+  NCCLCHECKIGNORE(ncclCommDeregister(comm, win->localRegHandle), ret);
   listRemove(devr->winSorted, &devr->winSortedCount, winIdx);
   free(win);
   return ret;

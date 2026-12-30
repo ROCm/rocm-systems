@@ -7185,6 +7185,35 @@ TEST_F(WindowDeregisterNonSymTest, StreamCreateFails_LeavesWindowRegistered) {
   EXPECT_EQ(comm->devrState.winSortedCount, 1);
 }
 
+// The retry after that failure picks up where it stopped: the MR it already
+// released is not released again.
+TEST_F(WindowDeregisterNonSymTest, RetryAfterStreamCreateFails_ReleasesMrOnce) {
+  ncclWindow_t winDev = RegisterOne(kUserPtr);
+  comm->devrState.winSorted[0].win->rmaHostWins[0] = reinterpret_cast<void*>(0x1);
+  ScopedHook rmaDereg(g_devrRmaProxyDeregister, [](ncclComm*, void*[]) { return ncclSuccess; });
+  {
+    ScopedHook create(g_hipStreamCreateWithFlags, [](hipStream_t*, unsigned int) { return hipErrorInvalidValue; });
+    ASSERT_NE(windowDeregisterNonSym(comm, winDev), ncclSuccess);
+  }
+
+  EXPECT_EQ(windowDeregisterNonSym(comm, winDev), ncclSuccess);
+  EXPECT_EQ(rmaDereg.calls, 1);
+  EXPECT_EQ(comm->devrState.winSortedCount, 0);
+}
+
+// Branch: the local deregister fails after the shadow entry is freed. The error
+// is reported, but the window is dropped: its handle is dead, and a window left
+// on the list would be torn down again by a retry or by finalize.
+TEST_F(WindowDeregisterNonSymTest, LocalDeregisterFails_DropsWindowAndReportsError) {
+  ncclWindow_t winDev = RegisterOne(kUserPtr);
+  ScopedHook dereg(g_devrNcclCommDeregister, [](const ncclComm_t, void*) { return ncclSystemError; });
+
+  EXPECT_EQ(windowDeregisterNonSym(comm, winDev), ncclSystemError);
+  ASSERT_EQ(comm->devrState.winSortedCount, 0);
+  EXPECT_EQ(windowDeregisterNonSym(comm, winDev), ncclInvalidArgument);
+  EXPECT_EQ(dereg.calls, 1);
+}
+
 // Branch: under forceCleanup a failed stream create still releases the shadow
 // entry, on the default stream, and waits for that stream before going on; the
 // failure is still reported.
