@@ -38,10 +38,17 @@ class TestCpuPower(unittest.TestCase):
             return f"expected int, got {type(value).__name__}"
         return None if value > 0 else "expected a positive value"
 
+    def _boost_target(self, socket):
+        """A limit inside the socket's frequency range that differs from the current one."""
+        rng = amdsmi.amdsmi_get_cpu_socket_freq_range(socket)
+        fmax, fmin = (int(rng[k].split()[0]) for k in ("max_socket_freq", "min_socket_freq"))
+        return lambda orig: fmax if orig != fmax else fmin
+
     def test_cpu_core_boostlimit(self):
         self.common.print_func_name("")
+        sockets = self.common.cpu_handles("socket")
         cores = self.common.cpu_handles("core")
-        if not cores:
+        if not sockets or not cores:
             return  # NOT_SUPPORTED was asserted by cpu_handles
         # One core is enough: every core goes through the same HSMP message.
         self.common.check_cpu_set_restore(
@@ -49,7 +56,7 @@ class TestCpuPower(unittest.TestCase):
             cores[0],
             amdsmi.amdsmi_get_cpu_core_boostlimit,
             amdsmi.amdsmi_set_cpu_core_boostlimit,
-            # No invalid probe: the library does not range-check, so 0 is accepted.
+            valid=self._boost_target(sockets[0]),
             validate=self._positive_int,
         )
 
@@ -79,7 +86,7 @@ class TestCpuPower(unittest.TestCase):
                 amdsmi.amdsmi_get_cpu_socket_power_cap,
                 amdsmi.amdsmi_set_cpu_socket_power_cap,
                 # No invalid probe: max + 1 is accepted by the library and firmware.
-                valid=limit,
+                valid=lambda orig, limit=limit: limit if orig != limit else limit - 1000,
                 validate=in_range,
             )
 
@@ -89,14 +96,30 @@ class TestCpuPower(unittest.TestCase):
         cores = self.common.cpu_handles("core")
         if not sockets or not cores:
             return  # NOT_SUPPORTED was asserted by cpu_handles
-        # No socket getter exists: write back the current limit of core 0 (on socket 0)
-        # and check it by reading that core, so nothing is left changed.
+        # No socket getter exists: the state is the limit of every core on socket 0.
+        # Cores are enumerated socket by socket.
+        socket_cores = cores[: len(cores) // len(sockets)]
+
+        def get(_socket):
+            return tuple(amdsmi.amdsmi_get_cpu_core_boostlimit(c) for c in socket_cores)
+
+        def set_(socket, limits):
+            if len(set(limits)) == 1:
+                amdsmi.amdsmi_set_cpu_socket_boostlimit(socket, limits[0])
+            else:  # a saved original with per-core limits
+                for core, limit in zip(socket_cores, limits):
+                    amdsmi.amdsmi_set_cpu_core_boostlimit(core, limit)
+
+        target = self._boost_target(sockets[0])
         self.common.check_cpu_set_restore(
             "socket_boostlimit",
             sockets[0],
-            lambda _socket: amdsmi.amdsmi_get_cpu_core_boostlimit(cores[0]),
-            amdsmi.amdsmi_set_cpu_socket_boostlimit,
-            validate=self._positive_int,
+            get,
+            set_,
+            valid=lambda orig: (target(orig[0]),) * len(orig),
+            validate=lambda limits: next(
+                (err for err in map(self._positive_int, limits) if err), None
+            ),
         )
 
     def test_get_cpu_pwr_svi_telemetry_all_rails(self):
@@ -127,14 +150,24 @@ class TestCpuPower(unittest.TestCase):
 
     def test_set_cpu_pwr_efficiency_mode(self):
         self.common.print_func_name("")
+        # Other CPUs echo the request on read-back, so nothing valid is written there.
+        supported = common._is_family_1ah_model_50h_5fh(self.common.cpu_family_model())
+
+        def set_(handle, value):
+            # util and ppt_limit only apply to modes 4 and 5; the rest use the defaults.
+            amdsmi.amdsmi_set_cpu_pwr_efficiency_mode(
+                handle, *(value if value[0] in (4, 5) else value[:1])
+            )
+
         for i, cpu in enumerate(self.common.cpu_handles("socket")):
-            # Only the mode is restored; util/ppt_limit are in/out arguments of the setter.
             for mode in (0, 1, 2):
                 self.common.check_cpu_set_restore(
                     f"pwr_efficiency_mode(cpu={i})",
                     cpu,
-                    lambda h: amdsmi.amdsmi_get_cpu_pwr_efficiency_mode(h)[0],
-                    amdsmi.amdsmi_set_cpu_pwr_efficiency_mode,
-                    invalid=255,
-                    valid=mode,
+                    amdsmi.amdsmi_get_cpu_pwr_efficiency_mode,
+                    set_,
+                    invalid=(255, 0, 0),
+                    valid=(mode, 0, 0),
+                    same=common._same_pwr_efficiency_mode,
+                    supported=supported,
                 )

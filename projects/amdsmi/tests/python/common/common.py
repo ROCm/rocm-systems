@@ -1872,20 +1872,32 @@ class Common:
             handles = result["processor_handles"] if isinstance(result, dict) else result
         return list(handles)
 
-    def check_cpu_set_restore(
-        self, name, handle, get, set_, invalid=None, valid=None, validate=None
-    ):
-        """Save, probe an invalid set, set a valid value, restore, and verify by re-reading.
+    @staticmethod
+    def cpu_family_model():
+        """(family, model) of the CPU, or None when it cannot be read."""
+        try:
+            return (amdsmi.amdsmi_get_cpu_family(), amdsmi.amdsmi_get_cpu_model())
+        except amdsmi.AmdSmiException:
+            return None
 
-        The original is read before any write and restored in a ``finally``, so no
-        earlier failure leaves a modified value behind. *invalid*, when given, must be
-        rejected; leave it None for a setter the library does not range-check.
-        *valid* (default: the original) must read back unchanged after a set.
-        *validate(value)* returns an error string for a malformed value, else None.
-        Where the original cannot be read, the set must report the same unsupported status.
+    def check_cpu_set_restore(
+        self, name, handle, get, set_, valid, invalid=None, validate=None, same=None, supported=True
+    ):
+        """Save, probe an invalid set, set a distinct value, restore, and verify by re-reading.
+
+        Nothing valid is written unless the original was read successfully, and it is
+        restored in a ``finally``. *valid* is a value, or ``valid(orig)`` returning one
+        that differs from the original so a setter that does nothing fails the
+        read-back; a value equal to the original is skipped. *invalid*, when given, must
+        be rejected; leave it None for a setter the library does not range-check.
+        *validate(value)* returns an error string for a malformed value, else None;
+        *same(a, b)* compares values (default ``==``). When the original cannot be read
+        (unsupported getter) or *supported* is False, only the *invalid* probe runs and
+        an unsupported getter requires the setter to return that same status.
         """
         status = amdsmi.AmdSmiStatus
         unsupported = [status.NOT_SUPPORTED, status.NO_HSMP_MSG_SUP]
+        same = same or operator.eq
         label = f"{name}({handle})"
 
         def check_value(value, what):
@@ -1893,37 +1905,48 @@ class Common:
             if err:
                 raise AssertionError(f"{label}: {what} {value!r}: {err}")
 
+        recoverable = supported
+        accept_probe = [status.INVAL, status.INPUT_OUT_OF_BOUNDS] + unsupported
+        orig = None
+        if recoverable:
+            try:
+                orig = get(handle)
+            except amdsmi.AmdSmiException as exc:
+                got = self.get_error_code(exc)[1]
+                if got not in self._normalize_expected(unsupported):
+                    raise AssertionError(f"{label}: get returned {got}") from exc
+                accept_probe = [got]
+                recoverable = False
         with self.status_sweep():
-            orig = []
-            with self.expect_status(f"\t### get {label}:", [status.SUCCESS] + unsupported):
-                orig.append(get(handle))
-            if not orig:
-                probe = invalid if valid is None else valid
-                if probe is not None:
-                    with self.expect_status(f"\t### set {label} (unsupported):", unsupported):
-                        set_(handle, probe)
+            if not recoverable:
+                if invalid is not None:
+                    with self.expect_status(
+                        f"\t### set {label} invalid {invalid!r}:", accept_probe
+                    ):
+                        set_(handle, invalid)
                 return
-            orig = orig[0]
             check_value(orig, "original")
-            valid = orig if valid is None else valid
+            target = valid(orig) if callable(valid) else valid
             try:
                 if invalid is not None:
-                    reject = [status.INVAL, status.INPUT_OUT_OF_BOUNDS] + unsupported
-                    with self.expect_status(f"\t### set {label} invalid {invalid!r}:", reject):
+                    with self.expect_status(
+                        f"\t### set {label} invalid {invalid!r}:", accept_probe
+                    ):
                         set_(handle, invalid)
-                with self.expect_status(f"\t### set {label} = {valid!r}:", [status.SUCCESS]):
-                    set_(handle, valid)
-                self._expect_cpu_value(label, get, handle, valid, check_value)
+                if not same(orig, target):
+                    with self.expect_status(f"\t### set {label} = {target!r}:", [status.SUCCESS]):
+                        set_(handle, target)
+                    self._expect_cpu_value(label, get, handle, target, check_value, same)
             finally:
                 with self.expect_status(f"\t### restore {label} = {orig!r}:", [status.SUCCESS]):
                     set_(handle, orig)
-                self._expect_cpu_value(label, get, handle, orig, check_value)
+                self._expect_cpu_value(label, get, handle, orig, check_value, same)
 
-    def _expect_cpu_value(self, label, get, handle, expected, check_value):
+    def _expect_cpu_value(self, label, get, handle, expected, check_value, same):
         with self.expect_status(f"\t### re-read {label}:", [amdsmi.AmdSmiStatus.SUCCESS]):
             now = get(handle)
             check_value(now, "read back")
-            if now != expected:
+            if not same(now, expected):
                 raise AssertionError(f"{label}: read back {now!r}, expected {expected!r}")
 
     def amdsmi_smart_init(self):
@@ -1983,10 +2006,7 @@ class Common:
             cores = amdsmi.amdsmi_get_cpucore_handles()
         except amdsmi.AmdSmiException:
             cores = []
-        try:
-            cpu = (amdsmi.amdsmi_get_cpu_family(), amdsmi.amdsmi_get_cpu_model())
-        except amdsmi.AmdSmiException:
-            cpu = None
+        cpu = self.cpu_family_model()
         handles = {"socket": sockets, "core": cores}
         skipped = []
         for entry in CPU_STATE_ENTRIES:
