@@ -429,6 +429,7 @@ HIP_TEST_CASE(Unit_hipStreamBeginRecaptureToGraph_Callback) {
  *    exec unchanged until hipGraphExecUpdate. Each other parameter change is reported to the
  *    callback and applied. Status 0 can be applied with hipGraphExecUpdate; status 1 cannot.
  *    Priority and the cooperative launch mode are attributes: they are applied with no callback.
+ *    A rejected update leaves the priority unchanged.
  * Test source
  * ------------------------
  *  - unit/graph/hipStreamBeginRecaptureToGraph.cc
@@ -803,6 +804,43 @@ HIP_TEST_CASE(Unit_hipStreamBeginRecaptureToGraph_ParameterStatus) {
     HIP_CHECK(hipGraphKernelNodeGetAttribute(node, hipLaunchAttributePriority, &value));
     REQUIRE(value.priority == greatest);
     RequireGraphLaunch(graph, s, out, {1});
+    HIP_CHECK(hipGraphDestroy(graph));
+  }
+
+  SECTION("Rejected update keeps the priority") {
+    int least = 0, greatest = 0;
+    HIP_CHECK(hipDeviceGetStreamPriorityRange(&least, &greatest));
+    if (least == greatest) {
+      HIP_SKIP_TEST("Device does not support stream priority");
+    }
+    StreamGuard high(Streams::withPriority, hipStreamDefault, greatest);
+    hipGraph_t graph = nullptr;
+    HIP_CHECK(hipStreamBeginCapture(s, kMode));
+    HIP_CHECK(EnqueueChain(s, out, 1, 2));
+    HIP_CHECK(hipStreamEndCapture(s, &graph));
+    const std::vector<hipGraphNode_t> nodes = GetNodes(graph);
+    REQUIRE(nodes.size() == 2);
+    hipKernelNodeAttrValue original{};
+    HIP_CHECK(hipGraphKernelNodeGetAttribute(nodes[1], hipLaunchAttributePriority, &original));
+    REQUIRE(original.priority != greatest);
+
+    RecaptureLog log;
+    hipGraphRecaptureCallbackData callback{RejectSecondRecapture, &log};
+    HIP_CHECK(hipStreamBeginRecaptureToGraph(high.stream(), kMode, graph, &callback));
+    HIP_CHECK(LaunchWrite(high.stream(), out, 11));
+    HIP_CHECK_ERROR(LaunchWrite(high.stream(), out + 1, 22), hipErrorGraphRecaptureFailure);
+    hipGraph_t returned = nullptr;
+    HIP_CHECK(EndRecapture(high.stream(), &returned));
+    REQUIRE(returned == graph);
+    REQUIRE(log.calls == 2);
+
+    // The accepted node follows the recapturing stream and the rejected one does not.
+    hipKernelNodeAttrValue value{};
+    HIP_CHECK(hipGraphKernelNodeGetAttribute(nodes[0], hipLaunchAttributePriority, &value));
+    REQUIRE(value.priority == greatest);
+    HIP_CHECK(hipGraphKernelNodeGetAttribute(nodes[1], hipLaunchAttributePriority, &value));
+    REQUIRE(value.priority == original.priority);
+    RequireGraphLaunch(graph, s, out, {11, 2});
     HIP_CHECK(hipGraphDestroy(graph));
   }
 

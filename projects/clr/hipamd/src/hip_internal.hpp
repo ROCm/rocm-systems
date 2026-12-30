@@ -479,8 +479,9 @@ namespace hip {
     bool InRecaptureCallback();
     /// Returns last captured graph node
     const std::vector<hip::GraphNode*>& GetLastCapturedNodes() const { return lastCapturedNodes_; }
-    /// Set last captured graph node; copies stream priority onto kernel nodes.
-    void SetLastCapturedNode(hip::GraphNode* graphNode);
+    /// Set last captured graph node; copies stream priority onto kernel nodes unless
+    /// inheritPriority is false.
+    void SetLastCapturedNode(hip::GraphNode* graphNode, bool inheritPriority = true);
     /// Returns dependencies removed during capture
     const std::vector<hip::GraphNode*>& GetRemovedDependencies() const {
       return removedDependencies_;

@@ -816,6 +816,11 @@ class Graph {
   void SetRecapturingStream(hip::Stream* stream) {
     recapturingStream_.store(stream, std::memory_order_release);
   }
+  //! Claims the graph for a recapture. Returns false when another stream already holds it.
+  bool TrySetRecapturingStream(hip::Stream* stream) {
+    hip::Stream* expected = nullptr;
+    return recapturingStream_.compare_exchange_strong(expected, stream, std::memory_order_acq_rel);
+  }
 
   void AddManualNodeDuringCapture(GraphNode* node) { capturedNodes_.insert(node); }
 
@@ -4810,17 +4815,17 @@ class GraphExtMemcpyBatchNode : public GraphNode {
 
 
 // Defined here so hip::GraphNode is complete.
-inline void hip::Stream::SetLastCapturedNode(hip::GraphNode* graphNode) {
+inline void hip::Stream::SetLastCapturedNode(hip::GraphNode* graphNode, bool inheritPriority) {
   if (graphNode == nullptr) {
     return;
   }
   lastCapturedNodes_ = {graphNode};
   graphNode->SetCaptureOrigin(this, ++captureSeq_);
-  // Every caller passes a node freshly created on this stream during capture,
-  // so this is the point where a captured kernel inherits the stream priority.
-  // Fork/join propagation goes through AddCrossCapturedNode, which never
-  // re-stamps an existing node.
-  if (graphNode->GetType() == hipGraphNodeTypeKernel) {
+  // The node was just captured or recaptured on this stream, so this is the point
+  // where a kernel inherits the stream priority. A recaptured node whose update was
+  // rejected keeps its own. Fork/join propagation goes through AddCrossCapturedNode,
+  // which never re-stamps an existing node.
+  if (inheritPriority && graphNode->GetType() == hipGraphNodeTypeKernel) {
     graphNode->SetCapturedPriority(priority_);
   }
 }

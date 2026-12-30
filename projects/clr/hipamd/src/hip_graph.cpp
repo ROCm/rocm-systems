@@ -1529,14 +1529,16 @@ hipError_t hipStreamBeginRecaptureToGraph(hipStream_t stream, hipStreamCaptureMo
     HIP_RETURN(hipErrorIllegalState);
   }
 
-  g->ReleaseAllUserObjects();
+  // Atomically mark the graph as being recaptured by s, before the stream starts capturing.
+  // If two threads recapture into the same graph, the second one fails here.
+  if (!g->TrySetRecapturingStream(s)) {
+    HIP_RETURN(hipErrorIllegalState);
+  }
   auto state = std::make_unique<hip::GraphRecapture>();
   state->originals = g->GetNodes();
   if (callbackData != nullptr && callbackData->callbackFunc != nullptr) {
     state->callback = *callbackData;
   }
-  // Publish the recapture state before capture becomes visible to other threads.
-  g->SetRecapturingStream(s);
   s->SetGraphRecapture(std::move(state));
   hipError_t status = hipStreamBeginCapture_common(stream, mode, graph);
   if (status != hipSuccess) {
@@ -1544,6 +1546,8 @@ hipError_t hipStreamBeginRecaptureToGraph(hipStream_t stream, hipStreamCaptureMo
     s->ClearGraphRecapture();
     HIP_RETURN(status);
   }
+  // A failed begin must leave the caller's graph unchanged, so release only after success.
+  g->ReleaseAllUserObjects();
   HIP_RETURN(hipSuccess);
 }
 
@@ -4468,10 +4472,13 @@ static hipGraphRecaptureStatus RecaptureUpdateStatus(const hip::Stream* capturin
 }
 
 static void RecaptureRecordMatch(hip::Stream* capturing, hip::GraphRecapture& rc,
-                                hip::GraphNode* original, hip::GraphNode** matched) {
+                                hip::GraphNode* original, hip::GraphNode** matched,
+                                bool updated = true) {
   rc.next++;
   *matched = original;
-  capturing->SetLastCapturedNode(original);
+  // A rejected node keeps its priority. It still takes its capture position, which
+  // hipGraphExecUpdate uses to pair nodes.
+  capturing->SetLastCapturedNode(original, updated);
 }
 
 static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc,
@@ -4513,9 +4520,9 @@ static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc
   if (status == hipGraphRecaptureError || callbackResult != hipSuccess) {
     rc.terminated = true;
     // A rejected update still consumes the original. A status-2 node does not, so end capture
-    // fails afterwards (either path writes the candidate's parameters).
+    // fails afterwards (neither path writes the candidate's parameters).
     if (status != hipGraphRecaptureError) {
-      RecaptureRecordMatch(capturing, rc, original, matched);
+      RecaptureRecordMatch(capturing, rc, original, matched, false);
     } else {
       *matched = nullptr;
     }
