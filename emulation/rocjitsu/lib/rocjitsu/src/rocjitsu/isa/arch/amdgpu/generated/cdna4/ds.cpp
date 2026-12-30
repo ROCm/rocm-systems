@@ -1425,6 +1425,9 @@ DsReadB32Ds::DsReadB32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds && !inst_.acc) {
+    load_ = {1, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
+  }
   if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
   }
@@ -1465,6 +1468,11 @@ DsRead2B32Ds::DsRead2B32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds && !inst_.acc) {
+    load_ = {1, 2, {inst_.offset0 * 4U, inst_.offset1 * 4U}};
+    flags_ |= SIMPLE_MEMORY_RESULT;
+    flags_ |= CONDITIONAL_MEMORY_LANES;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::LGKMCNT,
       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS : amdgpu::MemoryCompletionClass::LDS)}});
@@ -1502,6 +1510,11 @@ DsRead2st64B32Ds::DsRead2st64B32Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds && !inst_.acc) {
+    load_ = {1, 2, {inst_.offset0 * 256U, inst_.offset1 * 256U}};
+    flags_ |= SIMPLE_MEMORY_RESULT;
+    flags_ |= CONDITIONAL_MEMORY_LANES;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::LGKMCNT,
       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS : amdgpu::MemoryCompletionClass::LDS)}});
@@ -3267,6 +3280,9 @@ DsReadB64Ds::DsReadB64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds && !inst_.acc) {
+    load_ = {2, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
+  }
   if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
   }
@@ -3307,6 +3323,11 @@ DsRead2B64Ds::DsRead2B64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds && !inst_.acc) {
+    load_ = {2, 2, {inst_.offset0 * 8U, inst_.offset1 * 8U}};
+    flags_ |= SIMPLE_MEMORY_RESULT;
+    flags_ |= CONDITIONAL_MEMORY_LANES;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::LGKMCNT,
       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS : amdgpu::MemoryCompletionClass::LDS)}});
@@ -3344,6 +3365,11 @@ DsRead2st64B64Ds::DsRead2st64B64Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds && !inst_.acc) {
+    load_ = {2, 2, {inst_.offset0 * 512U, inst_.offset1 * 512U}};
+    flags_ |= SIMPLE_MEMORY_RESULT;
+    flags_ |= CONDITIONAL_MEMORY_LANES;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::LGKMCNT,
       (inst_.gds != 0 ? amdgpu::MemoryCompletionClass::GDS : amdgpu::MemoryCompletionClass::LDS)}});
@@ -3795,6 +3821,9 @@ DsReadB96Ds::DsReadB96Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds && !inst_.acc) {
+    load_ = {3, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
+  }
   if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
   }
@@ -3835,6 +3864,9 @@ DsReadB128Ds::DsReadB128Ds(const MachineInst *inst)
   num_dst_ = 1;
   dsmem.apply_fieldless_caps(false, false, false);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (!inst_.gds && !inst_.acc) {
+    load_ = {4, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
+  }
   if (!inst_.gds) {
     flags_ |= SIMPLE_MEMORY_RESULT;
   }

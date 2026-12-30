@@ -839,6 +839,7 @@ protected:
   virtual void append_src_operand(std::string &out, uint8_t operand_index) const {
     out += src_operands_[operand_index]->name();
   }
+
   /// @brief Instruction property flags bitmask.
   uint64_t flags_ = 0;
   std::unique_ptr<DynamicInstState> data_;
@@ -858,6 +859,10 @@ protected:
 
 protected:
   std::string_view mnemonic_;
+
+public:
+  /// Layout of a plain full-dword LDS transfer, if described by the decoder.
+  [[nodiscard]] virtual const amdgpu::LdsLoad *amdgpu_lds_load() const { return nullptr; }
 };
 
 /// @brief Return a callback from the per-ISA backend active during decoding.

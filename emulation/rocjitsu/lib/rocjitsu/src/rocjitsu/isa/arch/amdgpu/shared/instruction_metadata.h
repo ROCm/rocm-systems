@@ -5,9 +5,20 @@
 
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/operations.h"
 
+#include <array>
 #include <cstdint>
 
 namespace rocjitsu::amdgpu {
+
+/// A full-dword LDS load from the first source VGPR into consecutive
+/// words of the first destination. Offsets are bytes before relocation.
+struct LdsLoad {
+  uint8_t words; ///< Number of dwords per address.
+  uint8_t parts; ///< Number of addresses. Zero if the instruction has no such load.
+  std::array<uint32_t, 2> offsets;
+};
+
+constexpr uint32_t ds_byte_offset(uint32_t lo, uint32_t hi) { return lo | (hi << 8); }
 
 /// @brief Decoded addressing family, independent of issue and completion policy.
 /// @details FLAT instructions retain Flat until addresses are resolved at issue.

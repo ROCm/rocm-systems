@@ -5204,6 +5204,14 @@ class CodeGenerator:
                 cgen.Statement(f'using OpEncoding = {inst_enc.fmt_enc_name}MachineInst')
             )
             class_members.append(cgen.Statement('const OpEncoding inst_'))
+            if self._can_describe_lds_loads(enc_upper):
+                class_members.append(cgen.Statement('amdgpu::LdsLoad load_{}'))
+                class_members.append(
+                    cgen.Line(
+                        'const amdgpu::LdsLoad *amdgpu_lds_load() const override '
+                        '{ return load_.parts ? &load_ : nullptr; }'
+                    )
+                )
             if owns_extension_words:
                 raw_word_count = (inst_enc.bit_cnt + 31) // 32 + extension_word_capacity
                 class_members.append(
@@ -10876,6 +10884,34 @@ class CodeGenerator:
         L.append('  set_data(std::move(d));')
         return '\n'.join(L)
 
+    @staticmethod
+    def _ds_pair_stride(sem: InstructionSemantics) -> int:
+        return sem.elem_size * (64 if sem.operation == 'st64' else 1)
+
+    def _can_describe_lds_loads(self, encoding: str) -> bool:
+        return encoding in ('ENC_VDS', 'ENC_DS') and self.isa_spec.arch_name in (
+            'cdna4',
+            'cdna5',
+            'rdna3',
+            'rdna3_5',
+            'rdna4',
+        )
+
+    def _lds_load_description(self, sem: InstructionSemantics) -> str | None:
+        """Describe full-dword loads using the same displacements as execution."""
+        if sem.semantic_class == 'ds_read' and sem.elem_size >= 4:
+            words = sem.elem_size * sem.num_elems // 4
+            parts = 1
+            offsets = 'amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)'
+        elif sem.semantic_class == 'ds_read2':
+            words = sem.elem_size // 4
+            parts = 2
+            stride = self._ds_pair_stride(sem)
+            offsets = f'inst_.offset0 * {stride}U, inst_.offset1 * {stride}U'
+        else:
+            return None
+        return f'load_ = {{{words}, {parts}, {{{offsets}}}}};'
+
     def _gen_ds_read2(
         self, dst: list[str], src: list[str], sem: InstructionSemantics
     ) -> str:
@@ -10892,10 +10928,7 @@ class CodeGenerator:
         L = []
         esz = sem.elem_size  # 4 for B32, 8 for B64
         dwords_per_access = esz // 4  # 1 for B32, 2 for B64
-        if sem.operation == 'st64':
-            stride_scale = f'{esz * 64}U'
-        else:
-            stride_scale = f'{esz}U'
+        stride_scale = f'{self._ds_pair_stride(sem)}U'
         lanes = (
             'wf.memory_exec(*this)'
             if self._uses_first_gds_lane('ds_read2')
@@ -15039,9 +15072,26 @@ class CodeGenerator:
                             ctor_body_parts.append(
                                 'flags_ |= EXPLICIT_REGISTER_ACCESSES;'
                             )
-                        # Both addresses fill one contiguous full-dword VGPR tuple.
-                        if _mem_sem.semantic_class == 'ds_read2':
-                            ctor_body_parts.append('flags_ |= SIMPLE_MEMORY_RESULT;')
+
+                    if direct_memory and self._can_describe_lds_loads(enc.enc_name):
+                        layout = self._lds_load_description(_mem_sem)
+                        if layout:
+                            checks = [
+                                f'!inst_.{field}'
+                                for field in ('gds', 'acc')
+                                if field in inst_field_names
+                            ]
+                            # Both addresses fill one contiguous full-dword result.
+                            if _mem_sem.semantic_class == 'ds_read2':
+                                layout += ' flags_ |= SIMPLE_MEMORY_RESULT;'
+                                # CDNA4 can suppress issue when the result crosses
+                                # the wave's ordinary VGPR bank.
+                                if self.isa_spec.arch_name == 'cdna4':
+                                    layout += ' flags_ |= CONDITIONAL_MEMORY_LANES;'
+                            if checks:
+                                guard = ' && '.join(checks)
+                                layout = f'if ({guard}) {{ {layout} }}'
+                            ctor_body_parts.append(layout)
 
                     if _mem_sem and (
                         self._uses_first_gds_lane(_mem_sem.semantic_class)

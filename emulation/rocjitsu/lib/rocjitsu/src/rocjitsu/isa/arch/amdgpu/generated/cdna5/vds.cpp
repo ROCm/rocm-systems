@@ -1100,6 +1100,7 @@ DsLoadB32Vds::DsLoadB32Vds(const MachineInst *inst)
   addr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  load_ = {1, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                                          amdgpu::MemoryCompletionClass::LDS}});
@@ -1135,6 +1136,7 @@ DsLoad2addrB32Vds::DsLoad2addrB32Vds(const MachineInst *inst)
   addr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  load_ = {1, 2, {inst_.offset0 * 4U, inst_.offset1 * 4U}};
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                                          amdgpu::MemoryCompletionClass::LDS}});
@@ -1171,6 +1173,7 @@ DsLoad2addrStride64B32Vds::DsLoad2addrStride64B32Vds(const MachineInst *inst)
   addr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  load_ = {1, 2, {inst_.offset0 * 256U, inst_.offset1 * 256U}};
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                                          amdgpu::MemoryCompletionClass::LDS}});
@@ -2434,6 +2437,7 @@ DsLoadB64Vds::DsLoadB64Vds(const MachineInst *inst)
   addr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  load_ = {2, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                                          amdgpu::MemoryCompletionClass::LDS}});
@@ -2469,6 +2473,7 @@ DsLoad2addrB64Vds::DsLoad2addrB64Vds(const MachineInst *inst)
   addr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  load_ = {2, 2, {inst_.offset0 * 8U, inst_.offset1 * 8U}};
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                                          amdgpu::MemoryCompletionClass::LDS}});
@@ -2505,6 +2510,7 @@ DsLoad2addrStride64B64Vds::DsLoad2addrStride64B64Vds(const MachineInst *inst)
   addr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  load_ = {2, 2, {inst_.offset0 * 512U, inst_.offset1 * 512U}};
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                                          amdgpu::MemoryCompletionClass::LDS}});
@@ -3385,6 +3391,7 @@ DsLoadB96Vds::DsLoadB96Vds(const MachineInst *inst)
   addr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  load_ = {3, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                                          amdgpu::MemoryCompletionClass::LDS}});
@@ -3420,6 +3427,7 @@ DsLoadB128Vds::DsLoadB128Vds(const MachineInst *inst)
   addr.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  load_ = {4, 1, {amdgpu::ds_byte_offset(inst_.offset0, inst_.offset1)}};
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::DSCNT,
                                                          amdgpu::MemoryCompletionClass::LDS}});

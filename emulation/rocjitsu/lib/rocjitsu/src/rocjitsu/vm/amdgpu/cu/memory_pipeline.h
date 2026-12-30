@@ -175,6 +175,8 @@ public:
   void cancel(Wavefront &wf);
 
 protected:
+  bool tracks_lifecycle() const { return statistics_.track_lifecycle(); }
+
   virtual VmAccessOutcome initiate_access(Instruction &inst, Wavefront &wf) = 0;
   /// Synchronous writeback returns Complete. A backend submitting deferred work
   /// takes one callback and invokes it exactly once when the response is ready,
@@ -339,6 +341,10 @@ public:
   LocalMemPipeline() : MemoryPipeline(WaitCounterType::LGKMCNT) {}
   /// Capture synchronous indexed GDS errors before its source locks are registered.
   static void capture_gds_violations(VectorMemState &data, const Wavefront &wf);
+
+private:
+  friend class ComputeUnitCore;
+  bool try_load_private_lds(const Instruction &inst, Wavefront &wf);
 
 protected:
   VmAccessOutcome initiate_access(Instruction &inst, Wavefront &wf) override;

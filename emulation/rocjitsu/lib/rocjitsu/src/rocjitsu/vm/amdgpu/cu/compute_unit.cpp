@@ -4077,7 +4077,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
                      .debugging = debugger_active};
   // The registry decoder supplies issue metadata. Specialize only properties
   // established by that metadata. Every wave still uses the same dependency
-  // checks, generated execution handler, routing and retirement below.
+  // checks and retirement below.
   if constexpr (RetainedSync && !Record) {
     constexpr uint64_t categories = SALU | VALU | BRANCH | COND_BRANCH;
     constexpr uint64_t allowed = categories | IGNORES_EXEC | PREDICATED_DEF | RESULT_COPY |
@@ -4096,8 +4096,14 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     // Operand completeness affects only dependency checking.
     const auto flags = instruction.flags() & ~EXPLICIT_REGISTER_ACCESSES;
     const bool nonmemory = (flags & categories) && !(flags & ~allowed);
-    const bool load = ((flags == (simple | rocjitsu::LDS | DIRECT_REGISTER_ACCESSES) &&
-                        instruction.amdgpu_memory_addressing() == MemoryAddressing::Lds) ||
+    // A described LDS transfer can reuse the decode. Its issue lanes and
+    // register allocation are still checked separately for every wave.
+    const bool local_load =
+        (flags & ~(VSKIP_AFFECTED | CONDITIONAL_MEMORY_LANES)) ==
+            (simple | rocjitsu::LDS | DIRECT_REGISTER_ACCESSES) &&
+        (!(flags & CONDITIONAL_MEMORY_LANES) || instruction.amdgpu_lds_load()) &&
+        instruction.amdgpu_memory_addressing() == MemoryAddressing::Lds;
+    const bool load = (local_load ||
                        ((flags & ~DIRECT_REGISTER_ACCESSES) == (simple | VMEM) &&
                         instruction.amdgpu_memory_addressing() == MemoryAddressing::Global) ||
                        (flags == (simple | SMEM) &&
@@ -4249,9 +4255,8 @@ ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const Decode
   }
   // Skipped vector instructions never issue: no register/plugin effects, wait
   // counter changes, or async matrix submission. Scalar instructions still run.
-  // Simple loads exclude VSKIP_AFFECTED. Adjacent waves can differ in MODE.
-  if (!simple_load && (active->mode_raw() & Wavefront::VSKIP_BIT) && inst->is_vskip_affected())
-      [[unlikely]] {
+  // Adjacent waves reusing the same instruction can differ in MODE.
+  if ((active->mode_raw() & Wavefront::VSKIP_BIT) && inst->is_vskip_affected()) [[unlikely]] {
     active->pc += inst_size;
     return finish_issue(IssueOutcome::NotIssued);
   }
@@ -4337,9 +4342,9 @@ ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const Decode
       (general && wait_producer() && !(inst->flags() & SIMPLE_MEMORY_RESULT) && wait_state &&
        !wait_state->empty() &&
        MemoryWaitScoreboard::needs_prepared_payload_lanes(*inst, config_.arch));
-  const bool independent_lds = simple_load && (inst->flags() & rocjitsu::LDS) && wait_state &&
-                               config_.arch == IsaFamily::Cdna5 && !config_.xcnt_checks_enabled() &&
-                               plugin_group_->empty() &&
+  const bool synchronous_lds = simple_load && (inst->flags() & rocjitsu::LDS) &&
+                               !config_.xcnt_checks_enabled() && plugin_group_->empty();
+  const bool independent_lds = synchronous_lds && config_.arch == IsaFamily::Cdna5 && wait_state &&
                                wait_state->try_issue_disjoint_lds_load(*inst, *active);
   bool wait_checked = independent_lds;
 
@@ -4590,8 +4595,10 @@ ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const Decode
     }
   }
   const uint32_t executing_process = active->process_id();
+  const bool service_lds = synchronous_lds && !was_in_trap_handler && !routed_memory_listener_ &&
+                           !util::Logger::group_enabled(util::Logger::GROUP_VM);
   const util::Result execution_result =
-      execute_instruction_locked(inst, *active, &execution_failure_detail_);
+      execute_instruction_locked(inst, *active, &execution_failure_detail_, service_lds);
   if (execution_result.succeeded() && check_prepared_memory) {
     if (wait_state) {
       wait_state->check_instruction(*inst, *active);
@@ -4949,12 +4956,8 @@ ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const Decode
       if (reuse_decoded) {
         memory_storage().collect(*inst);
       }
-      // A memory execute path can intentionally reject an invalid complete
-      // register operand before constructing pipeline state. Treat that as a
-      // fully suppressed instruction: no route callback, wait-counter update,
-      // or memory transaction is permitted. Retain the decode for reuse,
-      // including warm LDS-direct entries whose EXEC mask is zero and whose
-      // prior dynamic state is retired.
+      // A suppressed access or a completed synchronous transfer has no
+      // request to route. A warm decode can still own inactive storage.
       if (deferred_gds_sources) {
         lock_gds_sources(*inst, *active, deferred_gds_sources);
       }
