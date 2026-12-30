@@ -59,6 +59,9 @@ enum class KeeperOperation : uint32_t {
   WrapFile,
   OpenFile,
   ReserveFile,
+  WrapPendingFile, ///< Retain native backing without assigning allocation flags.
+  ReopenToken,     ///< Forward the private reply endpoint to a captured System V token.
+  SnapshotFile,    ///< Create and reserve a regular file for a procfs snapshot.
 };
 
 // Keep inline metadata in one small seqpacket. Map larger files instead.

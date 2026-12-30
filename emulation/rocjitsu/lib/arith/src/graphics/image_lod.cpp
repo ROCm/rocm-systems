@@ -33,7 +33,7 @@ namespace {
 using namespace rocjitsu::arith;
 // Finite coordinate differences saturate to FP32 and flush on underflow.
 // Infinite differences have one extra exponent step, including opposite cube faces.
-double gfx1150_gradient(double value) {
+double query_gradient(double value) {
   constexpr double largest = 0x1.fffffep127;
   if (__builtin_isinf(value)) {
     return __builtin_copysign(2 * largest, value);
@@ -49,9 +49,9 @@ template <int Lanes, ImageLodModel Model>
 int get_lod(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
             const rj_internal_arith_image_gradients *input,
             const rj_internal_arith_image_lod_controls *control) {
-  if constexpr (Model != ImageLodModel::Gfx1150) {
-    if (int error = loose_only(flags, false)) {
-      return error;
+  if constexpr (Model == ImageLodModel::Gfx11) {
+    if (is_exact(flags)) {
+      return get_lod<Lanes, ImageLodModel::LevelZero>(flags, exec_mask, mode, d, input, control);
     }
   }
   if (int error = validate(flags, mode)) {
@@ -66,18 +66,18 @@ int get_lod(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *
   for (int quad = 0; quad < Lanes / 4; ++quad) {
     if ((exec_mask >> (4 * quad)) & 15) {
       gradients[quad] = input[quad];
-      if constexpr (Model == ImageLodModel::Gfx1150) {
+      if constexpr (Model == ImageLodModel::LevelZero) {
         for (int axis = 0; axis < int(control->dimensions); ++axis) {
-          gradients[quad].dx[axis] = gfx1150_gradient(gradients[quad].dx[axis]);
-          gradients[quad].dy[axis] = gfx1150_gradient(gradients[quad].dy[axis]);
+          gradients[quad].dx[axis] = query_gradient(gradients[quad].dx[axis]);
+          gradients[quad].dy[axis] = query_gradient(gradients[quad].dy[axis]);
         }
       }
     }
   }
-  // On GFX11.5, a zero derivative still contributes its coordinate's
+  // For level-zero queries a zero derivative still contributes its coordinate's
   // minimum exponent to the shared fixed-point scale.
   int min_exponent = INT32_MIN;
-  if constexpr (Model == ImageLodModel::Gfx1150) {
+  if constexpr (Model == ImageLodModel::LevelZero) {
     for (int axis = 0; axis < int(control->dimensions); ++axis) {
       min_exponent =
           image_lod::maximum(min_exponent, image_lod::bit_width(control->extents[axis]) - 127);
@@ -128,35 +128,35 @@ int rj_internal_arith_image_get_lod_w64(uint64_t flags, uint64_t exec_mask,
   return get_lod<64, ImageLodModel::Gfx11>(flags, exec_mask, instruction_flags, d, quad_inputs,
                                            controls);
 }
-// Return selected-mip and raw LOD using the inherited gfx10 policy.
+// Return selected-mip and raw LOD using level-zero extents on GFX10.
 int rj_internal_arith_image_get_lod_w32_gfx10(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const rj_internal_arith_image_gradients *quad_inputs,
     const rj_internal_arith_image_lod_controls *controls) {
-  return get_lod<32, ImageLodModel::Gfx10>(flags, exec_mask, instruction_flags, d, quad_inputs,
-                                           controls);
+  return get_lod<32, ImageLodModel::LevelZero>(flags, exec_mask, instruction_flags, d, quad_inputs,
+                                               controls);
 }
-// Return selected-mip and raw LOD using the inherited gfx10 policy.
+// Return selected-mip and raw LOD using level-zero extents on GFX10.
 int rj_internal_arith_image_get_lod_w64_gfx10(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const rj_internal_arith_image_gradients *quad_inputs,
     const rj_internal_arith_image_lod_controls *controls) {
-  return get_lod<64, ImageLodModel::Gfx10>(flags, exec_mask, instruction_flags, d, quad_inputs,
-                                           controls);
+  return get_lod<64, ImageLodModel::LevelZero>(flags, exec_mask, instruction_flags, d, quad_inputs,
+                                               controls);
 }
 // Return selected-mip and raw LOD using the RDNA 3.5 policy.
 int rj_internal_arith_image_get_lod_w32_gfx1150(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const rj_internal_arith_image_gradients *quad_inputs,
     const rj_internal_arith_image_lod_controls *controls) {
-  return get_lod<32, ImageLodModel::Gfx1150>(flags, exec_mask, instruction_flags, d, quad_inputs,
-                                             controls);
+  return get_lod<32, ImageLodModel::LevelZero>(flags, exec_mask, instruction_flags, d, quad_inputs,
+                                               controls);
 }
 // Return selected-mip and raw LOD using the RDNA 3.5 policy.
 int rj_internal_arith_image_get_lod_w64_gfx1150(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const rj_internal_arith_image_gradients *quad_inputs,
     const rj_internal_arith_image_lod_controls *controls) {
-  return get_lod<64, ImageLodModel::Gfx1150>(flags, exec_mask, instruction_flags, d, quad_inputs,
-                                             controls);
+  return get_lod<64, ImageLodModel::LevelZero>(flags, exec_mask, instruction_flags, d, quad_inputs,
+                                               controls);
 }

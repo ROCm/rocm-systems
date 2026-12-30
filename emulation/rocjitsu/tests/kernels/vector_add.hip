@@ -23,6 +23,7 @@ extern "C" __global__ void vector_add(const float *__restrict__ A, const float *
   constexpr unsigned BLOCK_SIZE = 64;
   unsigned gid = blockIdx.x * BLOCK_SIZE + threadIdx.x;
 
-  if (gid < N)
+  if (gid < N) {
     C[gid] = A[gid] + B[gid];
+  }
 }

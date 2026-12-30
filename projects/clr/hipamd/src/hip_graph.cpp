@@ -52,6 +52,31 @@ inline hipError_t ihipGraphExecNodeUpdate(GraphExecBase* graphExec,
   return status;
 }
 
+//! True when `dst` is `src` or sits beneath it, walking up from `dst` through the child graph
+//! nodes that hold each graph. Moving `src` under such a `dst` would make it contain itself.
+static bool ihipGraphIsSelfOrDescendant(hip::Graph* dst, hip::Graph* src) {
+  for (hip::Graph* g = dst; g != nullptr;) {
+    if (g == src) {
+      return true;
+    }
+    auto* owner = g->GetOwningNode();
+    g = (owner != nullptr) ? owner->GetParentGraph() : nullptr;
+  }
+  return false;
+}
+
+//! True when an active stream capture, including an invalidated one not yet ended, records
+//! into `graph`. The capturing stream owns that graph until the capture ends.
+static bool ihipGraphIsActiveCaptureGraph(hip::Graph* graph) {
+  amd::ScopedLock lock(g_streamSetLock);
+  for (auto stream : g_allCapturingStreams) {
+    if (stream->GetCaptureGraph() == graph) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Accepts a linear 3D description (no arrays, unit height/depth, zero positions) on a 1D-family node.
 inline bool ihipMemcpy3DParmsAsLinear(const hipMemcpy3DParms* params, void** dst,
                                       const void** src, size_t* count) {
@@ -76,6 +101,25 @@ inline hipMemcpy3DParms ihipLinearAsMemcpy3DParms(void* dst, const void* src, si
   params.extent = make_hipExtent(count, 1, 1);
   params.kind = kind;
   return params;
+}
+
+//! The dependency rules ihipGraphAddNode enforces, checked without changing the graph.
+//! ihipGraphAddNode inserts the node before it validates, and a child graph node created with
+//! ownership move takes the caller's graph when constructed, so it must not be built for a
+//! call that would then fail.
+static hipError_t ihipValidateDependencies(hip::Graph* graph,
+                                           hip::GraphNode* const* pDependencies,
+                                           size_t numDependencies) {
+  std::unordered_set<hip::GraphNode*> seen;
+  for (size_t i = 0; i < numDependencies; i++) {
+    if (!hip::GraphNode::isNodeValid(pDependencies[i]) ||
+        graph != pDependencies[i]->GetParentGraph() ||
+        seen.find(pDependencies[i]) != seen.end()) {
+      return hipErrorInvalidValue;
+    }
+    seen.insert(pDependencies[i]);
+  }
+  return hipSuccess;
 }
 
 inline hipError_t ihipGraphAddNode(hip::GraphNode* graphNode, hip::Graph* graph,
@@ -260,7 +304,20 @@ hipError_t ihipGraphAddMemsetNode(hip::GraphNode** pGraphNode, hip::Graph* graph
   if (depth == 0) {
     return hipErrorInvalidValue;
   }
-  if (pMemsetParams->height == 1) {
+  if (depth > 1) {
+    // Captured 3D fills have a byte pattern and retain the allocation's slice
+    // height even when the fill covers a single row in each slice.
+    const hipExtent extent = {pMemsetParams->width, pMemsetParams->height, depth};
+    if (extent.width > SIZE_MAX / extent.height ||
+        extent.width * extent.height > SIZE_MAX / depth) {
+      return hipErrorInvalidValue;
+    }
+    size_t offset = 0;
+    amd::Memory* memObj = getMemoryObjectForCurrentDevice(pMemsetParams->dst, offset);
+    status = ihipMemset3D_validate({pMemsetParams->dst, pMemsetParams->pitch, arrWidth, arrHeight},
+                                   memObj, offset, pMemsetParams->value, extent,
+                                   extent.width * extent.height * depth);
+  } else if (pMemsetParams->height == 1) {
     size_t offset = 0;
     amd::Memory* memObj = getMemoryObjectForCurrentDevice(pMemsetParams->dst, offset);
     if (memObj == nullptr) {
@@ -269,20 +326,25 @@ hipError_t ihipGraphAddMemsetNode(hip::GraphNode** pGraphNode, hip::Graph* graph
     status = ihipMemset_validate(memObj, pMemsetParams->value, pMemsetParams->elementSize,
                                  pMemsetParams->width * pMemsetParams->elementSize, offset);
   } else {
-    if (pMemsetParams->pitch < (pMemsetParams->width * pMemsetParams->elementSize)) {
+    if (depth > SIZE_MAX / pMemsetParams->height) {
       return hipErrorInvalidValue;
     }
-    auto sizeBytes =
-        pMemsetParams->width * pMemsetParams->height * depth * pMemsetParams->elementSize;
+    size_t widthBytes = 0;
+    status = ihipMemset2D_validate(pMemsetParams->dst, pMemsetParams->pitch, pMemsetParams->width,
+                                   pMemsetParams->height * depth, pMemsetParams->elementSize,
+                                   widthBytes);
+    if (status != hipSuccess) {
+      return status;
+    }
+    const size_t sizeBytes = widthBytes * pMemsetParams->height * depth;
     size_t offset = 0;
     amd::Memory* memObj = getMemoryObjectForCurrentDevice(pMemsetParams->dst, offset, sizeBytes);
     if (memObj == nullptr) {
       return hipErrorInvalidValue;
     }
     status = ihipMemset3D_validate(
-        {pMemsetParams->dst, pMemsetParams->pitch, pMemsetParams->width, pMemsetParams->height},
-        memObj, offset, pMemsetParams->value, {pMemsetParams->width, pMemsetParams->height, depth},
-        sizeBytes);
+        {pMemsetParams->dst, pMemsetParams->pitch, widthBytes, pMemsetParams->height}, memObj,
+        offset, pMemsetParams->value, {widthBytes, pMemsetParams->height, depth}, sizeBytes);
   }
   if (status != hipSuccess) {
     return status;
@@ -1157,22 +1219,30 @@ hipError_t capturehipMemsetAsync(hipStream_t& stream, void*& dst, int& value, si
 }
 
 hipError_t capturehipMemset2DAsync(hipStream_t& stream, void*& dst, size_t& pitch, int& value,
-                                   size_t& width, size_t& height) {
+                                   size_t& elementSize, size_t& width, size_t& height) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
           "[hipGraph] Current capture node Memset2D on stream : %p", stream);
   hipMemsetParams memsetParams = {0};
   if (!hip::isValid(stream)) {
     return hipErrorContextIsDestroyed;
   }
+  if (width == 0 || height == 0) {
+    return hipSuccess;
+  }
+  size_t widthBytes = 0;
+  hipError_t status = ihipMemset2D_validate(dst, pitch, width, height, elementSize, widthBytes);
+  if (status != hipSuccess) {
+    return status;
+  }
   memsetParams.dst = dst;
   memsetParams.value = value;
+  memsetParams.elementSize = elementSize;
   memsetParams.width = width;
   memsetParams.height = height;
   memsetParams.pitch = pitch;
-  memsetParams.elementSize = 1;
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
   hip::GraphNode* pGraphNode;
-  hipError_t status = ihipGraphAddMemsetNode(
+  status = ihipGraphAddMemsetNode(
       &pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
       s->GetLastCapturedNodes().size(), &memsetParams, true, 1, 1, 1, s->DeviceId());
   if (status != hipSuccess) {
@@ -1410,6 +1480,11 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
     HIP_RETURN(hipErrorInvalidValue);
   }
   hip::Graph* g = reinterpret_cast<hip::Graph*>(graph);
+  // A capturing stream owns the graph it records into until the capture ends, and a moved
+  // graph is already owned by its parent, so capturing into one is not supported.
+  if (!hip::Graph::isGraphValid(g) || g->IsMovedIntoNode()) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
   const std::vector<Node> nodes = g->GetNodes();
   for (auto& node : nodes) {
     g->AddManualNodeDuringCapture(node);
@@ -1563,6 +1638,9 @@ hipError_t hipGraphDestroy(hipGraph_t graph) {
   }
   hip::Graph* g = reinterpret_cast<hip::Graph*>(graph);
   if (!hip::Graph::isGraphValid(g)) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (g->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   delete g;
@@ -1747,7 +1825,9 @@ hipError_t hipGraphAddChildGraphNode(hipGraphNode_t* pGraphNode, hipGraph_t grap
                                      hipGraph_t childGraph) {
   HIP_INIT_API(hipGraphAddChildGraphNode, pGraphNode, pDependencies, numDependencies, childGraph);
   if (pGraphNode == nullptr || graph == nullptr ||
-      (numDependencies > 0 && pDependencies == nullptr) || childGraph == nullptr) {
+      (numDependencies > 0 && pDependencies == nullptr) || childGraph == nullptr ||
+      !hip::Graph::isGraphValid(reinterpret_cast<hip::Graph*>(childGraph)) ||
+      reinterpret_cast<hip::Graph*>(childGraph)->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   hip::GraphNode* node = new hip::ChildGraphNode(reinterpret_cast<hip::Graph*>(childGraph));
@@ -1840,7 +1920,9 @@ hipError_t ihipGraphInstantiate(hip::GraphExecBase** pGraphExec, hip::Graph* gra
 hipError_t hipGraphInstantiate(hipGraphExec_t* pGraphExec, hipGraph_t graph,
                                hipGraphNode_t* pErrorNode, char* pLogBuffer, size_t bufferSize) {
   HIP_INIT_API(hipGraphInstantiate, pGraphExec, graph);
-  if (pGraphExec == nullptr || graph == nullptr) {
+  if (pGraphExec == nullptr || graph == nullptr ||
+      !hip::Graph::isGraphValid(reinterpret_cast<hip::Graph*>(graph)) ||
+      reinterpret_cast<hip::Graph*>(graph)->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   hip::GraphExecBase* ge;
@@ -1861,7 +1943,11 @@ static constexpr unsigned long long kValidInstantiateParamsFlags =
 hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t* pGraphExec, hipGraph_t graph,
                                         unsigned long long flags = 0) {
   HIP_INIT_API(hipGraphInstantiateWithFlags, pGraphExec, graph, flags);
-  if (pGraphExec == nullptr || graph == nullptr) {
+  // A graph moved into a child graph node is owned by its parent and cannot be
+  // instantiated on its own, same as hipGraphInstantiate/hipGraphInstantiateWithParams.
+  if (pGraphExec == nullptr || graph == nullptr ||
+      !hip::Graph::isGraphValid(reinterpret_cast<hip::Graph*>(graph)) ||
+      reinterpret_cast<hip::Graph*>(graph)->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
@@ -1878,7 +1964,9 @@ hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t* pGraphExec, hipGraph_t g
 hipError_t hipGraphInstantiateWithParams(hipGraphExec_t* pGraphExec, hipGraph_t graph,
                                          hipGraphInstantiateParams* instantiateParams) {
   HIP_INIT_API(hipGraphInstantiateWithParams, pGraphExec, graph, instantiateParams);
-  if (pGraphExec == nullptr || graph == nullptr || instantiateParams == nullptr) {
+  if (pGraphExec == nullptr || graph == nullptr || instantiateParams == nullptr ||
+      !hip::Graph::isGraphValid(reinterpret_cast<hip::Graph*>(graph)) ||
+      reinterpret_cast<hip::Graph*>(graph)->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
@@ -2273,7 +2361,8 @@ hipError_t hipGraphChildGraphNodeGetGraph(hipGraphNode_t node, hipGraph_t* pGrap
 
 hipError_t validateChildGraphNodeSetParams(hip::GraphNode* n, hip::Graph* cg, bool exec = true) {
   if (cg == nullptr || n == nullptr || !hip::GraphNode::isNodeValid(n) ||
-      !hip::Graph::isGraphValid(cg) || n->GetType() != hipGraphNodeTypeGraph) {
+      !hip::Graph::isGraphValid(cg) || cg->IsMovedIntoNode() ||
+      n->GetType() != hipGraphNodeTypeGraph) {
     return hipErrorInvalidValue;
   }
   // compare with parent graph fron cloned and original node
@@ -3053,7 +3142,9 @@ hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
   HIP_INIT_API(hipGraphExecUpdate, hGraphExec, hGraph, hErrorNode_out, updateResult_out);
   // parameter check
   if (hGraphExec == nullptr || hGraph == nullptr || hErrorNode_out == nullptr ||
-      updateResult_out == nullptr) {
+      updateResult_out == nullptr ||
+      !hip::Graph::isGraphValid(reinterpret_cast<hip::Graph*>(hGraph)) ||
+      reinterpret_cast<hip::Graph*>(hGraph)->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
@@ -3636,15 +3727,43 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
                                 reinterpret_cast<hip::GraphNode* const*>(pDependencies),
                                 numDependencies, false);
       break;
-    case hipGraphNodeTypeGraph:
-      if (nodeParams->graph.graph == nullptr) {
+    case hipGraphNodeTypeGraph: {
+      auto* childGraph = reinterpret_cast<hip::Graph*>(nodeParams->graph.graph);
+      const hipGraphChildGraphNodeOwnership ownership = nodeParams->graph.ownership;
+      if (childGraph == nullptr || !hip::Graph::isGraphValid(childGraph) ||
+          childGraph->IsMovedIntoNode() ||
+          (ownership != hipGraphChildGraphOwnershipClone &&
+           ownership != hipGraphChildGraphOwnershipMove)) {
         HIP_RETURN(hipErrorInvalidValue);
       }
-      node = new hip::ChildGraphNode(reinterpret_cast<hip::Graph*>(nodeParams->graph.graph));
+      // MOVE takes the caller's graph object itself, so it is only legal for a standalone
+      // graph that is not already owned by a node, and only when it is not the destination
+      // and does not already contain it. CLONE copies the graph before the node is inserted,
+      // so it is unrestricted: cloning a graph into itself embeds a snapshot of it.
+      // A graph that an active capture records into is owned by the capturing stream until
+      // the capture ends, so it cannot be moved either.
+      if (ownership == hipGraphChildGraphOwnershipMove &&
+          (childGraph->IsOwnedByNode() || ihipGraphIsActiveCaptureGraph(childGraph) ||
+           ihipGraphIsSelfOrDescendant(reinterpret_cast<hip::Graph*>(graph), childGraph))) {
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+      // Validate before constructing: under move the node takes the caller's graph, and a
+      // rejected call must leave that graph with the caller, intact and destroyable. With the
+      // dependencies valid, ihipGraphAddNode below cannot fail.
+      status = ihipValidateDependencies(reinterpret_cast<hip::Graph*>(graph),
+                                        reinterpret_cast<hip::GraphNode* const*>(pDependencies),
+                                        numDependencies);
+      if (status != hipSuccess) {
+        HIP_RETURN(status);
+      }
+      node = new hip::ChildGraphNode(childGraph, (ownership == hipGraphChildGraphOwnershipMove)
+                                                     ? hip::ChildGraphNode::Ownership::kMove
+                                                     : hip::ChildGraphNode::Ownership::kClone);
       status = ihipGraphAddNode(node, reinterpret_cast<hip::Graph*>(graph),
                                 reinterpret_cast<hip::GraphNode* const*>(pDependencies),
                                 numDependencies, false);
       break;
+    }
     case hipGraphNodeTypeWaitEvent:
       if (nodeParams->eventWait.event == nullptr) {
         HIP_RETURN(hipErrorInvalidValue);
@@ -4123,6 +4242,9 @@ hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodePa
       break;
     case hipGraphNodeTypeGraph:
       params.graph.graph = reinterpret_cast<hipGraph_t>(n->GetChildGraph());
+      // a query reports Invalid so the params can't be passed straight back to a
+      // create call with the node's own graph.
+      params.graph.ownership = hipGraphChildGraphOwnershipInvalid;
       break;
     case hipGraphNodeTypeWaitEvent:
       reinterpret_cast<hip::GraphEventWaitNode*>(n)->GetParams(&params.eventWait.event);

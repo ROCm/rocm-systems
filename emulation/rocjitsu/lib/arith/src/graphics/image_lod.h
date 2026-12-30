@@ -5,7 +5,7 @@
 #pragma once
 #include "rj_arith/detail/rj_arith_graphics.h"
 namespace rocjitsu::arith {
-enum class ImageLodModel { Gfx10, Gfx11, Gfx1150 };
+enum class ImageLodModel { Gfx11, LevelZero };
 
 // Query execution needs only axis summaries, not the sampler's retained gradients.
 struct ImageLodAxes {

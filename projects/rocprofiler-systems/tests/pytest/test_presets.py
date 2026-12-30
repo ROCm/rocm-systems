@@ -511,12 +511,14 @@ DOMAIN_ARTIFACT_CASES = [
             r"Preset:\s+trace-hpc",
             "ROCPROFSYS_SAMPLING_GPUS=0",
             "ROCPROFSYS_USE_AMD_SMI=true",
+            "ROCPROFSYS_AMD_SMI_METRICS=temp,power",
         ],
         _PRESET_SAMPLING_ENV,
         ["hip_runtime_api", "kernel_dispatch"],
-        # trace-hpc keeps busy/mem_usage/power/temp; --gpu=temp,power does not replace that list.
-        ["baseline", "sampling-target-gpu0", "gpu-metrics-trace-gpu-preset"],
-        _TRACE_GPU_COUNTERS,
+        # An explicit --gpu=<metrics> wins over the preset's busy/mem_usage/power/temp
+        # list, so only temp and power are sampled (CLI options override --preset).
+        ["baseline", "sampling-target-gpu0", "gpu-metrics-selected"],
+        _TEMP_POWER_COUNTERS,
         id="preset_domain_and_target",
         marks=_MULTI_GPU,
     ),

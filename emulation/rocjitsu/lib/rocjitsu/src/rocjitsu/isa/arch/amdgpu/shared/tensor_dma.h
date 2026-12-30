@@ -40,7 +40,7 @@ namespace tensor_dma_detail {
 // i16 indices. Table 62 selects gather with bit 31, so this word requests a
 // dense transfer and the packed row indices are decoded as dense descriptor fields.
 //
-// read_descriptor treats VADDR3 == VADDR2 as an unused D3 outside gather mode.
+// acquire_tensor_state treats VADDR3 == VADDR2 as an unused D3 outside gather mode.
 // parse_descriptor consumes the resulting arrays literally: null optional
 // groups read as zero, zero strides alias coordinates, and gather is rank two.
 // For positive tile extents, applying the ISA out-of-bounds rule to an axis with
@@ -50,14 +50,14 @@ constexpr int kSgprNull = 124;
 constexpr uint32_t kGlobalHighBitsMask = (1u << 25) - 1u;
 
 template <size_t WordCount>
-uint64_t read_bits(const std::array<uint32_t, WordCount> &words, uint32_t bit_offset,
-                   uint32_t bit_count) {
+[[gnu::always_inline]] inline uint64_t read_bits(const std::array<uint32_t, WordCount> &words,
+                                                 uint32_t bit_offset, uint32_t bit_count) {
   if (bit_offset >= WordCount * 32) {
     return 0;
   }
   // Truncate fields at the end of the group before either word extraction.
-  const int width =
-      static_cast<int>(std::min<size_t>({bit_count, 64, WordCount * 32 - bit_offset}));
+  const int width = static_cast<int>(
+      std::min<size_t>(std::min(bit_count, uint32_t{64}), WordCount * 32 - bit_offset));
   const auto *first = words.data() + bit_offset / 32;
   const int offset = static_cast<int>(bit_offset % 32);
   uint64_t value = util::extract_bits_from_words(first, offset, std::min(width, 32));
@@ -93,10 +93,6 @@ util::FailureOr<std::array<uint32_t, N>> read_sgpr_group(const Wavefront &wf, in
 
 class TensorDmaDescriptor {
 public:
-  std::array<uint32_t, 4> d0{};
-  std::array<uint32_t, 8> d1{};
-  std::array<uint32_t, 4> d2{};
-  std::array<uint32_t, 4> d3{};
   uint32_t count = 0;
   uint64_t global_base = 0;
   uint32_t lds_base = 0;
@@ -123,17 +119,14 @@ public:
   bool active() const { return count != 0; }
 
   uint32_t rank() const { return tensor_rank; }
+
+  uint32_t tile_rows() const { return gather ? valid_indices : tile_dims[1]; }
 };
 
-inline TensorDmaDescriptor parse_descriptor(std::array<uint32_t, 4> d0, std::array<uint32_t, 8> d1,
-                                            std::array<uint32_t, 4> d2,
-                                            std::array<uint32_t, 4> d3) {
-  TensorDmaDescriptor desc;
-  desc.d0 = d0;
-  desc.d1 = d1;
-  desc.d2 = d2;
-  desc.d3 = d3;
-
+/// Populate a default-initialized descriptor with the four sampled register groups.
+inline void parse_descriptor(TensorDmaDescriptor &desc, const std::array<uint32_t, 4> &d0,
+                             const std::array<uint32_t, 8> &d1, const std::array<uint32_t, 4> &d2,
+                             const std::array<uint32_t, 4> &d3) {
   // CDNA5 ISA section 10.11.4, descriptor groups 0 through 3.
   desc.count = d0[0] & 0x3u;
   desc.gather = (d0[0] & (1u << 31)) != 0;
@@ -218,7 +211,6 @@ inline TensorDmaDescriptor parse_descriptor(std::array<uint32_t, 4> d0, std::arr
       }
     }
   }
-  return desc;
 }
 
 // Keep original dimension numbers because strides and bounds refer to descriptor axes.
@@ -331,24 +323,112 @@ public:
 
 class TensorDmaState final : public DynamicInstState {
 public:
-  TensorDmaState(TensorDmaDescriptor descriptor, bool store)
-      : desc(std::move(descriptor)), store_from_lds(store) {
+  TensorDmaState(const TensorDmaDescriptor &descriptor, bool store)
+      : desc(descriptor), store_from_lds(store) {
     tag_ = TENSOR_DMA;
+  }
+
+  static constexpr size_t kMaxRetainedTileBytes = 64 * 1024;
+
+  bool retire_for_reuse() noexcept override {
+    if (transfer_token.pending() || outcome != VmAccessOutcome::Complete) {
+      return false;
+    }
+    access.reset();
+    clear_reusable_memory_buffer(elements);
+    // One scratch slot per CU. Bound retained tile storage and clear it so
+    // resizing the payload zero-fills all masked and out-of-range bytes.
+    if (payload.capacity() > kMaxRetainedTileBytes) {
+      std::vector<uint8_t>().swap(payload);
+    } else {
+      payload.clear();
+    }
+    return true;
+  }
+
+  void reset_for_reuse(const TensorDmaDescriptor &descriptor, bool store) noexcept {
+    tag_ = TENSOR_DMA;
+    desc = descriptor;
+    dense_lds_base.reset();
+    completed_bytes = 0;
+    next_element = 0;
+    pc = 0;
+    store_from_lds = store;
+    completion_committed = false;
+    observation_reported = false;
   }
 
   TensorDmaDescriptor desc;
   std::optional<GpuVmAccess> access;
   VmTransferToken transfer_token;
   std::vector<TensorDmaTransferElement> elements;
-  // LDS-resident 2D loads with whole rows can recover addresses from the
-  // descriptor. Only the prefix of in-bounds rows needs global reads.
+  // LDS-resident 2D loads recover addresses from the descriptor. The payload
+  // and retry cursor retain tile order. Dense loads stage no trailing masked rows.
   std::optional<uint32_t> dense_lds_base;
+  size_t dense_element_count() const { return size_t{desc.tile_dims[0]} * desc.tile_rows(); }
+  size_t dense_row_end() const {
+    // Gather rows can be masked anywhere in tile order.
+    const uint32_t rows =
+        desc.gather ? desc.valid_indices : std::min(desc.tile_dims[1], desc.tensor_dims[1]);
+    return desc.tensor_dims[0] ? size_t{desc.tile_dims[0]} * rows : 0;
+  }
   size_t dense_in_bounds_count() const {
-    return size_t{desc.tile_dims[0]} * std::min(desc.tile_dims[1], desc.tensor_dims[1]);
+    size_t rows = std::min(desc.tile_dims[1], desc.tensor_dims[1]);
+    if (desc.gather) {
+      rows = static_cast<size_t>(
+          std::ranges::count_if(std::span(desc.gather_indices).first(desc.valid_indices),
+                                [&](uint32_t index) { return index < desc.tensor_dims[1]; }));
+    }
+    return std::min(desc.tile_dims[0], desc.tensor_dims[0]) * rows;
+  }
+  // Preserve the element walker's contiguous reads across adjacent source
+  // rows. The stride can be smaller than the width, so indices need not be
+  // consecutive. Validated rows make the offset differences representable.
+  size_t gather_valid_run(size_t element) const {
+    const size_t width = desc.tile_dims[0];
+    const size_t row = element / width;
+    const auto &indices = desc.gather_indices;
+    if (row >= desc.valid_indices || indices[row] >= desc.tensor_dims[1]) {
+      return 0;
+    }
+    if (desc.tensor_dims[0] < width) {
+      const size_t column = element % width;
+      return column < desc.tensor_dims[0] ? desc.tensor_dims[0] - column : 0;
+    }
+    size_t end = row + 1;
+    while (end < desc.valid_indices && indices[end] < desc.tensor_dims[1] &&
+           indices[end] > indices[end - 1] &&
+           uint64_t{indices[end] - indices[end - 1]} * desc.global_strides[0] == width) {
+      ++end;
+    }
+    return end * width - element;
+  }
+  // Length of the in-bounds run starting at this tile element.
+  size_t dense_valid_run(size_t element) const {
+    if (desc.gather) {
+      return gather_valid_run(element);
+    }
+    const size_t end = dense_row_end();
+    if (element >= end) {
+      return 0;
+    }
+    if (desc.tile_dims[0] <= desc.tensor_dims[0]) {
+      return end - element;
+    }
+    const size_t col = element % desc.tile_dims[0];
+    return col < desc.tensor_dims[0] ? desc.tensor_dims[0] - col : 0;
+  }
+  // Merge the final masked columns with any trailing masked rows.
+  size_t dense_masked_run(size_t element) const {
+    const size_t width = desc.tile_dims[0];
+    const size_t to_next_row = width - element % width;
+    return element + to_next_row < dense_row_end() ? to_next_row : dense_element_count() - element;
   }
   uint64_t dense_global_address(size_t element) const {
     const uint32_t width = desc.tile_dims[0];
-    const uint64_t offset = (element / width) * desc.global_strides[0] + element % width;
+    const size_t row = element / width;
+    const uint64_t index = desc.gather ? desc.gather_indices[row] : row;
+    const uint64_t offset = index * desc.global_strides[0] + element % width;
     return desc.global_base + offset * desc.elem_size;
   }
   // Payload is in tile order. Stores snapshot LDS at issue, and loads publish to
@@ -585,7 +665,8 @@ inline void append_copy(TensorDmaState &state, Wavefront &wf, uint64_t lds_alloc
 // The compact representation requires every interval to contain whole elements.
 template <typename Visitor>
 inline void for_each_dense_lds_range(const TensorDmaState &state, Visitor visit) {
-  const uint32_t bytes = static_cast<uint32_t>(state.payload.size());
+  // Descriptor validation bounds this product even for a fully masked tile.
+  const auto bytes = static_cast<uint32_t>(state.dense_element_count() * state.desc.elem_size);
   const auto padding = tensor_dma_lds_padding(state.desc);
   if (!state.desc.pad || padding.amount_bytes == 0) {
     visit(*state.dense_lds_base, 0u, bytes);
@@ -601,12 +682,55 @@ inline void for_each_dense_lds_range(const TensorDmaState &state, Visitor visit)
   }
 }
 
+// Publish whole padded intervals under one residency check. The dense descriptor
+// already proves the padded end is in the workgroup's allocation.
+inline bool try_copy_padded_lds(const TensorDmaState &state, Lds &lds) {
+  const auto [interval, gap] = tensor_dma_lds_padding(state.desc);
+  const size_t bytes = state.dense_element_count() * state.desc.elem_size;
+  const size_t staged = state.payload.size();
+  if (!interval || bytes < interval || staged > bytes || bytes % interval || staged % interval) {
+    return false;
+  }
+  const uint64_t span = bytes + (bytes / interval - 1) * gap;
+  auto dst = lds.materialized_write_range(*state.dense_lds_base, span);
+  if (dst.empty()) {
+    return false;
+  }
+  size_t offset = 0;
+  for (size_t i = 0; i < staged; i += interval) {
+    std::memcpy(dst.data() + offset, state.payload.data() + i, interval);
+    offset += interval + gap;
+  }
+  for (size_t i = staged; i < bytes; i += interval) {
+    // A wide masked suffix can already contain zeros. For the largest
+    // encoded interval, compare the resident bytes before dirtying the
+    // cache lines. Smaller intervals favor an unconditional fill.
+    static constexpr std::array<uint8_t, 256 * sizeof(uint32_t)> zeros{};
+    if (interval != zeros.size() || std::memcmp(dst.data() + offset, zeros.data(), interval)) {
+      std::memset(dst.data() + offset, 0, interval);
+    }
+    offset += interval + gap;
+  }
+  return true;
+}
+
 // Copy contiguous LDS runs together, preserving tile order for overlapping
 // iterations. A clipped element copies only its in-range prefix.
 inline void copy_tensor_lds(TensorDmaState &state, Wavefront &wf) {
   if (state.dense_lds_base) {
+    const auto staged = static_cast<uint32_t>(state.payload.size());
+    auto &lds = wf.lds();
+    if (state.desc.pad && try_copy_padded_lds(state, lds)) {
+      return;
+    }
     for_each_dense_lds_range(state, [&](uint32_t address, uint32_t offset, uint32_t bytes) {
-      wf.lds().write(address, state.payload.data() + offset, bytes);
+      const uint32_t copied = offset < staged ? std::min(bytes, staged - offset) : 0;
+      if (copied) {
+        lds.write(address, state.payload.data() + offset, copied);
+      }
+      if (copied < bytes) {
+        lds.zero_range(address + copied, bytes - copied);
+      }
     });
     return;
   }
@@ -749,9 +873,8 @@ inline util::Result prepare_tensor(TensorDmaState &state, Wavefront &wf) {
     return util::Result::failure();
   }
   const uint64_t lds_base = uint64_t{wf.lds_base()} + desc.lds_base;
-  const size_t payload_bytes = static_cast<size_t>(*element_count) * desc.elem_size;
-  if (!state.store_from_lds && !desc.gather && !desc.iterate && desc.rank() == 2 &&
-      desc.tile_dims[0] && desc.tile_dims[0] <= desc.tensor_dims[0] && desc.tile_dims[1] &&
+  if (!state.store_from_lds && !desc.iterate && desc.rank() == 2 && desc.tile_dims[0] &&
+      desc.tile_rows() &&
       (!desc.pad || tensor_dma_lds_padding(desc).interval_bytes % desc.elem_size == 0) &&
       lds_base + tensor_dma_lds_byte(desc, false, 0, *element_count - 1) + desc.elem_size <=
           lds_allocation_end) {
@@ -765,7 +888,9 @@ inline util::Result prepare_tensor(TensorDmaState &state, Wavefront &wf) {
     };
     for_each_tensor_element(desc, layout, append_element);
   }
-  state.payload.resize(payload_bytes);
+  const auto staged_elements =
+      state.dense_lds_base ? state.dense_row_end() : static_cast<size_t>(*element_count);
+  state.payload.resize(staged_elements * desc.elem_size);
   if (state.store_from_lds) {
     copy_tensor_lds(state, wf);
   }
@@ -808,14 +933,32 @@ inline bool materialize_observed_addresses(const void *context, std::span<uint64
 }
 
 /// @brief Merge the LDS bytes a transfer touches into runs, in element order.
-/// @details Loads write every element; out-of-tensor elements are zero-filled.
-/// Stores read only in-bounds elements. Bytes outside the wave's LDS allocation
-/// are omitted.
+/// @details Loads write every element; out-of-tensor elements are zero-filled,
+/// in runs marked zero_fill that do not merge with copied elements. Stores read
+/// only in-bounds elements. Bytes outside the wave's LDS allocation are omitted.
 inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState &state) {
   std::vector<TensorDmaLdsRange> ranges;
+  auto append_range = [&](uint32_t address, uint32_t bytes, bool zero_fill) {
+    if (!ranges.empty() && ranges.back().address + ranges.back().bytes == address &&
+        ranges.back().zero_fill == zero_fill) {
+      ranges.back().bytes += bytes;
+    } else {
+      ranges.push_back({.address = address, .bytes = bytes, .zero_fill = zero_fill});
+    }
+  };
   if (state.dense_lds_base) {
-    for_each_dense_lds_range(state, [&](uint32_t address, uint32_t, uint32_t bytes) {
-      ranges.push_back({.address = address, .bytes = bytes});
+    const uint32_t size = state.desc.elem_size;
+    for_each_dense_lds_range(state, [&](uint32_t address, uint32_t offset, uint32_t bytes) {
+      while (bytes) {
+        const uint32_t element = offset / size;
+        const size_t valid = state.dense_valid_run(element);
+        const size_t run = valid ? valid : state.dense_masked_run(element);
+        const auto count = static_cast<uint32_t>(std::min<size_t>(bytes, run * size));
+        append_range(address, count, !valid);
+        bytes -= count;
+        address += count;
+        offset += count;
+      }
     });
     return ranges;
   }
@@ -825,11 +968,7 @@ inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState
     if (lds_bytes == 0 || (state.store_from_lds && !element.in_bounds)) {
       continue;
     }
-    if (!ranges.empty() && ranges.back().address + ranges.back().bytes == element.lds_address) {
-      ranges.back().bytes += lds_bytes;
-    } else {
-      ranges.push_back({.address = element.lds_address, .bytes = lds_bytes});
-    }
+    append_range(element.lds_address, lds_bytes, !state.store_from_lds && !element.in_bounds);
   }
   return ranges;
 }
@@ -840,12 +979,15 @@ inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState
 /// store's LDS source bytes. A NULL descriptor has no elements and
 /// reports no LDS ranges; the emulator still counts it on TENSORcnt, which is an
 /// assumption rather than established hardware behavior.
-inline void report_issued_tensor_dma(Wavefront &wf, const TensorDmaState &state) {
+inline void report_issued_tensor_dma(const Instruction &inst, Wavefront &wf,
+                                     const TensorDmaState &state) {
   if (!wf.cu().observes_tensor_dma_issue()) {
     return;
   }
-  // The payload can be dense even when padding splits the LDS writes.
-  if (state.dense_lds_base && !state.desc.pad) {
+  // Use one range when the tile has neither padding nor zero-filled rows.
+  if (state.dense_lds_base && !state.desc.pad && !state.desc.gather &&
+      state.desc.tile_dims[0] <= state.desc.tensor_dims[0] &&
+      state.desc.tile_dims[1] <= state.desc.tensor_dims[1]) {
     const TensorDmaLdsRange range{
         .address = *state.dense_lds_base,
         .bytes = static_cast<uint32_t>(state.payload.size()),
@@ -853,6 +995,7 @@ inline void report_issued_tensor_dma(Wavefront &wf, const TensorDmaState &state)
     wf.cu().report_tensor_dma_issue({
         .is_load = !state.store_from_lds,
         .lds_ranges = std::span(&range, 1),
+        .instruction = &inst,
     });
     return;
   }
@@ -860,6 +1003,7 @@ inline void report_issued_tensor_dma(Wavefront &wf, const TensorDmaState &state)
   wf.cu().report_tensor_dma_issue({
       .is_load = !state.store_from_lds,
       .lds_ranges = lds_ranges,
+      .instruction = &inst,
   });
 }
 
@@ -896,7 +1040,7 @@ inline void report_completed_tensor_dma(const Instruction &inst, Wavefront &wf,
       .addresses = TensorDmaAddressView::deferred(observed_address_count, &state.desc,
                                                   &materialize_observed_addresses),
       .tile_dim0 = state.desc.tile_dims[0],
-      .tile_dim1 = state.desc.gather ? state.desc.valid_indices : state.desc.tile_dims[1],
+      .tile_dim1 = state.desc.tile_rows(),
       .data_size = state.desc.data_size,
       .tensor_dim0_stride =
           static_cast<int64_t>(state.desc.global_strides[0] * state.desc.elem_size),
@@ -938,20 +1082,37 @@ inline size_t try_dense_transfer(TensorDmaState &state, Wavefront &wf, size_t re
   const size_t row_bytes = width * size;
   auto dest = std::as_writable_bytes(std::span(state.payload)).subspan(state.next_element * size);
 
-  if (state.access && column == 0 && remaining / width >= 2 &&
-      state.desc.global_strides[0] > width && row_bytes <= GpuVmAccess::kMaxContiguousBytes) {
-    const size_t rows = std::min(remaining / width, GpuVmAccess::kMaxReadRows);
-    const size_t copied = state.access->try_read_rows(address, state.desc.global_strides[0] * size,
-                                                      row_bytes, dest.first(rows * row_bytes));
-    if (copied) {
-      return copied * width;
+  if (state.access && column == 0 && !state.desc.gather) {
+    // Every unmasked row has the same valid prefix. Leave its masked
+    // columns zero-filled in the original tile order, including on retry.
+    const size_t valid_width = std::min(width, remaining);
+    const size_t rows =
+        std::min((state.dense_row_end() - state.next_element) / width, GpuVmAccess::kMaxReadRows);
+    if (rows >= 2 && state.desc.global_strides[0] > valid_width) {
+      const VmStridedRead read{address, state.desc.global_strides[0] * size, valid_width * size,
+                               row_bytes};
+      const size_t advanced = state.access->try_read_strided(read, dest.first(rows * row_bytes));
+      if (advanced) {
+        return advanced / size;
+      }
     }
   }
 
   constexpr size_t page_size = IdentityAddressSpaceTranslator::kPageSize;
   const size_t limit =
       std::min(GpuVmAccess::kMaxContiguousBytes, page_size - (address % page_size));
-  const size_t contiguous = state.desc.global_strides[0] == width ? remaining : width - column;
+  const size_t contiguous = state.desc.gather || state.desc.global_strides[0] == width
+                                ? remaining
+                                : std::min(remaining, width - column);
+  if (state.access && contiguous * size > GpuVmAccess::kMaxContiguousBytes) {
+    constexpr size_t batch_bytes = GpuVmAccess::kMaxReadRows * GpuVmAccess::kMaxContiguousBytes;
+    const size_t bytes = std::min(contiguous * size, batch_bytes);
+    const size_t copied =
+        state.access->try_read_strided({address, 0, bytes, bytes}, dest.first(bytes));
+    if (copied) {
+      return copied / size;
+    }
+  }
   const size_t count = std::min(contiguous, limit / size);
   if (count < 2) {
     return 0;
@@ -970,9 +1131,8 @@ inline size_t try_dense_transfer(TensorDmaState &state, Wavefront &wf, size_t re
 // publishes faults or advances resumable progress, preserving precise addresses.
 inline size_t try_coalesced_transfer(TensorDmaState &state, Wavefront &wf) {
   if (state.dense_lds_base) {
-    const size_t valid = state.dense_in_bounds_count();
-    return state.next_element < valid ? try_dense_transfer(state, wf, valid - state.next_element)
-                                      : 0;
+    const size_t valid = state.dense_valid_run(state.next_element);
+    return valid ? try_dense_transfer(state, wf, valid) : 0;
   }
   constexpr size_t kCopyBufferBytes = GpuVmAccess::kMaxContiguousBytes;
   constexpr uint64_t kPageBytes = IdentityAddressSpaceTranslator::kPageSize;
@@ -1016,7 +1176,8 @@ inline size_t try_coalesced_transfer(TensorDmaState &state, Wavefront &wf) {
 }
 
 template <bool Coalesce = true>
-inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront &wf) {
+inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront &wf,
+                                               const Instruction *inst = nullptr) {
   if (state.outcome != VmAccessOutcome::Complete && state.outcome != VmAccessOutcome::Unavailable) {
     return state.outcome;
   }
@@ -1029,14 +1190,17 @@ inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront 
     }
   }
 
-  const size_t elements =
-      state.dense_lds_base ? state.dense_in_bounds_count() : state.elements.size();
+  const size_t elements = state.dense_lds_base ? state.dense_row_end() : state.elements.size();
   while (state.next_element < elements) {
     if constexpr (Coalesce) {
       if (const size_t count = try_coalesced_transfer(state, wf)) {
         state.next_element += count;
         continue;
       }
+    }
+    if (state.dense_lds_base && !state.dense_valid_run(state.next_element)) {
+      state.next_element += state.dense_masked_run(state.next_element);
+      continue;
     }
     if (!state.dense_lds_base && !state.elements[state.next_element].in_bounds) {
       ++state.next_element;
@@ -1069,11 +1233,15 @@ inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront 
 
   if (!state.completion_committed) {
     if (state.dense_lds_base) {
-      // Masked trailing rows already have zero-filled payloads.
-      state.next_element = size_t{state.desc.tile_dims[0]} * state.desc.tile_dims[1];
+      // Commit any masked trailing rows as zeros along with the staged prefix.
+      state.next_element = state.dense_element_count();
     }
     if (!state.store_from_lds) {
       copy_tensor_lds(state, wf);
+      // The barrier arrival can overwrite bytes inside the tile.
+      if (inst) {
+        wf.cu().report_lds_destination_written(*inst);
+      }
     }
     if (state.desc.atomic_barrier) {
       arrive_atomic_barrier(state.desc, wf);
@@ -1103,7 +1271,8 @@ private:
 };
 
 template <typename Inst>
-util::FailureOr<TensorDmaDescriptor> read_descriptor(const Inst &inst, const Wavefront &wf) {
+util::FailureOr<std::unique_ptr<TensorDmaState>>
+acquire_tensor_state(Inst &inst, const Wavefront &wf, bool store_from_lds) {
   auto d0 = read_sgpr_group<4>(wf, inst.vaddr0.encoding_value(), false);
   if (d0.failed()) [[unlikely]] {
     return util::Result::failure();
@@ -1127,7 +1296,9 @@ util::FailureOr<TensorDmaDescriptor> read_descriptor(const Inst &inst, const Wav
   if (d3.failed()) [[unlikely]] {
     return util::Result::failure();
   }
-  return parse_descriptor(d0.value(), d1.value(), d2.value(), d3.value());
+  auto state = inst.template acquire_data<TensorDmaState>(TensorDmaDescriptor{}, store_from_lds);
+  parse_descriptor(state->desc, d0.value(), d1.value(), d2.value(), d3.value());
+  return state;
 }
 
 template <typename Inst>
@@ -1138,19 +1309,18 @@ util::Result execute_tensor_dma(Inst &inst, Wavefront &wf, bool store_from_lds) 
     inst.set_data(nullptr);
   }
   if (inst.data() == nullptr) {
-    const auto desc = read_descriptor(inst, wf);
-    if (desc.failed()) [[unlikely]] {
+    auto acquired = acquire_tensor_state(inst, wf, store_from_lds);
+    if (acquired.failed()) [[unlikely]] {
       return util::Result::failure();
     }
-    std::unique_ptr<TensorDmaState> state =
-        std::make_unique<TensorDmaState>(desc.value(), store_from_lds);
+    auto &state = acquired.value();
     state->pc = wf.pc;
-    if (desc.value().active() && prepare_tensor(*state, wf).failed()) [[unlikely]] {
+    if (state->desc.active() && prepare_tensor(*state, wf).failed()) [[unlikely]] {
       return util::Result::failure();
     }
     // Only a fresh instruction reaches this block: a deferred transfer resumes
     // from its retained state, so each instruction is reported once.
-    report_issued_tensor_dma(wf, *state);
+    report_issued_tensor_dma(inst, wf, *state);
     if (wf.instruction_execution_failed()) [[unlikely]] {
       return util::Result::failure();
     }
@@ -1160,7 +1330,7 @@ util::Result execute_tensor_dma(Inst &inst, Wavefront &wf, bool store_from_lds) 
   if (!state.desc.active()) {
     return util::Result::success();
   }
-  state.outcome = resume_tensor_dma_state(state, wf);
+  state.outcome = resume_tensor_dma_state(state, wf, &inst);
   report_completed_tensor_dma(inst, wf, state);
   return util::Result::success();
 }
@@ -1177,7 +1347,7 @@ inline VmAccessOutcome tensor_dma_outcome(const Instruction &inst) {
 
 inline VmAccessOutcome resume_tensor_dma(Instruction &inst, Wavefront &wf) {
   tensor_dma_detail::TensorDmaState &state = *inst.data_as<tensor_dma_detail::TensorDmaState>();
-  state.outcome = tensor_dma_detail::resume_tensor_dma_state(state, wf);
+  state.outcome = tensor_dma_detail::resume_tensor_dma_state(state, wf, &inst);
   tensor_dma_detail::report_completed_tensor_dma(inst, wf, state);
   if (wf.instruction_execution_failed()) [[unlikely]] {
     return VmAccessOutcome::Malformed;

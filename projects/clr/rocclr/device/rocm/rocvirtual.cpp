@@ -374,13 +374,39 @@ static inline void logAqlBarrierValuePacket(const Device& dev, const hsa_queue_t
 }
 
 // ================================================================================================
-void ProfilingSignal::CacheTimingData(hsa_agent_t gpu_device, bool completed) {
+void ProfilingSignal::CacheTimingData(hsa_agent_t gpu_device, bool completed, bool refresh) {
   // Lock needed as async handler thread can also touch this structure
   std::scoped_lock lock(lock_);
 
-  // Return if timing is already cached
-  if (cached_timing_.valid_) {
+  // Return if timing is already cached. refresh translates it again with ROCr's current clock pair
+  // (see below for when the signal is read); only an event, which holds the signal of its
+  // completed use, passes it.
+  if (cached_timing_.valid_ && !refresh) {
     return;
+  }
+  // A refresh of a compute or ABCE use reads the two ticks only once, in one 16-byte load: the
+  // signal may be in device memory, where each load crosses PCIe. Later refreshes reuse them. The
+  // ticks are translated as in CacheTimingFromTicks, end first: ROCr re-synchronizes its clock pair
+  // only for a tick too far past the pair, so the start normally uses the same pair. ROCr below
+  // handles an async-copy SDMA use (translated with its copy agent's clock) and zero ticks.
+  if (refresh && timed_use_ && (!IsSdmaEngine(engine_) || (engine_ == HwQueueEngine::SdmaAbce))) {
+    if (cached_timing_.end_tick_ == 0) {
+      const auto* amd_signal = reinterpret_cast<const amd_signal_t*>(signal_.handle);
+      uint64_t ticks[2];
+      // After the loads that proved the use completed
+      amd::streamingLoadFence();
+      amd::streamingLoad16(ticks, &amd_signal->start_ts);
+      cached_timing_.start_tick_ = ticks[0];
+      cached_timing_.end_tick_ = ticks[1];
+    }
+    if ((cached_timing_.start_tick_ != 0) && (cached_timing_.end_tick_ != 0)) {
+      Hsa::profiling_convert_tick_to_system_domain(gpu_device, cached_timing_.end_tick_,
+                                                   &cached_timing_.end_);
+      Hsa::profiling_convert_tick_to_system_domain(gpu_device, cached_timing_.start_tick_,
+                                                   &cached_timing_.start_);
+      cached_timing_.valid_ = true;
+      return;
+    }
   }
 
   // Wait for this signal to complete if not already done. The wait loads the value first, so a
@@ -2199,6 +2225,7 @@ void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
     use_movdir64b_ = roc_device_.info().movdir64b_ && device_mem_ring_buf_;
     doorbell_ptr_ = extras.doorbellPtr;
     largest_aql_barrier_bit_slot_ = extras.largestAqlBarrierBitSlot;
+    serialize_aql_header_publish_ = extras.serializeAqlHeaderPublish;
     metadata_preloader_.SetQueueBase(extras.metadataRingBuffer,
                                      roc_device_.MetadataVersionHeader());
   } else {
@@ -2206,6 +2233,7 @@ void VirtualGPU::SetGpuQueue(hsa_queue_t* queue) {
     use_movdir64b_ = false;
     doorbell_ptr_ = nullptr;
     largest_aql_barrier_bit_slot_.reset();
+    serialize_aql_header_publish_.reset();
     metadata_preloader_.SetQueueBase(nullptr, roc_device_.MetadataVersionHeader());
   }
 }
@@ -2364,23 +2392,59 @@ std::string VirtualGPU::AnalyzeAqlQueueBody() const {
 //   AQL body NT → metadata 4x64B NT (staged) → sfence → AQL header → sfence → doorbell
 //   (body+header within each 64B NT copy share one WC buffer fill — no internal sfence)
 //
+// APU + system memory (2 sfences):
+//   AQL body WB (bytes 4-63, hdr skipped) → metadata direct writes →
+//   sfence (drains NT kernarg stores) → AQL header → ROCr doorbell sfence → doorbell
+//   WB stores are TSO-ordered; sfence is needed only to drain preceding NT kernarg stores.
+//   APU only: CPU and GPU share coherent DRAM, so WB stores reach the CP without NT.
+//   Discrete GPUs with system-memory rings still require NT stores (PCIe, no cache coherence).
+//
 // Legacy + system memory (3 sfences):
 //   AQL body NT → metadata direct writes → sfence(body→hdr) → metadata headers →
 //   sfence → AQL header → sfence → doorbell
 template <typename AqlPacket>
-void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
-                                         uint16_t header, uint16_t rest, uint64_t slot_index) {
+void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet, uint16_t header,
+                                         uint16_t rest, uint32_t queue_mask, uint64_t index,
+                                         const AqlSlotReservation& reservation) {
   if (use_movdir64b_) {
-    metadata_preloader_.SetMetadata(packet, header, slot_index, true, device_mem_ring_buf_,
-                                    rest, aql_loc);
+    metadata_preloader_.SetMetadata(packet, header, index & queue_mask, true,
+                                    device_mem_ring_buf_, rest, aql_loc);
     amd::nontemporalStoreFence();
+    // A reservation can span several calls here: dispatchSplitEndMarker reserves two slots and
+    // writes two headers. Only the first waits; the rest are already inside this producer's turn.
+    if (index == reservation.start_slot) {
+      SerializeAqlHeaderPublishBegin(reservation);
+    }
     amd::nontemporalWriteAQL(aql_loc, packet, header, rest);
+  } else if (!device_mem_ring_buf_ && roc_device_.settings().apuSystem_) {
+    // APU WB-mapped ring: plain stores avoid the ~450 ns NT/WC-drain penalty on WB memory.
+    // Skip header word (bytes 4-63) to keep the slot INVALID until packet_store_release;
+    // zero-initialised callers leave header = HSA_PACKET_TYPE_VENDOR_SPECIFIC (valid to CP).
+    // sfence drains preceding NT kernarg stores before the valid header is published.
+    std::memcpy(reinterpret_cast<char*>(aql_loc) + 4,
+                reinterpret_cast<const char*>(packet) + 4, 60);
+    metadata_preloader_.SetMetadata(packet, header, index & queue_mask, false,
+                                    device_mem_ring_buf_, rest, aql_loc);
+    amd::nontemporalStoreFence();
+    if (index == reservation.start_slot) {
+      SerializeAqlHeaderPublishBegin(reservation);
+    }
+    packet_store_release(reinterpret_cast<uint32_t*>(aql_loc), header, rest);
   } else {
     amd::nontemporalCopyAQL(aql_loc, packet);
-    metadata_preloader_.SetMetadata(packet, header, slot_index, false, device_mem_ring_buf_,
-                                    rest, aql_loc);
+    metadata_preloader_.SetMetadata(packet, header, index & queue_mask, false,
+                                    device_mem_ring_buf_, rest, aql_loc);
     amd::nontemporalStoreFence();
+    if (index == reservation.start_slot) {
+      SerializeAqlHeaderPublishBegin(reservation);
+    }
     packet_store_release(reinterpret_cast<uint32_t*>(aql_loc), header, rest);
+  }
+
+  // Release only after the reservation's last header is written. Releasing earlier would let the
+  // next producer publish while slots below it in this reservation are still unwritten.
+  if (index + 1 == reservation.start_slot + reservation.packet_count) {
+    SerializeAqlHeaderPublishEnd(reservation);
   }
 }
 
@@ -2418,6 +2482,26 @@ AqlSlotReservation VirtualGPU::ReserveAqlSlots(size_t packet_count) {
       return {write_index, packet_count, barrier_bit_slot_before_reservation};
     }
     write_index = observed_write_index;
+  }
+}
+
+// ================================================================================================
+void VirtualGPU::SerializeAqlHeaderPublishBegin(const AqlSlotReservation& reservation) {
+  if (DEBUG_CLR_SERIALIZE_AQL_HEADER_PUBLISH) {
+    while (serialize_aql_header_publish_->load(std::memory_order_acquire) !=
+           reservation.start_slot) {
+      amd::Os::yield();
+    }
+  }
+}
+
+// ================================================================================================
+void VirtualGPU::SerializeAqlHeaderPublishEnd(const AqlSlotReservation& reservation) {
+  if (DEBUG_CLR_SERIALIZE_AQL_HEADER_PUBLISH) {
+    // Drain the header before the next producer is released; ringDoorbell's fence is too late.
+    amd::nontemporalStoreFence();
+    serialize_aql_header_publish_->store(reservation.start_slot + reservation.packet_count,
+                                         std::memory_order_release);
   }
 }
 
@@ -2490,7 +2574,8 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
     // reserved2 exists only on the standard (non-ext) dispatch packet.
     if constexpr (std::is_same_v<AqlPacket, hsa_kernel_dispatch_packet_t>) {
       if (amd::activity_prof::IsEnabled(OP_ID_DISPATCH) &&
-          !dev().settings().ext_dispatch_packet_) {
+          extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE) !=
+              HSA_PACKET_TYPE_VENDOR_SPECIFIC) {
         packet->reserved2 = timestamp_->command().profilingInfo().correlation_id_;
       }
     }
@@ -2512,9 +2597,8 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
   }
 
   TrackQueueProgress(*packet, index);
-
   AqlPacket* aql_loc = &((AqlPacket*)(gpu_queue_->base_address))[index & queueMask];
-  writePacketToRingBuffer(aql_loc, packet, header, rest, index & queueMask);
+  writePacketToRingBuffer(aql_loc, packet, header, rest, queueMask, index, reservation);
 
   if (IsLogEnabled(amd::LOG_DETAIL_DEBUG, amd::LOG_AQL)) {
     if constexpr (std::is_same_v<AqlPacket, hsa_amd_ext_kernel_dispatch_packet_t>) {
@@ -2523,7 +2607,8 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
       packet->amd_format = static_cast<hsa_amd_packet_type8_t>(rest & 0xFF);
       packet->setup = static_cast<uint8_t>((rest >> 8) & 0xFF);
     }
-    if (dev().settings().ext_dispatch_packet_) {
+    if (extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE) ==
+        HSA_PACKET_TYPE_VENDOR_SPECIFIC) {
       logAqlDispatchPacketExtended(
           roc_device_, gpu_queue_, header,
           reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(packet), index, priority_,
@@ -2534,11 +2619,12 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
                            priority_);
     }
   }
-  // Optimization for native AQL path in Windows has problems with PM4 emulation,
-  // skipping the doorbell will not wake up the AQL worker thread
+  // Batch doorbells where each ring is a KMD submit (Windows, and WSL via librocdxg), not
+  // where it is an MMIO store (native Linux/KFD). Skipping does not work with PM4
+  // emulation: a skipped doorbell never wakes the AQL->PM4 worker thread.
   uint32_t skip_limit = DEBUG_CLR_DOORBELL_SKIP;
   bool ring_for_non_profiler_signal = attach_signal && (packet->completion_signal.handle != 0);
-  bool ring_doorbell = IS_LINUX || dev().IsPm4Emulation() || blocking ||
+  bool ring_doorbell = dev().IsDoorbellCheap() || dev().IsPm4Emulation() || blocking ||
                        (skippedDispatches_ >= skip_limit) || ring_for_non_profiler_signal;
   if (ring_doorbell) {
     ringQueueDoorbell(index);
@@ -2597,7 +2683,10 @@ void VirtualGPU::adjustHeader(uint16_t& header) {
   if (fence_state_ == amd::Device::kCacheStateSystem &&
       expected_fence_state == amd::Device::kCacheStateSystem) {
     const bool any_order = (header & kBarrierBit) == 0;
-    header = dispatchPacketHeader_;
+    // Keep the launch's packet type: a kernel dispatch packet on an extended-packet queue
+    constexpr uint16_t kTypeMask = ((1U << HSA_PACKET_HEADER_WIDTH_TYPE) - 1U)
+                                   << HSA_PACKET_HEADER_TYPE;
+    header = static_cast<uint16_t>((dispatchPacketHeader_ & ~kTypeMask) | (header & kTypeMask));
     if (any_order) {
       header &= ~kBarrierBit;
     }
@@ -3298,6 +3387,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatP
       // Ordering point: drain all preceding NT body writes from the WC buffer
       // before writing any valid headers (diagram steps #6a, #7, #9).
       amd::nontemporalStoreFence();
+      SerializeAqlHeaderPublishBegin(reservation);
 
       // Write valid headers. Hold global packet-0's header back in the first chunk so the
       // GPU sees a fully-committed batch before starting (AQL protocol). Subsequent chunks
@@ -3322,6 +3412,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatP
       // consumption (guaranteed by ReserveAqlSlots), so publish order is irrelevant —
       // the CP stalls on any not-yet-written slot — and no packet-0-last dance is needed.
       amd::nontemporalStoreFence();
+      SerializeAqlHeaderPublishBegin(reservation);
       for (size_t i = chunkStart; i < chunkEnd; ++i) {
         const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
         alignas(64) hsa_kernel_dispatch_packet_t stg;
@@ -3351,6 +3442,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatP
         }
       }
     }
+
+    SerializeAqlHeaderPublishEnd(reservation);
 
     if (doorbell_ptr_) {
       amd::ringDoorbell(doorbell_ptr_, chunkLastIndex);
@@ -3466,8 +3559,8 @@ void VirtualGPU::dispatchBarrierPacket(uint16_t packetHeader, bool skipSignal,
 
   hsa_barrier_and_packet_t* aql_loc =
       &(reinterpret_cast<hsa_barrier_and_packet_t*>(gpu_queue_->base_address))[index & queueMask];
-
-  writePacketToRingBuffer(aql_loc, &barrier_packet_, packetHeader, uint16_t{0}, index & queueMask);
+  writePacketToRingBuffer(aql_loc, &barrier_packet_, packetHeader, uint16_t{0}, queueMask, index,
+                          reservation);
   ringQueueDoorbell(index);
   if (IsLogEnabled(amd::LOG_DETAIL_DEBUG, amd::LOG_AQL)) {
     logAqlBarrierPacket(roc_device_, gpu_queue_, packetHeader, &barrier_packet_, index, priority_);
@@ -3572,7 +3665,8 @@ void VirtualGPU::dispatchBarrierValuePacket(uint16_t packetHeader, bool resolveD
 
   hsa_amd_barrier_value_packet_t* aql_loc = &(reinterpret_cast<hsa_amd_barrier_value_packet_t*>(
       gpu_queue_->base_address))[index & queueMask];
-  writePacketToRingBuffer(aql_loc, &barrier_value_packet_, packetHeader, rest, index & queueMask);
+  writePacketToRingBuffer(aql_loc, &barrier_value_packet_, packetHeader, rest, queueMask, index,
+                          reservation);
   ringQueueDoorbell(index);
 
   if (IsLogEnabled(amd::LOG_DETAIL_DEBUG, amd::LOG_AQL)) {
@@ -4038,6 +4132,13 @@ void VirtualGPU::ReleaseAllHwQueues() {
 void VirtualGPU::ReleaseHwQueue() {
   // Dedicated queues and pinned graph queues keep their HW queue
   if (dedicated_queue_ || queue_pinned_) {
+    return;
+  }
+
+  // Skip a queue a thread is waiting on in CompleteCpuWait(), as try_lock() failed when that wait
+  // held the execution() lock. Otherwise IsQueueIdle() reads the pending signal (in device memory
+  // by default) while holding the lock the waiting thread needs next.
+  if (cpu_waits_in_progress_.load(std::memory_order_relaxed) > 0) {
     return;
   }
 
@@ -6374,11 +6475,33 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     // dispatchPacket.header = aqlHeader_;
     // dispatchPacket.setup |= sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
 
-    bool extDispatchPacket =
+    const bool clusters =
         (sizes.dimensions() > 0 && sizes.cluster()[0] > 1) ||
         (sizes.dimensions() > 1 && sizes.cluster()[1] > 1) ||
-        (sizes.dimensions() > 2 && sizes.cluster()[2] > 1) ||
-        dev().settings().ext_dispatch_packet_;
+        (sizes.dimensions() > 2 && sizes.cluster()[2] > 1);
+    bool extDispatchPacket = clusters || dev().settings().ext_dispatch_packet_;
+
+    // Round up both divisions to support OpenCL 2.0 non-uniform workgroups where
+    // newGlobalSize may not be a multiple of local or cluster size.
+    const uint32_t clusterCountX = sizes.dimensions() > 0
+        ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[0], (uint32_t)local[0]), (uint32_t)sizes.cluster()[0]) : 1;
+    const uint32_t clusterCountY = sizes.dimensions() > 1
+        ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[1], (uint32_t)local[1]), (uint32_t)sizes.cluster()[1]) : 1;
+    const uint32_t clusterCountZ = sizes.dimensions() > 2
+        ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[2], (uint32_t)local[2]), (uint32_t)sizes.cluster()[2]) : 1;
+
+    // The extended packet counts clusters in 16 bits along Y and Z, so a larger grid would wrap
+    // (65536 work-groups become 0, an empty dispatch). The kernel dispatch packet counts work-items
+    // in 32 bits and takes such a grid; only clusters need the extended packet.
+    if (extDispatchPacket && ((clusterCountY > UINT16_MAX) || (clusterCountZ > UINT16_MAX))) {
+      if (clusters) {
+        LogPrintfError("Cluster count [%u, %u, %u] exceeds the extended dispatch packet for: %s",
+                       clusterCountX, clusterCountY, clusterCountZ,
+                       gpuKernel.getDemangledName().c_str());
+        return false;
+      }
+      extDispatchPacket = false;
+    }
 
     if (extDispatchPacket) {
       auto& dispatchPacketExt = dispatchPacketUnion.extKernelDispatch;
@@ -6387,14 +6510,9 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
       dispatchPacketExt.cluster_size_y = sizes.dimensions() > 1 ? sizes.cluster()[1] : 1;
       dispatchPacketExt.cluster_size_z = sizes.dimensions() > 2 ? sizes.cluster()[2] : 1;
 
-      // Round up both divisions to support OpenCL 2.0 non-uniform workgroups where
-      // newGlobalSize may not be a multiple of local or cluster size.
-      dispatchPacketExt.cluster_count_x = sizes.dimensions() > 0
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[0], (uint32_t)local[0]), (uint32_t)sizes.cluster()[0]) : 1;
-      dispatchPacketExt.cluster_count_y = sizes.dimensions() > 1
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[1], (uint32_t)local[1]), (uint32_t)sizes.cluster()[1]) : 1;
-      dispatchPacketExt.cluster_count_z = sizes.dimensions() > 2
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[2], (uint32_t)local[2]), (uint32_t)sizes.cluster()[2]) : 1;
+      dispatchPacketExt.cluster_count_x = clusterCountX;
+      dispatchPacketExt.cluster_count_y = static_cast<uint16_t>(clusterCountY);
+      dispatchPacketExt.cluster_count_z = static_cast<uint16_t>(clusterCountZ);
 
     } else {
       dispatchPacket.grid_size_x = sizes.dimensions() > 0 ? newGlobalSize[0] : 1;
@@ -6402,7 +6520,9 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
       dispatchPacket.grid_size_z = sizes.dimensions() > 2 ? newGlobalSize[2] : 1;
     }
 
-    if (dev().settings().groupMemCarveout_) {
+    // perf_hint exists only in the extended packet; in the kernel dispatch packet the same byte is
+    // the top of grid_size_z
+    if (extDispatchPacket && dev().settings().groupMemCarveout_) {
       const int requestedPercent = devKernel->workGroupInfo()->groupMemCarveout_;
       // -1 falls back to the device setting, which may also be -1 (no preference).
       int percent = requestedPercent >= 0 ? requestedPercent : dev().GetGroupMemCarveout();
@@ -6458,8 +6578,13 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
       }
     }
 
-    // Pass the header accordingly
-    auto aqlHeaderWithOrder = aqlHeader_;
+    // aqlHeader_ has the queue's default packet type; this launch may take the other one
+    constexpr uint16_t kTypeMask = ((1U << HSA_PACKET_HEADER_WIDTH_TYPE) - 1U)
+                                   << HSA_PACKET_HEADER_TYPE;
+    auto aqlHeaderWithOrder = static_cast<uint16_t>(
+        (aqlHeader_ & ~kTypeMask) |
+        ((extDispatchPacket ? HSA_PACKET_TYPE_VENDOR_SPECIFIC : HSA_PACKET_TYPE_KERNEL_DISPATCH)
+         << HSA_PACKET_HEADER_TYPE));
 
   if (vcmd != nullptr) {
     if (vcmd->getAnyOrderLaunchFlag()) {
@@ -6733,6 +6858,12 @@ void VirtualGPU::CompleteCpuWait(amd::Command& cmd) {
   auto* signal = reinterpret_cast<ProfilingSignal*>(cmd.HwEvent());
   assert((signal != nullptr) && "Marker with CPU wait must have a HW event!");
 
+  // ReleaseHwQueue() skips this queue until the batch is complete. Counted here rather than in
+  // submitMarker(): without AMD_DIRECT_DISPATCH only submitMarker() runs
+  cpu_waits_in_progress_.fetch_add(1, std::memory_order_relaxed);
+  MAKE_SCOPE_GUARD(cpu_wait_mark,
+                   [this]() { cpu_waits_in_progress_.fetch_sub(1, std::memory_order_relaxed); });
+
   // Wait without the execution() lock. The marker holds a reference to the signal,
   // so the tracker can't reuse it in the meantime
   const uint64_t completion = signal->use_completion_.load(std::memory_order_acquire);
@@ -6800,19 +6931,21 @@ ProfilingSignal* VirtualGPU::dispatchSplitEndMarker() {
     wait_and_packet.completion_signal = wait_completion;
     auto* wait_slot = &reinterpret_cast<hsa_barrier_and_packet_t*>(
         gpu_queue_->base_address)[wait_index & queue_mask];
-    writePacketToRingBuffer(wait_slot, &wait_and_packet, wait_header, uint16_t{0},
-                            wait_index & queue_mask);
+    writePacketToRingBuffer(wait_slot, &wait_and_packet, wait_header, uint16_t{0}, queue_mask,
+                            wait_index, reservation);
   } else {
     wait_value_packet.completion_signal = wait_completion;
     auto* wait_slot = &reinterpret_cast<hsa_amd_barrier_value_packet_t*>(
         gpu_queue_->base_address)[wait_index & queue_mask];
     writePacketToRingBuffer(wait_slot, &wait_value_packet, wait_header,
-                            uint16_t{HSA_AMD_PACKET_TYPE_BARRIER_VALUE}, wait_index & queue_mask);
+                            uint16_t{HSA_AMD_PACKET_TYPE_BARRIER_VALUE}, queue_mask, wait_index,
+                            reservation);
   }
   metadata_preloader_.SetCompletionEventId(nop_signal->event_id_);
   auto* nop_slot =
       &reinterpret_cast<hsa_barrier_and_packet_t*>(gpu_queue_->base_address)[nop_index & queue_mask];
-  writePacketToRingBuffer(nop_slot, &nop_packet, nop_header, uint16_t{0}, nop_index & queue_mask);
+  writePacketToRingBuffer(nop_slot, &nop_packet, nop_header, uint16_t{0}, queue_mask, nop_index,
+                          reservation);
   ringQueueDoorbell(nop_index);
 
   if (IsLogEnabled(amd::LOG_DETAIL_DEBUG, amd::LOG_AQL)) {

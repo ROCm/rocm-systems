@@ -149,19 +149,61 @@ public:
       return;
     }
     if (byte_mask == 0xF) {
+      if (const auto *lanes = registers.try_read_ordinary_vgpr(operand)) {
+        data = lanes;
+        return;
+      }
       if (auto value = registers.try_read_uniform_word(operand)) {
         values_.fill(*value);
         data = values_.data();
         return;
       }
     }
+    read_resolved(registers, wave, operand, exec_mask, byte_mask);
+  }
+
+  // The packed integer API accepts half selectors and clamp. Materialize a
+  // signed source before the call so two copies of one selected half can
+  // receive different signs. Other operands can still use their direct views.
+  void apply_packed_integer_signs(uint32_t lanes, unsigned index, uint32_t negations,
+                                  uint64_t &modifiers) {
+    const uint32_t signs = (negations >> index) & 0x00010001u;
+    if (!signs) {
+      return;
+    }
+    const uint64_t low_high = RJ_INTERNAL_ARITH_PK_LO_A_HIGH << index;
+    const uint64_t high_low = RJ_INTERNAL_ARITH_PK_HI_A_LOW << index;
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      values_[lane] = select_packed_halves(data[lane], (modifiers & low_high) != 0,
+                                           (modifiers & high_low) == 0, 0, signs);
+    }
+    data = values_.data();
+    modifiers &= ~(low_high | high_low);
+  }
+
+  // CDNA ALIGN selects the count byte before the shared arithmetic call.
+  void select_byte(uint32_t lanes, unsigned byte) {
+    if (!byte) {
+      return;
+    }
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
+      values_[lane] = data[lane] >> (8 * byte);
+    }
+    data = values_.data();
+  }
+
+  const uint32_t *data;
+
+private:
+  RJ_NOINLINE void read_resolved(RegisterAccess &registers, Wavefront &wave, const Operand &operand,
+                                 uint64_t exec_mask, uint8_t byte_mask) {
     const bool bulk = operand.decoded_whole_vgpr().has_value() || operand.supports_bulk_access();
     if (bulk && byte_mask == 0xF) {
       if (operand.size_bits() == 32 && !operand.delegate()) {
         if (const auto reg = operand.decoded_vgpr()) {
           // A word extracted from a tuple can retain the tuple's decoded base
           // even after its selector advances. Resolve those words individually.
-          if (reg->width == 1 && !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
+          if (reg->width == 1 && !wave.has_vgpr_index_mode() &&
               wave.vgpr_bank(false).contains(reg->index)) {
             data = registers.try_bulk_read_vgpr(wave.vgpr_alloc().base + reg->index);
             if (data) {
@@ -201,39 +243,6 @@ public:
     data = values_.data();
   }
 
-  // The packed integer API accepts half selectors and clamp. Materialize a
-  // signed source before the call so two copies of one selected half can
-  // receive different signs. Other operands can still use their direct views.
-  void apply_packed_integer_signs(uint32_t lanes, unsigned index, uint32_t negations,
-                                  uint64_t &modifiers) {
-    const uint32_t signs = (negations >> index) & 0x00010001u;
-    if (!signs) {
-      return;
-    }
-    const uint64_t low_high = RJ_INTERNAL_ARITH_PK_LO_A_HIGH << index;
-    const uint64_t high_low = RJ_INTERNAL_ARITH_PK_HI_A_LOW << index;
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      values_[lane] = select_packed_halves(data[lane], (modifiers & low_high) != 0,
-                                           (modifiers & high_low) == 0, 0, signs);
-    }
-    data = values_.data();
-    modifiers &= ~(low_high | high_low);
-  }
-
-  // CDNA ALIGN selects the count byte before the shared arithmetic call.
-  void select_byte(uint32_t lanes, unsigned byte) {
-    if (!byte) {
-      return;
-    }
-    for (uint32_t lane = 0; lane < lanes; ++lane) {
-      values_[lane] = data[lane] >> (8 * byte);
-    }
-    data = values_.data();
-  }
-
-  const uint32_t *data;
-
-private:
   alignas(64) std::array<uint32_t, 64> values_;
 };
 
@@ -259,17 +268,9 @@ public:
         return;
       }
     }
-    if (auto reg = operand.decoded_whole_vgpr(); reg && operand.size_bits() == 64 &&
-                                                 !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
-                                                 wave.vgpr_bank(false).contains(*reg, 2)) {
-      // Partial tuples may remap either word. Only borrow a complete, unobserved pair.
-      const auto base = wave.vgpr_alloc().base + *reg;
-      if (registers.owns_vgpr_range(base, 2)) {
-        data = {registers.try_bulk_read_vgpr(base), registers.try_bulk_read_vgpr(base + 1)};
-        if (data[0] && data[1]) {
-          return;
-        }
-      }
+    data = registers.try_read_ordinary_vgprs<2>(operand);
+    if (data[0] && data[1]) {
+      return;
     }
     if (auto region = registers.read_operand_region(operand, exec_mask, 2)) {
       auto lo = region->lanes(0);
@@ -1201,7 +1202,9 @@ inline void execute_move32(Inst &inst, Wavefront &wave, const Operand &destinati
       }
       for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
         if (exec_mask & (uint64_t{1} << lane)) {
-          sdwa::write_lane(inst, wave, destination, lane, result[lane]);
+          // MOVREL resolves a new primary destination using M0.
+          sdwa::write_selected_lane(wave, destination, lane, result[lane], inst.sdwa_dst_sel_,
+                                    inst.sdwa_dst_unused_);
         }
       }
       return;
@@ -1457,29 +1460,35 @@ inline bool try_cdna4_perm_b32(Wavefront &wave, const OperandT &destination,
 inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Operand &scalar,
                            const Operand &source) {
   if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
-      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed())
+      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed()) {
     return false;
+  }
   const uint32_t active = static_cast<uint32_t>(wave.exec());
-  if (!active)
+  if (!active) {
     return true;
+  }
   RegisterAccess registers(wave);
   const uint32_t a = registers.read_scalar(scalar);
   const auto region = registers.read_operand_region(source, active);
-  if (!region)
+  if (!region) {
     return false;
+  }
   const auto words = region->lanes(0);
-  if (wave.instruction_execution_failed())
+  if (wave.instruction_execution_failed()) {
     return true;
-  if (words.failed())
+  }
+  if (words.failed()) {
     return false;
+  }
   const auto status =
       registers.try_bulk_write_operand(destination, active, [&](uint32_t *const *d, uint64_t mask) {
         return rj_internal_arith_v_add_lshl_u32_s_v_2_w32(wave.cu().arithmetic_flags(),
                                                           static_cast<uint32_t>(mask), d[0], a,
                                                           words.value().data());
       });
-  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS)
+  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+  }
   return status.has_value();
 }
 
@@ -1487,21 +1496,26 @@ inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Op
 inline bool try_cndmask_inplace_ones(Wavefront &wave, const Operand &destination,
                                      const Operand &source, uint64_t condition) {
   if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
-      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed())
+      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed()) {
     return false;
+  }
   RegisterAccess registers(wave);
   const uint32_t active = static_cast<uint32_t>(wave.exec());
   const uint32_t keep = active & static_cast<uint32_t>(condition);
-  if (!keep)
+  if (!keep) {
     return false;
+  }
   const auto region = registers.read_operand_region(source, keep);
-  if (!region)
+  if (!region) {
     return false;
+  }
   const auto words = region->lanes(0);
-  if (wave.instruction_execution_failed())
+  if (wave.instruction_execution_failed()) {
     return true;
-  if (words.failed())
+  }
+  if (words.failed()) {
     return false;
+  }
   bool same_storage = false;
   const auto status =
       registers.try_bulk_write_operand(destination, active, [&](uint32_t *const *d, uint64_t mask) {
@@ -1511,8 +1525,9 @@ inline bool try_cndmask_inplace_ones(Wavefront &wave, const Operand &destination
                          wave.cu().arithmetic_flags(), static_cast<uint32_t>(mask) & ~keep, d[0])
                    : RJ_INTERNAL_ARITH_SUCCESS;
       });
-  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS)
+  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+  }
   return status.has_value() && same_storage;
 }
 

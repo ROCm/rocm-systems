@@ -6775,7 +6775,8 @@ void VCvtPkNormI16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_float_pack(wf, rj_internal_arith_v_cvt_pk_norm_i16_f16_w32,
                                     rj_internal_arith_v_cvt_pk_norm_i16_f16_w64, flags, modifiers,
                                     vdst, src0, src1, /*half_sources=*/true);
@@ -6793,7 +6794,8 @@ RJ_NOINLINE void VCvtPkNormI16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   const auto route = amdgpu::arith::decode_native_dpp(*this, wf);
   amdgpu::arith::execute_float_pack<true>(wf, rj_internal_arith_v_cvt_pk_norm_i16_f16_w32,
                                           rj_internal_arith_v_cvt_pk_norm_i16_f16_w64, flags,
@@ -6816,7 +6818,8 @@ void VCvtPkNormU16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_float_pack(wf, rj_internal_arith_v_cvt_pk_norm_u16_f16_w32,
                                     rj_internal_arith_v_cvt_pk_norm_u16_f16_w64, flags, modifiers,
                                     vdst, src0, src1, /*half_sources=*/true);
@@ -6834,7 +6837,8 @@ RJ_NOINLINE void VCvtPkNormU16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   const auto route = amdgpu::arith::decode_native_dpp(*this, wf);
   amdgpu::arith::execute_float_pack<true>(wf, rj_internal_arith_v_cvt_pk_norm_u16_f16_w32,
                                           rj_internal_arith_v_cvt_pk_norm_u16_f16_w64, flags,

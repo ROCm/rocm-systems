@@ -74,7 +74,6 @@
 // src/rccl_wrap.cc, e.g. ${PROJECT_BINARY_DIR}/hipify/src/rccl_wrap.cc.
 #include WRAP_CC_PATH
 
-#include "algorithms/dda/dda_init_detail.h"  // ddaFabricScratchSizing
 #include "dev_runtime_internal.h"
 
 namespace {
@@ -6280,6 +6279,109 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_LiveModeProbesCapturingGraph) {
       });
 }
 
+// DIRECT_A2A gates in rcclSelectAllReduce. The eligibility check is scripted to pass, so each test isolates one
+// gate: symmetric, capture without RCCL_DIRECT_A2A_GRAPH=1, implicit launch order and group depth.
+namespace {
+int SelectWithDirectA2aEligible(ncclComm* comm, bool capturing) {
+  ScopedHook eligible(g_allReduceDirectA2aEligible,
+                      [](ncclComm*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                              /*stream=*/nullptr, /*query=*/true, capturing, &decision));
+  return decision.algo;
+}
+}  // namespace
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aEligibleChoosesDirectA2a) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aEligibleChoosesDirectA2a",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        ncclComm* seenComm = nullptr;
+        ScopedHook eligible(g_allReduceDirectA2aEligible,
+                            [&seenComm](ncclComm* c, size_t count, ncclDataType_t datatype, ncclRedOp_t op) {
+                              seenComm = c;
+                              EXPECT_EQ(8u, count);
+                              EXPECT_EQ(ncclFloat32, datatype);
+                              EXPECT_EQ(ncclSum, op);
+                              return true;
+                            });
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                                    /*stream=*/nullptr, /*query=*/true,
+                                                    /*graphCapturingHint=*/false, &decision));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, decision.algo);
+        EXPECT_EQ(comm, seenComm);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aIneligibleFallsThrough) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aIneligibleFallsThrough",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                                    /*stream=*/nullptr, /*query=*/true,
+                                                    /*graphCapturingHint=*/false, &decision));
+        EXPECT_EQ(NCCL_ALGO_RING, decision.algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_SymmetricBeatsDirectA2a) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_SymmetricBeatsDirectA2a",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook tuningCompute(g_tuningCompute,
+                                 SelectSymkTuning(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST,
+                                                  /*maxChannels=*/6));
+        ncclComm* comm = MakeSelectComm();
+        comm->symmetricSupport = 1;
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, SelectWithDirectA2aEligible(comm, /*capturing=*/false));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedUnderCaptureByDefault) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aSkippedUnderCaptureByDefault",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/true));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// directA2aGraph is the value every rank agreed at init from RCCL_DIRECT_A2A_GRAPH.
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aGraphAllowsCapture) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aGraphAllowsCapture",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        comm->directA2aGraph = true;
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/true));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedInsideGroup) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aSkippedInsideGroup",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        ncclGroupDepth = 1;
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/false));
+        ncclGroupDepth = 0;
+        DeleteCommWithArch(comm);
+      });
+}
+
 // ===========================================================================
 // rcclCandSearch / rcclCandSearchRecord -- rccl_decision.h.
 //
@@ -9517,6 +9619,234 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymmetricAcceptsSumOrAvg) {
       });
 }
 
+namespace {
+constexpr int kRsSymmetric = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
+
+// One rank, so totalBytes is recvcount * sizeof(type).
+int SelectRsSymAlgo(ncclComm* comm, ncclDataType_t type, ncclRedOp_t op, size_t totalBytes) {
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, totalBytes / ncclTypeSize(type), type, op,
+                                                  /*query=*/false, &decision));
+  return decision.algo;
+}
+
+// A table whose only RS symk bounds are the ones under test.
+void InitRsSymTable(rcclArchThresholds* t, size_t symMin, size_t symMinNoDda = 0) {
+  *t = rcclArchThresholds{};
+  t->symMinR2[ncclFuncReduceScatter] = symMin;
+  t->symMinR2NoDda[ncclFuncReduceScatter] = symMinNoDda;
+  t->symMaxR2[ncclFuncReduceScatter] = kThreshUnlimited;
+}
+}  // namespace
+
+// fp8 Sum leaves symk under the gfx1250 DPX table; fp8 Avg keeps it, since its ring path pre-scales in fp8.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Gfx1250DpxKeepsFp8SumOffSymmetric) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_Gfx1250DpxKeepsFp8SumOffSymmetric",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        static rcclArchThresholds spx{};
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&spx, 0);
+        InitRsSymTable(&dpx, 0);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_SPX] = &spx;
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        const size_t bytes = 64u << 20;
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, bytes));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e5m2, ncclSum, bytes));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclAvg, bytes));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, bytes));
+        comm->archThresholds = &spx;  // the SPX table keeps fp8 on symk
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, bytes));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// symMinR2 bounds the calls the DDA tiers can take (ungrouped Sum); Avg and grouped calls use symMinR2NoDda, and a
+// table that leaves it 0 applies symMinR2 to them too.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2NoDdaBoundsAvgAndGroupedCalls) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_SymMinR2NoDdaBoundsAvgAndGroupedCalls",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        static rcclArchThresholds spx{};
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&spx, 32u << 20);
+        InitRsSymTable(&dpx, 32u << 20, 2u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_SPX] = &spx;
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));  // no DDA fabric: 2M
+        comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);  // DDA can take Sum
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 64u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 1u << 20));
+        ncclGroupDepth = 1;  // DDA is off inside a group
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 1u << 20));
+        ncclGroupDepth = 0;
+        // Sum that DDA declines keeps the 2M symMinR2NoDda bound too.
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat64, ncclSum, 4u << 20));          // not a DDA type
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, (4u << 20) + 2));   // shard not 16 B
+        comm->ddaDisabledAfterAbort = true;
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        comm->ddaDisabledAfterAbort = false;
+        comm->archThresholds = &spx;  // symMinR2NoDda left 0: symMinR2 bounds Avg too
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// RCCL_DDA_ENABLE=0: Sum cannot take DDA, so it keeps the 2M symMinR2NoDda bound. A separate test because the
+// param is cached on first read.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_DdaDisabledSumUsesSymMinR2NoDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_DdaDisabledSumUsesSymMinR2NoDda",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        g_loadParam = ForceParam("RCCL_DDA_ENABLE", 0);
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&dpx, 32u << 20, 2u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 1u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// An explicit RCCL_SYM_K_MIN_BYTES overrides the table bound for every op, Avg included.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_SymKMinBytesEnvOverridesSymMinR2NoDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_SymKMinBytesEnvOverridesSymMinR2NoDda",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 32 * kMiB);
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&dpx, 0, 2u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 64u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, 64u << 20));  // explicit window wins
+        DeleteCommWithArch(comm);
+      });
+}
+
+// RCCL_IGNORE_ARCH_TABLE=1 nulls the table, so neither DPX rule applies and forced sweeps still reach symk fp8.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_IgnoreArchTableKeepsFp8OnSymmetric) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_IgnoreArchTableKeepsFp8OnSymmetric",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        g_loadParam = ForceParam("RCCL_IGNORE_ARCH_TABLE", 1);
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&dpx, 32u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, 64u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// On large comms symMinR2LargeCommPerRank scales the RS symk bound by nRanks; smaller comms keep symMinR2.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2LargeCommPerRankScalesWithRanks) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_SymMinR2LargeCommPerRankScalesWithRanks",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&dpx, 32u << 20);
+        dpx.symMinR2LargeCommPerRank[ncclFuncReduceScatter] = 1u << 20;
+        dpx.rankScaledMinRanks = 8;
+        dpx.rankScaledMaxBytes = 256u << 20;
+        dpx.ddaLargeCommMinRanks = 16;
+        dpx.ddaLargeCommMaxRanks = 1024;
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);  // DDA can take Sum
+        auto algo = [&](size_t totalBytes) {
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr,
+                                                          totalBytes / sizeof(float) / (size_t)comm->nRanks,
+                                                          ncclFloat32, ncclSum, /*query=*/false, &decision));
+          return decision.algo;
+        };
+        comm->nRanks = 16;  // 16 x 1M = 16M
+        EXPECT_NE(kRsSymmetric, algo(8 * kMiB));
+        EXPECT_EQ(kRsSymmetric, algo(16 * kMiB));
+        comm->nRanks = 64;  // 64 x 1M = 64M, above the 32M total
+        EXPECT_NE(kRsSymmetric, algo(32 * kMiB));
+        EXPECT_EQ(kRsSymmetric, algo(64 * kMiB));
+        comm->nRanks = 8;   // below ddaLargeCommMinRanks: the 32M total
+        EXPECT_NE(kRsSymmetric, algo(16 * kMiB));
+        EXPECT_EQ(kRsSymmetric, algo(32 * kMiB));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The AllGather LL cap: the total below ddaLargeCommMinRanks, nRanks x the large-comm entry from it.
+TEST(WrapMicrotestIsolated, DdaTierCaps_AllGatherLLLargeCommPerRank) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaTierCaps_AllGatherLLLargeCommPerRank",
+      []() {
+        static rcclArchThresholds t{};
+        t.ddaLLMax[ncclFuncAllGather] = 512 * kKiB;
+        t.ddaLargeCommLLMaxPerRank[ncclFuncAllGather] = 8 * kKiB;
+        t.rankScaledMinRanks = 8;
+        t.rankScaledMaxBytes = 256 * kMiB;
+        t.ddaLargeCommMinRanks = 16;
+        t.ddaLargeCommMaxRanks = 1024;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &t;
+        comm->nRanks = 4;
+        EXPECT_EQ(512 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+        comm->nRanks = 12;
+        EXPECT_EQ(512 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+        comm->nRanks = 16;
+        EXPECT_EQ(128 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+        comm->nRanks = 32;
+        EXPECT_EQ(256 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// gfx942/gfx950 resolve the same table for every partition; the fp8 Sum rule must not apply there.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_SharedTableArchKeepsSymmetricRules) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_SharedTableArchKeepsSymmetricRules",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        static rcclArchThresholds shared{};
+        InitRsSymTable(&shared, 32u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_SPX] = &shared;
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &shared;
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->archThresholds = &shared;
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, 64u << 20));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
 // fp8 Sum/Avg widening (RCCL_FP8_WIDEN_REDUCESCATTER) replaces only the ring fallback, and only on an ungrouped call
 // when every rank is blocking and the comm has at least comm->fp8RsWidenMinRanks ranks (RCCL_FP8_RS_WIDEN_MIN_RANKS,
 // default 0 = off, agreed across ranks at init).
@@ -9686,6 +10016,47 @@ namespace real_arch_thresholds {
 // The real tables, namespaced so they do not collide with fakes/rccl_arch_thresholds_fakes.cc.
 #include "rccl_arch_thresholds.cc"
 }  // namespace real_arch_thresholds
+
+// The shipped gfx1250 DPX table: AllGather LL cap per rank count, and the ReduceScatter symk bounds it sets.
+TEST(WrapMicrotestIsolated, Gfx1250DpxTable_AllGatherLLCapAndReduceScatterSymkBounds) {
+  RUN_ISOLATED_TEST(
+      "Wrap_Gfx1250DpxTable_AllGatherLLCapAndReduceScatterSymkBounds",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        const rcclArchThresholds* dpx =
+            real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+        ASSERT_NE(nullptr, dpx);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = dpx;
+        comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);  // DDA can take Sum
+        // The 512K total holds below the large-comm range (12 ranks included); from 16, nRanks x 8K.
+        const std::pair<int, size_t> agLLCap[] = {
+            {4, 512 * kKiB}, {8, 512 * kKiB}, {12, 512 * kKiB}, {16, 128 * kKiB}, {32, 256 * kKiB}};
+        for (const auto& [nRanks, cap] : agLLCap) {
+          comm->nRanks = nRanks;
+          EXPECT_EQ(cap, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << nRanks << " ranks";
+        }
+        auto rsAlgo = [&](ncclDataType_t type, ncclRedOp_t op, size_t totalBytes) {
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr,
+                                                          totalBytes / ncclTypeSize(type) / (size_t)comm->nRanks, type,
+                                                          op, /*query=*/false, &decision));
+          return decision.algo;
+        };
+        comm->nRanks = 16;  // symMinR2LargeCommPerRank: 16 x 1M
+        EXPECT_NE(kRsSymmetric, rsAlgo(ncclBfloat16, ncclSum, 8 * kMiB));
+        EXPECT_EQ(kRsSymmetric, rsAlgo(ncclBfloat16, ncclSum, 16 * kMiB));
+        EXPECT_EQ(kRsSymmetric, rsAlgo(ncclBfloat16, ncclAvg, 4 * kMiB));  // symMinR2NoDda: 2M
+        EXPECT_NE(kRsSymmetric, rsAlgo(ncclBfloat16, ncclAvg, 1 * kMiB));
+        EXPECT_NE(kRsSymmetric, rsAlgo(ncclFloat8e4m3, ncclSum, 64 * kMiB));
+        comm->nRanks = 8;   // below the large-comm range: symMinR2 = 32M
+        EXPECT_NE(kRsSymmetric, rsAlgo(ncclBfloat16, ncclSum, 16 * kMiB));
+        EXPECT_EQ(kRsSymmetric, rsAlgo(ncclBfloat16, ncclSum, 32 * kMiB));
+        DeleteCommWithArch(comm);
+      });
+}
 
 namespace {
 // Single-node Broadcast Ring LL ceiling with gfx950's shape: min(kBcLLBase x nChannels x (nRanks - 1)^2, kBcLLCap),
@@ -10543,6 +10914,65 @@ TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250SpxCeRegisteredForTypesDdaCan
       });
 }
 
+// SPX in-tray AllGather: DDA takes the symk window where a DDA tier runs; other types keep symk.
+TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250SpxDdaTakesSymkWindowOnlyWhereItRuns) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_Gfx1250SpxDdaTakesSymkWindowOnlyWhereItRuns",
+      []() {
+        SymkRequestedHooks symk;
+        ScopedHook ll128Eligible(g_allGatherDdaFabricLL128Eligible,
+                                 [](ncclComm*, const void*, void*, size_t, ncclDataType_t t) {
+                                   return t != ncclInt32 && t != ncclFloat64;
+                                 });
+        const rcclArchThresholds* spx =
+          real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, spx);
+        EXPECT_GT(spx->agSymMinR2WhenDda, spx->symMaxR2[ncclFuncAllGather]) << "must cover the whole symk window";
+        const rcclArchThresholds* dpx =
+          real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+        ASSERT_NE(nullptr, dpx);
+        EXPECT_EQ(0u, dpx->agSymMinR2WhenDda) << "DPX is not tuned by this field";
+
+        auto algo = [&](size_t totalBytes, ncclDataType_t dtype, bool graph, int nRanks = 4) {
+          ScopedHook tuningCompute(g_tuningCompute,
+                                   SelectSymkTuning(ncclFuncAllGather, ncclSymkKernelId_AllGather_ST, 64));
+          ncclComm* comm = MakeGfx1250TdmComm(spx, /*spansTrays=*/false);
+          comm->nRanks = nRanks;
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess,
+                    rcclSelectAllGather(comm, nullptr, nullptr, totalBytes / ncclTypeSize(dtype) / (size_t)comm->nRanks,
+                                        dtype, /*stream=*/nullptr, /*query=*/true, graph, &decision));
+          DeleteCommWithArch(comm);
+          return decision.algo;
+        };
+        const int ll128 = (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128;
+        const int sym = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
+        for (bool graph : {false, true}) {
+          const char* mode = graph ? "capture" : "eager";
+          for (int nRanks : {2, 3, 4}) {
+            for (size_t bytes : {160 * kKiB, 256 * kKiB, 1 * kMiB, 2 * kMiB}) {
+              for (const std::pair<ncclDataType_t, int> c :
+                   {std::make_pair(ncclFloat32, ll128), {ncclFloat16, ll128}, {ncclBfloat16, ll128},
+                    {ncclFloat8e4m3, ll128}, {ncclInt32, sym}, {ncclFloat64, sym}}) {
+                EXPECT_EQ(c.second, algo(bytes, c.first, graph, nRanks))
+                  << "dtype " << c.first << " bytes " << bytes << " ranks " << nRanks << " " << mode;
+              }
+            }
+          }
+          EXPECT_EQ(ll128, algo(4 * kMiB, ncclFloat32, graph)) << "fp32 4M, past symMaxR2, " << mode;
+          EXPECT_EQ(NCCL_ALGO_RING, algo(8 * kMiB, ncclInt32, graph)) << "int32 8M, past symMaxR2, " << mode;
+        }
+
+        g_loadParam = ForceParam("RCCL_DDA_ENABLE", 0);
+        EXPECT_EQ(sym, algo(1 * kMiB, ncclFloat32, false)) << "DDA disabled keeps symk";
+
+        g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 0);
+        EXPECT_EQ(sym, algo(1 * kMiB, ncclFloat32, false)) << "RCCL_SYM_K_MIN_BYTES set";
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", 2 * kMiB);
+        EXPECT_EQ(sym, algo(1 * kMiB, ncclFloat32, false)) << "RCCL_SYM_K_MAX_BYTES set";
+      });
+}
+
 // Only the SPX table sets the narrow DDA LL one-shot width, and only up to 16 ranks.
 TEST(WrapMicrotestIsolated, DdaFabricNarrowThreads_FromSpxTableUpTo16Ranks) {
   RUN_ISOLATED_TEST(
@@ -10601,9 +11031,9 @@ TEST(WrapMicrotestIsolated, DdaLargeComm_FromSpxTable) {
           int nRanks;
           size_t arLL, arTwoShot, arOneShot, arLL128, rsLL;
         };
-        const Case cases[] = {{16, kMiB, 2 * kMiB, kMiB, 256 * kMiB, kMiB},
+        const Case cases[] = {{16, kMiB, 2 * kMiB, kMiB, 128 * kMiB, kMiB},
                               {32, 2 * kMiB, 2 * kMiB, 2 * kMiB, 64 * kMiB, 2 * kMiB},
-                              {64, kMiB, 2 * kMiB, kMiB, 256 * kMiB, 2 * kMiB}};
+                              {64, kMiB, 2 * kMiB, kMiB, 128 * kMiB, 2 * kMiB}};
         for (const Case& c : cases) {
           comm->nRanks = c.nRanks;
           EXPECT_EQ(c.arLL, rcclDdaLLThreshold(comm, ncclFuncAllReduce)) << c.nRanks << " ranks";
@@ -10877,12 +11307,14 @@ TEST(WrapMicrotestIsolated, DdaFabricA2aLL128Shape_FromTable) {
       });
 }
 
-// Fabric init sizes scratch from the arch table; on the SPX table each AllToAll LL128 slot must carry a 64 MiB total.
-// The slot math is ddaLL128A2AMaxPerChunkBytes: one staging area per rank in one bank.
+// On the SPX table each AllToAll LL128 slot of the default LL128 region (RCCL_DDA_FABRIC_LL128_BUFFER_SIZE) must carry
+// a 64 MiB total at every rank count. The slot math is ddaLL128A2AMaxPerChunkBytes: one staging area per rank in one
+// bank.
 TEST(WrapMicrotestIsolated, DdaFabricScratch_SpxCarriesA2aLL128Ceiling) {
   RUN_ISOLATED_TEST(
       "Wrap_DdaFabricScratch_SpxCarriesA2aLL128Ceiling",
       []() {
+        constexpr size_t kLL128RegionDefault = 576 * kMiB;  // RCCL_DDA_FABRIC_LL128_BUFFER_SIZE default
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
         ASSERT_NE(nullptr, comm->archThresholds);
@@ -10890,13 +11322,9 @@ TEST(WrapMicrotestIsolated, DdaFabricScratch_SpxCarriesA2aLL128Ceiling) {
           comm->nRanks = n;
           const size_t ceiling = rcclDdaLL128Threshold(comm, ncclFuncAlltoAll);
           ASSERT_EQ(64 * kMiB, ceiling) << n;
-          // These args mirror ddaFabricScratchSizing's call in fabric_init.cu; keep the two in step.
-          const size_t scratch = nccl_dda_detail::ddaFabricScratchSizing(
-              n, /*overrideBytes=*/-1, rcclParamDdaEnable(), rcclDdaScratchPayloadCap(comm), rcclParamDdaLL(),
-              rcclParamDdaLL128(), rcclDdaLL128Threshold(comm, ncclFuncAllReduce));
-          const size_t slotWords = dda::common::ddaLL128SlotWords(dda::common::ddaBankSize(scratch), n, 1);
+          const size_t slotWords = dda::common::ddaLL128SlotWords(dda::common::ddaBankSize(kLL128RegionDefault), n, 1);
           const size_t perPeer = (ceiling + (size_t)n - 1) / (size_t)n;
-          EXPECT_GE(dda::common::ddaLL128SlotPayloadBytes(slotWords), perPeer) << n << " ranks, scratch " << scratch;
+          EXPECT_GE(dda::common::ddaLL128SlotPayloadBytes(slotWords), perPeer) << n << " ranks";
         }
         DeleteCommWithArch(comm);
       });

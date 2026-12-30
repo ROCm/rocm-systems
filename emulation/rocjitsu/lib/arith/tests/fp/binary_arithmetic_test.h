@@ -59,8 +59,9 @@ struct BinaryArithmeticOptions {
 // FP16 and FP64 have exact numeric support on these inputs; scalar FP16 supports Loose but rejects
 // bit_exact_strict and bit_exact_strict_with_fp_status. Reporting is supported only by FP32 MUL,
 // whose named tests also exercise its literal exception cases separately.
-template <int Width, int Lanes, bool Packed = false, typename Call, typename Reference>
-void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
+// A shared signature avoids specializing the driver for each scalar expression.
+template <int Width, int Lanes, bool Packed = false, typename Call>
+void check_binary_arithmetic(Call call, double (*reference)(double, double), bool gfx12,
                              bool fp_status_supported = false,
                              BinaryArithmeticOptions options = {}) {
   static_assert(Width == 16 || Width == 32 || Width == 64);

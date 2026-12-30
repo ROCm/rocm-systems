@@ -17,12 +17,9 @@ void image_get_lod_x86_64_v3(ImageLodModel model, int count, int min_exponent,
                              footprints);
   for (int quad = 0; quad < count; ++quad) {
     float selected, raw;
-    if (model == ImageLodModel::Gfx10) {
-      image_lod_output::lod_values<ImageLodModel::Gfx10>(footprints[quad], input[quad], controls,
-                                                         selected, raw);
-    } else if (model == ImageLodModel::Gfx1150) {
-      image_lod_output::lod_values<ImageLodModel::Gfx1150>(footprints[quad], input[quad], controls,
-                                                           selected, raw);
+    if (model == ImageLodModel::LevelZero) {
+      image_lod_output::lod_values<ImageLodModel::LevelZero>(footprints[quad], input[quad],
+                                                             controls, selected, raw);
     } else {
       image_lod_output::lod_values<ImageLodModel::Gfx11>(footprints[quad], input[quad], controls,
                                                          selected, raw);

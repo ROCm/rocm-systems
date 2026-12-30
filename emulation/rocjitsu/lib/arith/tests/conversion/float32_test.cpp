@@ -46,7 +46,7 @@ enum class Conversion32 {
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, bool Gfx12, bool Exact = true, typename Call>
 void check_float32(Call call, Conversion32 operation, bool preserves_status = false,
-                   bool reports = false) {
+                   bool reports = false, bool status_noop_exact = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(32);
   if (op < 2) {
@@ -104,7 +104,8 @@ void check_float32(Call call, Conversion32 operation, bool preserves_status = fa
       (reports ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0) | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
           RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       /*separately_tested_modifiers=*/0, /*status_free=*/preserves_status,
-      /*status_noop_exact=*/false, /*reports_status=*/reports || (Gfx12 && Exact && op < 2));
+      /*status_noop_exact=*/status_noop_exact,
+      /*reports_status=*/reports || (Gfx12 && Exact && op < 2));
 }
 } // namespace
 
@@ -450,22 +451,30 @@ TEST(ConversionCvtU32F32W64Gfx942, Arithmetic) {
 
 TEST(ConversionCvtFloorI32F32W32Gfx942, Arithmetic) {
   check_float32<32, false, true>(rj_internal_arith_v_cvt_floor_i32_f32_w32_gfx942,
-                                 Conversion32::Floor);
+                                 Conversion32::Floor,
+                                 /*preserves_status=*/false, /*reports=*/false,
+                                 /*status_noop_exact=*/true);
 }
 
 TEST(ConversionCvtFloorI32F32W64Gfx942, Arithmetic) {
   check_float32<64, false, true>(rj_internal_arith_v_cvt_floor_i32_f32_w64_gfx942,
-                                 Conversion32::Floor);
+                                 Conversion32::Floor,
+                                 /*preserves_status=*/false, /*reports=*/false,
+                                 /*status_noop_exact=*/true);
 }
 
 TEST(ConversionCvtNearestI32F32W32Gfx942, Arithmetic) {
   check_float32<32, false, true>(rj_internal_arith_v_cvt_nearest_i32_f32_w32_gfx942,
-                                 Conversion32::Nearest);
+                                 Conversion32::Nearest,
+                                 /*preserves_status=*/false, /*reports=*/false,
+                                 /*status_noop_exact=*/true);
 }
 
 TEST(ConversionCvtNearestI32F32W64Gfx942, Arithmetic) {
   check_float32<64, false, true>(rj_internal_arith_v_cvt_nearest_i32_f32_w64_gfx942,
-                                 Conversion32::Nearest);
+                                 Conversion32::Nearest,
+                                 /*preserves_status=*/false, /*reports=*/false,
+                                 /*status_noop_exact=*/true);
 }
 
 // gfx950 shares the RDNA3/gfx942 model and matches MI350X captures.
@@ -511,22 +520,30 @@ TEST(ConversionCvtU32F32W64Gfx950, Arithmetic) {
 
 TEST(ConversionCvtFloorI32F32W32Gfx950, Arithmetic) {
   check_float32<32, false, true>(rj_internal_arith_v_cvt_floor_i32_f32_w32_gfx950,
-                                 Conversion32::Floor);
+                                 Conversion32::Floor,
+                                 /*preserves_status=*/false, /*reports=*/false,
+                                 /*status_noop_exact=*/true);
 }
 
 TEST(ConversionCvtFloorI32F32W64Gfx950, Arithmetic) {
   check_float32<64, false, true>(rj_internal_arith_v_cvt_floor_i32_f32_w64_gfx950,
-                                 Conversion32::Floor);
+                                 Conversion32::Floor,
+                                 /*preserves_status=*/false, /*reports=*/false,
+                                 /*status_noop_exact=*/true);
 }
 
 TEST(ConversionCvtNearestI32F32W32Gfx950, Arithmetic) {
   check_float32<32, false, true>(rj_internal_arith_v_cvt_nearest_i32_f32_w32_gfx950,
-                                 Conversion32::Nearest);
+                                 Conversion32::Nearest,
+                                 /*preserves_status=*/false, /*reports=*/false,
+                                 /*status_noop_exact=*/true);
 }
 
 TEST(ConversionCvtNearestI32F32W64Gfx950, Arithmetic) {
   check_float32<64, false, true>(rj_internal_arith_v_cvt_nearest_i32_f32_w64_gfx950,
-                                 Conversion32::Nearest);
+                                 Conversion32::Nearest,
+                                 /*preserves_status=*/false, /*reports=*/false,
+                                 /*status_noop_exact=*/true);
 }
 
 // RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 numeric model across all 84 MODEs.

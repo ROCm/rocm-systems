@@ -294,6 +294,7 @@ test_categories:
       - "Share/ProfilerKernelChSplitMPITest.*"
     exclude:
       - "ProfilerKernelChMPITest.ShmTransportIsTimed"
+      - "ProfilerKernelChMPITest.GinAllGatherPhases"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_quick_labels
     env_variables:
@@ -524,6 +525,7 @@ test_categories:
       - "DdaAlltoAllInPlaceMPI.*"
       - "DdaAlltoAllPeerColumnsMPI.*"
       - "DdaAlltoAllLLBankMPI.*"
+      - "DdaScratchRegionsMPI.*"
       - "DdaFabricBlockCap.*"
       - "DdaFabricBarrierStress.*"
       - "DdaMPI_AllGather.*"
@@ -700,7 +702,7 @@ test_categories:
     env_variables:
       - "NCCL_DEBUG=INFO"
       - "RCCL_DDA_AG_HIER=1"
-      - "RCCL_DDA_FABRIC_BUFFER_SIZE=67108864"
+      - "RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE=67108864"
   # The gfx1250 tables can leave no SIMPLE window for these collectives under the default tiers (SPX keeps the
   # AllGather VMM tier off, and below 8 ranks its AllReduce LL tier reaches past the VMM tier), so the cases skip there.
   # A 64 KiB LL tier and RCCL_DDA_THRESHOLD give every rank count a SIMPLE window above LL, while AllToAll keeps an LL

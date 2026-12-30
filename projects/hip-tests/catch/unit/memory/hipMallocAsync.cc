@@ -757,6 +757,71 @@ HIP_TEST_CASE(Unit_hipMallocAsync_InteriorPointer_Memcpy2DAsync) {
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - Verifies that hipMallocAsync and hipFreeAsync on the null or legacy stream do not crash
+ *    (SIGSEGV) when another blocking stream is capturing. The null/legacy stream is not in
+ *    capture mode, so the call must return an error code, not dereference a null pointer.
+ *    Regression test for ROCM-36536.
+ * Test source
+ * ------------------------
+ *  - /unit/memory/hipMallocAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.2
+ */
+HIP_TEST_CASE(Unit_hipMallocAsync_NullStream_WhileOtherStreamCaptures_NoSegfault) {
+  checkMempoolSupported(0)
+
+  hipStream_t capture_stream;
+  HIP_CHECK(hipStreamCreate(&capture_stream));
+
+  // Pre-allocate before capture: hipMalloc itself is blocked in Global capture mode.
+  void* pre = nullptr;
+  HIP_CHECK(hipMalloc(&pre, 1024));
+
+  // Global mode is required: Relaxed mode does not set StreamCaptureBlocking(), so the
+  // null-pointer guard in hipMallocAsync/hipFreeAsync would never be reached.
+  HIP_CHECK(hipStreamBeginCapture(capture_stream, hipStreamCaptureModeGlobal));
+
+  SECTION("hipMallocAsync on null stream") {
+    void* ptr = nullptr;
+    hipError_t r = hipMallocAsync(&ptr, 1024, nullptr);
+    // Must not crash (SIGSEGV). Error or success are both acceptable.
+    INFO("hipMallocAsync(null) returned: " << hipGetErrorString(r));
+    // Use CHECK (not REQUIRE) so cleanup at the end of the test always runs even on failure.
+    CHECK((r == hipSuccess || r == hipErrorStreamCaptureUnsupported ||
+           r == hipErrorStreamCaptureImplicit));
+    if (r == hipSuccess) HIP_CHECK(hipFreeAsync(ptr, nullptr));
+  }
+
+  SECTION("hipMallocAsync on legacy stream") {
+    void* ptr = nullptr;
+    hipError_t r = hipMallocAsync(&ptr, 1024, hipStreamLegacy);
+    INFO("hipMallocAsync(legacy) returned: " << hipGetErrorString(r));
+    CHECK((r == hipSuccess || r == hipErrorStreamCaptureUnsupported ||
+           r == hipErrorStreamCaptureImplicit));
+    if (r == hipSuccess) HIP_CHECK(hipFreeAsync(ptr, hipStreamLegacy));
+  }
+
+  SECTION("hipFreeAsync on null stream") {
+    hipError_t r = hipFreeAsync(pre, nullptr);
+    INFO("hipFreeAsync(null) returned: " << hipGetErrorString(r));
+    CHECK((r == hipSuccess || r == hipErrorStreamCaptureUnsupported ||
+           r == hipErrorStreamCaptureImplicit));
+    // hipFree is also blocked during Global capture; defer cleanup to after EndCapture.
+    // If hipFreeAsync succeeded, the graph owns the deferred free.
+    if (r == hipSuccess) pre = nullptr;
+  }
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(capture_stream, &graph));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(capture_stream));
+  if (pre != nullptr) HIP_CHECK(hipFree(pre));
+}
+
+/**
  * End doxygen group StreamOTest.
  * @}
  */

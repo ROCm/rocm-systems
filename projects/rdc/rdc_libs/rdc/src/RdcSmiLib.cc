@@ -55,6 +55,13 @@ rdc_status_t RdcSmiLib::rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields,
 
   RDC_LOG(RDC_DEBUG, "Fetch " << fields_count << " fields from amd_smi_lib.");
 
+  // One pass: the throttle health fields read each GPU's violation status once.
+  struct PassScope {
+    explicit PassScope(RdcMetricFetcher& f) : fetcher(f) { fetcher.begin_pass(); }
+    ~PassScope() { fetcher.end_pass(); }
+    RdcMetricFetcher& fetcher;
+  } pass(*metric_fetcher_);
+
   // Bulk fetch fields
   std::vector<rdc_gpu_field_value_t> bulk_results;
   if (bulk_fetch_enabled_) {

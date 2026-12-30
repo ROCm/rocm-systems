@@ -49,7 +49,9 @@ inline uint32_t normalized_reference(int op, uint32_t a, uint32_t b, uint32_t or
                                      uint32_t mode) {
   uint32_t low = normalized_half_reference(op, a, mode);
   if (op < 4) {
-    return low | (uint32_t(normalized_half_reference(op, b, mode >> 1)) << 16);
+    const uint32_t high =
+        mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? low : normalized_half_reference(op, b, mode >> 1);
+    return low | (high << 16);
   }
   int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   return (original & ~(65535u << shift)) | (low << shift);

@@ -42,8 +42,6 @@ RdciHealthSubSystem::RdciHealthSubSystem() {}
 RdciHealthSubSystem::~RdciHealthSubSystem() {}
 
 void RdciHealthSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
-  const int JSON_OPTIONS = 1001;
   const int CLEAR_OPTIONS = 1002;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -63,20 +61,8 @@ void RdciHealthSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "uhg:fs:c", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
-
-      case JSON_OPTIONS:
-        set_json_output(true);
-        break;
-
       case CLEAR_OPTIONS:
         health_ops_ = HEALTH_CLEAR;
-        break;
-
-      case 'u':
-        use_auth_ = false;
         break;
 
       case 'h':
@@ -84,11 +70,7 @@ void RdciHealthSubSystem::parse_cmd_opts(int argc, char** argv) {
         return;
 
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The group id needs to be a number");
         group_id_set = true;
         break;
 
@@ -149,8 +131,7 @@ void RdciHealthSubSystem::parse_cmd_opts(int argc, char** argv) {
         break;
 
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 
@@ -189,6 +170,14 @@ void RdciHealthSubSystem::show_help() const {
             << "occurred in the currently monitored watches.\n";
 }
 
+// The components of the health watches, in the order rdci shows them.
+static constexpr struct {
+  unsigned int flag;
+  const char* name;
+} kComponents[] = {{RDC_HEALTH_WATCH_PCIE, "PCIe"},       {RDC_HEALTH_WATCH_XGMI, "XGMI"},
+                   {RDC_HEALTH_WATCH_MEM, "Memory"},      {RDC_HEALTH_WATCH_EEPROM, "EEPROM"},
+                   {RDC_HEALTH_WATCH_THERMAL, "Thermal"}, {RDC_HEALTH_WATCH_POWER, "Power"}};
+
 void RdciHealthSubSystem::get_watches() const {
   rdc_status_t result;
   unsigned int components = 0;
@@ -207,35 +196,20 @@ void RdciHealthSubSystem::get_watches() const {
   if (is_json_output()) {
     std::cout << "\"heading\" : \"Health monitor systems status\", ";
     std::cout << "\"body\" : [";
-    std::cout << "{\"Component\" : \"PCIe\", \"Status\" : \""
-              << ((components & RDC_HEALTH_WATCH_PCIE) ? on : off).c_str() << "\"},";
-    std::cout << "{\"Component\" : \"XGMI\", \"Status\" : \""
-              << ((components & RDC_HEALTH_WATCH_XGMI) ? on : off).c_str() << "\"},";
-    std::cout << "{\"Component\" : \"Memory\", \"Status\" : \""
-              << ((components & RDC_HEALTH_WATCH_MEM) ? on : off).c_str() << "\"},";
-    std::cout << "{\"Component\" : \"EEPROM\", \"Status\" : \""
-              << ((components & RDC_HEALTH_WATCH_EEPROM) ? on : off).c_str() << "\"},";
-    std::cout << "{\"Component\" : \"Thermal\", \"Status\" : \""
-              << ((components & RDC_HEALTH_WATCH_THERMAL) ? on : off).c_str() << "\"},";
-    std::cout << "{\"Component\" : \"Power\", \"Status\" : \""
-              << ((components & RDC_HEALTH_WATCH_POWER) ? on : off).c_str() << "\"}";
+    for (const auto& c : kComponents) {
+      std::cout << (&c == kComponents ? "" : ",") << "{\"Component\" : \"" << c.name
+                << "\", \"Status\" : \"" << ((components & c.flag) ? on : off).c_str() << "\"}";
+    }
     std::cout << "]";
   } else {
     std::cout << "Health monitor systems status:" << std::endl;
     std::cout << "+--------------------+"                                   //"-" width :20
               << "---------------------------------------------------+\n";  //-" width :51
-    std::cout << "|" << std::setw(20) << std::left << " PCIe" << "| " << std::setw(50) << std::left
-              << ((components & RDC_HEALTH_WATCH_PCIE) ? on : off).c_str() << "|\n";
-    std::cout << "|" << std::setw(20) << std::left << " XGMI" << "| " << std::setw(50) << std::left
-              << ((components & RDC_HEALTH_WATCH_XGMI) ? on : off).c_str() << "|\n";
-    std::cout << "|" << std::setw(20) << std::left << " Memory" << "| " << std::setw(50)
-              << std::left << ((components & RDC_HEALTH_WATCH_MEM) ? on : off).c_str() << "|\n";
-    std::cout << "|" << std::setw(20) << std::left << " EEPROM" << "| " << std::setw(50)
-              << std::left << ((components & RDC_HEALTH_WATCH_EEPROM) ? on : off).c_str() << "|\n";
-    std::cout << "|" << std::setw(20) << std::left << " Thermal" << "| " << std::setw(50)
-              << std::left << ((components & RDC_HEALTH_WATCH_THERMAL) ? on : off).c_str() << "|\n";
-    std::cout << "|" << std::setw(20) << std::left << " Power" << "| " << std::setw(50) << std::left
-              << ((components & RDC_HEALTH_WATCH_POWER) ? on : off).c_str() << "|\n";
+    for (const auto& c : kComponents) {
+      std::cout << "|" << std::setw(20) << std::left << std::string(" ") + c.name << "| "
+                << std::setw(50) << std::left << ((components & c.flag) ? on : off).c_str()
+                << "|\n";
+    }
     std::cout << "+--------------------+"                                   //"-" width :20
               << "---------------------------------------------------+\n";  //-" width :51
   }

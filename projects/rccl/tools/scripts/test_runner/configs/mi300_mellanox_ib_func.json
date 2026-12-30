@@ -1457,6 +1457,11 @@
           "test_filter": "DdaIpcEligibilityTest.*"
         },
         {
+          "name": "DirectA2aAllReduceEligibilityTest",
+          "description": "gfx1151 DIRECT_A2A AllReduce eligibility tests",
+          "test_filter": "DirectA2aAllReduceEligibilityTest.*:DirectA2aAllReduceEligibility.*"
+        },
+        {
           "name": "DdaAlltoAllThresholdTest",
           "description": "DDA AlltoAll 4 MiB threshold and host staging-byte unit tests for gfx942/gfx950",
           "test_filter": "DdaAlltoAllThresholdTest.*:DdaAlltoAllThreshold.*"
@@ -2504,6 +2509,16 @@
         "RCCL_MPI_LOG_ALL_RANKS": "1"
       },
       "tests": [
+        {
+          "name": "UBR_AllReduce_StreamFailureOnOneRankCleansUpAllRanks",
+          "description": "Check that a stream failure on rank 1 releases the communicator and stream on both ranks",
+          "test_filter": "UBR_AllReduce.StreamFailureOnOneRankCleansUpAllRanks"
+        },
+        {
+          "name": "GraphCapture_AllToAll_RegistrationLogSubsystems",
+          "description": "Check registration logging with included and excluded debug subsystems",
+          "test_filter": "GraphCapture_AllToAll.RegistrationLogSubsystems"
+        },
         {
           "name": "CommMPITests_TrafficClass",
           "description": "CommMPITests traffic class (ncclCommInitRankConfig)",
