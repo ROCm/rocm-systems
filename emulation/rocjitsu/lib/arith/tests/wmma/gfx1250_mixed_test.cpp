@@ -9,6 +9,7 @@
 #include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -210,13 +211,46 @@ TEST(WmmaMixedGfx1250, scale_32x16x128) {
   arithmetic<32, 32>(rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32);
 }
 
+TEST(WmmaMixedGfx1250, SelectEachFiniteByteWithFp4) {
+  // An FP4 identity in the first 16 K positions selects each FP8/BF8 code
+  // independently. Nonfinite values would also affect the other rows through 0 * Inf/NaN.
+  for (int format : {0, 1}) {
+    Registers<32, 32> input;
+    for (auto *reg : input.v) {
+      std::fill_n(reg, 32, 0U);
+    }
+    for (int k = 0; k < 16; ++k) {
+      input.v[k / 8][k] = 2U << (4 * (k % 8));
+      for (int col = 0; col < 16; ++col) {
+        const int code = 16 * k + col;
+        if (std::isfinite(decode_matrix_format(code, format))) {
+          input.v[8 + k / 4][col] |= uint32_t(code) << (8 * (k % 4));
+        }
+      }
+    }
+    for (uint64_t cpu : supported_cpu_levels()) {
+      auto regs = input;
+      ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x128_f8f6f4_w32(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 4 | (format << 3), regs.v, regs.v,
+                    regs.v + 8, regs.v + 24),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      for (int row = 0; row < 16; ++row) {
+        for (int col = 0; col < 16; ++col) {
+          const float value = decode_matrix_format(16 * row + col, format);
+          EXPECT_EQ(std::bit_cast<float>(regs.v[row % 8][16 * (row / 8) + col]),
+                    std::isfinite(value) ? value : 0.0f);
+        }
+      }
+    }
+  }
+}
+
 // Verify nonfinite inputs, extreme/NaN/subnormal scales, subnormal/Inf/NaN C, and scale
 // selectors against an independent reference across all CPU tiers (including baseline and Zen4).
-// Note: loose mode compares +0.0f and -0.0f numerically; exact bit assertions are used only for
-// subnormal C preservation when A = B = 0 and contractual status checks.
+// Require exact bits for finite outputs in padded columns and for subnormal C when A = B = 0.
 template <int M, int Block, typename Entry>
 void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool inject_ab_nonfin,
-                              bool inject_scale_special) {
+                              bool inject_scale_special, unsigned columns = 0xffff) {
   constexpr int K = 128, D = M / 2;
   const int fa = M == 32 ? 4 : int(controls & 7);
   const int fb = M == 32 ? 4 : int((controls >> 3) & 7);
@@ -244,6 +278,19 @@ void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool
       b_buf[1][17] = 0x7d7c0000U; // BF8 +Inf and +NaN
     }
   }
+  if (columns != 0xffff) {
+    for (auto &reg : b_buf) {
+      for (int lane = 0; lane < 32; ++lane) {
+        if (!(columns & (1U << (lane % 16))) || (columns == 0x8001 && lane % 16 == 15)) {
+          reg[lane] = 0;
+        }
+      }
+    }
+    if (columns & 0x8000) {
+      // The second occupied column may emerge only in the final word.
+      b_buf[15][31] = 0xb83c8038U;
+    }
+  }
   // Populate C with normal, +/-0.0f, +/-subnormals, +/-Inf, qNaN, sNaN.
   constexpr uint32_t special_c[8] = {
       0x00000000U, 0x80000000U, 0x00000001U, 0x80000001U,
@@ -251,8 +298,10 @@ void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool
   };
   for (int r = 0; r < D; ++r) {
     for (int lane = 0; lane < 32; ++lane) {
-      c_buf[r][lane] = lane < 8 ? special_c[lane]
-                                : std::bit_cast<uint32_t>(float(int(rng() >> 20) - 2048) * 0.25f);
+      const int special = columns == 0xffff || inject_scale_special ? 8 : 4;
+      c_buf[r][lane] = lane < special
+                           ? special_c[lane]
+                           : std::bit_cast<uint32_t>(float(int(rng() >> 20) - 2048) * 0.25f);
     }
   }
   // Populate scale registers with normal, 0, subnormal, max, and NaN bytes for E8M0/E5M3/E4M3.
@@ -375,6 +424,11 @@ void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool
     std::array<std::array<uint32_t, 32>, D> got{};
     uint32_t *d_ptrs[D];
     for (int i = 0; i < D; ++i) {
+      if (columns != 0xffff) {
+        // Exercise destination overlap with the operand used to detect padding.
+        got[i] = b_buf[i];
+        b_ptrs[i] = got[i].data();
+      }
       d_ptrs[i] = got[i].data();
     }
     int status;
@@ -389,14 +443,33 @@ void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool
     for (int r = 0; r < D; ++r) {
       for (int lane = 0; lane < 32; ++lane) {
         const float exp_val = expected[r][lane];
-        if (zero_ab && std::isfinite(exp_val) && exp_val != 0.0f &&
-            std::fabs(exp_val) < 0x1p-126f) {
-          // Verify subnormal C is preserved bit-for-bit (never flushed by VDPBF16PS).
+        const bool padded = fa >= 2 && !(columns & (1U << (lane % 16)));
+        if (std::isfinite(exp_val) &&
+            (padded || (zero_ab && exp_val != 0.0f && std::fabs(exp_val) < 0x1p-126f))) {
+          // Preserve subnormal C and the final sign of zero in padded columns.
           EXPECT_EQ(got[r][lane], std::bit_cast<uint32_t>(exp_val));
         } else {
           expect_f32(got[r][lane], exp_val, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-4f,
                      /*rtol=*/1e-5f);
         }
+      }
+    }
+  }
+}
+
+TEST(WmmaMixedGfx1250, ScaledSingleColumnAndDenseFallback) {
+  for (unsigned mask : {0, 1, 2, 0x100, 0x8000, 0x8001}) {
+    for (int fa : {0, 2, 3, 4}) {
+      for (int fb : {0, 1}) {
+        uint64_t controls = fa | (fb << 3) | RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_B;
+        if (mask & 1) {
+          controls |= RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_A | RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C;
+        }
+        const bool special = mask == 0x100;
+        check_fallback_and_edges<16, 32>(rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32,
+                                         controls, false, true, special, mask);
+        check_fallback_and_edges<16, 16>(rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32,
+                                         controls, false, true, special, mask);
       }
     }
   }

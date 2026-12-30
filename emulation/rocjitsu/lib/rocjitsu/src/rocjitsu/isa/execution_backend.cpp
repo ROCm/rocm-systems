@@ -5,10 +5,10 @@
 
 namespace rocjitsu {
 
-constinit thread_local const IsaExecutionBackend *detail::active_isa_execution_backend = nullptr;
+constinit thread_local detail::IsaThreadState detail::isa_thread_state;
 
 Instruction::ExecuteFn current_instruction_execute(size_t instruction_id) noexcept {
-  const IsaExecutionBackend *backend = detail::active_isa_execution_backend;
+  const IsaExecutionBackend *backend = detail::isa_thread_state.backend;
   if (backend == nullptr || instruction_id >= backend->instruction_callback_count) {
     return nullptr;
   }

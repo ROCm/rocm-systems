@@ -76,6 +76,25 @@ public:
   bool test(size_t i, bool write = false) const {
     return i < kRegisters && (bytes_[i] & (write ? kResult | kSource : kResult));
   }
+  /// Whether a full word of adjacent register shadow bytes is clear.
+  bool word_is_clear(size_t first) const {
+    assert(first <= kRegisters - sizeof(uint64_t));
+    uint64_t word;
+    std::memcpy(&word, bytes_.data() + first, sizeof(word));
+    return word == 0;
+  }
+
+  // A mapped VCC uses ordinary SGPR slots. Require a separate condition
+  // register file before ruling out its implicit accesses with one probe.
+  bool conditions_are_clear() const {
+    static_assert(static_cast<unsigned>(RegClass::EXEC) < sizeof(uint64_t) &&
+                  static_cast<unsigned>(RegClass::VCC) < sizeof(uint64_t) &&
+                  static_cast<unsigned>(RegClass::SCC) < sizeof(uint64_t) &&
+                  static_cast<unsigned>(RegClass::M0) < sizeof(uint64_t));
+    static_assert(kSpecialBase + sizeof(uint64_t) <= kRegisters);
+    return !sgpr_alias_end_ && word_is_clear(kSpecialBase);
+  }
+
   bool pending_vgpr(uint16_t index, uint8_t width) const {
     assert(index + width <= REGISTER_SET_MAX_VGPRS);
     if (width == 1) {
@@ -373,6 +392,8 @@ private:
   static constexpr size_t kRegisters = MemoryWaitShadow::kRegisters;
   static size_t index(RegisterRef reg) { return MemoryWaitShadow::index(reg); }
 
+  static unsigned direct_vector_limit(const Wavefront &wf);
+  RJ_NOINLINE void check_instruction_operands(const Instruction &inst, Wavefront &wf);
   [[gnu::cold]] RJ_NOINLINE void check_instruction_pending(const Instruction &inst, Wavefront &wf);
   void check_memory_result(const Instruction &inst, Wavefront &wf, uint64_t vector_lanes,
                            const RegisterModifiers &modifiers);

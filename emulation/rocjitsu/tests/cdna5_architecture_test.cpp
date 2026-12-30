@@ -1546,7 +1546,7 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
     const uint32_t b_bits = wmma_format_bits(tc.matrix_b_fmt);
     const uint32_t scale_blocks = tc.scale16 ? 8u : 4u;
 
-    auto seed_inputs_and_scales = [&]() {
+    auto seed_inputs_and_scales = [&](uint32_t matrix_base) {
       for (uint32_t reg = 0; reg < 84; ++reg) {
         for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
           cu->write_vgpr(vgpr_base + reg, lane, 0);
@@ -1555,14 +1555,14 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
 
       for (uint32_t row = 0; row < tc.M; ++row) {
         for (uint32_t k = 0; k < K; ++k) {
-          write_wmma_packed(*cu, vgpr_base + kMatrixA,
+          write_wmma_packed(*cu, matrix_base + kMatrixA,
                             manual_block_scaled_wmma_loc(tc.M, row, k, a_bits),
                             matrix_a_raw(tc, row, k));
         }
       }
       for (uint32_t col = 0; col < N; ++col) {
         for (uint32_t k = 0; k < K; ++k) {
-          write_wmma_packed(*cu, vgpr_base + kMatrixB,
+          write_wmma_packed(*cu, matrix_base + kMatrixB,
                             manual_block_scaled_wmma_loc(N, col, k, b_bits),
                             matrix_b_raw(tc, col, k));
         }
@@ -1592,11 +1592,12 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
       }
     };
 
-    const auto words = build_scaled_wmma_execution_words(
-        tc.M, tc.scale16, tc.matrix_a_fmt, tc.matrix_b_fmt, 256 + kScaleA, 256 + kScaleB,
-        tc.scale_a_select, tc.scale_b_select, kOutput);
-    auto run = [&]() {
-      seed_inputs_and_scales();
+    auto run = [&](uint8_t output_reg, bool high_bank) {
+      const auto words = build_scaled_wmma_execution_words(
+          tc.M, tc.scale16, tc.matrix_a_fmt, tc.matrix_b_fmt, 256 + kScaleA, 256 + kScaleB,
+          tc.scale_a_select, tc.scale_b_select, output_reg);
+      wf->set_vgpr_msb_mode(high_bank ? 0x05 : 0); // Bank 1 for SRC0 and SRC1.
+      seed_inputs_and_scales(vgpr_base + (high_bank ? 256 : 0));
       std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
       EXPECT_NE(inst, nullptr);
       if (!inst) {
@@ -1609,14 +1610,16 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
         for (uint32_t col = 0; col < N; ++col) {
           const auto loc = tc.M == 32 ? amdgpu::wmma_output_loc_32<32, N>(row, col)
                                       : amdgpu::wmma_output_loc_32<16, N>(row, col);
-          output.push_back(cu->read_vgpr(vgpr_base + kOutput + loc.reg, loc.lane));
+          output.push_back(cu->read_vgpr(vgpr_base + output_reg + loc.reg, loc.lane));
         }
       }
       return output;
     };
 
-    const auto result = run();
+    const auto result = run(kOutput, false);
     ASSERT_EQ(result.size(), tc.M * N);
+    // Packed scales remain in bank 0 and may both overlap the destination.
+    EXPECT_EQ(run(kScaleA, true), result);
 
     const uint32_t block_size = tc.scale16 ? 16u : 32u;
     for (uint32_t row = 0; row < tc.M; ++row) {
