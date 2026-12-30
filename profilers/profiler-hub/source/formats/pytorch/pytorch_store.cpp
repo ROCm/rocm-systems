@@ -320,7 +320,7 @@ derive_store(loaded_trace_t&& trace)
             if(marker.args_len != 0)
             {
                 info += ",\"args\":";
-                info.append(trace.args, marker.args_off, marker.args_len);
+                info.append(store.args, marker.args_off, marker.args_len);
             }
             info.push_back('}');
         }
