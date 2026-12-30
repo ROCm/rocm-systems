@@ -691,8 +691,13 @@ class Device : public NullDevice {
   //! Pin a host pointer allocated by C/C++ or OS allocator (i.e. ordinary system DRAM) and
   //! return a new device pointer accessible by the GPU agent(s).
   //! mapAllAgents locks the range to every GPU agent in one call instead of just this one.
-  void* hostLock(void* hostMem, size_t size, MemorySegment memSegment,
+  //! lockPtr returns the address to pass to hostUnlock(). It can differ from hostMem on Windows,
+  //! where every live lock needs its own address (see HostPinTable).
+  void* hostLock(void* hostMem, size_t size, MemorySegment memSegment, void** lockPtr,
                  bool mapAllAgents = false) const;
+
+  //! Release a pin created by hostLock(). lockPtr is the address hostLock() returned.
+  void hostUnlock(void* lockPtr) const;
 
   [[nodiscard]] bool writeDeviceGlobal(amd::Memory& dst, size_t offset, size_t size,
                                        const void* src) const override;
@@ -1011,6 +1016,12 @@ class Device : public NullDevice {
 
   hsa_amd_memory_pool_t getHostMemoryPool(MemorySegment mem_seg,
                                           const AgentInfo* agentInfo = nullptr) const;
+
+  //! Lock exactly this address in ROCr. Use hostLock() instead, since on Windows every live lock
+  //! needs its own address.
+  void* lockToPool(void* hostMem, size_t size, MemorySegment memSegment, bool mapAllAgents) const;
+  friend class HostPinTable;
+
   //! Read and Write mask for device<->host
   uint32_t maxSdmaReadMask_;
   uint32_t maxSdmaWriteMask_;

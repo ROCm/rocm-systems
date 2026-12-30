@@ -132,8 +132,9 @@ class Memory : public device::Memory {
   //! Returns the reconstructed-SRD interop image descriptor (may be null).
   hsa_amd_image_descriptor_t* getAmdImageDesc() const { return amdImageDesc_; }
 
-  //! True only for the device::Memory that called hsa_amd_memory_lock; only it may call
-  //! Hsa::memory_unlock. Public so a sibling can read it through a roc::Memory base pointer.
+  //! True only for the device::Memory that took the lock with Device::hostLock(); a sibling that
+  //! reuses its mapping must not call Device::hostUnlock(). Public so a sibling can read it
+  //! through a roc::Memory base pointer.
   bool HostLockOwner() const { return hostLockOwner_; }
 
   //! True only when this object's lock covered every GPU agent. Siblings may only reuse
@@ -190,6 +191,9 @@ class Memory : public device::Memory {
   // Pointer to the interop device memory, which has an offset from deviceMemory_
   void* interop_deviceMemory_ = nullptr;
 
+  // Address for Device::hostUnlock(). Not null while this object holds a host lock
+  void* host_lock_ptr_ = nullptr;
+
   // Track if this memory is interop, lock, gart, or normal.
   MEMORY_KIND kind_;
 
@@ -214,7 +218,7 @@ class Memory : public device::Memory {
   // Disable operator=
   Memory& operator=(const Memory&);
 
-  bool hostLockOwner_ = false;      //!< This object called hsa_amd_memory_lock
+  bool hostLockOwner_ = false;      //!< This object holds a lock from Device::hostLock()
   bool hostLockAllAgents_ = false;  //!< This object's lock covered every GPU agent
 
   amd::Memory* pinnedMemory_;        //!< Memory used as pinned system memory

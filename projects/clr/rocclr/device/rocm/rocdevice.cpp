@@ -55,9 +55,12 @@
 #include <fstream>
 #include <iostream>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #define OPENCL_VERSION_STR XSTR(OPENCL_MAJOR) "." XSTR(OPENCL_MINOR)
@@ -2529,8 +2532,109 @@ void* Device::hostNumaAlloc(size_t size, size_t alignment, MemorySegment mem_seg
   return ptr;
 }
 
-void* Device::hostLock(void* hostMem, size_t size, const MemorySegment memSegment,
-                        bool mapAllAgents) const {
+// hsa_amd_memory_unlock() takes only an address. When two live pins start at the same host address
+// with different sizes, the Windows thunk can't tell which one is released and may free a mapping
+// that is still in use. The thunk pins whole pages, so any address in the first page describes the
+// same pages. This table gives every live lock its own address in that page.
+// Requests for the same pages, device and segment share one lock, released by the last user.
+class HostPinTable {
+ public:
+  // Pins the range and returns its device address, or nullptr on failure.
+  void* Lock(const Device& device, void* host_mem, size_t size, Device::MemorySegment segment,
+             bool all_agents, void** lock_ptr) {
+    const uintptr_t start = reinterpret_cast<uintptr_t>(host_mem);
+    const uintptr_t end = start + size;
+    const uintptr_t page_size = amd::Os::pageSize();
+    const Id id{start, amd::alignUp(end, page_size), &device, segment, all_agents};
+
+    std::scoped_lock guard(mutex_);
+    if (auto it = ids_.find(id); it != ids_.end()) {
+      Pin& pin = pins_.at(it->second);
+      ++pin.users_;
+      *lock_ptr = reinterpret_cast<void*>(it->second);
+      return pin.device_mem_;
+    }
+
+    // The number of live locks at this address is the first offset that is likely to be free
+    const uintptr_t page = amd::alignDown(start, page_size);
+    const auto live = locks_at_.find(start);
+    const uintptr_t first = (start - page) + ((live != locks_at_.end()) ? live->second : 0);
+    uintptr_t key = 0;
+    for (uintptr_t i = 0; i < page_size; ++i) {
+      const uintptr_t candidate = page + (first + i) % page_size;
+      if (pins_.find(candidate) == pins_.end()) {
+        key = candidate;
+        break;
+      }
+    }
+    if (key == 0) {
+      LogError("No free lock address in the first page of the host memory");
+      return nullptr;
+    }
+
+    // Printed before the lock, so the log also has the caller's address if the lock fails
+    ClPrint(amd::LOG_DEBUG, amd::LOG_MEM, "Host memory %p uses lock address %p", host_mem,
+            reinterpret_cast<void*>(key));
+    void* device_mem = device.lockToPool(reinterpret_cast<void*>(key), (end > key) ? end - key : 1,
+                                         segment, all_agents);
+    if (device_mem == nullptr) {
+      return nullptr;
+    }
+    // The device address belongs to the lock address. Move it back to the caller's address
+    device_mem = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(device_mem) + start - key);
+    pins_.emplace(key, Pin{id, device_mem, 1});
+    ids_.emplace(id, key);
+    ++locks_at_[start];
+    *lock_ptr = reinterpret_cast<void*>(key);
+    return device_mem;
+  }
+
+  // Drops one user of the lock. The last user releases the pin.
+  void Unlock(void* lock_ptr) {
+    std::scoped_lock guard(mutex_);
+    auto it = pins_.find(reinterpret_cast<uintptr_t>(lock_ptr));
+    if (it == pins_.end()) {
+      LogPrintfError("Unlock of unknown host lock address %p", lock_ptr);
+      return;
+    }
+    if (--it->second.users_ != 0) {
+      return;
+    }
+    Hsa::memory_unlock(lock_ptr);
+    const Id id = it->second.id_;
+    ids_.erase(id);
+    pins_.erase(it);
+    auto live = locks_at_.find(std::get<0>(id));
+    if (--live->second == 0) {
+      locks_at_.erase(live);
+    }
+  }
+
+ private:
+  // Host address, page aligned end, device, segment, all agents
+  using Id = std::tuple<uintptr_t, uintptr_t, const Device*, Device::MemorySegment, bool>;
+  struct Pin {
+    Id id_;
+    void* device_mem_;  //!< Device address of the caller's host address
+    size_t users_;
+  };
+
+  // Held across the pin and the unpin, so a request can't share a lock that isn't ready or is
+  // being released
+  std::mutex mutex_;
+  std::unordered_map<uintptr_t, Pin> pins_;         //!< Live locks by lock address
+  std::map<Id, uintptr_t> ids_;                     //!< Lock address by request
+  std::unordered_map<uintptr_t, size_t> locks_at_;  //!< Number of live locks by host address
+};
+
+static HostPinTable& HostPins() {
+  // Never destroyed: memory objects can be released during the process exit
+  static HostPinTable* table = new HostPinTable();
+  return *table;
+}
+
+void* Device::lockToPool(void* hostMem, size_t size, MemorySegment memSegment,
+                         bool mapAllAgents) const {
   hsa_amd_memory_pool_t pool = getHostMemoryPool(memSegment);
   void* deviceMemory = nullptr;
   uint32_t memFlags = 0;
@@ -2558,6 +2662,27 @@ void* Device::hostLock(void* hostMem, size_t size, const MemorySegment memSegmen
     deviceMemory = nullptr;
   }
   return deviceMemory;
+}
+
+void* Device::hostLock(void* hostMem, size_t size, MemorySegment memSegment, void** lockPtr,
+                       bool mapAllAgents) const {
+  *lockPtr = nullptr;
+  if (IS_WINDOWS) {
+    return HostPins().Lock(*this, hostMem, size, memSegment, mapAllAgents, lockPtr);
+  }
+  void* deviceMemory = lockToPool(hostMem, size, memSegment, mapAllAgents);
+  if (deviceMemory != nullptr) {
+    *lockPtr = hostMem;
+  }
+  return deviceMemory;
+}
+
+void Device::hostUnlock(void* lockPtr) const {
+  if (IS_WINDOWS) {
+    HostPins().Unlock(lockPtr);
+  } else {
+    Hsa::memory_unlock(lockPtr);
+  }
 }
 
 void Device::hostFree(void* ptr, size_t size) const { memFree(ptr, size); }
