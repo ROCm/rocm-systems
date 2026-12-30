@@ -65,8 +65,8 @@ scan_attach_thread(const common::filesystem::path& task_dir)
         {
             const auto code = errno;
             if(code != ENOENT && code != ESRCH && !inspection_error)
-                inspection_error = code ? std::error_code{code, std::generic_category()}
-                                        : std::make_error_code(std::errc::io_error);
+                inspection_error = code != 0 ? std::error_code{code, std::generic_category()}
+                                             : std::make_error_code(std::errc::io_error);
             continue;
         }
 
