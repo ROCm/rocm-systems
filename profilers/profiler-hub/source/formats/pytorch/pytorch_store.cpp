@@ -53,6 +53,30 @@ event_order(const store_row_t& a, const store_row_t& b)
     return a.end > b.end;
 }
 
+// A trace that names a string or a category its tables do not hold is rejected.
+void
+check_ids(const loaded_trace_t& t, const event_t& e, std::size_t index)
+{
+    if(e.name_id >= t.names.size())
+    {
+        throw std::runtime_error(
+            fmt::format("event {} has name id {} but the trace has {} names",
+                        index,
+                        e.name_id,
+                        t.names.size()));
+    }
+    if(e.cat_id >= t.cats.size() || e.cat_id >= t.cat_classes.size())
+    {
+        throw std::runtime_error(fmt::format(
+            "event {} has category id {} but the trace has {} categories and {} "
+            "category classes",
+            index,
+            e.cat_id,
+            t.cats.size(),
+            t.cat_classes.size()));
+    }
+}
+
 // Unknown categories, memsets, GPU annotations and the CUDA syncs other than a stream
 // wait have no event type of their own and are served as regions.
 std::vector<store_row_t>
@@ -62,6 +86,7 @@ sorted_rows(loaded_trace_t& t, const std::vector<std::uint32_t>& idxs)
     rows.reserve(idxs.size());
     for(const auto i : idxs)
     {
+        check_ids(t, t.events[i], i);
         const auto& e       = t.events[i];
         bool        clamped = false;
         const auto  start   = to_ns(t.base_time_ns, e.ts_ns, clamped);
@@ -173,6 +198,7 @@ derive_store(loaded_trace_t&& trace)
     {
         const auto& e   = trace.events[i];
         const auto  idx = static_cast<std::uint32_t>(i);
+        check_ids(trace, e, i);
         const auto& cls = trace.cat_classes[e.cat_id];
         if(cls.gpu)
         {
