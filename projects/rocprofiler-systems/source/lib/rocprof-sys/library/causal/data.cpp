@@ -378,13 +378,23 @@ compute_eligible_lines_impl()
         _cfg.subdirectory = "causal/binary-info";
         _cfg.use_suffix   = config::get_use_pid();
         save_line_info(_cfg, config::get_verbose());
-    }
 
-    if(_eligible_ar.empty())
-    {
-        throw std::runtime_error(
-            "Error! binary analysis (after filters) resulted in "
-            "zero eligible instruction pointer addresses for causal experimentation");
+        using utility::get_regex_or;
+        const bool is_function_mode =
+            config::get_causal_mode() == state::process::CausalMode::function;
+        LOG_CRITICAL(
+            "No code is eligible for causal experiments. Mode: {}, binary scope: '{}', "
+            "source scope: '{}', function scope: '{}'. {}Widen the scope; the "
+            "candidates are listed in causal/binary-info/. Aborting.",
+            is_function_mode ? "function" : "line",
+            get_regex_or(config::get_causal_binary_scope(), ""),
+            get_regex_or(config::get_causal_source_scope(), ""),
+            get_regex_or(config::get_causal_function_scope(), ""),
+            is_function_mode ? "Function mode excludes 'main'; line mode does not. "
+                             : "");
+        // An exception here would unwind through the HIP runtime's static init, which
+        // swallows it and then fails the first kernel launch instead.
+        sampling::exit_failed_setup();
     }
 }
 

@@ -176,7 +176,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuImageFeedbackObserver,
                            public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
-                           public AmdgpuMemoryCancellationObserver {
+                           public AmdgpuMemoryCancellationObserver,
+                           public AmdgpuNamedBarrierThresholdObserver {
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
@@ -237,6 +238,8 @@ public:
   void onAmdgpuTrapEntered(amdgpu::Wavefront &wf) override;
   void onAmdgpuImplicitMemoryWait(amdgpu::Wavefront &wf, const amdgpu::WaitFields &fields) override;
 
+  void onAmdgpuNamedBarrierThreshold(const amdgpu::Wavefront &wf, uint32_t id,
+                                     NamedBarrierThresholdChange change) override;
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
   void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
 

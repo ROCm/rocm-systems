@@ -34,7 +34,7 @@
  */
 HIP_TEMPLATE_TEST_CASE(Unit_tex3D_Positive_ReadModeElementType, char, unsigned char, short,
                    unsigned short, int, unsigned int, float) {
-  CHECK_IMAGE_SUPPORT;
+  CHECK_TEXTURE_SAMPLING_SUPPORT;
 #if HT_NVIDIA
   (void)hipGetLastError();  // Prevent negative tests affecting this
 #endif
@@ -113,7 +113,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_tex3D_Positive_ReadModeElementType, char, unsigned c
  */
 HIP_TEMPLATE_TEST_CASE(Unit_tex3D_Positive_ReadModeNormalizedFloat, char, unsigned char, short,
                    unsigned short) {
-  CHECK_IMAGE_SUPPORT;
+  CHECK_TEXTURE_SAMPLING_SUPPORT;
 
   TextureTestParams<TestType> params = {};
   params.extent = make_hipExtent(2, 2, 2);
