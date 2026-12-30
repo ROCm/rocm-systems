@@ -21,6 +21,8 @@ THE SOFTWARE.
 #include <hip_test_checkers.hh>
 #include <hip/hip_cooperative_groups.h>
 
+#include "ClusterHelper.hpp"
+
 #include <array>
 
 struct cluster_output {
@@ -51,6 +53,9 @@ static __global__ void CLUSTER_DIMS(2, 1, 1) cluster_class_validation(cluster_ou
 }
 
 HIP_TEST_CASE(Unit_cluster_coop_group_class) {
+  if (!CheckTargetSupport()) {
+    HIP_SKIP_TEST("Target does not support cluster launch");
+  }
   constexpr unsigned int grds = 2, blks = 8, total_threads = grds * blks;
   dim3 grid(grds, 1, 1);
   dim3 block(blks, 1, 1);
