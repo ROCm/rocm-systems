@@ -17,6 +17,7 @@
 #include "alloc.h"        // struct allocationTracker, MAX_ALLOC_TRACK_NGPU
 #include "param/param.h"  // ncclParam<>
 #include "transport/net_ib_multiseg/common_mseg.h"  // IbMsegDev, MAX_IB_DEVS, decls
+#include "device.h"       // ncclFuncStr/ncclAlgoStr/ncclProtoStr, NCCL_NUM_* sizes
 
 __attribute__((weak)) struct ncclDevCommCompat ncclDevCommCompat_v22902 = {};
 __attribute__((weak)) struct ncclDevCommCompat ncclDevCommCompat_v22907 = {};
@@ -44,5 +45,13 @@ __attribute__((weak)) ncclResult_t IbMsegGetGidIndex(struct ibv_context*, uint8_
 // dead reference without running the param-registry constructor.
 alignas(ncclParam<std::int32_t>) __attribute__((weak))
 unsigned char ncclParamIbTc[sizeof(ncclParam<std::int32_t>)] = {};
+
+// Enum-name tables the graph-tuning microtest references only from dead code.
+// They are defined in init.cc, which the microtest does not link; these weak
+// definitions resolve the dead TOC references and are overridden by the real
+// tables wherever init.cc is linked.
+__attribute__((weak)) const char* ncclFuncStr[NCCL_NUM_FUNCTIONS + 4] = {};
+__attribute__((weak)) const char* ncclAlgoStr[NCCL_NUM_ALGORITHMS] = {};
+__attribute__((weak)) const char* ncclProtoStr[NCCL_NUM_PROTOCOLS] = {};
 
 #endif  // ppc64le
