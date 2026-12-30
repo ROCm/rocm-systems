@@ -181,17 +181,18 @@ find_package(hip REQUIRED)
 #############################################################################
 option(ROCSHMEM_OFFLOAD_COMPRESS
   "Link rocSHMEM executables with --offload-compress in Debug and RelWithDebInfo builds" ON)
-if(ROCSHMEM_OFFLOAD_COMPRESS)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _rocshmem_build_type)
+if(ROCSHMEM_OFFLOAD_COMPRESS AND _rocshmem_build_type MATCHES "^(DEBUG|RELWITHDEBINFO)$")
   include(CheckLinkerFlag)
   check_linker_flag(CXX "--offload-compress" ROCSHMEM_HAVE_OFFLOAD_COMPRESS)
   if(ROCSHMEM_HAVE_OFFLOAD_COMPRESS)
-    add_link_options(
-      "$<$<AND:$<CONFIG:Debug,RelWithDebInfo>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>>:--offload-compress>")
-    message(STATUS "Debug/RelWithDebInfo executables: linking with --offload-compress")
+    add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:--offload-compress>")
+    message(STATUS "${CMAKE_BUILD_TYPE} build: linking rocSHMEM executables with --offload-compress")
   else()
     message(STATUS "Compiler does not support --offload-compress; device code stays uncompressed")
   endif()
 endif()
+unset(_rocshmem_build_type)
 
 #############################################################################
 # DETECT POD CAPABILITY
