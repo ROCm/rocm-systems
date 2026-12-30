@@ -30,8 +30,8 @@ looks_like_kineto(std::string_view text)
     const auto first = text.find_first_not_of(" \t\r\n");
     if(first == std::string_view::npos || text[first] != '{') return false;
 
-    // Some traces have no schemaVersion, and some put distributedInfo past the probe
-    // window, so the "cpu_op" category also identifies PyTorch profiler output.
+    // Any one marker admits the text; kineto_prefix_matches also requires
+    // schemaVersion 1.
     return has_key(text, "\"traceEvents\"") &&
            (has_key(text, "\"schemaVersion\"") || has_key(text, "\"deviceProperties\"") ||
             has_key(text, "\"distributedInfo\"") ||

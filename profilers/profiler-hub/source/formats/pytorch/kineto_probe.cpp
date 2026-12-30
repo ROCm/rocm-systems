@@ -146,6 +146,28 @@ version_may_continue(std::string_view window)
     rest.remove_prefix(std::min(rest.find_first_not_of(" \t\r\n"), rest.size()));
     return rest.find_first_not_of("0123456789") == std::string_view::npos;
 }
+
+// The window and the schemaVersion in it; false when the file cannot be read.
+bool
+read_window_and_version(text_source_t& source,
+                        std::string&   window,
+                        std::uint32_t& version)
+{
+    if(!read_window(source, window)) return false;
+
+    version = schema_version_in_prefix(window);
+    if(version == 0 && window.size() == k_text_probe_bytes &&
+       version_may_continue(window))
+    {
+        // The window ends inside the value of a key it holds: read the rest of it. A key
+        // that starts past the window is not one the window holds.
+        std::string text = window;
+        if(!source.read(text, k_version_read_on_bytes)) return false;
+        text.resize(std::min(text.size(), text.find(k_version_key, window.size())));
+        version = schema_version_in_prefix(text);
+    }
+    return true;
+}
 }  // namespace
 
 bool
@@ -155,9 +177,11 @@ kineto_prefix_matches(const std::string& path,
 {
     try
     {
-        const auto  source = text_source_t::open(path, fs, codec);
-        std::string text;
-        return source && read_window(*source, text) && looks_like_kineto(text);
+        const auto    source = text_source_t::open(path, fs, codec);
+        std::string   window;
+        std::uint32_t version = 0;
+        return source && read_window_and_version(*source, window, version) &&
+               looks_like_kineto(window) && version == 1;
     } catch(...)
     {
         return false;
@@ -172,21 +196,11 @@ probe_kineto(const std::string& path, const file_system& fs, const gzip_codec& c
     result.trace_schema = reader_types::trace_schema_t::pytorch_kineto;
     try
     {
-        const auto  source = text_source_t::open(path, fs, codec);
-        std::string text;
-        if(!source || !read_window(*source, text)) return result;
+        const auto    source = text_source_t::open(path, fs, codec);
+        std::string   window;
+        std::uint32_t version = 0;
+        if(!source || !read_window_and_version(*source, window, version)) return result;
 
-        std::uint32_t version = schema_version_in_prefix(text);
-        if(version == 0 && text.size() == k_text_probe_bytes &&
-           version_may_continue(text))
-        {
-            // The window ends inside the value of a key it holds: read the rest of it. A
-            // key that starts past the window is not one the window holds.
-            const std::size_t window_size = text.size();
-            if(!source->read(text, k_version_read_on_bytes)) return result;
-            text.resize(std::min(text.size(), text.find(k_version_key, window_size)));
-            version = schema_version_in_prefix(text);
-        }
         result.schema_version.major = version;
         result.status               = PH_RESULT_SUCCESS;
     } catch(...)

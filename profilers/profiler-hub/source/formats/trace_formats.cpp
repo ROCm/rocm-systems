@@ -53,9 +53,9 @@ open_rocpd_source(const source_request_t& request)
 
 #if PROFILER_HUB_ENABLE_PYTORCH_KINETO
 bool
-pytorch_supports(version_t /*version*/)
+pytorch_supports(version_t version)
 {
-    return true;
+    return version.major == 1;
 }
 
 std::unique_ptr<format_source>
