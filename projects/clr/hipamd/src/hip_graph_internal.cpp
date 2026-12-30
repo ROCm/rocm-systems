@@ -48,6 +48,7 @@ amd::Monitor GraphNode::nodeSetLock_{};
 std::unordered_set<Graph*> Graph::graphSet_;
 // Guards global graph set
 amd::Monitor Graph::graphSetLock_{};
+std::unordered_map<void*, Graph*> Graph::va_alloc_owner_;
 std::unordered_set<GraphExecBase*> GraphExecBase::graphExecSet_;
 // Guards global exec graph set
 // we have graphExec object as part of child graph and we need recursive lock
@@ -2043,7 +2044,11 @@ bool GraphExecBase::TopologicalOrder() {
       // VirtualMemAllocNode::submit() can reuse the VA→physical mapping without
       // remapping. Calling ReleaseCachedMapping here would destroy that cached mapping
       // and force a full remap on every relaunch.
-      if (graph == nullptr || graph->IsUnmatchedAlloc(allocNode->GetDptr())) {
+      // Use exec-local scan: include the alloc in memAllocNodes_ when this exec has no
+      // same-exec FreeNode for it (cross-exec or unmatched). The old IsUnmatchedAlloc()
+      // global check falsely returned false when another exec's FreeNode untracked the
+      // pointer, excluding cross-exec allocs from AutoFreeOnLaunch.
+      if (graph == nullptr || !graph->HasMatchingFreeNode(allocNode->GetDptr())) {
         memAllocNodes_.push_back(allocNode);
       }
     }
