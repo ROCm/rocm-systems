@@ -1121,9 +1121,11 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunchKeepsOtherExecMemor
  * Test Description
  * ------------------------
  *  - Two execs, each with its own alloc -> fill -> copy-out -> free sequence, are
- *    launched alternately on two streams without intermediate synchronization, so
- *    one exec's freed physical memory may be reused by the other before the first
- *    exec relaunches.
+ *    launched on two streams so they run concurrently within each round. Both streams
+ *    are drained before the next round, because a non-AutoFreeOnLaunch relaunch needs
+ *    its previous free to have run; on the non-direct-dispatch path the relaunch check
+ *    can otherwise see a stale alloc-node count. The test therefore does not cover
+ *    reuse of one exec's freed block while the other's previous launch is still queued.
  *  - Each exec's copied-out data must hold its own fill value (no aliasing between
  *    the two allocations), and after both execs are destroyed and the pool trimmed,
  *    usedCurrent must return to baseline (no allocation left pinned in the pool).
