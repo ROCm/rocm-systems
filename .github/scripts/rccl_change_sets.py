@@ -71,6 +71,13 @@ COVERAGE_RULES = (
         branches=("develop",),
         patterns=("projects/rccl/tools/scripts/test_runner/*",),
     ),
+    # Runs projects/rccl/ci/scripts/tests. CoCo runs none of these scripts.
+    CoverageRule(
+        name="CI scripts",
+        workflow=".github/workflows/rccl-host-unit-tests.yml",
+        branches=("develop",),
+        patterns=("projects/rccl/ci/scripts/*",),
+    ),
 )
 
 

@@ -13,7 +13,8 @@ Full documentation for AMD Debugger API is available at
 - `amd_dbgapi_architecture_is_compatible` to check if a code object compiled
   for one architecture can be loaded and debugged on an agent with a different
   architecture. This enables proper handling of generic code objects
-  (gfx9-4-generic, gfx10-3-generic, gfx11-generic, gfx12-5-generic) which are
+  (gfx9-generic, gfx9-4-generic, gfx10-1-generic, gfx10-3-generic,
+  gfx11-generic, gfx11-7-generic, gfx12-generic, gfx12-5-generic) which are
   compatible with multiple specific architectures within the same family.
 
 - A CMake based GoogleTest and GMock unit test suite under `test/`, controlled

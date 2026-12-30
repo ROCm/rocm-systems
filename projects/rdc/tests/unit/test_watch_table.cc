@@ -35,6 +35,8 @@ THE SOFTWARE.
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <future>  // NOLINT(build/c++11)
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -98,8 +100,44 @@ class RecordingTelemetry : public amd::rdc::RdcTelemetry {
       values[i].field_value.ts = now_ms();
       values[i].field_value.value.l_int = value;
     }
+    {
+      // A held read waits here, as a read of slow fields does, until release_reads().
+      std::unique_lock<std::mutex> lock(gate_mutex_);
+      reads_started_++;
+      reading_ = held_;
+      gate_.wait(lock, [this] { return !held_; });
+      reading_ = false;
+    }
     if (fields_count > 0) callback(values.data(), fields_count, user_data);
     return RDC_ST_OK;
+  }
+
+  void hold_reads() {
+    std::lock_guard<std::mutex> lock(gate_mutex_);
+    held_ = true;
+  }
+  void release_reads() {
+    {
+      std::lock_guard<std::mutex> lock(gate_mutex_);
+      held_ = false;
+    }
+    gate_.notify_all();
+  }
+  // Waits until a held read has started. Polls: GCC 11's ThreadSanitizer does not see
+  // condition_variable::wait_for() unlock the mutex.
+  bool wait_for_held_read() {
+    for (int ms = 0; ms < 10000; ms++) {
+      {
+        std::lock_guard<std::mutex> lock(gate_mutex_);
+        if (reading_) return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  }
+  int reads_started() {
+    std::lock_guard<std::mutex> lock(gate_mutex_);
+    return reads_started_;
   }
   rdc_status_t rdc_telemetry_fields_watch(rdc_gpu_field_t* fields, uint32_t fields_count) override {
     for (uint32_t i = 0; i < fields_count; i++) {
@@ -115,11 +153,36 @@ class RecordingTelemetry : public amd::rdc::RdcTelemetry {
     return RDC_ST_OK;
   }
 
+  std::mutex gate_mutex_;
+  std::condition_variable gate_;
+  bool held_ = false;
+  bool reading_ = false;
+  int reads_started_ = 0;
+
   std::vector<uint32_t> supported;
   std::vector<RdcFieldKey> read;       // the fields of the last read, in order
   std::vector<RdcFieldKey> watched;    // every field it was told to watch
   std::vector<RdcFieldKey> unwatched;  // every field it was told to stop watching
   int64_t value = 7000000;             // 7 W as a power usage
+};
+
+// Runs an update on a thread with the reads held; release() lets the read end and joins the
+// thread, as the destructor does when an assertion ends the test early.
+class HeldUpdate {
+ public:
+  HeldUpdate(RecordingTelemetry& telemetry, std::function<void()> update) : telemetry_(telemetry) {
+    telemetry_.hold_reads();
+    thread_ = std::thread(std::move(update));
+  }
+  ~HeldUpdate() { release(); }
+  void release() {
+    telemetry_.release_reads();
+    if (thread_.joinable()) thread_.join();
+  }
+
+ private:
+  RecordingTelemetry& telemetry_;
+  std::thread thread_;
 };
 
 class TelemetryOnly : public amd::rdc::RdcModuleMgr {
@@ -157,7 +220,14 @@ class RecordingEvents : public amd::rdc::RdcNotification {
     return field == RDC_EVNT_NOTIF_VMFAULT || field == RDC_EVNT_NOTIF_PROCESS_START ||
            field == RDC_EVNT_NOTIF_PROCESS_END;
   }
-  rdc_status_t add_event_listeners(const std::vector<RdcFieldKey>&) override { return RDC_ST_OK; }
+  rdc_status_t add_event_listeners(const std::vector<RdcFieldKey>&) override {
+    if (on_add) {
+      auto hook = std::move(on_add);
+      on_add = nullptr;
+      hook();
+    }
+    return RDC_ST_OK;
+  }
   rdc_status_t remove_event_listeners(const std::vector<RdcFieldKey>& fields) override {
     removed.insert(removed.end(), fields.begin(), fields.end());
     return RDC_ST_OK;
@@ -196,6 +266,7 @@ class RecordingEvents : public amd::rdc::RdcNotification {
 
   std::vector<RdcFieldKey> removed;
   std::vector<amd::rdc::rdc_evnt_notification_t> queued;
+  std::function<void()> on_add;  // runs once, in the next add_event_listeners()
 
  private:
   std::mutex mutex_;
@@ -215,6 +286,22 @@ class OnePartition : public amd::rdc::RdcPartition {
     *num_partition = 1;
     return RDC_ST_OK;
   }
+};
+
+// The group table, with a hook that runs once, in the next rdc_group_gpu_get_info().
+class HookedGroups : public amd::rdc::RdcGroupSettingsImpl {
+ public:
+  using RdcGroupSettingsImpl::RdcGroupSettingsImpl;
+  rdc_status_t rdc_group_gpu_get_info(rdc_gpu_group_t group_id, rdc_group_info_t* info) override {
+    if (on_get_info) {
+      auto hook = std::move(on_get_info);
+      on_get_info = nullptr;
+      hook();
+    }
+    return RdcGroupSettingsImpl::rdc_group_gpu_get_info(group_id, info);
+  }
+
+  std::function<void()> on_get_info;
 };
 
 // The watch table with a real group table and cache, and a telemetry module that supports the
@@ -304,8 +391,8 @@ class WatchTable : public ::testing::Test {
     return samples;
   }
 
-  std::shared_ptr<amd::rdc::RdcGroupSettingsImpl> groups_ =
-      std::make_shared<amd::rdc::RdcGroupSettingsImpl>(std::make_shared<OnePartition>());
+  std::shared_ptr<HookedGroups> groups_ =
+      std::make_shared<HookedGroups>(std::make_shared<OnePartition>());
   std::shared_ptr<amd::rdc::RdcCacheManagerImpl> cache_ =
       std::make_shared<amd::rdc::RdcCacheManagerImpl>();
   std::shared_ptr<TelemetryOnly> modules_ = std::make_shared<TelemetryOnly>();
@@ -324,6 +411,7 @@ TEST_F(WatchTable, UnwatchWorksWhileAnotherWatchedGroupIsGone) {
   ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
 
   EXPECT_EQ(watch_table_.rdc_field_unwatch(kept, util), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.watch_count(), 1u) << "the unwatch also removed the destroyed group's";
   EXPECT_EQ(watch_table_.rdc_field_unwatch(gone, util), RDC_ST_OK);
 }
 
@@ -351,6 +439,118 @@ TEST_F(WatchTable, FieldsOfADestroyedGroupAreNoLongerRead) {
   EXPECT_EQ(update_all(), std::vector<RdcFieldKey>{RdcFieldKey(0, RDC_FI_GPU_UTIL)});
   EXPECT_EQ(modules_->telemetry->unwatched,
             std::vector<RdcFieldKey>{RdcFieldKey(1, RDC_FI_GPU_UTIL)});
+}
+
+TEST_F(WatchTable, WatchesOfDestroyedGroupsLeave) {
+  const rdc_gpu_group_t kept = group("kept", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  // An unwatched watch, which would keep its data for a long time, of a group destroyed then.
+  const rdc_gpu_group_t unwatched = group("unwatched", {1});
+  ASSERT_EQ(watch_table_.rdc_field_watch(unwatched, util, 1, 1e9, 1), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_unwatch(unwatched, util), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(unwatched), RDC_ST_OK);
+  const rdc_field_grp_t power = field_group(RDC_FI_POWER_USAGE);
+  ASSERT_EQ(watch_table_.rdc_field_watch(kept, util, 1, 0, 1), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_watch(kept, power, 1, 0, 1), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_field_destroy(power), RDC_ST_OK);
+  std::vector<rdc_gpu_group_t> gone;
+  for (const char* name : {"gone-1", "gone-2", "gone-3"}) {
+    gone.push_back(group(name, {1}));
+    ASSERT_EQ(watch_table_.rdc_field_watch(gone.back(), util, 1, 0, 1), RDC_ST_OK);
+    ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone.back()), RDC_ST_OK);
+  }
+  const rdc_gpu_group_t job_group = group("job", {1});
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(job_group, job, 1, gauges_), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(job_group), RDC_ST_OK);
+  const rdc_gpu_group_t health_group = group("health", {1});
+  ASSERT_EQ(watch_table_.rdc_health_set(health_group, RDC_HEALTH_WATCH_PCIE), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(health_group), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.watch_count(), 8u);
+
+  // The first clean-up removes the watches whose group or field group is gone.
+  update_all();
+  EXPECT_EQ(watch_table_.watch_count(), 1u) << "only the watch of util on the kept group stays";
+  EXPECT_EQ(update_all(), std::vector<RdcFieldKey>{RdcFieldKey(0, RDC_FI_GPU_UTIL)});
+
+  // Their unwatch, the stop of the job and the clear of the health watch still work.
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(kept, power), RDC_ST_OK);
+  for (rdc_gpu_group_t g : gone) {
+    EXPECT_EQ(watch_table_.rdc_field_unwatch(g, util), RDC_ST_OK);
+  }
+  EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_health_clear(health_group), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(kept, util), RDC_ST_OK);
+}
+
+// A watch of a destroyed GPU group or field group is not found at once, also while the old watch
+// is still in the table: RDC returned RDC_ST_CONFLICT until the old watch left.
+TEST_F(WatchTable, AWatchOfADestroyedGroupIsNotFound) {
+  const rdc_gpu_group_t gone = group("gone", {0});
+  const rdc_gpu_group_t kept = group("kept", {1});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  const rdc_field_grp_t power = field_group(RDC_FI_POWER_USAGE);
+  ASSERT_EQ(watch_table_.rdc_field_watch(gone, util, 1, 0, 1), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_watch(kept, power, 1, 0, 1), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_field_destroy(power), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_field_watch(gone, util, 1, 0, 1), RDC_ST_GROUP_NOT_FOUND);
+  EXPECT_EQ(watch_table_.rdc_field_watch(kept, power, 1, 0, 1), RDC_ST_FLDGROUP_NOT_FOUND);
+  // A watch of live groups still conflicts with itself.
+  ASSERT_EQ(watch_table_.rdc_field_watch(kept, util, 1, 0, 1), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_field_watch(kept, util, 1, 0, 1), RDC_ST_CONFLICT);
+}
+
+// A job whose group is destroyed, and cleaned up, while the job adds its process event listeners:
+// the clean-up came before the job recorded them, so the job drops them itself.
+TEST_F(WatchTable, AJobWhoseGroupGoesWhileItStartsDropsItsListeners) {
+  const rdc_gpu_group_t gone = group("gone", {1});
+  events_->on_add = [this, gone] {
+    ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
+    update_all();
+  };
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gone, job, 1, gauges_), RDC_ST_OK);
+  const std::vector<RdcFieldKey> process_events = {RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_START),
+                                                   RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_END)};
+  EXPECT_EQ(events_->removed, process_events);
+  // The job still stops, and its stop does not remove them again.
+  EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  EXPECT_EQ(events_->removed, process_events);
+}
+
+// The other order: the clean-up runs after the job recorded its listeners and before the job checks
+// its group. The clean-up removes them, and the job's own release finds them gone.
+TEST_F(WatchTable, AJobWhoseGroupGoesAfterItRecordsItsListenersRemovesThemOnce) {
+  const rdc_gpu_group_t gone = group("gone", {1});
+  // The first group lookup after the listeners are added is the job's check of its group.
+  events_->on_add = [this, gone] {
+    groups_->on_get_info = [this, gone] {
+      ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
+      update_all();
+    };
+  };
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gone, job, 1, gauges_), RDC_ST_OK);
+  const std::vector<RdcFieldKey> process_events = {RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_START),
+                                                   RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_END)};
+  EXPECT_EQ(events_->removed, process_events);
+  EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  EXPECT_EQ(events_->removed, process_events);
+}
+
+// RDC cannot tell a destroyed group from one that never existed: the unwatch of either works.
+TEST_F(WatchTable, UnwatchOfAGroupThatDoesNotExistWorks) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(gpus + 100, util), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(gpus, util + 100), RDC_ST_OK);
+}
+
+TEST_F(WatchTable, UnwatchOfAWatchThatDoesNotExistIsNotFound) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(gpus, util), RDC_ST_NOT_FOUND);
 }
 
 TEST_F(WatchTable, EventListenersOfADestroyedGroupGo) {
@@ -494,6 +694,116 @@ TEST_F(WatchTable, EveryHealthWatchOnAGpuGetsItsSamples) {
               RDC_ST_OK);
     EXPECT_EQ(latest.value.l_int, 7000000) << "group " << g;
   }
+}
+
+// A read of slow fields can take seconds; the watch, job and health calls of every client do not
+// wait for it.
+TEST_F(WatchTable, ASlowReadHoldsUpNoWatchJobOrHealthCall) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  const rdc_field_grp_t power = field_group(RDC_FI_POWER_USAGE);
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, util, 1, 60, 10), RDC_ST_OK);
+  auto& telemetry = *modules_->telemetry;
+  HeldUpdate update(telemetry, [this] { update_all(); });
+  ASSERT_TRUE(telemetry.wait_for_held_read());
+
+  auto calls = std::async(std::launch::async, [this, gpus, util, power] {
+    char job[64] = "job";
+    return std::vector<rdc_status_t>{
+        watch_table_.rdc_field_watch(gpus, power, 1, 60, 10),
+        watch_table_.rdc_field_unwatch(gpus, util),
+        watch_table_.rdc_job_start_stats(gpus, job, 1, gauges_),
+        watch_table_.rdc_job_stop_stats(job, gauges_),
+        watch_table_.rdc_health_set(gpus, RDC_HEALTH_WATCH_PCIE),
+        watch_table_.rdc_health_clear(gpus),
+    };
+  });
+  const bool returned = calls.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  update.release();
+  ASSERT_TRUE(returned) << "the calls waited for the read";
+  EXPECT_EQ(calls.get(), std::vector<rdc_status_t>(6, RDC_ST_OK));
+  // The read ended after the unwatch of util, whose value the cache did not take.
+  EXPECT_EQ(readable_samples(0, RDC_FI_GPU_UTIL), 0u);
+}
+
+// A job or health watch that starts during a read gets none of its values, which can be older
+// than the job or watch; one that started before gets them.
+TEST_F(WatchTable, AReadGivesItsValuesOnlyToJobsAndHealthWatchesBeforeIt) {
+  const rdc_gpu_group_t a = group("a", {0});
+  const rdc_gpu_group_t b = group("b", {0});
+  char job_a[64] = "job-a";
+  char job_b[64] = "job-b";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(a, job_a, 1, gauges_), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_health_set(a, RDC_HEALTH_WATCH_PCIE), RDC_ST_OK);
+  auto& telemetry = *modules_->telemetry;
+  HeldUpdate update(telemetry, [this] { update_all(); });
+  ASSERT_TRUE(telemetry.wait_for_held_read());
+
+  auto starts = std::async(std::launch::async, [this, b, &job_b] {
+    return std::vector<rdc_status_t>{watch_table_.rdc_job_start_stats(b, job_b, 1, gauges_),
+                                     watch_table_.rdc_health_set(b, RDC_HEALTH_WATCH_PCIE)};
+  });
+  const bool returned = starts.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  update.release();
+  ASSERT_TRUE(returned) << "the starts waited for the read";
+  ASSERT_EQ(starts.get(), std::vector<rdc_status_t>(2, RDC_ST_OK));
+
+  for (const char* job : {job_a, job_b}) {
+    auto info = std::make_unique<rdc_job_info_t>();
+    ASSERT_EQ(cache_->rdc_job_get_stats(job, gauges_, info.get()), RDC_ST_OK);
+    // The read's power sample of GPU 0: 7 W.
+    EXPECT_EQ(info->gpus[0].power_usage.max_value, job == job_a ? 7u : 0u) << job;
+  }
+  for (rdc_gpu_group_t g : {a, b}) {
+    // The first value of a health watch is 0; the read's is 7000000.
+    rdc_field_value latest = {};
+    ASSERT_EQ(cache_->rdc_health_get_values(g, 0, RDC_HEALTH_PCIE_REPLAY_COUNT, 0, UINT64_MAX,
+                                            nullptr, &latest),
+              RDC_ST_OK);
+    EXPECT_EQ(latest.value.l_int, g == a ? 7000000 : 0) << "group " << g;
+  }
+}
+
+// A field that another watch still holds keeps the values of a read during which one of its
+// watches ended.
+TEST_F(WatchTable, AReadKeepsTheValuesOfAFieldThatAnotherWatchHolds) {
+  const rdc_gpu_group_t a = group("a", {0});
+  const rdc_gpu_group_t b = group("b", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  ASSERT_EQ(watch_table_.rdc_field_watch(a, util, 1, 60, 10), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_watch(b, util, 1, 60, 10), RDC_ST_OK);
+  auto& telemetry = *modules_->telemetry;
+  HeldUpdate update(telemetry, [this] { update_all(); });
+  ASSERT_TRUE(telemetry.wait_for_held_read());
+
+  auto unwatch = std::async(std::launch::async,
+                            [this, a, util] { return watch_table_.rdc_field_unwatch(a, util); });
+  const bool returned = unwatch.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  update.release();
+  ASSERT_TRUE(returned) << "the unwatch waited for the read";
+  EXPECT_EQ(unwatch.get(), RDC_ST_OK);
+  EXPECT_EQ(readable_samples(0, RDC_FI_GPU_UTIL), 1u);
+}
+
+// Reads run one at a time: a job or health watch that starts during a read is told apart by the
+// number of the reads before it.
+TEST_F(WatchTable, AReadWaitsForTheReadBeforeIt) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, util, 1, 60, 10), RDC_ST_OK);
+  auto& telemetry = *modules_->telemetry;
+  HeldUpdate first(telemetry,
+                   [this] { EXPECT_EQ(watch_table_.rdc_field_update_all(), RDC_ST_OK); });
+  ASSERT_TRUE(telemetry.wait_for_held_read());
+
+  // util, read every microsecond, is due again at once.
+  std::thread second([this] { EXPECT_EQ(watch_table_.rdc_field_update_all(), RDC_ST_OK); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const int started = telemetry.reads_started();
+  first.release();
+  second.join();
+  EXPECT_EQ(started, 1) << "a read started during the read before it";
+  EXPECT_EQ(telemetry.reads_started(), 2);
 }
 
 TEST_F(WatchTable, EventSamplesFollowTheSampleLimitOfTheirWatch) {

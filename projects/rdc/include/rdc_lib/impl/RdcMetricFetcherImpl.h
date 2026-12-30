@@ -118,10 +118,11 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
 
   //!< Async metric retrieve
   std::map<RdcFieldKey, MetricValue> async_metrics_;
-  // The event counters. No lock of their own: RdcWatchTableImpl watches, unwatches and
-  // reads event fields (through RdcSmiLib) only under its watch_mutex_, and no other
-  // caller reads them.
+  // The event counters. A field's unwatch can destroy its counter while the fields are read
+  // (RdcWatchTableImpl reads them without its watch_mutex_), so a counter is read, created and
+  // destroyed under smi_data_mutex_.
   std::map<RdcFieldKey, std::shared_ptr<FieldSMIData>> smi_data_;
+  std::mutex smi_data_mutex_;
   std::queue<MetricTask> updated_tasks_;
   std::mutex task_mutex_;
   std::future<void> updater_;  // keep the future of updater
