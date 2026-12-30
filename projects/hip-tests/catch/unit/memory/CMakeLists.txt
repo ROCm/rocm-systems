@@ -179,6 +179,7 @@ set(TEST_SRC
     hipMemcpyDtoDAsync.cc
     hipMemcpyLargeD2D.cc
     hipMemcpyLarge.cc
+    hipMallocLarge.cc
     hipHostMalloc.cc
     hipMemcpy_EdgeCases.cc
     hipMemcpy_derivatives.cc

@@ -2043,6 +2043,18 @@ memory:
   Unit_hipMemcpyFromSymbolLarge_AllDestinations:
     <<: *level_2
     tags: [transfer]
+  Unit_hipMallocLarge_DeviceApis:
+    <<: *level_2
+    tags: [alloc]
+  Unit_hipHostMallocLarge_HostApis:
+    <<: *level_2
+    tags: [alloc]
+  Unit_hipMallocLarge_NearCapacity:
+    <<: *level_stress
+    tags: [alloc]
+  Unit_hipMallocLarge_FillUntilOutOfMemory:
+    <<: *level_stress
+    tags: [alloc]
   Unit_hipMemcpy_H2H_H2D_D2H_H2PinMem:
     <<: *level_default
     tags: [P1]
