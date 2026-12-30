@@ -300,6 +300,12 @@ module:
       targets: [amd_windows, amd_wsl]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs (false -> false, Rock window failures on gfx1151); gfx1201 (amd_wsl) self-skips because cooperative launch is not supported."
     tags: [multigpu]
+  Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCapture:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCapture_MultiGpu:
+    <<: *level_default
+    tags: [multigpu]
   Unit_hipModuleGetGlobal_Positive_Basic:
     <<: *level_default
     tags: [resource]
