@@ -723,6 +723,12 @@ contract:
   Contract_StreamCaptureMode_HipStreamGetCaptureInfoV2_NullStatus_IsRejected:
     <<: *level_0
     tags: [stream_capture_mode, P0]
+  Contract_StreamCaptureMode_HipStreamWaitEvent_ExternalOutsideCapture_Succeeds:
+    <<: *level_0
+    tags: [stream_capture_mode, P0]
+  Contract_StreamCaptureMode_HipStreamWaitEvent_ExternalInvalidatedCapture_ReturnsInvalidated:
+    <<: *level_0
+    tags: [stream_capture_mode, P0]
   Contract_CaptureToGraph_HipStreamBeginCaptureToGraph_BeginCaptureIntoGraph_ProducesSameGraph:
     <<: *level_0
     tags: [capture_to_graph, P0]

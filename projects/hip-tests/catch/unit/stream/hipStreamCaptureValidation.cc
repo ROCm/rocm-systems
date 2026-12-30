@@ -31,6 +31,7 @@ HIP_TEST_CASE(Unit_hipStreamCapture_Negative_Validation) {
     HIP_CHECK_ERROR(hipDrvMemcpy2DUnaligned(&copy), hipErrorStreamCaptureImplicit);
     hipGraph_t graph = nullptr;
     HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    (void)hipGetLastError();
     HIP_CHECK(hipStreamDestroy(stream));
     HIP_CHECK(hipFree(src));
     HIP_CHECK(hipFree(dst));
@@ -51,6 +52,7 @@ HIP_TEST_CASE(Unit_hipStreamCapture_Negative_Validation) {
     HIP_CHECK_ERROR(hipMemcpy3DPeer(&params), hipErrorStreamCaptureImplicit);
     hipGraph_t graph = nullptr;
     HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    (void)hipGetLastError();
     HIP_CHECK(hipStreamDestroy(stream));
     HIP_CHECK(hipFree(src));
     HIP_CHECK(hipFree(dst));
@@ -70,6 +72,28 @@ HIP_TEST_CASE(Unit_hipStreamCapture_Negative_Validation) {
     HIP_CHECK(hipEventDestroy(event));
     HIP_CHECK(hipStreamDestroy(recorder));
     HIP_CHECK(hipStreamDestroy(waiter));
+  }
+  SECTION("ROCM-37091 external wait on invalidated capture") {
+    hipStream_t recorder, capturing;
+    hipEvent_t event;
+    HIP_CHECK(hipStreamCreate(&recorder));
+    HIP_CHECK(hipStreamCreate(&capturing));
+    HIP_CHECK(hipEventCreate(&event));
+    HIP_CHECK(hipEventRecord(event, recorder));
+
+    HIP_CHECK(hipStreamBeginCapture(capturing, hipStreamCaptureModeGlobal));
+    // Synchronizing a capturing stream invalidates its capture.
+    HIP_CHECK_ERROR(hipStreamSynchronize(capturing), hipErrorStreamCaptureUnsupported);
+    // The invalidated capture must be reported, not turned into a normal wait.
+    HIP_CHECK_ERROR(hipStreamWaitEvent(capturing, event, hipEventWaitExternal),
+                    hipErrorStreamCaptureInvalidated);
+
+    hipGraph_t graph = nullptr;
+    HIP_CHECK_ERROR(hipStreamEndCapture(capturing, &graph), hipErrorStreamCaptureInvalidated);
+    (void)hipGetLastError();
+    HIP_CHECK(hipEventDestroy(event));
+    HIP_CHECK(hipStreamDestroy(recorder));
+    HIP_CHECK(hipStreamDestroy(capturing));
   }
   SECTION("ROCM-37093 invalid attribute during capture") {
     hipStream_t stream;
@@ -98,6 +122,7 @@ HIP_TEST_CASE(Unit_hipStreamCapture_Negative_Validation) {
 
     hipGraph_t graph = nullptr;
     HIP_CHECK_ERROR(hipStreamEndCapture(capturing, &graph), hipErrorStreamCaptureInvalidated);
+    (void)hipGetLastError();
     HIP_CHECK(hipStreamDestroy(source));
     HIP_CHECK(hipStreamDestroy(capturing));
   }
@@ -113,6 +138,7 @@ HIP_TEST_CASE(Unit_hipStreamCapture_Negative_Validation) {
 
     hipGraph_t graph = nullptr;
     HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    (void)hipGetLastError();
     HIP_CHECK(hipEventDestroy(event));
     HIP_CHECK(hipStreamDestroy(stream));
   }
@@ -171,6 +197,7 @@ HIP_TEST_CASE(Unit_hipStreamCapture_Negative_Validation) {
                     hipErrorStreamCaptureUnsupported);
     hipGraph_t graph = nullptr;
     HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    (void)hipGetLastError();
 
     HIP_CHECK(hipStreamDestroy(stream));
     HIP_CHECK(hipFree(memory));

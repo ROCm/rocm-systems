@@ -607,9 +607,13 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
   // capturing; otherwise fall through to the normal event-wait path.
   // CUDA parity: cudaStreamWaitEvent with cudaEventWaitExternal outside capture
   // performs a normal wait and returns cudaSuccess (ROCM-37091).
-  if (flags == hipEventWaitExternal) {
-    if (waitStream != nullptr && waitStream->GetCaptureStatus() == hipStreamCaptureStatusActive &&
-        waitStream->GetCaptureGraph() != nullptr) {
+  if (flags == hipEventWaitExternal && waitStream != nullptr) {
+    const auto captureStatus = waitStream->GetCaptureStatus();
+    // An invalidated capture must be reported, not silently turned into a normal wait.
+    if (captureStatus == hipStreamCaptureStatusInvalidated) {
+      return hipErrorStreamCaptureInvalidated;
+    }
+    if (captureStatus == hipStreamCaptureStatusActive && waitStream->GetCaptureGraph() != nullptr) {
       auto lastCapturedNodes = waitStream->GetLastCapturedNodes();
       hip::GraphNode* pGraphNode = waitStream->GetCaptureGraph()->AddExternalEventWaitNode(
           reinterpret_cast<hip::GraphNode*>(lastCapturedNodes.data()), lastCapturedNodes.size(),
@@ -988,15 +992,17 @@ hipError_t hipStreamSetAttribute(hipStream_t stream, hipStreamAttrID attr,
 
   getStreamPerThread(stream);
 
-  // Validate attr/value before the capture check so an invalid argument returns
-  // hipErrorInvalidValue without touching or invalidating the active capture
-  // (ROCM-37093).
+  // Validate attr/value and capture the value to apply before the capture check, so an invalid
+  // argument returns hipErrorInvalidValue without touching or invalidating the active capture
+  // (ROCM-37093). Every attribute is validated and applied from this one switch: a new attribute
+  // must be added here, and it is then applied after the capture check below.
+  amd::SyncPolicy syncPolicy = amd::Auto;
   switch (attr) {
     case hipStreamAttributeSynchronizationPolicy: {
-      const auto syncPolicy = value->syncPolicy;
-      if (syncPolicy < hipSyncPolicyAuto || syncPolicy > hipSyncPolicyBlockingSync) {
+      if (value->syncPolicy < hipSyncPolicyAuto || value->syncPolicy > hipSyncPolicyBlockingSync) {
         HIP_RETURN(hipErrorInvalidValue);
       }
+      syncPolicy = static_cast<amd::SyncPolicy>(value->syncPolicy);
       break;
     }
     default: {
@@ -1011,15 +1017,8 @@ hipError_t hipStreamSetAttribute(hipStream_t stream, hipStreamAttrID attr,
 
   constexpr bool wait = false;
   hip::Stream* s = hip::getStream(stream, wait);
-
-  switch (attr) {
-    case hipStreamAttributeSynchronizationPolicy: {
-      s->SetSyncPolicy(static_cast<amd::SyncPolicy>(value->syncPolicy));
-      break;
-    }
-    default:
-      break;
-  }
+  // Synchronization policy is the only attribute validated above.
+  s->SetSyncPolicy(syncPolicy);
 
   HIP_RETURN(hipSuccess);
 }
@@ -1070,15 +1069,17 @@ hipError_t hipStreamCopyAttributes(hipStream_t dst, hipStream_t src) {
   getStreamPerThread(src);
   getStreamPerThread(dst);
 
+  constexpr bool wait = false;
+  auto* src_stream = hip::getStream(src, wait);
+  auto* dst_stream = hip::getStream(dst, wait);
+
   // Modifying a capturing stream's attributes is unsupported, consistent with
-  // hipStreamSetAttribute (ROCM-37093).
+  // hipStreamSetAttribute (ROCM-37093). Checked only after both handles are resolved, so an
+  // invalid argument never invalidates the destination's capture.
   if (hip::Stream::StreamCaptureOngoing(dst)) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
 
-  constexpr bool wait = false;
-  auto* src_stream = hip::getStream(src, wait);
-  auto* dst_stream = hip::getStream(dst, wait);
   // Currently, SyncPolicy is the only stream attribute we can set during runtime.
   dst_stream->SetSyncPolicy(src_stream->GetSyncPolicy());
   HIP_RETURN(hipSuccess);

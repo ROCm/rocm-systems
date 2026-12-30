@@ -123,9 +123,6 @@ hipError_t hipMemPrefetchAsync(const void* dev_ptr, size_t count, int device, hi
   HIP_INIT_API(hipMemPrefetchAsync, dev_ptr, count, device, stream);
   CHECK_STREAM_DETACHED_API(stream);
   CHECK_STREAM_CAPTURE_SUPPORTED();
-  if (invalidateIfCapturing(stream)) {
-    HIP_RETURN(hipErrorStreamCaptureUnsupported);
-  }
   hipMemLocation location;
   if (device == hipCpuDeviceId) {
     location.type = hipMemLocationTypeHost;
@@ -145,9 +142,6 @@ hipError_t hipMemPrefetchAsync_v2(const void* dev_ptr, size_t count, hipMemLocat
   CHECK_STREAM_CAPTURE_SUPPORTED();
   if (flags != 0) {
     HIP_RETURN(hipErrorInvalidValue);
-  }
-  if (invalidateIfCapturing(stream)) {
-    HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
   HIP_RETURN(ihipMemPrefetchAsync(dev_ptr, count, location, stream));
 }
@@ -567,6 +561,12 @@ hipError_t ihipMemPrefetchAsync(const void* dev_ptr, size_t count, hipMemLocatio
     if (memObj == nullptr && !dev->info().hmmSupported_) {
       return hipErrorNotSupported;
     }
+  }
+
+  // Invalidate a capturing stream only after the arguments are validated above, so that invalid
+  // arguments are reported without touching the capture.
+  if (invalidateIfCapturing(stream)) {
+    return hipErrorStreamCaptureUnsupported;
   }
 
   hip::Stream* hip_stream = hip::getStream(stream);
