@@ -1825,16 +1825,18 @@ HIP_TEST_CASE(Unit_hipGraphExecUpdate_MemAllocFreeNodes) {
     check_launch(new_exec, 2);
   }
 
+  auto capture_child = [&](hipGraph_t* parent, int value) {
+    hipGraphNodeParams params{};
+    params.type = hipGraphNodeTypeGraph;
+    params.graph.ownership = hipGraphChildGraphOwnershipMove;
+    capture(&params.graph.graph, [&] { store_through_temp(value); });
+    HIP_CHECK(hipGraphCreate(parent, 0));
+    hipGraphNode_t node = nullptr;
+    HIP_CHECK(hipGraphAddNode(&node, *parent, nullptr, 0, &params));
+    return node;
+  };
+
   SECTION("New child graph allocates and frees") {
-    auto capture_child = [&](hipGraph_t* parent, int value) {
-      hipGraphNodeParams params{};
-      params.type = hipGraphNodeTypeGraph;
-      params.graph.ownership = hipGraphChildGraphOwnershipMove;
-      capture(&params.graph.graph, [&] { store_through_temp(value); });
-      HIP_CHECK(hipGraphCreate(parent, 0));
-      hipGraphNode_t node = nullptr;
-      HIP_CHECK(hipGraphAddNode(&node, *parent, nullptr, 0, &params));
-    };
     capture_child(&graph, 1);
     HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
     check_launch(exec, 1);
@@ -1843,6 +1845,16 @@ HIP_TEST_CASE(Unit_hipGraphExecUpdate_MemAllocFreeNodes) {
     check_launch(exec, 1);
     HIP_CHECK(hipGraphInstantiate(&new_exec, new_graph, nullptr, nullptr, 0));
     check_launch(new_exec, 2);
+  }
+
+  SECTION("Child graph node gets a graph that allocates and frees") {
+    hipGraphNode_t child_node = capture_child(&graph, 1);
+    HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+    check_launch(exec, 1);
+    capture(&new_graph, [&] { store_through_temp(2); });
+    HIP_CHECK_ERROR(hipGraphExecChildGraphNodeSetParams(exec, child_node, new_graph),
+                    hipErrorNotSupported);
+    check_launch(exec, 1);
   }
 
   SECTION("New graph only frees") {
