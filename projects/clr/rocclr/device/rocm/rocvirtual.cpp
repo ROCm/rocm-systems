@@ -6215,6 +6215,7 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
           gpuKernel.KernargSegmentByteSize(), gpuKernel.KernargSegmentAlignment());
 
   amd::NDRange local_size(sizes.local());
+  address coopKernArgs = nullptr;  // Kernel arguments, allocated together with sync info
   address hidden_arguments = const_cast<address>(parameters);
   // Calculate local size if it wasn't provided
   devKernel->FindLocalWorkSize(sizes.dimensions(), sizes.global(), local_size);
@@ -6299,9 +6300,16 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
         bool singleGridSync = (vcmd != nullptr) ? vcmd->cooperativeGroups() : false;
         Device::MGSyncInfo* syncInfo = nullptr;
         if (multiGridSync || singleGridSync) {
-          // Launches can overlap, hence each one needs its own sync info. Only the grids of the same
-          // launch share the barrier state across devices
-          syncInfo = reinterpret_cast<Device::MGSyncInfo*>(allocKernArg(Device::kSGInfoSize, 64));
+          // Launches can overlap, hence each one needs its own sync info. Only the grids of the
+          // same launch share the barrier state across devices.
+          // Allocate the kernel arguments in the same block. Otherwise the pool can switch to the
+          // next chunk in between and reuse the sync info while the kernel is still running.
+          const size_t alignment = std::max<size_t>(64, gpuKernel.KernargSegmentAlignment());
+          const size_t infoSize = amd::alignUp(Device::kSGInfoSize, alignment);
+          address block = reinterpret_cast<address>(
+              allocKernArg(infoSize + gpuKernel.KernargSegmentByteSize(), alignment));
+          syncInfo = reinterpret_cast<Device::MGSyncInfo*>(block);
+          coopKernArgs = block + infoSize;
           syncInfo->mgs = multiGridSync ? vcmd->mgSync() : nullptr;
           // Reset the barrier state of the current grid
           syncInfo->sgs = {0};
@@ -6406,6 +6414,8 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
         return false;
       }
       command_->SetKernelName(gpuKernel.getDemangledName());
+    } else if (coopKernArgs != nullptr) {
+      argBuffer = coopKernArgs;
     } else {
       argBuffer = reinterpret_cast<address>(
           allocKernArg(gpuKernel.KernargSegmentByteSize(), gpuKernel.KernargSegmentAlignment()));
