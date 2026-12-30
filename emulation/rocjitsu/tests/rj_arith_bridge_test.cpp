@@ -12249,6 +12249,24 @@ TEST(ArithBridgeTest, Vop3HalfMoveKeepsHighRegisterBitIndependentOfHalfSelectors
   }
 }
 
+TEST(ArithBridgeTest, DualMovesSwapWithAnUntouchedRegister) {
+  // v_dual_mov_b32 v4, v197 :: v_dual_mov_b32 v197, v4.
+  constexpr std::array<uint32_t, 2> words{0xca1001c5, 0x04c40104};
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    BridgeFixture fixture(arch, 32);
+    ASSERT_NE(fixture.wave, nullptr);
+    fixture.cu->set_plugin_group(nullptr);
+    fixture.wave->set_exec(1u << 31);
+    auto inst = fixture.decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    fixture.cu->write_vgpr(fixture.base() + 4, 31, 1234);
+    ASSERT_TRUE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, 31), 0u);
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 197, 31), 1234u);
+  }
+}
+
 TEST(ArithBridgeTest, DualZeroMovesRespectLaneMasksAndDistinguishLiteral128) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
                     rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
