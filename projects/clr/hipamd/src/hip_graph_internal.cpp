@@ -2095,7 +2095,12 @@ static void FreeNodeAllocations(const std::vector<GraphMemAllocNode*>& nodes,
   std::vector<amd::Memory*> mapped;
   mapped.reserve(nodes.size());
   for (auto* node : nodes) {
-    mapped.push_back(node->MappedPhysMemory());
+    auto* phys = node->MappedPhysMemory();
+    // Retain to pin the amd::Memory* object across ReleaseCachedMapping and FreeMemory:
+    // a concurrent external free (hipFreeAsync/hipFree on another thread) could otherwise
+    // decrement the refcount to zero and delete the object between these two calls.
+    if (phys != nullptr) phys->retain();
+    mapped.push_back(phys);
   }
   // Each physical's owning pool may differ from the parent graph's pool on multi-device
   // graphs; look it up per entry so DecrementRefCount/IsBusyMemory target the right pool.
@@ -2113,6 +2118,7 @@ static void FreeNodeAllocations(const std::vector<GraphMemAllocNode*>& nodes,
         g_devices[phys->getUserData().deviceId]->FreeMemory(phys, launch_stream, nullptr,
                                                             kSkipEvent);
       }
+      phys->release();  // matched retain above
     }
   }
 }

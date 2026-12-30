@@ -3737,7 +3737,6 @@ class GraphMemAllocNode final : public GraphNode {
       size_t aligned_size = 0;
       bool relaunch = false;
       bool remap_needed = false;
-      bool busy_reuse = false;
       void* dptr = nullptr;
       {
         amd::ScopedLock lock(AMD_DIRECT_DISPATCH ? nullptr : &WorkerThreadLock_);
@@ -3752,13 +3751,10 @@ class GraphMemAllocNode final : public GraphNode {
           }
         }
 
-        // If VA is still mapped to P1 and P1 is still in busy_heap_ AND this exec still
-        // owns the alloc (the cross-exec FreeNode hasn't run yet), skip allocation and remap.
-        // The va_alloc_owner_ guard prevents reusing a physical that another exec stole:
-        //   Exec B (alloc+fill+free) runs → P_B freed.  Exec A takes P_B.
-        //   Exec B relaunches: without the guard B would reuse P_B and corrupt A's data.
-        // When ownership check fails, also clear use_phys_hint to prevent AllocateMemory
-        // from returning the stolen physical through the busy-heap hint path.
+        // On relaunch, check whether the previous physical was stolen by another exec.
+        // If the physical is in busy_heap_ but va_alloc_owner_ says a different exec owns
+        // this VA, clear use_phys_hint so AllocateMemory does a fresh allocation instead
+        // of returning the stolen physical through the hint path.
         bool use_phys_hint = relaunch;
         if (relaunch) {
           size_t prev_offset = 0;
@@ -3767,81 +3763,78 @@ class GraphMemAllocNode final : public GraphNode {
               graph_->Device()->GetGraphMemoryPool()->IsBusyMemory(prev_phys)) {
             amd::ScopedLock va_lock(Graph::graphSetLock_);
             auto va_it = Graph::va_alloc_owner_.find(va_->getSvmPtr());
-            busy_reuse = (va_it != Graph::va_alloc_owner_.end() && va_it->second == graph_);
-            if (!busy_reuse) {
+            if (va_it == Graph::va_alloc_owner_.end() || va_it->second != graph_) {
               use_phys_hint = false;  // Physical was stolen; force fresh allocation
             }
           }
         }
 
-        if (!busy_reuse) {
-          // Re-launch passes phys_ptr hint so AllocateMemory can match by address;
-          // first launch (or stolen-physical case) passes nullptr for fresh allocation.
-          dptr = graph_->AllocateMemory(
-              aligned_size, static_cast<hip::Stream*>(queue()),
-              use_phys_hint ? *phys_ptr_ref_ : nullptr);
-          if (dptr == nullptr) {
-            LogError("Graph MemAlloc node failed to allocate device memory");
-            setStatus(CL_OUT_OF_RESOURCES);
-            // Report on the launching stream. Leave mapped_ref_ false so a later
-            // launch retries allocation instead of treating this VA as mapped.
-            static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorOutOfMemory);
-            return;
-          }
-          size_t offset = 0;
-          memory_ = getMemoryObjectForCurrentDevice(dptr, offset);
-          if (!AMD_DIRECT_DISPATCH) {
-            memory_->retain();
-          }
-          size_ = aligned_size;
+        // Re-launch passes phys_ptr hint so AllocateMemory can match by address;
+        // first launch (or stolen-physical case) passes nullptr for fresh allocation.
+        dptr = graph_->AllocateMemory(
+            aligned_size, static_cast<hip::Stream*>(queue()),
+            use_phys_hint ? *phys_ptr_ref_ : nullptr);
+        if (dptr == nullptr) {
+          LogError("Graph MemAlloc node failed to allocate device memory");
+          setStatus(CL_OUT_OF_RESOURCES);
+          // Report on the launching stream. Leave mapped_ref_ false so a later
+          // launch retries allocation instead of treating this VA as mapped.
+          static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorOutOfMemory);
+          return;
+        }
+        size_t offset = 0;
+        memory_ = getMemoryObjectForCurrentDevice(dptr, offset);
+        if (!AMD_DIRECT_DISPATCH) {
+          memory_->retain();
+        }
+        size_ = aligned_size;
 
-          // Remap is needed on relaunch when the original physical memory was
-          // reused by another consumer (another graph on different stream). In that
-          // case AllocateMemory returns new physical memory and the VA must be
-          // remapped from the old physical address to the new one.
-          remap_needed = relaunch && (dptr != *phys_ptr_ref_);
+        // Remap is needed on relaunch when the original physical memory was
+        // reused by another consumer (another graph on different stream). In that
+        // case AllocateMemory returns new physical memory and the VA must be
+        // remapped from the old physical address to the new one.
+        remap_needed = relaunch && (dptr != *phys_ptr_ref_);
 
-          // Cross-exec free: if VA is no longer owned by this exec, the external
-          // FreeNode (eB) already called hsa_amd_vmem_unmap on this VA when its
-          // refcount dropped to 0 through FreeMemory. The MemObjMap entry may still
-          // be stale. Remove it and treat this as a fresh map (not a remap) to avoid
-          // submitting a second unmap on an already-unmapped VA (HSA returns 4099).
-          // This also covers dptr==*phys_ptr_ref_: even if the same physical came
-          // back from the pool, the VA is unmapped so we still need to map it again.
-          if (relaunch) {
-            bool va_owned_by_this = false;
-            {
-              amd::ScopedLock va_lock(Graph::graphSetLock_);
-              auto va_it = Graph::va_alloc_owner_.find(va_->getSvmPtr());
-              va_owned_by_this = (va_it != Graph::va_alloc_owner_.end() &&
-                                   va_it->second == graph_);
+        // Cross-exec free: if VA is no longer owned by this exec, the external
+        // FreeNode (eB) already called hsa_amd_vmem_unmap on this VA when its
+        // refcount dropped to 0 through FreeMemory. The MemObjMap entry may still
+        // be stale. Remove it and treat this as a fresh map (not a remap) to avoid
+        // submitting a second unmap on an already-unmapped VA (HSA returns 4099).
+        // This also covers dptr==*phys_ptr_ref_: even if the same physical came
+        // back from the pool, the VA is unmapped so we still need to map it again.
+        if (relaunch) {
+          bool va_owned_by_this = false;
+          {
+            amd::ScopedLock va_lock(Graph::graphSetLock_);
+            auto va_it = Graph::va_alloc_owner_.find(va_->getSvmPtr());
+            va_owned_by_this = (va_it != Graph::va_alloc_owner_.end() &&
+                                 va_it->second == graph_);
+          }
+          if (!va_owned_by_this) {
+            if (amd::MemObjMap::FindMemObj(va_->getSvmPtr())) {
+              amd::MemObjMap::RemoveMemObj(va_->getSvmPtr());
             }
-            if (!va_owned_by_this) {
-              if (amd::MemObjMap::FindMemObj(va_->getSvmPtr())) {
-                amd::MemObjMap::RemoveMemObj(va_->getSvmPtr());
-              }
-              remap_needed = false;
-              relaunch = false;
+            remap_needed = false;
+            relaunch = false;
+          }
+        }
+
+        if (!relaunch || remap_needed) {
+          if (remap_needed) {
+            // Unmap old VA→old_phys before mapping to new physical memory.
+            // Submit directly to the device (not enqueue) since we're already
+            // on the queue thread inside submit(). Enqueuing would push to the
+            // back of the FIFO and deadlock the non-DD queue thread.
+            auto* sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
+            if (sub_obj != nullptr) {
+              amd::VirtualMapCommand unmap_cmd(
+                  *static_cast<amd::HostQueue*>(queue()), amd::Command::EventWaitList{},
+                  va_->getSvmPtr(), sub_obj->getSize(), nullptr);
+              device.submitVirtualMap(unmap_cmd);
             }
           }
-
-          if (!relaunch || remap_needed) {
-            if (remap_needed) {
-              // Unmap old VA→old_phys before mapping to new physical memory.
-              // Submit directly to the device (not enqueue) since we're already
-              // on the queue thread inside submit(). Enqueuing would push to the
-              // back of the FIFO and deadlock the non-DD queue thread.
-              auto* sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
-              if (sub_obj != nullptr) {
-                amd::VirtualMapCommand unmap_cmd(
-                    *static_cast<amd::HostQueue*>(queue()), amd::Command::EventWaitList{},
-                    va_->getSvmPtr(), sub_obj->getSize(), nullptr);
-                device.submitVirtualMap(unmap_cmd);
-              }
-            }
-            VirtualMapCommand::submit(device);
-          }
-        }  // !busy_reuse
+          VirtualMapCommand::submit(device);
+        }
       }
       if (!relaunch || remap_needed) {
         amd::Memory* vaddr_sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
@@ -4125,8 +4118,8 @@ class GraphMemFreeNode : public GraphNode {
         if (it != Graph::va_alloc_owner_.end()) {
           alloc_graph = it->second;
           // Only erase for cross-exec case. For same-exec (alloc_graph == graph_),
-          // keep the entry so the busy_reuse ownership check in the next AllocNode
-          // launch can still find it and set busy_reuse = true.
+          // keep the entry so AllocNode's ownership check on relaunch keeps
+          // use_phys_hint=true and the pool's hint path returns the same physical.
           if (alloc_graph != graph_) {
             Graph::va_alloc_owner_.erase(it);
           }
