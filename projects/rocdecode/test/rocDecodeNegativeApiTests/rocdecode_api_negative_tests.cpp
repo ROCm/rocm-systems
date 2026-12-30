@@ -890,8 +890,48 @@ int RocDecodeApiNegativeTests::TestinvalidCreateVideoParser() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 4: Create a dummy parser_handle for testing other parser APIs
-    params.codec_type = rocDecVideoCodec_HEVC; // Invalid codec type
+    // Scenario 4: Pass a decode surface count or display delay the decode buffer pool can't hold. Each would make the
+    // parser allocate a pool of that size, and a display delay of 0xFFFFFFFF used to wrap to -1.
+    struct {
+        uint32_t max_num_decode_surfaces;
+        uint32_t max_display_delay;
+    } const oversized_params[] = {{256, 0}, {0x7FFFFFFF, 0}, {0xFFFFFFFF, 0}, {0, 236}, {0, 0x7FFFFFFF}, {0, 0x80000000}, {0, 0xFFFFFFFF}};
+    params.codec_type = rocDecVideoCodec_HEVC;
+    for (const auto &oversized : oversized_params) {
+        params.max_num_decode_surfaces = oversized.max_num_decode_surfaces;
+        params.max_display_delay = oversized.max_display_delay;
+        RocdecVideoParser parser_handle = nullptr;
+        rocdecode_status = rocDecCreateVideoParser(&parser_handle, &params);
+        if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+            std::cerr << "max_num_decode_surfaces " << params.max_num_decode_surfaces << ", max_display_delay " << params.max_display_delay
+                      << ": expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            if (rocdecode_status == ROCDEC_SUCCESS) {
+                rocDecDestroyVideoParser(parser_handle);
+            }
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Scenario 5: The largest surface count and display delay are accepted by every codec
+    const rocDecVideoCodec parser_codecs[] = {rocDecVideoCodec_AVC, rocDecVideoCodec_HEVC, rocDecVideoCodec_AV1, rocDecVideoCodec_VP9};
+    params.max_num_decode_surfaces = 255;
+    params.max_display_delay = 235;
+    for (rocDecVideoCodec codec : parser_codecs) {
+        params.codec_type = codec;
+        RocdecVideoParser parser_handle = nullptr;
+        rocdecode_status = rocDecCreateVideoParser(&parser_handle, &params);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "Codec " << codec << ", max_num_decode_surfaces 255, max_display_delay 235: expected ROCDEC_SUCCESS but got "
+                      << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocDecDestroyVideoParser(parser_handle);
+    }
+    params.max_num_decode_surfaces = 0;
+    params.max_display_delay = 0;
+
+    // Scenario 6: Create a dummy parser_handle for testing other parser APIs
+    params.codec_type = rocDecVideoCodec_HEVC;
     rocdecode_status = rocDecCreateVideoParser(&parser_handle_, &params);
     if (rocdecode_status != ROCDEC_SUCCESS) {
         std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
