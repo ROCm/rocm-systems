@@ -132,6 +132,8 @@ __CG_STATIC_QUALIFIER__ void wait_async_copies() {
  */
 namespace multi_grid {
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __CG_STATIC_QUALIFIER__ __hip_uint32_t num_grids() {
   return static_cast<__hip_uint32_t>(__ockl_multi_grid_num_grids());
 }
@@ -154,6 +156,7 @@ __CG_STATIC_QUALIFIER__ void sync() {
   wait_async_copies();
   __ockl_multi_grid_sync();
 }
+#pragma clang diagnostic pop
 
 }  // namespace multi_grid
 
@@ -190,18 +193,23 @@ __CG_STATIC_QUALIFIER__ __hip_uint32_t block_rank() {
                                      (blockIdx.y * gridDim.x) + (blockIdx.x));
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __CG_STATIC_QUALIFIER__ bool is_valid() { return static_cast<bool>(__ockl_grid_is_valid()); }
 
 __CG_STATIC_QUALIFIER__ void sync() {
   wait_async_copies();
   __ockl_grid_sync();
 }
+#pragma clang diagnostic pop
 
 __CG_STATIC_QUALIFIER__ dim3 grid_dim() {
   return (dim3(static_cast<__hip_uint32_t>(gridDim.x), static_cast<__hip_uint32_t>(gridDim.y),
                static_cast<__hip_uint32_t>(gridDim.z)));
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __CG_STATIC_QUALIFIER__ unsigned int barrier_arrive() {
   wait_async_copies();
   return __ockl_grid_bar_arrive();
@@ -213,6 +221,7 @@ __CG_STATIC_QUALIFIER__ unsigned int barrier_signal() {
 }
 
 __CG_STATIC_QUALIFIER__ void barrier_wait(unsigned int s) { __ockl_grid_bar_wait(s); }
+#pragma clang diagnostic pop
 }  // namespace grid
 
 /**
@@ -250,7 +259,25 @@ __CG_STATIC_QUALIFIER__ bool is_valid() { return true; }
 
 __CG_STATIC_QUALIFIER__ void sync() {
   wait_async_copies();
-  __syncthreads();
+  // On targets where s_barrier_signal/s_barrier_wait are available (gfx12+),
+  // the AMDGPU backend lowers barrier_arrive()/barrier_wait() to those split
+  // instructions, while __syncthreads() lowers to the monolithic s_barrier.
+  // The two instruction sequences have different execution costs on gfx12+:
+  // s_barrier_signal + s_barrier_wait is not equivalent to s_barrier in
+  // latency or throughput.  Using __syncthreads() here would make sync()
+  // cheaper than arrive+wait on the same hardware, breaking the semantic
+  // guarantee that sync() and the arrive/wait pair provide equivalent
+  // synchronisation.  Fences are emitted unconditionally because any target
+  // where s_barrier_signal/wait are invocable also supports the fence builtin.
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_s_barrier_signal) &&
+      __builtin_amdgcn_is_invocable(__builtin_amdgcn_s_barrier_wait)) {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
+    __builtin_amdgcn_s_barrier_signal(-1);
+    __builtin_amdgcn_s_barrier_wait(-1);
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
+  } else {
+    __syncthreads();
+  }
 }
 
 __CG_STATIC_QUALIFIER__ dim3 block_dim() {

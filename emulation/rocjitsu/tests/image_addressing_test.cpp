@@ -3,8 +3,8 @@
 
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
-#include "rocjitsu/vm/amdgpu/image_addressing.h"
-#include "rocjitsu/vm/graphics/image_address.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
+#include "rocjitsu/vm/amdgpu/cu/image_addressing.h"
 
 #include <array>
 #include <cstdint>
@@ -20,6 +20,32 @@ class AllImageAddressingTest : public testing::TestWithParam<rocjitsu::IsaFamily
 protected:
   rocjitsu::IsaFamily arch() const { return GetParam(); }
 };
+
+TEST(ImageAddressingTest, Bc1MipBoundsExcludeStoragePadding) {
+  for (const auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna4}) {
+    const auto config = amdgpu::default_image_address_config(arch);
+    for (unsigned size : {9u, 12u, 33u}) {
+      SCOPED_TRACE(size);
+      // W7900 and R9700 placed mip 0 at byte 1024 for both linear images and
+      // the 33x33 image in 256-byte tiles. The padding is not addressable.
+      const unsigned tile = arch == IsaFamily::Rdna4 ? 1u : 2u;
+      const amdgpu::ImageLayout layout{.width = size,
+                                       .height = size,
+                                       .element_bytes = 8,
+                                       .swizzle_mode = size == 33 ? tile : 0u,
+                                       .mip_levels = 4,
+                                       .block_compressed = true};
+      const auto base = amdgpu::ImageAddressing::prepare(config, layout);
+      const auto mip = amdgpu::ImageAddressing::prepare(config, layout, 1);
+      ASSERT_TRUE(base && mip);
+      EXPECT_EQ(base->byte_offset(0, 0, 0), 1024u);
+      const unsigned blocks = size == 9 ? 1 : size == 12 ? 2 : 4;
+      EXPECT_TRUE(mip->contains(blocks - 1, blocks - 1, 0));
+      EXPECT_FALSE(mip->contains(blocks, 0, 0));
+      EXPECT_FALSE(mip->contains(0, blocks, 0));
+    }
+  }
+}
 
 TEST_P(AllImageAddressingTest, MisalignedLinearPitchNeedsQualifiedRounding) {
   const amdgpu::ImageAddressConfig config = amdgpu::default_image_address_config(arch());
@@ -626,7 +652,66 @@ TEST_P(AllImageAddressingTest, BaseAlignmentDependsOnTheStorageBlock) {
   addressing = amdgpu::ImageAddressing::prepare(config, layout);
   ASSERT_TRUE(addressing);
   EXPECT_TRUE(addressing->has_supported_base(kBase));
-  EXPECT_FALSE(addressing->has_supported_base(kBase + 256));
+  const bool base_has_pipe_xor =
+      arch() == IsaFamily::Rdna1 || arch() == IsaFamily::Rdna2 || arch() == IsaFamily::Rdna4;
+  EXPECT_EQ(addressing->has_supported_base(kBase + 256), base_has_pipe_xor);
+  EXPECT_FALSE(addressing->has_supported_base(kBase + 1));
+}
+
+TEST(ImageAddressingTest, Gfx10BankXorChangesOnlyTheTexelOffsetWithinEachBlock) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    const auto config = amdgpu::default_image_address_config(arch);
+    const amdgpu::ImageLayout layout{
+        .width = 512, .height = 512, .element_bytes = 4, .swizzle_mode = 27};
+    const auto image = amdgpu::ImageAddressing::prepare(config, layout);
+    ASSERT_TRUE(image);
+    // These RDNA1 and RDNA2 layouts use four pipe bits and two column bits above bit 7.
+    EXPECT_FALSE(image->has_supported_base(kBase | 0x1000));
+    ASSERT_TRUE(image->has_supported_base(kBase | 0x8000));
+    for (uint32_t y : {0u, 64u, 128u, 255u}) {
+      const auto offset = image->byte_offset(0, y, 0);
+      EXPECT_EQ(image->byte_address(kBase | 0x8000, 0, y, 0), kBase + (offset ^ 0x8000));
+    }
+  }
+}
+
+TEST(ImageAddressingTest, MultisampledZOrderLimitsElementWidthTo32Bits) {
+  const amdgpu::ImageAddressConfig devices[] = {{IsaFamily::Rdna1, 0x44},
+                                                {IsaFamily::Rdna2, 0x444},
+                                                {IsaFamily::Rdna3, 0x545},
+                                                {IsaFamily::Rdna3_5, 0x343}};
+  for (const auto &config : devices) {
+    for (uint32_t z : {24u, 28u}) {
+      if (config.arch == IsaFamily::Rdna1 && z == 28) {
+        continue;
+      }
+      SCOPED_TRACE(testing::Message() << config.arch << ':' << z);
+      amdgpu::ImageLayout layout{.width = 32, .height = 32, .element_bytes = 8, .swizzle_mode = z};
+      if (z == 24) {
+        EXPECT_TRUE(amdgpu::ImageAddressing::prepare(config, layout));
+      }
+      for (uint32_t samples : {2u, 4u, 8u}) {
+        layout.samples = samples;
+        layout.swizzle_mode = z;
+        layout.element_bytes = 4;
+        EXPECT_TRUE(amdgpu::ImageAddressing::prepare(config, layout));
+        layout.element_bytes = 8;
+        EXPECT_FALSE(amdgpu::ImageAddressing::prepare(config, layout));
+        layout.swizzle_mode = z + 3; // Corresponding R_X color layout.
+        EXPECT_TRUE(amdgpu::ImageAddressing::prepare(config, layout));
+      }
+    }
+  }
+}
+
+TEST(ImageAddressingTest, Gfx12TiledBaseBitsXorWithTheTexelOffset) {
+  const auto config = amdgpu::default_image_address_config(rocjitsu::IsaFamily::Rdna4);
+  const amdgpu::ImageLayout layout{
+      .width = 64, .height = 64, .element_bytes = 4, .swizzle_mode = 2};
+  const auto addressing = amdgpu::ImageAddressing::prepare(config, layout);
+  ASSERT_TRUE(addressing);
+  EXPECT_EQ(addressing->byte_address(kBase + 256, 0, 0, 0), kBase + 256);
+  EXPECT_EQ(addressing->byte_address(kBase + 256, 0, 8, 0), kBase);
 }
 
 TEST(ImageAddressingTest, Gfx11ZModeMipTailUsesThe32BitDepthThresholdOnBothAxes) {

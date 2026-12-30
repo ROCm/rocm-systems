@@ -61,16 +61,20 @@ releasing the buffers and streams.
    non-blocking HIP stream, zeros the buffer on that stream, and registers the
    stream with the driver.
 
-   Each buffer is registered separately with ``hipFileBufRegister()`` with ``flags``
-   set to ``0``. Streams are created with the ``hipStreamNonBlocking`` flag so they
-   don't implicitly synchronize with the legacy default stream.
+   Each buffer is registered separately with ``hipFileBufRegister()`` with
+   ``flags`` set to ``0``. Streams are created with the
+   ``hipStreamNonBlocking`` flag so they don't implicitly synchronize with the
+   legacy default stream.
 
-   ``hipFileStreamRegister()`` takes flags that mark the properties that stay fixed
-   for every later submission on that stream:
+   ``hipFileStreamRegister()`` takes flags that mark the properties that stay
+   fixed for every later submission on that stream:
 
-   - ``HIPFILE_STREAM_FIXED_BUF_OFFSET``: the buffer offset cannot be changed after submission.
-   - ``HIPFILE_STREAM_FIXED_FILE_OFFSET``: the file offset cannot be changed after submission.
-   - ``HIPFILE_STREAM_FIXED_FILE_SIZE``: the transfer size cannot be changed after submission.
+   - ``HIPFILE_STREAM_FIXED_BUF_OFFSET``: the buffer offset cannot be changed
+     after submission.
+   - ``HIPFILE_STREAM_FIXED_FILE_OFFSET``: the file offset cannot be changed
+     after submission.
+   - ``HIPFILE_STREAM_FIXED_FILE_SIZE``: the transfer size cannot be changed
+     after submission.
    - ``HIPFILE_STREAM_PAGE_ALIGNED_INPUTS``: all offsets and sizes are 4 KiB
      aligned.
 
@@ -82,27 +86,27 @@ releasing the buffers and streams.
 #. **Open input and output files**
 
    The ``open_file()`` helper from ``examples_common`` calls ``open()`` and
-   then ``hipFileHandleRegister()``. One pair of file descriptors is shared across
-   all streams.
+   then ``hipFileHandleRegister()``. One pair of file descriptors is shared
+   across all streams.
 
 #. **Submit reads on all streams**
 
-   Each ``hipFileReadAsync()`` call enqueues a read of ``SLICE_SIZE`` bytes at file
-   offset ``i * SLICE_SIZE`` into the matching GPU buffer. The streams are
+   Each ``hipFileReadAsync()`` call enqueues a read of ``SLICE_SIZE`` bytes at
+   file offset ``i * SLICE_SIZE`` into the matching GPU buffer. The streams are
    independent, so those reads can run concurrently.
 
 #. **Submit writes on all streams**
 
-   Each write uses the same stream as its matching read. HIP stream semantics run
-   operations on one stream in submission order. The write for slice ``i`` sees
-   the read for slice ``i`` finish without an extra host synchronization call
-   between them. Across streams, reads and writes can overlap freely.
+   Each write uses the same stream as its matching read. HIP stream semantics
+   run operations on one stream in submission order. The write for slice ``i``
+   sees the read for slice ``i`` finish without an extra host synchronization
+   call between them. Across streams, reads and writes can overlap freely.
 
 #. **Synchronize and verify byte counts**
 
-   After synchronization, each ``slice_state`` instance reports ``bytes_read`` and
-   ``bytes_written``. The example checks that every slice moved ``SLICE_SIZE``
-   bytes.
+   After synchronization, each ``slice_state`` instance reports ``bytes_read``
+   and ``bytes_written``. The example checks that every slice moved
+   ``SLICE_SIZE`` bytes.
 
 #. **Verify the output file hash**
 
@@ -122,9 +126,9 @@ releasing the buffers and streams.
    3. ``hipFileBufDeregister()``: remove the GPU buffer from hipFile.
    4. ``hipFree()``: free the device memory.
 
-   The booleans ``stream_registered``, ``stream_created``, and ``buf_registered``
-   track partial setup. If the setup loop fails partway through, only resources
-   that were created get torn down.
+   The booleans ``stream_registered``, ``stream_created``, and
+   ``buf_registered`` track partial setup. If the setup loop fails partway
+   through, only resources that were created get torn down.
 
 Stream ordering
 =================

@@ -45,7 +45,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <algorithm>
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <sys/eventfd.h>
 #include <poll.h>
 #else
@@ -150,15 +150,42 @@ void SvmProfileControl::PollSmi() {
       HSA_SMI_EVENT_MASK_FROM_INDEX(HSA_SMI_EVENT_QUEUE_RESTORE) |
       HSA_SMI_EVENT_MASK_FROM_INDEX(HSA_SMI_EVENT_UNMAP_FROM_GPU);
 
+  // Track how many fds we've opened for cleanup on error
+  int opened_fds = 0;
+  auto cleanup_fds = [&]() {
+    for (int j = 1; j <= opened_fds; j++) {
+      close(files[j].fd);
+    }
+  };
+
   for (int i = 0; i < core::Runtime::runtime_singleton_->gpu_agents().size(); i++) {
     auto gpu_agent = core::Runtime::runtime_singleton_->gpu_agents()[i];
     auto err = gpu_agent->driver().OpenSMI(gpu_agent->node_id(), &files[i + 1].fd);
-    assert(err == HSA_STATUS_SUCCESS);
+    if (err != HSA_STATUS_SUCCESS) {
+      // Throwing here would unwind out of the polling thread and terminate the
+      // process, so this reports and gives up on profiling instead. The warning
+      // has to survive NDEBUG, otherwise a release build stops profiling with no
+      // trace of why.
+      log_warning_n(1, "SVM profiler: could not open the SMI event channel on node %u, "
+                       "profiling is disabled.\n",
+                    gpu_agent->node_id());
+      assert(false && "OpenSMI failed");
+      cleanup_fds();
+      return;
+    }
+    opened_fds++;
     files[i + 1].events = POLLIN;
     files[i + 1].revents = 0;
     // Enable collecting masked events.
     auto wrote = write(files[i + 1].fd, &events, sizeof(events));
-    assert(wrote == sizeof(events));
+    if (wrote != sizeof(events)) {
+      log_warning_n(1, "SVM profiler: could not subscribe to SMI events on node %u, "
+                       "profiling is disabled.\n",
+                    gpu_agent->node_id());
+      assert(false && "write to SMI fd failed");
+      cleanup_fds();
+      return;
+    }
   }
   MAKE_NAMED_SCOPE_GUARD(smiGuard, [&]() {
     for (int i = 1; i < files.size(); i++) {
@@ -181,7 +208,7 @@ void SvmProfileControl::PollSmi() {
   };
 
   while (!exit) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
     int ready = poll(&files[0], files.size(), -1);
 #else
     int ready = 0;
@@ -387,7 +414,7 @@ void SvmProfileControl::PollSmi() {
 }
 
 SvmProfileControl::SvmProfileControl() : event(-1), exit(false) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   event = eventfd(0, EFD_CLOEXEC);
   if (event == -1) return;
 #endif
@@ -399,7 +426,7 @@ SvmProfileControl::SvmProfileControl() : event(-1), exit(false) {
 }
 
 SvmProfileControl::~SvmProfileControl() {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   if (event != -1) {
     eventfd_write(event, 1);
     close(event);

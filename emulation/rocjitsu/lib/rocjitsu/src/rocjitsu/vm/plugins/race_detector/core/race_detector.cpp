@@ -18,20 +18,23 @@
 namespace rocjitsu::plugins::race_detector {
 
 util::Result RaceDetector::validate_wave_count(size_t waves, util::DiagnosticEmitter diagnostic) {
-  if (waves > kMaxWaves)
+  if (waves > kMaxWaves) {
     return diagnostic.emit() << "race detector supports at most " << kMaxWaves
                              << " waves in a workgroup, got " << waves;
+  }
   return util::Result::success();
 }
 
-RaceDetector::RaceDetector(int nWaves, int vgprCount, int sgprCount, Dim3d workgroupId,
+RaceDetector::RaceDetector(int nWaves, Dim3d workgroupId,
                            std::function<void(RaceViolation)> raceHandler,
-                           CounterCapacities counterCapacities, size_t ldsSizeBytes)
-    : ldsSizeBytes_(ldsSizeBytes), workgroupId(workgroupId), raceHandler(std::move(raceHandler)) {
+                           CounterCapacities counterCapacities, size_t ldsSizeBytes,
+                           bool checkLdsWaw)
+    : ldsSizeBytes_(ldsSizeBytes), checkLdsWaw_(checkLdsWaw), workgroupId(workgroupId),
+      raceHandler(std::move(raceHandler)) {
   assert(nWaves >= 0 && validate_wave_count(static_cast<size_t>(nWaves)).succeeded());
   waveRaceStates.reserve(nWaves);
   for (int i = 0; i < nWaves; ++i) {
-    waveRaceStates.emplace_back(vgprCount, sgprCount, WaveId{i}, this, counterCapacities);
+    waveRaceStates.emplace_back(WaveId{i}, this, counterCapacities);
   }
   acquired_.assign(static_cast<size_t>(nWaves) * clockSize(), 0);
   // Each wave starts in epoch 1, and in handoff epoch 1 of each kind, so 0
@@ -57,17 +60,16 @@ WaveRaceState &RaceDetector::getWaveRaceState(int waveIndex) {
   return waveRaceStates[waveIndex];
 }
 
-EventId RaceDetector::allocateEventId(
-    WaveId waveId, InstructionSnapshot instruction, MemoryEventType type,
-    std::vector<uint32_t> registers, uint64_t execMask, uint8_t byteMask, IntervalSet ldsIntervals,
-    std::span<const amdgpu::MemoryCounterObligation> counterObligations, VgprWriteOrder writeOrder,
-    uint8_t lastRegisterByteMask, LdsAccess ldsAccess) {
+EventId
+RaceDetector::allocateEventId(WaveId waveId, InstructionSnapshot instruction, MemoryEventType type,
+                              IntervalSet ldsIntervals,
+                              std::span<const amdgpu::MemoryCounterObligation> counterObligations,
+                              MemoryOrderClass memoryOrder, LdsAccess ldsAccess) {
   bool hasLds = !ldsIntervals.empty();
   // An event with no counter obligation is complete now, in its wave's
   // current barrier epoch.
-  EventId eid = events_.add(waveId, instruction, type, std::move(registers), execMask, byteMask,
-                            std::move(ldsIntervals), counterObligations, writeOrder,
-                            lastRegisterByteMask, ldsAccess);
+  EventId eid = events_.add(waveId, instruction, type, std::move(ldsIntervals), counterObligations,
+                            memoryOrder, ldsAccess);
   if (hasLds) {
     indexLdsIntervals(eid);
   }
@@ -209,14 +211,39 @@ void RaceDetector::closeRound(BarrierRoundState &state) {
   --openRounds_;
 }
 
-void RaceDetector::barrierSignaled(WaveId wave, BarrierRoundId round) {
-  BarrierRoundState &state = roundState(round);
-  joinReleased(state.clock, wave);
-  state.signalled |= uint64_t{1} << wave.value;
-  // Events the wave completes from now on wait for its next signal, and so do
-  // the LDS operands it reads from now on.
+void RaceDetector::releaseToBarrier(WaveId wave, std::span<uint32_t> clock) {
+  joinReleased(clock, wave);
+  // Later completions and operand reads need a new release.
   ++acquired(wave, wave);
   waveRaceStates[wave.value].forgetLdsOperandReads();
+}
+
+void RaceDetector::barrierSignaled(WaveId wave, BarrierRoundId round) {
+  BarrierRoundState &state = roundState(round);
+  releaseToBarrier(wave, state.clock);
+  state.signalled |= uint64_t{1} << wave.value;
+}
+
+void RaceDetector::replaceNamedThreshold(uint32_t id) {
+  assert(id != 0);
+  if (id <= departureClocks_.size()) {
+    departureClocks_[id - 1].clear();
+  }
+}
+
+void RaceDetector::namedBarrierLeft(WaveId wave, uint32_t id, bool alreadyZero) {
+  assert(id != 0);
+  if (id > departureClocks_.size()) {
+    departureClocks_.resize(id);
+  }
+  auto &clock = departureClocks_[id - 1];
+  // At zero each further LEAVE can notify on its own. It carries only
+  // that wave's release, even if nobody consumed the previous notification.
+  if (alreadyZero) {
+    clock.clear();
+  }
+  clock.resize(clockSize(), 0);
+  releaseToBarrier(wave, clock);
 }
 
 void RaceDetector::barrierRoundCompleted(BarrierRoundId round, std::span<const WaveId> armed,
@@ -238,6 +265,13 @@ void RaceDetector::barrierRoundCompleted(BarrierRoundId round, std::span<const W
         joinReleased(state.clock, WaveId{wave});
       }
     }
+  } else if (round.namedId != 0 && round.namedId <= departureClocks_.size()) {
+    // Snapshot at completion. Earlier count reads see signals alone and a
+    // later replacement cannot change an unread notification.
+    const auto &clock = departureClocks_[round.namedId - 1];
+    if (!clock.empty()) {
+      joinClock(state.clock, clock);
+    }
   }
   state.completed = true;
   state.awaiting = 0;
@@ -248,10 +282,9 @@ void RaceDetector::barrierRoundCompleted(BarrierRoundId round, std::span<const W
   }
   // The round set these waves' completion bit, so the bit was clear: a wave it
   // arms no longer waits for an older round of this barrier's bit. It passed
-  // that wait, or S_BARRIER_JOIN or S_BARRIER_LEAVE cleared
-  // the bit without one, which is not reported. Its next wait passes for this
-  // round, so the older round's clock is not acquired. Waves this round did
-  // not arm keep their older waits.
+  // that wait, or S_BARRIER_JOIN or S_BARRIER_LEAVE cleared the bit
+  // without a wait. Its next wait acquires this round's clock. Waves this
+  // round did not arm keep their older waits.
   if (state.awaiting != 0) {
     for (BarrierRoundState &older : rounds_) {
       if (&older == &state || !older.open || !older.completed ||
@@ -278,6 +311,15 @@ void RaceDetector::barrierWaitPassed(WaveId wave, BarrierRoundId round) {
   // of this barrier that has already completed: one that completed while the
   // bit was set left the bit unchanged (CDNA5 ISA 5.6.1).
   stopAwaiting(wave, round.barrier);
+}
+
+void RaceDetector::barrierStateRead(WaveId wave, BarrierRoundId round) {
+  BarrierRoundState *state = findRound(round);
+  if (!state || state->completed) {
+    return;
+  }
+  refreshStaleCoverage();
+  acquire(wave, state->clock);
 }
 
 void RaceDetector::waveEnded(WaveId wave) {
@@ -382,11 +424,39 @@ bool RaceDetector::ordered(WaveId accessor, EventId eventId) const {
   return releaseEpoch != 0 && acquired(accessor, events_.waveId(eventId)) >= releaseEpoch;
 }
 
+bool RaceDetector::ldsAccessOrderedBefore(WaveId accessor, EventId eventId) const {
+  if (!events_.contains(eventId) || events_.status(eventId) == EventStatus::RETIRED) {
+    return true;
+  }
+  if (events_.waveId(eventId) == accessor) {
+    return events_.ldsAccessComplete(eventId);
+  }
+  return ordered(accessor, eventId) || handedOffTo(accessor, eventId);
+}
+
 bool RaceDetector::handedOffTo(WaveId accessor, EventId eventId) const {
   const WaveId owner = events_.waveId(eventId);
   const std::optional<BarrierCellArrival> kind = events_.handoffKind(eventId);
   return kind && owner != accessor &&
          acquiredRow(accessor)[handoffIndex(*kind, owner)] >= events_.handoffEpoch(eventId);
+}
+
+bool RaceDetector::unorderedWith(EventId eventId, WaveId accessor,
+                                 MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
+  if (events_.atomicLdsElementMatches(eventId, atomicBytes)) {
+    return false;
+  }
+  if (accessor == events_.waveId(eventId)) {
+    // The LDS bytes are safe only when the two operations share a proven FIFO
+    // completion class: operations in the same non-UNORDERED class complete in
+    // issue order. An explicit wait that completed the older access also makes
+    // them safe. A read's destination VGPR remains independently protected by
+    // its wait-counter obligations.
+    return !events_.ldsAccessComplete(eventId) &&
+           (currentMemoryOrder == MemoryOrderClass::UNORDERED ||
+            events_.ldsOrder(eventId) != currentMemoryOrder);
+  }
+  return !ordered(accessor, eventId) && !handedOffTo(accessor, eventId);
 }
 
 RaceDetector::BarrierCell &RaceDetector::barrierCell(uint32_t address) {
@@ -485,21 +555,14 @@ void RaceDetector::retireEvent(EventId eventId) {
 }
 
 template <typename Matches>
-bool RaceDetector::anyCheckedLdsEvent(WaveId accessor, bool isWrite,
+bool RaceDetector::anyCheckedLdsEvent(WaveId accessor, bool pendingWrites,
                                       MemoryOrderClass currentMemoryOrder, int start, int end,
-                                      Matches matches) const {
-  for (EventId eventId : isWrite ? ldsReadEvents : ldsWriteEvents) {
-    // The LDS bytes are safe only when the two operations share a proven FIFO
-    // completion class: operations in the same non-UNORDERED class complete in
-    // issue order. An explicit wait that completed the older access also makes
-    // them safe. A read's destination VGPR remains independently protected by
-    // its wait-counter obligations. LDS write/write ordering is not checked.
-    if (accessor == events_.waveId(eventId) &&
-        (events_.ldsAccessComplete(eventId) || (currentMemoryOrder != MemoryOrderClass::UNORDERED &&
-                                                events_.ldsOrder(eventId) == currentMemoryOrder))) {
-      continue;
-    }
-    if (matches(eventId)) {
+                                      uint8_t atomicBytes, Matches matches) const {
+  const auto conflicts = [&](EventId id) {
+    return unorderedWith(id, accessor, currentMemoryOrder, atomicBytes) && matches(id);
+  };
+  for (EventId eventId : pendingWrites ? ldsWriteEvents : ldsReadEvents) {
+    if (conflicts(eventId)) {
       return true;
     }
   }
@@ -511,7 +574,8 @@ bool RaceDetector::anyCheckedLdsEvent(WaveId accessor, bool isWrite,
     const std::vector<EventId> &history = owner.getBarrierPendingEvents();
     for (auto event = history.rbegin();
          event != history.rend() && events_.releaseEpoch(*event) > acquiredEpoch; ++event) {
-      if (matches(*event)) {
+      if ((pendingWrites ? events_.writesLds(*event) : events_.readsLds(*event)) &&
+          conflicts(*event)) {
         return true;
       }
     }
@@ -523,16 +587,10 @@ template <typename Matches>
 bool RaceDetector::anyCheckedAttachedRead(WaveId accessor, MemoryOrderClass currentMemoryOrder,
                                           Matches matches) const {
   for (const AttachedLdsRead &source : attachedLdsReads) {
-    const EventId id = source.id;
-    if (events_.waveId(id) == accessor) {
-      if (events_.ldsAccessComplete(id) || (currentMemoryOrder != MemoryOrderClass::UNORDERED &&
-                                            events_.ldsOrder(id) == currentMemoryOrder)) {
-        continue;
-      }
-    } else if (ordered(accessor, id) || handedOffTo(accessor, id)) {
-      continue;
-    }
-    if (matches(source)) {
+    // Callers apply their own atomic rule to attached reads, such as the
+    // exemption for an atomic of a barrier cell's width.
+    if (unorderedWith(source.id, accessor, currentMemoryOrder, /*atomicBytes=*/0) &&
+        matches(source)) {
       return true;
     }
   }
@@ -544,60 +602,68 @@ void RaceDetector::validateRead(int addr, WaveId wave, int lane, int nBytes,
   if (addr < 0 || nBytes <= 0 || !validLdsRange(addr, nBytes)) {
     return;
   }
-  if (!hasPotentialLdsConflict(addr, nBytes, byteWriteCounts, wave, currentMemoryOrder)) {
-    return;
+  if (hasPotentialLdsConflict(addr, nBytes, byteWriteCounts, wave, currentMemoryOrder)) {
+    reportUnorderedOverlaps(LdsHazard::ReadAfterWrite, addr, wave, lane, nBytes, currentMemoryOrder,
+                            atomicBytes);
   }
-
-  anyCheckedLdsEvent(
-      wave, /*isWrite=*/false, currentMemoryOrder, addr, addr + nBytes, [&](EventId eventId) {
-        if (!events_.writesLds(eventId) || events_.atomicLdsElementMatches(eventId, atomicBytes)) {
-          return false;
-        }
-        // Report a byte both accesses touch, not the start of this access.
-        if (const auto byte = events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes);
-            byte && !handedOffTo(wave, eventId)) {
-          raceHandler(
-              {RaceViolation::Space::LDS, *byte, wave.value, lane, false, workgroupId, eventId});
-        }
-        // Report every conflicting event.
-        return false;
-      });
 }
 
 void RaceDetector::validateWrite(int addr, WaveId wave, int lane, int nBytes,
                                  MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
+  validateWriteAfterRead(addr, wave, lane, nBytes, currentMemoryOrder, atomicBytes);
+  validateWriteAfterWrite(addr, wave, lane, nBytes, currentMemoryOrder, atomicBytes);
+}
+
+void RaceDetector::validateWriteAfterRead(int addr, WaveId wave, int lane, int nBytes,
+                                          MemoryOrderClass currentMemoryOrder,
+                                          uint8_t atomicBytes) const {
   if (addr < 0 || nBytes <= 0 || !validLdsRange(addr, nBytes)) {
     return;
   }
-  if (!hasPotentialLdsConflict(addr, nBytes, byteReadCounts, wave, currentMemoryOrder)) {
+  if (hasPotentialLdsConflict(addr, nBytes, byteReadCounts, wave, currentMemoryOrder)) {
+    anyCheckedAttachedRead(wave, currentMemoryOrder, [&](const AttachedLdsRead &source) {
+      // An atomic of the cell's width cannot interleave with an arrival.
+      if (source.barrierArrive && atomicBytes == kBarrierCellBytes) {
+        return false;
+      }
+      if (const auto byte = source.bytes.firstOverlap(addr, addr + nBytes)) {
+        RaceViolation violation(*byte, wave.value, lane, true, LdsHazard::WriteAfterRead,
+                                workgroupId, source.id);
+        (source.barrierArrive ? violation.conflictsWithBarrierArrive
+                              : violation.conflictsWithSrc2Read) = true;
+        raceHandler(violation);
+      }
+      // Report every conflicting event.
+      return false;
+    });
+    reportUnorderedOverlaps(LdsHazard::WriteAfterRead, addr, wave, lane, nBytes, currentMemoryOrder,
+                            atomicBytes);
+  }
+}
+
+void RaceDetector::validateWriteAfterWrite(int addr, WaveId wave, int lane, int nBytes,
+                                           MemoryOrderClass currentMemoryOrder,
+                                           uint8_t atomicBytes) const {
+  if (addr < 0 || nBytes <= 0 || !validLdsRange(addr, nBytes)) {
     return;
   }
+  if (checkLdsWaw_ &&
+      hasPotentialLdsConflict(addr, nBytes, byteWriteCounts, wave, currentMemoryOrder)) {
+    reportUnorderedOverlaps(LdsHazard::WriteAfterWrite, addr, wave, lane, nBytes,
+                            currentMemoryOrder, atomicBytes);
+  }
+}
 
-  anyCheckedAttachedRead(wave, currentMemoryOrder, [&](const AttachedLdsRead &source) {
-    // An atomic of the cell's width cannot interleave with an arrival.
-    if (source.barrierArrive && atomicBytes == kBarrierCellBytes) {
-      return false;
-    }
-    if (const auto byte = source.bytes.firstOverlap(addr, addr + nBytes)) {
-      RaceViolation violation{
-          RaceViolation::Space::LDS, *byte, wave.value, lane, true, workgroupId, source.id};
-      (source.barrierArrive ? violation.conflictsWithBarrierArrive
-                            : violation.conflictsWithSrc2Read) = true;
-      raceHandler(violation);
-    }
-    // Report every conflicting event.
-    return false;
-  });
+void RaceDetector::reportUnorderedOverlaps(LdsHazard hazard, int addr, WaveId wave, int lane,
+                                           int nBytes, MemoryOrderClass currentMemoryOrder,
+                                           uint8_t atomicBytes) const {
+  const bool pendingWrites = hazard != LdsHazard::WriteAfterRead;
+  const bool isWrite = hazard != LdsHazard::ReadAfterWrite;
   anyCheckedLdsEvent(
-      wave, /*isWrite=*/true, currentMemoryOrder, addr, addr + nBytes, [&](EventId eventId) {
-        if (!events_.readsLds(eventId) || events_.atomicLdsElementMatches(eventId, atomicBytes)) {
-          return false;
-        }
-        // Report a byte both accesses touch, not the start of this access.
-        if (const auto byte = events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes);
-            byte && !handedOffTo(wave, eventId)) {
-          raceHandler(
-              {RaceViolation::Space::LDS, *byte, wave.value, lane, true, workgroupId, eventId});
+      wave, pendingWrites, currentMemoryOrder, addr, addr + nBytes, atomicBytes,
+      [&](EventId eventId) {
+        if (const auto byte = events_.ldsIntervals(eventId).firstOverlap(addr, addr + nBytes)) {
+          raceHandler({*byte, wave.value, lane, isWrite, hazard, workgroupId, eventId});
         }
         // Report every conflicting event.
         return false;
@@ -606,8 +672,20 @@ void RaceDetector::validateWrite(int addr, WaveId wave, int lane, int nBytes,
 
 bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool isWrite,
                                MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
-  // Fast path: no live event has bytes in any 16-byte chunk the access touches.
-  const std::vector<LdsChunkCounts> &counts = isWrite ? byteReadCounts : byteWriteCounts;
+  return (isWrite && mayConflictWith(accessed, wave, /*pendingWrites=*/false, currentMemoryOrder,
+                                     atomicBytes)) ||
+         ((!isWrite || checkLdsWaw_) &&
+          mayConflictWith(accessed, wave, /*pendingWrites=*/true, currentMemoryOrder, atomicBytes));
+}
+
+bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
+                                   MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
+  if (pendingWrites ? liveLdsWriteEvents_ == 0
+                    : (liveLdsReadEvents_ == 0 && attachedLdsReads.empty())) {
+    return false;
+  }
+  // Fast path: no live event has bytes in any chunk the access touches.
+  const std::vector<LdsChunkCounts> &counts = pendingWrites ? byteWriteCounts : byteReadCounts;
   if (!std::ranges::any_of(accessed, [&](const Interval &interval) {
         return hasPotentialLdsConflict(interval.start, interval.end - interval.start, counts, wave,
                                        currentMemoryOrder);
@@ -616,7 +694,7 @@ bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool is
   }
   // Scan the events once for the whole instruction, by the rules the per-lane
   // checks apply, so a clean access does not repeat the scan for each lane.
-  if (isWrite &&
+  if (!pendingWrites &&
       anyCheckedAttachedRead(wave, currentMemoryOrder, [&](const AttachedLdsRead &source) {
         return !(source.barrierArrive && atomicBytes == kBarrierCellBytes) &&
                std::ranges::any_of(accessed, [&](const Interval &interval) {
@@ -628,18 +706,13 @@ bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool is
   // The fast path found a chunk with live bytes, so `accessed` is not empty.
   const int start = accessed.begin()->start;
   const int end = (accessed.end() - 1)->end;
-  return anyCheckedLdsEvent(wave, isWrite, currentMemoryOrder, start, end, [&](EventId eventId) {
-    if (!(isWrite ? events_.readsLds(eventId) : events_.writesLds(eventId)) ||
-        events_.atomicLdsElementMatches(eventId, atomicBytes)) {
-      return false;
-    }
-    const IntervalSet &bytes = events_.ldsIntervals(eventId);
-    return std::ranges::any_of(accessed,
-                               [&](const Interval &interval) {
-                                 return bytes.overlapsRange(interval.start, interval.end);
-                               }) &&
-           !handedOffTo(wave, eventId);
-  });
+  return anyCheckedLdsEvent(wave, pendingWrites, currentMemoryOrder, start, end, atomicBytes,
+                            [&](EventId eventId) {
+                              const IntervalSet &bytes = events_.ldsIntervals(eventId);
+                              return std::ranges::any_of(accessed, [&](const Interval &interval) {
+                                return bytes.overlapsRange(interval.start, interval.end);
+                              });
+                            });
 }
 
 bool RaceDetector::hasPotentialLdsConflict(int addr, int nBytes,
@@ -664,6 +737,21 @@ bool RaceDetector::hasPotentialLdsConflict(int addr, int nBytes,
 
 void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunkCounts> &counts,
                                     int delta, WaveId orderedWave) {
+  const auto adjust = [&](LdsChunkCounts &chunk, int nBytes) {
+    if (delta > 0) {
+      if (chunk.bytes == 0) {
+        chunk.orderedWave = orderedWave;
+      } else if (chunk.orderedWave != orderedWave) {
+        chunk.orderedWave = WaveId{-1};
+      }
+    }
+    chunk.bytes += static_cast<int64_t>(delta) * nBytes;
+  };
+  const auto adjustPartial = [&](int c, const Interval &iv) {
+    int byteStart = std::max(iv.start, c * kCountGranularity);
+    int nBytes = std::min(iv.end - byteStart, kCountGranularity - byteStart % kCountGranularity);
+    adjust(counts[c], nBytes);
+  };
   for (const auto &iv : ivs) {
     if (iv.start < 0 || iv.end <= iv.start ||
         !validLdsRange(iv.start, static_cast<uint64_t>(iv.end) - iv.start)) {
@@ -674,18 +762,18 @@ void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunk
     if (cEnd > static_cast<int>(counts.size())) {
       counts.resize(cEnd);
     }
-    for (int c = cStart; c < cEnd; ++c) {
-      int byteStart = std::max(iv.start, c * kCountGranularity);
-      int nBytes = std::min(iv.end - byteStart, kCountGranularity - byteStart % kCountGranularity);
-      auto &chunk = counts[c];
-      if (delta > 0) {
-        if (chunk.bytes == 0) {
-          chunk.orderedWave = orderedWave;
-        } else if (chunk.orderedWave != orderedWave) {
-          chunk.orderedWave = WaveId{-1};
-        }
-      }
-      chunk.bytes += delta * nBytes;
+    // Chunks wholly inside the interval count all of their bytes; only the
+    // first and last chunk can be partial.
+    const int fullStart = cStart + (iv.start % kCountGranularity != 0);
+    const int fullEnd = std::max(fullStart, iv.end / kCountGranularity);
+    for (int c = cStart; c < fullStart; ++c) {
+      adjustPartial(c, iv);
+    }
+    for (int c = fullStart; c < fullEnd; ++c) {
+      adjust(counts[c], kCountGranularity);
+    }
+    for (int c = fullEnd; c < cEnd; ++c) {
+      adjustPartial(c, iv);
     }
   }
 }

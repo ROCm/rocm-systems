@@ -1,6 +1,6 @@
 .. meta::
-   :description: Learn about GL2 Cache metrics in ROCm Compute Profiler, including cache performance, bandwidth, and request statistics on RDNA3.5 (gfx115x).
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GL2, GL2 Cache, GL2C
+   :description: Learn about GL2 Cache metrics in ROCm Compute Profiler, including cache performance, bandwidth, and request statistics on RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, GL2, GL2 Cache, GL2C, RDNA4, gfx120x
 
 .. _rdna-gl2:
 
@@ -8,10 +8,8 @@
 GL2 cache
 =========
 
-On gfx115x, GL2 cache (RDNA naming for what Instinct documentation refers to as
-L2/TCC) is the last-level GFX on-chip cache for most clients before traffic reaches the memory system.
-
-After GL2, traffic proceeds toward DRAM through GCEA and related interfaces; those panels are documented under :doc:`gcea`.
+GL2 cache (RDNA naming for what Instinct documentation refers to as L2/TCC) is the final on-chip cache for most clients before traffic reaches the memory system.
+On RDNA3.5, traffic then proceeds toward system memory through GCEA. On RDNA4, traffic then goes through GCEA toward the Infinity Cache and VRAM. See :doc:`gcea` for the arbiter panels and :doc:`memory-chart` for memory traffic.
 
 For Instinct L2 (TCC) coherence, channel hashing, and fabric metrics on CDNA
 architecture-based AMD Instinct MI-Series GPUs, see :doc:`../cdna/l2-cache` under
@@ -29,47 +27,56 @@ GL2 cache performance
 ---------------------
 
 .. tab-set::
+   :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gl2-cache-performance-gfx115x
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-gl2-cache-performance-gfx120x
          :file: _templates/metrics_table.j2
 
 GL2 cache request statistics
 ----------------------------
 
 .. tab-set::
+   :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gl2-cache-request-statistics-gfx115x
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-gl2-request-statistics-gfx120x
          :file: _templates/metrics_table.j2
 
 GL2 cache bandwidth
 -------------------
 
 .. tab-set::
+   :sync-group: rdna-arch
 
-   .. tab-item:: RDNA3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gl2-cache-bandwidth-gfx115x
          :file: _templates/metrics_table.j2
 
-Memory chart: GL2 cache
-=======================
+   .. tab-item:: RDNA4
+      :sync: gfx120x
 
-The following Memory Chart table aligns with the on-screen flow through GL2.
+      RDNA4 has no GL2 cache bandwidth table.
 
-Memory chart - GL2 cache
-------------------------
-
-.. tab-set::
-
-   .. tab-item:: RDNA3.5 (gfx115x)
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-gl2-cache-gfx115x
-         :file: _templates/metrics_table.j2
+See :doc:`memory-chart` for the Memory Chart metrics at this stage.

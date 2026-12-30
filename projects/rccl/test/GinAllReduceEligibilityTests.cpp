@@ -9,6 +9,7 @@
 
 #include "algorithms/gin/gin_all_reduce.h"
 #include "dev_runtime_internal.h"
+#include "graph/topo.h"
 #include "nccl_device/net_device.h"
 
 #include "gtest/gtest.h"
@@ -16,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 
 namespace RcclUnitTesting
 {
@@ -206,6 +208,24 @@ TEST_F(GinAllReduceEligibilityTest, RejectsGpuOnlyMultiSegment)
     mem.maxGlobalNumSegments = 2;
     EXPECT_FALSE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
                                               ncclSum));
+}
+
+// MNNVL folds a fabric pod to one node, so the host count has to reject it.
+TEST_F(GinAllReduceEligibilityTest, RejectsPodAcrossHosts)
+{
+    Gfx1250EligibleStandIn standIn;
+    std::memset(standIn.arch_, 0, sizeof(standIn.arch_));
+    std::memcpy(standIn.arch_, "gfx950", 6);
+    const size_t count = kGinAllReduceGinTwoShotMinBytes / sizeof(float);
+    auto topo          = std::make_unique<ncclTopoSystem>();
+    standIn.comm.topo  = topo.get();
+    topo->nHosts       = 1;
+    EXPECT_TRUE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
+                                             ncclSum));
+    topo->nHosts = 2;
+    EXPECT_FALSE(ncclAllReduceGinSdmaEligible(standIn.get(), standIn.send(), standIn.recv(), count, ncclFloat32,
+                                              ncclSum));
+    standIn.comm.topo = nullptr;
 }
 
 #endif // ENABLE_ROCSHMEM_GIN

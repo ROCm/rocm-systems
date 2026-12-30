@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "atomic_cdna_exchange_fixture.h"
+#include "atomic_ds_fixture.h"
 #include "atomic_fixture.h"
 #include "atomic_native_inventory_fixture.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
@@ -121,8 +122,9 @@ TEST_P(FaultAtomicWrongAddress, DeltaPreservesAtomicAccessAlignment) {
       {.opcode = rdna4::kFlatAtomicPkAddF16Vflat, .alignment = 4},
       {.opcode = rdna4::kFlatAtomicAddU64Vflat, .alignment = 8},
       {.opcode = rdna4::kFlatAtomicCmpswapB64Vflat, .alignment = 8}};
-  if (fixture.arch == IsaFamily::Cdna5)
+  if (fixture.arch == IsaFamily::Cdna5) {
     cases.push_back({.opcode = cdna5::kFlatAtomicAddF64Vflat, .alignment = 8});
+  }
   for (const AlignmentCase &sample : cases) {
     SCOPED_TRACE(sample.opcode);
     for (bool global : {false, true}) {
@@ -246,14 +248,13 @@ TEST_P(FaultAtomicWrongAddress, BufferAndDsKeepTheirOriginalAtomicOrdinals) {
     const FailureOr<AtomicSelection> selected = select_atomic_wrong_address(
         inventory.value(), {.exact = std::nullopt, .ordinal = ordinal}, error);
     ASSERT_TRUE(selected.succeeded()) << error.message;
-    EXPECT_EQ(selected.value().site().address_supported, ordinal != 1);
+    EXPECT_TRUE(selected.value().site().address_supported);
     const FailureOr<AtomicResult> mutant =
         apply_atomic_wrong_address(source, selected.value(), 8, error);
+    ASSERT_TRUE(mutant.succeeded()) << error.message;
     if (ordinal == 1) {
-      EXPECT_TRUE(mutant.failed());
-      EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
+      EXPECT_TRUE(test::atomic_ds_output_matches(source, 12, 8, mutant.value().image));
     } else {
-      ASSERT_TRUE(mutant.succeeded()) << error.message;
       EXPECT_TRUE(test::atomic_output_matches(source, selected.value().site().offset, 8,
                                               mutant.value().image));
     }
@@ -279,6 +280,8 @@ TEST_P(FaultAtomicWrongAddress, InvalidExactForeignContextAndExpiredHandlesFailC
                   .failed());
   EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
   EXPECT_TRUE(apply_atomic_wrong_address(foreign, selected.value(), 4, error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+  EXPECT_TRUE(apply_atomic_wrong_address(foreign, selected.value(), std::nullopt, error).failed());
   EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
   const FailureOr<AtomicInventory> foreign_inventory =
       discover_atomic_wrong_address(foreign, "test_kernel", error);
@@ -466,6 +469,9 @@ TEST_P(FaultNativeCdnaAtomicInventory,
     if (form != test::NativeCdnaExchangeForm::ExchangeB32 &&
         form != test::NativeCdnaExchangeForm::Exchange2B32) {
       EXPECT_FALSE(site.address_supported);
+      EXPECT_TRUE(apply_atomic_wrong_address(source, exact.value(), std::nullopt, error).failed());
+      EXPECT_EQ(error.code, FaultMutationErrorCode::InvalidParameters);
+      EXPECT_EQ(error.offset, site.offset);
       EXPECT_TRUE(apply_atomic_wrong_address(source, exact.value(), 8, error).failed());
       EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
     }

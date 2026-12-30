@@ -66,6 +66,14 @@ fn proxy_memory(placement: QueueRingMemory) -> MemoryKind {
     }
 }
 
+/// Complete posted `PCIe` stores through the local ring before publishing to
+/// another observer. A header can already have been invalidated by firmware.
+/// Read it atomically and never write the observed value back.
+fn flush_local_word(last: &AtomicU16) {
+    rocddi::device::gpu::queue::order_host_readback();
+    let _ = last.load(Ordering::Acquire);
+}
+
 /// C callback that writes intercepted AQL packets.
 pub(crate) type PacketWriter = unsafe extern "C" fn(*const c_void, u64);
 /// C callback signature for intercept handler.
@@ -222,6 +230,18 @@ struct InterceptState {
     pending: VecDeque<Packet>,
 }
 
+/// Checks the next reserved slot without skipping a producer still filling it.
+/// MULTI and COOPERATIVE producers can overwrite a higher doorbell with a
+/// lower one before the worker sees either. After the first notification,
+/// only SINGLE can use the latest doorbell as an upper bound. In all modes
+/// the acquire of the valid header pairs with publication of the packet body.
+fn packet_ready(queue_type: u32, next: u64, write: u64, doorbell: i64, header: &AtomicU16) -> bool {
+    next < write
+        && doorbell >= 0
+        && (queue_type != QUEUE_TYPE_SINGLE || next <= doorbell as u64)
+        && header.load(Ordering::Acquire) & PACKET_TYPE_MASK != PACKET_TYPE_INVALID
+}
+
 /// The proxy queue, its coherent public storage, and its forwarding worker.
 pub(crate) struct InterceptQueue {
     /// Retains the public control page exposed to queue producers.
@@ -234,6 +254,8 @@ pub(crate) struct InterceptQueue {
     pub(crate) public: usize,
     /// Number of packets in the power-of-two proxy ring.
     size: u32,
+    /// Producer mode of the wrapped HSA queue.
+    queue_type: u32,
     /// Placement shared by the proxy and lower packet rings.
     ring_memory: QueueRingMemory,
     /// CPU address of the proxy packet ring.
@@ -304,7 +326,7 @@ impl InterceptQueue {
         }
         // SAFETY: Both owned mappings are writable and have the requested
         // extents. The lower queue remains live during proxy construction.
-        unsafe {
+        let queue_type = unsafe {
             ptr::write_bytes(public as *mut u8, 0, CONTROL_BYTES as usize);
             ptr::copy_nonoverlapping(lower as *const u8, public as *mut u8, CONTROL_ABI_BYTES);
             ptr::write_bytes(ring_address as *mut u8, 0, ring_bytes_usize);
@@ -326,13 +348,15 @@ impl InterceptQueue {
                 .as_ref()
                 .ok_or(ERROR)?
                 .store(0, Ordering::Relaxed);
-        }
+            (*(public as *const HsaQueue)).queue_type
+        };
         let owner = Arc::new(Self {
             _control: control,
             _ring: ring,
             lower,
             public,
             size,
+            queue_type,
             ring_memory,
             ring_address,
             signal_address: public + SIGNAL_OFFSET,
@@ -355,11 +379,14 @@ impl InterceptQueue {
                 Arc::as_ptr(&owner) as usize,
             ));
         }
-        if ring_memory == QueueRingMemory::HostVisibleLocal
-            || control_memory == QueueRingMemory::HostVisibleLocal
-        {
-            // Complete local initialization before any producer or worker can
-            // observe the public queue, packet headers, or doorbell signal.
+        if ring_memory == QueueRingMemory::HostVisibleLocal {
+            // SAFETY: Queue creation requires a nonempty ring. The last
+            // initialized header is aligned and private to this constructor.
+            let last = ring_address + (ring_bytes_usize - PACKET_BYTES);
+            flush_local_word(unsafe { &*(last as *const AtomicU16) });
+        }
+        if control_memory == QueueRingMemory::HostVisibleLocal {
+            // Local control pages require a coherent host link.
             complete_host_stores();
         }
         Ok(owner)
@@ -479,21 +506,11 @@ impl InterceptQueue {
             let doorbell = unsafe { &*(self.signal_address as *const AmdSignal) }
                 .value
                 .load(Ordering::Acquire);
-            if doorbell < 0 {
-                return Ok(());
-            }
-            let end = write
-                .min((doorbell as u64).saturating_add(1))
-                .min(state.next_packet.saturating_add(u64::from(self.size)));
-            if state.next_packet >= end {
-                return Ok(());
-            }
             let slot = (state.next_packet & u64::from(self.size - 1)) as usize;
             let address = self.ring_address + slot * PACKET_BYTES;
             // SAFETY: The retained ring contains size aligned packet slots.
-            // The producer publishes the packet body before its header.
-            let header = unsafe { &*(address as *const AtomicU16) }.load(Ordering::Acquire);
-            if header & PACKET_TYPE_MASK == PACKET_TYPE_INVALID {
+            let header = unsafe { &*(address as *const AtomicU16) };
+            if !packet_ready(self.queue_type, state.next_packet, write, doorbell, header) {
                 return Ok(());
             }
             // SAFETY: The acquired non-invalid header grants this consumer
@@ -532,14 +549,12 @@ impl InterceptQueue {
                 state.pending.clear();
                 return Err(OUT_OF_RESOURCES);
             }
-            // SAFETY: This slot is still owned by the proxy consumer. Release
-            // invalidation lets its producer reuse it after the read advance.
-            unsafe { &*(address as *const AtomicU16) }
-                .store(PACKET_TYPE_INVALID, Ordering::Release);
+            // Invalidate before the read advance permits slot reuse.
+            header.store(PACKET_TYPE_INVALID, Ordering::Release);
             if self.ring_memory == QueueRingMemory::HostVisibleLocal {
                 // A producer may reuse the slot as soon as it sees the read
                 // advance, so complete the local invalidation first.
-                complete_host_stores();
+                flush_local_word(header);
             }
             state.next_packet += 1;
             // SAFETY: The control allocation retains this aligned read index.
@@ -607,12 +622,16 @@ impl InterceptQueue {
                     std::mem::size_of::<PacketPayload>(),
                 );
                 if self.ring_memory == QueueRingMemory::HostVisibleLocal {
-                    // The CP can observe a valid header before the doorbell;
-                    // drain the write-combined body before publishing it.
-                    complete_host_stores();
+                    // The CP can poll the header before the doorbell. Read
+                    // back the last aligned word of the still-private body.
+                    let last = destination.cast::<u16>().add(PACKET_BYTES / 2 - 1);
+                    flush_local_word(AtomicU16::from_ptr(last));
                 }
-                (&*ptr::addr_of_mut!((*destination).header).cast::<AtomicU16>())
-                    .store(packet.header, Ordering::Release);
+                let header = AtomicU16::from_ptr(ptr::addr_of_mut!((*destination).header));
+                header.store(packet.header, Ordering::Release);
+                if self.ring_memory == QueueRingMemory::HostVisibleLocal {
+                    flush_local_word(header);
+                }
                 crate::api::signal::atomic::hsa_signal_store_screlease(
                     lower.doorbell_signal,
                     i64::from_ne_bytes(write.to_ne_bytes()),
@@ -730,3 +749,44 @@ pub(crate) fn destroy(owner: &InterceptQueue) -> Status {
     }
     SUCCESS
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BARRIER_AND: u16 = 3;
+
+    #[test]
+    fn reversed_doorbells_do_not_strand_a_published_packet() {
+        for mode in [QUEUE_TYPE_MULTI, QUEUE_TYPE_COOPERATIVE] {
+            let first = AtomicU16::new(PACKET_TYPE_INVALID);
+            let second = AtomicU16::new(BARRIER_AND);
+            // Both packets are reserved. Producer 1 publishes and rings first.
+            assert!(!packet_ready(mode, 0, 2, 1, &first));
+            first.store(BARRIER_AND, Ordering::Release);
+            // Producer 0 replaces the doorbell. No later notification arrives.
+            assert!(packet_ready(mode, 0, 2, 0, &first));
+            assert!(packet_ready(mode, 1, 2, 0, &second));
+        }
+    }
+
+    #[test]
+    fn ordered_publication_respects_reservations_and_single_producer_doorbells() {
+        for mode in [QUEUE_TYPE_SINGLE, QUEUE_TYPE_MULTI, QUEUE_TYPE_COOPERATIVE] {
+            let first = AtomicU16::new(BARRIER_AND);
+            let second = AtomicU16::new(PACKET_TYPE_INVALID);
+            assert!(!packet_ready(mode, 0, 2, -1, &first));
+            assert!(packet_ready(mode, 0, 2, 0, &first));
+            assert!(!packet_ready(mode, 1, 2, 1, &second));
+            second.store(BARRIER_AND, Ordering::Release);
+            if mode == QUEUE_TYPE_SINGLE {
+                assert!(!packet_ready(mode, 1, 2, 0, &second));
+            }
+            assert!(packet_ready(mode, 1, 2, 1, &second));
+            assert!(!packet_ready(mode, 2, 2, 2, &first));
+        }
+    }
+}
+
+#[cfg(test)]
+mod forwarding_tests;

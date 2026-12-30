@@ -28,23 +28,11 @@ class TestRdciDmon : public TestBase {
  public:
   TestRdciDmon();
 
-  // @Brief: Destructor for test case of TestRdciDmon
-  virtual ~TestRdciDmon();
-
-  // @Brief: Setup the environment for measurement
-  virtual void SetUp();
-
   // @Brief: Core measurement execution
   virtual void Run();
 
   // @Brief: Clean up and retrieve the resource
   virtual void Close();
-
-  // @Brief: Display  results
-  virtual void DisplayResults() const;
-
-  // @Brief: Display information about what this test does
-  virtual void DisplayTestInfo(void);
 };
 
 #endif  // TESTS_RDC_TESTS_FUNCTIONAL_RDCI_DMON_H_

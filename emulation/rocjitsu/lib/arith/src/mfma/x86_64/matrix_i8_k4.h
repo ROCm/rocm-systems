@@ -61,7 +61,7 @@ inline Native odd_bytes(Native v) { return bit_cast<Native>(bit_cast<SignedHalve
 // chunks, and stream D one VGPR at a time. A and B are read in full before the
 // first D store, so D may alias either source. Any accumulator overlap that an
 // ascending in-place store could reach reads from a staged copy of C instead.
-template <int M, int Batch, bool Clamp>
+template <int M, int Batch, bool Clamp, int ABlockLanes>
 void reduce(uint64_t controls, uint32_t *const *d, const uint32_t *a, const uint32_t *b,
             const uint32_t *const *c) {
   constexpr int chunks = M / Width;
@@ -77,16 +77,13 @@ void reduce(uint64_t controls, uint32_t *const *d, const uint32_t *a, const uint
     store(a_even + lane, even_bytes(word));
     store(a_odd + lane, odd_bytes(word));
   }
-  // CBSZ repeats one block of A lanes across the wave. Resolve it here so the
-  // row loop indexes logical lanes with constant offsets.
+  // Resolve A broadcasts here so the row loop uses logical lanes with constant offsets.
   const uint32_t *left_even = a_even, *left_odd = a_odd;
   alignas(64) uint32_t repeated_even[64], repeated_odd[64];
   const int cbsz = static_cast<int>(controls & 7);
   if (cbsz && cbsz <= 4) {
-    const int block_mask = (64 >> cbsz) - 1;
-    const int block = mfma_a_lane(0, controls);
     for (int lane = 0; lane < 64; lane += 4) {
-      const int source = block + (lane & block_mask);
+      const int source = mfma_a_lane(lane, controls, ABlockLanes);
       __builtin_memcpy(repeated_even + lane, a_even + source, 4 * sizeof(uint32_t));
       __builtin_memcpy(repeated_odd + lane, a_odd + source, 4 * sizeof(uint32_t));
     }
