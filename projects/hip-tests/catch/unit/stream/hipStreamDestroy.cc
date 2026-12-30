@@ -102,7 +102,9 @@ __global__ void shortWork(float* x, int iterations) {
 }
 
 // Every use of the null stream waits for the blocking streams of the device. Other threads can
-// destroy their streams at the same time.
+// destroy their streams at the same time. The runtime could destroy such a stream twice.
+// The test shows that only without direct dispatch, as with PAL on Windows. ROCr always turns
+// direct dispatch on, also with AMD_DIRECT_DISPATCH=0, so there it passes with and without the fix.
 HIP_TEST_CASE(Unit_hipStreamDestroy_WhileNullStreamIsUsed) {
   constexpr int kNullStreamThreads = 8;
   constexpr int kStreamThreads = 4;
@@ -116,15 +118,19 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_WhileNullStreamIsUsed) {
   HIP_CHECK(hipMemset(data, 0, kSize));
   const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
 
-  // HIP_CHECK_THREAD keeps every result, which is too much for these loops
+  // HIP_CHECK_THREAD keeps every result, which is too much for these loops. Keep the first error,
+  // later ones can be a result of it
   std::atomic<hipError_t> error{hipSuccess};
   const auto running = [&]() {
     return error == hipSuccess && std::chrono::steady_clock::now() < end;
   };
   const auto check = [&](hipError_t result) {
-    if (result != hipSuccess) {
-      error = result;
+    if (result == hipSuccess) {
+      return true;
     }
+    hipError_t expected = hipSuccess;
+    error.compare_exchange_strong(expected, result);
+    return false;
   };
 
   std::vector<std::thread> threads;
@@ -147,9 +153,12 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_WhileNullStreamIsUsed) {
       float* threadData = data + id * kNumThreadsPerBlock;
       for (int i = 0; running(); ++i) {
         hipStream_t stream{};
-        check(hipStreamCreate(&stream));
+        if (!check(hipStreamCreate(&stream))) {
+          break;
+        }
         shortWork<<<1, kNumThreadsPerBlock, 0, stream>>>(threadData,
                                                          100 + (i * 7 + id * 13) % 50 * 20);
+        check(hipGetLastError());
         check(hipStreamDestroy(stream));
       }
     });
