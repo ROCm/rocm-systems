@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -374,6 +375,24 @@ def _harness(monkeypatch):
     monkeypatch.syspath_prepend(EXAMPLES_DIR)
     import gin_harness
     return gin_harness
+
+
+def _rank_1_dies(rank, nranks, uid, backend, barrier):
+    if rank == 1:
+        os.kill(os.getpid(), signal.SIGKILL)
+    barrier.wait()
+
+
+def test_run_ranks_reports_a_dead_rank(monkeypatch):
+    """A rank killed by a signal never reports: run_ranks names it and the signal at once, and
+    breaks the barrier, so the rank waiting there for it fails too rather than both reading as
+    "no result" when the timeout runs out."""
+    h = _harness(monkeypatch)
+    start = time.monotonic()
+    results = h.run_ranks(_rank_1_dies, 2, None, timeout=300)
+    assert time.monotonic() - start < 60, results
+    assert results[1] == ("error", "rank 1: killed by SIGKILL before reporting a result")
+    assert results[0][0] == "error" and "BrokenBarrierError" in results[0][1], results
 
 
 def _parked(server, table, key):
