@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -1812,56 +1813,56 @@ TEST(WaitcheckTest, Gfx1250LongBranchWithSeparatePcAndTargetPairs) {
   const uint32_t end = build_s_endpgm(arch).value();
   const uint32_t setpc = build_s_setpc_b64(4, arch).value();
 
-  for (bool backward : {false, true}) {
-    for (bool wrong_high_source : {false, true}) {
-      SCOPED_TRACE(::testing::Message()
-                   << "backward=" << backward << " wrong_high_source=" << wrong_high_source);
-      const uint32_t high_add = wrong_high_source ? 0x82058008u : 0x82058007u;
-      const uint32_t high_sub = wrong_high_source ? 0x82858008u : 0x82858007u;
-      std::vector<uint32_t> program;
-      if (backward) {
-        program.push_back(0xbfa00006u); // s_branch to the getpc at 0x1c
-      } else {
-        program = {
-            0xbe864700u,        // s_get_pc_i64 s[6:7]
-            0x810484ffu, 0x18u, // s_add_co_i32 s4, 0x18, 4
-            0x80040406u,        // s_add_co_u32 s4, s6, s4
-            high_add,           // s_add_co_ci_u32 s5, s7, 0
-            setpc,       end,   build_s_nop(0, arch).value(),
-        };
-      }
+  // The target consumes a load without waiting. Only the recovered jump reaches it.
+  for (uint16_t high_source : {7, 8}) {
+    SCOPED_TRACE(high_source);
+    const auto check = [&](std::vector<uint32_t> program,
+                           std::initializer_list<uint32_t> after_target = {}) {
+      SCOPED_TRACE(after_target.size() == 0 ? "forward" : "backward");
       const uint64_t load_offset = program.size() * sizeof(uint32_t);
       append_inst(program, global_load_b32(0, 8));
       const uint64_t use_offset = program.size() * sizeof(uint32_t);
       append_inst(program, v_mov_b32(1, 0));
       append_inst(program, waitcheck_test::s_wait_loadcnt(0));
       program.push_back(end);
-      if (backward) {
-        program.insert(program.end(), {
-                                          0xbe864700u, // s_get_pc_i64 s[6:7]
-                                          0x810484ffu,
-                                          0xffffffe0u, // s_add_co_i32 s4, -32, 4
-                                          0xbe841504u, // s_abs_i32 s4, s4
-                                          0x80840406u, // s_sub_co_u32 s4, s6, s4
-                                          high_sub,    // s_sub_co_ci_u32 s5, s7, 0
-                                          setpc,
-                                      });
-      }
+      program.insert(program.end(), after_target);
 
       const auto report = analyze_gfx1250_normal(program);
-      EXPECT_TRUE(report.supported) << report.analysis_error;
-      EXPECT_EQ(report.complete, !wrong_high_source) << report.analysis_error;
-      if (wrong_high_source) {
+      ASSERT_TRUE(report.supported) << report.analysis_error;
+      if (high_source != 7) {
+        EXPECT_FALSE(report.complete);
         EXPECT_NE(report.analysis_error.find("incomplete control flow"), std::string::npos)
             << report.analysis_error;
-      } else {
-        EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
-          return diagnostic.counter == WaitCounterKind::Load &&
-                 diagnostic.producer_section_offset == load_offset &&
-                 diagnostic.section_offset == use_offset;
-        })) << diagnostic_summary(report);
+        return;
       }
-    }
+      ASSERT_TRUE(report.complete) << report.analysis_error;
+      EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+        return diagnostic.counter == WaitCounterKind::Load &&
+               diagnostic.producer_section_offset == load_offset &&
+               diagnostic.section_offset == use_offset;
+      })) << diagnostic_summary(report);
+    };
+
+    check({
+        build_s_getpc_b64(6, arch).value(),
+        0x810484ffu,
+        0x18u, // s_add_co_i32 s4, 0x18, 4
+        build_s_add_u32(4, 6, 4, arch).value(),
+        build_s_addc_u32(5, high_source, 128, arch).value(),
+        setpc,
+        end,
+        build_s_nop(0, arch).value(),
+    });
+    check({build_s_branch(6, arch).value()}, // Skip the target and branch back to it.
+          {
+              build_s_getpc_b64(6, arch).value(),
+              0x810484ffu,
+              0xffffffe0u, // s_add_co_i32 s4, -32, 4
+              0xbe841504u, // s_abs_i32 s4, s4
+              0x80840406u, // s_sub_co_u32 s4, s6, s4
+              build_sop2_encoding(arch, cdna5::kSSubCoCiU32Sop2, 5, high_source, 128).value(),
+              setpc,
+          });
   }
 }
 
@@ -1893,7 +1894,7 @@ TEST(WaitcheckTest, Gfx1250SignedDeltaWithSeparatePcAndTargetPairs) {
   const uint32_t setpc = build_s_setpc_b64(4, arch).value();
   std::vector<uint32_t> program{
       0xbe864700u,        // s_get_pc_i64 s[6:7]
-      0x810484ffu, 0x28u, // s_add_co_i32 s4, 0x28, 4
+      0x810484ffu, 0x2cu, // s_add_co_i32 s4, 0x2c, 4
       0xbf038004u,        // s_cmp_ge_i32 s4, 0
       0xbfa20004u,        // s_cbranch_scc1 to the add arm
       0xbe841504u,        // s_abs_i32 s4, s4
@@ -1904,7 +1905,9 @@ TEST(WaitcheckTest, Gfx1250SignedDeltaWithSeparatePcAndTargetPairs) {
       0x82058007u, // s_add_co_ci_u32 s5, s7, 0
       setpc,
   };
-  append_inst(program, global_load_b32(0, 8)); // Both jumps target 0x30.
+  const size_t add_setpc = program.size() - 1;
+  program.push_back(end);
+  append_inst(program, global_load_b32(0, 8)); // Both jumps target 0x34.
   append_inst(program, v_mov_b32(1, 0));
   append_inst(program, waitcheck_test::s_wait_loadcnt(0));
   program.push_back(end);
@@ -1913,8 +1916,17 @@ TEST(WaitcheckTest, Gfx1250SignedDeltaWithSeparatePcAndTargetPairs) {
   ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
   EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [](const auto &diagnostic) {
     return diagnostic.counter == WaitCounterKind::Load &&
-           diagnostic.producer_section_offset == 0x30u && diagnostic.section_offset == 0x3cu;
+           diagnostic.producer_section_offset == 0x34u && diagnostic.section_offset == 0x40u;
   })) << diagnostic_summary(report);
+
+  // A prefetch setup move can be skipped only if it leaves the target intact.
+  program[add_setpc] = build_s_mov_b32(5, 128, arch).value();
+  program[add_setpc + 1] = setpc;
+  const auto clobbered = analyze_gfx1250_normal(program);
+  ASSERT_TRUE(clobbered.supported) << clobbered.analysis_error;
+  EXPECT_FALSE(clobbered.complete);
+  EXPECT_NE(clobbered.analysis_error.find("incomplete control flow"), std::string::npos)
+      << clobbered.analysis_error;
 }
 
 TEST(WaitcheckTest, Gfx1250IndirectCallRequiresAllocatedPhysicalLaneStash) {
