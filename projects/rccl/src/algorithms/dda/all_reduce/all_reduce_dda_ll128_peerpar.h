@@ -35,6 +35,7 @@
 
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
+#include "algorithms/dda/device/CollCommon_ll128_wire.h"
 // Slot geometry is shared with the flat tiers, not redefined here.
 #include "algorithms/dda/all_reduce/all_reduce_dda_ll128.h"
 #include "algorithms/dda/all_reduce/all_reduce_dda_ll128_twoshot.h"
@@ -84,17 +85,6 @@ __device__ __forceinline__ DdaLL128Pair ddaLL128ArAddPair(const DdaLL128Pair& a,
   return {ddaLL128AddWord<T>(a.lo, b.lo), ddaLL128AddWord<T>(a.hi, b.hi)};
 }
 
-// Poll one slice. With cooperative loads, all of the slice's loads issue before any flag is checked and the payload
-// lands with its flag, so there is no re-read; without them the plain poll re-reads once the flags are current.
-__device__ __forceinline__ bool ddaLL128ArPeerPoll(const uint64_t* wire, uint64_t (&vr)[kDdaLL128WordsPerThread],
-                                                   uint64_t flag, int lane, DdaKernelParams params) {
-#if RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
-  return ddaLL128PollWireBatched(wire, vr, flag, lane, params);
-#else
-  return ddaLL128PollWire(wire, vr, flag, lane, params);
-#endif
-}
-
 // Rank-order fold of one slice across a warp group, through LDS. In rounds of
 // groupWarps ranks, warp groupWarp parks rank base + groupWarp's copy of the slice
 // (its own from `self`, a peer's polled from that peer's slot under `gather`) in
@@ -128,7 +118,7 @@ __device__ __forceinline__ bool ddaLL128ArPeerFold(DdaLL128Pair (*lds)[kDdaLL128
       uint64_t vr[kDdaLL128WordsPerThread] = {};
       if (rank == selfRank) {
         ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(vr, self, eltInSlice, lane, flagLane);
-      } else if (!ddaLL128ArPeerPoll(gather + (uint64_t)rank * (uint64_t)slotWords + 2 * lane, vr, flag, lane,
+      } else if (!ddaLL128PollWireArch(gather + (uint64_t)rank * (uint64_t)slotWords + 2 * lane, vr, flag, lane,
                                      params)) {
         aborted = 1;
       }
@@ -206,11 +196,19 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
-  const int tid = threadIdx.x;
-  const int lane = tid % kDdaLL128Warp;
-  const int warp = ddaLL128ArWarp();
-  const int nwarps = blockDim.x / kDdaLL128Warp;
-  const bool flagLane = ddaLL128IsFlagLane(lane);
+  if (threadIdx.x == 0) {
+    aborted = 0;
+  }
+  // The epoch read's barrier also publishes `aborted`.
+  const auto wire =
+    ddaLL128CtxInit<kDdaLL128WarpUniformWave>(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
+  const int lane = wire.lane;
+  const int warp = wire.warp;
+  const int nwarps = wire.nwarps;
+  const bool flagLane = wire.flagLane;
+  const uint64_t flag = wire.flag;
+  const size_t slotWords = wire.slotWords;
+  const uint64_t bankWords = wire.bankWords;
 
   // Warp groupWarp of group `group` handles ranks congruent to groupWarp mod groupWarps. Leftover warps, when
   // groupWarps does not divide the block, only join the barriers.
@@ -223,19 +221,11 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   // not queue behind phase 1's.
   const int storeWarp = (nRanks - 1) % groupWarps;
 
-  if (tid == 0) {
-    aborted = 0;
-  }
-  // Its barrier also publishes `aborted`.
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
-  const size_t slotWords = ddaLL128ArSlotWords(bankSize, nRanks);
-  const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
   const size_t sliceGroups = (slicesTotal + groups - 1) / groups;
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* gatherBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords;
+  const uint64_t* gatherBase = wire.slot(peerScratch, selfRank, 0);
 
   // Phase 1: pack each slice once, then push it to this warp's share of the peers' slot[selfRank].
   for (size_t g = blockIdx.x; g < sliceGroups; g += gridDim.x) {
@@ -244,17 +234,15 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
       break;
     }
     const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = bytes - dataByte;
-    const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int eltInSlice = ddaLL128SliceBytes(bytes, s);
     uint64_t regs[kDdaLL128WordsPerThread] = {};
     ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(regs, srcBytes + dataByte, eltInSlice, lane,
                                                                   flagLane);
 
     for (int r = 1 + groupWarp; r < nRanks; r += groupWarps) {
       const int peer = (selfRank + r) % nRanks;
-      uint64_t* scatterSlot =
-        reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
-      ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
+      uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+      wire.push(scatterSlot, s, regs);
     }
   }
 
@@ -269,7 +257,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
     if (!ddaLL128ArPeerFold<T, NRANKS_CT, kAligned>(
           lds, aborted, live, nRanks, selfRank, groupWarps, warp, srcBytes + dataByte, eltInSlice,
           gatherBase + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
-      ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+      wire.commit();
       return;
     }
 
@@ -287,7 +275,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   ddaLL128WaitStores();
 
-  ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+  wire.commit();
 }
 
 // LL128 peer-parallel two-shot all-reduce kernel. Same contract and scratch
@@ -324,11 +312,19 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
-  const int tid = threadIdx.x;
-  const int lane = tid % kDdaLL128Warp;
-  const int warp = ddaLL128ArWarp();
-  const int nwarps = blockDim.x / kDdaLL128Warp;
-  const bool flagLane = ddaLL128IsFlagLane(lane);
+  if (threadIdx.x == 0) {
+    aborted = 0;
+  }
+  // The epoch read's barrier also publishes `aborted`.
+  const auto wire =
+    ddaLL128CtxInit<kDdaLL128WarpUniformWave>(epochDev, epochLen, bankSize, nRanks, 2, blockIdx.x, gridDim.x);
+  const int lane = wire.lane;
+  const int warp = wire.warp;
+  const int nwarps = wire.nwarps;
+  const bool flagLane = wire.flagLane;
+  const uint64_t flag = wire.flag;
+  const size_t slotWords = wire.slotWords;
+  const uint64_t bankWords = wire.bankWords;
 
   // Phase 2 layout, as in the one-shot: warp groupWarp of group `group` handles ranks congruent to groupWarp mod
   // groupWarps.
@@ -339,15 +335,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   const bool inGroup = group < groups;
   const int storeWarp = (nRanks - 1) % groupWarps;
 
-  if (tid == 0) {
-    aborted = 0;
-  }
-  // Its barrier also publishes `aborted`.
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
   // Two staging areas per bank; the second starts one full fan-out in.
-  const size_t slotWords = ddaLL128ArTwoShotSlotWords(bankSize, nRanks);
-  const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
   const uint64_t bankWordsNext = bankWords + (uint64_t)nRanks * (uint64_t)slotWords;
   const size_t sliceGroups = (slicesTotal + groups - 1) / groups;
 
@@ -366,14 +354,12 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
     const size_t s = i / (size_t)(nRanks - 1);
     const int peer = (selfRank + 1 + (int)(i - s * (size_t)(nRanks - 1))) % nRanks;
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = shardBytes - sliceByte;
-    const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     uint64_t regs[kDdaLL128WordsPerThread] = {};
     ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(
       regs, srcBytes + (size_t)peer * shardBytes + sliceByte, eltInSlice, lane, flagLane);
-    uint64_t* scatterSlot =
-      reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
-    ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
+    uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+    wire.push(scatterSlot, s, regs);
   }
 
   // Phase 2: fold every copy of my shard's slice, hand the sum back out, then keep it.
@@ -387,7 +373,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
     if (!ddaLL128ArPeerFold<T, NRANKS_CT, kAligned>(
           lds, aborted, live, nRanks, selfRank, groupWarps, warp, srcBytes + (size_t)selfRank * shardBytes + sliceByte,
           eltInSlice, selfBase + bankWords + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
-      ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+      wire.commit();
       return;
     }
     uint64_t acc[kDdaLL128WordsPerThread];
@@ -406,9 +392,8 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
       // ddaLL128StoreRegs rewrites acc in place when it reverses the flag-lane shuffle.
       for (int r = 1 + groupWarp; r < nRanks; r += groupWarps) {
         const int peer = (selfRank + r) % nRanks;
-        uint64_t* scatterSlot =
-          reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWordsNext + (uint64_t)selfRank * (uint64_t)slotWords;
-        ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, acc, flag, flagLane);
+        uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank, bankWordsNext);
+        wire.push(scatterSlot, s, acc);
       }
       if (groupWarp == storeWarp) {
         ddaLL128StoreRegs<int8_t, kDdaLL128LineElems, kAligned>(dstBytes + (size_t)selfRank * shardBytes + sliceByte,
@@ -422,12 +407,10 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
     const size_t s = i / (size_t)(nRanks - 1);
     const int peer = (selfRank + 1 + (int)(i - s * (size_t)(nRanks - 1))) % nRanks;
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = shardBytes - sliceByte;
-    const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     const uint64_t* gatherSlot = selfBase + bankWordsNext + (uint64_t)peer * (uint64_t)slotWords;
     uint64_t vr[kDdaLL128WordsPerThread];
-    if (!ddaLL128ArPeerPoll(gatherSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, vr, flag, lane,
-                            params)) {
+    if (!wire.poll(gatherSlot, s, vr, params)) {
       break;
     }
     ddaLL128StoreRegs<int8_t, kDdaLL128LineElems, kAligned>(dstBytes + (size_t)peer * shardBytes + sliceByte, vr,
@@ -436,7 +419,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   ddaLL128WaitStores();
 
-  ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+  wire.commit();
 }
 
 } // namespace dda::common

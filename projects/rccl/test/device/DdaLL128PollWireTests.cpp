@@ -5,7 +5,7 @@
  ************************************************************************/
 
 // Tests for ddaLL128StoreWire / ddaLL128PollWire, the wire used by every DDA LL128 receive, and for
-// ddaLL128RsWaitBatch, the batched poll of the LL128 reduce-scatter.
+// ddaLL128PollWirePeers, the batched poll of the LL128 reduce-scatter.
 // On gfx1250 the poll keeps the payload from the load that saw the flags, so these check that
 // a poll never returns payload older than its flags.
 //
@@ -340,7 +340,7 @@ __global__ void waitBatchLive(uint64_t* wire, int validMask, int late, uint32_t*
     __scoped_atomic_store_n(started, 1u, __ATOMIC_RELEASE, __MEMORY_SCOPE_SYSTEM);
   }
   uint64_t vr[kBatch][kDdaLL128WordsPerThread];
-  const bool ok = dda::common::ddaLL128RsWaitBatch(lines, valid, 2 * lane, kBatchFlag, flagLane, params, vr);
+  const bool ok = dda::common::ddaLL128PollWirePeers(lines, valid, 2 * lane, kBatchFlag, flagLane, params, vr);
   unsigned long long mismatches = 0;
   for (int k = 0; k < kBatch; ++k) {
     if (!ok || !valid[k]) {

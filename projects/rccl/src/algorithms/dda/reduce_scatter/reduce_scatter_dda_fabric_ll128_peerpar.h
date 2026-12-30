@@ -19,6 +19,7 @@
 
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
+#include "algorithms/dda/device/CollCommon_ll128_wire.h"
 #include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll128.h"
 
 namespace dda::common {
@@ -39,17 +40,6 @@ __host__ __device__ constexpr int ddaLL128RsPeerWarps(int nRanks, int nwarps) {
 // Wire word of register u on lane `lane`: the 16B-pair layout ddaLL128PollWire reads.
 __device__ __forceinline__ int ddaLL128RsWireWord(int u, int lane) {
   return (u & ~1) * kDdaLL128Warp + 2 * lane + (u & 1);
-}
-
-// Poll one slice. Cooperative loads land the payload with its flag, so the batched poll needs no re-read. Without
-// them the plain poll re-reads once the flags are current.
-__device__ __forceinline__ bool ddaLL128RsPeerPoll(const uint64_t* wire, uint64_t (&vr)[kDdaLL128WordsPerThread],
-                                                   uint64_t flag, int lane, DdaKernelParams params) {
-#if RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
-  return ddaLL128PollWireBatched(wire, vr, flag, lane, params);
-#else
-  return ddaLL128PollWire(wire, vr, flag, lane, params);
-#endif
 }
 
 // Per-block LDS: one wire slice per warp for the copy it read, one per group for the folded result.
@@ -108,7 +98,7 @@ __device__ __forceinline__ bool ddaLL128RsPeerFold(DdaLL128RsPeerLds& lds, const
       uint64_t vr[kDdaLL128WordsPerThread] = {};
       if (rank == selfRank) {
         ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(vr, self, eltInSlice, p.lane, p.flagLane);
-      } else if (!ddaLL128RsPeerPoll(gather + (uint64_t)rank * (uint64_t)slotWords + 2 * p.lane, vr, flag, p.lane,
+      } else if (!ddaLL128PollWireArch(gather + (uint64_t)rank * (uint64_t)slotWords + 2 * p.lane, vr, flag, p.lane,
                                      params)) {
         atomicExch(&lds.aborted, 1);
       }
@@ -189,16 +179,15 @@ __launch_bounds__(kDdaLL128RsPeerMaxThreads) __global__
   if (threadIdx.x == 0) {
     lds.aborted = 0;
   }
-  // Its barrier also publishes lds.aborted.
-  const uint32_t flag32 = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
-  const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
-  const size_t slotWords = ddaLL128RsSlotWords(bankSize, nRanks);
-  const uint64_t bankWords = (uint64_t)(flag32 & 1u) * (uint64_t)(bankSize / sizeof(uint64_t));
+  // The epoch read's barrier also publishes lds.aborted.
+  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
+  const uint64_t flag = wire.flag;
+  const size_t slotWords = wire.slotWords;
   const size_t sliceGroups = (slicesTotal + p.groups - 1) / p.groups;
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* gatherBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords;
+  const uint64_t* gatherBase = wire.slot(peerScratch, selfRank, 0);
 
   // Phase 1: item i sends slice i / (nRanks - 1) of its shard to peer selfRank + 1 + i % (nRanks - 1).
   const size_t items = slicesTotal * (size_t)(nRanks - 1);
@@ -207,14 +196,12 @@ __launch_bounds__(kDdaLL128RsPeerMaxThreads) __global__
     const size_t s = i / (size_t)(nRanks - 1);
     const int peer = (selfRank + 1 + (int)(i - s * (size_t)(nRanks - 1))) % nRanks;
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = shardBytes - sliceByte;
-    const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+    const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     uint64_t regs[kDdaLL128WordsPerThread] = {};
     ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(
       regs, srcBytes + (size_t)peer * shardBytes + sliceByte, eltInSlice, p.lane, p.flagLane);
-    uint64_t* scatterSlot =
-      reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
-    ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * p.lane, regs, flag, p.flagLane);
+    uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+    wire.push(scatterSlot, s, regs);
   }
 
   // Phase 2: fold every rank's copy of my shard's slice, then warp 0 of the group unpacks it. My own slice is read
@@ -223,9 +210,7 @@ __launch_bounds__(kDdaLL128RsPeerMaxThreads) __global__
     const size_t s = g * (size_t)p.groups + (size_t)p.group;
     const bool live = p.inGroup && s < slicesTotal;
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const int eltInSlice =
-      !live ? 0 : (shardBytes - sliceByte < (size_t)kDdaLL128DataBytesPerSlice ? (int)(shardBytes - sliceByte)
-                                                                               : kDdaLL128DataBytesPerSlice);
+    const int eltInSlice = live ? ddaLL128SliceBytes(shardBytes, s) : 0;
     if (!ddaLL128RsPeerFold<T, NRANKS_CT, kAligned>(
           lds, p, live, nRanks, selfRank, srcBytes + (size_t)selfRank * shardBytes + sliceByte, eltInSlice,
           gatherBase + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
@@ -241,7 +226,7 @@ __launch_bounds__(kDdaLL128RsPeerMaxThreads) __global__
 
   ddaLL128WaitStores();
 
-  ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+  wire.commit();
 }
 
 } // namespace dda::common
