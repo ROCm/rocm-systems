@@ -1739,6 +1739,11 @@ private:
     if (!owns_sgpr_range(wf, reg_idx, 1)) {
       return 0;
     }
+    return read_owned_sgpr(wf, reg_idx);
+  }
+
+  [[nodiscard]] uint32_t read_owned_sgpr(const Wavefront &wf, uint32_t reg_idx) const {
+    assert(owns_sgpr_range(wf, reg_idx, 1));
     notify_scalar_register_read(
         wf, RegisterRef{RegClass::SGPR, static_cast<uint16_t>(reg_idx - wf.sgpr_alloc().base), 1});
     return sgpr_file_[reg_idx];
@@ -1748,6 +1753,11 @@ private:
     if (!owns_sgpr_range(wf, reg_idx, 1)) {
       return;
     }
+    write_owned_sgpr(wf, reg_idx, val);
+  }
+
+  void write_owned_sgpr(const Wavefront &wf, uint32_t reg_idx, uint32_t val) {
+    assert(owns_sgpr_range(wf, reg_idx, 1));
     notify_scalar_register_write(
         wf, RegisterRef{RegClass::SGPR, static_cast<uint16_t>(reg_idx - wf.sgpr_alloc().base), 1});
     sgpr_file_[reg_idx] = val;

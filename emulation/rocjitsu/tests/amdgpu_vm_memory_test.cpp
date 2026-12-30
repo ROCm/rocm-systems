@@ -2175,6 +2175,50 @@ TEST(GpuMemoryTest, LocalIngressRefillCoversWideWriteAndRechecksHole) {
 #endif
 }
 
+TEST(GpuMemoryTest, IngressCoveredReadsRecheckRemappedAndDiscontiguousPages) {
+  using namespace amdgpu;
+  StridedReadMemory memory;
+  constexpr size_t page = StridedReadMemory::kPage;
+  constexpr uint64_t begin = StridedReadMemory::kRead;
+  memory.bytes.front() = 1;
+  memory.bytes[page - 1] = 2;
+  memory.bytes[page] = 3;
+  memory.process.map_pages(begin, memory.bytes.data(), 2 * page);
+  const auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  const auto probe = [&] {
+    const MemoryIngressSpan span{begin, 2 * page, VmAccessKind::Read};
+#if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+    EXPECT_FALSE(access->local_ingress_mapped({&span, 1}, begin, begin + 2 * page));
+#else
+    EXPECT_TRUE(access->local_ingress_mapped({&span, 1}, begin, begin + 2 * page));
+#endif
+  };
+
+  std::array<std::byte, 2> dst{};
+  probe();
+  ASSERT_EQ(access->read(begin + page - 1, dst), VmAccessOutcome::Complete);
+  EXPECT_EQ(dst, (std::array{std::byte{2}, std::byte{3}}));
+
+  // The same VMID and GPU pages in a second address space cannot borrow
+  // the first one's still-current translation.
+  StridedReadMemory other;
+  other.process.map_pages(begin, other.bytes.data(), 2 * page);
+  const auto other_access = other.vm.snapshot(other.handle);
+  ASSERT_TRUE(other_access);
+  ASSERT_EQ(other_access->read(begin + page - 1, dst), VmAccessOutcome::Complete);
+  EXPECT_EQ(dst, (std::array<std::byte, 2>{}));
+
+  memory.process.map_pages(begin + page, memory.bytes.data(), page);
+  // A previously admitted contiguous run has retired.
+  ASSERT_EQ(access->read(begin + page - 1, dst), VmAccessOutcome::Complete);
+  EXPECT_EQ(dst, (std::array{std::byte{2}, std::byte{1}}));
+  // Both GPU pages still have full coverage, but now alias the same host page.
+  probe();
+  ASSERT_EQ(access->read(begin + page - 1, dst), VmAccessOutcome::Complete);
+  EXPECT_EQ(dst, (std::array{std::byte{2}, std::byte{1}}));
+}
+
 TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
   using namespace amdgpu;
   using Mem = StridedReadMemory;
@@ -2218,6 +2262,34 @@ TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
 }
 
 #if !defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+TEST(GpuMemoryTest, ReplacingRegisteredPagesRetiresIngressReadCoverage) {
+  using namespace amdgpu;
+  constexpr uint64_t address = 0x40000000;
+  constexpr uint32_t vmid = 7;
+  std::array<uint8_t, kLegacyPageSize> first{1}, second{2};
+  LegacyPageTable old_pages, new_pages;
+  old_pages.emplace(address / kLegacyPageSize, LegacyPageTableEntry(first.data(), Mtype::RW));
+  new_pages.emplace(address / kLegacyPageSize, LegacyPageTableEntry(second.data(), Mtype::RW));
+  util::DistributedSharedMutex table_mutex;
+  const auto request = std::make_shared<util::DistributedSharedMutex>();
+  const auto policies = std::make_shared<LegacyPageTableCacheState>();
+  GpuMemory memory("memory");
+  LegacyAddressSpace space(memory);
+  ASSERT_TRUE(space.register_process(vmid, &old_pages, &table_mutex, nullptr, request, policies)
+                  .succeeded());
+  const MemoryIngressSpan span{address, 1, VmAccessKind::Read};
+  ASSERT_TRUE(
+      space.local_ingress_mapped({&span, 1}, address, address + 1, vmid, request, policies));
+
+  // Keep the VMID, address space, request mutex and policy owner unchanged.
+  // Only the registration's generation distinguishes the two translations.
+  ASSERT_TRUE(space.register_process(vmid, &new_pages, &table_mutex, nullptr, request, policies)
+                  .succeeded());
+  std::array<uint8_t, 1> dst{};
+  ASSERT_EQ(space.read_step(address, dst, vmid).outcome, CopyOutcome::Complete);
+  EXPECT_EQ(dst[0], second[0]);
+}
+
 TEST(GpuMemoryTest, LocalUcWordsRequireCurrentPolicyAndStopAtGrantRetirement) {
   using namespace amdgpu;
   using Mem = StridedReadMemory;
@@ -2515,6 +2587,8 @@ TEST(GpuMemoryTest, StridedReadPublishesOnlyRowsBeforeAHostFault) {
       std::memcpy(expected.data() + row * width, host + row * stride, width);
     }
 
+    const MemoryIngressSpan span{Mem::kRead, rows * stride, VmAccessKind::Read};
+    ASSERT_TRUE(access->local_ingress_mapped({&span, 1}, Mem::kRead, Mem::kRead + rows * stride));
     ASSERT_EQ(mprotect(host + 2 * Mem::kPage, Mem::kPage, PROT_NONE), 0);
     dst.fill(std::byte{0x5a});
     // The fifth row is the first on the protected page.
@@ -2540,6 +2614,8 @@ TEST(GpuMemoryTest, StridedReadPublishesOnlyRowsBeforeAHostFault) {
     // The refused row reports its fault through the ordinary read.
     EXPECT_NE(access->read(Mem::kRead + 4 * stride, std::span(dst).subspan(4 * width, width)),
               VmAccessOutcome::Complete);
+    EXPECT_TRUE(std::ranges::all_of(std::span(dst).subspan(4 * width, width),
+                                    [](std::byte value) { return value == std::byte{0x5a}; }));
     // Rows after the protected page are still readable as their own run.
     ASSERT_EQ(access->try_read_rows(Mem::kRead + 6 * stride, stride, width,
                                     std::span(dst).subspan(6 * width)),
