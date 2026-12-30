@@ -316,6 +316,7 @@ ncclCommWindowDeregister
 
 Deregister NCCL window represented by *win* under communicator *comm*. Deregistration is local to the rank, and
 caller needs to make sure the corresponding buffer within the window is not being accessed by any NCCL operation.
+If *win* is ``NULL``, the call does nothing and succeeds.
 
 ncclWinGetUserPtr
 -----------------
@@ -324,7 +325,9 @@ ncclWinGetUserPtr
 
 Return the original buffer pointer registered for *win* through *outUserPtr*. The caller supplies a valid
 communicator, a window registered with that communicator, and a non-NULL output pointer.
-If symmetric registration is unsupported by the communicator, the call succeeds and writes ``NULL``.
+If the communicator does not support windows, or ``NCCL_WIN_ENABLE=0`` is set, :c:func:`ncclCommWindowRegister`
+succeeds with a ``NULL`` *win*, and passing that *win* here succeeds and writes ``NULL``. Otherwise a ``NULL`` *win*
+returns :c:enumerator:`ncclInvalidArgument <ncclResult_t.ncclInvalidArgument>`.
 The returned pointer remains owned by the caller; this function does not allocate or deregister memory.
 
 ncclMemAlloc

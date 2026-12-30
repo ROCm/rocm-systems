@@ -13,6 +13,7 @@
  * dev_runtime.cc.
  *************************************************************************/
 
+#include "fakes/argcheck_fakes.h"  // g_commCheck
 #include "fakes/dev_runtime_micro_fakes.h"
 #include "fakes/hip_fakes.h"      // the shared g_hip* seams this suite drives
 #include "fakes/mgmt_task_enq_fakes.h"  // g_ncclMgmtTaskEnqueue
@@ -7509,15 +7510,6 @@ TEST_F(WinGetUserPtrTest, Succeeds_ReturnsRegisteredPointer) {
   EXPECT_EQ(out, win.userPtr);
 }
 
-// Branch: without symmetric support there is no symmetric registration to
-// report, which is a null result rather than an error.
-TEST_F(WinGetUserPtrTest, NoSymmetricSupport_ReturnsNullNotError) {
-  comm->symmetricSupport = 0;
-  void* out = reinterpret_cast<void*>(0xdead);
-  EXPECT_EQ(ncclWinGetUserPtr(comm, &vidmem, &out), ncclSuccess);
-  EXPECT_EQ(out, nullptr);
-}
-
 // Branch: a device handle whose host record is missing is an internal error --
 // distinct from the unsupported case above, which is benign.
 TEST_F(WinGetUserPtrTest, MissingHostRecord_ReturnsInternalError) {
@@ -7532,6 +7524,81 @@ TEST_F(WinGetUserPtrTest, ShadowDecodeFails_ReturnsError) {
                     [](ncclShadowPool*, void*, void**) { return ncclSystemError; });
   void* out = nullptr;
   EXPECT_NE(ncclWinGetUserPtr(comm, &vidmem, &out), ncclSuccess);
+}
+
+// Without symmetric support RCCL still registers windows, through
+// windowRegisterNonSym, and the query has to find them.
+class WinGetUserPtrNonSymTest : public WindowRegisterNonSymTest {
+protected:
+  void* const kPoison = reinterpret_cast<void*>(0xdead);
+  void* out = kPoison;
+
+  void SetUp() override {
+    WindowRegisterNonSymTest::SetUp();
+    comm->symmetricSupport = 0;
+    comm->hostRmaSupport = true;  // what makes ncclCommWindowRegister create windows here
+  }
+};
+
+// Each window reports its own pointer. The first one registered sorts last, so
+// neither the first entry nor the newest is the answer for both.
+TEST_F(WinGetUserPtrNonSymTest, RegisteredWindows_ReturnTheirOwnPointers) {
+  void* const high = reinterpret_cast<void*>(0x200000);
+  ncclWindow_t highWin = nullptr;
+  ncclWindow_t lowWin = nullptr;
+  ASSERT_EQ(windowRegisterNonSym(comm, high, 4096, 0, nullptr, &highWin), ncclSuccess);
+  ASSERT_EQ(windowRegisterNonSym(comm, kUserPtr, 4096, 0, nullptr, &lowWin), ncclSuccess);
+
+  EXPECT_EQ(ncclWinGetUserPtr(comm, highWin, &out), ncclSuccess);
+  EXPECT_EQ(out, high);
+  EXPECT_EQ(ncclWinGetUserPtr(comm, lowWin, &out), ncclSuccess);
+  EXPECT_EQ(out, kUserPtr);
+}
+
+// Branch: a handle this communicator does not hold is the caller's error, with or
+// without window support. The shadow pool must not see it: with no window
+// registered the pool has no table.
+TEST_F(WinGetUserPtrNonSymTest, UnknownWindow_ReturnsInvalidArgumentWithoutPoolLookup) {
+  ncclWindow_vidmem stranger{};
+  ScopedHook toHost(g_devrShadowPoolToHost, [](ncclShadowPool*, void*, void**) { return ncclInternalError; });
+
+  for (bool hostRma : {true, false}) {
+    comm->hostRmaSupport = hostRma;
+    EXPECT_EQ(ncclWinGetUserPtr(comm, &stranger, &out), ncclInvalidArgument) << "hostRmaSupport=" << hostRma;
+  }
+  EXPECT_EQ(out, kPoison);
+  EXPECT_EQ(toHost.calls, 0);
+}
+
+// Branch: so is a window that was already deregistered.
+TEST_F(WinGetUserPtrNonSymTest, DeregisteredWindow_ReturnsInvalidArgument) {
+  ncclWindow_t winDev = nullptr;
+  ASSERT_EQ(Register(&winDev), ncclSuccess);
+  ASSERT_EQ(windowDeregisterNonSym(comm, winDev), ncclSuccess);
+
+  EXPECT_EQ(ncclWinGetUserPtr(comm, winDev, &out), ncclInvalidArgument);
+  EXPECT_EQ(out, kPoison);
+}
+
+// Branch: a null window is an error wherever registration would have created one.
+TEST_F(WinGetUserPtrNonSymTest, NullWindow_ReturnsInvalidArgument) {
+  EXPECT_EQ(ncclWinGetUserPtr(comm, nullptr, &out), ncclInvalidArgument);
+  EXPECT_EQ(out, kPoison);
+}
+
+// Branch: where windows are unsupported, ncclCommWindowRegister succeeds with a
+// null window, so querying that window is a null result rather than an error.
+TEST_F(WinGetUserPtrNonSymTest, NullWindowWithoutWindowSupport_ReturnsNullNotError) {
+  comm->hostRmaSupport = false;
+  EXPECT_EQ(ncclWinGetUserPtr(comm, nullptr, &out), ncclSuccess);
+  EXPECT_EQ(out, nullptr);
+}
+
+// Branch: the same goes for NCCL_WIN_ENABLE=0, which also registers null windows.
+TEST_F(WinGetUserPtrNonSymTest, NullWindowWithWindowsTurnedOff_ReturnsNullNotError) {
+  ScopedHook winEnable(g_loadParam, ParamOverride({{"WIN_ENABLE", 0}}));
+  EXPECT_EQ(ncclWinGetUserPtr(comm, nullptr, &out), ncclSuccess);
+  EXPECT_EQ(out, nullptr);
 }
 
 
@@ -8122,6 +8189,17 @@ TEST_F(CommWindowRegisterImplTest, TaskAllocFails_ReturnsErrorWithoutQueueing) {
 // window was registered.
 
 class CommWindowDeregisterImplTest : public WindowRegisterNonSymTest {};
+
+// Branch: a null communicator is rejected first, whether or not the window is null.
+TEST_F(CommWindowDeregisterImplTest, NullComm_ReturnsInvalidArgument) {
+  ScopedHook commCheck(g_commCheck, [](ncclComm* c, const char*, const char*) {
+    return c == nullptr ? ncclInvalidArgument : ncclSuccess;
+  });
+  ncclWindow_vidmem win{};
+
+  ASSERT_EQ(ncclCommWindowDeregister_impl(nullptr, nullptr), ncclInvalidArgument);
+  EXPECT_EQ(ncclCommWindowDeregister_impl(nullptr, &win), ncclInvalidArgument);
+}
 
 // Branch: a null window is a no-op, so double-deregister at the API level is
 // benign rather than an error.
