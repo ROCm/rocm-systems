@@ -240,6 +240,32 @@ TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamWhenTheDeviceCanno
   EXPECT_EQ(1, streamsDestroyed_);
 }
 
+TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamInRelaxedCaptureMode) {
+  ncclComm* comm = AddComm(1, 10);
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(comm));
+
+  hipStreamCaptureMode currentMode = hipStreamCaptureModeGlobal;
+  hipStreamCaptureMode modeAtSync = hipStreamCaptureModeGlobal;
+  const std::thread::id callerThread = std::this_thread::get_id();
+  g_hipThreadExchangeStreamCaptureMode = [&](hipStreamCaptureMode* mode) {
+    if (std::this_thread::get_id() == callerThread) std::swap(currentMode, *mode);
+    return hipSuccess;
+  };
+  g_hipStreamSynchronize = [&](hipStream_t stream) {
+    if (stream == kSideStream) {
+      modeAtSync = currentMode;
+      streamSyncs_++;
+    }
+    return hipSuccess;
+  };
+
+  setDeviceResult_ = hipErrorInvalidDevice;
+  EXPECT_EQ(ncclSuccess, ncclProgressCounterMonitorDestroy(comm));
+  EXPECT_EQ(1, streamSyncs_);
+  EXPECT_EQ(hipStreamCaptureModeRelaxed, modeAtSync);
+  EXPECT_EQ(hipStreamCaptureModeGlobal, currentMode);
+}
+
 TEST_F(RasProgressMonitorMicrotest, InitFailsWhenTheDeviceCannotBeSelected) {
   setDeviceResult_ = hipErrorInvalidDevice;
   EXPECT_EQ(ncclUnhandledCudaError, ncclProgressCounterMonitorInit(AddComm(1, 10)));

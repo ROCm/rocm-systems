@@ -390,10 +390,25 @@ ncclResult_t ncclProgressCounterMonitorDestroy(struct ncclComm* comm) {
     }
     // Drain even if cudaSetDevice failed: the sync does not depend on the current device.
     if (g->sideStream != nullptr) {
+      cudaStreamCaptureMode captureMode = cudaStreamCaptureModeRelaxed;
+      cudaError_t captureErr = cudaThreadExchangeStreamCaptureMode(&captureMode);
+      if (captureErr != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
+        INFO(NCCL_RAS,
+             "NCCL progress counter monitor: failed to set relaxed CUDA stream capture mode during unregister (%s)",
+             cudaGetErrorString(captureErr));
+      }
       cudaError_t e = cudaStreamSynchronize(g->sideStream);
       if (e != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
         INFO(NCCL_RAS, "NCCL progress counter monitor: side-stream sync during unregister failed on cudaDev %d (%s)",
              g->cudaDev, cudaGetErrorString(e));
+      }
+      if (captureErr == cudaSuccess) {
+        cudaError_t restoreErr = cudaThreadExchangeStreamCaptureMode(&captureMode);
+        if (restoreErr != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
+          INFO(NCCL_RAS,
+               "NCCL progress counter monitor: failed to restore CUDA stream capture mode during unregister (%s)",
+               cudaGetErrorString(restoreErr));
+        }
       }
     }
     restoreCudaDevice(g, savedDev, restore);
