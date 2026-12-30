@@ -971,11 +971,16 @@ pytorch_source::kernel_shape_of(const event_t& stored) const
     if(geometry.block) shape.workgroup = *geometry.block;
     if(geometry.grid)
     {
-        const bool multiply = geometry.block.has_value() && !totals;
+        const bool     multiply = geometry.block.has_value() && !totals;
+        constexpr auto k_max    = std::numeric_limits<std::uint64_t>::max();
         for(std::size_t axis = 0; axis < 3; ++axis)
         {
+            const auto blocks = geometry.grid->at(axis);
+            const auto size   = multiply ? geometry.block->at(axis) : 1;
+            // A product past uint64 saturates: wrapping would report a huge grid as
+            // small.
             shape.grid.at(axis) =
-                geometry.grid->at(axis) * (multiply ? geometry.block->at(axis) : 1);
+                (size != 0 && blocks > k_max / size) ? k_max : blocks * size;
         }
     }
     shape.group_segment = geometry.shared_memory;
