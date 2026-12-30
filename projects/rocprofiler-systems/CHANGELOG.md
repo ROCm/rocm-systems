@@ -68,6 +68,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   reused.
 - Fixed the main thread not being registered on attach, and profiler threads being
   treated as application threads after a re-attach and during finalization.
+- Fixed trace records being lost or corrupted when they are produced faster than the
+  trace cache is written to disk, and a crash when a single record is larger than the
+  100 MiB cache buffer. Such a record cannot be stored and is now skipped with a
+  warning. Recording also no longer stalls while the cache is written to disk.
 - Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled
   script's result. The script's exit status, including the value passed to `sys.exit()`,
   is now propagated to the caller. An uncaught exception exits with code 1 and a
