@@ -658,11 +658,8 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
   const auto waitStatus =
       waitStream != nullptr ? waitStream->GetCaptureStatus() : hipStreamCaptureStatusNone;
   if (waitStatus != hipStreamCaptureStatusNone) {
-    {
-      std::scoped_lock eventLock(e->lock());
-      if (!e->HasDependency()) {
-        return hipSuccess;
-      }
+    if (!e->HasDependency()) {
+      return hipSuccess;
     }
     if (waitStatus == hipStreamCaptureStatusInvalidated) {
       return hipErrorStreamCaptureInvalidated;
