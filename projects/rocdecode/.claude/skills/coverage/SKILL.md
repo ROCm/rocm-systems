@@ -79,6 +79,9 @@ For `merge`: run `test/code_coverage.py report <run_dir>...` instead.
 
 ### Step 5 — Restore the regular library (skip for `merge` and `keep`)
 
+Run this step even if Step 2, 3 or 4 failed: once `build` has started, the instrumented
+library may already be installed in `ROCM_PATH`. Report whether the restore succeeded.
+
 Reinstall the normal build so later `/validate` and `/perf-check` runs use it:
 
 Run: `test/code_coverage.py restore`

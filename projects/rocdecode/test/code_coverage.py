@@ -221,7 +221,7 @@ def report_conformance():
 
 
 def check_build_cache(build_dir):
-    """Refuse a build dir configured for another ROCm install.
+    """Refuse a build dir configured for another ROCm install or from another checkout.
 
     CMakeLists.txt caches ROCM_PATH without FORCE and sets CMAKE_INSTALL_PREFIX only on
     the first configure, so a build dir reused after ROCM_PATH changes keeps the old
@@ -239,6 +239,14 @@ def check_build_cache(build_dir):
                 continue
             key, value = line.rstrip("\n").split("=", 1)
             cache[key.split(":", 1)[0]] = value
+    # The default build dir is shared by every checkout, so one configured from another
+    # checkout would be built, and reported, against that checkout's sources.
+    home = cache.get("CMAKE_HOME_DIRECTORY")
+    if home and Path(home).resolve() != PROJECT_ROOT.resolve():
+        raise CoverageError(
+            "%s was configured from %s, not this checkout (%s). Delete it or pass a "
+            "fresh --build-dir." % (build_dir, home, PROJECT_ROOT)
+        )
     for key in ("ROCM_PATH", "CMAKE_INSTALL_PREFIX"):
         value = cache.get(key)
         if value and Path(value).resolve() != ROCM.resolve():
