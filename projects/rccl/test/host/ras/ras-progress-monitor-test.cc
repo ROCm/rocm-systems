@@ -224,7 +224,6 @@ TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamAndStopsTheLastWor
   EXPECT_TRUE(waitUntil([&] { return HostMarker(2) == 30; }));
 }
 
-// The caller frees the counter buffers once Destroy returns, so a failed device switch must not skip the drain.
 TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamWhenTheDeviceCannotBeSelected) {
   ncclComm* a = AddComm(1, 10);
   ncclComm* b = AddComm(1, 20);

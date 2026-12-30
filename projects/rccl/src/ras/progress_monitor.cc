@@ -388,8 +388,7 @@ ncclResult_t ncclProgressCounterMonitorDestroy(struct ncclComm* comm) {
       INFO(NCCL_RAS, "NCCL progress counter monitor: cudaSetDevice(%d) during unregister failed (%s)", g->cudaDev,
            cudaGetErrorString(setErr));
     }
-    // Drain even if the device switch failed: the sync does not depend on the current device, and the caller frees
-    // the counter buffers next.
+    // Drain even if cudaSetDevice failed: the sync does not depend on the current device.
     if (g->sideStream != nullptr) {
       cudaError_t e = cudaStreamSynchronize(g->sideStream);
       if (e != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
