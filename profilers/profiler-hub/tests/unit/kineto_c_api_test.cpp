@@ -1116,33 +1116,33 @@ TEST_F(KinetoCApi, QueryMemoryActivity)
     EXPECT_EQ(
         read_for(all),
         (rows_t{
-            { 1, 4096 }, { 1, 8192 }, { 2, 0 }, { 2, 8192 }, { 3, 512 }, { 3, 4096 } }));
+            { 1, 4096 }, { 2, 8192 }, { 3, 0 }, { 4, 8192 }, { 5, 512 }, { 6, 4096 } }));
 
     // KB-25
     spec_t agent_one   = all;
     agent_one.agent    = true;
     agent_one.agent_id = 1;
     EXPECT_EQ(read_for(agent_one),
-              (rows_t{ { 1, 4096 }, { 1, 8192 }, { 2, 0 }, { 2, 8192 } }));
+              (rows_t{ { 1, 4096 }, { 2, 8192 }, { 3, 0 }, { 4, 8192 } }));
 
     spec_t early     = all;
     early.time       = true;
     early.time_start = 110000;
     early.time_end   = 130000;
-    EXPECT_EQ(read_for(early), (rows_t{ { 1, 4096 }, { 1, 8192 } }));
+    EXPECT_EQ(read_for(early), (rows_t{ { 1, 4096 }, { 2, 8192 } }));
 
     spec_t track6;
     track6.tracks = { 6 };
-    EXPECT_EQ(read_for(track6), (rows_t{ { 1, 4096 }, { 2, 0 } }));
+    EXPECT_EQ(read_for(track6), (rows_t{ { 1, 4096 }, { 3, 0 } }));
 
     spec_t with_host;
     with_host.tracks = { 0, 6 };
-    EXPECT_EQ(read_for(with_host), (rows_t{ { 1, 4096 }, { 2, 0 } }));
+    EXPECT_EQ(read_for(with_host), (rows_t{ { 1, 4096 }, { 3, 0 } }));
 
     // KB-26
     EXPECT_EQ(read_for(all, 0, UINT64_MAX, 3),
-              (rows_t{ { 1, 4096 }, { 1, 8192 }, { 2, 0 } }));
-    EXPECT_EQ(read_for(all, 1, 2), (rows_t{ { 2, 0 }, { 2, 8192 } }));
+              (rows_t{ { 1, 4096 }, { 2, 8192 }, { 3, 0 } }));
+    EXPECT_EQ(read_for(all, 2, 4), (rows_t{ { 3, 0 }, { 4, 8192 } }));
 }
 
 // KA-17
@@ -1182,7 +1182,7 @@ TEST_F(KinetoCApi, QueryIdSpan)
           1,
           6 },  // O-17: reported although reads return nothing
         { PH_EVENT_TYPE_PMC_COUNTER, 0, 0 },
-        { PH_EVENT_TYPE_MEMORY_ACTIVITY, 1, 3 },
+        { PH_EVENT_TYPE_MEMORY_ACTIVITY, 1, 6 },
     };
     for(const auto& s : spans)
     {

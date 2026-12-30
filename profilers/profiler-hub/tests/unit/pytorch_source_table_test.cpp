@@ -598,7 +598,7 @@ TEST_F(KinetoSourceTable, MemoryActivityAllTracks)
 {
     auto       opened = open_table();
     const auto rows   = read(opened, with_tracks({ 6, 7, 8, 9 }), memory_value);
-    EXPECT_EQ(ids_of(rows), (ids_t{ 1, 1, 2, 2, 3, 3 }));
+    EXPECT_EQ(ids_of(rows), (ids_t{ 1, 2, 3, 4, 5, 6 }));
     EXPECT_EQ(values_of(rows), (std::vector<double>{ 4096, 8192, 0, 8192, 512, 4096 }));
 }
 
@@ -618,19 +618,21 @@ TEST_F(KinetoSourceTable, MemoryActivityFilters)
     by_agent.agent_id     = 1;
     const auto agent_rows = read(opened, by_agent, memory_value);
     EXPECT_EQ(agent_rows.size(), 4u);
-    EXPECT_EQ(ids_of(agent_rows), (ids_t{ 1, 1, 2, 2 }));
+    EXPECT_EQ(ids_of(agent_rows), (ids_t{ 1, 2, 3, 4 }));
 
     auto by_time         = with_tracks({ 6, 7, 8, 9 });
     by_time.time         = time_window{ 110000, 130000 };
     const auto time_rows = read(opened, by_time, memory_value);
-    EXPECT_EQ(ids_of(time_rows), (ids_t{ 1, 1 }));
+    EXPECT_EQ(ids_of(time_rows), (ids_t{ 1, 2 }));
     EXPECT_EQ(values_of(time_rows), (std::vector<double>{ 4096, 8192 }));
 
     const auto track_six = read(opened, with_tracks({ 6 }), memory_value);
+    EXPECT_EQ(ids_of(track_six), (ids_t{ 1, 3 }));
     EXPECT_EQ(values_of(track_six), (std::vector<double>{ 4096, 0 }));
 
     // Track 0 holds no memory points, so it adds nothing.
     const auto with_host = read(opened, with_tracks({ 0, 6 }), memory_value);
+    EXPECT_EQ(ids_of(with_host), (ids_t{ 1, 3 }));
     EXPECT_EQ(values_of(with_host), (std::vector<double>{ 4096, 0 }));
 }
 
@@ -641,10 +643,10 @@ TEST_F(KinetoSourceTable, MemoryActivityPaging)
     const auto all    = with_tracks({ 6, 7, 8, 9 });
 
     EXPECT_EQ(ids_of(read(opened, all, memory_value, 0, unbounded, 3)),
-              (ids_t{ 1, 1, 2 }));
+              (ids_t{ 1, 2, 3 }));
 
-    const auto window = read(opened, all, memory_value, 1, 2);
-    EXPECT_EQ(ids_of(window), (ids_t{ 2, 2 }));
+    const auto window = read(opened, all, memory_value, 2, 4);
+    EXPECT_EQ(ids_of(window), (ids_t{ 3, 4 }));
     EXPECT_EQ(values_of(window), (std::vector<double>{ 0, 8192 }));
 }
 
@@ -719,7 +721,7 @@ TEST_F(KinetoSourceTable, IdSpanUnservedTypes)
     last  = 99;
     EXPECT_TRUE(opened.source->table_event_id_span(memory_value, first, last));
     EXPECT_EQ(first, 1u);
-    EXPECT_EQ(last, 3u);
+    EXPECT_EQ(last, 6u);
 }
 
 // KB-30

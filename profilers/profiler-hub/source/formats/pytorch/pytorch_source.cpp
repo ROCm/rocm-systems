@@ -556,6 +556,7 @@ pytorch_source::add_memory_tracks()
     std::map<std::uint64_t, series_t> by_agent;
     const auto                        slot =
         static_cast<std::size_t>(reader_types::event_type_t::memory_allocate);
+    std::uint64_t next_point_id = 1;
     for(std::size_t track = 0; track < m_tracks.size(); ++track)
     {
         const auto& held = m_tracks[track];
@@ -569,16 +570,19 @@ pytorch_source::add_memory_tracks()
             if(agent == 0) continue;
             auto& series = by_agent[agent];
             if(!series.owner) series.owner = m_catalog->tracks[track];
-            const std::uint64_t id = run.first_id + index;
             if(sample->allocated >= 0)
             {
-                series.allocated.push_back(
-                    { id, row.start, row.end, static_cast<double>(sample->allocated) });
+                series.allocated.push_back({ next_point_id++,
+                                             row.start,
+                                             row.end,
+                                             static_cast<double>(sample->allocated) });
             }
             if(sample->reserved >= 0)
             {
-                series.reserved.push_back(
-                    { id, row.start, row.end, static_cast<double>(sample->reserved) });
+                series.reserved.push_back({ next_point_id++,
+                                            row.start,
+                                            row.end,
+                                            static_cast<double>(sample->reserved) });
             }
         }
     }

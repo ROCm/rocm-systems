@@ -667,7 +667,7 @@ TEST(KinetoSourceTracks, KT03_RealTraceGetsMemoryTracks)
         ASSERT_EQ(points->size(), 128U);
         for(std::size_t p = 0; p < points->size(); ++p)
         {
-            EXPECT_EQ((*points)[p].id, p + 1);
+            EXPECT_EQ((*points)[p].id, 2 * p + (i == 4 ? 1 : 2));
         }
     }
 }
@@ -692,7 +692,7 @@ TEST(KinetoSourceTracks, KT04_MemoryTracksFromDeviceSamples)
     for(std::size_t i = 0; i < 3; ++i)
     {
         SCOPED_TRACE("allocated point " + std::to_string(i));
-        EXPECT_EQ((*a)[i].id, i + 1);
+        EXPECT_EQ((*a)[i].id, 2 * i + 1);
         EXPECT_EQ((*a)[i].start, a_start[i]);
         EXPECT_EQ((*a)[i].end, a_start[i]);
         EXPECT_EQ((*a)[i].value, a_value[i]);
@@ -707,7 +707,7 @@ TEST(KinetoSourceTracks, KT04_MemoryTracksFromDeviceSamples)
     for(std::size_t i = 0; i < 3; ++i)
     {
         SCOPED_TRACE("reserved point " + std::to_string(i));
-        EXPECT_EQ((*r)[i].id, i + 1);
+        EXPECT_EQ((*r)[i].id, 2 * i + 2);
         EXPECT_EQ((*r)[i].start, a_start[i]);
         EXPECT_EQ((*r)[i].value, 8192);
     }
