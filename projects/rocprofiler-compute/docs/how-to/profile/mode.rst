@@ -939,14 +939,15 @@ random input sizes. Analyze stops with this error:
 
 .. code-block:: text
 
-   ERROR [analysis] PassMarkerMismatchError (1): The profiling runs of this workload differ. See ml_api_trace_diagnostics.txt.
+   ERROR [analysis] PassMarkerMismatchError (1): The profiling runs of this workload differ.
+       See ml_api_trace_diagnostics.txt.
 
 The details are in ``ml_api_trace_diagnostics.txt``:
 
 .. code-block:: text
 
    (1) error PassMarkerMismatchError
-   Every profiling run must launch the same operators and kernels, but these runs differ.
+       Every profiling run must launch the same operators and kernels, but these runs differ.
        Profile again with --iteration-multiplexing, which collects all counters in one run.
        See: https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#ml-api-trace
 
@@ -965,14 +966,15 @@ with this error:
 
 .. code-block:: text
 
-   ERROR [analysis] PassMarkerMismatchError (1): The first profiling run launched extra operators or kernels. See ml_api_trace_diagnostics.txt.
+   ERROR [analysis] PassMarkerMismatchError (1): The first profiling run launched extra operators or kernels.
+       See ml_api_trace_diagnostics.txt.
 
 The details are in ``ml_api_trace_diagnostics.txt``:
 
 .. code-block:: text
 
    (1) error PassMarkerMismatchError
-   Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
+       Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
        A cold compilation cache can cause this, for example on the first torch.compile or JAX call.
        Run the workload once, then profile it again.
        Or profile again with --iteration-multiplexing, which collects all counters in one run.

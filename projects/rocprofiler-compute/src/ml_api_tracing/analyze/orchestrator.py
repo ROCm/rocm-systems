@@ -88,10 +88,15 @@ class _MlApiTraceDiagnostics:
         kind = "error" if is_fatal else "warning"
         name = type(first).__name__
         body = "\n".join(analysis_message(error) for error in group)
-        self._blocks.append(f"({self._next_id}) {kind} {name}\n{body}")
+        indented_body = "\n".join(
+            line if line.startswith("\t") else "\t" + line
+            for line in body.splitlines()
+        )
+        self._blocks.append(f"({self._next_id}) {kind} {name}\n{indented_body}")
         self._write()
         cli_text = (
-            f"{name} ({self._next_id}): {analysis_cli_summary(first)} See {self.path}."
+            f"{name} ({self._next_id}): {analysis_cli_summary(first)}\n"
+            f"\tSee {ML_API_TRACE_DIAGNOSTICS_NAME}."
         )
         if is_fatal:
             console_error("analysis", cli_text)

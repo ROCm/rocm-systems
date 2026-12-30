@@ -33,6 +33,20 @@ def _only_first_pass_has_extra(per_run_values: List[object]) -> bool:
     )
 
 
+def _kernel_names_lines(kernel_names: List[str]) -> List[str]:
+    """Return a Kernel_Names header and one name per line, nested under the parent."""
+    if not kernel_names:
+        return []
+    return ["\tKernel_Names:", *(f"\t\t{name}" for name in kernel_names)]
+
+
+def _pass_run_kernel_name_lines(heading: str, names: FrozenSet[str]) -> List[str]:
+    """List kernels for one profiling run under a single heading."""
+    if not names:
+        return [f"{heading}: none."]
+    return [f"{heading}:", *(f"\t{name}" for name in sorted(names))]
+
+
 def _format_pass_mismatch_message(
     first_pass_launched_extra: bool,
     pass_counts: Optional[List[int]] = None,
@@ -54,8 +68,8 @@ def _format_pass_mismatch_message(
             f"Profile again {_WITH_ITERATION_MULTIPLEXING}",
         ]
     if pass_counts is not None:
-        launched = ", then ".join(str(count) for count in pass_counts)
-        lines.append(f"The profiling runs launched {launched} operators.")
+        for index, count in enumerate(pass_counts, start=1):
+            lines.append(f"Profiling run {index} launched {count} operators.")
     if missing_passes is not None:
         run_numbers = [pass_id + 1 for pass_id in missing_passes]
         if len(run_numbers) == 1:
@@ -64,19 +78,25 @@ def _format_pass_mismatch_message(
             listed = ", ".join(str(number) for number in run_numbers)
             lines.append(f"An operator is missing from profiling runs {listed}.")
     if kernel_name_sets is not None:
-        named_runs = []
-        for names in kernel_name_sets:
-            if names:
-                named_runs.append(", ".join(sorted(names)))
-            else:
-                named_runs.append("no kernels")
-        later_runs = named_runs[1:]
-        if later_runs and len(set(later_runs)) == 1:
-            lines.append(f"The first profiling run launched {named_runs[0]}.")
-            lines.append(f"The later profiling runs launched {later_runs[0]}.")
+        later_sets = kernel_name_sets[1:]
+        if later_sets and len(set(later_sets)) == 1:
+            lines.extend(
+                _pass_run_kernel_name_lines(
+                    "Kernels launched in the first run", kernel_name_sets[0]
+                )
+            )
+            lines.extend(
+                _pass_run_kernel_name_lines(
+                    "Kernels launched in later runs", later_sets[0]
+                )
+            )
         else:
-            for index, launched_names in enumerate(named_runs, start=1):
-                lines.append(f"Profiling run {index} launched {launched_names}.")
+            for index, names in enumerate(kernel_name_sets, start=1):
+                lines.extend(
+                    _pass_run_kernel_name_lines(
+                        f"Kernels launched in run {index}", names
+                    )
+                )
     lines.append(_ML_API_TRACE_DOCS)
     return "\n\t".join(lines)
 
@@ -101,17 +121,17 @@ def _format_unmatched_kernel_message(
                 "This is a known JAX attribution gap; no immediate user action "
                 "is required."
             ),
+            *_kernel_names_lines(kernel_names),
         ]
-        if kernel_names:
-            lines.extend(kernel_names)
         return "\n\t".join(lines)
-    text = (
-        f"{count} unmatched dispatches; total duration {duration_ms:.2f} ms; "
-        f"{percent_of_gpu:.1f}% of GPU kernel time"
-    )
-    if kernel_names:
-        return f"{text}; Kernel_Names: {', '.join(kernel_names)}"
-    return text
+    lines = [
+        (
+            f"{count} unmatched dispatches; total duration {duration_ms:.2f} ms; "
+            f"{percent_of_gpu:.1f}% of GPU kernel time."
+        ),
+        *_kernel_names_lines(kernel_names),
+    ]
+    return "\n\t".join(lines)
 
 
 def _exception_detail(**fields: object) -> str:
@@ -421,9 +441,9 @@ def analysis_message(error: MlApiTraceError) -> str:
         )
     if isinstance(error, MissingSourceLocationError):
         return (
-            "Missing source location for "
-            f"Operator_Name={error.operator_name} Thread_Id={error.thread_id} "
-            f"Start_Timestamp={error.start_timestamp}"
+            "Missing source location for operator "
+            f"{error.operator_name} on thread {error.thread_id} "
+            f"at {error.start_timestamp}."
         )
     raise TypeError(f"no analysis message for {type(error).__name__}")
 
