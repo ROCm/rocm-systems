@@ -44,8 +44,8 @@ struct Record {
   int64_t barEnter, barExit, injectEnd, timerStart, enqueued, complete;
   int64_t injectNs;    // actual injected delay (0 if none)
   double hostPerOpUs;  // local host-timer duration per op, before rank aggregation
-  double gpuPerOpUs;   // local GPU-event duration per op (timer 1/2), else -1
-  double leadinUs;     // lead-in: GPU events (timer 2), host span incl. sync (timer 3), else -1
+  double gpuPerOpUs;   // local GPU-event duration per op (timer 1), else -1
+  double leadinUs;     // lead-in: GPU events (timer 1), host span incl. sync (timer 2), else -1
   double reportedUs;   // value after the rank statistic, as printed
 };
 

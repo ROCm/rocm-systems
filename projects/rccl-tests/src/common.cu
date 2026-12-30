@@ -167,8 +167,9 @@ int parallel_init = 0;
 int blocking_coll = 0;
 int per_iter_timing = 0;
 int per_iter_skip = 0;
-// 0=host timer (stock), 1=GPU events, 2=GPU events after an untimed all-reduce lead-in, 3=host timer after the lead-in
-int timer_mode = 0;
+// 0=host timer, 1=GPU events after an untimed all-reduce lead-in, 2 (default)=host timer after the lead-in
+int timer_mode = 2;
+static int timer_explicit = 0;  // --timer given: warn when a fallback overrides it
 static int streamnull = 0;
 static int timeout = 0;
 int cudaGraphLaunches = 0;
@@ -1612,7 +1613,7 @@ testResult_t destroyEvents(struct threadArgs* args, int eventIters) {
   return testSuccess;
 }
 
-// --timer 2/3 lead-in: an untimed 64-float all-reduce on per-thread scratch, released at process exit.
+// --timer 1/2 lead-in: an untimed 64-float all-reduce on per-thread scratch, released at process exit.
 static thread_local std::vector<float*> leadinBufs;
 static const size_t leadinCount = 64;
 
@@ -1636,7 +1637,12 @@ static testResult_t setupLeadIn(struct threadArgs* args) {
     CUDACHECK(cudaMemset(b, 0, leadinCount*sizeof(float)));
     leadinBufs.push_back(b);
   }
-  TESTCHECK(enqueueLeadIn(args));
+  // NCCL_ALGO/NCCL_PROTO can leave the small all-reduce with no algorithm even in non-all-reduce tests.
+  if (enqueueLeadIn(args) != testSuccess) {
+    fprintf(stderr, "--timer %d: the untimed all-reduce lead-in failed; if NCCL_ALGO or NCCL_PROTO excludes it, "
+                    "use --timer 0\n", timer_mode);
+    return testNcclError;
+  }
   TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
   return testSuccess;
 }
@@ -1654,15 +1660,15 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
     TESTCHECK(completeColl(args));
   }
 
-  const bool gpuTimer = timer_mode == 1 || timer_mode == 2;
-  const bool leadIn = timer_mode == 2 || timer_mode == 3;
+  const bool gpuTimer = timer_mode == 1;
+  const bool leadIn = timer_mode == 1 || timer_mode == 2;
   if (leadIn && (int)leadinBufs.size() != args->nGpus) {
     fprintf(stderr, "--timer %d: lead-in scratch not set up (%zu of %d GPUs)\n", timer_mode, leadinBufs.size(),
             args->nGpus);
     return testInternalError;
   }
 
-  // --timer 1/2: per-GPU events [pre-lead-in, start, stop] on the measured stream, created before the barrier
+  // --timer 1: per-GPU events [pre-lead-in, start, stop] on the measured stream, created before the barrier
   std::vector<cudaEvent_t> tEv(gpuTimer ? 3*args->nGpus : 0);
   auto recordTimerEvent = [&](int slot) -> testResult_t {
     for (int i = 0; i < args->nGpus; i++) {
@@ -1690,8 +1696,8 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
     if (gpuTimer) TESTCHECK(recordTimerEvent(0));
     TESTCHECK(enqueueLeadIn(args));
   }
-  // --timer 3: the host timer starts only once the lead-in has completed
-  if (timer_mode == 3) TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  // --timer 2: the host timer starts only once the lead-in has completed
+  if (timer_mode == 2) TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
   if (gpuTimer) TESTCHECK(recordTimerEvent(1));
 
   // Device-time-only mode (--device_timing=2): for collectives that provide a
@@ -1816,7 +1822,7 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
   deltaSec = rccl_tests_devtime::applyCudaGraphLaunchesScale(deltaSec, cudaGraphLaunches);
   drec.hostPerOpUs = deltaSec*1e6;
   drec.gpuPerOpUs = drec.leadinUs = -1;
-  if (timer_mode == 3) drec.leadinUs = (drec.timerStart - leadinStart)*1e-3;
+  if (timer_mode == 2) drec.leadinUs = (drec.timerStart - leadinStart)*1e-3;
   // completeColl skips the stream sync in blocking mode with a single aggregated iteration.
   if ((gpuTimer || record) && blocking_coll && agg_iters <= 1)
     TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
@@ -1826,14 +1832,14 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
     for (int i = 0; i < args->nGpus; i++) {
       float ms = 0, lms = 0;
       CUDACHECK(cudaEventElapsedTime(&ms, tEv[3*i+1], tEv[3*i+2]));
-      if (timer_mode == 2) CUDACHECK(cudaEventElapsedTime(&lms, tEv[3*i], tEv[3*i+1]));
+      if (timer_mode == 1) CUDACHECK(cudaEventElapsedTime(&lms, tEv[3*i], tEv[3*i+1]));
       gpuSec = std::max(gpuSec, ms*1e-3);
       leadSec = std::max(leadSec, lms*1e-3);
       for (int e = 0; e < 3; e++) CUDACHECK(cudaEventDestroy(tEv[3*i+e]));
     }
     deltaSec = rccl_tests_devtime::normalizeElapsedPerIter(gpuSec, iters, agg_iters);
     drec.gpuPerOpUs = deltaSec*1e6;
-    if (timer_mode == 2) drec.leadinUs = leadSec*1e6;
+    if (timer_mode == 1) drec.leadinUs = leadSec*1e6;
   }
 
   if (record) {
@@ -2549,9 +2555,8 @@ testResult_t threadRunTests(struct threadArgs* args) {
     CUDACHECK(cudaSetDevice(args->gpus[g]));
     getGPUMemoryInfo(nullptr, &totalGpuFreeMem[g]);
   }
-  // Inside the -M window: the lead-in's connections are shared with the tested collective, so excluding them
-  // would hide part of its footprint. Before the network counters, so setup traffic is not counted.
-  if ((timer_mode == 2 || timer_mode == 3) && leadinBufs.empty()) TESTCHECK(setupLeadIn(args));
+  // Inside the -M window, so its connections count; before the network counters, so setup traffic does not.
+  if ((timer_mode == 1 || timer_mode == 2) && leadinBufs.empty()) TESTCHECK(setupLeadIn(args));
 
   // Set device to the first of our GPUs. If we don't do that, some operations
   // will be done on the current GPU (by default : 0) and if the GPUs are in
@@ -3083,12 +3088,13 @@ int main(int argc, char* argv[], char **envp) {
       case 1001: {
         char* end = nullptr;
         long t = strtol(optarg, &end, 0);
-        if (end == optarg || *end || t < 0 || t > 3) {
-          fprintf(stderr, "timer must be 0 (host, default), 1 (GPU events), 2 (GPU events + all-reduce lead-in) or "
-                          "3 (host + all-reduce lead-in), got '%s'\n", optarg);
+        if (end == optarg || *end || t < 0 || t > 2) {
+          fprintf(stderr, "timer must be 0 (host), 1 (GPU events + all-reduce lead-in) or 2 (host + all-reduce "
+                          "lead-in, default), got '%s'\n", optarg);
           return -1;
         }
         timer_mode = (int)t;
+        timer_explicit = 1;
         break;
       }
       case 'L':
@@ -3185,10 +3191,9 @@ int main(int argc, char* argv[], char **envp) {
             "    i_p99 uses nearest-rank percentile and may equal i_max\n\t"
             "    with <100 samples) (default: 0)] \n\t"
             "[-K,--per_iter_skip <count> exclude leading samples from -I summary stats (default: 0)] \n\t"
-            "[--timer <0/1/2/3> 0=host timer, 1=GPU events around the measured batch,\n\t"
-            "    2=GPU events after an untimed small all-reduce lead-in on the same stream,\n\t"
-            "    3=host timer after that lead-in completes (recommended: excludes barrier exit skew)\n\t"
-            "    (with -z 1, 1 and 2 include the per-iteration barrier wait) (default: 0)] \n\t"
+            "[--timer <0/1/2> 0=host timer started right after the pre-timing barrier,\n\t"
+            "    1=GPU events after an untimed small all-reduce lead-in on the same stream,\n\t"
+            "    2=host timer after that lead-in completes (excludes barrier exit skew) (default: 2)] \n\t"
             "[-B,--device_timing <0/1/2> in-kernel device timing: 0=off, 1=augment (extra line), 2=device-only metric (default: 0)] \n\t"
             "[-L,--devtime_loop <count> timed-kernel loop iterations (default: 10)] \n\t"
             "[-P,--devtime_skip <count> timed-kernel warmup skip iterations (default: 10)] \n\t"
@@ -3308,12 +3313,17 @@ int main(int argc, char* argv[], char **envp) {
     fprintf(stderr, "per-iteration skip (-K) must be between 0 and %d. Disabling.\n", iters - 1);
     per_iter_skip = 0;
   }
+  // Falls back to the host timer (0); warns only if --timer was given explicitly.
   if (timer_mode && (cudaGraphLaunches >= 1 || blocking_coll == 3 || per_iter_timing || deviceImpl)) {
-    fprintf(stderr, "--timer 1/2/3 is incompatible with -G, -z 3, -I and -D. Using the host timer.\n");
+    if (timer_explicit) {
+      fprintf(stderr, "--timer 1/2 is incompatible with -G, -z 3, -I and -D. Using the host timer.\n");
+    }
     timer_mode = 0;
   }
-  if ((timer_mode == 1 || timer_mode == 2) && report_cputime) {
-    fprintf(stderr, "--timer 1/2 report GPU time, but -C 1 prints host CPU time. Using the host timer.\n");
+  if (timer_mode == 1 && report_cputime) {
+    if (timer_explicit) {
+      fprintf(stderr, "--timer 1 reports GPU time, but -C 1 prints host CPU time. Using the host timer.\n");
+    }
     timer_mode = 0;
   }
   if (per_iter_skip && !per_iter_timing) {

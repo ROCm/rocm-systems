@@ -85,8 +85,8 @@ def test_AllGatherSingleProcess(nthreads, ngpus_single, byte_range, op, step_fac
     assert rccl_test.returncode == 0
 
 
-# --timer 2/3 here: the lead-in is the comm's first all-reduce, so its one-time warm-up runs before the AllGather.
-@pytest.mark.parametrize("timer", ["2", "3"])
+# --timer 1/2 here: the lead-in is the comm's first all-reduce, so its one-time warm-up runs before the AllGather.
+@pytest.mark.parametrize("timer", ["1", "2"])
 def test_AllGatherTimerLeadIn(timer):
     args = [executable, "-g", ngpus_single[-1], "-b", "4K", "-e", "1M", "-f", "16", "-n", "5", "-c", "1",
             "--timer", timer]
