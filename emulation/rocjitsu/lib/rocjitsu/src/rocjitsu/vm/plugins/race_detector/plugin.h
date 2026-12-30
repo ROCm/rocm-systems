@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -170,6 +171,7 @@ struct RaceWavefrontState : WavefrontState {
 };
 
 class RaceDetectorPlugin : public ExecutionPlugin,
+                           public AmdgpuDispatchCancellationObserver,
                            public AmdgpuTrapEntryObserver,
                            public AmdgpuImplicitMemoryWaitObserver,
                            public AmdgpuRegisterHazardObserver,
@@ -202,6 +204,8 @@ public:
 
   void onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) override;
   void onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) override;
+  void onAmdgpuDispatchCancelled(uint32_t dispatch_id) override;
+  void onAmdgpuWorkgroupCompleted(uint32_t dispatch_id, uint32_t wg_id) override;
 
   void onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint32_t wg_id,
                                    uint32_t physical_vgpr_count, uint32_t physical_sgpr_count,
@@ -310,6 +314,14 @@ private:
                    std::string_view conflict, std::string_view fields, std::string_view details);
   mutable std::mutex report_mutex_;
   std::unordered_map<uint32_t, DispatchReports> dispatch_reports_;
+  // The CP drains queued cluster completions before workgroup completions.
+  // Keep a halted member's counted release through that interval. All access
+  // is under the plugin group's infrequent-callback lock.
+  struct DrainingMember {
+    uint32_t cluster_base;
+    std::shared_ptr<WaveRaceState> last_wave;
+  };
+  std::map<std::pair<uint32_t, uint32_t>, DrainingMember> draining_members_;
   uint64_t reports_emitted_ = 0;
   uint64_t observations_suppressed_ = 0;
 

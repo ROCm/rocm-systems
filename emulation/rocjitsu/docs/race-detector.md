@@ -579,12 +579,20 @@ every later workgroup round it had not signalled, because such a round cannot
 complete until the wave ends; named and cluster rounds, which can complete
 without it, do not. A round the wave had signalled before ending can also
 complete without its end, so it orders only what that signal released. A named
-round orders events only for the waves that joined it. A cluster round counts
-one signal from each workgroup, so within a workgroup it releases what the
-signalling wave had completed or acquired, for example through an earlier
-workgroup barrier; ordering between workgroups is not modeled. The simulator
-reports each counted signal, each completed round and each passed wait to
-plugins.
+round orders events only for the waves that joined it.
+
+A cluster round counts one signal from each participating workgroup. Each
+signal captures what its wave completed or acquired by that point, including
+through an earlier workgroup barrier. The detector combines those snapshots
+at round completion. Each wave acquires them when it passes the wait for that
+round. If its completion bit was already set, the wave still waits for the
+earlier round. A later signal carries an earlier round's ordering only if
+the signaller acquired it. The cluster and cluster trap bits are independent.
+
+The ordinary epochs in a clock cover the waves in the cluster, indexed by
+workgroup rank and wave within the workgroup. A peer can pass ordering back
+to another wave of the original workgroup. LDS ranges, in-flight handoffs at
+barrier cells, and retirement of LDS history stay local to the workgroup.
 
 A named barrier has two counts. A signal increases the number of arrivals
 in the current round. A joined wave executing `s_barrier_leave` lowers the

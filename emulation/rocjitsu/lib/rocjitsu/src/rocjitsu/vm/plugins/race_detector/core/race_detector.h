@@ -40,7 +40,7 @@ namespace rocjitsu::plugins::race_detector {
 /// wave to complete its LDS access before signalling or leaving, and the
 /// accessing wave to pass its wait before accessing those bytes. Each round of a
 /// barrier is a release/acquire channel, tracked with a vector clock over the
-/// workgroup's waves:
+/// cluster's waves (only this workgroup's waves for an unclustered dispatch):
 ///   - Each wave advances its epoch when it signals, leaves a named barrier
 ///     or arrives at an LDS barrier cell. An event records that epoch when its
 ///     LDS access completes (EventRegistry::releaseEpoch), even if its
@@ -103,7 +103,8 @@ public:
   /// allocation metadata and the lazily materialized byte count.
   /// checkLdsWaw controls only LDS write-after-write reporting.
   RaceDetector(int nWaves, Dim3d workgroupId, std::function<void(RaceViolation)> raceHandler,
-               CounterCapacities, size_t ldsSizeBytes, bool checkLdsWaw = false);
+               CounterCapacities, size_t ldsSizeBytes, bool checkLdsWaw = false,
+               uint32_t clusterSize = 1, uint32_t clusterRank = 0);
 
   /// Allocate an event using the counter and ordering implied by its type.
   EventId allocateEventId(WaveId wave, InstructionSnapshot instruction, MemoryEventType type) {
@@ -240,6 +241,11 @@ public:
   /// everything the wave has completed or acquired.
   void barrierSignaled(WaveId wave, BarrierRoundId round);
 
+  /// @brief Combine the counted signals before closing any member's round.
+  /// All workgroups of one cluster have the same waves per workgroup. Each
+  /// sees the same ordinary epochs, but keeps its own LDS handoff epochs.
+  static void joinClusterReleases(BarrierRoundId round, std::span<RaceDetector *const> members);
+
   /// Release the wave's completed and acquired accesses through its departure
   /// from named barrier `id`. A departure at zero can notify on its own.
   void namedBarrierLeft(WaveId wave, uint32_t id, bool alreadyZero);
@@ -343,10 +349,10 @@ private:
   /// Highest epoch of `owner` that `accessor` has acquired. A wave's own
   /// entry is its current epoch.
   uint32_t &acquired(WaveId accessor, WaveId owner) {
-    return acquired_[static_cast<size_t>(accessor.value) * clockSize() + owner.value];
+    return acquiredRow(accessor)[localOffset_ + owner.value];
   }
   uint32_t acquired(WaveId accessor, WaveId owner) const {
-    return acquired_[static_cast<size_t>(accessor.value) * clockSize() + owner.value];
+    return acquiredRow(accessor)[localOffset_ + owner.value];
   }
 
   /// Whether `matches` holds for any event an LDS access by `accessor` in
@@ -434,15 +440,18 @@ private:
 
   BarrierCell &barrierCell(uint32_t address);
 
-  // A clock has one section of waveCount() entries for the waves' epochs,
-  // then one for their handoff epochs of each kind of LDS barrier arrival.
+  // Ordinary epochs use the same rank-major order throughout a cluster.
+  // LDS barrier cells can hand off in-flight operations only within their
+  // workgroup, so the three handoff sections have only local entries.
+  int clusterWaves_;
+  int localOffset_;
   static constexpr int kArrivalKinds = 3;
   static_assert(static_cast<int>(BarrierCellArrival::Tensor) == kArrivalKinds - 1,
                 "a clock has one handoff section per BarrierCellArrival");
-  int clockSize() const { return (1 + kArrivalKinds) * waveCount(); }
+  int clockSize() const { return clusterWaves_ + kArrivalKinds * waveCount(); }
   /// Index in a clock of `owner`'s handoff epoch of `kind`.
   int handoffIndex(BarrierCellArrival kind, WaveId owner) const {
-    return (1 + static_cast<int>(kind)) * waveCount() + owner.value;
+    return clusterWaves_ + static_cast<int>(kind) * waveCount() + owner.value;
   }
 
   std::span<uint32_t> acquiredRow(WaveId wave) {

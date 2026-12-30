@@ -2354,6 +2354,46 @@ TEST(RaceDetector, SplitBarrier_LoopDoesNotAccumulate) {
   EXPECT_EQ(b.events().size(), 1);
 }
 
+// The follower missed a cluster notification. Its next wait can still
+// acquire the read if the peer consumed the release before signalling back.
+TEST(RaceDetector, ClusterBarrier_ReleaseReturnsOnlyThroughThePeersWait) {
+  for (bool relay : {false, true}) {
+    SCOPED_TRACE(relay);
+    unsigned conflicts = 0;
+    const auto report = [&](RaceViolation) { ++conflicts; };
+    const auto counters = counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5);
+    RaceDetector home(2, Dim3d(1), report, counters, 512, false, 2, 1);
+    RaceDetector peer(2, Dim3d(0), report, counters, 512, false, 2, 0);
+    const std::array members{&home, &peer};
+    constexpr WaveId leader{0}, follower{1};
+    constexpr BarrierRoundId first{.barrier = 3}, second{.barrier = 3, .generation = 1};
+    home.getWaveRaceState(0).recordLdsOperandRead(testInstruction(0), kX, 4, 0);
+    home.barrierSignaled(leader, first);
+    peer.barrierSignaled(leader, first);
+    RaceDetector::joinClusterReleases(first, members);
+    home.barrierRoundCompleted(first, {}, false);
+    peer.barrierRoundCompleted(first, std::array{leader}, false);
+    if (relay) {
+      peer.barrierWaitPassed(leader, first);
+    }
+    peer.barrierSignaled(leader, second);
+    if (!relay) {
+      peer.barrierWaitPassed(leader, first);
+    }
+    home.barrierSignaled(follower, second);
+    RaceDetector::joinClusterReleases(second, members);
+    peer.barrierRoundCompleted(second, {}, false);
+    home.barrierRoundCompleted(second, std::array{follower}, false);
+    EXPECT_EQ(home.liveLdsReadEvents(), 1u);
+    home.barrierWaitPassed(follower, second);
+    home.validateWrite(kX, follower, 0, 4);
+    EXPECT_EQ(conflicts, relay ? 0u : 1u);
+    EXPECT_EQ(home.liveLdsReadEvents(), relay ? 0u : 1u);
+    EXPECT_EQ(home.openBarrierRounds(), 0u);
+    EXPECT_EQ(peer.openBarrierRounds(), 0u);
+  }
+}
+
 // An LDS operand read completes when its instruction executes, so its wave's
 // next signal releases it; a read between the signal and the wait is not
 // released by that round.

@@ -740,6 +740,17 @@ void RaceDetectorPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
   dispatch_reports_.erase(dispatch_id);
 }
 
+void RaceDetectorPlugin::onAmdgpuDispatchCancelled(uint32_t dispatch_id) {
+  std::erase_if(draining_members_,
+                [dispatch_id](const auto &member) { return member.first.first == dispatch_id; });
+  std::lock_guard lock(report_mutex_);
+  dispatch_reports_.erase(dispatch_id);
+}
+
+void RaceDetectorPlugin::onAmdgpuWorkgroupCompleted(uint32_t dispatch_id, uint32_t wg_id) {
+  draining_members_.erase({dispatch_id, wg_id});
+}
+
 void RaceDetectorPlugin::writeReport(uint32_t dispatch, const DispatchReports &reports,
                                      std::string_view space, bool write, int index, int wave,
                                      int lane, Dim3d workgroup, std::string_view conflict,
@@ -1029,7 +1040,8 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
   auto detector = std::make_shared<RaceDetector>(
       static_cast<int>(num_waves), Dim3d(static_cast<int>(wg_id)), std::move(handler),
       counterCapacitiesForArch(wavefronts.front()->cu().arch()),
-      wavefronts.front()->lds().size_bytes(), lds_waw_);
+      wavefronts.front()->lds().size_bytes(), lds_waw_, wavefronts.front()->cluster_size(),
+      wavefronts.front()->cluster_rank());
   if (lds_flush_ && wavefronts.front()->cu().arch() == rocjitsu::IsaFamily::Cdna5) {
     detector->enableLdsFlush();
     lds_flush_checked_ = true;
@@ -1055,7 +1067,12 @@ void RaceDetectorPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
     }
     // A workgroup round this wave has not signalled could not complete until
     // now, so the next such round releases what the wave completed.
-    race.getDetector()->waveEnded(race.getWaveId());
+    auto *detector = race.getDetector();
+    detector->waveEnded(race.getWaveId());
+    if (wf.cluster_size() > 1 && detector->liveWaves_ == 0 && detector->openBarrierRounds()) {
+      draining_members_[{wf.dispatch_id(), wf.wg_id()}] = {wf.cluster_base_wg_id(),
+                                                           state->race_state};
+    }
   }
   release_wave_state(wf);
 }
@@ -2295,8 +2312,7 @@ void RaceDetectorPlugin::onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefro
     detector->barrierRoundCompleted(roundId(round), std::span(waves.data(), count), wholeWorkgroup);
     return;
   }
-  // A cluster round's members span workgroups, and so detectors. Each detector
-  // orders only its own waves; ordering between workgroups is not modeled.
+  // A cluster round's members span workgroups, and so detectors.
   std::vector<std::pair<RaceDetector *, std::vector<WaveId>>> members;
   const auto entry = [&](RaceDetector *detector) -> std::vector<WaveId> & {
     auto it = std::ranges::find(members, detector, &decltype(members)::value_type::first);
@@ -2314,6 +2330,26 @@ void RaceDetectorPlugin::onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefro
     if (WaveRaceState *race = tracked_race_state(*wf)) {
       entry(race->getDetector()).push_back(race->getWaveId());
     }
+  }
+  if (!members.empty() && notified.front()->cluster_size() > 1) {
+    std::vector<RaceDetector *> contributors;
+    contributors.reserve(notified.front()->cluster_size());
+    for (const auto &member : members) {
+      contributors.push_back(member.first);
+    }
+    // A whole workgroup can halt between a counted signal and the CP
+    // resolving that round. Once the CP retires the workgroup it withdraws
+    // its outstanding signals, and onAmdgpuWorkgroupCompleted drops it.
+    for (const auto &[key, member] : draining_members_) {
+      if (key.first == notified.front()->dispatch_id() &&
+          member.cluster_base == notified.front()->cluster_base_wg_id()) {
+        auto *detector = member.last_wave->getDetector();
+        if (detector->findRound(roundId(round))) {
+          contributors.push_back(detector);
+        }
+      }
+    }
+    RaceDetector::joinClusterReleases(roundId(round), contributors);
   }
   for (auto &[detector, waves] : members) {
     detector->barrierRoundCompleted(roundId(round), waves, wholeWorkgroup);
