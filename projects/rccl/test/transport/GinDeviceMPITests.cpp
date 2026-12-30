@@ -8383,8 +8383,9 @@ float rsSymDecode(ncclDataType_t type, const uint8_t* in, bool fp8Fnuz) {
   }
 }
 
-// gfx1250's arch table withdraws symmetric RS below 2 MiB (SPX symMaxR2 = 0, SPX/DPX symMinR2 = 2 MiB),
-// so the symmetric RS tests run there only with the window lifted; the mi455 suites set both vars.
+// gfx1250's arch tables withdraw symmetric RS at these sizes (SPX symMaxR2 = 0; DPX symMinR2 is 32 MiB, or
+// nRanks x 1 MiB from 16 ranks, and fp8 Sum leaves symk), so the symmetric RS tests run there only with the window
+// lifted; the mi455 suites set both vars, which also keeps fp8 Sum on symk.
 // Collective: every rank must call it.
 std::string gfx1250SymRsSkipReason(ncclComm_t comm, size_t maxBytes) {
   const bool gfx1250 = comm->archName != nullptr && std::strstr(comm->archName, "gfx1250") != nullptr;

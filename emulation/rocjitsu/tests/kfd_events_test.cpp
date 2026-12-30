@@ -134,10 +134,11 @@ TEST_P(KfdEventOrderingTest, AutoResetSignalReachesWaiter) {
   const auto deliver = [&] {
     if (source == 2 || source == 3) {
       std::atomic_ref<uint64_t>(slots[id]).store(id, std::memory_order_release);
-      if (source == 2)
+      if (source == 2) {
         events.notify_idle();
-      else
+      } else {
         events.signal_interrupt(id, true);
+      }
     } else {
       signal(id, source);
     }

@@ -20,12 +20,14 @@ public:
         delay_(request.settings.contains("delay")) {}
 
   void startup() override {
-    if (fail_)
+    if (fail_) {
       engine()->request_exit("shutdown probe failure", 1);
+    }
   }
   void drain() const {
-    if (delay_)
+    if (delay_) {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     std::ofstream(path_, std::ios::app) << "drain\n";
   }
   void shutdown() override { std::ofstream(path_, std::ios::app) << "shutdown\n"; }
@@ -38,8 +40,9 @@ private:
 
 ComponentResult make_probe(const ComponentRequest &request, util::DiagnosticEmitter diagnostic) {
   const auto path = request.settings.find("path");
-  if (path == request.settings.end())
+  if (path == request.settings.end()) {
     return diagnostic.emit() << "shutdown probe requires a path";
+  }
   return std::make_unique<ShutdownProbe>(request, path->second);
 }
 
@@ -48,9 +51,11 @@ ComponentResult make_probe(const ComponentRequest &request, util::DiagnosticEmit
 TopologyProvider linked_topology_provider() {
   static constexpr ComponentFactory factories[] = {{"test_shutdown_probe", make_probe}};
   return {factories, nullptr, [](const simdojo::Topology &topology) {
-            for (auto *component : topology.collect_all_components())
-              if (auto *probe = dynamic_cast<ShutdownProbe *>(component))
+            for (auto *component : topology.collect_all_components()) {
+              if (auto *probe = dynamic_cast<ShutdownProbe *>(component)) {
                 probe->drain();
+              }
+            }
           }};
 }
 

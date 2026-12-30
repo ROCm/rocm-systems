@@ -188,16 +188,17 @@ TEST(AmdhsaMetadata, VersionInspectionRequiresABoundedAmdhsaHeader) {
     std::vector<uint8_t> image = original;
     Elf64_Ehdr header{};
     std::memcpy(&header, image.data(), sizeof(header));
-    if (variant == 0)
+    if (variant == 0) {
       header.e_ident[0] = 0;
-    else if (variant == 1)
+    } else if (variant == 1) {
       header.e_ident[EI_CLASS] = ELFCLASS32;
-    else if (variant == 2)
+    } else if (variant == 2) {
       header.e_ident[EI_DATA] = 2;
-    else if (variant == 3)
+    } else if (variant == 3) {
       header.e_ident[EI_OSABI] = ELFOSABI_NONE;
-    else
+    } else {
       header.e_machine = EM_X86_64;
+    }
     std::memcpy(image.data(), &header, sizeof(header));
     std::string error;
     EXPECT_TRUE(amdhsa::inspect_code_object_version(image, root, &error).failed());

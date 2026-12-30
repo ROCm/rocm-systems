@@ -232,9 +232,11 @@ TEST(RocjitsuCliDaemon, VacantStandardSlotsRemainVacantOnlyInTheApplication) {
     if (launcher == 0) {
       setenv("XDG_RUNTIME_DIR", directory.path().c_str(), 1);
       setenv("ROCJITSU_RUNTIME_DIR", runtime.c_str(), 1);
-      for (int fd = 0; fd <= STDERR_FILENO; ++fd)
-        if (mask & (1u << fd))
+      for (int fd = 0; fd <= STDERR_FILENO; ++fd) {
+        if (mask & (1u << fd)) {
           close(fd);
+        }
+      }
       execl(daemon_bin(), daemon_bin(), "--daemon", "--config", daemon_config(), "--", "/bin/sh",
             "-c", check.c_str(), "stdio", interposer_dup_bin(), nullptr);
       _exit(127);

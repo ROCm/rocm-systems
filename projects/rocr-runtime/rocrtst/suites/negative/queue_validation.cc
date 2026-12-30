@@ -561,10 +561,7 @@ void QueueValidation::QueueValidationForInvalidWorkGroupSize(hsa_agent_t cpuAgen
               CallbackQueueErrorHandling, &user_data[ii][jj - 1], 0, 0, &queue[ii]);
       ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
-      // FIX: Original code used |= which accumulated stale dimension bits
-      // across iterations (jj=1,2,3). By jj=2, setup had bits from jj=1
-      // OR'd in, corrupting the dimension field. Changed to = assignment.
-      aql().setup = jj << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
+      aql().setup |= jj << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
       aql().workgroup_size_x = (jj == 1) ? (uint16_t)-1 : 1;
       aql().workgroup_size_y = (jj == 2) ? (uint16_t)-1 : 1;
       aql().workgroup_size_z = (jj == 3) ? (uint16_t)-1 : 1;
