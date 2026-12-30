@@ -25,6 +25,7 @@ from __future__ import annotations
 import ctypes
 import multiprocessing as mp
 import os
+import signal
 import socket
 import threading
 import time
@@ -983,7 +984,9 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
 
     Returns ``{rank: (status, result)}`` for this node's ranks, with status
     ``ok``, ``unavailable`` (the backend did not come up) or ``error`` (result
-    is the traceback).
+    is the traceback). A rank whose process dies without reporting (e.g. a
+    segfault) is an ``error`` as soon as that is seen, and its barrier is
+    broken so that the ranks waiting on it fail too instead of timing out.
     """
     if nranks % nodes:
         raise ValueError(f"{nranks} ranks do not split evenly over {nodes} nodes")
@@ -1010,22 +1013,38 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
             return barrier
         return NodesBarrier(barrier, rendezvous, run, r == ranks[0], timeout)
 
-    procs = [ctx.Process(target=_worker,
-                         args=(fn, r, nranks, uid, backend, rank_barrier(r), queue, kwargs,
-                               {k: str(v) for k, v in (rank_env(r) if rank_env else {}).items()}))
-             for r in ranks]
-    for p in procs:
+    barriers = {r: rank_barrier(r) for r in ranks}
+    procs = {r: ctx.Process(target=_worker,
+                            args=(fn, r, nranks, uid, backend, barriers[r], queue, kwargs,
+                                  {k: str(v) for k, v in (rank_env(r) if rank_env else {}).items()}))
+             for r in ranks}
+    for p in procs.values():
         p.start()
     results = {}
     deadline = time.monotonic() + timeout
-    try:
-        for _ in ranks:
-            rank, status, result = queue.get(timeout=max(0, deadline - time.monotonic()))
+    while len(results) < len(ranks) and time.monotonic() < deadline:
+        # A rank's result is in the queue before its process exits, so a rank that had exited
+        # before a get that then found the queue empty died without reporting (e.g. a segfault).
+        exited = [r for r in ranks if r not in results and procs[r].exitcode is not None]
+        try:
+            rank, status, result = queue.get(timeout=min(1.0, max(0, deadline - time.monotonic())))
             results[rank] = (status, result)
-    except Exception:  # noqa: BLE001 -- queue.Empty: a rank hung
-        for r in ranks:
-            results.setdefault(r, ("error", f"rank {r}: no result within {timeout:.0f} s"))
-    for p in procs:
+            continue
+        except Exception:  # noqa: BLE001 -- queue.Empty
+            pass
+        for r in exited:
+            code = procs[r].exitcode
+            how = f"exited with code {code}"
+            if code < 0:
+                try:
+                    how = f"killed by {signal.Signals(-code).name}"
+                except ValueError:  # a real-time signal has no name
+                    how = f"killed by signal {-code}"
+            results[r] = ("error", f"rank {r}: {how} before reporting a result")
+            barriers[r].abort()
+    for r in ranks:
+        results.setdefault(r, ("error", f"rank {r}: no result within {timeout:.0f} s"))
+    for p in procs.values():
         p.join(timeout=10)
         if p.is_alive():
             p.kill()
