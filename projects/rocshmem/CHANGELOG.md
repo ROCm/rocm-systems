@@ -16,6 +16,8 @@
   consumers such as Triton, which cannot reference device globals or pass structs, can call them directly.
   The reduce wrappers previously took an `int team` that had to be `0`. The explicit
   `rocshmem_ctx_*` wrappers and the C++ API in `rocshmem.hpp` are unchanged.
+* rocSHMEM's own executables (functional and unit tests, examples, tools) now link with `--offload-compress`
+  in Debug and RelWithDebInfo builds. Disable with `-DROCSHMEM_OFFLOAD_COMPRESS=OFF`. `roc::rocshmem` consumers are not affected.
 
 ## rocSHMEM 3.9.0 for ROCm 10.3
 
