@@ -1900,6 +1900,7 @@ device::Memory* Device::createMemory(
   if ((memory != nullptr) && (memory->memoryType() != Resource::Pinned) &&
       (memory->memoryType() != Resource::Remote) &&
       (memory->memoryType() != Resource::RemoteUSWC) &&
+      (memory->memoryType() != Resource::RemoteGpuOnly) &&
       (memory->memoryType() != Resource::ExternalPhysical) &&
       ((owner.getHostMem() != nullptr) ||
        ((nullptr != owner.parent()) && (owner.getHostMem() != nullptr)))) {

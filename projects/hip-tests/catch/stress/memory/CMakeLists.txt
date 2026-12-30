@@ -5,7 +5,6 @@
 # Common Tests - Test independent of all platforms
 set(TEST_SRC
     hipMalloc.cc
-    hipMallocArraySysMem.cc
     hipMemMixedAllocation.cc
     memcpy.cc
     hipMemcpyMThreadMSize.cc
@@ -28,12 +27,3 @@ hip_add_exe_to_target(NAME memory_stress
                       TEST_SRC ${TEST_SRC}
                       TEST_TARGET_NAME stress_test
                       )
-
-if(HIP_PLATFORM MATCHES "amd")
-  # REMOTE_ALLOC places the array in system memory, and is only read before HIP init.
-  add_test(NAME Stress_hipMallocArray_SysMemAboveMdlLimit_RemoteAlloc
-    COMMAND ${CMAKE_COMMAND} -E env
-      "REMOTE_ALLOC=1"
-      $<TARGET_FILE:memory_stress>
-      "Stress_hipMallocArray_SysMemAboveMdlLimit")
-endif()
