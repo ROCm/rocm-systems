@@ -16,13 +16,15 @@
 # compile it as C++. configure_file() reruns CMake when a .c file
 # changes, so the copies stay up to date.
 #
-# The target links hipfile, as a consumer would, and gets the hipFile
-# include directory from it. That also checks that hipfile doesn't
-# impose a language standard on its consumers: CMake compiles a target
-# with the highest standard any of its dependencies require, so a
-# cxx_std_* or c_std_* usage requirement on hipfile would raise this
-# target above C11 or C++11, and header-check.c fails with #error if
-# it isn't compiled as exactly those.
+# The target links only hipfile, as a consumer would. It gets the hipFile
+# include directory from hipfile, and the HIP include directory and
+# platform definition that hipfile.h needs from the hip::host that hipfile
+# links PUBLIC, so the headers don't compile unless hipfile passes those
+# on. That also checks that hipfile doesn't impose a language standard on
+# its consumers: CMake compiles a target with the highest standard any of
+# its dependencies require, so a cxx_std_* or c_std_* usage requirement
+# on hipfile would raise this target above C11 or C++11, and
+# header-check.c fails with #error if it isn't compiled as exactly those.
 #
 # The hipFile include directory isn't SYSTEM, since hipfile is a target
 # in this build rather than an imported one, so warnings from the headers
@@ -59,7 +61,7 @@ set_target_properties(hipfile_header_check PROPERTIES
 )
 
 target_link_libraries(hipfile_header_check
-    PRIVATE hipfile hip::host
+    PRIVATE hipfile
 )
 
 target_compile_options(hipfile_header_check

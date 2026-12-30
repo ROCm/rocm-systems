@@ -12,12 +12,12 @@ set(_MICRO_DDA_DIR ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda)
 # hipify renames .cu to .cu.cpp
 set(_MICRO_DDA_DEFS
   DDA_ALL_GATHER_FABRIC_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_fabric.cu.cpp"
+  DDA_ALL_GATHER_FABRIC_HIER_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_fabric_hier.cu.cpp"
   DDA_ALL_GATHER_FABRIC_LL_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_fabric_ll.cu.cpp"
   DDA_ALL_GATHER_FABRIC_LL128_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_fabric_ll128.cu.cpp"
   DDA_ALL_GATHER_IPC_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_ipc.cu.cpp"
   DDA_ALL_REDUCE_FABRIC_CC_PATH="${_MICRO_DDA_DIR}/all_reduce/dda_all_reduce_fabric.cu.cpp"
   DDA_ALL_REDUCE_FABRIC_LL_CC_PATH="${_MICRO_DDA_DIR}/all_reduce/dda_all_reduce_fabric_ll.cu.cpp"
-  DDA_ALL_REDUCE_FABRIC_LL128_CC_PATH="${_MICRO_DDA_DIR}/all_reduce/dda_all_reduce_fabric_ll128.cu.cpp"
   DDA_ALL_REDUCE_IPC_CC_PATH="${_MICRO_DDA_DIR}/all_reduce/dda_all_reduce_ipc.cu.cpp"
   DDA_ALLTOALL_FABRIC_CC_PATH="${_MICRO_DDA_DIR}/alltoall/dda_alltoall_fabric.cu.cpp"
   DDA_ALLTOALL_FABRIC_LL_CC_PATH="${_MICRO_DDA_DIR}/alltoall/dda_alltoall_fabric_ll.cu.cpp"
@@ -66,6 +66,10 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabric all_gather/dda-a
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
 
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabricHier all_gather/dda-all-gather-fabric-hier-test.cc
+  KERNELS
+  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabricLl all_gather/dda-all-gather-fabric-ll-test.cc
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
@@ -94,10 +98,6 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabricLl all_reduce/dda
   SOURCES
     ${_MICRO_DDA_COLL_SOURCES}
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
-
-rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabricLl128 all_reduce/dda-all-reduce-fabric-ll128-test.cc
-  KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceIpc all_reduce/dda-all-reduce-ipc-test.cc
   KERNELS

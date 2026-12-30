@@ -197,6 +197,8 @@ TEST(OlderNormalizedConversion, Arithmetic) {
             const bool sgpr = sample.form == Form::ScalarSource;
             const bool high = sample.form == Form::HighHalf;
             const bool e32_high = sample.form == Form::E32HighHalf;
+            // GFX10 unary NORM ignores VOP3 OP_SEL on both source and destination.
+            const bool select_high = sdwa || e32_high || (high && (packed || cdna || packed_e32));
             const bool vop3 = packed || sample.form == Form::Vop3 || high;
             if ((packed && (sdwa || dpp || sample.form == Form::Vop1 || e32_high)) ||
                 (high && !half) || (sdwa && packed_e32) || (e32_high && !packed_e32) ||
@@ -252,16 +254,20 @@ TEST(OlderNormalizedConversion, Arithmetic) {
                   semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
                   sample.form != Form::SuppressedDpp && !wave->dx10_clamp()) {
                 for (int lane = 0; lane < lanes; ++lane) {
-                  if (!(wave->exec() >> lane & 1))
+                  if (!(wave->exec() >> lane & 1)) {
                     continue;
+                  }
                   uint32_t raw = sgpr ? 0x3f801fff : a[dpp ? lane ^ 1 : lane];
-                  if (high || e32_high || sdwa)
+                  if (select_high) {
                     raw >>= 16;
+                  }
                   const uint16_t magnitude = uint16_t(raw) & 0x7fff;
-                  if (magnitude > 0x7c00 && !(magnitude & 0x0200))
-                    expected_status |= RJ_ARITH_EXCEPTION_INVALID;
-                  if (magnitude && magnitude < 0x0400 && (wave->fp_denorm_mode_f16_f64() & 1))
-                    expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                  if (magnitude > 0x7c00 && !(magnitude & 0x0200)) {
+                    expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+                  }
+                  if (magnitude && magnitude < 0x0400 && (wave->fp_denorm_mode_f16_f64() & 1)) {
+                    expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+                  }
                 }
               }
               EXPECT_EQ(wave->trapsts(), expected_status);
@@ -272,7 +278,7 @@ TEST(OlderNormalizedConversion, Arithmetic) {
                 uint32_t expected = old;
                 if ((exec_mask >> lane & 1) && sample.form != Form::SuppressedDpp) {
                   uint32_t raw_a = sgpr ? 0x3f801fff : a[dpp ? lane ^ 1 : lane], raw_b = b[lane];
-                  if (high || e32_high || sdwa) {
+                  if (select_high) {
                     raw_a >>= 16;
                   }
                   if (packed && high) {
@@ -286,7 +292,7 @@ TEST(OlderNormalizedConversion, Arithmetic) {
                         lo | (uint32_t(reference(raw_b, half, operation & 1, sample.absolute & 2,
                                                  sample.negate & 2, *wave))
                               << 16);
-                  } else if (sdwa || high || e32_high) {
+                  } else if (select_high) {
                     expected = (old & 0xffff) | (lo << 16);
                   } else {
                     expected = (cdna ? 0 : old & 0xffff0000) | lo;

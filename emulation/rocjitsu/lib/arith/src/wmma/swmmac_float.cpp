@@ -16,8 +16,8 @@ namespace rocjitsu::arith {
 // Accumulate decoded sparse products into input.acc using loose FP32 arithmetic.
 // A/C modifiers must already be applied; mode supplies B pair-position negation.
 void swmmac_float_accumulate(uint32_t mode, SwmmacFloatInputs &input) {
-  const uint32_t flip[] = {mode & RJ_ARITH_WMMA_NEG_LO_B ? 0x80000000u : 0,
-                           mode & RJ_ARITH_WMMA_NEG_HI_B ? 0x80000000u : 0};
+  const uint32_t flip[] = {mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B ? 0x80000000u : 0,
+                           mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B ? 0x80000000u : 0};
   for (int row = 0; row < 16; ++row) {
     for (int col = 0; col < 16; ++col) {
       float acc = input.acc[row][col];

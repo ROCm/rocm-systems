@@ -38,6 +38,7 @@ THE SOFTWARE.
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <regex>
 #include <set>
 #include <string>
@@ -254,6 +255,50 @@ TEST(ConfigGetTest, ReportsNoSettingWhenItFails) {
   EXPECT_EQ(rdc_config_get(nullptr, 1, &settings), RDC_ST_INVALID_HANDLER);
   EXPECT_EQ(settings.total_settings, 0u);
   EXPECT_EQ(rdc_config_get(nullptr, 1, nullptr), RDC_ST_BAD_PARAMETER);
+}
+
+// Each of these wrappers returns RDC_ST_INVALID_HANDLER for a null handle and valid other
+// arguments.
+TEST(NullHandleTest, WrappersRefuseANullHandle) {
+  constexpr rdc_status_t kRefused = RDC_ST_INVALID_HANDLER;
+  rdc_device_attributes_t attributes;
+  rdc_field_group_info_t field_group_info;
+  auto test_result = std::make_unique<rdc_diag_test_result_t>();
+  rdc_config_setting_t setting = {};
+  rdc_config_setting_list_t settings;
+  unsigned int components = 0;
+  auto health = std::make_unique<rdc_health_response_t>();
+  rdc_policy_t policy = {};
+  uint32_t count = 0;
+  rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS];
+  auto topology = std::make_unique<rdc_device_topology_t>();
+  auto link_status = std::make_unique<rdc_link_status_t>();
+
+  EXPECT_EQ(rdc_field_update_all(nullptr, 0), kRefused);
+  EXPECT_EQ(rdc_job_remove_all(nullptr), kRefused);
+  EXPECT_EQ(rdc_group_gpu_add(nullptr, 1, 0), kRefused);
+  EXPECT_EQ(rdc_device_get_attributes(nullptr, 0, &attributes), kRefused);
+  EXPECT_EQ(rdc_group_field_add_field(nullptr, 1, RDC_FI_GPU_COUNT), kRefused);
+  EXPECT_EQ(rdc_group_field_get_info(nullptr, 1, &field_group_info), kRefused);
+  EXPECT_EQ(rdc_field_unwatch(nullptr, 1, 1), kRefused);
+  EXPECT_EQ(rdc_group_gpu_destroy(nullptr, 1), kRefused);
+  EXPECT_EQ(rdc_group_field_destroy(nullptr, 1), kRefused);
+  EXPECT_EQ(rdc_test_case_run(nullptr, 1, RDC_DIAG_COMPUTE_PROCESS, nullptr, 0, test_result.get(),
+                              nullptr),
+            kRefused);
+  EXPECT_EQ(rdc_config_set(nullptr, 1, setting), kRefused);
+  EXPECT_EQ(rdc_config_get(nullptr, 1, &settings), kRefused);
+  EXPECT_EQ(rdc_config_clear(nullptr, 1), kRefused);
+  EXPECT_EQ(rdc_health_set(nullptr, 1, RDC_HEALTH_WATCH_PCIE), kRefused);
+  EXPECT_EQ(rdc_health_get(nullptr, 1, &components), kRefused);
+  EXPECT_EQ(rdc_health_check(nullptr, 1, health.get()), kRefused);
+  EXPECT_EQ(rdc_health_clear(nullptr, 1), kRefused);
+  EXPECT_EQ(rdc_policy_set(nullptr, 1, policy), kRefused);
+  EXPECT_EQ(rdc_policy_get(nullptr, 1, &count, policies), kRefused);
+  EXPECT_EQ(rdc_policy_delete(nullptr, 1, RDC_POLICY_COND_THERMAL), kRefused);
+  EXPECT_EQ(rdc_policy_unregister(nullptr, 1), kRefused);
+  EXPECT_EQ(rdc_device_topology_get(nullptr, 0, topology.get()), kRefused);
+  EXPECT_EQ(rdc_link_status_get(nullptr, link_status.get()), kRefused);
 }
 
 // Calls from several threads at once; ThreadSanitizer checks how they share state.

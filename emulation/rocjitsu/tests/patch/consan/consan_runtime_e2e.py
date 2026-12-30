@@ -4,6 +4,7 @@
 """Exercise separate preparation, real HSA recording, and capture-reader processes."""
 
 import argparse
+import ctypes
 import datetime
 import hashlib
 import json
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -24,6 +26,15 @@ from group_flat_width_oracle import FLAT_WIDTH_CASES, assert_flat_width_observat
 ROW_ENTERED = 1
 ROW_EXITED = 2
 ROW_EXHAUSTED = 4
+
+# Every command normally finishes in about a second. The diagnostics taken
+# after a timeout must also fit within the 120-second CTest limit.
+RUN_TIMEOUT_SECONDS = 60
+GDB_TIMEOUT_SECONDS = 30
+
+# Yama lets the named tracer and its descendants attach. Naming the driver
+# allows the gdb process it launches.
+PR_SET_PTRACER = 0x59616D61
 
 REPEATED_RECORDING_SECOND_LANES = {
     'recording_distinct_lanes': 1,
@@ -316,6 +327,115 @@ def uniform_store_masks(wave_size):
     return (3 << 62, 1 << 63) if wave_size == 64 else (3, 1)
 
 
+def allow_driver_tracer():
+    driver_pid = ctypes.c_ulong(os.getppid())
+    zero = ctypes.c_ulong(0)
+    ctypes.CDLL(None).prctl(PR_SET_PTRACER, driver_pid, zero, zero, zero)
+
+
+def read_proc(path):
+    try:
+        return path.read_text(errors='replace').strip()
+    except OSError as error:
+        return f'<{error.strerror or error}>'
+
+
+def stat_fields(text):
+    # Fields after the parenthesized command name, starting with the state.
+    end = text.rfind(')')
+    return [] if end < 0 else text[end + 2 :].split()
+
+
+def process_group_members(group):
+    members = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        fields = stat_fields(read_proc(entry / 'stat'))
+        if len(fields) > 2 and fields[2] == str(group):
+            members.append(int(entry.name))
+    return sorted(members)
+
+
+def describe_hung_process(pid, gdb, deadline):
+    process = Path('/proc') / str(pid)
+    command = read_proc(process / 'cmdline').replace('\0', ' ').strip()
+    lines = [f'process {pid}: {command}']
+    try:
+        tasks = sorted((process / 'task').iterdir(), key=lambda task: int(task.name))
+    except OSError as error:
+        tasks = []
+        lines.append(f'  threads unavailable: {error.strerror or error}')
+    for task in tasks:
+        state = (stat_fields(read_proc(task / 'stat')) or ['?'])[0]
+        syscall_text = read_proc(task / 'syscall')
+        syscall = (
+            syscall_text
+            if syscall_text.startswith('<')
+            else (syscall_text.split() or ['?'])[0]
+        )
+        lines.append(
+            f'  thread {task.name} {read_proc(task / "comm")}: state {state}, '
+            f'wchan {read_proc(task / "wchan")}, syscall {syscall}'
+        )
+    if gdb is None:
+        lines.append('  gdb not found; no user-space backtraces')
+        return lines
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        lines.append('  gdb time budget exhausted')
+        return lines
+    try:
+        result = subprocess.run(
+            [
+                gdb,
+                '-nx',
+                '-batch',
+                '-iex',
+                'set debuginfod enabled off',
+                '-p',
+                str(pid),
+                '-ex',
+                'thread apply all bt',
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors='replace',
+            timeout=timeout,
+            check=False,
+        )
+        lines += [result.stdout, result.stderr]
+        if result.returncode:
+            lines.append(f'  gdb exited with status {result.returncode}')
+    except subprocess.TimeoutExpired as error:
+        # Keep the stacks GDB printed before the deadline. The exception holds
+        # them as bytes, or None, even with text=True.
+        lines += [
+            (output or b'').decode(errors='replace')
+            for output in (error.stdout, error.stderr)
+        ]
+        lines.append(f'  gdb did not finish within {timeout:g} seconds')
+    except OSError as error:
+        lines.append(f'  gdb could not start: {error.strerror or error}')
+    return lines
+
+
+def describe_hung_group(group):
+    gdb = shutil.which('gdb')
+    deadline = time.monotonic() + GDB_TIMEOUT_SECONDS
+    try:
+        members = process_group_members(group)
+    except OSError as error:
+        return f'process list unavailable: {error.strerror or error}\n'
+    if not members:
+        return 'no live processes found in process group\n'
+    lines = []
+    for pid in members:
+        lines += describe_hung_process(pid, gdb, deadline)
+    return '\n'.join(lines) + '\n'
+
+
 class Driver:
     def __init__(self, args):
         self.args = args
@@ -374,34 +494,60 @@ class Driver:
                     *argv,
                 ]
         started = time.perf_counter()
-        result = subprocess.run(
+        hang = None
+        with subprocess.Popen(
             argv,
             env=environment or self.environment,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=60,
-            check=False,
-        )
-        (self.directory / f'{label}.stdout').write_text(result.stdout)
-        (self.directory / f'{label}.stderr').write_text(result.stderr)
+            # Killing the command can leave a partial multibyte character.
+            errors='backslashreplace',
+            start_new_session=True,
+            preexec_fn=allow_driver_tracer,
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=RUN_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                hang = describe_hung_group(process.pid)
+            finally:
+                # Terminal interrupts do not reach the command's own session.
+                if process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            if hang is not None:
+                stdout, stderr = process.communicate()
+        (self.directory / f'{label}.stdout').write_text(stdout)
+        (self.directory / f'{label}.stderr').write_text(stderr)
         self.commands.append(
             {
                 'label': label,
                 'argv': argv,
-                'exit_status': result.returncode,
+                'exit_status': None if hang is not None else process.returncode,
+                'timed_out': hang is not None,
                 'elapsed_seconds': time.perf_counter() - started,
             }
         )
-        if result.returncode == 77:
+        if hang is not None:
+            (self.directory / f'{label}.hang').write_text(hang)
+            stdout_tail = '' if not stdout or stdout.endswith('\n') else '\n'
+            raise AssertionError(
+                f'{label}: no exit after {RUN_TIMEOUT_SECONDS} seconds\n'
+                f'command: {argv!r}\n{hang}'
+                f'--- stdout ---\n{stdout}{stdout_tail}--- stderr ---\n{stderr}'
+            )
+        if process.returncode == 77:
             if self.args.require_agent:
                 raise AssertionError(
                     f'{label}: required simulated {self.args.target} agent unavailable'
                 )
             raise HardwareUnavailable()
         assert (
-            result.returncode == expected
-        ), f'{label}: expected exit {expected}, got {result.returncode}\n{result.stderr}'
-        return result.stdout
+            process.returncode == expected
+        ), f'{label}: expected exit {expected}, got {process.returncode}\n{stderr}'
+        return stdout
 
     def execute(self):
         args = self.args
@@ -722,6 +868,11 @@ class Driver:
             guest = original.read_bytes()
             prepared = (artifact / 'prepared.hsaco').read_bytes()
             atomic = struct.pack('<III', 0xEE0D407C, 0x02180005, 2)
+            cdna = args.target in ('gfx942', 'gfx950')
+            if cdna:
+                atomic = struct.pack('<II', 0xDD098000, 0x001E0100)
+            elif args.target == 'gfx1100':
+                atomic = struct.pack('<II', 0xDCD64000, 0x001E0100)
             assert guest.count(atomic) == prepared.count(atomic) == 1
             pc, final = guest.index(atomic), prepared.index(atomic)
             nop, load, store, ds, xcnt = (
@@ -734,7 +885,18 @@ class Driver:
             wb = [0xEE0B007C, 0x00080000, 0]
             earlier_ds_wait = fixture_name == 'publication_earlier_ds_wait'
             weak = fixture_name == 'publication_no_release' or earlier_ds_wait
-            if args.target == 'gfx1201':
+            branch_opcode = 0xBFA0
+            if cdna:
+                load = 0xBF8C0F70
+                release = [0xE0A08000, 0, 0xBF8C0070]
+                prefix = struct.pack('<3I', *([nop] * 3 if weak else release))
+                acquire = struct.pack('<2I', 0xE0A48000, 0)
+                branch_opcode = 0xBF82
+            elif args.target == 'gfx1100':
+                load = 0xBF8903F7
+                prefix = struct.pack('<2I', 0xBC7C0000, nop if weak else 0xBF89FC07)
+                acquire = struct.pack('<4I', 0xE0B00000, 0, 0xE0AC0000, 0)
+            elif args.target == 'gfx1201':
                 prefix = struct.pack('<2I', store, nop if weak else 0xBFC80000)
                 acquire = struct.pack('<3I', 0xEE0AC07C, 0x00080000, 0)
             else:
@@ -752,31 +914,33 @@ class Driver:
             if earlier_ds_wait:
                 # The original LDS drain precedes the addend definition.
                 wait_distance = 16 if args.target == 'gfx1201' else 44
+                if cdna:
+                    wait_distance = 28
                 guest_wait = pc - wait_distance
                 prepared_wait = final - wait_distance
                 assert (
                     guest[guest_wait : guest_wait + 4]
                     == prepared[prepared_wait : prepared_wait + 4]
-                    == struct.pack('<I', ds)
+                    == struct.pack('<I', 0xBF8CC07F if cdna else ds)
                 )
             assert (
                 guest[pc - len(prefix) : pc]
                 == prepared[final - len(prefix) : final]
                 == prefix
             )
-            start = pc + 16
-            relocated = final + 16
+            start = pc + len(atomic) + 4
+            relocated = final + len(atomic) + 4
             assert (
                 guest[start : start + len(acquire)]
                 == prepared[relocated : relocated + len(acquire)]
                 == acquire
             )
-            branch, opcode = struct.unpack_from('<hH', prepared, final + 12)
-            assert opcode == 0xBFA0
-            target = final + 16 + branch * 4
+            branch, opcode = struct.unpack_from('<hH', prepared, final + len(atomic))
+            assert opcode == branch_opcode
+            target = relocated + branch * 4
             assert (
                 prepared[target : target + 4]
-                == guest[pc + 12 : pc + 16]
+                == guest[start - 4 : start]
                 == struct.pack('<I', load)
             )
         if fixture_name.startswith(('async_to_lds_', 'async_from_lds_')):
@@ -1450,10 +1614,12 @@ class Driver:
                     )
                     assert dispatch['kernel_name'] == 'lds_producer_consumer'
                     assert dispatch['waves_per_workgroup'] == 2
-                    assert (
-                        dispatch['mnemonics']['global_atomic_add_u32']['executions']
-                        == 2
+                    mnemonic = (
+                        'global_atomic_add'
+                        if self.args.target in ('gfx942', 'gfx950')
+                        else 'global_atomic_add_u32'
                     )
+                    assert dispatch['mnemonics'][mnemonic]['executions'] == 2
             (execution,) = decoded['executions']
             rows = execution['rows']
             assert len(rows) == 2

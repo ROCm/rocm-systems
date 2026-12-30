@@ -51,7 +51,7 @@ WaveMask<Lanes> comparison_mask(uint64_t mode, WaveMask<Lanes> exec_mask, Predic
   WaveMask<Lanes> result = 0;
   for (int lane = 0; lane < Lanes; ++lane) {
     int source = lane;
-    bool active = mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)
+    bool active = mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)
                       ? dpp_source(mode, exec_mask, lane, source)
                       : bool((exec_mask >> lane) & 1);
     if (active && predicate(source, lane)) {
@@ -73,7 +73,7 @@ void expect_comparison(const Registers<4, Lanes> &input, WaveMask<Lanes> expecte
   void *storage = aliasing_register < 0 ? static_cast<void *>(&outside)
                                         : static_cast<void *>(r.v[aliasing_register] + 31);
   ASSERT_EQ(call(r, static_cast<Mask *>(storage)), expected_error);
-  if (expected_error == RJ_ARITH_SUCCESS) {
+  if (expected_error == RJ_INTERNAL_ARITH_SUCCESS) {
     std::memcpy(&actual, storage, sizeof actual);
     EXPECT_EQ(actual, expected);
     if (aliasing_register >= 0) {

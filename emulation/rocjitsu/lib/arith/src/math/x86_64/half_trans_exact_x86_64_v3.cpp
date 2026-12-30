@@ -23,8 +23,8 @@ namespace {
 template <Unary Op>
 [[gnu::noinline]] void apply_half_output_cold(uint32_t *d, uint32_t exec_mask, uint64_t flags,
                                               uint32_t mode) {
-  const int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
-  const bool saturate = (flags & RJ_ARITH_FP16_OVFL) != 0;
+  const int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
+  const bool saturate = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
   const unsigned omod = (mode >> 6) & 3;
   const __m256i mask_abs16 = _mm256_set1_epi32(0x7fff);
   const __m256i mask_sign16 = _mm256_set1_epi32(0x8000);
@@ -57,14 +57,15 @@ template <Unary Op>
       value = _mm256_blendv_epi8(value, scaled,
                                  _mm256_cmpgt_epi32(_mm256_set1_epi32(0x7c00), magnitude));
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       __m256i clamp_magnitude = _mm256_and_si256(value, mask_abs16);
       __m256i clamp_nan = _mm256_cmpgt_epi32(clamp_magnitude, _mm256_set1_epi32(0x7c00));
       __m256i clamp_negative = _mm256_cmpgt_epi32(value, _mm256_set1_epi32(0x7fff));
       __m256i clamped = _mm256_andnot_si256(_mm256_or_si256(clamp_nan, clamp_negative),
                                             _mm256_min_epu32(value, _mm256_set1_epi32(0x3c00)));
-      value = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? _mm256_blendv_epi8(clamped, value, clamp_nan)
-                                                   : clamped;
+      value = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
+                  ? _mm256_blendv_epi8(clamped, value, clamp_nan)
+                  : clamped;
     }
     __m256i shifted = _mm256_sll_epi32(value, _mm_cvtsi32_si128(d_shift));
     __m256i merged = _mm256_or_si256(
@@ -81,23 +82,24 @@ template <Unary Op>
 void half_trans_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                                 const uint32_t *a, bool quiet_snan) {
   static_assert(half_unary_rcp_rsq_sqrt<Op> || Op == Unary::Exp || Op == Unary::Log);
-  const int a_shift = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  const int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
-  const bool saturate = (flags & RJ_ARITH_FP16_OVFL) != 0;
+  const int a_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  const int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
+  const bool saturate = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
   const __m256i mask_abs16 = _mm256_set1_epi32(0x7fff);
   const __m256i mask_sign16 = _mm256_set1_epi32(0x8000);
   const __m256i zero = _mm256_setzero_si256();
 
   for (int lane = 0; lane < 32; lane += 8) {
     __m256i words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
-    __m256i raw = _mm256_and_si256(_mm256_srl_epi32(words, _mm_cvtsi32_si128(a_shift)),
-                                   _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-    if (mode & RJ_ARITH_ALU_NEG_A) {
+    __m256i raw =
+        _mm256_and_si256(_mm256_srl_epi32(words, _mm_cvtsi32_si128(a_shift)),
+                         _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+    if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       raw = _mm256_xor_si256(raw, mask_sign16);
     }
     __m256i raw_mag = _mm256_and_si256(raw, mask_abs16);
     __m256i is_nan = _mm256_cmpgt_epi32(raw_mag, _mm256_set1_epi32(0x7c00));
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       __m256i tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400), raw_mag);
       raw = _mm256_blendv_epi8(raw, _mm256_and_si256(raw, mask_sign16), tiny);
       raw_mag = _mm256_andnot_si256(tiny, raw_mag);
@@ -151,7 +153,7 @@ void half_trans_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mod
     __m256i nan_out = quiet_snan ? _mm256_or_si256(raw, _mm256_set1_epi32(0x200)) : raw;
     value = _mm256_blendv_epi8(value, nan_out, is_nan);
 
-    if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
       __m256i magnitude = _mm256_and_si256(value, mask_abs16);
       __m256i tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400), magnitude);
       value = _mm256_blendv_epi8(value, _mm256_and_si256(value, mask_sign16), tiny);
@@ -164,7 +166,7 @@ void half_trans_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mod
                                      _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
     _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), mask, merged);
   }
-  if (mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) [[unlikely]] {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP)) [[unlikely]] {
     apply_half_output_cold<Op>(d, exec_mask, flags, mode);
   }
 }

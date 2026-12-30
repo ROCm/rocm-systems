@@ -141,8 +141,7 @@ static inline __device__ uint4 vecElementAdd(const uint4& a, const uint4& b) {
 
 // One 16 B line of a user buffer: a vector access when this rank's buffers are 16 B aligned (ddaPickAligned), else a
 // copy at the element's alignment, which is correct at any address. The lines a thread moves are the same either way.
-// The Simple kernels below keep their original statement for kAligned, so its code is the same as before, and call
-// these only for the unaligned instance.
+// The Simple kernels below keep their own vector access for kAligned and call these only for the unaligned instance.
 template <bool kAligned, typename T>
 static inline __device__ uint4 ddaUserLoadLine(const T* src) {
   if constexpr (kAligned) {
@@ -161,6 +160,17 @@ static inline __device__ void ddaUserStoreLine(T* dst, const uint4& v) {
   } else {
     __builtin_memcpy(dst, &v, sizeof(v));
   }
+}
+
+// One 16 B-aligned line through a global (address_space(1)) pointer, so the compiler emits a global access, not a flat
+// one. Only for scratch and aligned user buffers.
+static inline __device__ uint4 ddaGlobalLoadLine(const void* src) {
+  const v4u v = *(v4u_gptr)(src);
+  return uint4{v[0], v[1], v[2], v[3]};
+}
+
+static inline __device__ void ddaGlobalStoreLine(void* dst, const uint4& v) {
+  *(v4u_gptr)(dst) = v4u{v.x, v.y, v.z, v.w};
 }
 
 // kAligned: srcbuff is 16 B aligned (ddaUserLoadLine); destbuff always is.
@@ -328,6 +338,7 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
 
 // Copies NRANKS shards of count elements from src into stage at this thread's indices, every load issued before the
 // stores: one round trip, not NRANKS (gfx9 vmcnt also counts stores). kAligned: src is 16 B aligned (ddaUserLoadLine).
+// Accesses to stage, and to src when aligned, are global ones (ddaGlobalLoadLine).
 template <typename T, int NRANKS, bool kAligned = true>
 static inline __device__ void stageShards(const T* src, T* stage, size_t count, const size_t idxStart,
                                           const size_t idxStride) {
@@ -336,14 +347,14 @@ static inline __device__ void stageShards(const T* src, T* stage, size_t count, 
 #pragma unroll
     for (int s = 0; s < NRANKS; ++s) {
       if constexpr (kAligned) {
-        v[s] = reinterpret_cast<const uint4*>(&src[idx + static_cast<size_t>(s) * count])[0];
+        v[s] = ddaGlobalLoadLine(&src[idx + static_cast<size_t>(s) * count]);
       } else {
         v[s] = ddaUserLoadLine<false>(&src[idx + static_cast<size_t>(s) * count]);
       }
     }
 #pragma unroll
     for (int s = 0; s < NRANKS; ++s) {
-      *reinterpret_cast<uint4*>(&stage[idx + static_cast<size_t>(s) * count]) = v[s];
+      ddaGlobalStoreLine(&stage[idx + static_cast<size_t>(s) * count], v[s]);
     }
   }
 }
@@ -361,8 +372,7 @@ inline size_t divRoundUp(size_t a, size_t b) {
 constexpr uint32_t kDdaSimpleThreads = 512;
 
 // True if per-rank data fits in one CUDA block (512 threads, 16-byte loads per thread).
-// Same threshold as getGridAndBlockDims(). DDA AlltoAll uses it to choose in-kernel
-// staging copy for small messages vs pre-kernel cudaMemcpyAsync for larger ones.
+// getGridAndBlockDims() uses it to size a single-block launch.
 inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
   const uint32_t elementsPerThread = 16 / typeSize;
   return count < elementsPerThread * kDdaSimpleThreads;
@@ -411,6 +421,21 @@ inline DdaRsIpcStaging ddaReduceScatterIpcStaging(size_t recvcount, int typeSize
     return DdaRsIpcStaging::InKernel;
   }
   return DdaRsIpcStaging::HostPreCopy;
+}
+
+// Per-peer bytes at or below which the AlltoAll IPC kernel stages sendbuff itself; above it the host pre-copies.
+constexpr size_t kDdaA2aIpcKernelCopyMaxBytes = 512ULL * 1024;
+
+enum class DdaA2aIpcStaging {
+  InKernel,    // kernel copies sendbuff block by block
+  HostPreCopy, // host cudaMemcpyAsync before launch
+};
+
+inline DdaA2aIpcStaging ddaAlltoAllIpcStaging(size_t count, int typeSize) {
+  if (count * static_cast<size_t>(typeSize) <= kDdaA2aIpcKernelCopyMaxBytes) {
+    return DdaA2aIpcStaging::InKernel;
+  }
+  return DdaA2aIpcStaging::HostPreCopy;
 }
 
 // True when the DDA IPC AllReduce tree kernel copies sendbuff itself.
@@ -466,13 +491,6 @@ inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, siz
 
   return std::make_pair(blocks, threads);
 }
-
-// Per-rank staging slot size in scratch bytes, fixed at compile time so the
-// double-buffered layout is identical on every rank and call. The eligibility
-// checks derive their per-message caps from it.
-// Footprint = 2 banks * nRanks * (kDdaLLMaxBytes)
-// example: 128 MiB at 16 MiB for 4 ranks
-constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 
 // Scratch is double buffered under a single epoch counter, so a bank is half of
 // it, floored to 128B so LL128 lines in bank 1 stay 128B-aligned. Every LL/LL128

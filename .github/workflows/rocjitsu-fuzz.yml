@@ -68,6 +68,9 @@ jobs:
       AFL_CRASH_EXITCODE: "1"
       AFL_CRASHING_SEEDS_AS_NEW_CRASH: "1"
       AFL_FAST_CAL: "1"
+      # Recheck timeouts with room for 640 ticks of expensive per-lane atomics
+      # across ten waves and four scheduling modes. Normal timeouts stay unchanged.
+      AFL_HANG_TMOUT: "10000"
       AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES: "1"
       AFL_NO_AFFINITY: "1"
       AFL_NO_UI: "1"

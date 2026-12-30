@@ -457,8 +457,9 @@ struct ChannelMapping
 #if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 1007
         swizzle[idx] = val;
 #else
-        swizzleValue = (swizzleValue & (~(0xF << (4 * idx)))) |  // Existing swizzles
-                       ((Util::uint16(val) & 0xF) << (4 * idx)); // New swizzle
+        swizzleValue = static_cast<Util::uint16>(
+                           (swizzleValue & (~(0xF << (4 * idx)))) |  // Existing swizzles
+                           ((Util::uint16(val) & 0xF) << (4 * idx))); // New swizzle
 #endif
     }
 

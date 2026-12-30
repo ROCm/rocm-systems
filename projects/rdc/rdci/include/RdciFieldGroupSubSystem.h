@@ -36,7 +36,7 @@ class RdciFieldGroupSubSystem : public RdciSubSystem {
   void process() override;
 
  private:
-  void show_help() const;
+  void show_help() const override;
 
   enum OPERATIONS {
     FIELD_GROUP_UNKNOWN = 0,

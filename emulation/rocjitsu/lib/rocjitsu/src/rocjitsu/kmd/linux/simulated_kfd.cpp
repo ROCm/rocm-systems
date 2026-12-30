@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
+#include "rocjitsu/base/procmap_query.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/kmd_device_ops.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
@@ -79,6 +80,7 @@ RJ_DIAGNOSTIC_POP
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -291,8 +293,38 @@ amdgpu::Mtype SimulatedKfd::pte_mtype_for_flags(uint32_t flags, bool shared) {
   return amdgpu::Mtype::RW;
 }
 
-SimulatedKfd::GemVaTransaction::GemVaTransaction(std::shared_ptr<KfdProcess> process)
-    : process_(std::move(process)), alloc_lock_(process_->alloc_mutex_),
+// Explicit KFD addresses need not follow the automatic cursor. Skip
+// occupied pages without advancing the cursor until allocation succeeds.
+static bool find_daemon_va(const auto &allocations, uint64_t &va, uint64_t size, bool automatic) {
+  for (;;) {
+    if (va > UINT64_MAX - size) {
+      return false;
+    }
+    uint64_t next = va;
+    for (const auto &[handle, live] : allocations) {
+      if (!live.size || live.gpu_va >= va + size) {
+        continue;
+      }
+      if (live.gpu_va > UINT64_MAX - live.size) {
+        return false;
+      }
+      const uint64_t end = live.gpu_va + live.size;
+      if (end > va) {
+        if (!automatic || end > UINT64_MAX - 0xFFF) {
+          return false;
+        }
+        next = std::max(next, (end + 0xFFF) & ~uint64_t{0xFFF});
+      }
+    }
+    if (next == va) {
+      return true;
+    }
+    va = next;
+  }
+}
+
+SimulatedKfd::GemVaTransaction::GemVaTransaction(std::shared_ptr<KfdProcess> process, bool staged)
+    : staged_(staged), process_(std::move(process)), alloc_lock_(process_->alloc_mutex_),
       transaction_(process_->begin_page_table_transaction()) {}
 
 int SimulatedKfd::GemVaTransaction::preflight_map(uint64_t gpu_va, size_t size,
@@ -301,6 +333,10 @@ int SimulatedKfd::GemVaTransaction::preflight_map(uint64_t gpu_va, size_t size,
     return -ENODEV;
   }
   if (size == 0 || size > UINT64_MAX - gpu_va) {
+    return -EINVAL;
+  }
+  // Socket BOs reserve their addresses before MAP installs resident PTEs.
+  if (staged_ && !find_daemon_va(process_->allocations_, gpu_va, size, false)) {
     return -EINVAL;
   }
   const auto owner = KfdProcess::VaOwner{KfdProcess::VaOwnerKind::Gem, drm_file_id};
@@ -374,7 +410,7 @@ SimulatedKfd::begin_gem_va_transaction(uint32_t process_id) {
   if (!process) {
     return nullptr;
   }
-  return std::make_unique<GemVaTransaction>(std::move(process));
+  return std::make_unique<GemVaTransaction>(std::move(process), stage_allocations_);
 }
 
 bool SimulatedKfd::supports_pm4_gds_wave_id_reset(uint32_t render_minor) const {
@@ -781,6 +817,66 @@ std::vector<MappedGpuTranslation> mapped_gpu_backing_overlaps(const KfdProcess &
   return mapped;
 }
 
+// An unreported fixed map may have replaced some or all of the CPU
+// pages. Only roll back if every affected view still maps the same
+// shared, writable file bytes. Never reclaim ownership of a view
+// that teardown would unmap: the caller may have mapped it anew.
+bool caller_views_intact(const AllocationMap &allocations, uintptr_t start, uintptr_t end) {
+  auto verify = [&](ProcReader maps) {
+    for (const auto &[_, alloc] : allocations) {
+      auto intact = [&](void *ptr, size_t size, HostMappingKind kind,
+                        std::optional<uint64_t> gpu_va) {
+        if (!ptr || !ranges_overlap(reinterpret_cast<void *>(start), end - start, ptr, size)) {
+          return true;
+        }
+        if (kind != HostMappingKind::CallerMapped || !gpu_va || *gpu_va < alloc.gpu_va) {
+          return false;
+        }
+        const auto base = reinterpret_cast<uintptr_t>(ptr);
+        if (size > UINTPTR_MAX - base || alloc.backing_fd < 0) {
+          return false;
+        }
+        const auto last = std::min(end, base + size);
+        const uint64_t offset = *gpu_va - alloc.gpu_va;
+        struct stat file {};
+        if (host_call(libc_passthrough().fstat_fn, ::fstat, alloc.backing_fd, &file) != 0 ||
+            !S_ISREG(file.st_mode) || file.st_size <= 0 ||
+            offset >= static_cast<uint64_t>(file.st_size) ||
+            last - base > static_cast<uint64_t>(file.st_size) - offset) {
+          return false;
+        }
+        constexpr uint64_t required =
+            PROCMAP_QUERY_VMA_SHARED | PROCMAP_QUERY_VMA_READABLE | PROCMAP_QUERY_VMA_WRITABLE;
+        for (auto pos = std::max(start, base); pos < last;) {
+          procmap_query vma{};
+          const uint64_t expected = offset + (pos - base);
+          if (!query_mapping(maps, pos, vma) || (vma.vma_flags & required) != required ||
+              vma.inode != file.st_ino || makedev(vma.dev_major, vma.dev_minor) != file.st_dev ||
+              expected < vma.vma_offset || expected - vma.vma_offset != pos - vma.vma_start) {
+            return false;
+          }
+          pos = vma.vma_end;
+        }
+        return true;
+      };
+      if (!intact(alloc.host_ptr, alloc.host_mapping_size, alloc.host_mapping_kind, alloc.gpu_va)) {
+        return EAGAIN;
+      }
+      for (const auto &view : alloc.client_views) {
+        if (!intact(view.ptr, view.size, view.kind, view.backing_gpu_va)) {
+          return EAGAIN;
+        }
+      }
+    }
+    return 0;
+  };
+  // The operation and allocation locks exclude other replacements.
+  // Release layout before restoring PTEs: GPU accesses take the
+  // page table lock first. Never start a worker here.
+  const auto layout = host_mapping_lock().lock_shared();
+  return read_proc_file("/proc/self/maps", verify, O_RDONLY | O_CLOEXEC, nullptr, true) == 0;
+}
+
 void reserve_split_views(AllocationMap &allocations, uintptr_t start, uintptr_t end) {
   for (auto &[_, alloc] : allocations) {
     size_t extra = 0;
@@ -1184,44 +1280,59 @@ int write_debug_notification(int fd, const std::function<void()> &before_write =
   clone.flags = CLONE_PIDFD | CLONE_UNTRACED;
   clone.pidfd = reinterpret_cast<uintptr_t>(&raw_pidfd);
   pid_t writer = -1;
-  if (clone3_error_for_testing) {
-    errno = *clone3_error_for_testing;
-  } else {
-    writer = static_cast<pid_t>(::syscall(SYS_clone3, &clone, sizeof(clone)));
-  }
-  if (writer < 0 && (errno == ENOSYS || errno == EPERM)) {
-    raw_pidfd = -1;
-    if (clone_pidfd_error_for_testing) {
-      errno = *clone_pidfd_error_for_testing;
+  auto write_in_child = [&] {
+    if (writer == 0) {
+      const uint64_t one = 1;
+      ssize_t written = 0;
+      do {
+        written = libc_passthrough().write(fd, &one, write_size);
+      } while (written < 0 && errno == EINTR);
+      const int result = written == static_cast<ssize_t>(write_size) ? 0
+                         : written < 0                               ? errno
+                                                                     : EIO;
+      static_cast<void>(::syscall(SYS_exit_group, result));
+      __builtin_unreachable();
+    }
+  };
+  PrivateKfdFd pidfd(PrivateKfdFd::Mode::Busy);
+  bool attempted = false;
+  // Keep the original writer if a late collision costs its pidfd.
+  pidfd.ensure_once([&] {
+    attempted = true;
+    if (clone3_error_for_testing) {
+      errno = *clone3_error_for_testing;
     } else {
-      writer = static_cast<pid_t>(::syscall(SYS_clone, CLONE_PIDFD | CLONE_UNTRACED, nullptr,
-                                            &raw_pidfd, nullptr, nullptr));
+      writer = static_cast<pid_t>(::syscall(SYS_clone3, &clone, sizeof(clone)));
     }
-    if (writer < 0 && (errno == EINVAL || errno == EPERM)) {
+    if (writer < 0 && (errno == ENOSYS || errno == EPERM)) {
       raw_pidfd = -1;
-      writer = static_cast<pid_t>(
-          ::syscall(SYS_clone, CLONE_UNTRACED, nullptr, nullptr, nullptr, nullptr));
+      if (clone_pidfd_error_for_testing) {
+        errno = *clone_pidfd_error_for_testing;
+      } else {
+        writer = static_cast<pid_t>(::syscall(SYS_clone, CLONE_PIDFD | CLONE_UNTRACED, nullptr,
+                                              &raw_pidfd, nullptr, nullptr));
+      }
+      if (writer < 0 && (errno == EINVAL || errno == EPERM)) {
+        raw_pidfd = -1;
+        writer = static_cast<pid_t>(
+            ::syscall(SYS_clone, CLONE_UNTRACED, nullptr, nullptr, nullptr, nullptr));
+      }
     }
+    write_in_child();
+    return writer < 0 ? -1 : raw_pidfd;
+  });
+  // A flushing stream can prevent safe descriptor installation. Use
+  // the same bounded waitpid path as on kernels without CLONE_PIDFD.
+  if (writer < 0 && (!attempted || errno == EMFILE || errno == ENFILE)) {
+    writer = static_cast<pid_t>(
+        ::syscall(SYS_clone, CLONE_UNTRACED, nullptr, nullptr, nullptr, nullptr));
+    write_in_child();
   }
-  if (writer != 0) {
-    const int clone_error = errno;
-    static_cast<void>(::pthread_sigmask(SIG_SETMASK, &previous_signals, nullptr));
-    if (writer < 0) {
-      return -clone_error;
-    }
+  const int clone_error = errno;
+  static_cast<void>(::pthread_sigmask(SIG_SETMASK, &previous_signals, nullptr));
+  if (writer < 0) {
+    return -clone_error;
   }
-  if (writer == 0) {
-    const uint64_t one = 1;
-    ssize_t written = 0;
-    do {
-      written = libc_passthrough().write(fd, &one, write_size);
-    } while (written < 0 && errno == EINTR);
-    const int result = written == static_cast<ssize_t>(write_size) ? 0 : written < 0 ? errno : EIO;
-    static_cast<void>(::syscall(SYS_exit_group, result));
-    __builtin_unreachable();
-  }
-
-  UniqueDriverFd pidfd(raw_pidfd);
   int status = 0;
   const int reap_result =
       reap_notification_writer(writer, pidfd.get(), &status, defer_reap_for_testing);
@@ -1268,59 +1379,66 @@ void update_notification_claims(KfdProcess::DebugSession &session, uint64_t enab
   }
 }
 
-int pidfd_is_exited(int pidfd) {
-  pollfd pfd{pidfd, POLLIN, 0};
-  const int rc = ::poll(&pfd, 1, 0);
-  if (rc < 0) {
-    return -errno;
+int pidfd_is_exited(const PrivateKfdFd &pidfd) {
+  const int events = pidfd.poll_now(POLLIN);
+  if (events < 0) {
+    return events;
   }
-  return rc == 1 && (pfd.revents & (POLLIN | POLLHUP)) ? 1 : 0;
+  if (events & POLLNVAL) {
+    return -EBADF;
+  }
+  return (events & (POLLIN | POLLHUP)) ? 1 : 0;
 }
 
 int procfd_is_zombie(int procfd) {
   // Pin stat through the existing proc directory, never by a recycled PID.
-  UniqueDriverFd stat_fd(libc_passthrough().openat(procfd, "stat", O_RDONLY | O_CLOEXEC, 0));
+  PrivateKfdFd stat_fd(PrivateKfdFd::Mode::Busy);
+  stat_fd.ensure(
+      [&] { return libc_passthrough().openat(procfd, "stat", O_RDONLY | O_CLOEXEC, 0); });
   if (!stat_fd) {
     return errno == ENOENT || errno == ESRCH ? 1 : -errno;
   }
   return proc_stat_is_exited(stat_fd.get());
 }
 
-int pin_process_identity(pid_t pid, UniqueDriverFd &pidfd, UniqueDriverFd &procfd) {
-  const int raw_pidfd = host_pidfd_open(pid, 0);
+int pin_process_identity(pid_t pid, PrivateKfdFd &pidfd, PrivateKfdFd &procfd) {
+  pidfd.set_mode(PrivateKfdFd::Mode::Busy);
+  const int raw_pidfd = pidfd.ensure([&] { return host_pidfd_open(pid, 0); });
   if (raw_pidfd < 0) {
     return errno == ESRCH ? -ESRCH : -errno;
   }
-  pidfd = UniqueDriverFd(raw_pidfd);
 
   const std::string proc_path = "/proc/" + std::to_string(pid);
-  const int raw_procfd =
-      libc_passthrough().openat(AT_FDCWD, proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+  procfd.set_mode(PrivateKfdFd::Mode::Busy);
+  const int raw_procfd = procfd.ensure([&] {
+    return libc_passthrough().openat(AT_FDCWD, proc_path.c_str(),
+                                     O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+  });
   if (raw_procfd < 0) {
     const int open_error = errno;
-    const int exited = pidfd_is_exited(pidfd.get());
+    const int exited = pidfd_is_exited(pidfd);
     return exited == 1 ? -ESRCH : (exited < 0 ? exited : -open_error);
   }
-  procfd = UniqueDriverFd(raw_procfd);
 
-  const int exited = pidfd_is_exited(pidfd.get());
+  const int exited = pidfd_is_exited(pidfd);
   return exited == 0 ? 0 : (exited == 1 ? -ESRCH : exited);
 }
 
 /// @brief Read TracerPid through a procfs directory pinned to the pidfd identity.
-int tracer_pid_of(const UniqueDriverFd &pidfd, const UniqueDriverFd &procfd,
+int tracer_pid_of(const PrivateKfdFd &pidfd, const PrivateKfdFd &procfd,
                   const SimulatedKfd::DebugIdentityValidationHook &validation_hook,
                   pid_t &tracer_pid) {
-  int exited = pidfd_is_exited(pidfd.get());
+  int exited = pidfd_is_exited(pidfd);
   if (exited != 0) {
     return exited == 1 ? -ESRCH : exited;
   }
 
-  UniqueDriverFd status_fd(
-      libc_passthrough().openat(procfd.get(), "status", O_RDONLY | O_CLOEXEC, 0));
+  PrivateKfdFd status_fd(PrivateKfdFd::Mode::Busy);
+  status_fd.ensure(
+      [&] { return libc_passthrough().openat(procfd.get(), "status", O_RDONLY | O_CLOEXEC, 0); });
   if (status_fd.get() < 0) {
     const int open_error = errno;
-    const int exited = pidfd_is_exited(pidfd.get());
+    const int exited = pidfd_is_exited(pidfd);
     return exited == 1 ? -ESRCH : (exited < 0 ? exited : -open_error);
   }
 
@@ -1362,7 +1480,7 @@ int tracer_pid_of(const UniqueDriverFd &pidfd, const UniqueDriverFd &procfd,
     validation_hook();
   }
 
-  exited = pidfd_is_exited(pidfd.get());
+  exited = pidfd_is_exited(pidfd);
   return exited == 0 ? 0 : (exited == 1 ? -ESRCH : exited);
 }
 
@@ -1443,8 +1561,9 @@ std::shared_ptr<GemObject> SimulatedKfd::retain_bo_state(const struct stat &st,
   std::vector<IpcObject *> shared;
   for (auto &[key, object] : ipc_store_) {
     struct stat backing_st {};
-    if (object.backing_fd >= 0 && safe_fstat(object.backing_fd, &backing_st) == 0 &&
-        backing_st.st_dev == st.st_dev && backing_st.st_ino == st.st_ino) {
+    BorrowBacking backing(object.backing);
+    if (safe_fstat(backing.get(), &backing_st) == 0 && backing_st.st_dev == st.st_dev &&
+        backing_st.st_ino == st.st_ino) {
       shared.push_back(&object);
       if (object.bo_state) {
         state = object.bo_state;
@@ -1528,7 +1647,7 @@ bool SimulatedKfd::enable_cacheable_peer_allocation_for_testing(uint32_t process
   KfdProcess::GpuAllocation &alloc = found->second;
   if (alloc.domain != KfdProcess::GpuGrantDomain::Vram || alloc.imported ||
       alloc.driver_gpu_mapping || alloc.ipc_shared || alloc.backing_owner ||
-      alloc.local_backing_owner || alloc.retirement_in_progress || alloc.dmabuf_exported ||
+      alloc.local_backing_owner || alloc.unavailable() || alloc.dmabuf_exported ||
       !alloc.mapped_device_ids.empty() || !alloc.admission_generations.empty() ||
       alloc.backing_fd < 0 || !alloc.host_ptr || !alloc.host_mapping_created_by_driver() ||
       alloc.host_mapping_size != alloc.size || alloc.page_table_mapped_bytes != alloc.size ||
@@ -2165,9 +2284,19 @@ SimulatedKfd::try_local_gpu_alias_ingress(uint32_t process_id, uint32_t gpu_id,
   // publication counter. Cache only pointers owned by that exact binding.
   auto &cache = thread_ingress_cache();
   auto &binding = cache.binding;
-  if (binding.identity != expected.cache_identity() || binding.process_id != process_id ||
-      binding.gpu_id != gpu_id || binding.driver.owner_before(cu_ingress_access_) ||
-      cu_ingress_access_.owner_before(binding.driver)) {
+  const bool same_device = binding.process_id == process_id && binding.gpu_id == gpu_id &&
+                           !binding.driver.owner_before(cu_ingress_access_) &&
+                           !cu_ingress_access_.owner_before(binding.driver);
+  if (same_device && binding.identity != expected.cache_identity() && binding.gpu &&
+      binding.gpu->gpu_id == gpu_id && binding.handle == expected.cache_namespace().address_space &&
+      binding.gpu->soc->gpu_vm().current_legacy_pin_generation(expected) == binding.live_identity &&
+      binding.process->open_ref_count() != 0 &&
+      expected.uses_local_grants(binding.process->gpu_grant_publication())) {
+    // The ordinary generation still retains the process and grants validated
+    // at the first lookup. Alias entries remain private to each pin.
+    binding.identity = expected.cache_identity();
+  }
+  if (!same_device || binding.identity != expected.cache_identity()) {
     std::lock_guard lock(process_mutex_);
     const auto it = processes_.find(process_id);
     const auto *gpu = find_gpu(gpu_id);
@@ -2235,40 +2364,46 @@ SimulatedKfd::try_local_gpu_alias_ingress(uint32_t process_id, uint32_t gpu_id,
     *it = {expected.cache_identity(), epoch, bounds.first, bounds.second, key};
   }
 
-  amdgpu::MemoryIngressPermit permit;
-  if (it->key) {
-    auto admitted = alias_ingress_gate_->try_acquire_local(*it->key, cache.gate);
-    if (!admitted) {
-      return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Unavailable, .permit = {}};
-    }
-    permit = std::move(*admitted);
-    if (!expected.local_ingress_mapped(spans, begin, end)) {
-      return std::nullopt;
-    }
+  // Keep the admitted permit in place until every check has succeeded.
+  const bool aliased = it->key.has_value();
+  auto permit = aliased ? alias_ingress_gate_->try_acquire_local(*it->key, cache.gate)
+                        : std::make_optional<amdgpu::MemoryIngressPermit>();
+  if (!permit) {
+    return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Unavailable, .permit = {}};
+  }
+  if (aliased && !expected.local_ingress_mapped(spans, begin, end)) {
+    return std::nullopt;
   }
   const auto &vm = binding.gpu->soc->gpu_vm();
-  std::optional<amdgpu::GpuVmAccess> standalone;
-  const amdgpu::GpuVmAccess *live;
-  if (amdgpu::GpuVmAccessBatchGuard::active()) {
-    live = vm.borrow_snapshot(binding.handle);
-  } else {
-    standalone = vm.snapshot(binding.handle);
-    live = standalone ? &*standalone : nullptr;
+  uint64_t live_identity = vm.current_legacy_pin_generation(expected);
+  if (!live_identity) {
+    std::optional<amdgpu::GpuVmAccess> standalone;
+    const amdgpu::GpuVmAccess *live;
+    if (amdgpu::GpuVmAccessBatchGuard::active()) {
+      live = vm.borrow_snapshot(binding.handle);
+    } else {
+      standalone = vm.snapshot(binding.handle);
+      live = standalone ? &*standalone : nullptr;
+    }
+    if (!live || live->revoked() || expected.revoked() ||
+        live->cache_namespace() != expected.cache_namespace() ||
+        live->info().vmid != expected.info().vmid) {
+      return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Revoked, .permit = {}};
+    }
+    live_identity = live->cache_identity();
   }
-  if (!live || live->revoked() || expected.revoked() || process->open_ref_count() == 0 ||
-      live->cache_namespace() != expected.cache_namespace() ||
-      live->info().vmid != expected.info().vmid) {
+  if (process->open_ref_count() == 0) {
     return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Revoked, .permit = {}};
   }
-  if (binding.live_identity != live->cache_identity()) {
+  if (binding.live_identity != live_identity) {
     binding = {};
     return std::nullopt;
   }
   if (process->gpu_grant_publication().load(std::memory_order_acquire) != epoch) {
     return std::nullopt;
   }
-  return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Complete,
-                                        .permit = std::move(permit)};
+  return std::make_optional<amdgpu::MemoryIngressAdmission>(VmAccessOutcome::Complete,
+                                                            std::move(*permit));
 }
 
 amdgpu::MemoryIngressAdmission SimulatedKfd::admit_gpu_alias_ingress(
@@ -2438,6 +2573,9 @@ SimulatedKfd::admit_private_uc_gtt_copy_source(uint32_t process_id, uint32_t gpu
     const KfdProcess::GpuAllocation *source = nullptr;
     for (const auto &entry : process->allocations_) {
       const auto &allocation = entry.second;
+      if (allocation.pending_delivery) {
+        continue;
+      }
       if (address < allocation.gpu_va || address - allocation.gpu_va >= allocation.size) {
         continue;
       }
@@ -2457,7 +2595,7 @@ SimulatedKfd::admit_private_uc_gtt_copy_source(uint32_t process_id, uint32_t gpu
       }
     }
     if (source->private_gtt_copy_source_gate &&
-        (source->retirement_in_progress || source->grants_retired ||
+        (source->gpu_access_blocked() || source->grants_retired ||
          source->private_gtt_copy_source_unstable)) {
       return {.outcome = amdgpu::VmAccessOutcome::Unavailable, .permit = {}};
     }
@@ -2468,7 +2606,7 @@ SimulatedKfd::admit_private_uc_gtt_copy_source(uint32_t process_id, uint32_t gpu
         pte_mtype_for_flags(source->flags) != amdgpu::Mtype::UC ||
         source->domain != KfdProcess::GpuGrantDomain::System || source->gpu_id != gpu_id ||
         source->user_va || source->imported || source->driver_gpu_mapping ||
-        source->retirement_in_progress || source->ipc_shared || source->dmabuf_exported ||
+        source->gpu_access_blocked() || source->ipc_shared || source->dmabuf_exported ||
         source->dmabuf_fd >= 0 || source->backing_owner || source->local_backing_owner ||
         source->backing_fd < 0 || !source->host_ptr || !source->host_mapping_created_by_driver() ||
         !(source->host_view_prot & PROT_READ) ||
@@ -3099,31 +3237,33 @@ void SimulatedKfd::release_allocation_mappings(KfdProcess &proc, KfdProcess::Gpu
   }
   alloc.client_views.clear();
   alloc.clear_host_mapping();
+  if (alloc.dmabuf_fd >= 0) {
+    close_allocation_fd(alloc.dmabuf_fd);
+    alloc.dmabuf_fd = -1;
+  }
   if (alloc.backing_fd >= 0) {
-    {
-      std::lock_guard<std::mutex> lk(owned_fds_mutex_);
-      owned_fds_.erase(alloc.backing_fd);
-    }
-    libc_passthrough().close(alloc.backing_fd);
+    close_allocation_fd(alloc.backing_fd);
     alloc.backing_fd = -1;
   }
 }
 
 struct SimulatedKfd::PendingDoorbellBacking {
-  UniqueDriverFd fd;
+  PrivateKfdFd fd{PrivateKfdFd::Mode::Busy};
   UniqueMapping monitor;
   size_t size = 0;
 
   ~PendingDoorbellBacking() {
     const int saved_errno = errno;
     monitor.reset();
-    fd.reset();
+    fd = {};
     errno = saved_errno;
   }
 
-  void publish(KfdProcess::PerGpuState &gpu) {
+  void publish(KfdProcess::PerGpuState &gpu, SimulatedKfd &driver) {
     assert(gpu.doorbell_backing_fd < 0 && !gpu.doorbell_monitor_page);
-    gpu.doorbell_backing_fd = fd.release();
+    std::lock_guard lock(driver.owned_fds_mutex_);
+    gpu.doorbell_backing_fd = fd.set_mode(PrivateKfdFd::Mode::Managed);
+    driver.doorbell_fds_.emplace(gpu.doorbell_backing_fd, std::move(fd));
     gpu.doorbell_monitor_page = monitor.release();
     gpu.doorbell_monitor_size = size;
   }
@@ -3138,31 +3278,43 @@ int SimulatedKfd::prepare_doorbell_backing(KfdProcess &proc, uint32_t gpu_id, si
   int source = -1;
   for (const auto &[handle, allocation] : proc.allocations_) {
     if ((allocation.flags & KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL) && allocation.gpu_id == gpu_id) {
-      if (allocation.backing_fd >= 0 && view_size > allocation.size)
+      // A second connection must not publish a permanent monitor for
+      // an allocation whose owner may still reject its delivery.
+      if (allocation.pending_delivery) {
+        return -EAGAIN;
+      }
+      if (allocation.backing_fd >= 0 && view_size > allocation.size) {
         return -EINVAL;
-      if (!view_size)
+      }
+      if (!view_size) {
         size = allocation.size;
+      }
       source = allocation.backing_fd;
-      if (source >= 0)
+      if (source >= 0) {
         break;
+      }
     }
   }
-  UniqueDriverFd created;
+  PrivateKfdFd created(PrivateKfdFd::Mode::Busy);
   if (source < 0) {
-    created.reset(create_memory_backing(size));
-    if (!created)
+    created.ensure([&] { return create_memory_backing(size); });
+    if (!created) {
       return -errno;
+    }
     source = created.get();
   }
   // The allocation and client views can be released independently.
-  pending.fd.reset(safe_fcntl(source, F_DUPFD_CLOEXEC, kBackingFdMin));
-  if (!pending.fd && created)
+  pending.fd.pin(source, kBackingFdMin);
+  if (!pending.fd && created) {
     pending.fd = std::move(created);
-  if (!pending.fd || check_memory_backing_size(pending.fd.get(), size) != 0)
+  }
+  if (!pending.fd || check_memory_backing_size(pending.fd.get(), size) != 0) {
     return -errno;
+  }
   void *forced = next_doorbell_monitor_mmap_addr_.exchange(nullptr, std::memory_order_acq_rel);
-  if (fail_next_doorbell_monitor_mmap_.exchange(false, std::memory_order_acq_rel))
+  if (fail_next_doorbell_monitor_mmap_.exchange(false, std::memory_order_acq_rel)) {
     return -ENOMEM;
+  }
   int flags = MAP_SHARED | (forced ? MAP_FIXED_NOREPLACE : 0);
   pending.monitor.reset(safe_mmap(forced, size, PROT_READ | PROT_WRITE, flags, pending.fd.get(), 0),
                         size);
@@ -3176,8 +3328,9 @@ int SimulatedKfd::prepare_doorbell_backing(KfdProcess &proc, uint32_t gpu_id, si
     pending.monitor.reset(
         safe_mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, pending.fd.get(), 0), size);
   }
-  if (!pending.monitor)
+  if (!pending.monitor) {
     return -errno;
+  }
   pending.size = size;
   std::memset(pending.monitor.get(), 0xff, size);
   return 0;
@@ -3342,7 +3495,7 @@ void SimulatedKfd::reap_exited_debug_sessions(std::stop_token stop) {
     std::vector<std::pair<pid_t, std::shared_ptr<KfdProcess>>> released;
     std::vector<pid_t> retry_notifications;
     for (auto it = debug_sessions_.begin(); it != debug_sessions_.end();) {
-      if (pidfd_is_exited(it->second.debugger_pidfd.get()) == 1) {
+      if (pidfd_is_exited(it->second.debugger_pidfd) == 1) {
         // The debugger is gone and will never ack; release any inferior
         // blocked in the RUNTIME_ENABLE handshake for it.
         cancel_runtime_handshake(it->first);
@@ -3351,14 +3504,13 @@ void SimulatedKfd::reap_exited_debug_sessions(std::stop_token stop) {
         // process that merely reused it.
         released.emplace_back(it->first, find_process_by_client_pid(it->first));
         it = debug_sessions_.erase(it);
-      } else if (pidfd_is_exited(it->second.target_pidfd.get()) == 1) {
+      } else if (pidfd_is_exited(it->second.target_pidfd) == 1) {
         if (!it->second.target_exited) {
           if (auto target = find_process_by_client_pid(it->first)) {
             revoke_target_mem_routing(target->process_id());
           }
-          it->second.owned_dbg_fd.reset();
+          it->second.dbg_fd = PrivateKfdFd{};
           it->second.target_mem_fd.reset();
-          it->second.dbg_fd = -1;
           it->second.enabled = false;
           it->second.target_exited = true;
         }
@@ -3397,6 +3549,7 @@ bool SimulatedKfd::GpuDevice::supports_debugging() const {
 
 bool SimulatedKfd::setup_topology(const Sysfs::GpuInfo &gpu) {
   strict_render_minor_ = false;
+  map_uncached_peers_ = false;
   if (!gpus_.empty()) {
     gpus_[0].gpu_id = gpu.gpu_id;
   }
@@ -3412,16 +3565,17 @@ bool SimulatedKfd::setup_topology(const Sysfs::GpuInfo &gpu) {
 }
 
 bool SimulatedKfd::setup_topology(const std::vector<config::KfdDeviceConfig> &devs,
-                                  uint32_t num_xcc, bool publish_peer_links,
+                                  uint32_t num_xcc, Sysfs::PeerLinks peers,
                                   bool strict_render_minor, const config::PciDeviceConfig &pci) {
   strict_render_minor_ = strict_render_minor;
+  map_uncached_peers_ = false;
   std::vector<Sysfs::GpuInfo> infos;
   infos.reserve(devs.size());
   for (auto &dev : devs) {
     if (!dev.present) {
       continue;
     }
-    auto info = gpu_info_from_config(dev, num_xcc, pci, publish_peer_links);
+    auto info = gpu_info_from_config(dev, num_xcc, pci, peers == Sysfs::PeerLinks::LegacyXgmi);
     infos.push_back(std::move(info));
   }
   if (infos.empty()) {
@@ -3432,7 +3586,9 @@ bool SimulatedKfd::setup_topology(const std::vector<config::KfdDeviceConfig> &de
     infos[i].backend_debugging = gpus_[i].supports_debugging();
   }
   gpu_infos_ = std::move(infos);
-  if (topology_.generate(gpu_infos_, publish_peer_links).empty()) {
+  // Embedding clients can use device metadata even when sysfs creation fails.
+  map_uncached_peers_ = daemon_mode_ && peers == Sysfs::PeerLinks::Pcie;
+  if (topology_.generate(gpu_infos_, peers).empty()) {
     return false;
   }
   topology_.setup_environment();
@@ -3480,8 +3636,8 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
 
   // Keep KFD bookkeeping and the CPU replacement ordered with ioctls. Retire
   // every overlapping direct GPU view before MAP_FIXED can reuse its pages.
-  std::lock_guard op_lock(proc->op_mutex_);
-  std::lock_guard alloc_lock(proc->alloc_mutex_);
+  std::unique_lock op_lock(proc->op_mutex_);
+  std::unique_lock alloc_lock(proc->alloc_mutex_);
   // A failed huge mapping can remove the old VMA before reporting ENOMEM.
   // Restoring the bookkeeping alone cannot recover a doorbell in that VMA.
   if (extent.hugetlb && overlaps_doorbell_locked(*proc, addr, mapped_span)) {
@@ -3532,7 +3688,8 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
     }
   }
 
-  auto va_transaction = proc->begin_page_table_transaction();
+  std::optional transaction(proc->begin_page_table_transaction());
+  auto &va_transaction = *transaction;
   for (const auto &entry : retired_doorbells) {
     if (proc->has_foreign_resident_overlap(va_transaction, entry.view.gpu_va, entry.page_size,
                                            {KfdProcess::VaOwnerKind::Kfd, 0}) !=
@@ -3585,38 +3742,47 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
     ++removed_doorbells;
   }
 
-  void *mapped = map();
+  const auto retire_views = [&] {
+    reconcile_host_mapping_records(proc->allocations_, start, end);
+    for (const auto &entry : retired_doorbells) {
+      auto &views = proc->gpu_state_[entry.gpu_ordinal].doorbell_views;
+      std::erase_if(views, [&](const auto &view) { return view.page == entry.view.page; });
+    }
+  };
+  // A native syscall permits the caller's SIGSYS handler. If it exits,
+  // the fixed replacement may already be installed. Do not restore GPU
+  // translations onto unknown host pages or lift an SVM denial.
+  auto abandon = [&] {
+    // A caller view can outlive its last GPU grant. Keep the CPU
+    // record on rollback and restore only PTEs actually withdrawn.
+    if (!proc->allocations_.empty() && retired_doorbells.empty() &&
+        caller_views_intact(proc->allocations_, start, end)) {
+      (void)restore();
+    } else {
+      retire_views();
+    }
+    std::vector<MappedGpuTranslation>{}.swap(retired_gpu);
+    std::vector<RetiredView>{}.swap(retired_doorbells);
+    transaction.reset();
+    alloc_lock.unlock();
+    op_lock.unlock();
+    proc.reset();
+  };
+  void *mapped;
+  with_exit_cleanup(abandon, [&] { mapped = map(); });
   if (mapped == MAP_FAILED) {
     const int mmap_errno = errno;
     errno = restore() ? mmap_errno : EIO;
     return MAP_FAILED;
   }
-  reconcile_host_mapping_records(proc->allocations_, start, end);
+  retire_views();
   clear_host_svm_policy_after_change_locked(*proc, reinterpret_cast<uint64_t>(mapped), mapped_span,
                                             &va_transaction);
-  for (const auto &entry : retired_doorbells) {
-    auto &views = proc->gpu_state_[entry.gpu_ordinal].doorbell_views;
-    std::erase_if(views, [&](const auto &view) { return view.page == entry.view.page; });
-  }
   return mapped;
 }
 
-bool SimulatedKfd::ensure_fd_created() {
-  if (fd_.load(std::memory_order_acquire) >= 0) {
-    return true;
-  }
-  int new_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (new_fd < 0) {
-    return false;
-  }
-  int expected = -1;
-  // CAS so only one racing opener publishes the KFD eventfd; a loser closes
-  // its own descriptor and adopts the winner's, avoiding a double create / fd leak.
-  if (!fd_.compare_exchange_strong(expected, new_fd, std::memory_order_acq_rel,
-                                   std::memory_order_acquire)) {
-    libc_passthrough().close(new_fd);
-  }
-  return true;
+int SimulatedKfd::ensure_app_backing() {
+  return fd_.ensure([] { return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK); });
 }
 
 std::shared_ptr<amdgpu::QueueBindingFactory>
@@ -3716,8 +3882,9 @@ void SimulatedKfd::init_command_processors_locked() {
       continue;
     }
     g.default_sdma_factory = make_default_sdma_factory(g);
-    if (!g.soc->kmd_device_ops())
+    if (!g.soc->kmd_device_ops()) {
       g.soc->set_kmd_device_ops(kmd::make_functional_kmd_device_ops(*g.soc));
+    }
     // The WAVES field the CP writes into compute_tmpring_size must be a
     // multiple of the per-XCC shader-engine count, or rocdbgapi disables
     // private memory access outright (architecture.cpp,
@@ -4373,6 +4540,11 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
 }
 
 int SimulatedKfd::open() {
+  const int backing = ensure_app_backing();
+  return backing >= 0 && open_local_process() ? backing : -1;
+}
+
+bool SimulatedKfd::open_local_process() {
   std::shared_lock publication_lock(alias_publication_mutex_);
   static std::once_flag raise_nofile_flag;
   std::call_once(raise_nofile_flag, [] {
@@ -4383,18 +4555,10 @@ int SimulatedKfd::open() {
     }
   });
 
-  // Hold process_mutex_ across fd creation, process selection/retain, and the
-  // returned fd load so a racing dup2 (which invalidates fd_ via
-  // invalidate_primary_fd, also under process_mutex_) cannot clear fd_ between
-  // publishing it and returning it. Either open() completes and returns a valid
-  // fd, or invalidation wins first and ensure_fd_created() re-mints one below.
   std::lock_guard<std::mutex> lk(process_mutex_);
-  if (!ensure_fd_created()) {
-    return -1;
-  }
   if (!daemon_mode_ && local_process_id_ != 0 && processes_.contains(local_process_id_)) {
     processes_[local_process_id_]->retain_open();
-    return fd_.load(std::memory_order_acquire);
+    return true;
   }
   uint32_t pid = next_process_id_++;
   auto proc = std::make_shared<KfdProcess>(pid, static_cast<uint32_t>(gpus_.size()));
@@ -4406,7 +4570,7 @@ int SimulatedKfd::open() {
   proc->set_client_pid(static_cast<pid_t>(getpid()));
   proc->event_state_.reset();
   if (!register_process_address_spaces(proc, 0, !daemon_mode_)) {
-    return -1;
+    return false;
   }
   processes_[pid] = proc;
   local_process_id_ = pid;
@@ -4418,7 +4582,7 @@ int SimulatedKfd::open() {
 
   init_command_processors_locked();
 
-  return fd_.load(std::memory_order_acquire);
+  return true;
 }
 
 void SimulatedKfd::report_memory_fault(const std::shared_ptr<KfdProcess> &proc, uint64_t addr,
@@ -4451,13 +4615,16 @@ void SimulatedKfd::report_memory_fault(const std::shared_ptr<KfdProcess> &proc, 
 void SimulatedKfd::set_process_passthrough_for_testing(uint32_t process_id, bool passthrough) {
   std::lock_guard<std::mutex> lk(process_mutex_);
   auto it = processes_.find(process_id);
-  if (it == processes_.end())
+  if (it == processes_.end()) {
     return;
+  }
   for (auto &g : gpus_) {
-    if (!g.legacy_vm)
+    if (!g.legacy_vm) {
       continue;
-    if (auto as = g.legacy_vm->address_space_snapshot(process_id))
+    }
+    if (auto as = g.legacy_vm->address_space_snapshot(process_id)) {
       as->set_process_passthrough(process_id, passthrough);
+    }
   }
 }
 
@@ -4484,13 +4651,6 @@ uint32_t SimulatedKfd::open_process(pid_t client_pid) {
   uint32_t pid;
   {
     std::lock_guard<std::mutex> lk(process_mutex_);
-    // Create the backing fd under process_mutex_ so both entry points
-    // (open()/open_process()) serialize fd creation and never publish two
-    // different backings; ensure_fd_created() itself CASes so it is also safe from
-    // any lock-free caller.
-    if (!ensure_fd_created()) {
-      return 0;
-    }
     // Client-PID process reuse (and its matching retain) is a daemon-mode
     // feature: multiple client opens of the same PID share one process and
     // balance against multiple close()/release_open() calls. Gating reuse on
@@ -4544,24 +4704,6 @@ uint32_t SimulatedKfd::open_process(pid_t client_pid) {
   }
 
   return pid;
-}
-
-LinuxKfd::PrimaryInvalidation SimulatedKfd::invalidate_primary_fd(int fd) {
-  if (fd < 0) {
-    return PrimaryInvalidation::kNotPrimary;
-  }
-  // Serialize with open()/open_process(), which hold process_mutex_ across fd
-  // creation and the returned-fd load, so this cannot clear fd_ mid-open.
-  std::lock_guard<std::mutex> lk(process_mutex_);
-  int expected = fd;
-  // The local primary fd holds one counted open reference, so on a successful
-  // clear the caller must drop it (kClearedDropRef). Report kNotPrimary if a
-  // concurrent overwrite already cleared fd_, so the caller does not double
-  // release.
-  if (fd_.compare_exchange_strong(expected, -1, std::memory_order_acq_rel)) {
-    return PrimaryInvalidation::kClearedDropRef;
-  }
-  return PrimaryInvalidation::kNotPrimary;
 }
 
 bool SimulatedKfd::retain_local_open() {
@@ -4760,9 +4902,11 @@ int SimulatedKfd::close(uint32_t process_id) {
   // bindings can still read its ring cursors. Later teardown revokes those
   // mappings and force-cancels queues, making an incomplete run look drained.
   if (!pending->started) {
-    for (GpuDevice &gpu : gpus_)
-      if (gpu.soc)
+    for (GpuDevice &gpu : gpus_) {
+      if (gpu.soc) {
         gpu.soc->mark_statistics_incomplete_if_pending(process_id);
+      }
+    }
   }
 
   // Process-table removal prevents new source admissions. Revoke every
@@ -4821,9 +4965,6 @@ int SimulatedKfd::close(uint32_t process_id) {
         if (it->second.source_process_id == process_id) {
           if (it->second.backing_owner) {
             retiring_backings.push_back(it->second.backing_owner);
-          }
-          if (it->second.backing_fd >= 0) {
-            libc_passthrough().close(it->second.backing_fd);
           }
           it = ipc_store_.erase(it);
         } else {
@@ -4980,7 +5121,7 @@ int SimulatedKfd::close(uint32_t process_id) {
     {
       std::lock_guard<std::mutex> debug_lock(debug_sessions_mutex_);
       for (auto it = debug_sessions_.begin(); it != debug_sessions_.end();) {
-        if (pidfd_is_exited(it->second.debugger_pidfd.get()) == 1) {
+        if (pidfd_is_exited(it->second.debugger_pidfd) == 1) {
           // The debugger is gone and will never ack; release any inferior
           // blocked in the RUNTIME_ENABLE handshake for it.
           cancel_runtime_handshake(it->first);
@@ -4989,13 +5130,12 @@ int SimulatedKfd::close(uint32_t process_id) {
           // process that merely reused it.
           released.emplace_back(it->first, find_process_by_client_pid(it->first));
           it = debug_sessions_.erase(it);
-        } else if (pidfd_is_exited(it->second.target_pidfd.get()) == 1) {
+        } else if (pidfd_is_exited(it->second.target_pidfd) == 1) {
           if (auto target = find_process_by_client_pid(it->first)) {
             revoke_target_mem_routing(target->process_id());
           }
-          it->second.owned_dbg_fd.reset();
+          it->second.dbg_fd = PrivateKfdFd{};
           it->second.target_mem_fd.reset();
-          it->second.dbg_fd = -1;
           it->second.enabled = false;
           it->second.target_exited = true;
           ++it;
@@ -5134,11 +5274,8 @@ int SimulatedKfd::close(uint32_t process_id) {
         safe_munmap(doorbell_monitor_page, doorbell_monitor_size);
       }
       if (doorbell_backing_fd >= 0) {
-        {
-          std::lock_guard<std::mutex> flk(owned_fds_mutex_);
-          owned_fds_.erase(doorbell_backing_fd);
-        }
-        libc_passthrough().close(doorbell_backing_fd);
+        std::lock_guard lock(owned_fds_mutex_);
+        doorbell_fds_.erase(doorbell_backing_fd);
       }
     }
 
@@ -5164,25 +5301,6 @@ int SimulatedKfd::close(uint32_t process_id) {
       }
     }
 
-    // Guard the dmabuf teardown under alloc_mutex_ for consistency with the
-    // import_dmabuf_ioctl/get_dmabuf_info_ioctl accessors: although this process was
-    // already erased from the table under process_mutex_ and its last open reference
-    // released, an ioctl that took a shared_ptr snapshot before the erase could still
-    // be touching imported_dmabufs_ under alloc_mutex_.
-    {
-      std::lock_guard<std::mutex> alk(proc.alloc_mutex_);
-      for (auto &[handle, dmabuf] : proc.imported_dmabufs_) {
-        [[maybe_unused]] auto &_ = handle;
-        if (dmabuf.fd >= 0) {
-          libc_passthrough().close(dmabuf.fd);
-        }
-      }
-      proc.imported_dmabufs_.clear();
-      // Clear the reverse fd->handle map too, so it stays consistent with
-      // imported_dmabufs_ (both are maintained together under alloc_mutex_ by
-      // import_dmabuf_ioctl/free_memory_ioctl); its fds were just closed above.
-      proc.fd_to_import_handle_.clear();
-    }
     return 0;
   };
 
@@ -5289,6 +5407,16 @@ int SimulatedKfd::ioctl(unsigned long request, void *arg) {
 
 int SimulatedKfd::ioctl(uint32_t process_id, unsigned long request, void *arg, int *target_mem_fd,
                         int target_proc_fd) {
+  // Event waits use no translation caches. Release the process only after
+  // EventState has unregistered its waiters and unlocked on thread exit.
+  if (canonical_ioctl_request(request) == AMDKFD_IOC_WAIT_EVENTS) {
+    DeferCancellation guard;
+    auto proc = find_process(process_id);
+    if (!proc) {
+      return -ESRCH;
+    }
+    return guard.allow([&] { return wait_events_ioctl(*proc, arg); }, [&] { proc.reset(); });
+  }
   // Direct interposer calls also need cache owners during late queue teardown.
   const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
   const ScopedIngressCache ingress_cache;
@@ -5320,10 +5448,6 @@ int SimulatedKfd::dispatch_ioctl(KfdProcess &proc, unsigned long request, void *
 
   unsigned long dispatch_request = canonical_ioctl_request(request);
 
-  if (dispatch_request == AMDKFD_IOC_WAIT_EVENTS) {
-    return wait_events_ioctl(proc, arg);
-  }
-
   // RUNTIME_ENABLE blocks too: when a debugger is attached it waits for that
   // debugger to acknowledge EC_PROCESS_RUNTIME. Holding op_mutex_ across that
   // wait would serialize the ack behind it whenever the debugger and the target
@@ -5331,6 +5455,13 @@ int SimulatedKfd::dispatch_ioctl(KfdProcess &proc, unsigned long request, void *
   // it takes the lock itself around the state mutation only.
   if (dispatch_request == AMDKFD_IOC_RUNTIME_ENABLE) {
     return runtime_enable_ioctl(proc, arg);
+  }
+
+  // Debugger setup and notification use native cancellation points
+  // while session pins and the process operation lock are held.
+  std::optional<DeferCancellation> debug_guard;
+  if (dispatch_request == AMDKFD_IOC_DBG_TRAP) {
+    debug_guard.emplace();
   }
 
   // A noncanonical retirement cannot affect the canonical alias set. Classify
@@ -5359,6 +5490,11 @@ int SimulatedKfd::dispatch_ioctl(KfdProcess &proc, unsigned long request, void *
     {
       std::lock_guard allocation_lock(proc.alloc_mutex_);
       const auto allocation = proc.allocations_.find(handle);
+      if (allocation != proc.allocations_.end() &&
+          (allocation->second.pending_delivery ||
+           allocation->second.render_offer != RenderOffer::None)) {
+        return -EAGAIN;
+      }
       ordinary_retirement =
           allocation == proc.allocations_.end() ||
           (!allocation->second.backing_owner && !allocation->second.local_backing_owner);
@@ -5537,7 +5673,7 @@ int SimulatedKfd::dispatch_ioctl(KfdProcess &proc, unsigned long request, void *
     case AMDKFD_IOC_GET_TILE_CONFIG:
       return get_tile_config_ioctl(arg);
     case AMDKFD_IOC_GET_DMABUF_INFO:
-      return get_dmabuf_info_ioctl(proc, arg);
+      return get_dmabuf_info_ioctl(arg);
     case AMDKFD_IOC_IMPORT_DMABUF:
       return import_dmabuf_ioctl(proc, arg);
     case AMDKFD_IOC_EXPORT_DMABUF:
@@ -5631,7 +5767,7 @@ int SimulatedKfd::run_ordinary_mapping_drain(KfdProcess &proc, uint64_t handle,
         const auto owner = it == proc.allocations_.end() ? nullptr
                                                          : (local ? it->second.local_backing_owner
                                                                   : it->second.backing_owner);
-        if (!owner || (local && it->second.backing_owner) || it->second.retirement_in_progress ||
+        if (!owner || (local && it->second.backing_owner) || it->second.unavailable() ||
             pending.aliases.size() != pending.keys.size()) {
           return -EIO;
         }
@@ -5873,7 +6009,7 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
     if (it == proc.allocations_.end()) {
       return 0;
     }
-    return it->second.retirement_in_progress ||
+    return it->second.unavailable() ||
                    allocation_has_closed_alias(proc, it->second, *alias_ingress_gate_)
                ? -EAGAIN
                : 0;
@@ -5980,8 +6116,9 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
         }
       }
       const int doorbell_fd = pending.fd ? pending.fd.get() : gs.doorbell_backing_fd;
-      if (!pending.fd && check_memory_backing_size(doorbell_fd, length) != 0)
+      if (!pending.fd && check_memory_backing_size(doorbell_fd, length) != 0) {
         return MAP_FAILED;
+      }
       void *monitor_ptr = pending.fd ? pending.monitor.get() : gs.doorbell_monitor_page;
       const size_t monitor_size = pending.fd ? pending.size : gs.doorbell_monitor_size;
       // Bookkeeping and private-fd registration must be ready before a PTE
@@ -5997,27 +6134,10 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
         return MAP_FAILED;
       }
 
-      bool fd_registered = false;
-      if (pending.fd) {
-        std::lock_guard<std::mutex> flk(owned_fds_mutex_);
-        owned_fds_.insert(pending.fd.get());
-        fd_registered = true;
-      }
-      const auto discard_new_fd = [&] {
-        if (!fd_registered) {
-          return;
-        }
-        std::lock_guard<std::mutex> flk(owned_fds_mutex_);
-        owned_fds_.erase(pending.fd.get());
-        fd_registered = false;
-      };
-
       UniqueMapping client_mapping(
           safe_mmap(addr, length, PROT_READ | PROT_WRITE, db_mflags, doorbell_fd, 0), length);
       if (!client_mapping) {
-        const int mmap_errno = errno;
-        discard_new_fd();
-        errno = mmap_errno;
+
         return MAP_FAILED;
       }
       ptr = client_mapping.get();
@@ -6025,15 +6145,13 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
         on_host_vma_change();
       }
       if (ranges_overlap(ptr, length, monitor_ptr, monitor_size)) {
-        discard_new_fd();
         errno = EINVAL;
         return MAP_FAILED;
       }
 
       const auto publish_view = [&] {
         if (pending.fd) {
-          pending.publish(gs);
-          fd_registered = false;
+          pending.publish(gs, *this);
         } else {
           assert(gs.doorbell_backing_fd == doorbell_fd);
         }
@@ -6049,7 +6167,6 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
       if (map_to_gpu(proc, reinterpret_cast<uint64_t>(ptr), ptr, length, amdgpu::Mtype::UC,
                      KfdProcess::HostExtentOwner::Application,
                      &va_transaction) != KfdProcess::PageTableMutationResult::Applied) {
-        discard_new_fd();
         errno = EINVAL;
         return MAP_FAILED;
       }
@@ -6080,32 +6197,30 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
     // mmaps would otherwise both observe no backing, each build one, and hand
     // different fds to different callers -- leaving one polling an object that
     // never receives event updates -- besides racing the field itself.
-    const int events_fd = proc.event_state_.ensure_backing(length, [&](size_t size) -> int {
-      auto raw_events_fd = create_memory_backing(size);
-      if (raw_events_fd < 0) {
-        return -1;
-      }
-      int backing = safe_fcntl(raw_events_fd, F_DUPFD_CLOEXEC, kBackingFdMin);
-      if (backing < 0) {
-        backing = raw_events_fd;
-      } else {
-        libc_passthrough().close(raw_events_fd);
-      }
-      {
-        std::lock_guard<std::mutex> lk(owned_fds_mutex_);
-        owned_fds_.insert(backing);
-      }
-      {
-        auto *init_ptr =
-            static_cast<uint8_t *>(safe_mmap(nullptr, size, PROT_WRITE, MAP_SHARED, backing, 0));
-        if (init_ptr != MAP_FAILED) {
-          libc_passthrough().madvise(init_ptr, size, MADV_POPULATE_WRITE);
-          std::memset(init_ptr, 0xFF, size);
-          safe_munmap(init_ptr, size);
-        }
-      }
-      return backing;
-    });
+    // Hold the same lock as fixed replacement through the last numeric use.
+    std::unique_lock allocations(proc.alloc_mutex_);
+    const int events_fd =
+        proc.event_state_.ensure_backing(length, [&](size_t size) -> PrivateKfdFd {
+          PrivateKfdFd raw(PrivateKfdFd::Mode::Busy), high(PrivateKfdFd::Mode::Busy);
+          if (raw.ensure([&] { return create_memory_backing(size); }) < 0) {
+            return {};
+          }
+          if (high.pin(raw.get(), kBackingFdMin) >= 0) {
+            raw = std::move(high);
+          }
+          const int backing = raw.get();
+          {
+            auto *init_ptr = static_cast<uint8_t *>(
+                safe_mmap(nullptr, size, PROT_WRITE, MAP_SHARED, backing, 0));
+            if (init_ptr != MAP_FAILED) {
+              libc_passthrough().madvise(init_ptr, size, MADV_POPULATE_WRITE);
+              std::memset(init_ptr, 0xFF, size);
+              safe_munmap(init_ptr, size);
+            }
+          }
+          raw.set_mode(PrivateKfdFd::Mode::Managed);
+          return raw;
+        });
     if (events_fd < 0) {
       return MAP_FAILED;
     }
@@ -6114,6 +6229,7 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
       mflags |= MAP_FIXED;
     }
     void *ptr = safe_mmap(addr, length, PROT_READ | PROT_WRITE, mflags, events_fd, 0);
+    allocations.unlock();
     if (ptr != MAP_FAILED) {
       if (flags & MAP_FIXED) {
         std::lock_guard lock(proc.alloc_mutex_);
@@ -6145,12 +6261,11 @@ void *SimulatedKfd::dispatch_mmap(KfdProcess &proc, void *addr, size_t length, i
       return MAP_FAILED;
     }
     const auto &alloc = it->second;
-    if (alloc.retirement_in_progress) {
+    if (alloc.unavailable()) {
       errno = EAGAIN;
       return MAP_FAILED;
     }
-    // Daemon allocations already own their CPU mapping and PTE. This reply
-    // does not replace either view, including before IPC export promotion.
+    // Return the daemon's existing CPU view without changing GPU access.
     if (daemon_mode_ && alloc.backing_fd >= 0 && alloc.host_ptr != nullptr) {
       if (allocation_has_closed_alias(proc, alloc, *alias_ingress_gate_)) {
         errno = EAGAIN;
@@ -6600,8 +6715,8 @@ void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, 
   }
   // SVM ioctls take op_mutex_ before alloc_mutex_. The bare syscall acquires
   // host_mapping_lock within these locks, then releases it before publication.
-  std::lock_guard op_lock(proc->op_mutex_);
-  std::lock_guard alloc_lock(proc->alloc_mutex_);
+  std::unique_lock op_lock(proc->op_mutex_);
+  std::unique_lock alloc_lock(proc->alloc_mutex_);
   // Bare changes have no way to retire a doorbell view. Refuse them before
   // the syscall, under the same locks that serialize publication and teardown.
   for (const auto &[address, length] : ranges) {
@@ -6611,7 +6726,16 @@ void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, 
       return;
     }
   }
-  if (!bare_mapping_change()) {
+  // The forwarded syscall can deliver a handled seccomp trap. On
+  // thread exit retain unconfirmed denials but release both locks.
+  auto abandon = [&] {
+    alloc_lock.unlock();
+    op_lock.unlock();
+    proc.reset();
+  };
+  bool succeeded;
+  with_exit_cleanup(abandon, [&] { succeeded = bare_mapping_change(); });
+  if (!succeeded) {
     return;
   }
   bool changed = false;
@@ -6670,7 +6794,7 @@ int SimulatedKfd::dispatch_munmap(KfdProcess &proc, void *addr, size_t length,
       return addr != nullptr && entry.second.host_ptr == addr;
     });
     if (allocation != proc.allocations_.end() &&
-        (allocation->second.retirement_in_progress ||
+        (allocation->second.unavailable() ||
          allocation_has_closed_alias(proc, allocation->second, *alias_ingress_gate_))) {
       return -EAGAIN;
     }
@@ -6878,7 +7002,7 @@ int SimulatedKfd::dispatch_munmap(KfdProcess &proc, void *addr, size_t length,
       return 0;
     }
     const auto &alloc = it->second;
-    if (alloc.retirement_in_progress) {
+    if (alloc.unavailable()) {
       return -EAGAIN;
     }
     if (alloc.host_mapping_created_by_driver() &&
@@ -7137,6 +7261,11 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
   if (va > UINT64_MAX - allocation_size) {
     return -EINVAL;
   }
+  const uint64_t previous_cursor = proc.next_gpu_va_;
+  if (stage_allocations_ &&
+      !find_daemon_va(proc.allocations_, va, allocation_size, !user_provided_va)) {
+    return -EINVAL;
+  }
   const bool is_userptr = (args->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) != 0;
   const bool is_doorbell = (args->flags & KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL) != 0;
   const uint64_t userptr_cpu_address = is_userptr ? args->mmap_offset : 0;
@@ -7146,7 +7275,7 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
   const bool use_userptr_mapping = is_userptr && !daemon_mode_;
   const bool needs_memfd =
       !use_userptr_mapping && (daemon_mode_ || !user_provided_va || !is_doorbell);
-  UniqueDriverFd pending_backing;
+  PrivateKfdFd pending_backing(PrivateKfdFd::Mode::Busy);
   if (needs_memfd) {
     if (allocation_size > static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
       return -EINVAL;
@@ -7160,22 +7289,26 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
         for (const auto &[handle, prior] : proc.allocations_) {
           if ((prior.flags & KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL) && prior.gpu_id == args->gpu_id &&
               prior.backing_fd >= 0) {
+            if (prior.pending_delivery) {
+              return -EAGAIN;
+            }
             existing_fd = prior.backing_fd;
             break;
           }
         }
       }
     }
-    if (existing_fd >= 0 && check_memory_backing_size(existing_fd, allocation_size) != 0)
+    if (existing_fd >= 0 && check_memory_backing_size(existing_fd, allocation_size) != 0) {
       return -errno;
+    }
     const int raw_fd =
-        existing_fd >= 0 ? safe_fcntl(existing_fd, F_DUPFD_CLOEXEC, 0)
-                         : create_memory_backing(allocation_size, daemon_mode_ || !user_provided_va,
-                                                 backing_name.c_str());
+        existing_fd >= 0 ? pending_backing.pin(existing_fd) : pending_backing.ensure([&] {
+          return create_memory_backing(allocation_size, daemon_mode_ || !user_provided_va,
+                                       backing_name.c_str());
+        });
     if (raw_fd < 0) {
       return -errno;
     }
-    pending_backing.reset(raw_fd);
   }
   constexpr uint32_t kMemoryKinds =
       KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
@@ -7195,8 +7328,8 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
   auto previous_retired_ranges = proc.retired_gpu_ranges_;
   auto previous_svm_denials = proc.svm_denied_ranges_;
   auto previous_svm_access = proc.svm_access_ranges_;
-  if (!user_provided_va) {
-    proc.next_gpu_va_ += allocation_size;
+  if (!user_provided_va && !stage_allocations_) {
+    proc.next_gpu_va_ = va + allocation_size;
   }
 
   KfdProcess::GpuAllocation alloc{};
@@ -7213,7 +7346,13 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
     alloc.userptr_host_vma_spans.emplace_back(userptr_cpu_address, allocation_size);
   }
   alloc.private_gtt_copy_source_gate = std::move(copy_source_gate);
-  proc.claim_gpu_range_locked(va, allocation_size);
+  alloc.pending_delivery = stage_allocations_;
+  if (alloc.pending_delivery && !user_provided_va) {
+    alloc.reserved_va_end = va + allocation_size;
+  }
+  if (!alloc.pending_delivery) {
+    proc.claim_gpu_range_locked(va, allocation_size);
+  }
   proc.allocations_[alloc.handle] = alloc;
   if (va_transaction) {
     proc.publish_gpu_grants_locked(*va_transaction);
@@ -7230,11 +7369,7 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
       safe_munmap(alloc.host_ptr, alloc.host_mapping_size);
     }
     if (alloc.backing_fd >= 0) {
-      {
-        std::lock_guard<std::mutex> lk(owned_fds_mutex_);
-        owned_fds_.erase(alloc.backing_fd);
-      }
-      libc_passthrough().close(alloc.backing_fd);
+      close_allocation_fd(alloc.backing_fd);
     }
     proc.allocations_.erase(alloc.handle);
     proc.retired_gpu_ranges_.swap(previous_retired_ranges);
@@ -7246,7 +7381,7 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
       proc.publish_gpu_grants_locked();
     }
     if (!user_provided_va) {
-      proc.next_gpu_va_ = va;
+      proc.next_gpu_va_ = previous_cursor;
     }
     return error;
   };
@@ -7264,15 +7399,14 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
     }
     va_transaction.reset();
   } else if (needs_memfd) {
-    alloc.backing_fd = safe_fcntl(pending_backing.get(), F_DUPFD_CLOEXEC, kBackingFdMin);
-    if (alloc.backing_fd < 0) {
-      alloc.backing_fd = pending_backing.release();
-    } else {
-      pending_backing.reset();
+    PrivateKfdFd high(PrivateKfdFd::Mode::Busy);
+    if (high.pin(pending_backing.get(), kBackingFdMin) >= 0) {
+      pending_backing = std::move(high);
     }
     {
       std::lock_guard fd_lock(owned_fds_mutex_);
-      owned_fds_.insert(alloc.backing_fd);
+      alloc.backing_fd = pending_backing.set_mode(PrivateKfdFd::Mode::Managed);
+      allocation_fds_.emplace(alloc.backing_fd, std::move(pending_backing));
     }
     safe_fcntl(alloc.backing_fd, F_ADD_SEALS, F_SEAL_SHRINK);
 
@@ -7299,11 +7433,15 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
           KfdProcess::PageTableMutationResult::Applied) {
         return rollback_allocation(-EINVAL);
       }
-      alloc.page_table_mapped_bytes = alloc.size;
-      if (map_to_gpu(proc, va, alloc.host_ptr, alloc.size, alloc_mtype,
-                     KfdProcess::HostExtentOwner::Driver,
-                     &*va_transaction) != KfdProcess::PageTableMutationResult::Applied) {
-        return rollback_allocation(-EINVAL);
+      // Socket clients install PTEs at MAP, after delivery and admission.
+      // Until then even a temporary PTE would shadow an existing SVM page.
+      if (!alloc.pending_delivery) {
+        alloc.page_table_mapped_bytes = alloc.size;
+        if (map_to_gpu(proc, va, alloc.host_ptr, alloc.size, alloc_mtype,
+                       KfdProcess::HostExtentOwner::Driver,
+                       &*va_transaction) != KfdProcess::PageTableMutationResult::Applied) {
+          return rollback_allocation(-EINVAL);
+        }
       }
       va_transaction.reset();
     }
@@ -7374,6 +7512,9 @@ bool SimulatedKfd::allocate_scratch_backing(uint32_t process_id, uint64_t gpu_va
       const uint64_t begin = std::max(gpu_va, alloc.gpu_va);
       const uint64_t offset = begin - alloc.gpu_va;
       if (offset < alloc.size) {
+        if (alloc.gpu_access_blocked()) {
+          return false;
+        }
         backed.emplace_back(begin, begin + std::min(alloc.size - offset, end - begin));
         if (alloc.driver_gpu_mapping && alloc.scratch_mapping_incomplete) {
           incomplete.push_back(handle);
@@ -7487,6 +7628,40 @@ bool SimulatedKfd::allocate_scratch_backing(uint32_t process_id, uint64_t gpu_va
     });
   }
   return true;
+}
+
+int SimulatedKfd::finish_allocation_delivery(uint32_t process_id, uint64_t handle, bool abort,
+                                             const std::shared_ptr<AllocationSession> &session) {
+  auto proc = find_process(process_id);
+  if (!proc) {
+    return -ESRCH;
+  }
+  // Pending handles cannot acquire GPU aliases. Finish under the operation
+  // lock even if another session is retiring an IPC alias. Unlike an ioctl
+  // caller, a disconnected session cannot retry FREE after EAGAIN.
+  std::shared_ptr<const KfdProcess::GpuBacking> retiring_backing;
+  std::lock_guard operation(proc->op_mutex_);
+  {
+    std::lock_guard lock(proc->alloc_mutex_);
+    const auto it = proc->allocations_.find(handle);
+    if (it == proc->allocations_.end() || !it->second.pending_delivery) {
+      return -EINVAL;
+    }
+    if (!abort) {
+      auto &alloc = it->second;
+      proc->claim_gpu_range_locked(alloc.gpu_va, alloc.size);
+      // Sessions may finish out of order. Only accepted automatic reservations
+      // advance the cursor. Pending ranges remain visible to find_daemon_va.
+      proc->next_gpu_va_ = std::max(proc->next_gpu_va_, alloc.reserved_va_end);
+      alloc.render_owner = session;
+      alloc.pending_delivery = false;
+      proc->publish_gpu_grants_locked();
+      return 0;
+    }
+  }
+  kfd_ioctl_free_memory_of_gpu_args undo{};
+  undo.handle = handle;
+  return free_memory_ioctl(*proc, &undo, retiring_backing);
 }
 
 int SimulatedKfd::free_memory_ioctl(
@@ -7647,7 +7822,8 @@ int SimulatedKfd::free_memory_ioctl(
     // tombstones until that publication succeeds, then retire IPC and backing.
     auto prior_retired_ranges = proc.retired_gpu_ranges_;
     const size_t prior_retired_view_count = proc.retired_identity_views_.size();
-    if (alloc.flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
+    // An undelivered range never claimed SVM policy or tombstones.
+    if (!alloc.pending_delivery && (alloc.flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR)) {
       // A separate GPU VA has no host VMA whose removal can clear its
       // tombstone. An identity USERPTR instead follows its surviving VMA.
       if (alloc.gpu_va != alloc.userptr_cpu_address) {
@@ -7656,7 +7832,7 @@ int SimulatedKfd::free_memory_ioctl(
       for (const auto &[start, length] : alloc.userptr_host_vma_spans) {
         proc.retire_gpu_range_locked(start, length, true);
       }
-    } else {
+    } else if (!alloc.pending_delivery) {
       proc.retire_gpu_range_locked(alloc.gpu_va, alloc.size);
     }
     const uint32_t kind =
@@ -7705,23 +7881,12 @@ int SimulatedKfd::free_memory_ioctl(
         }
       }
     }
-    if (freed.imported && freed.dmabuf_fd >= 0) {
-      libc_passthrough().close(freed.dmabuf_fd);
-      if (auto dmabuf_it = proc.imported_dmabufs_.find(args->handle);
-          dmabuf_it != proc.imported_dmabufs_.end()) {
-        proc.fd_to_import_handle_.erase(dmabuf_it->second.fd);
-        proc.imported_dmabufs_.erase(dmabuf_it);
-      }
-    }
     release_allocation_mappings(proc, freed);
     {
       std::lock_guard ipc_lock(ipc_mutex_);
       for (auto ipc_it = ipc_store_.begin(); ipc_it != ipc_store_.end();) {
         if (ipc_it->second.source_process_id == proc.process_id() &&
             ipc_it->second.source_alloc_handle == args->handle) {
-          if (ipc_it->second.backing_fd >= 0) {
-            libc_passthrough().close(ipc_it->second.backing_fd);
-          }
           ipc_it = ipc_store_.erase(ipc_it);
         } else {
           ++ipc_it;
@@ -7895,7 +8060,7 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
     return -EINVAL;
   }
   auto &alloc = it->second;
-  if (alloc.retirement_in_progress) {
+  if (alloc.unavailable()) {
     return -EAGAIN;
   }
   util::Logger::cp([&](auto &os) {
@@ -7939,16 +8104,34 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
       }
     }
 
+    // libhsakmt maps device-side SDMA queue rings to all discovered peers.
+    // On the first grant a fresh UC BO has no cacheable aliases to retire.
+    // Stage its canonical owner so an invalid first MAP changes no policy.
+    std::shared_ptr<const KfdProcess::GpuBacking> new_peer_backing;
+    constexpr uint32_t kQueueFlags =
+        KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+    if (map_uncached_peers_ && args->n_devices > 1 && !alloc.ever_gpu_admitted &&
+        memory_type == KFD_IOC_ALLOC_MEM_FLAGS_VRAM && (alloc.flags & kQueueFlags) == kQueueFlags &&
+        !alloc.backing_promotion_attempted && !alloc.dmabuf_exported && !alloc.imported &&
+        !alloc.driver_gpu_mapping && !alloc.cacheable_peer_for_testing && alloc.backing_fd >= 0 &&
+        alloc.host_mapping_kind == KfdProcess::GpuAllocation::HostMappingKind::InternalBacking &&
+        alloc.host_ptr && alloc.host_mapping_size == alloc.size) {
+      new_peer_backing = KfdProcess::GpuBacking::create_memfd_alias(
+          alloc.backing_fd, static_cast<size_t>(alloc.size), alloc.gpu_id);
+      if (!new_peer_backing) {
+        return -EOPNOTSUPP;
+      }
+    }
     if (memory_type == KFD_IOC_ALLOC_MEM_FLAGS_VRAM && gpu_id != alloc.gpu_id) {
       const GpuDevice *owner = find_gpu(alloc.gpu_id);
+      const auto &backing = new_peer_backing ? new_peer_backing : alloc.backing_owner;
       // A peer grant must name the same full canonical VRAM object that the
       // endpoint will use. Check the executable route before publishing it;
       // each transfer rechecks the route and grant when it is prepared.
       if (!requester || !requester->soc || !owner || !owner->soc || !alloc.host_ptr ||
           !alloc.host_mapping_created_by_driver() || alloc.host_mapping_size != alloc.size ||
-          alloc.driver_gpu_mapping || !alloc.backing_owner ||
-          alloc.backing_owner->gpu_id() != alloc.gpu_id ||
-          alloc.backing_owner->size() != alloc.size) {
+          alloc.driver_gpu_mapping || !backing || backing->gpu_id() != alloc.gpu_id ||
+          backing->size() != alloc.size) {
         return -EINVAL;
       }
       std::lock_guard endpoint_lock(peer_endpoint_access_->mutex);
@@ -8013,8 +8196,10 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
                                             : pte_mtype_for_flags(alloc.flags, alloc.shared)));
       void *gpu_ptr = private_gpu_view ? gpu_backing->data() : alloc.host_ptr;
       if (map_to_gpu(proc, alloc.gpu_va, gpu_ptr, available_bytes, mtype,
-                     private_gpu_view ? KfdProcess::HostExtentOwner::Driver
-                                      : KfdProcess::HostExtentOwner::Application,
+                     private_gpu_view ||
+                             (stage_allocations_ && alloc.host_mapping_created_by_driver())
+                         ? KfdProcess::HostExtentOwner::Driver
+                         : KfdProcess::HostExtentOwner::Application,
                      &va_transaction) != KfdProcess::PageTableMutationResult::Applied) {
         if (new_grant) {
           alloc.mapped_device_ids.erase(gpu_id);
@@ -8039,6 +8224,11 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
         alloc.private_gtt_copy_source_unstable = previously_unstable;
       }
       return -ENOMEM;
+    }
+    if (new_peer_backing) {
+      alloc.backing_owner = std::move(new_peer_backing);
+      // Any later IPC export must keep this same backing identity.
+      alloc.backing_promotion_attempted = true;
     }
     proc.publish_gpu_grants_locked(va_transaction);
     alloc.ever_gpu_admitted = true;
@@ -8074,7 +8264,7 @@ int SimulatedKfd::unmap_memory_ioctl(KfdProcess &proc, void *arg) {
         return -EINVAL;
       }
       const auto &alloc = it->second;
-      if (alloc.retirement_in_progress) {
+      if (alloc.unavailable()) {
         return -EAGAIN;
       }
       if (!valid_mapping_target(alloc, find_gpu(gpu_id) != nullptr,
@@ -8107,7 +8297,7 @@ int SimulatedKfd::unmap_memory_ioctl(KfdProcess &proc, void *arg) {
 
     const auto allocation_matches = [&](const KfdProcess::GpuAllocation &alloc) {
       const auto grant = alloc.admission_generations.find(gpu_id);
-      return !alloc.retirement_in_progress && alloc.mapped_device_ids.contains(gpu_id) &&
+      return !alloc.unavailable() && alloc.mapped_device_ids.contains(gpu_id) &&
              (grant == alloc.admission_generations.end()
                   ? !generation.has_value()
                   : generation && grant->second == *generation) &&
@@ -8505,11 +8695,10 @@ int SimulatedKfd::create_queue_ioctl(KfdProcess &proc, void *arg) {
     auto &gs = proc.gpu(ord);
     if (!gs.doorbell_monitor_page) {
       PendingDoorbellBacking pending;
-      if (int error = prepare_doorbell_backing(proc, args->gpu_id, 0, nullptr, pending))
+      if (int error = prepare_doorbell_backing(proc, args->gpu_id, 0, nullptr, pending)) {
         return error;
-      std::lock_guard fd_lock(owned_fds_mutex_);
-      owned_fds_.insert(pending.fd.get());
-      pending.publish(gs);
+      }
+      pending.publish(gs, *this);
     }
     uint32_t db_offset;
     if (const int error = select_doorbell(gs, plan.doorbell_offset, db_offset)) {
@@ -8651,6 +8840,8 @@ int SimulatedKfd::set_cu_mask_ioctl(KfdProcess &proc, void *arg) {
   switch (gpu->soc->queue_registry().set_cu_mask(handle, logical)) {
   case Status::Applied:
     return 0;
+  case Status::Invalid:
+    return -EINVAL;
   case Status::Unsupported:
     return -EOPNOTSUPP;
   case Status::Busy:
@@ -8939,14 +9130,49 @@ int SimulatedKfd::set_memory_policy_ioctl(KfdProcess &proc, void *arg) {
   return 0;
 }
 
+std::shared_ptr<GemObject> SimulatedKfd::bo_state_for_handle(uint64_t handle) const {
+  auto proc = find_process(local_process_id_);
+  if (!proc) {
+    return {};
+  }
+  std::lock_guard lock(proc->alloc_mutex_);
+  auto it = proc->allocations_.find(handle);
+  return it == proc->allocations_.end() ? nullptr : it->second.bo_state;
+}
+
+bool SimulatedKfd::stat_import(uint64_t handle, struct stat &st) const {
+  auto proc = find_process(local_process_id_);
+  if (!proc) {
+    return false;
+  }
+  std::lock_guard lock(proc->alloc_mutex_);
+  auto it = proc->allocations_.find(handle);
+  return it != proc->allocations_.end() && it->second.dmabuf_fd >= 0 &&
+         safe_fstat(it->second.dmabuf_fd, &st) == 0;
+}
+
 int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
   auto *args = static_cast<kfd_ioctl_import_dmabuf_args *>(arg);
   if (!find_gpu(args->gpu_id)) {
     return -EINVAL;
   }
 
+  PrivateKfdFd backing(PrivateKfdFd::Mode::Busy);
+  if (backing.pin(args->dmabuf_fd) < 0) {
+    return -errno;
+  }
+  // An external descriptor must not be able to shrink a driver-owned view
+  // after its extent has been published to the GPU.
+  if (daemon_mode_) {
+    const int seals = safe_fcntl(backing.get(), F_GET_SEALS);
+    // The host view starts at file offset zero. Preserve natural alignment
+    // of GPU atomics when translating to this page-aligned daemon mapping.
+    if (seals < 0 || !(seals & F_SEAL_SHRINK) || args->va_addr % sizeof(uint64_t) != 0) {
+      return -EINVAL;
+    }
+  }
   struct stat st {};
-  if (safe_fstat(args->dmabuf_fd, &st) != 0) {
+  if (safe_fstat(backing.get(), &st) != 0) {
     return -errno;
   }
   if (st.st_size <= 0 || args->va_addr > UINT64_MAX - static_cast<uint64_t>(st.st_size)) {
@@ -8955,13 +9181,36 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
   uint64_t size = static_cast<uint64_t>(st.st_size);
 
   uint32_t backing_flags = 0;
-  if (get_memory_backing_alloc_flags(args->dmabuf_fd, &backing_flags) < 0) {
+  const int tagged = get_memory_backing_alloc_flags(backing.get(), &backing_flags);
+  if (tagged < 0) {
     return -errno;
   }
 
-  int dupfd = safe_fcntl(args->dmabuf_fd, F_DUPFD_CLOEXEC, 0);
-  if (dupfd < 0) {
-    return -errno;
+  // The GPU VA belongs to the importing client. Install a separate host view
+  // of the same backing in the daemon without replacing any host mapping.
+  UniqueMapping mapping;
+  if (daemon_mode_ && args->va_addr) {
+    // A rocjitsu PRIME export can be publicly read-only even though the
+    // GPU has a writable BO. Reopen just for mmap and retain the original
+    // descriptor for DMA-BUF and IPC re-export.
+    UniqueDriverFd writable;
+    if (tagged) {
+      const int flags = safe_fcntl(backing.get(), F_GETFL);
+      if (flags < 0) {
+        return -errno;
+      }
+      if ((flags & O_ACCMODE) == O_RDONLY) {
+        writable = UniqueDriverFd(reopen_memory_backing(backing.get(), O_RDWR | O_CLOEXEC));
+        if (!writable) {
+          return -errno;
+        }
+      }
+    }
+    const int fd = writable ? writable.get() : backing.get();
+    mapping.reset(safe_mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0), size);
+    if (!mapping) {
+      return -errno;
+    }
   }
 
   uint64_t handle;
@@ -8971,7 +9220,16 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
     if (args->va_addr && proc.has_foreign_resident_overlap(va_transaction, args->va_addr, size,
                                                            {KfdProcess::VaOwnerKind::Kfd, 0}) !=
                              KfdProcess::PageTableMutationResult::Applied) {
-      libc_passthrough().close(dupfd);
+      return -EINVAL;
+    }
+    // A driver-owned import cannot replace another allocation's backing,
+    // even before its MAP_MEMORY_TO_GPU call publishes a device grant.
+    if (mapping && std::ranges::any_of(proc.allocations_, [&](const auto &entry) {
+          const auto &existing = entry.second;
+          return existing.gpu_va &&
+                 ranges_overlap(reinterpret_cast<void *>(args->va_addr), size,
+                                reinterpret_cast<void *>(existing.gpu_va), existing.size);
+        })) {
       return -EINVAL;
     }
     handle = proc.next_handle_++;
@@ -8984,13 +9242,13 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
     alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
                   KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
     alloc.handle = handle;
-    alloc.gpu_id = args->gpu_id;
     alloc.user_va = true;
     alloc.imported = true;
     alloc.shared = true;
-    alloc.dmabuf_fd = dupfd;
-    alloc.host_ptr = reinterpret_cast<void *>(args->va_addr);
-    alloc.host_mapping_kind = KfdProcess::GpuAllocation::HostMappingKind::Caller;
+    alloc.dmabuf_fd = backing.get();
+    alloc.host_ptr = mapping ? mapping.get() : reinterpret_cast<void *>(args->va_addr);
+    alloc.host_mapping_kind = mapping ? KfdProcess::GpuAllocation::HostMappingKind::InternalBacking
+                                      : KfdProcess::GpuAllocation::HostMappingKind::Caller;
     alloc.host_mapping_size = size;
     auto previous_svm_denials = proc.svm_denied_ranges_;
     auto previous_svm_access = proc.svm_access_ranges_;
@@ -8998,50 +9256,53 @@ int SimulatedKfd::import_dmabuf_ioctl(KfdProcess &proc, void *arg) {
     proc.claim_gpu_range_locked(alloc.gpu_va, alloc.size);
     proc.publish_gpu_grants_locked(va_transaction);
     if (args->va_addr) {
-      if (map_to_gpu(proc, args->va_addr, alloc.host_ptr, size, amdgpu::Mtype::UC,
-                     KfdProcess::HostExtentOwner::Application,
+      const auto owner =
+          mapping ? KfdProcess::HostExtentOwner::Driver : KfdProcess::HostExtentOwner::Application;
+      if (map_to_gpu(proc, args->va_addr, alloc.host_ptr, size, amdgpu::Mtype::UC, owner,
                      &va_transaction) != KfdProcess::PageTableMutationResult::Applied) {
         proc.allocations_.erase(handle);
         proc.retire_gpu_range_locked(alloc.gpu_va, alloc.size);
         proc.svm_denied_ranges_.swap(previous_svm_denials);
         proc.svm_access_ranges_.swap(previous_svm_access);
         proc.publish_gpu_grants_locked(va_transaction);
-        libc_passthrough().close(dupfd);
         return -EINVAL;
       }
-      alloc.page_table_mapped_bytes = size;
+      proc.allocations_.at(handle).page_table_mapped_bytes = size;
     }
-    proc.allocations_[handle] = alloc;
-
-    KfdProcess::ImportedDmabuf info{};
-    info.handle = handle;
-    info.fd = dupfd;
-    info.size = size;
-    info.va = args->va_addr;
-    info.gpu_id = args->gpu_id;
-    proc.imported_dmabufs_[handle] = info;
-    proc.fd_to_import_handle_[dupfd] = handle;
+    (void)mapping.release();
+    std::lock_guard fd_lock(owned_fds_mutex_);
+    const int dupfd = backing.set_mode(PrivateKfdFd::Mode::Managed);
+    allocation_fds_.emplace(dupfd, std::move(backing));
   }
 
   args->handle = handle;
   return 0;
 }
 
-int SimulatedKfd::retain_export_descriptor_locked(const KfdProcess::GpuAllocation &alloc) {
-  const int backing =
-      alloc.backing_fd >= 0 ? alloc.backing_fd : (alloc.imported ? alloc.dmabuf_fd : -1);
+int SimulatedKfd::retain_export_descriptor_locked(const KfdProcess::GpuAllocation &alloc,
+                                                  PrivateKfdFd *owner, int new_backing) {
+  const int backing = new_backing >= 0        ? new_backing
+                      : alloc.backing_fd >= 0 ? alloc.backing_fd
+                                              : (alloc.imported ? alloc.dmabuf_fd : -1);
   if (backing < 0) {
     return -EINVAL;
   }
-  const int exported = alloc.export_access_mode >= 0
-                           ? reopen_memory_backing(backing, alloc.export_access_mode | O_CLOEXEC)
-                           : safe_fcntl(backing, F_DUPFD_CLOEXEC, 0);
+  if (owner && alloc.export_access_mode < 0) {
+    const int fd = owner->pin(backing);
+    return fd < 0 ? -errno : fd;
+  }
+  auto create = [&] {
+    return alloc.export_access_mode >= 0
+               ? reopen_memory_backing(backing, alloc.export_access_mode | O_CLOEXEC)
+               : safe_fcntl(backing, F_DUPFD_CLOEXEC, 0);
+  };
+  const int exported = owner ? owner->ensure(create) : PrivateKfdFd::allocate_public(create);
   return exported < 0 ? -errno : exported;
 }
 
 namespace {
 int prepare_export_mapping_flags(const KfdProcess::GpuAllocation &alloc, int &fd, bool will_share,
-                                 uint32_t &mapping_flags) {
+                                 uint32_t &mapping_flags, bool delivered) {
   const int tagged = get_memory_backing_alloc_flags(fd, &mapping_flags);
   if (tagged < 0) {
     return -errno;
@@ -9054,40 +9315,28 @@ int prepare_export_mapping_flags(const KfdProcess::GpuAllocation &alloc, int &fd
                       : alloc.flags |
                             (alloc.shared || will_share ? KFD_IOC_ALLOC_MEM_FLAGS_COHERENT : 0) |
                             (alloc.backing_owner ? KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED : 0);
-  return retain_memory_backing_export_policy(fd, mapping_flags) == 0 ? 0 : -errno;
+  const uint32_t gpu_id = (mapping_flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM) ? alloc.gpu_id : 0;
+  // A descriptor already transferred by SCM_RIGHTS cannot be replaced.
+  const int rc = delivered ? set_memory_backing_alloc_flags(fd, mapping_flags, gpu_id)
+                           : retain_memory_backing_export_policy(fd, mapping_flags, gpu_id);
+  return rc == 0 ? 0 : -errno;
 }
 } // namespace
 
-int SimulatedKfd::share_allocation_locked(KfdProcess &proc, KfdProcess::GpuAllocation &alloc,
-                                          uint32_t &mapping_flags) {
-  // Doorbells use separate backing; USERPTR pages are not owned by the BO.
-  if (alloc.flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
-    return -EPERM;
+int SimulatedKfd::accept_dmabuf_export(uint32_t process_id, uint64_t handle, int fd,
+                                       uint32_t &flags) {
+  auto proc = find_process(process_id);
+  if (!proc) {
+    return -ESRCH;
   }
-  if (alloc.flags & KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL) {
-    return -EINVAL;
-  }
-  // IPC may retain a writable private alias for a read-only public dma-buf.
-  int exported = retain_export_descriptor_locked(alloc);
-  if (exported < 0) {
-    return exported;
-  }
-  // Validate and retain the future policy before changing this allocation's
-  // shared state or PTE. A malformed tag or unsupported backing leaves both
-  // unchanged when export fails.
-  if (const int result = prepare_export_mapping_flags(alloc, exported, true, mapping_flags);
-      result != 0) {
-    libc_passthrough().close(exported);
-    return result;
-  }
-  // Publish the KFD sharing policy only after retaining the export succeeds.
-  // Keep it separate from requested flags returned by IPC_IMPORT_HANDLE.
-  alloc.shared = true;
-  proc.set_page_mtype(alloc.gpu_va, alloc.size, pte_mtype_for_flags(alloc.flags, alloc.shared));
-  return exported;
+  std::lock_guard operation(proc->op_mutex_);
+  kfd_ioctl_export_dmabuf_args args{};
+  args.handle = handle;
+  args.dmabuf_fd = fd;
+  return export_dmabuf_ioctl(*proc, &args, &flags);
 }
 
-int SimulatedKfd::export_dmabuf_ioctl(KfdProcess &proc, void *arg) {
+int SimulatedKfd::export_dmabuf_ioctl(KfdProcess &proc, void *arg, uint32_t *delivered_flags) {
   auto *args = static_cast<kfd_ioctl_export_dmabuf_args *>(arg);
   ScopedPrivateGttCopySourceMutation copy_source_mutation(*this, proc, args->handle);
 
@@ -9097,7 +9346,7 @@ int SimulatedKfd::export_dmabuf_ioctl(KfdProcess &proc, void *arg) {
     return -EINVAL;
   }
   const auto &alloc = it->second;
-  if (alloc.retirement_in_progress) {
+  if (alloc.unavailable()) {
     return -EAGAIN;
   }
   if (alloc.flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
@@ -9107,26 +9356,57 @@ int SimulatedKfd::export_dmabuf_ioctl(KfdProcess &proc, void *arg) {
       (alloc.backing_owner && alloc.backing_owner->controlled_peer_for_testing())) {
     return -EOPNOTSUPP;
   }
-  // Routed aliases retain their UC PTE policy; ordinary BO exports use the
-  // existing sharing policy and public descriptor access mode.
-  int dupfd = -EINVAL;
-  uint32_t mapping_flags = 0;
-  if (alloc.backing_owner && alloc.backing_fd >= 0) {
-    // A retained peer backing changes the PTE policy, not the public fd's
-    // access mode. IPC imports can retain an O_RDONLY export.
-    dupfd = retain_export_descriptor_locked(alloc);
-    if (dupfd >= 0) {
-      const int result = prepare_export_mapping_flags(alloc, dupfd, false, mapping_flags);
-      if (result != 0) {
-        libc_passthrough().close(dupfd);
-        return result;
-      }
-    }
-  } else if (!alloc.backing_owner) {
-    dupfd = share_allocation_locked(proc, it->second, mapping_flags);
+  if ((alloc.flags & KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL) ||
+      (alloc.backing_owner && alloc.backing_fd < 0)) {
+    return -EINVAL;
   }
-  if (dupfd < 0) {
-    return dupfd;
+
+  int dupfd;
+  if (delivered_flags) {
+    dupfd = static_cast<int>(args->dmabuf_fd);
+    // Another session may have freed or promoted the handle. Check the
+    // backing and derive the policy again under the allocation lock.
+    struct stat sent {};
+    struct stat current {};
+    const int backing = alloc.backing_fd >= 0 ? alloc.backing_fd : alloc.dmabuf_fd;
+    if (stat_memory_backing(dupfd, &sent) != 0 || stat_memory_backing(backing, &current) != 0) {
+      return -errno;
+    }
+    if (sent.st_dev != current.st_dev || sent.st_ino != current.st_ino) {
+      return -EAGAIN;
+    }
+  } else {
+    dupfd = retain_export_descriptor_locked(alloc);
+    if (dupfd < 0) {
+      return dupfd;
+    }
+    if (stage_allocations_) {
+      // Keep all effects, including immutable file tags, out of preparation.
+      if (prepare_memory_backing_export(dupfd) != 0) {
+        const int error = errno;
+        libc_passthrough().close(dupfd);
+        return -error;
+      }
+      args->dmabuf_fd = dupfd;
+      return 0;
+    }
+  }
+
+  uint32_t mapping_flags = 0;
+  const int rc = prepare_export_mapping_flags(alloc, dupfd, !alloc.backing_owner, mapping_flags,
+                                              delivered_flags != nullptr);
+  if (rc != 0) {
+    if (!delivered_flags) {
+      libc_passthrough().close(dupfd);
+    }
+    return rc;
+  }
+  if (!alloc.backing_owner) {
+    it->second.shared = true;
+    proc.set_page_mtype(alloc.gpu_va, alloc.size, pte_mtype_for_flags(alloc.flags, true));
+  }
+  if (delivered_flags) {
+    *delivered_flags = mapping_flags;
   }
   args->dmabuf_fd = dupfd;
   it->second.dmabuf_exported = true;
@@ -9147,7 +9427,7 @@ int SimulatedKfd::promote_local_alias_for_ipc(KfdProcess &proc, uint64_t handle,
     }
     const auto &alloc = it->second;
     const auto generation = alloc.admission_generations.find(alias.gpu_id);
-    if (alloc.retirement_in_progress || alloc.backing_promotion_attempted || alloc.backing_owner ||
+    if (alloc.unavailable() || alloc.backing_promotion_attempted || alloc.backing_owner ||
         !alloc.local_backing_owner || alloc.local_backing_owner->backing_id() != alias.backing_id ||
         alloc.gpu_va != alias.gpu_va || alloc.size != alias.extent ||
         alloc.page_table_mapped_bytes != alloc.size || alloc.mapped_device_ids.size() != 1 ||
@@ -9297,6 +9577,7 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
   auto *args = static_cast<kfd_ioctl_ipc_export_handle_args *>(arg);
   ScopedPrivateGttCopySourceMutation copy_source_mutation(*this, proc, args->handle);
 
+  PrivateKfdFd exported_fd(PrivateKfdFd::Mode::Relocate);
   std::optional<KfdProcess::GpuAliasRecord> local_alias;
   {
     std::lock_guard lock(proc.alloc_mutex_);
@@ -9305,7 +9586,7 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
       return -EINVAL;
     }
     const auto &alloc = it->second;
-    if (alloc.retirement_in_progress) {
+    if (alloc.unavailable()) {
       return -EAGAIN;
     }
     // USERPTR must retain the caller's live CPU/GPU alias. Snapshot promotion
@@ -9368,6 +9649,12 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
         // An ineligible export keeps its local cacheable policy and owner; it
         // never publishes a peer backing that would need a UC transition.
         if (eligible) {
+          // A busy slot or fd exhaustion must fail before the transition
+          // moves the local grant or changes its page cache policy.
+          const int fd = retain_export_descriptor_locked(alloc, &exported_fd);
+          if (fd < 0) {
+            return fd;
+          }
           local_alias = *found;
         } else if (alias_ingress_gate_->closed(GpuAliasIngressGate::key(*found))) {
           return -EAGAIN;
@@ -9375,6 +9662,15 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
       }
     }
   }
+  IpcHandleKey key{};
+  const ssize_t random_bytes = getrandom(key.words, sizeof(key.words), 0);
+  if (random_bytes < 0) {
+    return -errno;
+  }
+  if (random_bytes != sizeof(key.words)) {
+    return -EIO;
+  }
+
   if (local_alias) {
     const int result = promote_local_alias_for_ipc(proc, args->handle, *local_alias, op_lock);
     if (result != 0) {
@@ -9385,7 +9681,6 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
   uint64_t alloc_size = 0;
   uint32_t alloc_flags = 0;
   uint32_t alloc_gpu_id = 0;
-  int dup_fd = -1;
   std::shared_ptr<const KfdProcess::GpuBacking> backing_owner;
 
   {
@@ -9395,7 +9690,7 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
       return -EINVAL;
     }
     auto &alloc = it->second;
-    if (alloc.retirement_in_progress) {
+    if (alloc.unavailable()) {
       return -EAGAIN;
     }
     if (!alloc.backing_promotion_attempted && alloc.domain == KfdProcess::GpuGrantDomain::Vram &&
@@ -9408,24 +9703,30 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
     }
     const bool had_memfd = alloc.backing_fd >= 0;
 
-    if (alloc.backing_fd < 0 && alloc.host_ptr) {
-      int promoted_fd = memfd_create("rocjitsu_ipc_promote", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    // DMA-BUF imports already retain a shareable descriptor. Snapshotting
+    // their host view here would disconnect the import from its exporter.
+    const bool imported_dmabuf = alloc.imported && alloc.dmabuf_fd >= 0;
+    if (!had_memfd && !imported_dmabuf && alloc.host_ptr) {
+      PrivateKfdFd owner(PrivateKfdFd::Mode::Busy);
+      const int promoted_fd = owner.ensure(
+          [] { return memfd_create("rocjitsu_ipc_promote", MFD_CLOEXEC | MFD_ALLOW_SEALING); });
       if (promoted_fd < 0) {
         return -errno;
       }
       if (ftruncate(promoted_fd, static_cast<off_t>(alloc.size)) != 0) {
-        libc_passthrough().close(promoted_fd);
         return -errno;
       }
       if (safe_fcntl(promoted_fd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
         const int seal_errno = errno;
-        libc_passthrough().close(promoted_fd);
         return -seal_errno;
+      }
+      const int fd = retain_export_descriptor_locked(alloc, &exported_fd, promoted_fd);
+      if (fd < 0) {
+        return fd;
       }
       auto *new_host_ptr =
           safe_mmap(nullptr, alloc.size, PROT_READ | PROT_WRITE, MAP_SHARED, promoted_fd, 0);
       if (new_host_ptr == MAP_FAILED) {
-        libc_passthrough().close(promoted_fd);
         return -ENOMEM;
       }
       std::memcpy(new_host_ptr, alloc.host_ptr, alloc.size);
@@ -9433,7 +9734,6 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
       if (proc.remap_page_host_ptrs(alloc.gpu_va, alloc.host_ptr, new_host_ptr, alloc.size) !=
           KfdProcess::PageTableMutationResult::Applied) {
         safe_munmap(new_host_ptr, alloc.size);
-        libc_passthrough().close(promoted_fd);
         return -EINVAL;
       }
 
@@ -9449,24 +9749,37 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
       alloc.backing_fd = promoted_fd;
       {
         std::lock_guard<std::mutex> flk(owned_fds_mutex_);
-        owned_fds_.insert(promoted_fd);
+        owner.set_mode(PrivateKfdFd::Mode::Managed);
+        allocation_fds_.emplace(promoted_fd, std::move(owner));
       }
     } else if (alloc.backing_fd < 0 && !alloc.imported) {
-      int new_fd = memfd_create("rocjitsu_ipc_lazy", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+      PrivateKfdFd owner(PrivateKfdFd::Mode::Busy);
+      const int new_fd = owner.ensure(
+          [] { return memfd_create("rocjitsu_ipc_lazy", MFD_CLOEXEC | MFD_ALLOW_SEALING); });
       if (new_fd < 0) {
         return -errno;
       }
       if (ftruncate(new_fd, static_cast<off_t>(alloc.size)) != 0) {
-        libc_passthrough().close(new_fd);
         return -errno;
+      }
+      const int fd = retain_export_descriptor_locked(alloc, &exported_fd, new_fd);
+      if (fd < 0) {
+        return fd;
       }
       alloc.backing_fd = new_fd;
       {
         std::lock_guard<std::mutex> flk(owned_fds_mutex_);
-        owned_fds_.insert(new_fd);
+        owner.set_mode(PrivateKfdFd::Mode::Managed);
+        allocation_fds_.emplace(new_fd, std::move(owner));
       }
     }
 
+    if (!exported_fd) {
+      const int result = retain_export_descriptor_locked(alloc, &exported_fd);
+      if (result < 0) {
+        return result;
+      }
+    }
     std::optional<KfdProcess::PageTableTransaction> va_transaction;
     std::optional<amdgpu::DeviceCacheMaintenanceLease> peer_transition;
     const auto previous_backing_owner = alloc.backing_owner;
@@ -9523,8 +9836,9 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
       return -EOPNOTSUPP;
     }
 
-    if (!previous_promotion_attempted && alloc.domain == KfdProcess::GpuGrantDomain::Vram &&
-        !alloc.backing_owner && alloc.ever_gpu_admitted) {
+    if (imported_dmabuf ||
+        (!previous_promotion_attempted && alloc.domain == KfdProcess::GpuGrantDomain::Vram &&
+         !alloc.backing_owner && alloc.ever_gpu_admitted)) {
       alloc.ipc_export_retains_local_policy = true;
     }
 
@@ -9560,21 +9874,6 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
     alloc_flags = alloc.flags;
     alloc_gpu_id = alloc.gpu_id;
     backing_owner = alloc.backing_owner;
-    dup_fd = retain_export_descriptor_locked(alloc);
-  }
-
-  if (dup_fd < 0) {
-    return dup_fd;
-  }
-  UniqueDriverFd exported_fd(dup_fd);
-
-  IpcHandleKey key{};
-  const ssize_t random_bytes = getrandom(key.words, sizeof(key.words), 0);
-  if (random_bytes < 0) {
-    return -errno;
-  }
-  if (random_bytes != sizeof(key.words)) {
-    return -EIO;
   }
 
   // Keep the allocation's metadata snapshot and IPC publication atomic with
@@ -9586,7 +9885,7 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
   }
   IpcObject obj{};
   std::memcpy(obj.share_handle, key.words, sizeof(key.words));
-  obj.backing_fd = exported_fd.get();
+  obj.backing = std::move(exported_fd);
   obj.bo_state = it->second.bo_state;
   obj.backing_owner = std::move(backing_owner);
   obj.allocation_size = alloc_size;
@@ -9598,11 +9897,10 @@ int SimulatedKfd::ipc_export_handle_ioctl(KfdProcess &proc, void *arg,
   obj.source_alloc_handle = args->handle;
   {
     std::lock_guard ipc_lock(ipc_mutex_);
-    if (!ipc_store_.emplace(key, obj).second) {
+    if (!ipc_store_.emplace(key, std::move(obj)).second) {
       return -EAGAIN;
     }
   }
-  (void)exported_fd.release();
 
   std::memcpy(args->share_handle, key.words, sizeof(key.words));
   util::Logger::vm("ipc_export: handle=", args->handle, " size=", alloc_size,
@@ -9618,7 +9916,7 @@ int SimulatedKfd::ipc_import_handle_ioctl(
   IpcHandleKey key{};
   std::memcpy(key.words, args->share_handle, sizeof(key.words));
 
-  UniqueDriverFd backing;
+  PrivateKfdFd backing(PrivateKfdFd::Mode::Busy);
   std::shared_ptr<GemObject> bo_state;
   uint64_t alloc_size = 0;
   uint32_t alloc_flags = 0;
@@ -9656,7 +9954,8 @@ int SimulatedKfd::ipc_import_handle_ioctl(
                        " source=", source_gpu_id);
       return -EINVAL;
     }
-    backing = UniqueDriverFd(safe_fcntl(it->second.backing_fd, F_DUPFD_CLOEXEC, 0));
+    BorrowBacking source(it->second.backing);
+    backing.pin(source.get());
   }
 
   if (!backing) {
@@ -9668,40 +9967,24 @@ int SimulatedKfd::ipc_import_handle_ioctl(
   }
   const int public_mode = original_flags & O_ACCMODE;
   if (public_mode != O_RDWR) {
-    const int writable = reopen_memory_backing(backing.get(), O_RDWR | O_CLOEXEC);
-    if (writable < 0) {
+    PrivateKfdFd writable(PrivateKfdFd::Mode::Busy);
+    if (writable.ensure([&] { return reopen_memory_backing(backing.get(), O_RDWR | O_CLOEXEC); }) <
+        0) {
       return -errno;
     }
-    backing = UniqueDriverFd(writable);
+    backing = std::move(writable);
   }
-  dup_fd = backing.release();
+  dup_fd = backing.get();
 
   const bool controlled_backing =
       retiring_backing && retiring_backing->controlled_peer_for_testing();
   const uint64_t aligned_size = (alloc_size + 0xFFF) & ~uint64_t(0xFFF);
-  {
-    std::lock_guard<std::mutex> flk(owned_fds_mutex_);
-    owned_fds_.insert(dup_fd);
-  }
-  auto release_backing = [&](void *mapped) {
-    if (mapped != MAP_FAILED) {
-      safe_munmap(mapped, alloc_size);
-    }
-    {
-      std::lock_guard<std::mutex> flk(owned_fds_mutex_);
-      owned_fds_.erase(dup_fd);
-    }
-    libc_passthrough().close(dup_fd);
-  };
-
   if (requested_va != 0 && requested_va > UINT64_MAX - alloc_size) {
-    release_backing(MAP_FAILED);
     return -EINVAL;
   }
 
   auto *host_ptr = safe_mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_SHARED, dup_fd, 0);
   if (host_ptr == MAP_FAILED) {
-    release_backing(MAP_FAILED);
     return -ENOMEM;
   }
 
@@ -9726,13 +10009,16 @@ int SimulatedKfd::ipc_import_handle_ioctl(
       }
     }
   };
+  const uint64_t previous_cursor = proc.next_gpu_va_;
   if (requested_va != 0) {
     gpu_va = requested_va;
   } else {
     gpu_va = proc.next_gpu_va_;
-    invalid_va = gpu_va > UINT64_MAX - aligned_size;
-    if (!invalid_va) {
-      proc.next_gpu_va_ += aligned_size;
+    invalid_va =
+        gpu_va > UINT64_MAX - aligned_size ||
+        (stage_allocations_ && !find_daemon_va(proc.allocations_, gpu_va, aligned_size, true));
+    if (!invalid_va && !stage_allocations_) {
+      proc.next_gpu_va_ = gpu_va + aligned_size;
     }
   }
   if (!invalid_va) {
@@ -9759,7 +10045,7 @@ int SimulatedKfd::ipc_import_handle_ioctl(
     }
     if (invalid_va) {
       if (requested_va == 0) {
-        proc.next_gpu_va_ = gpu_va;
+        proc.next_gpu_va_ = previous_cursor;
       }
     } else {
       // dispatch_ioctl holds this process's operation lock through import,
@@ -9819,20 +10105,26 @@ int SimulatedKfd::ipc_import_handle_ioctl(
       alloc.ipc_shared = true;
       alloc.backing_promotion_attempted = true;
       alloc.backing_owner = retiring_backing;
+      alloc.pending_delivery = stage_allocations_;
+      if (alloc.pending_delivery && requested_va == 0) {
+        alloc.reserved_va_end = gpu_va + aligned_size;
+      }
       proc.allocations_.emplace(handle, alloc);
       allocation_inserted = true;
       previous_svm_denials.emplace(proc.svm_denied_ranges_);
       previous_svm_access.emplace(proc.svm_access_ranges_);
-      proc.claim_gpu_range_locked(alloc.gpu_va, alloc.size);
+      if (!alloc.pending_delivery) {
+        proc.claim_gpu_range_locked(alloc.gpu_va, alloc.size);
+      }
       proc.publish_gpu_grants_locked(va_transaction);
       // Production peer imports retain the driver's UC PCIe BAR policy;
       // fabric effects perform their own cache maintenance. Legacy IPC
       // imports keep their CC refetch policy.
-      mapping_started = true;
-      if (map_to_gpu(proc, gpu_va, host_ptr, alloc_size,
-                     alloc.backing_owner ? amdgpu::Mtype::UC : amdgpu::Mtype::CC,
-                     KfdProcess::HostExtentOwner::Driver,
-                     &va_transaction) != KfdProcess::PageTableMutationResult::Applied) {
+      mapping_started = !alloc.pending_delivery;
+      if (mapping_started && map_to_gpu(proc, gpu_va, host_ptr, alloc_size,
+                                        alloc.backing_owner ? amdgpu::Mtype::UC : amdgpu::Mtype::CC,
+                                        KfdProcess::HostExtentOwner::Driver, &va_transaction) !=
+                                 KfdProcess::PageTableMutationResult::Applied) {
         if (mapping_started && unmap_from_gpu(proc, gpu_va, alloc_size, &va_transaction) ==
                                    KfdProcess::PageTableMutationResult::Applied) {
           proc.allocations_.erase(handle);
@@ -9842,24 +10134,29 @@ int SimulatedKfd::ipc_import_handle_ioctl(
           proc.svm_access_ranges_.swap(*previous_svm_access);
           proc.publish_gpu_grants_locked(va_transaction);
           if (requested_va == 0) {
-            proc.next_gpu_va_ = gpu_va;
+            proc.next_gpu_va_ = previous_cursor;
           }
         } else {
           import_error = -EIO;
         }
         invalid_va = true;
-      } else {
+      } else if (mapping_started) {
         proc.allocations_.at(handle).page_table_mapped_bytes = alloc_size;
       }
     }
   }
 
-  alloc_lock.unlock();
+  // Rollback uses dup_fd, so keep its stack owner busy until the
+  // allocation is committed or a failed rollback must retain it.
+  auto commit_backing = [&] {
+    std::lock_guard lock(owned_fds_mutex_);
+    backing.set_mode(PrivateKfdFd::Mode::Managed);
+    allocation_fds_.emplace(dup_fd, std::move(backing));
+  };
   if (invalid_va) {
     if (allocation_inserted) {
       // Keep the controlled guard and backing alive unless the PTE and grant rollback
       // both complete while the importer's operation lock still excludes MAP.
-      std::lock_guard<std::mutex> lk(proc.alloc_mutex_);
       auto va_transaction = proc.begin_page_table_transaction();
       if (!mapping_started || unmap_from_gpu(proc, gpu_va, alloc_size, &va_transaction) ==
                                   KfdProcess::PageTableMutationResult::Applied) {
@@ -9875,16 +10172,22 @@ int SimulatedKfd::ipc_import_handle_ioctl(
         proc.publish_gpu_grants_locked(va_transaction);
       }
     }
+    if (allocation_inserted) {
+      commit_backing();
+    }
+    alloc_lock.unlock();
     if (!allocation_inserted) {
       retire_import_guards();
-      release_backing(host_ptr);
+      safe_munmap(host_ptr, alloc_size);
       if (requested_va == 0) {
         std::lock_guard<std::mutex> lk(proc.alloc_mutex_);
-        proc.next_gpu_va_ = gpu_va;
+        proc.next_gpu_va_ = previous_cursor;
       }
     }
     return import_error;
   }
+  commit_backing();
+  alloc_lock.unlock();
 
   args->handle = handle;
   args->mmap_offset = handle << 12;
@@ -9895,46 +10198,26 @@ int SimulatedKfd::ipc_import_handle_ioctl(
   return 0;
 }
 
-int SimulatedKfd::get_dmabuf_info_ioctl(KfdProcess &proc, void *arg) {
+int SimulatedKfd::get_dmabuf_info_ioctl(void *arg) {
   auto *args = static_cast<kfd_ioctl_get_dmabuf_info_args *>(arg);
-  uint64_t size = 0;
-  uint32_t gpu_id = gpus_.empty() ? 0 : gpus_[0].gpu_id;
-
-  bool found = false;
-  {
-    std::lock_guard<std::mutex> lk(proc.alloc_mutex_);
-    for (const auto &[handle, info] : proc.imported_dmabufs_) {
-      [[maybe_unused]] auto &_ = handle;
-      if (info.fd >= 0 && static_cast<uint32_t>(info.fd) == args->dmabuf_fd) {
-        size = info.size;
-        gpu_id = info.gpu_id;
-        found = true;
-        break;
-      }
-    }
+  struct stat st {};
+  if (safe_fstat(args->dmabuf_fd, &st) != 0) {
+    return -errno;
   }
 
-  if (!found) {
-    struct stat st {};
-    if (safe_fstat(args->dmabuf_fd, &st) != 0) {
-      return -errno;
-    }
-    size = static_cast<uint64_t>(st.st_size);
+  // ROCr uses VRAM placement and the exporter ID to select the owning agent.
+  // Both belong to the backing, even after the source allocation is freed.
+  uint32_t backing_flags = 0;
+  uint32_t gpu_id = 0;
+  if (get_memory_backing_alloc_flags(args->dmabuf_fd, &backing_flags, &gpu_id) < 0) {
+    return -errno;
   }
-
-  args->size = size;
-  args->gpu_id = gpu_id;
-  args->flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT;
-  // metadata_ptr is a client-process address that cannot be dereferenced in
-  // daemon mode. ROCR currently queries with metadata_size == 0; reject
-  // metadata-bearing calls rather than risk a cross-process pointer deref.
-  if (args->metadata_size > 0 && daemon_mode_) {
-    return -EINVAL;
-  }
-  if (args->metadata_ptr && args->metadata_size && !daemon_mode_) {
-    std::memset(reinterpret_cast<void *>(args->metadata_ptr), 0,
-                static_cast<size_t>(args->metadata_size));
-  }
+  const bool vram = backing_flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM;
+  args->size = static_cast<uint64_t>(st.st_size);
+  args->gpu_id = vram && gpu_id ? gpu_id : (gpus_.empty() ? 0 : gpus_.front().gpu_id);
+  args->flags = vram ? KFD_IOC_ALLOC_MEM_FLAGS_VRAM : KFD_IOC_ALLOC_MEM_FLAGS_GTT;
+  // metadata_size is the caller's capacity on input. These buffers carry no
+  // graphics metadata, so leave metadata_ptr and its storage untouched.
   args->metadata_size = 0;
   return 0;
 }
@@ -10580,12 +10863,12 @@ void SimulatedKfd::reserve_runtime_queue_exception(const std::shared_ptr<KfdProc
   queue->second.begin_runtime_exception(exception_mask);
 }
 
-int SimulatedKfd::duplicate_debug_notifier(int fd) {
+int SimulatedKfd::duplicate_debug_notifier(PrivateKfdFd &pin, const PrivateKfdFd &source) {
   if (debug_notifier_dup_error_for_testing_) {
     errno = *debug_notifier_dup_error_for_testing_;
     return -1;
   }
-  return safe_fcntl(fd, F_DUPFD_CLOEXEC, 0);
+  return pin.pin(source);
 }
 
 int SimulatedKfd::replace_debug_session_for_testing(pid_t target_pid, int dbg_fd,
@@ -10596,8 +10879,12 @@ int SimulatedKfd::replace_debug_session_for_testing(pid_t target_pid, int dbg_fd
     if (session == debug_sessions_.end()) {
       return -EINVAL;
     }
+    PrivateKfdFd replacement(PrivateKfdFd::Mode::Relocate);
+    if (replacement.pin(dbg_fd) < 0) {
+      return -errno;
+    }
     session->second.generation = next_debug_session_generation_++;
-    session->second.dbg_fd = dbg_fd;
+    session->second.dbg_fd = std::move(replacement);
     session->second.exception_enable_mask = exception_mask;
     session->second.next_notification_claim_id = 1;
     session->second.notification_claims.clear();
@@ -10623,7 +10910,8 @@ int SimulatedKfd::retry_debug_notifications(pid_t target_pid, bool invoke_result
 
   std::shared_ptr<KfdProcess> proc;
   std::vector<PendingQueueNotification> queues;
-  UniqueDriverFd notifier;
+  DeferCancellation guard;
+  PrivateKfdFd notifier(PrivateKfdFd::Mode::Busy);
   uint64_t process_mask = 0;
   std::vector<PendingEventClaim> process_claims;
   uint64_t session_generation = 0;
@@ -10635,8 +10923,7 @@ int SimulatedKfd::retry_debug_notifications(pid_t target_pid, bool invoke_result
   {
     std::lock_guard<std::mutex> lock(debug_sessions_mutex_);
     auto session = debug_sessions_.find(target_pid);
-    if (session == debug_sessions_.end() || !session->second.enabled ||
-        session->second.dbg_fd < 0) {
+    if (session == debug_sessions_.end() || !session->second.enabled || !session->second.dbg_fd) {
       return 0;
     }
     // This invocation owns the outstanding retry. A failure or superseding
@@ -10710,7 +10997,7 @@ int SimulatedKfd::retry_debug_notifications(pid_t target_pid, bool invoke_result
     if (queues.empty() && process_mask == 0 && !retry_query) {
       return 0;
     }
-    notifier = UniqueDriverFd(duplicate_debug_notifier(session->second.dbg_fd));
+    duplicate_debug_notifier(notifier, session->second.dbg_fd);
     if (notifier.get() < 0) {
       session->second.notification_retry_needed = true;
       debug_sessions_cv_.notify_one();
@@ -11183,7 +11470,8 @@ bool SimulatedKfd::notify_debug_event(const std::shared_ptr<KfdProcess> &proc, u
   // Latch status whenever debugging is active, like kfd_dbg_ev_raise(). The
   // current subscription controls notification and ownership, while QUERY and
   // a later SET_EXCEPTIONS_ENABLED can still observe retained status.
-  UniqueDriverFd notifier;
+  DeferCancellation guard;
+  PrivateKfdFd notifier(PrivateKfdFd::Mode::Busy);
   bool subscribed = false;
   uint64_t session_generation = 0;
   uint64_t notification_claim_id = 0;
@@ -11207,8 +11495,8 @@ bool SimulatedKfd::notify_debug_event(const std::shared_ptr<KfdProcess> &proc, u
     clone_pidfd_error_for_testing = debug_notification_clone_pidfd_error_for_testing_;
     defer_reap_for_testing = debug_notification_deferred_reap_for_testing_;
     subscribed = (session->second.exception_enable_mask & exception_mask) != 0;
-    if (subscribed && session->second.dbg_fd >= 0) {
-      notifier = UniqueDriverFd(duplicate_debug_notifier(session->second.dbg_fd));
+    if (subscribed && session->second.dbg_fd) {
+      duplicate_debug_notifier(notifier, session->second.dbg_fd);
     }
     if ((!subscribed || notifier.get() < 0) && !retain_on_rejection) {
       return false;
@@ -12119,8 +12407,8 @@ int SimulatedKfd::resume_debug_queues(KfdProcess *proc, uint32_t *queue_ids, uin
     //
     // Accumulated inside the locked loop below rather than read afterwards.
     // The loop clears debug_suspended, which makes these waves runnable, so
-    // from that point the engine thread can be writing debug_halted_ -- a plain
-    // bool -- concurrently. This value decides whether the queue gate reopens,
+    // from that point the engine thread can update the debug halt state
+    // concurrently. This value decides whether the queue gate reopens,
     // so reading it unlocked would race the answer as well as the byte.
     bool keep_dispatch_suspended = false;
     bool saw_runtime_exception = false;
@@ -12456,21 +12744,25 @@ int SimulatedKfd::debug_query_event(pid_t target_pid, KfdProcess *target_proc,
 uint64_t SimulatedKfd::source_exception_status(pid_t target_pid, uint32_t source_id,
                                                uint64_t clear_mask) {
   auto process = debug_process_events_.find(target_pid);
-  if (process == debug_process_events_.end())
+  if (process == debug_process_events_.end()) {
     return 0;
+  }
   auto source = process->second.find(source_id);
-  if (source == process->second.end())
+  if (source == process->second.end()) {
     return 0;
+  }
   auto &event = source->second;
   const uint64_t status = event.mask;
   if (status & clear_mask) {
     debug_sessions_.at(target_pid).consume_process_notification(status & clear_mask, source_id);
     event.mask &= ~clear_mask;
-    for (uint64_t &mask : event.events)
+    for (uint64_t &mask : event.events) {
       mask &= ~clear_mask;
+    }
     std::erase(event.events, uint64_t{0});
-    if (event.mask == 0)
+    if (event.mask == 0) {
       process->second.erase(source);
+    }
   }
   return status;
 }
@@ -12605,14 +12897,16 @@ void SimulatedKfd::runtime_debugger_handshake(pid_t target_pid, bool enabling) {
 int SimulatedKfd::debug_query_exception_info(pid_t target_pid,
                                              kfd_ioctl_dbg_trap_query_exception_info_args &args) {
   if (args.exception_code == EC_DEVICE_QUEUE_DELETE) {
-    if (!args.info_ptr || !find_gpu(args.source_id))
+    if (!args.info_ptr || !find_gpu(args.source_id)) {
       return -EINVAL;
+    }
     constexpr uint64_t deleted = KFD_EC_MASK(EC_DEVICE_QUEUE_DELETE);
     std::lock_guard<std::mutex> lk(debug_process_events_mutex_);
     const auto status =
         source_exception_status(target_pid, args.source_id, args.clear_exception ? deleted : 0);
-    if (!(status & deleted))
+    if (!(status & deleted)) {
       return -ENODATA;
+    }
     args.info_size = 0;
     return 0;
   }
@@ -12724,18 +13018,17 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     }
   }
   if (session_it != debug_sessions_.end()) {
-    const int target_exited = pidfd_is_exited(session_it->second.target_pidfd.get());
+    const int target_exited = pidfd_is_exited(session_it->second.target_pidfd);
     if (target_exited < 0) {
       return target_exited;
     }
-    const int debugger_exited = pidfd_is_exited(session_it->second.debugger_pidfd.get());
+    const int debugger_exited = pidfd_is_exited(session_it->second.debugger_pidfd);
     if (debugger_exited < 0) {
       return debugger_exited;
     }
     if (target_exited == 1) {
-      session_it->second.owned_dbg_fd.reset();
+      session_it->second.dbg_fd = PrivateKfdFd{};
       session_it->second.target_mem_fd.reset();
-      session_it->second.dbg_fd = -1;
       session_it->second.enabled = false;
       session_it->second.target_exited = true;
       if (args->op != KFD_IOC_DBG_TRAP_ENABLE) {
@@ -12752,8 +13045,8 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
 
   // Non-ENABLE ops require an active debug session (kernel: EINVAL).
   if (args->op != KFD_IOC_DBG_TRAP_ENABLE && !enabled) {
-    UniqueDriverFd probe_pidfd;
-    UniqueDriverFd probe_procfd;
+    PrivateKfdFd probe_pidfd;
+    PrivateKfdFd probe_procfd;
     const int probe_result = pin_process_identity(target_pid, probe_pidfd, probe_procfd);
     if (probe_result == -ESRCH) {
       return -ESRCH;
@@ -12773,10 +13066,10 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
   // pidfd and the matching procfs directory now. The pidfd liveness checks on
   // both sides of the procfs read ensure a numeric-pid reuse can never authorize
   // a different task.
-  UniqueDriverFd new_target_pidfd;
-  UniqueDriverFd new_target_procfd;
-  UniqueDriverFd *target_pidfd;
-  UniqueDriverFd *target_procfd;
+  PrivateKfdFd new_target_pidfd;
+  PrivateKfdFd new_target_procfd;
+  PrivateKfdFd *target_pidfd;
+  PrivateKfdFd *target_procfd;
   if (enabled) {
     target_pidfd = &session_it->second.target_pidfd;
     target_procfd = &session_it->second.target_procfd;
@@ -12789,8 +13082,8 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     target_procfd = &new_target_procfd;
   }
 
-  UniqueDriverFd new_debugger_pidfd;
-  UniqueDriverFd new_debugger_procfd;
+  PrivateKfdFd new_debugger_pidfd;
+  PrivateKfdFd new_debugger_procfd;
   if (args->op == KFD_IOC_DBG_TRAP_ENABLE) {
     const int debugger_pin_result =
         pin_process_identity(caller.client_pid(), new_debugger_pidfd, new_debugger_procfd);
@@ -12837,7 +13130,7 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
   // The target may exit after authorization. Revalidate before performing or
   // committing an operation so a reused numeric pid cannot contribute live
   // KfdProcess state to the pinned session.
-  const int still_live = pidfd_is_exited(target_pidfd->get());
+  const int still_live = pidfd_is_exited(*target_pidfd);
   if (still_live != 0) {
     if (still_live == 1 && enabled) {
       debug_sessions_.erase(target_pid);
@@ -12845,7 +13138,7 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     return still_live == 1 ? -ESRCH : still_live;
   }
   if (args->op == KFD_IOC_DBG_TRAP_ENABLE) {
-    const int debugger_still_live = pidfd_is_exited(new_debugger_pidfd.get());
+    const int debugger_still_live = pidfd_is_exited(new_debugger_pidfd);
     if (debugger_still_live != 0) {
       return debugger_still_live == 1 ? -ESRCH : debugger_still_live;
     }
@@ -12940,7 +13233,11 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     // and reports its access mode, so a read-only or otherwise unusable fd —
     // e.g. one a client passed over SCM_RIGHTS that is not a real event target —
     // is rejected instead of being stored on the session.
-    const int fl = safe_fcntl(dbg_fd, F_GETFL);
+    PrivateKfdFd local_notifier(PrivateKfdFd::Mode::Busy);
+    if (!daemon_mode_ && local_notifier.pin(dbg_fd) < 0) {
+      return -errno;
+    }
+    const int fl = safe_fcntl(local_notifier ? local_notifier.get() : dbg_fd, F_GETFL);
     if (fl == -1 || (fl & O_ACCMODE) == O_RDONLY) {
       return -EBADF;
     }
@@ -12988,7 +13285,10 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     sess.enabled = true;
     sess.debugger_pid = caller.client_pid();
     sess.debugger_pidfd = std::move(new_debugger_pidfd);
-    sess.dbg_fd = dbg_fd;
+    if (local_notifier) {
+      local_notifier.set_mode(PrivateKfdFd::Mode::Relocate);
+      sess.dbg_fd = std::move(local_notifier);
+    }
     sess.exception_enable_mask = args->enable.exception_mask;
 
     // Snapshot the runtime-enable state under a single lock so the marshaled
@@ -13019,11 +13319,11 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     }
     args->enable.rinfo_size = sizeof(info);
 
-    const int target_commit_live = pidfd_is_exited(sess.target_pidfd.get());
+    const int target_commit_live = pidfd_is_exited(sess.target_pidfd);
     if (target_commit_live != 0) {
       return target_commit_live == 1 ? -ESRCH : target_commit_live;
     }
-    const int debugger_commit_live = pidfd_is_exited(sess.debugger_pidfd.get());
+    const int debugger_commit_live = pidfd_is_exited(sess.debugger_pidfd);
     if (debugger_commit_live != 0) {
       return debugger_commit_live == 1 ? -ESRCH : debugger_commit_live;
     }
@@ -13036,13 +13336,17 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     // the fd) and then let the transport close the same number again. With
     // daemon requests running concurrently another thread can be handed that
     // number in between, so the second close would land on an unrelated
-    // descriptor. In local mode dbg_fd is the debugger's own descriptor and
-    // nothing is owned here.
+    // descriptor. The local session already owns its own duplicate.
     if (daemon_mode_) {
-      sess.owned_dbg_fd = UniqueDriverFd(dbg_fd);
+      sess.dbg_fd = PrivateKfdFd(dbg_fd);
       sess.target_mem_fd = UniqueDriverFd(*target_mem_fd);
       *target_mem_fd = -1;
     }
+    // Once published, numeric pidfd polls and status-file opens
+    // sample the live owner under the private registry lock.
+    sess.target_pidfd.set_mode(PrivateKfdFd::Mode::Relocate);
+    sess.target_procfd.set_mode(PrivateKfdFd::Mode::Relocate);
+    sess.debugger_pidfd.set_mode(PrivateKfdFd::Mode::Relocate);
     auto [inserted, _] = debug_sessions_.emplace(target_pid, std::move(sess));
     if (target_proc != nullptr && inserted->second.target_mem_fd) {
       for (uint32_t ordinal = 0; ordinal < gpus_.size(); ++ordinal) {
@@ -13162,8 +13466,9 @@ int SimulatedKfd::debug_trap_ioctl(KfdProcess &caller, void *arg, int *target_me
     }
     session_it->second.exception_enable_mask = enabled_mask;
     update_notification_claims(session_it->second, enabled_mask);
-    for (auto &[_, source] : session_it->second.source_notifications)
+    for (auto &[_, source] : session_it->second.source_notifications) {
       source.notified_mask &= enabled_mask;
+    }
     lk.unlock();
     const int result = retry_debug_notifications(target_pid, /*invoke_result_hook=*/true);
     debug_sessions_cv_.notify_one();
@@ -13432,30 +13737,65 @@ bool SimulatedKfd::owns_fd(int fd) const {
     return false;
   }
   std::lock_guard<std::mutex> lock(owned_fds_mutex_);
-  return owned_fds_.contains(fd);
+  return doorbell_fds_.contains(fd) || allocation_fds_.contains(fd);
 }
 
-void SimulatedKfd::init_reserved_fd_range() {
-  struct rlimit rl {};
-  getrlimit(RLIMIT_NOFILE, &rl);
-  reserved_fd_base_ = static_cast<int>(rl.rlim_cur) - kReservedFdCount;
-  next_reserved_fd_ = reserved_fd_base_;
+void SimulatedKfd::close_allocation_fd(int fd) {
+  std::lock_guard lock(owned_fds_mutex_);
+  allocation_fds_.erase(fd);
 }
 
-int SimulatedKfd::claim_fd(int real_fd) {
-  if (reserved_fd_base_ == 0) {
-    init_reserved_fd_range();
+std::optional<int> SimulatedKfd::replace_backing_fd(int target,
+                                                    const std::function<int(int)> &invoke) {
+  auto proc = find_local_process();
+  if (!proc) {
+    errno = EBUSY;
+    return -1;
   }
-  int vfd = next_reserved_fd_++;
-  assert(vfd < reserved_fd_base_ + kReservedFdCount && "reserved fd range exhausted");
-  libc_passthrough().dup2(real_fd, vfd);
-  libc_passthrough().close(real_fd);
-  return vfd;
-}
+  std::unique_lock allocations(proc->alloc_mutex_);
+  const auto replace = [&] { return PrivateKfdFd::replace_managed(target, invoke); };
+  auto unlock = [&] {
+    allocations.unlock();
+    proc.reset();
+  };
+  if (proc->event_state_.backing_fd() == target) {
+    return finish_redirect(replace, [&](int) { unlock(); });
+  }
 
-bool SimulatedKfd::owns_reserved_fd(int fd) const {
-  return reserved_fd_base_ > 0 && fd >= reserved_fd_base_ &&
-         fd < reserved_fd_base_ + kReservedFdCount;
+  std::unique_lock owners(owned_fds_mutex_);
+  const auto doorbell =
+      std::ranges::find(proc->gpu_state_, target, &KfdProcess::PerGpuState::doorbell_backing_fd);
+  const bool canonical = doorbell != proc->gpu_state_.end();
+  auto &table = canonical ? doorbell_fds_ : allocation_fds_;
+  const auto it = table.find(target);
+  if (it == table.end()) {
+    return std::nullopt;
+  }
+  auto rekey = [&] {
+    const int moved = it->second.get();
+    auto node = table.extract(it);
+    node.key() = moved;
+    table.insert(std::move(node));
+    if (canonical) {
+      doorbell->doorbell_backing_fd = moved;
+      return;
+    }
+    for (auto &[handle, alloc] : proc->allocations_) {
+      if (alloc.backing_fd == target) {
+        alloc.backing_fd = moved;
+      }
+      if (alloc.dmabuf_fd == target) {
+        alloc.dmabuf_fd = moved;
+      }
+    }
+  };
+  return finish_redirect(replace, [&](int result) {
+    if (result >= 0) {
+      rekey();
+    }
+    owners.unlock();
+    unlock();
+  });
 }
 
 int SimulatedKfd::get_mmap_backing(off_t offset) const {
@@ -13472,6 +13812,104 @@ int SimulatedKfd::get_mmap_memfd(uint32_t process_id, off_t offset) const {
     return -1;
   }
   return dispatch_get_mmap_memfd(*p, offset, false).value_or(-1);
+}
+
+int SimulatedKfd::begin_render_view(uint32_t process_id, uint64_t handle, uint64_t pages,
+                                    uint64_t fixed, uint64_t &first_new_page,
+                                    const std::shared_ptr<AllocationSession> &session) {
+  auto proc = find_process(process_id);
+  if (!proc) {
+    return -ESRCH;
+  }
+  std::lock_guard operation(proc->op_mutex_);
+  std::lock_guard lock(proc->alloc_mutex_);
+  const auto it = proc->allocations_.find(handle);
+  if (it == proc->allocations_.end()) {
+    return -EINVAL;
+  }
+  auto &alloc = it->second;
+  if (alloc.unavailable()) {
+    return -EAGAIN;
+  }
+  // Grant, export, event adoption and a first successful view can all
+  // publish writes. Do not give subsequent aliases permission to copy.
+  const auto flags = alloc.flags;
+  const bool host_visible = (flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM)
+                                ? (flags & KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC) != 0
+                                : (flags & KFD_IOC_ALLOC_MEM_FLAGS_GTT) != 0;
+  const bool reservation =
+      alloc.user_va && host_visible && !alloc.imported &&
+      !(flags & (KFD_IOC_ALLOC_MEM_FLAGS_USERPTR | KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL |
+                 KFD_IOC_ALLOC_MEM_FLAGS_MMIO_REMAP));
+  const bool eligible =
+      reservation && !alloc.ever_gpu_admitted && !alloc.ipc_shared && !alloc.dmabuf_exported;
+  if (!reservation || proc->event_state_.page_size_if_base(alloc.host_ptr)) {
+    return 0;
+  }
+  if (!eligible) {
+    // The backing may now have writers. A fixed replacement must
+    // neither seed it nor silently discard the initial CPU pages.
+    if (fixed && fixed == alloc.gpu_va && alloc.render_pages < pages) {
+      first_new_page = alloc.render_pages + 1;
+      alloc.render_offer = RenderOffer::Check;
+      return static_cast<int>(alloc.render_offer);
+    }
+    return 0;
+  }
+  // Only the allocating connection sees its CPU remaps. A short
+  // view on another connection could grow past the recorded prefix.
+  // A full sibling view would consume the remaining initialization.
+  // Wait for the owner's full view or a device grant before sharing.
+  const auto owner = alloc.render_owner.lock();
+  const uint64_t total = (alloc.size - 1) / ::getpagesize() + 1;
+  if (owner != session && alloc.render_pages < total) {
+    return owner ? -EAGAIN : -ESTALE;
+  }
+  if (alloc.render_pages >= pages) {
+    return 0;
+  }
+  first_new_page = alloc.render_pages + 1;
+  alloc.render_offer =
+      fixed && fixed == alloc.gpu_va ? RenderOffer::Initialize : RenderOffer::Preview;
+  return static_cast<int>(alloc.render_offer);
+}
+
+int SimulatedKfd::finish_render_view(uint32_t process_id, uint64_t handle, uint64_t pages,
+                                     bool abort) {
+  auto proc = find_process(process_id);
+  if (!proc) {
+    return -ESRCH;
+  }
+  std::lock_guard lock(proc->alloc_mutex_);
+  const auto it = proc->allocations_.find(handle);
+  if (it == proc->allocations_.end() || it->second.render_offer == RenderOffer::None) {
+    return -EINVAL;
+  }
+  // A preview exposes the backing but leaves the original host pages
+  // alone. The allocating client retains the exposed file offsets.
+  auto &alloc = it->second;
+  if (!abort && alloc.render_offer != RenderOffer::Preview) {
+    alloc.render_pages = pages;
+  }
+  alloc.render_offer = RenderOffer::None;
+  return 0;
+}
+
+int SimulatedKfd::dup_pending_backing(uint32_t process_id, uint64_t handle) const {
+  auto proc = find_process(process_id);
+  if (!proc) {
+    return -1;
+  }
+  std::lock_guard lock(proc->alloc_mutex_);
+  const auto it = proc->allocations_.find(handle);
+  if (it == proc->allocations_.end() || !it->second.pending_delivery) {
+    return -1;
+  }
+  if (fail_next_mmap_memfd_dup_.exchange(false, std::memory_order_acq_rel)) {
+    errno = EMFILE;
+    return -1;
+  }
+  return safe_fcntl(it->second.backing_fd, F_DUPFD_CLOEXEC, 0);
 }
 
 std::optional<int> SimulatedKfd::dup_mmap_memfd(uint32_t process_id, off_t offset) const {
@@ -13503,6 +13941,7 @@ std::optional<int> SimulatedKfd::dispatch_get_mmap_memfd(KfdProcess &proc, off_t
   // shared_ptr held by the caller keeps that owner alive through duplication;
   // backing_fd() locks publication of a newly created event fd.
   if (type == KFD_MMAP_TYPE_EVENTS) {
+    std::lock_guard lock(proc.alloc_mutex_);
     return maybe_duplicate(proc.event_state_.backing_fd());
   }
 
@@ -13524,7 +13963,7 @@ std::optional<int> SimulatedKfd::dispatch_get_mmap_memfd(KfdProcess &proc, off_t
     // mmap path has published the canonical descriptor.
     for (auto &[handle, alloc] : proc.allocations_) {
       if ((alloc.flags & KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL) && alloc.gpu_id == db_gpu_id &&
-          alloc.backing_fd >= 0) {
+          (!duplicate || !alloc.unavailable()) && alloc.backing_fd >= 0) {
         util::Logger::cp("MEMFD_LOOKUP: pid=", proc.process_id(), " DOORBELL match handle=", handle,
                          " gpu_id=", db_gpu_id, " memfd=", alloc.backing_fd);
         return maybe_duplicate(alloc.backing_fd);
@@ -13539,7 +13978,7 @@ std::optional<int> SimulatedKfd::dispatch_get_mmap_memfd(KfdProcess &proc, off_t
   uint64_t handle = static_cast<uint64_t>(offset) >> 12;
   std::lock_guard<std::mutex> lock(proc.alloc_mutex_);
   auto it = proc.allocations_.find(handle);
-  if (it != proc.allocations_.end()) {
+  if (it != proc.allocations_.end() && (!duplicate || !it->second.unavailable())) {
     return maybe_duplicate(it->second.backing_fd);
   }
 

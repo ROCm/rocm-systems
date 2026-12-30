@@ -45,15 +45,15 @@ __m512i narrow(__m512 value, unsigned rounding, bool saturate) {
 // integer scaling path free of FP conversions and rounding-mode switches.
 [[gnu::noinline]] __m512i half_ldexp_general_v4(__m512i bits, __m512i exponent, uint64_t flags,
                                                 uint32_t modifiers, bool quiet_snan) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   const unsigned omod = (modifiers >> 6) & 3;
-  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
+  const bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
   const float scales[] = {1, 2, 4, 0.5f};
   auto magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(0x7fff));
   auto special = _mm512_cmpgt_epi32_mask(magnitude, _mm512_set1_epi32(0x7bff));
   auto nan = _mm512_cmpgt_epi32_mask(magnitude, _mm512_set1_epi32(0x7c00));
   auto finite = _mm512_mask_blend_epi32(special, bits, _mm512_setzero_si512());
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     auto tiny_input = _mm512_cmplt_epi32_mask(magnitude, _mm512_set1_epi32(0x400));
     finite = _mm512_mask_blend_epi32(tiny_input, finite,
                                      _mm512_and_si512(finite, _mm512_set1_epi32(0x8000)));
@@ -66,7 +66,7 @@ __m512i narrow(__m512 value, unsigned rounding, bool saturate) {
       _mm512_and_si512(_mm512_castps_si512(value), _mm512_set1_epi32(0x7fffffff)),
       _mm512_set1_epi32(0x38800000));
   auto result = narrow(value, rounding, saturate);
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     result =
         _mm512_mask_blend_epi32(tiny, result, _mm512_and_si512(result, _mm512_set1_epi32(0x8000)));
   }
@@ -92,17 +92,17 @@ __m512i narrow(__m512 value, unsigned rounding, bool saturate) {
                                                 const uint32_t *b) {
   const bool quiet_snan = rocjitsu::arith::ldexp_quiet_snan(flags);
   flags = rocjitsu::arith::ldexp_guest_flags(flags);
-  const int a_shift = modifiers & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  const int b_shift = modifiers & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
-  const int d_shift = modifiers & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int a_shift = modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  const int b_shift = modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
+  const int d_shift = modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const auto zero = _mm512_setzero_si512();
   const auto keep_d = _mm512_set1_epi32(d_shift ? 0xffff : int(0xffff0000U));
   for (int lane = 0; lane < 32; lane += 16) {
     auto raw = _mm512_loadu_si512(a + lane);
-    auto bits =
-        _mm512_and_si512(_mm512_srl_epi32(raw, _mm_cvtsi32_si128(a_shift)),
-                         _mm512_set1_epi32(modifiers & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-    if (modifiers & RJ_ARITH_ALU_NEG_A) {
+    auto bits = _mm512_and_si512(
+        _mm512_srl_epi32(raw, _mm_cvtsi32_si128(a_shift)),
+        _mm512_set1_epi32(modifiers & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+    if (modifiers & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       bits = _mm512_xor_si512(bits, _mm512_set1_epi32(0x8000));
     }
     auto exponent = _mm512_loadu_si512(b + lane);
@@ -111,14 +111,15 @@ __m512i narrow(__m512 value, unsigned rounding, bool saturate) {
     exponent =
         _mm512_min_epi32(_mm512_max_epi32(exponent, _mm512_set1_epi32(-64)), _mm512_set1_epi32(64));
     auto result = half_ldexp_general_v4(bits, exponent, flags, modifiers, quiet_snan);
-    if (modifiers & RJ_ARITH_ALU_CLAMP) {
+    if (modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(0x7fff));
       auto nan = _mm512_cmpgt_epi32_mask(magnitude, _mm512_set1_epi32(0x7c00));
       auto negative = _mm512_test_epi32_mask(result, _mm512_set1_epi32(0x8000));
       auto clamped = _mm512_min_epi32(result, _mm512_set1_epi32(0x3c00));
       clamped = _mm512_mask_mov_epi32(clamped, negative | nan, zero);
-      result = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? _mm512_mask_mov_epi32(clamped, nan, result)
-                                                    : clamped;
+      result = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
+                   ? _mm512_mask_mov_epi32(clamped, nan, result)
+                   : clamped;
     }
     auto old = _mm512_loadu_si512(d + lane);
     result = _mm512_or_si512(_mm512_sll_epi32(result, _mm_cvtsi32_si128(d_shift)),
@@ -135,7 +136,7 @@ namespace rocjitsu::arith {
 // 16-lane chunks before storing, enabling a true jmp tail call on cold cases.
 void half_ldexp_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t modifiers, uint32_t *d,
                                 const uint32_t *a, const uint32_t *b) {
-  if (modifiers || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
+  if (modifiers || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
     return half_ldexp_exact_cold_v4(flags, exec_mask, modifiers, d, a, b);
   }
   const auto zero = _mm512_setzero_si512();

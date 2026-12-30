@@ -121,8 +121,8 @@ math:
   Unit_Device_fma_Accuracy_Positive:
     <<: *level_default
     disabled:
-      targets: [amd_linux, nvidia_linux, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1030 (amd_linux): double section 0-ULP miss (fma). gfx1201 (amd_wsl) FAIL: ULP accuracy, result not within 0 ULPs (1/2 variants). Also needs to be re-triaged on nvidia_linux."
+      targets: [nvidia_linux, amd_wsl]
+      reason: "AIRUNTIME-2892 - gfx1201 (amd_wsl) FAIL: ULP accuracy, result not within 0 ULPs (1/2 variants); seen before the host reference fix, so re-check on amd_wsl. Also needs to be re-triaged on nvidia_linux."
   Unit_Device_fma_fmaf_Negative_RTC:
     <<: *level_default
     tags: [deviceLib]
@@ -163,8 +163,8 @@ math:
   Unit_Device_fdim_Accuracy_Positive:
     <<: *level_default
     disabled:
-      targets: [amd_linux, nvidia_linux, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1030 (amd_linux): double section 0-ULP miss (fdim). gfx1201 (amd_wsl) FAIL: ULP accuracy, result not within 0 ULPs (1/2 variants). Also needs to be re-triaged on nvidia_linux."
+      targets: [nvidia_linux, amd_wsl]
+      reason: "AIRUNTIME-2892 - gfx1201 (amd_wsl) FAIL: ULP accuracy, result not within 0 ULPs (1/2 variants); seen before the host reference fix, so re-check on amd_wsl. Also needs to be re-triaged on nvidia_linux."
   Unit_Device_fdim_fdimf_Negative_RTC:
     <<: *level_default
     tags: [deviceLib]

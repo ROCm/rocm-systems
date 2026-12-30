@@ -75,10 +75,10 @@ template <int Width, int Lanes> Registers<4, Lanes> make_compare_float_inputs() 
 template <int Width>
 double compare_float_value(uint64_t bits, uint64_t mode, int operand, bool flush) {
   constexpr uint64_t sign = 1ULL << (Width - 1), inf = compare_infinity<Width>();
-  if (mode & (RJ_ARITH_ALU_ABS_A << operand)) {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand)) {
     bits &= ~sign;
   }
-  if (mode & (RJ_ARITH_ALU_NEG_A << operand)) {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand)) {
     bits ^= sign;
   }
   if (flush && !(bits & inf)) {

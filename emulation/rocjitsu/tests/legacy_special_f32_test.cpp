@@ -37,13 +37,15 @@ namespace rocjitsu::amdgpu {
 namespace {
 // Binding reference only: numerical models have independent public API goldens.
 float reference(float value, int operation, bool quiet, uint32_t denorm) {
-  const rocjitsu::test::Unary32 calls[] = {rj_arith_v_exp_f32_w32, rj_arith_v_log_f32_w32,
-                                           rj_arith_v_sin_f32_w32, rj_arith_v_cos_f32_w32,
-                                           rj_arith_v_exp_f32_w32, rj_arith_v_log_f32_w32};
-  uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
+  const rocjitsu::test::Unary32 calls[] = {
+      rj_internal_arith_v_exp_f32_w32, rj_internal_arith_v_log_f32_w32,
+      rj_internal_arith_v_sin_f32_w32, rj_internal_arith_v_cos_f32_w32,
+      rj_internal_arith_v_exp_f32_w32, rj_internal_arith_v_log_f32_w32};
+  uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                   (quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
   if (operation == 2 || operation == 3) {
-    flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-    flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= (denorm & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= (denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   return std::bit_cast<float>(uint32_t(rocjitsu::test::evaluate_unary32(
       calls[operation], flags, 0, std::bit_cast<uint32_t>(value))));
@@ -213,20 +215,20 @@ TEST(LegacySpecialF32, Arithmetic) {
               uint32_t causes = 0;
               const bool qualified = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
               const rocjitsu::test::Unary32 native[] = {
-                  rj_arith_v_exp_f32_w32_gfx10, rj_arith_v_log_f32_w32_gfx10,
-                  rj_arith_v_sin_f32_w32_gfx10, rj_arith_v_cos_f32_w32_gfx10};
+                  rj_internal_arith_v_exp_f32_w32_gfx10, rj_internal_arith_v_log_f32_w32_gfx10,
+                  rj_internal_arith_v_sin_f32_w32_gfx10, rj_internal_arith_v_cos_f32_w32_gfx10};
               const uint64_t flags =
-                  RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                  ((sample.mode & 0x10) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
-                  ((sample.mode & 0x20) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
-                  ((sample.mode & 0x100) ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF) |
-                  ((sample.mode & 0x200) ? RJ_ARITH_FP_IEEE_MODE : 0);
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  ((sample.mode & 0x10) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+                  ((sample.mode & 0x20) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
+                  ((sample.mode & 0x100) ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) |
+                  ((sample.mode & 0x200) ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
               const uint64_t modifiers =
-                  (sample.absolute ? RJ_ARITH_ALU_ABS_A : 0) |
-                  (sample.negate ? RJ_ARITH_ALU_NEG_A : 0) |
-                  (sample.clamp ? RJ_ARITH_ALU_CLAMP : 0) |
-                  (sample.extension == 1 ? RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2
-                                         : sample.omod * RJ_ARITH_ALU_OMOD_2);
+                  (sample.absolute ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                  (sample.negate ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0) |
+                  (sample.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                  (sample.extension == 1 ? RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2
+                                         : sample.omod * RJ_INTERNAL_ARITH_ALU_OMOD_2);
               for (int lane = 0; lane < lanes; ++lane) {
                 uint32_t expected = aliasing_offset == 0 ? input[lane] : 0xdeadbeef;
                 uint32_t raw = sample.scalar ? 0x40800000U : input[lane];

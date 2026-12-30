@@ -47,8 +47,7 @@ struct Input {
 };
 
 template <bool Bf8, int Wave>
-inline void prepare_left(Input &in, const uint32_t *const *a, const uint32_t *const *index,
-                         int key) {
+inline void prepare_left(Input &in, const uint32_t *const *a, const uint32_t *index, int key) {
   in.special_a[0] = 0;
   in.special_a[1] = 0;
   for (int row = 0; row < 16; ++row) {
@@ -59,7 +58,7 @@ inline void prepare_left(Input &in, const uint32_t *const *a, const uint32_t *co
         auto field = swmmac_a_field<8, Wave>(row, first);
         uint32_t word = a[field.reg][field.lane];
         int first_slot = swmmac_index_slot<8, Wave>(first);
-        uint32_t selectors = index[0][field.lane] >> (key + 2 * first_slot);
+        uint32_t selectors = index[field.lane] >> (key + 2 * first_slot);
         RJ_ARITH_UNROLL(4)
         for (int slot = 0; slot < 4; ++slot) {
           int ck = first + slot;
@@ -97,7 +96,7 @@ template <bool Bf8, int Wave> inline void prepare_right(Input &in, const uint32_
 
 template <int Wave>
 inline void prepare(Input &in, bool bf8_a, bool bf8_b, int key, const uint32_t *const *a,
-                    const uint32_t *const *b, const uint32_t *const *index) {
+                    const uint32_t *const *b, const uint32_t *index) {
   if (bf8_a) {
     prepare_left<true, Wave>(in, a, index, key);
   } else {
@@ -157,7 +156,7 @@ inline void stage_rows(Result &result, const Input &in, int stage, int slice,
 
 // Apply both DOT8 stages to a complete 16-by-16 output tile.
 inline void run(bool bf8_a, bool bf8_b, bool wave64, int key, uint32_t *const *d,
-                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *index) {
+                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *index) {
   Input in;
   if (wave64) {
     prepare<64>(in, bf8_a, bf8_b, key, a, b, index);

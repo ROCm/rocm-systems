@@ -634,7 +634,6 @@ bool AbceBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& dstM
   Memory& source_memory = gpuMem(srcMemory);
   Memory& destination_memory = gpuMem(dstMemory);
   const bool use_shader =
-      setup_.disableHwlCopyBuffer_ ||
       useShaderCopyBufferPath(source_memory, destination_memory, size[0], copyMetadata);
   const bool use_host =
       !HSA_ENABLE_DTIF_FAST_COPY &&
@@ -688,7 +687,7 @@ bool AbceBlitManager::readBuffer(device::Memory& srcMemory, void* dstHost,
       (setup_.disableReadBuffer_ ||
        (srcMemory.isHostMemDirectAccess() && !srcMemory.isCpuUncached()));
   const bool use_shader =
-      setup_.disableHwlCopyBuffer_ || size[0] <= dev().settings().sdmaCopyThreshold_ ||
+      dev().settings().useShaderHostCopy(size[0]) ||
       copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT;
   if (use_host || use_shader || size[0] == 0) {
     return KernelBlitManager::readBuffer(srcMemory, dstHost, origin, size, entire, copyMetadata);
@@ -716,7 +715,7 @@ bool AbceBlitManager::writeBuffer(const void* srcHost, device::Memory& dstMemory
       (setup_.disableWriteBuffer_ || dstMemory.isHostMemDirectAccess() ||
        gpuMem(dstMemory).IsPersistentDirectMap());
   const bool use_shader =
-      setup_.disableHwlCopyBuffer_ || size[0] <= dev().settings().sdmaCopyThreshold_ ||
+      dev().settings().useShaderHostCopy(size[0]) ||
       copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT;
   if (use_host || use_shader || size[0] == 0) {
     return KernelBlitManager::writeBuffer(srcHost, dstMemory, origin, size, entire, copyMetadata);

@@ -176,11 +176,12 @@ constexpr CoefficientsSoA transpose_coefficients(const Coefficient (&table)[N]) 
       scaled = w_choose((Words)(exponent == 0U), zero, scaled);
       value = w_choose((Words)(magnitude < 0x7f800000U), scaled, value);
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       Words nan = (Words)((value & 0x7fffffffU) > 0x7f800000U);
       Words clamped = w_choose((Words)(value > 0x3f800000U), zero + 0x3f800000U, value);
       clamped = w_choose((Words)((value & 0x80000000U) != 0U) | nan, zero, clamped);
-      value = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? w_choose(nan, value, clamped) : clamped;
+      value =
+          (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) ? w_choose(nan, value, clamped) : clamped;
     }
     w_masked_store(d + base, value, exec_mask >> base);
   }
@@ -190,7 +191,7 @@ constexpr CoefficientsSoA transpose_coefficients(const Coefficient (&table)[N]) 
 // unmodified result first, so the common path leaves this a single test.
 [[gnu::always_inline]] inline void finish_wave_output(uint32_t *d, uint32_t exec_mask,
                                                       uint64_t flags, uint32_t mode) {
-  if (mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) [[unlikely]] {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP)) [[unlikely]] {
     apply_output_cold(d, exec_mask, flags, mode);
   }
 }

@@ -328,9 +328,11 @@ TEST(OlderPacking, Arithmetic) {
               } else if (sample.clamp) {
                 EXPECT_EQ(causes, 0u);
               } else if (sample.form == Form::Vop3 && sample.mode == 0xf0) {
-                EXPECT_EQ(causes, RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM);
+                EXPECT_EQ(causes, RJ_INTERNAL_ARITH_EXCEPTION_INVALID |
+                                      RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM);
               } else {
-                EXPECT_EQ(causes & ~(RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM),
+                EXPECT_EQ(causes & ~(RJ_INTERNAL_ARITH_EXCEPTION_INVALID |
+                                     RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM),
                           0u);
               }
               for (int lane = 0; lane < lanes; ++lane) {

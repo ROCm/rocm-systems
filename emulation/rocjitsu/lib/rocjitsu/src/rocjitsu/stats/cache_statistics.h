@@ -3,9 +3,8 @@
 
 #pragma once
 
-#include "util/statistics.h"
+#include "util/statistics_metrics.h"
 
-#include <array>
 #include <cstdint>
 
 namespace rocjitsu {
@@ -18,61 +17,47 @@ namespace rocjitsu {
 /// These observations describe the functional cache model, not silicon counters.
 class CacheStatistics {
 public:
-  void bind(const stats::ScopeHandle &scope) {
-    *this = CacheStatistics{};
-    if (!scope)
-      return;
-    requests_ = scope->value.counter("cache.read_requests", "requests",
-                                     "Nonempty incoming read spans attempted, including retries");
-    bytes_ =
-        scope->value.counter("cache.read_bytes", "bytes", "Bytes in attempted incoming read spans");
-    hits_ = scope->value.counter("cache.read_hit_chunks", "chunks",
-                                 "Demand chunks served by resident bytes");
-    misses_ = scope->value.counter(
-        "cache.read_miss_chunks", "chunks",
-        "Demand lookups without usable resident bytes, including retried misses");
-    bypasses_ =
-        scope->value.counter("cache.read_bypass_chunks", "chunks",
-                             "Demand chunks bypassing cache lookup or forcing coherent refetch");
-    unavailable_probes_ = scope->value.counter("cache.peer_probe_unavailable", "requests",
-                                               "Peer probes refused before resident-byte lookup");
-    constexpr std::array bounds{1., 2., 4., 8., 16., 32., 64., 128., 256., 512., 1024., 4096.};
-    sizes_ = scope->value.histogram("cache.read_size", "bytes",
-                                    "Attempted incoming read span sizes", bounds);
-    observe_requests_ = requests_ || bytes_ || sizes_;
-  }
+  void bind(const stats::ScopeHandle &scope);
 
   bool observes_uncached_reads() const noexcept { return observe_requests_ || bypasses_; }
 
   void request(uint64_t bytes) const noexcept {
-    if (!observe_requests_ || bytes == 0)
+    if (!observe_requests_ || bytes == 0) {
       return;
-    if (requests_)
+    }
+    if (requests_) {
       requests_->value.increment();
-    if (bytes_)
+    }
+    if (bytes_) {
       bytes_->value.add(bytes);
-    if (sizes_)
+    }
+    if (sizes_) {
       sizes_->value.observe(static_cast<double>(bytes));
+    }
   }
 
   void hit(uint64_t chunks = 1) const noexcept {
-    if (hits_)
+    if (hits_) {
       hits_->value.add(chunks);
+    }
   }
 
   void miss() const noexcept {
-    if (misses_)
+    if (misses_) {
       misses_->value.increment();
+    }
   }
 
   void bypass(uint64_t chunks = 1) const noexcept {
-    if (bypasses_)
+    if (bypasses_) {
       bypasses_->value.add(chunks);
+    }
   }
 
   void peer_probe_unavailable() const noexcept {
-    if (unavailable_probes_)
+    if (unavailable_probes_) {
       unavailable_probes_->value.increment();
+    }
   }
 
 private:

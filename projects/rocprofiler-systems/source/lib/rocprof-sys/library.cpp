@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <fmt/format.h>
@@ -12,6 +13,9 @@
 //  above should always be included first
 //
 #include "api.hpp"
+#include "backends/papi/types.hpp"
+#include "backends/papi/wrapper.hpp"
+#include "backends/posix/backend.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -69,6 +73,9 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/papi_counter/papi_service.hpp"
+#include "services/papi_counter/probe_interface.hpp"
+#include "services/threads/thread_registry.hpp"
 
 #include <timemory/hash/types.hpp>
 #include <timemory/log/logger.hpp>
@@ -105,7 +112,9 @@
 #include <pthread.h>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 
@@ -132,6 +141,60 @@ get_control_session()
 {
     static auto s_instance = std::make_shared<control::session>();
     return s_instance;
+}
+
+// The events that can be counted here; warns about every other one.
+[[nodiscard]] std::vector<std::string>
+countable_cpu_hw_events(const services::papi_counter::probe_interface& probe,
+                        const std::vector<std::string>&                events)
+{
+    auto countable = probe.countable(events);
+    for(auto const& event : events)
+    {
+        if(std::ranges::find(countable, event) == countable.end())
+        {
+            LOG_WARNING("CPU HW counter {} cannot be counted here, skipping it", event);
+        }
+    }
+    return countable;
+}
+
+// Creates the CPU HW counter service when the user listed PAPI events, subscribes it to
+// the thread registry and hands it to the process sampler, its only reader.
+void
+setup_cpu_hw_counters()
+{
+    auto const events = config::get_papi_events();
+    if(events.empty())
+    {
+        return;
+    }
+    if(!get_use_process_sampling())
+    {
+        LOG_WARNING(
+            "CPU HW counters are disabled: PAPI events are configured but process "
+            "sampling is off (ROCPROFSYS_USE_PROCESS_SAMPLING).");
+        return;
+    }
+
+    auto const mode = config::get_papi_multiplexing() ? backends::papi::multiplexing::on
+                                                      : backends::papi::multiplexing::off;
+    auto       service   = std::make_shared<services::papi_counter::papi_service<
+                backends::papi::wrapper, backends::posix::backend>>();
+    auto const countable = countable_cpu_hw_events(*service, events);
+    if(countable.empty())
+    {
+        LOG_WARNING("CPU HW counters are disabled: none of the configured PAPI "
+                    "events can be counted here");
+        return;
+    }
+    service->configure(countable, mode);
+    // register_thread() throws when no event is counted per thread
+    if(!service->thread_events().empty())
+    {
+        services::threads::get_thread_registry().subscribe(service);
+    }
+    process_sampler::set_cpu_hw_counters(std::move(service));
 }
 
 void
@@ -452,23 +515,31 @@ std::mutex              external_pause_resume_callbacks_mutex;
 std::vector<callback_t> external_pause_callbacks;
 std::vector<callback_t> external_resume_callbacks;
 
+// The callbacks are invoked on a copy, without the mutex held, because a callback
+// may call rocprofsys_external_register_pause_callbacks(), which locks the same
+// mutex. A callback registered that way runs from the next pause/resume on.
+[[nodiscard]] std::vector<callback_t>
+copy_external_callbacks(const std::vector<callback_t>& callbacks)
+{
+    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
+    return callbacks;
+}
+
 void
 invoke_external_pause_callbacks()
 {
-    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
-    for(auto* _fn : external_pause_callbacks)
+    for(auto* callback : copy_external_callbacks(external_pause_callbacks))
     {
-        _fn();
+        callback();
     }
 }
 
 void
 invoke_external_resume_callbacks()
 {
-    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
-    for(auto* _fn : external_resume_callbacks)
+    for(auto* callback : copy_external_callbacks(external_resume_callbacks))
     {
-        _fn();
+        callback();
     }
 }
 
@@ -783,6 +854,9 @@ rocprofsys_init_tooling_hidden(void)
         });
 #endif
 
+        // Before the sampler is set up and the main thread is registered
+        setup_cpu_hw_counters();
+
         if(get_use_process_sampling())
         {
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
@@ -906,8 +980,11 @@ rocprofsys_init_tooling_hidden(void)
             rocprofiler_sdk::setup();
         }
 
+        services::threads::get_thread_registry().register_main_thread();
+
         state::process::set(
             state::process::Active);  // set to active as very last operation
+        process_sampler::start();
 
         if(g_trace_window)
         {
@@ -1051,7 +1128,9 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
                 LOG_DEBUG("Skipping rocprofsys_pop_trace: no program name was provided");
                 return;
             }
-            auto _name = _argv0_c ? std::string{ _argv0_c } : config::get_exe_name();
+            // rocprofsys_postinit pushes the region with the file name only
+            auto _name = path::filename(_argv0_c ? std::string{ _argv0_c }
+                                                 : config::get_exe_name());
             // if main hasn't been popped yet, pop it
             LOG_DEBUG("Running rocprofsys_pop_trace({})...", _name);
             rocprofsys_pop_trace_hidden(_name.c_str());
@@ -1268,6 +1347,9 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         component::vaapi_gotcha::shutdown();
     }
 
+    LOG_DEBUG("Thread registry at finalization: {}",
+              services::threads::get_thread_registry().dump());
+
     if(get_use_process_sampling())
     {
         LOG_DEBUG("Shutting down background sampler...");
@@ -1413,14 +1495,6 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         sampling::post_process();
     }
 
-    if(get_use_causal())
-    {
-        LOG_DEBUG("Registering causal output files...");
-        auto _base = config::get_causal_output_filename();
-        output::registry::instance().register_file(fmt::format("{}.json", _base), pid);
-        output::registry::instance().register_file(fmt::format("{}.txt", _base), pid);
-    }
-
     if(get_use_process_sampling())
     {
         LOG_DEBUG("Post-processing the system-level samples...");
@@ -1456,6 +1530,12 @@ finalize_session(rocprofiler_sdk::client_registration registration)
             } };
         } };
 
+        // Post-processing threads are profiler threads. set(), not scoped(): push is a
+        // no-op once Completed.
+        auto const prior_thread_state = state::thread::set(state::thread::Internal);
+        const scope::destructor restore_thread_state{ [prior_thread_state]() {
+            state::thread::set(prior_thread_state);
+        } };
         _manager.post_process_bulk(_tracker);
     }
 

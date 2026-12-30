@@ -7,6 +7,7 @@
 #include "rocjitsu/vm/amdgpu/prt_residency.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <span>
@@ -50,6 +51,27 @@ struct MemoryByteRange {
   uint64_t address;
   uint32_t bytes;
 };
+
+// A paired BVH instruction has two independently bounded slots. Each
+// fetched node occupies 64 bytes, plus another 64 for a full-width box.
+struct BvhNodeFetch {
+  std::span<const uint64_t> addresses;
+  std::array<uint64_t, 2> masks;
+
+  template <typename Visit> void visit_ranges(Visit visit) const {
+    for (uint64_t lanes = masks[0]; lanes; lanes &= lanes - 1) {
+      const unsigned lane = std::countr_zero(lanes);
+      visit(lane, MemoryByteRange{addresses[lane], (masks[1] >> lane) & 1 ? 128u : 64u});
+    }
+  }
+};
+
+inline BvhNodeFetch bvh_node_fetch(const VectorMemState &d, unsigned slot, uint64_t lanes) {
+  const auto &pair = *d.bvh->pair;
+  const auto &addresses = slot ? pair.second_address : d.per_lane_addr;
+  lanes &= pair.inputs.fetch[slot];
+  return {std::span(addresses).first(d.wf_size), {lanes, lanes & pair.box32[slot]}};
+}
 
 // Visit only participating elements of a lane or sample tap, splitting swizzled
 // elements at the same unit boundaries as the memory pipeline.

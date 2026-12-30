@@ -190,8 +190,9 @@ private:
     void SetNativeOutputFormat();
     void ValidateOutputFormat();
     void CheckOutputFormat();
-    // Also returns the caps it queried in decode_caps.
-    bool IsCodecConfigSupported(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format, RocdecDecodeCaps &decode_caps);
+    // Returns ROCDEC_NOT_SUPPORTED if the caps report the codec config as unsupported or don't include output_format, or
+    // the error from rocDecGetDecoderCaps if the query fails. Also returns the caps it queried in decode_caps.
+    rocDecStatus CheckCodecConfigSupport(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format, RocdecDecodeCaps &decode_caps);
     rocDecStatus CreateDecoderConfig();
     rocDecStatus CreateSurfaces();
     rocDecStatus CreateContext();

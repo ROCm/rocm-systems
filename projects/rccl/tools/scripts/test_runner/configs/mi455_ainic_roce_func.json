@@ -1935,6 +1935,11 @@
           "test_filter": "DdaIpcEligibilityTest.*"
         },
         {
+          "name": "DirectA2aAllReduceEligibilityTest",
+          "description": "gfx1151 DIRECT_A2A AllReduce eligibility tests",
+          "test_filter": "DirectA2aAllReduceEligibilityTest.*:DirectA2aAllReduceEligibility.*"
+        },
+        {
           "name": "CeAlltoAllEligibilityTest",
           "description": "CE AlltoAll eligibility gating tests matching taskAppend (CTA_POLICY_ZERO, sysmem, capture, group depth)",
           "test_filter": "CeAlltoAllEligibilityTest.*"
@@ -1963,9 +1968,14 @@
           "test_filter": "DdaFabricMaxBlocksTest.*"
         },
         {
-          "name": "DdaFabricScratchSizingTest",
-          "description": "DDA fabric scratch-buffer sizing tests covering LL floor, LL128 floor, and CE scratch interplay",
-          "test_filter": "DdaFabricScratchSizingTest.*"
+          "name": "DdaFabricRegionLayoutTest",
+          "description": "DDA fabric scratch region layout: protocol order, 4 KiB rounding, zero or negative sizes disabling a region, and size_t overflow",
+          "test_filter": "DdaFabricRegionLayoutTest.*"
+        },
+        {
+          "name": "DdaFabricThresholdsTest",
+          "description": "DDA tier thresholds fall back to the pre-table defaults when no arch table is attached",
+          "test_filter": "DdaFabricThresholdsTest.*"
         },
         {
           "name": "CeAlltoAllEligibilityTest",
@@ -3002,6 +3012,26 @@
           "name": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13",
           "description": "An external RMA plugin exporting only the v13 symbol still loads through the compatibility path",
           "test_filter": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13"
+        },
+        {
+          "name": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheGinProxy",
+          "description": "NCCL 2.32.6 plugin connect abort flag: ncclCommAbort interrupts an RMA v17 plugin connect() blocked in RCCL's GIN proxy during comm init (2 GPUs, cuMem; skips without cuMem)",
+          "test_filter": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheGinProxy"
+        },
+        {
+          "name": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheRmaProxy",
+          "description": "NCCL 2.32.6 plugin connect abort flag: ncclCommAbort interrupts an RMA v17 plugin connect() blocked in RCCL's RMA proxy during comm init (2 GPUs, cuMem; skips without cuMem)",
+          "test_filter": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheRmaProxy"
+        },
+        {
+          "name": "Nccl4pyVersion.BindingsMatchLibrary",
+          "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl",
+          "test_filter": "Nccl4pyVersion.BindingsMatchLibrary"
+        },
+        {
+          "name": "Nccl4pyVersion.RecordsAtLeast_2_32_6",
+          "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later",
+          "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6"
         }
       ]
     },
@@ -3209,6 +3239,16 @@
         "RCCL_MPI_LOG_ALL_RANKS": "1"
       },
       "tests": [
+        {
+          "name": "UBR_AllReduce_StreamFailureOnOneRankCleansUpAllRanks",
+          "description": "Check that a stream failure on rank 1 releases the communicator and stream on both ranks",
+          "test_filter": "UBR_AllReduce.StreamFailureOnOneRankCleansUpAllRanks"
+        },
+        {
+          "name": "GraphCapture_AllToAll_RegistrationLogSubsystems",
+          "description": "Check registration logging with included and excluded debug subsystems",
+          "test_filter": "GraphCapture_AllToAll.RegistrationLogSubsystems"
+        },
         {
           "name": "CommMPITests_TrafficClass",
           "description": "CommMPITests traffic class (ncclCommInitRankConfig)",
@@ -3677,6 +3717,11 @@
           "test_filter": "DdaAlltoAllInPlaceMPI.OffsetsStayOnDda"
         },
         {
+          "name": "DdaAlltoAllInPlace_LL128UpTo64MiBKeepsData_8rank",
+          "description": "AlltoAll at 24, 32 and 64 MiB total takes DDA LL128 on the gfx1250 SPX table with exact data (8 ranks)",
+          "test_filter": "DdaAlltoAllInPlaceMPI.LL128UpTo64MiBKeepsData"
+        },
+        {
           "name": "DdaAlltoAllPeerColumns_ColumnsServeSeveralPeers_8rank",
           "description": "AlltoAll LL128 with RCCL_DDA_FABRIC_MAXBLOCKS=2, so each block column serves several peers, with exact data (8 ranks)",
           "test_filter": "DdaAlltoAllPeerColumnsMPI.ColumnsServeSeveralPeers"
@@ -3706,6 +3751,27 @@
           "name": "DdaAlltoAllLLBank_InterleavedWithAllGatherLL128AndAllReduceLL_8rank",
           "description": "AlltoAll LL interleaved with AllGather LL128 and AllReduce LL, with exact data (8 ranks)",
           "test_filter": "DdaAlltoAllLLBankMPI.InterleavedWithAllGatherLL128AndAllReduceLLKeepsData"
+        }
+      ]
+    },
+    "dda_scratch_regions_mpi_8rank": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "description": "gfx1250 DDA AllReduce LL after an LL128 call whose payload words equal the LL epoch: each protocol stages through its own fabric scratch region, so LL never takes LL128 data as a fresh line. Ranks skip off gfx1250 or when the arch table selects neither tier.",
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "DdaScratchRegions_AllReduceLLIgnoresLL128Payload_8rank",
+          "description": "LL128 AllReduce payload equal to a later LL epoch, rank 0 delayed, exact sums (8 ranks)",
+          "test_filter": "DdaScratchRegionsMPI.AllReduceLLIgnoresLL128PayloadEqualToItsEpoch"
         }
       ]
     },
@@ -5557,6 +5623,30 @@
         }
       ]
     },
+    "device_api_mpi_split_lsa": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "HSA_NO_SCRATCH_RECLAIM": "1",
+        "NCCL_LSA_TEAM_SIZE": "2"
+      },
+      "tests": [
+        {
+          "name": "DeviceApiMPI_ResourceBuffer_SplitLsaTeam",
+          "description": "One node, 4 ranks, LSA team of 2: ncclGetResourceBufferPeerPointer reaches peers outside the LSA team through lsaPeerDelta4G. Filtered to ResourceBuffer_*: other DeviceApiMPITests take the LSA base from the node-local rank count",
+          "test_filter": "DeviceApiMPITests.ResourceBuffer_*",
+          "timeout": 300
+        }
+      ]
+    },
     "device_api_mpi_different_teams": {
       "extends": "default",
       "is_gtest": true,
@@ -5766,6 +5856,11 @@
           "name": "DeviceApiMPI_GroupD_CustomRedOp",
           "description": "Group D: ncclLsaReduceLsaCopy with test-local Min/Max functors (OpSum-only in headers)",
           "test_filter": "DeviceApiMPITests.Lsa_ReduceLsaCopy_OpMax:DeviceApiMPITests.Lsa_ReduceLsaCopy_OpMin"
+        },
+        {
+          "name": "DeviceApiMPI_ResourceBuffer",
+          "description": "Device resource buffer: ncclGetResourceBufferLsaPointer and ncclGetResourceBuffer(...).lsaPtr per LSA peer (ResourceBuffer_PeerPointerOutsideLsaTeam skips here: one LSA team spans the node; see device_api_mpi_split_lsa)",
+          "test_filter": "DeviceApiMPITests.ResourceBuffer_*"
         }
       ]
     },
@@ -8235,6 +8330,12 @@
       "enabled": true
     },
     {
+      "name": "DDA Scratch Regions - 8-Rank (gfx1250 per-protocol scratch)",
+      "description": "gfx1250 AllReduce DDA LL after an LL128 call whose payload words equal the LL epoch keeps exact sums: LL and LL128 stage through separate fabric scratch regions, single node",
+      "config": "dda_scratch_regions_mpi_8rank",
+      "enabled": true
+    },
+    {
       "name": "NET LL128 connFifo Fence - 8-Rank",
       "description": "Ring/LL128 AllReduce with P2P and SHM disabled so every hop goes through the network proxy, single node",
       "config": "net_ll128_post_send_fence",
@@ -8544,6 +8645,12 @@
       "name": "Device API MPI - ReduceSumCopy Different Teams [5.1e]",
       "description": "ncclLsaReduceSumCopy with different LSA sub-teams (full LSA src, innerFactor dst) on 4 co-located ranks, single node (NCCL_CUMEM_ENABLE=1)",
       "config": "device_api_mpi_different_teams",
+      "enabled": true
+    },
+    {
+      "name": "Device API MPI - Resource Buffer, Split LSA Team",
+      "description": "ncclGetResourceBufferPeerPointer to peers outside the LSA team (lsaPeerDelta4G lookup) on 4 co-located ranks with NCCL_LSA_TEAM_SIZE=2 (NCCL_CUMEM_ENABLE=1)",
+      "config": "device_api_mpi_split_lsa",
       "enabled": true
     },
     {

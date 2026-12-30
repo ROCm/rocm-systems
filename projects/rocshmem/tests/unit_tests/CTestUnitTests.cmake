@@ -201,6 +201,12 @@ function(register_all_unit_tests)
         set(TEST_WITH_TWO_PES "${TEST_WITH_TWO_PES}:${TDM_TEST_FILTER}")
     endif()
 
+    # Library lifecycle tests call rocshmem_init_attr/rocshmem_finalize, and
+    # re-initialization within one process is not supported, so they need a
+    # process of their own.
+    set(INIT_STATUS_TEST_FILTER "InitStatus.*")
+    set(TEST_WITH_TWO_PES "${TEST_WITH_TWO_PES}:${INIT_STATUS_TEST_FILTER}")
+
     # All unit tests (4 ranks) - runs everything EXCEPT the 2-PE specific tests
     # NOTE: Tier labels (quick/standard/comprehensive/full) are now applied
     # via YAML-based categorization in test_categories.yaml
@@ -227,6 +233,13 @@ function(register_all_unit_tests)
             LABELS "TWO_PE;IPC;TDM"
         )
     endif()
+
+    add_rocshmem_unit_test(
+        NAME init_status_tests
+        RANKS 2
+        GTEST_FILTER "${INIT_STATUS_TEST_FILTER}"
+        LABELS "TWO_PE;INIT"
+    )
 
     # Note: 2-rank tests are commented out in driver.sh
     # If needed, uncomment this:

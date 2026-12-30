@@ -233,6 +233,7 @@ struct DmaAtomicCompareExchangeResult {
 /// @brief Result of one indivisible 2-, 4-, or 8-byte DMA load.
 struct DmaAtomicLoadResult {
   DmaAccessOutcome outcome = DmaAccessOutcome::Faulted;
+  bool peer = false; ///< The word belongs to a peer BAR rather than ordinary signal storage.
   uint64_t value = 0;
 };
 

@@ -73,22 +73,24 @@ TEST(SwmmacI32Iu4K64W32, Arithmetic) {
   rocjitsu::arith::test::set_swmmac_indices<4, 32>(input.v[14], selected);
 
   rocjitsu::arith::test::expect_matrix_guest_controls<false, false>(
-      rj_arith_v_swmmac_i32_16x16x64_iu4_w32, input, 6, 0, 2, 14);
+      rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32, input, 6, 0, 2, 14);
 
   rocjitsu::arith::test::expect_matrix_invalid_flags(
-      rj_arith_v_swmmac_i32_16x16x64_iu4_w32, input, 6, 0, 2, 14,
-      RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B | RJ_ARITH_WMMA_CLAMP);
+      rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32, input, 6, 0, 2, 14,
+      RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B |
+          RJ_INTERNAL_ARITH_WMMA_CLAMP);
 
   // A occupies 2 registers, B 4, C/D 8. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
   const uint64_t modes[] = {0,
-                            RJ_ARITH_WMMA_SIGNED_A,
-                            RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_CLAMP,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_A,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B};
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_A,
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_A,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_A |
+                                RJ_INTERNAL_ARITH_WMMA_SIGNED_B};
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -107,21 +109,21 @@ TEST(SwmmacI32Iu4K64W32, Arithmetic) {
               for (int stage = 0; stage < 2; ++stage) {
                 for (int i = 0; i < 16; ++i) {
                   int k = 16 * (i / 8) + 8 * stage + i % 8;
-                  acc += rocjitsu::arith::test::extend_bits(a[row][k], 4,
-                                                            mode & RJ_ARITH_WMMA_SIGNED_A) *
+                  acc += rocjitsu::arith::test::extend_bits(
+                             a[row][k], 4, mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_A) *
                          rocjitsu::arith::test::extend_bits(b[selected[row][k]][col], 4,
-                                                            mode & RJ_ARITH_WMMA_SIGNED_B);
+                                                            mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_B);
                 }
-                if (mode & RJ_ARITH_WMMA_CLAMP) {
+                if (mode & RJ_INTERNAL_ARITH_WMMA_CLAMP) {
                   acc = std::clamp(acc, int64_t(-2147483648LL), int64_t(2147483647));
                 }
               }
               expected[row][col] = uint32_t(acc);
             }
           }
-          ASSERT_EQ(rj_arith_v_swmmac_i32_16x16x64_iu4_w32(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v + 14),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v[14]),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = r.v[aliasing_offset + (row % 8)][col + 16 * (row / 8)];
@@ -151,20 +153,21 @@ TEST(SwmmacI32Iu4K64W32, NonAscendingMetadataPairs) {
     }
     input.v[14][lane] = word;
   }
-  for (uint64_t mode : {uint64_t{0}, uint64_t{RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B |
-                                              RJ_ARITH_WMMA_CLAMP}}) {
+  for (uint64_t mode :
+       {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B |
+                              RJ_INTERNAL_ARITH_WMMA_CLAMP}}) {
     Registers expected = input;
-    ASSERT_EQ(rj_arith_v_swmmac_i32_16x16x64_iu4_w32(
-                  RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, expected.v + 6,
-                  expected.v, expected.v + 2, expected.v + 14),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(
+                  RJ_INTERNAL_CPU_BASELINE | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode,
+                  expected.v + 6, expected.v, expected.v + 2, expected.v[14]),
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
       SCOPED_TRACE(::testing::Message() << cpu << '/' << mode);
       Registers actual = input;
-      ASSERT_EQ(rj_arith_v_swmmac_i32_16x16x64_iu4_w32(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                       mode, actual.v + 6, actual.v, actual.v + 2,
-                                                       actual.v + 14),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, actual.v + 6,
+                    actual.v, actual.v + 2, actual.v[14]),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int reg = 6; reg < 14; ++reg) {
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(actual.v[reg][lane], expected.v[reg][lane]);

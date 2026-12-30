@@ -47,7 +47,6 @@ __attribute__((constructor)) void unset_hsa_tools_lib() { unsetenv("HSA_TOOLS_LI
 namespace amd {
 namespace rdc {
 
-// TODO: Add init and destroy calls support
 RdcRocpLib::RdcRocpLib()
     : telemetry_fields_query_(nullptr),
       telemetry_fields_value_get_(nullptr),
@@ -70,9 +69,9 @@ RdcRocpLib::RdcRocpLib()
     return;
   }
 
-  status = lib_loader_.load_symbol(&rdc_module_init_, "rdc_module_init");
-  if (status != RDC_ST_OK) {
-    rdc_module_init_ = nullptr;
+  // A symbol that does not load stays nullptr, and the calls that need it return
+  // RDC_ST_FAIL_LOAD_MODULE; load_symbol() logs why.
+  if (lib_loader_.load_symbol(&rdc_module_init_, "rdc_module_init") != RDC_ST_OK) {
     return;
   }
 
@@ -88,33 +87,21 @@ RdcRocpLib::RdcRocpLib()
     return;
   }
 
-  status = lib_loader_.load_symbol(&rdc_module_destroy_, "rdc_module_destroy");
-  if (status != RDC_ST_OK) {
-    rdc_module_destroy_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&telemetry_fields_query_, "rdc_telemetry_fields_query");
-  if (status != RDC_ST_OK) {
-    telemetry_fields_query_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&telemetry_fields_value_get_, "rdc_telemetry_fields_value_get");
-  if (status != RDC_ST_OK) {
-    telemetry_fields_value_get_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&telemetry_fields_watch_, "rdc_telemetry_fields_watch");
-  if (status != RDC_ST_OK) {
-    telemetry_fields_watch_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&telemetry_fields_unwatch_, "rdc_telemetry_fields_unwatch");
-  if (status != RDC_ST_OK) {
-    telemetry_fields_unwatch_ = nullptr;
-  }
+  lib_loader_.load_symbol(&rdc_module_destroy_, "rdc_module_destroy");
+  lib_loader_.load_symbol(&telemetry_fields_query_, "rdc_telemetry_fields_query");
+  lib_loader_.load_symbol(&telemetry_fields_value_get_, "rdc_telemetry_fields_value_get");
+  lib_loader_.load_symbol(&telemetry_fields_watch_, "rdc_telemetry_fields_watch");
+  lib_loader_.load_symbol(&telemetry_fields_unwatch_, "rdc_telemetry_fields_unwatch");
 }
 
-RdcRocpLib::~RdcRocpLib() = default;
+// Gives back the reference that the module's init took for this handle: the handles of the
+// process share the module's profiler, and the last one to stop drops it. The destroy function is
+// loaded only after an init that succeeded.
+RdcRocpLib::~RdcRocpLib() {
+  if (rdc_module_destroy_ != nullptr) {
+    rdc_module_destroy_();
+  }
+}
 
 // get support field ids
 rdc_status_t RdcRocpLib::rdc_telemetry_fields_query(uint32_t field_ids[MAX_NUM_FIELDS],

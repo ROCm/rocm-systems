@@ -22,7 +22,7 @@
 ///   (preflight: per-site plan + built bytes, accumulated locally)
 ///         |  KernelEntry callbacks: retarget only the entry-stub branch
 ///         |  checked transaction into the private original-text buffer
-///         |  append probe bodies, entry stub and trampolines to .text
+///         |  append the end guard, probe bodies, entry stub and trampolines to .text
 ///         |  replace_text() + finalize ELF/resource updates
 ///         v
 ///   InstrumentedCodeObject      -- patch(): patched ELF + diagnostics
@@ -49,6 +49,7 @@
 
 #include "rocjitsu/code/analysis/instruction_boundaries.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
+#include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/probe_callable.h"
 #include "rocjitsu/code/patch/probe_clobber.h"
 #include "rocjitsu/code/patch/spill_manager.h"
@@ -248,6 +249,8 @@ struct OriginalRegisterCounts {
 struct InstrumentationResources {
   uint32_t sgprs = 0;
   uint32_t vgprs = 0;
+  // Explicit prepared wrapper size, or the unwrapped descriptor's size;
+  // zero in the latter case can mean an unspecified extent.
   uint32_t kernarg_bytes = 0;
 };
 
@@ -377,7 +380,8 @@ validate_anchor(const Instruction &anchor, uint64_t anchor_offset,
 /// Observation plans emit an inline nop before replaying the original.
 /// Replacement plans omit the original and emit their supplied body (or empty
 /// deletion) after any probe envelope. Probe-call plans share the base fields.
-/// The caller chooses @p trampoline_offset (typically `patcher.text_size()`).
+/// The caller chooses @p trampoline_offset (at or past the cave start, one word past
+/// `patcher.text_size()`).
 /// @returns std::nullopt for an unsupported architecture; writes the reason to
 /// @p error_out when supplied.
 [[nodiscard]] std::optional<TrampolinePlan>
@@ -664,6 +668,10 @@ private:
   // use an effective-program index as proof of original instruction extents.
   InstructionBoundaries instruction_boundaries_;
   std::shared_ptr<const SourceTextFacts> source_facts_;
+  // obj_ as a RewritableCodeObject, or the ElfAssumption it breaks. Set by the first call to
+  // rewritable(); a fork inherits both.
+  std::optional<RewritableCodeObject> rewritable_;
+  std::optional<ElfAssumption> broken_assumption_;
   bool blocks_built_ = false;
 
   // Returns false if no decoder exists for arch_ (RV32I/RV64I/INVALID/etc.);
@@ -671,6 +679,9 @@ private:
   // is reported instead of crashing in BasicBlock::build.
   [[nodiscard]] bool ensure_blocks_built(std::string *error_out = nullptr);
   [[nodiscard]] bool ensure_decoder(std::string *error_out = nullptr);
+  /// @brief obj_ as a RewritableCodeObject, verified on the first call. Returns nullptr and sets
+  /// @p error when obj_ breaks an ElfAssumption. Every path that grows or edits `.text` asks first.
+  [[nodiscard]] const RewritableCodeObject *rewritable(TextEditError &error);
   [[nodiscard]] bool ensure_source_facts(TextEditError &error);
   [[nodiscard]] bool ensure_liveness_built(uint8_t wave_size,
                                            std::span<const KernelDescriptorInfo> kernels,
@@ -684,6 +695,7 @@ private:
   // framework's entry storage, and it is what defines that storage.
   struct EntryProloguePatch {
     uint64_t padding_bytes = 0;           ///< s_nop fill ahead of the stub, for entry alignment.
+    uint32_t original_kernarg_size = 0;   ///< Effective extent used by the wrapper.
     uint64_t stub_offset = 0;             ///< .text offset the descriptor enters at.
     std::optional<uint16_t> storage_base; ///< Persistent pair, when context is requested.
     std::vector<EntryRegisterCapture> captured_registers;

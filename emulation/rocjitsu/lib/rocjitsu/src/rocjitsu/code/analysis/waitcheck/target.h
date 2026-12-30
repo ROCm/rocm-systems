@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
+#include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 #include "util/result.h"
@@ -17,7 +18,6 @@
 #include <vector>
 
 namespace rocjitsu {
-class Instruction;
 class Operand;
 
 namespace waitcheck_detail {
@@ -175,6 +175,16 @@ struct WaitcheckTarget : WaitCounterPolicy {
 
   [[nodiscard]] static std::optional<RegisterRef> register_operand(const Operand &operand,
                                                                    rocjitsu::IsaFamily arch);
+  [[nodiscard]] static std::optional<RegisterRef>
+  source_register(const Instruction &inst, int index, rocjitsu::IsaFamily arch);
+  static void add_cross_bank_use(RegisterSet &uses, RegisterRef ref, const Instruction &inst,
+                                 rocjitsu::IsaFamily arch);
+
+  // Direct LDS and interpolation instructions carry encoded waits. RDNA1
+  // also releases captured scalar sources without an encoded field.
+  [[nodiscard]] static bool may_apply_embedded_wait(const Instruction &inst, IsaFamily arch) {
+    return arch == IsaFamily::Rdna1 || inst.is_interpolation() || is_dsdir(inst);
+  }
 
   [[nodiscard]] static util::FailureOr<std::optional<WaitFields>>
   embedded_wait_fields(const Instruction &inst, rocjitsu::IsaFamily arch);
@@ -224,8 +234,10 @@ struct WaitcheckTarget : WaitCounterPolicy {
   normalized_hardware_event_kind(WaitCounterKind counter, WaitEventKind kind, WaitcntModel model);
 
   // Completion order is independent from register writeback order.
-  [[nodiscard]] static std::optional<uint32_t>
-  completion_order_kind(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch);
+  [[nodiscard]] static std::optional<uint32_t> completion_order_kind(WaitCounterKind counter,
+                                                                     WaitEventKind kind,
+                                                                     rocjitsu::IsaFamily arch,
+                                                                     bool ordered_vmcnt = false);
 
   [[nodiscard]] static bool flat_issues_both_counters(rocjitsu::IsaFamily arch);
 
@@ -243,7 +255,9 @@ struct WaitcheckTarget : WaitCounterPolicy {
 
   [[nodiscard]] static std::optional<uint32_t> vinterp_wait_exp(const Instruction &inst);
 
-  [[nodiscard]] static bool is_dsdir(const Instruction &inst);
+  [[nodiscard]] static bool is_dsdir(const Instruction &inst) {
+    return inst.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::DirectLds;
+  }
 
   // GFX11 WAITVDST and GFX12 WAIT_VA_VDST share bits 16-19.
   [[nodiscard]] static std::optional<uint32_t> dsdir_wait_va_vdst(const Instruction &inst);
@@ -272,16 +286,18 @@ struct WaitcheckTarget : WaitCounterPolicy {
   [[nodiscard]] static bool is_tensor_lds_store(const Instruction &inst);
 
   [[nodiscard]] static util::FailureOr<std::vector<ClassifiedEvent>>
-  classify_events(const Instruction &inst, rocjitsu::IsaFamily arch);
+  classify_events(const Instruction &inst, rocjitsu::IsaFamily arch, bool include_expert = true);
 
   // Runtime issuers retain the output storage between instructions.
   [[nodiscard]] static util::Result classify_events_into(const Instruction &inst,
                                                          rocjitsu::IsaFamily arch,
-                                                         std::vector<ClassifiedEvent> &events);
+                                                         std::vector<ClassifiedEvent> &events,
+                                                         bool include_expert = true);
 
 private:
   static util::Result classify_memory_events_into(const Instruction &inst, rocjitsu::IsaFamily arch,
-                                                  std::vector<ClassifiedEvent> &events);
+                                                  std::vector<ClassifiedEvent> &events,
+                                                  bool include_expert);
 };
 
 } // namespace waitcheck_detail

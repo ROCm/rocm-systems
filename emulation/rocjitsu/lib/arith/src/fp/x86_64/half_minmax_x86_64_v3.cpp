@@ -29,10 +29,10 @@ void half_minmax3_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
   constexpr bool Median = Policy::median;
   constexpr bool preserve_nan_inputs = Legacy || PropagateNaN;
 
-  int a_shift = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  int b_shift = mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
-  int c_shift = mode & RJ_ARITH_ALU_HIGH_C ? 16 : 0;
-  int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  int a_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  int b_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
+  int c_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0;
+  int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   auto keep = _mm256_set1_epi32(d_shift ? 65535 : -65536);
   const float scales[] = {1, 2, 4, 0.5f};
   const auto scale = _mm256_set1_ps(scales[(mode >> 6) & 3]);
@@ -43,7 +43,7 @@ void half_minmax3_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
         _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane)), b_shift, mode >> 1);
     auto z = half_input<preserve_nan_inputs>(
         _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane)), c_shift, mode >> 2);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       // Replace subnormal FP32 lanes with signed zero.
       auto flush = [](__m256 input) {
         auto bits = _mm256_castps_si256(input);
@@ -59,21 +59,21 @@ void half_minmax3_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
     __m256 value;
     if constexpr (Legacy) {
       value = minmax3_legacy<FirstMaximum, SecondMaximum, Median, !Policy::cdna>(
-          x, y, z, flags & RJ_ARITH_FP_IEEE_MODE);
+          x, y, z, flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
     } else {
       value = minmax3_value<FirstMaximum, SecondMaximum, PropagateNaN, Median>(x, y, z);
     }
-    if (mode & RJ_ARITH_ALU_OMOD_HALF) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
       value = selection_omod_round<16>(value, _mm256_mul_ps(prepare_omod_f16(value, mode), scale),
                                        flags);
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto clamped = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(1));
-      value = Legacy && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)
+      value = Legacy && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
                   ? _mm256_blendv_ps(clamped, value, _mm256_cmp_ps(value, value, _CMP_UNORD_Q))
                   : clamped;
     }
-    auto result = _mm256_sll_epi32(half_narrow<Legacy>(value, flags & RJ_ARITH_FP16_OVFL),
+    auto result = _mm256_sll_epi32(half_narrow<Legacy>(value, flags & RJ_INTERNAL_ARITH_FP16_OVFL),
                                    _mm_cvtsi32_si128(d_shift));
     auto old = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(d + lane));
     result = _mm256_or_si256(result, _mm256_and_si256(old, keep));
@@ -141,7 +141,7 @@ template void half_minmax3_x86_64_v3<Minmax3::MedianCdna>(uint64_t, uint32_t, ui
 // A NaN here forces an unsupported-semantics error, so an inactive lane holding guest
 // garbage must not contribute; masked loads zero those lanes instead of reading them.
 bool packed_f16_has_nan_x86_64_v3(uint64_t exec_mask, int lanes, uint32_t mode,
-                                  const uint32_t *const *const *inputs, int count) {
+                                  const uint32_t *const *inputs, int count) {
   // A zero-EXEC call carries no operands: callers validate that way, so read none.
   if (!exec_mask) {
     return false;
@@ -158,7 +158,7 @@ bool packed_f16_has_nan_x86_64_v3(uint64_t exec_mask, int lanes, uint32_t mode,
     // Keep only the magnitudes of the halves this operand actually contributes.
     const auto mask =
         _mm256_set1_epi32(int((uses_lo ? 0x00007fffU : 0U) | (uses_hi ? 0x7fff0000U : 0U)));
-    const uint32_t *src = inputs[op][0];
+    const uint32_t *src = inputs[op];
     for (int lane = 0; lane < lanes; lane += 8) {
       const uint32_t active = uint32_t(exec_mask >> lane) & 0xffu;
       if (!active) {
@@ -185,8 +185,8 @@ namespace {
 // shuffle immediate names the source halfword each position must end up holding:
 // 0xB1 swaps the pair, 0xF5 broadcasts the odd halfword, 0xA0 broadcasts the even one.
 __m256i prepare_packed(__m256i v, uint32_t lo, uint32_t hi) {
-  const bool lo_hi = (lo & RJ_ARITH_ALU_HIGH_A) != 0;
-  const bool hi_lo = !(hi & RJ_ARITH_ALU_HIGH_A);
+  const bool lo_hi = (lo & RJ_INTERNAL_ARITH_ALU_HIGH_A) != 0;
+  const bool hi_lo = !(hi & RJ_INTERNAL_ARITH_ALU_HIGH_A);
   if (lo_hi && hi_lo) {
     v = _mm256_shufflelo_epi16(_mm256_shufflehi_epi16(v, 0xB1), 0xB1);
   } else if (lo_hi) {
@@ -194,8 +194,8 @@ __m256i prepare_packed(__m256i v, uint32_t lo, uint32_t hi) {
   } else if (hi_lo) {
     v = _mm256_shufflelo_epi16(_mm256_shufflehi_epi16(v, 0xA0), 0xA0);
   }
-  const uint32_t sign =
-      ((lo & RJ_ARITH_ALU_NEG_A) ? 0x8000U : 0U) | ((hi & RJ_ARITH_ALU_NEG_A) ? 0x80000000U : 0U);
+  const uint32_t sign = ((lo & RJ_INTERNAL_ARITH_ALU_NEG_A) ? 0x8000U : 0U) |
+                        ((hi & RJ_INTERNAL_ARITH_ALU_NEG_A) ? 0x80000000U : 0U);
   return sign ? _mm256_xor_si256(v, _mm256_set1_epi32(int(sign))) : v;
 }
 
@@ -206,7 +206,7 @@ __m256i pick_halfword(__m256i x, __m256i y, uint64_t flags, bool maximum, bool p
   const auto mag = _mm256_set1_epi16(0x7fff);
   const auto inf = _mm256_set1_epi16(0x7c00);
   auto mx = _mm256_and_si256(x, mag), my = _mm256_and_si256(y, mag);
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     // Below the smallest FP16 normal, keep the sign and drop the magnitude.
     const auto tiny = _mm256_set1_epi16(0x400);
     auto tx = _mm256_cmpgt_epi16(tiny, mx);
@@ -249,7 +249,7 @@ void packed_minmax3_f16_x86_64_v3(bool maximum, bool propagate, bool canonical_n
                                   const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   const uint32_t lo = packed_half_instruction_flags(mode, false);
   const uint32_t hi = packed_half_instruction_flags(mode, true);
-  const bool clamp = (mode & RJ_ARITH_PK_CLAMP) != 0;
+  const bool clamp = (mode & RJ_INTERNAL_ARITH_PK_CLAMP) != 0;
   const auto zero = _mm256_setzero_si256();
   const auto mag = _mm256_set1_epi16(0x7fff);
   const auto inf = _mm256_set1_epi16(0x7c00);
@@ -279,7 +279,8 @@ void packed_minmax3_f16_x86_64_v3(bool maximum, bool propagate, bool canonical_n
       const auto one = _mm256_set1_epi16(0x3c00);
       auto n = _mm256_cmpgt_epi16(_mm256_and_si256(chosen, mag), inf);
       auto bounded = _mm256_max_epi16(zero, _mm256_min_epi16(chosen, one));
-      chosen = _mm256_blendv_epi8(bounded, (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? chosen : zero, n);
+      chosen = _mm256_blendv_epi8(bounded,
+                                  (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) ? chosen : zero, n);
     }
     results[part] = chosen;
   }

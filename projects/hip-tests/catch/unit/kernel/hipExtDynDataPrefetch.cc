@@ -459,6 +459,8 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_TemporalHints) {
 }
 
 #include <hip_test_aqllog.hh>
+#include <resource_guards.hh>
+#include <utils.hh>
 
 #include <algorithm>
 #include <cstdlib>
@@ -570,10 +572,12 @@ void launchAndUpdatePrefetch(hipStream_t stream, uint32_t workgroup, const uint3
 // joined back.
 hipGraph_t captureFork(hipStream_t stream, hipStream_t side, hipEvent_t fork, hipEvent_t join,
                        const uint32_t* in, uint32_t* out, size_t regionBytes,
-                       bool consumerPrefetch) {
+                       int* release, long long timeoutTicks, bool consumerPrefetch) {
   hipGraph_t graph = nullptr;
   HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
-  launchWithPrefetch(stream, kForkProducerWorkgroup, in, out, regionBytes, false);
+  hipLaunchKernelGGL(WaitForHostReleaseWithTimeout, dim3(1), dim3(kForkProducerWorkgroup), 0,
+                     stream, release, timeoutTicks);
+  HIP_CHECK(hipGetLastError());
   HIP_CHECK(hipEventRecord(fork, stream));
   HIP_CHECK(hipStreamWaitEvent(side, fork, 0));
   launchWithPrefetch(stream, kForkPeerWorkgroup, in, out + kForkPeerOutOffset, regionBytes,
@@ -595,19 +599,31 @@ void launchForkAndAddPrefetch(hipStream_t stream, const uint32_t* in, uint32_t* 
   HIP_CHECK(hipEventCreateWithFlags(&fork, hipEventDisableTiming));
   HIP_CHECK(hipEventCreateWithFlags(&join, hipEventDisableTiming));
 
-  hipGraph_t graph = captureFork(stream, side, fork, join, in, out, regionBytes, false);
+  // A completed producer lets the classic executor omit the GPU wait. Keep it pending
+  // until the consumer has been submitted, both before and after the update.
+  LinearAllocGuard<int> release(LinearAllocs::hipHostMalloc, sizeof(int), hipHostMallocCoherent);
+  const long long timeoutTicks = 10'000'000LL * SpinTicksPerUs();
+  auto launchFork = [&](hipGraphExec_t exec) {
+    *release.ptr() = 0;
+    const hipError_t status = hipGraphLaunch(exec, stream);
+    *release.ptr() = 1;
+    HIP_CHECK(status);
+    HIP_CHECK(hipStreamSynchronize(stream));
+  };
+
+  hipGraph_t graph = captureFork(stream, side, fork, join, in, out, regionBytes, release.ptr(),
+                                 timeoutTicks, false);
   hipGraphExec_t graphExec = nullptr;
   HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
-  HIP_CHECK(hipGraphLaunch(graphExec, stream));
-  HIP_CHECK(hipStreamSynchronize(stream));
+  launchFork(graphExec);
 
-  hipGraph_t updated = captureFork(stream, side, fork, join, in, out, regionBytes, true);
+  hipGraph_t updated = captureFork(stream, side, fork, join, in, out, regionBytes, release.ptr(),
+                                   timeoutTicks, true);
   hipGraphNode_t errorNode = nullptr;
   hipGraphExecUpdateResult result = hipGraphExecUpdateError;
   HIP_CHECK(hipGraphExecUpdate(graphExec, updated, &errorNode, &result));
   REQUIRE(result == hipGraphExecUpdateSuccess);
-  HIP_CHECK(hipGraphLaunch(graphExec, stream));
-  HIP_CHECK(hipStreamSynchronize(stream));
+  launchFork(graphExec);
 
   HIP_CHECK(hipGraphExecDestroy(graphExec));
   HIP_CHECK(hipGraphDestroy(updated));

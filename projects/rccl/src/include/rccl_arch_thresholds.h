@@ -99,6 +99,12 @@ struct rcclArchThresholds {
   // can win in that sub-range while symk still wins above it.
   // 0 means no suppression (symk may win at any size for that collective).
   size_t symMinR2[RCCL_DDA_FUNC_COUNT];
+  // symMinR2 for calls the DDA tiers cannot take (ReduceScatter: non-Sum ops and grouped calls), where symk's
+  // alternative is Ring rather than DDA. 0 means use symMinR2.
+  size_t symMinR2NoDda[RCCL_DDA_FUNC_COUNT];
+  // ReduceScatter (ungrouped Sum) only: on ddaLargeComm comms, a non-zero entry replaces symMinR2 with nRanks times
+  // it (clipped to rankScaledMaxBytes), for a symk/DDA crossover that scales with rank count. 0 = use symMinR2.
+  size_t symMinR2LargeCommPerRank[RCCL_DDA_FUNC_COUNT];
   // AllGather only. R2 sizes, total bytes, where symk runs if the cost model picks a TDM kernel,
   // whatever symMinR2 / symMaxR2 say. symTdmMaxR2Graph applies under graph capture. 0 = no window, and no
   // cross-tray AllGather rules.
@@ -111,6 +117,8 @@ struct rcclArchThresholds {
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
   size_t agHierSymMaxR2;
+  // AllGather only, R2 total bytes. Below this size symk is withdrawn where a DDA LL/LL128 tier can run. 0 = off.
+  size_t agSymMinR2WhenDda;
   // The same for the hierarchical AllReduce. MultiNode applies when nHosts > 1; 0 = same as arHierSymMinR2.
   size_t arHierSymMinR2;
   size_t arHierSymMinR2MultiNode;
@@ -214,6 +222,22 @@ struct rcclArchThresholds {
   // ddaRsLLLargeCommMaxBytes when that is above its cap. 0 leaves the tier cap alone.
   int ddaRsLLLargeCommMinRanks;
   size_t ddaRsLLLargeCommMaxBytes;
+
+  // AllGather only: inclusive total-byte window of the hierarchical DDA fabric AllGather, which runs ahead of the
+  // other DDA tiers on unregistered buffers of comms with two or more devices. A max of 0 turns it off. A receive
+  // larger than the fabric scratch goes through it in rounds.
+  size_t ddaAgHierMinBytes;
+  size_t ddaAgHierMaxBytes;
+  // On comms of more than ddaAgHierSmallCommMaxRanks ranks the window's min is ddaAgHierLargeCommMinBytes instead of
+  // ddaAgHierMinBytes. ddaAgHierSmallCommMaxRanks 0 = ddaAgHierMinBytes at any rank count.
+  int ddaAgHierSmallCommMaxRanks;
+  size_t ddaAgHierLargeCommMinBytes;
+  // On comms of at least ddaAgHierManyNodes nodes (comm->nNodes) the window's max is ddaAgHierManyNodesMaxBytes
+  // instead of ddaAgHierMaxBytes. ddaAgHierManyNodes 0 = ddaAgHierMaxBytes at any node count.
+  int ddaAgHierManyNodes;
+  size_t ddaAgHierManyNodesMaxBytes;
+  // Fabric scratch the hierarchical AllGather asks for; the scratch is sized to cover it.
+  size_t ddaAgHierScratchBytes;
 
   // Ring / Tree crossovers that replace the tuning model's ranges on single-node
   // comms (nNodes == 1). Sizes are per rank as rcclGetSizePerRank() reports them

@@ -61,6 +61,32 @@ bool Wavefront::valu_destinations_allocated(const Instruction &inst) const {
 
 bool Wavefront::memory_destination_out_of_range(const Instruction &inst) const {
   const auto arch = cu_.arch();
+  // GFX11 and GFX12 nullify a vector memory request whose whole result
+  // doesn't fit. Image descriptors and per-word block masks have their
+  // own checks. Use the same decision for address reads and replay locks.
+  if (arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5 || arch == IsaFamily::Rdna4 ||
+      arch == IsaFamily::Cdna5) {
+    if (!inst.is_memory_op() || !inst.num_dst_operands() ||
+        inst.amdgpu_memory_addressing() == MemoryAddressing::Image) {
+      return false;
+    }
+    // For positive tuple widths, room for a status word covers either TFE
+    // setting. Block transfers can only relax the allocation requirement.
+    if (inst.has_builtin_operands(arch) &&
+        !(inst.flags() & (MATRIX_REGISTER_ACCESSES | COMPACT_WAVE64_MEMORY_RESULT)) &&
+        RegisterAccess(*this).vgpr_results_fit_allocation(inst, 1)) {
+      return false;
+    }
+    RegisterModifiers modifiers;
+    inst.amdgpu_register_modifiers(modifiers);
+    if (modifiers.block_data) {
+      return false;
+    }
+    // GFX11 includes TFE in the decoded width. GFX12 reserves it separately.
+    const bool status =
+        (arch == IsaFamily::Rdna4 || arch == IsaFamily::Cdna5) && modifiers.buffer_tfe;
+    return !RegisterAccess(*this).vgpr_results_fit_allocation(inst, status);
+  }
   if (arch != rocjitsu::IsaFamily::Cdna2 && arch != rocjitsu::IsaFamily::Cdna3 &&
       arch != rocjitsu::IsaFamily::Cdna4) {
     return false;
@@ -91,15 +117,16 @@ void Wavefront::update_state_counts(WfState previous) {
   }
   const bool was_active = previous != WfState::HALTED;
   const bool was_waiting = was_active && previous != WfState::RUNNING;
-  const bool waiting = !is_halted() && state_ != WfState::RUNNING;
+  const bool waiting = !is_halted() && issue_.state != WfState::RUNNING;
   if (waiting && !was_waiting) {
     ++cu_.waiting_wfs_;
   } else if (was_waiting && !waiting) {
     assert(cu_.waiting_wfs_ != 0 && "waiting wave count underflow");
     --cu_.waiting_wfs_;
   }
-  if (was_active != !is_halted()) {
-    update_activity_counts(was_active, was_active && !debug_paused());
+  const bool was_runnable = was_active && previous != WfState::PRE_LAUNCH && !debug_paused();
+  if (was_active != !is_halted() || was_runnable != runnable()) {
+    update_activity_counts(was_active, was_runnable);
   }
 }
 
@@ -108,7 +135,7 @@ void Wavefront::update_activity_counts(bool was_active, bool was_runnable) {
     return;
   }
   const bool active = !is_halted();
-  const bool runnable = active && !debug_paused();
+  const bool runnable = this->runnable();
   if (active != was_active) {
     if (active) {
       cu_.active_slot_limit_ = std::max(cu_.active_slot_limit_, wf_id_ + 1);
@@ -135,7 +162,7 @@ bool Wavefront::issue_cycle_idle() const {
   if (fatal_halt_pending() || waitcnt_satisfied() || ending_drained()) {
     return false;
   }
-  switch (state_) {
+  switch (issue_.state) {
   case WfState::EXPORT_WAIT:
   case WfState::PARAM_WAIT:
   case WfState::MEMORY_TRAP:
@@ -143,7 +170,7 @@ bool Wavefront::issue_cycle_idle() const {
     return false;
   case WfState::RUNNING:
     // The issue loop cancels the sleep of a wave the debugger single-steps.
-    return debug_paused() || !single_step_ || sleep_cycles_ == 0;
+    return debug_paused() || !issue_.single_step || issue_.sleep_cycles == 0;
   default:
     return true;
   }
@@ -151,13 +178,13 @@ bool Wavefront::issue_cycle_idle() const {
 
 void Wavefront::skip_idle_sleep(uint64_t first_cycle, uint64_t last_cycle) {
   assert(issue_cycle_idle() && "skipping sleep in cycles that would change the wave");
-  if (state_ != WfState::RUNNING || debug_paused() || sleep_cycles_ == 0 ||
-      sleep_cycles_ == kSleepForever) {
+  if (issue_.state != WfState::RUNNING || debug_paused() || issue_.sleep_cycles == 0 ||
+      issue_.sleep_cycles == kSleepForever) {
     return;
   }
   const uint64_t burning_from = std::max(first_cycle, nop_ready_cycle_);
   const uint64_t burnt = burning_from > last_cycle ? 0 : last_cycle - burning_from + 1;
-  sleep_cycles_ -= static_cast<uint32_t>(std::min<uint64_t>(sleep_cycles_, burnt));
+  issue_.sleep_cycles -= static_cast<uint32_t>(std::min<uint64_t>(issue_.sleep_cycles, burnt));
 }
 
 ShaderExportIssue Wavefront::shader_export_issue(const ShaderExportOperands &operands) const {
@@ -203,7 +230,7 @@ void Wavefront::set_in_trap_handler(bool value) {
   if (in_trap_handler_ == value) {
     return;
   }
-  const bool was_runnable = !is_halted() && !debug_paused();
+  const bool was_runnable = runnable();
   if (!value && trap_resume_exec_edited_) {
     set_exec(trap_saved_exec_);
   }
@@ -211,7 +238,7 @@ void Wavefront::set_in_trap_handler(bool value) {
   in_trap_handler_ = value;
   status_raw_ = value ? status_raw_ | kStatusPrivMask
                       : (status_raw_ & ~kStatusPrivMask) | (trap_saved_status_ & kStatusPrivMask);
-  if (was_runnable != (!is_halted() && !debug_paused())) {
+  if (was_runnable != runnable()) {
     update_activity_counts(!is_halted(), was_runnable);
   }
 }
@@ -233,7 +260,10 @@ Wavefront::ValuDestinationCheck Wavefront::valu_destination_check(IsaFamily arch
     return ValuDestinationCheck::All;
   case IsaFamily::Rdna1:
   case IsaFamily::Rdna2:
+  case IsaFamily::Rdna3:
   case IsaFamily::Rdna3_5:
+  case IsaFamily::Rdna4:
+  case IsaFamily::Cdna5:
     return ValuDestinationCheck::Vgpr;
   default:
     return ValuDestinationCheck::None;
@@ -241,6 +271,12 @@ Wavefront::ValuDestinationCheck Wavefront::valu_destination_check(IsaFamily arch
 }
 
 bool Wavefront::vgpr_destinations_allocated(const Instruction &inst) const {
+  // These instructions resolve their destination index or width at execution.
+  if ((inst.flags() & (MATRIX_REGISTER_ACCESSES | RELATIVE_VGPR_DESTINATION)) &&
+      (cu_.arch() == IsaFamily::Rdna3 || cu_.arch() == IsaFamily::Rdna4 ||
+       cu_.arch() == IsaFamily::Cdna5)) {
+    return true;
+  }
   return RegisterAccess(*this).vgpr_results_fit_allocation(inst);
 }
 
@@ -266,7 +302,18 @@ void Wavefront::observe_lds_direct_read(uint32_t address, uint32_t bytes, uint32
 
 bool Wavefront::has_gpu_memory() const { return cu_.memory() != nullptr; }
 
-uint64_t Wavefront::shader_cycles() const { return cu_.cycle_count(); }
+void Wavefront::delay_nop_issue(uint32_t extra_cycles) {
+  nop_ready_cycle_ = cu_.cycle_count() + extra_cycles + 1;
+}
+
+uint64_t Wavefront::shader_cycles() const { return cu_.shader_cycles(); }
+
+uint64_t Wavefront::shader_cycles_or_global_time() const {
+  if (cu_.has_issue_clock()) {
+    return shader_cycles();
+  }
+  return cu().simulation_tick();
+}
 
 uint64_t Wavefront::realtime_clock() const {
   return gpu_clock_from_ns(realtime_timestamp(), gpu_clock_mhz(cu_.arch()));
@@ -341,6 +388,10 @@ bool Wavefront::barrier_signal(int32_t barrier_id, uint32_t member_count) {
 
 uint32_t Wavefront::barrier_state(int32_t barrier_id) const {
   return cu_.barrier_state(*this, barrier_id);
+}
+
+uint32_t Wavefront::read_barrier_state(int32_t barrier_id) {
+  return cu_.read_barrier_state(*this, barrier_id);
 }
 
 void Wavefront::restore_rdna4_checkpoint_barriers(uint8_t complete_mask, uint8_t waiting) {
@@ -424,10 +475,10 @@ void Wavefront::halt(CpCompletionNotice notice) {
 
 void Wavefront::release_wait_counter(WaitCounterType type) {
   wait_counters_.decrement(type);
-  if (state_ == WfState::WAITCNT && wait_satisfied()) {
+  if (issue_.state == WfState::WAITCNT && wait_satisfied()) {
     set_state(WfState::RUNNING);
   }
-  if (state_ == WfState::ENDING && wait_counters_.empty()) {
+  if (issue_.state == WfState::ENDING && wait_counters_.empty()) {
     halt();
   }
 }

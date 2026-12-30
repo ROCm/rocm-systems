@@ -204,7 +204,7 @@ template <Fp64 Op, typename V, typename S> V evaluate(V bits, bool quiet_snan) {
 
 // trans_f64_exact_output for every lane.
 template <typename V> V output(V value, uint64_t flags, uint32_t mode) {
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     value = choose((V)((value & ~kSign) < kMinNormal), value & kSign, value);
   }
   const unsigned omod = (mode >> 6) & 3;
@@ -220,11 +220,11 @@ template <typename V> V output(V value, uint64_t flags, uint32_t mode) {
     scaled = choose((V)(exponent == 0ULL), V{}, scaled);
     value = choose((V)(magnitude < kInfinity), scaled, value);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     V nan = (V)((value & ~kSign) > kInfinity);
     V clamped = choose((V)(value > 0x3ff0000000000000ULL), splat<V>(0x3ff0000000000000ULL), value);
     clamped = choose((V)((value & kSign) != 0ULL) | nan, V{}, clamped);
-    value = flags & RJ_ARITH_FP_DX10_CLAMP_OFF ? choose(nan, value, clamped) : clamped;
+    value = flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF ? choose(nan, value, clamped) : clamped;
   }
   return value;
 }
@@ -251,13 +251,13 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   constexpr int Lanes = sizeof(V) / sizeof(uint64_t);
   for (int base = 0; base < 32; base += Lanes) {
     V bits = load(a[0] + base, V{}) | (load(a[1] + base, V{}) << 32);
-    if (mode & RJ_ARITH_ALU_ABS_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       bits &= ~kSign;
     }
-    if (mode & RJ_ARITH_ALU_NEG_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       bits ^= kSign;
     }
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       bits = choose((V)((bits & ~kSign) < kMinNormal), bits & kSign, bits);
     }
     V value = output(evaluate<Op, V, S>(bits, quiet_snan), flags, mode);

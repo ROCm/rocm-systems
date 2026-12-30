@@ -191,6 +191,18 @@ TEST_F(MemoryWaitScoreboardTest, DeferredRegisterHazardUsesIssueEvidenceAndWrite
   EXPECT_EQ(h.consumer_instruction->pc(), 0x200u);
   ASSERT_TRUE(h.producer.instruction);
   EXPECT_EQ(h.producer.instruction->pc(), 0x100u);
+
+  // An unobserved issue has no snapshot, even if the next issue is at the same PC.
+  state.bind(0x300, nullptr, nullptr);
+  const RegisterRef next_reg{RegClass::VGPR, 5, 1};
+  auto unobserved = state.defer_write(next_reg);
+  unobserved->result = {
+      state.issue(WaitCounterKind::Load), 0x300, 1, next_reg, WaitCounterKind::Load, 0xf};
+  bind(0x300);
+  state.complete_deferred_write(*unobserved, 1, *wf);
+  ASSERT_FALSE(state.events().empty());
+  ASSERT_EQ(state.events().back().reg, next_reg);
+  EXPECT_FALSE(state.events().back().instruction);
 }
 
 TEST_F(MemoryWaitScoreboardTest, CdnaLegacyTrapReturnOnlyConsumesTheSavedPc) {
@@ -267,6 +279,85 @@ TEST_F(MemoryWaitScoreboardTest, CancellingTheLatestIssuePreservesOlderCounterPo
   read(6);
   ASSERT_EQ(hazards.size(), 1u);
   EXPECT_EQ(hazards[0].reg.index, 6u);
+}
+
+TEST_F(MemoryWaitScoreboardTest, NativeResultsRetireAcrossCounterAndObservationChanges) {
+  constexpr auto load = WaitCounterKind::Load;
+  constexpr auto ds = WaitCounterKind::Ds;
+  state.add_result(state.issue(load), 0x200, 1, {RegClass::VGPR, 1}, load, true);
+  state.add_result(state.issue(ds), 0x200, 1, {RegClass::VGPR, 3}, ds, true);
+  state.add_result(state.issue(ds), 0x200, 1, {RegClass::VGPR, 5}, ds, true);
+  state.wait(ds, 1);
+  EXPECT_TRUE(shadow.test(1));
+  EXPECT_FALSE(shadow.test(3));
+  EXPECT_TRUE(shadow.test(5));
+
+  auto decoder = Decoder::create(IsaFamily::Cdna4);
+  auto inst = decoder->decode_window(cdna4::build_ds(cdna4::kDsReadB32Ds));
+  ASSERT_TRUE(inst.succeeded());
+  state.bind(0x204, nullptr, nullptr, inst.value().get());
+  state.add_result(state.issue(ds), 0x204, 2, {RegClass::VGPR, 7}, ds, true);
+  state.wait(load, 0);
+  state.wait(ds, 1);
+  ASSERT_EQ(state.events().size(), 1u);
+  const auto &live = state.events().front();
+  EXPECT_EQ(live.reg.index, 7u);
+  ASSERT_TRUE(live.instruction);
+  EXPECT_EQ(live.instruction->pc(), 0x204u);
+
+  state.add_result(state.issue(ds), 0x208, 4, {RegClass::VGPR, 9}, ds, true);
+  state.wait(ds, 1);
+  ASSERT_EQ(state.events().size(), 1u);
+  EXPECT_EQ(state.events().front().pc, 0x208u);
+  EXPECT_FALSE(state.events().front().instruction);
+}
+
+TEST_F(MemoryWaitScoreboardTest, NativeResultPreservesAnOverlappingHeldSource) {
+  constexpr auto load = WaitCounterKind::Load;
+  constexpr auto exp = WaitCounterKind::Exp;
+  constexpr uint16_t last = REGISTER_SET_MAX_VGPRS - 1;
+  const RegisterRef tail{RegClass::VGPR, last - 5, 6};
+  MemoryWaitScoreboard::Event held{state.issue(exp, true), 0x200, 2,
+                                   {RegClass::VGPR, last}, exp,   15};
+  held.export_source = true;
+  state.add(held);
+  state.add_result(state.issue(load), 0x200, 1, tail, load, true);
+  state.wait(load, 0);
+  EXPECT_FALSE(shadow.pending(tail));
+  EXPECT_TRUE(shadow.test(last, true));
+  state.wait(exp, 0);
+  EXPECT_FALSE(shadow.pending(tail, true));
+
+  state.add_result(state.issue(load), 0x200, 4, tail, load, true);
+  EXPECT_TRUE(shadow.test(last));
+  state.wait(load, 0);
+  EXPECT_FALSE(shadow.pending(tail, true));
+}
+
+TEST_F(MemoryWaitScoreboardTest, NativeResultOverlapAndCancellationPreservePartialLanes) {
+  constexpr auto counter = WaitCounterKind::Ds;
+  const RegisterRef dst{RegClass::VGPR, 9, 4};
+  const auto older = state.issue(counter);
+  state.add_result(older, 0x200, 2, dst, counter, true);
+  const auto before = state.issue_snapshot();
+  const auto newer = state.issue(counter);
+  ASSERT_EQ(state.events().size(), 1u);
+  state.add_result(newer, 0x200, 3, state.events().front().reg, counter, true);
+  ASSERT_EQ(state.events().size(), 1u);
+  EXPECT_EQ(state.events()[0].lanes, 3u);
+
+  ASSERT_TRUE(state.cancel_last_issue(0x200, before));
+  ASSERT_EQ(state.events().size(), 1u);
+  EXPECT_EQ(state.events()[0].sequence, older);
+  read(12, 1);
+  EXPECT_TRUE(hazards.empty());
+  read(12, 2);
+  ASSERT_EQ(hazards.size(), 1u);
+  EXPECT_EQ(hazards[0].producer.pc, 0x200u);
+  EXPECT_EQ(hazards[0].producer.reg, dst);
+  EXPECT_EQ(hazards[0].lanes, 2u);
+  state.wait(counter, 0);
+  EXPECT_FALSE(shadow.pending(dst, true));
 }
 
 TEST_F(MemoryWaitScoreboardTest, CancellationRestoresACoalescedProducerAtTheSamePc) {
@@ -532,6 +623,145 @@ TEST_F(MemoryWaitScoreboardTest, WideAccessReportsThePendingRegisterIntersection
   }
 }
 
+TEST_F(MemoryWaitScoreboardTest, PartialWaitKeepsClassPositionsAcrossDrains) {
+  constexpr auto ds = WaitCounterKind::Ds;
+  // A zero wait drains each class without restarting its sequence. Switching
+  // classes and returning to the first changes its offset from the counter.
+  for (unsigned kind : {1u, 2u, 1u}) {
+    for (uint16_t reg : {4, 5}) {
+      state.add({state.issue(ds, false, kind), 0x100, 1, {RegClass::VGPR, reg, 1}, ds, 0xf});
+    }
+    state.wait(ds, 1);
+    EXPECT_FALSE(shadow.test(4));
+    EXPECT_TRUE(shadow.test(5));
+    EXPECT_EQ(state.outstanding(ds), 1u);
+    state.wait(ds, 0);
+    EXPECT_FALSE(shadow.test(5));
+  }
+}
+
+TEST_F(MemoryWaitScoreboardTest, MultiCounterWaitTranslatesAnEmptyKmAndKeepsYoungerLdsResults) {
+  // Preserve the KM and X translation rules even after resetting all positions.
+  state.clear();
+  state.xcnt_group(true);
+  load(3, WaitCounterKind::X, 1, 0xf, true);
+  constexpr auto ds = WaitCounterKind::Ds;
+  for (uint16_t reg : {4, 6}) {
+    state.add({state.issue(ds, false, 1), 0x100, 1, {RegClass::VGPR, reg, 2}, ds, 0xf});
+  }
+  ASSERT_EQ(state.outstanding(WaitCounterKind::Km), 0u);
+  ASSERT_TRUE(shadow.test(3, true));
+
+  WaitFields fields{};
+  fields[static_cast<size_t>(WaitCounterKind::Load)] = 0;
+  fields[static_cast<size_t>(WaitCounterKind::Ds)] = 1;
+  fields[static_cast<size_t>(WaitCounterKind::Km)] = 0;
+  state.wait(fields);
+  EXPECT_EQ(state.outstanding(WaitCounterKind::X), 0u);
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), 1u);
+  EXPECT_FALSE(shadow.test(3, true));
+  EXPECT_FALSE(shadow.pending_vgpr(4, 2));
+  EXPECT_TRUE(shadow.test(6));
+  EXPECT_TRUE(shadow.test(7));
+}
+
+TEST_F(MemoryWaitScoreboardTest, MixedWaitCompactsDisjointTuplesAcrossSeveralFifos) {
+  constexpr auto ds = WaitCounterKind::Ds;
+  constexpr auto vm = WaitCounterKind::Load;
+  load(1);
+  load(4, ds);
+  load(2);
+  // One issue can own several destinations. Count the FIFO position once.
+  const auto first = state.issue(ds);
+  state.add({first, 0x100, 1, {RegClass::VGPR, 5, 1}, ds, 1});
+  state.add({first, 0x100, 2, {RegClass::VGPR, 6, 2}, ds, 2});
+  load(8, ds, 3, 4);
+
+  WaitFields fields{};
+  fields[static_cast<size_t>(ds)] = 1;
+  fields[static_cast<size_t>(vm)] = 1;
+  state.wait(fields);
+  ASSERT_EQ(state.events().size(), 2u);
+  EXPECT_EQ(state.events()[0].reg.index, 2u);
+  EXPECT_EQ(state.events()[1].reg.index, 8u);
+  EXPECT_TRUE(shadow.test(2));
+  EXPECT_TRUE(shadow.test(8));
+  EXPECT_FALSE(shadow.test(1));
+  EXPECT_FALSE(shadow.pending_vgpr(4, 4));
+
+  load(4, ds, 1, 1);
+  state.wait(ds, 1);
+  EXPECT_TRUE(shadow.test(2));
+  EXPECT_TRUE(shadow.test(4));
+  EXPECT_FALSE(shadow.test(8));
+}
+
+TEST_F(MemoryWaitScoreboardTest, DelayedAndOverlappingResultsKeepIndependentYoungerTuples) {
+  constexpr auto ds = WaitCounterKind::Ds;
+  const auto old = state.issue(ds);
+  load(4, ds);
+  load(5, ds);
+  state.add({old, 0x100, 1, {RegClass::VGPR, 6, 1}, ds, 0xf});
+  state.wait(ds, 2);
+  EXPECT_FALSE(shadow.test(6));
+  EXPECT_TRUE(shadow.test(4));
+  EXPECT_TRUE(shadow.test(5));
+
+  load(5, ds, 1, 1);
+  load(7, ds);
+  state.wait(ds, 2);
+  EXPECT_FALSE(shadow.test(4));
+  EXPECT_TRUE(shadow.test(5));
+  EXPECT_TRUE(shadow.test(7));
+  read(5, 1, 1);
+  ASSERT_EQ(hazards.size(), 1u);
+  EXPECT_FALSE(shadow.test(5));
+  EXPECT_TRUE(shadow.test(7));
+  load(8, ds);
+  state.wait(ds, 1);
+  EXPECT_FALSE(shadow.test(7));
+  EXPECT_TRUE(shadow.test(8));
+}
+
+TEST_F(MemoryWaitScoreboardTest, ClassOnlyRetirementSurvivesRewindAtTheRegisterBoundary) {
+  constexpr auto ds = WaitCounterKind::Ds;
+  constexpr uint16_t end = REGISTER_SET_MAX_VGPRS - 4;
+  load(end - 1, ds);
+  // Unordered traffic with no destination blocks aggregate partial progress.
+  state.issue(ds, true);
+  state.add({state.issue(ds), 0x100, 2, {RegClass::VGPR, end, 4}, ds, 0xf});
+  state.wait(ds, 1);
+  EXPECT_EQ(state.outstanding(ds), 3u);
+  EXPECT_FALSE(shadow.test(end - 1));
+  EXPECT_TRUE(shadow.pending_vgpr(end, 4));
+  const auto before = state.issue_snapshot();
+  load(0, ds);
+  ASSERT_TRUE(state.cancel_last_issue(0x100, before));
+  EXPECT_FALSE(shadow.test(0));
+  load(1, ds);
+  state.wait(ds, 1);
+  EXPECT_FALSE(shadow.pending_vgpr(end, 4));
+  EXPECT_TRUE(shadow.test(1));
+  state.wait(ds, 0);
+  EXPECT_FALSE(shadow.test(1));
+  EXPECT_TRUE(state.empty());
+}
+
+TEST_F(MemoryWaitScoreboardTest, OrderedSuffixCanSpanTheEntireVectorRegisterFile) {
+  // Exercise the logical scoreboard independently of pipeline backpressure.
+  for (unsigned reg = 0; reg < REGISTER_SET_MAX_VGPRS; ++reg) {
+    load(reg);
+  }
+  state.wait(WaitCounterKind::Load, 1);
+  ASSERT_EQ(state.events().size(), 1u);
+  EXPECT_FALSE(shadow.test(0));
+  EXPECT_TRUE(shadow.test(REGISTER_SET_MAX_VGPRS - 1));
+  load(0);
+  state.wait(WaitCounterKind::Load, 1);
+  EXPECT_TRUE(shadow.test(0));
+  EXPECT_FALSE(shadow.test(REGISTER_SET_MAX_VGPRS - 1));
+}
+
 TEST_F(MemoryWaitScoreboardTest, MixedCounterPartialWaitUsesOnlyOrderedYoungerOperations) {
   state.add({state.issue(WaitCounterKind::Ds, false, 1),
              0x100,
@@ -566,6 +796,30 @@ TEST_F(MemoryWaitScoreboardTest, CounterOnlyOperationsContributeToPartialWaits) 
   EXPECT_TRUE(hazards.empty());
 }
 
+TEST_F(MemoryWaitScoreboardTest, InvalidationAdvancesTheOlderLoad) {
+  using namespace waitcheck_detail;
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    for (unsigned threshold : {1u, 2u}) {
+      state.clear();
+      hazards.clear();
+      const auto sequence =
+          state.issue({WaitCounterKind::Load, WaitEventKind::VmemNoSamplerLoad}, arch);
+      state.add({sequence, 0x100, 1, {RegClass::VGPR, 5, 1}, WaitCounterKind::Load, 0xf});
+      state.issue({WaitCounterKind::Load, WaitEventKind::GlobalInv}, arch);
+      state.wait(WaitCounterKind::Load, threshold);
+      read(5);
+      if (threshold == 1) {
+        EXPECT_TRUE(hazards.empty());
+      } else {
+        ASSERT_EQ(hazards.size(), 1u);
+        EXPECT_EQ(hazards.front().required_wait, 1u);
+      }
+    }
+  }
+}
+
 TEST_F(MemoryWaitScoreboardTest, UnorderedProducerResultsRequireZeroWait) {
   using namespace waitcheck_detail;
   // Synthetic destinations isolate retirement policy for each unordered class.
@@ -573,7 +827,6 @@ TEST_F(MemoryWaitScoreboardTest, UnorderedProducerResultsRequireZeroWait) {
                                       {WaitCounterKind::Km, WaitEventKind::SqMessage},
                                       {WaitCounterKind::Km, WaitEventKind::SccWrite},
                                       {WaitCounterKind::Exp, WaitEventKind::Export},
-                                      {WaitCounterKind::Load, WaitEventKind::GlobalInv},
                                       {WaitCounterKind::Ds, WaitEventKind::Unknown}}) {
     SCOPED_TRACE(static_cast<unsigned>(kind));
     state.clear();
@@ -1018,6 +1271,131 @@ TEST_F(MemoryWaitScoreboardTest, ConcurrentWavesKeepIndependentPendingRegisters)
   ASSERT_EQ(hazards.size(), 1u);
 }
 
+TEST(MemoryWaitExecutionTest, CheckedLdsLoadPreservesPartialWaitsAndDeclinesOverlaps) {
+  ComputeUnitCore::Config config{};
+  config.arch = IsaFamily::Cdna5;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 106;
+  config.vgprs_per_wf = 32;
+  config.lds_size_kb = 64;
+  GpuMemory memory("checked_lds_mem");
+  L2Cache l2("checked_lds_l2");
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(
+      rocjitsu::test::initialize_compute_unit(cu, "checked_lds", config, &memory, &l2));
+  auto *wf = cu->dispatch_wf(0, 0x200, 32, 16, 32);
+  ASSERT_NE(wf, nullptr);
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  auto decoder = Decoder::create(config.arch);
+  const auto load = [&](uint8_t addr, uint8_t dst) {
+    return decoder->decode_window(
+        cdna5::build_vds(cdna5::kDsLoadB128Vds, {.addr = addr, .vdst = dst}));
+  };
+  const auto a = load(1, 4);
+  const auto b = load(2, 8);
+  ASSERT_TRUE(a.succeeded() && b.succeeded());
+  const auto issue = [&](const auto &item) {
+    return state.try_issue_disjoint_lds_load(*item.value(), *wf);
+  };
+  constexpr auto ds = WaitCounterKind::Ds;
+  constexpr uint64_t lanes = 1ull << 31;
+  state.bind(wf->pc, nullptr, nullptr, a.value().get());
+  EXPECT_FALSE(issue(a));
+  state.bind(wf->pc, nullptr, nullptr);
+  wf->set_exec_raw(0);
+  EXPECT_FALSE(issue(a));
+  wf->set_exec_raw(lanes);
+  wf->set_vgpr_msb_mode(1);
+  EXPECT_FALSE(issue(a));
+  wf->set_vgpr_msb_mode(0);
+  wf->report_instruction_execution_error(InstructionExecutionError::PluginFailure);
+  EXPECT_FALSE(issue(a));
+  wf->clear_instruction_execution_error();
+  EXPECT_TRUE(state.empty());
+  EXPECT_EQ(state.outstanding(ds), 0u);
+  ASSERT_TRUE(issue(a));
+  ASSERT_EQ(state.events().size(), 1u);
+  EXPECT_EQ(state.events()[0].pc, 0x200u);
+  EXPECT_EQ(state.events()[0].reg, (RegisterRef{RegClass::VGPR, 4, 4}));
+  EXPECT_EQ(state.events()[0].lanes, lanes);
+  EXPECT_NE(state.events()[0].order, MemoryWaitScoreboard::kUnordered);
+
+  wf->pc += 8;
+  state.bind(wf->pc, nullptr, nullptr);
+  const auto before = state.issue_snapshot();
+  for (auto [src, dst] : {std::pair{7, 8}, {2, 5}, {16, 8}, {2, 13}}) {
+    auto conflict = load(src, dst);
+    ASSERT_TRUE(conflict.succeeded());
+    EXPECT_FALSE(issue(conflict));
+  }
+  {
+    ScopedOperandDelegate binding(*const_cast<Operand *>(b.value()->src_operand(0)),
+                                  const_cast<Operand *>(a.value()->dst_operand(0)));
+    EXPECT_FALSE(issue(b));
+  }
+  EXPECT_EQ(state.issue_snapshot(), before);
+  ASSERT_TRUE(issue(b));
+  ASSERT_TRUE(state.cancel_last_issue(wf->pc, before));
+  EXPECT_EQ(state.outstanding(ds), 1u);
+  EXPECT_FALSE(issue(a));
+  ASSERT_TRUE(issue(b));
+  state.wait(ds, 1);
+  ASSERT_EQ(state.events().size(), 1u);
+  EXPECT_EQ(state.events()[0].reg, (RegisterRef{RegClass::VGPR, 8, 4}));
+  EXPECT_EQ(state.events()[0].pc, 0x208u);
+  ASSERT_TRUE(issue(a));
+  state.wait(ds, 0);
+  EXPECT_TRUE(state.empty());
+
+  constexpr auto km = WaitCounterKind::Km;
+  state.add({state.issue(km, true), wf->pc, lanes, {RegClass::SGPR, 1, 1}, km, 0xf});
+  ASSERT_TRUE(issue(a));
+  state.wait(ds, 0);
+  ASSERT_EQ(state.events().size(), 1u);
+  EXPECT_EQ(state.events().front().reg.cls, RegClass::SGPR);
+  state.wait(km, 0);
+  for (auto cls : {RegClass::EXEC, RegClass::VCC, RegClass::SCC, RegClass::M0}) {
+    state.add({state.issue(km, true), wf->pc, lanes, {cls, 0, 1}, km, 0xf});
+    const auto prior = state.issue_snapshot();
+    EXPECT_FALSE(issue(a));
+    EXPECT_EQ(state.issue_snapshot(), prior);
+    state.wait(km, 0);
+  }
+  EXPECT_TRUE(state.empty());
+  for (const auto opcode : {cdna5::kDsLoad2addrB32Vds, cdna5::kDsLoad2addrStride64B32Vds,
+                            cdna5::kDsLoad2addrB64Vds, cdna5::kDsLoad2addrStride64B64Vds}) {
+    SCOPED_TRACE(opcode);
+    const uint8_t width =
+        opcode == cdna5::kDsLoad2addrB32Vds || opcode == cdna5::kDsLoad2addrStride64B32Vds ? 2 : 4;
+    auto dual =
+        decoder->decode_window(cdna5::build_vds(opcode, {.offset1 = 1, .addr = 2, .vdst = 8}));
+    ASSERT_TRUE(dual.succeeded());
+    ASSERT_TRUE(issue(a));
+    ASSERT_TRUE(issue(dual));
+    EXPECT_EQ(state.outstanding(ds), 2u);
+    state.wait(ds, 1);
+    ASSERT_EQ(state.events().size(), 1u);
+    EXPECT_EQ(state.events().front().reg, (RegisterRef{RegClass::VGPR, 8, width}));
+    EXPECT_EQ(state.events().front().lanes, lanes);
+    auto conflict = load(8 + width - 1, 4);
+    ASSERT_TRUE(conflict.succeeded());
+    EXPECT_FALSE(issue(conflict));
+    state.wait(ds, 0);
+    EXPECT_TRUE(state.empty());
+
+    auto outside = decoder->decode_window(
+        cdna5::build_vds(opcode, {.addr = 2, .vdst = static_cast<uint8_t>(17 - width)}));
+    ASSERT_TRUE(outside.succeeded());
+    EXPECT_FALSE(issue(outside));
+    cu->track_memory_wait(*outside.value(), *wf);
+    EXPECT_EQ(state.outstanding(ds), 1u);
+    EXPECT_TRUE(state.events().empty());
+    state.wait(ds, 0);
+  }
+  ASSERT_TRUE(issue(a));
+  wf->halt();
+}
+
 TEST(MemoryWaitExecutionTest, NsaImageChecksOnlyItsDecodedCoordinateRegisters) {
   for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
     SCOPED_TRACE(static_cast<unsigned>(arch));
@@ -1394,6 +1772,49 @@ TEST(MemoryWaitExecutionTest, Gfx10GetLodWaitsOnQuadGradientInputsOnly) {
       }
     }
     wf->halt();
+  }
+}
+
+TEST(MemoryWaitExecutionTest, Gfx11SampleAndLoadVmcntFollowsTheLaunchMode) {
+  using namespace waitcheck_detail;
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    GpuMemory memory("vmcnt_memory");
+    L2Cache l2("vmcnt_l2");
+    ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 32;
+    config.lds_size_kb = 64;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "vmcnt_cu", config, &memory, &l2));
+    auto *wf = cu->dispatch_wf(0, 0x100, 128, 32);
+    ASSERT_NE(wf, nullptr);
+    auto &state = wf->ensure_memory_wait_scoreboard();
+    const ClassifiedEvent sample{WaitCounterKind::Load, WaitEventKind::Sample};
+    const ClassifiedEvent load{WaitCounterKind::Load, WaitEventKind::VmemNoSamplerLoad};
+    const RegisterRef reg{RegClass::VGPR, 16, 1};
+    for (bool ordered : {false, true}) {
+      wf->set_ib_sts2_gfx11(ordered ? (arch == rocjitsu::IsaFamily::Rdna3 ? 2u : 1u) << 8 : 0u);
+      for (bool sample_first : {false, true}) {
+        state.clear();
+        unsigned reports = 0;
+        state.bind(0x200, &reports, [](void *context, const auto &hazard) {
+          ++*static_cast<unsigned *>(context);
+          EXPECT_EQ(hazard.required_wait, 0u);
+        });
+        const auto seq = state.issue(sample_first ? sample : load, arch);
+        state.add({seq, 0x100, 1, reg, WaitCounterKind::Load, 0xf});
+        state.issue(sample_first ? load : sample, arch);
+        state.wait(WaitCounterKind::Load, 1);
+        state.access(reg, 1, 0xf, false);
+        EXPECT_EQ(reports, ordered ? 0u : 1u);
+        state.wait(WaitCounterKind::Load, 0);
+        state.access(reg, 1, 0xf, false);
+        EXPECT_EQ(reports, ordered ? 0u : 1u);
+      }
+    }
   }
 }
 
@@ -2116,6 +2537,66 @@ TEST(MemoryWaitExecutionTest, SramEccD16ResultsCoverTheWholeDword) {
         }
       }
     }
+  }
+}
+
+TEST(MemoryWaitExecutionTest, Cdna5UnallocatedAtomicResultSuppressesTheLdsUpdate) {
+  for (uint8_t dst : {31, 32}) {
+    SCOPED_TRACE(dst);
+    GpuMemory memory("cdna5_atomic_memory");
+    L2Cache l2("cdna5_atomic_l2");
+    ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna5;
+    cfg.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 96;
+    cfg.vgprs_per_wf = 512;
+    cfg.lds_size_kb = 64;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "cdna5_atomic", cfg, &memory, &l2));
+    constexpr uint64_t pc = 0x1000;
+    auto *wf = cu->dispatch_wf(0, pc, 96, 288);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1);
+    wf->set_lds_size(1024);
+    wf->lds().write32(0, 1);
+    wf->lds().write32(8, 41);
+    const auto vb = wf->vgpr_alloc().base;
+    cu->write_vgpr(vb + 1, 0, 0);
+    cu->write_vgpr(vb + 2, 0, 8);
+    cu->write_vgpr(vb + 256 + dst, 0, 0xfeed);
+    const auto load = cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 1, .vdst = 3});
+    const auto add = cdna5::build_vds(cdna5::kDsAddRtnU32Vds, {.addr = 2, .data0 = 3, .vdst = dst});
+    memory.write32(pc, load[0]);
+    memory.write32(pc + 4, load[1]);
+    memory.write32(pc + 8, add[0]);
+    memory.write32(pc + 12, add[1]);
+    cu->step();
+    class Observer final : public ExecutionPlugin {
+    public:
+      Observer() : ExecutionPlugin("atomic_reads") {}
+      uint64_t lanes = 0;
+      void onAmdgpuReadVgprLanes(const Wavefront *, uint32_t, uint64_t mask, uint8_t) override {
+        lanes |= mask;
+      }
+    };
+    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    auto observer = std::make_unique<Observer>();
+    auto *observed = observer.get();
+    ASSERT_TRUE(group->add(std::move(observer)));
+    cu->set_plugin_group(group);
+    group->onInit();
+    wf->set_vgpr_msb_mode(0x40); // Only the return destination is in bank 1.
+    cu->step();
+    EXPECT_EQ(wf->pc, pc + 16);
+    const bool fits = dst == 31;
+    EXPECT_EQ(observed->lanes, fits ? 1u : 0u);
+    EXPECT_EQ(wf->exec(), 1u);
+    EXPECT_EQ(wf->ensure_memory_wait_scoreboard().outstanding(WaitCounterKind::Ds), 2u);
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), fits ? 1u : 0u);
+    EXPECT_EQ(wf->lds().read32(8), fits ? 42u : 41u);
+    EXPECT_EQ(cu->read_vgpr(vb + 256 + dst, 0), fits ? 41u : 0xfeedu);
   }
 }
 
@@ -3572,8 +4053,10 @@ TEST(MemoryWaitExecutionTest, DecodedFlatPlansMatchExecutedAddressesBeforeAnyReg
           state.check_instruction(inst, *wf);
           cu->track_memory_wait(inst, *wf);
           EXPECT_EQ(observed->reads, 0u);
-          const bool legacy_cdna = rocjitsu::arch_is_cdna_4_or_lower(arch);
-          const unsigned slots = !legacy_cdna || exec != 0 ? 1u : 0u;
+          const bool skips_idle = rocjitsu::arch_is_cdna_4_or_lower(arch) ||
+                                  arch == rocjitsu::IsaFamily::Rdna3 ||
+                                  arch == rocjitsu::IsaFamily::Rdna3_5;
+          const unsigned slots = !skips_idle || exec != 0 ? 1u : 0u;
           EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), slots);
           EXPECT_EQ(state.outstanding(WaitCounterKind::Load), slots);
           inst.execute(inst, wf);
@@ -3684,7 +4167,7 @@ struct MemoryWaitOrderingTest : ::testing::Test {
     config.xcnt_diagnostics = replay ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 128;
-    config.vgprs_per_wf = 32;
+    config.vgprs_per_wf = std::max(32u, allocated_vgprs);
     config.lds_size_kb = 64;
     ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(cu, "memory_wait_ordering_cu",
                                                                     config, &memory, &l2));
@@ -3837,6 +4320,39 @@ struct MemoryWaitOrderingTest : ::testing::Test {
     }
   }
 };
+
+TEST_F(MemoryWaitOrderingTest, ConditionalMoveIgnoresItsBoundPreservationOperand) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  const auto decoder = Decoder::create(cu->arch());
+  auto conditional =
+      decoder->decode_window(cdna5::build_sop1(cdna5::kSCmovB32Sop1, {.ssrc0 = 2, .sdst = 8}));
+  auto next =
+      decoder->decode_window(cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = 12, .sdst = 8}));
+  ASSERT_TRUE(conditional.succeeded() && next.succeeded());
+  auto &inst = *conditional.value();
+  ASSERT_EQ(inst.src_operand(0), inst.dst_operand(0));
+  const auto base = wf->sgpr_alloc().base;
+  cu->write_sgpr(base + 2, 17);
+  cu->write_sgpr(base + 12, 42);
+  wf->write_scc(true);
+
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  constexpr auto km = WaitCounterKind::Km;
+  state.add({state.issue(km, true), 0x100, 1, {RegClass::SGPR, 12, 1}, km, 0xf});
+  unsigned reports = 0;
+  state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+  {
+    // Liveness lists the destination as a source. Execution reads s2 only.
+    ScopedOperandDelegate binding(*const_cast<Operand *>(inst.src_operand(0)),
+                                  const_cast<Operand *>(next.value()->src_operand(0)));
+    state.check_instruction(inst, *wf);
+    ASSERT_TRUE(cu->execute_instruction(&inst, *wf).succeeded());
+    EXPECT_EQ(cu->read_sgpr(base + 8), 17u);
+    EXPECT_EQ(reports, 0u);
+  }
+  state.check_instruction(*next.value(), *wf);
+  EXPECT_EQ(reports, 1u);
+}
 
 TEST_F(MemoryWaitOrderingTest, D16BufferDescriptorAndExecMaskControlResultAndCounter) {
   ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
@@ -4041,6 +4557,79 @@ void MemoryWaitOrderingTest::check_gfx12_scalar_registers() {
   }
 }
 
+TEST_F(MemoryWaitOrderingTest, CompactAluRangesKeepImplicitAndSparseDependencies) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  const auto decoder = Decoder::create(cu->arch());
+  const auto compare = rdna4::build_sopc(rdna4::kSCmpLgU64, {.ssrc0 = 2, .ssrc1 = 8});
+  const auto move = cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 258, .vdst = 9});
+  const auto check = scalar_hazard_checker(*wf);
+  const auto check_span = [&](std::span<const uint32_t> words, RegClass file) {
+    const auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    const auto span = decoded.value()->alu_operand_span();
+    ASSERT_TRUE(span.known());
+    EXPECT_EQ(span.first, 2);
+    EXPECT_EQ(span.width, 8);
+    const auto counter = file == RegClass::SGPR ? WaitCounterKind::Km : WaitCounterKind::Load;
+    check(words, {file, 2, 1}, true, counter);
+    check(words, {file, 6, 1}, false, counter);
+    check(words, {file, 9, 1}, true, counter);
+    check(words, {file, 10, 1}, false, counter);
+  };
+  check_span(compare, RegClass::SGPR);
+  check_span(move, RegClass::VGPR);
+  // A clear word starting at register 2 cannot rule out the ninth register.
+  check(rdna4::build_sop1(rdna4::kSMovB32, {.ssrc0 = 2, .sdst = 10}), {RegClass::SGPR, 10, 1},
+        true);
+  check(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 258, .vdst = 10}), {RegClass::VGPR, 10, 1},
+        true, WaitCounterKind::Load);
+  check(compare, {RegClass::SCC, 0, 1}, true);
+  // A pending condition outside the precise footprint is harmless.
+  check(compare, {RegClass::M0, 0, 1}, false);
+  check(move, {RegClass::EXEC, 0, 1}, true);
+  const auto branch = rdna4::build_sopp(rdna4::kSCbranchScc1, {.simm16 = 3});
+  const auto decoded = decoder->decode_window(branch);
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value()->alu_operand_span().width, 0);
+  check(branch, {RegClass::SGPR, 3, 1}, false);
+  check(branch, {RegClass::SCC, 0, 1}, true);
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5ScalarLoadsKeepExplicitLdsDependencies) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5, false, 64));
+  // The checker leaves an unrelated scalar load pending during each vector probe.
+  const auto check = scalar_hazard_checker(*wf);
+  const auto lds = cdna5::build_vds(cdna5::kDsLoadB128Vds, {.addr = 1, .vdst = 8});
+  check(lds, {RegClass::EXEC, 0, 1}, true);
+  check(lds, {RegClass::VGPR, 1, 1}, true, WaitCounterKind::Load);
+  check(lds, {RegClass::VGPR, 11, 1}, true, WaitCounterKind::Load);
+  check(lds, {RegClass::VGPR, 12, 1}, false, WaitCounterKind::Load);
+
+  const auto store = cdna5::build_vds(cdna5::kDsStoreB64Vds, {.addr = 1, .data0 = 2});
+  check(store, {RegClass::EXEC, 0, 1}, true);
+  check(store, {RegClass::VGPR, 3, 1}, true, WaitCounterKind::Load);
+  check(store, {RegClass::VGPR, 4, 1}, false, WaitCounterKind::Load);
+  check(cdna5::build_vds(cdna5::kDsStoreAddtidB32Vds, {.data0 = 2}), {RegClass::M0, 0, 1}, true);
+  check(cdna5::build_vds(cdna5::kDsLoadAddtidB32Vds, {.vdst = 2}), {RegClass::M0, 0, 1}, true);
+
+  const auto perm = cdna5::build_vds(cdna5::kDsBpermuteB32Vds, {.addr = 1, .data0 = 2, .vdst = 8});
+  check(perm, {RegClass::EXEC, 0, 1}, true);
+  check(perm, {RegClass::VGPR, 1, 1}, true, WaitCounterKind::Load);
+  check(perm, {RegClass::VGPR, 2, 1}, true, WaitCounterKind::Load);
+  check(perm, {RegClass::VGPR, 3, 1}, false, WaitCounterKind::Load);
+
+  auto decoder = Decoder::create(cu->arch());
+  for (const auto &words : {lds, store, perm}) {
+    const auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    EXPECT_TRUE(decoded.value()->flags() & EXPLICIT_REGISTER_ACCESSES);
+  }
+  const auto hidden =
+      decoder->decode_window(cdna5::build_vds(cdna5::kDsLoadAddtidB32Vds, {.vdst = 8}));
+  ASSERT_TRUE(hidden.succeeded());
+  EXPECT_FALSE(hidden.value()->flags() & EXPLICIT_REGISTER_ACCESSES);
+}
+
 TEST_F(MemoryWaitOrderingTest, Rdna4ScalarChecksIncludeWholeTuplesAndSpecialRegisters) {
   ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Rdna4));
   check_gfx12_scalar_registers();
@@ -4099,6 +4688,9 @@ TEST_F(MemoryWaitOrderingTest, Cdna4ScalarChecksRespectRoundedAllocationAndScrat
   check(move(14), {RegClass::SGPR, 15, 1}, true);
   check(move(14), {RegClass::SGPR, 1, 1}, false);
   check(move(16), {RegClass::SGPR, 1, 1}, true);
+  // Even a short decoded span can cross the allocation and read s[0:1].
+  check(cdna4::build_sop1(cdna4::kSMovB64, {.ssrc0 = 16, .sdst = 14}), {RegClass::SGPR, 1, 1},
+        true);
   check(move(102), {RegClass::FLAT_SCRATCH, 1, 1}, true);
   check(move(126), {RegClass::EXEC, 1, 1}, true);
   check(cdna4::build_sopp(cdna4::kSCbranchVccz), {RegClass::VCC, 1, 1}, true);
@@ -4119,6 +4711,10 @@ TEST_F(MemoryWaitOrderingTest, Cdna4ScalarChecksRespectRoundedAllocationAndScrat
     const auto move_vgpr = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 256 + 24, .vdst = 4});
     check_split(move_vgpr, {RegClass::VGPR, 0, 1}, true);
     check_split(move_vgpr, {RegClass::VGPR, 24, 1}, false);
+    // Both listed registers fit in a clear word, but v24 reads pending v0.
+    const auto edge = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 256 + 24, .vdst = 23});
+    check_split(edge, {RegClass::VGPR, 0, 1}, true);
+    check_split(edge, {RegClass::VGPR, 24, 1}, false);
   }
   const auto load = cdna4::build_smem(cdna4::kSLoadDword, {.sbase = 2, .sdata = 8, .offset = 124});
   check(load, {RegClass::M0, 0, 1}, true);
@@ -4406,6 +5002,43 @@ TEST_F(MemoryWaitOrderingTest, CustomValuChecksImplicitScalarUses) {
   }
 }
 
+TEST_F(MemoryWaitOrderingTest, ShortVectorSpanCannotHideADelegatedSource) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  auto decoder = Decoder::create(cu->arch());
+  const auto decode = [&](uint8_t src) {
+    return decoder->decode_window(
+        cdna5::build_vop2(cdna5::kVAddNcU32Vop2, {.src0 = 128, .vsrc1 = src, .vdst = 4}));
+  };
+  auto consumer = decode(2);
+  auto replacement = decode(12);
+  ASSERT_TRUE(consumer.succeeded());
+  ASSERT_TRUE(replacement.succeeded());
+  ASSERT_EQ(consumer.value()->alu_operand_span().first, 2);
+  ASSERT_EQ(consumer.value()->alu_operand_span().width, 3);
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  unsigned reports = 0;
+  state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+  // Exercise the mixed hazard path with a pending scalar outside the probes.
+  state.add({state.issue(WaitCounterKind::Km, true),
+             0xf8,
+             ~0ull,
+             {RegClass::SGPR, 7, 1},
+             WaitCounterKind::Km,
+             0xf});
+  state.add({state.issue(WaitCounterKind::Load),
+             0x100,
+             1,
+             {RegClass::VGPR, 12, 1},
+             WaitCounterKind::Load,
+             0xf});
+  state.check_instruction(*consumer.value(), *wf);
+  EXPECT_EQ(reports, 0u);
+  ScopedOperandDelegate binding(*const_cast<Operand *>(consumer.value()->src_operand(1)),
+                                const_cast<Operand *>(replacement.value()->src_operand(1)));
+  state.check_instruction(*consumer.value(), *wf);
+  EXPECT_EQ(reports, 1u);
+}
+
 TEST_F(MemoryWaitOrderingTest, Cdna5MixedWaitChecksUseDelegatedVectorSource) {
   ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
   auto decoder = Decoder::create(cu->arch());
@@ -4557,6 +5190,125 @@ TEST_F(MemoryWaitOrderingTest, NativeLdsOverwritesOnlyOrderedFlatLdsLanes) {
       }
     }
   }
+}
+
+TEST_F(MemoryWaitOrderingTest, NullifiedDestinationDoesNotReadAPendingSource) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    const bool banked = arch == rocjitsu::IsaFamily::Cdna5;
+    for (bool fits : {true, false}) {
+      const uint32_t dst = (banked ? 255u : 31u) - fits;
+      for (bool ds : {false, true}) {
+        SCOPED_TRACE(std::format("arch={} dst={} ds={}", static_cast<unsigned>(arch), dst, ds));
+        ASSERT_NO_FATAL_FAILURE(setup(arch, false, banked ? 1024u : 32u));
+        lds_load(0);
+        if (banked) {
+          wf->set_vgpr_msb_mode(0xc0); // Destination in bank 3, source in bank 0.
+        }
+        if (ds) {
+          track(std::array{0xd9d80000u, dst << 24}); // ds_load_b64 v[dst:dst+1], v0.
+        } else {
+          track(std::array{0x7e000900u | (dst << 17)}); // v_cvt_f64_i32 v[dst:dst+1], v0.
+        }
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), fits ? 1u : 0u);
+      }
+    }
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx11NullifiedFlatCannotRetireAnOlderLdsRead) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    for (bool fits : {false, true}) {
+      for (uint32_t count : {1u, 63u}) {
+        SCOPED_TRACE(
+            std::format("arch={} fits={} count={}", static_cast<unsigned>(arch), fits, count));
+        ASSERT_NO_FATAL_FAILURE(setup(arch));
+        lds_load(2);
+        for (uint32_t i = 1; i < count; ++i) {
+          lds_load(4);
+        }
+        // flat_load_b64 v[30:31] or v[31:32], v[0:1].
+        track(std::array{0xdc540000u, fits ? 0x1e7c0000u : 0x1f7c0000u});
+        auto &state = *wf->memory_wait_scoreboard();
+        state.wait(WaitCounterKind::Load, 0);
+        if (count == 1) {
+          state.wait(WaitCounterKind::Ds, 1);
+        }
+        // At capacity the incoming position itself forces progress.
+        state.access({RegClass::VGPR, 2, 1}, 1, 0xf, false);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), fits ? 0u : 1u);
+      }
+    }
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5NullifiedClusterLoadDoesNotProtectTheAddress) {
+  for (uint8_t dst : {30, 31}) {
+    ASSERT_NO_FATAL_FAILURE(setup(rocjitsu::IsaFamily::Cdna5, true));
+    wf->set_mode_raw(1u << 25);
+    track(cdna5::build_vglobal(cdna5::kClusterLoadB64Vglobal,
+                               {.saddr = kModernNullSelector, .vdst = dst, .vaddr = 4}));
+    track(std::array{0x7e080280u}); // v_mov_b32 v4, 0
+    EXPECT_EQ(cu->xcnt_diagnostic_count(), dst == 30 ? 1u : 0u);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5NullifiedClusterLoadDoesNotProtectExecAfterAStore) {
+  for (uint8_t dst : {30, 31}) {
+    ASSERT_NO_FATAL_FAILURE(setup(rocjitsu::IsaFamily::Cdna5, true));
+    wf->set_mode_raw(1u << 25);
+    track(cdna5::build_vglobal(cdna5::kGlobalStoreB32Vglobal,
+                               {.saddr = kModernNullSelector, .vsrc = 8, .vaddr = 0}));
+    track(cdna5::build_vglobal(cdna5::kClusterLoadB64Vglobal,
+                               {.saddr = kModernNullSelector, .vdst = dst, .vaddr = 4}));
+    // The pending store forces an X position even if the load cannot return.
+    EXPECT_EQ(wf->memory_wait_scoreboard()->outstanding(WaitCounterKind::X), 2u);
+    track(cdna5::build_sopp(cdna5::kSWaitStorecntSopp, {.simm16 = 0}));
+    track(std::array{0xbefe0080u}); // s_mov_b32 exec_lo, 0
+    EXPECT_EQ(cu->xcnt_diagnostic_count(), dst == 30 ? 1u : 0u);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx9NativeVmemOverwriteOrdersOnlyFlatVmemLanes) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (uint64_t shared : {0u, 0b0101u, 0b1111u}) {
+      for (bool wait_lds : {false, true}) {
+        SCOPED_TRACE(std::format("arch={} shared={} wait={}", static_cast<unsigned>(arch), shared,
+                                 wait_lds));
+        ASSERT_NO_FATAL_FAILURE(setup(arch));
+        set_test_flat_domains(*cu, *wf, shared);
+        flat_load(2);
+        if (wait_lds) {
+          wf->memory_wait_scoreboard()->wait(WaitCounterKind::Ds, 0);
+        }
+        TestMemoryLoad global(Operation::GLOBAL_LOAD_DWORD, MemoryAddressing::Global);
+        ASSERT_NO_FATAL_FAILURE(global.initialize(2));
+        track(global);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count(), shared && !wait_lds ? 1u : 0u);
+      }
+    }
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx9PartialOverwriteRetainsOtherFlatLanes) {
+  ASSERT_NO_FATAL_FAILURE(setup(rocjitsu::IsaFamily::Cdna3));
+  set_test_flat_domains(*cu, *wf, 0);
+  flat_load(2);
+  wf->set_exec(1);
+  for (unsigned dst : {2u, 4u}) {
+    TestMemoryLoad global(Operation::GLOBAL_LOAD_DWORD, MemoryAddressing::Global);
+    ASSERT_NO_FATAL_FAILURE(global.initialize(dst));
+    track(global);
+  }
+  auto &state = *wf->memory_wait_scoreboard();
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 3u);
+  state.wait(WaitCounterKind::Load, 1);
+  // The first native load is ready. The other lanes still hold the
+  // original FLAT result, whose completion requires a full drain.
+  state.access({RegClass::VGPR, 2, 1}, 1, 0xf, false);
+  EXPECT_EQ(cu->memory_wait_diagnostic_count(), 0u);
+  state.access({RegClass::VGPR, 2, 1}, 2, 0xf, false);
+  EXPECT_EQ(cu->memory_wait_diagnostic_count(), 1u);
 }
 
 TEST_F(MemoryWaitOrderingTest, PartialWaitRetiresFlatResultFromGfx10) {
@@ -8766,6 +9518,37 @@ TEST(MemoryWaitFootprintTest, WaitImmediateIsNotAScalarRegister) {
   }
 }
 
+TEST(MemoryWaitShadowTest, ClearConditionsExcludeHeldSourcesResultsAndMappedVcc) {
+  MemoryWaitShadow shadow;
+  shadow.set(MemoryWaitShadow::index({RegClass::SGPR, 15, 1}));
+  for (auto cls : {RegClass::EXEC, RegClass::VCC, RegClass::SCC, RegClass::M0}) {
+    for (uint8_t kind : {MemoryWaitShadow::kResult, MemoryWaitShadow::kSource}) {
+      const RegisterRef reg{cls, 0, 1};
+      EXPECT_TRUE(shadow.conditions_are_clear());
+      shadow.mark(reg, kind);
+      EXPECT_FALSE(shadow.conditions_are_clear());
+      shadow.clear(reg);
+    }
+  }
+  shadow.set_sgpr_alias_end(16);
+  EXPECT_TRUE(shadow.pending({RegClass::VCC, 1, 1}));
+  EXPECT_FALSE(shadow.conditions_are_clear());
+}
+
+TEST(MemoryWaitShadowTest, VgprTupleExcludesAdjacentScalarSlots) {
+  MemoryWaitShadow shadow;
+  shadow.set(REGISTER_SET_MAX_VGPRS);
+  for (uint8_t width = 1; width <= 16; ++width) {
+    const uint16_t first = REGISTER_SET_MAX_VGPRS - width;
+    EXPECT_FALSE(shadow.pending_vgpr(first, width));
+    for (unsigned offset = 0; offset < width; ++offset) {
+      shadow.set(first + offset, MemoryWaitShadow::kSource);
+      EXPECT_TRUE(shadow.pending_vgpr(first, width));
+      shadow.clear(first + offset);
+    }
+  }
+}
+
 TEST(MemoryWaitShadowTest, RangeQueriesMatchIndividualBitsAtWordAndBankBoundaries) {
   MemoryWaitShadow shadow;
   for (auto cls : {RegClass::VGPR, RegClass::SGPR, RegClass::TTMP, RegClass::EXEC}) {
@@ -10854,7 +11637,9 @@ TEST(MemoryWaitFootprintTest, PermutationControlsShareExecutionSelectorValues) {
   ASSERT_NE(wf, nullptr);
   wf->set_exec_raw(1ull << 32);
   wf->set_vcc_raw(1ull << 32);
-  wf->set_apertures(3ull << 32, 4ull << 32, 5ull << 32, 6ull << 32, /*override_launch=*/true);
+  // GFX11 selects the low word for a 32-bit permutation control.
+  wf->set_apertures(0x700000003ull, 0x800000004ull, 0x900000005ull, 0xa00000006ull,
+                    /*override_launch=*/true);
   wf->set_exec(1);
   for (unsigned lane = 0; lane < 32; ++lane) {
     cu->write_vgpr(wf->vgpr_alloc().base + 8, lane, lane);
