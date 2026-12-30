@@ -175,8 +175,11 @@ and are not checked. Counter capacity and instruction latency are not used as
 proofs, so a schedule that relies on the time a VALU takes to complete is reported.
 Older VALUs beyond 64 positions of their own pipe are no longer tracked. VM_VSRC
 dependencies, in which a VALU overwrites a VGPR that an older memory instruction
-has not yet read, are not checked yet. Reporting follows the WMMA check: each CU
-prints a producer and consumer pair once, up to 16 pairs.
+has not yet read, are not checked yet. Each CU prints a producer and consumer pair
+once. When at least 15 younger positions must complete after the VALU, any
+`depctr_va_vdst` wait would prove it, so the schedule relies on latency alone.
+Those pairs have their own limit of 16, so they cannot hide the pairs that need a
+specific threshold, which also have a limit of 16.
 
 ## Coverage
 

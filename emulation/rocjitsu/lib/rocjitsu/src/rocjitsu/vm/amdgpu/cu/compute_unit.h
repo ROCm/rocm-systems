@@ -2915,8 +2915,9 @@ protected:
   /// Producer and consumer PCs of the WMMA spacing hazards printed by this CU.
   std::vector<std::pair<uint64_t, uint64_t>> reported_wmma_hazard_sites_;
   uint64_t expert_wait_diagnostic_count_ = 0;
-  /// Producer and consumer PCs of the expert scheduling hazards printed by this CU.
-  std::vector<std::pair<uint64_t, uint64_t>> reported_expert_wait_sites_;
+  /// Producer and consumer PCs of the expert scheduling hazards printed by this CU,
+  /// separately for those that need a specific wait and those any wait resolves.
+  std::array<std::vector<std::pair<uint64_t, uint64_t>>, 2> reported_expert_wait_sites_;
   // Reports come only from the CU issuing thread; helpers must not report.
   std::atomic<uint64_t> isa_diagnostic_count_{0};
 

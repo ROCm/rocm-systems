@@ -178,6 +178,21 @@ TEST_F(ExpertWaitTest, OnlyOrderedXdlIssuesProveAnOlderTranscendentalComplete) {
   }
 }
 
+TEST_F(ExpertWaitTest, DependenciesLeftWithoutAnyWaitAreReportedSeparately) {
+  ASSERT_NO_FATAL_FAILURE(setup());
+  testing::internal::CaptureStderr();
+  ASSERT_NO_FATAL_FAILURE(issue(v_mov(4)));
+  // More younger positions than the largest encodable threshold.
+  ASSERT_NO_FATAL_FAILURE(repeat(v_mov(5), 15));
+  ASSERT_NO_FATAL_FAILURE(issue(ds_store(4)));
+  const std::string log = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(hazards(), 1u);
+  EXPECT_NE(log.find("15 VA_VDST positions issued since, 15 known to complete after it; no "
+                     "s_wait_alu VA_VDST wait follows it, and any would prove it."),
+            std::string::npos)
+      << log;
+}
+
 TEST_F(ExpertWaitTest, MemoryOverwritesOfValuSourcesAndResultsNeedAWait) {
   struct Case {
     const char *name;

@@ -2712,7 +2712,11 @@ void ComputeUnitCore::report_expert_wait(void *context, const ExpertWaitTracker:
   auto &wf = *static_cast<Wavefront *>(context);
   auto &cu = wf.raw_cu();
   ++cu.expert_wait_diagnostic_count_;
-  auto &sites = cu.reported_expert_wait_sites_;
+  // When no encodable threshold is smaller than the positions ordered after
+  // the VALU, any wait proves it. Such schedules rely on latency alone; keep
+  // them from using up the reports of dependencies that need a specific wait.
+  const bool any_wait = hazard.ordered > hazard.required;
+  auto &sites = cu.reported_expert_wait_sites_[any_wait];
   const std::pair site{hazard.producer_pc, hazard.consumer_pc};
   if (sites.size() >= kMaxMemoryWaitDiagnostics || std::ranges::find(sites, site) != sites.end()) {
     return;
@@ -2726,13 +2730,18 @@ void ComputeUnitCore::report_expert_wait(void *context, const ExpertWaitTracker:
   util::Logger::warn(std::format(
       "expert-wait: {} wg={} wave={} pc={:#x}: memory {} of {}, {} by the VALU at pc={:#x}, which "
       "can still be in flight with DEP_MODE=2. {} VA_VDST position{} issued since, {} known to "
-      "complete after it; s_wait_alu depctr_va_vdst({}) is required.",
+      "complete after it; {}.",
       cu.full_path(), wf.wg_id(), wf.wf_id(), hazard.consumer_pc,
       hazard.access == Access::Raw ? "read" : "overwrite", reg,
       hazard.access == Access::War ? "read" : "written", hazard.producer_pc, hazard.issued,
-      hazard.issued == 1 ? "" : "s", hazard.ordered, hazard.required));
+      hazard.issued == 1 ? "" : "s", hazard.ordered,
+      any_wait ? std::string("no s_wait_alu VA_VDST wait follows it, and any would prove it")
+               : std::format("s_wait_alu depctr_va_vdst({}) is required", hazard.required)));
   if (sites.size() == kMaxMemoryWaitDiagnostics) {
-    util::Logger::warn("expert-wait: further sites on this CU are suppressed");
+    util::Logger::warn(any_wait
+                           ? "expert-wait: further sites without any VA_VDST wait on this CU are "
+                             "suppressed"
+                           : "expert-wait: further sites on this CU are suppressed");
   }
 }
 
