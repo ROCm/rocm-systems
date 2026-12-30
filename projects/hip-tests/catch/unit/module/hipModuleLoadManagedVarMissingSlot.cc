@@ -182,6 +182,9 @@ HIP_TEST_CASE(Unit_hipModuleLoad_Negative_ManagedVarWithoutSlotSymbol) {
 
     hipModule_t module = nullptr;
     HIP_CHECK_ERROR(LoadFromFile(code_object, &module), hipErrorInvalidImage);
+    // Consume the expected failure so that it does not outlive this test case.
+    (void)hipGetLastError();
+    (void)hipExtGetLastError();
     REQUIRE(module == nullptr);
   }
 }
