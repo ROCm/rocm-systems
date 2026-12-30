@@ -64,8 +64,9 @@ protected:
   /// @brief A ds_read_b32 of lanes 0 and 1, 32 dwords apart: one conflict on
   ///        gfx950.
   MemoryAccessObservation read_b32(uint64_t lanes = 0x3) {
-    for (uint32_t lane = 0; lane < 64; ++lane)
+    for (uint32_t lane = 0; lane < 64; ++lane) {
       addresses[lane] = lane == 1 ? 128 : 4 * lane;
+    }
     MemoryAccessObservation access;
     access.mnemonic = "ds_read_b32";
     access.pc = kPc;
@@ -83,8 +84,9 @@ protected:
   ///        lane at its own bank.
   MemoryAccessObservation access1250(std::string_view mnemonic, uint32_t bytes, uint64_t lanes) {
     auto access = read_b32(lanes);
-    for (uint32_t lane = 0; lane < 32; ++lane)
+    for (uint32_t lane = 0; lane < 32; ++lane) {
       addresses[lane] = 16 * lane;
+    }
     access.mnemonic = mnemonic;
     access.wavefront_size = 32;
     access.element_size_bytes = bytes;
@@ -301,8 +303,9 @@ TEST_F(LdsBanksPluginTest, SuppressedSecondAccessIsNotCosted) {
   ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
   auto access = read_b32();
   access.mnemonic = "ds_read2_b32";
-  for (uint32_t lane = 0; lane < 64; ++lane)
+  for (uint32_t lane = 0; lane < 64; ++lane) {
     secondary[lane] = addresses[lane] + 1024;
+  }
   access.secondary_addresses = secondary;
   route(access);
   access.ds2_suppressed_lanes = 0x2;
@@ -390,8 +393,9 @@ TEST_F(LdsBanksPluginTest, Gfx1250AtomicOutsideAllocationIsNotCosted) {
   auto access = access1250("ds_pk_add_bf16", 4, 0xffffffff);
   access.is_load = false;
   access.atomic_op = AtomicOp::PK_ADD_BF16;
-  for (uint32_t lane = 0; lane < 32; ++lane)
+  for (uint32_t lane = 0; lane < 32; ++lane) {
     addresses[lane] = 4096 + 8 * lane;
+  }
   route(access);
   finish();
   EXPECT_TRUE(reported("\"mnemonic\":\"ds_pk_add_bf16\",\"issues\":1,\"cycles\":0,"))

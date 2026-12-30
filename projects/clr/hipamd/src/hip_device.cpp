@@ -301,9 +301,52 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
       }
     }
   }
+  // Take the busy streams' tails before waiting for any of them. Finishing the streams one by one
+  // would also wait for what other threads submit to the later streams meanwhile: about the sum
+  // of the streams' busy times instead of the longest one.
+  // 1. Split the streams. One with nothing pending at this check is finished right away; finish()
+  // reads its last command again, so it also waits for work another thread queued after the check.
+  // A busy one is kept in its order
+  std::vector<hip::Stream*> busy;
+  busy.reserve(streams.size());
   for (auto* stream : streams) {
-    stream->finish(cpu_wait);
-    stream->release();
+    amd::Command* last = stream->getLastQueuedCommand(true);
+    const bool pending = (last != nullptr) && (last->status() != CL_COMPLETE);
+    if (last != nullptr) {
+      last->release();
+    }
+    if (pending) {
+      busy.push_back(stream);
+    } else {
+      stream->finish(cpu_wait);
+      stream->release();
+    }
+  }
+  // 2. Take every busy stream's tail, then wait for each. With direct dispatch, a tail marker with
+  // CPU wait would wait for the GPU in enqueue() and delay the next streams' tails, so it is only
+  // submitted here (defer_cpu_wait); the first WaitFinish() on it (normally this thread's) waits
+  // and completes its batch. This keeps the CPU wait for every tail: a marker without it is
+  // completed by the async handler after a GPU interrupt, which is later. Without direct dispatch
+  // enqueue() doesn't wait (the queue's worker thread runs the marker), and SubmitFinish() ignores
+  // defer_cpu_wait. With one busy stream this behaves as finish()
+  struct Tail {
+    amd::Command* command;
+    bool cpu_wait;
+  };
+  std::vector<Tail> tails;
+  tails.reserve(busy.size());
+  for (auto* stream : busy) {
+    // cpu_wait is kept per stream, as finish() does: SubmitFinish() may force it on for this
+    // stream (DEBUG_HIP_BLOCK_SYNC), and WaitFinish() must get the same value
+    Tail tail{nullptr, cpu_wait};
+    tail.command = stream->SubmitFinish(tail.cpu_wait, /*defer_cpu_wait=*/true);
+    tails.push_back(tail);
+  }
+  for (size_t i = 0; i < busy.size(); ++i) {
+    if (tails[i].command != nullptr) {
+      busy[i]->WaitFinish(tails[i].command, tails[i].cpu_wait);
+    }
+    busy[i]->release();
   }
   // Release freed memory for all memory pools on the device
   ReleaseFreedMemory();

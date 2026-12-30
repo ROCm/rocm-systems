@@ -1224,6 +1224,99 @@ TEST_F(AqlProfileV2ApiTest, PmcGfx12SqHasEightCounters)
     }
 }
 
+TEST_F(AqlProfileV2ApiTest, PmcGfx125xSpEventsUseSpSlots)
+{
+    for(const auto* gfxip : {"gfx1250", "gfx1251"})
+    {
+        SCOPED_TRACE(gfxip);
+        aqlprofile_agent_info_v1_t info{};
+        info.agent_gfxip          = gfxip;
+        info.xcc_num              = 1;
+        info.se_num               = 4;
+        info.cu_num               = 64;
+        info.shader_arrays_per_se = 2;
+        info.domain               = 0;
+        info.location_id          = 0x1234;
+        auto agent                = aql_profile::RegisterAgent(&info);
+
+        const auto event = [](auto block, uint32_t id) {
+            aqlprofile_pmc_event_t ev{};
+            ev.block_name = static_cast<hsa_ven_amd_aqlprofile_block_name_t>(block);
+            ev.event_id   = id;
+            return ev;
+        };
+        const auto sq = [&](uint32_t id) {
+            return event(HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ, id);
+        };
+        const auto sp = [&](uint32_t id) { return event(AQLPROFILE_BLOCK_NAME_SP, id); };
+
+        const auto create = [&](std::vector<aqlprofile_pmc_event_t> events,
+                                std::vector<std::vector<uint8_t>>*  copies) {
+            aqlprofile_handle_t            handle{};
+            aqlprofile_pmc_aql_packets_t   packets{};
+            const aqlprofile_pmc_profile_t profile{
+                agent, events.data(), static_cast<uint32_t>(events.size())};
+            const auto status =
+                aqlprofile_pmc_create_packets(&handle,
+                                              &packets,
+                                              profile,
+                                              memory_alloc_mock,
+                                              memory_dealloc_mock,
+                                              copies ? record_memory_copy : memory_copy_mock,
+                                              copies);
+            if(status == HSA_STATUS_SUCCESS) aqlprofile_pmc_delete_packets(handle);
+            return status;
+        };
+
+        // Nonzero values written to SQ_PERFCOUNTER{n}_SELECT, keyed by n.
+        const auto sq_selects = [&](std::vector<aqlprofile_pmc_event_t> events) {
+            std::vector<std::vector<uint8_t>> copies{};
+            EXPECT_EQ(create(events, &copies), HSA_STATUS_SUCCESS);
+            std::map<uint32_t, uint32_t> selects{};
+            if(copies.size() != 3) return selects;
+
+            const auto&           start_bytes = copies[1];
+            std::vector<uint32_t> start(start_bytes.size() / sizeof(uint32_t));
+            std::memcpy(start.data(), start_bytes.data(), start.size() * sizeof(uint32_t));
+
+            const auto* factory    = aql_profile::Pm4Factory::Create(agent);
+            const auto  sq_event   = sq(0);
+            const auto* block_info = factory->GetBlockInfo(&sq_event);
+            const auto* ip_offsets = acquire_ip_offset_table(aql_profile::GetAgentInfo(agent));
+            for(uint32_t i = 0; i < block_info->counter_count; ++i)
+            {
+                const auto& reg_info = block_info->counter_reg_info[i];
+                for(const auto& [n, reg] : {std::make_pair(2 * i, reg_info.select_addr),
+                                            std::make_pair(2 * i + 1, reg_info.select1_addr)})
+                {
+                    pm4_builder::CmdBuffer write{};
+                    factory->GetCmdBuilder()->BuildWriteConfigRegPacket(
+                        &write, (*ip_offsets)[reg], 0);
+                    const auto* dw = static_cast<const uint32_t*>(write.Data());
+                    for(size_t j = 0; j + 2 < start.size(); ++j)
+                    {
+                        if(start[j] == dw[0] && start[j + 1] == dw[1] && start[j + 2] != 0)
+                            selects[n] = start[j + 2];
+                    }
+                }
+            }
+            return selects;
+        };
+
+        // SP events only count from SQ_PERFCOUNTER0/4/8/12_SELECT; SQ events fill the selects
+        // in between.
+        EXPECT_EQ(sq_selects({sq(4), sp(940), sq(128), sp(942)}),
+                  (std::map<uint32_t, uint32_t>{{0, 940}, {2, 4}, {4, 942}, {6, 128}}));
+
+        EXPECT_EQ(create({sq(4), sq(5), sq(6), sq(7), sp(940), sp(941), sp(942), sp(943)}, nullptr),
+                  HSA_STATUS_SUCCESS);
+        EXPECT_EQ(create({sp(940), sp(941), sp(942), sp(943), sp(944)}, nullptr), HSA_STATUS_ERROR);
+        EXPECT_EQ(create({sq(4), sq(5), sq(6), sq(7), sq(8), sp(940), sp(941), sp(942), sp(943)},
+                         nullptr),
+                  HSA_STATUS_ERROR);
+    }
+}
+
 TEST_F(AqlProfileV2ApiTest, SpmCreateFailureReleasesAllocations)
 {
     aqlprofile_agent_info_v1_t info{};

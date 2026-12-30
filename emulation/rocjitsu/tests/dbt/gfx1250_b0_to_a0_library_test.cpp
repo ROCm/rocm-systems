@@ -4,6 +4,7 @@
 /// @file gfx1250_b0_to_a0_library_test.cpp
 /// @brief Tests the fixed-profile gfx1250 B0-to-A0 private shared-library interface.
 
+#include "../data_only_code_object.h"
 #include "../test_paths.h"
 #include "rocjitsu/code/dbt/gfx1250_b0_to_a0_diagnostics.h"
 #include "rocjitsu/code/dbt/gfx1250_b0_to_a0_library.h"
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -73,6 +75,100 @@ TEST(Gfx1250B0ToA0Library, InternalErrorsTakePrecedenceOverInputRejection) {
   }
   EXPECT_EQ(rocjitsu::gfx1250_b0_to_a0_translation_status({rejected}, true, false),
             ROCJITSU_STATUS_INVALID_CODE_OBJECT);
+}
+
+// The HotSwap hook loads what this returns, so a module that holds only device globals must come
+// back unchanged, with .text empty or, under lld --gc-sections, absent.
+TEST(Gfx1250B0ToA0Library, ReturnsADataOnlyObjectUnchangedWithAWarning) {
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> source = rocjitsu::test_support::make_data_only_code_object(
+        rocjitsu::EF_AMDGPU_MACH_AMDGCN_GFX1250, empty_text);
+    std::vector<uint8_t> output;
+    rocjitsu::Gfx1250B0ToA0TranslationInfo info{};
+    std::vector<CapturedDiagnostic> diagnostics;
+
+    EXPECT_EQ(rocjitsu::translate_gfx1250_b0_to_a0(source, output, info, capture_diagnostic,
+                                                   &diagnostics),
+              ROCJITSU_STATUS_SUCCESS);
+    EXPECT_EQ(output, source);
+    EXPECT_TRUE(std::ranges::any_of(diagnostics, [](const CapturedDiagnostic &item) {
+      return item.severity == "warning" && item.kind == "translator-data-only";
+    }));
+  }
+}
+
+// ROCr starts a kernel wherever its descriptor's entry points, whatever the section flags, and
+// loads an STT_OBJECT named `*.kd` or any STT_AMDGPU_HSA_KERNEL symbol as a descriptor. A kernel
+// whose code is not in executable .text is an unsupported layout, not data to pass through.
+TEST(Gfx1250B0ToA0Library, RefusesAKernelWhoseCodeIsNotInAnExecutableSection) {
+  struct Layout {
+    std::string_view name;
+    bool rename_text;
+    uint64_t text_flags;
+    bool empty_text;
+    uint8_t descriptor_type;
+    uint32_t symbol_table_type;
+  };
+  constexpr uint64_t kData = rocjitsu::SHF_ALLOC;
+  constexpr uint64_t kCode = rocjitsu::SHF_ALLOC | rocjitsu::SHF_EXECINSTR;
+  constexpr uint8_t kObject = rocjitsu::kElfSymbolTypeObject;
+  constexpr uint8_t kHsaKernel = rocjitsu::kElfSymbolTypeAmdGpuHsaKernel;
+  // Renaming .text and dropping SHF_EXECINSTR is what
+  // `llvm-objcopy --rename-section .text=.payload,alloc,data` does. In every layout the executable
+  // LOAD and the descriptor still point at the kernel's bytes. ROCr reads a dynamic symbol table
+  // too.
+  const std::array layouts = {
+      Layout{"renamed .text", true, kData, false, kObject, rocjitsu::SHT_DYNSYM},
+      Layout{"renamed .text, STT_AMDGPU_HSA_KERNEL descriptor", true, kData, false, kHsaKernel,
+             rocjitsu::SHT_SYMTAB},
+      Layout{"non-executable .text, STT_AMDGPU_HSA_KERNEL descriptor", false, kData, false,
+             kHsaKernel, rocjitsu::SHT_SYMTAB},
+      Layout{"empty .text, STT_AMDGPU_HSA_KERNEL descriptor", false, kCode, true, kHsaKernel,
+             rocjitsu::SHT_SYMTAB},
+  };
+  constexpr uint32_t kEndpgm = 0xBFB00000u;
+  const std::array<uint32_t, 1> text = {kEndpgm};
+  for (const Layout &layout : layouts) {
+    SCOPED_TRACE(layout.name);
+    std::vector<uint8_t> source = rocjitsu::test_support::make_gfx1250_code_object(text);
+    rocjitsu::Elf64_Ehdr header{};
+    std::memcpy(&header, source.data(), sizeof(header));
+    std::vector<rocjitsu::Elf64_Shdr> sections(header.e_shnum);
+    std::memcpy(sections.data(), source.data() + header.e_shoff,
+                sections.size() * sizeof(rocjitsu::Elf64_Shdr));
+    if (layout.rename_text) {
+      sections[1].sh_name = sections[2].sh_name;
+    }
+    sections[1].sh_flags = layout.text_flags;
+    if (layout.empty_text) {
+      sections[1].sh_size = 0;
+    }
+    ASSERT_EQ(sections[3].sh_type, rocjitsu::SHT_SYMTAB);
+    sections[3].sh_type = layout.symbol_table_type;
+    std::memcpy(source.data() + header.e_shoff, sections.data(),
+                sections.size() * sizeof(rocjitsu::Elf64_Shdr));
+    rocjitsu::Elf64_Sym descriptor{};
+    const size_t descriptor_offset = sections[3].sh_offset + sizeof(rocjitsu::Elf64_Sym);
+    std::memcpy(&descriptor, source.data() + descriptor_offset, sizeof(descriptor));
+    descriptor.st_info =
+        rocjitsu::elf_symbol_info(rocjitsu::kElfSymbolBindGlobal, layout.descriptor_type);
+    std::memcpy(source.data() + descriptor_offset, &descriptor, sizeof(descriptor));
+    std::vector<uint8_t> output;
+    rocjitsu::Gfx1250B0ToA0TranslationInfo info{};
+    std::vector<CapturedDiagnostic> diagnostics;
+
+    EXPECT_EQ(rocjitsu::translate_gfx1250_b0_to_a0(source, output, info, capture_diagnostic,
+                                                   &diagnostics),
+              ROCJITSU_STATUS_INVALID_CODE_OBJECT);
+    EXPECT_TRUE(output.empty());
+    EXPECT_TRUE(std::ranges::any_of(diagnostics, [](const CapturedDiagnostic &item) {
+      return item.severity == "error" &&
+             item.message.find("not rewritable: the code object does not have exactly one "
+                               "allocated executable section named .text, or that .text is "
+                               "empty") != std::string::npos;
+    }));
+  }
 }
 
 TEST(Gfx1250B0ToA0Library, RejectsEmptyInputAndClearsOutputs) {

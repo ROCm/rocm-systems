@@ -43,8 +43,13 @@ namespace rocprofsys::pmc::readers::nic::testing
 constexpr size_t k_hw_nic_device_id_1 = 1;
 constexpr size_t k_hw_nic_device_id_2 = 2;
 constexpr size_t k_hw_nic_device_id_5 = 5;
-constexpr size_t k_hw_nic_device_id_7 = 7;
-constexpr size_t k_hw_nic_device_id_9 = 9;
+
+// The agent manager is shared by the whole test binary. Tests that look agents up by id,
+// or compare an id with a position, need ids that no other test registers or counts to.
+constexpr size_t k_lookup_device_id_1 = 102;
+constexpr size_t k_lookup_device_id_2 = 105;
+constexpr size_t k_lookup_device_id_3 = 107;
+constexpr size_t k_lookup_device_id_4 = 109;
 
 struct stub_settings
 {
@@ -220,18 +225,18 @@ TEST_F(nic_traits_register_agents_test_interface,
     const auto nic_before = nic_agent_count();
 
     auto       provider = make_provider({
-        make_nic_device(k_hw_nic_device_id_2, "rdma2", "AINIC-2"),
-        make_nic_device(k_hw_nic_device_id_5, "rdma5", "AINIC-5"),
+        make_nic_device(k_lookup_device_id_1, "rdma2", "AINIC-2"),
+        make_nic_device(k_lookup_device_id_2, "rdma5", "AINIC-5"),
     });
     const auto entries  = enumerate_nics(provider);
     ASSERT_EQ(entries.size(), 2U);
     EXPECT_EQ(entry_indices(entries),
-              (std::set<size_t>{ k_hw_nic_device_id_2, k_hw_nic_device_id_5 }));
+              (std::set<size_t>{ k_lookup_device_id_1, k_lookup_device_id_2 }));
 
     EXPECT_EQ(nic_agent_count(), nic_before + 2);
 
-    expect_nic_agent_by_hardware_id(k_hw_nic_device_id_2, "AINIC-2");
-    expect_nic_agent_by_hardware_id(k_hw_nic_device_id_5, "AINIC-5");
+    expect_nic_agent_by_hardware_id(k_lookup_device_id_1, "AINIC-2");
+    expect_nic_agent_by_hardware_id(k_lookup_device_id_2, "AINIC-5");
 }
 
 TEST_F(nic_traits_register_agents_test_interface,
@@ -328,8 +333,8 @@ TEST_F(nic_traits_register_agents_test_interface,
     const auto nic_before = nic_agent_count();
 
     auto provider = make_provider({
-        make_nic_device(k_hw_nic_device_id_7, "rdma0", "AINIC-by-id-7"),
-        make_nic_device(k_hw_nic_device_id_9, "rdma1", "AINIC-by-id-9"),
+        make_nic_device(k_lookup_device_id_3, "rdma0", "AINIC-by-id-107"),
+        make_nic_device(k_lookup_device_id_4, "rdma1", "AINIC-by-id-109"),
     });
     ASSERT_EQ(enumerate_nics(provider).size(), 2U);
 
@@ -338,15 +343,15 @@ TEST_F(nic_traits_register_agents_test_interface,
     const agent& by_type_second =
         mgr.get_agent_by_type_index(nic_before + 1, agent_type::nic);
 
-    expect_nic_agent_fields(by_type_first, k_hw_nic_device_id_7, "AINIC-by-id-7",
+    expect_nic_agent_fields(by_type_first, k_lookup_device_id_3, "AINIC-by-id-107",
                             nic_before);
-    expect_nic_agent_fields(by_type_second, k_hw_nic_device_id_9, "AINIC-by-id-9",
+    expect_nic_agent_fields(by_type_second, k_lookup_device_id_4, "AINIC-by-id-109",
                             nic_before + 1);
 
     EXPECT_EQ(by_type_first.device_id,
-              mgr.get_agent_by_id(k_hw_nic_device_id_7, agent_type::nic).device_id);
+              mgr.get_agent_by_id(k_lookup_device_id_3, agent_type::nic).device_id);
     EXPECT_EQ(by_type_second.device_id,
-              mgr.get_agent_by_id(k_hw_nic_device_id_9, agent_type::nic).device_id);
+              mgr.get_agent_by_id(k_lookup_device_id_4, agent_type::nic).device_id);
 
     // type_index is the per-type ordinal from insert_agent, not hardware device_id.
     EXPECT_NE(by_type_first.device_id, static_cast<std::uint64_t>(nic_before));
