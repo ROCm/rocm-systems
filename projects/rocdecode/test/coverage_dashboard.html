@@ -264,6 +264,8 @@ function phaseColor(i) { return "var(--series-" + ((i % 8) + 1) + ")"; }
 const tip = document.getElementById("tip");
 function attachTip(node, title, rows) {
   node.tabIndex = 0;
+  // Screen readers announce the tooltip, filled in on focus, as the node's description.
+  node.setAttribute("aria-describedby", "tip");
   const show = (x, y) => {
     tip.replaceChildren(el("div", "t-title", title));
     for (const [color, label, value] of rows) {

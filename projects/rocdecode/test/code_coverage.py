@@ -83,9 +83,15 @@ INSTALLED_LIB = ROCM / "lib" / "librocdecode.so"
 VIDEODECODE = PROJECT_ROOT / "samples" / "videoDecode" / "build" / "videodecode"
 COV_FLAGS = "-fprofile-instr-generate -fcoverage-mapping"
 # Where validate.sh looks for conformance streams (same variable, default and folders).
+# Absolute, and passed to each phase in that form: validate.sh changes into
+# test/testScripts before it looks for the streams.
 CONFORMANCE_DIR = Path(
-    os.environ.get(
-        "ROCDECODE_CONFORMANCE_DIR", str(Path.home() / "rocDecodeConformance")
+    os.path.abspath(
+        os.path.expanduser(
+            os.environ.get(
+                "ROCDECODE_CONFORMANCE_DIR", str(Path.home() / "rocDecodeConformance")
+            )
+        )
     )
 )
 CONFORMANCE_CODECS = [
@@ -403,6 +409,7 @@ def run_phase(run_dir, name, validate_args, build_dir, incomplete=False):
     # %4m: online merge into a pool of 4 files per instrumented module, so hundreds of
     # decode processes do not each leave a raw profile behind.
     env["LLVM_PROFILE_FILE"] = str(raw_dir / "rocdecode-%4m.profraw")
+    env["ROCDECODE_CONFORMANCE_DIR"] = str(CONFORMANCE_DIR)
     cmd = [
         str(SCRIPT_DIR / "validate.sh"),
         "--build-dir",
@@ -577,6 +584,20 @@ def cmd_run(args):
 # --- report (merge runs) -----------------------------------------------------
 
 
+def original_runs(run_dir):
+    """The coverage runs whose counters run_dir holds: itself for a run, the runs it
+    was merged from (following merges of merges) for a merged report."""
+    merged = read_meta_all(run_dir / "meta.txt").get("merged_run", [])
+    if not merged:
+        return {run_dir}
+    runs = set()
+    for m in merged:
+        p = Path(m)
+        # A listed run that has since been deleted still counts by its path.
+        runs |= original_runs(p) if (p / "meta.txt").is_file() else {p}
+    return runs
+
+
 def cmd_report(args):
     check_tools()
     runs = []
@@ -600,6 +621,19 @@ def cmd_report(args):
                 "builds cannot be merged" % r
             )
 
+    # A merged report sums its runs' counters, so giving it along with one of those
+    # runs (or with another merge sharing a run) would count that run twice.
+    originals, owner = [], {}
+    for r in runs:
+        for o in sorted(original_runs(r)):
+            if o in owner:
+                raise CoverageError(
+                    "run %s is in both %s and %s; each run can be counted only once"
+                    % (o, owner[o], r)
+                )
+            owner[o] = r
+            originals.append(o)
+
     if args.out:
         out = Path(args.out)
         # Leftover profiles in out/profdata would be merged into this report.
@@ -616,8 +650,9 @@ def cmd_report(args):
     if (runs[0] / SNAPSHOT / "src").is_dir():
         shutil.copytree(str(runs[0] / SNAPSHOT), str(out / SNAPSHOT))
     with open(str(out / "meta.txt"), "w") as f:
-        for r in runs:
-            f.write("merged_run=%s\n" % r)
+        # The original runs, so merging this report again can still find overlaps.
+        for o in originals:
+            f.write("merged_run=%s\n" % o)
         f.write("lib_sha256=%s\n" % sha)
         f.write("source_root=%s\n" % src_root)
         # Each run's details and phase results, for the dashboard (first run's details lead).
