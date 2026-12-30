@@ -2253,7 +2253,9 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       flushRegisterHazards(wf, *pending);
     }
   }
-  commitGlobalIssue(wf, *s);
+  if (global_max_records_) {
+    commitGlobalIssue(wf, *s);
+  }
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
   if (traces(wf)) {
@@ -2500,58 +2502,39 @@ void RaceDetectorPlugin::onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefro
   // armed waves, which it then awaits. A detector whose waves were all
   // notified with their bit already set has none to await and closes the
   // round.
-  if (round.kind != BarrierKind::Cluster) {
-    // Workgroup and named rounds notify the waves of one workgroup, and so of
-    // one detector, which holds at most RaceDetector::kMaxWaves waves.
-    RaceDetector *detector = nullptr;
-    for (auto *wf : notified) {
-      if (WaveRaceState *race = tracked_race_state(*wf)) {
-        detector = race->getDetector();
-        break;
-      }
-    }
-    if (!detector) {
-      return;
-    }
+  const auto complete = [&](RaceDetector *detector) {
     std::array<WaveId, RaceDetector::kMaxWaves> waves;
     size_t count = 0;
     for (auto *wf : armed) {
       WaveRaceState *race = tracked_race_state(*wf);
-      if (!race) {
+      if (!race || race->getDetector() != detector) {
         continue;
       }
-      assert(detector == race->getDetector());
       assert(count < waves.size());
       waves[count++] = race->getWaveId();
     }
     detector->barrierRoundCompleted(roundId(round), std::span(waves.data(), count), wholeWorkgroup);
-    return;
-  }
-  // A cluster round's members span workgroups, and so detectors.
-  std::vector<std::pair<RaceDetector *, std::vector<WaveId>>> members;
-  const auto entry = [&](RaceDetector *detector) -> std::vector<WaveId> & {
-    auto it = std::ranges::find(members, detector, &decltype(members)::value_type::first);
-    if (it == members.end()) {
-      it = members.insert(members.end(), {detector, {}});
-    }
-    return it->second;
   };
+
+  std::vector<RaceDetector *> contributors;
+  if (round.kind == BarrierKind::Cluster && !notified.empty()) {
+    contributors.reserve(notified.front()->cluster_size());
+  }
   for (auto *wf : notified) {
     if (WaveRaceState *race = tracked_race_state(*wf)) {
-      entry(race->getDetector());
+      auto *detector = race->getDetector();
+      if (round.kind != BarrierKind::Cluster) {
+        // Workgroup and named rounds notify a single workgroup.
+        complete(detector);
+        return;
+      }
+      if (std::ranges::find(contributors, detector) == contributors.end()) {
+        contributors.push_back(detector);
+      }
     }
   }
-  for (auto *wf : armed) {
-    if (WaveRaceState *race = tracked_race_state(*wf)) {
-      entry(race->getDetector()).push_back(race->getWaveId());
-    }
-  }
-  if (!members.empty() && notified.front()->cluster_size() > 1) {
-    std::vector<RaceDetector *> contributors;
-    contributors.reserve(notified.front()->cluster_size());
-    for (const auto &member : members) {
-      contributors.push_back(member.first);
-    }
+  const auto live = contributors.size();
+  if (live && notified.front()->cluster_size() > 1) {
     // A whole workgroup can halt between a counted signal and the CP
     // resolving that round. Once the CP retires the workgroup it withdraws
     // its outstanding signals, and onAmdgpuWorkgroupCompleted drops it.
@@ -2566,8 +2549,8 @@ void RaceDetectorPlugin::onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefro
     }
     RaceDetector::joinClusterReleases(roundId(round), contributors);
   }
-  for (auto &[detector, waves] : members) {
-    detector->barrierRoundCompleted(roundId(round), waves, wholeWorkgroup);
+  for (auto *detector : std::span(contributors).first(live)) {
+    complete(detector);
   }
 }
 
