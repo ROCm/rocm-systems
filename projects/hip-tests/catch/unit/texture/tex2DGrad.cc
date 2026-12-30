@@ -34,7 +34,7 @@
  */
 HIP_TEMPLATE_TEST_CASE(Unit_tex2DGrad_Positive_ReadModeElementType, char, unsigned char, short,
                    unsigned short, int, unsigned int, float) {
-  CHECK_IMAGE_SUPPORT;
+  CHECK_TEXTURE_SAMPLING_SUPPORT;
 
   TextureTestParams<TestType> params = {};
   params.extent = make_hipExtent(16, 4, 0);
@@ -102,7 +102,7 @@ HIP_TEMPLATE_TEST_CASE(Unit_tex2DGrad_Positive_ReadModeElementType, char, unsign
  */
 HIP_TEMPLATE_TEST_CASE(Unit_tex2DGrad_Positive_ReadModeNormalizedFloat, char, unsigned char,
                    short, unsigned short) {
-  CHECK_IMAGE_SUPPORT;
+  CHECK_TEXTURE_SAMPLING_SUPPORT;
 
   TextureTestParams<TestType> params = {};
   params.extent = make_hipExtent(16, 4, 0);
