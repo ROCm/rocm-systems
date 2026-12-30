@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/ds.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna3_5/addr_calc.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_store.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx11_cache_flags.h"
@@ -1386,7 +1387,6 @@ void DsLoadB32Ds::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void DsLoad2addrB32Ds::execute_impl(amdgpu::Wavefront &wf) {
-  auto &cu = wf.cu();
   uint64_t exec = wf.memory_exec(*this);
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
@@ -1399,35 +1399,13 @@ void DsLoad2addrB32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->exec_mask = exec;
   d->lane_mask = exec;
   d->ds2_active = true;
-  d->ds2_dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdst + 1;
+  d->ds2_dst_reg_base = d->dst_reg_base + 1;
   uint32_t addr_base = wf.vgpr_alloc().base + inst_.addr;
-  auto calculate_addresses = [&](auto read_address) {
-    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-      if (!(exec & (1ULL << lane))) {
-        continue;
-      }
-      const uint32_t lane_address = read_address(lane);
-      d->per_lane_addr[lane] = amdgpu::ds_address(wf.lds_base(), lane_address, inst_.offset0 * 4U);
-      d->ds2_per_lane_addr[lane] =
-          amdgpu::ds_address(wf.lds_base(), lane_address, inst_.offset1 * 4U);
-    }
-  };
-  if (cu.observes_register_access()) {
-    calculate_addresses(
-        [&](uint32_t lane) { return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane); });
-  } else {
-    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();
-    if (maybe_addresses.failed()) {
-      return;
-    }
-    const std::span<const uint32_t> addresses = maybe_addresses.value();
-    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });
-  }
+  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, inst_.offset0 * 4U, inst_.offset1 * 4U);
   set_data(std::move(d));
 }
 
 void DsLoad2addrStride64B32Ds::execute_impl(amdgpu::Wavefront &wf) {
-  auto &cu = wf.cu();
   uint64_t exec = wf.memory_exec(*this);
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
@@ -1440,31 +1418,10 @@ void DsLoad2addrStride64B32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->exec_mask = exec;
   d->lane_mask = exec;
   d->ds2_active = true;
-  d->ds2_dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdst + 1;
+  d->ds2_dst_reg_base = d->dst_reg_base + 1;
   uint32_t addr_base = wf.vgpr_alloc().base + inst_.addr;
-  auto calculate_addresses = [&](auto read_address) {
-    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-      if (!(exec & (1ULL << lane))) {
-        continue;
-      }
-      const uint32_t lane_address = read_address(lane);
-      d->per_lane_addr[lane] =
-          amdgpu::ds_address(wf.lds_base(), lane_address, inst_.offset0 * 256U);
-      d->ds2_per_lane_addr[lane] =
-          amdgpu::ds_address(wf.lds_base(), lane_address, inst_.offset1 * 256U);
-    }
-  };
-  if (cu.observes_register_access()) {
-    calculate_addresses(
-        [&](uint32_t lane) { return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane); });
-  } else {
-    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();
-    if (maybe_addresses.failed()) {
-      return;
-    }
-    const std::span<const uint32_t> addresses = maybe_addresses.value();
-    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });
-  }
+  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, inst_.offset0 * 256U,
+                                        inst_.offset1 * 256U);
   set_data(std::move(d));
 }
 
@@ -2824,7 +2781,6 @@ void DsLoadB64Ds::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void DsLoad2addrB64Ds::execute_impl(amdgpu::Wavefront &wf) {
-  auto &cu = wf.cu();
   uint64_t exec = wf.memory_exec(*this);
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
@@ -2837,35 +2793,13 @@ void DsLoad2addrB64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->exec_mask = exec;
   d->lane_mask = exec;
   d->ds2_active = true;
-  d->ds2_dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdst + 2;
+  d->ds2_dst_reg_base = d->dst_reg_base + 2;
   uint32_t addr_base = wf.vgpr_alloc().base + inst_.addr;
-  auto calculate_addresses = [&](auto read_address) {
-    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-      if (!(exec & (1ULL << lane))) {
-        continue;
-      }
-      const uint32_t lane_address = read_address(lane);
-      d->per_lane_addr[lane] = amdgpu::ds_address(wf.lds_base(), lane_address, inst_.offset0 * 8U);
-      d->ds2_per_lane_addr[lane] =
-          amdgpu::ds_address(wf.lds_base(), lane_address, inst_.offset1 * 8U);
-    }
-  };
-  if (cu.observes_register_access()) {
-    calculate_addresses(
-        [&](uint32_t lane) { return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane); });
-  } else {
-    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();
-    if (maybe_addresses.failed()) {
-      return;
-    }
-    const std::span<const uint32_t> addresses = maybe_addresses.value();
-    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });
-  }
+  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, inst_.offset0 * 8U, inst_.offset1 * 8U);
   set_data(std::move(d));
 }
 
 void DsLoad2addrStride64B64Ds::execute_impl(amdgpu::Wavefront &wf) {
-  auto &cu = wf.cu();
   uint64_t exec = wf.memory_exec(*this);
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
@@ -2878,31 +2812,10 @@ void DsLoad2addrStride64B64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->exec_mask = exec;
   d->lane_mask = exec;
   d->ds2_active = true;
-  d->ds2_dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdst + 2;
+  d->ds2_dst_reg_base = d->dst_reg_base + 2;
   uint32_t addr_base = wf.vgpr_alloc().base + inst_.addr;
-  auto calculate_addresses = [&](auto read_address) {
-    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-      if (!(exec & (1ULL << lane))) {
-        continue;
-      }
-      const uint32_t lane_address = read_address(lane);
-      d->per_lane_addr[lane] =
-          amdgpu::ds_address(wf.lds_base(), lane_address, inst_.offset0 * 512U);
-      d->ds2_per_lane_addr[lane] =
-          amdgpu::ds_address(wf.lds_base(), lane_address, inst_.offset1 * 512U);
-    }
-  };
-  if (cu.observes_register_access()) {
-    calculate_addresses(
-        [&](uint32_t lane) { return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane); });
-  } else {
-    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();
-    if (maybe_addresses.failed()) {
-      return;
-    }
-    const std::span<const uint32_t> addresses = maybe_addresses.value();
-    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });
-  }
+  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, inst_.offset0 * 512U,
+                                        inst_.offset1 * 512U);
   set_data(std::move(d));
 }
 
