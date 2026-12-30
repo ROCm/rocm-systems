@@ -63,6 +63,12 @@ def test_gin_example(backend, example):
     _run_example(backend, example)
 
 
+@pytest.mark.parametrize("backend", sorted(GIN_TYPES))
+def test_gin_allgather_out_of_place(backend):
+    _run_example(backend, "07_gin_allgather.py",
+                 args=["--out-of-place", *EXAMPLES["07_gin_allgather.py"]])
+
+
 @pytest.mark.parametrize("example", sorted(EXAMPLES))
 def test_gin_example_host_ops(example):
     """01, 03 and 07 over proxy with GIN_HOST_OPS=1: GinRank builds its buffers and patterns on the
