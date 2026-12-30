@@ -127,12 +127,6 @@ class TestCheckCpuSetRestore(unittest.TestCase):
             )
         self.assertEqual(writes, [])
 
-    def test_unsupported_cpu_only_probes_invalid(self):
-        cpu = FakeCpu()
-        self._run(cpu, invalid=999, supported=False)
-        self.assertEqual(cpu.writes, [999])
-        self.assertEqual(cpu.value, 100)
-
     def test_efficiency_mode_tuple_is_restored_for_modes_4_and_5(self):
         state = {"v": (4, 55, 130000)}
         writes = []

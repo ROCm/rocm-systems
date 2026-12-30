@@ -1881,7 +1881,7 @@ class Common:
             return None
 
     def check_cpu_set_restore(
-        self, name, handle, get, set_, valid, invalid=None, validate=None, same=None, supported=True
+        self, name, handle, get, set_, valid, invalid=None, validate=None, same=None
     ):
         """Save, probe an invalid set, set a distinct value, restore, and verify by re-reading.
 
@@ -1891,9 +1891,8 @@ class Common:
         read-back; a value equal to the original is skipped. *invalid*, when given, must
         be rejected; leave it None for a setter the library does not range-check.
         *validate(value)* returns an error string for a malformed value, else None;
-        *same(a, b)* compares values (default ``==``). When the original cannot be read
-        (unsupported getter) or *supported* is False, only the *invalid* probe runs and
-        an unsupported getter requires the setter to return that same status.
+        *same(a, b)* compares values (default ``==``). When the getter is unsupported,
+        only the *invalid* probe runs, and the setter must return that same status.
         """
         status = amdsmi.AmdSmiStatus
         unsupported = [status.NOT_SUPPORTED, status.NO_HSMP_MSG_SUP]
@@ -1905,18 +1904,17 @@ class Common:
             if err:
                 raise AssertionError(f"{label}: {what} {value!r}: {err}")
 
-        recoverable = supported
+        recoverable = True
         accept_probe = [status.INVAL, status.INPUT_OUT_OF_BOUNDS] + unsupported
         orig = None
-        if recoverable:
-            try:
-                orig = get(handle)
-            except amdsmi.AmdSmiException as exc:
-                got = self.get_error_code(exc)[1]
-                if got not in self._normalize_expected(unsupported):
-                    raise AssertionError(f"{label}: get returned {got}") from exc
-                accept_probe = [got]
-                recoverable = False
+        try:
+            orig = get(handle)
+        except amdsmi.AmdSmiException as exc:
+            got = self.get_error_code(exc)[1]
+            if got not in self._normalize_expected(unsupported):
+                raise AssertionError(f"{label}: get returned {got}") from exc
+            accept_probe = [got]
+            recoverable = False
         with self.status_sweep():
             if not recoverable:
                 if invalid is not None:

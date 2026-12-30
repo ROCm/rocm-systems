@@ -40,7 +40,13 @@ class TestCpuPower(unittest.TestCase):
 
     def _boost_target(self, socket):
         """A limit inside the socket's frequency range that differs from the current one."""
-        rng = amdsmi.amdsmi_get_cpu_socket_freq_range(socket)
+        try:
+            rng = amdsmi.amdsmi_get_cpu_socket_freq_range(socket)
+        except amdsmi.AmdSmiLibraryException as e:
+            # HSMP protocols before 5 have boost limits but no frequency range message.
+            if e.get_error_code() != amdsmi.AmdSmiStatus.NO_HSMP_MSG_SUP:
+                raise
+            self.skipTest("socket frequency range is not supported")
         fmax, fmin = (int(rng[k].split()[0]) for k in ("max_socket_freq", "min_socket_freq"))
         return lambda orig: fmax if orig != fmax else fmin
 
@@ -150,8 +156,10 @@ class TestCpuPower(unittest.TestCase):
 
     def test_set_cpu_pwr_efficiency_mode(self):
         self.common.print_func_name("")
-        # Other CPUs echo the request on read-back, so nothing valid is written there.
-        supported = common._is_family_1ah_model_50h_5fh(self.common.cpu_family_model())
+        # Other CPUs echo the request on read-back, so a write there cannot be undone. That
+        # includes the invalid probe: the library passes 255 to the firmware as mode 7.
+        if not common._is_family_1ah_model_50h_5fh(self.common.cpu_family_model()):
+            self.skipTest("the power efficiency mode cannot be read back on this CPU")
 
         def set_(handle, value):
             # util and ppt_limit only apply to modes 4 and 5; the rest use the defaults.
@@ -169,5 +177,4 @@ class TestCpuPower(unittest.TestCase):
                     invalid=(255, 0, 0),
                     valid=(mode, 0, 0),
                     same=common._same_pwr_efficiency_mode,
-                    supported=supported,
                 )
