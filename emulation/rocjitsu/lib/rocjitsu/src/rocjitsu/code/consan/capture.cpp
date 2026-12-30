@@ -138,8 +138,9 @@ FailureOr<CapturedExecution> decode_execution(std::span<const uint8_t> payload,
     return diagnostic.emit() << "unknown or native capture entry key";
   }
   execution.publication_isolation = *wire::read_u32(payload, 52);
-  if (execution.publication_isolation && !manifest->publication)
+  if (execution.publication_isolation && !manifest->publication) {
     return diagnostic.emit() << "reserved publication isolation field outside device publication";
+  }
   for (size_t index = 0; index < 3; ++index) {
     execution.dimensions.grid[index] = *wire::read_u32(payload, 8 + index * 4);
     execution.dimensions.workgroup[index] = *wire::read_u32(payload, 20 + index * 4);

@@ -456,6 +456,7 @@ class Backend {
    */
   struct IpcSymmRecord {
     int slot{-1};                      // index into ipcImpl.symm_table
+    size_t length{0};                  // registered length in bytes
     int num_peers{0};                  // size of the peer arrays
     int self_index{-1};                // this PE's own peer index
     char** dev_peer_bases{nullptr};    // device array[num_peers] (published)
@@ -469,6 +470,27 @@ class Backend {
    */
   std::map<uintptr_t, IpcSymmRecord> ipc_symm_records_{};
 
+ public:
+  /**
+   * @brief Host-side translation of a symmetric address to its location on
+   * a peer that is reachable over IPC (host counterpart of ipcPeerPtr()).
+   *
+   * The address is first matched against the local symmetric heap, then
+   * against the buffers registered over IPC with
+   * rocshmem_buffer_register_symmetric().
+   *
+   * @param[in] addr            Symmetric address valid on this PE.
+   * @param[in] peer_index      The backend's peer index for the target PE
+   *                            (global PE for IPC, node-local index for
+   *                            RO/GDA), as used to index the peer arrays.
+   * @param[in] peer_heap_bases Host-readable array of peer heap bases,
+   *                            indexed by @p peer_index.
+   * @return The peer address, or nullptr if @p addr is neither in the
+   *         symmetric heap nor in a buffer registered over IPC.
+   */
+  __host__ void* host_peer_ptr(const void* addr, int peer_index, char* const* peer_heap_bases);
+
+ protected:
   /**
    * @brief Allocate the device-visible IPC symmetric-registration table
    * (ipcImpl.symm_table), sized to ROCSHMEM_MAX_SYMM_REGIONS. Shared by the

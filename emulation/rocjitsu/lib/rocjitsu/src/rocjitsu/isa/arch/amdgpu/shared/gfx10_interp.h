@@ -56,18 +56,10 @@ template <Gfx10Interp Op, typename Inst> void execute_gfx10_interp(Inst &inst, W
       mode |= RJ_INTERNAL_ARITH_ALU_CLAMP;
     }
     mode |= uint64_t(inst.inst_.omod) << 6;
-    if (inst.inst_.abs & 2) {
-      mode |= RJ_INTERNAL_ARITH_ALU_ABS_B;
-    }
-    if (inst.inst_.abs & 4) {
-      mode |= RJ_INTERNAL_ARITH_ALU_ABS_C;
-    }
-    if (inst.inst_.neg & 2) {
-      mode |= RJ_INTERNAL_ARITH_ALU_NEG_B;
-    }
-    if (inst.inst_.neg & 4) {
-      mode |= RJ_INTERNAL_ARITH_ALU_NEG_C;
-    }
+    // VOP3 A and C can denote LDS coefficients or the old destination.
+    // Their signs apply even when no VGPR is encoded in that source field.
+    mode |= uint32_t(inst.inst_.abs) * RJ_INTERNAL_ARITH_ALU_ABS_A;
+    mode |= uint32_t(inst.inst_.neg) * RJ_INTERNAL_ARITH_ALU_NEG_A;
     if constexpr (Op == Gfx10Interp::P2F16) {
       if (vop3_opsel(inst.inst_) & 8u) {
         mode |= RJ_INTERNAL_ARITH_ALU_HIGH_D;

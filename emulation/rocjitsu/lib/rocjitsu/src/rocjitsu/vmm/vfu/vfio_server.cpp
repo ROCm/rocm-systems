@@ -4,6 +4,7 @@
 #include "rocjitsu/vmm/vfu/vfio_server.h"
 
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/config/topology_provider.h"
 #include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/pci/bar_access_trace.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
@@ -669,6 +670,9 @@ int run_vfio_server_impl(const std::string &config_path,
     host->detach();
   }
   hosts.clear();
+  if (status == 0 && !engine.is_stopping()) {
+    config::drain_topology(std::as_const(engine).topology());
+  }
   // Stop event execution before dismantling queues, while the engine still
   // owns the complete topology. Frontends release their borrowed SoC state
   // before the engine object later destroys that topology.
@@ -680,10 +684,12 @@ int run_vfio_server_impl(const std::string &config_path,
     if (status != 0 || engine_status.code != 0 ||
         (engine_status.reason != simdojo::ExitReason::COMPLETED && !orderly_stop) ||
         engine_status.cause == simdojo::ExitCause::MAX_TICKS ||
-        engine_status.cause == simdojo::ExitCause::ACTIVE_PRIMARY_STALL)
+        engine_status.cause == simdojo::ExitCause::ACTIVE_PRIMARY_STALL) {
       statistics->value.mark_incomplete();
-    for (uint32_t gpu = 0; gpu < machine_ptr->num_socs(); ++gpu)
+    }
+    for (uint32_t gpu = 0; gpu < machine_ptr->num_socs(); ++gpu) {
       machine_ptr->soc(gpu)->mark_statistics_incomplete_if_pending();
+    }
   }
   if (socket_paths.size() > 1) {
     if (PeerMemoryFabric *fabric = machine_ptr->peer_memory_fabric()) {
@@ -720,8 +726,9 @@ int run_vfio_server_impl(const std::string &config_path,
   }
   if (!frontend_shutdown.shutdown()) {
     status = 1;
-    if (const auto &statistics = machine_ptr->statistics())
+    if (const auto &statistics = machine_ptr->statistics()) {
       statistics->value.mark_incomplete();
+    }
   }
   if (engine_status.code != 0) {
     status = engine_status.code;

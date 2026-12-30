@@ -90,6 +90,8 @@ struct TestEnv {
 
   void (*barrier)(TestEnv* env);
   int (*allreduceMinInt)(TestEnv* env, int local);
+  /* Kills the test job. Used when a queued reshard kernel would hang the harness. */
+  void (*abortJob)(TestEnv* env);
   bool (*isRank0Printer)(TestEnv* env);
   void* ctx;
 };
@@ -1406,6 +1408,18 @@ static inline CaseResult checkPipeHostRmaSupport(TestEnv* env) {
   return makePass();
 }
 
+/* Aborts the job on any reshard error, before this rank enters a sync, barrier or collective. A failed
+ * call can still have queued a kernel, on this rank or a peer, that waits forever on a missing partner. */
+static void testAbortOnReshardError(TestEnv* env, const TestCase& tc, ncclResult_t r, const char* what) {
+  if (r == ncclSuccess) return;
+  fprintf(stderr, "rank %d: case %s: %s returned %s: %s\n", env->rank, tc.name.c_str(), what,
+          ncclGetErrorString(r), ncclM2nGetLastError());
+  fprintf(stderr, "rank %d: aborting the job so no rank waits on queued reshard work\n", env->rank);
+  fflush(stderr);
+  if (env->abortJob != nullptr) env->abortJob(env);
+  abort();
+}
+
 static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   const bool asyncOrdering = tc.bAsyncOrdering && env->alternateStream != nullptr;
   /* ----- 1. feasibility check (single source of truth, see
@@ -1587,21 +1601,17 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
   bool serialValidationPassed = true;
   if (tc.bGraphCapture) {
     if (tc.bGraphCapturePrewarmed) {
-      r = reshard(env->stream);
-      if (r == ncclSuccess) {
-        if (testUsesNonBlockingComm()) {
-          TEST_NCCL_ASYNC_CHECK(env->comm, env->stream);
-        } else {
-          TEST_CUDACHECK(cudaStreamSynchronize(env->stream));
-        }
-        env->barrier(env);
+      testAbortOnReshardError(env, tc, reshard(env->stream), "prewarm reshard");
+      if (testUsesNonBlockingComm()) {
+        TEST_NCCL_ASYNC_CHECK(env->comm, env->stream);
+      } else {
+        TEST_CUDACHECK(cudaStreamSynchronize(env->stream));
       }
+      env->barrier(env);
     }
-    if (r == ncclSuccess) {
-      TEST_CUDACHECK(cudaStreamBeginCapture(env->stream, cudaStreamCaptureModeGlobal));
-      r = reshard(env->stream);
-      TEST_CUDACHECK(cudaStreamEndCapture(env->stream, &graph));
-    }
+    TEST_CUDACHECK(cudaStreamBeginCapture(env->stream, cudaStreamCaptureModeGlobal));
+    r = reshard(env->stream);
+    TEST_CUDACHECK(cudaStreamEndCapture(env->stream, &graph));
     if (graph != nullptr) {
       TEST_CUDACHECK(cudaGraphDestroy(graph));
     }
@@ -1614,21 +1624,15 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
     for (int call = 0; call < 3; call++) {
       cudaStream_t callStream = (call % 2 == 0) ? env->stream : env->alternateStream;
       r = reshard(callStream);
+      testAbortOnReshardError(env, tc, r, "reshard call");
       if (call + 1 < 3) {
         env->barrier(env);
-      }
-      if (r != ncclSuccess) {
-        break;
       }
     }
   } else if (tc.serialRepeats > 1) {
     for (int call = 0; call < tc.serialRepeats; call++) {
       r = reshard(env->stream);
-      const int localCallOk = (r == ncclSuccess) ? 1 : 0;
-      if (env->allreduceMinInt(env, localCallOk) == 0) {
-        r = ncclSystemError;
-        break;
-      }
+      testAbortOnReshardError(env, tc, r, "reshard call");
       TEST_CUDACHECK(cudaStreamSynchronize(env->stream));
       env->barrier(env);
       const int localDataOk = validateDest() ? 1 : 0;
@@ -1657,12 +1661,7 @@ static CaseResult runOneCase(const TestCase& tc, TestEnv* env) {
     r = reshard(env->stream);
   }
 
-  if (r != ncclSuccess) {
-    if (window != nullptr) {
-      TEST_NCCL_COMM_CHECK(env->comm, ncclCommWindowDeregister(env->comm, window));
-    }
-    return makeFail("reshard call returned error");
-  }
+  testAbortOnReshardError(env, tc, r, "reshard call");
 
   if (testUsesNonBlockingComm()) {
     TEST_NCCL_ASYNC_CHECK(env->comm, env->stream);

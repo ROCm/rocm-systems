@@ -148,9 +148,12 @@ public:
 struct ImageSampleAccess {
   struct Tap {
     std::array<uint64_t, 64> addresses{};
-    std::array<float, 64> weights{};
+    // Combined cube-corner, slice and mip weights can exceed FP32 precision.
+    std::array<double, 64> weights{};
     uint64_t lane_mask = 0;
     uint64_t border_mask = 0;
+    // At seamless GFX10 cube corners the other three taps supply this texel.
+    uint64_t missing_corner_mask = 0;
     std::vector<uint8_t> response;
     TranslatedMemoryProgress translated;
   };
@@ -168,7 +171,11 @@ struct ImageSampleAccess {
   bool gather = false;
   bool horizontal = false;
   bool packed_row = false;
-  uint8_t fp32_filter_taps = 0;
+  uint8_t filter_footprint_size = 0;
+  /// GFX10 FILTER_MODE selects blending, minimum or maximum.
+  uint8_t filter_mode = 0;
+  /// Number of anisotropic XY footprints per mip and lane.
+  std::array<uint8_t, 64> filter_counts{};
   uint32_t border_color = 0;
   struct DepthCompare {
     uint8_t function;
@@ -320,6 +327,9 @@ struct VectorMemoryFields {
   // either pipeline accesses memory. Original aperture addresses live only in
   // the routed observation's callback snapshot.
   uint64_t flat_local_lane_mask = 0;
+  // GFX10.1 selects the segment before dropping the global immediate. The
+  // resulting address may fall inside the shared aperture again.
+  uint64_t flat_global_lane_mask = 0;
   uint64_t flat_dds_lane_mask = 0;
   // GFX10 checks the complete lane transfer. RDNA4 checks the first element
   // after U17 address math and captures the allocation end for partial transfers.
@@ -470,6 +480,8 @@ struct VectorMemoryFields {
   std::optional<OrderedCount> ordered_count;
 
   bool ds_src2 = false; ///< Atomic operand read from ds2_per_lane_addr at issue.
+  /// DS_WRITE_SRC2 uses the swap implementation and writes only its LDS source value.
+  bool is_ds_write_src2() const { return ds_src2 && atomic_op == AtomicOp::SWAP; }
   bool ds2_active = false;
   uint32_t ds2_dst_reg_base = 0;
   /// RDNA2 FLAT, SCRATCH or indexed GDS lanes reporting MEM_VIOL on completion.
@@ -639,7 +651,7 @@ public:
       return num_elems / 2;
     }
     if (bvh) {
-      return 4;
+      return bvh->pair ? 10 : 4;
     }
     if (buffer_components) {
       return buffer_d16 ? (buffer_components + 1) / 2 : buffer_components;

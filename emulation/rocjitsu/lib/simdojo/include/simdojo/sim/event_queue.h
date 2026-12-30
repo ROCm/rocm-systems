@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /// @file event_queue.h
-/// @brief Event descriptors, priority queues, and cross-partition queues for the simulation engine.
+/// @brief Priority queues and cross-partition queues for the simulation engine.
 
 #pragma once
 
+#include "simdojo/sim/event.h"
 #include "simdojo/sim/message.h"
 #include "simdojo/sim/sim_types.h"
 
@@ -17,73 +18,10 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace simdojo {
-
-/// @brief Type of simulation event.
-///
-/// @details Lower values have higher priority at the same tick. The single-threaded
-/// engine uses SIM_EXIT at max_ticks so queued timers and messages at that tick
-/// have priority over the exit.
-enum class EventType : uint8_t {
-  TIMER_CALLBACK,  ///< A scheduled timer/tick callback.
-  MESSAGE_ARRIVAL, ///< A message arrived at a port.
-  SIM_EXIT,        ///< Simulation exit sentinel (lowest priority).
-};
-
-class Component;
-
-/// @brief Callback type for event handling.
-using EventHandler = std::function<void(Tick, Message *)>;
-
-/// @brief A reusable simulation event descriptor.
-///
-/// @details Events are long-lived objects owned by Ports, Components,
-/// or the SimulationEngine. They hold a target component, event type, and
-/// handler callback. Per-firing state (timestamp, message payload) is stored
-/// in EventQueueEntry, not in the Event itself. The same Event object can
-/// appear in the event queue multiple times at different timestamps.
-class Event {
-public:
-  /// @brief Construct an event.
-  /// @param target Component that will process this event.
-  /// @param type Category of event (determines processing priority).
-  /// @param handler Optional callback invoked when the event executes.
-  Event(Component *target, EventType type, EventHandler handler = nullptr)
-      : target_(target), type_(type), handler_(std::move(handler)) {}
-  virtual ~Event() = default;
-
-  /// @brief Execute the event's handler with the given firing context.
-  /// @param timestamp The simulation tick at which this firing occurs.
-  /// @param message Optional message payload for this firing.
-  virtual void execute(Tick timestamp, Message *message) {
-    assert(handler_ && "execute() called on event with no handler");
-    handler_(timestamp, message);
-  }
-
-  /// @brief Set the event handler callback.
-  /// @param h New handler to assign.
-  void set_handler(EventHandler h) { handler_ = std::move(h); }
-
-  /// @brief Check whether a handler is registered.
-  /// @retval true A handler is assigned.
-  /// @retval false No handler is assigned.
-  bool has_handler() const { return handler_ != nullptr; }
-
-  /// @brief Return the target component.
-  /// @returns Pointer to the component that processes this event.
-  Component *target() const { return target_; }
-
-  /// @brief Return the event type.
-  /// @returns The EventType category.
-  EventType type() const { return type_; }
-
-private:
-  Component *const target_; ///< Component that processes this event.
-  EventType type_;          ///< Event category / priority class.
-  EventHandler handler_;    ///< Callback invoked on execute().
-};
 
 /// @brief A single entry in the event priority queue.
 ///
@@ -134,6 +72,23 @@ public:
         entry.asynchronous ? asynchronous_entries_ : local_entries_;
     entries.push_back(std::move(entry));
     std::ranges::push_heap(entries, std::greater<>{});
+  }
+
+  /// @brief Bring forward a timer with exactly one local firing. It takes
+  /// the same tie priority as a new request at the earlier time.
+  /// @details Only preemption searches the heap. Keeping the original
+  /// entry would advance engine time even if the old callback did no work.
+  void bring_forward(Event *timer, Tick timestamp) {
+    const auto it = std::ranges::find(local_entries_, timer, &EventQueueEntry::event);
+    assert(it != local_entries_.end() && timer->type() == EventType::TIMER_CALLBACK);
+    assert(timestamp <= it->timestamp);
+    if (timestamp == it->timestamp) {
+      return;
+    }
+    it->timestamp = timestamp;
+    it->sequence = next_sequence_++;
+    // Only the path toward the root can violate heap order after a decrease.
+    std::push_heap(local_entries_.begin(), it + 1, std::greater<>{});
   }
 
   /// @brief Dequeue and return the earliest entry.

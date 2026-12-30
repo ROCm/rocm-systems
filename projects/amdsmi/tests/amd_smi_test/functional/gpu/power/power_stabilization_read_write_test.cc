@@ -195,8 +195,8 @@ void TestPowerStabilizationReadWrite::Run(void) {
     }
     // host_control_enabled is read-only: no param_id maps to it (see
     // power_stabilization_param_relpath()), so there is no way for this test
-    // to set up a known value to assert against. The successful read above
-    // (CHK_ERR_ASRT) is the only thing this test can verify for this field.
+    // to set up a known value to assert against directly; its effect on
+    // gating writes is instead verified below.
 
     // An invalid param_id must be rejected with INVAL.
     int invalid_param_id = 999;
@@ -211,6 +211,34 @@ void TestPowerStabilizationReadWrite::Run(void) {
     if (npm_enabled && !IsNodePrimaryGpu(processor_handles_[dv_ind])) {
       std::cout << "\tNPM is enabled and this is not the node's primary GPU. "
                 << "Skipping set/read-back." << std::endl;
+      continue;
+    }
+
+    // Driver-enforced dependency: amdsmi_set_power_stabilization_param()'s
+    // own doc states host_control_enabled gates every write (the driver
+    // rejects it with EIO, which classify_power_stabilization_write_errno()
+    // maps to NOT_SUPPORTED). Confirm that on one representative param
+    // instead of assuming SUCCESS; none of the round trips below can
+    // succeed either way.
+    if (!info.host_control_enabled) {
+      int64_t new_enabled = info.enabled ? 0 : 1;
+      DISPLAY_AMDSMI_API("amdsmi_set_power_stabilization_param", "gpu=" + std::to_string(dv_ind),
+                         VERB(STANDARD));
+      ret = amdsmi_set_power_stabilization_param(
+          processor_handles_[dv_ind], AMDSMI_POWER_STABILIZATION_PARAM_ENABLE, new_enabled);
+      if (ret == AMDSMI_STATUS_SUCCESS) {
+        // Not expected (host_control_enabled should gate this write), but
+        // true against a plain-file mock that accepts every write -- restore
+        // before the ASSERT_EQ below fails, so it doesn't leak into later
+        // tests.
+        EXPECT_EQ(amdsmi_set_power_stabilization_param(processor_handles_[dv_ind],
+                                                       AMDSMI_POWER_STABILIZATION_PARAM_ENABLE,
+                                                       info.enabled ? 1 : 0),
+                  AMDSMI_STATUS_SUCCESS);
+      }
+      DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_NOT_SUPPORTED);
+      ASSERT_EQ(ret, AMDSMI_STATUS_NOT_SUPPORTED);
+      std::cout << "\thost_control_enabled is false. Skipping set/read-back." << std::endl;
       continue;
     }
 

@@ -1,5 +1,7 @@
 # Changelog for hipFile
 
+Recent changes may not be listed here. Each change adds its entry as a file in [`changelog.d`](changelog.d/README.md), and a bot later moves the entries into this file, so check that directory for entries that haven't been moved.
+
 ## (Unreleased) hipFile 0.8.0
 
 ### Added
@@ -94,6 +96,7 @@
 * Files on an ext4 file system mounted with `data=ordered` now use the fastpath when other mount options follow `data=` in the mount table (for example, `data=ordered,stripe=32`). Previously, hipFile couldn't recognize the journaling mode in that case, and all I/O to the file system silently used the fallback path. `ais-check` already reported these file systems correctly.
 * `hipfile.h` no longer triggers `-Wundef` when compiled as C++11 or C++14. Previously, it tested `__STDC_VERSION__`, which C++ doesn't define, so those builds failed with `-Wundef -Werror`.
 * `hipFileHandleRegister()` now returns `hipFileInvalidFileType` for a file descriptor that isn't a regular file or a block device, and does so before reopening it. Previously, it reopened any file descriptor, so registering a named pipe (FIFO) that had no writer hung forever, registering a character device ran the device's open handler, and registering a socket returned `hipFileInternalError`. Some character devices, such as `/dev/null`, could be registered before and now can't.
+* On Windows Subsystem for Linux (WSL2), hipFile now sends all I/O to the fallback backend, since the fastpath is not yet implemented on WSL.
 
 ### Removed
 
@@ -121,7 +124,6 @@
 
 ### Fixed
 
-* On Windows Subsystem for Linux (WSL2), hipFile now sends all I/O to the fallback backend, since the fastpath is not yet implemented on WSL.
 * Asynchronous fastpath operations now fail over to the fallback backend on `ENODEV` or `EREMOTEIO`, matching the synchronous and batch paths.
 * hipFile now returns `hipFileGetNewFDFailed` instead of `hipFileInternalError` when the process or system runs out of file descriptors. API calls that need a new file descriptor, such as `hipFileHandleRegister()`, can return this error.
 * The `HIPFILE_WARN_UNSAFE_BUFFER_OPS` CMake option now applies the clang `-Wunsafe-buffer-usage` and `-fsafe-buffer-usage-suggestions` flags to C++ sources. Previously, the flags were never passed to the compiler.
