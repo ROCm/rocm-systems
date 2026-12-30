@@ -933,12 +933,13 @@ class NodesBarrier:
         self.local.wait()
 
     def abort(self):
-        """Break this node's barrier, and every node's through the rendezvous."""
-        self.local.abort()
+        """Break every node's barrier through the rendezvous, then this node's, whose abort can
+        block for good (see run_ranks)."""
         try:
             _request(self.addr, f"ABORT {self.run}", min(self.timeout, 10))
         except OSError:
             pass  # best effort: the other nodes then stop at their --timeout
+        self.local.abort()
 
 
 def _share_unique_id(nodes, node_rank, rendezvous, run, timeout):
@@ -1042,7 +1043,8 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
                 except ValueError:  # a real-time signal has no name
                     how = f"killed by signal {-code}"
             results[r] = ("error", f"rank {r}: {how} before reporting a result")
-            barriers[r].abort()
+            # abort() waits, untimed, for every sleeper to wake; a rank dead in wait() never does.
+            threading.Thread(target=barriers[r].abort, daemon=True).start()
     for r in ranks:
         results.setdefault(r, ("error", f"rank {r}: no result within {timeout:.0f} s"))
     for p in procs.values():

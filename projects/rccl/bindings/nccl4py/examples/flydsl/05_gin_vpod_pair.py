@@ -183,6 +183,7 @@ class GinPath:
         self.dc, nbytes = devcomm_to_device(self.dev_comm, pair.device)
         self.net = zeros(NET_BYTES, torch.uint8, pair.device)
         self.coop = zeros(COOP_BYTES, torch.uint8, pair.device)
+        self.num_signals = NUM_SIGNALS
         self.received = [0] * NUM_SIGNALS
         self.probe = probe_devcomm(pair.out, self.dc, nbytes)
         got = (self.probe["rank"], self.probe["nranks"], self.probe["lsa_size"])

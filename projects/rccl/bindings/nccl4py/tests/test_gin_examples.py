@@ -383,19 +383,46 @@ def _rank_1_dies(rank, nranks, uid, backend, barrier):
     barrier.wait()
 
 
-def test_run_ranks_reports_a_dead_rank(monkeypatch):
-    """A rank killed by a signal is reported at once and its barrier is aborted."""
+def _rank_1_dies_in_barrier(rank, nranks, uid, backend, barrier):
+    if rank == 1:
+        threading.Timer(1, os.kill, (os.getpid(), signal.SIGKILL)).start()
+        barrier.wait()
+    time.sleep(5)
+    return "done"
+
+
+def _run_ranks_harness(monkeypatch):
+    """The harness, with the variables run_ranks sets restored after the test."""
     for var in ("NCCL_GIN_TYPE", "NCCL_CUMEM_ENABLE"):
         if var in os.environ:
             monkeypatch.setenv(var, os.environ[var])
         else:
             monkeypatch.delenv(var, raising=False)
-    h = _harness(monkeypatch)
+    return _harness(monkeypatch)
+
+
+def test_run_ranks_reports_a_dead_rank(monkeypatch):
+    """A rank killed by a signal is reported at once and its barrier is aborted."""
+    h = _run_ranks_harness(monkeypatch)
     start = time.monotonic()
     results = h.run_ranks(_rank_1_dies, 2, None, timeout=300)
     assert time.monotonic() - start < 60, results
     assert results[1] == ("error", "rank 1: killed by SIGKILL before reporting a result")
     assert results[0][0] == "error" and "BrokenBarrierError" in results[0][1], results
+
+
+def test_run_ranks_returns_when_a_rank_dies_in_the_barrier(monkeypatch):
+    """Rank 1 is killed asleep in barrier.wait(), so aborting that barrier waits for a wake-up
+    that never comes; run_ranks still returns both results."""
+    h = _run_ranks_harness(monkeypatch)
+    results = {}
+    t = threading.Thread(target=lambda: results.update(
+        h.run_ranks(_rank_1_dies_in_barrier, 2, None, timeout=60)), daemon=True)
+    t.start()
+    t.join(120)
+    assert not t.is_alive(), "run_ranks is stuck aborting the barrier"
+    assert results[1] == ("error", "rank 1: killed by SIGKILL before reporting a result")
+    assert results[0] == ("ok", "done")
 
 
 def _parked(server, table, key):
@@ -531,3 +558,25 @@ def test_nodes_barrier_abort(monkeypatch):
     assert h._request(addr, "BAR 6 0", 30) == b"GO"
     other.join(30)
     assert got == [b"GO"]
+
+
+def test_nodes_barrier_abort_reaches_other_nodes_first(monkeypatch):
+    """A node's barrier whose abort blocks (a rank died asleep in it) does not keep the ABORT
+    from the other nodes."""
+    h = _harness(monkeypatch)
+    port = _free_port()
+    addr = f"127.0.0.1:{port}"
+    server = h._Rendezvous(port, nodes=2)
+    server.start()
+    stuck = threading.Event()
+
+    class StuckLocal:
+        def abort(self):
+            stuck.wait()
+
+    threading.Thread(target=h.NodesBarrier(StuckLocal(), addr, 5, False, 60).abort,
+                     daemon=True).start()
+    try:
+        assert h._request(addr, "BAR 5 0", 10) == b"ABORT"
+    finally:
+        stuck.set()
