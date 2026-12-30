@@ -49,6 +49,27 @@ std::unordered_set<Graph*> Graph::graphSet_;
 // Guards global graph set
 amd::Monitor Graph::graphSetLock_{};
 std::unordered_map<void*, Graph*> Graph::va_alloc_owner_;
+
+// ================================================================================================
+void Graph::NotifyExternalFreeIfGraphOwned(void* dptr) {
+  if (dptr == nullptr) return;
+  amd::ScopedLock lock(graphSetLock_);
+  auto it = va_alloc_owner_.find(dptr);
+  if (it == va_alloc_owner_.end()) return;
+  Graph* owner = it->second;
+  va_alloc_owner_.erase(it);
+  // Decrement only while the owner is still alive. The destructor erases its entries, so
+  // an entry present here means the graph is still live.
+  owner->DecrementMemAllocNodeCount();
+}
+
+// ================================================================================================
+// Free function callable from hip_mempool.cpp / hip_memory.cpp which do not include
+// hip_graph_internal.hpp directly.
+void NotifyGraphExternalFree(void* dptr) {
+  Graph::NotifyExternalFreeIfGraphOwned(dptr);
+}
+
 std::unordered_set<GraphExecBase*> GraphExecBase::graphExecSet_;
 // Guards global exec graph set
 // we have graphExec object as part of child graph and we need recursive lock
@@ -2031,8 +2052,15 @@ bool GraphExecBase::TopologicalOrder() {
     return false;
   }
   memAllocNodes_.clear();
+  hasMemAllocOrFreeNodes_ = false;
   for (auto* node : topoOrder_) {
-    if (node->GetType() == hipGraphNodeTypeMemAlloc) {
+    auto type = node->GetType();
+    // Track whether any alloc/free nodes exist at all; used to gate the AutoFreeOnLaunch
+    // block so finish() is always called before memalloc_nodes_ reset when needed.
+    if (type == hipGraphNodeTypeMemAlloc || type == hipGraphNodeTypeMemFree) {
+      hasMemAllocOrFreeNodes_ = true;
+    }
+    if (type == hipGraphNodeTypeMemAlloc) {
       auto* allocNode = static_cast<GraphMemAllocNode*>(node);
       auto* graph = allocNode->GetParentGraph();
       // memAllocNodes_ is a snapshot taken at instantiation; re-instantiate after
@@ -2102,19 +2130,18 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
   Node firstNode = topoOrder_.empty() ? nullptr : topoOrder_[0];
 
   if (flags_ & hipGraphInstantiateFlagAutoFreeOnLaunch) {
-    if (firstNode != nullptr) {
+    // Skip entirely when no alloc/free nodes: counter is never incremented, no stream
+    // drain needed, and no worker-thread IncrementMemAllocNodeCount callbacks can race.
+    if (firstNode != nullptr && hasMemAllocOrFreeNodes_) {
       auto* parentGraph = firstNode->GetParentGraph();
-      // Skip finish()/FreeNodeAllocations when memAllocNodes_ is empty: all alloc
-      // nodes have matching frees (remap-skip), so FreeNodeAllocations is a no-op
-      // and no MemObjMap race can occur. Skipping avoids a stream drain on every
-      // AutoFreeOnLaunch-flagged graph launch on !AMD_DIRECT_DISPATCH (Windows).
+      if (!AMD_DIRECT_DISPATCH) {
+        // Drain previous launch's async submit() callbacks before reading MappedPhysMemory()
+        // and before resetting memalloc_nodes_. Covers both the unmatched-alloc case
+        // (finish() before FreeNodeAllocations) and the alloc+free-pair case (finish()
+        // before reset so IncrementMemAllocNodeCount callbacks cannot race with the reset).
+        launch_stream->finish();
+      }
       if (!memAllocNodes_.empty()) {
-        if (!AMD_DIRECT_DISPATCH) {
-          // Drain previous launch's async submit() callbacks: VirtualMemAllocNode::submit()
-          // calls MemObjMap::AddMemObj on the worker thread, so finish() is needed before
-          // FreeNodeAllocations reads MappedPhysMemory().
-          launch_stream->finish();
-        }
         FreeNodeAllocations(memAllocNodes_, launch_stream);
         if (!AMD_DIRECT_DISPATCH) {
           // Drain ReleaseCachedMapping's async unmaps posted by FreeNodeAllocations.
@@ -3990,19 +4017,18 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   }
 
   if (flags_ & hipGraphInstantiateFlagAutoFreeOnLaunch) {
-    if (firstNode != nullptr) {
+    // Skip entirely when no alloc/free nodes: counter is never incremented, no stream
+    // drain needed, and no worker-thread IncrementMemAllocNodeCount callbacks can race.
+    if (firstNode != nullptr && hasMemAllocOrFreeNodes_) {
       auto* parentGraph = firstNode->GetParentGraph();
-      // Skip finish()/FreeNodeAllocations when memAllocNodes_ is empty: all alloc
-      // nodes have matching frees (remap-skip), so FreeNodeAllocations is a no-op
-      // and no MemObjMap race can occur. Skipping avoids a stream drain on every
-      // AutoFreeOnLaunch-flagged graph launch on !AMD_DIRECT_DISPATCH (Windows).
+      if (!AMD_DIRECT_DISPATCH) {
+        // Drain previous launch's async submit() callbacks before reading MappedPhysMemory()
+        // and before resetting memalloc_nodes_. Covers both the unmatched-alloc case
+        // (finish() before FreeNodeAllocations) and the alloc+free-pair case (finish()
+        // before reset so IncrementMemAllocNodeCount callbacks cannot race with the reset).
+        launch_stream->finish();
+      }
       if (!memAllocNodes_.empty()) {
-        if (!AMD_DIRECT_DISPATCH) {
-          // Drain previous launch's async submit() callbacks: VirtualMemAllocNode::submit()
-          // calls MemObjMap::AddMemObj on the worker thread, so finish() is needed before
-          // FreeNodeAllocations reads MappedPhysMemory().
-          launch_stream->finish();
-        }
         FreeNodeAllocations(memAllocNodes_, launch_stream);
         if (!AMD_DIRECT_DISPATCH) {
           // Drain ReleaseCachedMapping's async unmaps posted by FreeNodeAllocations.

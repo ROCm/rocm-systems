@@ -713,6 +713,11 @@ class Graph {
   //! Defined after GraphMemFreeNode to allow the static_cast.
   bool HasMatchingFreeNode(void* dptr) const;
 
+  //! Decrement the memalloc counter of the exec owning dptr's AllocNode, if any, then erase
+  //! the va_alloc_owner_ entry. Called from hipFreeAsync / ihipFree so external frees allow
+  //! AutoFreeOnLaunch relaunches even when AutoFreeOnLaunch is false.
+  static void NotifyExternalFreeIfGraphOwned(void* dptr);
+
   //! Records a graph allocation that has no matching free node yet. Shared by the
   //! explicit and stream-capture paths so their bookkeeping cannot diverge.
   static void TrackMemAllocPtr(Graph* graph, void* dptr) {
@@ -1294,6 +1299,10 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   bool repeatLaunch_ = false;
   //! MemAlloc nodes of topoOrder_, in order. Filled by TopologicalOrder() at Init time.
   std::vector<GraphMemAllocNode*> memAllocNodes_;
+  //! True when this exec contains any MemAlloc or MemFree node. Set in TopologicalOrder().
+  //! Used to gate the AutoFreeOnLaunch block: skip entirely when false (no alloc/free nodes),
+  //! ensuring finish() is called before memalloc_nodes_ reset when true.
+  bool hasMemAllocOrFreeNodes_ = false;
   //! parallel streams per device
   std::unordered_map<int, std::vector<hip::Stream*>> parallel_streams_;
   //! Extra capture-device stream created on first cross-device launch, covering

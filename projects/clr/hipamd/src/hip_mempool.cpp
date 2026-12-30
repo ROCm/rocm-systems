@@ -123,6 +123,8 @@ class FreeAsyncCommand : public amd::Command {
     // wrapper that re-fetches TLS each call.
     auto memory = getMemoryObjectForCurrentDevice(ptr_, offset);
     if (memory != nullptr) {
+      // Decrement the owning exec's memalloc counter so AutoFreeOnLaunch relaunches succeed.
+      hip::NotifyGraphExternalFree(ptr_);
       auto id = memory->getUserData().deviceId;
       if (!g_devices[id]->FreeMemory(memory, static_cast<hip::Stream*>(queue()), event_)) {
         // @note It's not the most optimal logic.
@@ -177,6 +179,8 @@ hipError_t hipFreeAsync(void* dev_ptr, hipStream_t stream) {
     size_t offset = 0;
     auto memory = getMemoryObject(hip::getCurrentDevice(), dev_ptr, offset);
     if (memory != nullptr) {
+      // Decrement the owning exec's memalloc counter so AutoFreeOnLaunch relaunches succeed.
+      hip::NotifyGraphExternalFree(dev_ptr);
       auto id = memory->getUserData().deviceId;
       if (!g_devices[id]->FreeMemory(memory, hip_stream, event)) {
         // @note It's not the most optimal logic.
