@@ -244,18 +244,19 @@ auto cper_get_afids(const void* cper, size_t size, std::vector<int>* afids) -> a
       return AMDSMI_STATUS_OUT_OF_RESOURCES;
     }
 
-    const auto* bytes = static_cast<const uint8_t*>(cper);
+    auto copy = std::vector<uint8_t>{};
+    const auto* record = count_amdgpu_fatal_contexts(cper, record_size, &copy);
     // Most records yield a few AFIDs; grow only when addc reports a larger count.
     auto entries = std::vector<addc_cper_summary_entry_t>(kInitialAfidCapacity);
     auto count = entries.size();
     auto info = make_error_info();
-    auto status = g_addc_api->get_summary(context, bytes, record_size, nullptr, entries.data(),
+    auto status = g_addc_api->get_summary(context, record, record_size, nullptr, entries.data(),
                                           &count, &info);
     if (status == ADDC_STATUS_INSUFFICIENT_SIZE) {
       entries.assign(count, addc_cper_summary_entry_t{});
       info = make_error_info();
-      status = g_addc_api->get_summary(context, bytes, record_size, nullptr, entries.data(), &count,
-                                       &info);
+      status = g_addc_api->get_summary(context, record, record_size, nullptr, entries.data(),
+                                       &count, &info);
       // The record is the same on both calls, so a second size request means addc misreported
       // the count.
       if (status == ADDC_STATUS_INSUFFICIENT_SIZE) {

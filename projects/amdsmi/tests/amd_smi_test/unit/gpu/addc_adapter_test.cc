@@ -717,6 +717,18 @@ TEST(GpuUnit, AddcAfidsDecodeFatalCrashdumpSizedAsAmdgpuWritesIt) {
   EXPECT_EQ(afids, (std::vector<int>{28}));
 }
 
+TEST(GpuUnit, AddcAfidsDecodeFatalRecordAsAmdgpuWritesIt) {
+  for (const auto pad : {size_t{0}, size_t{1}}) {
+    SCOPED_TRACE(pad);
+    const auto record = make_amdgpu_fatal_record(pad);
+    const auto original = record;
+    auto afids = std::vector<int>{};
+    EXPECT_EQ(cper_get_afids(record.data(), record.size(), &afids), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(afids, (std::vector<int>{28}));
+    EXPECT_EQ(record, original);
+  }
+}
+
 // One byte short of fatal_err cuts the register array, so the record is not well formed.
 TEST(GpuUnit, AddcAfidsRejectFatalCrashdumpOneByteShortOfFatalErr) {
   const auto record = make_mi300_crashdump_record(0, (kAmdgpuFatalCrashdumpSize - 1));
