@@ -496,6 +496,26 @@ amdsmi_status_t amdsmi_get_socket_info(amdsmi_socket_handle socket_handle, size_
   return AMDSMI_STATUS_SUCCESS;
 }
 
+amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_handle, size_t len,
+                                          char* name) {
+  char proc_id[16] = {0};
+  AMDSMI_CHECK_INIT();
+
+  if (processor_handle == nullptr || name == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
+
+  amd::smi::AMDSmiProcessor* processor = nullptr;
+  amdsmi_status_t r =
+      amd::smi::AMDSmiSystem::getInstance().handle_to_processor(processor_handle, &processor);
+  if (r != AMDSMI_STATUS_SUCCESS) return r;
+
+  snprintf(proc_id, sizeof(proc_id), "%d", processor->get_processor_index());
+  snprintf(name, len, "%s", proc_id);
+
+  return AMDSMI_STATUS_SUCCESS;
+}
+
 amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle socket_handle,
                                              uint32_t* processor_count,
                                              amdsmi_processor_handle* processor_handles) {
@@ -7624,26 +7644,6 @@ amdsmi_status_t amdsmi_get_threads_per_core(uint32_t* threads_per_core) {
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
 
   *threads_per_core = esmi_threads_per_core;
-
-  return AMDSMI_STATUS_SUCCESS;
-}
-
-amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_handle, size_t len,
-                                          char* name) {
-  char proc_id[16] = {0};
-  AMDSMI_CHECK_INIT();
-
-  if (processor_handle == nullptr || name == nullptr) {
-    return AMDSMI_STATUS_INVAL;
-  }
-
-  amd::smi::AMDSmiProcessor* processor = nullptr;
-  amdsmi_status_t r =
-      amd::smi::AMDSmiSystem::getInstance().handle_to_processor(processor_handle, &processor);
-  if (r != AMDSMI_STATUS_SUCCESS) return r;
-
-  snprintf(proc_id, sizeof(proc_id), "%d", processor->get_processor_index());
-  snprintf(name, len, "%s", proc_id);
 
   return AMDSMI_STATUS_SUCCESS;
 }

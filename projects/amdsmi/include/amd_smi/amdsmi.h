@@ -3722,6 +3722,26 @@ amdsmi_status_t amdsmi_get_processor_type(amdsmi_processor_handle processor_hand
                                           amdsmi_processor_type_t* processor_type);
 
 /**
+ *  @brief Get the CPU socket or core index for use by E-SMI APIs only.
+ *
+ *  @ingroup tagEsmiHSMPSystemStats
+ *
+ *  @platform{cpu_bm}
+ *
+ *  @details Socket and core indices are zero-based. Core numbering restarts
+ *  at zero on each socket. For any other processor, such as a GPU, the call
+ *  returns ::AMDSMI_STATUS_SUCCESS and writes "-1".
+ *
+ *  @param[in] processor_handle A CPU socket or CPU core handle.
+ *  @param[in] len The length of the caller-provided buffer @p name.
+ *  @param[out] name Non-NULL buffer for the index as a decimal string.
+ *
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ */
+amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_handle, size_t len,
+                                          char* name);
+
+/**
  *  @brief Get respective processor counts from the processor handles
  *
  *  @ingroup tagProcDiscovery
@@ -9255,26 +9275,6 @@ amdsmi_status_t amdsmi_get_cpu_socket_energy(amdsmi_processor_handle processor_h
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
  */
 amdsmi_status_t amdsmi_get_threads_per_core(uint32_t* threads_per_core);
-
-/**
- *  @brief Get the CPU socket or core index for use by E-SMI APIs only.
- *
- *  @ingroup tagEsmiHSMPSystemStats
- *
- *  @platform{cpu_bm}
- *
- *  @details Socket and core indices are zero-based. Core numbering restarts
- *  at zero on each socket. For any other processor, such as a GPU, the call
- *  returns ::AMDSMI_STATUS_SUCCESS and writes "-1".
- *
- *  @param[in] processor_handle A CPU socket or CPU core handle.
- *  @param[in] len The length of the caller-provided buffer @p name.
- *  @param[out] name Non-NULL buffer for the index as a decimal string.
- *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
- */
-amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_handle, size_t len,
-                                          char* name);
 
 /**
  *  @brief Get HSMP Driver Version.

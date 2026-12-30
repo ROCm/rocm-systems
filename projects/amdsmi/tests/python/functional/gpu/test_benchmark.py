@@ -2480,6 +2480,32 @@ class TestGpuBenchmark(unittest.TestCase):
             "amdsmi_get_processor_handles_by_type", "Sockets", "get_processor_handles_by_type"
         )
 
+    def test_performance_get_processor_info(self):
+        self.common.print_func_name("")
+
+        for i, processor in enumerate(self.processors):
+            self._log_test_start("amdsmi_get_processor_info", "GPU", i)
+
+            self._print_api_result(amdsmi.amdsmi_get_processor_info, i, processor)
+
+            stats = self._measure_api_performance(
+                amdsmi.amdsmi_get_processor_info, f"get_processor_info_gpu_{i}", processor
+            )
+
+            self.perf_results[f"get_processor_info_gpu_{i}"] = stats
+
+            if stats["successful_runs"] > 0:
+                self._print_performance_results(stats)
+                self._run_performance_assertions(stats, "amdsmi_get_processor_info")
+            else:
+                self.common.print(
+                    f"  GPU {i}: All calls failed - {stats['errors'][0]['error_info'] if stats['errors'] else 'Unknown'}"
+                )
+
+            self._log_test_completion("GPU", i)
+
+        self._log_performance_summary("amdsmi_get_processor_info", "GPUs", "get_processor_info")
+
     def test_performance_get_processor_type(self):
         self.common.print_func_name("")
 
