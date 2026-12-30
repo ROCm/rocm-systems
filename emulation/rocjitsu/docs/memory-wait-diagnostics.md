@@ -155,11 +155,9 @@ expert scheduling mode and hipBLASLt kernels scheduled by StinkyTofu use it. The
 program must then wait with `s_wait_alu depctr_va_vdst(N)` before a memory
 instruction reads a VGPR that an older VALU writes, or writes a VGPR that an older
 VALU reads or writes. It must wait with `s_wait_alu depctr_vm_vsrc(N)` before a VALU
-overwrites a VGPR that an older memory instruction may not have read yet. LDS
-instructions and the other vector memory instructions read their sources in two
-separate orders, so a memory instruction of one group must also wait before it
-overwrites a source of the other group. The core can check these dependencies; the
-check is off by default. Enable it with
+or memory instruction overwrites a VGPR that an older memory instruction may not
+have read yet. The core can check these dependencies; the check is off by default.
+Enable it with
 `--component-config compute_unit:expert_wait_diagnostics=warn` or the
 `expert_wait_diagnostics` key, as for the WMMA check above.
 
@@ -178,12 +176,16 @@ largest `depctr_va_vdst` threshold that would prove it complete. A VALU skipped 
 an empty EXEC mask takes no position. Dependencies between VALUs stay interlocked
 and are not checked.
 
-FLAT belongs to both VM_VSRC groups. A wait for N proves a memory instruction's
-sources read when at least N younger instructions of its group have issued, whether
-or not they had active lanes. A wait on every completion counter the instruction
-uses, such as `s_wait_dscnt 0` after an LDS store, proves the same. A memory
-instruction without active lanes reads no VGPRs. A prefetch takes a position in its
-groups, but its address only affects performance, so its VGPRs are not checked.
+LDS instructions and the other vector memory instructions read their sources in two
+separate orders, and FLAT belongs to both VM_VSRC groups. A wait for N proves a memory
+instruction's sources read when at least N younger instructions of its group have
+issued, whether or not they had active lanes. A wait on every completion counter the
+instruction uses, such as `s_wait_dscnt 0` after an LDS store, proves the same. A
+memory instruction that overwrites the source is checked even when it belongs to the
+same group, and its own position does not count: nothing documents that its write
+follows the older read, and LLVM and StinkyTofu both wait before such an overwrite. A
+memory instruction without active lanes reads no VGPRs. A prefetch takes a position in
+its groups, but its address only affects performance, so its VGPRs are not checked.
 
 Counter capacity and instruction latency are not used as proofs, so a schedule that
 relies on the time an instruction takes is reported. The 64 most recent VALUs of

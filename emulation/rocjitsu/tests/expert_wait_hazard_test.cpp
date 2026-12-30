@@ -75,6 +75,10 @@ std::vector<uint32_t> global_load(uint8_t vdst) {
   return words_of(cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal,
                                        {.saddr = kNullSgpr, .vdst = vdst, .vaddr = 0}));
 }
+std::vector<uint32_t> flat_load(uint8_t vdst) {
+  return words_of(
+      cdna5::build_vflat(cdna5::kFlatLoadB32Vflat, {.saddr = kNullSgpr, .vdst = vdst, .vaddr = 0}));
+}
 // depctr_va_vdst(N) with every other dependency field left at "no wait".
 constexpr uint16_t va_vdst(uint16_t n) { return static_cast<uint16_t>(n << 12 | 0x0fff); }
 // depctr_vm_vsrc(N) with every other dependency field left at "no wait".
@@ -259,25 +263,48 @@ TEST_F(ExpertWaitTest, YoungerInstructionsOfTheSameGroupAllowANonzeroVmVsrcWait)
   }
 }
 
-TEST_F(ExpertWaitTest, OnlyTheOtherOrderingGroupCanOverwriteAnUnreadSource) {
+TEST_F(ExpertWaitTest, MemoryOverwritesOfAnUnreadSourceNeedAVmVsrcWait) {
   struct Case {
     const char *name;
     std::vector<uint32_t> reader;
     std::vector<uint32_t> writer;
-    uint64_t expected;
   };
+  // Both groups, and FLAT in both, are checked: nothing documents that a younger
+  // instruction of the same group writes only after the older one has read.
   const std::array cases = {
-      Case{"VMEM reads, LDS writes", global_store(4), ds_load(4), 1},
-      Case{"LDS reads, VMEM writes", ds_store(4), global_load(4), 1},
-      Case{"VMEM reads, VMEM writes", global_store(4), global_load(4), 0},
-      Case{"LDS reads, LDS writes", ds_store(4), ds_load(4), 0},
+      Case{"VMEM reads, LDS writes", global_store(4), ds_load(4)},
+      Case{"LDS reads, VMEM writes", ds_store(4), global_load(4)},
+      Case{"VMEM reads, VMEM writes", global_store(4), global_load(4)},
+      Case{"LDS reads, LDS writes", ds_store(4), ds_load(4)},
+      Case{"LDS reads, FLAT writes", ds_store(4), flat_load(4)},
+      Case{"VMEM reads, FLAT writes", global_store(4), flat_load(4)},
   };
   for (const auto &c : cases) {
     SCOPED_TRACE(c.name);
     ASSERT_NO_FATAL_FAILURE(setup());
     ASSERT_NO_FATAL_FAILURE(issue(c.reader));
     ASSERT_NO_FATAL_FAILURE(issue(c.writer));
-    EXPECT_EQ(hazards(), c.expected);
+    EXPECT_EQ(hazards(), 1u);
+  }
+  // A same-group writer takes its own position after the wait, so it cannot count.
+  for (uint16_t threshold : {1, 2}) {
+    SCOPED_TRACE(threshold);
+    ASSERT_NO_FATAL_FAILURE(setup());
+    testing::internal::CaptureStderr();
+    ASSERT_NO_FATAL_FAILURE(issue(global_store(4)));
+    ASSERT_NO_FATAL_FAILURE(issue(global_store(5)));
+    ASSERT_NO_FATAL_FAILURE(issue(s_wait_alu(vm_vsrc(threshold))));
+    ASSERT_NO_FATAL_FAILURE(issue(global_load(4)));
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(hazards(), threshold == 1 ? 0u : 1u);
+    if (threshold == 2) {
+      EXPECT_NE(log.find("memory overwrite of v4, read by the memory instruction at pc=0x1000, "
+                         "which may not have read it yet with DEP_MODE=2. 1 younger "
+                         "instruction of its VM_VSRC ordering group issued since; s_wait_alu "
+                         "depctr_vm_vsrc(1) is required."),
+                std::string::npos)
+          << log;
+    }
   }
   // A completed store has read its data, but a load wait proves nothing about it.
   for (const uint16_t op : {cdna5::kSWaitStorecntSopp, cdna5::kSWaitLoadcntSopp}) {

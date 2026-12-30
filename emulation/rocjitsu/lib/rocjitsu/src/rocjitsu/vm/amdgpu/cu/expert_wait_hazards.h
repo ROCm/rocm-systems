@@ -29,12 +29,14 @@ class Wavefront;
 /// VALU dependencies stay interlocked and are not checked. A VALU skipped for an empty EXEC
 /// mask takes no position.
 ///
-/// The VM_VSRC interlock is off too: a VALU, or a memory instruction of the other ordering
-/// group, can overwrite a VGPR before an older memory instruction has read it. LDS
-/// instructions and other vector memory instructions form separate in-order groups, and
-/// FLAT belongs to both. `s_wait_alu depctr_vm_vsrc(N)` proves an instruction's sources
-/// read when at least N younger instructions of its group have issued. Completion, proven
-/// by a wait on every counter the instruction occupies, also proves them read.
+/// The VM_VSRC interlock is off too: a VALU or memory instruction can overwrite a VGPR
+/// before an older memory instruction has read it. LDS instructions and other vector
+/// memory instructions form separate in-order groups, and FLAT belongs to both.
+/// `s_wait_alu depctr_vm_vsrc(N)` proves an instruction's sources read when at least N
+/// younger instructions of its group have issued. Completion, proven by a wait on every
+/// counter the instruction occupies, also proves them read. A memory instruction of the
+/// same group needs the wait too: nothing documents that its write follows the older
+/// read, and LLVM and StinkyTofu both wait for VM_VSRC before any VGPR overwrite.
 class ExpertWaitTracker {
 public:
   enum class Access : uint8_t { Raw, Waw, War };
@@ -102,8 +104,10 @@ private:
   };
   // Positions after `ticket` that must complete after it.
   uint64_t ordered_after(const Ticket &ticket, Pipe pipe) const;
-  // Younger instructions of a group that reads in order with `source`.
-  uint64_t sources_read_after(const SourceTicket &source) const;
+  // Younger instructions of a group that reads in order with `source`, excluding a memory
+  // writer of `writer_group` that has already taken its positions.
+  uint64_t sources_read_after(const SourceTicket &source,
+                              std::optional<Group> writer_group = std::nullopt) const;
   void wait(uint32_t threshold);
   void wait_sources(const std::array<std::optional<uint32_t>, kCompletions> &completion,
                     std::optional<uint32_t> vm_vsrc);

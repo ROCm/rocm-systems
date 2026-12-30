@@ -67,11 +67,14 @@ uint64_t ExpertWaitTracker::ordered_after(const Ticket &ticket, Pipe pipe) const
   return pipe == Matrix ? same_pipe : same_pipe + (ordered_issued_ - ticket.ordered_position);
 }
 
-uint64_t ExpertWaitTracker::sources_read_after(const SourceTicket &source) const {
+uint64_t ExpertWaitTracker::sources_read_after(const SourceTicket &source,
+                                               std::optional<Group> writer_group) const {
   uint64_t after = 0;
   for (size_t group = 0; group < kGroups; ++group) {
     if (source.group_position[group]) {
-      after = std::max(after, group_issued_[group] - source.group_position[group]);
+      // A memory writer has taken its own positions, but a wait before it cannot count them.
+      const bool writer = writer_group && (*writer_group == group || *writer_group == kGroups);
+      after = std::max(after, group_issued_[group] - source.group_position[group] - writer);
     }
   }
   return after;
@@ -119,11 +122,8 @@ void ExpertWaitTracker::wait_sources(
 
 void ExpertWaitTracker::check_sources(Span written, std::optional<Group> writer_group, uint64_t pc,
                                       void *context, Reporter report) {
-  // A memory writer reads in order with its own group; FLAT (kGroups) belongs to both.
-  const bool flat_writer = writer_group && *writer_group == kGroups;
   for (auto &source : sources_) {
-    if (source.reported ||
-        (writer_group && (flat_writer || source.group_position[*writer_group]))) {
+    if (source.reported) {
       continue;
     }
     const auto hit = first_overlap<Span>(source.reads, written);
@@ -131,7 +131,7 @@ void ExpertWaitTracker::check_sources(Span written, std::optional<Group> writer_
       continue;
     }
     source.reported = true;
-    const uint64_t after = sources_read_after(source);
+    const uint64_t after = sources_read_after(source, writer_group);
     report(context, {source.pc, pc,
                      RegisterRef{RegClass::VGPR, hit->first, static_cast<uint8_t>(hit->count)},
                      Access::War, Counter::VmVsrc, !writer_group, static_cast<uint32_t>(after),
