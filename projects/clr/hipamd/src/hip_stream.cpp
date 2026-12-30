@@ -606,7 +606,7 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
   // External-event wait: add a graph node only when the stream is actively
   // capturing; otherwise fall through to the normal event-wait path.
   // CUDA parity: cudaStreamWaitEvent with cudaEventWaitExternal outside capture
-  // performs a normal wait and returns cudaSuccess (ROCM-37091).
+  // performs a normal wait and returns cudaSuccess.
   if (flags == hipEventWaitExternal && waitStream != nullptr) {
     const auto captureStatus = waitStream->GetCaptureStatus();
     // An invalidated capture must be reported, not silently turned into a normal wait.
@@ -993,9 +993,9 @@ hipError_t hipStreamSetAttribute(hipStream_t stream, hipStreamAttrID attr,
   getStreamPerThread(stream);
 
   // Validate attr/value and capture the value to apply before the capture check, so an invalid
-  // argument returns hipErrorInvalidValue without touching or invalidating the active capture
-  // (ROCM-37093). Every attribute is validated and applied from this one switch: a new attribute
-  // must be added here, and it is then applied after the capture check below.
+  // argument returns hipErrorInvalidValue without touching or invalidating the active capture.
+  // Every attribute is validated and applied from this one switch: a new attribute must be added
+  // here, and it is then applied after the capture check below.
   amd::SyncPolicy syncPolicy = amd::Auto;
   switch (attr) {
     case hipStreamAttributeSynchronizationPolicy: {
@@ -1074,8 +1074,8 @@ hipError_t hipStreamCopyAttributes(hipStream_t dst, hipStream_t src) {
   auto* dst_stream = hip::getStream(dst, wait);
 
   // Modifying a capturing stream's attributes is unsupported, consistent with
-  // hipStreamSetAttribute (ROCM-37093). Checked only after both handles are resolved, so an
-  // invalid argument never invalidates the destination's capture.
+  // hipStreamSetAttribute. Checked only after both handles are resolved, so an invalid argument
+  // never invalidates the destination's capture.
   if (hip::Stream::StreamCaptureOngoing(dst)) {
     HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }

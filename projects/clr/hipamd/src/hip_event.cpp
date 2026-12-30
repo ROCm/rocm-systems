@@ -455,7 +455,7 @@ hipError_t hipEventRecord_common(hipEvent_t event, hipStream_t stream, uint32_t 
     return hipErrorInvalidValue;
   }
 
-  // Reject before touching the event's capture association (ROCM-37085, ROCM-37086).
+  // Reject before touching the event's capture association.
   if (stream != nullptr && stream != hipStreamLegacy) {
     const auto status = hip_stream->GetCaptureStatus();
     if (status == hipStreamCaptureStatusInvalidated) {
