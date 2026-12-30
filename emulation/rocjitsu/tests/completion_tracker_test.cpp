@@ -179,7 +179,8 @@ public:
   static constexpr uint32_t kStartOffset = 32;
   static constexpr uint32_t kEndOffset = 40;
 
-  CompletionFixture() : tracker(vm, cus, l2_caches) {
+  explicit CompletionFixture(const DispatchObservers *observers = nullptr)
+      : tracker(vm, cus, l2_caches, observers) {
     address_space = vm.register_translated(kProcessId, memory, memory);
     memory->store(kSignal + kValueOffset, uint64_t{1});
     memory->store(kSignal + kMailboxOffset, kMailbox);
@@ -279,6 +280,29 @@ void expect_retry_then_exactly_once(CompletionRetryMemory::Operation operation, 
 TEST(CompletionTrackerTest, RetriesUnavailableStartTimestampBeforeSignalDecrement) {
   expect_retry_then_exactly_once(CompletionRetryMemory::Operation::AtomicStore,
                                  CompletionFixture::kSignal + CompletionFixture::kStartOffset);
+}
+
+TEST(CompletionTrackerTest, EndTimestampRetryPreservesModelObservationAndClockSamples) {
+  uint64_t samples = 0;
+  auto local = std::make_shared<CompletionEndCounter>();
+  DispatchObservers observers;
+  observers.add(local);
+  CompletionFixture fixture(&observers);
+  fixture.tracker.set_timestamp_source([&] { return ++samples * 100; });
+  constexpr uint64_t start = CompletionFixture::kSignal + CompletionFixture::kStartOffset;
+  constexpr uint64_t end = CompletionFixture::kSignal + CompletionFixture::kEndOffset;
+  fixture.memory->fail_next(CompletionRetryMemory::Operation::AtomicStore, end);
+
+  EXPECT_TRUE(fixture.tracker.drain_completions(fixture.queues).retry_pending);
+  EXPECT_EQ(fixture.memory->successful_stores(start), 1u);
+  EXPECT_EQ(fixture.memory->successful_stores(end), 0u);
+  EXPECT_FALSE(fixture.tracker.drain_completions(fixture.queues).retry_pending);
+  EXPECT_TRUE(fixture.queues.front().entries.empty());
+  EXPECT_EQ(fixture.memory->load<uint64_t>(start), 100u);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(end), 200u);
+  EXPECT_EQ(samples, 2u);
+  EXPECT_EQ(local->calls, 1u);
+  EXPECT_EQ(fixture.end_counter->calls, 1u);
 }
 
 TEST(CompletionTrackerTest, RetriesUnavailableSignalCompareExchange) {

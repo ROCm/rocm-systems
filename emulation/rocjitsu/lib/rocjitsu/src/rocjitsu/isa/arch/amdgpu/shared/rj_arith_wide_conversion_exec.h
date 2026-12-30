@@ -35,8 +35,13 @@ inline void execute_scaled_conversion(Wavefront &wave, Wave32 wave32, Wave64 wav
       data_mask &= ~(1ULL << lane);
     }
   }
-  const uint64_t a_mask = SignedSpecialScale ? exec_mask : data_mask;
-  const uint64_t b_mask = (SignedSpecialScale && !SeedB) ? exec_mask : data_mask;
+  const bool observe_special_data =
+      SignedSpecialScale || (Narrow &&
+                             (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
+                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                             (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) != 0);
+  const uint64_t a_mask = observe_special_data ? exec_mask : data_mask;
+  const uint64_t b_mask = (observe_special_data && !SeedB) ? exec_mask : data_mask;
   using Input = std::conditional_t<PairA, VectorInput64, PackedFloatInput>;
   // Paired input uses all bytes; the single-register form selects its encoded bytes.
   auto read_a = [&]() {
@@ -52,23 +57,47 @@ inline void execute_scaled_conversion(Wavefront &wave, Wave32 wave32, Wave64 wav
   if constexpr (Ternary) {
     b.emplace(registers, wave, *source_b, b_mask);
   }
+  uint32_t causes = 0;
   auto invoke = [&](auto d, uint64_t lanes) {
+    causes = 0;
     if constexpr (Ternary) {
-      return wave.wf_size() == 32
-                 ? wave32(flags, uint32_t(lanes), modifiers, d, a.operand(), b->data, scale.data)
-                 : wave64(flags, lanes, modifiers, d, a.operand(), b->data, scale.data);
+      if constexpr (std::is_invocable_v<Wave32, uint64_t, uint32_t, uint64_t, decltype(d),
+                                        decltype(a.operand()), const uint32_t *, const uint32_t *,
+                                        uint32_t *>) {
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(lanes), modifiers, d, a.operand(), b->data, scale.data,
+                            &causes)
+                   : wave64(flags, lanes, modifiers, d, a.operand(), b->data, scale.data, &causes);
+      } else {
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(lanes), modifiers, d, a.operand(), b->data, scale.data)
+                   : wave64(flags, lanes, modifiers, d, a.operand(), b->data, scale.data);
+      }
     } else {
-      return wave.wf_size() == 32
-                 ? wave32(flags, uint32_t(lanes), modifiers, d, a.operand(), scale.data)
-                 : wave64(flags, lanes, modifiers, d, a.operand(), scale.data);
+      if constexpr (std::is_invocable_v<Wave32, uint64_t, uint32_t, uint64_t, decltype(d),
+                                        decltype(a.operand()), const uint32_t *, uint32_t *>) {
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(lanes), modifiers, d, a.operand(), scale.data, &causes)
+                   : wave64(flags, lanes, modifiers, d, a.operand(), scale.data, &causes);
+      } else {
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(lanes), modifiers, d, a.operand(), scale.data)
+                   : wave64(flags, lanes, modifiers, d, a.operand(), scale.data);
+      }
     }
   };
-  if constexpr (PairD) {
-    write_vector64_result(wave, registers, destination, exec_mask, invoke);
-  } else {
-    write_vector32_result(wave, registers, destination, exec_mask, invoke,
-                          /*allow_direct=*/destination_bytes == 0xf || Narrow, destination_bytes,
-                          /*preserve_destination=*/Narrow);
+  const bool wrote = [&] {
+    if constexpr (PairD) {
+      return write_vector64_result(wave, registers, destination, exec_mask, invoke);
+    } else {
+      return write_vector32_result(wave, registers, destination, exec_mask, invoke,
+                                   /*allow_direct=*/destination_bytes == 0xf || Narrow,
+                                   destination_bytes, /*preserve_destination=*/Narrow);
+    }
+  }();
+  if (wrote && causes && !wave.instruction_execution_failed()) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
   }
 }
 

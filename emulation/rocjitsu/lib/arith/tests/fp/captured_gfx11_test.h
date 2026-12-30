@@ -11,7 +11,7 @@
 
 #include <gtest/gtest.h>
 #include <initializer_list>
-#include <stddef.h>
+#include <span>
 #include <stdint.h>
 #include <type_traits>
 
@@ -73,8 +73,8 @@ int call_sources(Fn fn, uint64_t flags, Mask exec, uint64_t modifiers, uint32_t 
 // Each requested semantics reproduces each lane in every wave lane at every CPU level. Width
 // selects the MODE fields; 64-bit values occupy two registers, low word first. Gfx12 lanes
 // translate MODE without the DX10_CLAMP control.
-template <int Lanes, int Width, bool Gfx12 = false, typename Fn, size_t N>
-void check_captured_gfx11(Fn fn, const CapturedGfx11 (&lanes)[N],
+template <int Lanes, int Width, bool Gfx12 = false, typename Fn>
+void check_captured_gfx11(Fn fn, std::span<const CapturedGfx11> lanes,
                           std::initializer_list<uint64_t> semantics = {
                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
   for (const CapturedGfx11 &c : lanes) {
@@ -108,14 +108,14 @@ void check_captured_gfx11(Fn fn, const CapturedGfx11 (&lanes)[N],
 }
 
 // A faster loose path cannot then change default-mode results.
-template <int Lanes, int Width, typename Fn, size_t N>
-void check_captured_gfx11_exact(Fn fn, const CapturedGfx11 (&lanes)[N]) {
+template <int Lanes, int Width, typename Fn>
+void check_captured_gfx11_exact(Fn fn, std::span<const CapturedGfx11> lanes) {
   check_captured_gfx11<Lanes, Width>(fn, lanes, {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT});
 }
 
 // The gfx1201 form of check_captured_gfx11_exact.
-template <int Lanes, int Width, typename Fn, size_t N>
-void check_captured_gfx12_exact(Fn fn, const CapturedGfx11 (&lanes)[N]) {
+template <int Lanes, int Width, typename Fn>
+void check_captured_gfx12_exact(Fn fn, std::span<const CapturedGfx11> lanes) {
   check_captured_gfx11<Lanes, Width, true>(fn, lanes,
                                            {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT});
 }

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rocjitsu/code/rj_code.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/vmem_encoding_format.h"
 
 #include <array>
 #include <cstdint>
@@ -22,11 +23,9 @@ namespace rocjitsu::amdgpu {
 read_vmem_signed24_offset(rj_code_target_id_t target, std::span<const uint32_t> source) {
   if ((target != ROCJITSU_CODE_TARGET_GFX1200 && target != ROCJITSU_CODE_TARGET_GFX1201 &&
        target != ROCJITSU_CODE_TARGET_GFX1250 && target != ROCJITSU_CODE_TARGET_GFX1251) ||
-      source.size() != 3)
+      !detail::has_vflat_vglobal_vbuffer_format(source)) {
     return std::nullopt;
-  const uint32_t prefix = source[0] & 0xff000000u;
-  if (prefix != 0xec000000u && prefix != 0xee000000u && (source[0] & 0xfc000000u) != 0xc4000000u)
-    return std::nullopt;
+  }
   const int32_t encoded = static_cast<int32_t>(source[2] >> 8);
   return encoded < 0x800000 ? encoded : encoded - 0x1000000;
 }
@@ -42,8 +41,9 @@ read_vmem_signed24_offset(rj_code_target_id_t target, std::span<const uint32_t> 
 replace_vmem_signed24_offset(rj_code_target_id_t target, std::span<const uint32_t> source,
                              int64_t byte_offset) {
   if (byte_offset < -0x800000 || byte_offset > 0x7fffff ||
-      !read_vmem_signed24_offset(target, source))
+      !read_vmem_signed24_offset(target, source)) {
     return std::nullopt;
+  }
   const uint32_t encoded = static_cast<uint32_t>(byte_offset) & 0xffffffu;
   return std::array<uint32_t, 3>{source[0], source[1], (source[2] & 0xffu) | (encoded << 8)};
 }

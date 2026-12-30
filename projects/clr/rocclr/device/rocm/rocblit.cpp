@@ -2170,10 +2170,9 @@ bool KernelBlitManager::writeImage(const void* srcHost, device::Memory& dstMemor
 // The rect kernels that give each work-item one 16-byte chunk of a row index the chunks of a
 // slice in one grid dimension. Returns the chunks per row, or 0 if a slice's chunks don't fit.
 static constexpr size_t kRectChunkGroupSize = 256;
+static constexpr size_t kMaxChunksPerSlice = UINT32_MAX - kRectChunkGroupSize;
 static size_t RectChunksPerRow(const amd::Coord3D& size) {
   constexpr size_t kChunkSize = 16;
-  constexpr size_t kMaxChunksPerSlice =
-      std::numeric_limits<uint32_t>::max() - kRectChunkGroupSize;
   // A row that doesn't start on a chunk boundary spans one more chunk
   const size_t chunks_per_row = (size[0] + 2 * kChunkSize - 2) / kChunkSize;
   return (chunks_per_row <= kMaxChunksPerSlice / size[1]) ? chunks_per_row : 0;
@@ -2273,53 +2272,86 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
                                               : BlitCopyBufferRectAligned;
 
   const amd::Coord3D size(sizeIn[0] / element_size, sizeIn[1], sizeIn[2]);
-  if (!chunked) {
-    // Program the kernel's workload depending on the transfer dimensions
-    if ((size[1] == 1) && (size[2] == 1)) {
-      globalWorkSize[0] = amd::alignUp(size[0], 256);
+
+  // The branch is chosen from the whole rect, so a rect that fits in one dispatch keeps
+  // the work group shape it had before tiling.
+  auto setWorkload = [&](const amd::Coord3D& tile) {
+    if (chunked) {
+      RectChunkWorkload(tile, chunks_per_row, globalWorkSize, localWorkSize);
+    } else if ((size[1] == 1) && (size[2] == 1)) {
+      globalWorkSize[0] = amd::alignUp(tile[0], 256);
       globalWorkSize[1] = 1;
       globalWorkSize[2] = 1;
       localWorkSize[0] = 256;
       localWorkSize[1] = 1;
       localWorkSize[2] = 1;
     } else if (size[2] == 1) {
-      globalWorkSize[0] = amd::alignUp(size[0], 16);
-      globalWorkSize[1] = amd::alignUp(size[1], 16);
+      globalWorkSize[0] = amd::alignUp(tile[0], 16);
+      globalWorkSize[1] = amd::alignUp(tile[1], 16);
       globalWorkSize[2] = 1;
       localWorkSize[0] = localWorkSize[1] = 16;
       localWorkSize[2] = 1;
     } else {
-      globalWorkSize[0] = amd::alignUp(size[0], 8);
-      globalWorkSize[1] = amd::alignUp(size[1], 8);
-      globalWorkSize[2] = amd::alignUp(size[2], 4);
+      globalWorkSize[0] = amd::alignUp(tile[0], 8);
+      globalWorkSize[1] = amd::alignUp(tile[1], 8);
+      globalWorkSize[2] = amd::alignUp(tile[2], 4);
       localWorkSize[0] = localWorkSize[1] = 8;
       localWorkSize[2] = 4;
     }
-  } else {
-    RectChunkWorkload(size, chunks_per_row, globalWorkSize, localWorkSize);
-  }
+  };
 
-  // Program kernels arguments for the blit operation
+  // The AQL grid dimensions are 32 bit, so a rect needing 2^32 work items or more in one
+  // dimension is dispatched as several tiles. 2^31 is a multiple of every work group size
+  // above, so aligning a tile up stays under the limit. RectChunksPerRow already bounds
+  // the chunk kernels' first dimension, which holds their rows, so those tile over slices.
+  constexpr size_t kMaxWorkItemsPerDim = size_t{1} << 31;
+  const size_t tile_elements = chunked ? size[0] : std::min(size[0], kMaxWorkItemsPerDim);
+  const size_t tile_rows = chunked ? size[1] : std::min(size[1], kMaxWorkItemsPerDim);
+  const size_t tile_slices = std::min(size[2], kMaxWorkItemsPerDim);
+
+  const uint64_t src_row_pitch = srcRectIn.rowPitch_ / element_size;
+  const uint64_t src_slice_pitch = srcRectIn.slicePitch_ / element_size;
+  const uint64_t src_start = srcRectIn.start_ / element_size;
+  const uint64_t dst_row_pitch = dstRectIn.rowPitch_ / element_size;
+  const uint64_t dst_slice_pitch = dstRectIn.slicePitch_ / element_size;
+  const uint64_t dst_start = dstRectIn.start_ / element_size;
+
+  // Program the arguments that every tile shares
   cl_mem mem = as_cl<amd::Memory>(srcMemory.owner());
   setArgument(kernels_[blitType], 0, sizeof(cl_mem), &mem);
   mem = as_cl<amd::Memory>(dstMemory.owner());
   setArgument(kernels_[blitType], 1, sizeof(cl_mem), &mem);
-  uint64_t src[4] = {srcRectIn.rowPitch_ / element_size, srcRectIn.slicePitch_ / element_size,
-                     srcRectIn.start_ / element_size, 0};
-  setArgument(kernels_[blitType], 2, sizeof(src), src);
-  uint64_t dst[4] = {dstRectIn.rowPitch_ / element_size, dstRectIn.slicePitch_ / element_size,
-                     dstRectIn.start_ / element_size, 0};
-  setArgument(kernels_[blitType], 3, sizeof(dst), dst);
-  uint64_t copySize[4] = {size[0], size[1], size[2], chunked ? chunks_per_row : element_size};
-  setArgument(kernels_[blitType], 4, sizeof(copySize), copySize);
 
-  // Create ND range object for the kernel's execution
-  amd::NDRangeContainer ndrange(dim, globalWorkOffset, globalWorkSize, localWorkSize);
+  result = true;
+  for (size_t z = 0; result && (z < size[2]); z += tile_slices) {
+    const size_t slices = std::min(tile_slices, size[2] - z);
+    for (size_t y = 0; result && (y < size[1]); y += tile_rows) {
+      const size_t rows = std::min(tile_rows, size[1] - y);
+      for (size_t x = 0; result && (x < size[0]); x += tile_elements) {
+        const size_t elements = std::min(tile_elements, size[0] - x);
+        const amd::Coord3D tile(elements, rows, slices);
 
-  // Execute the blit
-  address parameters = captureArguments(kernels_[blitType]);
-  result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
-  releaseArguments(parameters);
+        uint64_t src[4] = {src_row_pitch, src_slice_pitch,
+                           src_start + x + y * src_row_pitch + z * src_slice_pitch, 0};
+        setArgument(kernels_[blitType], 2, sizeof(src), src);
+        uint64_t dst[4] = {dst_row_pitch, dst_slice_pitch,
+                           dst_start + x + y * dst_row_pitch + z * dst_slice_pitch, 0};
+        setArgument(kernels_[blitType], 3, sizeof(dst), dst);
+        uint64_t copySize[4] = {tile[0], tile[1], tile[2], chunked ? chunks_per_row : element_size};
+        setArgument(kernels_[blitType], 4, sizeof(copySize), copySize);
+
+        setWorkload(tile);
+
+        // Create ND range object for the kernel's execution
+        amd::NDRangeContainer ndrange(dim, globalWorkOffset, globalWorkSize, localWorkSize);
+
+        // Execute the blit
+        address parameters = captureArguments(kernels_[blitType]);
+        result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
+        releaseArguments(parameters);
+      }
+    }
+  }
 
   if (amd::IS_HIP) {
     // Update the command type for ROC profiler
@@ -2660,9 +2692,35 @@ bool KernelBlitManager::fillBuffer(device::Memory& memory, const void* pattern, 
   }
   const bool kernelFill =
       !setup_.disableFillBuffer_ && (forceBlit || !memory.isHostMemDirectAccess());
-  if (kernelFill && (patternSize <= 2 * sizeof(uint64_t)) && amd::isPowerOfTwo(patternSize) &&
-      (RectChunksPerRow(size) != 0)) {
-    return fillBufferRect(memory, pattern, patternSize, surface, origin, size);
+  if (kernelFill && patternSize <= 16 && amd::isPowerOfTwo(patternSize)) {
+    // Slices map to Y with one work-item per workgroup in that dimension.
+    const uint32_t groupLimitY = dev().info().maxWorkGroupCount_[1];
+    const size_t maxSlices = groupLimitY != 0 ? groupLimitY : UINT32_MAX;
+    if (RectChunksPerRow(size) != 0 && size[2] <= maxSlices) {
+      return fillBufferRect(memory, pattern, patternSize, surface, origin, size);
+    }
+    // The packet grid is 32-bit in each dimension. Split on pattern boundaries
+    // and keep the original row and slice strides across dispatches.
+    constexpr size_t maxWidth = (kMaxChunksPerSlice - 1) * 16;
+    for (size_t x = 0; x < size[0];) {
+      const size_t width = std::min(size[0] - x, maxWidth);
+      const size_t maxRows = kMaxChunksPerSlice / RectChunksPerRow({width, 1, 1});
+      for (size_t y = 0; y < size[1];) {
+        const size_t rows = std::min(size[1] - y, maxRows);
+        for (size_t z = 0; z < size[2];) {
+          const size_t slices = std::min(size[2] - z, maxSlices);
+          const size_t offset = origin[0] + x + (y + z * surface[2]) * surface[0];
+          if (!fillBufferRect(memory, pattern, patternSize, surface, {offset, origin[1], origin[2]},
+                              {width, rows, slices})) {
+            return false;
+          }
+          z += slices;
+        }
+        y += rows;
+      }
+      x += width;
+    }
+    return true;
   }
   if (size[2] == 1) {
     return fillBuffer2D(memory, pattern, patternSize, surface, origin, size, entire, forceBlit);
@@ -2899,19 +2957,19 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 3, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 3, sizeof(cl_mem), &mem, origin[0]);
     } else if (alignment == sizeof(uint32_t)) {
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 2, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 2, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
     } else if (alignment == sizeof(uint16_t)) {
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 1, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 1, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
     } else {
-      setArgument(kernels_[fillType], 0, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 0, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
@@ -2932,14 +2990,14 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
     constexpr bool kDirectVa = true;
     setArgument(kernels_[fillType], 4, sizeof(cl_mem), constBuf, 0, nullptr, kDirectVa);
 
-    uint64_t mem_origin = static_cast<uint64_t>(origin[0]);
+    // Apply the byte offset to the pointer. A registered base need not be pattern-aligned.
+    const uint64_t mem_origin = 0;
     // The kernel bounds its work-items, one per pattern, by the row's pattern count
     uint64_t width = fillSizeX;
     uint64_t height = static_cast<uint64_t>(size[1]);
     uint64_t pitch = static_cast<uint64_t>(surface[0]);
 
     patternSize /= alignment;
-    mem_origin /= alignment;
     pitch /= alignment;
 
     setArgument(kernels_[fillType], 5, sizeof(uint32_t), &patternSize);

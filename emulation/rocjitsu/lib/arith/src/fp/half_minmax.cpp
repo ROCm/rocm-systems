@@ -181,12 +181,32 @@ int rdna_minmax3(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, con
   }
 }
 
+template <typename Mask, typename Entry>
+int gfx950_legacy_minmax3(Entry entry, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
+                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                          uint32_t *trapsts) {
+  if (((mode >> 32) || (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) == RJ_INTERNAL_ARITH_ALU_OMOD_4) &&
+      rocjitsu::arith::reports_fp_status(flags)) {
+    if (int error = entry(rocjitsu::arith::without_fp_status(flags), Mask{0}, mode, nullptr,
+                          nullptr, nullptr, nullptr, nullptr)) {
+      return error;
+    }
+    if (exec_mask && !trapsts) {
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+    }
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return entry(flags, exec_mask, mode, d, a, b, c, trapsts);
+}
+
 // The SIMD backends select both halves in one pass over the 16-bit encodings; the portable
 // fallback evaluates one half at a time and stages them before writing D. Gfx950 preserves
-// quieted first-NaN payloads and selected denormals per MI350X captures.
+// quieted first-NaN payloads and selected denormals and accumulates TRAPSTS input causes per
+// MI350X captures.
 template <int Lanes, bool Maximum, bool Propagate, bool Gfx950 = false>
 int packed_selection(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
-                     const uint32_t *a, const uint32_t *b, const uint32_t *c) {
+                     const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                     uint32_t *trapsts = nullptr) {
   const bool strict_numeric =
       (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
 
@@ -197,11 +217,53 @@ int packed_selection(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t
               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP16_OVFL)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  const bool report_requested = rocjitsu::arith::reports_fp_status(flags);
+  if constexpr (!Gfx950) {
+    if (report_requested) {
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+  } else if (report_requested && exec_mask && !trapsts) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+  flags = rocjitsu::arith::without_fp_status(flags);
+  uint32_t raised = 0;
+  if constexpr (Gfx950) {
+    if (report_requested && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
+        !(mode & RJ_INTERNAL_ARITH_PK_CLAMP)) {
+      using Policy = rocjitsu::arith::MinmaxPolicy<Maximum ? rocjitsu::arith::Minmax3::Maximum3
+                                                           : rocjitsu::arith::Minmax3::Minimum3>;
+      const bool flush = flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+      const auto extract = [&](const uint32_t *src, int lane, uint32_t sel, int op_idx) {
+        uint16_t bits = uint16_t(src[lane] >> (((sel >> (9 + op_idx)) & 1) * 16));
+        if (sel & (1U << op_idx)) {
+          bits ^= 0x8000U;
+        }
+        if (flush && (bits & 0x7fffU) < 0x0400U) {
+          bits &= 0x8000U;
+        }
+        return bits;
+      };
+      for (uint64_t active = exec_mask; active; active &= active - 1) {
+        const int lane = __builtin_ctzll(active);
+        for (int half = 0; half < 2; ++half) {
+          const uint32_t sel =
+              rocjitsu::arith::packed_half_instruction_flags(uint32_t(mode), half != 0);
+          const uint16_t ah = extract(a, lane, sel, 0);
+          const uint16_t bh = extract(b, lane, sel, 1);
+          const uint16_t ch = extract(c, lane, sel, 2);
+          const auto ca = rocjitsu::arith::classify_input<16>(ah);
+          const auto cb = rocjitsu::arith::classify_input<16>(bh);
+          const auto cc = rocjitsu::arith::classify_input<16>(ch);
+          const float ab = rocjitsu::arith::minmax<Maximum, true>(
+              rocjitsu::arith::f16_to_float(ah), rocjitsu::arith::f16_to_float(bh));
+          const auto cab = rocjitsu::arith::classify_input<16>(rocjitsu::arith::float_to_f16(ab));
+          raised |= rocjitsu::arith::staged_selection_causes<16, Policy>(ca, cb, cc, cab, 1, flush);
+        }
+      }
+    }
   }
   if constexpr (Propagate && !Gfx950) {
     // Exact NaN payloads await qualification.
@@ -235,6 +297,11 @@ int packed_selection(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     rocjitsu::arith::packed_minmax3_f16_x86_64_v4(Maximum, Propagate, Propagate && !Gfx950, Lanes,
                                                   flags, exec_mask, uint32_t(mode), d, a, b, c);
+    if constexpr (Gfx950) {
+      if (report_requested) {
+        *trapsts |= raised;
+      }
+    }
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -242,6 +309,11 @@ int packed_selection(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::packed_minmax3_f16_x86_64_v3(Maximum, Propagate, Propagate && !Gfx950, Lanes,
                                                   flags, exec_mask, uint32_t(mode), d, a, b, c);
+    if constexpr (Gfx950) {
+      if (report_requested) {
+        *trapsts |= raised;
+      }
+    }
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -284,6 +356,11 @@ int packed_selection(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t
   for (int lane = 0; lane < Lanes; ++lane) {
     if ((exec_mask >> lane) & 1) {
       d[lane] = result[lane];
+    }
+  }
+  if constexpr (Gfx950) {
+    if (report_requested) {
+      *trapsts |= raised;
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -876,70 +953,82 @@ int rj_internal_arith_v_med3_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, 
   return minmax3_wave64<rocjitsu::arith::Minmax3::MedianCdna>(flags, exec_mask, mode, d, a, b, c);
 }
 
-// MI350X (gfx950) packed propagating selection preserves quieted first-NaN payloads and denormals.
+// MI350X (gfx950) packed propagating selection preserves quieted first-NaN payloads and denormals
+// and accumulates per-half TRAPSTS input causes when DX10_CLAMP and CLAMP are inactive.
 int rj_internal_arith_v_pk_minimum3_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b, const uint32_t *c,
-                                                   [[maybe_unused]] uint32_t *trapsts) {
-  return packed_selection<32, false, true, /*Gfx950=*/true>(flags, exec_mask, mode, d, a, b, c);
+                                                   uint32_t *trapsts) {
+  return packed_selection<32, false, true, /*Gfx950=*/true>(flags, exec_mask, mode, d, a, b, c,
+                                                            trapsts);
 }
 
 int rj_internal_arith_v_pk_minimum3_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b, const uint32_t *c,
-                                                   [[maybe_unused]] uint32_t *trapsts) {
-  return packed_selection<64, false, true, /*Gfx950=*/true>(flags, exec_mask, mode, d, a, b, c);
+                                                   uint32_t *trapsts) {
+  return packed_selection<64, false, true, /*Gfx950=*/true>(flags, exec_mask, mode, d, a, b, c,
+                                                            trapsts);
 }
 
 int rj_internal_arith_v_pk_maximum3_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b, const uint32_t *c,
-                                                   [[maybe_unused]] uint32_t *trapsts) {
-  return packed_selection<32, true, true, /*Gfx950=*/true>(flags, exec_mask, mode, d, a, b, c);
+                                                   uint32_t *trapsts) {
+  return packed_selection<32, true, true, /*Gfx950=*/true>(flags, exec_mask, mode, d, a, b, c,
+                                                           trapsts);
 }
 
 int rj_internal_arith_v_pk_maximum3_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b, const uint32_t *c,
-                                                   [[maybe_unused]] uint32_t *trapsts) {
-  return packed_selection<64, true, true, /*Gfx950=*/true>(flags, exec_mask, mode, d, a, b, c);
+                                                   uint32_t *trapsts) {
+  return packed_selection<64, true, true, /*Gfx950=*/true>(flags, exec_mask, mode, d, a, b, c,
+                                                           trapsts);
 }
 
-// MI350X (gfx950) ternary FP16 selection uses first-NaN priority and ordered signed-zero median.
+// MI350X (gfx950) ternary FP16 selection uses first-NaN priority, ordered signed-zero median,
+// and RDNA-style TRAPSTS input exception rules. Direct C-API DPP status remains unqualified.
 int rj_internal_arith_v_min3_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                             uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             const uint32_t *c, uint32_t *trapsts) {
-  return rj_internal_arith_v_min3_f16_w32(flags, exec_mask, mode, d, a, b, c, trapsts);
+  return gfx950_legacy_minmax3(rj_internal_arith_v_min3_f16_w32_gfx10, flags, exec_mask, mode, d, a,
+                               b, c, trapsts);
 }
 
 int rj_internal_arith_v_min3_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                             uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             const uint32_t *c, uint32_t *trapsts) {
-  return rj_internal_arith_v_min3_f16_w64(flags, exec_mask, mode, d, a, b, c, trapsts);
+  return gfx950_legacy_minmax3(rj_internal_arith_v_min3_f16_w64_gfx10, flags, exec_mask, mode, d, a,
+                               b, c, trapsts);
 }
 
 int rj_internal_arith_v_max3_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                             uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             const uint32_t *c, uint32_t *trapsts) {
-  return rj_internal_arith_v_max3_f16_w32(flags, exec_mask, mode, d, a, b, c, trapsts);
+  return gfx950_legacy_minmax3(rj_internal_arith_v_max3_f16_w32_gfx10, flags, exec_mask, mode, d, a,
+                               b, c, trapsts);
 }
 
 int rj_internal_arith_v_max3_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                             uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             const uint32_t *c, uint32_t *trapsts) {
-  return rj_internal_arith_v_max3_f16_w64(flags, exec_mask, mode, d, a, b, c, trapsts);
+  return gfx950_legacy_minmax3(rj_internal_arith_v_max3_f16_w64_gfx10, flags, exec_mask, mode, d, a,
+                               b, c, trapsts);
 }
 
 int rj_internal_arith_v_med3_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                             uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             const uint32_t *c, uint32_t *trapsts) {
-  return rj_internal_arith_v_med3_f16_w32(flags, exec_mask, mode, d, a, b, c, trapsts);
+  return gfx950_legacy_minmax3(rj_internal_arith_v_med3_f16_w32_gfx10, flags, exec_mask, mode, d, a,
+                               b, c, trapsts);
 }
 
 int rj_internal_arith_v_med3_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                             uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             const uint32_t *c, uint32_t *trapsts) {
-  return rj_internal_arith_v_med3_f16_w64(flags, exec_mask, mode, d, a, b, c, trapsts);
+  return gfx950_legacy_minmax3(rj_internal_arith_v_med3_f16_w64_gfx10, flags, exec_mask, mode, d, a,
+                               b, c, trapsts);
 }
 
 int rj_internal_arith_v_min3_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,

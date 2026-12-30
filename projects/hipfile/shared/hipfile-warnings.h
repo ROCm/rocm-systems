@@ -122,6 +122,21 @@
 #define HIPFILE_WARN_FORMAT_NONLITERAL_ON
 #endif
 
+/* Suppress GCC's false -Warray-bounds when a std::shared_ptr is copied
+ * into a standard container's node
+ *
+ * With optimization and -fsanitize=null, GCC 15 and 16 follow a path on
+ * which the copied pointer is null, though it can't be, and report the
+ * copy as reading out of bounds (GCC bug 118253). The code is correct.
+ */
+#if !defined(__clang__) && defined(__GNUC__)
+#define HIPFILE_WARN_GCC_FALSE_ARRAY_BOUNDS_OFF HIPFILE_WARN_OFF("array-bounds")
+#define HIPFILE_WARN_GCC_FALSE_ARRAY_BOUNDS_ON  HIPFILE_WARN_ON("array-bounds")
+#else
+#define HIPFILE_WARN_GCC_FALSE_ARRAY_BOUNDS_OFF
+#define HIPFILE_WARN_GCC_FALSE_ARRAY_BOUNDS_ON
+#endif
+
 /* Suppress warnings about missing exit destructors */
 #if defined(__clang__)
 #define HIPFILE_WARN_NO_EXIT_DTOR_OFF HIPFILE_WARN_OFF("exit-time-destructors")

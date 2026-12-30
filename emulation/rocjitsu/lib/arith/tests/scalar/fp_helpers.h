@@ -17,15 +17,20 @@
 #include <cmath>
 #include <gtest/gtest.h>
 #include <random>
+#include <span>
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
+using ScalarFpCall = int (*)(uint64_t, uint64_t, uint32_t *, uint32_t, uint32_t, uint32_t,
+                             uint32_t *);
+using ScalarFpReference = uint32_t (*)(uint32_t, uint32_t, uint32_t, bool);
+
 // Check numerical results, aliases and separate numerical/FP-status rejection.
 // Loose arithmetic uses wider mathematical references; integral rounding has
 // exactly representable integer or signed-zero results.
-template <bool Half, bool Conversion = false, typename Call, typename Reference>
-void check_scalar_fp(Call call, Reference reference, bool exact = false, int output_format = 0,
-                     bool report = true, bool reports_silent = false) {
+template <bool Half, bool Conversion = false>
+void check_scalar_fp(ScalarFpCall call, ScalarFpReference reference, bool exact = false,
+                     int output_format = 0, bool report = true, bool reports_silent = false) {
   constexpr uint32_t inf = Half ? 0x7c00U : 0x7f800000U, quiet = Half ? 0x200U : 0x400000U;
   constexpr uint32_t sign = Half ? 0x8000U : 0x80000000U;
   for (auto cpu : supported_cpu_levels()) {
@@ -140,12 +145,15 @@ inline uint64_t scalar_capture_flags(uint32_t mode, int input_bits, int output_b
   return flags;
 }
 
+using ScalarCaptureCall = int (*)(uint64_t, uint32_t *, uint32_t, uint32_t, uint32_t, uint32_t *);
+
 // Check captured results in every semantics mode that resolves to exact arithmetic, and
 // the captured causes under any qualified explicit reporting mode.
 // call(flags, d, a, b, c, status) receives d preloaded with c.
-template <bool Reporting = false, size_t N, typename Call>
-void check_scalar_captures(Call call, const ScalarCapture (&captures)[N], int input_bits,
-                           int output_bits, bool rounded = true, bool reports_silent = false) {
+template <bool Reporting = false>
+void check_scalar_captures(ScalarCaptureCall call, std::span<const ScalarCapture> captures,
+                           int input_bits, int output_bits, bool rounded = true,
+                           bool reports_silent = false) {
   for (auto cpu : supported_cpu_levels()) {
     for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
                                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,

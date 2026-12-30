@@ -11,7 +11,8 @@ event loop via the `Functional<Base>` mixin.
 | File | Purpose |
 |------|---------|
 | `sim_types.h` | Tick, ComponentID, LinkID, PortID, PartitionID, ExitReason, ExitStatus |
-| `event_queue.h` | Event, EventQueueEntry, EventQueue, CrossPartitionQueue |
+| `event.h` | EventType, EventHandler, Event |
+| `event_queue.h` | EventQueueEntry, EventQueue, CrossPartitionQueue |
 | `message.h` | MessageHeader, Message (with uintptr_t payload), MessageQueue |
 | `node.h` | Node identity, parent and hierarchical path |
 | `component.h` | Component and CompositeComponent own ports and child components |
@@ -152,12 +153,29 @@ and the clock stops. With multiple workers, the scheduler treats
 still pending and `running()` is true. Schedule required work before
 `kMaxTick` in a partitioned simulation.
 
+For an elapsed duration, `latency_cycles(duration)` rounds to the
+nearest cycle independently of phase. A positive duration takes at
+least one cycle.
+
 The `Clocked<Base>` mixin adds clock-driven behavior to any component
 type. Subclasses override the virtual `advance(Tick now)` callback, which
 runs on each scheduled rising edge. Return true to schedule the next
-edge and false to halt. During `advance()`, `clock_cycle()` is the absolute
-cycle in the domain, including skipped cycles. A stopped clock resumes
-on that same grid with `resume_clock(earliest_tick)`.
+edge. Return false to clock only when work is scheduled. `clock_cycle()`
+is the absolute cycle of the executing or last completed callback.
+A stopped clock resumes on that grid with `resume_clock(earliest_tick)`.
+
+For sparse work, call `wake_on(cycle)` from a callback on the component's
+partition. The first request queues one clock event. An earlier request
+moves it forward. The callback must request the next outstanding deadline
+before returning false. Use `landing_cycle(ready_tick, setup_ticks)` to
+sample an input on a future edge, or `wake_next()` when new work interrupts
+a wait.
+
+Blocks sharing a clock may batch work in a `LocalEventQueue<T, Key>`.
+Use a domain cycle as the key and include any required ordering fields
+for ties. Keep request data in the value. Drain due entries during
+`advance()` and schedule the earliest remaining key. Send work to other
+partitions through ports.
 
 ```cpp
 class Pipeline : public Clocked<Component> {

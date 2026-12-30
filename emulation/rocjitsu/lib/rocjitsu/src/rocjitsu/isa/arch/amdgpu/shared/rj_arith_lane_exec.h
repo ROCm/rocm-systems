@@ -21,17 +21,28 @@ namespace rocjitsu::amdgpu::arith {
 
 // Observe only the selected source lane. READFIRSTLANE selects lane zero when
 // EXEC is zero; explicit READLANE indices wrap independently of EXEC.
-template <bool First>
-inline void execute_read_lane(Wavefront &wave, uint64_t flags, const Operand &destination,
-                              const Operand &source, uint32_t lane = 0) {
+template <bool First, typename Destination, typename Source>
+inline void execute_read_lane(Wavefront &wave, uint64_t flags, const Destination &destination,
+                              const Source &source, uint32_t lane = 0) {
   const uint64_t exec_mask = wave.exec();
-  lane = First ? (exec_mask ? std::countr_zero(exec_mask) : 0) : lane & (wave.wf_size() - 1);
+  if constexpr (!First) {
+    lane &= wave.wf_size() - 1;
+  }
   RegisterAccess registers(wave);
-  // The API reads only its selected lane. Avoid building a whole-wave view
-  // for a scalar transfer; unselected array elements are never accessed.
+  // Only generated sources opt in to direct access. A custom source may
+  // identify a VGPR and still need its selected-lane callback.
   std::array<uint32_t, 64> values;
-  values[lane] = registers.read_scalar_selected_lane(source, lane);
-  const uint32_t *a = values.data();
+  const uint32_t *a = nullptr;
+  if constexpr (requires { requires Source::kStaticRegisterAccess; }) {
+    a = registers.try_read_ordinary_vgpr(source);
+  }
+  if (!a) {
+    if constexpr (First) {
+      lane = exec_mask ? std::countr_zero(exec_mask) : 0;
+    }
+    values[lane] = registers.read_scalar_selected_lane(source, lane);
+    a = values.data();
+  }
   if (wave.instruction_execution_failed()) {
     return;
   }
@@ -51,7 +62,11 @@ inline void execute_read_lane(Wavefront &wave, uint64_t flags, const Operand &de
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  registers.write_scalar(destination, result);
+  if (RegisterAccess::has_static_backend(destination)) {
+    registers.write_scalar(destination, result);
+  } else {
+    registers.write_scalar(static_cast<const Operand &>(destination), result);
+  }
 }
 
 // WRITELANE ignores EXEC and vector destination masks. Stage its single result

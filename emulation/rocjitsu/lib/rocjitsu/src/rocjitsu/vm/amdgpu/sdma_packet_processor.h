@@ -9,6 +9,7 @@
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/packet_processor.h"
+#include "rocjitsu/vm/amdgpu/sdma/packet_dialect.h"
 #include "util/result.h"
 
 #include <cstddef>
@@ -20,18 +21,6 @@
 #include <stop_token>
 
 namespace rocjitsu::amdgpu {
-
-/// @brief Selects the SDMA packet layout and ordinary linear-copy count width.
-/// @details LegacyExtendedCount retains the legacy layout but extends ordinary
-/// linear-copy counts from 22 to 30 bits.
-enum class SdmaPacketDialect {
-  Legacy,
-  LegacyExtendedCount,
-  Gfx11Plus,
-  Gfx1250,
-  /// RDNA4 keeps the gfx11 packet sizes. COPY_LINEAR_RECT uses the GFX12 placement.
-  Rdna4,
-};
 
 using SdmaCacheOperation = DeviceCacheOperation;
 using SdmaCacheLease = DeviceCacheMaintenanceLease;
@@ -125,6 +114,7 @@ public:
   /// A retiring frontend can stop new packets and autonomous retries
   /// before it is safe to wait for the worker to detach.
   std::stop_token ring_stop{};
+  std::optional<SdmaHdpRegisters> hdp_registers{};
 };
 
 /// @brief Processes the union of SDMA packets used by legacy and PCI queues.

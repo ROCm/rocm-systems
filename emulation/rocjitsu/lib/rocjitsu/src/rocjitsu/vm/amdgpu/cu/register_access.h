@@ -44,7 +44,12 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
+
+namespace rocjitsu::cdna5 {
+class Operand;
+} // namespace rocjitsu::cdna5
 
 namespace rocjitsu::amdgpu {
 
@@ -733,11 +738,11 @@ public:
         mutable_wf_(&cu.raw_wavefront()) {}
   explicit RegisterAccess(const InstructionComputeUnitView &cu)
       : cu_(&cu.raw_cu()), wf_(&cu.raw_wavefront()) {}
-  explicit RegisterAccess(Wavefront &wf) : RegisterAccess(wf.cu()) {
-    wf_ = &wf;
-    mutable_wf_ = &wf;
-  }
-  explicit RegisterAccess(const Wavefront &wf) : RegisterAccess(wf.cu()) { wf_ = &wf; }
+  // Use the same permanent CU identity as the register ownership checks.
+  // A separately constructed instruction view supplies its own CU above.
+  explicit RegisterAccess(Wavefront &wf)
+      : cu_(&wf.raw_cu()), mutable_cu_(&wf.raw_cu()), wf_(&wf), mutable_wf_(&wf) {}
+  explicit RegisterAccess(const Wavefront &wf) : cu_(&wf.raw_cu()), wf_(&wf) {}
 
   /// GFX11.5 replicates A and B across halfwaves. A wave64 lane holds half
   /// as many accumulator and result words as a wave32 lane.
@@ -768,28 +773,11 @@ public:
   /// Whether all decoded VGPR result tuples fit the wave's logical allocation.
   [[nodiscard]] bool vgpr_results_fit_allocation(const Instruction &inst,
                                                  unsigned extra_words = 0) const {
-    const auto &allocation = wavefront().vgpr_alloc();
-    for (int i = 0; i < inst.num_dst_operands(); ++i) {
-      const auto &operand = *inst.dst_operand(i);
-      const auto reg =
-          cu_->arch() == rocjitsu::IsaFamily::Rdna3_5 && (inst.flags() & MATRIX_REGISTER_ACCESSES)
-              ? gfx115_wmma_register(operand, true)
-              : operand.decoded_vgpr();
-      if (!reg || !operand.size_bits()) {
-        continue;
-      }
-      const uint32_t bank = cu_->arch() == rocjitsu::IsaFamily::Cdna5
-                                ? wavefront().vgpr_msb_for_role(operand.vgpr_msb_role()) << 8
-                                : 0;
-      const auto width =
-          (inst.flags() & COMPACT_WAVE64_MEMORY_RESULT) && wavefront().wf_size() == 64
-              ? reg->width / 2
-              : reg->width;
-      if (!allocation.contains(allocation.base + bank + reg->index, width + extra_words)) {
-        return false;
-      }
+    if (wavefront().vgpr_msb_mode() ||
+        (inst.flags() & (MATRIX_REGISTER_ACCESSES | COMPACT_WAVE64_MEMORY_RESULT))) [[unlikely]] {
+      return vgpr_tuples_fit<true>(inst, extra_words);
     }
-    return true;
+    return vgpr_tuples_fit<false>(inst, extra_words);
   }
 
   /// @brief Resolve a destination without reading its value or notifying observers.
@@ -927,25 +915,7 @@ public:
   /// Read a full word from a decoded immediate, numeric inline or ordinary SGPR.
   /// Special registers and aliases still use the ISA-specific operand resolver.
   [[nodiscard]] std::optional<uint32_t> try_read_uniform_word(const Operand &op) const {
-    if (op.size_bits() != 32) {
-      return std::nullopt;
-    }
-    const auto encoding = op.decoded_scalar_encoding();
-    const auto selector = static_cast<uint32_t>(op.encoding_value());
-    if (encoding == Operand::ScalarEncoding::Immediate) {
-      return selector;
-    }
-    if (encoding == Operand::ScalarEncoding::Selector) {
-      if (selector < kFlatScratchSelectorFirst) {
-        const auto &wf = wavefront();
-        const auto reg = wf.exceeds_rounded_sgpr_allocation(selector) ? 0u : selector;
-        return cu_->read_sgpr(wf, wf.sgpr_alloc().base + reg);
-      }
-      if (auto value = resolve_src_scalar_statically(op.encoding_value())) {
-        return static_cast<uint32_t>(*value);
-      }
-    }
-    return std::nullopt;
+    return read_uniform_word(op);
   }
 
   // Scalar and per-lane operand access. Instruction implementations use these
@@ -969,22 +939,14 @@ public:
   template <typename OperandT>
     requires OperandT::kStaticRegisterAccess
   [[nodiscard]] uint32_t read_scalar(const OperandT &op) const {
-    const Wavefront &wf = wavefront();
-    // Generated scalar-only operand types cannot reference VGPR storage. A
-    // delegate may still do so, and must retain the normal ownership check.
-    if (op.is_vgpr() || op.delegate()) {
-      if (auto base = op.vgpr_base(wf)) {
-        if (auto mapped = remapped_valu_source(op, *base, 1)) {
-          return read_vgpr(mapped->lo, 0);
-        }
-        if (!cu_->valid_operand_vgpr_range(wf, *base, 1)) {
-          return read_unowned_word(*base, 0);
-        }
-      }
-    } else if (auto value = try_read_uniform_word(op)) {
+    // Delegates can reference VGPRs even on an otherwise scalar operand.
+    if (op.is_vgpr() || op.delegate()) [[unlikely]] {
+      return read_scalar(static_cast<const Operand &>(op));
+    }
+    if (auto value = read_uniform_word(op)) {
       return *value;
     }
-    return op.read_scalar(wf);
+    return op.read_scalar(wavefront());
   }
   [[nodiscard]] uint64_t read_scalar64(const Operand &op) const {
     const Wavefront &wf = wavefront();
@@ -1051,6 +1013,18 @@ public:
         out[lane] = direct_base ? read_lane(op, lane) : op.read_lane(wf, lane);
       }
     }
+  }
+
+  /// Base assignment copies decoded selectors but leaves the generated
+  /// receiver's immutable execution table in place.
+  template <typename OperandT> [[nodiscard]] static bool has_static_backend(const OperandT &op) {
+    if constexpr (requires {
+                    requires OperandT::kStaticRegisterAccess;
+                    op.execution_backend_;
+                  }) {
+      return op.execution_backend_ != nullptr;
+    }
+    return false;
   }
 
   /// @brief Read the lane selected by a scalar-lane instruction.
@@ -1136,16 +1110,15 @@ public:
     Wavefront &wf = mutable_wavefront();
     // Destination resolution ignores read delegates. Only VGPR-capable types
     // need the backing-storage check; the normal write still notifies observers.
-    if (op.is_vgpr()) {
-      if (auto base = op.vgpr_base_mut(wf);
-          base && !mutable_cu().valid_operand_vgpr_range(wf, *base, 1)) {
-        return;
-      }
-    } else if (op.decoded_scalar_encoding() == Operand::ScalarEncoding::Selector) {
+    if (op.is_vgpr()) [[unlikely]] {
+      write_scalar(static_cast<const Operand &>(op), value);
+      return;
+    }
+    if (op.decoded_scalar_encoding() == Operand::ScalarEncoding::Selector) {
       const auto selector = static_cast<uint32_t>(op.encoding_value());
       if (selector < kFlatScratchSelectorFirst) {
-        if (!wf.exceeds_rounded_sgpr_allocation(selector)) {
-          mutable_cu().write_sgpr(wf, wf.sgpr_alloc().base + selector, value);
+        if (&wf.raw_cu() == cu_ && wf.has_direct_sgprs(selector, 1)) {
+          mutable_cu().write_owned_sgpr(wf, wf.sgpr_alloc().base + selector, value);
         }
         return;
       }
@@ -1733,6 +1706,134 @@ public:
     return reinterpret_cast<const uint32_t *>(cu_->raw_vgpr_data(physical_reg));
   }
 
+  /// Borrow two full-wave inputs and a writable tuple from private wave32 storage.
+  /// A missing chunk declines without materializing storage or invoking the writer.
+  /// As with try_bulk_write_vgprs, the writer must not retain pointers or store on error.
+  template <size_t Registers, typename Function>
+  [[nodiscard]] std::optional<int>
+  try_materialized_wave32_write(uint32_t destination, uint32_t source_a,
+                                std::span<const uint32_t *> a, uint32_t source_b,
+                                std::span<const uint32_t *> b, Function &&write) const {
+    if (!mutable_wf_ || wf_->wf_size() != 32 || cu_->vgpr_storage_lane_count() != 32 ||
+        cu_->observes_register_access() || wf_->shared_vgprs().count ||
+        wf_->vgpr_write_mask() != UINT32_MAX) {
+      return std::nullopt;
+    }
+    const auto allocation = wf_->vgpr_alloc();
+    if (!cu_->owns_vgpr_range(*wf_, allocation.base, allocation.count)) {
+      return std::nullopt;
+    }
+    auto storage = mutable_cu().vgpr32_;
+    const auto collect = [&](uint32_t base, auto out) {
+      constexpr unsigned chunk = decltype(storage)::registers_per_chunk;
+      if (out.size() > chunk || !allocation.contains(base, out.size())) {
+        return false;
+      }
+      auto *first = storage.find(base);
+      if (!first) {
+        return false;
+      }
+      // Each array ends at a chunk boundary. Resolve a straddling tuple in two parts.
+      const unsigned left = chunk - base % chunk;
+      if (out.size() <= left) {
+        for (unsigned i = 0; i < out.size(); ++i) {
+          out[i] = &first[i][0];
+        }
+        return true;
+      }
+      auto *second = storage.find(base + left);
+      if (!second) {
+        return false;
+      }
+      for (unsigned i = 0; i < out.size(); ++i) {
+        out[i] = &(i < left ? first[i] : second[i - left])[0];
+      }
+      return true;
+    };
+    std::array<uint32_t *, Registers> d;
+    if (!collect(source_a, a) || !collect(source_b, b) || !collect(destination, std::span(d))) {
+      return std::nullopt;
+    }
+    return write(d.data());
+  }
+
+  /// A partial tuple may remap either word. Borrow complete, unobserved tuples only.
+  template <size_t Registers, typename OperandT>
+  [[nodiscard]] std::array<const uint32_t *, Registers>
+  try_read_ordinary_vgprs(const OperandT &src) const {
+    const Operand &op = src;
+    static_assert(Registers == 1 || Registers == 2);
+    if constexpr (requires { requires OperandT::kStaticRegisterAccess; }) {
+      if (!has_static_backend(src)) [[unlikely]] {
+        return {};
+      }
+    }
+    if (op.size_bits() != 32 * Registers || cu_->observes_register_access()) {
+      return {};
+    }
+    const auto reg = op.decoded_whole_vgpr();
+    const auto physical = reg ? ordinary_vgpr_base(src, *reg, Registers) : std::nullopt;
+    if (!physical) {
+      return {};
+    }
+    assert(cu_->owns_vgpr_range(*wf_, *physical, Registers));
+    std::array<const uint32_t *, Registers> words;
+    for (unsigned i = 0; i < Registers; ++i) {
+      words[i] = reinterpret_cast<const uint32_t *>(cu_->raw_vgpr_data(*physical + i));
+    }
+    return words;
+  }
+
+  template <typename OperandT>
+  [[nodiscard]] const uint32_t *try_read_ordinary_vgpr(const OperandT &op) const {
+    return try_read_ordinary_vgprs<1>(op)[0];
+  }
+
+  /// Borrow independent whole-word sources and destinations for a masked writer.
+  /// A missing chunk declines without materializing any register. The writer
+  /// must support aliases, honor the mask and leave both outputs intact on error.
+  template <typename OperandT, typename Function>
+  [[nodiscard]] std::optional<int> try_bulk_write_pair(const OperandT &dst_x, const OperandT &dst_y,
+                                                       const OperandT &src_x, const OperandT &src_y,
+                                                       uint64_t lane_mask, Function &&write) const {
+    if (!mutable_wf_ || wf_->gpr_idx_en() || wf_->vgpr_msb_mode() ||
+        cu_->observes_register_access() || wf_->shared_vgprs().count ||
+        dst_x.preserve_unwritten_bytes() || dst_y.preserve_unwritten_bytes()) {
+      return std::nullopt;
+    }
+    const auto allocation = wf_->vgpr_alloc();
+    if (!cu_->owns_vgpr_range(*wf_, allocation.base, allocation.count)) {
+      return std::nullopt;
+    }
+    const auto ordinary = wf_->vgpr_bank(false).count;
+    const auto transfer = [&](auto storage) -> std::optional<int> {
+      const auto locate = [&](const OperandT &op) -> uint32_t * {
+        // A copied base operand can retain a decoded index on an unbound receiver.
+        if constexpr (requires { requires OperandT::kStaticRegisterAccess; }) {
+          if (!op.execution_backend_available()) {
+            return nullptr;
+          }
+        } else {
+          return nullptr;
+        }
+        const auto index = op.decoded_whole_vgpr();
+        if (op.size_bits() != 32 || !index || *index >= ordinary || *index >= allocation.count) {
+          return nullptr;
+        }
+        auto *reg = storage.find(allocation.base + *index);
+        return reg ? &(*reg)[0] : nullptr;
+      };
+      const uint32_t *sources[] = {locate(src_x), locate(src_y)};
+      uint32_t *destinations[] = {locate(dst_x), locate(dst_y)};
+      if (!sources[0] || !sources[1] || !destinations[0] || !destinations[1]) {
+        return std::nullopt;
+      }
+      return write(destinations, sources, lane_mask & wf_->vgpr_write_mask());
+    };
+    return cu_->vgpr_storage_lane_count() == 32 ? transfer(mutable_cu().vgpr32_)
+                                                : transfer(mutable_cu().vgpr64_);
+  }
+
   /// Execute a bulk writer directly on valid wave-owned storage when no register
   /// observer is installed. Otherwise return nullopt without invoking it.
   /// Partial wave write masks decline this fast path. The writer must leave storage unchanged
@@ -1746,10 +1847,11 @@ public:
     }
     Wavefront &wf = mutable_wavefront();
     const uint64_t all_lanes = wf.wf_size() == 32 ? 0xffffffffULL : ~0ULL;
-    if ((wf.vgpr_write_mask() & all_lanes) != all_lanes) {
+    if ((wf.vgpr_write_mask() & all_lanes) != all_lanes ||
+        !cu_->owns_vgpr_range(wf, physical_base, reg_count)) {
       return std::nullopt;
     }
-    auto pointers = bulk_write_pointers<MaxRegisters>(physical_base, reg_count);
+    auto pointers = owned_bulk_write_pointers<MaxRegisters>(physical_base, reg_count);
     if (!pointers) {
       return std::nullopt;
     }
@@ -1759,9 +1861,10 @@ public:
   /// Invoke a masked writer for a one-, two-, or four-word logical destination.
   /// The writer must honor the effective lane mask and leave storage unchanged on error.
   /// Delegated, subword and non-VGPR destinations require logical write APIs.
-  template <size_t Registers = 1, typename Function>
-  [[nodiscard]] std::optional<int> try_bulk_write_operand(const Operand &op, uint64_t lane_mask,
+  template <size_t Registers = 1, typename Function, typename OperandT>
+  [[nodiscard]] std::optional<int> try_bulk_write_operand(const OperandT &dst, uint64_t lane_mask,
                                                           Function &&write) const {
+    const Operand &op = dst;
     static_assert(Registers == 1 || Registers == 2 || Registers == 4);
     if (op.delegate() || op.size_bits() != 32 * Registers) {
       return std::nullopt;
@@ -1771,10 +1874,12 @@ public:
       return std::nullopt;
     }
     auto &wf = mutable_wavefront();
-    const auto base = reg && !wf.gpr_idx_en() && !wf.vgpr_msb_mode() &&
-                              wf.vgpr_bank(false).contains(*reg, Registers)
-                          ? std::optional{wf.vgpr_alloc().base + *reg}
-                          : op.vgpr_base_mut(wf);
+    if (reg) {
+      if (auto physical = ordinary_vgpr_base(dst, *reg, Registers)) {
+        return write_masked_owned_vgprs<Registers>(*physical, lane_mask, write);
+      }
+    }
+    const auto base = op.vgpr_base_mut(wf);
     if (!base) {
       return std::nullopt;
     }
@@ -1786,14 +1891,10 @@ public:
   template <size_t Registers, typename Function>
   [[nodiscard]] std::optional<int>
   try_masked_bulk_write_vgprs(uint32_t physical_base, uint64_t lane_mask, Function &&write) const {
-    if (!mutable_wf_) {
+    if (!mutable_wf_ || !cu_->owns_vgpr_range(*mutable_wf_, physical_base, Registers)) {
       return std::nullopt;
     }
-    auto pointers = bulk_write_pointers<Registers>(physical_base, Registers);
-    if (!pointers) {
-      return std::nullopt;
-    }
-    return write(pointers->data(), lane_mask & mutable_wf_->vgpr_write_mask());
+    return write_masked_owned_vgprs<Registers>(physical_base, lane_mask, write);
   }
 
   [[nodiscard]] VgprReadWriteRegion readwrite_vgpr_region(uint32_t physical_base,
@@ -1819,6 +1920,33 @@ public:
   }
 
 private:
+  template <bool AdjustResults>
+  [[nodiscard]] bool vgpr_tuples_fit(const Instruction &inst, unsigned extra_words) const {
+    const auto &wf = wavefront();
+    const auto &allocation = wf.vgpr_alloc();
+    for (int i = 0; i < inst.num_dst_operands(); ++i) {
+      const auto &operand = *inst.dst_operand(i);
+      auto reg = operand.decoded_vgpr();
+      uint32_t bank = 0;
+      if constexpr (AdjustResults) {
+        if (cu_->arch() == rocjitsu::IsaFamily::Rdna3_5 &&
+            (inst.flags() & MATRIX_REGISTER_ACCESSES)) {
+          reg = gfx115_wmma_register(operand, true);
+        } else if (cu_->arch() == rocjitsu::IsaFamily::Cdna5) {
+          bank = wf.vgpr_msb_for_role(operand.vgpr_msb_role()) << 8;
+        }
+        if (reg && (inst.flags() & COMPACT_WAVE64_MEMORY_RESULT) && wf.wf_size() == 64) {
+          reg->width /= 2;
+        }
+      }
+      if (reg && operand.size_bits() &&
+          !allocation.contains(allocation.base + bank + reg->index, reg->width + extra_words)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool uses_vgpr0_fallback() const {
     return (cu_->arch() == rocjitsu::IsaFamily::Rdna1 ||
             cu_->arch() == rocjitsu::IsaFamily::Rdna2) &&
@@ -1900,16 +2028,77 @@ private:
                        bank.contains(reg + 1) ? reg + 1 : bank.base};
   }
 
+  // Dispatch checks that the logical allocation fits this CU's storage block.
+  // A decoded whole operand begins at an eight-bit ordinary VGPR index.
+  template <typename OperandT>
+  [[nodiscard, gnu::always_inline]] std::optional<uint32_t>
+  ordinary_vgpr_base(const OperandT &op, uint8_t low, uint32_t width) const {
+    if (!wf_ || &wf_->raw_cu() != cu_) {
+      return std::nullopt;
+    }
+    uint32_t index = low;
+    auto count = wf_->vgpr_bank(false).count;
+    if (wf_->has_vgpr_index_mode()) {
+      // Only the decoded CDNA5 operand can skip its bank resolver.
+      if constexpr (std::is_same_v<OperandT, rocjitsu::cdna5::Operand>) {
+        if (wf_->gpr_idx_en() || !has_static_backend(op) ||
+            cu_->arch() != rocjitsu::IsaFamily::Cdna5) {
+          return std::nullopt;
+        }
+        index += wf_->vgpr_msb_for_role(op.vgpr_msb_role()) << 8;
+        count = wf_->vgpr_alloc().count;
+      } else {
+        return std::nullopt;
+      }
+    }
+    if (index + width > count) {
+      return std::nullopt;
+    }
+    return wf_->vgpr_alloc().base + index;
+  }
+
+  template <size_t Registers, typename Function>
+  std::optional<int> write_masked_owned_vgprs(uint32_t physical_base, uint64_t lane_mask,
+                                              Function &&write) const {
+    auto pointers = owned_bulk_write_pointers<Registers>(physical_base, Registers);
+    if (!pointers) {
+      return std::nullopt;
+    }
+    return write(pointers->data(), lane_mask & mutable_wf_->vgpr_write_mask());
+  }
+
   /// Acquire unobserved, wave-owned storage for the direct bulk-write APIs.
   template <size_t MaxRegisters>
   std::optional<std::array<uint32_t *, MaxRegisters>>
-  bulk_write_pointers(uint32_t physical_base, uint32_t reg_count) const {
+  owned_bulk_write_pointers(uint32_t physical_base, uint32_t reg_count) const {
+    assert(cu_->owns_vgpr_range(mutable_wavefront(), physical_base, reg_count));
     if (cu_->observes_register_access() || reg_count == 0 || reg_count > MaxRegisters ||
-        mutable_wavefront().overlaps_shared_vgprs(physical_base, reg_count) ||
-        !cu_->owns_vgpr_range(mutable_wavefront(), physical_base, reg_count)) {
+        mutable_wavefront().overlaps_shared_vgprs(physical_base, reg_count)) {
       return std::nullopt;
     }
     std::array<uint32_t *, MaxRegisters> pointers{};
+    if constexpr (MaxRegisters > 1) {
+      // Registers within one materialized chunk share an array. Missing chunks
+      // and tuples spanning different arrays still need individual lookups.
+      const auto contiguous = [&](auto storage) {
+        constexpr auto chunk = decltype(storage)::registers_per_chunk;
+        if (reg_count > chunk - physical_base % chunk) {
+          return false;
+        }
+        auto *first = storage.find(physical_base);
+        if (!first) {
+          return false;
+        }
+        for (uint32_t reg = 0; reg < reg_count; ++reg) {
+          pointers[reg] = &first[reg][0];
+        }
+        return true;
+      };
+      if (cu_->vgpr_storage_lane_count() == 32 ? contiguous(mutable_cu().vgpr32_)
+                                               : contiguous(mutable_cu().vgpr64_)) {
+        return pointers;
+      }
+    }
     for (uint32_t reg = 0; reg < reg_count; ++reg) {
       pointers[reg] = reinterpret_cast<uint32_t *>(mutable_cu().raw_vgpr_data(physical_base + reg));
     }
@@ -1948,6 +2137,35 @@ private:
       return owner->wf_size();
     }
     return cu_->vgpr_storage_lane_count();
+  }
+
+  // Inline into scalar reads without expanding vector broadcast callers.
+  [[nodiscard, gnu::always_inline]] std::optional<uint32_t>
+  read_uniform_word(const Operand &op) const {
+    if (op.size_bits() != 32) {
+      return std::nullopt;
+    }
+    const auto encoding = op.decoded_scalar_encoding();
+    const auto selector = static_cast<uint32_t>(op.encoding_value());
+    if (encoding == Operand::ScalarEncoding::Immediate) {
+      return selector;
+    }
+    if (encoding == Operand::ScalarEncoding::Selector) {
+      if (selector < kFlatScratchSelectorFirst) {
+        const auto &wf = wavefront();
+        if (&wf.raw_cu() == cu_ && wf.has_direct_sgprs(selector, 1)) [[likely]] {
+          return cu_->read_owned_sgpr(wf, wf.sgpr_alloc().base + selector);
+        }
+        // Older CDNA waves redirect an out-of-allocation source to s0.
+        return wf.exceeds_rounded_sgpr_allocation(selector)
+                   ? cu_->read_sgpr(wf, wf.sgpr_alloc().base)
+                   : 0u;
+      }
+      if (auto value = resolve_src_scalar_statically(op.encoding_value())) {
+        return static_cast<uint32_t>(*value);
+      }
+    }
+    return std::nullopt;
   }
 
   const Wavefront &wavefront() const {

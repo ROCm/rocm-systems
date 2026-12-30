@@ -83,6 +83,19 @@ def test_properties_reports_new_fields(monkeypatch):
     assert props.dev_comm_runtime_version_size == 4096
 
 
+def test_properties_report_rccl_gin_types(monkeypatch):
+    import nccl.core as nccl
+
+    # RCCL's ncclGinType_t values; the generated low-level GinType stops at EFA_GDA.
+    comm = _comm_reporting(monkeypatch, gin_support=(6, 7), gin_type=7, railed_gin_type=6)
+    assert comm.gin_type is nccl.NcclGinType.ANVIL_SDMA
+    assert comm.railed_gin_type is nccl.NcclGinType.ROCSHMEM_GDA
+    assert comm.properties.available_gin_types == {
+        nccl.NcclGinType.ROCSHMEM_GDA,
+        nccl.NcclGinType.ANVIL_SDMA,
+    }
+
+
 def test_properties_new_fields_none_before_nccl_2_31(monkeypatch):
     from nccl.bindings import nccl as lowpp
 

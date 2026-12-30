@@ -619,6 +619,8 @@ ncclResult_t IbMsegInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
           }
           continue;
         }
+        const uint64_t adapterGuid =
+            rcclIbAdapterGuid(devices[d]->ibdev_path, devAttr.sys_image_guid, devAttr.node_guid);
         for (int port_num = 1; port_num <= devAttr.phys_port_cnt; port_num++) {
           struct ibv_port_attr portAttr;
           if (ncclSuccess != wrap_ibv_query_port(context, port_num, &portAttr)) {
@@ -665,7 +667,7 @@ ncclResult_t IbMsegInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
           for (int dev = devOffset; dev < devCount; ++dev) {
             IbMsegDevs[IbMsegNDevs].device = d;
             IbMsegDevs[IbMsegNDevs].ibProvider = ibProvider;
-            IbMsegDevs[IbMsegNDevs].guid = devAttr.sys_image_guid;
+            IbMsegDevs[IbMsegNDevs].guid = adapterGuid;
             IbMsegDevs[IbMsegNDevs].vendorId = devAttr.vendor_id;
             IbMsegDevs[IbMsegNDevs].vendorPartId = devAttr.vendor_part_id;
             // fwVer has the same size as fw_ver: copy it in full and always NUL-terminate.

@@ -22,7 +22,7 @@ std::array<uint32_t, 3> buffer_words(const test::AtomicTargetCase &fixture, int3
                                      uint8_t th = 1,
                                      uint16_t opcode = rdna4::kBufferAtomicAddU32Vbuffer) {
   const uint32_t encoded = static_cast<uint32_t>(offset) & 0xffffffu;
-  if (fixture.arch == IsaFamily::Cdna5)
+  if (fixture.arch == IsaFamily::Cdna5) {
     return cdna5::build_vbuffer(opcode, {.soffset = 7,
                                          .vdata = 6,
                                          .rsrc = 8,
@@ -32,6 +32,7 @@ std::array<uint32_t, 3> buffer_words(const test::AtomicTargetCase &fixture, int3
                                          .idxen = 1,
                                          .vaddr = 2,
                                          .ioffset = encoded});
+  }
   return rdna4::build_vbuffer(opcode, {.soffset = 7,
                                        .vdata = 6,
                                        .rsrc = 8,

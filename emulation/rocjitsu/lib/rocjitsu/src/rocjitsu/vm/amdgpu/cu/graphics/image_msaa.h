@@ -7,10 +7,10 @@
 
 namespace rocjitsu::amdgpu {
 
-/// Byte address in an uncompressed GFX11 Z_X or R_X 2D multisample surface.
-/// pitch and height are in texels. The caller validates all selectors.
-uint64_t gfx11_msaa_address(uint64_t base, uint32_t x, uint32_t y, uint32_t layer, uint32_t sample,
-                            uint32_t pitch, uint32_t height, uint32_t bytes, uint32_t sample_log2,
-                            uint32_t swizzle);
+/// Byte offset within a GFX11 Z_X or R_X multisample block.
+/// Element and sample counts are log2 values. ImageAddressing validates the topology.
+uint32_t gfx11_msaa_offset(uint32_t x, uint32_t y, uint32_t layer, uint32_t sample,
+                           uint32_t element, uint32_t sample_bits, uint32_t block_bits,
+                           uint32_t gb_addr_config);
 
 } // namespace rocjitsu::amdgpu

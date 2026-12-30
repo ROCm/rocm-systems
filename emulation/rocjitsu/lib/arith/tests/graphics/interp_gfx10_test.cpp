@@ -136,6 +136,45 @@ TEST(Gfx10Interpolation, Wave64) {
   }
 }
 
+// VOP3 modifies LDS coefficients and implicit addends on both gfx1010 and gfx1030.
+TEST(Gfx10Interpolation, CoefficientAndImplicitAddendModifiers) {
+  constexpr uint32_t mask = 0x80000001;
+  constexpr uint64_t signs = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_C;
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (uint64_t semantics : test::hardware_semantics()) {
+      const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+      uint32_t a[32], b[32], c[32];
+      std::fill_n(a, 32, 0xff800123u);
+      std::fill_n(b, 32, 0x3f800000u);
+      std::fill_n(c, 32, 0x3f000000u);
+      ASSERT_EQ(rj_internal_arith_v_interp_mov_f32_w32_gfx10(
+                    flags, mask, signs | RJ_INTERNAL_ARITH_ALU_CLAMP, a, a, b, c),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(a[31], 0x7f800123u);
+      EXPECT_EQ(a[1], 0xff800123u);
+      for (auto call :
+           {rj_internal_arith_v_interp_p2_f32_w32_gfx1010,
+            gfx1030_with_status<rj_internal_arith_v_interp_p2_f32_w32_gfx1030, uint32_t>}) {
+        std::fill_n(a, 32, 0xbf400000u);
+        std::fill_n(c, 32, 0x3f000000u);
+        ASSERT_EQ(call(flags, mask, signs, c, a, b, c), RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(c[31], 0x3e800000u);
+        EXPECT_EQ(c[1], 0x3f000000u);
+      }
+      // The scaled half goes to the selected half of the aliased destination.
+      std::fill_n(a, 32, 0xba001234u);
+      std::fill_n(c, 32, 0x3f000000u);
+      constexpr uint64_t mode = signs | RJ_INTERNAL_ARITH_ALU_HIGH_A |
+                                RJ_INTERNAL_ARITH_ALU_HIGH_D | RJ_INTERNAL_ARITH_ALU_OMOD_2 |
+                                RJ_INTERNAL_ARITH_ALU_CLAMP;
+      ASSERT_EQ(rj_internal_arith_v_interp_p2_f16_w32_gfx10(flags, mask, mode, a, a, b, c),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(a[31], 0x38001234u);
+      EXPECT_EQ(a[1], 0xba001234u);
+    }
+  }
+}
+
 // Verified on AMD Radeon RX 6800 XT (gfx1030) and RX 5700 XT (gfx1010):
 // V_INTERP_P2_F16 uses A > B > C NaN priority, quieting the selected FP16 sNaN
 // payload (0x7dc2 -> 0x7fc2) consistently across all CPU tiers.

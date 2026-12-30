@@ -39,6 +39,15 @@ inline uint64_t sdwa_fixed_round_flags(uint64_t flags, uint64_t mode) {
   return mode & RJ_INTERNAL_ARITH_ALU_SDWA ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK : flags;
 }
 
+// GFX10 half TRANS applies OMOD and CLAMP in the arithmetic core. A
+// second SDWA pass would erase the sign of a newly underflowed result.
+template <typename Call> inline int with_native_sdwa_output(uint64_t mode, Call evaluate) {
+  if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && (mode >> 32)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return evaluate(mode & ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA));
+}
+
 // Finalize an already-scaled half result using the inherited SDWA encoding rules.
 // The arithmetic call validates all other controls before any output is finalized.
 template <typename Mask, typename Call>

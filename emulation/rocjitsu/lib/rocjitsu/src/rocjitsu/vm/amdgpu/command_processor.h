@@ -54,6 +54,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -213,7 +214,8 @@ public:
     scratch_wave_divisor_ = se_per_xcc == 0 ? 1 : se_per_xcc;
   }
 
-  /// @brief Configure scratch-backed wave slots independently of CU execution slots.
+  /// @brief Set the common scratch ID stride. A CU can use at most its wave slots.
+  /// Without an explicit stride, the largest CU determines the stride for all CUs.
   void set_scratch_slots_per_cu(uint32_t slots);
 
   /// @brief Tell this CP where its XCD sits among the SoC's XCDs.
@@ -345,6 +347,13 @@ public:
     }
   }
 
+  /// Observe this processor's packet admission and execution end after the
+  /// VM plugin group. Install during setup. Other plugin events and lifecycle
+  /// callbacks stay with the VM group.
+  void add_local_plugin(std::shared_ptr<ExecutionPlugin> plugin) {
+    dispatch_observers_.add(std::move(plugin));
+  }
+
   void add_spi(ShaderProcessorInput *spi);
 
   /// @brief Attach a CU during topology construction, before execution starts.
@@ -358,13 +367,12 @@ public:
                                                 simdojo::PortProtocol::DISPATCH);
     dispatch_ports_.push_back(add_port(std::move(port)));
     cus_.push_back(cu);
-    if (configured_scratch_slots_per_cu_ != 0) {
-      cu->set_scratch_slots_per_cu(configured_scratch_slots_per_cu_);
-    }
+    const uint32_t sgprs = cu->sgpr_allocation_block_size();
+    const uint32_t vgprs = cu->vgpr_allocation_block_size();
+    registers_.include({sgprs, sgprs, vgprs, vgprs});
     scratch_shader_engine_count_ =
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
-    scratch_waves_per_se_ =
-        std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
+    layout_scratch_ids();
     cu->set_dispatch_driver(dispatch_threads_ > 1, doorbell_event_);
     if (auto rank = xcc_id()) {
       cu->set_xcc_id(*rank);
@@ -380,8 +388,10 @@ public:
       cu->set_gws_device(gws_device_);
     }
     cu->set_on_idle([this]() { on_cu_idle(); });
-    cu->set_on_pool_ready([this, cu]() { on_cu_pool_ready(cu); });
-    on_cu_pool_ready(cu);
+    if (!cu->externally_driven()) {
+      cu->set_on_pool_ready([this, cu]() { on_cu_pool_ready(cu); });
+      on_cu_pool_ready(cu);
+    }
   }
 
   void startup() override;
@@ -708,6 +718,12 @@ private:
     CommandProcessor *owner_ = nullptr;
   };
 
+  /// Lay out disjoint scratch ID ranges using the configured stride or the largest CU.
+  void layout_scratch_ids();
+  /// Bounds shared by all XCDs when addressing the same scratch pool.
+  uint32_t device_scratch_waves_per_se() const;
+  uint32_t device_scratch_shader_engine_count() const;
+
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
   [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
                                                                  QueueCloseMode mode) noexcept;
@@ -735,6 +751,12 @@ private:
   [[nodiscard]] VmAccessOutcome init_wavefront_regs(ComputeUnitCore *cu, Wavefront *wf,
                                                     const DispatchEntry &entry,
                                                     uint32_t global_wg_id, uint32_t wf_index_in_wg);
+
+  [[nodiscard]] VmAccessOutcome init_wavefront_scratch(ComputeUnitCore *cu, Wavefront *wf,
+                                                       const DispatchEntry &entry,
+                                                       uint32_t global_wg_id,
+                                                       uint32_t wf_index_in_wg, uint32_t sys_idx,
+                                                       int flat_scratch_init_sgpr);
 
   void handle_doorbell(simdojo::Tick timestamp);
 
@@ -845,7 +867,8 @@ private:
   /// the one before it. Packets that run no shader are copied across as well, by
   /// replicate_non_kernel_entry(), so a replica's entry list is the owner's whole
   /// sequence rather than a subsequence of it.
-  void fan_out_dispatch(DispatchEntry &dp, const DispatchLaunchMetadata &launch_metadata);
+  void fan_out_dispatch(DispatchEntry &dp, const DispatchLaunchMetadata &launch_metadata,
+                        std::span<const uint32_t> participants);
 
   /// @brief Give every peer XCD a copy of a packet that runs no shader.
   ///
@@ -1057,6 +1080,31 @@ private:
   size_t active_queue_registrations_ = 0;
 
   size_t next_cu_ = 0;
+  // Static physical limits of this XCD and of the full fan-out topology.
+  struct RegisterLimits {
+    uint32_t min_sgprs = UINT32_MAX, max_sgprs = 0;
+    uint32_t min_vgprs = UINT32_MAX, max_vgprs = 0;
+    void include(RegisterLimits other) {
+      min_sgprs = std::min(min_sgprs, other.min_sgprs);
+      max_sgprs = std::max(max_sgprs, other.max_sgprs);
+      min_vgprs = std::min(min_vgprs, other.min_vgprs);
+      max_vgprs = std::max(max_vgprs, other.max_vgprs);
+    }
+    bool fits_all(const DispatchEntry &dp) const {
+      return dp.sgprs_per_wf <= min_sgprs && dp.vgprs_per_wf <= min_vgprs;
+    }
+  };
+  RegisterLimits registers_, device_registers_;
+  std::optional<uint32_t> kernel_wave_sgprs(IsaFamily arch, uint32_t rsrc1,
+                                            const DispatchEntry &entry, bool fanout) const;
+  bool has_eligible_cu(const DispatchEntry &entry) const;
+  std::optional<uint64_t> max_wgp_lds_bytes(const DispatchEntry &entry) const;
+  bool fits_when_idle(const DispatchEntry &entry) const;
+
+  // Clocked placement rotates across shader engines. Cluster members stay
+  // within one engine and rotate across its CUs.
+  size_t next_spi_ = 0;
+  std::vector<size_t> cluster_cursors_;
   size_t next_queue_idx_ = 0;
   // Almost always accessed under hw_queue_mutex_, but the teardown path in
   // handle_doorbell() must clear it AFTER unlocking (stop_doorbell_monitor() joins
@@ -1219,12 +1267,14 @@ private:
   ScratchBackingAllocator scratch_allocator_;
   /// Fixed while the CP's queues run; see set_profiling_clock().
   ProfilingClock profiling_clock_;
-  uint32_t scratch_wave_divisor_ = 1;
+  /// Zero until a frontend or device topology supplies the advertised count.
+  uint32_t scratch_wave_divisor_ = 0;
   uint32_t scratch_shader_engine_count_ = 1;
   uint32_t scratch_waves_per_se_ = 1;
   uint32_t configured_scratch_slots_per_cu_ = 0;
   uint32_t scratch_xcc_id_ = 0;
   uint32_t scratch_xcc_count_ = 1;
+  DispatchObservers dispatch_observers_;
   std::unique_ptr<CompletionTracker> completion_;
 
   std::atomic<bool> invalid_pending_{false};

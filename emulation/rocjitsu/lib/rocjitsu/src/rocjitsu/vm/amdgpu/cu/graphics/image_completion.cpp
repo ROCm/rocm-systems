@@ -6,19 +6,17 @@
 #include "rocjitsu/vm/amdgpu/cu/buffer_format_detail.h"
 #include "rocjitsu/vm/amdgpu/cu/graphics/image_bc.h"
 #include "rocjitsu/vm/amdgpu/cu/graphics/image_filter.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_footprint_filter.h"
 
 #include <cstring>
 #include <limits>
 
 namespace rocjitsu::amdgpu {
-namespace {
-using Number = BufferNumberFormat;
-
-uint32_t encode_filtered_unorm(uint64_t rounded_unorm, uint32_t unorm_width) {
-  // Normalize by repeating seven-, eight- or ten-bit fields, then round the 34
-  // fractional bits to FP32 with midpoints rounded up. This is the existing
-  // texture normalization, not ordinary division by the UNORM maximum.
-  const uint64_t numerator = rounded_unorm << (34 - 13 - unorm_width);
+uint32_t encode_filtered_unorm(uint64_t rounded_unorm, uint32_t unorm_width, uint32_t fraction_bits,
+                               bool d16) {
+  // Repeat the source field to form 34 fractional bits. D32 rounds
+  // halfway values up. Keep a low bit when D16 approaches a midpoint from below.
+  const uint64_t numerator = rounded_unorm << (34 - fraction_bits - unorm_width);
   uint64_t normalized = 0;
   for (uint32_t offset = 0; offset < 34; offset += unorm_width) {
     normalized += numerator >> offset;
@@ -26,7 +24,8 @@ uint32_t encode_filtered_unorm(uint64_t rounded_unorm, uint32_t unorm_width) {
   const uint32_t bits = std::bit_width(normalized);
   const uint32_t shift = bits > 24 ? bits - 24 : 0;
   if (shift) {
-    normalized = (normalized + (uint64_t{1} << (shift - 1))) >> shift;
+    const uint64_t rounded = (normalized + (uint64_t{1} << (shift - 1))) >> shift;
+    normalized = d16 && !(rounded & 1) && (rounded << shift) > normalized ? rounded - 1 : rounded;
   }
   if (!normalized) {
     return 0;
@@ -36,6 +35,9 @@ uint32_t encode_filtered_unorm(uint64_t rounded_unorm, uint32_t unorm_width) {
   const uint32_t exponent = leading + shift + (127 - 34);
   return (exponent << 23) | (significand & 0x7fffffu);
 }
+
+namespace {
+using Number = BufferNumberFormat;
 
 // Inspect bits without converting a nonintegral value or touching host FP
 // flags. Preparation emits fractions in [0,1] at exact multiples of 1/256;
@@ -67,7 +69,7 @@ uint32_t round_even_shift(uint32_t value, uint32_t shift) {
 }
 
 bool filter_unorm8_single(const GraphicsSampleAccess &access, uint32_t lane, uint32_t components,
-                          std::span<const std::array<uint32_t, 4>> texels,
+                          bool d16, std::span<const std::array<uint32_t, 4>> texels,
                           std::array<uint32_t, 4> &values) {
   if (access.filter_counts[lane] != 1 || access.texels_per_tap != 1 ||
       (access.taps_per_filter != 4 && access.taps_per_filter != 8)) {
@@ -104,9 +106,31 @@ bool filter_unorm8_single(const GraphicsSampleAccess &access, uint32_t lane, uin
                                                         round_even_shift(filtered[1] * mip, 5),
                                                     6)
                                  : round_even_shift(filtered[0], 3);
-    values[c] = encode_filtered_unorm(rounded, 8);
+    values[c] = encode_filtered_unorm(rounded, 8, 13, d16);
   }
   return true;
+}
+
+// Align FP32 to 43 bits. Anisotropic trilinear weights use up to
+// 16 spatial, 8 mip and 11 anisotropic fractional bits.
+// The largest and smallest terms may cancel in any order. Summing them
+// as doubles loses low bits even within a single XY footprint.
+double gfx10_fp32_footprint(const std::array<double, 4> &channels,
+                            const std::array<double, 4> &weights, int exponent) {
+  __int128_t sum = 0;
+  for (size_t i = 0; i < channels.size(); ++i) {
+    const auto significand = static_cast<int64_t>(std::ldexp(channels[i], 42 - exponent));
+    const auto weight = static_cast<int64_t>(weights[i] * 0x1p35);
+    sum += static_cast<__int128_t>(significand) * weight;
+  }
+  // Round to odd on conversion to double. The texture accumulator will
+  // round down to 35 bits and needs to distinguish either side of a tie.
+  const __int128_t magnitude = sum < 0 ? -sum : sum;
+  const int shift = std::bit_width(static_cast<uint64_t>(magnitude >> 53));
+  const auto high = static_cast<uint64_t>(magnitude >> shift);
+  const bool sticky = magnitude != (static_cast<__int128_t>(high) << shift);
+  const double value = std::ldexp(double(high | sticky), exponent - 42 - 35 + shift);
+  return sum < 0 ? -value : value;
 }
 
 constexpr float kFilterNan = std::bit_cast<float>(0xffc00000u);
@@ -146,9 +170,12 @@ double filter_image_float_texels(std::array<double, 4> channels,
     return channels[selected]; // Preserve signed zero at an exact texel center.
   }
 
-  // RDNA3/4 filters align contributing texels to a shared exponent,
-  // truncating toward zero: twelve bits for sRGB/FP16, twenty-five for FP32.
+  // RDNA aligns contributing texels to a shared exponent, truncating
+  // toward zero. GFX10 keeps 21/43 bits for sRGB or FP16/FP32 respectively.
   const int exponent = maximum > 0 ? std::ilogb(maximum) : 0;
+  if (precision == 43) {
+    return gfx10_fp32_footprint(channels, weights, exponent);
+  }
   const double scale = std::ldexp(1.0, int(precision) - 1 - exponent);
   for (uint32_t i = 0; i < channels.size(); ++i) {
     if (!(unaligned & (1u << i))) {
@@ -187,7 +214,7 @@ public:
     }
   }
 
-  void add(double term) {
+  void add(double term, bool gfx10 = false) {
     if (!std::isfinite(value) || !std::isfinite(term)) {
       value += term;
       if (std::isnan(value)) {
@@ -198,6 +225,16 @@ public:
     if (term != 0) {
       int term_exponent;
       std::frexp(term, &term_exponent);
+      // GFX10 drops the smaller signed contribution if its shift exceeds
+      // the accumulator width, including a tiny negative term's sign bit.
+      if (gfx10 && has_exponent_) {
+        if (exponent - term_exponent > 35) {
+          return;
+        }
+        if (term_exponent - exponent > 35) {
+          value = 0;
+        }
+      }
       exponent = has_exponent_ ? std::max(exponent, term_exponent) : term_exponent;
       has_exponent_ = true;
     }
@@ -223,6 +260,21 @@ private:
 
 } // namespace
 
+double blend_image_footprints(std::span<const double> terms, bool fixed) {
+  // GFX10 accumulates the coarser mip first and the higher slice first
+  // within each level. Cancellation retains the accumulator exponent.
+  ImageFilterAccumulator accumulator(terms.back());
+  for (auto i = terms.size() - 1; i; --i) {
+    accumulator.add(terms[i - 1], true);
+  }
+  // Each fixed contribution already occupies an integer 35-bit field.
+  // Carry can raise the shared exponent above that starting precision.
+  const int exponent = fixed ? std::max(35, accumulator.exponent) : accumulator.exponent;
+  return std::isfinite(accumulator.value) && accumulator.value != 0
+             ? round_image_filter_result(accumulator.value, exponent, true)
+             : accumulator.value;
+}
+
 void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemState &d) {
   const uint32_t registers = d.buffer_d16 ? (d.buffer_components + 1) / 2 : d.buffer_components;
   if (!d.lds_dst && !cu.owns_vgpr_range(wf, d.dst_reg_base, registers)) {
@@ -246,12 +298,28 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
   for (uint32_t c = 1; c < channel_offsets.size(); ++c) {
     channel_offsets[c] = channel_offsets[c - 1] + format.widths[c - 1] / 8;
   }
+  uint64_t mip_blend_mask = 0;
+  if (cu.arch() == IsaFamily::Rdna4 && d.graphics_sample) {
+    for (uint64_t active = d.exec_mask; active; active &= active - 1) {
+      const unsigned lane = std::countr_zero(active);
+      const float fraction = d.graphics_sample->mip_fractions[lane];
+      if (fraction > 0 && fraction < 1) {
+        mip_blend_mask |= uint64_t{15} << (lane & ~3u);
+      }
+    }
+  }
   for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
     if (!(d.exec_mask & (1ULL << lane))) {
       continue;
     }
     if (d.image_status && d.image_status->zero_sample_result(lane)) {
       write_format_load_lane(wf, cu, d, lane, {});
+      destinations_materialized = true;
+      continue;
+    }
+    if (rdna_non_depth_comparison(d)) {
+      write_format_load_lane(wf, cu, d, lane,
+                             non_depth_comparison_result(d, d.graphics_sample->gather));
       destinations_materialized = true;
       continue;
     }
@@ -293,7 +361,8 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
                              (uint64_t{1} << lane))) {
         return values;
       }
-      if (d.graphics_sample && d.graphics_sample->gather && !valid) {
+      // An out-of-range MSAA load still applies the descriptor selectors to an empty texel.
+      if (d.image_sampling && d.graphics_sample && d.graphics_sample->gather && !valid) {
         return values;
       }
       if (integer_texels) {
@@ -319,12 +388,22 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
           const uint32_t color = d.graphics_sample->border_color;
           const bool one = image_border_component_is_one(color, selector);
           values[i] = one ? (buffer_format_is_integer(format.number) ? 1u : 0x3f800000u) : 0;
+          if (one && (format.number == Number::Uscaled || format.number == Number::Sscaled)) {
+            const unsigned width = format.widths[selector - 4];
+            values[i] = std::bit_cast<uint32_t>(
+                static_cast<float>((1u << (width - (format.number == Number::Sscaled))) - 1));
+          }
         } else if (d.image_srgb && selector >= 4 && selector <= 6) {
           const float value = std::bit_cast<float>(values[i]);
           const float linear =
               value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
           // RDNA3/4 texture decoding rounds sRGB channels to BF16 precision.
           values[i] = std::bit_cast<uint32_t>(util::bf16_to_f32(util::f32_to_bf16_rne(linear)));
+        }
+        if (d.image_sampling && d.graphics_sample && d.graphics_sample->gather &&
+            (d.buffer_format == 76 || d.buffer_format == 78) && selector >= 4 &&
+            format.widths[selector - 4] == 8) {
+          values[i] = 0;
         }
         if (d.image_sampling && format.number == Number::Float &&
             !(d.graphics_sample && d.graphics_sample->gather && !d.graphics_sample->comparison)) {
@@ -341,8 +420,16 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
       }
       if (d.graphics_sample && d.graphics_sample->comparison) {
         const auto &comparison = *d.graphics_sample->comparison;
-        const float reference = comparison.references[lane];
+        const float reference = rdna_depth_reference(d, comparison.references[lane]);
         for (uint32_t i = 0; i < d.buffer_components; ++i) {
+          const uint32_t selector = (d.buffer_selectors >> (3 * i)) & 7;
+          if (selector < 4) {
+            continue;
+          }
+          if (format.widths[selector - 4] == 8) {
+            values[i] = 0;
+            continue;
+          }
           const float value = std::bit_cast<float>(values[i]);
           values[i] =
               image_depth_comparison(comparison.function, reference, value) ? 0x3f800000u : 0;
@@ -361,16 +448,18 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
         const uint32_t first = tap * access.texels_per_tap;
         values[i] = texel(first)[0];
         if (access.filters[0].cube_corners[lane][0] & (1u << tap)) {
-          // Integer cube gathers return zero at the missing corner.
           if (buffer_format_is_integer(format.number)) {
-            values[i] = 0;
+            values[i] =
+                integer_image_corner(d, values[i], texel(first + 1)[0], texel(first + 2)[0]);
             continue;
           }
           const double a = std::bit_cast<float>(values[i]);
           const double b = std::bit_cast<float>(texel(first + 1)[0]);
           const double c = std::bit_cast<float>(texel(first + 2)[0]);
-          values[i] = std::bit_cast<uint32_t>(
-              static_cast<float>((a * 21846 + b * 21845 + c * 21845) / 65536));
+          // The current face receives the remainder of the Q16 weight.
+          ImageFootprintFilter filter(d, 0);
+          filter.add({0, c, b, a}, {1, 0, 0, 0}, 0);
+          values[i] = filter.result(d.buffer_d16);
         }
       }
     } else if (d.graphics_sample && d.graphics_sample->tap_count >= 4) {
@@ -383,170 +472,41 @@ void complete_image_load(Wavefront &wf, ComputeUnitCore &cu, const VectorMemStat
       for (uint32_t tap = 1; tap < tap_count; ++tap) {
         texels[tap] = texel(tap);
       }
-      if (!(integer_texels && filter_unorm8_single(*d.graphics_sample, lane, d.buffer_components,
-                                                   std::span(texels).first(tap_count), values))) {
-        std::array<std::array<std::array<double, 4>, 2>, GraphicsSampleAccess::kMaxFilters> weights;
-        const uint32_t levels =
-            d.graphics_sample->taps_per_filter == 8 * d.graphics_sample->texels_per_tap ? 2 : 1;
-        for (uint32_t filter = 0; filter < filter_count; ++filter) {
-          for (uint32_t level = 0; level < levels; ++level) {
-            const double x = d.graphics_sample->filters[filter].fractions[lane][level][0];
-            const double y = d.graphics_sample->filters[filter].fractions[lane][level][1];
-            weights[filter][level] = {(1 - x) * (1 - y), x * (1 - y), (1 - x) * y, x * y};
-          }
-        }
+      if (!(integer_texels &&
+            filter_unorm8_single(*d.graphics_sample, lane, d.buffer_components, d.buffer_d16,
+                                 std::span(texels).first(tap_count), values))) {
+        const auto &access = *d.graphics_sample;
+        const uint32_t levels = access.taps_per_filter == 8 * access.texels_per_tap ? 2 : 1;
         for (uint32_t c = 0; c < d.buffer_components; ++c) {
-          const uint32_t selector = (d.buffer_selectors >> (3 * c)) & 7;
-          const bool bc_scalar =
-              !d.graphics_sample->comparison && d.image_bc_format && d.image_bc_format->scalar();
-          const bool bc_signed = bc_scalar && d.image_bc_format->signed_channels();
-          const bool fixed_unorm =
-              !d.graphics_sample->comparison && format.number == Number::Unorm &&
-              (format.widths[0] == 8 || format.widths[0] == 10) && (!d.image_srgb || selector == 7);
-          const uint32_t unorm_width = bc_signed ? 7 : format.widths[0] == 10 ? 10 : 8;
-          const uint32_t unorm_max = (1u << unorm_width) - 1;
-          const auto filter_level = [&](uint32_t filter_index, uint32_t level) {
-            std::array<double, 4> channels{};
-            const auto &access = *d.graphics_sample;
-            const uint32_t corners = access.filters[filter_index].cube_corners[lane][level];
-            for (uint32_t tap = 0; tap < 4; ++tap) {
-              const uint32_t first =
-                  filter_index * access.taps_per_filter + (level * 4 + tap) * access.texels_per_tap;
-              const auto channel = [&](uint32_t source) {
-                if (integer_texels) {
-                  return double(texels[first + source][c]);
-                }
-                const double value = std::bit_cast<float>(texels[first + source][c]);
-                // BC4/5 retain six fractional bits in decoded texel units.
-                if (bc_scalar) {
-                  return buffer_format_round_even(value * unorm_max * 64) / 64;
-                }
-                return fixed_unorm ? buffer_format_round_even(value * unorm_max) : value;
-              };
-              channels[tap] = channel(0);
-              if (corners & (1u << tap)) {
-                channels[tap] =
-                    (channels[tap] * 21846 + channel(1) * 21845 + channel(2) * 21845) / 65536;
+          ImageFootprintFilter filter(d, c, std::bit_floor(filter_count));
+          for (unsigned mip = 0; mip < levels; ++mip) {
+            // The accumulator consumes footprints in reverse submission order.
+            const unsigned level = cu.arch() == IsaFamily::Rdna4 ? levels - 1 - mip : mip;
+            const double fraction = access.mip_fractions[lane];
+            const double mip_weight = level ? fraction : 1.0 - fraction;
+            if (mip_weight == 0) {
+              continue;
+            }
+            for (unsigned index = filter_count; index--;) {
+              const auto &footprint = access.filters[index];
+              const double x = footprint.fractions[lane][level][0];
+              const double y = footprint.fractions[lane][level][1];
+              const double weight =
+                  mip_weight * image_anisotropic_filter_weight(filter_count, index);
+              const std::array weights{(1 - x) * (1 - y) * weight, x * (1 - y) * weight,
+                                       (1 - x) * y * weight, x * y * weight};
+              std::array<double, 4> channels;
+              for (unsigned tap = 0; tap < 4; ++tap) {
+                const unsigned first =
+                    index * access.taps_per_filter + (level * 4 + tap) * access.texels_per_tap;
+                const uint32_t value = texels[first][c];
+                channels[tap] = integer_texels ? value / 255.0 : std::bit_cast<float>(value);
               }
+              const unsigned corners = footprint.cube_corners[lane][level];
+              filter.add(channels, weights, corners ? std::countr_zero(corners) : 4);
             }
-            const auto &level_weights = weights[filter_index][level];
-            if (!fixed_unorm && !bc_scalar) {
-              return filter_image_float_texels(
-                  channels, level_weights, corners,
-                  format.number == Number::Float && format.widths[0] == 32 ? 25 : 12);
-            }
-            return channels[0] * level_weights[0] + channels[1] * level_weights[1] +
-                   channels[2] * level_weights[2] + channels[3] * level_weights[3];
-          };
-          if (bc_scalar) {
-            // BC4/5 accumulate weighted mips with 27 fractional texel bits.
-            // Keep mip contributions separate: RDNA3 consumes the smaller mip
-            // first, RDNA4 the larger one. Cancellation and exponent growth
-            // make that order observable even after texture normalization.
-            ImageFilterAccumulator accumulator(0);
-            const uint32_t normalization = std::bit_floor(filter_count);
-            for (uint32_t pass = 0; pass < levels; ++pass) {
-              const uint32_t level =
-                  cu.arch() == rocjitsu::IsaFamily::Rdna4 ? pass : levels - 1 - pass;
-              const double mip_weight = levels == 1 ? 1.0
-                                        : level     ? d.graphics_sample->mip_fractions[lane]
-                                                    : 1.0 - d.graphics_sample->mip_fractions[lane];
-              for (uint32_t filter = 0; filter < filter_count; ++filter) {
-                const double value = filter_level(filter, level) * mip_weight *
-                                     image_anisotropic_filter_weight(filter_count, filter) *
-                                     normalization;
-                accumulator.add(buffer_format_round_even(value * 0x1p27) * 0x1p-27);
-              }
-            }
-            // Round to 29 significant bits, retaining at least eight integer
-            // bits, then discard signed low bits before magnitude conversion.
-            const double scale = std::ldexp(1.0, 29 - std::max(8, accumulator.exponent));
-            const double filtered =
-                buffer_format_round_even(accumulator.value * scale) / scale / normalization;
-            const double units = std::floor(filtered * 0x1p13);
-            values[c] = encode_filtered_unorm(static_cast<uint64_t>(std::abs(units)), unorm_width) |
-                        (units < 0 ? 0x80000000u : 0);
-            continue;
           }
-          const auto filter_sample = [&](uint32_t filter_index) {
-            double filtered = filter_level(filter_index, 0);
-            if (d.graphics_sample->taps_per_filter == 8 * d.graphics_sample->texels_per_tap) {
-              const double fraction = d.graphics_sample->mip_fractions[lane];
-              if (fixed_unorm) {
-                // Each weighted mip retains nineteen fractional texel-value bits
-                // before the two contributions are added. Fixed texel values
-                // and Q8 fractions keep these binary scales exact and normal.
-                filtered =
-                    (buffer_format_round_even(filtered * (1 - fraction) * 0x1p19) +
-                     buffer_format_round_even(filter_level(filter_index, 1) * fraction * 0x1p19)) *
-                    0x1p-19;
-              } else {
-                // Do not multiply an unused mip's NaN/infinity by zero, or lose
-                // signed zero at an exact mip level.
-                if (fraction == 1) {
-                  filtered = filter_level(filter_index, 1);
-                } else if (fraction != 0) {
-                  filtered =
-                      0.0 + filtered * (1 - fraction) + filter_level(filter_index, 1) * fraction;
-                }
-                if (std::isnan(filtered)) {
-                  filtered = kFilterNan;
-                }
-              }
-            }
-            return filtered;
-          };
-          double filtered;
-          int accumulation_exponent = 0;
-          if (filter_count > 1) {
-            const auto weighted_filter = [&](uint32_t index) {
-              const double value =
-                  filter_sample(index) * image_anisotropic_filter_weight(filter_count, index);
-              // The UNORM accumulator normalizes after summation. Each weighted
-              // contribution retains nineteen fractional texel-value bits.
-              return fixed_unorm
-                         ? buffer_format_round_even(value * std::bit_floor(filter_count) * 0x1p19) *
-                               0x1p-19
-                         : value;
-            };
-            filtered = weighted_filter(0);
-            if (fixed_unorm) {
-              for (uint32_t filter_index = 1; filter_index < filter_count; ++filter_index) {
-                filtered += weighted_filter(filter_index);
-              }
-            } else {
-              ImageFilterAccumulator accumulator(filtered);
-              for (uint32_t filter_index = 1; filter_index < filter_count; ++filter_index) {
-                accumulator.add(weighted_filter(filter_index));
-              }
-              filtered = accumulator.value;
-              accumulation_exponent = accumulator.exponent;
-            }
-          } else {
-            filtered = filter_sample(0);
-          }
-          if (fixed_unorm) {
-            // Anisotropic accumulation rounds half up before normalization, then
-            // discards the normalization remainder. A single filter rounds even.
-            const uint64_t rounded_unorm =
-                filter_count > 1
-                    ? static_cast<uint64_t>(std::floor(filtered * 0x1p13 + 0.5)) /
-                          std::bit_floor(filter_count)
-                    : static_cast<uint64_t>(buffer_format_round_even(filtered * 0x1p13));
-            values[c] = encode_filtered_unorm(rounded_unorm, unorm_width);
-            continue;
-          } else if (std::isfinite(filtered) && filtered != 0) {
-            const int exponent =
-                filter_count > 1 ? accumulation_exponent : 1 + std::ilogb(std::abs(filtered));
-            filtered = round_image_filter_result(
-                filtered, exponent, format.number == Number::Float && format.widths[0] == 32);
-          }
-          values[c] = std::bit_cast<uint32_t>(static_cast<float>(filtered));
-          // Sampling flushes FP32 underflow at the output as well as the input.
-          if (format.number == Number::Float && format.widths[0] == 32 &&
-              (values[c] & 0x7fffffffu) < 0x00800000u) {
-            values[c] &= 0x80000000u;
-          }
+          values[c] = filter.result(d.buffer_d16, (mip_blend_mask >> lane) & 1u);
         }
       }
     }

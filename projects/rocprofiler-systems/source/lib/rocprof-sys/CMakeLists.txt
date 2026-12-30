@@ -28,7 +28,16 @@ add_subdirectory(library)
 
 target_link_libraries(
     rocprofiler-systems-object-library
-    PRIVATE rocprofiler-systems::rocprofiler-systems-interface-library
+    PRIVATE
+        rocprofiler-systems::rocprofiler-systems-interface-library
+        rocprofiler-systems::rocprofiler-systems-threads-service
+)
+
+target_link_libraries(
+    rocprofiler-systems-object-library
+    PRIVATE
+        rocprofiler-systems::rocprofiler-systems-papi-counter-service
+        rocprofiler-systems::rocprofiler-systems-posix-backend
 )
 
 # Preserve frame pointers so that libunwind can reliably unwind through
@@ -66,6 +75,7 @@ target_link_libraries(
         rocprofiler-systems::rocprofiler-systems-interface-library
         rocprofiler-systems::rocprofiler-systems-core
         rocprofiler-systems::rocprofiler-systems-binary
+        rocprofiler-systems::rocprofiler-systems-threads-service
 )
 
 # The PMC objects are consumed via $<TARGET_OBJECTS>, so the backend target has to be
@@ -78,6 +88,11 @@ if(ROCPROFSYS_HIPFILE_SUPPORT)
         PRIVATE rocprofiler-systems::rocprofiler-systems-hipfile-backend
     )
 endif()
+
+target_link_libraries(
+    rocprofiler-systems-static-library
+    PRIVATE rocprofiler-systems::rocprofiler-systems-papi-counter-service
+)
 
 set_target_properties(
     rocprofiler-systems-static-library
@@ -116,6 +131,7 @@ target_link_libraries(
         rocprofiler-systems::rocprofiler-systems-interface-library
         rocprofiler-systems::rocprofiler-systems-core
         rocprofiler-systems::rocprofiler-systems-binary
+        rocprofiler-systems::rocprofiler-systems-threads-service
 )
 
 if(ROCPROFSYS_HIPFILE_SUPPORT)
@@ -124,6 +140,11 @@ if(ROCPROFSYS_HIPFILE_SUPPORT)
         PRIVATE rocprofiler-systems::rocprofiler-systems-hipfile-backend
     )
 endif()
+
+target_link_libraries(
+    rocprofiler-systems-shared-library
+    PRIVATE rocprofiler-systems::rocprofiler-systems-papi-counter-service
+)
 
 target_link_options(
     rocprofiler-systems-shared-library

@@ -202,6 +202,14 @@ struct LaunchFlags {
                          "Number of local ranks to launch per process-grid node",
                          ucli::ValueMode::Required,
                          "N"});
+  std::shared_ptr<rjtools::StringListFlag> component_config =
+      std::make_shared<rjtools::StringListFlag>(
+          ucli::FlagInfo{"--component-config",
+                         {},
+                         "Override settings for one component type",
+                         ucli::ValueMode::Required,
+                         "TYPE:KEY=VALUE[,KEY=VALUE...]"},
+          "requires TYPE:KEY=VALUE[,KEY=VALUE...]");
   std::shared_ptr<rjtools::StringListFlag> option = std::make_shared<rjtools::StringListFlag>(
       ucli::FlagInfo{"--option",
                      {"-o"},
@@ -294,7 +302,7 @@ struct LaunchFlags {
     if (command
             .add_flags("Simulation configuration",
                        {config, profile, node, exec_mode, plugin, gpus_per_node, cpu_thread_budget,
-                        wait_checking, bit_exact, option, thread_budget_table},
+                        wait_checking, bit_exact, option, component_config, thread_budget_table},
                        diagnostic)
             .failed() ||
         command
