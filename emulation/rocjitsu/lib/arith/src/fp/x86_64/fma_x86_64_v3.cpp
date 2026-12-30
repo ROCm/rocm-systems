@@ -34,17 +34,17 @@ template <bool Dx9Zero, FmaOperands Operands = FmaOperands::Registers, bool Sepa
 void run(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint32_t *a,
          const uint32_t *b, const uint32_t *c, uint32_t literal = 0, uint64_t flags = 0) {
   const __m256i keep_a =
-      _mm256_set1_epi32((instruction_flags & RJ_ARITH_ALU_ABS_A) ? 0x7fffffff : -1);
+      _mm256_set1_epi32((instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) ? 0x7fffffff : -1);
   const __m256i flip_a =
-      _mm256_set1_epi32((instruction_flags & RJ_ARITH_ALU_NEG_A) ? INT32_MIN : 0);
+      _mm256_set1_epi32((instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) ? INT32_MIN : 0);
   const __m256i keep_b =
-      _mm256_set1_epi32((instruction_flags & RJ_ARITH_ALU_ABS_B) ? 0x7fffffff : -1);
+      _mm256_set1_epi32((instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_B) ? 0x7fffffff : -1);
   const __m256i flip_b =
-      _mm256_set1_epi32((instruction_flags & RJ_ARITH_ALU_NEG_B) ? INT32_MIN : 0);
+      _mm256_set1_epi32((instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_B) ? INT32_MIN : 0);
   const __m256i keep_c =
-      _mm256_set1_epi32((instruction_flags & RJ_ARITH_ALU_ABS_C) ? 0x7fffffff : -1);
+      _mm256_set1_epi32((instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_C) ? 0x7fffffff : -1);
   const __m256i flip_c =
-      _mm256_set1_epi32((instruction_flags & RJ_ARITH_ALU_NEG_C) ? INT32_MIN : 0);
+      _mm256_set1_epi32((instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_C) ? INT32_MIN : 0);
   const float scales[] = {1, 2, 4, 0.5f};
   const uint32_t omod = (instruction_flags >> 6) & 3;
   const auto scale = _mm256_set1_ps(scales[omod]);
@@ -66,7 +66,7 @@ void run(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint
           _mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + i)), keep_c),
           flip_c));
     }
-    if (Dx9Zero || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+    if (Dx9Zero || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
       va = flush_denorm_f32(va);
       vb = flush_denorm_f32(vb);
       vc = flush_denorm_f32(vc);
@@ -84,15 +84,15 @@ void run(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint
     } else {
       result = _mm256_fmadd_ps(va, vb, vc);
     }
-    if (Dx9Zero || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+    if (Dx9Zero || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
       result = flush_denorm_f32(result);
     }
     if (omod) {
       result = prepare_omod_f32(result, instruction_flags);
       result = _mm256_mul_ps(result, scale);
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
-      result = clamp_f32(result, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+      result = clamp_f32(result, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
     }
     __m256i lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> i)),
                                                _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));

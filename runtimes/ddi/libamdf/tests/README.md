@@ -3,7 +3,7 @@
 
 # AMDF validation
 
-Run these commands from `runtimes`:
+Run these checks from `runtimes`.
 
 ```sh
 cargo test --workspace --all-targets --locked
@@ -13,20 +13,52 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 python3 ddi/libamdf/tests/abi/check_layout.py
 ```
 
-The ABI probe compares independently compiled C and Rust layouts against the
-vendored AMDF headers. The headers are based on
-`hrx-system@8bdaeca172e5cbcbcd83edb5284c4407e7e02ee8` with a local
-native-event clarification. The upstream CTS is not run by the Cargo test
-suite.
+The ABI probe compares layouts and constants from the mirrored C headers
+and the checked-in Rust bindings. To check the mirror itself, use the
+[pinned HRX System checkout](../../../api-headers/README.md#source-authority).
 
-On a Linux x86-64 host with an accessible GFX1201 GPU, run the opt-in
-[cross-frontend queue fault probes](../../rocddi/tests/gpu/README.md):
+```sh
+python3 ddi/libamdf/tests/abi/check_layout.py --hrx-system /path/to/hrx-system
+```
+
+This verifies the entire header set byte for byte after replacing just the
+copyright and license notice. It then compiles the C probe against HRX
+System's headers. To include this check in CTest, configure with
+`-DROCM_RUNTIMES_HRX_SYSTEM=/path/to/hrx-system`. With no checkout
+specified, `amdf.layout` compares the bundled C headers with the Rust bindings.
+
+After a [CMake build](../../../README.md) with testing enabled, run the
+[native C probes](abi/) for core v20, GPU v1–v6, memory and queue operations.
+The first command needs no GPU. The second requires Linux GPU access and adds
+memory and empty-queue checks. On a single GPU, the combined library
+also checks that a shared HSA host lock prevents AMDF backing release
+until unlock.
+
+```sh
+ctest --test-dir /tmp/rocddi-cmake -R '^amdf\.' --output-on-failure
+AMDF_REQUIRE_GPU=1 ctest --test-dir /tmp/rocddi-cmake \
+  -R '^amdf\.smoke\.(memory|queue)$' --output-on-failure
+```
+
+The queue probe normally leaves every queue empty. On a GFX1201 GPU, the
+following opt-in mode also submits two SDMA buffers containing only NOPs
+through the kernel queue. It checks each returned completion point before
+releasing command memory. The environment variable requires at least one
+matching family.
+
+```sh
+AMDF_REQUIRE_GPU=1 AMDF_REQUIRE_KERNEL_SDMA=1 ctest --test-dir /tmp/rocddi-cmake \
+  -R '^amdf\.smoke\.queue$' --output-on-failure
+```
+
+On Linux x86-64 with a GFX1201 GPU, the opt-in
+[cross-frontend queue fault probes](../../rocddi/tests/gpu/README.md)
+exercise native error handling.
 
 ```sh
 ddi/rocddi/tests/gpu/run_queue_faults.sh /tmp/rocddi-cmake/lib
 ```
 
-The C sources in `tests/abi` provide native ABI, memory, and queue probes.
 The [GPU examples](../examples/README.md) provide build commands and checked
 workloads for memory, PM4, AQL, and SDMA. Cargo tests do not execute those
 GPU workloads or the upstream CTS. The [API support map](../docs/api-support.md)

@@ -3,6 +3,7 @@
 
 // Keep the large AddrLib3 ABI behind one fixed-size surface-layout operation.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -91,8 +92,19 @@ bool Create(const RocAddr3Input& request, AddrOwner& owner) {
 }
 
 bool ValidInput(const RocAddr3Input* request) {
-  return request != nullptr && request->mip_levels != 0 &&
-         request->mip_levels <= (request->family == 0x98 ? 32u : 16u) && request->width != 0 &&
+  // Bound the native scratch arrays (AddrLib3 has 17 levels, AddrLib2
+  // has 16) before computing the minimum extent of the last mip.
+  if (request == nullptr || request->mip_levels == 0 ||
+      request->mip_levels > (request->family == 0x98 ? 17u : 16u)) {
+    return false;
+  }
+  uint32_t longest = std::max(request->width, request->height);
+  if (request->resource_type == ADDR_RSRC_TEX_3D) {
+    longest = std::max(longest, request->slices);
+  }
+  return longest >= (1u << (request->mip_levels - 1)) &&
+         (request->resource_type != ADDR_RSRC_TEX_1D || request->height == 1) &&
+         request->width != 0 &&
          request->height != 0 && request->slices != 0 &&
          request->bits_per_pixel >= 8 && request->bits_per_pixel <= 128 &&
          (request->bits_per_pixel & (request->bits_per_pixel - 1)) == 0 &&
@@ -226,7 +238,7 @@ extern "C" int rocaddr3_compute(const RocAddr3Input* request,
       return 0;
     }
     // ROCr excludes linear storage for native multidimensional and mipmapped
-    // textures. Choose its last mode within a 2:1 size bound.
+    // textures. Choose the last mode within twice the minimum valid size.
     if (request->linear == 0 && (request->height > 1 || request->mip_levels > 1)) {
       modes.validModes.swLinear = 0;
     }
@@ -242,10 +254,10 @@ extern "C" int rocaddr3_compute(const RocAddr3Input* request,
           ADDR_OK || candidate.surfSize == 0) {
         continue;
       }
-      if (chosen < 0 ||
-          candidate.surfSize <= smallest ||
-          candidate.surfSize - smallest <= smallest) {
-        smallest = candidate.surfSize;
+      // A new minimum is itself eligible and supersedes every earlier
+      // mode. An eligible larger mode must never raise the size bound.
+      if (candidate.surfSize < smallest) smallest = candidate.surfSize;
+      if (candidate.surfSize - smallest <= smallest) {
         chosen = mode;
       }
     }

@@ -603,6 +603,8 @@ class Device : public NullDevice {
 
   virtual amd::Memory* ImportShareableVMMHandle(void* osHandle);
 
+  const bool isFineGrainSupported() const override { return settings().svmAtomics_; }
+
   //! Returns SRD manger object
   SrdManager& srds() const { return *srdManager_; }
 

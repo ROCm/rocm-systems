@@ -224,6 +224,7 @@ constexpr uint64_t kVirtualLdsScannerTailPackets = 512;
 /// virtual-LDS state is carried by the rocjitsu ELF section and AQL rewrite.
 /// @brief Runtime configuration consumed by the HSA tools hook.
 struct HookConfig {
+  std::optional<uint64_t> host_cpu_flags;
   TargetInfo target{};
   std::optional<TargetInfo> source_override;
   std::optional<TargetInfo> guest_target;
@@ -403,6 +404,7 @@ void restore_signal_backtrace_handlers() {
   }
 
   HookConfig config;
+  config.host_cpu_flags = dbt_guest->host_cpu_flags;
   config.target = *target;
   config.source_override = *guest;
   config.guest_target = *guest;
@@ -4502,6 +4504,7 @@ hsa_status_t HSA_API rj_executable_load_agent_code_object(
   // never be dispatched in the current process. Keep the code object loadable if
   // an independent kernel fails translation; the skipped-kernel diagnostic names
   // the symbol that is redirected to a target no-op stub.
+  translator_options.host_cpu_flags = config->host_cpu_flags;
   translator_options.skip_failed_kernels = true;
   // gfx1250 A0 and B0 share a machine ID. Select the same-ISA translation
   // profile from the configured revisions.

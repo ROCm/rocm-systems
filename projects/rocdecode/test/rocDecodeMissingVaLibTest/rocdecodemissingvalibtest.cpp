@@ -31,7 +31,7 @@ THE SOFTWARE.
 // rocDecCreateDecoder:
 //   - return ROCDEC_NOT_INITIALIZED,
 //   - do not let a C++ exception cross the C API,
-//   - leave the create output handle untouched,
+//   - set the create output handle to NULL,
 //   - behave the same on a repeated call (the VaContext singleton retries
 //     construction after a failed attempt),
 // and that no VA DLL was loaded into the process.
@@ -189,7 +189,7 @@ void RunChecks(GetDecoderCapsFn get_caps, CreateDecoderFn create_decoder) {
         Check(!threw, "rocDecCreateDecoder does not throw" + tag);
         Check(status == ROCDEC_NOT_INITIALIZED,
               "rocDecCreateDecoder returns ROCDEC_NOT_INITIALIZED" + tag + ", got " + std::to_string(status));
-        Check(handle == sentinel, "rocDecCreateDecoder leaves the output handle untouched" + tag);
+        Check(handle == nullptr, "rocDecCreateDecoder sets the output handle to NULL" + tag);
     }
 }
 

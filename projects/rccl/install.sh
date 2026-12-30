@@ -124,7 +124,7 @@ function display_help()
     echo "    -DDWORDX4_INTRINSICS=OFF              Disable dwordx4 intrinsics (default: ON)"
     echo "    -DENABLE_COMPRESS=OFF                 Disable GPU code compression (default: ON)"
     echo "    -DENABLE_IFC=ON                       Enable indirect function call (default: OFF)"
-    echo "    -DENABLE_RCCL_EP_IN_LIBRCCL=ON        Compile rccl_ep into librccl.so instead of the standalone librccl_ep.so; gfx9 only (default: OFF)"
+    echo "    -DENABLE_RCCL_EP_IN_LIBRCCL=ON        Compile rccl_ep into librccl.so instead of the standalone librccl_ep.so; gfx942 and gfx950 only (default: OFF)"
     echo "    -DFAULT_INJECTION=OFF                 Disable fault injection (default: ON)"
     echo "    -DRCCL_POISON_HIP_ATOMICS=OFF         Allow __hip_atomic_* builtins in RCCL sources (default: ON)"
     echo "    -DRCCL_ROCPROFILER_REGISTER=OFF       Disable rocprofiler-register support (default: ON)"

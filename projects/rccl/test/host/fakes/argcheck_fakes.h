@@ -4,7 +4,7 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Seams for the symbols defined by src/misc/argcheck.cc. PtrCheck is a plain accept.
+// Seams for the symbols defined by src/misc/argcheck.cc. PtrCheck rejects only NULL, as the real one does.
 
 #ifndef RCCL_TEST_HOST_ARGCHECK_FAKES_H_
 #define RCCL_TEST_HOST_ARGCHECK_FAKES_H_

@@ -6,7 +6,9 @@
 #include "context.h"
 #include "hip.h"
 
-#include <cstdlib>
+#include <cerrno>
+#include <cstdint>
+#include <limits>
 #include <system_error>
 
 namespace hipFile {
@@ -35,6 +37,18 @@ getHipAmdFileWritePtr()
     static hipAmdFileWrite_t hipAmdFileWritePtr{
         reinterpret_cast<hipAmdFileWrite_t>(hipGetProcAddressHelper("hipAmdFileWrite"))};
     return hipAmdFileWritePtr;
+}
+
+/// Converts a nonzero status from hipAmdFileRead()/hipAmdFileWrite(), an errno
+/// value of either sign, to a positive errno value. The most negative int32_t
+/// has no positive counterpart, so it becomes EIO.
+static int
+statusToErrno(int32_t status)
+{
+    if (status == std::numeric_limits<int32_t>::min()) {
+        return EIO;
+    }
+    return status < 0 ? -status : status;
 }
 
 /// Throws Hip::RuntimeError(error) if error != hipSuccess
@@ -158,7 +172,7 @@ Hip::hipAmdFileRead(hipAmdFileHandle_t handle, void *devicePtr, uint64_t size, i
 {
     static const hipAmdFileRead_t hipAmdFileReadPtr{getHipAmdFileReadPtr()};
     uint64_t                      bytes_read{};
-    int                           status{};
+    int32_t                       status{};
 
     if (!hipAmdFileReadPtr) {
         throw Hip::SymbolNotFound("Could not find hipAmdFileRead()");
@@ -167,7 +181,7 @@ Hip::hipAmdFileRead(hipAmdFileHandle_t handle, void *devicePtr, uint64_t size, i
     auto hip_error{(*hipAmdFileReadPtr)(handle, devicePtr, size, file_offset, &bytes_read, &status)};
 
     if (status) {
-        throw std::system_error(abs(status), std::generic_category());
+        throw std::system_error(statusToErrno(status), std::generic_category());
     }
     else if (hip_error) {
         throw Hip::RuntimeError(hip_error);
@@ -190,7 +204,7 @@ Hip::hipAmdFileWrite(hipAmdFileHandle_t handle, void *devicePtr, uint64_t size, 
     auto hip_error{(*hipAmdFileWritePtr)(handle, devicePtr, size, file_offset, &bytes_written, &status)};
 
     if (status) {
-        throw std::system_error(abs(status), std::generic_category());
+        throw std::system_error(statusToErrno(status), std::generic_category());
     }
     else if (hip_error) {
         throw Hip::RuntimeError(hip_error);

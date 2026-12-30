@@ -54,6 +54,7 @@ Copy a pre-built config and modify the fields that matter for your workload. The
 
 ``` json
 {
+  "config_version": 1,
   "max_ticks": 100000,
   "num_threads": 1,
   "cpu_dispatch_threads": 0,
@@ -62,6 +63,8 @@ Copy a pre-built config and modify the fields that matter for your workload. The
   "topology": { "..." : "..." }
 }
 ```
+
+Set `config_version` to the integer reported by `rocjitsu --version` for your build.
 
 ### `max_ticks`
 
@@ -178,7 +181,10 @@ if (status != ROCJITSU_STATUS_SUCCESS) {
 ### Create from a JSON string
 
 ``` c
-const char *json = "{\"max_ticks\":100000,\"vm\":{\"arch\":\"cdna4\"}}";
+const char *json =
+    "{\"config_version\":1,\"max_ticks\":100000,\"vm\":{\"arch\":\"cdna4\"},"
+    "\"topology\":{\"root\":{\"name\":\"soc\",\"type\":\"soc\",\"children\":["
+    "{\"name\":\"vram\",\"type\":\"gpu_memory\"}]}}}";
 rj_vm_t *vm = NULL;
 rj_status_t status = rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &vm);
 ```

@@ -68,7 +68,7 @@ __launch_bounds__(kDdaLLRsSpreadThreads)
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
   const size_t nPk = (recvcount * sizeof(T)) >> 3; // 8 payload bytes per packet
-  const size_t slot = kDdaLLRsSlotStridePkts;
+  const size_t slot = ddaLLPeerSlotPkts(bankSize, nRanks);
 
   // This block's slice of every shard: the same packet range on every rank, so its LL epoch stays in lockstep.
   const size_t chunk = ddaLLRsSpreadSlicePkts(nPk, gridDim.x);

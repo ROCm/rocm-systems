@@ -23,17 +23,17 @@ template <typename From, typename To>
 auto float_policy(uint64_t flags, uint32_t mode, bool quiet_nan = true) {
   model::ToFloat<From, To> result;
   if constexpr (!model::is_integer_v<From>) {
-    result.abs = (mode & RJ_ARITH_ALU_ABS_A) != 0;
-    result.neg = (mode & RJ_ARITH_ALU_NEG_A) != 0;
+    result.abs = (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) != 0;
+    result.neg = (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) != 0;
   }
-  result.input.flush_inputs = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  result.input.flush_inputs = flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   result.rounding.direction = model::mode_rounding(flags >> 24);
-  result.rounding.flush_tiny =
-      (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (mode & RJ_ARITH_ALU_OMOD_MASK);
-  result.rounding.saturate = std::is_same_v<To, fmt::F16> && (flags & RJ_ARITH_FP16_OVFL);
-  result.output = {(mode >> 6) & 3, bool(mode & RJ_ARITH_ALU_CLAMP),
-                   !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF), uint32_t((flags >> 24) & 3),
-                   bool(flags & RJ_ARITH_FP16_OVFL)};
+  result.rounding.flush_tiny = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+                               (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
+  result.rounding.saturate = std::is_same_v<To, fmt::F16> && (flags & RJ_INTERNAL_ARITH_FP16_OVFL);
+  result.output = {(mode >> 6) & 3, bool(mode & RJ_INTERNAL_ARITH_ALU_CLAMP),
+                   !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF), uint32_t((flags >> 24) & 3),
+                   bool(flags & RJ_INTERNAL_ARITH_FP16_OVFL)};
   result.quiet_nan = quiet_nan;
   return result;
 }
@@ -42,7 +42,7 @@ auto float_policy(uint64_t flags, uint32_t mode, bool quiet_nan = true) {
 template <Conversion16 Op, typename V>
 V convert16(V raw, uint64_t flags, uint32_t mode, bool quiet_nan = true) {
   if constexpr (Op != Conversion16::FloatToHalf) {
-    raw = (raw >> ((mode & RJ_ARITH_ALU_HIGH_A) ? 16 : 0)) & V(0xffffU);
+    raw = (raw >> ((mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0)) & V(0xffffU);
   }
   if constexpr (Op == Conversion16::SignedToHalf || Op == Conversion16::UnsignedToHalf ||
                 Op == Conversion16::FloatToHalf) {
@@ -50,13 +50,13 @@ V convert16(V raw, uint64_t flags, uint32_t mode, bool quiet_nan = true) {
         Op == Conversion16::SignedToHalf, model::I16,
         std::conditional_t<Op == Conversion16::UnsignedToHalf, model::U16, fmt::F32>>;
     auto policy = float_policy<From, fmt::F16>(flags, mode);
-    if (mode & RJ_ARITH_CVT_SDWA) {
+    if (mode & RJ_INTERNAL_ARITH_CVT_SDWA) {
       constexpr int scale[] = {0, 1, 2, -1};
-      policy.rounding.prescale = scale[(mode >> RJ_ARITH_ALU_OMOD_SHIFT) & 3];
+      policy.rounding.prescale = scale[(mode >> RJ_INTERNAL_ARITH_ALU_OMOD_SHIFT) & 3];
       policy.output.omod = 0;
     }
     V result = policy(raw);
-    if ((mode & RJ_ARITH_CVT_SDWA) && (mode & RJ_ARITH_ALU_OMOD_MASK)) {
+    if ((mode & RJ_INTERNAL_ARITH_CVT_SDWA) && (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)) {
       // SDWA's writer finalizes OMOD after the producer has already scaled.
       result =
           model::detail::choose((result & V(0x7c00U)) == V(uint32_t{0}), V(uint32_t{0}), result);
@@ -65,8 +65,9 @@ V convert16(V raw, uint64_t flags, uint32_t mode, bool quiet_nan = true) {
   } else if constexpr (Op == Conversion16::HalfToFloat) {
     return float_policy<fmt::F16, fmt::F32>(flags, mode, quiet_nan)(raw);
   } else {
-    raw = float_policy<fmt::F16, fmt::F32>(flags & ~RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                                           mode & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A))(raw);
+    raw = float_policy<fmt::F16, fmt::F32>(
+        flags & ~RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+        mode & (RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A))(raw);
     using Int = std::conditional_t<Op == Conversion16::HalfToSigned, int16_t, uint16_t>;
     return model::f32_to_integer<Int>(raw, model::Rounding::TOWARD_ZERO, model::NanResult::ZERO) &
            V(0xffffU);
@@ -81,9 +82,10 @@ template <Conversion32 Op, typename V> V convert32(V raw, uint64_t flags, uint32
     return float_policy<model::U32, fmt::F32>(flags, mode)(raw);
   } else {
     raw = conversion_model::source_modifier::apply<fmt::F32>(
-        raw, 0, (mode & RJ_ARITH_ALU_ABS_A) != 0, (mode & RJ_ARITH_ALU_NEG_A) != 0);
+        raw, 0, (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) != 0,
+        (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) != 0);
     raw = conversion_model::input_denormal::flush_input<fmt::F32>(
-        raw, {bool(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)});
+        raw, {bool(flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)});
     constexpr auto rounding = Op == Conversion32::Nearest ? model::Rounding::NEAREST_UP
                               : Op == Conversion32::Floor ? model::Rounding::FLOOR
                                                           : model::Rounding::TOWARD_ZERO;
@@ -112,9 +114,9 @@ auto convert64(V raw, uint64_t flags, uint32_t mode, bool quiet_nan) {
 // Resolve byte packing's source modifiers, flushing, and guest FP32 rounding.
 inline auto byte_pack_policy(uint64_t flags, uint32_t mode) {
   model::PackU8 result;
-  result.abs = (mode & RJ_ARITH_ALU_ABS_A) != 0;
-  result.neg = (mode & RJ_ARITH_ALU_NEG_A) != 0;
-  result.input.flush_inputs = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  result.abs = (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) != 0;
+  result.neg = (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) != 0;
+  result.input.flush_inputs = flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   result.rounding = model::mode_rounding(flags >> 24);
   return result;
 }

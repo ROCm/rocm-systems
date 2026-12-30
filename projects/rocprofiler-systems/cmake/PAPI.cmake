@@ -148,7 +148,22 @@ set(ROCPROFSYS_PAPI_COMPONENTS
     "PAPI components"
 )
 rocprofiler_systems_add_feature(ROCPROFSYS_PAPI_COMPONENTS "PAPI components")
-string(REPLACE ";" "\ " _ROCPROFSYS_PAPI_COMPONENTS "${ROCPROFSYS_PAPI_COMPONENTS}")
+# PAPI's configure adds these components on its own; listing them in --with-components
+# again registers each of them twice
+set(_ROCPROFSYS_PAPI_AUTO_COMPONENTS perf_event perf_event_uncore sysdetect)
+set(_ROCPROFSYS_PAPI_CONFIGURE_COMPONENTS ${ROCPROFSYS_PAPI_COMPONENTS})
+list(
+    REMOVE_ITEM _ROCPROFSYS_PAPI_CONFIGURE_COMPONENTS
+    ${_ROCPROFSYS_PAPI_AUTO_COMPONENTS}
+)
+list(REMOVE_DUPLICATES _ROCPROFSYS_PAPI_CONFIGURE_COMPONENTS)
+string(
+    REPLACE
+    ";"
+    "\ "
+    _ROCPROFSYS_PAPI_COMPONENTS
+    "${_ROCPROFSYS_PAPI_CONFIGURE_COMPONENTS}"
+)
 set(ROCPROFSYS_PAPI_EXTRA_ENV)
 
 foreach(_COMP ${ROCPROFSYS_PAPI_COMPONENTS})
@@ -318,11 +333,6 @@ target_link_libraries(
     rocprofiler-systems-papi
     INTERFACE $<BUILD_INTERFACE:${PAPI_LIBRARY}> $<BUILD_INTERFACE:${PAPI_pfm_LIBRARY}>
 )
-rocprofiler_systems_target_compile_definitions(
-    rocprofiler-systems-papi INTERFACE ROCPROFSYS_USE_PAPI
-                                       $<BUILD_INTERFACE:TIMEMORY_USE_PAPI=1>
-)
-
 install(
     DIRECTORY ${ROCPROFSYS_PAPI_INSTALL_DIR}/lib/
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/${PROJECT_NAME}

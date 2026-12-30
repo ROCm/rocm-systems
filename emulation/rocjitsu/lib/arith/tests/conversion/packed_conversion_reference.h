@@ -14,10 +14,10 @@ namespace rocjitsu::arith::test {
 
 // Convert one FP32 source to the selected 16-bit packed result format.
 inline uint16_t packed_conversion_half_reference(int op, uint32_t raw, uint32_t mode) {
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     raw &= 0x7fffffff;
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     raw ^= 0x80000000;
   }
   unsigned magnitude = raw & 0x7fffffff;

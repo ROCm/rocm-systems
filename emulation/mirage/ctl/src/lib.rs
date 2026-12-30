@@ -837,12 +837,14 @@ pub struct RunArgs {
     /// Use an explicit emulator config file instead of synthesising one
     /// from the profile (the upstream `rocjitsu --config`).
     ///
-    /// The file is handed to the backend verbatim, so the flags that
+    /// With an explicit file, the flags that
     /// would have gone into a synthesised config — `--gpus-per-node`,
     /// `--exec-mode`, `-o`/`--option`, `--plugin` — cannot also be
     /// honoured and are refused rather than ignored. Put them in the
-    /// config file instead. `--cpu-thread-budget` and `--wait-checking`
-    /// are applied to a session copy of the file.
+    /// config file instead. `--cpu-thread-budget`, `--wait-checking` and
+    /// `--bit-exact` are applied to a session copy of the file. A saved
+    /// profile's `arithmetic_semantics` overrides the file even with
+    /// `--bit-exact=false`. Remove that profile option to use the file's policy.
     #[arg(
         long,
         value_name = "PATH",
@@ -868,6 +870,11 @@ pub struct RunArgs {
     /// into the same session copy.
     #[arg(long, value_name = "MODE", value_parser = ["on", "off", "all"])]
     wait_checking: Option<String>,
+    /// Prefer bit-exact CPU arithmetic for instructions handled by rj-arith,
+    /// allowing approximate fallback where unsupported (bit_exact_best_effort).
+    /// Overrides the profile/JSON policy when enabled; use JSON for strict modes.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value = "false", action = clap::ArgAction::Set)]
+    bit_exact: bool,
     /// Run the emulator in out-of-process daemon mode. This is the
     /// default; the flag is accepted for explicitness and under the
     /// upstream `rocjitsu` spelling `--attach`, which means the same
@@ -956,6 +963,7 @@ impl Default for RunArgs {
             config: None,
             cpu_thread_budget: None,
             wait_checking: None,
+            bit_exact: false,
             daemon: false,
             in_process: false,
             clear_env_vars: false,
@@ -2130,6 +2138,7 @@ const CONFIG_SECTIONS: [&str; 2] = ["vm", "topology"];
 /// The emulator option `--cpu-thread-budget` is a spelling of.
 const CPU_THREAD_BUDGET_OPTION: &str = "cpu_thread_budget";
 const WAIT_CHECKING_OPTION: &str = "wait_checking";
+const ARITHMETIC_SEMANTICS_OPTION: &str = "arithmetic_semantics";
 
 /// Resolve `--config <path>` to an absolute path, having checked that it
 /// is a config file the emulator can actually be given.
@@ -2210,6 +2219,21 @@ fn apply_profile_overrides(
     profile: &mut ProfileDef,
     a: &RunArgs,
 ) -> anyhow::Result<MaybeRef<ProfileDef>> {
+    // A saved arithmetic policy applies even when there are no CLI overrides.
+    // Validate it against the backend selected for this run before returning a reference.
+    if profile
+        .emulator
+        .options
+        .contains_key(ARITHMETIC_SEMANTICS_OPTION)
+        && let Some(spec) = find_emulator(a.emulator.as_ref().unwrap_or(&profile.emulator.emulator))
+    {
+        check_option_keys(
+            &spec.name,
+            &option_names(&spec),
+            &[ARITHMETIC_SEMANTICS_OPTION.to_owned()],
+        )?;
+    }
+
     if a.image.is_none()
         && a.mounts.is_empty()
         && a.ports.is_empty()
@@ -2221,6 +2245,7 @@ fn apply_profile_overrides(
         && a.config.is_none()
         && a.cpu_thread_budget.is_none()
         && a.wait_checking.is_none()
+        && !a.bit_exact
         && a.num_nodes.is_none()
         && a.gpus_per_node.is_none()
         && a.hacks.is_empty()
@@ -2318,6 +2343,9 @@ fn apply_profile_overrides(
     if a.wait_checking.is_some() {
         option_keys.push(WAIT_CHECKING_OPTION.to_string());
     }
+    if a.bit_exact {
+        option_keys.push(ARITHMETIC_SEMANTICS_OPTION.to_string());
+    }
     if let Some(spec) = find_emulator(&profile.emulator.emulator) {
         let name = &spec.name;
         check_option_keys(name, &option_names(&spec), &option_keys)?;
@@ -2341,6 +2369,12 @@ fn apply_profile_overrides(
         profile.emulator.options.insert(
             WAIT_CHECKING_OPTION.to_string(),
             SimpleValue::String(mode.clone()),
+        );
+    }
+    if a.bit_exact {
+        profile.emulator.options.insert(
+            ARITHMETIC_SEMANTICS_OPTION.to_string(),
+            SimpleValue::String("bit_exact_best_effort".into()),
         );
     }
     // Drop-in `--config <path>`: an explicit emulator config file
@@ -3986,6 +4020,64 @@ mod tests {
         .unwrap();
         assert_eq!(run.cpu_thread_budget, Some(4));
         assert_eq!(run.wait_checking.as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn bit_exact_overrides_profile_and_options_only_when_enabled() {
+        for enabled in [false, true] {
+            let mut p = sample_profile();
+            p.emulator.options.insert(
+                "arithmetic_semantics".into(),
+                SimpleValue::String("bit_exact_strict".into()),
+            );
+            let args = if enabled {
+                vec!["--bit-exact", "--", "./app"]
+            } else {
+                vec!["--", "./app"]
+            };
+            let a = parse_run(&args).unwrap();
+            assert_eq!(a.bit_exact, enabled);
+            apply_profile_overrides(&mut p, &a).unwrap();
+            assert_eq!(
+                p.emulator.options["arithmetic_semantics"],
+                SimpleValue::String(
+                    if enabled {
+                        "bit_exact_best_effort"
+                    } else {
+                        "bit_exact_strict"
+                    }
+                    .into()
+                )
+            );
+        }
+        let a = parse_run(&["--config", "cfg.json", "--bit-exact", "--", "./app"]).unwrap();
+        assert!(a.bit_exact);
+        let a = parse_run(&[
+            "-o",
+            "arithmetic_semantics=loose",
+            "--bit-exact",
+            "--",
+            "./app",
+        ])
+        .unwrap();
+        let mut p = sample_profile();
+        apply_profile_overrides(&mut p, &a).unwrap();
+        assert_eq!(
+            p.emulator.options["arithmetic_semantics"],
+            SimpleValue::String("bit_exact_best_effort".into())
+        );
+        assert!(!run_long_help().contains("--arithmetic-semantics"));
+        assert!(run_long_help().contains("--bit-exact"));
+        assert!(
+            !parse_run(&["--bit-exact=false", "--", "./app"])
+                .unwrap()
+                .bit_exact
+        );
+        assert!(
+            !parse_run(&["--", "./app", "--bit-exact"])
+                .unwrap()
+                .bit_exact
+        );
     }
 
     #[test]

@@ -4,6 +4,8 @@
 #ifndef ROCM_SMI_INCLUDE_ROCM_SMI_ROCM_SMI_BOARD_TEMP_H_
 #define ROCM_SMI_INCLUDE_ROCM_SMI_ROCM_SMI_BOARD_TEMP_H_
 
+#include <cstdint>
+
 #include "rocm_smi/rocm_smi.h"
 
 // Headers from the driver
@@ -61,6 +63,75 @@ enum amdgpu_node_temp {
   AMDGPU_OAM_X_04_HBM_D_VR_TEMP,
   AMDGPU_NODE_MAX_TEMP_ENTRIES = 12,
 };
+
+// Set to "1" to disable the revisioned GPU board/baseboard sensor-ID layout at runtime: tables
+// in that layout along with GPUBOARD_VDDIO_HBM_B/D on tables of the older layout return
+// RSMI_STATUS_NOT_SUPPORTED for every sensor. The newer layout renumbers sensor IDs, so falling
+// back to the older map would mislabel readings; VDDIO_HBM_B/D are exposed only via the
+// revisioned support.
+constexpr const char* kRsmiDisableRevisionedBoardTempsEnvVar =
+    "RSMI_DISABLE_REVISIONED_BOARD_TEMPS";
+
+// Attribute IDs of the second layout of the dynamic board temperature tables. It renumbers the
+// sensors after NODE_ID relative to AMDGpuMetricAttributeId_t, so the same ID names a different
+// sensor in the two layouts. The values are wire IDs and must match the driver's enum
+// amdgpu_metrics_attr_id. IDs below NODE_TEMP_EAM_IBC1 are identical in both layouts and are not
+// repeated here. rocm_smi_board_temp.cc says how a table's layout is recognized.
+enum class RevisionedBoardTempAttrId_t : uint32_t {
+  NODE_TEMP_EAM_IBC1 = 54,
+  NODE_TEMP_EAM_IBC2,
+  NODE_TEMP_EAM_IBC3,
+  NODE_TEMP_EAM_VDD_18_POL,
+  NODE_TEMP_EAM_VDD_18_HBM_B_POL,
+  NODE_TEMP_EAM_VDD_18_HBM_D_POL,
+  NODE_TEMP_EAM_54V_FUSE,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_0,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_1,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_2,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_3,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_4,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_5,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_6,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_7,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_8,
+  NODE_TEMP_EAM_PCB_TEMP_SENSOR_9,
+  NODE_TEMP_EAM_GPU_THERMAL_SENSOR_0,
+  NODE_TEMP_EAM_GPU_THERMAL_SENSOR_1,
+  NODE_TEMP_EAM_GPU_THERMAL_SENSOR_2,
+  NODE_TEMP_EAM_GPU_THERMAL_SENSOR_3,
+  NODE_TEMP_EAM_FPGA_TEMP,
+  VR_TEMP_VDDCR_SOCIO_A,
+  VR_TEMP_VDDCR_SOCIO_C,
+  VR_TEMP_VDDCR_X0,
+  VR_TEMP_VDDCR_X1,
+  VR_TEMP_VDDIO_HBM_B,
+  VR_TEMP_VDDIO_HBM_D,
+  VR_TEMP_VDDIO_04_HBM_B,
+  VR_TEMP_VDDIO_04_HBM_D,
+  VR_TEMP_VDDCR_HBM_B,
+  VR_TEMP_VDDCR_HBM_D,
+  VR_TEMP_VDDCR_075_HBM_B,
+  VR_TEMP_VDDCR_075_HBM_D,
+  VR_TEMP_VDDIO_11_GTA_A,
+  VR_TEMP_VDDIO_11_GTA_C,
+  VR_TEMP_VDDAN_075_GTA_A,
+  VR_TEMP_VDDAN_075_GTA_C,
+  VR_TEMP_VDDCR_075_UCIE,
+  VR_TEMP_VDDIO_065_UCIEAA,
+  VR_TEMP_VDDIO_065_UCIEAM_A,
+  VR_TEMP_VDDIO_065_UCIEAM_C,
+  VR_TEMP_VDDAN_075,
+  SYSTEM_TEMP_AMC_THERMAL_SENSOR_1,
+  SYSTEM_TEMP_AMC_THERMAL_SENSOR_2,
+  SYSTEM_TEMP_AMC_THERMAL_SENSOR_3,
+  SYSTEM_TEMP_AMC_THERMAL_SENSOR_4,
+  SYSTEM_TEMP_AMC_THERMAL_FPGA_DX,
+  // Driver IDs after this one exist but are not read.
+};
+
+static_assert(static_cast<uint32_t>(RevisionedBoardTempAttrId_t::VR_TEMP_VDDCR_SOCIO_A) == 76);
+static_assert(
+    static_cast<uint32_t>(RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_1) == 97);
 
 struct amdgpu_gpuboard_temp_metrics_v1_0 {
   struct metrics_table_header_t common_header;

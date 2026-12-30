@@ -488,7 +488,11 @@ The Xid/SXid check first tries ``/dev/kmsg`` and falls back to ``dmesg``, then
 ``/var/log/kern.log``, ``/var/log/messages``, and ``/var/log/syslog`` when necessary. When a regular log file is used,
 only the active file is scanned; rotated log files are not inspected. Its first run reports events recorded since the
 local RAS thread started. Each later run reports events recorded since the preceding Xid/SXid scan. The scan interval
-is shared by initialization-triggered and on-demand RAS diagnostics in the process.
+is shared by initialization-triggered and on-demand RAS diagnostics in the process. With ``/dev/kmsg``, the interval
+follows kernel log sequence numbers rather than timestamps, so an event is not missed or reported twice when the kernel
+log clock differs from the system clock. If the kernel overwrote log records inside the interval before they were
+read, the check still reports the newer records and also reports that the scan was truncated. After a scan that fell
+back to ``dmesg`` or a log file, the next ``/dev/kmsg`` scan starts at the end of that interval by timestamp.
 
 .. note::
 

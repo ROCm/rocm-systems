@@ -43,7 +43,6 @@ AvcVideoParser::AvcVideoParser() {
     slice_info_list_.assign(INIT_SLICE_LIST_NUM, {{0}});
     slice_param_list_.assign(INIT_SLICE_LIST_NUM, {0});
     memset(&curr_pic_, 0, sizeof(AvcPicture));
-    field_pic_count_ = 0;
     second_field_ = 0;
     first_field_pic_idx_ = 0;
     first_field_dec_buf_idx_ = 0;
@@ -200,8 +199,13 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         num_slices_ = 0;
                     }
 
-                    // Save slice NAL unit header of the picture currently being accumulated (first VCL NAL)
+                    // Activate the parameter sets and save slice NAL unit header of the picture currently being
+                    // accumulated (first VCL NAL)
                     if (num_slices_ == 0) {
+                        if ((ret2 = ActivateParameterSets(curr_slice_header.pic_parameter_set_id)) != PARSER_OK) {
+                            ErrorLog(g_rocdec_logger, "Error occurred in parameter set activation (" + ROCDEC_TOSTR(ret2) + "). This slice NAL unit is skipped.");
+                            break;
+                        }
                         slice_nal_unit_header_ = nal_unit_header_;
                     }
 
@@ -222,11 +226,31 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                         pic_stream_data_ptr_ = pic_data_buffer_ptr_ + curr_start_code_offset_;
                         pic_stream_data_size_ = pic_data_size - curr_start_code_offset_;
 
+                        AvcPicture *p_first_field = &dpb_buffer_.frame_buffer_list[first_field_pic_idx_];
                         if (p_slice_header->field_pic_flag) {
-                            second_field_ = field_pic_count_ & 1;
-                            field_pic_count_++;
+                            // 7.4.3: this completes a pair only if the buffer still holds a first
+                            // field of the opposite parity with the same frame_num. 3.30: the second
+                            // field of a pair is not an IDR picture. 3.29/3.30: both fields of a pair
+                            // are reference fields or both are non-reference fields.
+                            uint32_t first_field_use_status = p_slice_header->bottom_field_flag ? kTopFieldUsedForDecode : kBottomFieldUsedForDecode;
+                            second_field_ = nal_unit_header_.nal_unit_type != kAvcNalTypeSlice_IDR &&
+                                            p_first_field->use_status == first_field_use_status &&
+                                            p_first_field->frame_num == p_slice_header->frame_num &&
+                                            (nal_unit_header_.nal_ref_idc != 0) == (p_first_field->is_reference != kUnusedForReference);
                         } else {
                             second_field_ = 0;
+                        }
+
+                        // Only the second field counts a pair in dpb_fullness, so a first field this
+                        // picture does not complete has to be released, before the reference lists are built.
+                        if (!second_field_ && (p_first_field->use_status == kTopFieldUsedForDecode || p_first_field->use_status == kBottomFieldUsedForDecode)) {
+                            decode_buffer_pool_[p_first_field->dec_buf_idx].use_status &= ~kFrameUsedForDecode;
+                            p_first_field->use_status = kNotUsed;
+                            p_first_field->is_reference = kUnusedForReference;
+                            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2].use_status = kNotUsed;
+                            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2].is_reference = kUnusedForReference;
+                            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2 + 1].use_status = kNotUsed;
+                            dpb_buffer_.field_pic_list[first_field_pic_idx_ * 2 + 1].is_reference = kUnusedForReference;
                         }
 
                         // Decode gaps in frame_num if needed (8.2.5.2)
@@ -306,7 +330,6 @@ ParserResult AvcVideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
 
                 case kAvcNalTypeEnd_Of_Stream: {
                     pic_count_ = 0;
-                    field_pic_count_ = 0;
                     break;
                 }
 
@@ -632,7 +655,8 @@ ParserResult AvcVideoParser::SendPicForDecode() {
     for (i = 0; i < AVC_MAX_DPB_FRAMES; i++) {
         if (p_slice_header->field_pic_flag == 0) { // frame picture
             AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-            if (p_ref_pic->is_reference != kUnusedForReference) {
+            // The decoder builds its reference lists from this array, so leave out a pair the frame cannot use.
+            if (p_ref_pic->is_reference != kUnusedForReference && IsRefFrame(i, p_ref_pic->is_reference)) {
                 p_pic_param->ref_frames[buf_index].pic_idx = p_ref_pic->dec_buf_idx;
                 if ( p_ref_pic->is_reference == kUsedForLongTerm) {
                     p_pic_param->ref_frames[buf_index].frame_idx = p_ref_pic->long_term_pic_num;
@@ -1376,66 +1400,23 @@ ParserResult AvcVideoParser::ParseSliceHeader(uint8_t *p_stream, size_t stream_s
     p_slice_header->slice_type = Parser::ExpGolomb::ReadUe(p_stream, offset);
     CHECK_ALLOWED_RANGE("slice_type", p_slice_header->slice_type, 0, 9);
 
-    // Set active SPS and PPS for the current slice
-    int32_t active_pps_id = Parser::ExpGolomb::ReadUe(p_stream, offset);
-    CHECK_ALLOWED_RANGE("pic_parameter_set_id", active_pps_id, 0, 255);
-    if (pps_list_[active_pps_id].is_received == 0) {
+    // Look up, but do not activate, the PPS and SPS the slice refers to: a picture accumulated before
+    // this slice may still have to be decoded with the active ones. See ActivateParameterSets().
+    int32_t pps_id = Parser::ExpGolomb::ReadUe(p_stream, offset);
+    CHECK_ALLOWED_RANGE("pic_parameter_set_id", pps_id, 0, 255);
+    if (pps_list_[pps_id].is_received == 0) {
         ErrorLog(g_rocdec_logger, "Empty PPS is referred.");
         return PARSER_WRONG_STATE;
     }
-    active_pps_id_ = active_pps_id;
-    p_slice_header->pic_parameter_set_id = active_pps_id;
-    p_pps = &pps_list_[active_pps_id_];
+    p_slice_header->pic_parameter_set_id = pps_id;
+    p_pps = &pps_list_[pps_id];
 
-    int32_t active_sps_id = p_pps->seq_parameter_set_id;
-    if (sps_list_[active_sps_id].is_received == 0) {
+    int32_t sps_id = p_pps->seq_parameter_set_id;
+    if (sps_list_[sps_id].is_received == 0) {
         ErrorLog(g_rocdec_logger, "Empty SPS is referred.");
         return PARSER_WRONG_STATE;
     }
-    if (active_sps_id_ != p_pps->seq_parameter_set_id) {
-        active_sps_id_ = p_pps->seq_parameter_set_id;
-        p_sps = &sps_list_[active_sps_id_];
-        if ( p_sps->is_received == 0) {
-            ErrorLog(g_rocdec_logger, "Empty SPS is referred.");
-            return PARSER_WRONG_STATE;
-        }
-        new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
-    }
-    p_sps = &sps_list_[active_sps_id_];
-
-    // Check video dimension change
-    uint32_t curr_pic_width = (p_sps->pic_width_in_mbs_minus1 + 1) * AVC_MACRO_BLOCK_SIZE;
-    uint32_t curr_pic_height = (2 - p_sps->frame_mbs_only_flag) * (p_sps->pic_height_in_map_units_minus1 + 1) * AVC_MACRO_BLOCK_SIZE;
-    if ( pic_width_ != curr_pic_width || pic_height_ != curr_pic_height) {
-        pic_width_ = curr_pic_width;
-        pic_height_ = curr_pic_height;
-        // Take care of the case where a new SPS replaces the old SPS with the same id but with different dimensions
-        new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
-    }
-    // Check DPB buffer size change
-    uint32_t dpb_size = p_sps->max_num_ref_frames + 1;
-    if (dpb_buffer_.dpb_size != dpb_size) {
-        // Need to flush DPB before changing size
-        ParserResult ret;
-        if ((ret = FlushDpb()) != PARSER_OK) {
-            return ret;
-        }
-        dpb_buffer_.dpb_size = dpb_size;
-        dpb_buffer_.dpb_size = dpb_buffer_.dpb_size > AVC_MAX_DPB_FRAMES ? AVC_MAX_DPB_FRAMES : dpb_buffer_.dpb_size;
-        CheckAndAdjustDecBufPoolSize(dpb_buffer_.dpb_size);
-        new_seq_activated_ = true;
-    }
-
-    // Set frame rate if available
-    if (new_seq_activated_) {
-        if (p_sps->vui_seq_parameters.timing_info_present_flag) {
-            frame_rate_.numerator = p_sps->vui_seq_parameters.time_scale;
-            frame_rate_.denominator = 2 * p_sps->vui_seq_parameters.num_units_in_tick;
-        } else {
-            frame_rate_.numerator = 0;
-            frame_rate_.denominator = 0;
-        }
-    }
+    p_sps = &sps_list_[sps_id];
 
     if (p_sps->separate_colour_plane_flag == 1) {
         p_slice_header->colour_plane_id = Parser::ReadBits(p_stream, offset, 2);
@@ -1723,6 +1704,51 @@ ParserResult AvcVideoParser::ParseSliceHeader(uint8_t *p_stream, size_t stream_s
         PrintSliceHeader(p_slice_header);
     }
     FunctionExitLog(g_rocdec_logger);
+    return PARSER_OK;
+}
+
+ParserResult AvcVideoParser::ActivateParameterSets(uint32_t pps_id) {
+    active_pps_id_ = pps_id;
+    AvcPicParameterSet *p_pps = &pps_list_[active_pps_id_];
+    if (active_sps_id_ != p_pps->seq_parameter_set_id) {
+        active_sps_id_ = p_pps->seq_parameter_set_id;
+        new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
+    }
+    AvcSeqParameterSet *p_sps = &sps_list_[active_sps_id_];
+
+    // Check video dimension change
+    uint32_t curr_pic_width = (p_sps->pic_width_in_mbs_minus1 + 1) * AVC_MACRO_BLOCK_SIZE;
+    uint32_t curr_pic_height = (2 - p_sps->frame_mbs_only_flag) * (p_sps->pic_height_in_map_units_minus1 + 1) * AVC_MACRO_BLOCK_SIZE;
+    if ( pic_width_ != curr_pic_width || pic_height_ != curr_pic_height) {
+        pic_width_ = curr_pic_width;
+        pic_height_ = curr_pic_height;
+        // Take care of the case where a new SPS replaces the old SPS with the same id but with different dimensions
+        new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
+    }
+    // Check DPB buffer size change
+    uint32_t dpb_size = p_sps->max_num_ref_frames + 1;
+    if (dpb_buffer_.dpb_size != dpb_size) {
+        // Need to flush DPB before changing size
+        ParserResult ret;
+        if ((ret = FlushDpb()) != PARSER_OK) {
+            return ret;
+        }
+        dpb_buffer_.dpb_size = dpb_size;
+        dpb_buffer_.dpb_size = dpb_buffer_.dpb_size > AVC_MAX_DPB_FRAMES ? AVC_MAX_DPB_FRAMES : dpb_buffer_.dpb_size;
+        CheckAndAdjustDecBufPoolSize(dpb_buffer_.dpb_size);
+        new_seq_activated_ = true;
+    }
+
+    // Set frame rate if available
+    if (new_seq_activated_) {
+        if (p_sps->vui_seq_parameters.timing_info_present_flag) {
+            frame_rate_.numerator = p_sps->vui_seq_parameters.time_scale;
+            frame_rate_.denominator = 2 * p_sps->vui_seq_parameters.num_units_in_tick;
+        } else {
+            frame_rate_.numerator = 0;
+            frame_rate_.denominator = 0;
+        }
+    }
     return PARSER_OK;
 }
 
@@ -2229,11 +2255,14 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
             }
 
             // Sliding window decoded reference picture marking. 8.2.5.3
-            if (dpb_buffer_.num_short_term + dpb_buffer_.num_long_term == p_sps->max_num_ref_frames) {
+            UpdateRefPicCounts();
+            if (dpb_buffer_.num_short_term + dpb_buffer_.num_long_term == std::max(p_sps->max_num_ref_frames, 1u)) {
                 int32_t min_frame_num_wrap = 0xFFFFFF; // more than the largest possible value of FrameNumWrap (2 ^ 16)
                 int min_index = AVC_MAX_DPB_FRAMES;
                 for (i = 0; i < dpb_buffer_.dpb_size; i++) {
-                    if (dpb_buffer_.frame_buffer_list[i].is_reference == kUsedForShortTerm) {
+                    // 8.2.5.3 step 2 chooses among the pictures counted in numShortTerm, so a pair
+                    // whose frame level marking was cleared with one field still short term counts.
+                    if (PicHasRefMarking(i, kUsedForShortTerm)) {
                         if (dpb_buffer_.frame_buffer_list[i].frame_num_wrap < min_frame_num_wrap) {
                             min_frame_num_wrap = dpb_buffer_.frame_buffer_list[i].frame_num_wrap;
                             min_index = i;
@@ -2241,12 +2270,14 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
                     }
                 }
                 if (min_index < dpb_buffer_.dpb_size) {
+                    // 8.2.5.3 step 2: both fields of the chosen pair go with it.
+                    dpb_buffer_.field_pic_list[min_index * 2].is_reference = kUnusedForReference;
+                    dpb_buffer_.field_pic_list[min_index * 2 + 1].is_reference = kUnusedForReference;
                     dpb_buffer_.frame_buffer_list[min_index].is_reference = kUnusedForReference;
                 } else {
                     ErrorLog(g_rocdec_logger, "Could not find any short term ref picture.");
                     return PARSER_FAIL;
                 }
-                dpb_buffer_.num_short_term--;
             }
 
             // Insert the non-existing short-term reference picture to DPB
@@ -2266,7 +2297,6 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
                 non_existing_pic.use_status = kFrameUsedForDecode;
                 dpb_buffer_.frame_buffer_list[i] = non_existing_pic;
                 dpb_buffer_.dpb_fullness++;
-                dpb_buffer_.num_short_term++;
             } else {
                 ErrorLog(g_rocdec_logger, "Could not find any free frame buffer in DPB.");
                 return PARSER_FAIL;
@@ -2370,6 +2400,19 @@ static inline int CompareLongTermFrameIdxAsc(const void *p_pic_info_1, const voi
     }
 }
 
+bool AvcVideoParser::IsRefFrame(int frame_index, uint32_t ref_type) {
+    if (dpb_buffer_.frame_buffer_list[frame_index].is_reference != ref_type) {
+        return false;
+    }
+    // A frame picture can only use a frame or a complementary field pair in which both fields are
+    // marked the same way, so a pair with one field left unmarked is not a reference frame.
+    // field_pic_list is not maintained when every picture is a frame.
+    if (sps_list_[active_sps_id_].frame_mbs_only_flag) {
+        return true;
+    }
+    return dpb_buffer_.field_pic_list[frame_index * 2].is_reference == ref_type && dpb_buffer_.field_pic_list[frame_index * 2 + 1].is_reference == ref_type;
+}
+
 // 8.2.4 Decoding process for reference picture lists construction
 ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
     AvcSeqParameterSet *p_sps = &sps_list_[active_sps_id_];
@@ -2385,7 +2428,9 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
         if (p_slice_header->field_pic_flag == 0) {
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForShortTerm) {
+                // 8.2.4.1 assigns FrameNumWrap to every short term reference picture, and a pair
+                // whose frame level marking was cleared can still hold a short term field.
+                if (PicHasRefMarking(i, kUsedForShortTerm)) {
                     // Eq. 8-27
                     if (p_ref_pic->frame_num > curr_pic_.frame_num) {
                         p_ref_pic->frame_num_wrap = p_ref_pic->frame_num - max_frame_num;
@@ -2435,28 +2480,32 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
         if (curr_pic_.pic_structure == kFrame) { // 8.2.4.2.1 Initialisation process for the reference picture list for P and SP slices in frames
             // Group short term ref pictures
             int ref_index = 0;
+            int num_short_term = 0;
+            int num_long_term = 0;
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForShortTerm) {
+                if (IsRefFrame(i, kUsedForShortTerm)) {
                     p_slice_info->ref_list_0_[ref_index] = *p_ref_pic;
                     ref_index++;
+                    num_short_term++;
                 }
             }
             // Group long term ref pictures
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForLongTerm) {
+                if (IsRefFrame(i, kUsedForLongTerm)) {
                     p_slice_info->ref_list_0_[ref_index] = *p_ref_pic;
                     ref_index++;
+                    num_long_term++;
                 }
             }
             // Sort short term refs with descending order of pic_num
-            if (dpb_buffer_.num_short_term > 1) {
-                qsort((void*)p_slice_info->ref_list_0_, dpb_buffer_.num_short_term, sizeof(AvcPicture), ComparePicNumDesc);
+            if (num_short_term > 1) {
+                qsort((void*)p_slice_info->ref_list_0_, num_short_term, sizeof(AvcPicture), ComparePicNumDesc);
             }
             // Sort long term refs with ascending order of long_term_pic_num
-            if (dpb_buffer_.num_long_term > 1) {
-                qsort((void*)&p_slice_info->ref_list_0_[dpb_buffer_.num_short_term], dpb_buffer_.num_long_term, sizeof(AvcPicture), CompareLongTermPicNumAsc);
+            if (num_long_term > 1) {
+                qsort((void*)&p_slice_info->ref_list_0_[num_short_term], num_long_term, sizeof(AvcPicture), CompareLongTermPicNumAsc);
             }
         } else { // 8.2.4.2.2 Initialisation process for the reference picture list for P and SP slices in fields
             // Construct and sort refFrameList0ShortTerm
@@ -2502,7 +2551,7 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
             // Group short term ref pictures that have smaller POC than the current picture
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForShortTerm && p_ref_pic->pic_order_cnt < curr_pic_.pic_order_cnt) {
+                if (IsRefFrame(i, kUsedForShortTerm) && p_ref_pic->pic_order_cnt < curr_pic_.pic_order_cnt) {
                     p_slice_info->ref_list_0_[ref_index] = *p_ref_pic;
                     num_short_term_smaller++;
                     ref_index++;
@@ -2516,7 +2565,7 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
             // Group short term ref pictures that have greater POC than the current picture
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForShortTerm && p_ref_pic->pic_order_cnt > curr_pic_.pic_order_cnt) {
+                if (IsRefFrame(i, kUsedForShortTerm) && p_ref_pic->pic_order_cnt > curr_pic_.pic_order_cnt) {
                     p_slice_info->ref_list_0_[ref_index] = *p_ref_pic;
                     num_short_term_greater++;
                     ref_index++;
@@ -2530,7 +2579,7 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
             // Group long term ref pictures
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForLongTerm) {
+                if (IsRefFrame(i, kUsedForLongTerm)) {
                     p_slice_info->ref_list_0_[ref_index] = *p_ref_pic;
                     num_long_term++;
                     ref_index++;
@@ -2550,7 +2599,7 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
             // Group short term ref pictures that have greater POC than the current picture
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForShortTerm && p_ref_pic->pic_order_cnt > curr_pic_.pic_order_cnt) {
+                if (IsRefFrame(i, kUsedForShortTerm) && p_ref_pic->pic_order_cnt > curr_pic_.pic_order_cnt) {
                     p_slice_info->ref_list_1_[ref_index] = *p_ref_pic;
                     num_short_term_greater++;
                     ref_index++;
@@ -2564,7 +2613,7 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
             // Group short term ref pictures that have smaller POC than the current picture
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForShortTerm && p_ref_pic->pic_order_cnt < curr_pic_.pic_order_cnt) {
+                if (IsRefFrame(i, kUsedForShortTerm) && p_ref_pic->pic_order_cnt < curr_pic_.pic_order_cnt) {
                     p_slice_info->ref_list_1_[ref_index] = *p_ref_pic;
                     num_short_term_smaller++;
                     ref_index++;
@@ -2578,7 +2627,7 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
             // Group long term ref pictures
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForLongTerm) {
+                if (IsRefFrame(i, kUsedForLongTerm)) {
                     p_slice_info->ref_list_1_[ref_index] = *p_ref_pic;
                     num_long_term++;
                     ref_index++;
@@ -2763,8 +2812,21 @@ ParserResult AvcVideoParser::ModifiyRefList(AvcPicture *ref_pic_list_x, AvcListM
     int pic_num_lx_pred = curr_pic_num; // picNumLXPred
     int max_frame_num = 1 << (p_sps->log2_max_frame_num_minus4 + 4); // MaxFrameNum
     int max_pic_num = p_slice_header->field_pic_flag ? 2 * max_frame_num : max_frame_num;
-    int num_short_term_pics = curr_pic_.pic_structure == kFrame ? dpb_buffer_.num_short_term : dpb_buffer_.num_short_term_ref_fields;
-    int num_long_term_pics = curr_pic_.pic_structure == kFrame ? dpb_buffer_.num_long_term : dpb_buffer_.num_long_term_ref_fields;
+    int num_short_term_pics = dpb_buffer_.num_short_term_ref_fields;
+    int num_long_term_pics = dpb_buffer_.num_long_term_ref_fields;
+    if (curr_pic_.pic_structure == kFrame) {
+        // The frame list leaves out the reference frames SetupReflist() rejected, so count what it
+        // actually filled in rather than the DPB totals. The list is zeroed past its last entry.
+        num_short_term_pics = 0;
+        num_long_term_pics = 0;
+        for (int k = 0; k < AVC_MAX_REF_PICTURE_NUM; k++) {
+            if (ref_pic_list_x[k].is_reference == kUsedForShortTerm) {
+                num_short_term_pics++;
+            } else if (ref_pic_list_x[k].is_reference == kUsedForLongTerm) {
+                num_long_term_pics++;
+            }
+        }
+    }
     AvcPicture ref_pic_list_mod[AVC_MAX_REF_PICTURE_NUM + 1];
     AvcListMod *p_list_mod_base = p_list_mod; // modification_l0 or modification_l1 of the current slice
     int i, c_idx, n_idx;
@@ -2942,6 +3004,63 @@ ParserResult AvcVideoParser::FindFreeBufInDpb() {
     return PARSER_OK;
 }
 
+void AvcVideoParser::UpdateRefPairMarking(int frame_index) {
+    AvcPicture *p_frame = &dpb_buffer_.frame_buffer_list[frame_index];
+    AvcPicture *p_top_field = &dpb_buffer_.field_pic_list[frame_index * 2];
+    AvcPicture *p_bottom_field = &dpb_buffer_.field_pic_list[frame_index * 2 + 1];
+    uint32_t marking;
+
+    // 8.2.5.4.3 marks the pair long term only once both of its fields are long term. 8.2.5.3
+    // marks a completed pair short term when either of its fields is short term. A pair that
+    // 8.2.5.4.1 or 8.2.5.4.2 unmarked stays unused, which those call sites set directly.
+    if (p_top_field->is_reference == kUsedForLongTerm && p_bottom_field->is_reference == kUsedForLongTerm) {
+        marking = kUsedForLongTerm;
+    } else if (p_top_field->is_reference == kUsedForShortTerm || p_bottom_field->is_reference == kUsedForShortTerm) {
+        marking = kUsedForShortTerm;
+    } else {
+        marking = kUnusedForReference;
+    }
+    if (marking == kUsedForLongTerm) {
+        // The two fields of a long-term pair carry the same LongTermFrameIdx (8.2.5.4.3).
+        p_frame->long_term_frame_idx = p_top_field->is_reference == kUsedForLongTerm ? p_top_field->long_term_frame_idx : p_bottom_field->long_term_frame_idx;
+    }
+    p_frame->is_reference = marking;
+}
+
+bool AvcVideoParser::PicHasRefMarking(int frame_index, uint32_t marking) {
+    // A released frame buffer keeps its field entries until a picture overwrites them, and
+    // BumpPicFromDpb() releases a pair on its frame level marking alone, so it can leave a field
+    // marked behind. An empty buffer holds no reference picture.
+    if (dpb_buffer_.frame_buffer_list[frame_index].use_status == kNotUsed) {
+        return false;
+    }
+    // The frame level marking stands in for a picture that has no field entries. A frame coded
+    // picture gets them only in a PICAFF stream, and a first field has none until its sibling
+    // arrives.
+    return dpb_buffer_.frame_buffer_list[frame_index].is_reference == marking ||
+           dpb_buffer_.field_pic_list[frame_index * 2].is_reference == marking ||
+           dpb_buffer_.field_pic_list[frame_index * 2 + 1].is_reference == marking;
+}
+
+void AvcVideoParser::UpdateRefPicCounts() {
+    uint32_t num_short_term = 0;
+    uint32_t num_long_term = 0;
+
+    // 8.2.5.3 step 1: a picture counts in numShortTerm when at least one of its fields is
+    // short term and in numLongTerm when at least one is long term, so a pair holding one of
+    // each counts in both.
+    for (uint32_t i = 0; i < dpb_buffer_.dpb_size; i++) {
+        if (PicHasRefMarking(i, kUsedForShortTerm)) {
+            num_short_term++;
+        }
+        if (PicHasRefMarking(i, kUsedForLongTerm)) {
+            num_long_term++;
+        }
+    }
+    dpb_buffer_.num_short_term = num_short_term;
+    dpb_buffer_.num_long_term = num_long_term;
+}
+
 // 8.2.5 Decoded reference picture marking process
 ParserResult AvcVideoParser::MarkDecodedRefPics() {
     AvcSeqParameterSet *p_sps = &sps_list_[active_sps_id_];
@@ -2963,8 +3082,6 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
         if (FlushDpb() != PARSER_OK) {
             return PARSER_FAIL;
         }
-        dpb_buffer_.num_long_term = 0;
-        dpb_buffer_.num_short_term = 0;
         dpb_buffer_.num_short_term_ref_fields = 0;
         dpb_buffer_.num_long_term_ref_fields = 0;
 
@@ -2992,10 +3109,8 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                                 if (dpb_buffer_.field_pic_list[j].is_reference == kUsedForShortTerm && dpb_buffer_.field_pic_list[j].pic_num == pic_num_x) {
                                     dpb_buffer_.field_pic_list[j].is_reference = kUnusedForReference;
                                     dpb_buffer_.num_short_term_ref_fields--;
+                                    // 8.2.5.4.1: the pair goes with the field, and the sibling field keeps its marking.
                                     dpb_buffer_.frame_buffer_list[j / 2].is_reference = kUnusedForReference;
-                                    if (dpb_buffer_.field_pic_list[(j / 2) * 2].is_reference == kUnusedForReference && dpb_buffer_.field_pic_list[(j / 2) * 2 + 1].is_reference == kUnusedForReference) {
-                                        dpb_buffer_.num_short_term--;
-                                    }
                                     break;
                                 }
                             }
@@ -3003,7 +3118,6 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                             for (int j = 0; j < dpb_buffer_.dpb_size; j++) {
                                 if (dpb_buffer_.frame_buffer_list[j].is_reference == kUsedForShortTerm && dpb_buffer_.frame_buffer_list[j].pic_num == pic_num_x) {
                                     dpb_buffer_.frame_buffer_list[j].is_reference = kUnusedForReference;
-                                    dpb_buffer_.num_short_term--;
                                     if (dpb_buffer_.field_pic_list[j * 2].is_reference == kUsedForShortTerm) {
                                         dpb_buffer_.field_pic_list[j * 2].is_reference = kUnusedForReference;
                                         dpb_buffer_.num_short_term_ref_fields--;
@@ -3025,10 +3139,8 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                                 if (dpb_buffer_.field_pic_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.field_pic_list[j].long_term_pic_num == p_mmco->long_term_pic_num) {
                                     dpb_buffer_.field_pic_list[j].is_reference = kUnusedForReference;
                                     dpb_buffer_.num_long_term_ref_fields--;
+                                    // 8.2.5.4.2: the pair goes with the field, and the sibling field keeps its marking.
                                     dpb_buffer_.frame_buffer_list[j / 2].is_reference = kUnusedForReference;
-                                    if (dpb_buffer_.field_pic_list[(j / 2) * 2].is_reference == kUnusedForReference && dpb_buffer_.field_pic_list[(j / 2) * 2 + 1].is_reference == kUnusedForReference) {
-                                        dpb_buffer_.num_long_term--;
-                                    }
                                     break;
                                 }
                             }
@@ -3036,7 +3148,6 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                             for (int j = 0; j < dpb_buffer_.dpb_size; j++) {
                                 if (dpb_buffer_.frame_buffer_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.frame_buffer_list[j].long_term_pic_num == p_mmco->long_term_pic_num) {
                                     dpb_buffer_.frame_buffer_list[j].is_reference = kUnusedForReference;
-                                    dpb_buffer_.num_long_term--;
                                     if (dpb_buffer_.field_pic_list[j * 2].is_reference == kUsedForLongTerm) {
                                         dpb_buffer_.field_pic_list[j * 2].is_reference = kUnusedForReference;
                                         dpb_buffer_.num_long_term_ref_fields--;
@@ -3056,7 +3167,6 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                         for (int j = 0; j < dpb_buffer_.dpb_size; j++) {
                             if (dpb_buffer_.frame_buffer_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.frame_buffer_list[j].long_term_frame_idx == p_mmco->long_term_frame_idx) {
                                 dpb_buffer_.frame_buffer_list[j].is_reference = kUnusedForReference;
-                                dpb_buffer_.num_long_term--;
                                 if (dpb_buffer_.field_pic_list[j * 2].is_reference == kUsedForLongTerm) {
                                     dpb_buffer_.field_pic_list[j * 2].is_reference = kUnusedForReference;
                                     dpb_buffer_.num_long_term_ref_fields--;
@@ -3075,6 +3185,8 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                             if (dpb_buffer_.field_pic_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.field_pic_list[j].long_term_frame_idx == p_mmco->long_term_frame_idx) {
                                 if (dpb_buffer_.field_pic_list[(j / 2) * 2].pic_num != pic_num_x && dpb_buffer_.field_pic_list[(j / 2) * 2 + 1].pic_num != pic_num_x) {
                                     dpb_buffer_.field_pic_list[j].is_reference = kUnusedForReference;
+                                    dpb_buffer_.num_long_term_ref_fields--;
+                                    UpdateRefPairMarking(j / 2);
                                 }
                                 break;
                             }
@@ -3087,12 +3199,7 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                                     dpb_buffer_.field_pic_list[j].long_term_frame_idx = p_mmco->long_term_frame_idx;
                                     dpb_buffer_.num_short_term_ref_fields--;
                                     dpb_buffer_.num_long_term_ref_fields++;
-                                    if (dpb_buffer_.field_pic_list[(j / 2) * 2].is_reference == kUsedForLongTerm && dpb_buffer_.field_pic_list[(j / 2) * 2 + 1].is_reference == kUsedForLongTerm ) {
-                                        dpb_buffer_.frame_buffer_list[j / 2].is_reference = kUsedForLongTerm;
-                                        dpb_buffer_.frame_buffer_list[j / 2].long_term_frame_idx = p_mmco->long_term_frame_idx;
-                                        dpb_buffer_.num_short_term--;
-                                        dpb_buffer_.num_long_term++;
-                                    }
+                                    UpdateRefPairMarking(j / 2);
                                     break;
                                 }
                             }
@@ -3101,8 +3208,6 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                                 if (dpb_buffer_.frame_buffer_list[j].is_reference == kUsedForShortTerm && dpb_buffer_.frame_buffer_list[j].pic_num == pic_num_x) {
                                     dpb_buffer_.frame_buffer_list[j].is_reference = kUsedForLongTerm;
                                     dpb_buffer_.frame_buffer_list[j].long_term_frame_idx = p_mmco->long_term_frame_idx;
-                                    dpb_buffer_.num_short_term--;
-                                    dpb_buffer_.num_long_term++;
                                     if (dpb_buffer_.field_pic_list[j * 2].is_reference == kUsedForShortTerm) {
                                         dpb_buffer_.field_pic_list[j * 2].is_reference = kUsedForLongTerm;
                                         dpb_buffer_.field_pic_list[j * 2].long_term_frame_idx = p_mmco->long_term_frame_idx;
@@ -3136,14 +3241,12 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                                     dpb_buffer_.field_pic_list[j * 2 + 1].is_reference = kUnusedForReference;
                                 }
                             }
-                            dpb_buffer_.num_long_term = 0;
                             dpb_buffer_.num_long_term_ref_fields = 0;
                         } else {
                             max_long_term_frame_idx_ = p_mmco->max_long_term_frame_idx_plus1 - 1;
                             for (int j = 0; j < dpb_buffer_.dpb_size; j++) {
                                 if (dpb_buffer_.frame_buffer_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.frame_buffer_list[j].long_term_frame_idx > max_long_term_frame_idx_) {
                                     dpb_buffer_.frame_buffer_list[j].is_reference = kUnusedForReference;
-                                    dpb_buffer_.num_long_term--;
                                 }
                                 if (dpb_buffer_.field_pic_list[j * 2].is_reference == kUsedForLongTerm && dpb_buffer_.field_pic_list[j * 2].long_term_frame_idx > max_long_term_frame_idx_) {
                                     dpb_buffer_.field_pic_list[j * 2].is_reference = kUnusedForReference;
@@ -3169,8 +3272,6 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                                 return PARSER_FAIL;
                         }
                         max_long_term_frame_idx_ = NO_LONG_TERM_FRAME_INDICES;
-                        dpb_buffer_.num_short_term = 0;
-                        dpb_buffer_.num_long_term = 0;
                         dpb_buffer_.num_short_term_ref_fields = 0;
                         dpb_buffer_.num_long_term_ref_fields = 0;
 
@@ -3196,9 +3297,12 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
 
                     case 6: { // 8.2.5.4.6 Process for assigning a long-term frame index to the current picture
                         for (int j = 0; j < dpb_buffer_.dpb_size; j++) {
+                            // The current picture's own first field already carries this index and keeps it.
+                            if (second_field_ && j == curr_pic_.pic_idx) {
+                                continue;
+                            }
                             if (dpb_buffer_.frame_buffer_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.frame_buffer_list[j].long_term_frame_idx == p_mmco->long_term_frame_idx) {
                                 dpb_buffer_.frame_buffer_list[j].is_reference = kUnusedForReference;
-                                dpb_buffer_.num_long_term--;
                                 if (dpb_buffer_.field_pic_list[j * 2].is_reference == kUsedForLongTerm) {
                                     dpb_buffer_.field_pic_list[j * 2].is_reference = kUnusedForReference;
                                     dpb_buffer_.num_long_term_ref_fields--;
@@ -3213,6 +3317,8 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                         for (int j = 0; j < dpb_buffer_.dpb_size * 2; j++) {
                             if (dpb_buffer_.field_pic_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.field_pic_list[j].long_term_frame_idx == p_mmco->long_term_frame_idx && dpb_buffer_.field_pic_list[j].pic_idx != curr_pic_.pic_idx) {
                                 dpb_buffer_.field_pic_list[j].is_reference = kUnusedForReference;
+                                dpb_buffer_.num_long_term_ref_fields--;
+                                UpdateRefPairMarking(j / 2);
                                 break;
                             }
                         }
@@ -3246,11 +3352,14 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                 }
             }
 
-            if (dpb_buffer_.num_short_term + dpb_buffer_.num_long_term == p_sps->max_num_ref_frames) {
+            UpdateRefPicCounts();
+            if (dpb_buffer_.num_short_term + dpb_buffer_.num_long_term == std::max(p_sps->max_num_ref_frames, 1u)) {
                 int32_t min_frame_num_wrap = 0xFFFFFF; // more than the largest possible value of FrameNumWrap (2 ^ 16)
                 int min_index = AVC_MAX_DPB_FRAMES;
                 for (i = 0; i < dpb_buffer_.dpb_size; i++) {
-                    if (dpb_buffer_.frame_buffer_list[i].is_reference == kUsedForShortTerm) {
+                    // 8.2.5.3 step 2 chooses among the pictures counted in numShortTerm, so a pair
+                    // whose frame level marking was cleared with one field still short term counts.
+                    if (PicHasRefMarking(i, kUsedForShortTerm)) {
                         if (dpb_buffer_.frame_buffer_list[i].frame_num_wrap < min_frame_num_wrap) {
                             min_frame_num_wrap = dpb_buffer_.frame_buffer_list[i].frame_num_wrap;
                             min_index = i;
@@ -3258,14 +3367,14 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                     }
                 }
                 if (min_index < dpb_buffer_.dpb_size) {
-                    dpb_buffer_.frame_buffer_list[min_index].is_reference = kUnusedForReference;
+                    // 8.2.5.3 step 2: both fields of the chosen pair go with it.
                     dpb_buffer_.field_pic_list[min_index * 2].is_reference = kUnusedForReference;
                     dpb_buffer_.field_pic_list[min_index * 2 + 1].is_reference = kUnusedForReference;
+                    dpb_buffer_.frame_buffer_list[min_index].is_reference = kUnusedForReference;
                 } else {
                     ErrorLog(g_rocdec_logger, "Could not find any short term ref picture.");
                     return PARSER_FAIL;
                 }
-                dpb_buffer_.num_short_term--;
             }
         }
     }
@@ -3370,11 +3479,6 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
                     dpb_buffer_.num_pics_needed_for_output++;
             }
             dpb_buffer_.dpb_fullness++;
-            if (curr_pic_.is_reference == kUsedForShortTerm) {
-                dpb_buffer_.num_short_term++;
-            } else if (curr_pic_.is_reference == kUsedForLongTerm) {
-                dpb_buffer_.num_long_term++;
-            }
 
             AvcSeqParameterSet *p_sps = &sps_list_[active_sps_id_];
             if (p_sps->frame_mbs_only_flag == 0) { // picture adaptive frame-field (PICAFF)
@@ -3387,6 +3491,10 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
         else {
             if (second_field_ == 0) {
                 dpb_buffer_.field_pic_list[i * 2] = curr_pic_;
+                // The buffer may have been released with this entry still marked, and the second
+                // field has not arrived to overwrite it.
+                dpb_buffer_.field_pic_list[i * 2 + 1].is_reference = kUnusedForReference;
+                dpb_buffer_.field_pic_list[i * 2 + 1].use_status = kNotUsed;
                 dpb_buffer_.frame_buffer_list[i] = curr_pic_; // Store several parameters
                 dpb_buffer_.frame_buffer_list[i].pic_structure = kFrame;
                 dpb_buffer_.frame_buffer_list[i].pic_output_flag = 0;
@@ -3404,21 +3512,7 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
                     dpb_buffer_.num_pics_needed_for_output++;
                 }
                 dpb_buffer_.dpb_fullness++;
-                // 8.2.5.1: a complementary field pair is "used for reference" if either
-                // of its fields is used for reference. Derive the combined status from both fields so
-                // the frame-level flag and the counters stay in sync; otherwise a pair
-                // whose first field is non-reference and second field is a reference would
-                // bump the counter without ever marking a frame buffer, and the sliding
-                // window process (8.2.5.3, which scans frame-level flags) could later fail
-                // to find a picture to remove.
-                uint32_t first_field_ref = dpb_buffer_.field_pic_list[i * 2].is_reference;
-                if (first_field_ref == kUsedForLongTerm || curr_pic_.is_reference == kUsedForLongTerm) {
-                    dpb_buffer_.frame_buffer_list[i].is_reference = kUsedForLongTerm;
-                    dpb_buffer_.num_long_term++;
-                } else if (first_field_ref == kUsedForShortTerm || curr_pic_.is_reference == kUsedForShortTerm) {
-                    dpb_buffer_.frame_buffer_list[i].is_reference = kUsedForShortTerm;
-                    dpb_buffer_.num_short_term++;
-                }
+                UpdateRefPairMarking(i);
             }
         }
 
@@ -3433,6 +3527,8 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
         ErrorLog(g_rocdec_logger, "Could not find the reserved frame buffer for the current picture in DPB.");
         return PARSER_FAIL;
     }
+
+    UpdateRefPicCounts();
 
     if (g_rocdec_logger.GetLogLevel() >= kRocDecLogDebug) {
         PrintDpb();
@@ -3468,6 +3564,8 @@ ParserResult AvcVideoParser::FlushDpb() {
         dpb_buffer_.field_pic_list[i * 2 + 1].use_status = kNotUsed;
         decode_buffer_pool_[dpb_buffer_.frame_buffer_list[i].dec_buf_idx].use_status = kNotUsed;
     }
+    // All frame buffers were released, so the occupancy count has to follow.
+    dpb_buffer_.dpb_fullness = 0;
     return PARSER_OK;
 }
 
