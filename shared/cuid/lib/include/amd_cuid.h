@@ -56,7 +56,10 @@ extern "C" {
 //! and a KFD topology the caller cannot read in full gives a partition no
 //! UnitID unless the compute partition mode fixes the count. A missing
 //! machine-id is logged at INFO, not WARN.
-#define AMDCUID_LIB_VERSION_PATCH 0
+//!
+//! 2.2.1: the device manager is never destroyed, so a process that exits while
+//! other threads still call the library does not crash.
+#define AMDCUID_LIB_VERSION_PATCH 1
 
 /**
  * @brief Retrieve the version of the CUID library.

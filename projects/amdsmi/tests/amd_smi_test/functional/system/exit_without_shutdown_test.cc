@@ -69,6 +69,8 @@ TEST(SystemFunctionalReadOnly, ExitWhileOtherThreadsCallLibraryIsClean) {
                                          &temp);
                   amdsmi_gpu_metrics_t metrics;
                   amdsmi_get_gpu_metrics_info(gpu, &metrics);
+                  amdsmi_cuid_info_t cuid;
+                  amdsmi_get_gpu_cuid_info(gpu, &cuid);
                 }
               }
             }).detach();
