@@ -6,12 +6,12 @@
 #include <cstdint>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
-#include <timemory/components.hpp>
+// extern templates: without them every timemory component is instantiated here
+#include <timemory/components/extern.hpp>  // IWYU pragma: keep
 #include <timemory/components/timing/wall_clock.hpp>
 #include <timemory/components/user_bundle/components.hpp>
 #include <timemory/enum.h>
 #include <timemory/log/color.hpp>
-#include <timemory/operations.hpp>
 #include <timemory/operations/types/start.hpp>
 #include <timemory/operations/types/stop.hpp>
 #include <timemory/runtime/properties.hpp>
