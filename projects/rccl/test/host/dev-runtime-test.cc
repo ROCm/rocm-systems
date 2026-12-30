@@ -7510,8 +7510,7 @@ TEST_F(WinGetUserPtrTest, Succeeds_ReturnsRegisteredPointer) {
   EXPECT_EQ(out, win.userPtr);
 }
 
-// Branch: a device handle whose host record is missing is an internal error --
-// distinct from the unsupported case above, which is benign.
+// Branch: a device handle whose host record is missing is an internal error.
 TEST_F(WinGetUserPtrTest, MissingHostRecord_ReturnsInternalError) {
   vidmem.winHost = nullptr;
   void* out = nullptr;
@@ -7555,9 +7554,7 @@ TEST_F(WinGetUserPtrNonSymTest, RegisteredWindows_ReturnTheirOwnPointers) {
   EXPECT_EQ(out, kUserPtr);
 }
 
-// Branch: a handle this communicator does not hold is the caller's error, with or
-// without window support. The shadow pool must not see it: with no window
-// registered the pool has no table.
+// Branch: an unknown handle is rejected with or without window support, and never reaches the shadow pool.
 TEST_F(WinGetUserPtrNonSymTest, UnknownWindow_ReturnsInvalidArgumentWithoutPoolLookup) {
   ncclWindow_vidmem stranger{};
   ScopedHook toHost(g_devrShadowPoolToHost, [](ncclShadowPool*, void*, void**) { return ncclInternalError; });
