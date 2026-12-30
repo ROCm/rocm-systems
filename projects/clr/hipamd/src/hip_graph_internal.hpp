@@ -954,7 +954,13 @@ class Graph {
       return nullptr;
     }
 
-    // Access is granted in GraphMemAllocNode::submit(), once the VA is mapped.
+    // Materializes the per-device memory for the reserved VA, which node
+    // creation validates against before anything is mapped. The grant itself
+    // cannot succeed yet and is redone in GraphMemAllocNode::submit().
+    for (size_t dev_idx = 0; dev_idx < g_devices.size(); ++dev_idx) {
+      amd::Device* device = g_devices[dev_idx]->devices()[0];
+      device->SetMemAccess(ptr, size, amd::Device::VmmAccess::kReadWrite);
+    }
 
     return ptr;
   }
