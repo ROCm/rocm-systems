@@ -48,11 +48,12 @@ TEST(RegisterScreenPartition, Arithmetic) {
         for (uint64_t exec_mask : {0ULL, 0x80000000800000a5ULL, ~0ULL}) {
           for (int aliasing_offset : {0, 2}) {
             auto actual = input, expected = input;
-            bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-            ASSERT_EQ(rj_arith_v_screen_partition_4se_b32_w64(cpu | semantics, exec_mask, 0,
-                                                              actual.v + aliasing_offset, actual.v),
-                      strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+            bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            ASSERT_EQ(rj_internal_arith_v_screen_partition_4se_b32_w64(
+                          cpu | semantics, exec_mask, 0, actual.v[aliasing_offset], actual.v[0]),
+                      strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                             : RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < 64; ++lane) {
               if (!strict && ((exec_mask >> lane) & 1)) {
                 expected.v[aliasing_offset][lane] = coverage(input.v[0][lane]);
@@ -70,7 +71,8 @@ TEST(RegisterScreenPartition, Arithmetic) {
   }
   expect_invalid_flags(
       [&](uint64_t flags, uint64_t controls) {
-        return rj_arith_v_screen_partition_4se_b32_w64(flags, 0, controls, nullptr, nullptr);
+        return rj_internal_arith_v_screen_partition_4se_b32_w64(flags, 0, controls, nullptr,
+                                                                nullptr);
       },
       0);
 }

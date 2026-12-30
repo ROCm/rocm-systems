@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 662 | 662 | 0 |
-| **total** | **662** | **662** | **0** |
+| `contract` | 668 | 668 | 0 |
+| **total** | **668** | **668** | **0** |
 
 ## Tier: `contract`
 
@@ -135,7 +135,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Copy3D_HipMemcpy3D_Default_HostDeviceRoundTripsExtent` | hipMemcpy3D | a full-extent H2D then D2H 3D copy round-trips all bytes unchanged |
 | `Contract_Copy3D_HipMemcpy3D_Default_SingleSliceRoundTripsBytes` | hipMemcpy3D | a single-slice (depth=1) H2D then D2H 3D copy round-trips that slice's bytes |
 
-### `device` (21 cases)
+### `device` (22 cases)
 
 | Case | API | Asserts |
 |---|---|---|
@@ -143,6 +143,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_InvalidTarget_IsRejected` | hipDeviceFlushGPUDirectRDMAWrites | an out-of-range target is rejected as an invalid argument |
 | `Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_ToAllDevices_AcceptedOrUnsupported` | hipDeviceFlushGPUDirectRDMAWrites | a flush to all-devices scope is accepted or reports unsupported |
 | `Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_ToOwner_AcceptedOrUnsupported` | hipDeviceFlushGPUDirectRDMAWrites | a flush to owner scope is accepted or reports unsupported |
+| `Contract_Device_HipDeviceGetAttribute_GPUDirectRDMAWithHipVMM_ImpliesGPUDirectRDMA` | hipDeviceGetAttribute | hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported implies hipDeviceAttributeGPUDirectRDMASupported |
 | `Contract_Device_HipDeviceGetAttribute_WarpSize_MatchesProperties` | hipDeviceGetAttribute | hipDeviceAttributeWarpSize matches the warp size from hipGetDeviceProperties |
 | `Contract_Device_HipDeviceGetExecAffinitySupport_CuCountType_IsAlwaysSupported` | hipDeviceGetExecAffinitySupport | CU-count affinity is supported on every AMD device |
 | `Contract_Device_HipDeviceGetExecAffinitySupport_CuCountType_ReportsBooleanFlag` | hipDeviceGetExecAffinitySupport | a CU-count query reports a boolean flag or unsupported |
@@ -431,12 +432,17 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphCapture_HipStreamGetCaptureInfo_Default_ReturnsActiveState` | hipStreamGetCaptureInfo | reports Active status and a nonzero capture id while a stream is capturing |
 | `Contract_GraphCapture_HipStreamIsCapturing_Default_ReportsActiveDuringCapture` | hipStreamIsCapturing | reports capture status Active on a stream between begin and end capture |
 
-### `graph_child` (3 cases)
+### `graph_child` (8 cases)
 
 | Case | API | Asserts |
 |---|---|---|
 | `Contract_GraphChild_HipGraphAddChildGraphNode_Default_ExecutesEmbeddedMemcpy` | hipGraphAddChildGraphNode | launching a parent graph executes the embedded child graph's memcpy nodes end to end |
+| `Contract_GraphChild_HipGraphAddNode_EmbeddedSourceMove_ReturnsError` | hipGraphAddNode | rejects an ownership move of a graph that is already embedded in another child graph node |
+| `Contract_GraphChild_HipGraphAddNode_OwnershipClone_ReturnsDistinctEmbeddedGraph` | hipGraphAddNode | a child graph added with ownership clone leaves the caller's handle distinct from the node's embedded graph |
+| `Contract_GraphChild_HipGraphAddNode_OwnershipMove_ReturnsCallerGraphAsEmbedded` | hipGraphAddNode | a child graph added with ownership move is reported by hipGraphChildGraphNodeGetGraph as the caller's own graph handle |
+| `Contract_GraphChild_HipGraphAddNode_RejectedMove_LeavesCallerGraphDestroyable` | hipGraphAddNode | a move rejected for bad dependencies leaves the caller's graph intact and still destroyable |
 | `Contract_GraphChild_HipGraphChildGraphNodeGetGraph_Default_ReturnsHandle` | hipGraphChildGraphNodeGetGraph | returns a non-null embedded graph handle whose node count matches the child graph |
+| `Contract_GraphChild_HipGraphDestroy_MovedChildGraph_ReturnsError` | hipGraphDestroy | a graph moved into a child graph node is owned by its parent and can no longer be destroyed on its own |
 | `Contract_GraphChild_HipGraphNodeGetType_NodeType_ReportsGraph` | hipGraphNodeGetType | a child-graph node reports node type hipGraphNodeTypeGraph |
 
 ### `graph_clone` (3 cases)

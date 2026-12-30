@@ -313,7 +313,8 @@ static void initOnceFunc() {
   //}
 
   // Determine whether we support the cuMem APIs or not
-  ncclCuMemSupported = ncclIsCuMemSupported();
+  // Skip the probe when cuMem is disabled: a driver that stalls in VMM calls (e.g. hipMemSetAccess) would hang init.
+  ncclCuMemSupported = (ncclParamCuMemEnable() == 0) ? 0 : ncclIsCuMemSupported();
 
   /* DMA-BUF support */
   // ROCm support

@@ -11,10 +11,10 @@ namespace rocjitsu::arith {
 
 void swmmac_exact8_x86_64_v3(bool bf8_a, bool bf8_b, bool wave64, int key, uint32_t *const *d,
                              const uint32_t *const *a, const uint32_t *const *b,
-                             const uint32_t *const *index);
+                             const uint32_t *index);
 
 void swmmac_exact8_x86_64_v4(bool bf8_a, bool bf8_b, bool wave64, int key, uint32_t *const *d,
                              const uint32_t *const *a, const uint32_t *const *b,
-                             const uint32_t *const *index);
+                             const uint32_t *index);
 
 } // namespace rocjitsu::arith

@@ -200,6 +200,15 @@ public:
   /// @returns An ExitStatus describing why the simulation stopped.
   ExitStatus run();
 
+  /// @brief Run with one WorkerScope on the stack of each partition thread.
+  /// For a single partition the calling thread runs the worker loop.
+  template <typename WorkerScope> ExitStatus run_with_worker_scope() {
+    return run_workers([](SimulationEngine &engine, PartitionID id) {
+      WorkerScope scope;
+      engine.worker_loop(id);
+    });
+  }
+
   /// @brief Block until run() (or step()'s first call) has completed component
   /// startup.
   ///
@@ -250,6 +259,10 @@ public:
   /// @param reason Human-readable reason for stopping.
   /// @param code Exit code (0 = success).
   void request_exit(std::string reason, int code = 0);
+
+  /// @brief Thread-safe snapshot of whether the engine is stopping or stopped.
+  /// This can become true before run() returns, even for a zero-code exit.
+  [[nodiscard]] bool is_stopping() const { return done_.load(std::memory_order_acquire); }
 
   /// @brief Register the calling component as a primary (work-producing).
   ///
@@ -360,7 +373,12 @@ public:
   /// @param message Optional message payload (ownership transferred).
   void schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message = nullptr);
 
+  /// @brief Preempt a timer with one pending local firing on its owning partition.
+  void bring_forward(Event *timer, Tick timestamp);
+
 private:
+  ExitStatus run_workers(void (*run_worker)(SimulationEngine &, PartitionID));
+
   /// @brief Worker loop executed by each partition thread.
   void worker_loop(PartitionID partition_id);
 

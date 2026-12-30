@@ -81,8 +81,9 @@ static __device__ __attribute__((always_inline)) u64 effective_address(u32 addre
                                                                       u32 scalar, u32 scale) {
   // VFLAT sign-extends the immediate and its scaled vector index.
   long long relative = address;
-  if constexpr (ScalarBase)
+  if constexpr (ScalarBase) {
     relative = static_cast<long long>(static_cast<int>(address)) * uniform(scale) + uniform(scalar);
+  }
   return relative + static_cast<int>(uniform(immediate));
 }
 
@@ -93,8 +94,9 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
               u32 scalar = 0, u32 scale = 1, u32 cell_mask = 0, u32 cell_offset = 0,
               u32 first_delta = 0, u32 second_delta = 0) {
   GlobalWords dispatch = context(low, high);
-  if (excluded(dispatch, workgroup))
+  if (excluded(dispatch, workgroup)) {
     return;
+  }
   GlobalWords output =
       row(dispatch, uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
   const u64 anchor_exec = u64{uniform(mask_low)} | (u64{uniform(mask_high)} << 32);
@@ -104,16 +106,18 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
   if constexpr (!Transpose && !ScalarBase) {
     // The callback executes with full EXEC. Number every physical lane before
     // applying the saved guest mask or selecting the sampled cells.
-    if (flags & rocjitsu::consan::kDirectToLdsBit)
+    if (flags & rocjitsu::consan::kDirectToLdsBit) {
       address = lane_id() * uniform(width);
+    }
     flags &= ~rocjitsu::consan::kDirectToLdsBit;
   }
 #endif
 #if CONSAN_PROBE_WAVE_SIZE == 32
   // CDNA5 transpose instructions fetch every physical source lane, including
   // at empty EXEC. The full-EXEC envelope copied every pre-guest ADDR lane.
-  if constexpr (Transpose)
+  if constexpr (Transpose) {
     remaining = 0xffffffffu;
+  }
 #endif
   if constexpr (SampleCells) {
     // Choose eligible lanes before enumerating distinct bases. A DS pair
@@ -130,8 +134,9 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
 #endif
   }
   const u64 selected_requests = remaining;
-  if (remaining == 0)
+  if (remaining == 0) {
     return;
+  }
   const u32 sequence = wave_state(output).next_sequence(lane_id());
   const bool repeated = (flags & rocjitsu::consan::kRepeatedSiteBit) != 0;
   const u32 bank_mask = flags >> rocjitsu::consan::kBankMaskShift;
@@ -186,10 +191,12 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
   // Remaining addresses count as one address-group exhaustion event; occupied
   // banks were counted individually above. If sequence allocation failed, no
   // groups were inspected, so count total loss without claiming address exhaustion.
-  if (sequence != 0 && remaining && repeated)
+  if (sequence != 0 && remaining && repeated) {
     wave_state(output).advance(output + wire::kRowAddressLoss / 4, lane_id());
-  if (remaining)
+  }
+  if (remaining) {
     wave_state(output).record_loss(lane_id());
+  }
 }
 
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
@@ -227,8 +234,9 @@ record_tensor(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
               const rocjitsu::consan::TensorFields &fields, u32 flags, u32 cell_mask,
               u32 cell_offset) {
   GlobalWords dispatch = context(low, high);
-  if (excluded(dispatch, workgroup))
+  if (excluded(dispatch, workgroup)) {
     return;
+  }
   const u32 wave = uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE;
   GlobalWords output = row(dispatch, wave, stride, workgroup);
   const rocjitsu::consan::TensorLayout layout =
@@ -259,15 +267,19 @@ record_tensor(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
         flags & ~(rocjitsu::consan::kTensorStoreBit | rocjitsu::consan::kTensorAliasBit), 0, 1,
         cell_mask, cell_offset);
   }
-  if (lane_id() == 0)
+  if (lane_id() == 0) {
     output[wire::kRowTensorStatus / 4] |= status;
+  }
 }
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_tensor(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
                  u32 descriptor, u32 base, u32 control, u32 bounds_low, u32 bounds_middle,
                  u32 bounds_tile, u32 tile, u32 flags, u32 cell_mask, u32 cell_offset) {
+  // Geometry is uniform, but keep the descriptor word in its incoming VGPR.
+  // With every word scalar, the compiler can move the whole layout computation
+  // to SGPRs and leave too few free for saving the guest's live SGPRs.
   const rocjitsu::consan::TensorFields fields = {
-      .descriptor = uniform(descriptor),
+      .descriptor = descriptor,
       .base = uniform(base),
       .control = uniform(control),
       .bounds_low = uniform(bounds_low),
@@ -288,10 +300,11 @@ rj_consan_tensor_extended(u32 low, u32 high, u32 first_workitem, u32 stride, u32
                           u32 bounds_middle, u32 bounds_tile, u32 tile, u32 flags, u32 cell_mask,
                           u32 cell_offset, u32 d2_0, u32 d2_1, u32 d2_2, u32 d2_3, u32 d3_0,
                           u32 d3_1, u32 d3_2, u32 d3_3) {
-  // Geometry is uniform. Keep the gather-only index words in their incoming
-  // VGPRs so the recorder and the saved guest SGPRs fit in one wave.
+  // Geometry is uniform. Keep the descriptor and gather-only index words in
+  // their incoming VGPRs so the recorder and the saved guest SGPRs fit in one
+  // wave.
   const rocjitsu::consan::TensorFields fields = {
-      .descriptor = uniform(descriptor),
+      .descriptor = descriptor,
       .base = uniform(base),
       .control = uniform(control),
       .bounds_low = uniform(bounds_low),
@@ -334,12 +347,37 @@ rj_consan_transpose(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workg
                       mask_low, mask_high, width, access_flags);
 }
 
+#if defined(__gfx942__) || defined(__gfx950__) || defined(__gfx1100__) || defined(__gfx1201__) || defined(__gfx1250__)
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_publication(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
+                      u32 address_lo, u32 address_hi, u32 old, u32 exec_low, u32 exec_high) {
+  GlobalWords output = row(context(low, high), uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
+  GlobalWords record = output + (uniform(stride) - rocjitsu::consan::kPublicationBytes) / 4;
+  if (lane_id() == 0) {
+    if (record[wire::kPublicationCommit / 4]) {
+      publish(record, wire::kPublicationOverflow);
+    } else {
+      record[wire::kPublicationMask / 4] = exec_high ? 0 : exec_low;
+      record[wire::kPublicationAddress / 4] = address_lo;
+      record[wire::kPublicationAddress / 4 + 1] = address_hi;
+      record[wire::kPublicationOld / 4] = old;
+      record[wire::kPublicationNew / 4] = old + 1;
+      record[wire::kPublicationSequence / 4] = output[wire::kRowFinalSequence / 4];
+      record[wire::kPublicationOccurrence / 4] = 1;
+      publish(record, wire::kPublicationRecorded);
+    }
+  }
+}
+__device__ auto rj_consan_publication_keepalive = &rj_consan_publication;
+#endif
+
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_barrier(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 group,
                   u32 journal_offset, u32 group_count) {
   GlobalWords dispatch = context(low, high);
-  if (excluded(dispatch, workgroup))
+  if (excluded(dispatch, workgroup)) {
     return;
+  }
   GlobalWords output =
       row(dispatch, uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
   if (lane_id() == 0) {
@@ -387,13 +425,14 @@ rj_consan_exit(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup)
   GlobalWords dispatch = context(low, high);
   GlobalWords output =
       row(dispatch, uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
-  if (lane_id() == 0)
+  if (lane_id() == 0) {
     publish(output + wire::kRowStatus / 4,
             wire::kRowEntered | wire::kRowExited |
                 ((wave_state(output).has_loss() || output[wire::kRowSyncLoss / 4] ||
                   output[wire::kRowCounterExhausted / 4])
                      ? wire::kRowExhausted
                      : 0u));
+  }
 }
 
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
@@ -401,12 +440,14 @@ rj_consan_trace_entry(u32 low, u32 high, u32 first_workitem, u32 stride, u32 wor
   GlobalWords dispatch = context(low, high);
   const u32 threads = uniform(dispatch[wire::kContextWorkgroup / 4]);
   if (threads == 0 || uniform(workgroup) >= rocjitsu::consan::kTraceMaxWorkgroups ||
-      uniform(workgroup) * threads >= dispatch[wire::kContextGrid / 4])
+      uniform(workgroup) * threads >= dispatch[wire::kContextGrid / 4]) {
     return;
+  }
   const u32 waves = (threads + CONSAN_PROBE_WAVE_SIZE - 1) / CONSAN_PROBE_WAVE_SIZE;
   const u32 local_wave = uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE;
-  if (local_wave >= waves)
+  if (local_wave >= waves) {
     return;
+  }
   const u32 index = uniform(workgroup) * waves + local_wave;
   GlobalWords output = row(dispatch, local_wave, stride, workgroup);
   wave_state(output).initialize(lane_id());
@@ -427,12 +468,14 @@ rj_consan_trace_exit(u32 low, u32 high, u32 first_workitem, u32 stride, u32 work
   GlobalWords dispatch = context(low, high);
   const u32 threads = uniform(dispatch[wire::kContextWorkgroup / 4]);
   if (threads == 0 || uniform(workgroup) >= rocjitsu::consan::kTraceMaxWorkgroups ||
-      uniform(workgroup) * threads >= dispatch[wire::kContextGrid / 4])
+      uniform(workgroup) * threads >= dispatch[wire::kContextGrid / 4]) {
     return;
+  }
   const u32 waves = (threads + CONSAN_PROBE_WAVE_SIZE - 1) / CONSAN_PROBE_WAVE_SIZE;
   const u32 local_wave = uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE;
-  if (local_wave >= waves)
+  if (local_wave >= waves) {
     return;
+  }
   GlobalWords output = row(dispatch, local_wave, stride, workgroup);
   if (lane_id() == 0) {
     output[wire::kTraceRowExits / 4] = output[wire::kTraceRowExits / 4] + 1;

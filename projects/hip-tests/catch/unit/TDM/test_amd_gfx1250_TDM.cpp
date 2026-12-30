@@ -319,7 +319,7 @@ TEST_CASE("TDM_Gather_load_16bit_indices") {
   }
 }
 
-TEST_CASE("TDM_Stride_Encoding") {
+HIP_TEST_CASE(TDM_Stride_Encoding) {
   if (!IsTDMCapable()) {
     HIP_SKIP_TEST("TDM_Stride_Encoding requires gfx1250 or gfx1251");
     return;

@@ -19,9 +19,9 @@ template <bool P2>
 uint32_t interp32_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                             const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   const bool exact = is_exact(flags);
-  auto flip_a = _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
-  auto flip_b = _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_B ? INT32_MIN : 0);
-  auto flip_c = _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_C ? INT32_MIN : 0);
+  auto flip_a = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  auto flip_b = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? INT32_MIN : 0);
+  auto flip_c = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_C ? INT32_MIN : 0);
   for (int lane = 0; lane < 32; lane += 16) {
     auto x = _mm512_castsi512_ps(
         _mm512_xor_si512(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(a + lane)), flip_a));
@@ -39,10 +39,10 @@ uint32_t interp32_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
     if (exact && ((exec_mask >> lane) & _mm512_fpclass_ps_mask(value, 0x81))) {
       return exec_mask & (~uint32_t{0} << lane);
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto original = value;
       value = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1));
-      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+      if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
         value = _mm512_mask_mov_ps(value, _mm512_cmp_ps_mask(original, original, _CMP_UNORD_Q),
                                    original);
       }

@@ -78,7 +78,7 @@ void swmmac1250_float_kernel(uint64_t flags, uint32_t *const *d, const uint32_t 
       if constexpr (Form == 0) {
         d[reg][lane] = as_bits(result[row][col]);
       } else {
-        bool saturate = flags & RJ_ARITH_FP16_OVFL;
+        bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
         d[reg][lane] = uint32_t(swmmac1250_narrow<(Form >= 2)>(result[row][col], saturate)) |
                        uint32_t(swmmac1250_narrow<(Form >= 2)>(result[row + 1][col], saturate))
                            << 16;

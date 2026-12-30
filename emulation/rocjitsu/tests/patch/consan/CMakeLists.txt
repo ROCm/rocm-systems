@@ -894,7 +894,29 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
+                set(_publication_scenarios
+                    publication
+                    publication_no_release
+                    publication_wrong_token
+                )
+                if(NOT _gpu STREQUAL "gfx1100")
+                    list(
+                        APPEND _publication_scenarios
+                        publication_earlier_ds_wait
+                    )
+                endif()
+                if(_gpu STREQUAL "gfx1201" AND _wave_size EQUAL 64)
+                    list(APPEND _publication_scenarios publication_upper_exec)
+                endif()
+                foreach(_scenario IN LISTS _publication_scenarios)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_scenario} ${_threads} production analysis
+                    )
+                endforeach()
                 if(_gpu STREQUAL "gfx1250")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        publication_sampled_out 64 production analysis
+                    )
                     foreach(_scenario IN LISTS _pipeline_cases)
                         consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                             ${_scenario} 96 production analysis

@@ -18,16 +18,16 @@ namespace rocjitsu::arith {
 // Fill a routed 32-lane source snapshot using DPP8 selectors and inactive-source rules.
 void dpp8_source(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *out,
                  const uint32_t *a) {
-  uint32_t selectors = uint32_t(instruction_flags >> RJ_ARITH_DPP8_SELECT_SHIFT);
-  bool fi = (instruction_flags & RJ_ARITH_DPP_FI) != 0;
+  uint32_t selectors = uint32_t(instruction_flags >> RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT);
+  bool fi = (instruction_flags & RJ_INTERNAL_ARITH_DPP_FI) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     dpp8_x86_64_v4(exec_mask, selectors, fi, out, a);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     dpp8_x86_64_v3(exec_mask, selectors, fi, out, a);
     return;
   }
@@ -45,15 +45,18 @@ bool valid_dpp(uint64_t instruction_flags) {
   if (!high) {
     return true;
   }
-  if (instruction_flags & RJ_ARITH_DPP8) {
-    return !(high & ~(RJ_ARITH_DPP8 | RJ_ARITH_DPP_FI | RJ_ARITH_DPP8_SELECT_MASK));
+  if (instruction_flags & RJ_INTERNAL_ARITH_DPP8) {
+    return !(high & ~(RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP_FI |
+                      RJ_INTERNAL_ARITH_DPP8_SELECT_MASK));
   }
-  if (!(instruction_flags & RJ_ARITH_DPP16) ||
-      (high & ~(RJ_ARITH_DPP16 | RJ_ARITH_DPP_FI | RJ_ARITH_DPP_BOUND_CTRL |
-                RJ_ARITH_DPP_CTRL_MASK | RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK))) {
+  if (!(instruction_flags & RJ_INTERNAL_ARITH_DPP16) ||
+      (high & ~(RJ_INTERNAL_ARITH_DPP16 | RJ_INTERNAL_ARITH_DPP_FI |
+                RJ_INTERNAL_ARITH_DPP_BOUND_CTRL | RJ_INTERNAL_ARITH_DPP_CTRL_MASK |
+                RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK))) {
     return false;
   }
-  unsigned ctrl = unsigned((instruction_flags & RJ_ARITH_DPP_CTRL_MASK) >> RJ_ARITH_DPP_CTRL_SHIFT);
+  unsigned ctrl = unsigned((instruction_flags & RJ_INTERNAL_ARITH_DPP_CTRL_MASK) >>
+                           RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT);
   return ctrl <= 0xff || (ctrl >= 0x101 && ctrl <= 0x10f) || (ctrl >= 0x111 && ctrl <= 0x11f) ||
          (ctrl >= 0x121 && ctrl <= 0x12f) || ctrl == 0x140 || ctrl == 0x141 ||
          (ctrl >= 0x150 && ctrl <= 0x16f);
@@ -62,7 +65,8 @@ bool valid_dpp(uint64_t instruction_flags) {
 // Fill a DPP16 source snapshot and return the effective destination EXEC mask.
 uint32_t dpp16_source(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *out,
                       const uint32_t *a) {
-  unsigned ctrl = unsigned((instruction_flags & RJ_ARITH_DPP_CTRL_MASK) >> RJ_ARITH_DPP_CTRL_SHIFT);
+  unsigned ctrl = unsigned((instruction_flags & RJ_INTERNAL_ARITH_DPP_CTRL_MASK) >>
+                           RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT);
   unsigned valid_row = 0xffff;
   if (ctrl >= 0x101 && ctrl <= 0x10f) {
     valid_row >>= ctrl & 15;
@@ -70,15 +74,15 @@ uint32_t dpp16_source(uint64_t flags, uint32_t exec_mask, uint64_t instruction_f
   if (ctrl >= 0x111 && ctrl <= 0x11f) {
     valid_row = (valid_row << (ctrl & 15)) & 0xffff;
   }
-  bool fi = (instruction_flags & RJ_ARITH_DPP_FI) != 0;
+  bool fi = (instruction_flags & RJ_INTERNAL_ARITH_DPP_FI) != 0;
   uint32_t readable = 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     readable = dpp16_x86_64_v4(exec_mask, ctrl, valid_row, fi, out, a);
   } else
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     readable = dpp16_x86_64_v3(exec_mask, ctrl, valid_row, fi, out, a);
   } else
 #endif
@@ -107,14 +111,15 @@ uint32_t dpp16_source(uint64_t flags, uint32_t exec_mask, uint64_t instruction_f
     }
   }
   (void)flags;
-  unsigned rows = unsigned((instruction_flags & RJ_ARITH_DPP_ROW_MASK) >> RJ_ARITH_DPP_ROW_SHIFT);
-  unsigned banks =
-      unsigned((instruction_flags & RJ_ARITH_DPP_BANK_MASK) >> RJ_ARITH_DPP_BANK_SHIFT);
+  unsigned rows = unsigned((instruction_flags & RJ_INTERNAL_ARITH_DPP_ROW_MASK) >>
+                           RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
+  unsigned banks = unsigned((instruction_flags & RJ_INTERNAL_ARITH_DPP_BANK_MASK) >>
+                            RJ_INTERNAL_ARITH_DPP_BANK_SHIFT);
   uint32_t bank_lanes = (banks & 1) * 15 | ((banks >> 1) & 1) * 0xf0 | ((banks >> 2) & 1) * 0xf00 |
                         ((banks >> 3) & 1) * 0xf000;
   uint32_t destinations = (bank_lanes * (rows & 1)) | ((bank_lanes * ((rows >> 1) & 1)) << 16);
   return exec_mask & destinations &
-         (instruction_flags & RJ_ARITH_DPP_BOUND_CTRL ? UINT32_MAX : readable);
+         (instruction_flags & RJ_INTERNAL_ARITH_DPP_BOUND_CTRL ? UINT32_MAX : readable);
 }
 
 } // namespace rocjitsu::arith

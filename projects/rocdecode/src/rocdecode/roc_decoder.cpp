@@ -77,6 +77,20 @@ bool IsTargetSizeSupported(int16_t left, int16_t top, int16_t right, int16_t bot
     return false;
 }
 
+// The parser reports min_num_decode_surfaces as a uint8_t, and SubmitDecode treats a reference picture index of 0xFF
+// as no picture, so a decoder can't use more than 255 surfaces. The count is checked before any surface is created or
+// released: every surface takes device memory and host bookkeeping, so a huge count would exhaust them inside the call.
+constexpr uint32_t kMaxNumDecodeSurfaces = 255;
+
+bool IsNumDecodeSurfacesValid(uint32_t num_decode_surfaces) {
+    if (num_decode_surfaces >= 1 && num_decode_surfaces <= kMaxNumDecodeSurfaces) {
+        return true;
+    }
+    CriticalLog(g_rocdec_logger, "Invalid number of decode surfaces " + ROCDEC_TOSTR(num_decode_surfaces) + ": it must be 1 to " +
+                ROCDEC_TOSTR(kMaxNumDecodeSurfaces) + ".");
+    return false;
+}
+
 }  // namespace
 
 RocDecoder::RocDecoder(RocDecoderCreateInfo& decoder_create_info): va_video_decoder_{decoder_create_info}, decoder_create_info_{decoder_create_info},
@@ -120,8 +134,7 @@ RocDecoder::RocDecoder(RocDecoderCreateInfo& decoder_create_info): va_video_deco
  rocDecStatus RocDecoder::InitializeDecoder() {
     FunctionEntryLogWithArgs(g_rocdec_logger, "");
     rocDecStatus rocdec_status = ROCDEC_SUCCESS;
-    if (decoder_create_info_.num_decode_surfaces < 1) {
-        CriticalLog(g_rocdec_logger, "Invalid number of decode surfaces.");
+    if (!IsNumDecodeSurfacesValid(decoder_create_info_.num_decode_surfaces)) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
@@ -170,7 +183,7 @@ rocDecStatus RocDecoder::GetDecodeStatus(int pic_idx, RocdecDecodeStatus* decode
 rocDecStatus RocDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo *reconfig_params) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(reconfig_params));
     if (reconfig_params == nullptr || reconfig_params->width == 0 || reconfig_params->height == 0 ||
-        reconfig_params->num_decode_surfaces < 1 || reconfig_params->bit_depth_minus_8 > 2) {
+        !IsNumDecodeSurfacesValid(reconfig_params->num_decode_surfaces) || reconfig_params->bit_depth_minus_8 > 2) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
@@ -208,31 +221,12 @@ rocDecStatus RocDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo *reconf
     return rocdec_status;
 }
 
-rocDecStatus RocDecoder::GetVideoFrame(int pic_idx, void *dev_mem_ptr[3], uint32_t horizontal_pitch[3], RocdecProcParams *vid_postproc_params) {
-    FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(pic_idx) + ", " + RocDecFmtPtr(dev_mem_ptr) + ", " +
-                             RocDecFmtPtr(horizontal_pitch) + ", " + RocDecFmtPtr(vid_postproc_params));
-    if (pic_idx >= hip_interop_.size() || dev_mem_ptr == nullptr || vid_postproc_params == nullptr) {
-        CriticalLog(g_rocdec_logger, "Invalid parameters.");
-        FunctionExitLog(g_rocdec_logger);
-        return ROCDEC_INVALID_PARAMETER;
-    }
-    // Import the interop memory on the decoder's device, whichever thread calls in.
-    DeviceGuard device_guard(device_id_);
-    if (!device_guard.Ok()) {
-        FunctionExitLog(g_rocdec_logger);
-        return ROCDEC_RUNTIME_ERROR;
-    }
-    rocDecStatus rocdec_status = ROCDEC_SUCCESS;
-
-    // wait on current surface to make sure that it is ready for the HIP interop
-    rocdec_status = va_video_decoder_.SyncSurface(pic_idx);
-    if (rocdec_status != ROCDEC_SUCCESS) {
-        ErrorLog(g_rocdec_logger, "Failed to export surface for picture idx = " + ROCDEC_TOSTR(pic_idx));
-        FunctionExitLog(g_rocdec_logger);
-        return rocdec_status;
-    }
-
 #ifndef _WIN32
+// Import the surface into HIP on first use. The caller must have validated pic_idx, waited for the
+// decode to finish, and made the decoder's device current (DeviceGuard).
+rocDecStatus RocDecoder::EnsureInterop(int pic_idx) {
+    FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(pic_idx));
+    rocDecStatus rocdec_status = ROCDEC_SUCCESS;
     // do the VA-API/HIP interop once per surface and save it for reusing
     if (hip_interop_[pic_idx].hip_mapped_device_mem == nullptr) {
         hipExternalMemoryHandleDesc external_mem_handle_desc = {};
@@ -275,6 +269,41 @@ rocDecStatus RocDecoder::GetVideoFrame(int pic_idx, void *dev_mem_ptr[3], uint32
         for (auto i = 0; i < va_drm_prime_surface_desc.num_objects; ++i) {
             close(va_drm_prime_surface_desc.objects[i].fd);
         }
+    }
+    FunctionExitLog(g_rocdec_logger);
+    return rocdec_status;
+}
+#endif
+
+rocDecStatus RocDecoder::GetVideoFrame(int pic_idx, void *dev_mem_ptr[3], uint32_t horizontal_pitch[3], RocdecProcParams *vid_postproc_params) {
+    FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(pic_idx) + ", " + RocDecFmtPtr(dev_mem_ptr) + ", " +
+                             RocDecFmtPtr(horizontal_pitch) + ", " + RocDecFmtPtr(vid_postproc_params));
+    if (pic_idx >= hip_interop_.size() || dev_mem_ptr == nullptr || vid_postproc_params == nullptr) {
+        CriticalLog(g_rocdec_logger, "Invalid parameters.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_INVALID_PARAMETER;
+    }
+    // Import the interop memory on the decoder's device, whichever thread calls in.
+    DeviceGuard device_guard(device_id_);
+    if (!device_guard.Ok()) {
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
+    }
+    rocDecStatus rocdec_status = ROCDEC_SUCCESS;
+
+    // wait on current surface to make sure that it is ready for the HIP interop
+    rocdec_status = va_video_decoder_.SyncSurface(pic_idx);
+    if (rocdec_status != ROCDEC_SUCCESS) {
+        ErrorLog(g_rocdec_logger, "Failed to export surface for picture idx = " + ROCDEC_TOSTR(pic_idx));
+        FunctionExitLog(g_rocdec_logger);
+        return rocdec_status;
+    }
+
+#ifndef _WIN32
+    rocdec_status = EnsureInterop(pic_idx);
+    if (rocdec_status != ROCDEC_SUCCESS) {
+        FunctionExitLog(g_rocdec_logger);
+        return rocdec_status;
     }
 #else
     // Windows interop: D3D12 NV12/P016 surfaces are tiled on AMD, so each frame is

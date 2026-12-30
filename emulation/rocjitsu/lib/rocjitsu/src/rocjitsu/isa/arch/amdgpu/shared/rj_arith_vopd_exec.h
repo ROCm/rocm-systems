@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rj_arith/detail/rj_arith_dual.h"
+#include "rj_arith/detail/rj_arith_register.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
@@ -33,8 +34,8 @@ inline void execute_dual_zero_moves(Wavefront &wave, const Operand &x, const Ope
   alignas(64) std::array<uint32_t, 32> result{};
   const uint32_t *src = zero.data();
   uint32_t *dst = result.data();
-  if (rj_arith_v_dual_mov_b32_w32(wave.cu().arithmetic_flags(), exec, 0, &dst, &src) !=
-      RJ_ARITH_SUCCESS) {
+  if (rj_internal_arith_v_dual_mov_b32_w32(wave.cu().arithmetic_flags(), exec, 0, dst, src) !=
+      RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -43,6 +44,27 @@ inline void execute_dual_zero_moves(Wavefront &wave, const Operand &x, const Ope
   if (commit_dual_word(registers, x, write_mask, dst)) {
     commit_dual_word(registers, y, write_mask, dst);
   }
+}
+
+// A MOV/MOV pair on private VGPRs has the same lane-wise semantics as MOV_B64.
+// The pair API validates once and supports whole-register aliases in either direction.
+template <typename OperandT>
+inline bool try_dual_vgpr_moves(Wavefront &wave, const OperandT &dst_x, const OperandT &dst_y,
+                                const OperandT &src_x, const OperandT &src_y) {
+  const uint32_t exec = wave.exec();
+  if (!exec || wave.instruction_execution_failed()) {
+    return false;
+  }
+  const auto status = RegisterAccess(wave).try_bulk_write_pair(
+      dst_x, dst_y, src_x, src_y, exec,
+      [&](uint32_t *const *dst, const uint32_t *const *src, uint64_t mask) {
+        return rj_internal_arith_v_mov_b64_w32(wave.cu().arithmetic_flags(), uint32_t(mask), 0, dst,
+                                               src);
+      });
+  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS) {
+    wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+  }
+  return status.has_value();
 }
 
 // Both slots read pre-instruction storage. Only a successful pair commits
@@ -60,8 +82,8 @@ inline void execute_dual_pair(Wavefront &wave, const Slot &x, const Slot &y, Inv
   static_assert(ResultWords == 1 || ResultWords == 2);
   std::array<uint32_t, 32 * ResultWords> x_result{}, y_result{};
   uint32_t causes = 0;
-  if (invoke(x, registers, exec_mask, x_result.data(), &causes) != RJ_ARITH_SUCCESS ||
-      invoke(y, registers, exec_mask, y_result.data(), &causes) != RJ_ARITH_SUCCESS) {
+  if (invoke(x, registers, exec_mask, x_result.data(), &causes) != RJ_INTERNAL_ARITH_SUCCESS ||
+      invoke(y, registers, exec_mask, y_result.data(), &causes) != RJ_INTERNAL_ARITH_SUCCESS) {
     if (!wave.instruction_execution_failed()) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }

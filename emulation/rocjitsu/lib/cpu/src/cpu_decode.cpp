@@ -30,7 +30,7 @@ uint64_t decode_cpu(const CpuState &s) {
   if ((s.leaf1_ecx & v3_leaf1_ecx) != v3_leaf1_ecx ||
       (s.leaf7_ebx & v3_leaf7_ebx) != v3_leaf7_ebx || (s.ext1_ecx & v3_ext1_ecx) != v3_ext1_ecx ||
       (s.xcr0 & v3_xcr0) != v3_xcr0) {
-    return RJ_CPU_BASELINE;
+    return RJ_INTERNAL_CPU_BASELINE;
   }
 
   // CPUID(7, 0).EBX additions for x86-64-v4:
@@ -42,7 +42,7 @@ uint64_t decode_cpu(const CpuState &s) {
   constexpr uint64_t v4_xcr0 = 0xe6;
 
   if ((s.leaf7_ebx & v4_leaf7_ebx) != v4_leaf7_ebx || (s.xcr0 & v4_xcr0) != v4_xcr0) {
-    return RJ_CPU_X86_64_V3;
+    return RJ_INTERNAL_CPU_X86_64_V3;
   }
 
   // CPUID(7, 0).EBX addition for the Zen4 tier: AVX512IFMA (21).
@@ -59,9 +59,9 @@ uint64_t decode_cpu(const CpuState &s) {
   if ((s.leaf7_ebx & zen4_leaf7_ebx) != zen4_leaf7_ebx ||
       (s.leaf7_ecx & zen4_leaf7_ecx) != zen4_leaf7_ecx ||
       (s.leaf71_eax & zen4_leaf71_eax) != zen4_leaf71_eax) {
-    return RJ_CPU_X86_64_V4;
+    return RJ_INTERNAL_CPU_X86_64_V4;
   }
-  return RJ_CPU_X86_64_ZEN4;
+  return RJ_INTERNAL_CPU_X86_64_ZEN4;
 }
 
 } // namespace rocjitsu::cpu

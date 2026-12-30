@@ -11,7 +11,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
+#include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
 #include <gtest/gtest.h>
@@ -995,6 +997,64 @@ TEST(RdnaDispatchTest, DescriptorSelectsCoherentWaveWidthAndVgprGranule) {
   }
 }
 
+TEST(RdnaDispatchTest, Pm4LaunchNeedsAnSgprBlockThatHoldsItsSgprs) {
+  // RDNA requires 106 SGPRs even when the descriptor has no encoded count.
+  // A pair backed by 64-SGPR blocks must reject the shader that writes s80.
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kCode = 0x8000, kIb = 0x4000;
+  constexpr uint32_t kVgprs = 184;
+  for (const auto &[sgprs, wgp] :
+       {std::pair{64u, false}, {64u, true}, {128u, false}, {128u, true}}) {
+    SCOPED_TRACE(testing::Message() << sgprs << " SGPRs, WGP=" << wgp);
+    const bool runs = sgprs == 128;
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 10, /*lds_size_kb=*/0, sgprs, 256));
+    const auto *halts = f.capture_halts();
+    const auto end = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+    ASSERT_TRUE(end.succeeded());
+    const auto set = rdna4::build_sop1(rdna4::kSMovB32Sop1, {.ssrc0 = 128 + 7, .sdst = 80});
+    const auto wide = rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 80, .vdst = 180});
+    const auto copy = rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 256 + 180, .vdst = 1});
+    const uint32_t code[] = {set[0], wide[0], copy[0], end.value()};
+    f.mem()->load_image(reinterpret_cast<const uint8_t *>(code), sizeof(code), kCode);
+    uint32_t rsrc1 = 0;
+    // Wave32 VGPRs are allocated in granules of 8.
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT, kVgprs / 8 - 1);
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, wgp);
+    std::vector<uint32_t> words;
+    const auto append = [&](amdgpu::Pm4Opcode opcode, std::initializer_list<uint32_t> payload) {
+      words.push_back(0xc0000000u | ((payload.size() - 1) << 16) | (uint32_t(opcode) << 8));
+      words.insert(words.end(), payload.begin(), payload.end());
+    };
+    append(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeNumThreadX, 32, 1, 1});
+    append(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmLo, uint32_t(kCode >> 8), 0});
+    append(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc1, rsrc1, 0});
+    append(amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (1u << 15)});
+    amdgpu::ComputeQueueConfig queue;
+    queue.queue_id = 71;
+    ASSERT_TRUE(f.cp()->register_drm_queue(std::move(queue)));
+    f.mem()->load_image(reinterpret_cast<const uint8_t *>(words.data()), words.size() * 4, kIb);
+    std::vector<bool> completions;
+    amdgpu::Pm4Submission submission;
+    submission.buffers.push_back({kIb, uint32_t(words.size())});
+    submission.complete = [&](bool ok) { completions.push_back(ok); };
+    ASSERT_TRUE(f.cp()->submit_pm4(71, 0, std::move(submission)));
+    f.engine->run();
+    EXPECT_EQ(completions, std::vector<bool>{runs});
+    EXPECT_EQ(f.cp()->queue_faulted_for_test(71, 0), !runs);
+    if (runs) {
+      ASSERT_EQ(halts->snapshots().size(), 1u);
+      const auto &wave = halts->snapshots()[0];
+      for (unsigned lane = 0; lane < 32; ++lane) {
+        EXPECT_EQ(wave.vgpr(1, lane), 7u) << lane;
+      }
+    } else {
+      EXPECT_EQ(f.cp()->dispatched_workgroups(), 0u);
+      EXPECT_TRUE(halts->snapshots().empty());
+    }
+  }
+}
+
 TEST(RdnaDispatchTest, WgpModeCombinesSiblingCuLdsCapacity) {
   constexpr uint32_t kPerCuLdsBytes = 64 * 1024;
   constexpr uint32_t kWgpLdsBytes = 2 * kPerCuLdsBytes;
@@ -1332,6 +1392,49 @@ TEST(RdnaDispatchTest, DispatchFailureReclaimsUnlaunchedWgpReservations) {
   EXPECT_FALSE(spi.allocate_workgroup(next, 2));
   EXPECT_TRUE(spi.release_wgp_workgroup(next.dispatch_id, 0));
   EXPECT_TRUE(spi.release_wgp_workgroup(next.dispatch_id, 1));
+}
+
+TEST(AqlDispatchTest, PreloadedArgumentsSelectTheArchitecturalEntry) {
+  using namespace rocjitsu::amdhsa;
+  for (std::string_view arch : {"cdna3", "cdna4", "cdna5"}) {
+    SCOPED_TRACE(arch);
+    for (uint16_t length : {0, 1}) {
+      SCOPED_TRACE(length);
+      VmFixture f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize(arch));
+      const auto end = build_s_endpgm(f.cu()->arch());
+      ASSERT_TRUE(end.succeeded());
+      std::array<uint32_t, 65> code{};
+      code.front() = code.back() = end.value();
+      const auto kernel = f.write_kernel(0x1000, code.data(), sizeof(code), 104, 256, 2, 0, false,
+                                         0, 0, /*wave32=*/arch == "cdna5");
+      uint16_t preload = 0;
+      RJ_AMDHSA_BITS_SET(preload, KERNARG_PRELOAD_SPEC_LENGTH, length);
+      f.mem()->load_image(reinterpret_cast<const uint8_t *>(&preload), sizeof(preload),
+                          kernel + offsetof(kernel_descriptor_t, kernarg_preload));
+      constexpr uint64_t arg = 0x3000;
+      f.mem()->write32(arg, 0xabcdef01u);
+      auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+      auto plugin = std::make_unique<CancellationLifecyclePlugin>();
+      auto *observed = plugin.get();
+      observed->on_launch = [&](amdgpu::Wavefront &wave) {
+        const uint64_t skip = length != 0 && arch != "cdna5" ? 256 : 0;
+        EXPECT_EQ(wave.pc, kernel + sizeof(kernel_descriptor_t) + skip);
+        if (length != 0) {
+          EXPECT_EQ(wave.debug_read_sgpr(0), 0xabcdef01u);
+        }
+      };
+      ASSERT_TRUE(group->add(std::move(plugin)));
+      f.soc_ptr->set_plugin_group(group);
+      test::AqlQueue queue(f.mem(), f.cp());
+      queue.dispatch(kernel, 32, 32, arg);
+      for (unsigned i = 0; i < 100 && observed->completed_dispatches == 0; ++i) {
+        (void)f.engine->step();
+      }
+      EXPECT_EQ(observed->launches, 1u);
+      EXPECT_EQ(observed->completed_dispatches, 1u);
+    }
+  }
 }
 
 TEST(AqlDispatchTest, Cdna4AccumulatorOffsetBoundsReturningDsAtomics) {
@@ -2079,6 +2182,22 @@ TEST(RdnaDispatchTest, WgpModeRejectsLdsRequestAboveSiblingPair) {
   EXPECT_TRUE(f.cp()->queue_faulted_for_test(1, 0));
   EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
   EXPECT_EQ(f.cp()->dispatched_count(), 0u);
+}
+
+TEST(RdnaDispatchTest, WgpPairWithZeroLdsRunsWorkThatUsesNoLds) {
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 10, /*lds_size_kb=*/0, /*sgprs_per_wf=*/128));
+  const auto end = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+  ASSERT_TRUE(end.succeeded());
+  const uint32_t code[] = {end.value()};
+  const uint64_t kernel = f.write_kernel(0x1000, code, sizeof(code), 104, 64, 2, 0,
+                                         /*wgp_mode=*/true);
+  test::AqlQueue queue(f.mem(), f.cp());
+  queue.dispatch(kernel, 64, 64);
+  f.engine->run();
+  EXPECT_FALSE(f.cp()->queue_faulted_for_test(1, 0));
+  EXPECT_EQ(f.cp()->dispatched_workgroups(), 1u);
+  EXPECT_EQ(f.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 1u);
 }
 
 TEST(RdnaDispatchTest, WgpModeRequiresConfiguredSiblingCuPair) {

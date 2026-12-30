@@ -106,6 +106,25 @@ TEST(RaceReportTraceTest, PadsPcsSoInstructionsShareAColumn) {
       "  ==>  0x100   instruction 1  ; <-- wave 0 lane 0\n");
 }
 
+TEST(RaceReportTraceTest, PrintsCodeObjectAddressesWhenTheLoadAddressIsKnown) {
+  constexpr uint64_t kBase = 0x7f0000000000;
+  Trace trace;
+  for (uint32_t i = 0; uint64_t offset : {0xa120u, 0xa12cu, 0xa3ccu}) {
+    trace.push(snapshot(kBase + offset, i++, 1));
+  }
+  EXPECT_EQ(
+      formatTrace(trace, text, mark(trace, 0), mark(trace, 2), kDefaultTraceContext, kBase).value(),
+      "       Code object addresses; the code object is loaded at 0x7f0000000000.\n"
+      "       PC      Instruction\n"
+      "  ==>  0xa120  instruction 0  ; <-- wave 0 lane 0\n"
+      "       0xa12c  instruction 1\n"
+      "  ==>  0xa3cc  instruction 2  ; <-- wave 0 lane 0\n");
+  EXPECT_EQ(formatCodePc(kBase + 0xa3cc, kBase), "0x7f000000a3cc (code object 0xa3cc)");
+  EXPECT_EQ(formatCodePc(0xa3cc, 0), "0xa3cc");
+  // A PC outside the code object keeps its absolute address.
+  EXPECT_EQ(formatCodePc(0x1000, kBase), "0x1000");
+}
+
 TEST(RaceReportTraceTest, ContextLimitAndRingWrapPreserveRowsAndAccountForEveryGap) {
   for (size_t length : {1u, 2u, 127u, 128u, 129u, 255u, 256u, 257u, 513u}) {
     SCOPED_TRACE(std::format("length={}", length));
@@ -434,7 +453,8 @@ TEST(RaceReportDescriptionTest, DescribesLdsDirectionsAcrossCompletionStates) {
       }
       detector.markEventWaveComplete(event);
     }
-    const RaceViolation violation{2, 0, 3, test.write, Dim3d(1, 2, 3), event};
+    const LdsHazard hazard = test.write ? LdsHazard::WriteAfterRead : LdsHazard::ReadAfterWrite;
+    const RaceViolation violation{2, 0, 3, test.write, hazard, Dim3d(1, 2, 3), event};
     const std::string report =
         formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4)
             .value();
@@ -472,7 +492,7 @@ TEST(RaceReportDescriptionTest, ReportsOnlyRemainingCounterObligationsAfterAPart
       CounterObligations(WaitCounterType::LOADCNT, MemoryOrderClass::UNORDERED,
                          WaitCounterType::DSCNT),
       MemoryOrderClass::UNORDERED);
-  const RaceViolation violation{2, 0, 0, false, Dim3d(0), event};
+  const RaceViolation violation{2, 0, 0, false, LdsHazard::ReadAfterWrite, Dim3d(0), event};
   EXPECT_NE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna4)
                 .value()
                 .find("pending counters: loadcnt, dscnt."),
@@ -514,7 +534,7 @@ TEST(RaceReportDescriptionTest, ArchitecturalCounterNamesPreservePendingSubsetCh
         WaveId{0}, testInstruction(0x100), MemoryEventType::GLOBAL_TO_LDS, {},
         CounterObligations(test.first, MemoryOrderClass::UNORDERED, test.second),
         MemoryOrderClass::UNORDERED);
-    const RaceViolation violation{2, 0, 0, false, Dim3d(0), event};
+    const RaceViolation violation{2, 0, 0, false, LdsHazard::ReadAfterWrite, Dim3d(0), event};
     const std::string prefix =
         "Race on LDS byte 2 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).\n"
         "  Current access: read at PC 0x200.\n"
@@ -539,7 +559,7 @@ TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
     detector.satisfyEventWaitCounter(event, obligation.wait_counter_type());
   }
   detector.markEventWaveComplete(event);
-  const RaceViolation violation{16, 0, 3, true, Dim3d(1, 2, 3), event};
+  const RaceViolation violation{16, 0, 3, true, LdsHazard::WriteAfterRead, Dim3d(1, 2, 3), event};
   EXPECT_EQ(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Rdna3)
                 .value(),
             "Race on LDS byte 16 [workgroup (1, 2, 3), wave 0, lane 3]: write-after-read (WAR).\n"
@@ -551,7 +571,7 @@ TEST(RaceReportDescriptionTest, ExactCrossWaveCompletedReadConflict) {
 
 TEST(RaceReportDescriptionTest, RejectsUnavailableAndRetiredConflicts) {
   RaceDetector detector(1, Dim3d(0), [](RaceViolation) {}, {}, 65536);
-  RaceViolation violation{2, 0, 0, false, Dim3d(0), {}};
+  RaceViolation violation{2, 0, 0, false, LdsHazard::ReadAfterWrite, Dim3d(0), {}};
   util::StringDiagnostic diagnostic;
   EXPECT_TRUE(formatRaceDescription(violation, detector.events(), 0x200, rocjitsu::IsaFamily::Cdna4,
                                     diagnostic.emitter())

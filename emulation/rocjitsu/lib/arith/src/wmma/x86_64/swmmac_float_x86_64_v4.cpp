@@ -8,7 +8,7 @@
 namespace rocjitsu::arith {
 template <bool Bf16, int Wave, bool Packed>
 void swmmac16_x86_64_v4(uint32_t mode, uint32_t *const *d, const uint32_t *const *a,
-                        const uint32_t *const *b, const uint32_t *const *index, bool saturate) {
+                        const uint32_t *const *b, const uint32_t *index, bool saturate) {
   sparse_x86::compute_float<16, Bf16, Bf16, Wave, Packed>(mode, d, a, b, index, saturate);
 }
 

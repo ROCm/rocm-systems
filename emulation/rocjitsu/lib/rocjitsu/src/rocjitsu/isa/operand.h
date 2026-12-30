@@ -70,7 +70,8 @@ public:
     if (count == 0) {
       return;
     }
-    rj_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count), bit_mask);
+    rj_internal_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count),
+                               bit_mask);
   }
 
   // Publish a complete window, retaining shared-register mirroring in this owner.
@@ -91,8 +92,8 @@ public:
         }
         return;
       }
-      rj_array_copy_masked_u32(cpu_flags_, data_ + lane_base, values, static_cast<int>(count), mask,
-                               bit_mask);
+      rj_internal_array_copy_masked_u32(cpu_flags_, data_ + lane_base, values,
+                                        static_cast<int>(count), mask, bit_mask);
       return;
     }
     assert(lane_count_ == 64);
@@ -123,11 +124,11 @@ public:
       const uint32_t chunk = std::min(count - offset, 32U - lane % 32);
       const uint64_t selected = (mask >> offset) & util::mask<uint64_t>(chunk);
       if (selected) {
-        rj_array_copy_masked_u32(cpu, data_ + lane, values + offset, static_cast<int>(chunk),
-                                 selected, bit_mask);
+        rj_internal_array_copy_masked_u32(cpu, data_ + lane, values + offset,
+                                          static_cast<int>(chunk), selected, bit_mask);
         // Mirror the complete updated word, including preserved bytes.
-        rj_array_copy_masked_u32(cpu, data_ + (lane ^ 32), data_ + lane, static_cast<int>(chunk),
-                                 selected, UINT32_MAX);
+        rj_internal_array_copy_masked_u32(cpu, data_ + (lane ^ 32), data_ + lane,
+                                          static_cast<int>(chunk), selected, UINT32_MAX);
       }
       offset += chunk;
     }
@@ -160,7 +161,8 @@ public:
     if (count == 0) {
       return;
     }
-    rj_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count), bit_mask);
+    rj_internal_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count),
+                               bit_mask);
   }
 
 private:
@@ -409,16 +411,16 @@ public:
     return delegate_ ? ScalarEncoding::None : scalar_encoding_;
   }
 
-  /// Ordinary whole VGPRs with an execution backend support bulk access.
+  /// Ordinary whole VGPRs with an execution backend have an eight-bit base index.
   /// Check the original selector and width because tuple extraction can adjust
   /// either without changing the decoded reference. Dynamic indexing and
   /// allocation bounds still have to be resolved against the issuing wave.
-  [[nodiscard]] std::optional<uint32_t> decoded_whole_vgpr() const {
+  [[nodiscard]] std::optional<uint8_t> decoded_whole_vgpr() const {
     if (!whole_vgpr_ || delegate_ || size_bits_ != 32 * decoded_vgpr_width_ ||
         encoding_value_ != decoded_vgpr_index_ + (biased_vgpr_selector_ ? 256 : 0)) {
       return std::nullopt;
     }
-    return decoded_vgpr_index_;
+    return static_cast<uint8_t>(decoded_vgpr_index_);
   }
 
   /// @brief Number of consecutive VGPRs this operand spans.

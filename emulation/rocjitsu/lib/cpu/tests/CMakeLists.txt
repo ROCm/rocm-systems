@@ -10,12 +10,12 @@ target_include_directories(rj_cpu_test PRIVATE ../src)
 if(ROCJITSU_HOST_CPU_BASELINE STREQUAL "x86-64-v4")
     target_compile_definitions(
         rj_cpu_test
-        PRIVATE RJ_TEST_MIN_CPU_LEVEL=RJ_CPU_X86_64_V4
+        PRIVATE RJ_TEST_MIN_CPU_LEVEL=RJ_INTERNAL_CPU_X86_64_V4
     )
 elseif(ROCJITSU_HOST_CPU_BASELINE STREQUAL "x86-64-v3")
     target_compile_definitions(
         rj_cpu_test
-        PRIVATE RJ_TEST_MIN_CPU_LEVEL=RJ_CPU_X86_64_V3
+        PRIVATE RJ_TEST_MIN_CPU_LEVEL=RJ_INTERNAL_CPU_X86_64_V3
     )
 endif()
 rj_configure_target(rj_cpu_test WARNINGS)

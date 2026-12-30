@@ -86,6 +86,30 @@ protected:
     wire::write_u32(report, row(wave) + wire::kRowFinalSequence, std::max(final, sequence));
   }
 
+  void set_publication_sites(WorkgroupSelection selection = {}) {
+    auto &facts = test::manifest(capture_.header);
+    facts.target = 1250;
+    facts.scope = ScopeKind::DevicePublication;
+    facts.entry.workgroup_id_scalar = kWorkgroupIdTtmp9Selector;
+    facts.publication = PublicationFacts{.atomic_offset = 52};
+    facts.sites[1].original_offset = 96;
+    facts.workgroup_selection = selection;
+    capture_.executions.clear();
+    append_execution();
+  }
+
+  void publication(uint32_t wave, uint32_t sequence) {
+    std::vector<uint8_t> &report = capture_.executions.front().report;
+    const size_t event = row(wave) + stride_ - kPublicationBytes;
+    wire::write_u32(report, event + wire::kPublicationCommit, wire::kPublicationRecorded);
+    wire::write_u32(report, event + wire::kPublicationMask, 1);
+    wire::write_u64(report, event + wire::kPublicationAddress, 0x1000);
+    wire::write_u32(report, event + wire::kPublicationOld, wave);
+    wire::write_u32(report, event + wire::kPublicationNew, wave + 1);
+    wire::write_u32(report, event + wire::kPublicationSequence, sequence);
+    wire::write_u32(report, event + wire::kPublicationOccurrence, 1);
+  }
+
   void set_transpose_site(uint32_t target) {
     Manifest &facts = test::manifest(capture_.header);
     facts.target = target;
@@ -307,6 +331,210 @@ protected:
   uint32_t stride_ = 0;
 };
 
+TEST_F(ConSanAnalysis, PublicationUncertaintyRequiresAnOverlappingPairAcrossTheAtomic) {
+  set_publication_sites();
+  access(0, 0, 1);
+  access(1, 0, 1);
+  access(1, 1, 2, 4);
+  publication(0, 1);
+  publication(1, 1);
+  const auto independent = analyze();
+  ASSERT_TRUE(independent.succeeded()) << error_.message();
+  const auto &execution = independent.value().executions.front();
+  EXPECT_EQ(execution.publication_outcomes.size(), 2u);
+  EXPECT_EQ(execution.cross_wave_pairs, 1u);
+  EXPECT_EQ(execution.ordering_unresolved_pairs, 0u);
+  EXPECT_TRUE(execution.issues.empty());
+  EXPECT_FALSE(execution.ordering_uncertain);
+  EXPECT_TRUE(execution.coverage_complete);
+
+  // Move only the post-atomic read onto the peer's preceding write.
+  access(1, 1, 2, 0);
+  const auto overlapping = analyze();
+  ASSERT_TRUE(overlapping.succeeded()) << error_.message();
+  const auto &dependent = overlapping.value().executions.front();
+  EXPECT_EQ(dependent.cross_wave_pairs, 1u);
+  EXPECT_EQ(dependent.ordering_unresolved_pairs, 1u);
+  ASSERT_EQ(dependent.issues.size(), 1u);
+  EXPECT_EQ(dependent.issues.front().reason, "device_publication_ordering_unresolved");
+  EXPECT_TRUE(dependent.ordering_uncertain);
+  EXPECT_FALSE(dependent.coverage_complete);
+}
+
+TEST_F(ConSanAnalysis, PublicationBoundaryMustAgreeWithRetainedAccesses) {
+  set_publication_sites();
+  access(0, 0, 1);
+  access(1, 0, 1);
+  access(1, 1, 2, 4);
+  publication(0, 1);
+  publication(1, 1);
+
+  // The pre-atomic store is above boundary zero. The disjoint post-atomic
+  // load is at boundary two. Both must be checked independently of pair search.
+  for (const auto &[wave, boundary, site] :
+       std::array<std::array<uint32_t, 3>, 2>{{{0, 0, 0}, {1, 2, 1}}}) {
+    SCOPED_TRACE(wave);
+    publication(wave, boundary);
+    const FailureOr<LdsRaceResult> analyzed = analyze();
+    ASSERT_TRUE(analyzed.succeeded()) << error_.message();
+    const LdsRaceExecutionResult &execution = analyzed.value().executions.front();
+    EXPECT_EQ(execution.valid_observations, 3u);
+    EXPECT_EQ(execution.rejected_records, 0u);
+    EXPECT_EQ(execution.cross_wave_pairs, 1u);
+    EXPECT_EQ(execution.ordering_unresolved_pairs, 0u);
+    EXPECT_EQ(execution.integrity_events, 1u);
+    EXPECT_TRUE(execution.ordering_uncertain);
+    EXPECT_FALSE(execution.coverage_complete);
+    EXPECT_EQ(execution.publication_outcomes.size(), 1u);
+    if (execution.publication_outcomes.size() == 1) {
+      EXPECT_EQ(execution.publication_outcomes.front().wave, 1u - wave);
+    }
+    EXPECT_EQ(execution.issues.size(), 1u);
+    if (!execution.issues.empty()) {
+      EXPECT_EQ(execution.issues.front().wave, wave);
+      EXPECT_EQ(execution.issues.front().site, site);
+      EXPECT_EQ(execution.issues.front().reason, "publication_sequence_contradicts_access");
+    }
+    publication(wave, 1);
+  }
+}
+
+TEST_F(ConSanAnalysis, SampledOutPublicationAcceptsZeroBoundary) {
+  set_publication_sites({.stride = 2, .offset = 0});
+  publication(0, 0);
+  publication(1, 0);
+  const FailureOr<LdsRaceResult> analyzed = analyze();
+  ASSERT_TRUE(analyzed.succeeded()) << error_.message();
+  const LdsRaceExecutionResult &execution = analyzed.value().executions.front();
+  EXPECT_TRUE(execution.selected_workgroups.empty());
+  EXPECT_EQ(execution.valid_observations, 0u);
+  EXPECT_EQ(execution.integrity_events, 0u);
+  EXPECT_TRUE(execution.issues.empty());
+  ASSERT_EQ(execution.publication_outcomes.size(), 2u);
+  EXPECT_EQ(execution.publication_outcomes[0].preceding_sequence, 0u);
+  EXPECT_EQ(execution.publication_outcomes[1].preceding_sequence, 0u);
+}
+
+TEST_F(ConSanAnalysis, PublicationProofNeedsClosedModifiersAndBothLaneLocalEndpoints) {
+  set_publication_sites();
+  Manifest &facts = test::manifest(capture_.header);
+  auto &pub = *facts.publication;
+  pub.version = 1;
+  pub.possible_stores = {112};
+  pub.store_extent = 28;
+  pub.store_base_argument = 4;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  pub.store_base_argument = 8;
+  EXPECT_TRUE(validate_manifest(facts).succeeded());
+  CapturedExecution &execution = capture_.executions.front();
+  execution.publication_isolation = kPublicationExclusiveDispatch;
+  wire::write_u64(execution.arguments, 8, 0x2000);
+  access(0, 0, 1);
+  access(1, 0, 1, 0, 3); // Independent collision and pre-publication write/write.
+  access(1, 1, 2);
+  const auto event = [&](uint32_t wave) { return row(wave) + stride_ - kPublicationBytes; };
+  for (uint32_t wave = 0; wave < 2; ++wave) {
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationCommit,
+                    wire::kPublicationRecorded);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationMask, 1);
+    wire::write_u64(execution.report, event(wave) + wire::kPublicationAddress, 0x1000);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationOld, wave);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationNew, wave + 1);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationSequence, 1);
+    wire::write_u32(execution.report, event(wave) + wire::kPublicationOccurrence, 1);
+  }
+  const auto check = [&](uint32_t ordered, uint32_t unresolved, uint32_t conflicts) {
+    const FailureOr<LdsRaceResult> result = analyze();
+    ASSERT_TRUE(result.succeeded()) << error_.message();
+    EXPECT_EQ(result.value().ordered_pairs, ordered);
+    EXPECT_EQ(result.value().ordering_unresolved_pairs, unresolved);
+    EXPECT_EQ(result.value().cross_wave_pairs, conflicts);
+    EXPECT_EQ(result.value().collision_groups, 1u);
+  };
+  // Old facts may contain a disjoint range inferred from an overwritten VCC
+  // base. Keep their raw evidence, but leave the peer pair unresolved.
+  check(0, 1, 1);
+  FailureOr<LdsRaceResult> replay = analyze();
+  ASSERT_TRUE(replay.succeeded()) << error_.message();
+  EXPECT_FALSE(replay.value().executions.front().publication_modifiers_closed);
+  EXPECT_EQ(replay.value().executions.front().publication_outcomes.size(), 2u);
+  EXPECT_NE(render_analysis(replay.value()).find("\"new\":null"), std::string::npos);
+
+  pub.version = kPublicationProofVersion;
+  pub.addend_proven = true;
+  // V2 could certify the addend without checking WMMA or the captured VGPRs.
+  check(0, 1, 1);
+
+  // Checked store bounds cannot compensate for an unproved addend.
+  pub.version = kPublicationOutcomeProofVersion;
+  pub.addend_proven = false;
+  pub.outcomes_usable = true;
+  check(0, 1, 1);
+  replay = analyze();
+  ASSERT_TRUE(replay.succeeded()) << error_.message();
+  EXPECT_TRUE(replay.value().executions.front().publication_modifiers_closed);
+  EXPECT_FALSE(replay.value().executions.front().publication_addend_proven);
+  pub.addend_proven = true;
+  pub.outcomes_usable = false;
+  wire::write_u64(execution.report, event(0) + wire::kPublicationAddress, 0x3000);
+  check(0, 1, 1); // An unusable address cannot establish a distinct token.
+  replay = analyze();
+  ASSERT_TRUE(replay.succeeded()) << error_.message();
+  EXPECT_FALSE(replay.value().executions.front().publication_outcomes_usable);
+  EXPECT_EQ(replay.value().executions.front().publication_outcomes.size(), 2u);
+  EXPECT_NE(render_analysis(replay.value()).find("\"new\":null"), std::string::npos);
+  wire::write_u64(execution.report, event(0) + wire::kPublicationAddress, 0x1000);
+  pub.outcomes_usable = true;
+  check(1, 0, 1);
+  // A disjoint malformed evidence slot does not participate in the handoff.
+  wire::write_u32(execution.report, record(0, 1, 1) + wire::kRecordCommit, 123);
+  check(1, 0, 1);
+  wire::write_u32(execution.report, record(0, 1, 1) + wire::kRecordCommit, 0);
+  wire::write_u64(execution.report, event(0) + wire::kPublicationAddress, 0x3000);
+  check(0, 0, 2); // Distinct four-byte tokens cannot transfer the release.
+  wire::write_u64(execution.report, event(0) + wire::kPublicationAddress, 0x1000);
+  for (uint32_t assertion : {0u, 99u}) {
+    execution.publication_isolation = assertion;
+    check(0, 1, 1);
+  }
+  execution.publication_isolation = kPublicationExclusiveDispatch;
+  wire::write_u64(execution.arguments, 8, 0xfff);
+  check(0, 1, 1);
+  wire::write_u64(execution.arguments, 8, 0x2000);
+  pub.store_extent = pub.store_base_argument = 0;
+  check(0, 1, 1);
+  pub.store_extent = 28;
+  pub.store_base_argument = 8;
+  access(1, 1, 2, 0, 3);
+  check(0, 1, 1);
+  access(1, 1, 2);
+  wire::write_u32(execution.report, event(0) + wire::kPublicationSequence, 0);
+  check(0, 1, 1);
+}
+
+TEST_F(ConSanAnalysis, LostPublicationKeepsIndependentFindingsAndRejectsInvalidOutcomes) {
+  set_publication_sites();
+  auto &facts = test::manifest(capture_.header);
+  access(0, 0, 1);
+  access(1, 0, 1);
+  access(1, 1, 2);
+  EXPECT_TRUE(plan_launch(facts, {{128, 1, 1}, {64, 1, 1}}, 128, 0).failed());
+  auto &report = capture_.executions.front().report;
+  const size_t event = row(0) + stride_ - kPublicationBytes;
+  for (uint32_t commit : {0u, wire::kPublicationOverflow, wire::kPublicationRecorded}) {
+    wire::write_u32(report, event + wire::kPublicationCommit, commit);
+    const auto analyzed = analyze();
+    ASSERT_TRUE(analyzed.succeeded()) << error_.message();
+    const auto &execution = analyzed.value().executions.front();
+    EXPECT_TRUE(execution.publication_outcomes.empty());
+    EXPECT_EQ(execution.cross_wave_pairs, 1u);
+    EXPECT_EQ(execution.ordering_unresolved_pairs, 1u);
+    EXPECT_EQ(execution.ordered_pairs, 0u);
+    EXPECT_EQ(execution.integrity_events, commit == wire::kPublicationRecorded ? 1u : 0u);
+    EXPECT_FALSE(execution.coverage_complete);
+  }
+}
+
 TEST_F(ConSanAnalysis, ARecordForAnExcludedCellCannotSupplyARaceEndpoint) {
   test::manifest(capture_.header).cell_selection = {.stride = 2, .offset = 1};
   access(0, 0, 1, 0);
@@ -482,8 +710,9 @@ TEST_F(ConSanAnalysis, DualCoincidentReadsCountConcreteRequestsAndAttributeRetai
         EXPECT_EQ(read.offset, 3 * width);
         EXPECT_EQ(read.width, width);
         EXPECT_LE(read.range_id, 1u);
-        if (read.range_id <= 1)
+        if (read.range_id <= 1) {
           read_range_mask |= 1u << read.range_id;
+        }
         EXPECT_EQ(write.site, 1u);
         EXPECT_EQ(write.access, AccessKind::Write);
         EXPECT_EQ(write.wave, 1u);
@@ -768,8 +997,9 @@ TEST_F(ConSanAnalysis, AtomicOverlapUsesOrdinaryPeersAndRetainsTheSavedAccessRol
   };
   // The atomic covers [4, 8). Exercise the equal-range bucket and both sides
   // of the range sweep, including an adjacent ordinary access.
-  for (const AccessKind ordinary : {AccessKind::Read, AccessKind::Write})
-    for (const PeerRange peer : {PeerRange{4, 4, true}, {0, 8, true}, {6, 2, true}, {8, 4, false}})
+  for (const AccessKind ordinary : {AccessKind::Read, AccessKind::Write}) {
+    for (const PeerRange peer :
+         {PeerRange{4, 4, true}, {0, 8, true}, {6, 2, true}, {8, 4, false}}) {
       for (const uint32_t atomic_site : {0u, 1u}) {
         SCOPED_TRACE(::testing::Message()
                      << "atomic site " << atomic_site << " peer " << uint32_t(ordinary)
@@ -803,12 +1033,15 @@ TEST_F(ConSanAnalysis, AtomicOverlapUsesOrdinaryPeersAndRetainsTheSavedAccessRol
                     std::string::npos);
         }
       }
+    }
+  }
 }
 
 TEST_F(ConSanAnalysis, AtomicPeersAndSameWaveOrdinaryAccessDoNotFormCandidates) {
   Manifest &manifest = test::manifest(capture_.header);
-  for (auto &site : manifest.sites)
+  for (auto &site : manifest.sites) {
     site.access = AccessKind::Atomic;
+  }
   workgroups(1, 950, 64);
   access(0, 0, 1, 4, 3);
   access(1, 1, 1, 4, 3);
@@ -1364,8 +1597,9 @@ TEST_F(ConSanAnalysis, AtomicOrdinaryOverlapRequiresACompleteBarrierWitnessToBeO
   access(1, 1, 1);
   barrier();
   for (const bool complete : {true, false}) {
-    if (!complete)
+    if (!complete) {
       wire::write_u32(capture_.executions[0].report, completion(1) + wire::kSyncCommit, 0);
+    }
     const auto result = analyze();
     ASSERT_TRUE(result.succeeded()) << error_.message();
     const auto &execution = result.value().executions.front();
@@ -1444,8 +1678,9 @@ TEST_F(ConSanAnalysis, SelectedSharedPremiseSurvivesBothCompleteAndMissingOrderi
   flat.original_size = flat.prepared_guest_size = 12;
   barrier();
   for (const bool completed : {true, false}) {
-    if (!completed)
+    if (!completed) {
       wire::write_u32(capture_.executions.front().report, completion(1) + wire::kSyncCommit, 0);
+    }
     const auto result = analyze();
     ASSERT_TRUE(result.succeeded()) << error_.message();
     const auto &execution = result.value().executions.front();
@@ -1929,18 +2164,21 @@ TEST_F(ConSanAnalysis, TensorOrderingRequiresTheIdleWavesCompletionInBothDirecti
 
     // Wave 2 participates in the WG barrier without recording any accesses.
     wire::write_u32(report, row(2) + wire::kRowFinalPhase, 1);
-    for (uint32_t wave = 0; wave < 3; ++wave)
+    for (uint32_t wave = 0; wave < 3; ++wave) {
       wire::write_u32(report, completion(wave) + wire::kSyncParticipants, 3);
+    }
 
     enum class Witness { Complete, Absent, WrongOccurrence };
     for (const Witness witness : {Witness::Complete, Witness::Absent, Witness::WrongOccurrence}) {
       SCOPED_TRACE(static_cast<unsigned>(witness));
       auto slot = report.begin() + completion(2);
       std::copy_n(report.begin() + completion(1), kSyncRecordBytes, slot);
-      if (witness == Witness::Absent)
+      if (witness == Witness::Absent) {
         std::fill_n(slot, kSyncRecordBytes, 0);
-      if (witness == Witness::WrongOccurrence)
+      }
+      if (witness == Witness::WrongOccurrence) {
         wire::write_u32(report, completion(2) + wire::kSyncOccurrence, 2);
+      }
       const auto result = analyze();
       ASSERT_TRUE(result.succeeded()) << error_.message();
       const auto &execution = result.value().executions.front();
@@ -2128,8 +2366,9 @@ TEST_F(ConSanAnalysis, DamagedAcyclicStoreReservationKeepsCollisionAndCrossWaveW
       wire::write_u32(report, record(0, 0, 1) + wire::kRecordFlags, 0);
     }
     for (const bool peer : {false, true}) {
-      if (peer)
+      if (peer) {
         access(1, 1, 1);
+      }
       const FailureOr<LdsRaceResult> result =
           analyze({.examples = 0, .suppress_uniform_store_collisions = true});
       ASSERT_TRUE(result.succeeded()) << error_.message();
@@ -2158,8 +2397,9 @@ TEST_F(ConSanAnalysis, RepeatedStoreUsesCommittedOccurrenceIdentityForDamagedBan
   access(0, 0, 1, 4, 2, 1);
   wire::write_u32(report, record(0, 0, 1) + wire::kRecordFlags, 0);
   for (const bool identified : {true, false}) {
-    if (!identified)
+    if (!identified) {
       wire::write_u32(report, record(0, 0, 1) + wire::kRecordCommit, 0);
+    }
     const FailureOr<LdsRaceResult> result =
         analyze({.examples = 0, .suppress_uniform_store_collisions = true});
     ASSERT_TRUE(result.succeeded()) << error_.message();
@@ -3232,25 +3472,29 @@ TEST_F(ConSanAnalysis, FreshCliSeparatesResultsFromRequestedExitPolicies) {
     file.close();
     ASSERT_TRUE(file);
     std::string baseline;
-    for (const bool fail_on_findings : {false, true})
+    for (const bool fail_on_findings : {false, true}) {
       for (const bool require_complete : {false, true}) {
         SCOPED_TRACE(fail_on_findings);
         SCOPED_TRACE(require_complete);
         std::vector<std::string> command = {CONSAN_ANALYZER_FIXTURE, "capture.bin"};
-        if (fail_on_findings)
+        if (fail_on_findings) {
           command.emplace_back("--fail-on-findings");
-        if (require_complete)
+        }
+        if (require_complete) {
           command.emplace_back("--require-complete");
+        }
         std::vector<char *> arguments;
-        for (std::string &argument : command)
+        for (std::string &argument : command) {
           arguments.push_back(argument.data());
+        }
         arguments.push_back(nullptr);
         const pid_t child = ::fork();
         ASSERT_GE(child, 0);
         if (child == 0) {
           const int output = ::open(output_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
-          if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0)
+          if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0) {
             std::_Exit(90);
+          }
           ::close(output);
           ::execv(arguments.front(), arguments.data());
           std::_Exit(91);
@@ -3271,16 +3515,19 @@ TEST_F(ConSanAnalysis, FreshCliSeparatesResultsFromRequestedExitPolicies) {
         EXPECT_NE(rendered.find(std::string("\"verdict\":\"") +
                                 (findings ? "findings" : "no_observed_findings") + "\""),
                   std::string::npos);
-        if (performed == "performed")
+        if (performed == "performed") {
           EXPECT_NE(rendered.find("\"valid_observations\":" + std::to_string(observations)),
                     std::string::npos);
-        else
+        } else {
           EXPECT_NE(rendered.find("\"executions\":[]"), std::string::npos);
-        if (!fail_on_findings && !require_complete)
+        }
+        if (!fail_on_findings && !require_complete) {
           baseline = rendered;
-        else
+        } else {
           EXPECT_EQ(rendered, baseline);
+        }
       }
+    }
   };
   // An executed dispatch with no committed LDS observations still ran analysis.
   execute("performed", true, 0, false);
@@ -3404,9 +3651,10 @@ TEST_F(ConSanAnalysis, MixedLdsScopesReplayWithPerEntryOrderingAndRenderIdentity
   // Each execution uses its own scope-dependent row layout.
   EXPECT_LT(layout.value().row_stride, stride_);
   stride_ = layout.value().row_stride;
-  for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave)
+  for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave) {
     wire::write_u32(execution.report, row(wave) + wire::kRowStatus,
                     wire::kRowEntered | wire::kRowExited);
+  }
   capture_.executions.push_back(std::move(execution));
   access(0, 0, 1, 0, 1, 0, 1);
   access(1, 1, 1, 0, 1, 0, 1);

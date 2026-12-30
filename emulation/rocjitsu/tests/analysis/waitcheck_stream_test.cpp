@@ -121,6 +121,32 @@ WaitcheckStreamReport analyze(const Program &program,
   return std::move(result).value();
 }
 
+TEST(WaitcheckStream, LegacyWideSourcesCanReadTheAccumulatorBank) {
+  for (bool matrix : {false, true}) {
+    const auto arch = matrix ? IsaFamily::Cdna4 : IsaFamily::Cdna3;
+    for (bool crosses : {false, true}) {
+      Program code{0xda6c0000u, 1}; // ds_read_b32 acc0, v1
+      if (matrix) {
+        const uint32_t c = 256u + (crosses ? 248u : 240u);
+        code.insert(code.end(), {0xd3de0040u, 256u | (258u << 9) | (c << 18)});
+      } else {
+        code.insert(code.end(), {0xdc500000u, crosses ? 255u : 254u});
+      }
+      auto report = analyze(code, arch);
+      ASSERT_FALSE(report.incomplete);
+      ASSERT_EQ(report.diagnostics.size(), crosses ? 1u : 0u);
+      if (crosses) {
+        EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::ACC_VGPR, 0, 1}));
+        EXPECT_EQ(report.diagnostics.front().required_wait, "s_waitcnt lgkmcnt(0)");
+        code.insert(code.begin() + 2, 0xbf8cc07fu);
+        report = analyze(code, arch);
+        ASSERT_FALSE(report.incomplete);
+        EXPECT_TRUE(report.diagnostics.empty());
+      }
+    }
+  }
+}
+
 TEST(WaitcheckStream, ReportsProducerConsumerAndRequiredWait) {
   Program program;
   load(program);

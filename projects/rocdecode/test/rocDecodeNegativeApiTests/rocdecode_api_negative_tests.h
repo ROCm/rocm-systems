@@ -56,12 +56,15 @@ class RocDecodeApiNegativeTests {
         int TestinvalidCreateVideoParser();
         int TestinvalidParseVideoData();
         int TestParseVideoDataNotifyEos();
+        int TestParseVideoDataFormatChange();
         int TestinvalidDestroyVideoParser();
         int TestinvalidCreateBitstreamReader();
         int TestinvalidGetBitstreamCodecType();
         int TestinvalidGetBitstreamBitDepth();
         int TestinvalidGetBitstreamPicData();
+        int TestBitstreamReaderIvfPts();
         int TestinvalidDestroyBitstreamReader();
+        int TestMalformedBitstreamFiles();
         // Null until a test creates them, so the destructor doesn't destroy garbage handles after an earlier test fails
         rocDecDecoderHandle decoder_handle_ = nullptr;
         RocDecoderCreateInfo decoder_create_info_;

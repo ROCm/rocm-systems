@@ -32,10 +32,10 @@ void fp8_dot4_exact(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
     }
 
     Vec acc = load<Vec>(c + lane);
-    if (instruction_flags & RJ_ARITH_DOT_ABS_C) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C) {
       acc = bit_and(acc, constant<Vec>(INT32_MAX));
     }
-    if (instruction_flags & RJ_ARITH_DOT_NEG_C) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C) {
       acc = bit_xor(acc, constant<Vec>(INT32_MIN));
     }
     const Group groups[1] = {align4(products, grids)};

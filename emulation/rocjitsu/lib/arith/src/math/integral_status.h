@@ -15,7 +15,7 @@ template <bool Legacy, bool Routed = false, typename Mask, typename Numeric>
 int rdna_integral(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *status,
                   Numeric numeric) {
   const bool dpp = modifiers >> 32;
-  const bool sdwa = modifiers & RJ_ARITH_ALU_SDWA;
+  const bool sdwa = modifiers & RJ_INTERNAL_ARITH_ALU_SDWA;
   const bool qualified = (Routed || !dpp) && (!sdwa || (Routed && Legacy && !dpp));
   if (int error = validate_semantics(flags)) {
     return error;
@@ -23,7 +23,7 @@ int rdna_integral(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *statu
   // For GFX10 SDWA the register layer stages the selected source bytes.
   // Arithmetic still sees the raw OMOD and CLAMP before applying the value policy.
   if (sdwa && qualified && is_exact(flags)) {
-    modifiers &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+    modifiers &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA);
   }
   if (!reports_fp_status(flags)) {
     return numeric(flags, exec, modifiers, nullptr);
@@ -33,14 +33,14 @@ int rdna_integral(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *statu
     if (int error = numeric(value_flags, Mask{0}, modifiers, nullptr)) {
       return error;
     }
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (exec && !status) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  const bool suppress =
-      (modifiers & RJ_ARITH_ALU_CLAMP) ||
-      (Legacy && ((modifiers & RJ_ARITH_ALU_OMOD_MASK) || !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF)));
+  const bool suppress = (modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) ||
+                        (Legacy && ((modifiers & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) ||
+                                    !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)));
   return numeric(suppress ? value_flags : flags, exec, modifiers, suppress ? nullptr : status);
 }
 

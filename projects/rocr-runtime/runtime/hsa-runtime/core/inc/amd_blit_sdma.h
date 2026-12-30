@@ -63,6 +63,19 @@ class BlitSdmaBase : public core::Blit {
   static const size_t kMaxSingleCopySize;
   static const size_t kMaxSingleFillSize;
   virtual bool isSDMA() const override { return true; }
+
+  /// @brief True if SDMA on this ISA has the linear swap copy packet (gfx94x and gfx125+).
+  /// Used by BlitSdma::Init and HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES.
+  static bool IsaSupportsSwap(int32_t major, int32_t minor) {
+    return (major == 9 && minor >= 4) || (major == 12 && minor >= 5);
+  }
+
+  /// @brief True if SDMA on this ISA has the linear wait/signal-indirect copy packet (gfx125+).
+  /// Used by BlitSdma::Init and HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES.
+  static bool IsaSupportsIndirectCopy(int32_t major, int32_t minor) {
+    return major == 12 && minor >= 5;
+  }
+
   virtual hsa_status_t Initialize(const core::Agent& agent, bool use_xgmi,
                                   size_t linear_copy_size_override, int rec_engine) = 0;
   virtual hsa_status_t SubmitCopyRectCommand(const hsa_amd_memory_copy_rect_ptr_t* srcs,
@@ -85,10 +98,10 @@ class BlitSdmaBase : public core::Blit {
   /// multicast packet is submitted through the classic prologue/copy/epilogue
   /// path so start/end timestamps are collected.  Otherwise it fuses the GCR
   /// invalidate prologue, poll+copy+signal, and the GCR writeback + mailbox
-  /// epilogue into a single ring reservation: dep_signals[0] folds into each
-  /// chunk's packet WAIT and out_signal is decremented by every chunk's SIGNAL
-  /// (the count is pre-loaded accordingly); any remaining dep_signals are
-  /// emitted as poll commands.
+  /// epilogue into a single ring reservation: dep_signals[0] folds into the
+  /// first chunk's packet WAIT, only the final chunk's inline SIGNAL
+  /// decrements out_signal (a single decrement, no host pre-load of the
+  /// count), and any remaining dep_signals are emitted as poll commands.
   virtual hsa_status_t SubmitLinearCopyMulticastCommand(
       const std::vector<void*>& dsts, const void* src, size_t size,
       std::vector<core::Signal*>& dep_signals,
@@ -100,6 +113,24 @@ class BlitSdmaBase : public core::Blit {
   virtual bool PlatformAtomicSupport() const = 0;
   virtual bool IsGfx125Plus() const = 0;
 
+  /// @brief True when a wait on (value, mask) fits one poll packet on this engine.
+  bool MemoryWaitEncodable(uint64_t value, uint64_t mask) const {
+    if (IsGfx125Plus()) return true;
+    bool low_only, high_only;
+    ClassifyMemoryWaitDword(value, mask, &low_only, &high_only);
+    return low_only || high_only;
+  }
+
+ protected:
+  /// @brief Shared with MemoryWaitEncodable so the POLL_REGMEM one-dword rule cannot drift:
+  /// without the GFX12.5 64-bit poll, the masked compare must fit entirely in one 32-bit half.
+  static void ClassifyMemoryWaitDword(uint64_t value, uint64_t mask, bool* low_only,
+                                      bool* high_only) {
+    *low_only = (mask >> 32) == 0 && (value >> 32) == 0;
+    *high_only = static_cast<uint32_t>(mask) == 0 && static_cast<uint32_t>(value) == 0;
+  }
+
+ public:
   /// @brief Largest destination count the multicast packet can describe.  Its
   /// num_of_destination field is 10 bits holding (count - 1), so 1024 is the
   /// most that encodes without truncating the field and corrupting the packet.
@@ -117,10 +148,12 @@ class BlitSdmaBase : public core::Blit {
   virtual size_t MaxSingleLinearCopySize() const = 0;
 
   /// @brief Single-doorbell WaitSignal copy for gfx125+ single copies.
-  /// Emits GCR invalidate + dep polls + N WaitSignal copy packets +
-  /// GCR writeback + mailbox/trap — all in one ring reservation.
-  /// On the unprofiled path every copy packet waits on the first dependency
-  /// and signals, so out_signal is pre-incremented by num_copy_command - 1.
+  /// Emits [GCR invalidate when useGCR] + dep polls + N WaitSignal copy
+  /// packets + [GCR writeback when useGCR] + [mailbox fence + trap when
+  /// out_signal has a mailbox], all in one ring reservation.
+  /// On the unprofiled path only the first copy packet carries an inline
+  /// WAIT and only the last an inline SIGNAL, giving out_signal a single
+  /// decrement.
   /// When profiling is enabled, every dependency is polled before the start
   /// SDMA timestamp, the end timestamp follows the copy packets, the packets
   /// carry no inline WAIT or SIGNAL, and out_signal completes after the end
@@ -145,26 +178,26 @@ class BlitSdmaBase : public core::Blit {
       core::Signal& prologue_signal,
       bool fused_bodies) = 0;
 
-  /// @brief Unified epilogue: drain bodies, GCR writeback, end timestamp (if
-  /// profiling), final out_signal update, mailbox + trap interrupt.
-  /// Polls each body_signal for 0, then completes out_signal: an atomic
-  /// decrement with platform atomics, otherwise a fence to 0.
-  /// With platform atomics body_signals holds one group counter that every
-  /// engine group's body decrements; without them, one signal per group that
-  /// the body fences to 0. out_signal is never polled because other ops of
-  /// the same batch may share it.
-  /// Without platform atomics the final fence writes an absolute value, which
-  /// is only correct while this op is the last user of out_signal (as in the
-  /// other SDMA completion paths without platform atomics).
-  /// @return HSA_STATUS_ERROR_INVALID_ARGUMENT if body_signals is empty.
+  /// @brief Unified epilogue: drain the engine groups, GCR writeback, end
+  /// timestamp (if profiling), a single decrement of @p out_signal, mailbox +
+  /// trap interrupt.
+  /// @param rendezvous_signals  Signals the engine groups complete on; each is
+  ///   polled for 0. With platform atomics this is one shared counter owned by
+  ///   the fan-out operation and initialised to the group count; without them
+  ///   it is one signal per group, each fenced to 0 by its group. It is never
+  ///   the caller's completion signal: that signal may be shared with other
+  ///   operations of the same batch, so the epilogue only decrements it, once.
   virtual hsa_status_t SubmitEpilogue(
       core::Signal& out_signal,
-      const std::vector<core::Signal*>& body_signals) = 0;
+      const std::vector<core::Signal*>& rendezvous_signals) = 0;
 
-  /// @brief Whether SubmitFusedCoordinator must emit an epilogue for
-  /// @p out_signal: a GCR writeback, a profiling end timestamp, or a
-  /// completion interrupt. The caller must then pass a group signal.
-  virtual bool FusedEpilogueRequired(const core::Signal& out_signal) const = 0;
+  /// @brief True when the fused coordinator must emit a trailing epilogue
+  /// section after its body packets - a cache writeback, a profiling end
+  /// timestamp, or a completion interrupt. The fan-out operation allocates an
+  /// internal rendezvous signal whenever an epilogue exists, because the
+  /// epilogue has to wait for the bodies without observing the caller's
+  /// completion signal.
+  virtual bool FanOutEpilogueRequired(const core::Signal& out_signal) const = 0;
 
   /// @brief Single-doorbell fused submission for the coordinator engine: packs
   /// prologue (if needed) + body entries + epilogue into one ring reservation.
@@ -176,11 +209,17 @@ class BlitSdmaBase : public core::Blit {
   ///   other ops' decrements.
   /// @param prologue_signal  If non-null, prologue logic fires this signal after
   ///   dep handling; other engines' bodies can poll on it.
-  /// @param group_signal  Non-null exactly when FusedEpilogueRequired() is true.
-  ///   Preset to the number of engine groups; the final body packet of every
-  ///   group decrements it, and the epilogue polls it for 0 before decrementing
-  ///   out_signal once. When null there is no epilogue and the coordinator's
-  ///   final body packet decrements out_signal directly.
+  /// @param rendezvous_signal  If non-null, an epilogue is emitted: it waits for
+  ///   the other engine groups on this signal and then decrements @p out_signal
+  ///   exactly once. The coordinator's own body packets never signal it, so the
+  ///   coordinator never waits on its own contribution. Null only when the
+  ///   coordinator is the sole engine group and no epilogue is required, in
+  ///   which case the final body packet's decrement of @p out_signal is already
+  ///   the single permitted touch.
+  /// @param rendezvous_count  Number of engine groups that decrement
+  ///   @p rendezvous_signal, that is, the groups on engines other than the
+  ///   coordinator's. Zero means the epilogue emits no poll at all, because the
+  ///   coordinator's body packets already precede it in ring order.
   /// @param body_deps  Dependencies for the body WaitSignal packets on this ring.
   ///   When prologue is on the same ring, these are satisfied in-order (the wait
   ///   resolves immediately), but are still encoded for packet correctness.
@@ -188,7 +227,8 @@ class BlitSdmaBase : public core::Blit {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal* prologue_signal,
-      core::Signal* group_signal,
+      core::Signal* rendezvous_signal,
+      uint32_t rendezvous_count,
       hsa_amd_memory_copy_op_type_t op,
       const std::vector<void*>& dsts,
       const std::vector<const void*>& srcs,
@@ -202,6 +242,11 @@ class BlitSdmaBase : public core::Blit {
   /// packet builders based on @p op. The first packet waits on dep_signals[0],
   /// the final packet decrements out_signal, and middle packets carry neither
   /// WAIT nor SIGNAL; dep_signals[1..] are leading 64b polls.
+  ///
+  /// @p out_signal is the completion target of this engine group alone. The
+  /// fan-out operation passes its internal rendezvous signal here whenever more
+  /// than the one decrement is needed, so that a completion signal shared with
+  /// other operations of the same batch is never used as a group counter.
   ///
   /// Entries are gathered directly from the caller's master @p dst_list /
   /// @p src_list / @p size_list arrays via @p indices, avoiding per-engine
@@ -370,15 +415,16 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
 
   hsa_status_t SubmitEpilogue(
       core::Signal& out_signal,
-      const std::vector<core::Signal*>& body_signals) override;
+      const std::vector<core::Signal*>& rendezvous_signals) override;
 
-  bool FusedEpilogueRequired(const core::Signal& out_signal) const override;
+  bool FanOutEpilogueRequired(const core::Signal& out_signal) const override;
 
   hsa_status_t SubmitFusedCoordinator(
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal* prologue_signal,
-      core::Signal* group_signal,
+      core::Signal* rendezvous_signal,
+      uint32_t rendezvous_count,
       hsa_amd_memory_copy_op_type_t op,
       const std::vector<void*>& dsts,
       const std::vector<const void*>& srcs,
@@ -484,7 +530,8 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   void BuildMulticastWaitSignalCopyCommand(
       char* cmd_addr, uint32_t num_copy_command,
       const std::vector<void*>& dsts, const void* src, size_t size,
-      const core::Signal* wait_signal, core::Signal* signal_signal);
+      const core::Signal* wait_signal, core::Signal* signal_signal,
+      bool boundary_wait_signal);
 
   void BuildSwapCopyCommand(char* cmd_addr, uint32_t num_copy_command,
                             void* addr_a, void* addr_b, size_t size);
@@ -669,7 +716,7 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   /// True for gfx125+ (major=12 minor>=5): multicast, wait/signal packets, 64b poll/fence.
   bool is_gfx125plus_;
 
-  /// True if SDMA supports linear swap copy (gfx94X+).
+  /// True if SDMA supports linear swap copy (gfx94x and gfx125+).
   bool swap_supported_;
 
   /// True if SDMA supports the linear wait/signal-indirect copy packet (gfx125+).

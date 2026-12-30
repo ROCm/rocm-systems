@@ -12,10 +12,11 @@ template <bool Legacy>
 inline int resolve_frexp_flags(uint64_t &flags, uint64_t exec, uint64_t modifiers,
                                uint32_t *status) {
   if (exec && !status && reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((modifiers & RJ_ARITH_ALU_CLAMP) ||
-      (Legacy && ((modifiers & RJ_ARITH_ALU_OMOD_MASK) || !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF)))) {
+  if ((modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) ||
+      (Legacy && ((modifiers & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) ||
+                  !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)))) {
     flags = without_fp_status(flags);
   }
   return validate_semantics(flags);

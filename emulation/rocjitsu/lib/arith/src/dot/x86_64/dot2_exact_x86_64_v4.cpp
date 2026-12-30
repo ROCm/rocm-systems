@@ -77,19 +77,19 @@ void dot2_exact_x86_64_v4(bool bf16, bool gfx11, uint32_t exec_mask, uint32_t in
 
 void dot2_gfx1030_exact_x86_64_v4(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
                                   const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  const int a0_shift = instruction_flags & RJ_ARITH_DOT_LO_A_HIGH ? 16 : 0;
-  const int b0_shift = instruction_flags & RJ_ARITH_DOT_LO_B_HIGH ? 16 : 0;
-  const int a1_shift = instruction_flags & RJ_ARITH_DOT_HI_A_LOW ? 0 : 16;
-  const int b1_shift = instruction_flags & RJ_ARITH_DOT_HI_B_LOW ? 0 : 16;
+  const int a0_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH ? 16 : 0;
+  const int b0_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH ? 16 : 0;
+  const int a1_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW ? 0 : 16;
+  const int b1_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW ? 0 : 16;
   auto half = [](__m512i words, int shift, uint32_t negate) -> __m512i {
     __m512i h = _mm512_and_si512(_mm512_srl_epi32(words, _mm_cvtsi32_si128(shift)),
                                  _mm512_set1_epi32(0xffff));
     return negate ? _mm512_xor_si512(h, _mm512_set1_epi32(0x8000)) : h;
   };
   const __m512i abs_c_mask =
-      _mm512_set1_epi32(instruction_flags & RJ_ARITH_DOT_ABS_C ? 0x7fffffff : -1);
+      _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffff : -1);
   const __m512i neg_c_mask =
-      _mm512_set1_epi32(instruction_flags & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0);
+      _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0);
   const __m512i mag_f16 = _mm512_set1_epi32(0x7fff);
   const __m512i max_fin_f16 = _mm512_set1_epi32(0x7bff);
   const __m512i mag_f32 = _mm512_set1_epi32(0x7fffffff);
@@ -101,10 +101,10 @@ void dot2_gfx1030_exact_x86_64_v4(uint32_t exec_mask, uint32_t instruction_flags
     const __m512i vb = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane));
     const __m512i vc = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(c + lane));
 
-    const __m512i a0 = half(va, a0_shift, instruction_flags & RJ_ARITH_DOT_NEG_LO_A);
-    const __m512i b0 = half(vb, b0_shift, instruction_flags & RJ_ARITH_DOT_NEG_LO_B);
-    const __m512i a1 = half(va, a1_shift, instruction_flags & RJ_ARITH_DOT_NEG_HI_A);
-    const __m512i b1 = half(vb, b1_shift, instruction_flags & RJ_ARITH_DOT_NEG_HI_B);
+    const __m512i a0 = half(va, a0_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_A);
+    const __m512i b0 = half(vb, b0_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_B);
+    const __m512i a1 = half(va, a1_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_A);
+    const __m512i b1 = half(vb, b1_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_B);
     const __m512i acc = _mm512_xor_si512(_mm512_and_si512(vc, abs_c_mask), neg_c_mask);
 
     __mmask16 bad = _mm512_cmpgt_epi32_mask(_mm512_and_si512(a0, mag_f16), max_fin_f16) |

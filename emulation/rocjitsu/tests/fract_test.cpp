@@ -51,27 +51,32 @@ uint64_t reference(uint64_t bits, bool wide, const Wavefront &wave, unsigned omo
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna3;
   const unsigned denorm = wide ? wave.fp_denorm_mode_f16_f64() : wave.fp_denorm_mode_f32();
   const unsigned rounding = wide ? wave.fp_round_mode_f16_f64() : wave.fp_round_mode_f32();
-  uint64_t flags = (rdna_status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                : RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
+  uint64_t flags = (rdna_status ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
                    (uint64_t(rounding) << 24);
-  flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-  flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
-  flags |= !modern && !wave.dx10_clamp() ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
-  const auto call = wide ? rdna_status ? rj_arith_v_fract_f64_w32_gfx10
-                           : modern    ? rj_arith_v_fract_f64_w32_gfx1250
-                           : gfx950    ? rj_arith_v_fract_f64_w32_gfx950
-                           : cdna      ? rj_arith_v_fract_f64_w32_gfx942
-                                       : rj_arith_v_fract_f64_w32_gfx908
-                    : rdna_status
-                        ? (sdwa ? rj_arith_v_fract_f32_w32_gfx10 : rj_arith_v_fract_f32_w32_gfx11)
-                    : modern ? rj_arith_v_fract_f32_w32_gfx1250
-                    : gfx950 ? rj_arith_v_fract_f32_w32_gfx950
-                    : cdna   ? rj_arith_v_fract_f32_w32_gfx942
-                             : rj_arith_v_fract_f32_w32_gfx908;
-  const uint64_t modifiers = uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 |
-                             (clamp ? RJ_ARITH_ALU_CLAMP : 0) | (sdwa ? RJ_ARITH_ALU_SDWA : 0);
-  return rocjitsu::test::evaluate_unary32(call, flags, modifiers, bits, rdna_status);
+  flags |= (denorm & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  flags |= (denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  flags |= wave.ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
+  flags |= !modern && !wave.dx10_clamp() ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0;
+  const uint64_t modifiers = uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
+                             (clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                             (sdwa ? RJ_INTERNAL_ARITH_ALU_SDWA : 0);
+  auto evaluate = [&](auto call) {
+    return rocjitsu::test::evaluate_unary32(call, flags, modifiers, bits, rdna_status);
+  };
+  if (wide) {
+    return evaluate(rdna_status ? rj_internal_arith_v_fract_f64_w32_gfx10
+                    : modern    ? rj_internal_arith_v_fract_f64_w32_gfx1250
+                    : gfx950    ? rj_internal_arith_v_fract_f64_w32_gfx950
+                    : cdna      ? rj_internal_arith_v_fract_f64_w32_gfx942
+                                : rj_internal_arith_v_fract_f64_w32_gfx908);
+  }
+  return evaluate(rdna_status ? (sdwa ? rj_internal_arith_v_fract_f32_w32_gfx10
+                                      : rj_internal_arith_v_fract_f32_w32_gfx11)
+                  : modern    ? rj_internal_arith_v_fract_f32_w32_gfx1250
+                  : gfx950    ? rj_internal_arith_v_fract_f32_w32_gfx950
+                  : cdna      ? rj_internal_arith_v_fract_f32_w32_gfx942
+                              : rj_internal_arith_v_fract_f32_w32_gfx908);
 }
 
 // Check inherited fractional parts, directed rounding, output controls and routed operand forms.

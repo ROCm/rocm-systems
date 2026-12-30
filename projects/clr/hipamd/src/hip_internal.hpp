@@ -887,7 +887,8 @@ namespace hip {
                                          std::vector<amd::Memory*>& src_memories,
                                          std::vector<amd::Memory*>& dst_memories,
                                          std::vector<size_t>& src_offsets,
-                                         std::vector<size_t>& dst_offsets);
+                                         std::vector<size_t>& dst_offsets,
+                                         size_t* object_count = nullptr);
   extern void getMemoryObjectPairs(hip::Device* device, const void* src, const void* dst,
                                     amd::Memory*& src_memory, amd::Memory*& dst_memory,
                                     size_t& src_offset, size_t& dst_offset);
