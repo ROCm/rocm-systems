@@ -1469,8 +1469,7 @@ TEST(GpuUnit, KfdProcessDirectoryReadFailureIsReported) {
         [err] { return amd::smi::testing::RefuseDirectoryReads(err); },
         [kPid, expected, err] {
           std::unordered_set<uint64_t> held;
-          EXPECT_EQ(amd::smi::GetKfdGpuIdsForPid(kPid, &held), expected)
-              << std::strerror(err);
+          EXPECT_EQ(amd::smi::GetKfdGpuIdsForPid(kPid, &held), expected) << std::strerror(err);
           EXPECT_EQ(amd::smi::GetProcessGPUs(kPid, &held), expected) << std::strerror(err);
           rsmi_process_info_t info{};
           std::unordered_set<uint64_t> gpu_set{kKfdGpuId, kOtherKfdGpuId};

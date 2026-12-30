@@ -989,7 +989,8 @@ static int ReadKfdProcessFile(const std::string& path, std::string* value) {
 // the directory and silently drop the contexts after it. The paths read before
 // a failed read are still filled in; the caller decides what a non-zero return
 // means.
-static int GetSecondaryContextPaths(const std::string& proc_path, std::vector<std::string>* context_paths) {
+static int GetSecondaryContextPaths(const std::string& proc_path,
+                                    std::vector<std::string>* context_paths) {
   context_paths->clear();
   const UniqueDir dir(opendir(proc_path.c_str()));
   if (!dir) {
