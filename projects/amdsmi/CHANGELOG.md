@@ -25,9 +25,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
-- **Fixed eight CPU getters crashing the calling process on a NULL output pointer**.  
-  - They now return `AMDSMI_STATUS_INVAL`, as the other CPU getters do.
-  
+- **Fixed more CPU APIs crashing the calling process on a NULL output pointer**.  
+  - 17 APIs, such as `amdsmi_get_cpu_core_boostlimit()` and `amdsmi_get_cpu_socket_energy()`, now return `AMDSMI_STATUS_INVAL`.
+
 - **Fixed the xGMI traffic counters showing `N/A` on MI450 GPUs with amdgpu 7.2.4 and later drivers**.  
   - `amdsmi_get_gpu_metrics_info()` now reports MI450's xGMI traffic to and from the CPU in KB with these drivers, and `amd-smi xgmi -m` shows it for the CPU link. With drivers before 7.2.4, MI450 still reports the driver's raw counts in these fields, not KB.
 
