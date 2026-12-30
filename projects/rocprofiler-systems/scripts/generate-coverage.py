@@ -11,10 +11,6 @@ producing XML (Cobertura), HTML, and Markdown reports.
 Usage:
     python3 scripts/generate-coverage.py --build-dir build/coverage --source-dir .
 
-    # Compare against a baseline:
-    python3 scripts/generate-coverage.py --build-dir build/coverage --source-dir . \
-        --baseline .codecov/baseline.json
-
     # Custom output directory:
     python3 scripts/generate-coverage.py --build-dir build/coverage --source-dir . \
         --output-dir .codecov --label all
@@ -71,81 +67,11 @@ def canonical(raw: str, directory: Path) -> Path:
     return (path if path.is_absolute() else directory / path).resolve()
 
 
-class GitError(Exception):
-    """Raised when a git invocation fails."""
-
-
-def git(directory: Path, *args: str) -> bytes:
-    """Use NUL-delimited Git paths; do not parse patch/diff-name output."""
-    try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=directory,
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise GitError(f"git failed: {exc}") from exc
-    if proc.returncode:
-        raise GitError(proc.stderr.decode("utf-8", "replace").strip() or "git failed")
-    return proc.stdout
-
-
-def changed_files(source_dir: Path, base: str | None) -> set[Path]:
-    """Files changed vs merge-base(HEAD, base): committed, staged/unstaged, untracked."""
-    root = Path(
-        os.fsdecode(git(source_dir, "rev-parse", "--show-toplevel")).strip()
-    ).resolve()
-    if base is None:
-        try:
-            base = os.fsdecode(
-                git(root, "rev-parse", "--abbrev-ref", "@{upstream}")
-            ).strip()
-        except GitError as exc:
-            raise GitError(
-                "--diff-only needs --base <target-branch> "
-                "when no upstream is configured"
-            ) from exc
-        print(f"Using upstream {base!r} as diff base; pass --base to override.")
-    revision = os.fsdecode(
-        git(root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}")
-    ).strip()
-    merge_base = os.fsdecode(git(root, "merge-base", "HEAD", revision)).strip()
-    print(
-        f"Diff scope: merge-base(HEAD, {base}) = {merge_base[:12]} through working tree"
-    )
-    dirty = {
-        canonical(os.fsdecode(p), root)
-        for p in git(
-            root,
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            merge_base,
-            "--",
-        ).split(b"\0")
-        if p
-    }
-    untracked = {
-        canonical(os.fsdecode(p), root)
-        for p in git(root, "ls-files", "--others", "--exclude-standard", "-z").split(
-            b"\0"
-        )
-        if p
-    }
-    return dirty | untracked
-
-
 def _gcovr_base_cmd(
     *,
     gcov_cmd: str,
     source_dir: Path,
     dir_scope: Path,
-    extra_excludes: list[str],
 ) -> list[str]:
     cmd = [
         sys.executable,
@@ -166,40 +92,40 @@ def _gcovr_base_cmd(
         "--filter",
         scope_filter(dir_scope),
     ]
-    for pattern in GCOVR_EXCLUDE_PATTERNS + extra_excludes:
+    for pattern in GCOVR_EXCLUDE_PATTERNS:
         cmd.extend(["--exclude", pattern])
     return cmd
 
 
-def _run(cmd: list[str], build_dir: Path) -> subprocess.CompletedProcess:
+def _run(cmd: list[str]) -> None:
     print(f"Running: {' '.join(cmd)}")
-    result = subprocess.run(
-        [*cmd, str(build_dir)], capture_output=True, text=True, check=False
-    )
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.stdout:
         print(result.stdout)
-    return result
+    if result.returncode != 0:
+        print(f"gcovr stderr:\n{result.stderr}", file=sys.stderr)
+        sys.exit(1)
 
 
-def _stale_source_excludes(json_path: Path, source_dir: Path) -> list[str]:
+def _drop_stale_sources(json_path: Path, source_dir: Path) -> None:
     """Coverage data recorded for a file that no longer exists on disk.
 
     Happens when the build directory is reused after files were renamed or
     deleted (e.g. an incremental CI build): gcovr can still read line counts
     from the stale .gcda/.gcno pair, but the HTML/single-page writers also
-    read the source file's *content* and hard-fail if it is missing. Excluding
-    those specific paths keeps the report generation from crashing on
+    read the source file's *content* and hard-fail if it is missing. Removing
+    those files from the JSON tracefile keeps the report generation from crashing on
     coverage data that is unavoidably out of date.
     """
     data = load_coverage_json(json_path)
-    stale = []
+    kept, stale = [], []
     for file_data in data.get("files", []):
         filename = file_data.get("filename", "") or file_data.get("file", "")
-        if not filename:
-            continue
-        path = canonical(filename, source_dir)
-        if not path.is_file():
+        path = canonical(filename, source_dir) if filename else None
+        if path and not path.is_file():
             stale.append(path)
+        else:
+            kept.append(file_data)
     if stale:
         print(
             f"WARNING: {len(stale)} file(s) with coverage data no longer exist on "
@@ -207,7 +133,8 @@ def _stale_source_excludes(json_path: Path, source_dir: Path) -> list[str]:
             f"{', '.join(str(p) for p in stale)}",
             file=sys.stderr,
         )
-    return [re.escape(str(p)) for p in stale]
+        data["files"] = kept
+        json_path.write_text(json.dumps(data))
 
 
 def run_gcovr(
@@ -225,26 +152,17 @@ def run_gcovr(
     xml_path = output_dir / f"{label}.xml"
     html_path = output_dir / f"{label}.html"
 
-    probe_cmd = _gcovr_base_cmd(
-        gcov_cmd=gcov_cmd, source_dir=source_dir, dir_scope=dir_scope, extra_excludes=[]
+    base_cmd = _gcovr_base_cmd(
+        gcov_cmd=gcov_cmd, source_dir=source_dir, dir_scope=dir_scope
     )
-    probe_cmd.extend(["--json", str(json_path)])
-    result = _run(probe_cmd, build_dir)
-    if result.returncode != 0:
-        print(f"gcovr stderr:\n{result.stderr}", file=sys.stderr)
-        sys.exit(1)
-
-    extra_excludes = _stale_source_excludes(json_path, source_dir)
-
-    cmd = _gcovr_base_cmd(
-        gcov_cmd=gcov_cmd,
-        source_dir=source_dir,
-        dir_scope=dir_scope,
-        extra_excludes=extra_excludes,
-    )
-    cmd.extend(
+    # Run gcov once; the other reports are derived from its JSON.
+    jobs = str(os.cpu_count() or 1)
+    _run([*base_cmd, "-j", jobs, "--json", str(json_path), str(build_dir)])
+    _drop_stale_sources(json_path, source_dir)
+    _run(
         [
-            "--json",
+            *base_cmd,
+            "--add-tracefile",
             str(json_path),
             "--xml",
             str(xml_path),
@@ -252,10 +170,6 @@ def run_gcovr(
             str(html_path),
         ]
     )
-    result = _run(cmd, build_dir)
-    if result.returncode != 0:
-        print(f"gcovr stderr:\n{result.stderr}", file=sys.stderr)
-        sys.exit(1)
 
     return json_path
 
@@ -270,7 +184,6 @@ def compute_file_coverage(
     *,
     source_dir: Path,
     dir_scope: Path,
-    changed: set[Path] | None = None,
 ) -> list[dict]:
     files = []
     for file_data in data.get("files", []):
@@ -278,8 +191,6 @@ def compute_file_coverage(
         if not filename:
             continue
         if not in_scope(filename, source_dir, dir_scope):
-            continue
-        if changed is not None and canonical(filename, source_dir) not in changed:
             continue
         lines = file_data.get("lines", [])
         if not lines:
@@ -351,43 +262,16 @@ def coverage_bar(pct: float) -> str:
     return f"{icon} **{pct:.1f}%**"
 
 
-def file_delta_str(f: dict, baseline_by_filename: dict[str, float]) -> str:
-    baseline_pct = baseline_by_filename.get(f["filename"])
-    if baseline_pct is None:
-        return ""
-    delta = f["coverage_pct"] - baseline_pct
-    if round(delta, 2) == 0:
-        return ""
-    sign = "+" if delta >= 0 else ""
-    emoji = "📈" if delta >= 0 else "📉"
-    return f" ({emoji} {sign}{delta:.2f}%)"
-
-
 def generate_markdown(
     *,
     file_coverages: list[dict],
     totals: dict,
-    baseline_totals: dict | None,
-    baseline_files: list[dict] | None = None,
     source_dir: Path,
 ) -> str:
-    baseline_by_filename = (
-        {f["filename"]: f["coverage_pct"] for f in baseline_files}
-        if baseline_files
-        else {}
-    )
     lines = []
 
-    delta_str = ""
-    if baseline_totals:
-        delta = totals["coverage_pct"] - baseline_totals["coverage_pct"]
-        if round(delta, 2) != 0:
-            sign = "+" if delta >= 0 else ""
-            emoji = "📈" if delta >= 0 else "📉"
-            delta_str = f" ({emoji} {sign}{delta:.2f}% vs base)"
-
     lines.append(
-        f"**Lines**: {coverage_bar(totals['coverage_pct'])}{delta_str} "
+        f"**Lines**: {coverage_bar(totals['coverage_pct'])} "
         f"— {totals['covered_lines']:,}/{totals['total_lines']:,} "
         f"across {totals['file_count']} files"
     )
@@ -419,10 +303,9 @@ def generate_markdown(
                     if f.get("total_functions", 0) > 0
                     else "—"
                 )
-                delta_str = file_delta_str(f, baseline_by_filename)
                 lines.append(
                     f"| {f['coverage_pct']:5.1f}% {f['covered_lines']}/{f['total_lines']}"
-                    f"{delta_str} | "
+                    " | "
                     f"{func_str} | "
                     f"`{rel}` |"
                 )
@@ -487,24 +370,6 @@ def main():
         help="Coverage report label",
     )
     parser.add_argument(
-        "--baseline",
-        type=Path,
-        default=None,
-        help="Baseline coverage JSON for delta comparison",
-    )
-    parser.add_argument(
-        "--diff-only",
-        action="store_true",
-        help="Restrict the report to files changed vs --base (file-level scope)",
-    )
-    parser.add_argument(
-        "--base",
-        type=str,
-        default=None,
-        help="Diff base ref for --diff-only, e.g. origin/develop; "
-        "otherwise uses the configured upstream",
-    )
-    parser.add_argument(
         "--gcov",
         type=str,
         default=None,
@@ -512,8 +377,6 @@ def main():
     )
 
     args = parser.parse_args()
-    if args.base and not args.diff_only:
-        parser.error("--base requires --diff-only")
 
     source_dir = args.source_dir.resolve()
     build_dir = args.build_dir.resolve()
@@ -536,15 +399,6 @@ def main():
         output_dir.mkdir(parents=True, exist_ok=True)
         gitignore_path.write_text("/*\n")
 
-    changed = None
-    if args.diff_only:
-        try:
-            changed = changed_files(source_dir, args.base)
-        except GitError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            sys.exit(1)
-        print(f"Diff-only: {len(changed)} changed file(s)")
-
     print(f"Source dir:  {source_dir}")
     print(f"Scope dir:   {dir_scope}")
     print(f"Build dir:   {build_dir}")
@@ -564,24 +418,13 @@ def main():
 
     data = load_coverage_json(json_path)
     file_coverages = compute_file_coverage(
-        data, source_dir=source_dir, dir_scope=dir_scope, changed=changed
+        data, source_dir=source_dir, dir_scope=dir_scope
     )
     totals = compute_totals(file_coverages)
-
-    baseline_totals = None
-    baseline_files = None
-    if args.baseline and args.baseline.exists():
-        baseline_data = load_coverage_json(args.baseline)
-        baseline_files = compute_file_coverage(
-            baseline_data, source_dir=source_dir, dir_scope=dir_scope, changed=changed
-        )
-        baseline_totals = compute_totals(baseline_files)
 
     md = generate_markdown(
         file_coverages=file_coverages,
         totals=totals,
-        baseline_totals=baseline_totals,
-        baseline_files=baseline_files if args.diff_only else None,
         source_dir=source_dir,
     )
 
@@ -599,20 +442,11 @@ def main():
         "total_functions": totals["total_functions"],
         "file_count": totals["file_count"],
     }
-    if baseline_totals:
-        summary["baseline_pct"] = round(baseline_totals["coverage_pct"], 2)
-        summary["delta_pct"] = round(
-            totals["coverage_pct"] - baseline_totals["coverage_pct"], 2
-        )
-
     summary_path = output_dir / f"{args.label}-summary.json"
     summary_path.write_text(json.dumps(summary, indent=2))
     print(f"Wrote summary JSON:    {summary_path}")
 
     print(f"\nCoverage: {totals['coverage_pct']:.2f}%")
-    if baseline_totals:
-        delta = totals["coverage_pct"] - baseline_totals["coverage_pct"]
-        print(f"Delta:    {'+' if delta >= 0 else ''}{delta:.2f}%")
 
 
 if __name__ == "__main__":

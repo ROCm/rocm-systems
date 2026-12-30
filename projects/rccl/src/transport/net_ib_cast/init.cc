@@ -248,14 +248,10 @@ extern "C" ncclResult_t ncclIbCastTestGetPlaneIndex(int devPlane, int16_t* count
 }
 
 ncclResult_t IbCastMakeVDeviceInternal(int* d, ncclNetVDeviceProps_t* props) {
-  // On AINIC, NIC fusion (cast) is disabled by default: each NIC runs independently.
-  // User must explicitly set NCCL_IB_MERGE_NICS=1 to override.
-  if (props->ndevs > 1) {
-    if (ncclParamIbCastMergeNics() == 0 || (rcclUseAinic() && ncclParamIbCastMergeNics() != 1)) {
-      WARN("NET/IB : Skipping makeVDevice%s, Please set NCCL_IB_MERGE_NICS=1",
-           rcclUseAinic() ? " (disabled by default on AINIC)" : "");
-      return ncclInvalidUsage;
-    }
+  // NIC fusion is on by default on every fabric, AINIC included; NCCL_IB_MERGE_NICS=0 turns it off.
+  if (ncclParamIbCastMergeNics() == 0 && props->ndevs > 1) {
+    WARN("NET/IB : Skipping makeVDevice, Please set NCCL_IB_MERGE_NICS=1");
+    return ncclInvalidUsage;
   }
 
   if (props->ndevs == 0) {
@@ -346,13 +342,19 @@ ncclResult_t IbCastMakeVDeviceInternal(int* d, ncclNetVDeviceProps_t* props) {
     }
   }
 
-  // CTS Offload and CTS Inline are not yet compatible with NIC Fusion
-  // (NCCL_IB_MERGE_NICS). Disable them when a multi-NIC vNIC is created.
+  // CTS Offload is not yet compatible with NIC Fusion (NCCL_IB_MERGE_NICS). CTS Inline Data
+  // cannot address a fused NIC either: its 32-byte CTS entry carries a single rkey, so data
+  // written to any member but the first would use the wrong key. Disable both when a multi-NIC
+  // vNIC is created; IB Use Inline stays, since the full CTS entry has one rkey per member.
+  // Both flags are process-global.
   if (tmp.vProps.ndevs > 1) {
-    if (IbCastOffloadEnabled) {
+    if (IbCastOffloadEnabled || IbCastAinicCtsInlineData) {
       INFO(NCCL_INIT | NCCL_NET,
-           "NET/IB : NIC Fusion (ndevs=%d) - disabling CTS Offload (not yet supported with merge)", tmp.vProps.ndevs);
+           "NET/IB : NIC Fusion (ndevs=%d) - disabling CTS Offload and CTS Inline Data (a single-rkey CTS entry "
+           "cannot address fused NICs)",
+           tmp.vProps.ndevs);
       IbCastOffloadEnabled = false;
+      IbCastAinicCtsInlineData = false;
     }
   }
 
@@ -530,6 +532,8 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
           }
           continue;
         }
+        const uint64_t adapterGuid =
+            rcclIbAdapterGuid(devices[d]->ibdev_path, devAttr.sys_image_guid, devAttr.node_guid);
         for (int port_num = 1; port_num <= devAttr.phys_port_cnt; port_num++) {
           struct ibv_port_attr portAttr;
           if (ncclSuccess != wrap_ibv_query_port(context, port_num, &portAttr)) {
@@ -575,7 +579,7 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
           for (int dev = devOffset; dev < devCount; ++dev) {
             IbCastDevs[IbCastNDevs].device = d;
             IbCastDevs[IbCastNDevs].ibProvider = ibProvider;
-            IbCastDevs[IbCastNDevs].guid = devAttr.sys_image_guid;
+            IbCastDevs[IbCastNDevs].guid = adapterGuid;
             IbCastDevs[IbCastNDevs].portAttr = portAttr;
             IbCastDevs[IbCastNDevs].portNum = port_num;
             IbCastDevs[IbCastNDevs].link = portAttr.link_layer;

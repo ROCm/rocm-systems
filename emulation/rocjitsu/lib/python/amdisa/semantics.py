@@ -2829,7 +2829,12 @@ def _derive_mimg(name: str) -> InstructionSemantics | None:
         return InstructionSemantics(name, 'image_query')
     if upper.startswith('IMAGE_MSAA_LOAD'):
         return InstructionSemantics(name, 'image_load')
-    if upper in ('IMAGE_BVH_INTERSECT_RAY', 'IMAGE_BVH64_INTERSECT_RAY'):
+    if upper in (
+        'IMAGE_BVH_INTERSECT_RAY',
+        'IMAGE_BVH64_INTERSECT_RAY',
+        'IMAGE_BVH_DUAL_INTERSECT_RAY',
+        'IMAGE_BVH8_INTERSECT_RAY',
+    ):
         return InstructionSemantics(name, 'image_bvh')
     return InstructionSemantics(name, 'nop')
 

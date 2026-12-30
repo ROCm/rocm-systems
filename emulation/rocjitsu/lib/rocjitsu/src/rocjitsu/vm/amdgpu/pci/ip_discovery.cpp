@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/pci/ip_discovery.h"
+#include "rocjitsu/vm/amdgpu/pci/firmware_bytes.h"
 
 #include <algorithm>
 #include <cstring>
 #include <format>
 #include <iterator>
-#include <numeric>
 #include <optional>
 #include <span>
 
@@ -32,8 +32,9 @@ constexpr std::size_t kGraphicsTableIndex = 1;
 /// @brief Marks the GC-info table the driver uses to populate graphics topology.
 constexpr uint32_t kGraphicsTableId = 0x4347;
 
-/// @brief GC-info v2.0: a 12-byte header followed by seventeen 32-bit fields.
-constexpr std::size_t kGraphicsTableSize = 12 + 17 * sizeof(uint32_t);
+// GC-info v2.1 appends seven fields to the CU-oriented v2.0 layout.
+constexpr std::size_t kGraphicsTableSize20 = 12 + 17 * sizeof(uint32_t);
+constexpr std::size_t kGraphicsTableSize21 = kGraphicsTableSize20 + 7 * sizeof(uint32_t);
 
 /// @brief Index of the table saying which blocks are disabled in this part.
 constexpr std::size_t kHarvestTableIndex = 2;
@@ -74,24 +75,6 @@ constexpr std::size_t kTableSizeOffset = 6;
 constexpr std::size_t kTableNumDiesOffset = 12;
 constexpr std::size_t kTableDieInfoOffset = 14;
 constexpr std::size_t kTableHeaderSize = kTableDieInfoOffset + kMaxDies * 4 + 2;
-
-void put16(std::vector<std::byte> &into, std::size_t at, uint16_t value) {
-  into[at] = static_cast<std::byte>(value & 0xff);
-  into[at + 1] = static_cast<std::byte>((value >> 8) & 0xff);
-}
-
-void put32(std::vector<std::byte> &into, std::size_t at, uint32_t value) {
-  put16(into, at, static_cast<uint16_t>(value & 0xffff));
-  put16(into, at + 2, static_cast<uint16_t>((value >> 16) & 0xffff));
-}
-
-/// @brief The driver's checksum: a plain sum of bytes, truncated to 16 bits.
-uint16_t byte_sum(std::span<const std::byte> bytes) {
-  return std::accumulate(bytes.begin(), bytes.end(), uint16_t{0},
-                         [](uint16_t total, std::byte value) {
-                           return static_cast<uint16_t>(total + std::to_integer<uint8_t>(value));
-                         });
-}
 
 /// @brief Little-endian reads that refuse to run off the end of the input.
 ///
@@ -136,7 +119,7 @@ public:
     if (!covers(at, length)) {
       return std::nullopt;
     }
-    return byte_sum(bytes_.subspan(at, length));
+    return firmware_byte_sum(bytes_.subspan(at, length));
   }
 
 private:
@@ -169,28 +152,28 @@ IpDiscoveryBuild build_ip_discovery_table(const IpDiscoverySpec &spec) {
   // driver reads instance numbers rather than dies to tell copies apart, and a
   // single die keeps the generated table's shape obvious.
   std::vector<std::byte> ip_table(kTableHeaderSize + 4, std::byte{0});
-  put32(ip_table, 0, kTableSignature);
-  put16(ip_table, 4, kIpDiscoveryVersion);
-  put32(ip_table, 8, 0);
-  put16(ip_table, kTableNumDiesOffset, 1);
-  put16(ip_table, kTableDieInfoOffset, 0); // die id
+  put_firmware_u32(ip_table, 0, kTableSignature);
+  put_firmware_u16(ip_table, 4, kIpDiscoveryVersion);
+  put_firmware_u32(ip_table, 8, 0);
+  put_firmware_u16(ip_table, kTableNumDiesOffset, 1);
+  put_firmware_u16(ip_table, kTableDieInfoOffset, 0); // die id
   // A die's offset is measured from the start of the binary, not from the table
   // that holds it, even though that table's own offset is what led the driver
   // here. Getting this wrong points the driver at the binary header, where it
   // reads a die of zero blocks and rejects the device with no diagnostic.
-  put16(ip_table, kTableDieInfoOffset + 2,
-        static_cast<uint16_t>(kBinaryHeaderSize + kTableHeaderSize));
+  put_firmware_u16(ip_table, kTableDieInfoOffset + 2,
+                   static_cast<uint16_t>(kBinaryHeaderSize + kTableHeaderSize));
   // Base addresses are 64 bits wide, which the flag immediately after the die
   // list declares.
   ip_table[kTableHeaderSize - 2] = std::byte{1};
 
-  put16(ip_table, kTableHeaderSize, 0); // die id
-  put16(ip_table, kTableHeaderSize + 2, static_cast<uint16_t>(spec.blocks.size()));
+  put_firmware_u16(ip_table, kTableHeaderSize, 0); // die id
+  put_firmware_u16(ip_table, kTableHeaderSize + 2, static_cast<uint16_t>(spec.blocks.size()));
 
   for (const IpBlock &block : spec.blocks) {
     const std::size_t at = ip_table.size();
     ip_table.resize(at + 8 + block.register_bases.size() * sizeof(uint64_t), std::byte{0});
-    put16(ip_table, at, static_cast<uint16_t>(block.hardware_id));
+    put_firmware_u16(ip_table, at, static_cast<uint16_t>(block.hardware_id));
     ip_table[at + 2] = static_cast<std::byte>(block.instance);
     ip_table[at + 3] = static_cast<std::byte>(block.register_bases.size());
     ip_table[at + 4] = static_cast<std::byte>(block.major);
@@ -199,8 +182,8 @@ IpDiscoveryBuild build_ip_discovery_table(const IpDiscoverySpec &spec) {
     ip_table[at + 7] = std::byte{0}; // sub-revision and variant
     for (std::size_t i = 0; i < block.register_bases.size(); ++i) {
       const uint64_t base = block.register_bases[i];
-      put32(ip_table, at + 8 + i * sizeof(uint64_t), static_cast<uint32_t>(base));
-      put32(ip_table, at + 12 + i * sizeof(uint64_t), static_cast<uint32_t>(base >> 32));
+      put_firmware_u32(ip_table, at + 8 + i * sizeof(uint64_t), static_cast<uint32_t>(base));
+      put_firmware_u32(ip_table, at + 12 + i * sizeof(uint64_t), static_cast<uint32_t>(base >> 32));
     }
   }
   if (ip_table.size() > kMaxTableBytes) {
@@ -209,19 +192,20 @@ IpDiscoveryBuild build_ip_discovery_table(const IpDiscoverySpec &spec) {
                                    "size field can express",
                                    ip_table.size(), kMaxTableBytes)};
   }
-  put16(ip_table, kTableSizeOffset, static_cast<uint16_t>(ip_table.size()));
+  put_firmware_u16(ip_table, kTableSizeOffset, static_cast<uint16_t>(ip_table.size()));
 
   std::vector<std::byte> graphics_table;
   const bool has_graphics = std::ranges::any_of(
       spec.blocks, [](const IpBlock &block) { return block.hardware_id == IpHardwareId::Gc; });
   const GraphicsDiscoveryInfo &graphics = spec.graphics;
+  const bool has_cache_info = graphics.tcp_size_per_cu_kb != 0 || graphics.tcc_size_kb != 0;
   const bool has_graphics_info =
       graphics.shader_engines != 0 || graphics.compute_units_per_shader_array != 0 ||
       graphics.shader_arrays_per_engine != 0 || graphics.render_backends_per_engine != 0 ||
       graphics.texture_channel_caches != 0 || graphics.wavefront_size != 0 ||
       graphics.max_waves_per_simd != 0 || graphics.max_scratch_slots_per_cu != 0 ||
       graphics.lds_size_kb != 0 || graphics.shader_complexes_per_engine != 0 ||
-      graphics.packers_per_shader_complex != 0;
+      graphics.packers_per_shader_complex != 0 || has_cache_info;
   if (!has_graphics) {
     return {.table = {}, .problem = "the block list has no graphics block"};
   }
@@ -238,15 +222,14 @@ IpDiscoveryBuild build_ip_discovery_table(const IpDiscoverySpec &spec) {
       return {.table = {}, .problem = "the graphics topology contains a zero field"};
     }
 
-    // GC-info version 2 is the CU-oriented layout used by the compute family.
-    // Fields not represented by the simulator remain zero; the non-zero fields
-    // below are the ones the driver consumes for compute topology and its two
-    // divisions during graphics initialization.
-    graphics_table.assign(kGraphicsTableSize, std::byte{0});
-    put32(graphics_table, 0, kGraphicsTableId);
-    put16(graphics_table, 4, 2);
-    put16(graphics_table, 6, 0);
-    put32(graphics_table, 8, static_cast<uint32_t>(graphics_table.size()));
+    // KFD uses the v2.1 fields to enumerate caches for GC 9.5. Keep the
+    // v2.0 record for profiles that do not supply those fields.
+    graphics_table.assign(has_cache_info ? kGraphicsTableSize21 : kGraphicsTableSize20,
+                          std::byte{0});
+    put_firmware_u32(graphics_table, 0, kGraphicsTableId);
+    put_firmware_u16(graphics_table, 4, 2);
+    put_firmware_u16(graphics_table, 6, has_cache_info ? 1 : 0);
+    put_firmware_u32(graphics_table, 8, static_cast<uint32_t>(graphics_table.size()));
     const uint32_t fields[] = {
         graphics.shader_engines,
         graphics.compute_units_per_shader_array,
@@ -267,29 +250,38 @@ IpDiscoveryBuild build_ip_discovery_table(const IpDiscoverySpec &spec) {
         graphics.packers_per_shader_complex,
     };
     for (std::size_t field_index = 0; field_index < std::size(fields); ++field_index) {
-      put32(graphics_table, 12 + field_index * sizeof(uint32_t), fields[field_index]);
+      put_firmware_u32(graphics_table, 12 + field_index * sizeof(uint32_t), fields[field_index]);
+    }
+    if (has_cache_info) {
+      // gc_info_v2_1 in the driver's discovery.h. Each CU has its own TCP.
+      // Leave SDP and the separate scalar/instruction cache fields zero.
+      put_firmware_u32(graphics_table, 80,
+                       graphics.tcp_size_per_cu_kb != 0 ? graphics.compute_units_per_shader_array
+                                                        : 0);
+      put_firmware_u32(graphics_table, 84, graphics.tcp_size_per_cu_kb);
+      put_firmware_u32(graphics_table, 104, graphics.tcc_size_kb);
     }
   }
 
   std::vector<std::byte> binary(kBinaryHeaderSize, std::byte{0});
-  put32(binary, 0, kBinarySignature);
-  put16(binary, 4, 1); // version major
-  put16(binary, 6, 0); // version minor
+  put_firmware_u32(binary, 0, kBinarySignature);
+  put_firmware_u16(binary, 4, 1); // version major
+  put_firmware_u16(binary, 6, 0); // version minor
 
   // Which parts of the device are fused off. Everything present is described as
   // working. Omitting the table would not be fatal — the driver logs "invalid
   // harvest table offset" and continues with no harvest counts — but every real
   // part publishes one, and the log line reads like a defect.
   std::vector<std::byte> harvest_table(kHarvestTableSize, std::byte{0});
-  put32(harvest_table, 0, kHarvestSignature);
-  put32(harvest_table, 4, 0);
+  put_firmware_u32(harvest_table, 0, kHarvestSignature);
+  put_firmware_u32(harvest_table, 4, 0);
 
   const auto describe_table = [&binary](std::size_t index, std::size_t offset,
                                         std::span<const std::byte> contents) {
     const std::size_t at = kTableListOffset + index * kTableInfoSize;
-    put16(binary, at, static_cast<uint16_t>(offset));
-    put16(binary, at + 2, byte_sum(contents));
-    put16(binary, at + 4, static_cast<uint16_t>(contents.size()));
+    put_firmware_u16(binary, at, static_cast<uint16_t>(offset));
+    put_firmware_u16(binary, at + 2, firmware_byte_sum(contents));
+    put_firmware_u16(binary, at + 4, static_cast<uint16_t>(contents.size()));
   };
 
   describe_table(kIpDiscoveryTableIndex, kBinaryHeaderSize, ip_table);
@@ -308,12 +300,12 @@ IpDiscoveryBuild build_ip_discovery_table(const IpDiscoverySpec &spec) {
                                    "field can express",
                                    binary.size(), kMaxTableBytes)};
   }
-  put16(binary, kBinarySizeOffset, static_cast<uint16_t>(binary.size()));
+  put_firmware_u16(binary, kBinarySizeOffset, static_cast<uint16_t>(binary.size()));
 
   // The binary's own checksum covers everything after the checksum field.
   const std::span<const std::byte> after_checksum(binary.data() + kBinaryChecksumOffset + 2,
                                                   binary.size() - kBinaryChecksumOffset - 2);
-  put16(binary, kBinaryChecksumOffset, byte_sum(after_checksum));
+  put_firmware_u16(binary, kBinaryChecksumOffset, firmware_byte_sum(after_checksum));
   return {.table = std::move(binary), .problem = {}};
 }
 
@@ -402,7 +394,9 @@ IpDiscoveryValidation validate_ip_discovery_table(std::span<const std::byte> tab
   }
   const uint16_t graphics_major = in.u16(graphics_offset + 4).value();
   const uint16_t graphics_minor = in.u16(graphics_offset + 6).value();
-  if (graphics_major != 2 || graphics_minor != 0 || graphics_size != kGraphicsTableSize) {
+  const bool valid_layout = (graphics_minor == 0 && graphics_size == kGraphicsTableSize20) ||
+                            (graphics_minor == 1 && graphics_size == kGraphicsTableSize21);
+  if (graphics_major != 2 || !valid_layout) {
     return reject(std::format("the graphics-topology table is unsupported version {}.{} with {} "
                               "bytes",
                               graphics_major, graphics_minor, graphics_size));

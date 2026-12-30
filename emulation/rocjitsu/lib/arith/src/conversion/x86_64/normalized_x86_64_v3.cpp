@@ -73,6 +73,8 @@ void normalized_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const 
         result = _mm256_or_si256(_mm256_andnot_si256(selected, original),
                                  _mm256_sll_epi32(result, shift));
       }
+    } else if (half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
+      result = _mm256_slli_epi32(result, 16);
     } else {
       auto vb = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
       result = _mm256_or_si256(

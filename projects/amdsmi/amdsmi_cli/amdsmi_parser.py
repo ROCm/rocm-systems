@@ -1482,9 +1482,11 @@ class AMDSMIParser(argparse.ArgumentParser):
                     key, _, raw_value = token.partition("=")
                     key = key.strip()
                     raw_value = raw_value.strip()
-                    # Shares its name/value checks with the @<file> JSON
-                    # restore path (set_value.py) via AMDSMIHelpers so the
-                    # two can't drift apart.
+                    # A display-name KEY (from `static --ampp`'s FIELDS block)
+                    # resolves back to its raw driver name here.
+                    key = AMDSMIHelpers.resolve_ampp_field_key(key)
+                    # Shares its checks with the @<file> restore path (set_value.py)
+                    # via AMDSMIHelpers so the two can't drift apart.
                     if not AMDSMIHelpers.is_valid_ampp_field_name(key):
                         raise amdsmi_cli_exceptions.AmdSmiInvalidParameterValueException(
                             sys.argv[1],
@@ -3058,9 +3060,11 @@ class AMDSMIParser(argparse.ArgumentParser):
                 set_ampp_configure_help = (
                     "Configure an AMPP (amdsmi power profile) custom slot by staging one or "
                     "more KEY=VALUE fields, then committing them."
-                    "\n\tUse `amd-smi static --ampp` to see writable profiles, and "
-                    "`amd-smi static --ampp --json` for field names (matched case-insensitively; "
-                    "the human-readable FIELDS block upper-cases them for display)."
+                    "\n\tUse `amd-smi static --ampp` to see writable profiles."
+                    "\n\tKEY is matched case-insensitively; it may be the driver's raw "
+                    "field name or, for the few fields relabeled by `amd-smi static "
+                    "--ampp`, the name shown in that command's human-readable output "
+                    "(`--ampp --json` always shows the raw name)."
                     "\n\tExample: --ampp-configure profile_2 PPT0_Limit=300"
                     "\n\tAlternatively, pass @<path> to restore every writable profile found "
                     "in a JSON file (as produced by `amd-smi static --ampp --json`)."

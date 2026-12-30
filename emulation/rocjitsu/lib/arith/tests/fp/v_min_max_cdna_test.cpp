@@ -35,7 +35,7 @@ void check(Call call, bool maximum) {
                              : Width == 32 ? 0x00400000ULL
                                            : 0x0008000000000000ULL;
   if constexpr (Width == 16) {
-    check_selection<16, Lanes, 2, Packed>(
+    check_selection<16, Lanes, 2, Packed, /*ReportsOrdinary=*/Packed && FirstNaN>(
         call, [=](double x, double y) { return select_fp(x, y, maximum, false); });
   }
   if constexpr (Lanes == 32 && !Packed) {
@@ -86,7 +86,8 @@ void check(Call call, bool maximum) {
             int error =
                 call(flags, exec_mask, 0, r.template operand<Words>(aliasing_offset),
                      r.template operand<Words>(0), r.template operand<Words>(Words), &status);
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (!(Packed && FirstNaN) &&
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               continue;
@@ -182,4 +183,42 @@ TEST(FpCdnaSelection, PackedF16Wave32Gfx950) {
 TEST(FpCdnaSelection, PackedF16Wave64Gfx950) {
   check<16, 64, true, true>(rj_internal_arith_v_pk_min_f16_w64_gfx950, false);
   check<16, 64, true, true>(rj_internal_arith_v_pk_max_f16_w64_gfx950, true);
+}
+
+TEST(FpCdnaSelection, Gfx950PackedTrapstsAndModifierSuppression) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t base = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    for (bool maximum : {false, true}) {
+      auto pk32 = maximum ? rj_internal_arith_v_pk_max_f16_w32_gfx950
+                          : rj_internal_arith_v_pk_min_f16_w32_gfx950;
+      auto pk64 = maximum ? rj_internal_arith_v_pk_max_f16_w64_gfx950
+                          : rj_internal_arith_v_pk_min_f16_w64_gfx950;
+      Registers<3, 64> r;
+      r.v[0][63] = 0x7c010001U;
+      r.v[1][63] = 0x3c003c00U;
+      uint32_t status = 0x80U;
+      ASSERT_EQ(pk64(base, 1ULL << 63, 0, r.v[2], r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x83U);
+      status = 0x80U;
+      ASSERT_EQ(pk64(base | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 1ULL << 63, 0, r.v[2],
+                     r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x81U);
+      r.v[0][0] = 0x7c010001U;
+      r.v[1][0] = 0x3c003c00U;
+      status = 0x80U;
+      ASSERT_EQ(
+          pk32(base & ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 1U, 0, r.v[2], r.v[0], r.v[1], &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U);
+      ASSERT_EQ(pk32(base, 1U, RJ_INTERNAL_ARITH_PK_CLAMP, r.v[2], r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U);
+      EXPECT_EQ(pk32(base, 1U, 0, r.v[2], r.v[0], r.v[1], nullptr),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    }
+  }
 }

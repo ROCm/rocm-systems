@@ -7,6 +7,7 @@
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/completion_tracker.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
+#include "rocjitsu/vm/amdgpu/device_cache_maintenance.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
@@ -476,7 +477,7 @@ public:
                                          const PreparedWritebackResolver &resolve_writeback,
                                          const CanonicalLineWitnessResolver &resolve_witness,
                                          std::chrono::milliseconds admission_retry_budget) {
-    return DeviceCacheCoherence::acquire_scoped_alias_maintenance_group_with_budget(
+    return DeviceCacheCoherence::Maintenance::acquire_scoped_alias_group(
         domains, aliases, resolve_writeback, resolve_witness, admission_retry_budget);
   }
 };
@@ -6784,6 +6785,30 @@ TEST_F(L1CacheMtypeTest, OrderedVectorRunRequiresAdmissionAcrossLocalGrants) {
   EXPECT_EQ(result, (std::array<uint32_t, 2>{}));
 }
 
+TEST_F(L1CacheMtypeTest, GrantedVectorReadsFallBackForAnIncompleteLine) {
+  using namespace rocjitsu::amdgpu;
+  ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::RW));
+  std::memcpy(first_page_.data(), &kFirst, sizeof(kFirst));
+  process_.page_table_[kBase >> rocjitsu::KfdProcess::kPageShift].host_extents = {
+      {first_page_.data(), sizeof(kFirst), 0, LegacyHostExtentOwner::Application}};
+  GpuVmAccessBatchGuard batch;
+  L1VectorCache l1(&l2_);
+  l1.set_gpu_vm(&gpu_vm_);
+
+  // Two disjoint reads share the grant and line. Only the first can fall
+  // back to a partial fill. Its cached bytes must survive the second fault.
+  const uint64_t addresses[] = {kBase, kBase + 2 * sizeof(uint32_t)};
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    std::array<uint32_t, 2> observed{kFirstReplacement, kSecondReplacement};
+    EXPECT_EQ(l1.load(addresses, 3, sizeof(uint32_t), 1,
+                      reinterpret_cast<uint8_t *>(observed.data()), Mtype::RW, false, false, 2,
+                      kVmid),
+              VmAccessOutcome::Faulted);
+    EXPECT_EQ(observed, (std::array{kFirst, kSecondReplacement}));
+    std::memcpy(first_page_.data(), &kFirstReplacement, sizeof(kFirstReplacement));
+  }
+}
+
 TEST_F(L1CacheMtypeTest, GrantedVectorRunChecksBackingAndBypassPerTransaction) {
   using namespace rocjitsu::amdgpu;
   ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::RW));
@@ -10216,11 +10241,11 @@ TEST(TranslatedLocalCache, ExactHandlePtePolicyAndFabricBoundaryRefetchOwnerData
                               .address = backing_base + address,
                               .contiguous_bytes = 4096 - address,
                               .mtype = Mtype::RW,
-                              .gfx12_pte_mtype = raw_type,
+                              .gfx_pte_mtype = raw_type,
                               .permissions = {.readable = true, .writable = true}}};
     }
     uint64_t backing_base = 0x1000;
-    Gfx12PteMtype raw_type = Gfx12PteMtype::NC;
+    GfxPteMtype raw_type = GfxPteMtype::NC;
   };
   class LocalBacking final : public PhysicalMemoryAccess {
   public:
@@ -10316,7 +10341,7 @@ TEST(TranslatedLocalCache, ExactHandlePtePolicyAndFabricBoundaryRefetchOwnerData
   EXPECT_EQ(load(*first_access), kInitial);
   EXPECT_EQ(backing->reads, 2u) << "equal numeric PASIDs must retain distinct handles";
 
-  first_root->raw_type = Gfx12PteMtype::RW;
+  first_root->raw_type = GfxPteMtype::RW;
   EXPECT_EQ(load(*first_access), kInitial);
   EXPECT_EQ(backing->reads, 3u) << "NC and RW PTE encodings cannot share a cached hit";
 

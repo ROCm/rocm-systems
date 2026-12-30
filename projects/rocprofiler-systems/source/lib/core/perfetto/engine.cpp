@@ -160,6 +160,16 @@ build_engine_config_from_settings()
     engine_config out{};
 
     out.buffer_size_kb = static_cast<std::uint32_t>(config::get_perfetto_buffer_size());
+    if(out.buffer_size_kb == 0)
+    {
+        // Perfetto rejects a zero-sized buffer and the blocking flush/stop at
+        // finalize then never returns.
+        constexpr std::uint32_t default_buffer_size_kb = 1024000;
+        LOG_WARNING("ROCPROFSYS_PERFETTO_BUFFER_SIZE_KB=0 is invalid. Using the default "
+                    "of {} KB",
+                    default_buffer_size_kb);
+        out.buffer_size_kb = default_buffer_size_kb;
+    }
     out.shmem_size_hint_kb =
         static_cast<std::uint32_t>(config::get_perfetto_shmem_size_hint());
     out.flush_period_ms = config::get_perfetto_flush_period();

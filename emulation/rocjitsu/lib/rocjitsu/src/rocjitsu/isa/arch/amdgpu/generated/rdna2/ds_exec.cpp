@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/ds.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna2/addr_calc.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_store.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx10_cache_flags.h"
@@ -568,7 +569,7 @@ void DsCmpstF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FCMPSWAP;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -601,7 +602,8 @@ void DsMinF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMIN;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -630,7 +632,8 @@ void DsMaxF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMAX;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -659,9 +662,9 @@ void DsAddF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->num_elems = 1;
   d->is_load = false;
   d->atomic_op = amdgpu::AtomicOp::FADD;
-  d->atomic_denorm_mode = 2;
+  d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -1429,7 +1432,7 @@ void DsCmpstRtnF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FCMPSWAP;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -1466,7 +1469,8 @@ void DsMinRtnF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMIN;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -1499,7 +1503,8 @@ void DsMaxRtnF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMAX;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -1582,7 +1587,6 @@ void DsRead2B32Ds::execute_impl(amdgpu::Wavefront &wf) {
   if (nullify_unallocated_memory_return(*this, wf, amdgpu::LOCAL_MEM)) {
     return;
   }
-  auto &cu = wf.cu();
   uint64_t exec = wf.exec();
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
@@ -1597,31 +1601,9 @@ void DsRead2B32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->exec_mask = exec;
   d->lane_mask = exec;
   d->ds2_active = true;
-  d->ds2_dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdst + 1;
+  d->ds2_dst_reg_base = d->dst_reg_base + 1;
   uint32_t addr_base = wf.vgpr_alloc().base + inst_.addr;
-  auto calculate_addresses = [&](auto read_address) {
-    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-      if (!(exec & (1ULL << lane))) {
-        continue;
-      }
-      const uint32_t lane_address = read_address(lane);
-      d->per_lane_addr[lane] =
-          amdgpu::ds_address(d->ds_base(wf.lds_base()), lane_address, inst_.offset0 * 4U);
-      d->ds2_per_lane_addr[lane] =
-          amdgpu::ds_address(d->ds_base(wf.lds_base()), lane_address, inst_.offset1 * 4U);
-    }
-  };
-  if (cu.observes_register_access()) {
-    calculate_addresses(
-        [&](uint32_t lane) { return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane); });
-  } else {
-    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();
-    if (maybe_addresses.failed()) {
-      return;
-    }
-    const std::span<const uint32_t> addresses = maybe_addresses.value();
-    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });
-  }
+  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, inst_.offset0 * 4U, inst_.offset1 * 4U);
   set_data(std::move(d));
 }
 
@@ -1629,7 +1611,6 @@ void DsRead2st64B32Ds::execute_impl(amdgpu::Wavefront &wf) {
   if (nullify_unallocated_memory_return(*this, wf, amdgpu::LOCAL_MEM)) {
     return;
   }
-  auto &cu = wf.cu();
   uint64_t exec = wf.exec();
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
@@ -1644,31 +1625,10 @@ void DsRead2st64B32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->exec_mask = exec;
   d->lane_mask = exec;
   d->ds2_active = true;
-  d->ds2_dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdst + 1;
+  d->ds2_dst_reg_base = d->dst_reg_base + 1;
   uint32_t addr_base = wf.vgpr_alloc().base + inst_.addr;
-  auto calculate_addresses = [&](auto read_address) {
-    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-      if (!(exec & (1ULL << lane))) {
-        continue;
-      }
-      const uint32_t lane_address = read_address(lane);
-      d->per_lane_addr[lane] =
-          amdgpu::ds_address(d->ds_base(wf.lds_base()), lane_address, inst_.offset0 * 256U);
-      d->ds2_per_lane_addr[lane] =
-          amdgpu::ds_address(d->ds_base(wf.lds_base()), lane_address, inst_.offset1 * 256U);
-    }
-  };
-  if (cu.observes_register_access()) {
-    calculate_addresses(
-        [&](uint32_t lane) { return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane); });
-  } else {
-    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();
-    if (maybe_addresses.failed()) {
-      return;
-    }
-    const std::span<const uint32_t> addresses = maybe_addresses.value();
-    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });
-  }
+  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, inst_.offset0 * 256U,
+                                        inst_.offset1 * 256U);
   set_data(std::move(d));
 }
 
@@ -1767,8 +1727,7 @@ void DsConsumeDs::execute_impl(amdgpu::Wavefront &wf) {
   d->wg_id = wf.wg_id();
   d->wf_id = wf.wf_id();
   uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  uint64_t addr =
-      (d->gds_m0 ? uint64_t{*d->gds_m0 >> 16} : uint64_t{wf.lds_base()} + wf.m0()) + offset;
+  uint64_t addr = (d->gds_m0 ? uint64_t{*d->gds_m0 >> 16} : uint64_t{wf.lds_base()}) + offset;
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (exec & (1ULL << lane)) {
       d->per_lane_addr[lane] = addr;
@@ -1798,8 +1757,7 @@ void DsAppendDs::execute_impl(amdgpu::Wavefront &wf) {
   d->wg_id = wf.wg_id();
   d->wf_id = wf.wf_id();
   uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  uint64_t addr =
-      (d->gds_m0 ? uint64_t{*d->gds_m0 >> 16} : uint64_t{wf.lds_base()} + wf.m0()) + offset;
+  uint64_t addr = (d->gds_m0 ? uint64_t{*d->gds_m0 >> 16} : uint64_t{wf.lds_base()}) + offset;
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (exec & (1ULL << lane)) {
       d->per_lane_addr[lane] = addr;
@@ -2435,7 +2393,7 @@ void DsCmpstF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FCMPSWAP;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -2470,9 +2428,10 @@ void DsMinF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->num_elems = 1;
   d->is_load = false;
   d->atomic_op = amdgpu::AtomicOp::FMIN;
-  d->atomic_denorm_mode = 3;
+  d->atomic_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -2501,9 +2460,10 @@ void DsMaxF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->num_elems = 1;
   d->is_load = false;
   d->atomic_op = amdgpu::AtomicOp::FMAX;
-  d->atomic_denorm_mode = 3;
+  d->atomic_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -2536,9 +2496,9 @@ void DsAddRtnF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->num_elems = 1;
   d->is_load = true;
   d->atomic_op = amdgpu::AtomicOp::FADD;
-  d->atomic_denorm_mode = 2;
+  d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -3170,7 +3130,7 @@ void DsCmpstRtnF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FCMPSWAP;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -3209,9 +3169,10 @@ void DsMinRtnF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->num_elems = 1;
   d->is_load = true;
   d->atomic_op = amdgpu::AtomicOp::FMIN;
-  d->atomic_denorm_mode = 3;
+  d->atomic_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -3244,9 +3205,10 @@ void DsMaxRtnF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->num_elems = 1;
   d->is_load = true;
   d->atomic_op = amdgpu::AtomicOp::FMAX;
-  d->atomic_denorm_mode = 3;
+  d->atomic_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::LGKMCNT;
   if (inst_.gds) {
     d->gds_m0 = wf.m0();
@@ -3290,7 +3252,6 @@ void DsRead2B64Ds::execute_impl(amdgpu::Wavefront &wf) {
   if (nullify_unallocated_memory_return(*this, wf, amdgpu::LOCAL_MEM)) {
     return;
   }
-  auto &cu = wf.cu();
   uint64_t exec = wf.exec();
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
@@ -3305,31 +3266,9 @@ void DsRead2B64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->exec_mask = exec;
   d->lane_mask = exec;
   d->ds2_active = true;
-  d->ds2_dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdst + 2;
+  d->ds2_dst_reg_base = d->dst_reg_base + 2;
   uint32_t addr_base = wf.vgpr_alloc().base + inst_.addr;
-  auto calculate_addresses = [&](auto read_address) {
-    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-      if (!(exec & (1ULL << lane))) {
-        continue;
-      }
-      const uint32_t lane_address = read_address(lane);
-      d->per_lane_addr[lane] =
-          amdgpu::ds_address(d->ds_base(wf.lds_base()), lane_address, inst_.offset0 * 8U);
-      d->ds2_per_lane_addr[lane] =
-          amdgpu::ds_address(d->ds_base(wf.lds_base()), lane_address, inst_.offset1 * 8U);
-    }
-  };
-  if (cu.observes_register_access()) {
-    calculate_addresses(
-        [&](uint32_t lane) { return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane); });
-  } else {
-    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();
-    if (maybe_addresses.failed()) {
-      return;
-    }
-    const std::span<const uint32_t> addresses = maybe_addresses.value();
-    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });
-  }
+  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, inst_.offset0 * 8U, inst_.offset1 * 8U);
   set_data(std::move(d));
 }
 
@@ -3337,7 +3276,6 @@ void DsRead2st64B64Ds::execute_impl(amdgpu::Wavefront &wf) {
   if (nullify_unallocated_memory_return(*this, wf, amdgpu::LOCAL_MEM)) {
     return;
   }
-  auto &cu = wf.cu();
   uint64_t exec = wf.exec();
   std::unique_ptr<amdgpu::VectorMemState> d =
       acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
@@ -3352,31 +3290,10 @@ void DsRead2st64B64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->exec_mask = exec;
   d->lane_mask = exec;
   d->ds2_active = true;
-  d->ds2_dst_reg_base = wf.vgpr_alloc().base + 0u + inst_.vdst + 2;
+  d->ds2_dst_reg_base = d->dst_reg_base + 2;
   uint32_t addr_base = wf.vgpr_alloc().base + inst_.addr;
-  auto calculate_addresses = [&](auto read_address) {
-    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-      if (!(exec & (1ULL << lane))) {
-        continue;
-      }
-      const uint32_t lane_address = read_address(lane);
-      d->per_lane_addr[lane] =
-          amdgpu::ds_address(d->ds_base(wf.lds_base()), lane_address, inst_.offset0 * 512U);
-      d->ds2_per_lane_addr[lane] =
-          amdgpu::ds_address(d->ds_base(wf.lds_base()), lane_address, inst_.offset1 * 512U);
-    }
-  };
-  if (cu.observes_register_access()) {
-    calculate_addresses(
-        [&](uint32_t lane) { return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane); });
-  } else {
-    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();
-    if (maybe_addresses.failed()) {
-      return;
-    }
-    const std::span<const uint32_t> addresses = maybe_addresses.value();
-    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });
-  }
+  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, inst_.offset0 * 512U,
+                                        inst_.offset1 * 512U);
   set_data(std::move(d));
 }
 

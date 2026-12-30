@@ -147,8 +147,9 @@ hsa_amd_memory_pool_t fine_pool(hsa_agent_t cpu) {
 
 // Match the source layout of the CDNA direct-to-LDS publication kernel.
 constexpr uint32_t direct_lds_source_word(uint32_t word) {
-  if (word < 64)
+  if (word < 64) {
     return 0xd7200000u | (word * 17 + 3);
+  }
   const uint32_t component = word - 64;
   return 0xd7300000u | ((component / 4) << 4) | (component % 4);
 }
@@ -317,16 +318,20 @@ int run(int argc, char **argv) {
     return 3;
   }
   if (publication && (launches != 1 || workgroups != 1 || threads != wave_size * 2 ||
-                      !rocjitsu::consan::supports_publication(profile->id, wave_size)))
+                      !rocjitsu::consan::supports_publication(profile->id, wave_size))) {
     return 3;
-  if (upper_exec && (target != "gfx1201" || wave_size != 64))
+  }
+  if (upper_exec && (target != "gfx1201" || wave_size != 64)) {
     return 3;
-  if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
+  }
+  if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1)) {
     return 3;
+  }
   if ((async_transfer || tensor_width || pipeline) &&
       (target != "gfx1250" || threads != (pipeline ? 96u : 64u) || wave_size != 32 ||
-       workgroups != 1))
+       workgroups != 1)) {
     return 3;
+  }
   const uint32_t transfer_words = async_transfer ? 256u : (target == "gfx942" ? 64u : 320u);
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t tensor_state_word = tensor_two_writers ? 128u : 8u;
@@ -478,8 +483,10 @@ int run(int argc, char **argv) {
       (!require(
            hsa_amd_memory_pool_allocate(pool, (two_tokens ? 2 : 1) * sizeof(uint32_t), 0, &counter),
            "counter allocation") ||
-       !require(hsa_amd_agents_allow_access(1, &hardware.gpu, nullptr, counter), "counter access")))
+       !require(hsa_amd_agents_allow_access(1, &hardware.gpu, nullptr, counter),
+                "counter access"))) {
     result = 20;
+  }
   if (result == 0 && profiling) {
     profiling_status = hsa_amd_profiling_set_profiler_enabled(queue, 1);
     if (profiling_status == HSA_STATUS_SUCCESS) {
@@ -540,8 +547,9 @@ int run(int argc, char **argv) {
     if (tensor_width) {
       auto *words = static_cast<uint32_t *>(output);
       if (tensor_layout) {
-        for (uint32_t word = 0; word < 8; ++word)
+        for (uint32_t word = 0; word < 8; ++word) {
           words[word] = 1000 + word;
+        }
         if (tensor_iterate_alias) {
           // Both iterations write the same LDS slots and carry identical values.
           words[kTensorAliasGlobalIncrementWords] = words[0];
@@ -556,9 +564,10 @@ int run(int argc, char **argv) {
       }
     }
     if (direct_lds || mode.starts_with("async_to_lds_")) {
-      for (uint32_t word = 0; word < transfer_words; ++word)
+      for (uint32_t word = 0; word < transfer_words; ++word) {
         static_cast<uint32_t *>(output)[word] =
             async_transfer ? async_source_word(word) : direct_lds_source_word(word);
+      }
     }
     if (barrier_type && !require(create_completion(&barrier_signal), "barrier completion")) {
       result = 21;
@@ -670,8 +679,9 @@ int run(int argc, char **argv) {
       if (!valid_counter || last_output[0] > 1 || last_output[1] != 1 - last_output[0] ||
           ((mode == "publication" || upper_exec) && last_output[2] != 20 + wave_size) ||
           last_output[3] != 0x12500001 || last_output[4] != 0x12500001 || last_output[5] != 1 ||
-          last_output[6] != 1)
+          last_output[6] != 1) {
         result = 23;
+      }
     }
     if (pipeline) {
       const bool no_a = mode == "tensor_pipeline_no_a";
@@ -700,8 +710,9 @@ int run(int argc, char **argv) {
     if (tensor_width) {
       const uint32_t mask = tensor_width == 1 ? 0xffu : tensor_width == 2 ? 0xffffu : ~0u;
       if (tensor_layout) {
-        if (!check_tensor_layout(mode, last_output))
+        if (!check_tensor_layout(mode, last_output)) {
           result = 23;
+        }
       } else if (tensor_extent) {
         if (last_output[3] >> 16 != 0x8167u) {
           std::cerr << mode << " retained tensor bytes mismatch\n";
@@ -800,8 +811,9 @@ int run(int argc, char **argv) {
       for (uint32_t wave = 0; wave < wave_count; ++wave) {
         const std::array<uint32_t, 4> expected = {input, wave == 0 ? 0x2468u : input,
                                                   1008 + 8 * wave, 0};
-        if (!std::equal(expected.begin(), expected.end(), last_output.begin() + 4 * wave))
+        if (!std::equal(expected.begin(), expected.end(), last_output.begin() + 4 * wave)) {
           result = 23;
+        }
       }
     }
     if (atomic_wide) {
@@ -928,8 +940,9 @@ int run(int argc, char **argv) {
       result == 0) {
     result = 22;
   }
-  if (counter && !require(hsa_amd_memory_pool_free(counter), "counter cleanup") && result == 0)
+  if (counter && !require(hsa_amd_memory_pool_free(counter), "counter cleanup") && result == 0) {
     result = 22;
+  }
   if (output && !require(hsa_amd_memory_pool_free(output), "output cleanup") && result == 0) {
     result = 22;
   }

@@ -23,14 +23,8 @@ THE SOFTWARE.
 // A link-time fake of the HSA functions the ROCr diagnostic module calls, so
 // that the module's own sources can be built into a test that needs no GPU and
 // no ROCr. It is written against <hsa/hsa.h> and <hsa/hsa_ext_amd.h>, so a
-// signature cannot drift from the one the module compiles against, and it
-// defines the functions F9's sources call as well as the ones F22's do, so that
-// the same file serves the before run.
-//
-// It also defines get_kfd_node_id(), which F22 maps an entity with, and
-// RdcPerfTimer's constructor and destructor, which only F9's sources reach (its
-// unused member), as empty stubs: librdc's constructor measures the clock and
-// spins for about a quarter of a second for every object.
+// signature cannot drift from the one the module compiles against. It also
+// defines get_kfd_node_id(), which the module maps an entity with.
 //
 // fake_hsa.h describes what it answers by default and the controls a case sets.
 // All of the state is guarded by one mutex, the gates wait on a condition
@@ -61,7 +55,6 @@ THE SOFTWARE.
 #include "amd_smi/amdsmi.h"
 #include "hsa/hsa.h"
 #include "hsa/hsa_ext_amd.h"
-#include "rdc_lib/RdcPerfTimer.h"
 
 namespace {
 
@@ -1841,11 +1834,6 @@ amdsmi_status_t get_kfd_node_id(uint32_t entity_id, uint32_t* node_id) {
   *node_id = (known == s.node_ids.end()) ? entity_id + 1 : known->second;
   return AMDSMI_STATUS_SUCCESS;
 }
-
-// Only F9's sources reach these, through a member nothing reads; librdc's
-// constructor would measure the clock for about a quarter of a second each time.
-RdcPerfTimer::RdcPerfTimer(void) {}
-RdcPerfTimer::~RdcPerfTimer() {}
 
 }  // namespace rdc
 }  // namespace amd

@@ -111,17 +111,20 @@ void OCLMemoryInfo::run(void) {
       delete[] values;
     }
   } else {
-    int i = 0;
+    const size_t bufSizeKB = BufSize * sizeof(cl_int4) / 1024;
     size_t sizeAll;
-    size_t memoryInfo[2];
-    _wrapper->clGetDeviceInfo(devices_[_deviceId], CL_DEVICE_GLOBAL_FREE_MEMORY_AMD,
-                              2 * sizeof(size_t), memoryInfo, NULL);
     unsigned int* values;
     values = reinterpret_cast<unsigned int*>(new cl_int4[BufSize]);
     memset(values, 0, BufSize * sizeof(cl_int4));
     // Loop a few times to make sure the results are consistent
     for (int k = 0; k < 3; ++k) {
       sizeAll = 0;
+      size_t memoryInfo[2];
+      _wrapper->clGetDeviceInfo(devices_[_deviceId], CL_DEVICE_GLOBAL_FREE_MEMORY_AMD,
+                                2 * sizeof(size_t), memoryInfo, NULL);
+      size_t prevFree = memoryInfo[0];
+      bool progressed = false;
+      bool mismatch = false;
       while (true) {
         cl_mem buffer;
 
@@ -135,30 +138,47 @@ void OCLMemoryInfo::run(void) {
                                                 BufSize * sizeof(cl_int4), values, 0, NULL, NULL);
         CHECK_RESULT((error_ != CL_SUCCESS), "clEnqueueWriteBuffer() failed");
 #endif
-        sizeAll += BufSize * sizeof(cl_int4) / 1024;
         size_t memoryInfo2[2];
         _wrapper->clGetDeviceInfo(devices_[_deviceId], CL_DEVICE_GLOBAL_FREE_MEMORY_AMD,
                                   2 * sizeof(size_t), memoryInfo2, NULL);
-        if (memoryInfo2[0] < (0x50000 + (BufSize * sizeof(cl_int4) / 1024))) {
+        const size_t currFree = memoryInfo2[0];
+        if (currFree < (0x50000 + bufSizeKB)) {
           break;
         }
-        size_t dif = memoryInfo[0] - memoryInfo2[0];
-        // extra memory could be allocated/destroyed in the driver
-        if (dif == 0) {
-          // the buffer memory may come from the cached memory pool
-        } else if ((dif / sizeAll) == 1 || (sizeAll / dif) == 1) {
-          succeed = true;
+        // Keep this threshold well below the ratio check's 0.5x bound, so a
+        // consistently under-reported allocation is still counted and caught
+        // there rather than being mistaken for a cached one and skipped.
+        if (currFree >= prevFree || (prevFree - currFree) < (bufSizeKB / 4)) {
+          // The buffer memory may come from the cached memory pool, which
+          // doesn't move the reported free memory. Only once the reading has
+          // tracked at least one allocation does a plateau mean the device is
+          // exhausted and further allocations are served from elsewhere.
+          if (progressed) {
+            break;
+          }
+          continue;
+        }
+        // Only count allocations the reported free memory actually tracked.
+        // Counting cached ones here would inflate sizeAll against a dif that
+        // didn't move, and fail the ratio check below.
+        sizeAll += bufSizeKB;
+        prevFree = currFree;
+        const size_t dif = memoryInfo[0] - currFree;
+        // Accept dif within (0.5x, 2x) of sizeAll, matching the tolerance the
+        // original integer-division ratio check enforced.
+        if (((dif * 2) > sizeAll) && (dif < (sizeAll * 2))) {
+          progressed = true;
         } else {
-          succeed = false;
+          mismatch = true;
           break;
         }
-        ++i;
       }
       for (auto& it : buffers()) {
         error_ = _wrapper->clReleaseMemObject(it);
         CHECK_RESULT_NO_RETURN((error_ != CL_SUCCESS), "clReleaseMemObject() failed");
       }
       buffers_.clear();
+      succeed = progressed && !mismatch;
       if (!succeed) {
         break;
       }

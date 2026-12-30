@@ -285,6 +285,16 @@ std::shared_ptr<const GpuHandleTable> get_flat_gpu_table() {
   return s_table;
 }
 
+bool shares_socket_with_another_slot(const GpuHandleTable& table, uint32_t gpu_index) {
+  if (gpu_index >= table.size()) {
+    return false;
+  }
+  const uint32_t socket = table[gpu_index].socket_index;
+  return std::count_if(table.begin(), table.end(), [socket](const GpuHandleEntry& entry) {
+           return entry.socket_index == socket;
+         }) > 1;
+}
+
 void reset_flat_gpu_table() {
   std::lock_guard<std::mutex> lock(s_table_mutex);
   s_table.reset();
@@ -437,56 +447,6 @@ amdsmi_status_t get_gpu_id_from_processor_handle(amdsmi_processor_handle process
   }
 
   return AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS;
-}
-
-amdsmi_status_t get_processor_count(uint32_t& all_processor_count) {
-  uint32_t total_processor_count = 0;
-  uint32_t socket_count = 0;
-  auto ret = amdsmi_get_socket_handles(&socket_count, nullptr);
-  if (ret != AMDSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-  std::vector<amdsmi_socket_handle> sockets(socket_count);
-  ret = amdsmi_get_socket_handles(&socket_count, sockets.data());
-  for (auto& socket : sockets) {
-    uint32_t processor_count = 0;
-    ret = amdsmi_get_processor_handles(socket, &processor_count, nullptr);
-    if (ret != AMDSMI_STATUS_SUCCESS) {
-      return ret;
-    }
-    total_processor_count += processor_count;
-  }
-  all_processor_count = total_processor_count;
-  return AMDSMI_STATUS_SUCCESS;
-}
-
-amdsmi_status_t get_socket_handles(std::vector<amdsmi_socket_handle>& sockets) {
-  uint32_t socket_count = 0;
-  amdsmi_status_t ret = amdsmi_get_socket_handles(&socket_count, nullptr);
-  if (ret != AMDSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-
-  sockets.resize(socket_count);
-
-  ret = amdsmi_get_socket_handles(&socket_count, sockets.data());
-
-  return ret;
-}
-
-amdsmi_status_t get_processor_handles(amdsmi_socket_handle socket,
-                                      std::vector<amdsmi_processor_handle>& processors) {
-  uint32_t processor_count = 0;
-  amdsmi_status_t ret = amdsmi_get_processor_handles(socket, &processor_count, nullptr);
-  if (ret != AMDSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-
-  processors.resize(processor_count);
-
-  ret = amdsmi_get_processor_handles(socket, &processor_count, processors.data());
-
-  return ret;
 }
 
 namespace {

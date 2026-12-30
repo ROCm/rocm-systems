@@ -131,6 +131,12 @@ groups:
     - rocrtstFunc.Signal_Batch_Arena_Sharing
     - rocrtstFunc.Signal_Handle_Hints
 
+  MetadataPrefetch:
+    - rocrtstFunc.Metadata_Optional_Dispatch_Baseline
+    - rocrtstFunc.Metadata_Optional_Dispatch_Empty_EventId
+    - rocrtstFunc.Metadata_Optional_Barrier_Baseline
+    - rocrtstFunc.Metadata_Optional_Barrier_Empty_EventId
+
   Performance:
     - rocrtstPerf.Memory_Async_Copy_On_Engine
     - rocrtstPerf.ENQUEUE_LATENCY

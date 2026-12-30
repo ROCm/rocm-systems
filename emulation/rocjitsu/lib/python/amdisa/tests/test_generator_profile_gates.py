@@ -3896,7 +3896,7 @@ def test_generated_legacy_16bit_alu_destinations_preserve_the_other_half(
             assert 'write_vop3_true16_dst' not in execution
 
 
-def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
+def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_select_rdna4_half(
     execute_shared_path: Path,
     gfx1250_generated_root: Path,
     rdna4_generated_root: Path,
@@ -3943,7 +3943,7 @@ def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
             assert '>> 16' not in body
             assert 'read_scalar_f16_carrier' not in body
             if generated_root in (rdna4_generated_root, gfx1250_generated_root):
-                # Both targets delegate the same scalar/low-half contract to rj-arith.
+                # The RDNA4 scalar handler selects the half of the full input word.
                 operation = (
                     class_name.removeprefix('VS').removesuffix('F16Vop3').lower()
                 )
@@ -3971,8 +3971,13 @@ def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
                 assert 'raw &= 65535' in rj_arith
 
             constructor = _generated_constructor_body(constructor_source, class_name)
-            assert 'vop3_opsel' not in constructor
-            assert 'simm32 & 0xFFFFu' in constructor
+            if generated_root == rdna4_generated_root:
+                assert 'amdgpu::vop3_opsel(inst_)' in constructor
+                assert 'simm32 >>' in constructor
+                assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' in body
+            else:
+                assert 'vop3_opsel' not in constructor
+                assert 'simm32 & 0xFFFFu' in constructor
             assert (
                 'src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);'
                 in constructor

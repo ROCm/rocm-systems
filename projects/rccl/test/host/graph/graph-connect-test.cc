@@ -1481,6 +1481,7 @@ class ConnectScene {
       ncclChannel& ch = comm_->channels[c];
       ch.ring.prev = ch.ring.next = kStale;
       ch.tree.up = ch.tree.down[0] = kStale;
+      ch.tree.upIndex = ch.tree.downIndices[0] = kStale;
       ch.collnetChain.up = ch.collnetChain.down[0] = kStale;
     }
     comm_->nChannels = nChannels;
@@ -1530,7 +1531,10 @@ class ConnectMicrotest : public ::testing::TestWithParam<int> {
       const int pos = (rank - row + kRanks) % kRanks;
       const ncclChannel& ch = comm->channels[c];
       EXPECT_EQ(pos == 0 ? -1 : prev, ch.tree.up) << "rank " << rank << " channel " << c;
+      EXPECT_EQ(pos == 0 ? -1 : ncclFlowTreeIndexIntra, ch.tree.upIndex) << "rank " << rank << " channel " << c;
       EXPECT_EQ(pos == kRanks - 1 ? -1 : next, ch.tree.down[0]) << "rank " << rank << " channel " << c;
+      EXPECT_EQ(pos == kRanks - 1 ? -1 : ncclFlowTreeIndexIntra, ch.tree.downIndices[0])
+          << "rank " << rank << " channel " << c;
       EXPECT_EQ(pos == 0 ? kRanks : prev, ch.collnetChain.up) << "rank " << rank << " channel " << c;
       EXPECT_EQ(pos == kRanks - 1 ? -1 : next, ch.collnetChain.down[0]) << "rank " << rank << " channel " << c;
     }
