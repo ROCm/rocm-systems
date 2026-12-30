@@ -2172,10 +2172,10 @@ bool try_complete_dense_lds_load(Instruction &inst, Wavefront &wf, ComputeUnitCo
   auto &d = *inst.data_as<VectorMemState>();
   if (!d.is_load || d.tag() != LOCAL_MEM ||
       inst.amdgpu_memory_addressing() != MemoryAddressing::Lds || d.atomic_op != AtomicOp::NONE ||
-      d.ds2_active || d.transpose || d.gds || d.gds_m0 || d.ordered_count || d.lds_stack_inputs ||
-      d.ds_memviol || d.flat_dds_lane_mask || d.flat_local_lane_mask ||
-      d.flat_local_oob_lane_mask || d.ds_oob_lane_mask ||
-      d.lane_mask != vgpr_writeback::prefix(wf.wf_size()) || d.exec_mask != d.lane_mask) {
+      d.transpose || d.gds || d.gds_m0 || d.ordered_count || d.lds_stack_inputs || d.ds_memviol ||
+      d.flat_dds_lane_mask || d.flat_local_lane_mask || d.flat_local_oob_lane_mask ||
+      d.ds_oob_lane_mask || d.lane_mask != vgpr_writeback::prefix(wf.wf_size()) ||
+      d.exec_mask != d.lane_mask) {
     return false;
   }
   // Other writeback formats have additional status, conversion or destination effects.
@@ -2190,17 +2190,27 @@ bool try_complete_dense_lds_load(Instruction &inst, Wavefront &wf, ComputeUnitCo
   }
 
   const uint32_t words = format->num_elems;
-  if (!cu.owns_vgpr_range(wf, d.dst_reg_base, words) ||
-      wf.overlaps_shared_vgprs(d.dst_reg_base, words)) {
+  // Dual loads write consecutive B32 or B64 results. Leave coalesced
+  // accesses and any clipped lanes to the ordinary completion path.
+  if (d.ds2_active &&
+      (d.num_elems != 1 || words > 2 || d.ds2_dst_reg_base != d.dst_reg_base + words ||
+       d.ds2_oob_lane_mask || !d.has_second_ds_address(cu.arch(), d.lane_mask))) {
+    return false;
+  }
+  const uint32_t total_words = d.ds2_active ? 2 * words : words;
+  if (!cu.owns_vgpr_range(wf, d.dst_reg_base, total_words) ||
+      wf.overlaps_shared_vgprs(d.dst_reg_base, total_words)) {
     return false;
   }
   const auto &lds = wf.lds();
   const auto window = ds_address_window(d, wf, lds.size_bytes());
   const auto backing = lds.materialized_prefix();
   const auto addresses = std::span(d.per_lane_addr).first(wf.wf_size());
-  if (window.end > UINT32_MAX ||
-      !dense_ds_payloads_fit(addresses, words * sizeof(uint32_t), window.base,
-                             std::min<uint64_t>(window.end, backing.size()))) {
+  const auto second = std::span(d.ds2_per_lane_addr).first(wf.wf_size());
+  const uint64_t end = std::min<uint64_t>(window.end, backing.size());
+  const uint32_t bytes = words * sizeof(uint32_t);
+  if (window.end > UINT32_MAX || !dense_ds_payloads_fit(addresses, bytes, window.base, end) ||
+      (d.ds2_active && !dense_ds_payloads_fit(second, bytes, window.base, end))) {
     return false;
   }
 
@@ -2211,8 +2221,14 @@ bool try_complete_dense_lds_load(Instruction &inst, Wavefront &wf, ComputeUnitCo
     load_dense_lds<4>(cu, d.dst_reg_base, backing.data(), addresses);
   } else if (words == 2) {
     load_dense_lds<2>(cu, d.dst_reg_base, backing.data(), addresses);
+    if (d.ds2_active) {
+      load_dense_lds<2>(cu, d.ds2_dst_reg_base, backing.data(), second);
+    }
   } else {
     load_dense_lds<1>(cu, d.dst_reg_base, backing.data(), addresses);
+    if (d.ds2_active) {
+      load_dense_lds<1>(cu, d.ds2_dst_reg_base, backing.data(), second);
+    }
   }
   return true;
 }

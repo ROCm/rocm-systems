@@ -52,6 +52,10 @@ void Vopd::execute_impl(amdgpu::Wavefront &wf) {
     amdgpu::arith::execute_dual_zero_moves(wf, dstx_, dsty_);
     return;
   }
+  if (opx_ == kVopdMovB32 && opy_ == kVopdMovB32 &&
+      amdgpu::arith::try_dual_vgpr_moves(wf, dstx_, dsty_, srcx0_, srcy0_)) {
+    return;
+  }
   amdgpu::arith::execute_dual_pair(
       wf, x_, y_,
       [&](const Slot &slot, amdgpu::RegisterAccess &registers, uint32_t exec_mask, uint32_t *result,

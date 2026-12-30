@@ -17,8 +17,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   change since the previous sample. `ROCPROFSYS_PAPI_MULTIPLEXING` remains.
   Per-thread counter tracks are named `Thread <event> [<thread index>] (S)`, using the
   PAPI event name instead of its short description (`[tid <thread id>]` for a thread
-  without a thread index). A configured event that cannot be counted on the machine is
-  skipped with a warning; the other events are still counted.
+  without a thread index). A known event that cannot be counted on the machine is
+  skipped with a warning; the other events are still counted. An event name that PAPI
+  cannot resolve, such as a misspelled one, stops profiling: the reason is logged and
+  the application exits.
   `rocprof-sys-avail -H -c CPU` now lists only the events that can be counted on the machine.
   `appio` and `infiniband` PAPI events are no longer counted.
 - Every sampling run now writes the per-thread CPU time, page fault, context switch and
@@ -66,6 +68,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   reused.
 - Fixed the main thread not being registered on attach, and profiler threads being
   treated as application threads after a re-attach and during finalization.
+- Fixed trace records being lost or corrupted when they are produced faster than the
+  trace cache is written to disk, and a crash when a single record is larger than the
+  100 MiB cache buffer. Such a record cannot be stored and is now skipped with a
+  warning. Recording also no longer stalls while the cache is written to disk.
 - Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled
   script's result. The script's exit status, including the value passed to `sys.exit()`,
   is now propagated to the caller. An uncaught exception exits with code 1 and a
