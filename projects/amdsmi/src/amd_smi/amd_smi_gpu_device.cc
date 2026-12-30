@@ -554,6 +554,8 @@ inline const auto UALoeAcceleratorStateTypeMap = UALoeAcceleratorStateTypeMap_t{
      amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNCONFIGURED},
     {"configured",
      amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_PPOD_CONFIGURED},
+    {"ppod_configured",
+     amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_PPOD_CONFIGURED},
     {"vpod_configured",
      amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_VPOD_CONFIGURED},
     {"ready", amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_READY},

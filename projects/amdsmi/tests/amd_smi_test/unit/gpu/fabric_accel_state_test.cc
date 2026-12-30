@@ -35,6 +35,7 @@ TEST(GpuUnit, FabricAccelStateDistinguishesPpodFromVpodConfigured) {
 
   const std::pair<const char*, amdsmi_fabric_accelerator_vpod_state_t> cases[] = {
       {"configured", AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_PPOD_CONFIGURED},
+      {"ppod_configured", AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_PPOD_CONFIGURED},
       {"vpod_configured", AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_VPOD_CONFIGURED},
   };
   for (const auto& [sysfs_value, expected_state] : cases) {
