@@ -39,6 +39,16 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
     }
     return std::nullopt;
   };
+  // InstDefUse omits M0 when a scalar selector names it.
+  const auto writes_m0 = [&](const Instruction &inst) {
+    for (int i = 0; i < inst.num_dst_operands(); ++i) {
+      const auto dst = register_operand(*inst.dst_operand(i), arch);
+      if (dst && dst->cls == RegClass::M0) {
+        return true;
+      }
+    }
+    return false;
+  };
   std::map<uint16_t, size_t> tracked;
   bool comparison = false;
   for (const auto *block : blocks) {
@@ -86,8 +96,8 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
       }
       const auto op = inst.amdgpu_operation();
       const bool on = op == Operation::S_SET_GPR_IDX_ON;
-      const bool clear = du.defs.contains({RegClass::M0, 0, 1}) ||
-                         op == Operation::S_SET_GPR_IDX_IDX || op == Operation::S_SET_GPR_IDX_OFF ||
+      const bool clear = writes_m0(inst) || op == Operation::S_SET_GPR_IDX_IDX ||
+                         op == Operation::S_SET_GPR_IDX_OFF ||
                          inst.mnemonic().starts_with("s_setreg");
       indexed = on || (indexed && !clear);
       const bool writes_scc = du.defs.contains({RegClass::SCC, 0, 1});
