@@ -32,6 +32,10 @@
 
 namespace rocjitsu {
 
+namespace amdgpu {
+enum class WaitCounterKind : uint8_t;
+}
+
 /// @brief Instruction property flags.
 enum InstFlags : uint64_t {
   /// @brief Unconditional branch.
@@ -435,6 +439,25 @@ public:
            static_cast<IsaFamily>(builtin_operand_family_) == family;
   }
 
+  /// @brief Listed SGPRs for SALU or VGPRs for VALU, before wave-dependent remapping.
+  /// Implicit and fieldless accesses require separate checks. Zero width is an empty range.
+  class AluOperandSpan {
+  public:
+    static constexpr unsigned kMaxWidth = sizeof(uint64_t);
+    bool known() const { return width <= kMaxWidth; }
+    uint8_t first = 0;
+    uint8_t width = UINT8_MAX;
+  };
+  [[nodiscard]] const AluOperandSpan &alu_operand_span() const { return alu_span_; }
+
+  /// @brief A single memory counter with a statically decoded threshold.
+  struct ImmediateWait {
+    amdgpu::WaitCounterKind counter{};
+    uint8_t threshold = UINT8_MAX;
+    bool known() const { return threshold != UINT8_MAX; }
+  };
+  [[nodiscard]] ImmediateWait immediate_wait() const { return immediate_wait_; }
+
   /// @brief Canonical AMDGPU operation, independent of display encoding suffixes.
   /// @details VOPD exposes the X operation here and the Y operation separately.
   /// Unknown represents a synthetic or custom operation outside the generated
@@ -750,6 +773,14 @@ protected:
 
   /// @brief Size of the instruction's encoding in bytes.
   int size_ = 0;
+
+private:
+  // Keep both summaries in the padding before the operand pointers.
+  static_assert(sizeof(AluOperandSpan) + sizeof(ImmediateWait) <= 4);
+  AluOperandSpan alu_span_;
+  ImmediateWait immediate_wait_;
+
+protected:
   /// @brief Instruction's source operands (max 6). KEEP IN SYNC with
   /// CodeGenerator._SRC_OPERANDS_CAPACITY (the generator's overflow tripwire
   /// mirrors this size); resize both together.
