@@ -71,6 +71,16 @@ public:
                                          const Instruction &inst, amdgpu::Wavefront &wf) = 0;
 };
 
+/// @brief A queue discarded a dispatch, including work that never placed a wave.
+/// @details Unlike wave cancellation, this excludes retryable placement rollback.
+/// Multiple XCDs can discard shares of the same dispatch. Other shares may still
+/// be draining, so cleanup must be idempotent and preserve live wave state.
+class AmdgpuDispatchCancellationObserver {
+public:
+  virtual ~AmdgpuDispatchCancellationObserver() = default;
+  virtual void onAmdgpuDispatchCancelled(uint32_t dispatch_id) = 0;
+};
+
 /// @brief Reports cancellation of an individual previously routed memory issue.
 /// @details Requires either routed-memory hook and a matching hot-hook subscription
 /// for the wavefront. The instruction and wavefront are borrowed for this call, which precedes

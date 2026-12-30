@@ -200,7 +200,8 @@ struct VmFixture {
 };
 
 // Track each wave incarnation separately: a rollback may reuse the same slot.
-class CancellationLifecyclePlugin : public ExecutionPlugin {
+class CancellationLifecyclePlugin : public ExecutionPlugin,
+                                    public AmdgpuDispatchCancellationObserver {
 public:
   CancellationLifecyclePlugin() : ExecutionPlugin("cancellation_lifecycle") {}
   uint32_t launches = 0;
@@ -208,6 +209,7 @@ public:
   uint32_t halts = 0;
   uint32_t completed_workgroups = 0;
   uint32_t completed_dispatches = 0;
+  std::vector<uint32_t> cancelled_dispatches;
   std::vector<amdgpu::InstructionExecutionError> cancellation_errors;
   std::function<void(amdgpu::Wavefront &)> on_launch;
 
@@ -226,6 +228,7 @@ public:
   void onAmdgpuWavefrontHalted(amdgpu::Wavefront &) override { ++halts; }
   void onAmdgpuWorkgroupCompleted(uint32_t, uint32_t) override { ++completed_workgroups; }
   void onAmdgpuDispatchExecutionEnd(uint32_t) override { ++completed_dispatches; }
+  void onAmdgpuDispatchCancelled(uint32_t id) override { cancelled_dispatches.push_back(id); }
 };
 
 /// @brief Reserve a scratch slot between placement's availability check and wave setup.

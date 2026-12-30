@@ -249,6 +249,8 @@ public:
     const WorkgroupCoord coord = entry.relative_wg_coord(global_wg_id);
     const uint32_t cluster_size = entry.cluster_size();
     const uint32_t rank = cluster_size > 1 ? entry.cluster_rank_for_flat_wg_id(global_wg_id) : 0;
+    const uint32_t cluster_base =
+        cluster_size > 1 ? entry.cluster_base_wg_id(global_wg_id) : global_wg_id;
     for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
       Wavefront *wf = waves[w];
       wf->set_accum_vgpr_base(entry.accum_vgpr_base);
@@ -271,7 +273,7 @@ public:
       wf->set_queue_id(entry.queue_id);
       wf->set_exec(initial_exec_mask_for_wave(entry, coord, w, wf->wf_size()));
       wf->set_wg_coord(coord.x, coord.y, coord.z);
-      wf->set_cluster_info(rank, cluster_size);
+      wf->set_cluster_info(rank, cluster_size, cluster_base);
       const VmAccessOutcome outcome = initialize(wf, w);
       if (outcome != VmAccessOutcome::Complete) {
         rollback();

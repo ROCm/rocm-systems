@@ -2714,8 +2714,7 @@ void CommandProcessor::register_cluster_workgroup(const DispatchEntry &entry, ui
     return;
   }
   std::lock_guard<std::recursive_mutex> lock(cluster_placements_mutex_);
-  uint32_t cluster_base_wg_id =
-      entry.cluster_base_local_wg_id(local_wg_id) + entry.workgroup_id_offset;
+  uint32_t cluster_base_wg_id = entry.cluster_base_wg_id(global_wg_id);
   uint64_t cluster_key = wg_key(entry.dispatch_id, cluster_base_wg_id);
   cu->pin_lds_until_cluster_retired(cluster_key);
   ClusterWorkgroupPlacement placement{};
@@ -4169,6 +4168,7 @@ void CommandProcessor::cancel_queue_dispatches(const ComputeQueueRecord &queue) 
     for (auto *spi : spis_) {
       spi->release_wgp_dispatch(dispatch_id);
     }
+    plugin_group_->onAmdgpuDispatchCancelled(dispatch_id);
   }
 }
 

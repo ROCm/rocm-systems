@@ -807,6 +807,10 @@ TEST(Gfx1250ExecutionTest, DispatchEntryClusterMathCoversMultiDimensionalShapes)
   EXPECT_EQ(entry.cluster_rank_for_flat_wg_id(0), 0u);
   EXPECT_EQ(entry.cluster_rank_for_flat_wg_id(5), 3u);
   EXPECT_EQ(entry.cluster_rank_for_flat_wg_id(21), 7u);
+  entry.workgroup_id_offset = 32;
+  EXPECT_EQ(entry.cluster_base_wg_id(32 + 21), 32u);
+  EXPECT_EQ(entry.cluster_base_wg_id(32 + 23), 34u);
+  entry.workgroup_id_offset = 0;
   EXPECT_EQ(entry.cluster_peer_local_wg_id(0, 0), 0u);
   EXPECT_EQ(entry.cluster_peer_local_wg_id(0, 1), 1u);
   EXPECT_EQ(entry.cluster_peer_local_wg_id(0, 2), 4u);
@@ -1620,6 +1624,16 @@ TEST(Gfx1250SimulationTest, ClusterLdsTargetsUseMultiDimensionalClusterPlacement
   EXPECT_EQ(cluster0[1].wg_id, 1u);
   EXPECT_EQ(cluster0[2].wg_id, 4u);
   EXPECT_EQ(cluster0[3].wg_id, 5u);
+
+  for (auto *cu : sim.cp()->compute_units()) {
+    for (uint32_t slot = 0; slot < cu->num_wf_slots(); ++slot) {
+      if (const auto *wave = cu->wf(slot); wave && !wave->is_halted()) {
+        const auto base = sim.cp()->cluster_lds_targets(1, wave->wg_id(), /*mcast_mask=*/1);
+        ASSERT_EQ(base.size(), 1u);
+        EXPECT_EQ(wave->cluster_base_wg_id(), base.front().wg_id);
+      }
+    }
+  }
 
   auto targets = sim.cp()->cluster_lds_targets(/*dispatch_id=*/1, /*wg_id=*/5, /*mcast_mask=*/0x5);
   ASSERT_EQ(targets.size(), 2u);
