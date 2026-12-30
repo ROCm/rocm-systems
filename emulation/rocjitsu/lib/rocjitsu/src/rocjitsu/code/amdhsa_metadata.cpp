@@ -151,10 +151,12 @@ std::optional<std::span<const uint8_t>> find_metadata_note(std::span<const uint8
           return std::nullopt;
         }
         result = bytes.subspan(offset + 12 + name_bytes, framing[1]);
-        if (size_field != nullptr)
+        if (size_field != nullptr) {
           *size_field = section.sh_offset + offset + sizeof(uint32_t);
-        if (capacity != nullptr)
+        }
+        if (capacity != nullptr) {
           *capacity = data_bytes;
+        }
       }
       offset += 12 + name_bytes + data_bytes;
     }
@@ -172,35 +174,43 @@ Result fail(std::string *error, std::string_view message) {
 const MetadataValue *find_kernel_metadata(const MetadataValue &root,
                                           const KernelDescriptorInfo &kernel, std::string *error) {
   const auto fail_entry = [error](const char *message) -> const MetadataValue * {
-    if (error != nullptr)
+    if (error != nullptr) {
       *error = message;
+    }
     return nullptr;
   };
   const MetadataValue *kernels = root.field("amdhsa.kernels");
-  if (kernels == nullptr || kernels->kind != MetadataValue::Kind::Array)
+  if (kernels == nullptr || kernels->kind != MetadataValue::Kind::Array) {
     return fail_entry("missing AMDHSA kernel metadata");
+  }
   const MetadataValue *entry = nullptr;
   for (const MetadataValue &candidate : kernels->array) {
-    if (candidate.kind != MetadataValue::Kind::Map)
+    if (candidate.kind != MetadataValue::Kind::Map) {
       return fail_entry("invalid AMDHSA kernel metadata entry");
-    if (!candidate.text_field_is(".name", kernel.kernel_name))
+    }
+    if (!candidate.text_field_is(".name", kernel.kernel_name)) {
       continue;
-    if (entry != nullptr || !candidate.text_field_is(".symbol", kernel.kernel_name + ".kd"))
+    }
+    if (entry != nullptr || !candidate.text_field_is(".symbol", kernel.kernel_name + ".kd")) {
       return fail_entry("ambiguous AMDHSA kernel metadata");
+    }
     entry = &candidate;
   }
-  if (entry == nullptr)
+  if (entry == nullptr) {
     return fail_entry("missing AMDHSA metadata for the selected kernel");
+  }
   return entry;
 }
 
 FailureOr<uint32_t> read_original_kernarg_size(const MetadataValue &entry, uint32_t declared_size,
                                                std::string *error) {
   const std::optional<uint32_t> bytes = entry.integer_field(".kernarg_segment_size");
-  if (!bytes)
+  if (!bytes) {
     return fail(error, "missing or invalid AMDHSA kernarg size");
-  if (declared_size != 0 && declared_size != *bytes)
+  }
+  if (declared_size != 0 && declared_size != *bytes) {
     return fail(error, "AMDHSA kernarg size disagrees with the descriptor");
+  }
   return *bytes;
 }
 
@@ -225,24 +235,28 @@ FailureOr<CodeObjectVersion> inspect_code_object_version(std::span<const uint8_t
                                                          const MetadataValue &root,
                                                          std::string *error) {
   Elf64_Ehdr header{};
-  if (image.size() < sizeof(header))
+  if (image.size() < sizeof(header)) {
     return fail(error, "truncated AMDHSA ELF header");
+  }
   std::memcpy(&header, image.data(), sizeof(header));
   if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 ||
       header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
-      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || header.e_machine != EM_AMDGPU)
+      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || header.e_machine != EM_AMDGPU) {
     return fail(error, "invalid AMDHSA ELF header");
+  }
   const std::optional<CodeObjectVersion> version =
       code_object_version(header.e_ident[EI_ABIVERSION]);
-  if (!version)
+  if (!version) {
     return fail(error, "unsupported AMDHSA code-object version");
+  }
   const MetadataValue *metadata = root.field("amdhsa.version");
   if (root.kind != MetadataValue::Kind::Map || metadata == nullptr ||
       metadata->kind != MetadataValue::Kind::Array || metadata->array.size() != 2 ||
       metadata->array[0].kind != MetadataValue::Kind::Integer || metadata->array[0].integer != 1 ||
       metadata->array[1].kind != MetadataValue::Kind::Integer ||
-      metadata->array[1].integer != version->metadata_minor)
+      metadata->array[1].integer != version->metadata_minor) {
     return fail(error, "unsupported AMDHSA metadata version");
+  }
   return *version;
 }
 
@@ -285,14 +299,17 @@ FailureOr<uint32_t> resolve_kernel_kernarg_size(std::span<const uint8_t> image,
                                                 const KernelDescriptorInfo &kernel,
                                                 std::string *error) {
   const FailureOr<MetadataDocument> document = MetadataDocument::parse(image, error);
-  if (document.failed())
+  if (document.failed()) {
     return Result::failure();
+  }
   const MetadataValue &root = document.value().root();
-  if (inspect_code_object_version(image, root, error).failed())
+  if (inspect_code_object_version(image, root, error).failed()) {
     return Result::failure();
+  }
   const MetadataValue *entry = find_kernel_metadata(root, kernel, error);
-  if (entry == nullptr)
+  if (entry == nullptr) {
     return Result::failure();
+  }
   return read_original_kernarg_size(*entry, kernel.descriptor.kernarg_size, error);
 }
 
@@ -324,8 +341,9 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
   }
   const FailureOr<uint32_t> original_kernarg_bytes =
       read_original_kernarg_size(*entry, kernel.descriptor.kernarg_size, error);
-  if (original_kernarg_bytes.failed())
+  if (original_kernarg_bytes.failed()) {
     return Result::failure();
+  }
   // Zero leaves the descriptor's extent unspecified; it does not request
   // dropping a known argument block while unrelated resources change.
   const uint32_t kernarg_bytes =
@@ -352,10 +370,12 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
       return fail(error, "missing or non-integer AMDHSA resource field");
     }
     unsigned width = value->integer_bytes;
-    if (width == 0 && *number > 127)
+    if (width == 0 && *number > 127) {
       width = 1;
-    while (width != 0 && width < 8 && *number >= (uint64_t{1} << (8 * width)))
+    }
+    while (width != 0 && width < 8 && *number >= (uint64_t{1} << (8 * width))) {
       width *= 2;
+    }
     IntegerEdit edit = {
         .offset = value->offset, .old_bytes = value->integer_bytes + 1, .replacement = {}};
     if (width == 0) {
@@ -363,9 +383,10 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
     } else {
       const uint8_t tag = width == 1 ? 0xcc : width == 2 ? 0xcd : width == 4 ? 0xce : 0xcf;
       edit.replacement.push_back(tag);
-      for (unsigned index = 0; index < width; ++index)
+      for (unsigned index = 0; index < width; ++index) {
         edit.replacement.push_back(
             static_cast<uint8_t>(uint64_t{*number} >> (8 * (width - index - 1))));
+      }
     }
     growth += edit.replacement.size() - edit.old_bytes;
     edits.push_back(std::move(edit));
@@ -374,15 +395,17 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
   size_t capacity = 0;
   if (!find_metadata_note(image, &size_field, &capacity) || payload.size() > capacity ||
       growth > capacity - payload.size() ||
-      growth > std::numeric_limits<uint32_t>::max() - payload.size())
+      growth > std::numeric_limits<uint32_t>::max() - payload.size()) {
     return fail(
         error, "resource growth needs a wider metadata integer encoding than note padding permits");
+  }
   const uint64_t descriptor_end = kernel.descriptor_file_offset + sizeof(kernel.descriptor);
   if ((payload_offset < descriptor_end &&
        kernel.descriptor_file_offset < payload_offset + capacity) ||
       (size_field < descriptor_end &&
-       kernel.descriptor_file_offset < size_field + sizeof(uint32_t)))
+       kernel.descriptor_file_offset < size_field + sizeof(uint32_t))) {
     return fail(error, "AMDHSA metadata framing or padding overlaps the kernel descriptor");
+  }
   // Rebuild into owning storage before publishing either bytes or note framing.
   // Only alignment padding is consumed; ELF extents and every load address stay
   // fixed. Existing wider integer encodings are retained rather than shrunk.

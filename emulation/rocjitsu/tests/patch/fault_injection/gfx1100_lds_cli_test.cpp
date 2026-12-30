@@ -69,30 +69,34 @@ protected:
     stderr_.clear();
     arguments.insert(arguments.begin(), executable_);
     std::vector<char *> argv;
-    for (std::string &argument : arguments)
+    for (std::string &argument : arguments) {
       argv.push_back(argument.data());
+    }
     argv.push_back(nullptr);
     const pid_t child = fork();
     if (child == 0) {
       const int output_fd = open(stdout_path_.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
       const int error_fd = open(stderr_path_.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
       if (output_fd < 0 || error_fd < 0 || dup2(output_fd, STDOUT_FILENO) < 0 ||
-          dup2(error_fd, STDERR_FILENO) < 0)
+          dup2(error_fd, STDERR_FILENO) < 0) {
         _exit(126);
+      }
       close(output_fd);
       close(error_fd);
       if (limit_file_size) {
         // Exercise a newly created output whose buffered write/close fails;
         // the limit and signal disposition affect only this child process.
         const rlimit limit = {.rlim_cur = 64, .rlim_max = 64};
-        if (std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR || setrlimit(RLIMIT_FSIZE, &limit) != 0)
+        if (std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR || setrlimit(RLIMIT_FSIZE, &limit) != 0) {
           _exit(126);
+        }
       }
       execv(argv[0], argv.data());
       _exit(127);
     }
-    if (child < 0)
+    if (child < 0) {
       return -1;
+    }
     int status = 0;
     pid_t waited = 0;
     do {
@@ -144,9 +148,10 @@ TEST_P(Gfx1100LdsCli, ListOrdinalAndExactMatchLibraryAndIndependentWholeImageOra
     expected_list << "ordinal=" << ordinal << " exact=" << site.offset
                   << " address_vgpr=2 address_bank=0 target=gfx1100 form=" << fixture.form.form
                   << " affected_owners=1";
-    for (const FaultMutationOwner &owner : site.affected_owners)
+    for (const FaultMutationOwner &owner : site.affected_owners) {
       expected_list << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
                     << owner.descriptor_file_offset;
+    }
     expected_list << '\n';
   }
   std::vector<std::string> command = args();
@@ -168,11 +173,12 @@ TEST_P(Gfx1100LdsCli, ListOrdinalAndExactMatchLibraryAndIndependentWholeImageOra
         command = args();
         command.insert(command.end(),
                        {"--output", output_.string(), "--address-vgpr", std::to_string(address)});
-        if (exact)
+        if (exact) {
           command.insert(command.end(), {"--exact", std::to_string(offset), "--ordinal", "999"});
-        else
+        } else {
           command.insert(command.end(),
                          {"--target", "gfx1100", "--ordinal", std::to_string(ordinal)});
+        }
         ASSERT_EQ(run(command), 0) << stderr_;
         const std::vector<uint8_t> emitted = read_bytes(output_);
         EXPECT_EQ(emitted, expected.value().image);

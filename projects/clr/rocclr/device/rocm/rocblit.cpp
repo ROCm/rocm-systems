@@ -119,8 +119,7 @@ bool DmaBlitManager::readImage(device::Memory& srcMemory, void* dstHost, const a
 }
 
 // ================================================================================================
-// HIP snapshots DuringApiCall batch sources before enqueue. This remains a
-// defensive source-lifetime path for other callers with ephemeral host sources:
+// This path handles kSrcAccessOrderDuringApiCall for ephemeral host sources:
 // hsaCopyStagedOrPinned performs a synchronous memcpy into a staging buffer, consuming the
 // source data before the async DMA is queued, so the source can safely go out of scope.
 bool DmaBlitManager::writeBuffer(const void* srcHost, device::Memory& dstMemory,
@@ -1494,7 +1493,7 @@ bool KernelBlitManager::copyBufferToImage(device::Memory& srcMemory, device::Mem
     return result;
   }
   // Check if buffer is in system memory with direct access
-  else if (!copyMetadata.hostSnapshot_ && srcMemory.isHostMemDirectAccess() &&
+  else if (srcMemory.isHostMemDirectAccess() &&
            (((rowPitch == 0) && (slicePitch == 0)) ||
             ((rowPitch == imgRowPitch) && ((slicePitch == 0) || (slicePitch == imgSlicePitch))))) {
     // First attempt to do this all with DMA,
@@ -1677,7 +1676,6 @@ bool KernelBlitManager::copyBufferToImageKernel(
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
-  if (copyMetadata.hostSnapshot_) gpu().addSystemScope();
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
   releaseArguments(parameters);
 
@@ -2180,13 +2178,6 @@ static size_t RectChunksPerRow(const amd::Coord3D& size) {
   return (chunks_per_row <= kMaxChunksPerSlice / size[1]) ? chunks_per_row : 0;
 }
 
-// Packet dimensions are 32-bit work-item counts. Some devices also
-// limit the number of workgroups independently in Y and Z.
-static size_t MaxGridItems(uint32_t groupLimit, size_t groupSize) {
-  const size_t groups = groupLimit == 0 ? UINT32_MAX : groupLimit;
-  return std::min(groups, UINT32_MAX / groupSize) * groupSize;
-}
-
 // The first grid dimension runs over the chunks of every row of a slice, the second over slices
 static void RectChunkWorkload(const amd::Coord3D& size, size_t chunks_per_row,
                               size_t globalWorkSize[3], size_t localWorkSize[3]) {
@@ -2224,7 +2215,7 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
       !dwordAlignedRect && hostDeviceRect && ((sizeIn[1] * sizeIn[2]) > kSdmaRectRowSerializeLimit);
 
   // Fall into the ROC path for rejected transfers
-  if (!copyMetadata.hostSnapshot_ && dev().info().pcie_atomics_ && !sdmaRectWouldSerialize &&
+  if (dev().info().pcie_atomics_ && !sdmaRectWouldSerialize &&
       (setup_.disableCopyBufferRect_ || srcMemory.isHostMemDirectAccess() ||
        dstMemory.isHostMemDirectAccess())) {
     result = DmaBlitManager::copyBufferRect(srcMemory, dstMemory, srcRectIn, dstRectIn, sizeIn,
@@ -2271,11 +2262,7 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
       (streamed || ((element_size != kChunkSize) &&
                     (bytes >= dev().info().maxComputeUnits_ * kChunkedBytesPerComputeUnit)));
   const size_t chunks_per_row = chunk_sized ? RectChunksPerRow(sizeIn) : 0;
-  const auto& groupLimits = dev().info().maxWorkGroupCount_;
-  const bool chunked =
-      chunks_per_row != 0 &&
-      (groupLimits[0] == 0 ||
-       chunks_per_row <= MaxGridItems(groupLimits[0], kRectChunkGroupSize) / sizeIn[1]);
+  const bool chunked = chunks_per_row != 0;
   if (chunked) {
     element_size = 1;
   }
@@ -2285,81 +2272,86 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
                                               : BlitCopyBufferRectAligned;
 
   const amd::Coord3D size(sizeIn[0] / element_size, sizeIn[1], sizeIn[2]);
-  if (!chunked) {
-    // Program the kernel's workload depending on the transfer dimensions
-    if ((size[1] == 1) && (size[2] == 1)) {
-      globalWorkSize[0] = amd::alignUp(size[0], 256);
+
+  // The branch is chosen from the whole rect, so a rect that fits in one dispatch keeps
+  // the work group shape it had before tiling.
+  auto setWorkload = [&](const amd::Coord3D& tile) {
+    if (chunked) {
+      RectChunkWorkload(tile, chunks_per_row, globalWorkSize, localWorkSize);
+    } else if ((size[1] == 1) && (size[2] == 1)) {
+      globalWorkSize[0] = amd::alignUp(tile[0], 256);
       globalWorkSize[1] = 1;
       globalWorkSize[2] = 1;
       localWorkSize[0] = 256;
       localWorkSize[1] = 1;
       localWorkSize[2] = 1;
     } else if (size[2] == 1) {
-      globalWorkSize[0] = amd::alignUp(size[0], 16);
-      globalWorkSize[1] = amd::alignUp(size[1], 16);
+      globalWorkSize[0] = amd::alignUp(tile[0], 16);
+      globalWorkSize[1] = amd::alignUp(tile[1], 16);
       globalWorkSize[2] = 1;
       localWorkSize[0] = localWorkSize[1] = 16;
       localWorkSize[2] = 1;
     } else {
-      globalWorkSize[0] = amd::alignUp(size[0], 8);
-      globalWorkSize[1] = amd::alignUp(size[1], 8);
-      globalWorkSize[2] = amd::alignUp(size[2], 4);
+      globalWorkSize[0] = amd::alignUp(tile[0], 8);
+      globalWorkSize[1] = amd::alignUp(tile[1], 8);
+      globalWorkSize[2] = amd::alignUp(tile[2], 4);
       localWorkSize[0] = localWorkSize[1] = 8;
       localWorkSize[2] = 4;
     }
-  } else {
-    RectChunkWorkload(size, chunks_per_row, globalWorkSize, localWorkSize);
-  }
+  };
 
-  // A retained upload can't fall back to blocking DMA. Split an oversized
-  // grid along the corresponding rectangle axis, preserving both strides.
-  // Chunk kernels already fit a slice in X and address slices in Y.
-  if (copyMetadata.hostSnapshot_) {
-    for (size_t d = 0; d < dim; ++d) {
-      const size_t limit = MaxGridItems(groupLimits[d], localWorkSize[d]);
-      if (globalWorkSize[d] <= limit) continue;
-      const size_t axis = chunked ? 2 : d;
-      const size_t step = axis == 0 ? limit * element_size : limit;
-      amd::Coord3D offset(0, 0, 0);
-      amd::Coord3D part = sizeIn;
-      while (offset[axis] < sizeIn[axis]) {
-        part.c[axis] = std::min(step, sizeIn[axis] - offset[axis]);
-        auto src = srcRectIn;
-        auto dst = dstRectIn;
-        src.start_ = srcRectIn.offset(offset[0], offset[1], offset[2]);
-        dst.start_ = dstRectIn.offset(offset[0], offset[1], offset[2]);
-        if (!copyBufferRect(srcMemory, dstMemory, src, dst, part, false, copyMetadata)) {
-          return false;
-        }
-        offset.c[axis] += part[axis];
-      }
-      return true;
-    }
-  }
+  // The AQL grid dimensions are 32 bit, so a rect needing 2^32 work items or more in one
+  // dimension is dispatched as several tiles. 2^31 is a multiple of every work group size
+  // above, so aligning a tile up stays under the limit. RectChunksPerRow already bounds
+  // the chunk kernels' first dimension, which holds their rows, so those tile over slices.
+  constexpr size_t kMaxWorkItemsPerDim = size_t{1} << 31;
+  const size_t tile_elements = chunked ? size[0] : std::min(size[0], kMaxWorkItemsPerDim);
+  const size_t tile_rows = chunked ? size[1] : std::min(size[1], kMaxWorkItemsPerDim);
+  const size_t tile_slices = std::min(size[2], kMaxWorkItemsPerDim);
 
-  // Program kernels arguments for the blit operation
+  const uint64_t src_row_pitch = srcRectIn.rowPitch_ / element_size;
+  const uint64_t src_slice_pitch = srcRectIn.slicePitch_ / element_size;
+  const uint64_t src_start = srcRectIn.start_ / element_size;
+  const uint64_t dst_row_pitch = dstRectIn.rowPitch_ / element_size;
+  const uint64_t dst_slice_pitch = dstRectIn.slicePitch_ / element_size;
+  const uint64_t dst_start = dstRectIn.start_ / element_size;
+
+  // Program the arguments that every tile shares
   cl_mem mem = as_cl<amd::Memory>(srcMemory.owner());
   setArgument(kernels_[blitType], 0, sizeof(cl_mem), &mem);
   mem = as_cl<amd::Memory>(dstMemory.owner());
   setArgument(kernels_[blitType], 1, sizeof(cl_mem), &mem);
-  uint64_t src[4] = {srcRectIn.rowPitch_ / element_size, srcRectIn.slicePitch_ / element_size,
-                     srcRectIn.start_ / element_size, 0};
-  setArgument(kernels_[blitType], 2, sizeof(src), src);
-  uint64_t dst[4] = {dstRectIn.rowPitch_ / element_size, dstRectIn.slicePitch_ / element_size,
-                     dstRectIn.start_ / element_size, 0};
-  setArgument(kernels_[blitType], 3, sizeof(dst), dst);
-  uint64_t copySize[4] = {size[0], size[1], size[2], chunked ? chunks_per_row : element_size};
-  setArgument(kernels_[blitType], 4, sizeof(copySize), copySize);
 
-  // Create ND range object for the kernel's execution
-  amd::NDRangeContainer ndrange(dim, globalWorkOffset, globalWorkSize, localWorkSize);
+  result = true;
+  for (size_t z = 0; result && (z < size[2]); z += tile_slices) {
+    const size_t slices = std::min(tile_slices, size[2] - z);
+    for (size_t y = 0; result && (y < size[1]); y += tile_rows) {
+      const size_t rows = std::min(tile_rows, size[1] - y);
+      for (size_t x = 0; result && (x < size[0]); x += tile_elements) {
+        const size_t elements = std::min(tile_elements, size[0] - x);
+        const amd::Coord3D tile(elements, rows, slices);
 
-  // Execute the blit
-  address parameters = captureArguments(kernels_[blitType]);
-  // Acquire CPU writes to reused snapshots and publish writes to host destinations.
-  if (copyMetadata.hostSnapshot_ || dstMemory.isHostMemDirectAccess()) gpu().addSystemScope();
-  result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
-  releaseArguments(parameters);
+        uint64_t src[4] = {src_row_pitch, src_slice_pitch,
+                           src_start + x + y * src_row_pitch + z * src_slice_pitch, 0};
+        setArgument(kernels_[blitType], 2, sizeof(src), src);
+        uint64_t dst[4] = {dst_row_pitch, dst_slice_pitch,
+                           dst_start + x + y * dst_row_pitch + z * dst_slice_pitch, 0};
+        setArgument(kernels_[blitType], 3, sizeof(dst), dst);
+        uint64_t copySize[4] = {tile[0], tile[1], tile[2], chunked ? chunks_per_row : element_size};
+        setArgument(kernels_[blitType], 4, sizeof(copySize), copySize);
+
+        setWorkload(tile);
+
+        // Create ND range object for the kernel's execution
+        amd::NDRangeContainer ndrange(dim, globalWorkOffset, globalWorkSize, localWorkSize);
+
+        // Execute the blit
+        address parameters = captureArguments(kernels_[blitType]);
+        result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
+        releaseArguments(parameters);
+      }
+    }
+  }
 
   if (amd::IS_HIP) {
     // Update the command type for ROC profiler
@@ -2379,33 +2371,16 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
 // ================================================================================================
 bool KernelBlitManager::CopyBufferRectBatch(
     const std::vector<amd::BatchCopyRectOp>& copy_ops) const {
+  if (!dev().info().pcie_atomics_) {
+    return HostBlitManager::CopyBufferRectBatch(copy_ops);
+  }
+
   std::vector<amd::BatchCopyRectOp> dma_copy_ops;
   std::vector<amd::BatchCopyRectOp> sequential_copy_ops;
-  std::vector<BatchRawCopyOp> packed_uploads;
+  dma_copy_ops.reserve(copy_ops.size());
+  sequential_copy_ops.reserve(copy_ops.size());
 
   for (const amd::BatchCopyRectOp& op : copy_ops) {
-    if (op.metadata.hostSnapshot_) {
-      // A packed rectangle is one contiguous copy. Group compatible uploads
-      // with the linear shader, which copies words followed by trailing bytes.
-      const size_t bytes = op.size[0] * op.size[1] * op.size[2];
-      if (op.src_rect.end_ == bytes && op.dst_rect.end_ == bytes) {
-        auto* src = op.src_memory->getDeviceMemory(dev());
-        auto* dst = op.dst_memory->getDeviceMemory(dev());
-        if (!src || !dst) return false;
-        const auto from = src->virtualAddress() + op.src_rect.start_;
-        const auto to = dst->virtualAddress() + op.dst_rect.start_;
-        if (bytes < sizeof(uint32_t) || ((from | to) % sizeof(uint32_t)) == 0) {
-          if (packed_uploads.empty()) packed_uploads.reserve(copy_ops.size());
-          packed_uploads.push_back({reinterpret_cast<address>(from), reinterpret_cast<address>(to),
-                                    bytes, op.metadata, true, false});
-          continue;
-        }
-      }
-    }
-    if (op.metadata.hostSnapshot_ || !dev().info().pcie_atomics_) {
-      sequential_copy_ops.push_back(op);
-      continue;
-    }
     const Memory& src_memory =
         gpuMem(*op.src_memory->getDeviceMemory(*op.src_memory->getContext().devices()[0]));
     const Memory& dst_memory =
@@ -2418,7 +2393,6 @@ bool KernelBlitManager::CopyBufferRectBatch(
         (op.src_rect.slicePitch_ % 4) == 0 && (op.dst_rect.rowPitch_ % 4) == 0 &&
         (op.dst_rect.slicePitch_ % 4) == 0;
     if (dword_aligned) {
-      if (dma_copy_ops.empty()) dma_copy_ops.reserve(copy_ops.size());
       dma_copy_ops.push_back(op);
     } else {
       sequential_copy_ops.push_back(op);
@@ -2430,7 +2404,6 @@ bool KernelBlitManager::CopyBufferRectBatch(
                                dma_copy_ops.end());
   }
 
-  if (!ShaderCopyBufferBatchRaw(packed_uploads)) return false;
   return HostBlitManager::CopyBufferRectBatch(sequential_copy_ops);
 }
 
@@ -3229,22 +3202,16 @@ bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const M
 }
 
 // ================================================================================================
-// A shared host context can start with a different GPU. Use this GPU's
-// mapping when available and keep the owning device for peer allocations.
-static device::Memory* BatchMemoryView(amd::Memory* memory, const amd::Device& executor) {
-  const auto& context = memory->getContext();
-  const auto& device = context.containsDevice(&executor) ? executor : *context.devices()[0];
-  return memory->getDeviceMemory(device);
-}
-
 bool KernelBlitManager::ShaderCopyBufferBatch(
     const std::vector<amd::BatchCopyOp> &copy_operations) const {
   std::vector<BatchRawCopyOp> raw_copy_operations;
   raw_copy_operations.reserve(copy_operations.size());
 
   for (const auto& copy_operation : copy_operations) {
-    device::Memory* source_device_memory = BatchMemoryView(copy_operation.srcMemory, dev());
-    device::Memory* destination_device_memory = BatchMemoryView(copy_operation.dstMemory, dev());
+    device::Memory* source_device_memory = copy_operation.srcMemory->getDeviceMemory(
+        *copy_operation.srcMemory->getContext().devices()[0]);
+    device::Memory* destination_device_memory = copy_operation.dstMemory->getDeviceMemory(
+        *copy_operation.dstMemory->getContext().devices()[0]);
 
     const address source_address = reinterpret_cast<address>(
         source_device_memory->virtualAddress() + copy_operation.srcOffset);
@@ -3253,9 +3220,7 @@ bool KernelBlitManager::ShaderCopyBufferBatch(
     const bool source_svm_atomics =
         (source_device_memory->owner()->getMemFlags() & CL_MEM_SVM_ATOMICS) != 0;
     const bool needs_system_scope =
-        copy_operation.metadata.hostSnapshot_ ||
-        (!source_svm_atomics && source_device_memory->isHostMemDirectAccess()) ||
-        destination_device_memory->isHostMemDirectAccess();
+        !source_svm_atomics && source_device_memory->isHostMemDirectAccess();
 
     raw_copy_operations.push_back({source_address, destination_address, copy_operation.size,
                                    copy_operation.metadata, needs_system_scope, false});
@@ -3287,8 +3252,7 @@ bool KernelBlitManager::ShaderCopyBufferBatchRaw(
     return false;
   }
   const size_t max_operations_per_dispatch =
-      std::min((kernarg_pool_chunk_size - kernarg_reservation) / sizeof(CopyBufferBatchDescriptor),
-               MaxGridItems(dev().info().maxWorkGroupCount_[1], 1));
+      (kernarg_pool_chunk_size - kernarg_reservation) / sizeof(CopyBufferBatchDescriptor);
   bool attach_signal = false;
 
   for (size_t operation_offset = 0; operation_offset < copy_operations.size();
@@ -3327,9 +3291,7 @@ bool KernelBlitManager::ShaderCopyBufferBatchRaw(
         amd::alignUp(max_aligned_element_count, static_cast<uint64_t>(kLocalWorkSize)) /
             kLocalWorkSize));
     workgroup_count = std::max<uint32_t>(workgroup_count, 1);
-    const uint32_t copy_stride = static_cast<uint32_t>(
-        std::min(static_cast<size_t>(workgroup_count) * kLocalWorkSize,
-                 MaxGridItems(dev().info().maxWorkGroupCount_[0], kLocalWorkSize)));
+    const uint32_t copy_stride = workgroup_count * kLocalWorkSize;
 
     constexpr bool kDirectVa = true;
     setArgument(kernel, 0, sizeof(cl_mem), descriptor_buffer, 0, nullptr, kDirectVa);
@@ -3384,8 +3346,7 @@ bool KernelBlitManager::WriteBufferBatch(
     size_t copy_offset = 0;
     size_t remaining_size = op.size;
     bool first_transfer = true;
-    // Keep a defensive staging policy for callers without an enqueue-time snapshot.
-    // HIP batch sources normally arrive as retained buffer copies.
+    // Staging captures source bytes before return; pinned host DMA may read later.
     const bool enable_pin =
         op.metadata.srcAccessOrder_ != amd::CopyMetadata::kSrcAccessOrderDuringApiCall;
 
@@ -3624,8 +3585,10 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
   bool hasWait = false;
 
   for (const auto& op : copyOps) {
-    device::Memory* srcDevMem = BatchMemoryView(op.srcMemory, dev());
-    device::Memory* dstDevMem = BatchMemoryView(op.dstMemory, dev());
+    device::Memory* srcDevMem = op.srcMemory->getDeviceMemory(
+        *op.srcMemory->getContext().devices()[0]);
+    device::Memory* dstDevMem = op.dstMemory->getDeviceMemory(
+        *op.dstMemory->getContext().devices()[0]);
 
     if (srcDevMem == nullptr || dstDevMem == nullptr) {
       LogError("KernelBlitManager::copyBufferBatch: Invalid memory objects!");
@@ -3636,12 +3599,8 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
     const Memory& dstMem = gpuMem(*dstDevMem);
     bool isLinearCopyOp = op.metadata.copyOpType_ == amd::CopyMetadata::kCopyOpLinear;
     // ShaderCopyBufferBatch only describes linear copies without wait/signal.
-    // An SDMA engine mask does not guarantee an active SDMA queue. ROCr's
-    // linear fallback waits on the calling thread, so use the shader for
-    // snapshots unless the operation requires SDMA for a wait or signal.
     bool useShaderCopyPath = isLinearCopyOp && !op.hasWaitSignal() &&
-                             (op.metadata.hostSnapshot_ ||
-                              useShaderCopyBufferPath(srcMem, dstMem, op.size, op.metadata));
+                             useShaderCopyBufferPath(srcMem, dstMem, op.size, op.metadata);
 
     // Size each vector once on first use, so the one a batch doesn't use is never allocated.
     auto& dst_ops = useShaderCopyPath ? d2dCopyOps : p2pCopyOps;

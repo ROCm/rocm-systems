@@ -415,6 +415,30 @@ TEST_F(GpuTable, GroupKeepsAPartitionInstanceOfAnUnidentifiedGpu) {
             RDC_ST_NOT_FOUND);
 }
 
+TEST_F(GpuTable, GroupTakesPartitionInstanceZeroOfAGpuWithOnePartition) {
+  // A GPU in SPX mode, or one that cannot be partitioned, has one partition, partition instance
+  // 0, which a group takes like the instances of a partitioned GPU.
+  g_sockets = gpus(2);
+  g_profile_partitions = 1;
+  amd::rdc::RdcGroupSettingsImpl groups(std::make_shared<amd::rdc::RdcPartitionImpl>());
+  rdc_gpu_group_t group = 0;
+  ASSERT_EQ(groups.rdc_group_gpu_create("group", &group), RDC_ST_OK);
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(0, 0)), RDC_ST_OK)
+      << "instance 0 of a GPU with one partition";
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(0, 1)), RDC_ST_BAD_PARAMETER)
+      << "GPU 0 has one partition";
+  g_profile_partitions = 0;  // AMD SMI: the GPU cannot be partitioned
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(1, 0)), RDC_ST_OK)
+      << "instance 0 of a GPU that cannot be partitioned";
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(1, 1)), RDC_ST_BAD_PARAMETER)
+      << "GPU 1 has one partition";
+  rdc_group_info_t info = {};
+  ASSERT_EQ(groups.rdc_group_gpu_get_info(group, &info), RDC_ST_OK);
+  ASSERT_EQ(info.count, 2u);
+  EXPECT_EQ(info.entity_ids[0], instance(0, 0));
+  EXPECT_EQ(info.entity_ids[1], instance(1, 0));
+}
+
 TEST_F(GpuTable, RetriesAtMostOncePerPeriod) {
   set_flat_gpu_table_retry_period(milliseconds(60000));
   g_sockets = gpus(4);
@@ -512,6 +536,19 @@ TEST_F(GpuTable, ListedPartitionCountsOneWithoutAValidPartitionCount) {
   EXPECT_EQ(count, 3);
   ASSERT_EQ(partitions.rdc_get_num_partition_impl(3, &count), RDC_ST_OK);
   EXPECT_EQ(count, 1);
+}
+
+// A slot shares its socket when the GPU table has another slot on that socket, a placeholder
+// included. An index past the table shares nothing: the table's last slot, on socket 0, is dropped
+// first, so that a read past the end would find it.
+TEST(GpuTableSlots, ASlotSharesItsSocketWithAnotherSlotOnIt) {
+  amd::rdc::GpuHandleTable table = {
+      {nullptr, 0, 0, true}, {nullptr, 0, 1, false}, {nullptr, 1, 0, true}, {nullptr, 0, 2, true}};
+  table.pop_back();
+  EXPECT_TRUE(amd::rdc::shares_socket_with_another_slot(table, 0));
+  EXPECT_TRUE(amd::rdc::shares_socket_with_another_slot(table, 1));
+  EXPECT_FALSE(amd::rdc::shares_socket_with_another_slot(table, 2));
+  EXPECT_FALSE(amd::rdc::shares_socket_with_another_slot(table, 3));
 }
 
 TEST_F(GpuTable, GpuListedOnceKeepsItsPartitionCount) {
