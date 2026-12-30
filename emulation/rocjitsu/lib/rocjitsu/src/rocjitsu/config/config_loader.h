@@ -224,6 +224,7 @@ struct TopologyBuildResult {
 ///     return; // report diagnostic.message()
 /// @endcode
 struct LoadedConfig {
+  uint64_t host_cpu_flags = 0; ///< Host dispatch word shared by all GPUs in this simulation.
   simdojo::SimulationEngine::Config engine_config;
   StatisticsConfig statistics;
   TopologyBuildResult build_result;
@@ -347,6 +348,10 @@ simdojo::ExecMode parse_exec_mode(const std::string &mode_str);
 /// errors.
 util::Result validate_config(const std::string &json_path, const std::string &schema_text,
                              util::DiagnosticEmitter emit_error);
+
+/// @brief Validate an in-memory config with the same checks as validate_config().
+util::Result validate_config_from_string(const std::string &json, const std::string &schema_text,
+                                         util::DiagnosticEmitter emit_error);
 
 /// @brief Load simulation config from a JSON file.
 /// @details File-reading, parsing, KFD/DBT device conversion, architecture/target

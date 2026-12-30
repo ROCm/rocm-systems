@@ -7,6 +7,7 @@
 #include "common/sdwa_output.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -30,16 +31,16 @@ namespace rocjitsu::arith {
 void finalize_sdwa_half_wave(uint64_t flags, uint64_t exec_mask, int lanes, uint32_t mode,
                              uint32_t *data) {
   mode = uint32_t(rdna3_output_modifiers(flags, mode));
-  if (!(mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP))) {
+  if (!(mode & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP))) {
     return;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     return finalize_sdwa_half_x86_64_v4(flags, exec_mask, lanes, mode, data);
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     return finalize_sdwa_half_x86_64_v3(flags, exec_mask, lanes, mode, data);
   }
 #endif
@@ -54,19 +55,20 @@ void finalize_sdwa_half_wave(uint64_t flags, uint64_t exec_mask, int lanes, uint
 void scale_sdwa_wave(uint64_t flags, uint64_t exec_mask, int lanes, uint32_t mode, uint32_t *data,
                      SdwaOutput output) {
   // Native nearest output ignores the guest denormal gate, but still observes IEEE.
-  const uint64_t gate_flags =
-      output == SdwaOutput::F32Nearest ? flags | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : flags;
+  const uint64_t gate_flags = output == SdwaOutput::F32Nearest
+                                  ? flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+                                  : flags;
   mode = uint32_t(rdna3_output_modifiers(gate_flags, mode));
-  if (!(mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP))) {
+  if (!(mode & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP))) {
     return;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     return scale_sdwa_x86_64_v4(flags, exec_mask, lanes, mode, data, output);
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     return scale_sdwa_x86_64_v3(flags, exec_mask, lanes, mode, data, output);
   }
 #endif

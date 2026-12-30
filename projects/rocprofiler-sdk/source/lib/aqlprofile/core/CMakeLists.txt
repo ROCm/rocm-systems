@@ -12,6 +12,7 @@ target_sources(
             gfx117x_factory.cpp
             gfx11_factory.cpp
             gfx1250_factory.cpp
+            gfx1251_factory.cpp
             gfx12_factory.cpp
             gfx908_factory.cpp
             gfx90a_factory.cpp

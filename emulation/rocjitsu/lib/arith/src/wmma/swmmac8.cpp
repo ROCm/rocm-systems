@@ -8,6 +8,7 @@
 #include "common/float_formats.h"
 #include "dot/dot.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/sparse_layout.h"
 #include "wmma/swmmac_exact8.h"
 #include "wmma/swmmac_float_impl.h"
@@ -15,13 +16,12 @@
 #include <stdint.h>
 
 namespace {
-
 // Accumulate a sparse FP8/BF8 tile into D with resolved semantics.
 // Requires valid increasing 2:4 metadata pairs; inputs may overlap D.
 // Validation errors leave D unchanged.
 template <bool Bf8A, bool Bf8B, int WaveSize = 32>
 int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *const *a,
-           const uint32_t *const *b, const uint32_t *const *index) {
+           const uint32_t *const *b, const uint32_t *index) {
   if (int error = rocjitsu::arith::validate(
           flags, mode & ~(rocjitsu::arith::SwmmacIndex<8, 32, WaveSize>::mask),
           rocjitsu::arith::kMatrixIgnoredFpFlags)) {
@@ -38,15 +38,15 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
   // results before any stores because D can overlap A, B or the index VGPR.
   if (rocjitsu::arith::is_exact(flags)) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       rocjitsu::arith::swmmac_exact8_x86_64_v4(Bf8A, Bf8B, WaveSize == 64, key, dest, a, b, index);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
       rocjitsu::arith::swmmac_exact8_x86_64_v3(Bf8A, Bf8B, WaveSize == 64, key, dest, a, b, index);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
     uint32_t result[8][32];
@@ -72,22 +72,22 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
         dest[reg][lane] = result[reg][lane];
       }
     }
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_ZEN4)) {
     rocjitsu::arith::swmmac_fp8_x86_64_v4_bf16<Bf8A, Bf8B, WaveSize>(mode, dest, a, b, index);
 
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   // The wider FMA kernel was slower than AVX2; only native BF16 earns an
   // additional specialization for this family.
 
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::swmmac8_x86_64_v3<Bf8A, Bf8B, WaveSize>(mode, dest, a, b, index);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   // Loose backends share decoded FP32 operands, independent of FP8/BF8 packing.
@@ -119,25 +119,23 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
       dest[reg][lane] = result[reg][lane];
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Evaluate gfx12 Wave32 FP8/FP8 sparse WMMA (K=32) into FP32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w32(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b,
-                                               const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w32(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d,
+                                                        const uint32_t *const *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return swmmac<false, false>(flags, instruction_flags, d, a, b, index);
 }
@@ -145,17 +143,16 @@ int rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w32(uint64_t flags, uint64_t instruct
 // Evaluate gfx12 Wave32 FP8/BF8 sparse WMMA (K=32) into FP32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_swmmac_f32_16x16x32_fp8_bf8_w32(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b,
-                                               const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_swmmac_f32_16x16x32_fp8_bf8_w32(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d,
+                                                        const uint32_t *const *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return swmmac<false, true>(flags, instruction_flags, d, a, b, index);
 }
@@ -163,17 +160,16 @@ int rj_arith_v_swmmac_f32_16x16x32_fp8_bf8_w32(uint64_t flags, uint64_t instruct
 // Evaluate gfx12 Wave32 BF8/FP8 sparse WMMA (K=32) into FP32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_swmmac_f32_16x16x32_bf8_fp8_w32(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b,
-                                               const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_fp8_w32(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d,
+                                                        const uint32_t *const *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return swmmac<true, false>(flags, instruction_flags, d, a, b, index);
 }
@@ -181,17 +177,16 @@ int rj_arith_v_swmmac_f32_16x16x32_bf8_fp8_w32(uint64_t flags, uint64_t instruct
 // Evaluate gfx12 Wave32 BF8/BF8 sparse WMMA (K=32) into FP32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_swmmac_f32_16x16x32_bf8_bf8_w32(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b,
-                                               const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w32(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d,
+                                                        const uint32_t *const *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return swmmac<true, true>(flags, instruction_flags, d, a, b, index);
 }
@@ -199,71 +194,63 @@ int rj_arith_v_swmmac_f32_16x16x32_bf8_bf8_w32(uint64_t flags, uint64_t instruct
 // Evaluate gfx12 Wave64 FP8/FP8 sparse WMMA (K=32) into FP32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b,
-                                               const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return swmmac<false, false, 64>(flags, instruction_flags, d, a, b, index);
+  return swmmac<false, false, 64>(flags, instruction_flags, d, &a, b, index);
 }
 
 // Evaluate gfx12 Wave64 FP8/BF8 sparse WMMA (K=32) into FP32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_swmmac_f32_16x16x32_fp8_bf8_w64(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b,
-                                               const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_swmmac_f32_16x16x32_fp8_bf8_w64(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return swmmac<false, true, 64>(flags, instruction_flags, d, a, b, index);
+  return swmmac<false, true, 64>(flags, instruction_flags, d, &a, b, index);
 }
 
 // Evaluate gfx12 Wave64 BF8/FP8 sparse WMMA (K=32) into FP32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_swmmac_f32_16x16x32_bf8_fp8_w64(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b,
-                                               const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_fp8_w64(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return swmmac<true, false, 64>(flags, instruction_flags, d, a, b, index);
+  return swmmac<true, false, 64>(flags, instruction_flags, d, &a, b, index);
 }
 
 // Evaluate gfx12 Wave64 BF8/BF8 sparse WMMA (K=32) into FP32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_swmmac_f32_16x16x32_bf8_bf8_w64(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b,
-                                               const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w64(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return swmmac<true, true, 64>(flags, instruction_flags, d, a, b, index);
+  return swmmac<true, true, 64>(flags, instruction_flags, d, &a, b, index);
 }

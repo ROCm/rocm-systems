@@ -12,6 +12,20 @@
 
 namespace rocjitsu::arith::test {
 
+// Captured cases share fixtures across instructions with different operand widths.
+// Let the entry point select its declared layout while preserving null operands.
+template <typename T> struct RegisterOperand {
+  T *const *registers;
+  RegisterOperand(T *const *words) : registers(words) {}
+  operator T *() const { return registers ? registers[0] : nullptr; }
+  operator T * const *() const { return registers; }
+};
+
+// A captured-case table can include entries with different VGPR widths. Its
+// callback accepts RegisterOperand views and forwards each in the instruction's layout.
+template <typename Signature, auto Entry>
+inline constexpr Signature register_case = [](auto... args) { return Entry(args...); };
+
 // Padded VGPR storage with guards before and after each register's lane data.
 // A single register bank lets operand pointer ranges overlap, so tests can
 // exercise input/output aliasing by choosing offsets into v rather than using
@@ -33,6 +47,16 @@ public:
       // Reverse and offset the pointers to catch accidental assumptions of contiguous or aligned
       // VGPR storage.
       v[reg] = words[RegisterCount - 1 - reg] + 1;
+    }
+  }
+
+  // Return the operand beginning at first in the layout for the tested width.
+  template <unsigned Words> auto operand(int first) const {
+    static_assert(Words > 0 && Words <= RegisterCount);
+    if constexpr (Words == 1) {
+      return v[first];
+    } else {
+      return v + first;
     }
   }
 

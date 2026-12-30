@@ -17,8 +17,9 @@ using render_detail::write_json_string;
 template <typename T> void write_numbers(std::ostream &out, const std::vector<T> &values) {
   out << '[';
   for (size_t i = 0; i < values.size(); ++i) {
-    if (i)
+    if (i) {
       out << ',';
+    }
     out << values[i];
   }
   out << ']';
@@ -36,10 +37,22 @@ std::string_view access_name(AccessKind access) {
   return "unknown";
 }
 
+std::string_view publication_order(PublicationRelease release) {
+  switch (release) {
+  case PublicationRelease::Device:
+    return "acq_rel";
+  case PublicationRelease::Absent:
+    return "acquire";
+  case PublicationRelease::Unknown:
+    return "unknown";
+  }
+  return "unknown";
+}
+
 void write_flat_confidence(std::ostream &out, FlatAssumption assumption) {
-  if (assumption == FlatAssumption::None)
+  if (assumption == FlatAssumption::None) {
     out << ",\"confidence\":\"exact\"";
-  else {
+  } else {
     out << ",\"confidence\":\"conservative\",\"assumption\":";
     write_json_string(out, flat_assumption_text(assumption));
   }
@@ -55,9 +68,22 @@ void write_participant(std::ostream &out, const LdsRaceParticipant &value) {
   if (value.origin == AccessOrigin::GroupFlat) {
     out << ",\"origin\":\"group_flat\"";
     write_flat_confidence(out, value.assumption);
+  } else if (value.origin == AccessOrigin::DirectToLds) {
+    out << ",\"origin\":\"direct_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncToLds) {
+    out << ",\"origin\":\"async_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncFromLds) {
+    out << ",\"origin\":\"async_from_lds\"";
   }
-  if (value.transpose_exec)
+  if (value.origin == AccessOrigin::TensorToLds) {
+    out << ",\"origin\":\"tensor_to_lds\",\"mask_role\":\"tensor_samples\"";
+  }
+  if (value.origin == AccessOrigin::TensorFromLds) {
+    out << ",\"origin\":\"tensor_from_lds\",\"mask_role\":\"tensor_samples\"";
+  }
+  if (value.transpose_exec) {
     out << ",\"mask_role\":\"transpose_source_lanes\",\"anchor_exec\":" << *value.transpose_exec;
+  }
   out << '}';
 }
 
@@ -99,8 +125,9 @@ void write_flat_sites(std::ostream &out, const LdsRaceImageEntry &entry) {
   if (!entry.flat_sites.empty()) {
     out << ",\"flat_sites\":[";
     for (const SiteFacts &site : entry.flat_sites) {
-      if (&site != &entry.flat_sites.front())
+      if (&site != &entry.flat_sites.front()) {
         out << ',';
+      }
       out << "{\"site\":" << site.id << ",\"original_offset\":" << site.original_offset;
       write_flat_confidence(out, site.assumption);
       out << '}';
@@ -111,16 +138,18 @@ void write_flat_sites(std::ostream &out, const LdsRaceImageEntry &entry) {
     out << ",\"flat_exclusions\":[";
     uint32_t id = entry.observed_sites;
     for (const FlatExclusion &site : entry.flat_exclusions) {
-      if (id != entry.observed_sites)
+      if (id != entry.observed_sites) {
         out << ',';
+      }
       out << "{\"site\":" << id++ << ",\"original_offset\":" << site.original_offset
           << ",\"original_size\":" << site.original_size << ",\"reason\":\""
           << (site.reason == FlatExclusionReason::NonGroup ? "non_group"
               : site.reason == FlatExclusionReason::Strict ? "strict_excludes_likely"
                                                            : "unresolved")
           << '"';
-      if (site.reason == FlatExclusionReason::Strict)
+      if (site.reason == FlatExclusionReason::Strict) {
         write_flat_confidence(out, site.assumption);
+      }
       out << '}';
     }
     out << ']';
@@ -149,12 +178,14 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       << "\",\"scope\":\"" << (result.has_group_flat ? "native_and_group_flat_lds_" : "native_lds_")
       << (result.has_dual_ranges ? "multi_range_" : "single_range_")
       << (result.has_transpose ? "transpose_" : "")
-      << (result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
-                                                                : "no_sync_bounded_1d")
-      << "\"" << ",\"run_identity\":\"" << hex_bytes(result.run_identity)
-      << "\",\"original_sha256\":\"" << hex_bytes(result.original.sha256)
-      << "\",\"original_bytes\":" << result.original.bytes << ",\"selection_profile\":\""
-      << hex_bytes(result.selection_profile) << "\",\"entries\":[";
+      << (!result.scope                                            ? "mixed_scopes"
+          : *result.scope == ScopeKind::DevicePublication          ? "device_publication"
+          : *result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
+                                                                   : "no_sync_bounded_1d")
+      << "\",\"lds_analysis\":\"" << (result.executions.empty() ? "not_performed" : "performed")
+      << "\",\"run_identity\":\"" << hex_bytes(result.run_identity) << "\",\"original_sha256\":\""
+      << hex_bytes(result.original.sha256) << "\",\"original_bytes\":" << result.original.bytes
+      << ",\"selection_profile\":\"" << hex_bytes(result.selection_profile) << "\",\"entries\":[";
   bool first_entry = true;
   for (const LdsRaceImageEntry &entry : result.entries) {
     if (!first_entry) {
@@ -164,11 +195,21 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << "{\"entry_key\":" << entry.key << ",\"entry\":";
     write_json_string(out, entry.name);
     out << ",\"disposition\":\""
-        << (entry.disposition == EntryDisposition::Selected ? "selected" : "native_uncovered")
+        << (entry.disposition == EntryDisposition::Selected ? "selected"
+            : entry.no_probes_needed                        ? "no_probes_needed"
+                                                            : "native_uncovered")
         << '"';
+    if (entry.no_probes_needed) {
+      const NoProbesNeededProof &proof = *entry.no_probes_needed;
+      out << ",\"no_probes_needed\":{\"version\":" << proof.version
+          << ",\"scope\":\"lds\",\"instruction_count\":" << proof.instruction_count
+          << ",\"code_bytes\":" << proof.code_bytes << ",\"code_sha256\":\""
+          << hex_bytes(proof.code_sha256) << "\"}";
+    }
     if (entry.disposition == EntryDisposition::Selected) {
       out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
           << ",\"offset\":" << entry.cell_selection.offset << '}';
+      out << ",\"address_groups_per_site\":" << entry.address_groups_per_site;
       out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
           << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
           << entry.selected_offsets.size() + entry.excluded_offsets.size();
@@ -180,8 +221,9 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       out << ",\"uniform_store_proofs\":[";
       bool first_proof = true;
       for (const SiteFacts &site : entry.uniform_store_sites) {
-        if (!first_proof)
+        if (!first_proof) {
           out << ',';
+        }
         first_proof = false;
         out << "{\"site\":" << site.id << ",\"original_offset\":" << site.original_offset
             << ",\"source\":\"block_local_broadcast\"}";
@@ -205,6 +247,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
   out << ",\"target\":" << result.target << ",\"wave_size\":" << result.wave_size
       << ",\"execution_conditions\":" << result.execution_conditions
       << ",\"coverage_complete\":" << result.coverage_complete
+      << ",\"provided_entry_coverage_complete\":" << result.provided_entry_coverage_complete
       << ",\"ordering_unresolved_pairs\":" << result.ordering_unresolved_pairs
       << ",\"ordered_pairs\":" << result.ordered_pairs
       << ",\"cross_wave_pairs\":" << result.cross_wave_pairs
@@ -230,6 +273,9 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << ",\"observed_x\":";
     write_numbers(out, execution.observed_workgroups);
     out << '}';
+    if (execution.tensor_element_sampling) {
+      out << ",\"tensor_element_sampling\":true";
+    }
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
         << ",\"lds_extent_bytes\":" << execution.lds_extent_bytes
@@ -286,6 +332,35 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     }
     out << "],\"cross_wave_examples\":";
     write_examples(out, execution.cross_wave_examples);
+    if (result.scope == ScopeKind::DevicePublication) {
+      out << ",\"publication_isolated\":" << (execution.publication_isolated ? "true" : "false")
+          << ",\"publication_modifiers_closed\":"
+          << (execution.publication_modifiers_closed ? "true" : "false")
+          << ",\"publication_addend_proven\":"
+          << (execution.publication_addend_proven ? "true" : "false")
+          << ",\"publication_outcomes_usable\":"
+          << (execution.publication_outcomes_usable ? "true" : "false")
+          << ",\"possible_token_stores\":[";
+      for (size_t i = 0; i < execution.possible_token_stores.size(); ++i) {
+        out << (i ? "," : "") << execution.possible_token_stores[i];
+      }
+      out << "],\"publication_outcomes\":[";
+      for (size_t i = 0; i < execution.publication_outcomes.size(); ++i) {
+        const auto &event = execution.publication_outcomes[i];
+        out << (i ? "," : "") << "{\"wave\":" << event.wave
+            << ",\"lane\":0,\"occurrence\":1,\"site\":" << event.site
+            << ",\"address\":" << event.address << ",\"width\":4,\"old\":" << event.old_value
+            << ",\"new\":";
+        if (execution.publication_outcomes_usable && execution.publication_addend_proven) {
+          out << event.new_value;
+        } else {
+          out << "null";
+        }
+        out << ",\"preceding_sequence\":" << event.preceding_sequence << ",\"order\":\""
+            << publication_order(execution.publication_release) << "\",\"scope\":\"device\"}";
+      }
+      out << ']';
+    }
     out << ",\"unresolved_examples\":";
     write_examples(out, execution.unresolved_examples);
     out << ",\"ordered_examples\":";

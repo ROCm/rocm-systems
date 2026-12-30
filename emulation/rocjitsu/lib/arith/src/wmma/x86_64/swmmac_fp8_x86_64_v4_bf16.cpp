@@ -40,7 +40,7 @@ template <bool Bf8> inline __m512i wmma_fp8_bf16_pairs(__m512i words, int half) 
 
 template <bool Bf8A, bool Bf8B, int Wave>
 void swmmac_fp8_x86_64_v4_bf16(uint32_t mode, uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, const uint32_t *const *index) {
+                               const uint32_t *const *b, const uint32_t *index) {
   __m512 acc[16];
   for (int row = 0; row < 16; ++row) {
     auto bits = _mm512_loadu_si512(d[row % 8] + 16 * (row / 8));
@@ -55,7 +55,7 @@ void swmmac_fp8_x86_64_v4_bf16(uint32_t mode, uint32_t *const *d, const uint32_t
     auto af = swmmac_a_field<8, Wave>(0, ck);
     auto words = _mm512_loadu_si512(a[af.reg] + af.lane);
     _mm512_store_si512(left[pair], wmma_fp8_bf16_pairs<Bf8A>(words, (ck / 2) % 2));
-    auto metadata = sparse_x86::load(index[0] + af.lane);
+    auto metadata = sparse_x86::load(index + af.lane);
     auto nibble = (metadata >> (key + 2 * swmmac_index_slot<8, Wave>(ck))) & 15u;
     _mm512_store_si512(selected[pair], bit_cast<__m512i>(nibble << 4));
 
@@ -102,33 +102,27 @@ void swmmac_fp8_x86_64_v4_bf16(uint32_t mode, uint32_t *const *d, const uint32_t
 template void swmmac_fp8_x86_64_v4_bf16<false, false, 32>(uint32_t, uint32_t *const *,
                                                           const uint32_t *const *,
                                                           const uint32_t *const *,
-                                                          const uint32_t *const *);
+                                                          const uint32_t *);
 template void swmmac_fp8_x86_64_v4_bf16<false, false, 64>(uint32_t, uint32_t *const *,
                                                           const uint32_t *const *,
                                                           const uint32_t *const *,
-                                                          const uint32_t *const *);
+                                                          const uint32_t *);
 template void swmmac_fp8_x86_64_v4_bf16<false, true, 32>(uint32_t, uint32_t *const *,
                                                          const uint32_t *const *,
-                                                         const uint32_t *const *,
-                                                         const uint32_t *const *);
+                                                         const uint32_t *const *, const uint32_t *);
 template void swmmac_fp8_x86_64_v4_bf16<false, true, 64>(uint32_t, uint32_t *const *,
                                                          const uint32_t *const *,
-                                                         const uint32_t *const *,
-                                                         const uint32_t *const *);
+                                                         const uint32_t *const *, const uint32_t *);
 template void swmmac_fp8_x86_64_v4_bf16<true, false, 32>(uint32_t, uint32_t *const *,
                                                          const uint32_t *const *,
-                                                         const uint32_t *const *,
-                                                         const uint32_t *const *);
+                                                         const uint32_t *const *, const uint32_t *);
 template void swmmac_fp8_x86_64_v4_bf16<true, false, 64>(uint32_t, uint32_t *const *,
                                                          const uint32_t *const *,
-                                                         const uint32_t *const *,
-                                                         const uint32_t *const *);
+                                                         const uint32_t *const *, const uint32_t *);
 template void swmmac_fp8_x86_64_v4_bf16<true, true, 32>(uint32_t, uint32_t *const *,
                                                         const uint32_t *const *,
-                                                        const uint32_t *const *,
-                                                        const uint32_t *const *);
+                                                        const uint32_t *const *, const uint32_t *);
 template void swmmac_fp8_x86_64_v4_bf16<true, true, 64>(uint32_t, uint32_t *const *,
                                                         const uint32_t *const *,
-                                                        const uint32_t *const *,
-                                                        const uint32_t *const *);
+                                                        const uint32_t *const *, const uint32_t *);
 } // namespace rocjitsu::arith

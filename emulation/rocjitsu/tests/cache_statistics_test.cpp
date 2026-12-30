@@ -49,11 +49,13 @@ uint64_t read_statistic(const stats::Scope &scope, std::string_view name, int bu
       continue;
     }
     const flexbuffers::Map record = flexbuffers::GetRoot(builder.GetBuffer()).AsMap();
-    if (record["metric_id"].AsString().str() != scope.name() + ":" + std::string(name))
+    if (record["metric_id"].AsString().str() != scope.name() + ":" + std::string(name)) {
       continue;
+    }
     if (bucket >= 0 && (record["record"].AsString().str() != "histogram_bucket" ||
-                        record["bucket_index"].AsInt32() != bucket))
+                        record["bucket_index"].AsInt32() != bucket)) {
       continue;
+    }
     const std::string value = record[bucket >= 0 ? "count" : "value"].AsString().str();
     uint64_t parsed = 0;
     const std::from_chars_result result =
@@ -274,19 +276,53 @@ TEST(CacheStatisticsTest, CurrentLegacyGrantFastPathsCountVectorAndScalarChunks)
   EXPECT_EQ(read_statistic(scalar_scope->value, "cache.read_miss_chunks"), 1u);
   EXPECT_EQ(read_statistic(scalar_scope->value, "cache.read_hit_chunks"), 7u);
   EXPECT_EQ(l2.backing_read_transactions(), 1u);
+
+  // An uncached load from a fresh line shares one set lock, but each dword
+  // still issues a separate L2 request under the local grant.
+  const auto l2_scope = make_cache_scope("l2");
+  l2.set_statistics(l2_scope);
+  std::array<uint32_t, 4> words{};
+  ASSERT_EQ(scalar.load(kAddress + L2Cache::LINE_SIZE, words.size(), words.data(), kVmid,
+                        /*allow_private_batch=*/true, Mtype::UC),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(read_statistic(scalar_scope->value, "cache.read_bypass_chunks"), 4u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_requests"), 4u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bytes"), 16u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bypass_chunks"), 4u);
+
+  // The first UC read flushes the resident line. The second reads backing
+  // directly under the grant. A normal read must then miss and refill.
+  const uint32_t replacement = 0xabcdef01;
+  std::memcpy(page.data(), &replacement, sizeof(replacement));
+  const auto reads = l2.backing_read_transactions();
+  uint32_t observed = 0;
+  for (auto page_policy : {Mtype::UC, Mtype::UC, Mtype::RW}) {
+    process.set_page_mtype(kAddress, page.size(), page_policy);
+    ASSERT_EQ(vector.load(&kAddress, 1, sizeof(observed), 1, reinterpret_cast<uint8_t *>(&observed),
+                          Mtype::RW, false, false, 1, kVmid),
+              VmAccessOutcome::Complete);
+    EXPECT_EQ(observed, replacement);
+  }
+  EXPECT_EQ(read_statistic(scope->value, "cache.read_bypass_chunks"), 2u);
+  EXPECT_EQ(read_statistic(scope->value, "cache.read_miss_chunks"), 2u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_requests"), 7u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bytes"), 24u + L2Cache::LINE_SIZE);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bypass_chunks"), 6u);
+  EXPECT_EQ(l2.backing_read_transactions() - reads, 3u);
 }
 
 class StatisticsLocalTranslator final : public AddressSpaceTranslator {
 public:
   VmTranslationResult translate(uint64_t address, size_t size, VmAccessKind) const override {
-    if (address >= 4096 || size == 0 || size > 4096 - address)
+    if (address >= 4096 || size == 0 || size > 4096 - address) {
       return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
+    }
     return {.outcome = VmAccessOutcome::Complete,
             .translation = {.domain = VmMemoryDomain::Local,
                             .address = address,
                             .contiguous_bytes = 4096 - address,
                             .mtype = Mtype::RW,
-                            .gfx12_pte_mtype = Gfx12PteMtype::NC,
+                            .gfx_pte_mtype = GfxPteMtype::NC,
                             .permissions = {.readable = true, .writable = true}}};
   }
 };
@@ -299,10 +335,12 @@ public:
   }
   VmAccessOutcome read(VmMemoryDomain domain, uint64_t address,
                        std::span<std::byte> bytes) override {
-    if (domain != VmMemoryDomain::Local || address > 4096 || bytes.size() > 4096 - address)
+    if (domain != VmMemoryDomain::Local || address > 4096 || bytes.size() > 4096 - address) {
       return VmAccessOutcome::Faulted;
-    if (unavailable)
+    }
+    if (unavailable) {
       return VmAccessOutcome::Unavailable;
+    }
     std::fill(bytes.begin(), bytes.end(), std::byte{0x3a});
     return VmAccessOutcome::Complete;
   }
@@ -334,9 +372,10 @@ TEST(CacheStatisticsTest, TranslatedLocalReadsCountRetriesAndWarmHits) {
   EXPECT_EQ(vector.load_translated_local(*access, 0x80, bytes, Mtype::RW, false, false),
             VmAccessOutcome::Unavailable);
   backing->unavailable = false;
-  for (unsigned attempt = 0; attempt < 2; ++attempt)
+  for (unsigned attempt = 0; attempt < 2; ++attempt) {
     ASSERT_EQ(vector.load_translated_local(*access, 0x80, bytes, Mtype::RW, false, false),
               VmAccessOutcome::Complete);
+  }
   EXPECT_EQ(bytes, (std::array<uint8_t, 4>{0x3a, 0x3a, 0x3a, 0x3a}));
   EXPECT_EQ(read_statistic(l1_scope->value, "cache.read_requests"), 3u);
   EXPECT_EQ(read_statistic(l1_scope->value, "cache.read_miss_chunks"), 2u);

@@ -84,11 +84,11 @@ void packed_u64_kernel(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                        const uint32_t *const *c) {
   uint32_t staged[4][32];
   for (int element = 0; element < 2; ++element) {
-    const bool negative_a = mode & (RJ_ARITH_PK_NEG_LO_A << (element * 3));
+    const bool negative_a = mode & (RJ_INTERNAL_ARITH_PK_NEG_LO_A << (element * 3));
     const bool negative_b =
-        bool(mode & (RJ_ARITH_PK_NEG_LO_B << (element * 3))) ^ (Op == PackedU64::Sub);
+        bool(mode & (RJ_INTERNAL_ARITH_PK_NEG_LO_B << (element * 3))) ^ (Op == PackedU64::Sub);
     const bool difference = negative_a != negative_b;
-    const bool clamp = mode & RJ_ARITH_PK_CLAMP;
+    const bool clamp = mode & RJ_INTERNAL_ARITH_PK_CLAMP;
     const int reg = 2 * element;
 #if defined(__AVX2__)
     for (int lane = 0; lane < 32; lane += kPackedLanes) {

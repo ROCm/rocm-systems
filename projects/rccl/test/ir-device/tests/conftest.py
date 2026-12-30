@@ -395,10 +395,13 @@ def _build_gin_mpi_binary():
         "-x", "hip",
         f"--offload-arch={ARCH}", "-O0",
         "-D__HIP_PLATFORM_AMD__=1",
+        # Build include/ before the hipify tree, as for llvm_ir: <nccl_device.h>
+        # pulls in the GIN headers, and a GIN build copies the rocSHMEM headers
+        # they include there, not into the hipify tree.
         f"-I{IR_DIR}",
+        f"-I{GENERATED_INC}",
         f"-I{HIPIFY_INC}",
         f"-I{os.path.join(HIPIFY_INC, 'nccl_device')}",
-        f"-I{GENERATED_INC}",
         f"-I{gtest_inc}",
         f"-I{os.path.join(ROCM_PATH, 'include')}",
         GIN_MPI_TEST_SRC,
@@ -554,6 +557,23 @@ def ir_artifacts():
     logger.info("librccl_device.ltoir READY (log: %s)", lto_log)
 
     return SimpleNamespace(BITCODE=BITCODE, LTO_IR=LTO_IR, LLVM_BIN=LLVM_BIN)
+
+
+@pytest.fixture(scope="session")
+def ir_bitcode():
+    """Update librccl_device.bc alone and return its path.
+
+    For static checks of the bitcode; like ir_artifacts it needs no GPU or
+    GoogleTest, but it skips building the LTO IR.
+    """
+    reason = _missing_static_prerequisite()
+    if reason:
+        pytest.skip(f"IR bitcode checks skipped: {reason}")
+
+    logger.info("Updating librccl_device.bc at %s (arch=%s)...", BITCODE, ARCH)
+    bc_log = _build_bitcode()
+    logger.info("librccl_device.bc READY (log: %s)", bc_log)
+    return BITCODE
 
 
 @pytest.fixture(scope="session")

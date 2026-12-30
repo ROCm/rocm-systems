@@ -9,13 +9,13 @@
 #include <cctype>
 #include <concepts>
 #include <cstdlib>
-#include <format>
 #include <iostream>
 #include <mutex>
 #include <ostream>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace util {
 
@@ -64,6 +64,7 @@ public:
     GROUP_DBT_HOOKS = 2, ///< ROCR HSA tools DBT hook tracing.
     GROUP_PLUGINS = 3,   ///< Plugin discovery, loading, and configuration.
     GROUP_DRIVER = 4,    ///< KFD driver: ioctl dispatch, process/session state.
+    GROUP_CONSAN = 5,    ///< ConSan qualification, instrumentation and capture.
   };
 
   static constexpr unsigned kAllGroupsMask = (1u << GROUP_VM) | (1u << GROUP_CP) |
@@ -83,6 +84,8 @@ public:
       return "PLUGINS";
     case GROUP_DRIVER:
       return "DRIVER";
+    case GROUP_CONSAN:
+      return "CONSAN";
     default:
       return " ";
     }
@@ -252,7 +255,7 @@ public:
         return;
       }
       std::ostringstream buf;
-      buf << std::format("[rj log {}] ", group_name(GroupId));
+      buf << "[rj log " << group_name(GroupId) << "] ";
       (buf << ... << args);
       buf << '\n';
       emit(buf.str());
@@ -275,7 +278,7 @@ public:
         return;
       }
       std::ostringstream out;
-      out << std::format("[rj log {}] ", group_name(GroupId));
+      out << "[rj log " << group_name(GroupId) << "] ";
       out << buf.str() << '\n';
       emit(out.str());
     }
@@ -368,6 +371,17 @@ public:
   /// @brief Convenience for logging in GROUP_DRIVER, variadic.
   template <typename... Args> static void driver(Args &&...args) {
     print<GROUP_DRIVER>(std::forward<Args>(args)...);
+  }
+
+  /// @brief Convenience for ConSan qualification, instrumentation and capture.
+  template <typename... Args> static void consan(Args &&...args) {
+    print<GROUP_CONSAN>(std::forward<Args>(args)...);
+  }
+
+  template <typename Fn>
+    requires std::invocable<Fn, std::ostringstream &>
+  static void consan(Fn &&fn) {
+    print<GROUP_CONSAN>(std::forward<Fn>(fn));
   }
 
   /// @brief Convenience for logging in GROUP_DRIVER, lambda.

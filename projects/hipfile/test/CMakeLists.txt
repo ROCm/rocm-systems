@@ -31,15 +31,17 @@ set(SYSTEM_TEST_SOURCE_FILES
     system/version.cpp
 )
 
-set(TEST_SYSINCLS
+set(TEST_INCLS
     ${HIPFILE_INCLUDE_PATH}
     ${HIPFILE_TEST_COMMON_PATH}
+)
+set(TEST_SYSINCLS
     ${HIPFILE_THIRD_PARTY_PATH}
 )
 
 if(HIPFILE_BUILD_NVIDIA_DETAIL)
     list(APPEND UNIT_TEST_SOURCE_FILES nvidia_detail/cufile-api-compat.cpp)
-    list(APPEND TEST_SYSINCLS ${HIPFILE_NVIDIA_SOURCE_PATH})
+    list(APPEND TEST_INCLS ${HIPFILE_NVIDIA_SOURCE_PATH})
 else()
     list(APPEND SYSTEM_TEST_SOURCE_FILES
         system/amd/fd-limit.cpp
@@ -47,9 +49,10 @@ else()
         system/amd/io.cpp
         system/amd/io-data-modification.cpp
         system/amd/io-data-modification-kernel.hip
+        system/amd/open-flags.cpp
     )
     list(APPEND SHARED_SOURCE_FILES common/ais-capability.cpp)
-    list(APPEND TEST_SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_AMD_TEST_PATH})
+    list(APPEND TEST_INCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_AMD_TEST_PATH})
 endif()
 
 # hipfile_tests holds the platform-portable unit tests. Today those sources only
@@ -63,6 +66,7 @@ if(UNIT_TEST_SOURCE_FILES)
         NAME hipfile_tests
         DEPS hipfile
         SRCS ${UNIT_TEST_SOURCE_FILES} ${SHARED_SOURCE_FILES}
+        INCLS    ${TEST_INCLS}
         SYSINCLS ${TEST_SYSINCLS}
     )
     target_link_libraries(hipfile_tests PRIVATE GTest::gtest)
@@ -83,6 +87,7 @@ hipfile_add_test_executable(
     NAME hipfile_system_tests
     DEPS hipfile
     SRCS ${SYSTEM_TEST_SOURCE_FILES} ${SHARED_SOURCE_FILES}
+    INCLS    ${TEST_INCLS}
     SYSINCLS ${TEST_SYSINCLS}
 )
 target_link_libraries(hipfile_system_tests PRIVATE GTest::gtest)
@@ -109,7 +114,7 @@ hipfile_gtest_discover_tests(
 #
 # Configures a small project with every deprecated AIS_* option set and checks
 # that each one was mapped to its HIPFILE_* replacement. Remove these tests
-# along with cmake/HipFileDeprecatedAISOptions.cmake.
+# along with the AIS_* section of cmake/HipFileDeprecatedOptions.cmake.
 # ----------------------------------------
 set(_ais_compat_build_dir "${CMAKE_CURRENT_BINARY_DIR}/ais-compat")
 set(_ais_compat_args)
@@ -135,6 +140,31 @@ set_tests_properties(hipfile_ais_compat_clean PROPERTIES
 )
 set_tests_properties(hipfile_ais_compat PROPERTIES
     FIXTURES_REQUIRED hipfile_ais_compat
+    LABELS "unit;hipfile"
+)
+# ----------------------------------------
+
+# Removed safe buffer options
+#
+# Configures a small project with HIPFILE_WARN_UNSAFE_BUFFER_OPS and
+# AIS_WARN_UNSAFE_BUFFER_OPS set, and checks that each one gets a deprecation
+# warning and is removed from the cache. PASS_REGULAR_EXPRESSION ignores the
+# exit code, so FAIL_REGULAR_EXPRESSION catches a failed configure. --fresh
+# discards the cache from an earlier run. Remove this test along with the
+# removed options section of cmake/HipFileDeprecatedOptions.cmake.
+# ----------------------------------------
+add_test(NAME hipfile_safe_buffers_compat
+    COMMAND ${CMAKE_COMMAND} --fresh -Wdeprecated
+        -G "${CMAKE_GENERATOR}"
+        -S "${CMAKE_CURRENT_SOURCE_DIR}/cmake/safe-buffers-compat"
+        -B "${CMAKE_CURRENT_BINARY_DIR}/safe-buffers-compat"
+        -D HIPFILE_WARN_UNSAFE_BUFFER_OPS=ON
+        -D AIS_WARN_UNSAFE_BUFFER_OPS=ON
+)
+set_tests_properties(hipfile_safe_buffers_compat PROPERTIES
+    PASS_REGULAR_EXPRESSION
+        "HIPFILE_WARN_UNSAFE_BUFFER_OPS is deprecated and has no effect.*AIS_WARN_UNSAFE_BUFFER_OPS is deprecated and has no effect"
+    FAIL_REGULAR_EXPRESSION "CMake Error"
     LABELS "unit;hipfile"
 )
 # ----------------------------------------
@@ -177,6 +207,93 @@ if(_ninja)
             -B "${CMAKE_CURRENT_BINARY_DIR}/fortify-source-other-generator"
     )
     set_tests_properties(hipfile_fortify_source_other_generator PROPERTIES
+        LABELS "unit;hipfile"
+    )
+endif()
+# ----------------------------------------
+
+# Installed package
+#
+# Installs hipFile into a scratch prefix, then configures, builds, and runs
+# the C program in cmake/install-consumer against it, which uses nothing
+# but the installed hipfile package. CMAKE_PREFIX_PATH is this build's, so
+# the package's dependencies are found where this build found them, with
+# the scratch prefix first. Each run starts from an empty prefix and build
+# directory, so files left by an earlier run can't hide a failure. Like any
+# install, it replaces install_manifest.txt in the build directory.
+#
+# The program runs with the scratch prefix's library directory first in
+# LD_LIBRARY_PATH. The library finds rocprofiler-register next to itself,
+# where it's installed with ROCm, so that library's directory is added too,
+# and it can hold another hipFile library, which mustn't be found first.
+#
+# Static libraries and sanitizer builds are left out. The static library's
+# package doesn't bring in everything the library needs, such as
+# rocprofiler-register and the C++ runtime, and a program that links a
+# sanitized library has to be linked with the sanitizer too.
+# ----------------------------------------
+if(HIPFILE_BUILD_AMD_DETAIL
+    AND BUILD_SHARED_LIBS
+    AND NOT HIPFILE_USE_SANITIZERS
+    AND NOT HIPFILE_USE_THREAD_SANITIZER)
+    set(_install_prefix "${CMAKE_CURRENT_BINARY_DIR}/install-prefix")
+    set(_install_consumer_dir "${CMAKE_CURRENT_BINARY_DIR}/install-consumer")
+
+    # A ; would split the argument, so it's put back by a generator
+    # expression when the test runs
+    set(_install_prefix_path "${_install_prefix}" ${CMAKE_PREFIX_PATH})
+    list(JOIN _install_prefix_path "$<SEMICOLON>" _install_prefix_path)
+
+    add_test(NAME hipfile_install_clean
+        COMMAND ${CMAKE_COMMAND} -E rm -rf
+            "${_install_prefix}"
+            "${_install_consumer_dir}"
+    )
+    add_test(NAME hipfile_install
+        COMMAND ${CMAKE_COMMAND}
+            --install "${PROJECT_BINARY_DIR}"
+            --prefix "${_install_prefix}"
+            --config $<CONFIG>
+    )
+    add_test(NAME hipfile_install_consumer
+        COMMAND ${CMAKE_CTEST_COMMAND}
+            --build-and-test
+                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/install-consumer"
+                "${_install_consumer_dir}"
+            --build-generator "${CMAKE_GENERATOR}"
+            --build-makeprogram "${CMAKE_MAKE_PROGRAM}"
+            --build-config $<CONFIG>
+            --build-noclean
+            --build-options
+                "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+                "-DCMAKE_PREFIX_PATH=${_install_prefix_path}"
+                "-DHIPFILE_TEST_INSTALL_PREFIX=${_install_prefix}"
+            --test-command hipfile-install-consumer
+    )
+
+    # Prepended in reverse order, so the scratch prefix's comes first
+    set(_install_library_path)
+    if(HIPFILE_ROCPROFILER_REGISTER)
+        list(APPEND _install_library_path
+            "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:rocprofiler-register::rocprofiler-register>"
+        )
+    endif()
+    list(APPEND _install_library_path
+        "LD_LIBRARY_PATH=path_list_prepend:${_install_prefix}/${CMAKE_INSTALL_LIBDIR}"
+    )
+
+    set_tests_properties(hipfile_install_clean PROPERTIES
+        FIXTURES_SETUP hipfile_install_clean
+        LABELS "unit;hipfile"
+    )
+    set_tests_properties(hipfile_install PROPERTIES
+        FIXTURES_REQUIRED hipfile_install_clean
+        FIXTURES_SETUP hipfile_install
+        LABELS "unit;hipfile"
+    )
+    set_tests_properties(hipfile_install_consumer PROPERTIES
+        FIXTURES_REQUIRED hipfile_install
+        ENVIRONMENT_MODIFICATION "${_install_library_path}"
         LABELS "unit;hipfile"
     )
 endif()

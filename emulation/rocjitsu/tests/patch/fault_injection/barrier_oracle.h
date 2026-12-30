@@ -203,7 +203,21 @@ inline Result matches_drop_output(const FaultMutationContext &context,
   if (!decoder) {
     return mismatch();
   }
+  // DBI ends the original code with one s_endpgm; the caves follow it.
   uint64_t cave = pristine.value().section().size;
+  {
+    uint32_t guard = 0;
+    if (cave > text.size() || text.size() - cave < sizeof(guard)) {
+      return mismatch();
+    }
+    std::memcpy(&guard, reinterpret_cast<const uint8_t *>(text.data()) + cave, sizeof(guard));
+    const DecodeResult instruction = decoder->decode_window(std::span(&guard, 1), cave);
+    if (instruction.failed() || instruction.value()->size() != sizeof(guard) ||
+        instruction.value()->mnemonic() != "s_endpgm") {
+      return mismatch();
+    }
+    cave += sizeof(guard);
+  }
   for (const StaticBarrierMember &member : selected->members) {
     if (member.bytes.size() != 4 || cave > text.size() || text.size() - cave < 8 ||
         !branch_reaches(*decoder, text, member.offset, cave) ||
@@ -221,7 +235,12 @@ inline Result matches_drop_output(const FaultMutationContext &context,
     }
     cave += 8;
   }
-  if (cave != text.size()) {
+  // Only the Instrumentor's code-end padding follows the cave.
+  const IsaTargetDescriptor *target =
+      default_isa_target_registry().find(context.source().target_id());
+  std::vector<uint8_t> code(mutant_bytes, mutant_bytes + std::min<uint64_t>(cave, text.size()));
+  if (!target || cave > text.size() || append_code_end_padding(code, target->family).failed() ||
+      code.size() != text.size()) {
     return mismatch();
   }
   // Fresh analysis checks executable load coverage, descriptor entry resolution,

@@ -1,0 +1,1 @@
+* The CMake option `IR_ARCH`, the alias for `BITCODE_LIB_ARCH`, now also applies when reconfiguring a build directory that already caches `BITCODE_LIB_ARCH`, and an empty `IR_ARCH` is ignored. When both options are given, `IR_ARCH` wins.

@@ -14,6 +14,7 @@
 #include "fp/mixed_fma_reference.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,10 +38,11 @@ void compute_mixed_fma_expected(const rocjitsu::arith::test::Registers<10, Lanes
       continue;
     }
     // DPP8 reverses each group; FI controls reads from inactive sources.
-    int source_lane = instruction_flags & RJ_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
+    int source_lane =
+        instruction_flags & RJ_INTERNAL_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
     uint64_t a = rocjitsu::arith::test::read_fp(input.v, source_lane, 32, 0);
-    if ((instruction_flags & RJ_ARITH_DPP8) && !(instruction_flags & RJ_ARITH_DPP_FI) &&
-        !((exec_mask >> source_lane) & 1)) {
+    if ((instruction_flags & RJ_INTERNAL_ARITH_DPP8) &&
+        !(instruction_flags & RJ_INTERNAL_ARITH_DPP_FI) && !((exec_mask >> source_lane) & 1)) {
       a = 0;
     }
     uint64_t b = rocjitsu::arith::test::read_fp(input.v + 2, lane, 32, 0);
@@ -71,13 +73,14 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
   for (int sample = 0; sample < 256; ++sample) {
     Registers<4, Lanes> input;
     uint32_t instruction_flags = uint32_t(random()) >> 15;
-    instruction_flags &= RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
-                         RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
-                         RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
-                         RJ_ARITH_ALU_HIGH_C;
+    instruction_flags &= RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
+                         RJ_INTERNAL_ARITH_ALU_NEG_C | RJ_INTERNAL_ARITH_ALU_ABS_A |
+                         RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_ABS_C |
+                         RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_HIGH_A |
+                         RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_C;
     for (int operand = 0; operand < 3; ++operand) {
       if ((sample >> operand) & 1) {
-        instruction_flags |= RJ_ARITH_MIX_F16_A << operand;
+        instruction_flags |= RJ_INTERNAL_ARITH_MIX_F16_A << operand;
       }
     }
     for (int reg = 0; reg < 4; ++reg) {
@@ -85,7 +88,7 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
         uint32_t raw = (uint32_t(random()) >> 15) | ((uint32_t(random()) >> 15) << 16);
         uint32_t bits = raw;
         if (sample % 3 == 0) {
-          bits = reg < 3 && (instruction_flags & (RJ_ARITH_MIX_F16_A << reg))
+          bits = reg < 3 && (instruction_flags & (RJ_INTERNAL_ARITH_MIX_F16_A << reg))
                      ? (raw & 0x83ff83ffU) | 0x38003800U
                      : (raw & 0x807fffffU) | 0x3f000000U;
         }
@@ -111,45 +114,46 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
       }
     }
     uint64_t flags =
-        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | (uint64_t((sample / 8) % 4) << 24);
+        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | (uint64_t((sample / 8) % 4) << 24);
     if (sample & 32) {
-      flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+      flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
     }
     if (sample & 64) {
-      flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+      flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
     }
     if (sample & 128) {
-      flags |= RJ_ARITH_FP16_OVFL;
+      flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
     }
-    flags |= sample % 3 == 0   ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16
-             : sample % 3 == 1 ? RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16
+    flags |= sample % 3 == 0   ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16
+             : sample % 3 == 1 ? RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16
                                : 0;
     if (!gfx12 && sample % 5 == 0) {
-      flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+      flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     }
     if (sample % 7 == 0) {
-      flags |= RJ_ARITH_FP_IEEE_MODE;
+      flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
     }
     if (gfx12 && Kind != 0 && sample % 2) {
-      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+      flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
     }
     Mask exec_mask = sample % 3 == 0 ? ~Mask(0) : Mask(0xaaaaaaaaaaaaaaaaULL);
     int aliasing_offset = sample % 4;
     auto expected = input;
     uint32_t expected_status = 0x80000000U;
-    ASSERT_EQ(call(flags, exec_mask, instruction_flags, expected.v + aliasing_offset, expected.v,
-                   expected.v + 1, expected.v + 2, &expected_status),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(flags, exec_mask, instruction_flags, expected.v[aliasing_offset], expected.v[0],
+                   expected.v[1], expected.v[2], &expected_status),
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : levels) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_INTERNAL_CPU_BASELINE) {
         continue;
       }
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu << '/' << instruction_flags);
       auto actual = input;
       uint32_t status = 0x80000000U;
-      ASSERT_EQ(call(flags | cpu, exec_mask, instruction_flags, actual.v + aliasing_offset,
-                     actual.v, actual.v + 1, actual.v + 2, &status),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(flags | cpu, exec_mask, instruction_flags, actual.v[aliasing_offset],
+                     actual.v[0], actual.v[1], actual.v[2], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, expected_status);
       for (int lane = 0; lane < Lanes; ++lane) {
         ASSERT_EQ(actual.v[aliasing_offset][lane], expected.v[aliasing_offset][lane]) << lane;
@@ -165,18 +169,18 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
   // 2^-24 (FP16 subnormal) times 2^24 is exactly one unless FP16 input flushes.
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (bool preserve : {false, true}) {
         Registers<4, Lanes> r;
         r.v[0][0] = 0x0001;
         r.v[1][0] = 0x4b800000;
         r.v[2][0] = 0;
-        uint64_t guest =
-            preserve ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16
-                     : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16;
-        ASSERT_EQ(call(cpu | semantics | guest, 1, RJ_ARITH_MIX_F16_A, r.v + 3, r.v, r.v + 1,
-                       r.v + 2, nullptr),
-                  RJ_ARITH_SUCCESS);
+        uint64_t guest = preserve ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                        RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16
+                                  : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16;
+        ASSERT_EQ(call(cpu | semantics | guest, 1, RJ_INTERNAL_ARITH_MIX_F16_A, r.v[3], r.v[0],
+                       r.v[1], r.v[2], nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(read_fp(r.v + 3, 0, Kind == 0 ? 32 : 16, Kind == 2 ? 1 : 0),
                   preserve ? (Kind == 0 ? 0x3f800000U : 0x3c00U) : 0U);
       }
@@ -197,12 +201,12 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
         Registers r = input;
         int aliasing_offset = 6;
         Mask exec_mask = ~Mask(0);
-        uint32_t fp_status = 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+        uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-        int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2,
-                          r.v + 4, &fp_status);
+        int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2],
+                          r.v[4], &fp_status);
         r.expect_preserved(input, 0, 0);
-        EXPECT_EQ(fp_status, 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0);
+        EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
         EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, nullptr,
                        &fp_status),
                   result);
@@ -216,13 +220,16 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
       for (uint64_t instruction_flags :
-           {uint64_t(0), uint64_t(RJ_ARITH_ALU_NEG_A), uint64_t(RJ_ARITH_ALU_CLAMP),
-            uint64_t(RJ_ARITH_MIX_F16_A | RJ_ARITH_ALU_HIGH_A), uint64_t(RJ_ARITH_MIX_F16_B),
-            uint64_t(RJ_ARITH_MIX_F16_B | RJ_ARITH_ALU_HIGH_B), uint64_t(RJ_ARITH_MIX_F16_C),
-            uint64_t(RJ_ARITH_MIX_F16_C | RJ_ARITH_ALU_HIGH_C),
-            uint64_t(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT)),
-            uint64_t(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT) | RJ_ARITH_DPP_FI |
-                     RJ_ARITH_ALU_NEG_A)}) {
+           {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_NEG_A),
+            uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP),
+            uint64_t(RJ_INTERNAL_ARITH_MIX_F16_A | RJ_INTERNAL_ARITH_ALU_HIGH_A),
+            uint64_t(RJ_INTERNAL_ARITH_MIX_F16_B),
+            uint64_t(RJ_INTERNAL_ARITH_MIX_F16_B | RJ_INTERNAL_ARITH_ALU_HIGH_B),
+            uint64_t(RJ_INTERNAL_ARITH_MIX_F16_C),
+            uint64_t(RJ_INTERNAL_ARITH_MIX_F16_C | RJ_INTERNAL_ARITH_ALU_HIGH_C),
+            uint64_t(RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT)),
+            uint64_t(RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT) |
+                     RJ_INTERNAL_ARITH_DPP_FI | RJ_INTERNAL_ARITH_ALU_NEG_A)}) {
         for (Mask exec_mask :
              {Mask(0), ~Mask(0), Mask(0xaaaaaaaaaaaaaaaaULL), Mask(1) << (Lanes - 1)}) {
           for (int aliasing_offset : {6, 0, 2, 4}) {
@@ -232,24 +239,16 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, r.v + 4, &fp_status);
-            // Reporting is available only for gfx12 half-output variants,
-            // which produce no causes for these inputs.
-            if ((!gfx12 || Kind == 0) && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              r.expect_preserved(input, 0, 0);
-              EXPECT_EQ(fp_status, 0x80000000U);
-              continue;
-            }
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], r.v[4], &fp_status);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(fp_status, 0x80000000U);
             compute_mixed_fma_expected<Kind>(input, exec_mask, instruction_flags, aliasing_offset,
                                              expected_registers, gfx12);
 
             rocjitsu::arith::test::expect_fp_result<Kind == 0 ? 32 : 16>(
                 input, r, expected_registers, exec_mask, aliasing_offset,
-                Kind == 2 ? RJ_ARITH_ALU_HIGH_D : 0, semantics, /*atol=*/1e-5,
+                Kind == 2 ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0, semantics, /*atol=*/1e-5,
                 /*rtol=*/Kind == 0 ? 1e-6 : 5e-4);
           }
         }

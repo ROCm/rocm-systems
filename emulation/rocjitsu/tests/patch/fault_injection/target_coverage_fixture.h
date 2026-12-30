@@ -101,8 +101,9 @@ inline std::vector<uint8_t> make_target_shared_lds_elf(const TargetLdsCase &fixt
   const std::array<std::span<const uint32_t>, 2> prefixes = {first_prefix, second_prefix};
   for (size_t owner = 0; owner < 2; ++owner) {
     size_t cursor = owner * 64;
-    for (uint32_t word : prefixes[owner])
+    for (uint32_t word : prefixes[owner]) {
       words[cursor++] = word;
+    }
     const int16_t displacement = static_cast<int16_t>((512 - cursor * 4 - 4) / 4);
     words[cursor++] = build_s_call_b64(30, displacement, arch).value();
     words[cursor] = build_s_endpgm(arch).value();
@@ -133,17 +134,20 @@ inline std::vector<uint8_t> make_target_shared_lds_elf(const TargetLdsCase &fixt
 inline bool target_lds_output_matches(const FaultMutationContext &source,
                                       const TargetLdsCase &fixture, uint64_t offset, uint32_t reg,
                                       std::span<const uint8_t> output) {
-  if (!lds_form_output_matches(source, fixture.form, offset, reg, output))
+  if (!lds_form_output_matches(source, fixture.form, offset, reg, output)) {
     return false;
-  if (reg != 6)
+  }
+  if (reg != 6) {
     return true;
+  }
   // The v6 words came from separate assembler inputs, independent of the
   // replacement helper and the whole-image oracle's byte edit.
   const AmdGpuCodeObject mutant(output.data(), output.size());
   const Section &text = *mutant.text_sections().front();
   const std::optional<uint64_t> guest = lds_emitted_guest(text, offset, fixture.form.target);
-  if (!guest || *guest > text.size() || text.size() - *guest < sizeof(fixture.expected))
+  if (!guest || *guest > text.size() || text.size() - *guest < sizeof(fixture.expected)) {
     return false;
+  }
   return std::memcmp(text.data() + *guest, fixture.expected.data(), sizeof(fixture.expected)) == 0;
 }
 

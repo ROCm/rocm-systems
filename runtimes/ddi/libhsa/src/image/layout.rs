@@ -72,6 +72,16 @@ pub(super) fn image_layout(
     let info = runtime.agents.gpus[index].info();
     let architecture = Generation::from_gpu(&info).ok_or(NOT_SUPPORTED)?;
     let mut surface = descriptor::layout(descriptor, format, 0, 0)?;
+    // Only opaque images may let AddrLib choose both strides. For an explicit
+    // linear image, zero requests the packed HSA default even on padded GPUs.
+    let (row_pitch, slice_pitch) = if layout == IMAGE_LAYOUT_LINEAR {
+        linear_pitches(architecture, descriptor, format, row_pitch, slice_pitch)?
+    } else {
+        (0, 0)
+    };
+    // A 1DB has exactly one row and no layers. A larger legal row pitch
+    // changes no element address. Keep its buffer descriptor and allocation
+    // extent limited to the packed elements.
     if descriptor.geometry != 5 {
         let config = runtime.agents.gpus[index]
             .device
@@ -107,7 +117,45 @@ pub(super) fn image_layout(
     Ok((index, format, surface))
 }
 
-/// Computes representable linear strides while preserving native allocation padding.
+/// Resolves the HSA linear pitches after validating the descriptor dimensions.
+fn linear_pitches(
+    architecture: Generation,
+    descriptor: HsaExtImageDescriptor,
+    format: Format,
+    row_pitch: usize,
+    slice_pitch: usize,
+) -> Result<(usize, usize), Status> {
+    let packed = descriptor
+        .width
+        .checked_mul(format.bytes)
+        .ok_or(IMAGE_SIZE_UNSUPPORTED)?;
+    let row = if row_pitch == 0 { packed } else { row_pitch };
+    if row < packed
+        || row % format.bytes != 0
+        || row % descriptor::row_pitch_alignment(architecture) != 0
+    {
+        return Err(IMAGE_PITCH_UNSUPPORTED);
+    }
+    let minimum_slice = match descriptor.geometry {
+        3 => row,
+        2 | 4 | 7 => row
+            .checked_mul(descriptor.height)
+            .ok_or(IMAGE_PITCH_UNSUPPORTED)?,
+        _ => 0,
+    };
+    // The default is already a whole number of rows. Only a custom
+    // slice stride needs the divisibility check.
+    if slice_pitch == 0 || slice_pitch == minimum_slice {
+        return Ok((row, minimum_slice));
+    }
+    if minimum_slice == 0 || slice_pitch < minimum_slice || slice_pitch % row != 0 {
+        return Err(IMAGE_PITCH_UNSUPPORTED);
+    }
+    Ok((row, slice_pitch))
+}
+
+/// Checks resolved strides against the native layout, preserving allocation
+/// padding. A zero here leaves the corresponding native stride unconstrained.
 fn linear_surface_layout(
     architecture: Generation,
     geometry: u32,
@@ -155,15 +203,27 @@ fn linear_surface_layout(
     })
 }
 
-/// Limits the mip count to the surface dimensions and descriptor.
-pub(super) fn maximum_mip_levels(descriptor: HsaExtImageDescriptor, surface: Layout) -> usize {
+/// A level count beyond the last 1-texel level is an invalid HSA argument.
+/// Array layers never shrink, so they cannot extend the chain.
+pub(super) fn validate_mip_levels(
+    descriptor: HsaExtImageDescriptor,
+    surface: Layout,
+    levels: usize,
+) -> Result<(), Status> {
     let maximum_dimension = match descriptor.geometry {
-        0 | 3 => surface.width,
+        0 | 3 | 5 => surface.width,
         1 | 4 | 6 | 7 => surface.width.max(surface.height),
         2 => surface.width.max(surface.height).max(surface.slices),
-        _ => 0,
+        _ => return Err(IMAGE_SIZE_UNSUPPORTED),
     };
-    (usize::BITS - maximum_dimension.leading_zeros()) as usize
+    let maximum = (usize::BITS - maximum_dimension.leading_zeros()) as usize;
+    if !(2..=maximum).contains(&levels) {
+        return Err(INVALID_ARGUMENT);
+    }
+    if descriptor.geometry == 5 {
+        return Err(IMAGE_SIZE_UNSUPPORTED);
+    }
+    Ok(())
 }
 
 /// Builds a native layout for the requested mip level chain.
@@ -195,12 +255,7 @@ pub(super) fn native_mip_layout(
             token,
         )
     };
-    if descriptor.mipmap_levels < 2
-        || descriptor.mipmap_levels > maximum_mip_levels(simple, surface)
-        || descriptor.geometry == 5
-    {
-        return Err(IMAGE_SIZE_UNSUPPORTED);
-    }
+    validate_mip_levels(simple, surface, descriptor.mipmap_levels)?;
     let config = device
         .gpu()
         .and_then(|gpu| gpu.surface_config())
@@ -317,6 +372,135 @@ mod tests {
                 2 => ResourceType::Texture3D,
                 _ => ResourceType::Texture2D,
             },
+        }
+    }
+
+    #[test]
+    fn mip_limit_follows_spatial_extents_through_the_last_texel() {
+        // Model successive halvings independently of the bit-count formula.
+        // Deliberately choose more array layers than spatial elements.
+        for (geometry, height, depth, array_size) in [
+            (0, 0, 0, 0),
+            (1, 13, 0, 0),
+            (2, 3, 17, 0),
+            (3, 0, 0, 128),
+            (4, 13, 0, 128),
+            (5, 0, 0, 0),
+            (6, 13, 0, 0),
+            (7, 13, 0, 128),
+        ] {
+            for width in [1, 2, 3, 7, 8, 9, 31, 32, 33] {
+                let desc = HsaExtImageDescriptor {
+                    geometry,
+                    width,
+                    height,
+                    depth,
+                    array_size,
+                    format: HsaExtImageFormat {
+                        channel_order: if geometry >= 6 { 18 } else { 1 },
+                        channel_type: 15,
+                    },
+                };
+                let format = descriptor::format(desc.format).unwrap();
+                let surface = descriptor::layout(desc, format, 0, 0).unwrap();
+                let mut extent = [width, height.max(1), depth.max(1)];
+                let mut levels = 1;
+                while extent != [1; 3] {
+                    extent = extent.map(|n| (n / 2).max(1));
+                    levels += 1;
+                    let expected = if geometry == 5 {
+                        Err(IMAGE_SIZE_UNSUPPORTED)
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(validate_mip_levels(desc, surface, levels), expected);
+                }
+                assert_eq!(
+                    validate_mip_levels(desc, surface, levels + 1),
+                    Err(INVALID_ARGUMENT)
+                );
+                assert_eq!(
+                    validate_mip_levels(desc, surface, usize::MAX),
+                    Err(INVALID_ARGUMENT)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_linear_images_require_representable_packed_defaults() {
+        for (geometry, height, depth, array_size) in
+            [(3, 0, 0, 2), (4, 3, 0, 2), (7, 3, 0, 2), (2, 3, 2, 0)]
+        {
+            for width in [30, 64] {
+                let desc = HsaExtImageDescriptor {
+                    geometry,
+                    width,
+                    height,
+                    depth,
+                    array_size,
+                    format: HsaExtImageFormat {
+                        channel_order: if geometry == 7 { 18 } else { 1 },
+                        channel_type: 15,
+                    },
+                };
+                let format = descriptor::format(desc.format).unwrap();
+                let request = request(desc, format);
+                let layout = |row, slice| {
+                    let (row, slice) = linear_pitches(Generation::Gfx12, desc, format, row, slice)?;
+                    linear_surface_layout(Generation::Gfx12, geometry, format, request, row, slice)
+                        .map(|surface| (surface.row_pitch, surface.slice_pitch))
+                };
+                let rows = height.max(1);
+                if width == 30 {
+                    // A packed row is unaligned. With an aligned 128-byte row,
+                    // GFX12 still needs additional padding between slices.
+                    for (row, slice) in [(0, 0), (120, 0), (128, 0), (128, 128 * rows)] {
+                        assert_eq!(layout(row, slice), Err(IMAGE_PITCH_UNSUPPORTED));
+                    }
+                    assert_eq!(layout(128, 256 * rows), Ok((128, 256 * rows)));
+                } else {
+                    for row in [0, 256] {
+                        for slice in [0, 256 * rows] {
+                            assert_eq!(layout(row, slice), Ok((256, 256 * rows)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_linear_images_without_slices_require_zero_slice_pitch() {
+        for geometry in [0, 1, 5, 6] {
+            let desc = HsaExtImageDescriptor {
+                geometry,
+                width: 32,
+                height: if matches!(geometry, 1 | 6) { 3 } else { 0 },
+                depth: 0,
+                array_size: 0,
+                format: HsaExtImageFormat {
+                    channel_order: if geometry == 6 { 18 } else { 1 },
+                    channel_type: 15,
+                },
+            };
+            let format = descriptor::format(desc.format).unwrap();
+            let pitches = |row, slice| linear_pitches(Generation::Gfx12, desc, format, row, slice);
+            assert_eq!(pitches(0, 0), Ok((128, 0)));
+            assert_eq!(pitches(256, 0), Ok((256, 0)));
+            assert_eq!(
+                pitches(128, 128 * desc.height.max(1)),
+                Err(IMAGE_PITCH_UNSUPPORTED)
+            );
+            if geometry == 5 {
+                let (row, slice) = pitches(256, 0).unwrap();
+                let surface = descriptor::layout(desc, format, row, slice).unwrap();
+                assert_eq!((surface.height, surface.slices, surface.size), (1, 1, 128));
+                let words =
+                    descriptor::descriptor(Generation::Gfx12, desc, format, surface, 0x10000)
+                        .unwrap();
+                assert_eq!(words[2], 128);
+            }
         }
     }
 

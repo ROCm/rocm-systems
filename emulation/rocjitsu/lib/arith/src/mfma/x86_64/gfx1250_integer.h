@@ -136,12 +136,12 @@ inline void dense_v4(uint64_t controls, bool clamp, uint32_t *const *d, const ui
                      const uint32_t *const *b, const uint32_t *const *c) {
   alignas(64) uint32_t left_even[16][16], left_odd[16][16];
   alignas(64) uint32_t right_even[16][16], right_odd[16][16];
-  if (controls & RJ_ARITH_WMMA_SIGNED_A) {
+  if (controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_A) {
     unpack_dense_v4<true>(a, left_even, left_odd);
   } else {
     unpack_dense_v4<false>(a, left_even, left_odd);
   }
-  if (controls & RJ_ARITH_WMMA_SIGNED_B) {
+  if (controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_B) {
     unpack_dense_v4<true>(b, right_even, right_odd);
   } else {
     unpack_dense_v4<false>(b, right_even, right_odd);
@@ -245,12 +245,12 @@ inline void dense_v3(uint64_t controls, bool clamp, uint32_t *const *d, const ui
                      const uint32_t *const *b, const uint32_t *const *c) {
   alignas(32) uint32_t left_even[16][16], left_odd[16][16];
   Tile right_even, right_odd;
-  if (controls & RJ_ARITH_WMMA_SIGNED_A) {
+  if (controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_A) {
     unpack_dense_left_v3<true>(a, left_even, left_odd);
   } else {
     unpack_dense_left_v3<false>(a, left_even, left_odd);
   }
-  if (controls & RJ_ARITH_WMMA_SIGNED_B) {
+  if (controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_B) {
     unpack_dense_right_v3<true>(b, right_even, right_odd);
   } else {
     unpack_dense_right_v3<false>(b, right_even, right_odd);
@@ -362,8 +362,8 @@ inline Native madd(Native a, Native b) {
 inline void sparse(uint64_t controls, bool clamp, uint32_t *const *d, const uint32_t *const *a,
                    const uint32_t *const *b, const uint32_t *const *c,
                    const uint32_t *const *index) {
-  const bool signed_a = controls & RJ_ARITH_WMMA_SIGNED_A,
-             signed_b = controls & RJ_ARITH_WMMA_SIGNED_B;
+  const bool signed_a = controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_A,
+             signed_b = controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_B;
   alignas(64) uint32_t right[32][16];
   Native left[32][Parts], pick[32][Parts], row_sum[Parts]{};
   auto bias = broadcast(signed_b ? 0x80808080u : 0);

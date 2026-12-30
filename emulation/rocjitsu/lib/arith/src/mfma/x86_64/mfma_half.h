@@ -52,7 +52,7 @@ void mfma_half_kernel(uint64_t controls, uint64_t flags, uint32_t *const *d,
                       const uint32_t *const *c) {
   if constexpr (Model == MfmaF32Model::Default || (!Bf16 && Model == MfmaF32Model::Gfx908)) {
     constexpr int ABlockLanes = Model == MfmaF32Model::Default && Batch > 1 ? M : 0;
-    const bool clamp_overflow = Bf16 && (flags & RJ_ARITH_FP16_OVFL);
+    const bool clamp_overflow = Bf16 && (flags & RJ_INTERNAL_ARITH_FP16_OVFL);
     constexpr int per_lane = K / (64 / (M * Batch));
     constexpr int regs = per_lane / 2;
     alignas(64) float left[per_lane][64], right[per_lane][64];
