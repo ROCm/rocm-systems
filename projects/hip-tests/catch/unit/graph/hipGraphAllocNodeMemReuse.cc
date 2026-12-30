@@ -1145,7 +1145,7 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunchKeepsOtherExecMemor
  */
 HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegression) {
 #if !HT_AMD
-  HipTest::HIP_SKIP_TEST("ROCM-only regression test");
+  HIP_SKIP_TEST("ROCM-only regression test");
   return;
 #endif
   const int device = 0;
@@ -1226,7 +1226,7 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegressi
  */
 HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeReclaimsUsedCurrent) {
 #if !HT_AMD
-  HipTest::HIP_SKIP_TEST("ROCM-only test");
+  HIP_SKIP_TEST("ROCM-only test");
   return;
 #endif
   const int device = 0;
@@ -1296,7 +1296,7 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeReclaimsUsedCurrent) {
  */
 HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_StolenPhysicalDataIntegrity) {
 #if !HT_AMD
-  HipTest::HIP_SKIP_TEST("ROCM-only regression test");
+  HIP_SKIP_TEST("ROCM-only regression test");
   return;
 #endif
   const int device = 0;
@@ -1402,7 +1402,7 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_StolenPhysicalDataIntegrity) {
  */
 HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch) {
 #if !HT_AMD
-  HipTest::HIP_SKIP_TEST("ROCM-only test");
+  HIP_SKIP_TEST("ROCM-only test");
   return;
 #endif
   int numDevices = 0;
@@ -1504,7 +1504,7 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch) {
  */
 HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_CrossGraphFreeAfterExecDestroy) {
 #if !HT_AMD
-  HipTest::HIP_SKIP_TEST("ROCM-only regression test");
+  HIP_SKIP_TEST("ROCM-only regression test");
   return;
 #endif
   const int device = 0;
@@ -1572,7 +1572,7 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_CrossGraphFreeAfterExecDestroy) {
  */
 HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_CrossDevicePoolRouting) {
 #if !HT_AMD
-  HipTest::HIP_SKIP_TEST("ROCM-only test");
+  HIP_SKIP_TEST("ROCM-only test");
   return;
 #endif
   int numDevices = 0;
