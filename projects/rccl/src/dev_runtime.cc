@@ -3119,6 +3119,7 @@ fail:
 NCCL_API(ncclResult_t, ncclCommWindowDeregister, ncclComm_t comm, ncclWindow_t win);
 
 ncclResult_t ncclCommWindowDeregister_impl(struct ncclComm* comm, struct ncclWindow_vidmem* winDev) {
+  NCCLCHECK(CommCheck(comm, __func__, "comm"));
   ncclResult_t ret = ncclSuccess;
   int saveDev;
   cudaStream_t stream;
@@ -3421,6 +3422,20 @@ ncclResult_t ncclWinGetUserPtr(struct ncclComm* comm, struct ncclWindow_vidmem* 
   NCCLCHECK(PtrCheck(outUserPtr, __func__, "outUserPtr"));
 
   if (!comm->symmetricSupport) {
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+    // RCCL: windowRegisterNonSym creates windows without symmetric support, and winSorted holds all of them.
+    struct ncclDevrState* devr = &comm->devrState;
+    for (int i = 0; i < devr->winSortedCount; i++) {
+      if (devr->winSorted[i].win->vidmem != win) continue;
+      *outUserPtr = devr->winSorted[i].win->userPtr;
+      return ncclSuccess;
+    }
+    // ncclCommWindowRegister hands out a NULL window only when windows are unsupported or NCCL_WIN_ENABLE=0.
+    if (win != nullptr || (comm->hostRmaSupport && ncclParamWinEnable())) {
+      WARN("%s: window %p is not registered with this communicator", __func__, (void*)win);
+      return ncclInvalidArgument;
+    }
+#endif
     INFO(NCCL_INIT, "Symmetric registration is not supported in this communicator.");
     *outUserPtr = nullptr;
     return ncclSuccess;
