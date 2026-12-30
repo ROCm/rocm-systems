@@ -8,7 +8,7 @@ Performance model
 
 ROCm Compute Profiler exposes detailed metrics for CDNA™ architecture-based AMD Instinct™
 MI-series GPUs, for select RDNA™ architecture-based AMD Ryzen™ APUs, and for
-RDNA4 architecture-based AMD Radeon™ GPUs with the supported analysis configurations.
+RDNA3 and RDNA4 architecture-based AMD Radeon™ GPUs with the supported analysis configurations.
 
 Use the following pages for architecture-specific naming, panel layout, and conceptual
 overview:
@@ -33,7 +33,7 @@ overview:
 
 * **RDNA3-RDNA4** - :doc:`AMD RDNA architecture (RDNA3-RDNA4) <rdna/rdna-performance-model>`:
   Architecture, top-level block diagram, metric descriptions and chapters for each block.
-  RDNA3.5 support covers Ryzen APUs only, and RDNA4 support covers discrete GPUs only.
+  RDNA3 support covers discrete GPUs and Ryzen APUs. RDNA3.5 support covers Ryzen APUs only, and RDNA4 support covers discrete GPUs only.
 
   * :doc:`rdna/system-speed-of-light`
 

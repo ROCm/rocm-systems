@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler - RDNA3.5 (gfx115x) and RDNA4 (gfx120x) shader engine overview and navigation.
-   :keywords: ROCm Compute Profiler, RDNA, RDNA 3.5, gfx115x, shader engine, RDNA 4, gfx120x
+   :description: ROCm Compute Profiler - RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx120x) shader engine overview and navigation.
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3, RDNA 3.5, gfx110x, gfx115x, shader engine, RDNA 4, gfx120x
 
 .. _rdna-shader-engine:
 
@@ -8,7 +8,7 @@
 Shader engine
 ===============
 
-On RDNA3.5 and RDNA4, shader engines (SEs) partition the programmable graphics and compute array into repeating slices.
+On RDNA3, RDNA3.5 and RDNA4, shader engines (SEs) partition the programmable graphics and compute array into repeating slices.
 Within each SE, the Workgroup Manager (SPI) accepts dispatched kernels and schedules waves onto Workgroup Processors (WGPs).
 Each WGP pairs two Compute Units (CUs) that share execution resources and execute the scheduled waves.
 On RDNA4, a GPU has up to 4 shader engines, and each shader engine has up to 8 WGPs (16 CUs). Each WGP has a 128 KB Local Data Share (LDS).

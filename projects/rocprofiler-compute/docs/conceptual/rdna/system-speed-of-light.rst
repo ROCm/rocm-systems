@@ -1,6 +1,6 @@
 .. meta::
     :description: ROCm Compute Profiler performance model: System Speed-of-Light (RDNA3-RDNA4)
-    :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, RDNA4, gfx115x, gfx120x, system speed of light
+    :keywords: ROCm Compute Profiler, RDNA, RDNA3, RDNA3.5, RDNA4, gfx110x, gfx115x, gfx120x, system speed of light
 
 .. _sys-sol-rdna:
 
@@ -8,8 +8,8 @@
 System Speed-of-Light
 ======================
 
-The page lists the System Speed-of-Light metrics for RDNA3.5 (gfx115x) and
-RDNA4 (gfx120x). System Speed-of-Light is a high-level summary of workload
+The page lists the System Speed-of-Light metrics for RDNA3 (gfx110x),
+RDNA3.5 (gfx115x) and RDNA4 (gfx120x). System Speed-of-Light is a high-level summary of workload
 performance. It highlights the most important metrics for how your workload
 is performing on the target GPU, so you can spot bottlenecks before diving
 into block-specific panels.
@@ -34,9 +34,15 @@ GPU Speed-of-Light
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-sys-sol-gpu-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: sys-sol-gpu-gfx115x
          :file: _templates/metrics_table.j2
@@ -53,9 +59,15 @@ Compute Throughput
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-sys-sol-compute-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: sys-sol-compute-gfx115x
          :file: _templates/metrics_table.j2
@@ -72,9 +84,15 @@ Memory Throughput
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-sys-sol-memory-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: sys-sol-memory-gfx115x
          :file: _templates/metrics_table.j2
@@ -85,8 +103,8 @@ Memory Throughput
       .. jinja:: rdna4-sys-sol-memory-gfx120x
          :file: _templates/metrics_table.j2
 
-RDNA3.5 metrics
-===============
+RDNA3 and RDNA3.5 metrics
+=========================
 
 The ``VALU FLOPs`` metrics use aggregate VALU instruction counters, which include FP16,
 FP32, and FP64 contributions together. Wave Matrix Multiply-Accumulate (WMMA) instructions follow a separate Instruction Set Architecture (ISA)
@@ -95,7 +113,7 @@ path and are not broken out in this panel.
 Wavefronts and FLOPs accounting
 -------------------------------
 
-RDNA3.5 supports both Wave32 (wavefront size 32: primary execution mode) and Wave64 (wavefront size 64).
+RDNA3 and RDNA3.5 support both Wave32 (wavefront size 32: primary execution mode) and Wave64 (wavefront size 64).
 The wavefront size is fixed per kernel at compile time. The profiler reads
 ``Wave Size`` from the hardware specs reported by ``rocminfo``, however a given
 kernel may also been compiled for the other size. When that happens, treat the
@@ -107,45 +125,30 @@ peak rates here as approximations. The ``VALU FLOPs`` metric in this panel scale
 Dual-issue VALU (VOPD)
 ----------------------
 
-RDNA3.5 supports a dual-issue path to the VALU. A pair of independent
-VALU operations can be encoded into a single instruction and issued together in
-the same cycle. The RDNA ISA refers to this encoding as Vector Operation - Dual (VOPD). Hardware
-accepts the pairing only when register, opcode, and operand constraints are
-satisfied, and the compiler emits VOPD when those constraints hold.
+RDNA3 and RDNA3.5 can issue two independent VALU operations in the same cycle,
+as one instruction. The RDNA ISA calls this encoding Vector Operation - Dual
+(VOPD). It works only in Wave32 and only for some pairs of operations.
 
-The aggregate ``VALU FLOPs`` metric in this panel uses the ``FP32`` single-issue Fused Multiply-Add (FMA) ceiling as the peak. A workload that leverages heavy VALU dual-issue,
-or that runs packed FP16, can therefore report a percentage of peak above
-100%. To gauge how much of the throughput is coming from VOPD, inspect the
-``Instructions - Dual VALU (VOPD)`` metric on the :doc:`wgp` panel, which counts
-``SQ_INSTS_DUAL_VALU_WAVE32``.
+``VALU FLOPs`` counts a dual-issued pair as one instruction, so it does not show
+the extra work. To see how much a kernel uses VOPD, check
+``Instructions - Dual VALU (VOPD)`` on the :doc:`WGP page <wgp>`.
 
 Peak theoretical VALU rates
 ---------------------------
 
-The values below are per CU, before multiplying by the CU count and the shader
-clock. These values anchor the percentage of peak reported for the FLOPs metrics.
-
-* FP32 FMA single-issue: 128 FLOPs/CU/cycle. Two SIMD32 lanes per CU
-  (``SIMD per CU``), Wave32 (``Wave Size`` 32), multiplied by two for FMA.
-* FP32 VOPD dual-issue: 256 FLOPs/CU/cycle. Paired dual-VALU instructions such
-  as ``V_DUAL_ADD_F32`` and ``V_DUAL_MUL_F32``.
-* FP16 packed FMA single-issue: 256 FLOPs/CU/cycle. Packed FP16 runs at twice
-  the FP32 rate.
-* FP16 packed VOPD dual-issue: 512 FLOPs/CU/cycle. Dual-issue packed FP16
-  pairings.
-* FP64 FMA: 4 FLOPs/CU/cycle. RDNA3.5 runs FP64 FMA at 1/32 of the FP32
-  single-issue FMA rate.
-* Mixed FP32 single-issue with FP16 packed dual-issue (illustrative ceiling):
-  about 384 FLOPs/CU/cycle combined (128 + 256).
+The peak of ``VALU FLOPs`` is 128 FLOPs per CU per cycle: two SIMD32 units per
+CU, 32 lanes each, and two operations for each FP32 FMA. The metric is an
+estimate, because the counter does not separate data types.
 
 Bandwidth and cache metrics
 ---------------------------
 
-The peaks of the GL0 (TCP Cache), GL1, GL2 and SQC throughput metrics are estimates. No
-public RDNA3.5 table gives them, so their percentage of peak is approximate. The
-memory hierarchy runs GL0 (TCP Cache) -> GL1 -> GL2 -> system memory via GCEA. Each level's
-ceiling is one peak transfer per cycle, scaled by instance count and
-``Max SCLK``:
+The peaks of the GL0 (TCP Cache), GL1, GL2 and SQC throughput metrics are estimates,
+so their percentage of peak is approximate. The memory hierarchy runs
+GL0 (TCP Cache) -> GL1 -> GL2 -> GCEA -> device memory.
+
+Each peak assumes that every cache makes one transfer per cycle at the maximum clock
+(``Max SCLK``):
 
 * GL0 (TCP Cache): One 128-byte cacheline per cycle per CU:
   ``CU per GPU * 128 B/cycle * Max SCLK``
@@ -190,8 +193,8 @@ Bandwidth and cache metrics
 ---------------------------
 
 The memory hierarchy runs GL0 (TCP) -> GL1 write-combining buffer -> GL2 -> Infinity Cache (MALL) -> VRAM.
-Metrics that have a peak use one transfer per cycle per instance, scaled by instance
-count and ``Max SCLK``.
+Each peak assumes that every cache makes one transfer per cycle at the maximum clock
+(``Max SCLK``).
 
 * Scalar data cache: One 64-byte request per cycle per SQC instance, so the peak is
   ``SQC per GPU * 64 B/cycle * Max SCLK``.

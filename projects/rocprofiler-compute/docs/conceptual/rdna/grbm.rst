@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler - RDNA3.5 (gfx115x) and RDNA4 (gfx120x) GRBM GPU and shader-engine utilization.
-   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, GRBM, RDNA4, gfx120x
+   :description: ROCm Compute Profiler - RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx120x) GRBM GPU and shader-engine utilization.
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3, RDNA3.5, gfx110x, gfx115x, GRBM, RDNA4, gfx120x
 
 .. _rdna-grbm:
 
@@ -22,9 +22,15 @@ GPU utilization
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-gpu-utilization-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-gpu-utilization-gfx115x
          :file: _templates/metrics_table.j2
@@ -41,9 +47,15 @@ Shader engine utilization
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-shader-engine-utilization-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-shader-engine-utilization-gfx115x
          :file: _templates/metrics_table.j2

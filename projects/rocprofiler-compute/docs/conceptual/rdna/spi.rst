@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler - RDNA3.5 and RDNA4 Workgroup Manager (SPI) metrics
-   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, SPI, Shader Processor, RDNA4, gfx120x
+   :description: ROCm Compute Profiler - RDNA3, RDNA3.5 and RDNA4 Workgroup Manager (SPI) metrics
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3, RDNA3.5, gfx110x, gfx115x, SPI, Shader Processor, RDNA4, gfx120x
 
 .. _rdna-spi:
 
@@ -22,9 +22,15 @@ SPI utilization
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-spi-utilization-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-spi-utilization-gfx115x
          :file: _templates/metrics_table.j2
@@ -40,9 +46,14 @@ Wave dispatch statistics
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      RDNA3 has no wave dispatch statistics table.
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-wave-dispatch-statistics-gfx115x
          :file: _templates/metrics_table.j2

@@ -7,7 +7,7 @@ Compatible GPUs/APUs
 ***********************
 
 The following table lists SoCs (System on Chip) tested for compatibility with
-ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct™ GPUs, AMD Radeon GPUs, and AMD Ryzen™ APUs specifications.
+ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct™ GPUs, AMD Radeon™ GPUs, and AMD Ryzen™ APUs specifications.
 
 .. _def-soc:
 
@@ -54,6 +54,9 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct
       * - Strix Halo, Strix Point, Gorgon Halo, Gorgon Point and Krackan Point (gfx1150, gfx1151, gfx1152, gfx1153)
         - Supported ✅ (see :doc:`/conceptual/rdna/rdna-performance-model`)
 
+      * - RDNA3 (gfx1103)
+        - Supported ✅ (see :doc:`/conceptual/rdna/rdna-performance-model`)
+
   .. tab-item:: AMD Radeon GPUs
 
     .. list-table::
@@ -62,8 +65,8 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct
       * - Platform
         - Status
 
-      * - Navi 48 (gfx1201)
-        - Supported ✅ (experimental, see :doc:`/conceptual/rdna/rdna-performance-model`)
+      * - RDNA3 (gfx1100, gfx1101 and gfx1102)
+        - Supported ✅ (see :doc:`/conceptual/rdna/rdna-performance-model`)
 
-      * - Navi 44 (gfx1200)
+      * - RDNA4 (gfx1200 and gfx1201)
         - Supported ✅ (experimental, see :doc:`/conceptual/rdna/rdna-performance-model`)

@@ -1,6 +1,6 @@
 .. meta::
-   :description: Learn about the GL1 Cache metrics in ROCm Compute Profiler, including utilization, request statistics, cache performance, the GL1-GL2 interface, and stalls on RDNA3.5 (gfx115x).
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GL1, GL1 Cache, GL1C
+   :description: Learn about the GL1 Cache metrics in ROCm Compute Profiler, including utilization, request statistics, cache performance, the GL1-GL2 interface, and stalls on RDNA3 (gfx110x) and RDNA3.5 (gfx115x).
+   :keywords: ROCm Compute Profiler, RDNA, gfx110x, gfx115x, GL1, GL1 Cache, GL1C
 
 .. _rdna-gl1:
 
@@ -9,7 +9,7 @@ GL1
 ===
 
 **GL1 Cache** is the shared L1 inside each shader array, supplied by GL0 (TCP) and forwarding traffic toward GL2.
-On RDNA3.5 it is a read cache with one GL1 per shader array. On RDNA4 it is a write-combining buffer rather than a cache, and the tool counts one GL1 instance per shader array. On RDNA4, the System Speed-of-Light panel has no ``GL1 Cache Hit Rate`` metric, and the roofline has no ``L1`` roof.
+On RDNA3 and RDNA3.5 it is a read cache with one GL1 per shader array. On RDNA4 it is a write-combining buffer rather than a cache, and the tool counts one GL1 instance per shader array. On RDNA4, the System Speed-of-Light panel has no ``GL1 Cache Hit Rate`` metric, and the roofline has no ``L1`` roof.
 For GL0 panels, see :doc:`gl0-cache`. For downstream GL2 panels after GL1, see :doc:`gl2-cache`; for GCEA beyond GL2, see :doc:`gcea`.
 
 .. note::
@@ -26,9 +26,15 @@ GL1 Cache utilization
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-gl1-cache-utilization-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-gl1-cache-utilization-gfx115x
          :file: _templates/metrics_table.j2
@@ -44,9 +50,15 @@ GL1 Cache request statistics
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-gl1-cache-request-statistics-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-gl1-cache-request-statistics-gfx115x
          :file: _templates/metrics_table.j2
@@ -63,9 +75,15 @@ GL1 Cache performance
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-gl1-cache-performance-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-gl1-cache-performance-gfx115x
          :file: _templates/metrics_table.j2
@@ -81,9 +99,15 @@ GL1-GL2 interface
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-gl1-gl2-interface-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-gl1-gl2-interface-gfx115x
          :file: _templates/metrics_table.j2
@@ -99,9 +123,15 @@ GL1 Cache stalls
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-gl1-cache-stalls-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-gl1-cache-stalls-gfx115x
          :file: _templates/metrics_table.j2

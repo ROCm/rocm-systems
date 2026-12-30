@@ -138,12 +138,155 @@ for context_name, (view_title, table_title) in cdna_section_map.items():
 
 # Load per-arch RDNA metrics YAMLs
 rdna_metrics = {}
-for arch in ["gfx115x", "gfx120x"]:
+for arch in ["gfx110x", "gfx115x", "gfx120x"]:
     with open(f"data/metrics/{arch}_metrics.yaml") as f:
         rdna_metrics[arch] = yaml.safe_load(f)
 
+gfx110x_metrics = rdna_metrics["gfx110x"]
 gfx115x_metrics = rdna_metrics["gfx115x"]
 gfx120x_metrics = rdna_metrics["gfx120x"]
+
+# RDNA gfx110x: jinja context id -> view title and table title
+rdna_gfx110x_section_map = {
+    "rdna3-sys-sol-gpu-gfx110x": ("System Speed-of-Light", "GPU Speed-of-Light"),
+    "rdna3-sys-sol-compute-gfx110x": ("System Speed-of-Light", "Compute Throughput"),
+    "rdna3-sys-sol-memory-gfx110x": ("System Speed-of-Light", "Memory Throughput"),
+    "rdna3-wavefront-launch-stats-gfx110x": (
+        "Workgroup Processor (WGP)",
+        "Wavefront Launch Stats",
+    ),
+    "rdna3-wave-dispatch-gfx110x": ("Workgroup Processor (WGP)", "Wave Dispatch"),
+    "rdna3-wave-life-gfx110x": ("Workgroup Processor (WGP)", "Wave Life"),
+    "rdna3-wave-instruction-mix-gfx110x": (
+        "Workgroup Processor (WGP)",
+        "Wave Instruction Mix",
+    ),
+    "rdna3-vmem-instruction-mix-gfx110x": (
+        "Workgroup Processor (WGP)",
+        "VMEM Instruction Mix",
+    ),
+    "rdna3-lds-instruction-mix-gfx110x": (
+        "Workgroup Processor (WGP)",
+        "LDS Instruction Mix",
+    ),
+    "rdna3-wait-state-analysis-gfx110x": (
+        "Workgroup Processor (WGP)",
+        "Wait State Analysis",
+    ),
+    "rdna3-wgp-instruction-cache-gfx110x": (
+        "Workgroup Processor (WGP)",
+        "Instruction Cache",
+    ),
+    "rdna3-wgp-scalar-data-cache-gfx110x": (
+        "Workgroup Processor (WGP)",
+        "Scalar Data Cache",
+    ),
+    "rdna3-wgp-utilization-gfx110x": ("Workgroup Processor (WGP)", "WGP Utilization"),
+    "rdna3-gpu-utilization-gfx110x": (
+        "Graphics Register Bus Manager (GRBM)",
+        "GPU Utilization",
+    ),
+    "rdna3-shader-engine-utilization-gfx110x": (
+        "Graphics Register Bus Manager (GRBM)",
+        "Shader Engine Utilization",
+    ),
+    "rdna3-spi-utilization-gfx110x": ("Workgroup Manager (SPI)", "SPI Utilization"),
+    "rdna3-cpc-utilization-gfx110x": (
+        "Command Processor Compute (CPC)",
+        "CPC Utilization",
+    ),
+    "rdna3-cpc-interface-utilization-gfx110x": (
+        "Command Processor Compute (CPC)",
+        "CPC Interface Utilization",
+    ),
+    "rdna3-mec-stall-cycles-gfx110x": (
+        "Command Processor Compute (CPC)",
+        "MEC Stall Cycles",
+    ),
+    "rdna3-cpc-memory-requests-gfx110x": (
+        "Command Processor Compute (CPC)",
+        "CPC Memory Requests",
+    ),
+    "rdna3-mec-instruction-cache-gfx110x": (
+        "Command Processor Compute (CPC)",
+        "MEC Instruction Cache",
+    ),
+    "rdna3-gl0-utilization-gfx110x": ("GL0 Cache (TCP Cache)", "GL0 Utilization"),
+    "rdna3-gl0-request-statistics-gfx110x": (
+        "GL0 Cache (TCP Cache)",
+        "GL0 Request Statistics",
+    ),
+    "rdna3-gl0-cache-performance-gfx110x": (
+        "GL0 Cache (TCP Cache)",
+        "GL0 Cache Performance",
+    ),
+    "rdna3-gl0-gl1-interface-gfx110x": ("GL0 Cache (TCP Cache)", "GL0-GL1 Interface"),
+    "rdna3-gl0-stalls-gfx110x": ("GL0 Cache (TCP Cache)", "GL0 Stalls"),
+    "rdna3-gl1-cache-utilization-gfx110x": ("GL1 Cache (L1)", "GL1 Cache Utilization"),
+    "rdna3-gl1-cache-request-statistics-gfx110x": (
+        "GL1 Cache (L1)",
+        "GL1 Cache Request Statistics",
+    ),
+    "rdna3-gl1-cache-performance-gfx110x": ("GL1 Cache (L1)", "GL1 Cache Performance"),
+    "rdna3-gl1-cache-stalls-gfx110x": ("GL1 Cache (L1)", "GL1 Cache Stalls"),
+    "rdna3-gl1-gl2-interface-gfx110x": ("GL1 Cache (L1)", "GL1-GL2 Interface"),
+    "rdna3-gl2-cache-performance-gfx110x": ("GL2 Cache (L2)", "GL2 Cache Performance"),
+    "rdna3-gl2-cache-request-statistics-gfx110x": (
+        "GL2 Cache (L2)",
+        "GL2 Cache Request Statistics",
+    ),
+    "rdna3-gl2-cache-bandwidth-gfx110x": ("GL2 Cache (L2)", "GL2 Cache Bandwidth"),
+    "rdna3-dram-read-interface-gfx110x": (
+        "Graphics Core Efficiency Arbiter (GCEA)",
+        "DRAM Read Interface",
+    ),
+    "rdna3-dram-write-interface-gfx110x": (
+        "Graphics Core Efficiency Arbiter (GCEA)",
+        "DRAM Write Interface",
+    ),
+    "rdna3-system-arbiter-sarb-gfx110x": (
+        "Graphics Core Efficiency Arbiter (GCEA)",
+        "System Arbiter (SARB)",
+    ),
+    "rdna3-return-interface-gfx110x": (
+        "Graphics Core Efficiency Arbiter (GCEA)",
+        "Return Interface",
+    ),
+    "rdna3-memory-chart-instruction-cache-gfx110x": (
+        "Memory Chart",
+        "Instruction Cache",
+    ),
+    "rdna3-memory-chart-scalar-data-cache-gfx110x": (
+        "Memory Chart",
+        "Scalar Data Cache",
+    ),
+    "rdna3-memory-chart-tcp-cache-gfx110x": (
+        "Memory Chart",
+        "TCP Cache (GL0 Vector Cache)",
+    ),
+    "rdna3-memory-chart-lds-local-data-share-gfx110x": (
+        "Memory Chart",
+        "LDS (Local Data Share)",
+    ),
+    "rdna3-memory-chart-tcp-gl1-interface-gfx110x": (
+        "Memory Chart",
+        "TCP-GL1 Interface",
+    ),
+    "rdna3-memory-chart-gl1-cache-gfx110x": ("Memory Chart", "GL1 Cache (L1)"),
+    "rdna3-memory-chart-gl1-gl2-interface-gfx110x": (
+        "Memory Chart",
+        "GL1-GL2 Interface",
+    ),
+    "rdna3-memory-chart-gl2-cache-gfx110x": ("Memory Chart", "GL2 Cache (L2)"),
+    "rdna3-memory-chart-gcea-to-vram-gfx110x": (
+        "Memory Chart",
+        "Graphics Core Efficiency Arbiter (GCEA) to Device Memory",
+    ),
+    "rdna3-memory-chart-wgps-gfx110x": ("Memory Chart", "Workgroup Processors (WGPs)"),
+}
+
+for context_name, (view_title, table_title) in rdna_gfx110x_section_map.items():
+    jinja_contexts[context_name] = {"data": gfx110x_metrics[view_title][table_title]}
 
 # RDNA gfx115x: jinja context id -> view title and table title
 rdna_gfx115x_section_map = {
@@ -184,6 +327,10 @@ rdna_gfx115x_section_map = {
     "rdna115x-wgp-scalar-data-cache-gfx115x": (
         "Workgroup Processor (WGP)",
         "Scalar Data Cache",
+    ),
+    "rdna115x-wgp-utilization-gfx115x": (
+        "Workgroup Processor (WGP)",
+        "WGP Utilization",
     ),
     "rdna115x-gpu-utilization-gfx115x": (
         "Graphics Register Bus Manager (GRBM)",

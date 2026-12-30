@@ -8,7 +8,7 @@
 Roofline
 ========
 
-Profile mode runs the roofline benchmark unless you select blocks with ``-b`` or ``--set`` that do not include block 4. Before you compare runs, set ``STABLE_STD`` and use the same performance state for every run. See :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
+Roofline is not supported on RDNA3. On RDNA3.5 and RDNA4, profile mode runs the roofline benchmark unless you select blocks with ``-b`` or ``--set`` that do not include block 4. Before you compare runs, set ``STABLE_STD`` and use the same performance state for every run. See :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
 The benchmark measures the roofs in the
 performance state that is active, and ``STABLE_STD`` fixes lower clocks than
@@ -52,9 +52,14 @@ Roofline performance rates
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      Roofline is not supported on RDNA3.
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-roofline-performance-rates-gfx115x
          :file: _templates/metrics_table.j2
@@ -71,9 +76,14 @@ Roofline plot points
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      Roofline is not supported on RDNA3.
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-roofline-plot-points-gfx115x
          :file: _templates/metrics_table.j2
