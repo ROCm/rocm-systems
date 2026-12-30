@@ -55,6 +55,8 @@ void* MemManagerMalloc(size_t n) {
 // mem_manager.cc allocates its jobs with new (std::nothrow); the watch catches a double delete of one.
 #include "WatchedDelete.h"
 
+extern ncclResult_t g_memCommEnsureReadyResult;  // fakes/mem_manager_micro_fakes.cc
+
 namespace {
 
 constexpr int kDev = 2;
@@ -1021,6 +1023,17 @@ TEST_F(MemManagerMicrotest, Reimport_SkipsTheNodeCheckWithoutPeerInfo) {
 }
 
 // Public Suspend/Resume entry points
+
+TEST_F(MemManagerMicrotest, SuspendImpl_NotReadyCommInAGroup_IsRecordedForTheGroup) {
+  g_memCommEnsureReadyResult = ncclInvalidArgument;
+  ncclGroupDepth = 1;
+  ncclGroupError = ncclSuccess;
+  EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), NCCL_SUSPEND_MEM), ncclInvalidArgument);
+  EXPECT_EQ(ncclGroupError, ncclInvalidArgument);
+  ncclGroupDepth = 0;
+  ncclGroupError = ncclSuccess;
+  g_memCommEnsureReadyResult = ncclSuccess;
+}
 
 TEST_F(MemManagerMicrotest, SuspendImpl_RejectsBadCommAndFlagsBeforeTheGroup) {
   ScopedHook commCheck(g_commCheck, [](ncclComm*) { return ncclInvalidArgument; });

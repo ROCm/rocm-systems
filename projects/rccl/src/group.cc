@@ -685,6 +685,28 @@ static void groupJobUnlinkComms(struct ncclGroupJob* groupJob) {
   }
 }
 
+// A failed group drops its deferred tasks. Run by a later group, they would write through the caller's out-pointers or
+// perform a call that returned an error. ceInitTaskQueue stays: the comm is already marked as having CE initialized.
+static void groupDropDeferredTasks(struct ncclComm* comm) {
+  while (!ncclIntruQueueEmpty(&comm->devrState.regTaskQueue)) {
+    free(ncclIntruQueueDequeue(&comm->devrState.regTaskQueue));
+  }
+  while (!ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue)) {
+    struct ncclDevrCommCreateTask* task = ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
+    freeDevCommRequirements(task->reqs);
+    free(task);
+  }
+  while (!ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue)) {
+    free(ncclIntruQueueDequeue(&comm->rmaCeInitTaskQueue));
+  }
+  while (!ncclIntruQueueEmpty(&comm->suspendTaskQueue)) {
+    free(ncclIntruQueueDequeue(&comm->suspendTaskQueue));
+  }
+  while (!ncclIntruQueueEmpty(&comm->resumeTaskQueue)) {
+    free(ncclIntruQueueDequeue(&comm->resumeTaskQueue));
+  }
+}
+
 static void groupCleanup(struct ncclComm** groupCommHeadPtr,
                          struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next>* asyncJobsPtr,
                          ncclResult_t error) {
@@ -747,6 +769,7 @@ static void groupCleanup(struct ncclComm** groupCommHeadPtr,
         }
       } else if (type == ncclGroupTaskTypeSymRegister) {
         comm->ceColl.stagingPending = false;  // its CE task was just dropped with the planner
+        groupDropDeferredTasks(comm);
       }
       if (!comm->config.blocking) (void)ncclCommSetAsyncError(comm, error);
       comm = next;

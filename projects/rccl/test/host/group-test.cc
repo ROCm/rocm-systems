@@ -1839,6 +1839,39 @@ TEST_F(GroupCleanupTest, CollectiveType_ReclaimsPlannerAndSetsAsyncErrorOnlyForN
     << "only the non-blocking comm, specifically, may receive ncclCommSetAsyncError";
 }
 
+TEST_F(GroupCleanupTest, SymRegisterType_DropsTheDeferredTasksButKeepsCeInit) {
+  const int type = ncclGroupTaskTypeSymRegister;
+  ncclComm* comm = MakeJoinedComm(type, /*blocking=*/1);
+  struct ncclDevrRegTask* reg = nullptr;
+  struct ncclDevrCommCreateTask* create = nullptr;
+  struct ncclRmaCeInitTask* rmaCeInit = nullptr;
+  struct ncclMemManagerTask* suspend = nullptr;
+  struct ncclMemManagerTask* resume = nullptr;
+  struct ncclCeInitTask* ceInit = nullptr;
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&reg, 1));
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&create, 1));
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&rmaCeInit, 1));
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&suspend, 1));
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&resume, 1));
+  ASSERT_EQ(ncclSuccess, ncclCalloc(&ceInit, 1));
+  ncclIntruQueueEnqueue(&comm->devrState.regTaskQueue, reg);
+  ncclIntruQueueEnqueue(&comm->devrState.commCreateTaskQueue, create);
+  ncclIntruQueueEnqueue(&comm->rmaCeInitTaskQueue, rmaCeInit);
+  ncclIntruQueueEnqueue(&comm->suspendTaskQueue, suspend);
+  ncclIntruQueueEnqueue(&comm->resumeTaskQueue, resume);
+  ncclIntruQueueEnqueue(&comm->ceInitTaskQueue, ceInit);
+
+  groupCleanup(ncclGroupCommHead, &ncclAsyncJobs, ncclInvalidArgument);
+
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->devrState.commCreateTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->rmaCeInitTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->suspendTaskQueue));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&comm->resumeTaskQueue));
+  ASSERT_FALSE(ncclIntruQueueEmpty(&comm->ceInitTaskQueue));
+  free(ncclIntruQueueDequeue(&comm->ceInitTaskQueue));
+}
+
 TEST_F(GroupCleanupTest, RawTaskType_DrainsRawTaskQueueAndResetsClassifiedQueues) {
   const int type = ncclGroupTaskTypeRawTask;
   ncclComm* comm = MakeJoinedComm(type, /*blocking=*/0);

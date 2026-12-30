@@ -1084,7 +1084,7 @@ ncclResult_t ncclCommSuspend_impl(ncclComm_t comm, int flags) {
   NCCL_NVTX3_FUNC_RANGE;
 
   NCCLCHECK(ncclGroupErrCheck(CommCheck(comm, "ncclCommSuspend", "comm")));
-  NCCLCHECK(ncclCommEnsureReady(comm));
+  NCCLCHECK(ncclGroupErrCheck(ncclCommEnsureReady(comm)));
 
   // RCCL: reject flags==0 and unknown bits before group barrier.
   if (flags == 0 || (flags & ~NCCL_SUSPEND_MEM) != 0) {
