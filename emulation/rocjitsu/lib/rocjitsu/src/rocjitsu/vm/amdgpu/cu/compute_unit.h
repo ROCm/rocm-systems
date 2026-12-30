@@ -174,7 +174,7 @@ public:
     MemoryWaitDiagnostics xcnt_diagnostics = MemoryWaitDiagnostics::Off;
     /// Opt in to gfx1250 WMMA co-execution spacing diagnostics independently.
     MemoryWaitDiagnostics wmma_hazard_diagnostics = MemoryWaitDiagnostics::Off;
-    /// Opt in to gfx1250 expert scheduling VA_VDST diagnostics independently.
+    /// Opt in to gfx1250 expert scheduling dependency diagnostics independently.
     MemoryWaitDiagnostics expert_wait_diagnostics = MemoryWaitDiagnostics::Off;
 
     ArithmeticPolicy arithmetic{};

@@ -2713,7 +2713,7 @@ void ComputeUnitCore::report_expert_wait(void *context, const ExpertWaitTracker:
   auto &cu = wf.raw_cu();
   ++cu.expert_wait_diagnostic_count_;
   // When no encodable threshold is smaller than the positions ordered after
-  // the VALU, any wait proves it. Such schedules rely on latency alone; keep
+  // the producer, any wait proves it. Such schedules rely on latency alone; keep
   // them from using up the reports of dependencies that need a specific wait.
   const bool any_wait = hazard.ordered > hazard.required;
   auto &sites = cu.reported_expert_wait_sites_[any_wait];
@@ -2727,21 +2727,30 @@ void ComputeUnitCore::report_expert_wait(void *context, const ExpertWaitTracker:
   const std::string reg = hazard.reg.width == 1
                               ? std::format("v{}", first)
                               : std::format("v[{}:{}]", first, first + hazard.reg.width - 1);
+  const bool vm_vsrc = hazard.counter == ExpertWaitTracker::Counter::VmVsrc;
+  const std::string dependency =
+      vm_vsrc ? std::format("{} overwrite of {}, read by the memory instruction at pc={:#x}, which "
+                            "may not have read it yet with DEP_MODE=2. {} younger instruction{} of "
+                            "its VM_VSRC ordering group issued since",
+                            hazard.valu_consumer ? "VALU" : "memory", reg, hazard.producer_pc,
+                            hazard.issued, hazard.issued == 1 ? "" : "s")
+              : std::format("memory {} of {}, {} by the VALU at pc={:#x}, which can still be in "
+                            "flight with DEP_MODE=2. {} VA_VDST position{} issued since, {} known "
+                            "to complete after it",
+                            hazard.access == Access::Raw ? "read" : "overwrite", reg,
+                            hazard.access == Access::War ? "read" : "written", hazard.producer_pc,
+                            hazard.issued, hazard.issued == 1 ? "" : "s", hazard.ordered);
+  const std::string_view counter = vm_vsrc ? "vm_vsrc" : "va_vdst";
   util::Logger::warn(std::format(
-      "expert-wait: {} wg={} wave={} pc={:#x}: memory {} of {}, {} by the VALU at pc={:#x}, which "
-      "can still be in flight with DEP_MODE=2. {} VA_VDST position{} issued since, {} known to "
-      "complete after it; {}.",
-      cu.full_path(), wf.wg_id(), wf.wf_id(), hazard.consumer_pc,
-      hazard.access == Access::Raw ? "read" : "overwrite", reg,
-      hazard.access == Access::War ? "read" : "written", hazard.producer_pc, hazard.issued,
-      hazard.issued == 1 ? "" : "s", hazard.ordered,
-      any_wait ? std::string("no s_wait_alu VA_VDST wait follows it, and any would prove it")
-               : std::format("s_wait_alu depctr_va_vdst({}) is required", hazard.required)));
+      "expert-wait: {} wg={} wave={} pc={:#x}: {}; {}.", cu.full_path(), wf.wg_id(), wf.wf_id(),
+      hazard.consumer_pc, dependency,
+      any_wait
+          ? std::format("no s_wait_alu depctr_{} wait follows it, and any would prove it", counter)
+          : std::format("s_wait_alu depctr_{}({}) is required", counter, hazard.required)));
   if (sites.size() == kMaxMemoryWaitDiagnostics) {
-    util::Logger::warn(any_wait
-                           ? "expert-wait: further sites without any VA_VDST wait on this CU are "
-                             "suppressed"
-                           : "expert-wait: further sites on this CU are suppressed");
+    util::Logger::warn(any_wait ? "expert-wait: further sites without any dependency wait on "
+                                  "this CU are suppressed"
+                                : "expert-wait: further sites on this CU are suppressed");
   }
 }
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file expert_wait_hazard_test.cpp
-/// @brief gfx1250 VA_VDST dependencies in expert scheduling mode 2.
+/// @brief gfx1250 VA_VDST and VM_VSRC dependencies in expert scheduling mode 2.
 
 #include "compute_unit_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
@@ -62,8 +62,23 @@ std::vector<uint32_t> ds_load(uint8_t vdst) {
 std::vector<uint32_t> s_wait_alu(uint16_t simm16) {
   return words_of(cdna5::build_sopp(cdna5::kSWaitAluSopp, {.simm16 = simm16}));
 }
+std::vector<uint32_t> s_wait(uint16_t op, uint16_t threshold) {
+  return words_of(cdna5::build_sopp(op, {.simm16 = threshold}));
+}
+// GLOBAL with a NULL SADDR takes a 64-bit address in v[0:1].
+constexpr uint8_t kNullSgpr = 124;
+std::vector<uint32_t> global_store(uint8_t data) {
+  return words_of(cdna5::build_vglobal(cdna5::kGlobalStoreB32Vglobal,
+                                       {.saddr = kNullSgpr, .vsrc = data, .vaddr = 0}));
+}
+std::vector<uint32_t> global_load(uint8_t vdst) {
+  return words_of(cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal,
+                                       {.saddr = kNullSgpr, .vdst = vdst, .vaddr = 0}));
+}
 // depctr_va_vdst(N) with every other dependency field left at "no wait".
 constexpr uint16_t va_vdst(uint16_t n) { return static_cast<uint16_t>(n << 12 | 0x0fff); }
+// depctr_vm_vsrc(N) with every other dependency field left at "no wait".
+constexpr uint16_t vm_vsrc(uint16_t n) { return static_cast<uint16_t>(0xffe3 | n << 2); }
 
 class ExpertWaitTest : public ::testing::Test {
 protected:
@@ -188,9 +203,132 @@ TEST_F(ExpertWaitTest, DependenciesLeftWithoutAnyWaitAreReportedSeparately) {
   const std::string log = testing::internal::GetCapturedStderr();
   EXPECT_EQ(hazards(), 1u);
   EXPECT_NE(log.find("15 VA_VDST positions issued since, 15 known to complete after it; no "
-                     "s_wait_alu VA_VDST wait follows it, and any would prove it."),
+                     "s_wait_alu depctr_va_vdst wait follows it, and any would prove it."),
             std::string::npos)
       << log;
+}
+
+TEST_F(ExpertWaitTest, ValuOverwriteOfAnUnreadMemorySourceNeedsAVmVsrcWait) {
+  struct Case {
+    const char *name;
+    uint32_t dep_mode;
+    std::vector<uint32_t> between;
+    uint64_t expected;
+  };
+  const std::array cases = {
+      Case{"no wait", 2, {}, 1},
+      Case{"vm_vsrc(0)", 2, s_wait_alu(vm_vsrc(0)), 0},
+      // A completed LDS store has read its data.
+      Case{"dscnt(0)", 2, s_wait(cdna5::kSWaitDscntSopp, 0), 0},
+      Case{"loadcnt(0)", 2, s_wait(cdna5::kSWaitLoadcntSopp, 0), 1},
+      Case{"DEP_MODE 0", 0, {}, 0},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    ASSERT_NO_FATAL_FAILURE(setup(c.dep_mode));
+    ASSERT_NO_FATAL_FAILURE(issue(ds_store(4)));
+    if (!c.between.empty()) {
+      ASSERT_NO_FATAL_FAILURE(issue(c.between));
+    }
+    ASSERT_NO_FATAL_FAILURE(issue(v_mov(4)));
+    EXPECT_EQ(hazards(), c.expected);
+  }
+}
+
+TEST_F(ExpertWaitTest, YoungerInstructionsOfTheSameGroupAllowANonzeroVmVsrcWait) {
+  for (uint16_t threshold : {2, 3}) {
+    SCOPED_TRACE(threshold);
+    ASSERT_NO_FATAL_FAILURE(setup());
+    testing::internal::CaptureStderr();
+    ASSERT_NO_FATAL_FAILURE(issue(global_store(4)));
+    ASSERT_NO_FATAL_FAILURE(repeat(global_store(5), 2));
+    // LDS instructions read their sources in a separate order.
+    ASSERT_NO_FATAL_FAILURE(repeat(ds_store(6), 3));
+    ASSERT_NO_FATAL_FAILURE(issue(s_wait_alu(vm_vsrc(threshold))));
+    ASSERT_NO_FATAL_FAILURE(issue(v_mov(4)));
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(hazards(), threshold == 2 ? 0u : 1u);
+    if (threshold == 3) {
+      EXPECT_NE(log.find("VALU overwrite of v4, read by the memory instruction at pc=0x1000, "
+                         "which may not have read it yet with DEP_MODE=2. 2 younger "
+                         "instructions of its VM_VSRC ordering group issued since; s_wait_alu "
+                         "depctr_vm_vsrc(2) is required."),
+                std::string::npos)
+          << log;
+    }
+  }
+}
+
+TEST_F(ExpertWaitTest, OnlyTheOtherOrderingGroupCanOverwriteAnUnreadSource) {
+  struct Case {
+    const char *name;
+    std::vector<uint32_t> reader;
+    std::vector<uint32_t> writer;
+    uint64_t expected;
+  };
+  const std::array cases = {
+      Case{"VMEM reads, LDS writes", global_store(4), ds_load(4), 1},
+      Case{"LDS reads, VMEM writes", ds_store(4), global_load(4), 1},
+      Case{"VMEM reads, VMEM writes", global_store(4), global_load(4), 0},
+      Case{"LDS reads, LDS writes", ds_store(4), ds_load(4), 0},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    ASSERT_NO_FATAL_FAILURE(setup());
+    ASSERT_NO_FATAL_FAILURE(issue(c.reader));
+    ASSERT_NO_FATAL_FAILURE(issue(c.writer));
+    EXPECT_EQ(hazards(), c.expected);
+  }
+  // A completed store has read its data, but a load wait proves nothing about it.
+  for (const uint16_t op : {cdna5::kSWaitStorecntSopp, cdna5::kSWaitLoadcntSopp}) {
+    SCOPED_TRACE(op);
+    ASSERT_NO_FATAL_FAILURE(setup());
+    ASSERT_NO_FATAL_FAILURE(issue(global_store(4)));
+    ASSERT_NO_FATAL_FAILURE(issue(s_wait(op, 0)));
+    ASSERT_NO_FATAL_FAILURE(issue(ds_load(4)));
+    EXPECT_EQ(hazards(), op == cdna5::kSWaitStorecntSopp ? 0u : 1u);
+  }
+}
+
+TEST_F(ExpertWaitTest, MemoryInstructionsWithoutActiveLanesReadNoSources) {
+  ASSERT_NO_FATAL_FAILURE(setup());
+  wf->set_exec(0);
+  ASSERT_NO_FATAL_FAILURE(issue(ds_store(4)));
+  wf->set_exec(0xffffffffu);
+  ASSERT_NO_FATAL_FAILURE(issue(v_mov(4)));
+  EXPECT_EQ(hazards(), 0u);
+  // It still takes a position that proves an older source read.
+  ASSERT_NO_FATAL_FAILURE(issue(ds_store(5)));
+  wf->set_exec(0);
+  ASSERT_NO_FATAL_FAILURE(issue(ds_store(6)));
+  wf->set_exec(0xffffffffu);
+  ASSERT_NO_FATAL_FAILURE(issue(s_wait_alu(vm_vsrc(1))));
+  ASSERT_NO_FATAL_FAILURE(issue(v_mov(5)));
+  EXPECT_EQ(hazards(), 0u);
+}
+
+TEST_F(ExpertWaitTest, PrefetchesTakeVmVsrcPositionsInTheirGroups) {
+  // A FLAT prefetch belongs to the LDS group too; a global prefetch does not.
+  const auto flat_prefetch =
+      words_of(cdna5::build_vflat(cdna5::kFlatPrefetchB8Vflat, {.saddr = kNullSgpr, .vaddr = 0}));
+  const auto global_prefetch = words_of(
+      cdna5::build_vglobal(cdna5::kGlobalPrefetchB8Vglobal, {.saddr = kNullSgpr, .vaddr = 0}));
+  for (const auto &[prefetch, expected] :
+       {std::pair{flat_prefetch, 0u}, std::pair{global_prefetch, 1u}}) {
+    SCOPED_TRACE(expected);
+    ASSERT_NO_FATAL_FAILURE(setup());
+    ASSERT_NO_FATAL_FAILURE(issue(ds_store(4)));
+    ASSERT_NO_FATAL_FAILURE(issue(prefetch));
+    ASSERT_NO_FATAL_FAILURE(issue(s_wait_alu(vm_vsrc(1))));
+    ASSERT_NO_FATAL_FAILURE(issue(v_mov(4)));
+    EXPECT_EQ(hazards(), expected);
+  }
+  // A prefetch address only affects performance, so it is never checked.
+  ASSERT_NO_FATAL_FAILURE(setup());
+  ASSERT_NO_FATAL_FAILURE(issue(v_mov(0)));
+  ASSERT_NO_FATAL_FAILURE(issue(global_prefetch));
+  ASSERT_NO_FATAL_FAILURE(issue(v_mov(1)));
+  EXPECT_EQ(hazards(), 0u);
 }
 
 TEST_F(ExpertWaitTest, MemoryOverwritesOfValuSourcesAndResultsNeedAWait) {

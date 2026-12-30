@@ -699,7 +699,7 @@ The independent gfx1250 `wmma_hazard_diagnostics` key (`off` by default, or `war
 checks WMMA co-execution spacing; `wait_checking` does not override it. See
 [WMMA co-execution diagnostics](memory-wait-diagnostics.md#wmma-co-execution-diagnostics).
 The gfx1250 `expert_wait_diagnostics` key works the same way for
-[expert scheduling VA_VDST dependencies](memory-wait-diagnostics.md#expert-scheduling-va_vdst-diagnostics).
+[expert scheduling dependencies](memory-wait-diagnostics.md#expert-scheduling-dependency-diagnostics).
 
 Qualified [ISA diagnostics](isa-diagnostics.md) are always enabled, independently
 of memory-wait checking. The checks use decoded fields and existing operands;
