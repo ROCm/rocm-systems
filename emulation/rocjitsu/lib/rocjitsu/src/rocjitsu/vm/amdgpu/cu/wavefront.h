@@ -13,6 +13,7 @@
 #include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
+#include "rocjitsu/vm/amdgpu/cu/expert_wait_hazards.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/register_allocation.h"
@@ -845,6 +846,12 @@ public:
     }
     return *wmma_hazards_;
   }
+  ExpertWaitTracker &ensure_expert_waits() {
+    if (!expert_waits_) {
+      expert_waits_ = std::make_unique<ExpertWaitTracker>();
+    }
+    return *expert_waits_;
+  }
 
   /// @brief Return the wait counters for outstanding memory operations.
   /// @returns Reference to the wait counters.
@@ -1581,6 +1588,9 @@ public:
     if (wmma_hazards_) {
       wmma_hazards_->clear();
     }
+    if (expert_waits_) {
+      expert_waits_->clear();
+    }
     wait_counters_ = {};
     end_reason_ = EndReason::None;
     wait_target_ = {};
@@ -1830,6 +1840,7 @@ private:
   MemoryWaitShadow memory_wait_shadow_;
   std::unique_ptr<MemoryWaitScoreboard> memory_wait_scoreboard_;
   std::unique_ptr<WmmaHazardTracker> wmma_hazards_;
+  std::unique_ptr<ExpertWaitTracker> expert_waits_;
   WaitCounters wait_counters_; ///< Outstanding memory operation counters.
 
   uint32_t ttmp_[16] = {}; ///< Trap temporary registers (TTMP0-15).

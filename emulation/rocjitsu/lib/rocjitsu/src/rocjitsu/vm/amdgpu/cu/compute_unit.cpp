@@ -334,10 +334,9 @@ bool has_setreg_vgpr_msb_fixup(const ComputeUnitCore::Config &config) {
   return target != nullptr && target->capabilities.setreg_vgpr_msb_fixup;
 }
 
-bool has_wmma_hazard_checks(const ComputeUnitCore::Config &config) {
+bool targets_gfx1250(const ComputeUnitCore::Config &config) {
   const IsaTargetBinding *target = concrete_target(config);
-  return config.wmma_hazard_diagnostics != MemoryWaitDiagnostics::Off && target != nullptr &&
-         target->public_id == ROCJITSU_CODE_TARGET_GFX1250;
+  return target != nullptr && target->public_id == ROCJITSU_CODE_TARGET_GFX1250;
 }
 
 bool is_privileged(const Wavefront &wf) { return (wf.status_raw() & kPrivilegedStatusBit) != 0; }
@@ -510,8 +509,11 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
       vgpr_allocation_block_size_(vgpr_allocation_block_size),
       scratch_slots_per_cu_(config.num_wf_slots), scratch_ids_per_cu_(config.num_wf_slots),
       setreg_vgpr_msb_fixup_(has_setreg_vgpr_msb_fixup(config)),
-      wmma_hazard_checks_(has_wmma_hazard_checks(config)), decoder_(create_decoder(config)),
-      l2_(l2), l1_scalar_(l2),
+      wmma_hazard_checks_(config.wmma_hazard_diagnostics != MemoryWaitDiagnostics::Off &&
+                          targets_gfx1250(config)),
+      expert_wait_checks_(config.expert_wait_diagnostics != MemoryWaitDiagnostics::Off &&
+                          targets_gfx1250(config)),
+      decoder_(create_decoder(config)), l2_(l2), l1_scalar_(l2),
       l1_vector_(l2, memory ? memory->transaction_policy() : MemoryTransactionPolicy{},
                  host_cpu_flags()),
       inst_cache_(l2), lds_(config.lds_size_kb), scalar_mem_pipeline_(&l1_scalar_),
@@ -519,10 +521,10 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
   // Admitted built-in architectures always provide a decoder.
   assert(decoder_ && "validated ComputeUnit architecture must provide a decoder");
 
-  // A WMMA spacing check must observe each S_WAIT_ALU.
+  // WMMA spacing and expert scheduling checks must observe each S_WAIT_ALU.
   direct_alu_hints_ = (config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
                        config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5) &&
-                      !wmma_hazard_checks_;
+                      !wmma_hazard_checks_ && !expert_wait_checks_;
 
   // Decoded instructions use heap storage: cache entries and asynchronous
   // work can outlive an issue quantum and move between execution workers.
@@ -2706,6 +2708,34 @@ void ComputeUnitCore::report_wmma_hazard(void *context, const WmmaHazardTracker:
   }
 }
 
+void ComputeUnitCore::report_expert_wait(void *context, const ExpertWaitTracker::Hazard &hazard) {
+  auto &wf = *static_cast<Wavefront *>(context);
+  auto &cu = wf.raw_cu();
+  ++cu.expert_wait_diagnostic_count_;
+  auto &sites = cu.reported_expert_wait_sites_;
+  const std::pair site{hazard.producer_pc, hazard.consumer_pc};
+  if (sites.size() >= kMaxMemoryWaitDiagnostics || std::ranges::find(sites, site) != sites.end()) {
+    return;
+  }
+  sites.push_back(site);
+  using Access = ExpertWaitTracker::Access;
+  const auto first = hazard.reg.index;
+  const std::string reg = hazard.reg.width == 1
+                              ? std::format("v{}", first)
+                              : std::format("v[{}:{}]", first, first + hazard.reg.width - 1);
+  util::Logger::warn(std::format(
+      "expert-wait: {} wg={} wave={} pc={:#x}: memory {} of {}, {} by the VALU at pc={:#x}, which "
+      "can still be in flight with DEP_MODE=2. {} VA_VDST position{} issued since, {} known to "
+      "complete after it; s_wait_alu depctr_va_vdst({}) is required.",
+      cu.full_path(), wf.wg_id(), wf.wf_id(), hazard.consumer_pc,
+      hazard.access == Access::Raw ? "read" : "overwrite", reg,
+      hazard.access == Access::War ? "read" : "written", hazard.producer_pc, hazard.issued,
+      hazard.issued == 1 ? "" : "s", hazard.ordered, hazard.required));
+  if (sites.size() == kMaxMemoryWaitDiagnostics) {
+    util::Logger::warn("expert-wait: further sites on this CU are suppressed");
+  }
+}
+
 void ComputeUnitCore::lock_gds_sources(const Instruction &inst, Wavefront &wf, uint64_t sequence) {
   const RegisterAccess registers(wf);
   const uint64_t lanes = registers.gds_source_lanes(inst);
@@ -4437,7 +4467,7 @@ ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const Decode
       const bool submitted = may_submit && window->submit_mma(decoded.value());
       if (submitted) {
         check_static_isa_diagnostics(*inst, *active);
-        check_wmma_hazards(*inst, *active);
+        check_issue_hazards(*inst, *active);
         if (issuer) {
           window->reserve_issuer(*issuer);
         }

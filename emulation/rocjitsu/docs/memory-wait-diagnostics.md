@@ -147,6 +147,37 @@ A warning means the ISA's spacing requirement is not met in that execution; it
 does not show that hardware produced a wrong value. Emulation computes WMMA results
 eagerly, so the emulated values do not change.
 
+## Expert scheduling VA_VDST diagnostics
+
+A gfx1250 wave that sets `WAVE_SCHED_MODE.DEP_MODE` to 2 turns off the hardware
+VA_VDST interlock between VALUs and vector memory instructions. LLVM's expert
+scheduling mode and hipBLASLt kernels scheduled by StinkyTofu use it. The program
+must then wait with `s_wait_alu depctr_va_vdst(N)` before a memory instruction reads
+a VGPR that an older VALU writes, or writes a VGPR that an older VALU reads or writes.
+The core can check these dependencies; the check is off by default. Enable it with
+`--component-config compute_unit:expert_wait_diagnostics=warn` or the
+`expert_wait_diagnostics` key, as for the WMMA check above.
+
+```asm
+v_wmma_f32_16x16x128_fp8_fp8 v[64:71], v[0:15], v[16:31], v[64:71]
+s_branch loop                    // loop: s_wait_alu depctr_va_vdst(12)
+ds_load_b32 v31, v0              // expert-wait: overwrite of v31, read by the WMMA
+```
+
+VALUs complete in order within their pipe (core, transcendental, double precision
+and XDL), and an XDL writing at least eight VGPRs completes after every older VALU.
+A wait for N proves an older VALU complete when at least N younger VA_VDST positions
+must complete after it. The warning gives both PCs, the shared registers, the
+positions issued since the VALU, how many of them must complete after it, and the
+largest `depctr_va_vdst` threshold that would prove it complete. A VALU skipped for
+an empty EXEC mask takes no position. Dependencies between VALUs stay interlocked
+and are not checked. Counter capacity and instruction latency are not used as
+proofs, so a schedule that relies on the time a VALU takes to complete is reported.
+Older VALUs beyond 64 positions of their own pipe are no longer tracked. VM_VSRC
+dependencies, in which a VALU overwrites a VGPR that an older memory instruction
+has not yet read, are not checked yet. Reporting follows the WMMA check: each CU
+prints a producer and consumer pair once, up to 16 pairs.
+
 ## Coverage
 
 The checker tracks scalar and vector register results from both memory pipelines and

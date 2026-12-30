@@ -857,6 +857,15 @@ parse_compute_unit_config(const ComponentConfig &cfg, rocjitsu::IsaFamily arch,
       return emit_error.emit() << "wmma_hazard_diagnostics must be warn or off";
     }
   }
+  if (auto it = cfg.find("expert_wait_diagnostics"); it != cfg.end()) {
+    if (it->second == "off") {
+      cc.expert_wait_diagnostics = amdgpu::MemoryWaitDiagnostics::Off;
+    } else if (it->second == "warn") {
+      cc.expert_wait_diagnostics = amdgpu::MemoryWaitDiagnostics::Warn;
+    } else {
+      return emit_error.emit() << "expert_wait_diagnostics must be warn or off";
+    }
+  }
   return cc;
 }
 
@@ -1099,7 +1108,7 @@ ComponentResult make_component(ComponentBuild &build, simdojo::CompositeComponen
 util::Result validate_cu_policy(std::string_view key, const flatbuffers::String *value,
                                 util::DiagnosticEmitter emit_error) {
   if (key == "memory_wait_diagnostics" || key == "xcnt_diagnostics" ||
-      key == "wmma_hazard_diagnostics") {
+      key == "wmma_hazard_diagnostics" || key == "expert_wait_diagnostics") {
     if (!value || (value->string_view() != "off" && value->string_view() != "warn")) {
       return emit_error.emit() << key << " must be warn or off";
     }
@@ -1144,7 +1153,8 @@ amdgpu::L2Cache *find_cu_l2(const simdojo::Node *parent) {
 bool supports_override(const ComponentBuild &build, std::string_view type, std::string_view key) {
   if (type == "compute_unit") {
     return key == "memory_wait_diagnostics" || key == "xcnt_diagnostics" ||
-           key == "wmma_hazard_diagnostics" || key == "arithmetic_semantics" ||
+           key == "wmma_hazard_diagnostics" || key == "expert_wait_diagnostics" ||
+           key == "arithmetic_semantics" ||
            std::ranges::any_of(kNumericCuSettings, [key](const auto &s) { return s.key == key; });
   }
   return (type == "iod" && key == "num_hbm_stacks") ||
