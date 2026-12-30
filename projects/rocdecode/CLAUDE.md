@@ -181,3 +181,16 @@ every environment has.
   subfolder capped at ≤4K for a faster sanity check. Each run reports its own elapsed time.
 
 See `test/README.md` for details.
+
+## Stability checking
+
+The `/stability` skill (`test/stability_check.py`) decodes the error/corrupted stream set
+with the `videoDecode` sample, through both the FFmpeg demuxer and the built-in reader, and
+fails on any decode that does not end gracefully: a crash, an exit before the end-of-decode
+report (including a decoder exception), a hang, or an amdgpu fault/reset in the kernel log.
+It is **on-demand**, and the skill asks before starting because a VCN hang can need a
+reboot.
+
+- Streams are located via `ROCDECODE_STABILITY_DIR` (default `$HOME/rocDecodeStability`)
+  with `AvcStability`, `HevcStability`, `Av1Stability`, `Vp9Stability` subdirectories.
+- `/stability avc quick` narrows the run; see `test/README.md` for statuses and options.
