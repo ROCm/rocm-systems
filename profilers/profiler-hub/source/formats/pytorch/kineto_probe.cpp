@@ -4,7 +4,12 @@
 #include "kineto_probe.hpp"
 #include "kineto_format.hpp"
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace profiler_hub::pytorch
@@ -13,69 +18,133 @@ namespace
 {
 constexpr std::size_t k_text_probe_bytes = std::size_t{ 64 } * 1024;
 
-bool
-read_plain_prefix(input_file& file, std::string& text)
+// How far past the window a schemaVersion value is read on when the window ends inside
+// it.
+constexpr std::size_t k_version_read_on_bytes = 256;
+
+constexpr std::string_view k_version_key = "\"schemaVersion\"";
+
+// The text of one file, plain or gzip, read front to back. The members of a gzip file are
+// one text, as the loader reads them.
+class text_source_t
 {
-    text.resize(k_text_probe_bytes);
-    text.resize(file.read(text.data(), text.size()));
-    return !file.read_error() && !text.empty();
-}
-
-bool
-read_gzip_prefix(input_file& file, const gzip_codec& codec, std::string& text)
-{
-    const auto stream = codec.open_stream();
-    if(!stream) return false;
-
-    std::vector<unsigned char> in(std::size_t{ 16 } * 1024);
-    text.resize(k_text_probe_bytes);
-    gzip_buffers_t buffers{};
-    std::size_t    produced = 0;
-    bool           ok       = true;
-
-    while(produced < text.size())
+public:
+    [[nodiscard]] static std::unique_ptr<text_source_t> open(const std::string& path,
+                                                             const file_system& fs,
+                                                             const gzip_codec&  codec)
     {
-        if(buffers.avail_in == 0)
-        {
-            buffers.avail_in = file.read(in.data(), in.size());
-            buffers.next_in  = in.data();
-            if(file.read_error())
-            {
-                ok = false;
-                break;
-            }
-            if(buffers.avail_in == 0) break;
-        }
-        buffers.next_out  = reinterpret_cast<unsigned char*>(text.data()) + produced;
-        buffers.avail_out = text.size() - produced;
-        const auto r      = stream->inflate(buffers);
-        produced          = text.size() - buffers.avail_out;
-        if(r == gzip_status_t::stream_end) break;
-        if(r != gzip_status_t::ok)
-        {
-            ok = false;
-            break;
-        }
+        auto file = fs.open_read(path);
+        if(!file) return nullptr;
+
+        unsigned char head[2] = {};
+        const auto    n       = file->read(head, sizeof(head));
+        if(file->read_error() || !file->rewind()) return nullptr;
+        const bool gzip = n == sizeof(head) && head[0] == 0x1f && head[1] == 0x8b;
+        return std::unique_ptr<text_source_t>{ new text_source_t{
+            std::move(file), codec, gzip } };
     }
 
-    text.resize(produced);
-    return ok && produced > 0;
+    // Appends up to @p max_bytes of text; fewer only at the end of the file. False when
+    // the file cannot be read or is not valid gzip.
+    bool read(std::string& text, std::size_t max_bytes)
+    {
+        const std::size_t start = text.size();
+        text.resize(start + max_bytes);
+        std::size_t produced = 0;
+        const bool  ok = m_gzip ? read_gzip(text.data() + start, max_bytes, produced)
+                                : read_plain(text.data() + start, max_bytes, produced);
+        text.resize(start + produced);
+        return ok;
+    }
+
+private:
+    text_source_t(std::unique_ptr<input_file> file, const gzip_codec& codec, bool gzip)
+    : m_file{ std::move(file) }
+    , m_codec{ codec }
+    , m_gzip{ gzip }
+    , m_in(gzip ? std::size_t{ 16 } * 1024 : 0)
+    {}
+
+    bool read_plain(char* out, std::size_t size, std::size_t& produced)
+    {
+        produced = m_file->read(out, size);
+        return !m_file->read_error();
+    }
+
+    bool read_gzip(char* out, std::size_t size, std::size_t& produced)
+    {
+        if(!m_stream)
+        {
+            m_stream = m_codec.open_stream();
+            if(!m_stream) return false;
+        }
+
+        while(produced < size)
+        {
+            if(m_buffers.avail_in == 0)
+            {
+                m_buffers.avail_in = m_file->read(m_in.data(), m_in.size());
+                m_buffers.next_in  = m_in.data();
+                if(m_file->read_error()) return false;
+                if(m_buffers.avail_in == 0) return true;
+            }
+            if(m_member_ended)
+            {
+                while(m_buffers.avail_in != 0 && *m_buffers.next_in == 0)
+                {
+                    ++m_buffers.next_in;
+                    --m_buffers.avail_in;
+                }
+                if(m_buffers.avail_in == 0) continue;
+                if(!m_stream->reset()) return false;
+                m_member_ended = false;
+            }
+            m_buffers.next_out  = reinterpret_cast<unsigned char*>(out) + produced;
+            m_buffers.avail_out = size - produced;
+            const auto r        = m_stream->inflate(m_buffers);
+            produced            = size - m_buffers.avail_out;
+            if(r == gzip_status_t::stream_end)
+            {
+                m_member_ended = true;
+            }
+            else if(r != gzip_status_t::ok)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::unique_ptr<input_file>  m_file;
+    const gzip_codec&            m_codec;
+    bool                         m_gzip;
+    std::unique_ptr<gzip_stream> m_stream;
+    std::vector<unsigned char>   m_in;
+    gzip_buffers_t               m_buffers{};
+    bool                         m_member_ended = false;
+};
+
+// The first 64 KiB of text; false when the file cannot be read or holds no text.
+bool
+read_window(text_source_t& source, std::string& text)
+{
+    return source.read(text, k_text_probe_bytes) && !text.empty();
 }
 
+// True when the last whole "schemaVersion" key in @p window is followed by nothing but
+// the rest of its value: spaces, a colon, digits up to the end of the window.
 bool
-read_prefix(const std::string& path,
-            const file_system& fs,
-            const gzip_codec&  codec,
-            std::string&       text)
+version_may_continue(std::string_view window)
 {
-    const auto file = fs.open_read(path);
-    if(!file) return false;
-
-    unsigned char head[2] = {};
-    const auto    n       = file->read(head, sizeof(head));
-    if(file->read_error() || !file->rewind()) return false;
-    const bool gzip = n == sizeof(head) && head[0] == 0x1f && head[1] == 0x8b;
-    return gzip ? read_gzip_prefix(*file, codec, text) : read_plain_prefix(*file, text);
+    const auto at = window.rfind(k_version_key);
+    if(at == std::string_view::npos) return false;
+    auto rest = window.substr(at + k_version_key.size());
+    rest.remove_prefix(std::min(rest.find_first_not_of(" \t\r\n"), rest.size()));
+    if(rest.empty()) return true;
+    if(rest.front() != ':') return false;
+    rest.remove_prefix(1);
+    rest.remove_prefix(std::min(rest.find_first_not_of(" \t\r\n"), rest.size()));
+    return rest.find_first_not_of("0123456789") == std::string_view::npos;
 }
 }  // namespace
 
@@ -86,8 +155,9 @@ kineto_prefix_matches(const std::string& path,
 {
     try
     {
+        const auto  source = text_source_t::open(path, fs, codec);
         std::string text;
-        return read_prefix(path, fs, codec, text) && looks_like_kineto(text);
+        return source && read_window(*source, text) && looks_like_kineto(text);
     } catch(...)
     {
         return false;
@@ -102,12 +172,23 @@ probe_kineto(const std::string& path, const file_system& fs, const gzip_codec& c
     result.trace_schema = reader_types::trace_schema_t::pytorch_kineto;
     try
     {
+        const auto  source = text_source_t::open(path, fs, codec);
         std::string text;
-        if(read_prefix(path, fs, codec, text))
+        if(!source || !read_window(*source, text)) return result;
+
+        std::uint32_t version = schema_version_in_prefix(text);
+        if(version == 0 && text.size() == k_text_probe_bytes &&
+           version_may_continue(text))
         {
-            result.schema_version.major = schema_version_in_prefix(text);
-            result.status               = PH_RESULT_SUCCESS;
+            // The window ends inside the value of a key it holds: read the rest of it. A
+            // key that starts past the window is not one the window holds.
+            const std::size_t window_size = text.size();
+            if(!source->read(text, k_version_read_on_bytes)) return result;
+            text.resize(std::min(text.size(), text.find(k_version_key, window_size)));
+            version = schema_version_in_prefix(text);
         }
+        result.schema_version.major = version;
+        result.status               = PH_RESULT_SUCCESS;
     } catch(...)
     {
         result.schema_version.major = 0;
