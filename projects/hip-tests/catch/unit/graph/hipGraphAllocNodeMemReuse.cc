@@ -1182,12 +1182,14 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegressi
   HIP_CHECK(hipGraphDestroy(gB));
 
   constexpr int kRounds = 8;
+  // A and B run concurrently within a round; each exec's previous launch is drained before
+  // it is relaunched, since a non-AutoFreeOnLaunch relaunch requires its free to have run.
   for (int i = 0; i < kRounds; ++i) {
     HIP_CHECK(hipGraphLaunch(eA, streamA));
     HIP_CHECK(hipGraphLaunch(eB, streamB));
+    HIP_CHECK(hipStreamSynchronize(streamA));
+    HIP_CHECK(hipStreamSynchronize(streamB));
   }
-  HIP_CHECK(hipStreamSynchronize(streamA));
-  HIP_CHECK(hipStreamSynchronize(streamB));
 
   std::vector<float> host(numElems);
   HIP_CHECK(hipMemcpy(host.data(), outA, kAllocSize, hipMemcpyDeviceToHost));
@@ -1542,10 +1544,12 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_ExternalFreeAllowsRelaunch) {
 
   SECTION("hipFreeAsync") {
     for (int i = 0; i < kRelaunches; ++i) {
+      // No sync between the free and the relaunch; the sync after the launch keeps the
+      // previous launch's alloc from still being queued when the next free is issued.
       HIP_CHECK(hipFreeAsync(dptr, stream));
       HIP_CHECK(hipGraphLaunch(exec, stream));
+      HIP_CHECK(hipStreamSynchronize(stream));
     }
-    HIP_CHECK(hipStreamSynchronize(stream));
   }
 
   SECTION("hipFree") {
