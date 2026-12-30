@@ -171,15 +171,17 @@ void ExpertWaitTracker::issue(const Instruction &inst, Wavefront &wf, void *cont
   }
   max_vm_vsrc_wait_ = largest_wait(arch, WaitCounterKind::VmVsrc);
   if (const auto kind = WaitcheckTarget::expert_valu_kind(inst, arch)) {
-    RegisterSet defs;
-    for (int i = 0; i < inst.num_dst_operands(); ++i) {
-      if (const auto reg = inst.dst_operand(i)->to_register_ref()) {
-        defs.expand(*reg);
+    if (!wf.exec()) {
+      RegisterSet defs;
+      for (int i = 0; i < inst.num_dst_operands(); ++i) {
+        if (const auto reg = inst.dst_operand(i)->to_register_ref()) {
+          defs.expand(*reg);
+        }
       }
-    }
-    if (!wf.exec() &&
-        !WaitcheckTarget::expert_valu_issues_without_active_lanes(inst, defs, arch, wf.wf_size())) {
-      return;
+      if (!WaitcheckTarget::expert_valu_issues_without_active_lanes(inst, defs, arch,
+                                                                    wf.wf_size())) {
+        return;
+      }
     }
     const Pipe pipe = *kind == WaitEventKind::ValuMatrix  ? Matrix
                       : *kind == WaitEventKind::ValuTrans ? Trans
@@ -222,7 +224,8 @@ void ExpertWaitTracker::issue(const Instruction &inst, Wavefront &wf, void *cont
   if (!lds && !vmem) {
     return;
   }
-  std::vector<ClassifiedEvent> events;
+  // Only the issuing thread checks a wave; reuse the classification storage.
+  thread_local std::vector<ClassifiedEvent> events;
   if (WaitcheckTarget::classify_events_into(inst, arch, events, /*include_expert=*/false)
           .failed()) {
     return;
