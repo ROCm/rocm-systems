@@ -4,12 +4,16 @@
 #
 # See LICENSE.txt for more license information
 
-"""In-place all-gather over GIN put + signal from FlyDSL kernels, per backend.
+"""In-place and out-of-place all-gather over GIN put + signal from FlyDSL kernels.
 
 Every rank sends its ``size`` bytes straight to every other rank: one
 communicator over all ranks, no hierarchy. The output is ``nranks * size``
-bytes and rank ``r``'s contribution already sits in sub-slot ``r`` of it, so
-each put reads and writes the same window offset.
+bytes. In-place (default), rank ``r``'s contribution already sits in sub-slot
+``r`` of the output, so each put reads and writes the same window offset. With
+``--out-of-place``, rank ``r``'s contribution sits in the window's ``src``
+slot: thread 0 of each CTA puts its chunk from ``src`` to sub-slot ``r`` of
+every peer's ``dst``, while all threads of the CTA copy the local chunk from
+``src`` to sub-slot ``r`` of ``dst`` directly on the GPU.
 
 The contribution is split over ``blocks`` CTAs of one thread. CTA ``b`` puts
 its chunk to every peer and signals ``b * nranks + r`` there, one signal per
@@ -51,10 +55,10 @@ import torch
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 
-from gin_harness import (COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, NET_BYTES, NUM_SIGNALS, GinRank,
-                         _clock, _halves, _load_u64, _put, _store_lsa_time, _u64, _wait, _world,
-                         add_node_args, human, node_kwargs, on_host, ops, pattern, run_meta,
-                         run_ranks, zero_, zeros)
+from gin_harness import (COOP_BYTES, LSA_THREADS, MAX_BLOCKS, MO_ACQUIRE, NET_BYTES, NUM_SIGNALS,
+                         GinRank, _clock, _halves, _load_u64, _put, _store_lsa_time, _u64, _wait,
+                         _world, add_node_args, human, node_kwargs, on_host, ops, pattern,
+                         run_meta, run_ranks, zero_, zeros)
 
 KIB, MIB = 1 << 10, 1 << 20
 BLOCK_BYTES = 256 * KIB         # one CTA per this much of a contribution, up to MAX_BLOCKS
@@ -105,6 +109,76 @@ def launch_allgather(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32, a4:
         grid=(nblocks, 1, 1), block=(1, 1, 1), stream=stream)
 
 
+def _make_oop(vec):
+    """Out-of-place all-gather: thread 0 puts from src to peers' dst, all threads copy self."""
+    words, shift = vec // 4, vec.bit_length() - 1
+
+    def copy_one(src, dst, e):
+        off = _u64(e) << shift
+        v = fx.generic_load(ops.as_global_ptr(src + off), dtype=fx.Int32, count=words)
+        fx.generic_store(ops.as_global_ptr(dst + off), v)
+
+    @flyc.kernel
+    def k_allgather_oop(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.Int32,
+                        coop_lo: fx.Int32, coop_hi: fx.Int32, win_lo: fx.Int32, win_hi: fx.Int32,
+                        buf_lo: fx.Int32, buf_hi: fx.Int32, slot_lo: fx.Int32, slot_hi: fx.Int32,
+                        chunk_lo: fx.Int32, chunk_hi: fx.Int32, bases_lo: fx.Int32,
+                        bases_hi: fx.Int32, times_lo: fx.Int32, times_hi: fx.Int32,
+                        nblocks: fx.Int32, iters: fx.Int32):
+        bx, _, _ = fx.block_idx
+        tx, _, _ = fx.thread_idx
+        bi, t = fx.Int32(bx), fx.Int32(tx)
+        dc = ops.recombine(dc_lo, dc_hi)
+        net = fx.Uint64(ops.recombine(net_lo, net_hi)) + _u64(bi) * NET_BYTES
+        coop = fx.Uint64(ops.recombine(coop_lo, coop_hi)) + _u64(bi) * COOP_BYTES
+        if t == 0:
+            ops.coop_init_thread(coop)
+            ops.gin_init(net, ops.gin_backend_mask_all(), dc, fx.Int32(0))
+        win = ops.recombine(win_lo, win_hi)
+        buf = fx.Uint64(ops.recombine(buf_lo, buf_hi))
+        times = ops.recombine(times_lo, times_hi)
+        slot = fx.Uint64(ops.recombine(slot_lo, slot_hi))
+        chunk = fx.Uint64(ops.recombine(chunk_lo, chunk_hi))
+        base = _load_u64(ops.recombine(bases_lo, bases_hi), bi)
+        team = _world(dc)
+        n, r, _ = team
+        size = chunk * _u64(nblocks)
+        src_off = chunk * _u64(bi)
+        dst_off = slot + size * _u64(r) + src_off
+        src, dst = buf + src_off, buf + dst_off
+        nvec = fx.Int32(chunk >> shift)
+        t0 = _clock()
+        for i in fx.range(iters):
+            if t == 0:
+                for k in fx.range(fx.Int32(1), n):
+                    _put(net, team, (r + k) % n, win, dst_off, src_off, chunk, bi * n + r, coop)
+            for e in fx.range(t, nvec, LSA_THREADS):
+                copy_one(src, dst, e)
+            if t == 0:
+                for k in fx.range(fx.Int32(1), n):
+                    _wait(net, coop, bi * n + (r + n - k) % n, base + _u64(i) + 1)
+            fx.gpu.barrier()
+        if t == 0:
+            _store_lsa_time(times, bi, _clock())
+            _store_lsa_time(times, fx.Int32(MAX_BLOCKS) + bi, t0)
+            ops.gin_flush(net, coop, fx.Int32(MO_ACQUIRE))
+
+    @flyc.jit
+    def launch_oop(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32, a4: fx.Int32,
+                   a5: fx.Int32, a6: fx.Int32, a7: fx.Int32, p0: fx.Int32, p1: fx.Int32,
+                   s0: fx.Int32, s1: fx.Int32, c0: fx.Int32, c1: fx.Int32, b0: fx.Int32,
+                   b1: fx.Int32, t0: fx.Int32, t1: fx.Int32, nblocks: fx.Int32 = 1,
+                   iters: fx.Int32 = 1, stream: fx.Stream = fx.Stream(None)):
+        k_allgather_oop(a0, a1, a2, a3, a4, a5, a6, a7, p0, p1, s0, s1, c0, c1, b0, b1, t0, t1,
+                        fx.Int32(nblocks), fx.Int32(iters)).launch(
+            grid=(nblocks, 1, 1), block=(LSA_THREADS, 1, 1), stream=stream)
+
+    return launch_oop
+
+
+OOP_KERNELS = {vec: _make_oop(vec) for vec in (8, 16)}
+
+
 def blocks_for(size, cap):
     """CTAs for a contribution of ``size`` bytes: one per BLOCK_BYTES, a power of two up to cap."""
     blocks = 1
@@ -113,7 +187,7 @@ def blocks_for(size, cap):
     return blocks
 
 
-def rank_main(rank, nranks, uid, backend, barrier, sizes, max_blocks, budget):
+def rank_main(rank, nranks, uid, backend, barrier, sizes, max_blocks, budget, out_of_place=False):
     nsig = max(NUM_SIGNALS, max_blocks * nranks)
     g = GinRank(rank, nranks, uid, nranks * max(sizes), backend, signals=nsig)
     hz = g.calibrate_clock()
@@ -125,9 +199,16 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, max_blocks, budget):
     def allgather(size, blocks, iters):
         bases.copy_(torch.tensor(rounds, dtype=torch.int64))
         barrier.wait()
-        launch_allgather(*g.handles(), *_halves(g.slot, size // blocks, bases.data_ptr(),
-                                                times.data_ptr()),
-                         nblocks=blocks, iters=iters)
+        chunk = size // blocks
+        if out_of_place:
+            vec = 16 if chunk >= 16 else 8
+            OOP_KERNELS[vec](*g.handles(), *_halves(g.buf.data_ptr(), g.slot, chunk,
+                                                    bases.data_ptr(), times.data_ptr()),
+                             nblocks=blocks, iters=iters)
+        else:
+            launch_allgather(*g.handles(), *_halves(g.slot, chunk, bases.data_ptr(),
+                                                    times.data_ptr()),
+                             nblocks=blocks, iters=iters)
         torch.cuda.synchronize()
         for b in range(blocks):
             rounds[b] += iters
@@ -137,7 +218,10 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, max_blocks, budget):
     for size in sizes:
         blocks = blocks_for(size, max_blocks)
         zero_(g.dst)
-        g.dst[rank * size:(rank + 1) * size].copy_(pattern(rank, size, g.device))
+        if out_of_place:
+            g.src[:size].copy_(pattern(rank, size, g.device))
+        else:
+            g.dst[rank * size:(rank + 1) * size].copy_(pattern(rank, size, g.device))
         torch.cuda.synchronize()
         iters = max(5, min(200, budget // (size * nranks)))
         allgather(size, blocks, max(2, iters // 10))   # warm-up
@@ -172,6 +256,8 @@ def main():
     ap.add_argument("--max-blocks", type=int, default=MAX_BLOCKS)
     ap.add_argument("--budget", type=int, default=2048 * MIB,
                     help="output bytes per size; sets the iteration count")
+    ap.add_argument("--out-of-place", action="store_true",
+                    help="read from the window's src slot and copy self directly to dst[rank]")
     ap.add_argument("--require", action="store_true",
                     help="fail, rather than skip, when a backend does not come up")
     ap.add_argument("--out", help="write the results as JSON (node 0 only)")
@@ -194,11 +280,13 @@ def main():
         print("sizes must be powers of two of at least 8 bytes")
         return 1
 
+    mode = "out-of-place" if args.out_of_place else "in-place"
     rc, results = 0, {}
     for backend in backends:
-        print(f"\n===== GIN {backend}: all-gather over {args.nranks} ranks =====", flush=True)
+        print(f"\n===== GIN {backend}: {mode} all-gather over {args.nranks} ranks =====", flush=True)
         res = run_ranks(rank_main, args.nranks, backend, timeout=args.timeout, sizes=sizes,
-                        max_blocks=args.max_blocks, budget=args.budget, **node_kwargs(args))
+                        max_blocks=args.max_blocks, budget=args.budget,
+                        out_of_place=args.out_of_place, **node_kwargs(args))
         statuses = {s for s, _ in res.values()}
         if statuses == {"unavailable"} and not args.require:
             print(f"SKIP: {next(iter(res.values()))[1]}")
@@ -231,7 +319,8 @@ def main():
         print(f"PASS: GIN {backend}")
     if args.out and args.node_rank == 0:
         with open(args.out, "w") as f:
-            json.dump(dict(meta=run_meta(), nranks=args.nranks, results=results), f, indent=1)
+            json.dump(dict(meta=run_meta(), nranks=args.nranks, out_of_place=args.out_of_place,
+                           results=results), f, indent=1)
     return rc
 
 
