@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 
@@ -19,7 +20,18 @@ struct ByteInterval {
     }
     return ByteInterval{offset, offset + width};
   }
+
+  bool operator==(const ByteInterval &) const = default;
 };
+
+// Cover the bytes of both intervals. Either unknown interval makes the result unknown.
+constexpr std::optional<ByteInterval> join_intervals(std::optional<ByteInterval> a,
+                                                     std::optional<ByteInterval> b) {
+  if (!a || !b) {
+    return std::nullopt;
+  }
+  return ByteInterval{std::min(a->begin, b->begin), std::max(a->end, b->end)};
+}
 
 enum class IntervalRelation { Unknown, Disjoint, Identical, Overlap };
 
