@@ -2574,7 +2574,8 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
     // reserved2 exists only on the standard (non-ext) dispatch packet.
     if constexpr (std::is_same_v<AqlPacket, hsa_kernel_dispatch_packet_t>) {
       if (amd::activity_prof::IsEnabled(OP_ID_DISPATCH) &&
-          !dev().settings().ext_dispatch_packet_) {
+          extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE) !=
+              HSA_PACKET_TYPE_VENDOR_SPECIFIC) {
         packet->reserved2 = timestamp_->command().profilingInfo().correlation_id_;
       }
     }
@@ -2606,7 +2607,8 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
       packet->amd_format = static_cast<hsa_amd_packet_type8_t>(rest & 0xFF);
       packet->setup = static_cast<uint8_t>((rest >> 8) & 0xFF);
     }
-    if (dev().settings().ext_dispatch_packet_) {
+    if (extractAqlBits(header, HSA_PACKET_HEADER_TYPE, HSA_PACKET_HEADER_WIDTH_TYPE) ==
+        HSA_PACKET_TYPE_VENDOR_SPECIFIC) {
       logAqlDispatchPacketExtended(
           roc_device_, gpu_queue_, header,
           reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(packet), index, priority_,
@@ -2681,7 +2683,10 @@ void VirtualGPU::adjustHeader(uint16_t& header) {
   if (fence_state_ == amd::Device::kCacheStateSystem &&
       expected_fence_state == amd::Device::kCacheStateSystem) {
     const bool any_order = (header & kBarrierBit) == 0;
-    header = dispatchPacketHeader_;
+    // Keep the launch's packet type: a kernel dispatch packet on an extended-packet queue
+    constexpr uint16_t kTypeMask = ((1U << HSA_PACKET_HEADER_WIDTH_TYPE) - 1U)
+                                   << HSA_PACKET_HEADER_TYPE;
+    header = static_cast<uint16_t>((dispatchPacketHeader_ & ~kTypeMask) | (header & kTypeMask));
     if (any_order) {
       header &= ~kBarrierBit;
     }
@@ -6470,11 +6475,33 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     // dispatchPacket.header = aqlHeader_;
     // dispatchPacket.setup |= sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
 
-    bool extDispatchPacket =
+    const bool clusters =
         (sizes.dimensions() > 0 && sizes.cluster()[0] > 1) ||
         (sizes.dimensions() > 1 && sizes.cluster()[1] > 1) ||
-        (sizes.dimensions() > 2 && sizes.cluster()[2] > 1) ||
-        dev().settings().ext_dispatch_packet_;
+        (sizes.dimensions() > 2 && sizes.cluster()[2] > 1);
+    bool extDispatchPacket = clusters || dev().settings().ext_dispatch_packet_;
+
+    // Round up both divisions to support OpenCL 2.0 non-uniform workgroups where
+    // newGlobalSize may not be a multiple of local or cluster size.
+    const uint32_t clusterCountX = sizes.dimensions() > 0
+        ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[0], (uint32_t)local[0]), (uint32_t)sizes.cluster()[0]) : 1;
+    const uint32_t clusterCountY = sizes.dimensions() > 1
+        ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[1], (uint32_t)local[1]), (uint32_t)sizes.cluster()[1]) : 1;
+    const uint32_t clusterCountZ = sizes.dimensions() > 2
+        ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[2], (uint32_t)local[2]), (uint32_t)sizes.cluster()[2]) : 1;
+
+    // The extended packet counts clusters in 16 bits along Y and Z, so a larger grid would wrap
+    // (65536 work-groups become 0, an empty dispatch). The kernel dispatch packet counts work-items
+    // in 32 bits and takes such a grid; only clusters need the extended packet.
+    if (extDispatchPacket && ((clusterCountY > UINT16_MAX) || (clusterCountZ > UINT16_MAX))) {
+      if (clusters) {
+        LogPrintfError("Cluster count [%u, %u, %u] exceeds the extended dispatch packet for: %s",
+                       clusterCountX, clusterCountY, clusterCountZ,
+                       gpuKernel.getDemangledName().c_str());
+        return false;
+      }
+      extDispatchPacket = false;
+    }
 
     if (extDispatchPacket) {
       auto& dispatchPacketExt = dispatchPacketUnion.extKernelDispatch;
@@ -6483,14 +6510,9 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
       dispatchPacketExt.cluster_size_y = sizes.dimensions() > 1 ? sizes.cluster()[1] : 1;
       dispatchPacketExt.cluster_size_z = sizes.dimensions() > 2 ? sizes.cluster()[2] : 1;
 
-      // Round up both divisions to support OpenCL 2.0 non-uniform workgroups where
-      // newGlobalSize may not be a multiple of local or cluster size.
-      dispatchPacketExt.cluster_count_x = sizes.dimensions() > 0
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[0], (uint32_t)local[0]), (uint32_t)sizes.cluster()[0]) : 1;
-      dispatchPacketExt.cluster_count_y = sizes.dimensions() > 1
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[1], (uint32_t)local[1]), (uint32_t)sizes.cluster()[1]) : 1;
-      dispatchPacketExt.cluster_count_z = sizes.dimensions() > 2
-          ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[2], (uint32_t)local[2]), (uint32_t)sizes.cluster()[2]) : 1;
+      dispatchPacketExt.cluster_count_x = clusterCountX;
+      dispatchPacketExt.cluster_count_y = static_cast<uint16_t>(clusterCountY);
+      dispatchPacketExt.cluster_count_z = static_cast<uint16_t>(clusterCountZ);
 
     } else {
       dispatchPacket.grid_size_x = sizes.dimensions() > 0 ? newGlobalSize[0] : 1;
@@ -6498,7 +6520,9 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
       dispatchPacket.grid_size_z = sizes.dimensions() > 2 ? newGlobalSize[2] : 1;
     }
 
-    if (dev().settings().groupMemCarveout_) {
+    // perf_hint exists only in the extended packet; in the kernel dispatch packet the same byte is
+    // the top of grid_size_z
+    if (extDispatchPacket && dev().settings().groupMemCarveout_) {
       const int requestedPercent = devKernel->workGroupInfo()->groupMemCarveout_;
       // -1 falls back to the device setting, which may also be -1 (no preference).
       int percent = requestedPercent >= 0 ? requestedPercent : dev().GetGroupMemCarveout();
@@ -6554,8 +6578,13 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
       }
     }
 
-    // Pass the header accordingly
-    auto aqlHeaderWithOrder = aqlHeader_;
+    // aqlHeader_ has the queue's default packet type; this launch may take the other one
+    constexpr uint16_t kTypeMask = ((1U << HSA_PACKET_HEADER_WIDTH_TYPE) - 1U)
+                                   << HSA_PACKET_HEADER_TYPE;
+    auto aqlHeaderWithOrder = static_cast<uint16_t>(
+        (aqlHeader_ & ~kTypeMask) |
+        ((extDispatchPacket ? HSA_PACKET_TYPE_VENDOR_SPECIFIC : HSA_PACKET_TYPE_KERNEL_DISPATCH)
+         << HSA_PACKET_HEADER_TYPE));
 
   if (vcmd != nullptr) {
     if (vcmd->getAnyOrderLaunchFlag()) {

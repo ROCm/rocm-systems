@@ -1222,8 +1222,9 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
  *  @param[in] job_id The name of the job.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if
- *  its job fields are no longer watched; rdc_job_remove() removes such a job.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if a
+ *  client unwatched its job fields and RDC has since dropped that watch;
+ *  rdc_job_remove() removes such a job.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
  *  its first 64 bytes, or is not a job ID as rdc_job_start_stats() describes it.
  */
@@ -1682,7 +1683,12 @@ rdc_status_t rdc_field_get_value_since(rdc_handle_t p_rdc_handle, uint32_t gpu_i
  *
  *  @param[in] field_group_id  The field group id.
  *
- *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_OK is returned upon successful call, also when the GPU group
+ *  or the field group does not exist (destroyed, or never created): the watches
+ *  of a group end when it is destroyed.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if both groups exist and RDC has no
+ *  watch of the field group for the GPU group: it was never watched, or it was
+ *  unwatched longer ago than its max_keep_age.
  */
 rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                rdc_field_grp_t field_group_id);
@@ -2319,11 +2325,16 @@ typedef struct {
  *  @param[out] profile  The details how the resource is allocated. Its resource_type
  *  is resource_type.
  *
- *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_OK is returned upon successful call, also with every count 0 for a GPU
+ *  whose partition profiles AMD SMI does not support.
  *  @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, or an instance of one,
  *  for a partition that AMD SMI does not list, and for an entity_index that names no GPU
  *  or GPU partition of this machine.
  *  @retval ::RDC_ST_PERM_ERROR if AMD SMI lets only root read the partition profiles.
+ *  @retval ::RDC_ST_NOT_SUPPORTED if the GPU's partition profile has no resource of
+ *  resource_type, for example no video encoder.
+ *  @retval ::RDC_ST_BAD_PARAMETER if resource_type is not a value of
+ *  rdc_instance_resource_type_t below ::RDC_ACCELERATOR_RESOURCE_MAX, or profile is NULL.
  *  Other AMD SMI failures return the RDC status that matches them.
  */
 rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity_index,
