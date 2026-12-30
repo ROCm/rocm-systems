@@ -17,6 +17,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 RUNS_PER_BUNDLE = 64
 RUN_FILE = re.compile(
@@ -40,12 +41,20 @@ def bundle_content(data_dir, run_files):
 
 
 def update_bundles(data_dir, runs_per_bundle=RUNS_PER_BUNDLE):
+    bundle_dir = data_dir / 'bundles'
+    runs_dir = data_dir / 'runs'
+    for directory in (
+        data_dir,
+        bundle_dir,
+        runs_dir,
+        runs_dir / 'default-branch',
+        runs_dir / 'side-branches',
+    ):
+        if directory.is_symlink():
+            raise SystemExit(f'Publication path is a symbolic link: {directory}')
     index_file = regular_file(data_dir / 'index.json')
     index = json.loads(index_file.read_text())
     run_files = index['runFiles']
-    bundle_dir = data_dir / 'bundles'
-    if bundle_dir.is_symlink():
-        raise SystemExit(f'Publication path is a symbolic link: {bundle_dir}')
     bundles = []
     for start in range(0, len(run_files) - runs_per_bundle + 1, runs_per_bundle):
         content = bundle_content(data_dir, run_files[start : start + runs_per_bundle])
@@ -62,9 +71,10 @@ def update_bundles(data_dir, runs_per_bundle=RUNS_PER_BUNDLE):
     # Rewrite the index only when its bundles change, so a publication retry leaves it untouched.
     if index.get('bundles', []) != bundles:
         index['bundles'] = bundles
-        temporary = data_dir / '.index.bundles.tmp'
-        temporary.write_text(json.dumps(index, indent=2) + '\n')
-        os.replace(temporary, index_file)
+        with TemporaryDirectory(dir=data_dir, prefix='.index.bundles.') as temporary:
+            updated_index = Path(temporary) / 'index.json'
+            updated_index.write_text(json.dumps(index, indent=2) + '\n')
+            os.replace(updated_index, index_file)
     return bundles
 
 

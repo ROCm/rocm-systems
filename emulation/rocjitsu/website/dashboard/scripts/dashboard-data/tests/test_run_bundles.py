@@ -82,3 +82,31 @@ def test_refuses_a_linked_run_file(tmp_path):
     (tmp_path / run_files[1]).symlink_to(outside)
     with pytest.raises(SystemExit, match='regular publication file'):
         update_bundles(tmp_path, runs_per_bundle=3)
+
+
+@pytest.mark.parametrize('directory', ['runs', 'runs/side-branches'])
+def test_refuses_a_linked_run_directory(tmp_path, directory):
+    data_dir = tmp_path / 'data'
+    publish(data_dir, 3)
+    linked_path = data_dir / directory
+    outside = tmp_path / 'outside'
+    linked_path.rename(outside)
+    linked_path.symlink_to(outside, target_is_directory=True)
+    before = (data_dir / 'index.json').read_bytes()
+    with pytest.raises(SystemExit, match='symbolic link'):
+        update_bundles(data_dir, runs_per_bundle=3)
+    assert (data_dir / 'index.json').read_bytes() == before
+    assert not (data_dir / 'bundles').exists()
+
+
+def test_index_rewrite_leaves_preexisting_temporary_path_alone(tmp_path):
+    data_dir = tmp_path / 'data'
+    publish(data_dir, 3)
+    outside = tmp_path / 'outside.json'
+    outside.write_text('{}\n')
+    old_temporary = data_dir / '.index.bundles.tmp'
+    old_temporary.symlink_to(outside)
+    [bundle] = update_bundles(data_dir, runs_per_bundle=3)
+    assert outside.read_text() == '{}\n'
+    assert old_temporary.is_symlink()
+    assert json.loads((data_dir / 'index.json').read_text())['bundles'] == [bundle]
