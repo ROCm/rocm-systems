@@ -8661,7 +8661,6 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
                                                 amdsmi_sock_info_t* sock_info) {
   (void)(sock_count);
   amdsmi_status_t status;
-  if (sock_info == nullptr) return AMDSMI_STATUS_INVAL;
   uint32_t core_num;
   if (sock_info == nullptr) return AMDSMI_STATUS_INVAL;
 
@@ -8677,7 +8676,6 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
 
 amdsmi_status_t amdsmi_get_cpu_socket_count(uint32_t* sock_count) {
   amdsmi_status_t status;
-  if (sock_count == nullptr) return AMDSMI_STATUS_INVAL;
   uint32_t sock_num;
   if (sock_count == nullptr) return AMDSMI_STATUS_INVAL;
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_num_of_cpu_sockets(&sock_num);
