@@ -17,10 +17,17 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Changed
 
+- AI NIC discovery reports the NICs it skips, and the counter names that match nothing,
+  once per run instead of once per sampler setup. NICs with the same problem share one
+  message, which gives the reason and the number of counters involved; the counter names
+  themselves are logged at `debug` level.
 - `ROCPROFSYS_USE_AINIC` is now the runtime switch for AI NIC sampling (default `OFF`).
   `ROCPROFSYS_SAMPLING_AINICS` only selects NICs, and its default is now `all`. Setting
   it to a list of NICs still turns AI NIC sampling on, unless `ROCPROFSYS_USE_AINIC` is
-  set too.
+  set too, and `--ai-nics` turns the switch on as well. An empty
+  `ROCPROFSYS_SAMPLING_AINICS` now means every NIC, where it used to mean none, which
+  makes its values match `ROCPROFSYS_SAMPLING_GPUS` and `ROCPROFSYS_SAMPLING_CPUS`. A
+  run that left the setting empty to keep NIC sampling off must now set `none` or `off`.
 - The timemory PAPI components (`papi_array`, `papi_vector`) were removed. The
   `ROCPROFSYS_PAPI_FAIL_ON_ERROR`, `ROCPROFSYS_PAPI_OVERFLOW`, `ROCPROFSYS_PAPI_QUIET` and
   `ROCPROFSYS_PAPI_THREADING` settings are deprecated: they have no effect and log a
@@ -77,8 +84,12 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   interface, for example `enp229s0`, and carries the vendor AMD SMI reports, instead of
   `AI NIC`. A NIC that AMD SMI reports no interface for is named by its PCI address.
 - Fixed AI NIC counters that were recorded as 0 after a failed read and while profiling
-  was paused. Neither records a sample now.
+  was paused. Neither records a sample now, and a port whose read failed is read again
+  on the next sample instead of ending the NIC's sampling.
 - Fixed AI NIC sampling that read only the first RDMA port of a NIC.
+- Fixed AI NIC messages that printed the AMD SMI enumeration index of a NIC, which does
+  not match the index in its track names. A message now names a NIC by its network
+  interface, and carries a number only once that number is the one its tracks show.
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a
   hardware counter was requested (for example `-C perf::INSTRUCTIONS`). PAPI
   `perf_event_uncore` events are no longer enumerated at initialization.

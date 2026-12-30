@@ -928,7 +928,15 @@ class TestSamplingTargetFlags(RocprofsysTest):
             run_args=["--ai-nics=nic0", "-v", "2", "--", "ls"],
             fail_on_not_found=True,
         )
-        self.assert_regex(result, pass_regex=["ROCPROFSYS_SAMPLING_AINICS=nic0"])
+        # --ai-nics also turns the switch on, so that a config file that holds
+        # ROCPROFSYS_USE_AINIC=false does not answer for the command line.
+        self.assert_regex(
+            result,
+            pass_regex=[
+                "ROCPROFSYS_SAMPLING_AINICS=nic0",
+                "ROCPROFSYS_USE_AINIC=true",
+            ],
+        )
 
     @pytest.mark.parametrize("preset", ["trace-hpc", "trace-gpu"])
     def test_preset_plus_gpus(self, target, preset):

@@ -308,13 +308,22 @@ A NIC that you name but that is not found, or that cannot be sampled (for exampl
 because it has no RDMA counters), is reported with an error that gives the reason.
 Profiling continues without it.
 
+.. note::
+
+   ``ROCPROFSYS_SAMPLING_AINICS`` takes the same values as ``ROCPROFSYS_SAMPLING_GPUS``
+   and ``ROCPROFSYS_SAMPLING_CPUS``: ``all`` or an empty value selects every device,
+   ``none`` or ``off`` selects none, and a list selects the devices it names. An empty
+   value selected no NIC before ROCm Systems Profiler 1.12.0, so a run that left the
+   setting empty to keep NIC sampling off must now set it to ``none``.
+
 .. _ainic-turning-on:
 
 Turning AI NIC sampling on
 --------------------------
 
 AI NIC sampling is off unless you turn it on, with ``ROCPROFSYS_USE_AINIC=ON`` or by
-naming NICs in ``ROCPROFSYS_SAMPLING_AINICS`` (or ``--ai-nics``). When you set both,
+naming NICs in ``ROCPROFSYS_SAMPLING_AINICS``. ``--ai-nics`` does both: it names the
+NICs and turns the switch on. When you set both settings yourself,
 ``ROCPROFSYS_USE_AINIC`` decides:
 
 .. list-table::
@@ -384,10 +393,12 @@ For example, to sample the byte counters and the retry error counters of the Pen
 
    rocprof-sys-sample --ai-nics=enp229s0 --ai-nic-metrics='[tr]x_rdma_ucast_bytes,*retry*' -- <your command>
 
-A NIC whose counters are all left out by the list is not sampled, and a warning lists
-its counters. An entry that matches no counter of the selected NICs is reported with a
-warning that lists the available counters, because one list can name the counters of
-several drivers.
+A NIC whose counters are all left out by the list is not sampled, and a warning names the
+NIC and says how many counters it reported. An entry that matches no counter of the
+selected NICs is reported with its own warning, because one list can name the counters of
+several drivers. Both warnings are written once per run, and NICs with the same problem
+share one message. Set ``ROCPROFSYS_LOG_LEVEL=debug`` to see the counter names behind
+them.
 
 RDMA ports and RDMA traffic
 ---------------------------
