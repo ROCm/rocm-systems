@@ -226,15 +226,26 @@ TEST_F(Gfx1250GlobalRaceTest, PartialWaitReleasesOnlyTheOldestStore) {
 }
 
 TEST_F(Gfx1250GlobalRaceTest, FreshValueOnAColdLoadDoesNotProveVisibility) {
-  Code writer, reader{kSignal, kWait};
+  Code writer;
   append_instruction(writer, kStore);
   writer.insert(writer.end(), {kDrainStore, kSignal, kWait});
-  append_instruction(reader, kLoad);
-  reader.push_back(kDrainLoad);
-  ASSERT_NO_FATAL_FAILURE(run(writer, reader));
-  expectReport("VISIBILITY");
-  for (auto value : loaded) {
-    EXPECT_EQ(value, 22u);
+  // WBINV includes an invalidate only for caches below its scope.
+  enum class Acquire { None, WbInvCu, WbInvSe };
+  for (auto acquire : {Acquire::None, Acquire::WbInvCu, Acquire::WbInvSe}) {
+    SCOPED_TRACE(static_cast<int>(acquire));
+    Code reader{kSignal, kWait};
+    if (acquire != Acquire::None) {
+      const uint8_t scope = acquire == Acquire::WbInvSe ? kSe : 0;
+      append_instruction(reader,
+                         cdna5::build_vglobal(cdna5::kGlobalWbinvVglobal, {.scope = scope}));
+    }
+    append_instruction(reader, kLoad);
+    reader.push_back(kDrainLoad);
+    ASSERT_NO_FATAL_FAILURE(run(writer, reader));
+    expectReport(acquire == Acquire::WbInvSe ? "" : "VISIBILITY");
+    for (auto value : loaded) {
+      EXPECT_EQ(value, 22u);
+    }
   }
 }
 
