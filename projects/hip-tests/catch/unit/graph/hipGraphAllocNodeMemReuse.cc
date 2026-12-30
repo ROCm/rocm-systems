@@ -1276,5 +1276,97 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeReclaimsUsedCurrent) {
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - Data-integrity regression: exec B alloc+fill+free (same-exec pair) is launched first so
+ *    its physical lands in the pool.  Exec A alloc+fill (no free, escaped) then acquires that
+ *    same physical.  When exec B relaunches, it must NOT reuse exec A's physical — the pool
+ *    ownership check must redirect B to a fresh block, leaving A's data intact.
+ *  - Before the busy_reuse removal: an owner-map collision could cause B to skip a fresh
+ *    allocation and corrupt A's data.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_StolenPhysicalDataIntegrity) {
+#if !HT_AMD
+  HipTest::HIP_SKIP_TEST("ROCM-only regression test");
+  return;
+#endif
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+  (void)hipGetLastError();
+
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;  // 4 MB
+  constexpr int64_t numElems = static_cast<int64_t>(kAllocSize / sizeof(float));
+  constexpr float kValueA = 3.14f, kValueB = 2.72f;
+  const int gridSize = static_cast<int>((numElems + kBlockSize - 1) / kBlockSize);
+
+  StreamGuard sgA(Streams::created), sgB(Streams::created);
+  hipStream_t streamA = sgA.stream(), streamB = sgB.stream();
+
+  // Exec B: alloc(VA_B) + fill(kValueB) + free — same-exec pair.
+  // On first launch its physical lands in the pool's busy_heap.
+  HIP_CHECK(hipStreamBeginCapture(streamB, hipStreamCaptureModeGlobal));
+  float* pB = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&pB), kAllocSize, streamB));
+  fillKernel<<<gridSize, kBlockSize, 0, streamB>>>(pB, kValueB, numElems);
+  HIP_CHECK(hipFreeAsync(pB, streamB));
+  hipGraph_t gB = nullptr;
+  HIP_CHECK(hipStreamEndCapture(streamB, &gB));
+  hipGraphExec_t eB = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&eB, gB, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphDestroy(gB));
+
+  // Exec A: alloc(VA_A) + fill(kValueA) — no free (escaped alloc).
+  // A will acquire whatever physical the pool offers (possibly B's).
+  HIP_CHECK(hipStreamBeginCapture(streamA, hipStreamCaptureModeGlobal));
+  float* pA = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&pA), kAllocSize, streamA));
+  fillKernel<<<gridSize, kBlockSize, 0, streamA>>>(pA, kValueA, numElems);
+  hipGraph_t gA = nullptr;
+  HIP_CHECK(hipStreamEndCapture(streamA, &gA));
+  hipGraphExec_t eA = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&eA, gA, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphDestroy(gA));
+
+  // 1. Launch B first — physical X goes to pool after free.
+  HIP_CHECK(hipGraphLaunch(eB, streamB));
+  HIP_CHECK(hipStreamSynchronize(streamB));
+
+  // 2. Launch A — pool may hand A the same physical X that B just freed.
+  //    A writes kValueA to it.
+  HIP_CHECK(hipGraphLaunch(eA, streamA));
+  HIP_CHECK(hipStreamSynchronize(streamA));
+
+  // 3. Relaunch B — B must get a fresh physical (not A's).  If B were to reuse
+  //    A's physical it would overwrite A's kValueA with kValueB.
+  HIP_CHECK(hipGraphLaunch(eB, streamB));
+  HIP_CHECK(hipStreamSynchronize(streamB));
+
+  // 4. Verify A's allocation still holds kValueA.
+  int* dErr = nullptr;
+  HIP_CHECK(hipMalloc(&dErr, sizeof(int)));
+  HIP_CHECK(hipMemset(dErr, 0, sizeof(int)));
+  verifyKernel<<<gridSize, kBlockSize, 0, streamA>>>(pA, kValueA, numElems, dErr);
+  HIP_CHECK(hipStreamSynchronize(streamA));
+  int hErr = 0;
+  HIP_CHECK(hipMemcpy(&hErr, dErr, sizeof(int), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipFree(dErr));
+  REQUIRE(hErr == 0);
+
+  // 5. Free A's escaped allocation and clean up.
+  HIP_CHECK(hipFreeAsync(pA, streamA));
+  HIP_CHECK(hipStreamSynchronize(streamA));
+  HIP_CHECK(hipGraphExecDestroy(eA));
+  HIP_CHECK(hipGraphExecDestroy(eB));
+}
+
+/**
  * @}
  */
