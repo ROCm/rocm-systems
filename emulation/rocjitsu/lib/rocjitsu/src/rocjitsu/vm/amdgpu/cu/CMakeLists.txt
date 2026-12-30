@@ -14,6 +14,7 @@ rj_add_object_library(rocjitsu_cu_objects
     buffer_format.cpp
     cluster_lds_multicast.cpp
     compute_unit.cpp
+    expert_wait_hazards.cpp
     graphics/bvh_intersection.cpp
     graphics/image_completion.cpp
     graphics/image_memory.cpp

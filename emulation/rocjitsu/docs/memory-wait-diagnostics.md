@@ -147,6 +147,55 @@ A warning means the ISA's spacing requirement is not met in that execution; it
 does not show that hardware produced a wrong value. Emulation computes WMMA results
 eagerly, so the emulated values do not change.
 
+## Expert scheduling dependency diagnostics
+
+A gfx1250 wave that sets `WAVE_SCHED_MODE.DEP_MODE` to 2 turns off the hardware
+VA_VDST and VM_VSRC interlocks between VALUs and vector memory instructions. LLVM's
+expert scheduling mode and hipBLASLt kernels scheduled by StinkyTofu use it. The
+program must then wait with `s_wait_alu depctr_va_vdst(N)` before a memory
+instruction reads a VGPR that an older VALU writes, or writes a VGPR that an older
+VALU reads or writes. It must wait with `s_wait_alu depctr_vm_vsrc(N)` before a VALU
+or memory instruction overwrites a VGPR that an older memory instruction may not
+have read yet. The core can check these dependencies; the check is off by default.
+Enable it with
+`--component-config compute_unit:expert_wait_diagnostics=warn` or the
+`expert_wait_diagnostics` key, as for the WMMA check above.
+
+```asm
+v_wmma_f32_16x16x128_fp8_fp8 v[64:71], v[0:15], v[16:31], v[64:71]
+s_branch loop                    // loop: s_wait_alu depctr_va_vdst(12)
+ds_load_b32 v31, v0              // expert-wait: overwrite of v31, read by the WMMA
+```
+
+VALUs complete in order within their pipe (core, transcendental, double precision
+and XDL), and an XDL writing at least eight VGPRs completes after every older VALU.
+A wait for N proves an older VALU complete when at least N younger VA_VDST positions
+must complete after it. The warning gives both PCs, the shared registers, the
+positions issued since the VALU, how many of them must complete after it, and the
+largest `depctr_va_vdst` threshold that would prove it complete. A VALU skipped for
+an empty EXEC mask takes no position. Dependencies between VALUs stay interlocked
+and are not checked.
+
+LDS instructions and the other vector memory instructions read their sources in two
+separate orders, and FLAT belongs to both VM_VSRC groups. A wait for N proves a memory
+instruction's sources read when at least N younger instructions of its group have
+issued, whether or not they had active lanes. A wait on every completion counter the
+instruction uses, such as `s_wait_dscnt 0` after an LDS store, proves the same. A
+memory instruction that overwrites the source is checked even when it belongs to the
+same group, and its own position does not count: nothing documents that its write
+follows the older read, and LLVM and StinkyTofu both wait before such an overwrite. A
+memory instruction without active lanes reads no VGPRs. A prefetch takes a position in
+its groups, but its address only affects performance, so its VGPRs are not checked.
+
+Counter capacity and instruction latency are not used as proofs, so a schedule that
+relies on the time an instruction takes is reported. The 64 most recent VALUs of
+each pipe and the 64 most recent memory instructions with unread sources are
+tracked. Each CU prints a producer and consumer pair once. When any encodable
+threshold would prove the producer (at least 15 younger VA_VDST or 7 younger
+VM_VSRC positions), the schedule relies on latency alone. Those pairs have their own
+limit of 16, so they cannot hide the pairs that need a specific threshold, which
+also have a limit of 16.
+
 ## Coverage
 
 The checker tracks scalar and vector register results from both memory pipelines and
