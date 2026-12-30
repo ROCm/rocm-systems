@@ -23,7 +23,6 @@ from ml_api_tracing.analyze.call_tree import (
 )
 from ml_api_tracing.analyze.definitions import CallTreeForest, MlApiTracePair
 from ml_api_tracing.analyze.errors import (
-    FatalMlApiTraceError,
     MlApiTraceError,
     UnaccountedKernelError,
     analysis_cli_summary,
@@ -77,18 +76,16 @@ class _MlApiTraceDiagnostics:
 
     def flush_warnings(self) -> None:
         """Write deferred warning groups in first-seen order."""
-        pending = self._pending_groups
-        self._pending_groups = []
-        for group in pending:
-            self.report_group(group)
+        for group in self._pending_groups:
+            self.report_group(group, is_fatal=False)
 
     def report(self, error: MlApiTraceError) -> None:
-        self.report_group([error])
+        self.report_group([error], is_fatal=True)
 
-    def report_group(self, group: List[MlApiTraceError]) -> None:
+    def report_group(self, group: List[MlApiTraceError], is_fatal: bool) -> None:
         self._next_id += 1
         first = group[0]
-        kind = "error" if isinstance(first, FatalMlApiTraceError) else "warning"
+        kind = "error" if is_fatal else "warning"
         name = type(first).__name__
         body = "\n".join(analysis_message(error) for error in group)
         self._blocks.append(f"({self._next_id}) {kind} {name}\n{body}")
@@ -96,7 +93,7 @@ class _MlApiTraceDiagnostics:
         cli_text = (
             f"{name} ({self._next_id}): {analysis_cli_summary(first)} See {self.path}."
         )
-        if isinstance(first, FatalMlApiTraceError):
+        if is_fatal:
             console_error("analysis", cli_text)
         else:
             console_warning("analysis", cli_text)
