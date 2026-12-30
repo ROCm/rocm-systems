@@ -7,6 +7,8 @@
 #include <hip/hip_runtime.h>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 
 #include "hip_internal.hpp"
@@ -630,7 +632,8 @@ static hipError_t ihipCreateKernelCommand(amd::Command*& command, hipFunction_t 
                                           void** kernelParams, void** extra, hipEvent_t startEvent,
                                           hipEvent_t stopEvent, uint32_t flags, uint32_t params,
                                           uint32_t gridId, uint32_t numGrids, uint64_t prevGridSum,
-                                          uint64_t allGridSum, uint32_t firstDevice) {
+                                          uint64_t allGridSum,
+                                          const std::shared_ptr<amd::Device::MGSyncData>& mgSync) {
   amd::Kernel* kernel = hip::asKernel(f);
 
   size_t globalWorkOffset[3] = {0};
@@ -647,7 +650,7 @@ static hipError_t ihipCreateKernelCommand(amd::Command*& command, hipFunction_t 
 
   amd::NDRangeKernelCommand* kernelCommand = new amd::NDRangeKernelCommand(
       *stream, waitList, *kernel, ndrange, launch_params.sharedMemBytes_, params, gridId, numGrids,
-      prevGridSum, allGridSum, firstDevice, profileNDRange);
+      prevGridSum, allGridSum, mgSync, profileNDRange);
   address kernargs = nullptr;
   size_t kernargs_size = 0;
   // 'extra' is a struct that contains the following info: {
@@ -689,7 +692,7 @@ static hipError_t ihipLaunchKernelCommandWithAttributes(
     amd::Command*& command, hipFunction_t f, amd::LaunchParams& launch_params, hip::Stream* stream,
     void** kernelParams, void** extra, hipEvent_t startEvent, hipEvent_t stopEvent, uint32_t flags,
     uint32_t params, uint32_t gridId, uint32_t numGrids, uint64_t prevGridSum, uint64_t allGridSum,
-    uint32_t firstDevice) {
+    const std::shared_ptr<amd::Device::MGSyncData>& mgSync) {
   amd::Kernel* kernel = hip::asKernel(f);
   if (hipError_t status = UpdateNumClustersFromKernel(stream, kernel, launch_params);
       status != hipSuccess) {
@@ -697,7 +700,7 @@ static hipError_t ihipLaunchKernelCommandWithAttributes(
   }
   return ihipCreateKernelCommand(command, f, launch_params, stream, kernelParams, extra, startEvent,
                                  stopEvent, flags, params, gridId, numGrids, prevGridSum,
-                                 allGridSum, firstDevice);
+                                 allGridSum, mgSync);
 }
 
 hipError_t ihipLaunchKernelCommand(amd::Command*& command, hipFunction_t f,
@@ -705,11 +708,12 @@ hipError_t ihipLaunchKernelCommand(amd::Command*& command, hipFunction_t f,
                                    void** kernelParams, void** extra, hipEvent_t startEvent,
                                    hipEvent_t stopEvent, uint32_t flags, uint32_t params,
                                    uint32_t gridId, uint32_t numGrids, uint64_t prevGridSum,
-                                   uint64_t allGridSum, uint32_t firstDevice) {
+                                   uint64_t allGridSum,
+                                   const std::shared_ptr<amd::Device::MGSyncData>& mgSync) {
   // Graph cluster dimensions were resolved and validated when the node or its attribute was set.
   return ihipCreateKernelCommand(command, f, launch_params, stream, kernelParams, extra, startEvent,
                                  stopEvent, flags, params, gridId, numGrids, prevGridSum,
-                                 allGridSum, firstDevice);
+                                 allGridSum, mgSync);
 }
 
 hipError_t ihipModuleLaunchKernel(hipFunction_t f, amd::LaunchParams& launch_params,
@@ -717,7 +721,7 @@ hipError_t ihipModuleLaunchKernel(hipFunction_t f, amd::LaunchParams& launch_par
                                   hipEvent_t startEvent, hipEvent_t stopEvent, uint32_t flags = 0,
                                   uint32_t params = 0, uint32_t gridId = 0, uint32_t numGrids = 0,
                                   uint64_t prevGridSum = 0, uint64_t allGridSum = 0,
-                                  uint32_t firstDevice = 0,
+                                  const std::shared_ptr<amd::Device::MGSyncData>& mgSync = nullptr,
                                   const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr) {
   int deviceId = hip::Stream::DeviceId(hStream);
 
@@ -765,7 +769,7 @@ hipError_t ihipModuleLaunchKernel(hipFunction_t f, amd::LaunchParams& launch_par
   hip::Stream* hip_stream = hip::getStream(hStream);
   status = ihipLaunchKernelCommandWithAttributes(
       command, f, launch_params, hip_stream, kernelParams, extra, startEvent, stopEvent, flags,
-      params, gridId, numGrids, prevGridSum, allGridSum, firstDevice);
+      params, gridId, numGrids, prevGridSum, allGridSum, mgSync);
   if (status != hipSuccess) {
     return status;
   }
@@ -1010,7 +1014,6 @@ hipError_t ihipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams*
     }
   }
   uint64_t prevGridSize = 0;
-  uint32_t firstDevice = 0;
 
   // Sync the execution streams on all devices
   if ((flags & hipCooperativeLaunchMultiDeviceNoPreSync) == 0) {
@@ -1036,21 +1039,22 @@ hipError_t ihipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams*
     }
   }
 
+  std::shared_ptr<amd::Device::MGSyncData> mgSync;
+  // Every device runs cooperative launches one by one, in the submission order. Submit to all
+  // devices under a lock, otherwise concurrent launches could get a different order on different
+  // devices and wait for each other forever.
+  static std::mutex coopMultiDeviceLock;
+  std::unique_lock<std::mutex> lock(coopMultiDeviceLock, std::defer_lock);
+  if (extFlags & amd::NDRangeKernelCommand::CooperativeMultiDeviceGroups) {
+    if (!mgpu_list[0]->AcquireMGSync(mgSync)) {
+      return hipErrorOutOfMemory;
+    }
+    lock.lock();
+  }
+
   for (uint32_t i = 0; i < numDevices; ++i) {
     const hipFunctionLaunchParams& launch = launchParamsList[i];
     hip::Stream* hip_stream = reinterpret_cast<hip::Stream*>(launch.hStream);
-
-    if (i == 0) {
-      // The order of devices in the launch may not match the order in the global array
-      for (size_t dev = 0; dev < g_devices.size(); ++dev) {
-        // Find the matching device
-        if (&hip_stream->vdev()->device() == g_devices[dev]->devices()[0]) {
-          // Save ROCclr index of the first device in the launch
-          firstDevice = hip_stream->vdev()->device().index();
-          break;
-        }
-      }
-    }
 
     const amd::Device& device = hip_stream->vdev()->device();
     amd::HIPLaunchParams launch_params(launch.gridDimX, launch.gridDimY, launch.gridDimZ,
@@ -1063,11 +1067,14 @@ hipError_t ihipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams*
 
     result = ihipModuleLaunchKernel(launch.function, launch_params, launch.hStream,
                                     launch.kernelParams, nullptr, nullptr, nullptr, flags, extFlags,
-                                    i, numDevices, prevGridSize, allGridSize, firstDevice);
+                                    i, numDevices, prevGridSize, allGridSize, mgSync);
     if (result != hipSuccess) {
       break;
     }
     prevGridSize += launch_params.global_.product();
+  }
+  if (lock.owns_lock()) {
+    lock.unlock();
   }
 
   // Sync the execution streams on all devices

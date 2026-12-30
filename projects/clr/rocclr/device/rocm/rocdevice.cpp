@@ -89,7 +89,7 @@ std::vector<AgentInfo> roc::Device::cpu_agents_ ROCCLR_INIT_PRIORITY(101);
 std::unordered_map<uint64_t, uint32_t> roc::Device::agent_driver_node_ids_
     ROCCLR_INIT_PRIORITY(101);
 
-address Device::mg_sync_ = nullptr;
+std::shared_ptr<Device::MGSyncPool> Device::mg_sync_pool_ ROCCLR_INIT_PRIORITY(101);
 
 bool NullDevice::create(const amd::Isa& isa) {
   if (!isa.runtimeRocSupported()) {
@@ -254,9 +254,9 @@ Device::~Device() {
     p2p_stage_->release();
     p2p_stage_ = nullptr;
   }
-  if (nullptr != mg_sync_) {
-    GlbCtx().svmFree(mg_sync_);
-    mg_sync_ = nullptr;
+  if (mg_sync_pool_ != nullptr) {
+    mg_sync_pool_->Destroy(GlbCtx());
+    mg_sync_pool_.reset();
   }
   if (glb_ctx_ != nullptr) {
     glb_ctx_->release();
@@ -578,15 +578,9 @@ bool Device::init() {
       }
     }
 
-    // Allocate mgpu sync buffer for cooperative launches
+    // Create mgpu sync pool for cooperative launches. The memory is allocated on the first launch
     if (amd::IS_HIP) {
-      mg_sync_ = reinterpret_cast<address>(
-          glb_ctx_->svmAlloc(kMGInfoSizePerDevice * devices.size(), kMGInfoSizePerDevice,
-                             (CL_MEM_SVM_FINE_GRAIN_BUFFER | CL_MEM_SVM_ATOMICS)));
-      if (mg_sync_ == nullptr) {
-        LogError("mgpu sync buffer alloc failed");
-        return false;
-      }
+      mg_sync_pool_ = std::make_shared<MGSyncPool>();
     }
   }
 
@@ -3609,6 +3603,53 @@ VirtualGPU* Device::xferQueue() const {
   }
   xferQueue_->enableSyncBlit();
   return xferQueue_;
+}
+
+// ================================================================================================
+std::shared_ptr<amd::Device::MGSyncData> Device::MGSyncPool::Acquire(amd::Context& context) {
+  address slot = nullptr;
+  {
+    std::scoped_lock lock(lock_);
+    if (free_slots_.empty()) {
+      address block = reinterpret_cast<address>(context.svmAlloc(
+          kBlockSize, kSlotSize, CL_MEM_SVM_FINE_GRAIN_BUFFER | CL_MEM_SVM_ATOMICS));
+      if (block == nullptr) {
+        LogError("mgpu sync buffer alloc failed");
+        return nullptr;
+      }
+      blocks_.push_back(block);
+      for (size_t offset = 0; offset < kBlockSize; offset += kSlotSize) {
+        free_slots_.push_back(block + offset);
+      }
+    }
+    slot = free_slots_.back();
+    free_slots_.pop_back();
+  }
+
+  auto* data = new (slot) MGSyncData{};
+  return std::shared_ptr<MGSyncData>(data, [pool = shared_from_this()](MGSyncData* released) {
+    std::scoped_lock lock(pool->lock_);
+    pool->free_slots_.push_back(reinterpret_cast<address>(released));
+  });
+}
+
+// ================================================================================================
+void Device::MGSyncPool::Destroy(amd::Context& context) {
+  std::scoped_lock lock(lock_);
+  for (address block : blocks_) {
+    context.svmFree(block);
+  }
+  blocks_.clear();
+  free_slots_.clear();
+}
+
+// ================================================================================================
+bool Device::AcquireMGSync(std::shared_ptr<MGSyncData>& mg_sync) const {
+  if (mg_sync_pool_ == nullptr) {
+    return false;
+  }
+  mg_sync = mg_sync_pool_->Acquire(GlbCtx());
+  return mg_sync != nullptr;
 }
 
 // ================================================================================================

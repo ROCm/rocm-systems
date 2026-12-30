@@ -6298,20 +6298,12 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
         bool multiGridSync = (vcmd != nullptr) ? vcmd->cooperativeMultiDeviceGroups() : false;
         bool singleGridSync = (vcmd != nullptr) ? vcmd->cooperativeGroups() : false;
         Device::MGSyncInfo* syncInfo = nullptr;
-        if (multiGridSync) {
-          // Find CPU pointer to the right sync info structure. It should be after MGSyncData
-          syncInfo = reinterpret_cast<Device::MGSyncInfo*>(
-              dev().MGSync() + Device::kMGInfoSizePerDevice * dev().index() +
-              Device::kMGSyncDataSize);
-          // Update sync data address. Use the offset adjustment to the right location
-          syncInfo->mgs = reinterpret_cast<Device::MGSyncData*>(
-              dev().MGSync() + Device::kMGInfoSizePerDevice * vcmd->firstDevice());
-        } else if (singleGridSync) {
-          syncInfo = reinterpret_cast<Device::MGSyncInfo*>(allocKernArg(Device::kSGInfoSize, 64));
-          syncInfo->mgs = nullptr;
-        }
         if (multiGridSync || singleGridSync) {
-          // Update sync data address.
+          // Launches can overlap, hence each one needs its own sync info. Only the grids of the same
+          // launch share the barrier state across devices
+          syncInfo = reinterpret_cast<Device::MGSyncInfo*>(allocKernArg(Device::kSGInfoSize, 64));
+          syncInfo->mgs = multiGridSync ? vcmd->mgSync() : nullptr;
+          // Reset the barrier state of the current grid
           syncInfo->sgs = {0};
           // Fill rest of sync info fields
           syncInfo->grid_id = vcmd->gridId();
@@ -6320,8 +6312,7 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
           syncInfo->all_sum = vcmd->allGridSum();
           syncInfo->num_wg = vcmd->numWorkgroups();
         }
-        // Update GPU address for grid sync info. Use the offset adjustment for the right
-        // location
+        // Update GPU address for grid sync info
         WriteAqlArgAt(hidden_arguments, reinterpret_cast<uint64_t>(syncInfo), it.size_, it.offset_);
         break;
       }

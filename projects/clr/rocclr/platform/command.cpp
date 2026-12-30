@@ -476,7 +476,8 @@ NDRangeKernelCommand::NDRangeKernelCommand(HostQueue& queue, const EventWaitList
                                            Kernel& kernel, const NDRangeContainer& sizes,
                                            uint32_t sharedMemBytes, uint32_t extraParam,
                                            uint32_t gridId, uint32_t numGrids, uint64_t prevGridSum,
-                                           uint64_t allGridSum, uint32_t firstDevice,
+                                           uint64_t allGridSum,
+                                           std::shared_ptr<Device::MGSyncData> mgSync,
                                            bool forceProfiling)
     : Command(queue, CL_COMMAND_NDRANGE_KERNEL, eventWaitList,
               AMD_SERIALIZE_KERNEL | (HIP_LAUNCH_BLOCKING << 1)),
@@ -489,7 +490,7 @@ NDRangeKernelCommand::NDRangeKernelCommand(HostQueue& queue, const EventWaitList
       numGrids_(numGrids),
       prevGridSum_(prevGridSum),
       allGridSum_(allGridSum),
-      firstDevice_(firstDevice) {
+      mgSync_(std::move(mgSync)) {
   if (cooperativeGroups()) {
     setNumWorkgroups();
   }
