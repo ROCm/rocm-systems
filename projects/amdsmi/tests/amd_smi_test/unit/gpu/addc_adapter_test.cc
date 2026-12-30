@@ -212,6 +212,46 @@ TEST(GpuUnit, AddcReportRejectsRecordThatNeedsRepair) {
             AMDSMI_STATUS_UNEXPECTED_DATA);
 }
 
+// A fatal record as amdgpu_cper_entry_fill_fatal_section() writes it: the section ends after
+// fatal_err, and its valid-bits word, which counts the register contexts, stays zero.
+auto make_amdgpu_fatal_record(size_t pad = 0) -> std::vector<uint8_t> {
+  constexpr size_t kAmdgpuFatalSectionSize = 0xB0;
+  auto record = make_mi300_crashdump_record(pad, kAmdgpuFatalSectionSize);
+  reinterpret_cast<cper_sec_crashdump*>(&record[kBodyOffset + pad])->reserved1 = 0;
+  return record;
+}
+
+TEST(GpuUnit, AddcReportDecodesFatalRecordAsAmdgpuWritesIt) {
+  for (const auto pad : {size_t{0}, size_t{1}}) {
+    SCOPED_TRACE(pad);
+    const auto record = make_amdgpu_fatal_record(pad);
+    const auto original = record;
+    auto size = uint32_t{0};
+    ASSERT_EQ(cper_get_report_json(record.data(), record.size(), nullptr, &size),
+              AMDSMI_STATUS_SUCCESS);
+    auto text = std::string(size, 'x');
+    ASSERT_EQ(cper_get_report_json(record.data(), record.size(), text.data(), &size),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_TRUE(std::regex_search(text, std::regex{R"("afid":\s*\[\s*28\s*\])"})) << text;
+    EXPECT_EQ(record, original);
+  }
+}
+
+// Only the exact shape amdgpu writes gets its count filled in.
+TEST(GpuUnit, AddcReportRejectsOtherFatalSectionsWithoutACount) {
+  auto other_context = make_amdgpu_fatal_record();
+  reinterpret_cast<cper_sec_crashdump*>(&other_context[kBodyOffset])->data.reg_ctx_type = 9;
+  auto fewer_registers = make_amdgpu_fatal_record();
+  reinterpret_cast<cper_sec_crashdump*>(&fewer_registers[kBodyOffset])->data.reg_arr_size = 24;
+  auto longer_section = make_mi300_crashdump_record();
+  reinterpret_cast<cper_sec_crashdump*>(&longer_section[kBodyOffset])->reserved1 = 0;
+  for (const auto& record : {other_context, fewer_registers, longer_section}) {
+    auto size = uint32_t{0};
+    EXPECT_EQ(cper_get_report_json(record.data(), record.size(), nullptr, &size),
+              AMDSMI_STATUS_UNEXPECTED_DATA);
+  }
+}
+
 TEST(GpuUnit, AddcReportRejectsRecordAddcCannotParse) {
   const auto record = make_record_without_sections();
   auto size = uint32_t{0};

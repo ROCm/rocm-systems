@@ -11,6 +11,8 @@
 // Bridge to addc-base, the source of the CPER JSON report. Each call takes one
 // whole CPER record and parses it strictly: a record addc cannot parse is UNEXPECTED_DATA, a size
 // problem is UNEXPECTED_SIZE, and a null or empty buffer is INVAL. Nothing is decoded partly.
+// The one exception is the context count that amdgpu leaves out of its fatal records: the adapter
+// fills it in on a copy.
 
 // Two-call contract: with json == nullptr, *json_size receives the byte count
 // needed (trailing NUL included); its input value is not read. A buffer that is too small returns

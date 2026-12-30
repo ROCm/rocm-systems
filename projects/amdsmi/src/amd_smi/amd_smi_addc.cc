@@ -4,15 +4,19 @@
 #include "amd_smi/impl/amd_smi_addc.h"
 
 #include <atomic>
+#include <cstddef>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <sstream>
+#include <vector>
 
 #include "addc/lib_c.h"
 #include "amd_smi/impl/amd_smi_addc_testing.h"
+#include "amd_smi/impl/amd_smi_cper.h"
 #include "rocm_smi/rocm_smi_logger.h"
 
 namespace {
@@ -145,6 +149,66 @@ auto check_record_size(const void* cper, size_t size, size_t* record_size) noexc
   return AMDSMI_STATUS_SUCCESS;
 }
 
+// The crashdump section amdgpu_cper_entry_fill_fatal_section() writes: one register context that
+// ends after fatal_err.
+constexpr uint8_t kCrashdumpGuid[] = {0x78, 0x0c, 0xac, 0x32, 0x23, 0x26, 0xf6, 0x48,
+                                      0xb0, 0xd0, 0x73, 0x65, 0x72, 0x5f, 0xd6, 0xae};
+constexpr uint16_t kCrashContextType = 1;
+constexpr size_t kFatalRegistersSize = sizeof(cper_sec_crashdump_data{}.dump.fatal_err);
+constexpr size_t kFatalSectionSize =
+    (offsetof(cper_sec_crashdump, data) + offsetof(cper_sec_crashdump_data, dump) +
+     kFatalRegistersSize);
+// Bits 8-13 of the section's first word count its register contexts.
+constexpr uint64_t kOneContext = (uint64_t{1} << 8);
+
+// Record fields sit at record-supplied offsets, so they may be unaligned.
+template <typename Value_t>
+auto load(const uint8_t* bytes) -> Value_t {
+  auto value = Value_t{};
+  std::memcpy(&value, bytes, sizeof(value));
+  return value;
+}
+
+auto is_uncounted_fatal_section(const uint8_t* section) -> bool {
+  const auto* data = (section + offsetof(cper_sec_crashdump, data));
+  return ((load<uint64_t>(section + offsetof(cper_sec_crashdump, reserved1)) == 0) &&
+          (load<uint16_t>(data + offsetof(cper_sec_crashdump_data, reg_ctx_type)) ==
+           kCrashContextType) &&
+          (load<uint16_t>(data + offsetof(cper_sec_crashdump_data, reg_arr_size)) ==
+           kFatalRegistersSize));
+}
+
+// amdgpu leaves the context count of its fatal sections at zero, which strict parsing rejects.
+// Returns the record to decode: the caller's own bytes, or *copy with the count filled in when
+// a section has exactly the shape amdgpu writes.
+auto count_amdgpu_fatal_contexts(const void* cper, size_t record_size, std::vector<uint8_t>* copy)
+    -> const uint8_t* {
+  const auto* bytes = static_cast<const uint8_t*>(cper);
+  const auto section_count = load<uint16_t>(bytes + offsetof(amdsmi_cper_hdr_t, sec_cnt));
+  const auto table_end = (sizeof(amdsmi_cper_hdr_t) + (section_count * sizeof(cper_sec_desc)));
+  if (table_end > record_size) {
+    return bytes;
+  }
+  for (auto i = size_t{0}; i < section_count; ++i) {
+    const auto section =
+        load<cper_sec_desc>(bytes + sizeof(amdsmi_cper_hdr_t) + (i * sizeof(cper_sec_desc)));
+    const auto offset = size_t{section.sec_offset};
+    const auto is_inside = ((offset >= table_end) && (offset <= record_size) &&
+                            ((record_size - offset) >= kFatalSectionSize));
+    if (!is_inside || (section.sec_length != kFatalSectionSize) ||
+        (std::memcmp(&section.sec_type, kCrashdumpGuid, sizeof(kCrashdumpGuid)) != 0) ||
+        !is_uncounted_fatal_section(bytes + offset)) {
+      continue;
+    }
+    if (copy->empty()) {
+      copy->assign(bytes, (bytes + record_size));
+    }
+    std::memcpy((copy->data() + offset + offsetof(cper_sec_crashdump, reserved1)), &kOneContext,
+                sizeof(kOneContext));
+  }
+  return copy->empty() ? bytes : copy->data();
+}
+
 // The status boundary of every adapter call: no exception leaves it, and none is reported by
 // allocating after an allocation failure.
 template <typename Operation_t>
@@ -181,11 +245,13 @@ auto cper_get_report_json(const void* cper, size_t size, char* json, uint32_t* j
       return AMDSMI_STATUS_OUT_OF_RESOURCES;
     }
 
+    auto copy = std::vector<uint8_t>{};
+    const auto* record = count_amdgpu_fatal_contexts(cper, record_size, &copy);
     // A size query passes no buffer; its *json_size is output only and may be uninitialized.
     auto capacity = (json != nullptr) ? static_cast<size_t>(*json_size) : size_t{0};
     auto info = make_error_info();
-    const auto status = g_addc_api->decode_json(context, static_cast<const uint8_t*>(cper),
-                                                record_size, nullptr, json, &capacity, &info);
+    const auto status =
+        g_addc_api->decode_json(context, record, record_size, nullptr, json, &capacity, &info);
     // A too-small buffer is the expected first step of the two-call contract, not a failure.
     const auto is_size_reported =
         ((status == ADDC_STATUS_SUCCESS) || (status == ADDC_STATUS_INSUFFICIENT_SIZE));
