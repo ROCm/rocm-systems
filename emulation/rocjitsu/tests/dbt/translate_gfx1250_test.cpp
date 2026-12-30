@@ -3251,6 +3251,41 @@ TEST(BinaryTranslatorE2E, Gfx1250MarkedLongJumpStaysLongWhenTargetIsDirectlyReac
   EXPECT_EQ(second.elf_bytes, result.elf_bytes);
 }
 
+TEST(BinaryTranslatorE2E, Gfx1250RefusesToRewriteSeparatePairLongJump) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  for (uint16_t immediate : {uint16_t{0}, rocjitsu::kLongDirectBranchMarkerNopImmediate}) {
+    SCOPED_TRACE(immediate);
+    // A marker alone cannot make this a generated long jump. Rebuilding it
+    // in s[4:5] would lose the original PC in s[6:7], still read at the target.
+    const std::vector<uint32_t> words{
+        rocjitsu::build_s_nop(immediate, arch).value(),
+        rocjitsu::build_s_getpc_b64(6, arch).value(),
+        rocjitsu::build_sop2_encoding(arch, cdna5::kSAddCoI32Sop2, 4, 255, 132).value(),
+        16u, // s_add_co_i32 s4, 16, 4
+        rocjitsu::build_s_add_u32(4, 6, 4, arch).value(),
+        rocjitsu::build_s_addc_u32(5, 7, 128, arch).value(),
+        rocjitsu::build_s_setpc_b64(4, arch).value(),
+        rocjitsu::build_s_mov_b32(8, 6, arch).value(),
+        rocjitsu::build_s_endpgm(arch).value(),
+    };
+    auto image = rocjitsu::test_support::make_minimal_amdgpu_kernel_elf(
+        words, rocjitsu::EF_AMDGPU_MACH_AMDGCN_GFX1250, {});
+    rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    rocjitsu::BinaryTranslator translator(
+        arch, arch, 0,
+        gfx1250_revision_options(rocjitsu::ProcessorRevision::Gfx1250B0,
+                                 rocjitsu::ProcessorRevision::Gfx1250A0));
+    const auto result = translator.translate(source);
+    EXPECT_FALSE(result.ok());
+    ASSERT_FALSE(result.diagnostics.empty());
+    EXPECT_NE(result.diagnostics.front().message.find("cannot replace a PC builder"),
+              std::string::npos)
+        << result.diagnostics.front().message;
+    EXPECT_EQ(result.elf_bytes, image);
+  }
+}
+
 TEST(BinaryTranslatorE2E, Gfx1250DoesNotTreatLiteralAsLongJumpMarker) {
   constexpr uint16_t kPcSreg = 4;
   constexpr uint16_t kUnrelatedSgpr = 20;

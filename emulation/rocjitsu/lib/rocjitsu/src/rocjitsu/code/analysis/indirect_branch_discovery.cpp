@@ -198,11 +198,9 @@ struct PcValue {
   uint16_t source_sreg = 0;
   uint64_t source_recovery_begin_offset = 0;
   uint64_t source_recovery_end_offset = 0;
-  /// @brief False once a non-chain instruction was observed inside the recovery
-  /// range. patch_recovered_builder_fixups NOPs the whole
-  /// [begin, end) interval as one contiguous run, so a gap instruction between
-  /// two builder steps would be erased. A value that stops being contiguous can
-  /// never regain the property, so any later delta step keeps it false.
+  /// @brief False once a builder step skips an instruction or changes pairs.
+  /// Relocation replaces the whole range with one update to the GETPC pair,
+  /// so later steps cannot make such a range safe to rewrite.
   bool contiguous = true;
   /// @brief True between a split low `s_add_u32` and the `s_addc_u32` that closes it.
   ///
