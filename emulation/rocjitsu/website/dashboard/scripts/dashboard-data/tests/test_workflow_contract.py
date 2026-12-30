@@ -316,6 +316,7 @@ def test_publication_steps_follow_responsibility_order():
         'Validate publication candidate',
         'Store immutable run',
         'Update run index',
+        'Bundle published runs',
         'Commit and push publication',
         'Export published run ID',
         'Set up summary Node.js',

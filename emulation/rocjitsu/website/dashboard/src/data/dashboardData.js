@@ -331,42 +331,62 @@ export async function loadDashboardDataFiles({
   let loaded = 0;
   onProgress?.({ loaded, total });
 
+  // Bundles hold consecutive runs from the start of runFiles. Each later run is its own file.
+  const resources = [];
+  let firstUnbundledRun = 0;
+  for (const { file, runCount } of index.bundles ?? []) {
+    const runFiles = index.runFiles.slice(firstUnbundledRun, firstUnbundledRun + runCount);
+    resources.push({ file, runFiles, bundled: true });
+    firstUnbundledRun += runCount;
+  }
+  for (const runFile of index.runFiles.slice(firstUnbundledRun)) {
+    resources.push({ file: runFile, runFiles: [runFile], bundled: false });
+  }
+
   const requestSlots = createRequestSlots(concurrency);
-  const runResults = await Promise.all(index.runFiles.map(async (runFile) => {
-    const settle = (result) => {
-      loaded += 1;
+  const resourceResults = await Promise.all(resources.map(async ({ file, runFiles, bundled }) => {
+    const settle = (results) => {
+      loaded += runFiles.length;
       onProgress?.({ loaded, total });
-      return result;
+      return results;
     };
-    if (typeof runFile !== 'string' || !RUN_FILE_PATTERN.test(runFile)) {
-      return settle({ run: null, error: new Error(`Invalid run filename: ${String(runFile)}`) });
+    if (!bundled && (typeof file !== 'string' || !RUN_FILE_PATTERN.test(file))) {
+      return settle([{ run: null, error: new Error(`Invalid run filename: ${String(file)}`) }]);
     }
-    let result;
+    let results;
     await requestSlots.acquire();
     try {
-      const run = await fetchJsonResource(
-        withReloadToken(new URL(runFile, immutableBaseUrl), activeCacheGeneration),
+      const body = await fetchJsonResource(
+        withReloadToken(new URL(file, immutableBaseUrl), activeCacheGeneration),
         {
         ...immutableRequest,
-        resourceType: 'run file',
+        resourceType: bundled ? 'run bundle' : 'run file',
         requestSlots,
         },
       );
-      result = { run, error: null };
+      if (!bundled) {
+        results = [{ run: body, error: null }];
+      } else if (Array.isArray(body) && body.length === runFiles.length) {
+        results = body.map((run) => ({ run, error: null }));
+      } else {
+        const error = dashboardDataError('invalid', `Run bundle ${file} must contain ${runFiles.length} runs`);
+        results = runFiles.map(() => ({ run: null, error }));
+      }
     } catch (error) {
       // Cancellation is a caller decision about the whole load, never one skippable run.
       if (isLoadCancelled(error)) throw error;
-      result = { run: null, error };
+      results = runFiles.map(() => ({ run: null, error }));
     } finally {
       requestSlots.release();
     }
-    return settle(result);
+    return settle(results);
   }));
+  const runResults = resourceResults.flat();
 
   throwIfCancelled(loadSignal);
-  const unavailableResources = [
-    ...runResults.map((result) => result.error),
-  ].filter((error) => error?.dashboardDataErrorCode === 'unavailable');
+  // The runs of one bundle share its error, so each unavailable file is reported once.
+  const unavailableResources = [...new Set(runResults.map((result) => result.error))]
+    .filter((error) => error?.dashboardDataErrorCode === 'unavailable');
   if (unavailableResources.length > 0) {
     throw dashboardDataError(
       'unavailable',

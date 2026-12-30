@@ -754,14 +754,21 @@ jobs:
           fi
           mv "${INDEX_TEMP}" "${INDEX_FILE}"
 
+      - name: Bundle published runs
+        working-directory: publication
+        run: python "${ROCJITSU_SOURCE_DIR}/website/dashboard/scripts/dashboard-data/bundle_runs.py" "${DATA_DIR}"
+
       - name: Commit and push publication
         working-directory: publication
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # The immutable run and its index entry belong in the same commit.
+          # The immutable run, any bundle it completes and its index entry belong in the same commit.
           git add -- "${RUN_FILE}" "${INDEX_FILE}"
+          if [[ -d "${DATA_DIR}/bundles" ]]; then
+            git add -- "${DATA_DIR}/bundles"
+          fi
           if git diff --cached --quiet; then
             echo "Run is already published: ${RUN_ID}"
             exit 0

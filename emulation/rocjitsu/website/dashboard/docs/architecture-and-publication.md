@@ -43,18 +43,29 @@ The base URL comes from `scripts/dashboard-data-source.mjs`; `src/data/published
 ## Data and browser loading
 
 Bundled `src/config/metadata.json` contains repository URL, Beta flag and canonical
-branch, not a producer schema version. The data root contains only an index and
-corpus run documents. Each run embeds flat measurements and definitions; there
-are no external catalog resources.
+branch, not a producer schema version. The data root contains only an index,
+corpus run documents and run bundles. Each run embeds flat measurements and
+definitions; there are no external catalog resources.
 
 ```text
-Fetch index.json → fetch indexed runs → strict JSON parsing
+Fetch index.json → fetch run bundles and the remaining indexed runs → strict JSON parsing
   → adapt corpus schema 1 and derive first-occurrence configuration membership
   → existing selectors → UI
 ```
 
+A cold load requests every published run, and GitHub Raw answers each request
+separately, often from its origin and sometimes with HTTP 503. Run bundles keep
+the number of requests small. Once 64 indexed runs follow the last bundle in
+`runFiles`, publication also writes those run files, byte for byte and in index
+order, as one JSON array at `bundles/<SHA-256 of the bundle>.json`, and appends
+`{"file": …, "runCount": 64}` to the index's `bundles`. Bundles cover
+consecutive runs from the start of `runFiles`. The dashboard fetches each
+bundle in place of its runs and fetches the remaining runs individually.
+Individual run files stay published for readers that ignore `bundles`, such as
+the benchmark report.
+
 Unindexed files are not scanned. The mutable index bypasses cache; immutable runs
-can use cache. Reload All cache-busts requests without changing source values.
+and bundles can use cache. Reload All cache-busts requests without changing source values.
 Failures of required identity/path/core inputs are visible data errors. Optional
 metadata does not gate the dataset. The [corpus raw-run schema](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/benchmarks/raw-run-schema.md)
 owns the input format. Nullish provenance values display as an em dash (`—`) in metadata tables;
@@ -138,6 +149,7 @@ Install pinned dependencies → build rocjitsu → prepare seven serial provider
   → fill remaining publication context without changing measured results
   → copy the run into the branch-appropriate results directory
   → structurally update index.json once
+  → bundle each full group of 64 indexed runs not yet bundled
   → ordinary Git commit + push
 ```
 
@@ -152,8 +164,10 @@ or release evidence.
 
 The same path with identical bytes is reusable; different content at an existing
 path is an error. A newly indexed path updates `generatedAt`; an already indexed
-path leaves index bytes unchanged. Ordinary Git publication failures remain
-visible; no force push or custom retry engine is implied.
+path leaves index bytes unchanged. Bundles follow the same rule, and a
+publication that completes no new bundle leaves `bundles` unchanged. Ordinary
+Git publication failures remain visible; no force push or custom retry engine is
+implied.
 
 Benchmark-set identity is `execution_summary.benchmark_suite`. This publisher
 requires an immutable TOML recipe and fixed benchmark-ID membership for each

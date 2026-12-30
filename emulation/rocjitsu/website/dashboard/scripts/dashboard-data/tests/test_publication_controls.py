@@ -66,6 +66,7 @@ PUBLICATION_STEPS = (
     'Validate publication candidate',
     'Store immutable run',
     'Update run index',
+    'Bundle published runs',
     'Commit and push publication',
 )
 
@@ -657,6 +658,39 @@ def test_index_append_preserves_history_and_stages_only_run_and_index(
     before = index.read_bytes()
     assert execute('Update run index', ctx).returncode == 0
     assert index.read_bytes() == before
+
+
+def test_run_completing_a_bundle_publishes_it_in_the_same_commit(publication, tmp_path):
+    ctx = publication
+    initialize_results(ctx, tmp_path)
+    seeded = [f'runs/default-branch/seed-{number}.json' for number in range(63)]
+    for number, name in enumerate(seeded):
+        (ctx.data / name).parent.mkdir(parents=True, exist_ok=True)
+        (ctx.data / name).write_text(json.dumps({'seed': number}) + '\n')
+    index = ctx.data / 'index.json'
+    index.write_text(
+        json.dumps({'generatedAt': '2026-01-01T00:00:00Z', 'runFiles': seeded})
+    )
+    git(ctx.repo, 'add', 'rocjitsu-dashboard')
+    git(ctx.repo, 'commit', '-m', 'Seed 63 runs')
+    assert execute('Fill publication metadata', ctx).returncode == 0
+    result = execute(PUBLICATION_STEPS, ctx)
+    assert result.returncode == 0, result.stdout + result.stderr
+    published = json.loads(index.read_text())
+    [bundle] = published['bundles']
+    assert bundle['runCount'] == 64
+    members = json.loads((ctx.data / bundle['file']).read_text())
+    assert members[:63] == [{'seed': number} for number in range(63)]
+    assert members[63]['publication']['id'] == 'github-123-attempt-1'
+    assert set(
+        git(
+            ctx.repo, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'
+        ).stdout.splitlines()
+    ) == {
+        'rocjitsu-dashboard/data/index.json',
+        'rocjitsu-dashboard/data/runs/default-branch/github-123-attempt-1.json',
+        f'rocjitsu-dashboard/data/{bundle["file"]}',
+    }
 
 
 @pytest.mark.parametrize(

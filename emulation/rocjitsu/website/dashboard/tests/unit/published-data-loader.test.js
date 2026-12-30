@@ -50,6 +50,20 @@ function loadSynthetic(fetchImpl, overrides = {}) {
   });
 }
 
+const dataUrl = (file) => `https://dashboard.test/data/${file}`;
+
+// Publishes the first bundleCount * runsPerBundle synthetic runs in bundles and returns their URLs.
+function bundleSynthetic(runsPerBundle, bundleCount) {
+  const index = dataset.bodies.get(dataset.indexUrl);
+  index.bundles = Array.from({ length: bundleCount }, (_, position) => {
+    const file = `bundles/synthetic-${position}.json`;
+    const members = dataset.runFiles.slice(position * runsPerBundle, (position + 1) * runsPerBundle);
+    dataset.bodies.set(dataUrl(file), members.map((runFile) => dataset.bodies.get(dataUrl(runFile))));
+    return { file, runCount: runsPerBundle };
+  });
+  return index.bundles.map(({ file }) => dataUrl(file));
+}
+
 test('rejects an unsupported run version after loading the unversioned manifest', async () => {
   dataset = createSyntheticDataset(2);
   const runUrl = `https://dashboard.test/data/${dataset.runFiles[0]}`;
@@ -96,6 +110,59 @@ test('honors a caller-supplied concurrency limit', async () => {
   await loadSynthetic(fetchImpl, { concurrency: 3 });
 
   expect(state.peak).toBeLessThanOrEqual(3);
+});
+
+test('loads bundled runs and the remaining run files in index order', async () => {
+  dataset = createSyntheticDataset(10);
+  const bundleUrls = bundleSynthetic(4, 2);
+  const progress = [];
+  const { fetchImpl, state } = createFetchDouble();
+
+  const { data, sourceData } = await loadSynthetic(fetchImpl, { onProgress: (value) => progress.push(value) });
+
+  expect(state.urls).toEqual([dataset.indexUrl, ...bundleUrls, ...dataset.runFiles.slice(8).map(dataUrl)]);
+  expect(state.options.get(bundleUrls[0]).cache).toBe('force-cache');
+  expect(sourceData.runs.map((run) => run.publication.id)).toEqual(
+    dataset.runFiles.map((runFile) => runFile.split('/').at(-1).replace(/\.json$/, '')),
+  );
+  expect(data.runs).toHaveLength(10);
+  expect(progress.at(-1)).toEqual({ loaded: 10, total: 10 });
+});
+
+test('reports an unavailable bundle once rather than once per run', async () => {
+  dataset = createSyntheticDataset(8);
+  const [bundleUrl] = bundleSynthetic(8, 1);
+  const { fetchImpl, state } = createFetchDouble({
+    behavior: (url) => (url === bundleUrl
+      ? Promise.resolve({ ok: false, status: 503, statusText: 'Service Unavailable' })
+      : null),
+  });
+
+  const failure = await loadSynthetic(fetchImpl, { retryDelaysMs: [0] }).catch((error) => error);
+
+  expect(failure.message).toBe(
+    `Unable to load 1 published data resource:\n- Unable to load run bundle ${bundleUrl} (503 Service Unavailable)`,
+  );
+  expect(state.urls.filter((url) => url === bundleUrl)).toHaveLength(2);
+});
+
+test('rejects a bundle that does not hold the runs the index assigns to it', async () => {
+  dataset = createSyntheticDataset(8);
+  const [bundleUrl] = bundleSynthetic(4, 1);
+  dataset.bodies.get(bundleUrl).pop();
+  const { fetchImpl, state } = createFetchDouble();
+
+  await expect(loadSynthetic(fetchImpl)).rejects.toThrow('Run bundle bundles/synthetic-0.json must contain 4 runs');
+  expect(state.urls.filter((url) => url === bundleUrl)).toHaveLength(1);
+});
+
+test('rejects bundles that cover more runs than the index lists', async () => {
+  dataset = createSyntheticDataset(2);
+  dataset.bodies.get(dataset.indexUrl).bundles = [{ file: 'bundles/synthetic-0.json', runCount: 3 }];
+  const { fetchImpl, state } = createFetchDouble();
+
+  await expect(loadSynthetic(fetchImpl)).rejects.toThrow('Run bundles cover more runs than the index lists');
+  expect(state.urls).toEqual([dataset.indexUrl]);
 });
 
 test('revalidates mutable documents and reuses cached immutable files', async () => {

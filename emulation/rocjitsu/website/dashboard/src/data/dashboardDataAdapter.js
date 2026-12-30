@@ -5,6 +5,7 @@ import { DASHBOARD_SITE_CONFIG } from '../config/siteConfig.js';
 import { backfillRunIds, compareRunExecution, sortRunsByCommit } from './runOrdering.js';
 
 export const RUN_FILE_PATTERN = /^runs\/(?:default-branch|side-branches)\/[A-Za-z0-9._-]+\.json$/;
+export const BUNDLE_FILE_PATTERN = /^bundles\/[A-Za-z0-9._-]+\.json$/;
 const text = (value) => typeof value === 'string' && Boolean(value.trim());
 const token = (value) => text(value) && /^[A-Za-z0-9._-]+$/.test(value) && !['.', '..'].includes(value);
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -23,6 +24,16 @@ export function validatePublishedManifest(index) {
     if (typeof name !== 'string' || !RUN_FILE_PATTERN.test(name) || ['.', '..'].includes(name.split('/').at(-1).slice(0, -5))) throw new Error(`Invalid run filename: ${String(name)}`);
   }
   if (new Set(index.runFiles).size !== index.runFiles.length) throw new Error('Duplicate run filename');
+  if (index.bundles === undefined) return;
+  if (!Array.isArray(index.bundles)) throw new Error('Expected index bundles array');
+  let bundledRuns = 0;
+  for (const bundle of index.bundles) {
+    if (typeof bundle?.file !== 'string' || !BUNDLE_FILE_PATTERN.test(bundle.file)) throw new Error(`Invalid run bundle filename: ${String(bundle?.file)}`);
+    if (!Number.isSafeInteger(bundle.runCount) || bundle.runCount < 1) throw new Error(`Invalid run count for bundle ${bundle.file}`);
+    bundledRuns += bundle.runCount;
+  }
+  if (new Set(index.bundles.map(({ file }) => file)).size !== index.bundles.length) throw new Error('Duplicate run bundle filename');
+  if (bundledRuns > index.runFiles.length) throw new Error('Run bundles cover more runs than the index lists');
 }
 
 export function validateDashboardSiteConfig(siteConfig) {
