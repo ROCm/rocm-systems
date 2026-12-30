@@ -9264,10 +9264,11 @@ amdsmi_status_t amdsmi_get_threads_per_core(uint32_t* threads_per_core);
  *  @platform{cpu_bm}
  *
  *  @details Socket and core indices are zero-based. Core numbering restarts
- *  at zero on each socket.
+ *  at zero on each socket. For any other processor, such as a GPU, the call
+ *  returns ::AMDSMI_STATUS_SUCCESS and writes "-1".
  *
  *  @param[in] processor_handle A CPU socket or CPU core handle.
- *  @param[in] len Size of @p name in bytes, including the null terminator.
+ *  @param[in] len The length of the caller-provided buffer @p name.
  *  @param[out] name Non-NULL buffer for the index as a decimal string.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail

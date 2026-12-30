@@ -7562,7 +7562,8 @@ finally:
 
 Description: This helper is for E-SMI APIs only and requires a build with
 `ENABLE_ESMI_LIB` enabled. Socket and core indices are zero-based. Core
-numbering restarts at `"0"` on each socket.
+numbering restarts at `"0"` on each socket. Any other processor, such as a GPU,
+gives `"-1"`, not an error.
 
 Input parameters:
 `processor_handle`: A CPU socket handle from `amdsmi_get_cpu_handles` or a

@@ -1387,7 +1387,8 @@ def amdsmi_get_processor_info(processor_handle):
     Get the CPU socket or core index for use by E-SMI APIs only.
 
     CPU socket and core indices are zero-based. Core indices are relative to
-    their socket, so cores on different sockets can share the same index.
+    their socket, so cores on different sockets can share the same index. Any
+    other processor, such as a GPU, gives "-1", not an error.
 
     Parameters:
         `processor_handle`: A CPU socket or CPU core handle.
