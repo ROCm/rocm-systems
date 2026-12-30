@@ -211,6 +211,13 @@ TEST_F(TestAttach, NoGpuForPcSampling_FailsTheAttachWithoutExiting)
     EXPECT_TRUE(m_writer->get_sessions().empty());
 }
 
+TEST_F(TestAttach, SetupFails_FailsTheFirstAttachWithoutThrowing)
+{
+    m_sdk_wrapper->set_start_context_fails(true);
+    EXPECT_NO_THROW(load_tool());
+    EXPECT_NE(attach(), 0);
+}
+
 TEST_F(TestAttach, ContextStartFails_FailsTheAttachWithoutThrowing)
 {
     load_tool();

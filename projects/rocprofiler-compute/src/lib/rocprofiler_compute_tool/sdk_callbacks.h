@@ -134,8 +134,8 @@ struct tool_data_t
     bool                                                 iteration_multiplexing{false};
     bool                                                 trace_markers{false};
     pc_sampling_feature_t::ptr pc_sampling{std::make_shared<pc_sampling_feature_t>()};
-    /// PC sampling was requested in an attach and no GPU accepts it.
-    bool pc_sampling_unavailable{false};
+    /// The setup of an attach failed, so tool_attach returns an error.
+    bool setup_failed{false};
 };
 
 /// Splits a ROCPROF_COUNTERS value such as "pmc: a b,pmc: c" into its counter

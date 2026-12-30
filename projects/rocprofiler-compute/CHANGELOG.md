@@ -66,8 +66,6 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * When ML API trace analysis stops because the profiling runs of a workload differ, the error now says how to fix it.
 
-* Attaching again to a process with other counters, kernel filters or PC sampling settings now stops with an error, and the application keeps running.
-
 ### Removed
 
 * Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.
@@ -112,6 +110,12 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Fixed Memory Chart values that did not match the same metrics in the analyze tables.
 
 * Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
+
+* Fixed attaching again to a process with other counters, which recorded the counters of the first attach without a message. Attaching again with other counters, kernel filters or PC sampling settings now stops with an error, and the application keeps running.
+
+* Fixed `--attach-pid` with both counters and `--pc-sampling`, which attached twice and could stop the application. It now stops with an error before it attaches.
+
+* Fixed `--attach-pid` with `--pc-sampling` stopping the application when no GPU accepts PC sampling.
 
 ### Upcoming changes
 

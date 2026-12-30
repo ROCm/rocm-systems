@@ -21,11 +21,3 @@ python tools/sglang_framework/profile_sglang_online.py
 rocprof-compute collects no counter data from a workload that uses `sgl.Engine`. The profile ends with "No GPU kernel data collected", and analyze then fails with `KeyError: 'Kernel_Name'`. `sgl.Engine` runs the GPU kernels in a scheduler child process, and rocprof-compute collects no counters from that process.
 
 Run the model in the profiled process instead, as `sglang_inference.py` does. [Profile SGLang workloads](https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#profile-sglang-workloads) has the details.
-
-## Known issue: online profiling is not supported
-
-`profile_sglang_online.py` fails to attach when the image's PyTorch defines `rocprofiler_configure` in `libtorch_cpu.so`. `profile_sglang_offline.py` does not attach, so it is not affected.
-
-- To attach, rocprofiler-register must load `librocprofiler-sdk-attach.so` into the target. It skips that library when it can see the symbol `rocprofiler_configure`.
-- `libtorch_cpu.so` defines `rocprofiler_configure` in recent ROCm PyTorch builds. It is how Kineto, the PyTorch profiler, registers with rocprofiler-sdk.
-- SGLang runs the GPU kernels in a scheduler child process, not in the server process that the script attaches to.

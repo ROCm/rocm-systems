@@ -155,6 +155,30 @@ static fixed_settings_t read_fixed_settings(InputParameters& input_parameters)
             std::string{input_parameters.get_pc_sampling_interval()}};
 }
 
+static bool is_attach()
+{
+    return !g_input_parameters->get_attach_pid().empty();
+}
+
+/// Runs a part of the setup and returns whether it succeeded. A failure stops a
+/// launch, but it must not stop the application that an attach profiles.
+template<typename Setup>
+static bool run_setup(const Setup& setup)
+{
+    try
+    {
+        setup();
+        return true;
+    }
+    catch (...)
+    {
+        if (!is_attach())
+            throw;
+        std::cerr << "[rocprofiler-compute] ERROR: Failed to set up the attach\n";
+        return false;
+    }
+}
+
 namespace rocprofiler_compute_tool
 {
 // Services that need the HSA runtime. It starts once HSA loads, because
@@ -305,15 +329,13 @@ void on_hsa_runtime_loaded(rocprofiler_intercept_table_t /*type*/,
         return;
 
     record_gpu_agents(static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get());
-    g_sdk_wrapper->start_context(get_post_hsa_ctx());
+    // In an attach, tool_attach tries a failed start again and returns the error.
+    run_setup([] { g_sdk_wrapper->start_context(get_post_hsa_ctx()); });
 }
 
-int tool_init(rocprofiler_client_finalize_t, void* user_data)
+static void set_up_services(void* user_data)
 {
-    assert(user_data);
-    std::clog << "[rocprofiler-compute] In tool init\n";
-    const bool attaching = !g_input_parameters->get_attach_pid().empty();
-    if (attaching)
+    if (is_attach())
     {
         std::lock_guard<std::mutex> lock(g_session_mutex);
         g_session_state = session_state_t::Detached;
@@ -391,14 +413,23 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
         {
             std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts PC sampling. See the "
                          "warnings above.\n";
-            // A launch stops before a run without samples. An attach must not kill the app.
-            if (!attaching)
+            // A launch stops before a run without samples. In an attach, tool_attach
+            // returns the error instead.
+            if (!is_attach())
                 std::exit(EXIT_FAILURE);
-            tool_data_ptr->get()->pc_sampling_unavailable = true;
+            tool_data_ptr->get()->setup_failed = true;
         }
     }
 
     g_sdk_wrapper->start_context(get_pre_hsa_ctx());
+}
+
+int tool_init(rocprofiler_client_finalize_t, void* user_data)
+{
+    assert(user_data);
+    std::clog << "[rocprofiler-compute] In tool init\n";
+    if (!run_setup([user_data] { set_up_services(user_data); }))
+        static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get()->setup_failed = true;
     return 0;
 }
 
@@ -431,7 +462,7 @@ int tool_attach(rocprofiler_context_id_t* context_ids, uint64_t context_ids_leng
         assert(user_data);
         std::lock_guard<std::mutex> lock(g_session_mutex);
         auto* tool_data = static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get();
-        if (!tool_data || tool_data->pc_sampling_unavailable)
+        if (!tool_data || tool_data->setup_failed)
             return -1;
 
         g_input_parameters->reload();
@@ -583,27 +614,32 @@ rocprofiler_tool_configure_result_t* rocprofiler_configure(uint32_t             
     // create configure data
     if (!g_cfg)
     {
-        g_tool_data              = create_tool_data(id);
-        g_first_session_settings = read_fixed_settings(*g_input_parameters);
-        auto* tool_data_ptr      = &g_tool_data;
+        const auto create_configure_data = [id]
+        {
+            g_tool_data              = create_tool_data(id);
+            g_first_session_settings = read_fixed_settings(*g_input_parameters);
+            auto* tool_data_ptr      = &g_tool_data;
 
-        g_output_registry.register_writer(std::make_shared<CsvCountersWriter>());
-        g_output_registry.register_writer(std::make_shared<DispatchWriter>());
-        g_output_registry.register_writer(std::make_shared<KernelSymbolsWriter>());
-        g_output_registry.register_writer(std::make_shared<AgentWriter>());
-        g_output_registry.register_writer(std::make_shared<MarkerWriter>());
-        g_output_registry.register_writer(g_tool_data->pc_sampling);
+            g_output_registry.register_writer(std::make_shared<CsvCountersWriter>());
+            g_output_registry.register_writer(std::make_shared<DispatchWriter>());
+            g_output_registry.register_writer(std::make_shared<KernelSymbolsWriter>());
+            g_output_registry.register_writer(std::make_shared<AgentWriter>());
+            g_output_registry.register_writer(std::make_shared<MarkerWriter>());
+            g_output_registry.register_writer(g_tool_data->pc_sampling);
 
-        g_cfg = std::make_shared<rocprofiler_tool_configure_result_t>(
-            rocprofiler_tool_configure_result_t{sizeof(rocprofiler_tool_configure_result_t),
-                                                &tool_init,
-                                                &tool_fini,
-                                                static_cast<void*>(tool_data_ptr)});
+            g_cfg = std::make_shared<rocprofiler_tool_configure_result_t>(
+                rocprofiler_tool_configure_result_t{sizeof(rocprofiler_tool_configure_result_t),
+                                                    &tool_init,
+                                                    &tool_fini,
+                                                    static_cast<void*>(tool_data_ptr)});
 
-        // Defer HSA-touching counter setup until HSA actually loads in the
-        // process. See on_hsa_runtime_loaded for rationale.
-        g_sdk_wrapper->at_intercept_table_registration_hsa(&rocprofiler_compute_tool::on_hsa_runtime_loaded,
-                                                           static_cast<void*>(tool_data_ptr));
+            // Defer HSA-touching counter setup until HSA actually loads in the
+            // process. See on_hsa_runtime_loaded for rationale.
+            g_sdk_wrapper->at_intercept_table_registration_hsa(&rocprofiler_compute_tool::on_hsa_runtime_loaded,
+                                                               static_cast<void*>(tool_data_ptr));
+        };
+        if (!run_setup(create_configure_data))
+            return nullptr;
     }
 
     return g_cfg.get();

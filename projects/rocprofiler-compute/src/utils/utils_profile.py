@@ -14,7 +14,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, Generator, List, NamedTuple, Optional, Tuple, Union, cast
 
 import utils.utils_profile_csv as csv_ops
 from ml_api_tracing.profiling.storage import save_ml_api_trace_inputs
@@ -72,11 +72,21 @@ _NO_KERNEL_DATA_WARNING = (
 )
 
 PROCFS_ROOT = Path("/proc")
-# Attach function, detach function and pid type of the attach library, newest first
+
+
+class _AttachApi(NamedTuple):
+    """The attach and detach functions of one version of the attach library."""
+
+    attach_name: str
+    detach_name: str
+    pid_type: type
+
+
+# Newest first
 _ATTACH_APIS = (
-    ("rocattach_attach_tree", "rocattach_detach_tree", ctypes.c_int),
-    ("rocattach_attach", "rocattach_detach", ctypes.c_int),
-    ("attach", "detach", ctypes.c_uint),
+    _AttachApi("rocattach_attach_tree", "rocattach_detach_tree", ctypes.c_int),
+    _AttachApi("rocattach_attach", "rocattach_detach", ctypes.c_int),
+    _AttachApi("attach", "detach", ctypes.c_uint),
 )
 
 ProfilerOptions = Union[List[str], Dict[str, Union[str, List[str]]]]
@@ -611,14 +621,16 @@ def _attach_and_detach(new_env: Dict[str, str], options: Dict[str, Any]) -> None
         except Exception as e:
             console_error(f"Error loading {libname}: {e}")
 
-        api = next((api for api in _ATTACH_APIS if hasattr(c_lib, api[0])), None)
+        api = next(
+            (api for api in _ATTACH_APIS if hasattr(c_lib, api.attach_name)), None
+        )
         if api is None:
             console_error(f"No live attach functions found in {libname}")
-        attach_name, detach_name, pid_type = api
-        attach, detach = getattr(c_lib, attach_name), getattr(c_lib, detach_name)
+        attach = getattr(c_lib, api.attach_name)
+        detach = getattr(c_lib, api.detach_name)
         for function in (attach, detach):
             function.restype = ctypes.c_int
-            function.argtypes = [pid_type]
+            function.argtypes = [api.pid_type]
 
         pid = options["ROCPROF_ATTACH_PID"]
         if pid is None:
@@ -628,7 +640,7 @@ def _attach_and_detach(new_env: Dict[str, str], options: Dict[str, Any]) -> None
         if attach_status != 0:
             console_error(
                 f"Error attaching to process {pid}, "
-                f"{attach_name} returned {attach_status}. "
+                f"{api.attach_name} returned {attach_status}. "
                 "If you attached to this process before, use the same counters, "
                 "kernel filters and PC sampling settings, or restart the process."
             )
@@ -651,15 +663,15 @@ def _attach_and_detach(new_env: Dict[str, str], options: Dict[str, Any]) -> None
         if detach_status == 0:
             return
         # The tree call also fails when a child exits while attached.
-        if detach_name == "rocattach_detach_tree":
+        if api.detach_name == "rocattach_detach_tree":
             console_warning(
-                f"Some processes did not detach cleanly, {detach_name} returned "
+                f"Some processes did not detach cleanly, {api.detach_name} returned "
                 f"{detach_status}."
             )
         else:
             console_error(
                 f"Error detaching from process {pid}, "
-                f"{detach_name} returned {detach_status}"
+                f"{api.detach_name} returned {detach_status}"
             )
 
 

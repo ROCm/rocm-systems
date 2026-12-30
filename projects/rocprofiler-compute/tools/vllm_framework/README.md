@@ -17,12 +17,3 @@ From `projects/rocprofiler-compute`, in a vLLM image from [`docker/README.md`](.
 python tools/vllm_framework/profile_vllm_offline.py
 python tools/vllm_framework/profile_vllm_online.py
 ```
-
-## Known issue: online profiling is not supported
-
-`profile_vllm_online.py` fails to attach. `profile_vllm_offline.py` does not attach, so it is not affected.
-
-- To attach, rocprofiler-register must load `librocprofiler-sdk-attach.so` into the target. It skips that library when it can see the symbol `rocprofiler_configure`.
-- `libtorch_cpu.so` defines `rocprofiler_configure` in recent ROCm PyTorch builds. It is how Kineto, the PyTorch profiler, registers with rocprofiler-sdk.
-- vLLM loads `libtorch_cpu.so` with `RTLD_GLOBAL` before it imports PyTorch, so that `torch.profiler` can trace the GPU. This makes the symbol visible to rocprofiler-register.
-- vLLM runs the GPU kernels in a child process, `VLLM::EngineCore`, not in the server process that the script attaches to.

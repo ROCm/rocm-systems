@@ -388,7 +388,8 @@ class RocProfCompute_Base:
             console_error(
                 "--attach-pid allows a single run, but this request needs "
                 f"{total_workload_runs} runs. Select fewer metrics with --block "
-                "or --set, and do not combine counters with --pc-sampling."
+                "or --set, or use --iteration-multiplexing. Do not combine "
+                "counters with --pc-sampling."
             )
 
         # Warn about multi-rank profiling when multiple workload runs are needed
