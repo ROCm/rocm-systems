@@ -164,6 +164,11 @@ std::string make_tagged_dir(const char *kind) {
   if (root.empty()) {
     return {};
   }
+  // A client may change its working directory before the files are removed.
+  root = fs::absolute(root, ec).string();
+  if (ec) {
+    return {};
+  }
   // Errors from create_directories are intentionally not checked here: if the root
   // could not be created, mkdtemp below fails and returns empty, which both callers
   // already treat as "no synthetic tree" via an empty-string early return.
@@ -259,15 +264,19 @@ void Sysfs::make_dir(const std::string &path) {
 }
 
 void Sysfs::cleanup() {
-  retry_generated_tree_cleanup();
   pending_files_.clear();
+  remove_generated_files();
+  topology_dir_.clear();
+  drm_dir_.clear();
+}
+
+void Sysfs::remove_generated_files() const {
+  retry_generated_tree_cleanup();
   if (!topology_dir_.empty()) {
     remove_generated_tree(topology_dir_);
-    topology_dir_.clear();
   }
   if (!drm_dir_.empty()) {
     remove_generated_tree(drm_dir_);
-    drm_dir_.clear();
   }
 }
 

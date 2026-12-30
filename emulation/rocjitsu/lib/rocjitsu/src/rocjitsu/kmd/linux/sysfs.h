@@ -158,6 +158,10 @@ public:
   /// @brief Get the generated DRM sysfs path (empty if not yet generated).
   const std::string &drm_path() const { return drm_dir_; }
 
+  /// Remove owned trees at process exit, when outstanding descriptors can keep
+  /// the driver alive. The paths stay immutable for any remaining readers.
+  void remove_generated_files() const;
+
   /// @brief Get the GPU info used to generate the topology.
   const GpuInfo &gpu_info() const { return gpu_info_; }
 

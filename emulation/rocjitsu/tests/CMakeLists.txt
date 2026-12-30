@@ -3829,6 +3829,16 @@ get_filename_component(
 get_filename_component(RJ_HIP_TEST_CONFIG_NAME "${RJ_HIP_TEST_CONFIG}" NAME)
 set(RJ_CLI "$<TARGET_FILE:rocjitsu_bin>")
 
+rj_add_test(
+    REQUIRES_INTERPOSER
+    NAME RuntimeDirectoryCleanupTest
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_runtime_directory_cleanup.py
+        ${RJ_CLI} ${RJ_CDNA4_KMD_CONFIG}
+    TIMEOUT 30
+)
+
 if(TARGET rocjitsu_test_bin)
     # Only the test launcher and its preload library link the shutdown probe.
     target_sources(rocjitsu_test_bin PRIVATE fixtures/shutdown_provider.cpp)

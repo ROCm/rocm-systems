@@ -1189,6 +1189,13 @@ public:
     vm->vm->finish_statistics();
   }
 
+  void remove_local_topology_at_exit() const {
+    auto active = driver();
+    if (auto *simulated = dynamic_cast<SimulatedKfd *>(active.get())) {
+      simulated->topology().remove_generated_files();
+    }
+  }
+
   /// @brief Create the backend and retain the application reference under
   /// the same lock as the finalizer's idle check.
   int open_local() {
@@ -6528,6 +6535,7 @@ __attribute__((constructor)) static void init_interposer() {
           [](int status, void *) {
             if (InterposerContext::ctx.owned_by_current_process()) {
               InterposerContext::ctx.finish_local_vm(status);
+              InterposerContext::ctx.remove_local_topology_at_exit();
             }
           },
           nullptr) != 0) {
