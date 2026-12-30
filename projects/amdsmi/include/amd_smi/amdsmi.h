@@ -1239,12 +1239,10 @@ typedef union {
  * @cond @tag{gpu_bm_linux} @tag{host} @endcond
  */
 typedef enum {
-  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,  //!< Pending state not known
-  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 1,     //!< No change is pending
-  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD =
-      2,  //!< A driver reload applies a pending change
-  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT =
-      3,  //!< Pending change requires a system reboot
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_UNKNOWN = 0,        //!< Pending state not known
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 1,           //!< No change is pending
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD = 2,  //!< A driver reload applies a change
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT = 3,  //!< A system reboot applies a change
 } amdsmi_memory_partition_pending_action_t;
 
 /**
@@ -1262,13 +1260,18 @@ typedef struct {
     uint64_t start;
     uint64_t end;
   } numa_range[AMDSMI_MAX_NUM_NUMA_NODES];
-  //! Mode of a pending change, or AMDSMI_MEMORY_PARTITION_UNKNOWN when none is pending or the
-  //! pending mode is not known: pending_action tells which.
-  amdsmi_memory_partition_type_t pending_mp_mode;
-  //! Action required to apply pending_mp_mode. On an amdgpu driver that doesn't report pending
-  //! state it is always AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD, with
-  //! pending_mp_mode unknown: a reload is how such a driver applies a change.
-  amdsmi_memory_partition_pending_action_t pending_action;
+  amdsmi_memory_partition_type_t pending_mp_mode;          /**< Mode of a pending change, or
+                                                                AMDSMI_MEMORY_PARTITION_UNKNOWN when
+                                                                none is pending or the pending mode
+                                                                is not known: pending_action tells
+                                                                which. */
+  amdsmi_memory_partition_pending_action_t pending_action; /**< Action required to apply
+                                                                pending_mp_mode. On an amdgpu driver
+                                                                that doesn't report pending state it
+                                                                is always a driver reload, with
+                                                                pending_mp_mode unknown: a reload is
+                                                                how such a driver applies a
+                                                                change. */
   uint64_t reserved[10];
 } amdsmi_memory_partition_config_t;
 
