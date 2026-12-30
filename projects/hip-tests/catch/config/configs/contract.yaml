@@ -705,6 +705,9 @@ contract:
   Contract_GraphCapture_HipStreamGetCaptureInfo_Default_ReturnsActiveState:
     <<: *level_0
     tags: [graph_capture, P0]
+  Contract_GraphCapture_HipGraphLaunch_CapturingStream_ReturnsUnsupportedAndInvalidates:
+    <<: *level_0
+    tags: [graph_capture, P0]
   Contract_StreamCaptureMode_HipThreadExchangeStreamCaptureMode_Exchange_RoundTripsPreviousMode:
     <<: *level_0
     tags: [stream_capture_mode, P0]
