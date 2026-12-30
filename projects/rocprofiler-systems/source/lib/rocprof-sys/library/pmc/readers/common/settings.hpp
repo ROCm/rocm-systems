@@ -12,6 +12,7 @@
 #include "library/pmc/readers/gpu/types.hpp"
 #include "library/pmc/readers/gpu_perf_counter/types.hpp"
 #include "library/pmc/readers/hipfile/types.hpp"
+#include "library/pmc/readers/nic/counter_selection.hpp"
 #include "library/pmc/readers/nic/types.hpp"
 #include "logger/debug.hpp"
 
@@ -46,7 +47,7 @@ namespace nic
 {
 using ::rocprofsys::pmc::device_selection_mode;
 using ::rocprofsys::pmc::nic_device_filter;
-using ::rocprofsys::pmc::readers::nic::enabled_metrics;
+using ::rocprofsys::pmc::readers::nic::counter_selection;
 }  // namespace nic
 
 // Import CPU types into readers namespace
@@ -282,15 +283,14 @@ struct settings_policy
     }
 
     /**
-     * @brief Get NIC enabled metrics.
-     *
-     * For NIC, all RDMA metrics are enabled when NIC sampling is active.
+     * @brief The NIC counters ROCPROFSYS_AINIC_METRICS selects. Cached on first call.
      */
-    static nic::enabled_metrics get_nic_enabled_metrics() noexcept
+    static const nic::counter_selection& get_nic_enabled_metrics()
     {
-        nic::enabled_metrics result;
-        result.value = nic::ALL_NIC_METRICS;
-        return result;
+        static const auto k_selection = nic::counter_selection::parse(
+            get_setting_value<std::string>(std::string{ env_vars::AINIC_METRICS })
+                .value_or(""));
+        return k_selection;
     }
 
     /**
