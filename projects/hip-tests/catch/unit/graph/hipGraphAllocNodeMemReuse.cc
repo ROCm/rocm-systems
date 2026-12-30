@@ -1123,5 +1123,158 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunchKeepsOtherExecMemor
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - Regression test for the busy_reuse refcount underflow: when two execs each
+ *    contain a same-exec alloc+fill+free pair and are launched alternately, the
+ *    FreeNode for each pair decrements the pool refcount.  Before the fix,
+ *    VirtualMemAllocNode::submit() detected the physical still in busy_heap_
+ *    (remap-skip) and set busy_reuse=true, skipping AllocateMemory and therefore
+ *    skipping IncrementRefCount.  The subsequent FreeNode's DecrementRefCount
+ *    then underflowed the uint32_t refcount from 0 to 0xFFFFFFFF, making the
+ *    physical unfree-able and leaking usedCurrent after a trim.
+ *  - Fix: busy_reuse is removed; AllocateMemory is always called with the hint so
+ *    the pool's hint-path returns the same physical (remap-skip preserved) and
+ *    IncrementRefCount is called on every launch.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AllocKernelFreeInterleavingRegression) {
+#if !HT_AMD
+  HipTest::HIP_SKIP_TEST("ROCM-only regression test");
+  return;
+#endif
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+  (void)hipGetLastError();
+
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  const uint64_t baseline = queryGraphMem(device).usedCurrent;
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;  // 4 MB
+  constexpr int64_t numElems = static_cast<int64_t>(kAllocSize / sizeof(float));
+  constexpr float kValueA = 11.0f, kValueB = 22.0f;
+  const int gridSize = static_cast<int>((numElems + kBlockSize - 1) / kBlockSize);
+
+  StreamGuard sgA(Streams::created), sgB(Streams::created);
+  hipStream_t streamA = sgA.stream(), streamB = sgB.stream();
+
+  // Exec A: alloc(VA_A) + fill(VA_A, kValueA) + free(VA_A) — same-exec pair
+  HIP_CHECK(hipStreamBeginCapture(streamA, hipStreamCaptureModeGlobal));
+  float* pA = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&pA), kAllocSize, streamA));
+  fillKernel<<<gridSize, kBlockSize, 0, streamA>>>(pA, kValueA, numElems);
+  HIP_CHECK(hipFreeAsync(pA, streamA));
+  hipGraph_t gA = nullptr;
+  HIP_CHECK(hipStreamEndCapture(streamA, &gA));
+  hipGraphExec_t eA = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&eA, gA, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphDestroy(gA));
+
+  // Exec B: alloc(VA_B) + fill(VA_B, kValueB) + free(VA_B) — same-exec pair
+  HIP_CHECK(hipStreamBeginCapture(streamB, hipStreamCaptureModeGlobal));
+  float* pB = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&pB), kAllocSize, streamB));
+  fillKernel<<<gridSize, kBlockSize, 0, streamB>>>(pB, kValueB, numElems);
+  HIP_CHECK(hipFreeAsync(pB, streamB));
+  hipGraph_t gB = nullptr;
+  HIP_CHECK(hipStreamEndCapture(streamB, &gB));
+  hipGraphExec_t eB = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&eB, gB, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphDestroy(gB));
+
+  // Interleave A and B launches — each FreeNode must call DecrementRefCount once
+  // per launch, balanced by AllocateMemory's IncrementRefCount.  Eight rounds is
+  // enough to detect the underflow (refcount 0 → 0xFFFFFFFF after the second launch).
+  constexpr int kRounds = 8;
+  for (int i = 0; i < kRounds; ++i) {
+    HIP_CHECK(hipGraphLaunch(eA, streamA));
+    HIP_CHECK(hipGraphLaunch(eB, streamB));
+  }
+  HIP_CHECK(hipStreamSynchronize(streamA));
+  HIP_CHECK(hipStreamSynchronize(streamB));
+
+  HIP_CHECK(hipGraphExecDestroy(eA));
+  HIP_CHECK(hipGraphExecDestroy(eB));
+
+  // After trim, the pool must return to baseline.  If the refcount underflowed the
+  // physical is pinned in busy_heap_ forever and usedCurrent > baseline.
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  const uint64_t usedAfter = queryGraphMem(device).usedCurrent;
+  REQUIRE(usedAfter == baseline);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Verifies that AutoFreeOnLaunch reclaims each exec's previous allocation
+ *    before the alloc node runs again, keeping usedCurrent stable across
+ *    multiple launches of an exec that has an unmatched alloc node (no
+ *    matching free node in the same exec).  Without the fix, usedCurrent
+ *    would grow by kAllocSize on every relaunch because the old physical was
+ *    never returned to the pool before the new one was acquired.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeReclaimsUsedCurrent) {
+#if !HT_AMD
+  HipTest::HIP_SKIP_TEST("ROCM-only test");
+  return;
+#endif
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+  (void)hipGetLastError();
+
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  const uint64_t baseline = queryGraphMem(device).usedCurrent;
+
+  constexpr size_t kAllocSize = 8ULL * 1024 * 1024;  // 8 MB
+  constexpr int64_t numElems = static_cast<int64_t>(kAllocSize / sizeof(float));
+  constexpr float kValue = 7.0f;
+  const int gridSize = static_cast<int>((numElems + kBlockSize - 1) / kBlockSize);
+
+  StreamGuard sg(Streams::created);
+  hipStream_t stream = sg.stream();
+
+  // Capture: unmatched alloc + fill (no free inside the graph)
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  float* dPtr = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&dPtr), kAllocSize, stream));
+  fillKernel<<<gridSize, kBlockSize, 0, stream>>>(dPtr, kValue, numElems);
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&exec, graph,
+                                         hipGraphInstantiateFlagAutoFreeOnLaunch));
+  HIP_CHECK(hipGraphDestroy(graph));
+
+  // Launch five times; each launch must free the previous allocation before
+  // allocating a new one, so usedCurrent must stay == kAllocSize throughout.
+  constexpr int kLaunches = 5;
+  for (int i = 0; i < kLaunches; ++i) {
+    HIP_CHECK(hipGraphLaunch(exec, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    const uint64_t used = queryGraphMem(device).usedCurrent;
+    REQUIRE(used == baseline + kAllocSize);
+  }
+
+  // Free the most-recent allocation and trim; pool must return to baseline.
+  HIP_CHECK(hipFreeAsync(dPtr, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline);
+}
+
+/**
  * @}
  */

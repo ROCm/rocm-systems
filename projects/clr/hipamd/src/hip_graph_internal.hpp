@@ -3909,7 +3909,14 @@ class GraphMemAllocNode final : public GraphNode {
   virtual ~GraphMemAllocNode() final {
     if (va_ != nullptr) {
       auto graph = GetParentGraph();
-      ReleaseCachedMapping(graph ? graph->Device()->GetGraphMemoryPool() : nullptr);
+      // Only unmap on destroy for same-exec alloc+free pairs (has_matching_free_).
+      // Escaped allocations (no matching FreeNode) must remain valid after destroy:
+      // the application still holds the pointer and frees it explicitly. For
+      // cross-exec allocs the partner FreeNode will unmap the VA. AutoFreeOnLaunch
+      // sets mapped_=false before relaunch so the destructor is a no-op there anyway.
+      if (has_matching_free_) {
+        ReleaseCachedMapping(graph ? graph->Device()->GetGraphMemoryPool() : nullptr);
+      }
       if (va_->referenceCount() == 1 && graph != nullptr) {
         graph->FreeAddress(va_->getSvmPtr());
       }
