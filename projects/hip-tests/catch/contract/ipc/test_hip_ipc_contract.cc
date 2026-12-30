@@ -10,11 +10,24 @@
 #include <hip_test_common.hh>
 #include <contract_cleanup.hh>
 
+#if HT_AMD && defined(__linux__)
+#include <hip_test_process.hh>
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#endif
+
 namespace {
 // Tiny deterministic allocation size for IPC mem-handle probes. IPC handles
 // describe a device allocation, so the exact size is not load-bearing for the
 // contract; a small request keeps the test cheap and portable.
 constexpr size_t kAllocSize = 64;
+#if HT_AMD && defined(__linux__)
+constexpr unsigned char kPattern = 0x35;
+#endif
 
 // Skips the test when no device is visible so that the IPC contracts only run
 // against a provisioned runtime.
@@ -155,6 +168,77 @@ HIP_TEST_CASE(Contract_Ipc_HipIpcOpenMemHandle_Default_SameProcessRoundTrip) {
   // requires a non-null mapping.
   REQUIRE(mapped != nullptr);
 }
+
+#if HT_AMD && defined(__linux__)
+// Importer side of the visible-device contract below. It is hidden and runs only
+// through SpawnProc, so that HIP initializes with the visibility mask of the child.
+TEST_CASE("ContractIpcVisibleDevicesImporter", "[.]") {
+  const char* path = std::getenv("HIP_CONTRACT_IPC_HANDLE_FILE");
+  REQUIRE(path != nullptr);
+  hipIpcMemHandle_t handle{};
+  std::ifstream input(path, std::ios::binary);
+  REQUIRE(input.read(reinterpret_cast<char*>(&handle), sizeof(handle)).good());
+
+  hip::contract::ContractCleanup cleanup;
+  void* mapped = nullptr;
+  HIP_CHECK(hipIpcOpenMemHandle(&mapped, handle, hipIpcMemLazyEnablePeerAccess));
+  cleanup.Add([mapped] { (void)hipIpcCloseMemHandle(mapped); });
+
+  std::array<unsigned char, kAllocSize> data{};
+  HIP_CHECK(hipMemcpy(data.data(), mapped, data.size(), hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(data.begin(), data.end(), [](unsigned char v) { return v == kPattern; }));
+}
+
+// Device ordinals are process-local, so a handle must not depend on the ordinal
+// that the exporting process used. Both importers use the exporting GPU, so the
+// contract does not need peer access between GPUs.
+// @asserts: hipIpcOpenMemHandle - a handle exported from device ordinal 1 opens in a process with fewer or reordered visible devices and maps the exported data
+HIP_TEST_CASE(Contract_Ipc_HipIpcOpenMemHandle_DifferentVisibleDevices_MapsExportedData) {
+  for (const char* name : {"HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"}) {
+    const char* value = std::getenv(name);
+    if (value != nullptr && *value != '\0') {
+      HIP_SKIP_TEST("Use ROCR_VISIBLE_DEVICES to restrict this test's GPUs.");
+    }
+  }
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST("Requires two GPUs.");
+  }
+  SkipIfIpcMemHandleUnsupported();
+
+  hip::contract::ContractCleanup cleanup;
+  int previous = 0;
+  HIP_CHECK(hipGetDevice(&previous));
+  cleanup.Add([previous] { (void)hipSetDevice(previous); });
+  HIP_CHECK(hipSetDevice(1));
+
+  void* ptr = nullptr;
+  HIP_CHECK(hipMalloc(&ptr, kAllocSize));
+  cleanup.Add([ptr] { (void)hipFree(ptr); });
+  HIP_CHECK(hipMemset(ptr, kPattern, kAllocSize));
+  HIP_CHECK(hipDeviceSynchronize());
+  hipIpcMemHandle_t handle{};
+  HIP_CHECK(hipIpcGetMemHandle(&handle, ptr));
+
+  char path[] = "/tmp/hip-contract-ipc-XXXXXX";
+  const int fd = mkstemp(path);
+  REQUIRE(fd >= 0);
+  const std::string file = path;
+  cleanup.Add([file] { (void)unlink(file.c_str()); });
+  const bool written = hip::writeAll(fd, &handle, sizeof(handle));
+  close(fd);
+  REQUIRE(written);
+
+  for (const char* mask : {"1", "1,0"}) {
+    INFO("Importer HIP_VISIBLE_DEVICES=" << mask);
+    hip::SpawnProc importer(getSelfExePath());
+    importer.setEnv("HIP_VISIBLE_DEVICES", mask);
+    importer.setEnv("HIP_CONTRACT_IPC_HANDLE_FILE", file);
+    REQUIRE(importer.run("ContractIpcVisibleDevicesImporter") == 0);
+  }
+}
+#endif
 
 // @asserts: hipIpcGetMemHandle - rejects a null handle-out pointer or null device pointer with a documented invalid-argument error (AMD only)
 HIP_TEST_CASE(Contract_Ipc_HipIpcGetMemHandle_NullArgs_AreRejected) {

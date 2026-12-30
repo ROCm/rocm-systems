@@ -3054,6 +3054,9 @@ hipError_t hipIpcGetMemHandle(hipIpcMemHandle_t* handle, void* devPtr);
  * @note During multiple processes, using the same memory handle opened by the current context,
  * there is no guarantee that the same device poiter will be returned in @p *devPtr.
  * This is diffrent from CUDA.
+ * @note The exporting and the importing process can have different visible devices.
+ * @note Opening a handle does not give the exporting device access to other memory of the importing
+ * process. Use hipDeviceEnablePeerAccess for that.
  * @note This IPC memory related feature API on Windows may behave differently from Linux.
  *
  */

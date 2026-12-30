@@ -1803,6 +1803,9 @@ contract:
   Contract_Ipc_HipIpcOpenMemHandle_Default_SameProcessRoundTrip:
     <<: *level_0
     tags: [ipc, P0]
+  Contract_Ipc_HipIpcOpenMemHandle_DifferentVisibleDevices_MapsExportedData:
+    <<: *level_0
+    tags: [ipc, multigpu, P0]
   Contract_Ipc_HipIpcGetMemHandle_NullArgs_AreRejected:
     <<: *level_0
     tags: [ipc, P0]

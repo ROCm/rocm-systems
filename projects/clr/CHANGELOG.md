@@ -19,6 +19,9 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
+* `hipIpcOpenMemHandle` no longer lets the exporting device access other memory of the importing
+  process on the importing device. Applications that relied on this must call
+  `hipDeviceEnablePeerAccess`. Access to the imported memory is unchanged.
 
 ### Resolved issues
 
@@ -28,6 +31,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
 * Fixed `hipFree`, `hipHostFree`, `hipDeviceSynchronize`, `hipStreamSynchronize(0)` (blocking streams) and the other calls that synchronize the streams of a device waiting for the streams one after another, which also made them wait for work that other threads submitted to the later streams during the call. They now take the pending work of all streams first and then wait for it, so while other threads keep their streams busy such a call waits about as long as the busiest stream instead of the sum of the streams' busy times.
 * Fixed `hipIpcCloseMemHandle` accepting pointers inside an IPC mapping and releasing a reference owned by another user of the same handle. It now returns `hipErrorInvalidValue` unless given the exact pointer returned by `hipIpcOpenMemHandle`.
+* Fixed `hipIpcOpenMemHandle` returning `hipErrorInvalidValue` for a valid handle when the exporting device's ordinal does not exist in the importing process, for example when the two processes use different `HIP_VISIBLE_DEVICES`.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 

@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 668 | 668 | 0 |
-| **total** | **668** | **668** | **0** |
+| `contract` | 669 | 669 | 0 |
+| **total** | **669** | **669** | **0** |
 
 ## Tier: `contract`
 
@@ -689,7 +689,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_HostMemory_HipHostMalloc_Default_ReturnsUsablePointer` | hipHostMalloc | returns a non-null host pointer whose bytes are readable and writable by the host |
 | `Contract_HostMemory_HipHostRegister_Unregister_Succeeds` | hipHostRegister | registering then unregistering an existing host buffer round-trips successfully |
 
-### `ipc` (5 cases)
+### `ipc` (6 cases)
 
 | Case | API | Asserts |
 |---|---|---|
@@ -698,6 +698,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Ipc_HipIpcGetMemHandle_NullArgs_AreRejected` | hipIpcGetMemHandle | rejects a null handle-out pointer or null device pointer with a documented invalid-argument error (AMD only) |
 | `Contract_Ipc_HipIpcOpenEventHandle_Default_SameProcessRoundTrip` | hipIpcOpenEventHandle | opening a self-produced interprocess event handle either yields a non-null event or is skipped as an unsupported same-process operation |
 | `Contract_Ipc_HipIpcOpenMemHandle_Default_SameProcessRoundTrip` | hipIpcOpenMemHandle | opening a self-produced IPC mem handle either yields a non-null mapping or is skipped as an unsupported same-process operation |
+| `Contract_Ipc_HipIpcOpenMemHandle_DifferentVisibleDevices_MapsExportedData` | hipIpcOpenMemHandle | a handle exported from device ordinal 1 opens in a process with fewer or reordered visible devices and maps the exported data |
 
 ### `jit_link` (7 cases)
 
