@@ -947,8 +947,10 @@ pytorch_source::kernel_shape_of(const event_t& stored) const
 {
     // The grid is in blocks, so the dispatch's work-item grid is its product with the
     // block size, unless the launch call is one that already records work-items. A kernel
-    // whose launch call is not in the file has no such call to go by.
-    bool totals = false;
+    // whose launch call is not in the file has no such call to go by. A kernel without a
+    // grid or block of its own (older writers) takes both from its launch call.
+    bool           totals      = false;
+    const event_t* launch_call = nullptr;
     if(stored.corr > 0)
     {
         const auto first =
@@ -965,12 +967,19 @@ pytorch_source::kernel_shape_of(const event_t& stored) const
             if(!call) continue;
             const auto& launch = m_events[call->row->event];
             if(!m_cat_classes[launch.cat_id].launch_site) continue;
-            totals = records_work_items(m_names[call->row->name_id]);
+            launch_call = &launch;
+            totals      = records_work_items(m_names[call->row->name_id]);
             break;
         }
     }
 
-    const auto     geometry = launch_geometry_of(args_of(stored));
+    auto geometry = launch_geometry_of(args_of(stored));
+    if(!geometry.grid && !geometry.block && launch_call)
+    {
+        const auto from_call = launch_geometry_of(args_of(*launch_call));
+        geometry.grid        = from_call.grid;
+        geometry.block       = from_call.block;
+    }
     kernel_shape_t shape;
     if(geometry.block) shape.workgroup = *geometry.block;
     if(geometry.grid)
