@@ -2618,7 +2618,13 @@ endif()
 # SharedPool handoff, concurrent-close, L2 mutex, and Spinlock wakeup tests are
 # registered separately so CTest can bound a deadlocked child process, including
 # helper destruction.
-rj_add_gtest_tests(rocjitsu_tests TEST_FILTER "${_rj_gtest_exclusions}")
+# With PRE_TEST, CMake 4.4 includes its parsing of the large GoogleTest JSON
+# list in the discovery timeout.
+rj_add_gtest_tests(
+    rocjitsu_tests
+    TEST_FILTER "${_rj_gtest_exclusions}"
+    DISCOVERY_TIMEOUT 60
+)
 if(RJ_INSTALL_TESTS)
     file(
         APPEND "${RJ_INSTALL_CTEST_FILE}"
