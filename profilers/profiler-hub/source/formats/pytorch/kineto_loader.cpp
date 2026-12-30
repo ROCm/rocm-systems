@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "kineto_loader.hpp"
+#include "debug.hpp"
 #include "gzip_codec.hpp"
 #include "input_file.hpp"
 #include "sql_cancel.hpp"
@@ -412,6 +413,18 @@ public:
             return true;
         }
         if(m_depth == 1 && m_k1 == "baseTimeNanoseconds") m_t->base_time_ns = v;
+        if(v > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        {
+            if(at_addr_key())
+            {
+                m_cur.memory.address = v;
+            }
+            else
+            {
+                drop_number();
+            }
+            return true;
+        }
         on_number(static_cast<std::int64_t>(v));
         return true;
     }
@@ -421,6 +434,13 @@ public:
         if(at_time_key())
         {
             set_time(text_us_to_ns(text));
+            return true;
+        }
+        // 2^63 is exactly representable; a NaN fails both comparisons.
+        constexpr double two_pow_63 = 9223372036854775808.0;
+        if(!(v >= -two_pow_63 && v < two_pow_63))
+        {
+            drop_number();
             return true;
         }
         on_number(static_cast<std::int64_t>(v));
@@ -672,6 +692,19 @@ private:
             m_cur.dur_ns  = ns;
             m_cur.has_dur = true;
         }
+    }
+
+    bool at_addr_key() const
+    {
+        return m_depth == 4 && m_in_event && m_k3 == "args" && m_k4 == "Addr";
+    }
+
+    void drop_number()
+    {
+        if(m_number_dropped) return;
+        m_number_dropped = true;
+        LOG_WARNING("[Profiler-Hub] Kineto trace has numbers outside the 64-bit signed "
+                    "range; they are ignored");
     }
 
     void on_number(std::int64_t i)
@@ -938,7 +971,8 @@ private:
     std::string     m_parse_error;
 
     std::unordered_map<std::string, std::uint32_t> m_name_ids, m_cat_ids;
-    bool                                           m_key_decided = false;
+    bool                                           m_key_decided    = false;
+    bool                                           m_number_dropped = false;
     json_text_t                                    m_text;
     std::string                                    m_args_text;
     std::string                                    m_dev_text;
