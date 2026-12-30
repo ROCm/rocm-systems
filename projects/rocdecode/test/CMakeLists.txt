@@ -318,6 +318,28 @@ add_test(
 )
 set_test_env(rocDecode_Parser_Recovery_Test)
 
+# rocDecodeHostDecodeStatusTest: rocDecGetDecodeStatusHost must set decode_status to
+# rocDecodeStatus_Success for the frame being displayed and return ROCDEC_INVALID_PARAMETER for any
+# other index, for each codec. Decodes on the CPU with avcodec, so no GPU is needed. Exits with 77
+# when the installed FFmpeg decodes none of the test streams. Needs rocdecode-host: the installed
+# package when configured from the installed test directory, the host decoder target when built from
+# source.
+if(rocdecode-host_FOUND OR (BUILD_FROM_SOURCE AND ROCDECODE_ENABLE_HOST_DECODER AND FFMPEG_FOUND))
+  add_test(
+    NAME
+    rocDecode_Host_Decode_Status_Test
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+              --build-and-test "${ROCM_PATH}/share/rocdecode/test/rocDecodeHostDecodeStatusTest"
+                                "${CMAKE_CURRENT_BINARY_DIR}/rocdecodehostdecodestatustest"
+              --build-generator "${CMAKE_GENERATOR}"
+              --test-command "rocdecodehostdecodestatustest"
+              -d ${ROCM_PATH}/share/rocdecode/video
+  )
+  set_test_env(rocDecode_Host_Decode_Status_Test)
+  set_property(TEST rocDecode_Host_Decode_Status_Test PROPERTY SKIP_REGULAR_EXPRESSION "rocDecode host decode status test skipped")
+endif()
+
 # videoDecodeRaw invalid memory type: RocVideoDecoder must reject an output surface memory type
 # that isn't an OutputSurfaceMemoryType value (-m 9) instead of decoding with it.
 add_test(

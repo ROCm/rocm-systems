@@ -153,9 +153,12 @@ extern rocDecStatus ROCDECAPI rocDecDecodeFrameHost(rocDecDecoderHandle decoder_
 /************************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecGetDecodeStatusHost(rocDecDecoderHandle decoder_handle, int pic_idx, RocdecDecodeStatus* decode_status);
 //! \ingroup group_amd_rocdecode
-//! Get the decode status for frame corresponding to nPicIdx
-//! API is currently supported for HEVC, AVC/H264 and JPEG codecs.
-//! API returns ROCDEC_NOT_SUPPORTED error code for unsupported codec.
+//! Get the decode status for the frame corresponding to pic_idx.
+//! The host decoder decodes a frame completely before it passes the frame's picture_index to pfn_display_picture,
+//! so for the picture_index of the frame being displayed the call returns ROCDEC_SUCCESS and sets
+//! decode_status->decode_status to rocDecodeStatus_Success. As for rocDecGetVideoFrameHost, that is the only valid
+//! pic_idx: any other returns ROCDEC_INVALID_PARAMETER, and a call before any frame has been displayed returns
+//! ROCDEC_RUNTIME_ERROR. decode_status isn't written when the call fails.
 /************************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecGetDecodeStatusHost(rocDecDecoderHandle decoder_handle, int pic_idx, RocdecDecodeStatus *decode_status);
 

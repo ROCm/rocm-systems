@@ -321,13 +321,26 @@ rocDecStatus AvcodecVideoDecoder::SubmitDecode(RocdecPicParamsHost *pPicParams) 
 
 rocDecStatus AvcodecVideoDecoder::GetDecodeStatus(int pic_idx, RocdecDecodeStatus *decode_status) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(pic_idx) + ", " + RocDecFmtPtr(decode_status));
-    if (p_disp_frame_ && p_disp_frame_->picture_index == pic_idx) {
+    if (decode_status == nullptr) {
         FunctionExitLog(g_rocdec_logger);
-        return ROCDEC_SUCCESS;
-    } else {
+        return ROCDEC_INVALID_PARAMETER;
+    }
+    // The only picture index the host decoder exposes is the one passed to the display callback, and
+    // avcodec has finished decoding that frame by the time it is displayed. The checks and error codes
+    // mirror GetVideoFrame, so the status and frame calls agree on which index is valid.
+    if (p_disp_frame_ == nullptr) {
+        ErrorLog(g_rocdec_logger, "GetDecodeStatus: No frame available to display");
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_RUNTIME_ERROR;
     }
+    if (p_disp_frame_->picture_index != pic_idx) {
+        ErrorLog(g_rocdec_logger, "GetDecodeStatus: pic_index is invalid");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_INVALID_PARAMETER;
+    }
+    decode_status->decode_status = rocDecodeStatus_Success;
+    FunctionExitLog(g_rocdec_logger);
+    return ROCDEC_SUCCESS;
 }
 
 rocDecStatus AvcodecVideoDecoder::GetVideoFrame(int pic_idx, void **frame_ptr, uint32_t *line_size, RocdecProcParams *vid_postproc_params) {
