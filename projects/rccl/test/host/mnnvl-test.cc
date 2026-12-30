@@ -22,8 +22,12 @@
 #include "comm.h"
 #include "debug.h"
 #include "ScopedHook.h"
+#include "../common/LogCapture.hpp"
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
+
+using RcclUnitTesting::CaptureLog;
+using RcclUnitTesting::LogHas;
 
 namespace {
 int g_callocFailAt = 0;
@@ -152,6 +156,21 @@ TEST_F(MnnvlMicrotest, Check_NeedsFabricHandlesOnEveryRank) {
   EXPECT_EQ(lastErrorClears_, 0);
 }
 
+TEST_F(MnnvlMicrotest, ReportsFirstPeerWithoutFabricHandleSupport) {
+  Build(0, 3);
+  peers_[1].fabricHandleSupport = 0;
+  peers_[2].fabricHandleSupport = 0;
+
+  const std::string log = CaptureLog([&]() {
+    EXPECT_EQ(ncclMnnvlCheck(comm_.get()), ncclSuccess);
+  });
+
+  EXPECT_TRUE(LogHas(log, "MNNVL disabled")) << log;
+  EXPECT_TRUE(LogHas(log, "rank 1")) << log;
+  EXPECT_FALSE(LogHas(log, "rank 2")) << log;
+  EXPECT_TRUE(LogHas(log, "fabric handle")) << log;
+}
+
 // Only ACTIVE and READY count; a provisioned (CONFIGURED) vPoD cannot exchange handles yet.
 TEST_F(MnnvlMicrotest, Check_NeedsEveryPeerActiveOrReady) {
   for (auto state : {AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNCONFIGURED, AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_CONFIGURED,
@@ -168,6 +187,21 @@ TEST_F(MnnvlMicrotest, Check_NeedsEveryPeerActiveOrReady) {
   peers_[1].fabricInfo.state = AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_READY;
   ASSERT_EQ(ncclMnnvlCheck(comm_.get()), ncclSuccess);
   EXPECT_EQ(comm_->clique.size, 3);
+}
+
+TEST_F(MnnvlMicrotest, ReportsFirstPeerWithUnreadyFabricState) {
+  Build(0, 3);
+  peers_[1].fabricInfo.state = AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_CONFIGURED;
+  peers_[2].fabricInfo.state = AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ERROR;
+
+  const std::string log = CaptureLog([&]() {
+    EXPECT_EQ(ncclMnnvlCheck(comm_.get()), ncclSuccess);
+  });
+
+  EXPECT_TRUE(LogHas(log, "MNNVL disabled")) << log;
+  EXPECT_TRUE(LogHas(log, "rank 1")) << log;
+  EXPECT_FALSE(LogHas(log, "rank 2")) << log;
+  EXPECT_TRUE(LogHas(log, "fabric state")) << log;
 }
 
 TEST_F(MnnvlMicrotest, Check_FindsTheCliqueAndTheNvlDomain) {
@@ -194,10 +228,15 @@ TEST_F(MnnvlMicrotest, Check_FindsTheCliqueAndTheNvlDomain) {
 TEST_F(MnnvlMicrotest, Check_ZeroClusterUuidStopsDiscovery) {
   Build(0, 4);
   std::memset(peers_[2].fabricInfo.clusterUuid, 0, sizeof(peers_[2].fabricInfo.clusterUuid));
-  ASSERT_EQ(ncclMnnvlCheck(comm_.get()), ncclSuccess);
+  const std::string log = CaptureLog([&]() {
+    EXPECT_EQ(ncclMnnvlCheck(comm_.get()), ncclSuccess);
+  });
   EXPECT_EQ(CliqueRanks(), (std::vector<int>{0, 1}));
   EXPECT_EQ(comm_->nvlDomainSize, 2);
   EXPECT_EQ(comm_->MNNVL, 0);
+  EXPECT_TRUE(LogHas(log, "MNNVL disabled")) << log;
+  EXPECT_TRUE(LogHas(log, "rank 2")) << log;
+  EXPECT_TRUE(LogHas(log, "cluster UUID")) << log;
 }
 
 // Either 8-byte half of the UUID being non-zero is enough.
