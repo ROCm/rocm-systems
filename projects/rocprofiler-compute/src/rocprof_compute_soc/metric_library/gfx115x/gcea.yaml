@@ -11,9 +11,9 @@ gcea.dram_rd_bw:
   formula: 32 * SUM(GCEA_RDRAM_SIZE_REQ_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GB/s
   description: >-
-    The number of bytes per second read from system memory. RDNA 3.5 APUs use
-    DDR5/LPDDR5 system memory. High read bandwidth indicates memory-intensive read
-    patterns. This is a key metric for identifying memory-bound workloads.
+    The number of bytes per second read from system memory. The APU uses DDR5/LPDDR5
+    system memory. High read bandwidth indicates memory-intensive read patterns. This is
+    a key metric for identifying memory-bound workloads.
 gcea.dram_rd_chained_req:
   name: DRAM Read Chained Requests
   formula: AVG(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum)
@@ -27,7 +27,7 @@ gcea.dram_rd_req:
   formula: AVG(GCEA_RDRAM_REQ_PER_CLIGRP_sum)
   unit: Count
   description: >-
-    Number of read requests sent to system memory. RDNA 3.5 APUs use DDR5/LPDDR5 system
+    Number of read requests sent to system memory. The APU uses DDR5/LPDDR5 system
     memory. High read request counts indicate memory-intensive workloads that may be
     bandwidth limited.
 gcea.dram_rd_size_32b_increments:

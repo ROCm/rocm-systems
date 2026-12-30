@@ -17,11 +17,6 @@ class gfx1250_soc(OmniSoC_Base):
         # Per IP block max number of simultaneous counters. GFX IP Blocks
         self.set_perfmon_config(mi_gpu_specs.get_perfmon_config("gfx1250"))
 
-        # Set arch specific specs
-        self._mspec.l2_banks = 24
-        self._mspec.lds_banks_per_cu = 32
-        self._mspec.pipes_per_gpu = 4
-
     # -----------------------
     # Required child methods
     # -----------------------

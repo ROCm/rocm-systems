@@ -1,6 +1,15 @@
 view: Workgroup Processor (WGP)
 alias: wgp
 tables:
+- title: WGP Utilization
+  header:
+    metric: Metric
+    avg: Avg
+    min: Min
+    max: Max
+    unit: Unit
+  metrics:
+  - metric: wgp.util
 - title: Wavefront Launch Stats
   header:
     metric: Metric

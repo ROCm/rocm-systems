@@ -29,7 +29,7 @@ docs/data/metrics/<arch>_metrics.yaml    rst and unit of each metric (docs)
 | File | What it holds or does |
 |---|---|
 | `sync_metric_config.py` | Writes the staging files, the docs files and `.config_hashes.json`. |
-| `metric_description_manager.py` | Builds the descriptions of one arch. Its `SECTIONS` dicts give the docs section of each table. |
+| `metric_description_manager.py` | Builds the descriptions of one arch. It groups the metrics by view title, table title and metric name. |
 | `metric_descriptions/<arch>.yaml` | The staging files. Each metric has `plain` (the library text), `rst` (the text the docs show) and `unit`. |
 | `hash_checker.py` | The `hash-check` pre-commit hook. |
 | `.config_hashes.json` | The MD5 hash of each metric library, metric view, staging and docs file. |
@@ -41,6 +41,10 @@ docs/data/metrics/<arch>_metrics.yaml    rst and unit of each metric (docs)
 3. Review the diff of the staging and docs files. A changed `plain` next to an unchanged
    hand-edited `rst` means that the `rst` may need the same change.
 4. Stage the staging and docs files with `.config_hashes.json`.
+
+The sync finds a hand-edited `rst` by view title, table title and metric name. If you
+rename one of them, rename it in the staging file too before you run the sync.
+`docs/conf.py` looks up each docs table by view title and table title, so update it too.
 
 ## Editing the text the docs show
 
