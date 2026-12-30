@@ -28,6 +28,8 @@ struct RegisterHazardObservation {
   uint32_t required_wait;
   std::optional<InstructionSnapshot> producer_instruction;
   std::optional<InstructionSnapshot> consumer_instruction;
+
+  bool operator==(const RegisterHazardObservation &) const = default;
 };
 
 } // namespace rocjitsu::amdgpu

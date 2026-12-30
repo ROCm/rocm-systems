@@ -27,16 +27,18 @@ using KD = amdhsa::kernel_descriptor_t;
 
 std::optional<int16_t> plan_dbi_entry_branch(uint64_t stub_offset, std::size_t word_index,
                                              uint64_t target, EntryPrologueErrorCode *error_code) {
-  if (error_code != nullptr)
+  if (error_code != nullptr) {
     *error_code = EntryPrologueErrorCode::InvalidPlan;
+  }
 
   constexpr uint64_t kWordBytes = sizeof(uint32_t);
   constexpr uint64_t kMaxSignedTarget = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
   constexpr uint64_t kMaxSignedBranchPc = kMaxSignedTarget - kWordBytes;
   if (stub_offset % kWordBytes != 0 || target % kWordBytes != 0 ||
       stub_offset > kMaxSignedBranchPc || target > kMaxSignedTarget ||
-      word_index > (kMaxSignedBranchPc - stub_offset) / kWordBytes)
+      word_index > (kMaxSignedBranchPc - stub_offset) / kWordBytes) {
     return std::nullopt;
+  }
 
   const uint64_t branch_pc = stub_offset + static_cast<uint64_t>(word_index) * kWordBytes;
   const std::optional<int16_t> immediate = compute_sopp_branch_simm16(branch_pc, target);
@@ -180,8 +182,9 @@ build_dbi_entry_prologue(const KD &desc, rocjitsu::IsaFamily arch, DbiEntryStora
   }
 
   const uint32_t kernarg_bytes = original_kernarg_size.value_or(desc.kernarg_size);
-  if (desc.kernarg_size != 0 && desc.kernarg_size != kernarg_bytes)
+  if (desc.kernarg_size != 0 && desc.kernarg_size != kernarg_bytes) {
     return fail("effective kernarg size disagrees with the kernel descriptor");
+  }
   const std::array<KernargExtensionPayloadLayout, 1> payloads{kDbiEntryPayloadLayout};
   const std::optional<KernargExtensionLayout> layout =
       make_kernarg_extension_layout(kernarg_bytes, payloads);

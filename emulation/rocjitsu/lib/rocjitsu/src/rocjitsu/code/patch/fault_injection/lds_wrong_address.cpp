@@ -257,38 +257,44 @@ FailureOr<LdsInventory> discover_lds_wrong_address(const FaultMutationContext &c
   FaultSourceFacts shared_facts;
   size_t selected_owner = 0;
   if (found.failed()) {
-    if (!context.state_->complete_ownership_needed)
+    if (!context.state_->complete_ownership_needed) {
       return Result::failure();
+    }
     FailureOr<const KernelOwnership *> owner_result = context.execution_ownership(error);
-    if (owner_result.failed())
+    if (owner_result.failed()) {
       return Result::failure();
+    }
     ownership = owner_result.value();
     owner_kernels = ownership->kernels();
-    if (!owner_kernels)
+    if (!owner_kernels) {
       return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                    "expired LDS owner facts");
+    }
     const std::ptrdiff_t matches =
         std::ranges::count_if(*owner_kernels, [&](const KernelDescriptorInfo &kernel) {
           return kernel.kernel_name == entry;
         });
     if (matches == 0) {
       std::string message = "entry must match one exact kernel name; descriptor entries:";
-      for (const KernelDescriptorInfo &kernel : *owner_kernels)
+      for (const KernelDescriptorInfo &kernel : *owner_kernels) {
         message += " " + kernel.kernel_name;
+      }
       return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity, std::move(message));
     }
-    if (matches > 1)
+    if (matches > 1) {
       return reject_fault_mutation(error, FaultMutationErrorCode::AmbiguousSelection,
                                    "exact entry name identifies multiple descriptors");
+    }
     const std::span<const KernelDescriptorInfo>::iterator kernel =
         std::ranges::find_if(*owner_kernels, [&](const KernelDescriptorInfo &item) {
           return item.kernel_name == entry;
         });
     selected_owner = static_cast<size_t>(kernel - owner_kernels->begin());
     selected_flow = ownership->owner_flow(selected_owner);
-    if (!selected_flow)
+    if (!selected_flow) {
       return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                    "missing LDS owner flow");
+    }
     const Section &section = *context.source().text_sections().front();
     TextEditError edit_error;
     const InstructionBoundaries *boundaries =
@@ -340,8 +346,9 @@ FailureOr<LdsInventory> discover_lds_wrong_address(const FaultMutationContext &c
   }
   std::unique_ptr<Gfx1250VgprMsbAnalysis> banks;
   std::vector<std::unique_ptr<Gfx1250VgprMsbAnalysis>> owner_banks;
-  if (cdna5 && owner_kernels)
+  if (cdna5 && owner_kernels) {
     owner_banks.resize(owner_kernels->size());
+  }
   if (cdna5) {
     const IsaTargetBinding *binding = default_isa_target_registry().find_target(target);
     const std::vector<BasicBlock *>::const_iterator entry_block =
@@ -414,8 +421,9 @@ FailureOr<LdsInventory> discover_lds_wrong_address(const FaultMutationContext &c
             ownership->owners_at(inst.src_loc());
         if (!owners || std::ranges::none_of(*owners, [&](const KernelExecutionOwner &owner) {
               return owner.kernel_index == selected_owner;
-            }))
+            })) {
           continue;
+        }
         bool valid = true;
         for (const KernelExecutionOwner &owner : *owners) {
           if (owner.kernel_index >= owner_kernels->size()) {
@@ -440,12 +448,13 @@ FailureOr<LdsInventory> discover_lds_wrong_address(const FaultMutationContext &c
                                   amdhsa::COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT) +
                1) *
               descriptor_vgpr_granularity_for_wavefront(profile->arch, owner_wave);
-          if (!rdna && !cdna5)
+          if (!rdna && !cdna5) {
             count =
                 std::min(count, (RJ_AMDHSA_BITS_GET(descriptor.descriptor.compute_pgm_rsrc3,
                                                     amdhsa::COMPUTE_PGM_RSRC3_GFX90A_ACCUM_OFFSET) +
                                  1) *
                                     4);
+          }
           allocation = std::min(allocation, count);
           if (cdna5 && owner.kernel_index != selected_owner) {
             const std::optional<KernelOwnerFlow> flow = ownership->owner_flow(owner.kernel_index);
@@ -456,10 +465,11 @@ FailureOr<LdsInventory> discover_lds_wrong_address(const FaultMutationContext &c
               valid = false;
               break;
             }
-            if (!owner_banks[owner.kernel_index])
+            if (!owner_banks[owner.kernel_index]) {
               owner_banks[owner.kernel_index] = std::make_unique<Gfx1250VgprMsbAnalysis>(
                   flow->blocks, flow->roots.front(), flow->call_return_edges, flow->text,
                   flow->roots.subspan(1), binding->capabilities.setreg_vgpr_msb_fixup);
+            }
             const std::optional<uint8_t> other_bank = owner_banks[owner.kernel_index]->bank_before(
                 *other, other->src_operand(0)->vgpr_msb_role());
             if (!other_bank || *other_bank != bank) {
@@ -471,8 +481,9 @@ FailureOr<LdsInventory> discover_lds_wrong_address(const FaultMutationContext &c
                               .entry_offset = descriptor.entry_text_offset,
                               .descriptor_file_offset = descriptor.descriptor_file_offset});
         }
-        if (!valid || (cdna5 && bank * 256u + address->index >= allocation))
+        if (!valid || (cdna5 && bank * 256u + address->index >= allocation)) {
           continue;
+        }
       } else {
         affected.push_back(facts.owner);
       }
@@ -508,9 +519,10 @@ FailureOr<LdsSelection> select_lds_wrong_address(const LdsInventory &inventory,
                  site.affected_owners == exact.site_.affected_owners &&
                  std::ranges::find(site.affected_owners, inventory.record_->owner) !=
                      site.affected_owners.end();
-        }))
+        })) {
       return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                    "exact LDS selection does not match source and owner");
+    }
     LdsSelection selection;
     selection.record_ = inventory.record_;
     selection.site_ = exact.site_;
@@ -541,9 +553,10 @@ FailureOr<LdsResult> apply_lds_wrong_address(const FaultMutationContext &context
   }
   const std::unordered_map<uint64_t, uint32_t>::const_iterator allocation =
       selection.record_->site_allocations.find(selection.site_.offset);
-  if (allocation == selection.record_->site_allocations.end())
+  if (allocation == selection.record_->site_allocations.end()) {
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "missing LDS owner allocation");
+  }
   if (!replacement_selector || *replacement_selector > 255 ||
       *replacement_selector == selection.site_.address_vgpr ||
       selection.site_.address_bank * 256u + *replacement_selector >= allocation->second) {

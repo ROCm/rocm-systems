@@ -5756,8 +5756,19 @@ HSAKMT_STATUS hsakmt_fmm_deregister_memory(HsaKFDContext *ctx, void *address)
 		 * buffer. Deregistering imported graphics buffers or
 		 * userptrs means releasing the BO.
 		 */
+		/* Read before releasing: a successful release frees the object. */
+		bool userptr = object->userptr;
+
 		pthread_mutex_unlock(&aperture->fmm_mutex);
-		__fmm_release(ctx, object, aperture);
+		/* On failure __fmm_release_locked leaves the BO and its vm_object
+		 * in place, so report it for imported buffers (a single handle)
+		 * and let the caller retry. Userptr releases keep returning
+		 * success: they drop a registration_count reference before the
+		 * free and can span several handles, so a failed release cannot
+		 * be retried safely, and their callers do not retry.
+		 */
+		if (__fmm_release(ctx, object, aperture) && !userptr)
+			return HSAKMT_STATUS_ERROR;
 		return HSAKMT_STATUS_SUCCESS;
 	}
 

@@ -94,7 +94,10 @@ rdc_status_t RdcTopologyLinkImpl::rdc_device_topology_get(uint32_t gpu_index,
   // link_infos[i] describes the link from gpu_index to GPU i.
   for (uint32_t i = 0; i < count; i++) {
     results->link_infos[i].gpu_index = i;
-    if (i == gpu_index) {
+    amdsmi_processor_handle peer_handle = nullptr;
+    err = get_processor_handle_from_id(i, &peer_handle);
+    // gpu_index can be a partition instance index, so compare processors, not indexes.
+    if (err == AMDSMI_STATUS_SUCCESS && peer_handle == processor_handle) {
       // No link to itself: report N/A values, as for a failed query.
       results->link_infos[i].weight = std::numeric_limits<uint64_t>::max();
       results->link_infos[i].min_bandwidth = std::numeric_limits<uint64_t>::max();
@@ -102,9 +105,6 @@ rdc_status_t RdcTopologyLinkImpl::rdc_device_topology_get(uint32_t gpu_index,
       results->link_infos[i].hops = std::numeric_limits<uint64_t>::max();
       continue;
     }
-
-    amdsmi_processor_handle peer_handle;
-    err = get_processor_handle_from_id(i, &peer_handle);
     if (err == AMDSMI_STATUS_NOT_FOUND) {
       // An unavailable GPU has no links: its entry reads N/A.
       rdc_topology_link_info_t& unavailable = results->link_infos[i];

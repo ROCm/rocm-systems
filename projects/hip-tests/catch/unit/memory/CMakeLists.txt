@@ -71,7 +71,9 @@ set(TEST_SRC
     hipMemsetD8Async.cc
     hipMemcpy2DArrayToArray.cc
     hipMemcpy3DBatchAsync.cc
+    hipMemcpy3DWithAttributesAsync.cc
     hipMemcpyBatchAsync.cc
+    hipMemcpyWithAttributesAsync.cc
     hipMemcpyBatchAsync_p2p.cc
     hipMemDiscardBatchAsync.cc
     hipMemsetD2D8.cc

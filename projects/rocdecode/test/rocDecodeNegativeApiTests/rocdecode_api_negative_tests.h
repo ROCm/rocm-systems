@@ -48,6 +48,7 @@ class RocDecodeApiNegativeTests {
         int TestInvalidGetDecoderCaps();
         int TestInvalidDecodeFrame();
         int TestDecodeFrameKeepsPicParams();
+        int TestDecodeFrameMissingData();
         int TestInvalidGetDecodeStatus();
         int TestInvalidReconfigureDecoder();
         int TestFailedReconfigureDecoder();
@@ -65,6 +66,7 @@ class RocDecodeApiNegativeTests {
         int TestBitstreamReaderIvfPts();
         int TestinvalidDestroyBitstreamReader();
         int TestMalformedBitstreamFiles();
+        int TestBitstreamReaderLargeIvfFrame();
         // Null until a test creates them, so the destructor doesn't destroy garbage handles after an earlier test fails
         rocDecDecoderHandle decoder_handle_ = nullptr;
         RocDecoderCreateInfo decoder_create_info_;

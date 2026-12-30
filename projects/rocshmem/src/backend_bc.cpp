@@ -578,6 +578,37 @@ void Backend::free_ipc_symm_table() {
 #endif
 }
 
+__host__ void* Backend::host_peer_ptr(const void* addr, int peer_index,
+                                      char* const* peer_heap_bases) {
+  uintptr_t a = reinterpret_cast<uintptr_t>(addr);
+
+  /*
+   * Common case: the symmetric heap. The single unsigned compare also rejects
+   * addresses below the heap base (they wrap large).
+   */
+  uintptr_t heap_base = reinterpret_cast<uintptr_t>(heap.get_local_heap_base());
+  if (a - heap_base < heap.get_size()) {
+    return peer_heap_bases[peer_index] + (a - heap_base);
+  }
+
+  /*
+   * Otherwise it may belong to a buffer registered over IPC. Records are keyed
+   * by their local base: the candidate is the last record starting at or
+   * below the address.
+   */
+  auto it = ipc_symm_records_.upper_bound(a);
+  if (it != ipc_symm_records_.begin()) {
+    --it;
+    const IpcSymmRecord& rec = it->second;
+    if (a - it->first < rec.length && peer_index >= 0 && peer_index < rec.num_peers) {
+      return rec.peer_bases[peer_index] + (a - it->first);
+    }
+  }
+
+  /* Not a heap address and not in any buffer registered over IPC. */
+  return nullptr;
+}
+
 int Backend::register_ipc_symm_region([[maybe_unused]] void* symm_addr,
                                       [[maybe_unused]] void* export_addr,
                                       [[maybe_unused]] size_t length,
@@ -692,6 +723,7 @@ int Backend::register_ipc_symm_region([[maybe_unused]] void* symm_addr,
 
   IpcSymmRecord rec;
   rec.slot                                                  = slot;
+  rec.length                                                = length;
   rec.num_peers                                             = num_peers;
   rec.self_index                                            = self_index;
   rec.dev_peer_bases                                        = peer_bases;
