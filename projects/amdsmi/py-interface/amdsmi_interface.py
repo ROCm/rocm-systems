@@ -1384,17 +1384,16 @@ def amdsmi_get_socket_info(socket_handle):
 
 def amdsmi_get_processor_info(processor_handle):
     """
-    Get the index of a CPU socket or CPU core as a decimal string.
+    Get the CPU socket or core index for use by E-SMI APIs only.
 
-    The index is zero-based (for example "0", "1", "2"). Core indices are relative
-    to their socket, so cores on different sockets can share the same index. Other
-    processor types, including GPUs, are not supported.
+    CPU socket and core indices are zero-based. Core indices are relative to
+    their socket, so cores on different sockets can share the same index.
 
     Parameters:
         `processor_handle`: A CPU socket or CPU core handle.
 
     Returns:
-        `str`: The CPU socket or CPU core index as a decimal string.
+        `str`: The CPU socket or core index as a decimal string.
     """
     if not isinstance(processor_handle, amdsmi_wrapper.amdsmi_processor_handle):
         raise AmdSmiParameterException(processor_handle, amdsmi_wrapper.amdsmi_processor_handle)

@@ -173,47 +173,6 @@ finally:
     amdsmi.amdsmi_shut_down()
 ```
 
-### amdsmi_get_processor_info
-
-Description: Return a string identifier for the processor: its index as a decimal
-string (for example `"0"`, `"1"`, `"2"`), which is its zero-based position in the
-library's processor list, the same order used by `amdsmi_get_processor_handles`.
-
-Input parameters:
-`processor_handle` processor handle
-
-Output: Processor index as a string
-
-Exceptions that can be thrown by `amdsmi_get_processor_info` function:
-
-* `AmdSmiLibraryException`
-
-#### Possible Library Exceptions
-
-- `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
-- `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
-- `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
-- `AMDSMI_STATUS_INVAL` - Invalid parameters
-- `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
-
-Example:
-
-```python
-import amdsmi
-try:
-    amdsmi.amdsmi_init()
-    devices = amdsmi.amdsmi_get_processor_handles()
-    if len(devices) == 0:
-        print("No processors on machine")
-    else:
-        for device in devices:
-            print(amdsmi.amdsmi_get_processor_info(device))
-except amdsmi.AmdSmiException as e:
-    print(e)
-finally:
-    amdsmi.amdsmi_shut_down()
-```
-
 ### amdsmi_get_processor_handles
 
 Description: Returns list of GPU device handle objects on current machine
@@ -7598,6 +7557,36 @@ finally:
 ```
 
 ## CPU APIs
+
+### amdsmi_get_processor_info
+
+Description: This helper is for E-SMI APIs only and requires a build with
+`ENABLE_ESMI_LIB` enabled. Socket and core indices are zero-based. Core
+numbering restarts at `"0"` on each socket.
+
+Input parameters:
+`processor_handle`: A CPU socket handle from `amdsmi_get_cpu_handles` or a
+CPU core handle from `amdsmi_get_cpucore_handles`.
+
+Output: The CPU socket or core index as a decimal string.
+
+Exceptions:
+
+* `AmdSmiParameterException` if the argument is not a processor handle.
+* `AmdSmiLibraryException` if the native call fails.
+
+Example: Print each CPU socket index.
+
+```python
+import amdsmi
+
+amdsmi.amdsmi_init(amdsmi.AmdSmiInitFlags.INIT_AMD_CPUS)
+try:
+    for handle in amdsmi.amdsmi_get_cpu_handles()["processor_handles"]:
+        print(amdsmi.amdsmi_get_processor_info(handle))
+finally:
+    amdsmi.amdsmi_shut_down()
+```
 
 ### amdsmi_get_cpu_hsmp_proto_ver
 

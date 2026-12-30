@@ -313,11 +313,6 @@ class TestGpuIdentity(unittest.TestCase):
             raise self.raise_exception
         return
 
-    def test_get_processor_info(self):
-        self.common.print_func_name("")
-        self.common.Test_API_Per_GPU(amdsmi_get_processor_info=amdsmi.amdsmi_get_processor_info)
-        return
-
     def test_get_processor_type(self):
         self.common.print_func_name("")
         self.common.Test_API_Per_GPU(amdsmi_get_processor_type=amdsmi.amdsmi_get_processor_type)
