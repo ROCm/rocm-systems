@@ -653,6 +653,8 @@ extern "C"
      *         pointer is null, @p capacity is 0, @p capacity is 1 and
      *         @p after_id is 0, or @p event_type is unknown,
      *         PH_RESULT_INVALID_CONTEXT if the query has no trace,
+     *         PH_RESULT_UNSUPPORTED_FILE if this trace format has no table
+     *         reads,
      *         PH_RESULT_CANCELLED if @p future was cancelled.
      */
     ph_result_t ph_event_query_read(ph_event_query_t  query,
@@ -675,6 +677,8 @@ extern "C"
      * @return PH_RESULT_SUCCESS on success, PH_RESULT_INVALID_ARGUMENT if a
      *         pointer is null or @p event_type is unknown,
      *         PH_RESULT_INVALID_CONTEXT if the query has no trace,
+     *         PH_RESULT_UNSUPPORTED_FILE if this trace format has no table
+     *         reads,
      *         PH_RESULT_CANCELLED if @p future was cancelled.
      */
     ph_result_t ph_event_query_id_span(ph_event_query_t query,
