@@ -3,8 +3,8 @@
 #
 # See LICENSE.txt for more license information
 
-"""GIN examples 01, 03 and 07 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
-launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
+"""GIN examples 01, 03 and 07 per backend and with GIN_HOST_OPS=1, 04 and 08 across both, 02 over
+two launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
 at init; and the harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
 
 from __future__ import annotations
@@ -227,6 +227,40 @@ def test_two_level_two_launchers(tmp_path):
     info = json.loads((tmp_path / "node0.json").read_text())["info"]
     assert (info["host"], info["local_rank"]) == (0, 0), _report(logs)
     assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
+
+
+TWO_LEVEL_AG = os.path.join(EXAMPLES_DIR, "08_gin_two_level_allgather.py")
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
+@pytest.mark.parametrize("layout", ["halves", "pairs", "fake-hosts-proxy", "halves-host-ops"])
+def test_two_level_allgather(layout):
+    """Example 08 on one node: two hosts of half the GPUs and hosts of two, both levels on SDMA
+    (--local, no NCCL_HOSTID); two emulated hosts whose rail crosses the NIC over proxy; and
+    the halves with GIN_HOST_OPS=1."""
+    nranks = 8 if torch.cuda.device_count() >= 8 else 4
+    args, env = {
+        "halves": (["--local", str(nranks // 2)], {}),
+        "pairs": (["--local", "2"], {}),
+        "fake-hosts-proxy": (["--fake-hosts", "2", "--cross", "proxy"], {}),
+        "halves-host-ops": (["--local", str(nranks // 2), "--max", str(1 << 16)],
+                            {"GIN_HOST_OPS": "1"}),
+    }[layout]
+    _require_gin_backends(*(("proxy", "sdma") if "proxy" in args else ("sdma",)))
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", str(nranks), "--max", str(1 << 20),
+           *args, "--require", "--timeout", str(EXAMPLE_TIMEOUT_S)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300, env=dict(os.environ, **env))
+    assert r.returncode == 0 and "PASS: two-level all-gather" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_needs_two_hosts():
+    """One host of every rank is a direct all-gather (07); 08 refuses it before init."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "4", "--local", "4", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "needs 2 or more hosts" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
 PINGPONG = os.path.join(EXAMPLES_DIR, "02_gin_pingpong.py")

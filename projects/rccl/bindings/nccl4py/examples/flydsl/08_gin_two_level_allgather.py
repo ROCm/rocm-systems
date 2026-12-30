@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# See LICENSE.txt for more license information
+
+"""Two-level in-place all-gather over GIN put + signal: across hosts, then inside each host.
+
+Ranks are H hosts of L ranks each; world rank ``h * L + l``. Two splits of
+the world communicator, each with its own device communicator:
+
+* the rail (``color=l``): rank l of every host, over ``--cross`` (Anvil
+  SDMA on an MI450 fabric pod, needing ``RCCL_GIN_ANVIL_FABRIC_POD=1
+  RCCL_GIN_ANVIL_FABRIC_MEM=1``, or GIN proxy);
+* the host (``color=h``): the L ranks of host h, over Anvil SDMA.
+
+The output is ``nranks * size`` bytes, rank ``r``'s contribution in sub-slot
+``r``, and one buffer is a window of both communicators, so every put reads
+and writes the same offset. The contribution is split over ``blocks`` CTAs
+of one thread; per all-gather, CTA ``b``, on chunk ``b`` of each sub-slot:
+
+1. puts its own chunk to the rail peers, signalling ``b * H + h`` there;
+2. puts its own chunk to the other local ranks, then each rail peer's chunk
+   as that peer's signal arrives, signalling ``b * L + l`` there, H times;
+3. waits for H signals from every other local rank.
+
+A rank sends ``H - 1`` chunks across hosts and ``(L - 1) * H`` inside its
+host, ``nranks - 1`` chunks' worth in all, like a direct all-gather (07),
+but its GIN peers are ``H - 1 + L - 1`` ranks, not ``nranks - 1``. On the
+SDMA backend each local peer gets its own queue and each rail peer a set of
+its own while they fit the GPU's engines (RCCL_GIN_ANVIL_* logs the plan at
+NCCL_DEBUG=INFO). For 32 GPUs, as 8 hosts of 4 or 4 hosts of 8, that is
+11 queues, where 07 fills every engine of an MI450 GPU (12 or 16), so this
+leaves engines for armed puts.
+
+Checks, per size: every sub-slot against the sender's pattern, and every
+signal counter of both device communicators against what the host expects.
+
+One node, as two hosts of 4 (no NCCL_HOSTID, so both levels stay on SDMA)::
+
+    python 08_gin_two_level_allgather.py --nranks 8 --local 4
+
+Hosts of an MI450 fabric pod, one launcher per node, the same arguments on
+each::
+
+    RCCL_GIN_ANVIL_FABRIC_POD=1 RCCL_GIN_ANVIL_FABRIC_MEM=1 \\
+    python 08_gin_two_level_allgather.py --nranks 32 --nodes 8 \\
+        --node-rank $N --rendezvous node0:29500
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import sys
+
+import torch
+
+import flydsl.compiler as flyc
+import flydsl.expr as fx
+
+import nccl.core as nccl
+from nccl.core.device import flydsl as rccl_fly
+
+from gin_harness import (BACKENDS, COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, NET_BYTES, GinRank,
+                         GinUnavailable, _clock, _halves, _launch_read_signals, _load_u64, _put,
+                         _store_lsa_time, _u64, _wait, _world, add_node_args, devcomm_to_device,
+                         human, node_kwargs, on_host, ops, pattern, probe_devcomm, run_meta,
+                         run_ranks, zero_, zeros)
+
+KIB, MIB = 1 << 10, 1 << 20
+BLOCK_BYTES = 256 * KIB         # one CTA per this much of a contribution, up to MAX_BLOCKS
+SDMA = nccl.NcclGinType(BACKENDS["sdma"])
+CROSS = {"proxy": nccl.NcclGinType(BACKENDS["proxy"]), "sdma": SDMA}
+# Kernel parameter block, int64 each. BASES: per CTA, the rail signal count
+# before this launch, then the host one. TIMES: per CTA, end tick, then start.
+(P_RDC, P_RNET, P_HDC, P_HNET, P_COOP, P_RWIN, P_HWIN, P_BASES, P_TIMES, NPARAMS) = range(10)
+
+
+@flyc.kernel
+def k_two_level_allgather(p_lo: fx.Int32, p_hi: fx.Int32, chunk_lo: fx.Int32,
+                          chunk_hi: fx.Int32, nblocks: fx.Int32, iters: fx.Int32):
+    """``iters`` all-gathers; CTA b moves chunk b of every contribution."""
+    b, _, _ = fx.block_idx
+    bi = fx.Int32(b)
+    p = ops.recombine(p_lo, p_hi)
+    rdc, hdc = _load_u64(p, P_RDC), _load_u64(p, P_HDC)
+    rnet = _load_u64(p, P_RNET) + _u64(bi) * NET_BYTES
+    hnet = _load_u64(p, P_HNET) + _u64(bi) * NET_BYTES
+    coop = _load_u64(p, P_COOP) + _u64(bi) * COOP_BYTES
+    ops.coop_init_thread(coop)
+    ops.gin_init(rnet, ops.gin_backend_mask_all(), rdc, fx.Int32(0))
+    ops.gin_init(hnet, ops.gin_backend_mask_all(), hdc, fx.Int32(0))
+    rwin, hwin = _load_u64(p, P_RWIN), _load_u64(p, P_HWIN)
+    bases, times = _load_u64(p, P_BASES), _load_u64(p, P_TIMES)
+    rbase = _load_u64(bases, bi)
+    hbase = _load_u64(bases, fx.Int32(MAX_BLOCKS) + bi)
+    rail, host = _world(rdc), _world(hdc)
+    nh, h, _ = rail
+    nl, l, _ = host
+    chunk = fx.Uint64(ops.recombine(chunk_lo, chunk_hi))
+    size = chunk * _u64(nblocks)
+    mine = size * _u64(h * nl + l) + chunk * _u64(bi)
+    t0 = _clock()
+    for i in fx.range(iters):
+        for k in fx.range(fx.Int32(1), nh):
+            _put(rnet, rail, (h + k) % nh, rwin, mine, mine, chunk, bi * nh + h, coop)
+        for k in fx.range(fx.Int32(1), nl):
+            _put(hnet, host, (l + k) % nl, hwin, mine, mine, chunk, bi * nl + l, coop)
+        for k in fx.range(fx.Int32(1), nh):
+            src = (h + nh - k) % nh
+            _wait(rnet, coop, bi * nh + src, rbase + _u64(i) + 1)
+            theirs = size * _u64(src * nl + l) + chunk * _u64(bi)
+            for j in fx.range(fx.Int32(1), nl):
+                _put(hnet, host, (l + j) % nl, hwin, theirs, theirs, chunk, bi * nl + l, coop)
+        for k in fx.range(fx.Int32(1), nl):
+            _wait(hnet, coop, bi * nl + (l + nl - k) % nl, hbase + _u64(nh) * (_u64(i) + 1))
+    _store_lsa_time(times, bi, _clock())
+    _store_lsa_time(times, fx.Int32(MAX_BLOCKS) + bi, t0)
+    ops.gin_flush(rnet, coop, fx.Int32(MO_ACQUIRE))
+    ops.gin_flush(hnet, coop, fx.Int32(MO_ACQUIRE))
+
+
+@flyc.jit
+def launch_two_level_allgather(p0: fx.Int32, p1: fx.Int32, c0: fx.Int32, c1: fx.Int32,
+                               nblocks: fx.Int32 = 1, iters: fx.Int32 = 1,
+                               stream: fx.Stream = fx.Stream(None)):
+    k_two_level_allgather(p0, p1, c0, c1, fx.Int32(nblocks), fx.Int32(iters)).launch(
+        grid=(nblocks, 1, 1), block=(1, 1, 1), stream=stream)
+
+
+def blocks_for(size, cap):
+    """CTAs for a contribution of ``size`` bytes: one per BLOCK_BYTES, a power of two up to cap."""
+    blocks = 1
+    while blocks * 2 <= cap and size // (blocks * 2) >= BLOCK_BYTES:
+        blocks *= 2
+    return blocks
+
+
+def _reqs(gin_type, signals):
+    return nccl.NCCLDevCommRequirements(
+        gin_connection_type=nccl.NcclGinConnectionType.FULL,
+        gin_context_count=1,
+        gin_signal_count=signals,
+        gin_counter_count=1,
+        gin_type=gin_type,
+    )
+
+
+class TwoLevelRank:
+    """World communicator, its rail and host splits, one window over both, two devcomms."""
+
+    calibrate_clock = GinRank.calibrate_clock
+
+    def __init__(self, rank, nranks, local, uid, out_bytes, cross, max_blocks):
+        cross_type = CROSS[cross]
+        # Before any communicator, so every rank stops here and none waits on a peer.
+        for gin_type in dict.fromkeys((cross_type, SDMA)):
+            rccl_fly.check_gin_backend(gin_type)
+        self.rank, self.nranks, self.local = rank, nranks, local
+        self.hosts = nranks // local
+        self.h, self.l = divmod(rank, local)
+        self.device = torch.device("cuda", rank % torch.cuda.device_count())
+        torch.cuda.set_device(self.device)
+        self.world = nccl.Communicator.init(nranks=nranks, rank=rank, unique_id=uid)
+        self.host = self.world.split(color=self.h, key=self.l)
+        self.rail = self.world.split(color=self.l, key=self.h)
+        self.types = {}
+        for comm, want, name in ((self.host, SDMA, "host"), (self.rail, cross_type, "rail")):
+            self.types[name] = sorted(t.name for t in comm.properties.available_gin_types)
+            if not comm.device_api_support or want not in comm.properties.available_gin_types:
+                types = self.types[name]
+                for c in (self.rail, self.host, self.world):
+                    c.destroy()
+                hint = (" (SDMA across hosts needs an MI450 fabric pod and"
+                        " RCCL_GIN_ANVIL_FABRIC_POD=1 RCCL_GIN_ANVIL_FABRIC_MEM=1)"
+                        if name == "rail" and want == SDMA else "")
+                raise GinUnavailable(f"rank {rank}: {name} communicator has GIN {types}, "
+                                     f"needs {want.name}{hint}")
+
+        self.buf = nccl.torch.empty(out_bytes, dtype=torch.uint8, device=self.device)
+        zero_(self.buf)
+        self.hwin = self.host.register_window(self.buf)
+        self.rwin = self.rail.register_window(self.buf)
+        # The host devcomm first, so the rail one plans its remote queues beside the local ones.
+        self.signals = dict(host=max_blocks * local, rail=max_blocks * self.hosts)
+        self.hdev = self.host.create_dev_comm(requirements=_reqs(SDMA, self.signals["host"]))
+        self.rdev = self.rail.create_dev_comm(requirements=_reqs(cross_type,
+                                                                 self.signals["rail"]))
+        self.hdc, nbytes = devcomm_to_device(self.hdev, self.device)
+        self.rdc, _ = devcomm_to_device(self.rdev, self.device)
+        self.hnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
+        self.rnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
+        self.coop = zeros(MAX_BLOCKS * COOP_BYTES, torch.uint8, self.device)
+        self.bases = zeros(2 * MAX_BLOCKS, torch.int64, self.device)
+        self.times = zeros(2 * MAX_BLOCKS, torch.int64, self.device)
+        self.out = zeros(max(64, *self.signals.values()), torch.int64, self.device)
+        params = [0] * NPARAMS
+        params[P_RDC], params[P_RNET] = self.rdc.data_ptr(), self.rnet.data_ptr()
+        params[P_HDC], params[P_HNET] = self.hdc.data_ptr(), self.hnet.data_ptr()
+        params[P_COOP] = self.coop.data_ptr()
+        params[P_RWIN], params[P_HWIN] = self.rwin.handle, self.hwin.handle
+        params[P_BASES], params[P_TIMES] = self.bases.data_ptr(), self.times.data_ptr()
+        self.params = torch.tensor([ctypes.c_int64(v).value for v in params], dtype=torch.int64,
+                                   device=self.device)
+        self.tick_hz = None
+        torch.cuda.synchronize()
+        for name, dc, want in (("host", self.hdc, (self.l, local)),
+                               ("rail", self.rdc, (self.h, self.hosts))):
+            got = probe_devcomm(self.out, dc, nbytes)
+            if (got["rank"], got["nranks"]) != want:
+                raise RuntimeError(f"{name} devcomm reads rank {got['rank']}/{got['nranks']}, "
+                                   f"expected {want[0]}/{want[1]}")
+
+    def launch(self, chunk, blocks, iters):
+        launch_two_level_allgather(*_halves(self.params.data_ptr(), chunk), nblocks=blocks,
+                                   iters=iters)
+
+    def read_signals(self, name):
+        dc, net = (self.rdc, self.rnet) if name == "rail" else (self.hdc, self.hnet)
+        n = self.signals[name]
+        _launch_read_signals(*_halves(dc.data_ptr(), net.data_ptr(), self.coop.data_ptr(),
+                                      self.out.data_ptr()), count=n)
+        torch.cuda.synchronize()
+        return self.out[:n].tolist()
+
+    def close(self):
+        torch.cuda.synchronize()
+        self.rdev.close()
+        self.hdev.close()
+        self.rwin.close()
+        self.hwin.close()
+        self.rail.destroy()
+        self.host.destroy()
+        self.world.destroy()
+
+
+def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_blocks, budget):
+    g = TwoLevelRank(rank, nranks, local, uid, nranks * max(sizes), cross, max_blocks)
+    hz = g.calibrate_clock()
+    hosts = g.hosts
+    rounds = [0] * max_blocks
+    pad = [0] * (MAX_BLOCKS - max_blocks)
+    rows, failures = [], []
+
+    def allgather(size, blocks, iters):
+        g.bases.copy_(torch.tensor(rounds + pad + [hosts * n for n in rounds] + pad,
+                                   dtype=torch.int64))
+        barrier.wait()
+        g.launch(size // blocks, blocks, iters)
+        torch.cuda.synchronize()
+        for b in range(blocks):
+            rounds[b] += iters
+        t = g.times.tolist()
+        return (max(t[:blocks]) - min(t[MAX_BLOCKS:MAX_BLOCKS + blocks])) & ((1 << 64) - 1)
+
+    for size in sizes:
+        blocks = blocks_for(size, max_blocks)
+        zero_(g.buf)
+        g.buf[rank * size:(rank + 1) * size].copy_(pattern(rank, size, g.device))
+        torch.cuda.synchronize()
+        iters = max(5, min(200, budget // (size * nranks)))
+        allgather(size, blocks, max(2, iters // 10))   # warm-up
+        ticks = allgather(size, blocks, iters)
+        for peer in range(nranks):
+            got = on_host(g.buf[peer * size:(peer + 1) * size])
+            if not torch.equal(got, pattern(peer, size, g.device)):
+                failures.append(f"rank {rank}: {human(size)} sub-slot {peer} is wrong")
+        rows.append(dict(bytes=size, blocks=blocks, iters=iters, us=ticks / hz / iters * 1e6))
+
+    barrier.wait()
+    for name, n, me, per in (("rail", hosts, g.h, 1), ("host", local, g.l, hosts)):
+        got = g.read_signals(name)
+        want = [0 if s % n == me else per * rounds[s // n] for s in range(max_blocks * n)]
+        if got != want:
+            bad = [s for s in range(len(want)) if got[s] != want[s]]
+            failures.append(f"rank {rank}: {len(bad)} {name} signal counter(s) off; first: "
+                            f"signal {bad[0]} is {got[bad[0]]}, expected {want[bad[0]]}")
+    barrier.wait()
+    info = dict(host=g.h, local_rank=g.l, gin_types=g.types)
+    g.close()
+    return dict(rows=rows, failures=failures, tick_hz=hz, info=info)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--nranks", type=int, default=min(8, torch.cuda.device_count()),
+                    help="world size, over every node")
+    ap.add_argument("--local", type=int, default=None,
+                    help="ranks per host (default: ranks per node / --fake-hosts)")
+    ap.add_argument("--fake-hosts", type=int, default=1,
+                    help="split each node into this many hosts by setting NCCL_HOSTID per rank")
+    ap.add_argument("--cross", choices=sorted(CROSS), default="sdma",
+                    help="GIN backend across hosts (sdma: one node, or an MI450 fabric pod)")
+    ap.add_argument("--min", type=int, default=8, help="smallest contribution per rank, bytes")
+    ap.add_argument("--max", type=int, default=16 * MIB, help="largest contribution per rank")
+    ap.add_argument("--sizes", help="comma-separated contributions (powers of two); overrides "
+                    "--min and --max")
+    ap.add_argument("--max-blocks", type=int, default=MAX_BLOCKS)
+    ap.add_argument("--budget", type=int, default=2048 * MIB,
+                    help="output bytes per size; sets the iteration count")
+    ap.add_argument("--require", action="store_true",
+                    help="fail, rather than skip, when a backend does not come up")
+    ap.add_argument("--out", help="write the results as JSON (node 0 only)")
+    ap.add_argument("--timeout", type=float, default=1800.0)
+    add_node_args(ap)
+    args = ap.parse_args()
+
+    per_node = args.nranks // args.nodes
+    local = args.local or per_node // args.fake_hosts
+    if local < 2 or per_node % local or args.nranks // local < 2:
+        print(f"needs 2 or more hosts of 2 or more ranks, each host on one node; got "
+              f"{args.nranks} ranks over {args.nodes} node(s), {local} per host (see --local)")
+        return 1
+    if not 1 <= args.max_blocks <= MAX_BLOCKS:
+        print(f"--max-blocks must be in [1, {MAX_BLOCKS}]")
+        return 1
+    sizes = ([int(x) for x in args.sizes.split(",")] if args.sizes else
+             [1 << i for i in range(args.min.bit_length() - 1, args.max.bit_length())])
+    if any(s < 8 or s & (s - 1) for s in sizes):
+        print("sizes must be powers of two of at least 8 bytes")
+        return 1
+    hosts = args.nranks // local
+
+    def rank_env(r):
+        if args.fake_hosts == 1:
+            return {}
+        return {"NCCL_HOSTID": f"two-level-host-{r // local}"}
+
+    # List only the backends this run uses (see 04): one that cannot connect turns GIN off.
+    gin_types = dict.fromkeys((CROSS[args.cross], SDMA))
+    env = {"RCCL_GIN_TYPE_LIST": ",".join(str(int(t)) for t in gin_types)}
+    print(f"\n===== two-level all-gather: {args.nranks} ranks, {hosts} hosts of {local}, "
+          f"across hosts over {args.cross}, inside over sdma =====", flush=True)
+    res = run_ranks(rank_main, args.nranks, None, timeout=args.timeout, env=env,
+                    rank_env=rank_env, local=local, cross=args.cross, sizes=sizes,
+                    max_blocks=args.max_blocks, budget=args.budget, **node_kwargs(args))
+    statuses = {s for s, _ in res.values()}
+    if statuses == {"unavailable"} and not args.require:
+        print(f"SKIP: {next(iter(res.values()))[1]}")
+        return 0
+    failed = False
+    for rank in sorted(res):
+        status, result = res[rank]
+        if status != "ok":
+            failed = True
+            print(f"[rank {rank}] {status.upper()}\n{result}")
+            continue
+        for f in result["failures"]:
+            failed = True
+            print(f"[rank {rank}] FAIL {f}")
+    if failed:
+        return 1
+    ours = sorted(res)
+    print(f"[rank {ours[0]}] {json.dumps(res[ours[0]][1]['info'])}")
+    print(f"ranks {ours[0]}-{ours[-1]} on this node; the slowest of them per size")
+    print("| size per rank | output | CTAs | time (us) | algbw (GB/s) |")
+    print("|---|---|---|---|---|")
+    rows = []
+    for i, size in enumerate(sizes):
+        us = max(res[r][1]["rows"][i]["us"] for r in ours)
+        row = res[ours[0]][1]["rows"][i]
+        rows.append(dict(bytes=size, blocks=row["blocks"], iters=row["iters"], us=us))
+        print(f"| {human(size)} | {human(size * args.nranks)} | {row['blocks']} | {us:.2f} "
+              f"| {size * args.nranks / us / 1e3:.2f} |")
+    print("PASS: two-level all-gather")
+    if args.out and args.node_rank == 0:
+        with open(args.out, "w") as f:
+            json.dump(dict(meta=run_meta(), nranks=args.nranks, hosts=hosts, local=local,
+                           cross=args.cross, results=rows), f, indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
