@@ -3710,6 +3710,7 @@ class GraphMemAllocNode final : public GraphNode {
       size_t aligned_size = 0;
       bool relaunch = false;
       bool remap_needed = false;
+      bool busy_reuse = false;
       void* dptr = nullptr;
       {
         amd::ScopedLock lock(AMD_DIRECT_DISPATCH ? nullptr : &WorkerThreadLock_);
@@ -3724,48 +3725,62 @@ class GraphMemAllocNode final : public GraphNode {
           }
         }
 
-        // Re-launch passes phys_ptr hint so FindMemory matches by exact address;
-        // first launch passes nullptr to allocate fresh physical memory
-        dptr = graph_->AllocateMemory(
-            aligned_size, static_cast<hip::Stream*>(queue()),
-            relaunch ? *phys_ptr_ref_ : nullptr);
-        if (dptr == nullptr) {
-          LogError("Graph MemAlloc node failed to allocate device memory");
-          setStatus(CL_OUT_OF_RESOURCES);
-          // Report on the launching stream. Leave mapped_ref_ false so a later
-          // launch retries allocation instead of treating this VA as mapped.
-          static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorOutOfMemory);
-          return;
-        }
-        size_t offset = 0;
-        memory_ = getMemoryObjectForCurrentDevice(dptr, offset);
-        if (!AMD_DIRECT_DISPATCH) {
-          memory_->retain();
-        }
-        size_ = aligned_size;
-
-        // Remap is needed on relaunch when the original physical memory was
-        // reused by another consumer (another graph on different stream). In that
-        // case AllocateMemory returns new physical memory and the VA must be
-        // remapped from the old physical address to the new one.
-        remap_needed = relaunch && (dptr != *phys_ptr_ref_);
-
-        if (!relaunch || remap_needed) {
-          if (remap_needed) {
-            // Unmap old VA→old_phys before mapping to new physical memory.
-            // Submit directly to the device (not enqueue) since we're already
-            // on the queue thread inside submit(). Enqueuing would push to the
-            // back of the FIFO and deadlock the non-DD queue thread.
-            auto* sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
-            if (sub_obj != nullptr) {
-              amd::VirtualMapCommand unmap_cmd(
-                  *static_cast<amd::HostQueue*>(queue()), amd::Command::EventWaitList{},
-                  va_->getSvmPtr(), sub_obj->getSize(), nullptr);
-              device.submitVirtualMap(unmap_cmd);
-            }
+        // If VA is still mapped to P1 and P1 is still in busy_heap_ (the matching
+        // free node was never launched — e.g. it lives in a different graph that
+        // hasn't run), the existing mapping is valid: skip allocation and remap.
+        if (relaunch) {
+          size_t prev_offset = 0;
+          auto* prev_phys = getMemoryObjectForCurrentDevice(*phys_ptr_ref_, prev_offset);
+          if (prev_phys != nullptr &&
+              graph_->Device()->GetGraphMemoryPool()->IsBusyMemory(prev_phys)) {
+            busy_reuse = true;
           }
-          VirtualMapCommand::submit(device);
         }
+
+        if (!busy_reuse) {
+          // Re-launch passes phys_ptr hint so FindMemory matches by exact address;
+          // first launch passes nullptr to allocate fresh physical memory
+          dptr = graph_->AllocateMemory(
+              aligned_size, static_cast<hip::Stream*>(queue()),
+              relaunch ? *phys_ptr_ref_ : nullptr);
+          if (dptr == nullptr) {
+            LogError("Graph MemAlloc node failed to allocate device memory");
+            setStatus(CL_OUT_OF_RESOURCES);
+            // Report on the launching stream. Leave mapped_ref_ false so a later
+            // launch retries allocation instead of treating this VA as mapped.
+            static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorOutOfMemory);
+            return;
+          }
+          size_t offset = 0;
+          memory_ = getMemoryObjectForCurrentDevice(dptr, offset);
+          if (!AMD_DIRECT_DISPATCH) {
+            memory_->retain();
+          }
+          size_ = aligned_size;
+
+          // Remap is needed on relaunch when the original physical memory was
+          // reused by another consumer (another graph on different stream). In that
+          // case AllocateMemory returns new physical memory and the VA must be
+          // remapped from the old physical address to the new one.
+          remap_needed = relaunch && (dptr != *phys_ptr_ref_);
+
+          if (!relaunch || remap_needed) {
+            if (remap_needed) {
+              // Unmap old VA→old_phys before mapping to new physical memory.
+              // Submit directly to the device (not enqueue) since we're already
+              // on the queue thread inside submit(). Enqueuing would push to the
+              // back of the FIFO and deadlock the non-DD queue thread.
+              auto* sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
+              if (sub_obj != nullptr) {
+                amd::VirtualMapCommand unmap_cmd(
+                    *static_cast<amd::HostQueue*>(queue()), amd::Command::EventWaitList{},
+                    va_->getSvmPtr(), sub_obj->getSize(), nullptr);
+                device.submitVirtualMap(unmap_cmd);
+              }
+            }
+            VirtualMapCommand::submit(device);
+          }
+        }  // !busy_reuse
       }
       if (!relaunch || remap_needed) {
         amd::Memory* vaddr_sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());

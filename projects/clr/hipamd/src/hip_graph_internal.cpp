@@ -2099,11 +2099,22 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
   if (flags_ & hipGraphInstantiateFlagAutoFreeOnLaunch) {
     if (firstNode != nullptr) {
       auto* parentGraph = firstNode->GetParentGraph();
-      FreeNodeAllocations(memAllocNodes_, launch_stream);
-      if (!AMD_DIRECT_DISPATCH) {
-        // ReleaseCachedMapping queues an async unmap on !AMD_DIRECT_DISPATCH; drain
-        // before creating new commands to prevent MemObjMap races.
-        launch_stream->finish();
+      // Skip finish()/FreeNodeAllocations when memAllocNodes_ is empty: all alloc
+      // nodes have matching frees (remap-skip), so FreeNodeAllocations is a no-op
+      // and no MemObjMap race can occur. Skipping avoids a stream drain on every
+      // AutoFreeOnLaunch-flagged graph launch on !AMD_DIRECT_DISPATCH (Windows).
+      if (!memAllocNodes_.empty()) {
+        if (!AMD_DIRECT_DISPATCH) {
+          // Drain previous launch's async submit() callbacks: VirtualMemAllocNode::submit()
+          // calls MemObjMap::AddMemObj on the worker thread, so finish() is needed before
+          // FreeNodeAllocations reads MappedPhysMemory().
+          launch_stream->finish();
+        }
+        FreeNodeAllocations(memAllocNodes_, launch_stream);
+        if (!AMD_DIRECT_DISPATCH) {
+          // Drain ReleaseCachedMapping's async unmaps posted by FreeNodeAllocations.
+          launch_stream->finish();
+        }
       }
       // Reset only after finish(): on !AMD_DIRECT_DISPATCH, pending submit() callbacks
       // may still be calling IncrementMemAllocNodeCount(); on AMD_DIRECT_DISPATCH,
@@ -3976,11 +3987,22 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   if (flags_ & hipGraphInstantiateFlagAutoFreeOnLaunch) {
     if (firstNode != nullptr) {
       auto* parentGraph = firstNode->GetParentGraph();
-      FreeNodeAllocations(memAllocNodes_, launch_stream);
-      if (!AMD_DIRECT_DISPATCH) {
-        // ReleaseCachedMapping queues an async unmap on !AMD_DIRECT_DISPATCH; drain
-        // before creating new commands to prevent MemObjMap races.
-        launch_stream->finish();
+      // Skip finish()/FreeNodeAllocations when memAllocNodes_ is empty: all alloc
+      // nodes have matching frees (remap-skip), so FreeNodeAllocations is a no-op
+      // and no MemObjMap race can occur. Skipping avoids a stream drain on every
+      // AutoFreeOnLaunch-flagged graph launch on !AMD_DIRECT_DISPATCH (Windows).
+      if (!memAllocNodes_.empty()) {
+        if (!AMD_DIRECT_DISPATCH) {
+          // Drain previous launch's async submit() callbacks: VirtualMemAllocNode::submit()
+          // calls MemObjMap::AddMemObj on the worker thread, so finish() is needed before
+          // FreeNodeAllocations reads MappedPhysMemory().
+          launch_stream->finish();
+        }
+        FreeNodeAllocations(memAllocNodes_, launch_stream);
+        if (!AMD_DIRECT_DISPATCH) {
+          // Drain ReleaseCachedMapping's async unmaps posted by FreeNodeAllocations.
+          launch_stream->finish();
+        }
       }
       // Reset only after finish(): on !AMD_DIRECT_DISPATCH, pending submit() callbacks
       // may still be calling IncrementMemAllocNodeCount(); on AMD_DIRECT_DISPATCH,
