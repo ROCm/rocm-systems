@@ -173,12 +173,13 @@ def k_spin(out_lo: fx.Int32, out_hi: fx.Int32, ticks_lo: fx.Int32, ticks_hi: fx.
 
 @flyc.kernel
 def k_read_signals(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.Int32,
-                   coop_lo: fx.Int32, coop_hi: fx.Int32, out_lo: fx.Int32, out_hi: fx.Int32):
+                   coop_lo: fx.Int32, coop_hi: fx.Int32, out_lo: fx.Int32, out_hi: fx.Int32,
+                   count: fx.Int32):
     _, net, _ = _setup(dc_lo, dc_hi, net_lo, net_hi, coop_lo, coop_hi)
     out = ops.recombine(out_lo, out_hi)
-    for s in fx.range_constexpr(NUM_SIGNALS):
-        _store_u64(out, s, ops.gin_read_signal(net, fx.Uint32(s), fx.Int32(64),
-                                               fx.Int32(MO_RELAXED)))
+    for s in fx.range(count):
+        _store_lsa_time(out, s, ops.gin_read_signal(net, fx.Uint32(s), fx.Int32(64),
+                                                    fx.Int32(MO_RELAXED)))
 
 
 @flyc.kernel
@@ -473,9 +474,9 @@ def _launch_spin(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
 @flyc.jit
 def _launch_read_signals(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
                          e: fx.Int32, f: fx.Int32, g: fx.Int32, h: fx.Int32,
-                         stream: fx.Stream = fx.Stream(None)):
-    k_read_signals(a, b, c, d, e, f, g, h).launch(grid=(1, 1, 1), block=(1, 1, 1),
-                                                  stream=stream)
+                         count: fx.Int32 = NUM_SIGNALS, stream: fx.Stream = fx.Stream(None)):
+    k_read_signals(a, b, c, d, e, f, g, h, fx.Int32(count)).launch(
+        grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
 
 
 @flyc.jit
@@ -632,7 +633,8 @@ class GinRank:
         self.dc, nbytes = devcomm_to_device(self.dev_comm, self.device)
         self.net = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
         self.coop = zeros(MAX_BLOCKS * COOP_BYTES, torch.uint8, self.device)
-        self.out = zeros(64, torch.int64, self.device)
+        self.num_signals = signals
+        self.out = zeros(max(64, signals), torch.int64, self.device)
         self.bases = zeros(MAX_BLOCKS, torch.int64, self.device)
         self.received = [0] * NUM_SIGNALS
         # Per rank: how many times each of its LSA flags was raised, data
@@ -676,11 +678,12 @@ class GinRank:
         self.tick_hz = (t3 - t1) / (s3 - s1)
         return self.tick_hz
 
-    def read_signals(self):
+    def read_signals(self, count=None):
+        n = self.num_signals if count is None else count
         _launch_read_signals(*_halves(self.dc.data_ptr(), self.net.data_ptr(),
-                                      self.coop.data_ptr(), self.out.data_ptr()))
+                                      self.coop.data_ptr(), self.out.data_ptr()), count=n)
         torch.cuda.synchronize()
-        return self.out[:NUM_SIGNALS].tolist()
+        return self.out[:n].tolist()
 
     # -- buffers -----------------------------------------------------------
 
@@ -984,9 +987,8 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
 
     Returns ``{rank: (status, result)}`` for this node's ranks, with status
     ``ok``, ``unavailable`` (the backend did not come up) or ``error`` (result
-    is the traceback). A rank whose process dies without reporting (e.g. a
-    segfault) is an ``error`` as soon as that is seen, and its barrier is
-    broken so that the ranks waiting on it fail too instead of timing out.
+    is the traceback). A rank that dies unreported is marked ``error`` and its
+    barrier is aborted.
     """
     if nranks % nodes:
         raise ValueError(f"{nranks} ranks do not split evenly over {nodes} nodes")
@@ -1023,8 +1025,7 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
     results = {}
     deadline = time.monotonic() + timeout
     while len(results) < len(ranks) and time.monotonic() < deadline:
-        # A rank's result is in the queue before its process exits, so a rank that had exited
-        # before a get that then found the queue empty died without reporting (e.g. a segfault).
+        # Results are queued before exit, so a rank gone before an empty get died unreported.
         exited = [r for r in ranks if r not in results and procs[r].exitcode is not None]
         try:
             rank, status, result = queue.get(timeout=min(1.0, max(0, deadline - time.monotonic())))
