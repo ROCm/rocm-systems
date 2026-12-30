@@ -10,6 +10,7 @@
 #include "common/path.hpp"
 #include "core/config.hpp"
 #include "core/demangler.hpp"
+#include "core/output/output_summary.hpp"
 #include "core/state.hpp"
 #include "library/causal/components/backtrace.hpp"
 #include "library/causal/components/progress_point.hpp"
@@ -38,6 +39,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 namespace rocprofsys::causal
 {
@@ -618,6 +621,8 @@ experiment::save_experiments(std::string _fname_base, const filename_config_t& _
                     _fname, std::string{ "causal_experiments" });
             }
             ofs << oss.str() << "\n";
+            ofs.close();
+            output::registry::instance().register_file(_fname, getpid());
         }
         else
         {
@@ -737,6 +742,9 @@ experiment::save_experiments(std::string _fname_base, const filename_config_t& _
             }
             ofs << "\n";
         }
+
+        ofs.close();
+        output::registry::instance().register_file(_fname, getpid());
     }
     else
     {

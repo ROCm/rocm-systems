@@ -61,9 +61,10 @@ resolve_execution_threads(const ExecutionThreadRequest &request, uint32_t host_t
                           uint32_t xcds, std::span<const uint32_t> dispatch_capacities,
                           bool async_supported, std::span<const ExecutionThreadChoice> choices,
                           util::DiagnosticEmitter emit_error, bool clocked) {
-  if (!is_valid_async_helper_threads(request.helpers))
+  if (!is_valid_async_helper_threads(request.helpers)) {
     return emit_error.emit() << "async_helper_threads must be -1 or between 0 and "
                              << kMaxAsyncHelperThreads;
+  }
   const uint32_t budget = request.budget ? request.budget : std::max(host_threads, 1u);
   xcds = std::max(xcds, 1u);
   if (clocked) {
@@ -89,10 +90,11 @@ resolve_execution_threads(const ExecutionThreadRequest &request, uint32_t host_t
   uint64_t best_cost = 0;
   for (auto choice : choices) {
     if (!choice.engines || !choice.dispatch ||
-        choice.helpers > static_cast<uint32_t>(kMaxAsyncHelperThreads))
+        choice.helpers > static_cast<uint32_t>(kMaxAsyncHelperThreads)) {
       return emit_error.emit() << "thread_allocations require num_threads >= 1, "
                                   "cpu_dispatch_threads >= 1 and async_helper_threads <= "
                                << kMaxAsyncHelperThreads;
+    }
     auto candidate = effective(choice);
     uint64_t cpu_cost = candidate.engines;
     for (uint32_t width : candidate.dispatch) {
@@ -188,18 +190,21 @@ namespace {
 util::FailureOr<StatisticsConfig> statistics_from_fb(const fb::StatisticsConfig *source,
                                                      util::DiagnosticEmitter emit_error) {
   StatisticsConfig result;
-  if (!source)
+  if (!source) {
     return result;
+  }
   result.enabled = source->enabled();
   result.max_dispatch_scopes = source->max_dispatch_scopes();
-  if (result.max_dispatch_scopes == 0)
+  if (result.max_dispatch_scopes == 0) {
     return emit_error.emit() << "statistics.max_dispatch_scopes must be positive";
+  }
   if (const auto *patterns = source->include()) {
     for (const auto *pattern : *patterns) {
       const std::string value = pattern->str();
       const size_t wildcard = value.find('*');
-      if (value.empty() || (wildcard != std::string::npos && wildcard != value.size() - 1))
+      if (value.empty() || (wildcard != std::string::npos && wildcard != value.size() - 1)) {
         return emit_error.emit() << "statistics.include accepts names or trailing-* prefixes";
+      }
       result.include.push_back(value);
     }
   }
@@ -207,22 +212,26 @@ util::FailureOr<StatisticsConfig> statistics_from_fb(const fb::StatisticsConfig 
     result.scopes.clear();
     for (const auto *scope : *scopes) {
       const std::string value = scope->str();
-      if (value == "component")
+      if (value == "component") {
         result.scopes.push_back(StatisticsScopeKind::Component);
-      else if (value == "dispatch")
+      } else if (value == "dispatch") {
         result.scopes.push_back(StatisticsScopeKind::Dispatch);
-      else
+      } else {
         return emit_error.emit() << "statistics.scopes accepts component or dispatch";
+      }
     }
   }
   if (const auto *output = source->output()) {
-    if (output->format())
+    if (output->format()) {
       result.format = output->format()->str();
-    if (output->directory())
+    }
+    if (output->directory()) {
       result.directory = output->directory()->str();
+    }
   }
-  if (result.format != "jsonl" || result.directory.empty())
+  if (result.format != "jsonl" || result.directory.empty()) {
     return emit_error.emit() << "statistics requires jsonl output and a nonempty directory";
+  }
   return result;
 }
 
@@ -1367,11 +1376,13 @@ void do_wire_cps(simdojo::CompositeComponent *root, const KfdDeviceConfig &devic
   root->collect_components(all);
   for (auto *comp : all) {
     auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(comp);
-    if (!cp)
+    if (!cp) {
       continue;
+    }
     auto *par = static_cast<simdojo::CompositeComponent *>(cp->parent());
-    if (!par)
+    if (!par) {
       continue;
+    }
     if (device.present) {
       cp->set_scratch_slots_per_cu(device.max_slots_scratch_cu);
       if (device.num_shader_engines) {
@@ -1829,8 +1840,9 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     result.host_cpu_flags = resolve_host_cpu_flags();
   }
   auto statistics = statistics_from_fb(fb_config->statistics(), emit_error);
-  if (statistics.failed())
+  if (statistics.failed()) {
     return util::Result::failure();
+  }
   result.statistics = std::move(statistics).value();
   auto system_graph = system_graph_from_fb(fb_config, emit_error);
   if (system_graph.failed()) {

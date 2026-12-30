@@ -91,8 +91,9 @@ RJ_TENSOR_INLINE TensorLayout tensor_layout(const TensorFields &fields, unsigned
     if (!layout.tiles[i]) {
       empty |= i < rank && !layout.bounds[i];
       layout.tiles[i] = 1;
-      if (i >= rank || layout.bounds[i])
+      if (i >= rank || layout.bounds[i]) {
         layout.bounds[i] = 1;
+      }
     }
   }
   bool masked = false;
@@ -116,8 +117,9 @@ RJ_TENSOR_INLINE TensorLayout tensor_layout(const TensorFields &fields, unsigned
 #pragma unroll
 #endif
       for (unsigned row = 0; row < 16; ++row) {
-        if (row < tile && tensor_index(fields, row, layout.wide_indices) < bound)
+        if (row < tile && tensor_index(fields, row, layout.wide_indices) < bound) {
           valid = row + 1;
+        }
       }
     }
     masked |= !valid;
@@ -160,8 +162,9 @@ RJ_TENSOR_INLINE bool tensor_store_sample(const TensorFields &fields, const Tens
       quotient = (quotient << 1) | static_cast<unsigned>(subtract);
     }
     remaining = quotient;
-    if (i == 1 && layout.gather)
+    if (i == 1 && layout.gather) {
       coordinate = tensor_index(fields, coordinate, layout.wide_indices);
+    }
     valid &= coordinate < layout.bounds[i];
   }
   return valid;

@@ -71,7 +71,9 @@ set(TEST_SRC
     hipMemsetD8Async.cc
     hipMemcpy2DArrayToArray.cc
     hipMemcpy3DBatchAsync.cc
+    hipMemcpy3DWithAttributesAsync.cc
     hipMemcpyBatchAsync.cc
+    hipMemcpyWithAttributesAsync.cc
     hipMemcpyBatchAsync_p2p.cc
     hipMemDiscardBatchAsync.cc
     hipMemsetD2D8.cc
@@ -336,5 +338,3 @@ if(HIP_PLATFORM MATCHES "nvidia")
   set_target_properties(MemoryTest1 PROPERTIES COMPILE_FLAGS -arch=compute_75)
   set_target_properties(MemoryTest2 PROPERTIES COMPILE_FLAGS -arch=compute_75)
 endif()
-
-include("${CMAKE_CURRENT_LIST_DIR}/batch_alloc_failure.cmake")
