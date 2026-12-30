@@ -3,8 +3,12 @@
 
 #include "waitcheck_test_helpers.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace {
 using namespace waitcheck_helpers;
@@ -1847,7 +1851,10 @@ TEST(WaitcheckTest, Gfx1250LongBranchWithSeparatePcAndTargetPairs) {
       const auto report = analyze_gfx1250_normal(program);
       EXPECT_TRUE(report.supported) << report.analysis_error;
       EXPECT_EQ(report.complete, !wrong_high_source) << report.analysis_error;
-      if (!wrong_high_source) {
+      if (wrong_high_source) {
+        EXPECT_NE(report.analysis_error.find("incomplete control flow"), std::string::npos)
+            << report.analysis_error;
+      } else {
         EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
           return diagnostic.counter == WaitCounterKind::Load &&
                  diagnostic.producer_section_offset == load_offset &&
@@ -1856,6 +1863,28 @@ TEST(WaitcheckTest, Gfx1250LongBranchWithSeparatePcAndTargetPairs) {
       }
     }
   }
+}
+
+TEST(WaitcheckTest, Gfx1250RejectsMisalignedLongBranchPairs) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  const auto check = [](uint16_t pc, uint16_t result) {
+    SCOPED_TRACE(::testing::Message() << "pc=" << pc << " result=" << result);
+    const auto report = analyze_gfx1250_normal({
+        build_s_getpc_b64(pc, arch).value(),
+        build_sop2_encoding(arch, cdna5::kSAddCoI32Sop2, result, 255, 132).value(),
+        16u, // Target the endpgm at 0x18.
+        build_s_add_u32(result, pc, result, arch).value(),
+        build_s_addc_u32(result + 1, pc + 1, 128, arch).value(),
+        build_s_setpc_b64(result, arch).value(),
+        build_s_endpgm(arch).value(),
+    });
+    ASSERT_TRUE(report.supported) << report.analysis_error;
+    EXPECT_FALSE(report.complete);
+    EXPECT_NE(report.analysis_error.find("incomplete control flow"), std::string::npos)
+        << report.analysis_error;
+  };
+  check(3, 0);
+  check(2, 5);
 }
 
 TEST(WaitcheckTest, Gfx1250SignedDeltaWithSeparatePcAndTargetPairs) {

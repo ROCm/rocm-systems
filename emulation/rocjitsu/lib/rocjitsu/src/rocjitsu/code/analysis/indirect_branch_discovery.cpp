@@ -1112,10 +1112,10 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   if (result == pair_lo) {
     return result;
   }
-  // TensileLite's gfx1250 long jumps can reuse the temporary as the low half
-  // of the result in a separate pair.
-  if (ctx.arch == rocjitsu::IsaFamily::Cdna5 && result == temp_sdst &&
-      (result + 1u < pair_lo || result > pair_lo + 1u) && ctx.has_sgprs(result, 2)) {
+  // TensileLite can reuse the offset temporary as the low half of the target.
+  // CDNA5 PC transfers require even-aligned pairs, so distinct pairs cannot overlap.
+  if (ctx.arch == rocjitsu::IsaFamily::Cdna5 && result == temp_sdst && pair_lo % 2 == 0 &&
+      result % 2 == 0 && ctx.has_sgprs(result, 2)) {
     return result;
   }
   return std::nullopt;
