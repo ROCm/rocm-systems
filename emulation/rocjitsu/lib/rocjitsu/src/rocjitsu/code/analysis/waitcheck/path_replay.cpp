@@ -205,8 +205,7 @@ ParityStep Analyzer::step_parity(const Instruction &inst, LoopParity pair, uint8
     const auto known = constraints.find(pair.live);
     for (uint32_t x = 0; x <= immediate; ++x) {
       if (known == constraints.end() ||
-          ((!known->second.equal || *known->second.equal == x) &&
-           !known->second.not_equal.contains(x) &&
+          ((!known->second.equal || *known->second.equal == x) && !known->second.excludes(x) &&
            (!known->second.unsigned_min || *known->second.unsigned_min <= x) &&
            (!known->second.unsigned_max || *known->second.unsigned_max >= x))) {
         bounded_parities |= 1u << (x & 1);
@@ -385,7 +384,7 @@ bool Analyzer::apply_scc_branch_constraint(ScalarConstraints &constraints,
       return false;
     }
     if (constraint.equal) {
-      if (constraint.not_equal.contains(*constraint.equal)) {
+      if (constraint.excludes(*constraint.equal)) {
         return false;
       }
       if (constraint.unsigned_min && *constraint.equal < *constraint.unsigned_min) {
@@ -397,7 +396,7 @@ bool Analyzer::apply_scc_branch_constraint(ScalarConstraints &constraints,
     }
     if (constraint.unsigned_min && constraint.unsigned_max &&
         *constraint.unsigned_min == *constraint.unsigned_max &&
-        constraint.not_equal.contains(*constraint.unsigned_min)) {
+        constraint.excludes(*constraint.unsigned_min)) {
       return false;
     }
     return true;
@@ -411,7 +410,7 @@ bool Analyzer::apply_scc_branch_constraint(ScalarConstraints &constraints,
       if (constraint.equal && *constraint.equal != predicate->value) {
         return false;
       }
-      if (constraint.not_equal.contains(predicate->value)) {
+      if (constraint.excludes(predicate->value)) {
         return false;
       }
       constraint.equal = predicate->value;
@@ -420,7 +419,7 @@ bool Analyzer::apply_scc_branch_constraint(ScalarConstraints &constraints,
     if (constraint.equal && *constraint.equal == predicate->value) {
       return false;
     }
-    constraint.not_equal.insert(predicate->value);
+    constraint.exclude(predicate->value);
     return is_satisfiable();
   case SccPredicate::Kind::LeUnsignedImm:
   case SccPredicate::Kind::GeUnsignedImm: {
@@ -869,7 +868,7 @@ void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &vie
         }
         if (!masks.exec && masks.exec_lanes.source && !pending_source) {
           const auto known = facts.find(*masks.exec_lanes.source);
-          if (known != facts.end() && known->second.not_equal.contains(inverted ? UINT32_MAX : 0)) {
+          if (known != facts.end() && known->second.excludes(inverted ? UINT32_MAX : 0)) {
             masks.exec = true;
           }
         }
@@ -1899,11 +1898,25 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   decltype(ReplayPrefix::visited)::value_type *last_visit = nullptr;
   auto &states_processed = search.states_processed;
 
+  const size_t producer_block = producer_block_indices.front();
+  const size_t target_block = consumer_block_indices.front();
+  const bool single_context_endpoints =
+      producer_block_indices.size() == 1 && consumer_block_indices.size() == 1;
+  const auto endpoint_index = [&](size_t block, uint64_t offset) {
+    const auto &instructions = cfg_views_[block].instructions;
+    const auto pos =
+        std::ranges::lower_bound(instructions, offset, {}, &CfgInstructionView::section_offset);
+    return pos != instructions.end() && pos->section_offset == offset
+               ? static_cast<size_t>(pos - instructions.begin())
+               : instructions.size();
+  };
+  const size_t target_index =
+      consumer_block_indices.size() == 1 ? endpoint_index(target_block, consumer_offset) : 0;
+
   // A complete search bounds the last possible pending instruction in the
   // target block. Reuse this bound only when changing the target instruction
   // cannot change predicate selection, TRANS forwarding, or split a neutral
   // run. The search then takes the same paths and incurs the same charges.
-  const size_t target_block = consumer_block_indices.front();
   auto block_query = cache_key;
   std::get<1>(block_query) = target_block;
   // Replay derives these ages at issue and substitutes its own progress
@@ -1918,11 +1931,8 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   size_t pending_end = 0;
   if (!track_younger_predicates && !producer_root && consumer_block_indices.size() == 1) {
     const auto &instructions = cfg_views_[target_block].instructions;
-    const auto pos = std::ranges::lower_bound(instructions, consumer_offset, {},
-                                              &CfgInstructionView::section_offset);
-    const size_t target_index = static_cast<size_t>(pos - instructions.begin());
-    if (pos != instructions.end() && pos->section_offset == consumer_offset &&
-        pos->neutral_run_end == target_index) {
+    if (target_index < instructions.size() &&
+        instructions[target_index].neutral_run_end == target_index) {
       record_range = true;
       const auto it = pending_ranges_.find(event.section_offset);
       if (it != pending_ranges_.end() && it->second.end <= target_index &&
@@ -1933,6 +1943,8 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
       }
     }
   }
+  const size_t producer_index =
+      single_context_endpoints ? endpoint_index(producer_block, event.section_offset) : 0;
 
   // For ordinary entry queries, only the producer's block determines which
   // successors to traverse until first issue. Neither endpoint can split a
@@ -2137,15 +2149,22 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
       // scalar-predicate state. Its entry's visited key therefore covers its
       // interior. Keep query endpoints explicit and charge every skipped
       // instruction to the original conservative search budget.
-      for (uint64_t endpoint : {event.section_offset, consumer_offset}) {
-        const auto begin = block_view.instructions.begin() + state.inst_index;
-        const auto end = block_view.instructions.begin() + run_end;
-        const auto target = std::lower_bound(begin, end, endpoint,
-                                             [](const CfgInstructionView &view, uint64_t offset) {
-                                               return view.section_offset < offset;
-                                             });
-        if (target != end && target->section_offset == endpoint) {
-          run_end = static_cast<size_t>(target - block_view.instructions.begin());
+      if (single_context_endpoints) {
+        if (state.block_index == producer_block && producer_index >= state.inst_index) {
+          run_end = std::min(run_end, producer_index);
+        }
+        if (state.block_index == target_block && target_index >= state.inst_index) {
+          run_end = std::min(run_end, target_index);
+        }
+      } else {
+        for (uint64_t offset : {event.section_offset, consumer_offset}) {
+          const auto run = std::span(block_view.instructions)
+                               .subspan(state.inst_index, run_end - state.inst_index);
+          const auto endpoint =
+              std::ranges::lower_bound(run, offset, {}, &CfgInstructionView::section_offset);
+          if (endpoint != run.end() && endpoint->section_offset == offset) {
+            run_end = state.inst_index + static_cast<size_t>(endpoint - run.begin());
+          }
         }
       }
       if (run_end > state.inst_index) {

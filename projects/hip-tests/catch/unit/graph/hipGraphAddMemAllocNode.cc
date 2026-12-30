@@ -1425,6 +1425,65 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_With_Cloneed_Graph) {
   HIP_CHECK(hipStreamDestroy(stream));
 }
 /**
+ * Test Description
+ * ------------------------
+ * - Launch a captured alloc -> memset -> free graph twice back-to-back, trimming graph
+ *   memory after each iteration, to race the worker thread's VA remap (no direct dispatch)
+ *   against command creation for the next launch. The second launch may be rejected with
+ *   hipErrorInvalidValue; every other launch must succeed.
+ * - The race only exists without direct dispatch (AMD_DIRECT_DISPATCH=0), which is the
+ *   default on Windows/PAL. With direct dispatch (the Linux default) the test still runs
+ *   but does not exercise the race.
+ * Test source
+ * ------------------------
+ * - /unit/graph/hipGraphAddMemAllocNode.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Positive_BackToBackLaunchAfterTrim) {
+  int mem_pool_support = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&mem_pool_support, hipDeviceAttributeMemoryPoolsSupported, 0));
+  if (!mem_pool_support) {
+    HIP_SKIP_TEST("Runtime doesn't support Memory Pool. Skip the test case.");
+  }
+
+  constexpr size_t kBytes = 256 * 1024 * 1024;
+  constexpr int kIterations = 20;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  void* dptr = nullptr;
+  HIP_CHECK(hipMallocAsync(&dptr, kBytes, stream));
+  HIP_CHECK(hipMemsetAsync(dptr, 0x5a, 4096, stream));
+  HIP_CHECK(hipFreeAsync(dptr, stream));
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+
+  for (int i = 0; i < kIterations; ++i) {
+    // A stuck alloc count from a failed launch would make this launch fail.
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    // The second launch can legitimately be rejected by the repeat-launch guard in
+    // GraphExec*::Run: without direct dispatch, the worker thread may have submitted the
+    // first launch's alloc node (alloc count > 0) but not yet its free node. Whether that
+    // happens depends on timing, so hipErrorInvalidValue must be accepted here.
+    const hipError_t second = hipGraphLaunch(graph_exec, stream);
+    INFO("iteration " << i);
+    REQUIRE((second == hipSuccess || second == hipErrorInvalidValue));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipDeviceGraphMemTrim(0));
+  }
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
  * End doxygen group GraphTest.
  * @}
  */

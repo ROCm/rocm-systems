@@ -6,10 +6,56 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added `has_deep_sleep` to the Python `amdsmi_get_clk_freq()` result**.  
+  - `True` when the first entry of `frequency` is the deep-sleep frequency, which is not a settable level. The C API now sets the flag for VCLK and DCLK as well.
+
+### Changed
+
+- **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
+  - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
+
+- **`amd-smi static --clock --csv` names its frequency level columns per clock** (breaking).  
+  - `<clock>_level_N`, for example `sys_level_0`, replaces the shared `Level N` columns. A single-clock request now uses the same names as a multi-clock one: `sys_current_level` and `sys_level_N` in place of `current_level` and `frequency_levels_Level N`. Scripts that read the old column names need updating.
+
 ### Resolved Issues
+
+- **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
+  - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
+
+- **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
+  - Documentation only; returned values and CLI output are unchanged.
+
+- **Fixed per-partition GFX, VCN and JPEG busy values showing `N/A` on MI450 GPUs**.  
+  - `amdsmi_get_gpu_partition_metrics_info()` and `amd-smi metric --partition` now report the busy values of each compute partition's XCCs and media engines.
 
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
+
+- **Fixed the xGMI traffic counters showing `N/A` on MI450 GPUs with amdgpu 7.2.4 and later drivers**.  
+  - `amdsmi_get_gpu_metrics_info()` now reports MI450's xGMI traffic to and from the CPU in KB with these drivers, and `amd-smi xgmi -m` shows it for the CPU link. With drivers before 7.2.4, MI450 still reports the driver's raw counts in these fields, not KB.
+
+- **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
+  - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
+
+- **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
+  - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
+
+- **Fixed GFX activity showing `N/A` on compute partitions after the first**.  
+  - On partitions whose partition metrics report XCC busy values, `amdsmi_get_gpu_activity()` now succeeds, with `umc_activity` and `mm_activity` `N/A` after the first, and `amd-smi metric --usage`, `amd-smi monitor` and the default `amd-smi` view show the partition's own GFX activity.
+
+- **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
+  - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
+
+- **Fixed `amd-smi set --clk-level` and `amd-smi static --clock` counting the deep-sleep frequency as a clock level**.  
+  - While the GPU was idle, both showed one level too many (for example `sclk` 0-2 instead of 0-1 on MI455X), and a request for the extra level failed or was ignored. Both now use the same level numbers idle or busy, and `static --clock` reports no current level for a clock in deep sleep (`N/A` in JSON).
+
+- **Fixed `amd-smi static --clock --csv` mixing the frequency levels of different clocks**.  
+  - All clocks shared one set of `Level N` columns, so each column showed only the last clock that has that level. Each clock now has its own columns; the column names changed, see Changed.
+
+- **Fixed CSV columns changing order between runs when devices report different columns**.  
+  - The header could differ from run to run, for example `amd-smi metric --csv` on MI455X or `amd-smi static --csv` on a host with more than one GPU model. Columns that only some devices report now follow the first device's columns in a fixed order.
 
 ## amd_smi_lib for ROCm 10.3.0
 
@@ -90,13 +136,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Added `amdsmi_get_gpu_driver_info_v2()` to report the amdgpu driver build and package**.  
   - Returns the driver name, version and date, plus the installed ``amdgpu-dkms`` or ``amdgpu-kmod`` package and its build, for example ``6.19.14.31400000-2370381``. Also available from Python and Rust.
 
-- **Added `has_deep_sleep` to the Python `amdsmi_get_clk_freq()` result**.  
-  - `True` when the first entry of `frequency` is the deep-sleep frequency, which is not a settable level. The C API now sets the flag for VCLK and DCLK as well.
-
 ### Changed
-
-- **`amd-smi static --clock --csv` names its frequency level columns per clock** (breaking).  
-  - `<clock>_level_N`, for example `sys_level_0`, replaces the shared `Level N` columns. A single-clock request now uses the same names as a multi-clock one: `sys_current_level` and `sys_level_N` in place of `current_level` and `frequency_levels_Level N`. Scripts that read the old column names need updating.
 
 - **Node power management and baseboard temperatures now follow the driver's `pm_dev_attr` capability flags**.  
   - On ASICs that expose `/sys/class/drm/card*/device/pm_dev_attr`, `amd-smi node` reads node power management and baseboard data from the devices the driver marks as their managers (older ASICs still use the OAM 0 device), and `amd-smi metric -b` / `amd-smi monitor -b` skip baseboard sensor reads on GPUs the driver does not mark as the baseboard manager (shown as `N/A`); behavior on older ASICs is unchanged.
@@ -196,15 +236,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The Python enum members ``AmdSmiDeviceType.BRCM_NIC_DEVICE``, ``AmdSmiDeviceType.BRCM_SWITCH_DEVICE``, ``AmdSmiProcessorType.AMD_BRCM_NIC`` and ``AmdSmiProcessorType.AMD_BRCM_SWITCH`` are removed, so code that still names them raises ``AttributeError``.
 
 ### Resolved Issues
-
-- **Fixed `amd-smi set --clk-level` and `amd-smi static --clock` counting the deep-sleep frequency as a clock level**.  
-  - While the GPU was idle, both showed one level too many (for example `sclk` 0-2 instead of 0-1 on MI455X), and a request for the extra level failed or was ignored. Both now use the same level numbers idle or busy, and `static --clock` reports no current level for a clock in deep sleep (`N/A` in JSON).
-
-- **Fixed `amd-smi static --clock --csv` mixing the frequency levels of different clocks**.  
-  - All clocks shared one set of `Level N` columns, so each column showed only the last clock that has that level. Each clock now has its own columns; the column names changed, see Changed.
-
-- **Fixed CSV columns changing order between runs when devices report different columns**.  
-  - The header could differ from run to run, for example `amd-smi metric --csv` on MI455X or `amd-smi static --csv` on a host with more than one GPU model. Columns that only some devices report now follow the first device's columns in a fixed order.
 
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.

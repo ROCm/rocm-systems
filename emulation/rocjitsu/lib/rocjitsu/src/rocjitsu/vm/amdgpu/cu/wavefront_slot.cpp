@@ -91,8 +91,9 @@ void WavefrontSlot::written_back(uint64_t seq) {
   // At most one reservation per instruction. Hazard checks need no ordering.
   for (auto &write : pending_writes_) {
     if (write.seq == seq) {
-      if (&write != &pending_writes_.back())
+      if (&write != &pending_writes_.back()) {
         write = pending_writes_.back();
+      }
       pending_writes_.pop_back();
       return;
     }
