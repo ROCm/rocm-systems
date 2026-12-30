@@ -22,6 +22,29 @@
 
 #include "hsakmt/hsakmt_virtio.h"
 #include "hsakmt_virtio_device.h"
+#include <limits.h>
+
+static HSAKMT_STATUS vhsakmt_drm_error_status(int ret) {
+  if (ret == -ENOMEM) return HSAKMT_STATUS_NO_MEMORY;
+  if (ret == -EOPNOTSUPP || ret == -ENOTSUP) return HSAKMT_STATUS_NOT_SUPPORTED;
+  return HSAKMT_STATUS_ERROR;
+}
+
+static uint64_t vhsakmt_drm_device_id(vhsakmt_device_handle dev,
+                                    amdgpu_device_handle handle) {
+  uint64_t device_id = 0;
+
+  if (!handle || !dev->sys_props || !dev->vhsakmt_nodes) return 0;
+  pthread_mutex_lock(&dev->vhsakmt_mutex);
+  for (uint32_t index = 0; index < dev->sys_props->NumNodes; index++) {
+    if (dev->vhsakmt_nodes[index].amdgpu_device_handle == handle) {
+      device_id = dev->vhsakmt_nodes[index].drm_device_id;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&dev->vhsakmt_mutex);
+  return device_id;
+}
 
 /* amdgpu device initialize/deinitialize will be called in vhsakmtopen 
  * so just return ENOSYS here to avoid duplicate implementation
@@ -38,34 +61,44 @@ int vamdgpu_query_gpu_info(amdgpu_device_handle handle, void* out) {
   CHECK_VIRTIO_KFD_OPEN();
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  uint64_t device_id = vhsakmt_drm_device_id(dev, handle);
+  if (!device_id || !out) return -EINVAL;
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req)),
       .type = VHSAKMT_CCMD_QUERY_GPU_INFO,
+      .drm_command_args = {
+          .device_id = device_id,
+          .version = VHSAKMT_DRM_PROTOCOL_VERSION,
+      },
   };
 
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
   if (!rsp) return -ENOMEM;
 
+  rsp->ret = -EOPNOTSUPP;
   int ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-
-  if (!ret) memcpy(out, &rsp->gpu_info, sizeof(struct amdgpu_gpu_info));
-
-  return ret;
+  if (ret) return ret;
+  if (rsp->ret) return rsp->ret;
+  if (rsp->hdr.len < sizeof(*rsp)) return -EIO;
+  memcpy(out, &rsp->gpu_info, sizeof(struct amdgpu_gpu_info));
+  return 0;
 }
 
 int vamdgpu_device_get_fd(amdgpu_device_handle device_handle) {
   CHECK_VIRTIO_KFD_OPEN();
 
   vhsakmt_device_handle dev = vhsakmt_dev();
-  struct vhsakmt_node* node = NULL;
+  /* The returned value is an opaque Virtio token, not an OS file descriptor. */
   int fd = -1;
+
+  if (!device_handle || !dev->sys_props || !dev->vhsakmt_nodes) return -EBADF;
   
   pthread_mutex_lock(&dev->vhsakmt_mutex);
   for (uint32_t i = 0; i < dev->sys_props->NumNodes; i++) {
-    if (dev->vhsakmt_nodes[i].amdgpu_device_handle == device_handle) {
-      node = &dev->vhsakmt_nodes[i];
-      fd = node->amdgpu_fd;
+    if (dev->vhsakmt_nodes[i].amdgpu_device_handle == device_handle &&
+        dev->vhsakmt_nodes[i].drm_device_id) {
+      fd = dev->vhsakmt_nodes[i].amdgpu_fd;
       break;
     }
   }
@@ -77,50 +110,67 @@ int vamdgpu_device_get_fd(amdgpu_device_handle device_handle) {
 int vdrmCommandWriteRead(int fd, unsigned long drmCommandIndex, void* data, unsigned long size) {
   CHECK_VIRTIO_KFD_OPEN();
 
-  if (size > VHSAKMT_CCMD_QUERY_DRM_CMD_WRITE_READ_MAX_SIZE)
+  if (drmCommandIndex != DRM_AMDGPU_INFO) return -EOPNOTSUPP;
+  if (!data || size != sizeof(struct drm_amdgpu_info)) return -EINVAL;
+
+  const struct drm_amdgpu_info* info = data;
+  if (!info->return_pointer || !info->return_size ||
+      info->return_size > VHSAKMT_DRM_INFO_MAX_SIZE)
     return -EINVAL;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  uint64_t device_id = 0;
+  if (fd < 0 || !dev->sys_props || !dev->vhsakmt_nodes) return -EBADF;
+  pthread_mutex_lock(&dev->vhsakmt_mutex);
+  for (uint32_t index = 0; index < dev->sys_props->NumNodes; index++) {
+    if (dev->vhsakmt_nodes[index].amdgpu_device_handle &&
+        dev->vhsakmt_nodes[index].amdgpu_fd == fd) {
+      device_id = dev->vhsakmt_nodes[index].drm_device_id;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&dev->vhsakmt_mutex);
+  if (!device_id) return -EBADF;
+
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
-      .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req) + size),
-      .type = VHSAKMT_CCMD_QUERY_DRM_CMD_WRITE_READ,
-      .drm_cmd_write_read_args =
-          {
-              .fd = fd,
-              .drmCommandIndex = drmCommandIndex,
-              .size = size,
-          },
+      .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(req)),
+      .info = *info,
+      .type = VHSAKMT_CCMD_QUERY_DRM_COMMAND,
+      .drm_command_args = {
+          .device_id = device_id,
+          .version = VHSAKMT_DRM_PROTOCOL_VERSION,
+          .command = DRM_AMDGPU_INFO,
+      },
   };
+  req.info.return_pointer = 0;
 
-  memcpy(req.payload, data, size);
-
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr,
-                          sizeof(struct vhsakmt_ccmd_query_info_rsp) + size);
+  uint32_t response_size = sizeof(*rsp) + info->return_size;
+  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, response_size);
   if (!rsp) return -ENOMEM;
+  rsp->ret = -EOPNOTSUPP;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  int ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  if (ret) return ret;
   if (rsp->ret) return rsp->ret;
+  if (rsp->hdr.len < response_size) return -EIO;
 
-  memcpy(data, rsp->payload, size);
-
-  return rsp->ret;
+  memcpy((void*)(uintptr_t)info->return_pointer, rsp->payload, info->return_size);
+  return 0;
 }
 
 HSAKMT_STATUS vhsaKmtGetAMDGPUDeviceHandle(HSAuint32 NodeId, HsaAMDGPUDeviceHandle* DeviceHandle) {
   CHECK_VIRTIO_KFD_OPEN();
 
+  if (!DeviceHandle) return HSAKMT_STATUS_INVALID_PARAMETER;
+  *DeviceHandle = NULL;
   vhsakmt_device_handle dev = vhsakmt_dev();
   struct vhsakmt_node* node = vhsakmt_get_node_by_id(dev, NodeId);
-  if (!node) return HSAKMT_STATUS_INVALID_HANDLE;
-
-  if (node->amdgpu_device_handle) {
-    *DeviceHandle = node->amdgpu_device_handle;
-    return HSAKMT_STATUS_SUCCESS;
-  }
+  if (!node || NodeId >= INT_MAX)
+    return HSAKMT_STATUS_INVALID_HANDLE;
 
   pthread_mutex_lock(&dev->vhsakmt_mutex);
-  if (node->amdgpu_device_handle) {
+  if (node->amdgpu_device_handle && node->drm_device_id) {
     *DeviceHandle = node->amdgpu_device_handle;
     pthread_mutex_unlock(&dev->vhsakmt_mutex);
     return HSAKMT_STATUS_SUCCESS;
@@ -129,8 +179,11 @@ HSAKMT_STATUS vhsaKmtGetAMDGPUDeviceHandle(HSAuint32 NodeId, HsaAMDGPUDeviceHand
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req)),
-      .type = VHSAKMT_CCMD_QUERY_AMDGPU_DEVICE_HANDLE,
-      .NodeID = NodeId,
+      .type = VHSAKMT_CCMD_QUERY_DRM_DEVICE,
+      .drm_device_args = {
+          .NodeId = NodeId,
+          .version = VHSAKMT_DRM_PROTOCOL_VERSION,
+      },
   };
 
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
@@ -139,14 +192,24 @@ HSAKMT_STATUS vhsaKmtGetAMDGPUDeviceHandle(HSAuint32 NodeId, HsaAMDGPUDeviceHand
     return -ENOMEM;
   }
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-  
-  node->amdgpu_device_handle = (void*)rsp->device_handle_rsp.amdgpu_device_handle;
-  node->amdgpu_fd = (int)rsp->device_handle_rsp.fd;
-  pthread_mutex_unlock(&dev->vhsakmt_mutex);
+  rsp->ret = -EOPNOTSUPP;
+  memset(&rsp->drm_device_rsp, 0, sizeof(rsp->drm_device_rsp));
+  int ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  if (!ret) ret = rsp->ret;
+  if (!ret && (rsp->hdr.len < sizeof(*rsp) ||
+               rsp->drm_device_rsp.version != VHSAKMT_DRM_PROTOCOL_VERSION ||
+               !(rsp->drm_device_rsp.commands & VHSAKMT_DRM_COMMAND_INFO) ||
+               !rsp->drm_device_rsp.device_id))
+    ret = -EOPNOTSUPP;
+  if (!ret) {
+    node->drm_device_id = rsp->drm_device_rsp.device_id;
+    node->amdgpu_device_handle = (HsaAMDGPUDeviceHandle)node;
+    node->amdgpu_fd = INT_MAX - (int)NodeId;
+    *DeviceHandle = node->amdgpu_device_handle;
+  }
 
-  *DeviceHandle = node->amdgpu_device_handle;
-  return rsp->ret;
+  pthread_mutex_unlock(&dev->vhsakmt_mutex);
+  return ret ? vhsakmt_drm_error_status(ret) : HSAKMT_STATUS_SUCCESS;
 }
 
 int vamdgpu_bo_cpu_map(amdgpu_bo_handle buf_handle, void** cpu) {
@@ -248,12 +311,15 @@ int vamdgpu_bo_import(amdgpu_device_handle dev, enum amdgpu_bo_handle_type type,
   vhsakmt_device_handle vdev = vhsakmt_dev();
   vhsakmt_bo_handle obj;
   uint32_t bo_handle, res_id;
+  uint64_t device_id = vhsakmt_drm_device_id(vdev, dev);
   int r;
 
-  if (type != amdgpu_bo_handle_type_dma_buf_fd) {
+  if (!dev || !output || !vdev->sys_props || type != amdgpu_bo_handle_type_dma_buf_fd) {
     vhsa_err("%s: unsupported import type: %u\n", __FUNCTION__, type);
     return -EINVAL;
   }
+
+  if (!device_id) return -EBADF;
 
   r = vhsakmt_handle_to_resid(vdev, shared_handle, &res_id, &bo_handle);
   if (r) return r;
@@ -268,7 +334,7 @@ int vamdgpu_bo_import(amdgpu_device_handle dev, enum amdgpu_bo_handle_type type,
       .res_id = res_id,
       .amdgpu_import_args =
           {
-              .dev = (int64_t)dev,
+              .device_id = device_id,
               .type = (uint32_t)type,
               .shared_handle = shared_handle,
           },
@@ -277,8 +343,11 @@ int vamdgpu_bo_import(amdgpu_device_handle dev, enum amdgpu_bo_handle_type type,
   rsp = vhsakmt_alloc_rsp(vdev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(vdev, &req.hdr, __FUNCTION__);
+  rsp->ret = -EOPNOTSUPP;
+  r = vhsakmt_execbuf_cpu(vdev, &req.hdr, __FUNCTION__);
+  if (r) return r;
   if (rsp->ret) return rsp->ret;
+  if (rsp->hdr.len < sizeof(*rsp)) return -EIO;
 
   pthread_mutex_lock(&obj->amdgpu_bo.lock);
   if (obj->amdgpu_bo.imported) {
@@ -290,7 +359,7 @@ int vamdgpu_bo_import(amdgpu_device_handle dev, enum amdgpu_bo_handle_type type,
     return HSAKMT_STATUS_SUCCESS;
   }
 
-  memcpy(output, &rsp->amdgpu_import_rsp.output, sizeof(struct amdgpu_bo_import_result));
+  output->alloc_size = rsp->amdgpu_import_rsp.output.alloc_size;
 
   obj->bo_type |= VHSA_BO_AMDGPU;
   obj->amdgpu_bo.imported = true;

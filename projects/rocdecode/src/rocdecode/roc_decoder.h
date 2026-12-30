@@ -67,6 +67,9 @@ public:
     rocDecStatus GetVideoFrame(int pic_idx, void *dev_mem_ptr[3], uint32_t horizontal_pitch[3], RocdecProcParams *vid_postproc_params);
 
 private:
+#ifndef _WIN32
+    rocDecStatus EnsureInterop(int pic_idx);
+#endif
     rocDecStatus FreeVideoFrame(int pic_idx);
     VaapiVideoDecoder va_video_decoder_;
     RocDecoderCreateInfo decoder_create_info_;
