@@ -22,11 +22,11 @@ namespace rocjitsu::waitcheck_detail {
 // A loop can use one SGPR as an index and a different SGPR to count
 // iterations. Independent value sets lose that relation at the backedge.
 // Enumerate bounded scalar states for these kernels, retaining an upper
-// bound that covers every path to the same indexed move.
-std::unordered_map<const Instruction *, uint8_t>
-Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
-                              const std::vector<std::vector<size_t>> &successors,
-                              const std::vector<size_t> &roots, rocjitsu::IsaFamily arch) const {
+// bound that covers every path to the same indexed move. For relative moves,
+// also retain every value that reaches each M0 write.
+Analyzer::IndexedMoveBounds Analyzer::indexed_move_bounds(
+    const std::vector<BasicBlock *> &blocks, const std::vector<std::vector<size_t>> &successors,
+    const std::vector<size_t> &roots, rocjitsu::IsaFamily arch, bool relative_moves) const {
   using amdgpu::Operation;
   const unsigned ordinary_sgprs = minimum_pc_sgprs(arch, current_kernel_);
   const auto scalar = [&](const Operand *op) -> std::optional<uint16_t> {
@@ -53,8 +53,9 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
   bool comparison = false;
   for (const auto *block : blocks) {
     for (const auto &inst : block->instructions()) {
-      if (inst.flags() & (INDIRECT_BRANCH | INDIRECT_CALL) ||
-          inst.mnemonic().starts_with("s_movrel") || inst.mnemonic() == "s_trap") {
+      // The caller requires every indirect branch target to be known.
+      if (inst.flags() & INDIRECT_CALL || inst.mnemonic().starts_with("s_movrel") ||
+          inst.mnemonic() == "s_trap") {
         return {};
       }
       const auto op = inst.amdgpu_operation();
@@ -69,6 +70,56 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
       }
     }
   }
+  // Find the M0 writes that a relative move can read.
+  std::set<const Instruction *> move_m0_writes;
+  if (relative_moves) {
+    std::vector<const Instruction *> last_m0_write(blocks.size());
+    std::vector<std::vector<size_t>> predecessors(blocks.size());
+    std::vector<size_t> unresolved;
+    for (size_t i = 0; i < blocks.size(); ++i) {
+      for (const size_t next : successors[i]) {
+        predecessors[next].push_back(i);
+      }
+      bool reads_incoming_m0 = false;
+      for (const auto &inst : blocks[i]->instructions()) {
+        if (inst.mnemonic().starts_with("v_movrel") || inst.mnemonic().starts_with("v_swaprel")) {
+          if (last_m0_write[i]) {
+            move_m0_writes.insert(last_m0_write[i]);
+          } else {
+            reads_incoming_m0 = true;
+          }
+        }
+        if (writes_m0(inst)) {
+          last_m0_write[i] = &inst;
+        }
+      }
+      if (reads_incoming_m0) {
+        unresolved.push_back(i);
+      }
+    }
+    std::vector<uint8_t> searched(blocks.size());
+    while (!unresolved.empty()) {
+      const size_t block = unresolved.back();
+      unresolved.pop_back();
+      for (const size_t predecessor : predecessors[block]) {
+        if (std::exchange(searched[predecessor], 1) != 0) {
+          continue;
+        }
+        if (last_m0_write[predecessor]) {
+          move_m0_writes.insert(last_m0_write[predecessor]);
+        } else {
+          unresolved.push_back(predecessor);
+        }
+      }
+    }
+  }
+  for (const Instruction *inst : move_m0_writes) {
+    for (int i = 0; i < inst->num_src_operands(); ++i) {
+      if (const auto reg = scalar(inst->src_operand(i))) {
+        tracked.try_emplace(*reg, tracked.size());
+      }
+    }
+  }
   if (!comparison || tracked.empty() || tracked.size() > 32) {
     return {};
   }
@@ -79,9 +130,13 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
     const Instruction *inst;
     uint32_t writes;
     bool writes_scc;
+    bool writes_m0;
+    bool async;
     bool drain;
     bool clears_index;
   };
+  const auto smem_counter =
+      counter_index(amdgpu::smem_wait_counter(amdgpu::waitcnt_model(arch).value()));
   std::vector<std::vector<Step>> steps(blocks.size());
   std::vector<uint32_t> live(blocks.size()), killed(blocks.size());
   for (size_t i = 0; i < blocks.size(); ++i) {
@@ -96,15 +151,22 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
       }
       const auto op = inst.amdgpu_operation();
       const bool on = op == Operation::S_SET_GPR_IDX_ON;
-      const bool clear = writes_m0(inst) || op == Operation::S_SET_GPR_IDX_IDX ||
+      const bool m0 = writes_m0(inst);
+      const bool clear = m0 || op == Operation::S_SET_GPR_IDX_IDX ||
                          op == Operation::S_SET_GPR_IDX_OFF ||
                          inst.mnemonic().starts_with("s_setreg");
       indexed = on || (indexed && !clear);
       const bool writes_scc = du.defs.contains({RegClass::SCC, 0, 1});
-      const bool drain =
-          op == Operation::S_WAITCNT && ((inst.src_operand(0)->encoding_value() >> 8) & 15u) == 0;
+      // Scalar memory and returning messages write their SGPRs after issue.
+      const bool async = (inst.flags() & SMEM) || is_scalar_memory_op(inst) ||
+                         op == Operation::S_SENDMSG_RTN_B32 || op == Operation::S_SENDMSG_RTN_B64;
+      bool drain = false;
+      if (inst.is_waitcnt()) {
+        const auto fields = explicit_wait_fields(inst, arch);
+        drain = fields.succeeded() && fields.value() && (*fields.value())[smem_counter] == 0u;
+      }
       if (writes || writes_scc || drain || on || clear || (indexed && op == Operation::V_MOV_B32)) {
-        steps[i].push_back({&inst, writes, writes_scc, drain, clear});
+        steps[i].push_back({&inst, writes, writes_scc, m0, async, drain, clear});
         for (int j = 0; j < inst.num_src_operands(); ++j) {
           if (const auto reg = scalar(inst.src_operand(j))) {
             if (const auto found = tracked.find(*reg); found != tracked.end()) {
@@ -142,6 +204,26 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
   std::vector<unsigned> visits(blocks.size());
   std::set<Node> seen;
   std::unordered_map<const Instruction *, uint8_t> limits;
+  // An empty set records that some state reached the write with an unknown value.
+  std::unordered_map<const Instruction *, ScalarOffsetValues> m0_writes;
+  const auto record_m0 = [&](const Instruction &inst, std::optional<uint32_t> value) {
+    auto [it, inserted] = m0_writes.try_emplace(&inst);
+    auto &values = it->second;
+    if (!inserted && values.count == 0) {
+      return;
+    }
+    const auto first = values.literals.begin();
+    const auto last = first + values.count;
+    if (value && std::find(first, last, *value) != last) {
+      return;
+    }
+    if (!value || values.count == values.literals.size()) {
+      values = {};
+      return;
+    }
+    values.literals[values.count++] = *value;
+    std::sort(first, first + values.count);
+  };
   size_t budget = 1'000'000;
   while (!work.empty()) {
     auto [i, values] = std::move(work.front());
@@ -208,7 +290,7 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
           scc = (*lhs == *rhs) == (op == Operation::S_CMP_EQ_U32);
         }
       }
-      if (!step.writes) {
+      if (!step.writes && !step.writes_m0) {
         continue;
       }
       std::optional<uint32_t> value;
@@ -216,12 +298,21 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
         value = read(inst.src_operand(0));
       } else if (op == Operation::S_MOVK_I32) {
         value = imm16(0);
-      } else if (op == Operation::S_ADD_I32 || op == Operation::S_ADDK_I32) {
+      } else if (op == Operation::S_ADD_I32 || op == Operation::S_ADD_U32 ||
+                 op == Operation::S_ADD_CO_I32 || op == Operation::S_ADD_CO_U32 ||
+                 op == Operation::S_ADDK_I32 || op == Operation::S_ADDK_CO_I32) {
+        const bool sopk = op == Operation::S_ADDK_I32 || op == Operation::S_ADDK_CO_I32;
         const auto lhs = read(inst.src_operand(0));
-        const auto rhs =
-            op == Operation::S_ADDK_I32 ? std::optional{imm16(1)} : read(inst.src_operand(1));
+        const auto rhs = sopk ? std::optional{imm16(1)} : read(inst.src_operand(1));
         if (lhs && rhs) {
           value = *lhs + *rhs;
+        }
+      } else if (op == Operation::S_SUB_I32 || op == Operation::S_SUB_U32 ||
+                 op == Operation::S_SUB_CO_I32 || op == Operation::S_SUB_CO_U32) {
+        const auto lhs = read(inst.src_operand(0));
+        const auto rhs = read(inst.src_operand(1));
+        if (lhs && rhs) {
+          value = *lhs - *rhs;
         }
       } else if (op == Operation::S_LSHL_B32) {
         const auto lhs = read(inst.src_operand(0));
@@ -230,9 +321,15 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
           value = *lhs << (*rhs & 31u);
         }
       }
+      if (step.async) {
+        value.reset();
+      }
+      if (step.writes_m0 && move_m0_writes.contains(&inst)) {
+        record_m0(inst, value);
+      }
       for (auto w = step.writes; w; w &= w - 1u) {
         auto &dst = values[std::countr_zero(w)];
-        if (inst.flags() & SMEM) {
+        if (step.async) {
           dst = pending;
         } else if (dst != pending) {
           dst = value ? static_cast<int64_t>(*value) : unknown;
@@ -256,7 +353,8 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
       work.emplace_back(next, values);
     }
   }
-  return limits;
+  std::erase_if(m0_writes, [](const auto &entry) { return entry.second.count == 0; });
+  return {std::move(limits), std::move(m0_writes)};
 }
 
 // Indexing uses the low eight bits of M0 for an offset and bits 15:12 to

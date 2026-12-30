@@ -6217,6 +6217,119 @@ TEST(WaitcheckTest, Gfx1250Wave32VopcDoesNotClobberAdjacentSwappcTarget) {
   EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
 }
 
+// hipBLASLt stores a tile through a two-iteration loop. One SGPR supplies M0
+// and a second counts iterations. V_MOVRELSD_2_B32 then reads src + M0[9:0]
+// and writes dst + M0[25:16].
+TEST(WaitcheckTest, Gfx1250RelativeMoveLoopUsesEachIterationOffset) {
+  constexpr uint32_t index_zero = 0xbe8a0080u; // s_mov_b32 s10, 0
+  constexpr uint32_t count_two = 0xbe8b0082u;  // s_mov_b32 s11, 2
+  struct Case {
+    const char *name;
+    uint32_t producer;
+    std::optional<WaitcheckAccessKind> expected;
+    std::vector<uint32_t> setup = {index_zero, count_two};
+    uint32_t step = 0x100;
+    bool branch_before_move = false;
+    uint32_t vgprs = 1024;
+  };
+  constexpr auto use = WaitcheckAccessKind::Use;
+  constexpr auto def = WaitcheckAccessKind::Def;
+  const std::vector<Case> cases{
+      {"first source", 8, use},
+      {"second source", 264, use},
+      {"unread", 20, std::nullopt},
+      {"third source after two iterations", 520, std::nullopt},
+      {"destination", 11, def},
+      {"unwritten destination", 12, std::nullopt},
+      {"second destination", 12, def, {index_zero, count_two}, 0x10100},
+      {"unknown index", 20, use, {0xbe8a0014u, count_two}},        // s_mov_b32 s10, s20
+      {"unknown trip count", 520, use, {index_zero, 0xbe8b0015u}}, // s_mov_b32 s11, s21
+      {"three iterations", 520, use, {index_zero, 0xbe8b0083u}},
+      {"three iterations unread", 776, std::nullopt, {index_zero, 0xbe8b0083u}},
+      // More iterations than the scalar enumeration visits a block.
+      {"long loop", 520, use, {index_zero, 0xbe8b00ffu, 100}},
+      // s_cmp_eq_u32 s20, 0; s_cbranch_scc1 +1; s_mov_b32 s10, 12
+      {"other path", 276, use, {index_zero, count_two, 0xbf068014u, 0xbfa20001u, 0xbe8a008cu}},
+      {"neither path",
+       30,
+       std::nullopt,
+       {index_zero, count_two, 0xbf068014u, 0xbfa20001u, 0xbe8a008cu}},
+      {"branch before move", 264, use, {index_zero, count_two}, 0x100, true},
+      {"branch before unread move", 20, std::nullopt, {index_zero, count_two}, 0x100, true},
+      // s_load_b32 s10, s[0:1], 0 can complete after the younger constant.
+      {"pending scalar load", 20, use, {0xf4000280u, 0xf8000000u, index_zero, count_two}},
+      {"drained scalar load",
+       20,
+       std::nullopt,
+       {0xf4000280u, 0xf8000000u, 0xbfc70000u, index_zero, count_two}},
+      // v264 is outside the allocation and reads v0 instead.
+      {"source outside allocation", 0, use, {index_zero, count_two}, 0x100, false, 256},
+      {"source inside allocation", 0, std::nullopt},
+  };
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.name);
+    std::vector<uint32_t> program;
+    append_inst(program, s_set_vgpr_msb(vgpr_msb_mode(0, 0, 0, test.producer / 256)));
+    const auto load_offset = program.size() * sizeof(uint32_t);
+    program.insert(program.end(), {0xee05007cu, test.producer % 256, 2u}); // global_load_b32
+    append_inst(program, s_set_vgpr_msb(0));
+    program.insert(program.end(), test.setup.begin(), test.setup.end());
+    const auto loop = program.size();
+    program.insert(program.end(), {0xbefd000au, 0x800aff0au, test.step}); // M0 = s10; s10 += step
+    if (test.branch_before_move) {
+      // s_cmp_eq_u32 s20, 0; s_cbranch_scc1 +1; s_nop 0
+      program.insert(program.end(), {0xbf068014u, 0xbfa20001u, 0xbf800000u});
+    }
+    program.insert(program.end(), {
+                                      0x7e169108u, // v_movrelsd_2_b32 v11, v8
+                                      0x818b810bu, // s_sub_co_i32 s11, s11, 1
+                                      0xbf06800bu, // s_cmp_eq_u32 s11, 0
+                                  });
+    const auto branch = static_cast<uint16_t>(loop - program.size() - 1);
+    program.insert(program.end(), {0xbfa10000u | branch, 0xbfb00000u}); // s_cbranch_scc0 loop
+    const auto report = analyze_gfx12_with_vgpr_allocation(
+        program, EF_AMDGPU_MACH_AMDGCN_GFX1250, rocjitsu::IsaFamily::Cdna5, true, test.vgprs);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    std::vector<WaitcheckDiagnostic> loaded;
+    std::ranges::copy_if(report.diagnostics, std::back_inserter(loaded),
+                         [&](const WaitcheckDiagnostic &diag) {
+                           return diag.producer_section_offset == load_offset;
+                         });
+    ASSERT_EQ(loaded.size(), test.expected ? 1u : 0u) << diagnostic_summary(report);
+    if (test.expected) {
+      EXPECT_EQ(loaded[0].reg,
+                (RegisterRef{RegClass::VGPR, static_cast<uint16_t>(test.producer), 1}));
+      EXPECT_EQ(loaded[0].access, *test.expected);
+      EXPECT_TRUE(loaded[0].instruction.starts_with("v_movrelsd_2_b32")) << loaded[0].instruction;
+    }
+  }
+}
+
+TEST(WaitcheckTest, Gfx1250RelativeMoveUsesAddedScalarOffset) {
+  for (const auto &[producer, expected] : {std::pair{280u, true}, std::pair{20u, false}}) {
+    SCOPED_TRACE(producer);
+    std::vector<uint32_t> program;
+    append_inst(program, s_set_vgpr_msb(vgpr_msb_mode(0, 0, 0, producer / 256)));
+    program.insert(program.end(), {0xee05007cu, producer % 256, 2u}); // global_load_b32
+    append_inst(program, s_set_vgpr_msb(0));
+    program.insert(program.end(), {
+                                      0xbe8a0090u,             // s_mov_b32 s10, 16
+                                      0x800aff0au, 0x00000100, // s_add_co_u32 s10, s10, 0x100
+                                      0xbefd000au,             // s_mov_b32 m0, s10
+                                      0x7e169108u,             // v_movrelsd_2_b32 v11, v8
+                                      0xbfb00000u,             // s_endpgm
+                                  });
+    const auto report = analyze_gfx12_with_vgpr_allocation(program, EF_AMDGPU_MACH_AMDGCN_GFX1250,
+                                                           rocjitsu::IsaFamily::Cdna5, true, 512);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), expected ? 1u : 0u) << diagnostic_summary(report);
+    if (expected) {
+      EXPECT_EQ(report.diagnostics[0].reg, (RegisterRef{RegClass::VGPR, 280, 1}));
+      EXPECT_EQ(report.diagnostics[0].access, WaitcheckAccessKind::Use);
+    }
+  }
+}
+
 TEST(WaitcheckTest, Gfx1250RelativeDestinationWriteInvalidatesReturnLink) {
   constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
   std::vector<uint32_t> program;
