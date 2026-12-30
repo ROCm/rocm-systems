@@ -397,9 +397,12 @@ the second DS store first, that store has replaced the first in the tracker.
 For a tensor load into LDS instead, both the write-after-write race and the
 missing-flush check require `lds_waw`.
 
-The check applies only to the issuing workgroup's LDS on CDNA 5, not to a
-peer workgroup's LDS targeted by a cluster multicast. Both options are off
-by default. To check both directions:
+The check uses the requesting workgroup's LDS allocation on CDNA 5. Each
+participating workgroup issues its own tensor multicast request. The data
+and any descriptor-requested barrier arrival belong to that workgroup's
+allocation (CDNA 5 ISA sections 10.7 and 10.11.3). A mask bit can select a
+workgroup for a shared memory response, but it cannot create an LDS write
+without a request. Both options are off by default. To check both directions:
 
 ```json
 { "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true, "lds_waw": true } } }

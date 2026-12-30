@@ -4515,6 +4515,109 @@ TEST_F(LdsBarrierArriveTest, TensorTransferArrivesAfterItIssuesAndMovesItsData) 
   }
 }
 
+TEST(Gfx1250ExecutionTest, TensorMulticastWritesAndArrivesOnlyForRequestingWorkgroups) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto &accesses = install_tensor_dma_observer(sim);
+  auto &arrivals = add_lds_barrier_arrival_recorder(*sim.plugin_group);
+  auto issue_plugin = std::make_unique<TensorDmaIssuePlugin>();
+  auto &issues = *issue_plugin;
+  ASSERT_TRUE(sim.plugin_group->add(std::move(issue_plugin)));
+
+  constexpr uint64_t kGlobal = 0x1a0000;
+  constexpr uint32_t kDwords = 32;
+  constexpr uint32_t kCell = 384;
+  const std::array<uint64_t, 2> initial_cells{amdgpu::lds_barrier_cell_init_state(1),
+                                              amdgpu::lds_barrier_cell_init_state(2)};
+  const std::array<uint32_t, 3> words{0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decode_gfx1250(words, "tensor_load_to_lds");
+  ASSERT_NE(load, nullptr);
+
+  std::array<amdgpu::Wavefront *, 2> waves{};
+  for (uint32_t rank = 0; rank < waves.size(); ++rank) {
+    auto &cu = *sim.cu(rank);
+    auto *wf = cu.dispatch_wf(rank, 0, kGfx1250ScalarSlots, 32);
+    ASSERT_NE(wf, nullptr);
+    waves[rank] = wf;
+    wf->set_cluster_info(rank, waves.size());
+    wf->set_lds_base(cu.allocate_lds(512));
+    wf->set_lds_size(512);
+    write_tensor_dma_d0(cu, *wf, 0, kGlobal);
+    write_wave_sgpr(cu, *wf, 13, (kDwords << 16) | (kCell >> 3));
+    write_wave_sgpr(cu, *wf, 15, kDwords << 16);
+  }
+  ASSERT_EQ(waves[0]->lds_base(), waves[1]->lds_base());
+  ASSERT_NE(&waves[0]->lds(), &waves[1]->lds());
+  for (uint32_t word = 0; word < kDwords; ++word) {
+    write_global_u32(*sim.memory, kGlobal + word * 4, 200 + word);
+  }
+
+  struct Case {
+    std::array<uint32_t, 2> masks;
+    uint32_t requesters;
+  };
+  constexpr Case cases[] = {{{0, 0}, 1},  // Ordinary load from rank 0.
+                            {{0, 0}, 2},  // Ordinary load from rank 1.
+                            {{1, 0}, 1},  // Rank 0 selects itself.
+                            {{0, 2}, 2},  // Rank 1 selects itself.
+                            {{3, 0}, 1},  // Only rank 0 requests before timeout.
+                            {{0, 3}, 2},  // Only rank 1 requests before timeout.
+                            {{3, 3}, 3}}; // Both ranks issue matching requests.
+  for (const auto &[masks, requesters] : cases) {
+    for (uint32_t first : {0u, 1u}) {
+      SCOPED_TRACE(testing::Message() << "masks " << masks[0] << ',' << masks[1] << " requesters "
+                                      << requesters << " first " << first);
+      accesses.accesses.clear();
+      arrivals.arrivals.clear();
+      arrivals.hooks.clear();
+      issues.issues.clear();
+      for (uint32_t rank = 0; rank < waves.size(); ++rank) {
+        auto &wf = *waves[rank];
+        write_wave_sgpr(*sim.cu(rank), wf, 12, (2u << 16) | (1u << 18) | masks[rank]);
+        for (uint32_t word = 0; word < kDwords; ++word) {
+          wf.lds().write32(wf.lds_base() + word * 4, 100 + rank * kDwords + word);
+        }
+        wf.lds().write64(wf.lds_base() + kCell, initial_cells[rank]);
+      }
+
+      uint32_t completed = 0;
+      for (uint32_t issuer : {first, first ^ 1u}) {
+        if ((requesters & (1u << issuer)) == 0) {
+          continue;
+        }
+        auto &wf = *waves[issuer];
+        const size_t count = accesses.accesses.size();
+        ASSERT_TRUE(sim.cu(issuer)->execute_instruction(load.get(), wf).succeeded());
+        EXPECT_EQ(wf.wait_counters().tensorcnt, 0u);
+        completed |= 1u << issuer;
+        ASSERT_EQ(issues.issues.size(), count + 1);
+        EXPECT_EQ(issues.issues.back().lds_ranges,
+                  (std::vector<amdgpu::TensorDmaLdsRange>{{wf.lds_base(), kDwords * 4}}));
+        ASSERT_EQ(accesses.accesses.size(), count + 1);
+        EXPECT_EQ(accesses.accesses.back().workgroup_id, issuer);
+        EXPECT_EQ(accesses.accesses.back().compute_unit_id, wf.cu().id());
+        ASSERT_EQ(arrivals.arrivals.size(), count + 1);
+        EXPECT_EQ(arrivals.arrivals.back().wave, &wf);
+        EXPECT_EQ(arrivals.arrivals.back().observation.old_state, initial_cells[issuer]);
+        EXPECT_EQ(arrivals.arrivals.back().observation.cell_address, wf.lds_base() + kCell);
+        EXPECT_EQ(arrivals.arrivals.back().observation.phase_completed, issuer == 0);
+
+        for (uint32_t rank = 0; rank < waves.size(); ++rank) {
+          const bool received = (completed & (1u << rank)) != 0;
+          auto &target = *waves[rank];
+          for (uint32_t word = 0; word < kDwords; ++word) {
+            EXPECT_EQ(target.lds().read32(target.lds_base() + word * 4),
+                      received ? 200 + word : 100 + rank * kDwords + word);
+          }
+          EXPECT_EQ(target.lds().read64(target.lds_base() + kCell),
+                    received ? amdgpu::lds_barrier_cell_update_arrive(initial_cells[rank])
+                             : initial_cells[rank]);
+        }
+      }
+    }
+  }
+}
+
 TEST(Gfx1250ExecutionTest, TensorDmaDenseDescriptorCopiesDenseRows) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
