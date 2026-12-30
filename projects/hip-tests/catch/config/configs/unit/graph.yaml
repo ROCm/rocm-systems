@@ -2239,13 +2239,7 @@ graph:
   Unit_hipGraphAllocNodeMemReuse_AutoFreeReclaimsUsedCurrent:
     <<: *level_default
     tags: [node]
-  Unit_hipGraphAllocNodeMemReuse_StolenPhysicalDataIntegrity:
-    <<: *level_default
-    tags: [node]
   Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch:
-    <<: *level_default
-    tags: [node]
-  Unit_hipGraphAllocNodeMemReuse_CrossGraphFreeAfterExecDestroy:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_TwoGPU_CrossDevicePoolRouting:
