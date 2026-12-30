@@ -14,10 +14,10 @@ Total size: 858588 bytes.
 | `cpu_only.json.gz` | 2464 | `b2ff87b29bd604b0c30bca65915af4388b53a7f421f0897c68a7862e1559b6e5` | `hta/cpu_only/rank-34.Jul_15_10_52_41.1074.pt.trace.json.gz` | MIT, Meta |
 | `event_sync.json.gz` | 2877 | `63074c678eb92a77410d7911b64ed39c0e859d0998f74ee9b862de7a12cd7616` | `hta/critical_path/cuda_event_sync/event_sync_trace.json.gz` | MIT, Meta |
 | `event_sync_multi_stream.json.gz` | 3481 | `3e79d573357fd8f764206cc2e514e4a1be4ef43808269689056ed400972ff09c` | `hta/critical_path/cuda_event_sync_multi_stream/event_sync_trace.json.gz` | MIT, Meta |
-| `backward_thread.json` | 4369 | `73c6e40249b5d31e6c8624e86737df7a03af5c931c2b01c9ad0936840888bdd2` | `hta/call_stack/backward_thread.json` (plain JSON, not gzip) | MIT, Meta |
+| `backward_thread.json` | 4369 | `73c6e40249b5d31e6c8624e86737df7a03af5c931c2b01c9ad0936840888bdd2` | `hta/call_stack/backward_thread.json` (plain JSON, not gzip); an HTA excerpt with no `schemaVersion`, which the probe refuses (DL-030) | MIT, Meta |
 | `amd_trace.json.gz` | 6785 | `39fdab670f9e80a05ccc6d0d07611b3aeba1092fa10681d8dd08cea48d0488b5` | `hta/amd_trace/mi250_minitoy_train_ROCm6_2_kineto.json.gz` | MIT, Meta |
 | `triton_example.json.gz` | 2221 | `f1702aba1e49885c42a7bf5ab8b63b82a0d630acd41180d87199401dd202ccfb` | `hta/triton_example/triton_example.json.gz` | MIT, Meta |
-| `trace_compare_base.json.gz` | 1594 | `92291fc17b2307b3084e59d7d04b589e2e8cbe06cb0639f70c4a145a7cfce8b7` | `hta/trace_compare/base/base.json.gz` | MIT, Meta |
+| `trace_compare_base.json.gz` | 1594 | `92291fc17b2307b3084e59d7d04b589e2e8cbe06cb0639f70c4a145a7cfce8b7` | `hta/trace_compare/base/base.json.gz`; an HTA excerpt with no `schemaVersion`, which the probe refuses (DL-030) | MIT, Meta |
 | `simple_add_trace.json.gz` | 3040 | `7f7e72221e263d763ac840686991321d238801cbea75d9febb59d3e3859d2b02` | `hta/execution_trace/benchmark_simple_add_trace.json.gz` | MIT, Meta |
 | `simple_add_et.json.gz` | 1724 | `7ce1b653978fea1f893ae00c6fa916e0aad069cf9aa456a7b42db43bcbfad7d5` | `hta/execution_trace/benchmark_simple_add_et.json.gz`; not a Kineto trace, used as a negative case | MIT, Meta |
 

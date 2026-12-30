@@ -102,14 +102,14 @@ TEST(TraceFormats, UnknownSchemaRefused)
 
 #if PROFILER_HUB_ENABLE_PYTORCH_KINETO
 
-// R-05
-TEST(KinetoTraceFormats, PytorchAcceptsAnyVersion)
+// R-05 (D-14, DL-007): the Kineto entry supports major version 1 only
+TEST(KinetoTraceFormats, PytorchSupportsMajorOneOnly)
 {
     EXPECT_TRUE(
         is_supported_format({ trace_schema_t::pytorch_kineto, version_t{ 1, 0, 0 } }));
-    EXPECT_TRUE(
+    EXPECT_FALSE(
         is_supported_format({ trace_schema_t::pytorch_kineto, version_t{ 0, 0, 0 } }));
-    EXPECT_TRUE(
+    EXPECT_FALSE(
         is_supported_format({ trace_schema_t::pytorch_kineto, version_t{ 99, 9, 9 } }));
 }
 

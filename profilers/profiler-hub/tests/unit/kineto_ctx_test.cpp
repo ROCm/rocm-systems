@@ -401,8 +401,8 @@ TEST_F(KinetoCtx, ProbeThroughCApi)
           1 },
         { "backward_thread (no schemaVersion)",
           data_path("backward_thread.json"),
-          PH_RESULT_SUCCESS,
-          PH_TRACE_SCHEMA_PYTORCH_KINETO,
+          PH_RESULT_UNSUPPORTED_FILE,
+          PH_TRACE_SCHEMA_UNKNOWN,
           0 },
         { "simple_add_et",
           data_path("simple_add_et.json.gz"),
@@ -742,7 +742,8 @@ track_summary(ph_ctx_t ctx)
     return out;
 }
 
-// KX-20: every real trace loads with the counts recorded in plan 3.2
+// KX-20: every real trace loads with the counts recorded in plan 3.2; the two HTA
+// excerpts have no schemaVersion and are refused (DL-030)
 TEST_F(KinetoCtx, RealTraceGolden)
 {
     std::vector<golden_t> golden = {
@@ -786,12 +787,6 @@ TEST_F(KinetoCtx, RealTraceGolden)
           -1,
           -1,
           4 },
-        { "backward_thread.json",
-          { { "Thread 3914", 2 }, { "Thread 24922", 4 }, { "GPU 0 / Stream 7", 1 } },
-          1,
-          -1,
-          -1,
-          -1 },
         { "amd_trace.json.gz",
           { { "thread 597913 (python3)", 51 },
             { "thread 598009 (pt_autograd_0)", 43 },
@@ -802,11 +797,6 @@ TEST_F(KinetoCtx, RealTraceGolden)
             { "Thread 3100453", 1 },
             { "PyTorch Profiler", 1 },
             { "GPU 0 / Stream 7", 1 } } },
-        { "trace_compare_base.json.gz",
-          { { "Thread 2568503", 11 },
-            { "Thread 2575472", 4 },
-            { "GPU 1 / Stream 7", 16 },
-            { "GPU 1 / Stream 16", 2 } } },
     };
     for(auto& row : golden)
     {
@@ -825,6 +815,15 @@ TEST_F(KinetoCtx, RealTraceGolden)
         if(row.threads >= 0) EXPECT_EQ(node.thread_list.list_size, uint32_t(row.threads));
         if(row.streams >= 0) EXPECT_EQ(node.stream_list.list_size, uint32_t(row.streams));
         EXPECT_EQ(ph_ctx_free(ctx), PH_RESULT_SUCCESS);
+    }
+
+    for(const char* file : { "backward_thread.json", "trace_compare_base.json.gz" })
+    {
+        SCOPED_TRACE(file);
+        ph_ctx_t ctx = nullptr;
+        EXPECT_EQ(ph_ctx_create(&ctx, data_path(file).string().c_str(), nullptr),
+                  PH_RESULT_UNSUPPORTED_FILE);
+        if(ctx != nullptr) ph_ctx_free(ctx);
     }
 
     ph_ctx_t ctx = nullptr;

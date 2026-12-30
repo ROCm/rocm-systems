@@ -6,8 +6,9 @@
 // rows run the production file system and the production gzip codec. The read and zlib
 // failures are in kineto_probe_io_test.cpp.
 //
-// KP-17 and KP-26 (case b) are defect rows (D-14): they assert the correct behaviour and
-// stay red until task 045-schema-version (DL-020, no skip).
+// A file is a Kineto trace only if "schemaVersion" lies wholly inside the probe window
+// and its value is the integer 1 (D-14; DL-007, DL-030, DL-031): KP-16, KP-17, KP-26 and
+// the two HTA excerpts of the real-trace case assert the refusals.
 
 #include "fakes/trace_builder.hpp"
 #include "formats/pytorch/kineto_format.hpp"
@@ -253,7 +254,8 @@ TEST_F(KinetoProbeFile, GzipF_MIN)
     expect_version(result, 1u);
 }
 
-// KP-16
+// KP-16 (D-14, DL-030): a file with no schemaVersion is not a Kineto trace, whatever
+// other marker it has.
 TEST_F(KinetoProbeFile, NoSchemaVersion)
 {
     const auto path = write_text(
@@ -261,15 +263,13 @@ TEST_F(KinetoProbeFile, NoSchemaVersion)
         "no_version.json",
         R"({"traceEvents":[{"ph":"X","cat":"cpu_op","name":"a","pid":1,"tid":1,"ts":1,"dur":1}]})");
 
-    EXPECT_TRUE(matches(path));
-    const auto result = probe(path);
-    EXPECT_EQ(result.status, PH_RESULT_SUCCESS);
-    EXPECT_EQ(result.trace_schema, trace_schema_t::pytorch_kineto);
-    expect_version(result, 0u);
+    EXPECT_FALSE(matches(path));
+    EXPECT_EQ(probe_file(path.string()).status, PH_RESULT_UNSUPPORTED_FILE);
+    EXPECT_EQ(create_rc(path), PH_RESULT_UNSUPPORTED_FILE);
 }
 
-// KP-17 (D-14): only major version 1 is a supported Kineto version. Red until 045:
-// today the probe accepts all three (2 gives {2,0,0}; 1.5 and "3" give {0,0,0}).
+// KP-17 (D-14, DL-007): only the integer 1 is a supported Kineto version; 2, 1.5 and "3"
+// are refused.
 TEST_F(KinetoProbeFile, SchemaVersionTwo)
 {
     int index = 0;
@@ -418,8 +418,8 @@ TEST_F(KinetoProbeFile, VersionAtBoundaryIsReadToItsEnd)
 // KP-26 (D-4 case a, D-14 case b): a file whose schemaVersion starts past the first
 // 64 KiB of text is refused, though the key is present later (DL-031). (a) holds
 // user_annotation events, which carry no marker. (b) holds cpu_op events, a marker inside
-// the window: red until 045-schema-version, which refuses a file with no schemaVersion
-// in the window (DL-030). The control is the events of (a) with the key first.
+// the window: the file is refused because the window holds no schemaVersion (DL-030).
+// The control is the events of (a) with the key first.
 TEST_F(KinetoProbeFile, LateSchemaVersionIsRefused)
 {
     struct case_t
@@ -475,7 +475,8 @@ TEST_F(KinetoProbeFile, SchemaVersionInSecondGzipMember)
     EXPECT_EQ(create_rc(path), PH_RESULT_SUCCESS);
 }
 
-// The ten committed traces (plan 2.1): each through the probe on its own and through
+// The ten committed files (plan 2.1), two of them HTA excerpts with no schemaVersion
+// that the probe refuses (DL-030): each through the probe on its own and through
 // probe_file. The expected values are the plan's, not the probe's output.
 TEST_P(KinetoProbeFile, RealTraces)
 {
@@ -504,10 +505,13 @@ INSTANTIATE_TEST_SUITE_P(
         real_trace_t{ "cpu_only.json.gz", true, 1, PH_RESULT_SUCCESS },
         real_trace_t{ "event_sync.json.gz", true, 1, PH_RESULT_SUCCESS },
         real_trace_t{ "event_sync_multi_stream.json.gz", true, 1, PH_RESULT_SUCCESS },
-        real_trace_t{ "backward_thread.json", true, 0, PH_RESULT_SUCCESS },
+        real_trace_t{ "backward_thread.json", false, 0, PH_RESULT_UNSUPPORTED_FILE },
         real_trace_t{ "amd_trace.json.gz", true, 1, PH_RESULT_SUCCESS },
         real_trace_t{ "triton_example.json.gz", true, 1, PH_RESULT_SUCCESS },
-        real_trace_t{ "trace_compare_base.json.gz", true, 0, PH_RESULT_SUCCESS },
+        real_trace_t{ "trace_compare_base.json.gz",
+                      false,
+                      0,
+                      PH_RESULT_UNSUPPORTED_FILE },
         real_trace_t{ "simple_add_trace.json.gz", true, 1, PH_RESULT_SUCCESS },
         real_trace_t{ "simple_add_et.json.gz", false, 0, PH_RESULT_UNSUPPORTED_FILE }),
     [](const ::testing::TestParamInfo<real_trace_t>& info) {
