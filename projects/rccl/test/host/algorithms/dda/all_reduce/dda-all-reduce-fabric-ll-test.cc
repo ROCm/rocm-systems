@@ -233,8 +233,10 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
     for (int missing = 0; missing < 3; ++missing) {
       mock_.setFabricResourcesPresent(true);
       comm().ddaFabricMemHandler = missing == 0 ? nullptr : comm().ddaFabricMemHandler;
-      comm().ddaScratch = missing == 1 ? nullptr : comm().ddaScratch;
-      comm().ddaPeerPtrsDev = missing == 2 ? nullptr : comm().ddaPeerPtrsDev;
+      comm().ddaRegionLL.self = missing == 1 ? nullptr : comm().ddaRegionLL.self;
+      comm().ddaRegionLL128.self = missing == 1 ? nullptr : comm().ddaRegionLL128.self;
+      comm().ddaRegionLL.peersDev = missing == 2 ? nullptr : comm().ddaRegionLL.peersDev;
+      comm().ddaRegionLL128.peersDev = missing == 2 ? nullptr : comm().ddaRegionLL128.peersDev;
       EXPECT_FALSE(Eligible(fn, 64)) << "missing resource " << missing;
     }
     mock_.setFabricResourcesPresent(true);
@@ -293,7 +295,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_UpToOneShotThresholdOfTh
     seen = c;
     return size_t{4} << 20;
   };
-  comm().ddaScratchBytes = 1u << 30;
+  comm().ddaRegionLL.bytes = 1u << 30;
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, (4u << 20) / 4));
   EXPECT_EQ(seen, mock_.get());
   EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, (4u << 20) / 4 + 4));
@@ -303,11 +305,11 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_WholeMessageIn16ByteUnit
   EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, 6));
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 12));
   // 8 ranks, a 4 KiB bank: 32 packets, 256 B, per slot.
-  comm().ddaScratchBytes = 8192;
+  comm().ddaRegionLL.bytes = 8192;
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
   EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, 68));
   // 31 packets per rank floor to a 16-packet slot.
-  comm().ddaScratchBytes = 2 * 8 * 31 * 16;
+  comm().ddaRegionLL.bytes = 2 * 8 * 31 * 16;
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 32));
   EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, 36));
 }
@@ -335,11 +337,11 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LLTwoShotEligible_EachShardIn16ByteUnitsWi
   EXPECT_FALSE(Eligible(ddaLLArTwoShotEligible, 16));
   EXPECT_TRUE(Eligible(ddaLLArTwoShotEligible, 32));
   // 8 ranks, a 4 KiB bank holding two staging areas: 16 packets, 128 B, per shard.
-  comm().ddaScratchBytes = 8192;
+  comm().ddaRegionLL.bytes = 8192;
   EXPECT_TRUE(Eligible(ddaLLArTwoShotEligible, 256));
   EXPECT_FALSE(Eligible(ddaLLArTwoShotEligible, 288));
   // 31 packets per shard floor to 16.
-  comm().ddaScratchBytes = 2 * 2 * 8 * 31 * 16;
+  comm().ddaRegionLL.bytes = 2 * 2 * 8 * 31 * 16;
   EXPECT_TRUE(Eligible(ddaLLArTwoShotEligible, 256));
   EXPECT_FALSE(Eligible(ddaLLArTwoShotEligible, 288));
 }
@@ -359,7 +361,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LL128OneShotEligible_AlignedWholeMessageWi
   EXPECT_TRUE(
       Eligible(ddaLL128ArOneShotEligible, 64, ncclFloat32, ncclSum, kSendbuff, reinterpret_cast<void*>(0x2001)));
   // 8 ranks, a bank of two 2 KiB slices per rank.
-  comm().ddaScratchBytes = 2 * 8 * 2 * kSliceWire;
+  comm().ddaRegionLL128.bytes = 2 * 8 * 2 * kSliceWire;
   EXPECT_TRUE(Eligible(ddaLL128ArOneShotEligible, 2 * kSliceData / 4));
   EXPECT_FALSE(Eligible(ddaLL128ArOneShotEligible, 2 * kSliceData / 4 + 4));
 }
@@ -389,7 +391,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LL128TwoShotEligible_AlignedShardsWithinHa
   EXPECT_TRUE(
       Eligible(ddaLL128ArTwoShotEligible, 64, ncclFloat32, ncclSum, kSendbuff, reinterpret_cast<void*>(0x2002)));
   // 8 ranks, a bank holding two staging areas of two 2 KiB slices per rank.
-  comm().ddaScratchBytes = 2 * 2 * 8 * 2 * kSliceWire;
+  comm().ddaRegionLL128.bytes = 2 * 2 * 8 * 2 * kSliceWire;
   EXPECT_TRUE(Eligible(ddaLL128ArTwoShotEligible, 8 * 2 * kSliceData / 4));
   EXPECT_FALSE(Eligible(ddaLL128ArTwoShotEligible, 8 * (2 * kSliceData + 16) / 4));
 }
@@ -490,7 +492,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, Run_FourAndEightRanksUnrolledOthersRuntime
 }
 
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotPassesWholeMessageEpochAndBank) {
-  comm().ddaScratchBytes = (64u << 20) + 40;
+  comm().ddaRegionLL.bytes = (64u << 20) + 40;
   const DdaLaunch& launch = RunOneLL(64);
   EXPECT_EQ(launch.block.x, 256u);
   EXPECT_EQ(launch.stream, kStream);
@@ -500,7 +502,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotPassesWholeMessageEpochAndBan
   EXPECT_EQ(launch.sharedMemBytes, 0u);
   EXPECT_EQ(launch.flags, 0u);
   ASSERT_EQ(launch.args.size(), 10u);
-  EXPECT_EQ(launch.Arg<float**>(0), comm().ddaPeerPtrsDev);
+  EXPECT_EQ(launch.Arg<float**>(0), comm().ddaRegionLL.peersDev);
   EXPECT_EQ(launch.Arg<float*>(1), kRecvbuff);
   EXPECT_EQ(launch.Arg<const float*>(2), kSendbuff);
   EXPECT_EQ(launch.Arg<size_t>(3), 64u);
@@ -513,12 +515,12 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotPassesWholeMessageEpochAndBan
 
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_TwoShotPassesWholeCountEpochAndBank) {
   OnlyTwoShot();
-  comm().ddaScratchBytes = (64u << 20) + 40;
+  comm().ddaRegionLL.bytes = (64u << 20) + 40;
   const DdaLaunch& launch = RunOneLL(256);
   EXPECT_EQ(launch.block.x, 1024u);
   EXPECT_EQ(launch.stopEvent, kStopEvent);
   ASSERT_EQ(launch.args.size(), 10u);
-  EXPECT_EQ(launch.Arg<float**>(0), comm().ddaPeerPtrsDev);
+  EXPECT_EQ(launch.Arg<float**>(0), comm().ddaRegionLL.peersDev);
   EXPECT_EQ(launch.Arg<float*>(1), kRecvbuff);
   EXPECT_EQ(launch.Arg<const float*>(2), kSendbuff);
   EXPECT_EQ(launch.Arg<size_t>(3), 256u);
@@ -530,12 +532,12 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_TwoShotPassesWholeCountEpochAndBank)
 }
 
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL128_OneShotPassesBytesSlicesEpochAndBank) {
-  comm().ddaScratchBytes = (64u << 20) + 40;
+  comm().ddaRegionLL128.bytes = (64u << 20) + 40;
   const DdaLaunch& launch = RunOneLL128(1000, ncclBfloat16);
   EXPECT_EQ(launch.block.x, 512u);
   EXPECT_EQ(launch.stopEvent, kStopEvent);
   ASSERT_EQ(launch.args.size(), 11u);
-  EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaPeerPtrsDev);
+  EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaRegionLL128.peersDev);
   EXPECT_EQ(launch.Arg<bf16*>(1), kRecvbuff);
   EXPECT_EQ(launch.Arg<const bf16*>(2), kSendbuff);
   EXPECT_EQ(launch.Arg<size_t>(3), 2000u);
@@ -549,12 +551,12 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL128_OneShotPassesBytesSlicesEpochAndB
 
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL128_TwoShotPassesShardBytesAndSlices) {
   OnlyTwoShot();
-  comm().ddaScratchBytes = (64u << 20) + 40;
+  comm().ddaRegionLL128.bytes = (64u << 20) + 40;
   const DdaLaunch& launch = RunOneLL128(8 * 1000, ncclBfloat16);
   EXPECT_EQ(launch.block.x, 512u);
   EXPECT_EQ(launch.stopEvent, kStopEvent);
   ASSERT_EQ(launch.args.size(), 11u);
-  EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaPeerPtrsDev);
+  EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaRegionLL128.peersDev);
   EXPECT_EQ(launch.Arg<bf16*>(1), kRecvbuff);
   EXPECT_EQ(launch.Arg<const bf16*>(2), kSendbuff);
   EXPECT_EQ(launch.Arg<size_t>(3), 2000u);
@@ -581,76 +583,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotGridFollowsMessagePackets) {
   EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 1u);
 }
 
-// IPC (gfx942/gfx950 only): the one-shot needs the LL region, the epoch cells and the 8-rank single-node comm; the
-// two-shot stays fabric only.
-TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcNeedsTheLLRegionAndEpochCells) {
-  mock_.setIpcResourcesPresent();
-  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
-  // No pointer enters the decision: a 2-byte aligned in-place bf16 buffer qualifies on every rank.
-  void* odd = reinterpret_cast<void*>(0x2002);
-  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64, ncclBfloat16, ncclSum, odd, odd));
-  EXPECT_FALSE(Eligible(ddaLLArTwoShotEligible, 64));
-  for (int missing = 0; missing < 6; ++missing) {
-    mock_.setIpcResourcesPresent();
-    comm().ddaLLEpochDev = missing == 0 ? nullptr : comm().ddaLLEpochDev;
-    comm().ddaLLEpochLen = missing == 1 ? 0 : comm().ddaLLEpochLen;
-    comm().nRanks = missing == 2 ? 4 : comm().nRanks;
-    comm().nNodes = missing == 3 ? 2 : comm().nNodes;
-    comm().ddaIpcMemHandler = missing == 4 ? nullptr : comm().ddaIpcMemHandler;
-    comm().archName = missing == 5 ? const_cast<char*>("gfx1250") : comm().archName;
-    EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, 64)) << "missing " << missing;
-  }
-  mock_.setIpcResourcesPresent();
-  comm().archName = const_cast<char*>("gfx942");
-  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
-}
-
-// The IPC slot is a 4 MiB bank's per-rank share, 256 KiB of payload, whatever the Simple scratch below it holds. The
-// fabric slot comes from that scratch, so on the fabric handler the same 4 KiB scratch takes the message out.
-TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcSlotIsTheLLBank) {
-  mock_.setIpcResourcesPresent();
-  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
-  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10) + 4));
-  comm().ddaScratchBytes = 4096;
-  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
-  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10) + 4));
-  comm().ddaIpcMemHandler = nullptr;
-  comm().ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
-  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
-  comm().ddaScratchBytes = DDA_IPC_BUFFER_SIZE;
-  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
-}
-
-TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_IpcPassesTheLLRegionPeersAndBank) {
-  mock_.setIpcResourcesPresent();
-  const DdaLaunch& launch = RunOneLL(64);
-  EXPECT_EQ(launch.kernel, (LLOneShot<float, 8>()));
-  EXPECT_EQ(launch.block.x, 512u);
-  ASSERT_EQ(launch.args.size(), 10u);
-  EXPECT_EQ(launch.Arg<float**>(0), mock_.ipcLLPeers<float>());
-  EXPECT_EQ(launch.Arg<int>(5), 8);
-  EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
-  EXPECT_EQ(launch.Arg<int>(7), comm().ddaLLEpochLen);
-  EXPECT_EQ(launch.Arg<size_t>(8), dda::common::kDdaIpcLLRegionBytes / 2);
-}
-
-// The IPC grid is the IPC Simple kernel's for the message or the epoch cells, whichever is less; the kernel strides it.
-TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_IpcGridIsTheIpcKernelGrid) {
-  mock_.setIpcResourcesPresent();
-  const std::pair<size_t, unsigned> cases[] = {{2u << 10, 1},  {4u << 10, 1},   {8u << 10, 1},   {16u << 10, 2},
-                                               {32u << 10, 4}, {64u << 10, 8},  {128u << 10, 16}, {256u << 10, 24}};
-  for (const auto& [bytes, blocks] : cases) {
-    EXPECT_EQ(RunOneLL(Floats(bytes)).grid.x, blocks) << "bytes " << bytes;
-    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), Floats(bytes), ncclFloat32), blocks) << "bytes " << bytes;
-    EXPECT_EQ(nccl_dda_detail::ddaIpcSimpleGeom(bytes, 1).first.x, blocks) << "bytes " << bytes;
-  }
-  // 16 B is one packet: one block.
-  EXPECT_EQ(RunOneLL(4).grid.x, 1u);
-  comm().ddaLLEpochLen = 10;
-  EXPECT_EQ(RunOneLL(Floats(256u << 10)).grid.x, 10u);
-}
-
-// sendbuff == recvbuff takes the kInPlace one-shot, which reads its input through recvbuff, on IPC and fabric alike.
+// sendbuff == recvbuff takes the kInPlace one-shot, which reads its input through recvbuff.
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_InPlaceTakesTheInPlaceOneShot) {
   ASSERT_NE((LLOneShot<float, 8>()), (LLOneShotInPlace<float, 8>()));
   const std::pair<int, std::pair<const void*, const void*>> cases[] = {
@@ -664,23 +597,12 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_InPlaceTakesTheInPlaceOneShot) {
     EXPECT_EQ(Only().Arg<const float*>(2), kRecvbuff);
     EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 64, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
   }
-  mock_.setIpcResourcesPresent();
-  EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 64, ncclFloat32).kernel, (LLOneShotInPlace<float, 8>()));
+  comm().nRanks = 8;
   EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 128, ncclBfloat16).kernel, (LLOneShotInPlace<bf16, 8>()));
   EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 128, ncclBfloat16).kernel, (LLOneShot<bf16, 8>()));
   // Overlapping but distinct buffers are not an in-place call.
   void* shifted = static_cast<char*>(kRecvbuff) + 16;
   EXPECT_EQ(RunOneLLOn(kRecvbuff, shifted, 64, ncclFloat32).kernel, (LLOneShot<float, 8>()));
-}
-
-// The spread two-shot rule would fire for this message on fabric; the IPC path runs the one-shot only.
-TEST_F(DdaAllReduceFabricLLMicrotest, LLSpreadSelected_NeverOnIpc) {
-  constexpr size_t kBytes = 1u << 20;
-  const unsigned threads = (unsigned)dda::common::kDdaLLSpreadThreads;
-  comm().nRanks = 8;
-  EXPECT_TRUE(ddaLLArSpreadSelected(mock_.get(), kBytes, threads));
-  mock_.setIpcResourcesPresent();
-  EXPECT_FALSE(ddaLLArSpreadSelected(mock_.get(), kBytes, threads));
 }
 
 // Two-shot LL: a block per 1024 packets of one shard.
@@ -700,7 +622,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_TwoShotGridFollowsShardPackets) {
 TEST_F(DdaAllReduceFabricLLMicrotest, Run_WithoutNarrowThreadsKeepsTheWideBlocks) {
   g_rcclDdaFabricNarrowThreads = [](const ncclComm*) { return 0; };
   comm().ddaFabricMaxBlocks = 256;
-  comm().ddaScratchBytes = 1u << 30;
+  comm().ddaRegionLL.bytes = 1u << 30;
   EXPECT_EQ(RunOneLL(1u << 16).block.x, 512u);
   EXPECT_EQ(Only().grid.x, 64u);
   EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 64u);
@@ -879,7 +801,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, Run_LaunchErrorIsReportedFromEveryTier) {
 
 // Spread once the one-shot's block wire, 16 B x min(packets, 256) x (n - 1), reaches 96 KiB or its saved wire 4 MiB.
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadWhereOneShotBlockWireOrSavedWireIsLarge) {
-  comm().ddaScratchBytes = 1u << 30;
+  comm().ddaRegionLL.bytes = 1u << 30;
   struct Case {
     int nRanks;
     size_t bytes;
@@ -915,7 +837,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadRuleEdges) {
   EXPECT_TRUE(ddaLLArSpreadWins(4096, 16, 512));       // 512 packets x 16 B x 15 = 120 KiB
   EXPECT_FALSE(ddaLLArSpreadWins(4096, 16, 256));      // 256 packets: 60 KiB
   comm().nRanks = 25;
-  comm().ddaScratchBytes = 1u << 30;
+  comm().ddaRegionLL.bytes = 1u << 30;
   EXPECT_EQ(RunOneLL(Floats(2048)).kernel, (LLSpread<float, 0>()));
   EXPECT_EQ(RunOneLL(Floats(2032)).kernel, (LLOneShot<float, 0>()));
 }
@@ -923,7 +845,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadRuleEdges) {
 // The spread runs its own grid of kSpreadThreads-wide blocks, which the reporter also returns.
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadTakesItsOwnGridAndArguments) {
   comm().nRanks = 32;
-  comm().ddaScratchBytes = (256u << 20) + 40;
+  comm().ddaRegionLL.bytes = (256u << 20) + 40;
   for (size_t bytes : {size_t{2048}, size_t{64} << 10, size_t{1} << 20}) {
     comm().addonStopEvent = kStopEvent;
     const DdaLaunch& launch = RunOneLL(Floats(bytes));
@@ -934,7 +856,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadTakesItsOwnGridAndArguments) {
     EXPECT_EQ(launch.sharedMemBytes, 0u);
     EXPECT_EQ(launch.stopEvent, kStopEvent);
     ASSERT_EQ(launch.args.size(), 10u);
-    EXPECT_EQ(launch.Arg<float**>(0), comm().ddaPeerPtrsDev);
+    EXPECT_EQ(launch.Arg<float**>(0), comm().ddaRegionLL.peersDev);
     EXPECT_EQ(launch.Arg<float*>(1), kRecvbuff);
     EXPECT_EQ(launch.Arg<const float*>(2), kSendbuff);
     EXPECT_EQ(launch.Arg<size_t>(3), Floats(bytes));
@@ -956,7 +878,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadTakesItsOwnGridAndArguments) {
 // Shards need not be equal: a rank count that does not divide the message gives the last ranks shorter shards.
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadTakesUnevenShards) {
   comm().nRanks = 25;
-  comm().ddaScratchBytes = 1u << 30;
+  comm().ddaRegionLL.bytes = 1u << 30;
   EXPECT_EQ(RunOneLL(Floats(8192)).kernel, (LLSpread<float, 0>()));   // 1024 packets: 24 shards of 41, one of 40
   comm().nRanks = 64;
   EXPECT_EQ(RunOneLL(Floats(784)).kernel, (LLSpread<float, 0>()));    // 98 packets: 49 shards of 2, 15 empty
@@ -967,14 +889,14 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadTakesUnevenShards) {
 // The shard must fit the two-shot slot: a scratch whose two-shot slot is below a shard keeps the one-shot.
 TEST_F(DdaAllReduceFabricLLMicrotest, LLSpreadSelected_ShardMustFitTheTwoShotSlot) {
   comm().nRanks = 32;
-  comm().ddaScratchBytes = 2 * 32 * 16 * 2 * 16;  // bank 16 KiB: one-shot slot 32 packets, two-shot slot 16
-  ASSERT_EQ(dda::common::ddaLLArSlotPkts(dda::common::ddaBankSize(comm().ddaScratchBytes), 32), 32u);
-  ASSERT_EQ(dda::common::ddaLLArTwoShotSlotPkts(dda::common::ddaBankSize(comm().ddaScratchBytes), 32), 16u);
+  comm().ddaRegionLL.bytes = 2 * 32 * 16 * 2 * 16;  // bank 16 KiB: one-shot slot 32 packets, two-shot slot 16
+  ASSERT_EQ(dda::common::ddaLLArSlotPkts(dda::common::ddaBankSize(comm().ddaRegionLL.bytes), 32), 32u);
+  ASSERT_EQ(dda::common::ddaLLArTwoShotSlotPkts(dda::common::ddaBankSize(comm().ddaRegionLL.bytes), 32), 16u);
   constexpr unsigned kFull = dda::common::kDdaLLSpreadThreads;
   EXPECT_TRUE(ddaLLArSpreadSelected(mock_.get(), 32 * 16 * 8, kFull)) << "16-packet shards fill the 16-packet slot";
   EXPECT_FALSE(ddaLLArSpreadSelected(mock_.get(), 32 * 16 * 8 + 16, kFull)) << "17-packet shards, rounded up";
   EXPECT_FALSE(ddaLLArSpreadSelected(mock_.get(), 1u << 20, kFull));
-  comm().ddaScratchBytes = 1u << 30;
+  comm().ddaRegionLL.bytes = 1u << 30;
   EXPECT_TRUE(ddaLLArSpreadSelected(mock_.get(), 1u << 20, kFull));
   EXPECT_FALSE(ddaLLArSpreadSelected(mock_.get(), 1u << 20, kFull - 64)) << "a narrowed block keeps the one-shot";
 }
@@ -1014,7 +936,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LLSpreadBlockPkts_EvenSplitRoundedUpTo16Pa
 // A cap that narrows the blocks keeps the one-shot; one that lowers only the blocks runs the spread on the capped grid.
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadNeedsFullWidthBlocksUnderACap) {
   comm().nRanks = 32;
-  comm().ddaScratchBytes = 1u << 30;
+  comm().ddaRegionLL.bytes = 1u << 30;
   const size_t count = Floats(1 << 20);  // 131072 packets: 256 spread blocks uncapped
   ASSERT_EQ(RunOneLL(count).kernel, (LLSpread<float, 0>()));
   for (uint32_t threads : {64u, 256u, 448u, 511u}) {
@@ -1034,7 +956,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadNeedsFullWidthBlocksUnderACap)
 // Every datatype has its own spread kernel.
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadEachDatatypeLaunchesItsOwnKernel) {
   comm().nRanks = 32;
-  comm().ddaScratchBytes = 1u << 30;
+  comm().ddaRegionLL.bytes = 1u << 30;
   EXPECT_EQ(RunOneLL(2048 / 2, ncclFloat16).kernel, (LLSpread<half, 0>()));
   EXPECT_EQ(RunOneLL(2048 / 2, ncclBfloat16).kernel, (LLSpread<bf16, 0>()));
   EXPECT_EQ(RunOneLL(2048, ncclFloat8e4m3).kernel, (LLSpread<dda::common::fp8e4m3, 0>()));

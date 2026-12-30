@@ -32,7 +32,7 @@ public:
   }
 
   // Load source values in the vector layout expected by this kernel.
-  static V load(const uint32_t *const *p, int lane) {
+  static V load(VgprSource<Bits> p, int lane) {
     if constexpr (Bits == 64) {
       auto low =
           _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(p[0] + lane)));
@@ -40,7 +40,7 @@ public:
           _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(p[1] + lane)));
       return _mm512_or_si512(low, _mm512_slli_epi64(high, 32));
     } else {
-      return _mm512_loadu_si512(reinterpret_cast<const V *>(p[0] + lane));
+      return _mm512_loadu_si512(reinterpret_cast<const V *>(p + lane));
     }
   }
 
@@ -102,8 +102,7 @@ namespace rocjitsu::arith {
 // Evaluate a full wave; the result-mask width selects 32 or 64 lanes.
 // Requires the named CPU features and validated instruction controls.
 template <int Bits, unsigned Predicate, typename Mask>
-Mask float_compare_x86_64_v4(uint32_t mode, bool flush, const uint32_t *const *a,
-                             const uint32_t *const *b) {
+Mask float_compare_x86_64_v4(uint32_t mode, bool flush, VgprSource<Bits> a, VgprSource<Bits> b) {
   using L = RJ_ARITH_IMPL_NAMESPACE::Lanes<Bits>;
   constexpr int lanes = 512 / (Bits == 64 ? 64 : 32);
   constexpr uint64_t sign = 1ULL << (Bits - 1), magnitude = sign - 1;
@@ -117,20 +116,22 @@ Mask float_compare_x86_64_v4(uint32_t mode, bool flush, const uint32_t *const *a
   for (int lane = 0; lane < int(sizeof(Mask) * 8); lane += lanes) {
     auto av = L::load(a, lane), bv = L::load(b, lane);
     if constexpr (Bits == 16) {
-      av = L::band(_mm512_srl_epi32(av, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)),
-                   L::set(65535));
-      bv = L::band(_mm512_srl_epi32(bv, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0)),
-                   L::set(65535));
+      av = L::band(
+          _mm512_srl_epi32(av, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)),
+          L::set(65535));
+      bv = L::band(
+          _mm512_srl_epi32(bv, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0)),
+          L::set(65535));
     }
     if constexpr (Predicate == CompareOrdered || Predicate == CompareUnordered) {
       // Classify raw encodings: sign and denormal controls cannot change NaN-ness.
       result |= Mask(L::mask(L::gt(L::band(av, mag), inf)) | L::mask(L::gt(L::band(bv, mag), inf)))
                 << lane;
     } else {
-      av = L::band(av, L::set(mode & RJ_ARITH_ALU_ABS_A ? magnitude : UINT64_MAX));
-      bv = L::band(bv, L::set(mode & RJ_ARITH_ALU_ABS_B ? magnitude : UINT64_MAX));
-      av = L::bxor(av, L::set(mode & RJ_ARITH_ALU_NEG_A ? sign : 0));
-      bv = L::bxor(bv, L::set(mode & RJ_ARITH_ALU_NEG_B ? sign : 0));
+      av = L::band(av, L::set(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? magnitude : UINT64_MAX));
+      bv = L::band(bv, L::set(mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? magnitude : UINT64_MAX));
+      av = L::bxor(av, L::set(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? sign : 0));
+      bv = L::bxor(bv, L::set(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? sign : 0));
       if (flush) {
         av = L::select(L::eq(L::band(av, inf), zero), av, L::band(av, sign_bit));
         bv = L::select(L::eq(L::band(bv, inf), zero), bv, L::band(bv, sign_bit));
@@ -144,66 +145,84 @@ Mask float_compare_x86_64_v4(uint32_t mode, bool flush, const uint32_t *const *a
   return result;
 }
 
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareLess>(uint32_t, bool,
+                                                                            const uint32_t *,
+                                                                            const uint32_t *);
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareEqual>(uint32_t, bool,
+                                                                             const uint32_t *,
+                                                                             const uint32_t *);
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareLessEqual>(uint32_t, bool,
+                                                                                 const uint32_t *,
+                                                                                 const uint32_t *);
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareGreater>(uint32_t, bool,
+                                                                               const uint32_t *,
+                                                                               const uint32_t *);
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotEqual>(uint32_t, bool,
+                                                                                const uint32_t *,
+                                                                                const uint32_t *);
 template uint32_t
-float_compare_x86_64_v4<16, rocjitsu::arith::CompareLess>(uint32_t, bool, const uint32_t *const *,
-                                                          const uint32_t *const *);
-template uint32_t
-float_compare_x86_64_v4<16, rocjitsu::arith::CompareEqual>(uint32_t, bool, const uint32_t *const *,
-                                                           const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareLessEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareGreater>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareGreaterEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareOrdered>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareUnordered>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+float_compare_x86_64_v4<16, rocjitsu::arith::CompareGreaterEqual>(uint32_t, bool, const uint32_t *,
+                                                                  const uint32_t *);
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareOrdered>(uint32_t, bool,
+                                                                               const uint32_t *,
+                                                                               const uint32_t *);
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareUnordered>(uint32_t, bool,
+                                                                                 const uint32_t *,
+                                                                                 const uint32_t *);
 template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotGreaterEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotLessGreater>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotGreater>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotLessEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotGreater>(uint32_t, bool,
+                                                                                  const uint32_t *,
+                                                                                  const uint32_t *);
+template uint32_t
+float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotLessEqual>(uint32_t, bool, const uint32_t *,
+                                                                  const uint32_t *);
 template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotEqualUnordered>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotLess>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
+template uint32_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotLess>(uint32_t, bool,
+                                                                               const uint32_t *,
+                                                                               const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareLess>(uint32_t, bool,
+                                                                            const uint32_t *,
+                                                                            const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareEqual>(uint32_t, bool,
+                                                                             const uint32_t *,
+                                                                             const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareLessEqual>(uint32_t, bool,
+                                                                                 const uint32_t *,
+                                                                                 const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareGreater>(uint32_t, bool,
+                                                                               const uint32_t *,
+                                                                               const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotEqual>(uint32_t, bool,
+                                                                                const uint32_t *,
+                                                                                const uint32_t *);
 template uint32_t
-float_compare_x86_64_v4<32, rocjitsu::arith::CompareLess>(uint32_t, bool, const uint32_t *const *,
-                                                          const uint32_t *const *);
-template uint32_t
-float_compare_x86_64_v4<32, rocjitsu::arith::CompareEqual>(uint32_t, bool, const uint32_t *const *,
-                                                           const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareLessEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareGreater>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareGreaterEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareOrdered>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareUnordered>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+float_compare_x86_64_v4<32, rocjitsu::arith::CompareGreaterEqual>(uint32_t, bool, const uint32_t *,
+                                                                  const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareOrdered>(uint32_t, bool,
+                                                                               const uint32_t *,
+                                                                               const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareUnordered>(uint32_t, bool,
+                                                                                 const uint32_t *,
+                                                                                 const uint32_t *);
 template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotGreaterEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotLessGreater>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotGreater>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotLessEqual>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotGreater>(uint32_t, bool,
+                                                                                  const uint32_t *,
+                                                                                  const uint32_t *);
+template uint32_t
+float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotLessEqual>(uint32_t, bool, const uint32_t *,
+                                                                  const uint32_t *);
 template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotEqualUnordered>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
-template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotLess>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
+template uint32_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotLess>(uint32_t, bool,
+                                                                               const uint32_t *,
+                                                                               const uint32_t *);
 template uint32_t
 float_compare_x86_64_v4<64, rocjitsu::arith::CompareLess>(uint32_t, bool, const uint32_t *const *,
                                                           const uint32_t *const *);
@@ -236,61 +255,61 @@ template uint32_t float_compare_x86_64_v4<64, rocjitsu::arith::CompareNotLess>(
     uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
 
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareLess, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareLessEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareGreater, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareGreaterEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareOrdered, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareUnordered, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotGreaterEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotLessGreater, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotGreater, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotLessEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotEqualUnordered, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<16, rocjitsu::arith::CompareNotLess, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareLess, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareLessEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareGreater, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareGreaterEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareOrdered, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareUnordered, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotGreaterEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotLessGreater, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotGreater, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotLessEqual, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotEqualUnordered, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<32, rocjitsu::arith::CompareNotLess, uint64_t>(
-    uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
+    uint32_t, bool, const uint32_t *, const uint32_t *);
 template uint64_t float_compare_x86_64_v4<64, rocjitsu::arith::CompareLess, uint64_t>(
     uint32_t, bool, const uint32_t *const *, const uint32_t *const *);
 template uint64_t float_compare_x86_64_v4<64, rocjitsu::arith::CompareEqual, uint64_t>(

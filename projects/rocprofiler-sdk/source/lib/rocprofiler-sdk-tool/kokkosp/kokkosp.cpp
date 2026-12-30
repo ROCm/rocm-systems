@@ -22,6 +22,8 @@
 
 #include "lib/common/environment.hpp"
 
+// Kokkos profiling hooks push and pop in separate C++ callbacks, so siglongjmp replay is invalid.
+#define ROCTX_DISABLE_RANGE_REPLAY
 #include <rocprofiler-sdk-roctx/roctx.h>
 
 #include <cstdint>

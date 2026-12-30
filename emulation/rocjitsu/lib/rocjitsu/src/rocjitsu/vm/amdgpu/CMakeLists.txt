@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 rj_add_object_library(rocjitsu_amdgpu_memory
+    ../../stats/component_statistics.cpp
     coalesced_lane_runs.cpp
     device_cache_coherence.cpp
     gpu_memory_access.cpp
@@ -24,13 +25,14 @@ rj_add_object_library(rocjitsu_vm_amdgpu
     gpu_queue_registry.cpp
     legacy_address_space.cpp
     iod.cpp
-    mes_engine.cpp
+    mes/mes_engine.cpp
     pm4/pm4_data_transfer.cpp
     pm4/pm4_packet_processor.cpp
     sdma_packet_processor.cpp
     sdma_queue_binding_factory.cpp
     sdma_queue_scheduler.cpp
     sdma_ring_consumer.cpp
+    target_profile.cpp
     xcd.cpp
 )
 

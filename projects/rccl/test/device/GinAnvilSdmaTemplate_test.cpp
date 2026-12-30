@@ -24,6 +24,7 @@ __device__ unsigned long long g_sdmaStubThreadfenceCount = 0;
 #endif
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -44,16 +45,32 @@ struct StandaloneSignalQuietParam {
 class GinAnvilSdmaStandaloneSignalQuietTest : public DeviceTestBase,
                                               public ::testing::WithParamInterface<StandaloneSignalQuietParam> {};
 
+// Rank 0's per-peer window and signal addresses. Only peer 1 is used, and it maps to local buffers.
+struct PeerAddrs {
+  uintptr_t window[2];   // a window handle's remote_vas
+  uintptr_t signals[2];  // the context's signal_remote_addrs
+};
+
 struct TemplateHarness {
   ncclGinAnvilSdmaGPUContext ctx;
   ncclGinAnvilSdmaMemHandle dstMh;
   ncclGinAnvilSdmaMemHandle srcMh;
-  ncclGinAnvilIpcBufEntry ipcEntry;
+  PeerAddrs peer;
 };
 
+static uintptr_t* peerWindowVas(DeviceBuffer<PeerAddrs>* d_peer) {
+  return reinterpret_cast<uintptr_t*>(reinterpret_cast<char*>(d_peer->ptr) + offsetof(PeerAddrs, window));
+}
+
+static uintptr_t* peerSignalAddrs(DeviceBuffer<PeerAddrs>* d_peer) {
+  return reinterpret_cast<uintptr_t*>(reinterpret_cast<char*>(d_peer->ptr) + offsetof(PeerAddrs, signals));
+}
+
+// A 2-rank context at rank 0. Peer 1's copy of the dst window is the local d_dst; its src window and
+// its signals have no copy until a test maps one.
 static void uploadHarness(DeviceBuffer<TemplateHarness>* d_h, TemplateHarness* host,
                           DeviceBuffer<uint8_t>* d_src, DeviceBuffer<uint8_t>* d_dst,
-                          DeviceBuffer<ncclGinAnvilIpcBufEntry>* d_entry,
+                          DeviceBuffer<PeerAddrs>* d_peer,
                           DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle>* d_q,
                           DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*>* d_handleRow,
                           int threshold) {
@@ -72,43 +89,31 @@ static void uploadHarness(DeviceBuffer<TemplateHarness>* d_h, TemplateHarness* h
   d_handleRow->copyFrom(rowHost, 2);
   host->ctx.queueHandles = reinterpret_cast<void**>(d_handleRow->ptr);
 
-  host->ipcEntry.local_base = reinterpret_cast<uintptr_t>(d_dst->ptr);
-  host->ipcEntry.length = 4096;
-  host->ipcEntry.remote_bases[1] = reinterpret_cast<uintptr_t>(d_dst->ptr);
-  d_entry->upload(host->ipcEntry);
-  host->ctx.ipcTable = d_entry->ptr;
-  host->ctx.ipcTableCount = 1;
+  host->peer.window[1] = reinterpret_cast<uintptr_t>(d_dst->ptr);
+  d_peer->upload(host->peer);
 
   host->dstMh.baseAddr = reinterpret_cast<uintptr_t>(d_dst->ptr);
+  host->dstMh.remote_vas = peerWindowVas(d_peer);
   host->srcMh.baseAddr = reinterpret_cast<uintptr_t>(d_src->ptr);
   d_h->upload(*host);
 }
 
-template <typename T>
-static ncclGinAnvilIpcBufEntry makeIpcEntry(DeviceBuffer<T>* buf, size_t bytes) {
-  ncclGinAnvilIpcBufEntry entry{};
-  entry.local_base = reinterpret_cast<uintptr_t>(buf->ptr);
-  entry.length = bytes;
-  entry.remote_bases[1] = reinterpret_cast<uintptr_t>(buf->ptr);
-  return entry;
+// Peer 1's copy of the src window is the local d_src, which a Get reads, and the dst window has no
+// peer copy. The caller uploads the harness.
+static void mapPeerSrcWindow(TemplateHarness* host, DeviceBuffer<PeerAddrs>* d_peer, DeviceBuffer<uint8_t>* d_src) {
+  host->peer.window[1] = reinterpret_cast<uintptr_t>(d_src->ptr);
+  d_peer->upload(host->peer);
+  host->dstMh.remote_vas = nullptr;
+  host->srcMh.remote_vas = peerWindowVas(d_peer);
 }
 
-template <typename T>
-static void mapIpcTo(TemplateHarness* host, DeviceBuffer<ncclGinAnvilIpcBufEntry>* d_entry,
-                     DeviceBuffer<T>* buf, size_t bytes) {
-  host->ipcEntry = makeIpcEntry(buf, bytes);
-  d_entry->upload(host->ipcEntry);
-  host->ctx.ipcTable = d_entry->ptr;
-  host->ctx.ipcTableCount = 1;
-}
-
-template <typename A, typename B>
-static void mapIpcToTwo(TemplateHarness* host, DeviceBuffer<ncclGinAnvilIpcBufEntry>* d_entry,
-                        DeviceBuffer<A>* a, size_t aBytes, DeviceBuffer<B>* b, size_t bBytes) {
-  ncclGinAnvilIpcBufEntry table[2] = {makeIpcEntry(a, aBytes), makeIpcEntry(b, bBytes)};
-  d_entry->copyFrom(table, 2);
-  host->ctx.ipcTable = d_entry->ptr;
-  host->ctx.ipcTableCount = 2;
+// Peer 1's signals are the local `signals`; clears fusedSdmaSignal so SDMA puts use signalPeer.
+// The caller uploads the harness.
+static void mapPeerSignals(TemplateHarness* host, DeviceBuffer<PeerAddrs>* d_peer, DeviceBuffer<uint64_t>* signals) {
+  host->peer.signals[1] = reinterpret_cast<uintptr_t>(signals->ptr);
+  d_peer->upload(host->peer);
+  host->ctx.signal_remote_addrs = peerSignalAddrs(d_peer);
+  host->ctx.fusedSdmaSignal = 0;
 }
 
 static void resetThreadfenceCount() {
@@ -150,12 +155,12 @@ __global__ void kernelPutLeaderOnly(TemplateHarness* h, int* executed) {
 TEST_F(GinAnvilSdmaTemplateTest, Put_NonLeaderThreadNoOp) {
   DeviceBuffer<uint8_t> d_src(16);
   DeviceBuffer<uint8_t> d_dst(16);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   DeviceBuffer<int> d_executed(1);
   d_executed.zero();
   kernelPutLeaderOnly<<<1, 4>>>(d_h.ptr, d_executed.ptr);
@@ -180,12 +185,12 @@ __global__ void kernelPutScopeFence(TemplateHarness* h) {
 TEST_F(GinAnvilSdmaTemplateTest, Put_ThreadScopeFence) {
   DeviceBuffer<uint8_t> d_src(8);
   DeviceBuffer<uint8_t> d_dst(8);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   resetThreadfenceCount();
   kernelPutScopeFence<<<1, 1>>>(d_h.ptr);
   syncAndCheck();
@@ -212,14 +217,14 @@ __global__ void kernelPutSdmaPath(TemplateHarness* h, uint64_t* dirtyOut) {
 TEST_F(GinAnvilSdmaTemplateTest, Put_SdmaPathSetsDirty) {
   DeviceBuffer<uint8_t> d_src(256);
   DeviceBuffer<uint8_t> d_dst(256);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.zero();
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 0);
   host.ctx.sdmaDirty = d_dirty.ptr;
   d_h.upload(host);
   kernelPutSdmaPath<<<1, 1>>>(d_h.ptr, d_dirty.ptr);
@@ -227,41 +232,29 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SdmaPathSetsDirty) {
   EXPECT_NE(d_dirty.download(), 0ULL);
 }
 
-// H4: SDMA primary resolve fails → IPC fallback via sym lookup.
-__global__ void kernelPutSdmaIpcFallback(TemplateHarness* h, uint8_t* dst, const uint8_t* src) {
-  if (threadIdx.x != 0) return;
-  ncclGinCtx ginCtx{};
-  ginCtx.handle = &h->ctx;
-  ginCtx.nRanks = 2;
-  ncclGinSignalDescriptor sig{};
-  sig.type = NCCL_GIN_SIGNAL_TYPE_NONE;
-  // dstMh base points at dst; ipc table maps peer 1 to dst for fallback.
-  ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
-      ginCtx, ncclCoopThread{}, 1, true, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0,
-      reinterpret_cast<ncclGinWindow_t>(&h->srcMh), 0, 256, sig, ncclGinSignalInc, 0, false, 0,
-      false, nullptr, cuda::thread_scope_system, cuda::thread_scope_system);
-}
-
-TEST_F(GinAnvilSdmaTemplateTest, Put_SdmaFallbackIpcCopy) {
-  constexpr int kN = 64;
-  std::vector<uint8_t> pat(kN);
-  for (int i = 0; i < kN; ++i) pat[static_cast<size_t>(i)] = static_cast<uint8_t>(0xC0 + i);
+// H4: an SDMA-path put to a window with no copy on the peer is dropped: nothing lands and no queue is marked.
+TEST_F(GinAnvilSdmaTemplateTest, Put_SdmaUnresolvedDstIsDropped) {
+  constexpr int kN = 256;  // kernelPutSdmaPath puts 256 bytes
   DeviceBuffer<uint8_t> d_src(static_cast<size_t>(kN));
   DeviceBuffer<uint8_t> d_dst(static_cast<size_t>(kN));
-  d_src.copyFrom(pat);
+  d_src.copyFrom(std::vector<uint8_t>(kN, 0xC0));
   d_dst.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
+  DeviceBuffer<uint64_t> d_dirty(1);
+  d_dirty.zero();
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
-  kernelPutSdmaIpcFallback<<<1, 1>>>(d_h.ptr, d_dst.ptr, d_src.ptr);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 0);
+  host.dstMh.remote_vas = nullptr;
+  host.ctx.sdmaDirty = d_dirty.ptr;
+  d_h.upload(host);
+  kernelPutSdmaPath<<<1, 1>>>(d_h.ptr, d_dirty.ptr);
   syncAndCheck();
+  EXPECT_EQ(d_dirty.download(), 0ULL);
   auto got = d_dst.copyTo();
-  for (int i = 0; i < kN; ++i) {
-    EXPECT_EQ(got[static_cast<size_t>(i)], pat[static_cast<size_t>(i)]);
-  }
+  for (uint8_t b : got) EXPECT_EQ(b, 0);
 }
 
 // H5: signal + counter on IPC path (fenceBeforeSignal IPC branch).
@@ -286,19 +279,19 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SignalAndCounterIpc) {
   DeviceBuffer<uint64_t> d_signals(2);
   d_counters.zero();
   d_signals.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(2);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.counters = d_counters.ptr;
   host.ctx.signals = d_signals.ptr;
   host.ctx.nSignals = 2;
   host.ctx.nCounters = 1;
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.zero();
-  mapIpcToTwo(&host, &d_entry, &d_dst, 32, &d_signals, 2 * sizeof(uint64_t));
+  mapPeerSignals(&host, &d_peer, &d_signals);
   host.ctx.sdmaDirty = d_dirty.ptr;
   d_h.upload(host);
   resetQuietCount();
@@ -334,13 +327,13 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_FusedSdmaSignalPath) {
   DeviceBuffer<uint8_t> d_dst(512);
   DeviceBuffer<uint64_t> d_signals(2);
   d_signals.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   DeviceBuffer<bool> d_fused(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 0);
   host.ctx.signals = d_signals.ptr;
   host.ctx.fusedSdmaSignal = 1;
   d_h.upload(host);
@@ -349,8 +342,8 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_FusedSdmaSignalPath) {
   EXPECT_TRUE(d_fused.download());
 }
 
-// H7: PutValue SDMA scalar path.
-__global__ void kernelPutValueSdma(TemplateHarness* h) {
+// H7: PutValue of a 64-bit scalar, no signal.
+__global__ void kernelPutValueScalar(TemplateHarness* h) {
   if (threadIdx.x != 0) return;
   ncclGinCtx ginCtx{};
   ginCtx.handle = &h->ctx;
@@ -361,19 +354,6 @@ __global__ void kernelPutValueSdma(TemplateHarness* h) {
       ginCtx, ncclCoopThread{}, 1, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0,
       static_cast<uint64_t>(0xAABBCCDDEEFF0011ULL), sig, ncclGinSignalInc, 0, false, nullptr,
       cuda::thread_scope_system, cuda::thread_scope_system);
-}
-
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_SdmaScalar) {
-  DeviceBuffer<uint8_t> d_dst(8);
-  d_dst.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
-  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
-  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
-  DeviceBuffer<TemplateHarness> d_h(1);
-  TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_dst, &d_dst, &d_entry, &d_q, &d_row, 0);
-  kernelPutValueSdma<<<1, 1>>>(d_h.ptr);
-  syncAndCheck();
 }
 
 // H8: Flush quiet on dirty queue with non-null handle (stub quiet).
@@ -389,7 +369,7 @@ __global__ void kernelFlushQuiet(TemplateHarness* h, uint64_t* dirty) {
 TEST_F(GinAnvilSdmaTemplateTest, Flush_QuietDirtyQueue) {
   DeviceBuffer<uint8_t> d_src(1);
   DeviceBuffer<uint8_t> d_dst(1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
@@ -397,7 +377,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Flush_QuietDirtyQueue) {
   uint64_t one = 1;
   d_dirty.copyFrom(&one, 1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   kernelFlushQuiet<<<1, 1>>>(d_h.ptr, d_dirty.ptr);
   syncAndCheck();
   EXPECT_EQ(d_dirty.download(), 0ULL);
@@ -428,14 +408,14 @@ TEST_F(GinAnvilSdmaTemplateTest, CounterSignal_GetReset) {
   DeviceBuffer<uint64_t> d_signals(1);
   d_counters.zero();
   d_signals.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   DeviceBuffer<uint64_t> d_outCtr(1);
   DeviceBuffer<uint64_t> d_outSig(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.counters = d_counters.ptr;
   host.ctx.signals = d_signals.ptr;
   d_h.upload(host);
@@ -517,25 +497,21 @@ TEST_F(GinAnvilSdmaTemplateTest, PutValue_SelectLogicalContext) {
   d_signals.zero();
   d_dst.zero();
 
-  // Distinct peer-1 fallback entries so reverting anvilGpuCtx to handle[0]
+  // Distinct peer-1 signal addresses so reverting anvilGpuCtx to handle[0]
   // would write context 0's cell and fail the assertions below.
   uintptr_t remoteAddrs0[2] = {0, reinterpret_cast<uintptr_t>(d_signals.ptr + 0)};
   uintptr_t remoteAddrs1[2] = {0, reinterpret_cast<uintptr_t>(d_signals.ptr + 1)};
   d_remoteAddrs0.copyFrom(remoteAddrs0, 2);
   d_remoteAddrs1.copyFrom(remoteAddrs1, 2);
 
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
-  ncclGinAnvilIpcBufEntry ipcEntry{};
-  ipcEntry.local_base = reinterpret_cast<uintptr_t>(d_dst.ptr);
-  // Size the window to d_dst exactly. A larger length could also cover d_signals,
-  // depending on where hipMalloc places it, and remoteSignalAddr would then resolve
-  // the signal through this entry instead of the per-context fallback above.
-  ipcEntry.length = 8;
-  ipcEntry.remote_bases[1] = reinterpret_cast<uintptr_t>(d_dst.ptr);
-  d_entry.upload(ipcEntry);
+  // Peer 1's copy of the dst window is the local d_dst.
+  DeviceBuffer<uintptr_t> d_dstVas(2);
+  uintptr_t dstVas[2] = {0, reinterpret_cast<uintptr_t>(d_dst.ptr)};
+  d_dstVas.copyFrom(dstVas, 2);
 
   ncclGinAnvilSdmaMemHandle dstMh{};
   dstMh.baseAddr = reinterpret_cast<uintptr_t>(d_dst.ptr);
+  dstMh.remote_vas = d_dstVas.ptr;
   DeviceBuffer<ncclGinAnvilSdmaMemHandle> d_dstMh(1);
   d_dstMh.upload(dstMh);
 
@@ -544,8 +520,6 @@ TEST_F(GinAnvilSdmaTemplateTest, PutValue_SelectLogicalContext) {
     hostCtx[i].layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
     hostCtx[i].signals = d_signals.ptr + i;
     hostCtx[i].signal_remote_addrs = (i == 0) ? d_remoteAddrs0.ptr : d_remoteAddrs1.ptr;
-    hostCtx[i].ipcTable = d_entry.ptr;
-    hostCtx[i].ipcTableCount = 1;
     hostCtx[i].nRanks = 2;
     hostCtx[i].rank = 0;
     hostCtx[i].sdmaThreshold = 4096;
@@ -602,12 +576,12 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SdmaCounterFence) {
   DeviceBuffer<uint8_t> d_dst(512);
   DeviceBuffer<uint64_t> d_counters(1);
   d_counters.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 0);
   host.ctx.counters = d_counters.ptr;
   d_h.upload(host);
   resetQuietCount();
@@ -634,7 +608,7 @@ __global__ void kernelFlushMultiDirty(TemplateHarness* h, uint64_t* dirty) {
 TEST_F(GinAnvilSdmaTemplateTest, Flush_MultiDirtyBits) {
   DeviceBuffer<uint8_t> d_src(1);
   DeviceBuffer<uint8_t> d_dst(1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(4);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(4);
   DeviceBuffer<TemplateHarness> d_h(1);
@@ -649,7 +623,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Flush_MultiDirtyBits) {
   d_row.copyFrom(rowHost, 4);
 
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.numChannels = 2;
   host.ctx.sdmaDirty = d_dirty.ptr;
   host.ctx.queueHandles = reinterpret_cast<void**>(d_row.ptr);
@@ -678,7 +652,7 @@ __global__ void kernelFlushCoopAny(TemplateHarness* h, uint64_t* dirty) {
 TEST_F(GinAnvilSdmaTemplateTest, Flush_CoopAnyQuietsAllDirtyPeers) {
   DeviceBuffer<uint8_t> d_src(1);
   DeviceBuffer<uint8_t> d_dst(1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
@@ -686,7 +660,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Flush_CoopAnyQuietsAllDirtyPeers) {
   uint64_t mask = (1ULL << 0) | (1ULL << 1);
   d_dirty.copyFrom(&mask, 1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.sdmaDirty = d_dirty.ptr;
   d_h.upload(host);
   resetQuietCount();
@@ -740,14 +714,14 @@ static void releaseHoldQuiet() {
 TEST_F(GinAnvilSdmaTemplateTest, MarkSdmaDirty_SetsPeerBit) {
   DeviceBuffer<uint8_t> d_src(1);
   DeviceBuffer<uint8_t> d_dst(1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.zero();
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.sdmaDirty = d_dirty.ptr;
   d_h.upload(host);
   kernelMarkSdmaDirty<<<1, 1>>>(d_h.ptr, d_dirty.ptr, /*peer=*/1);
@@ -758,7 +732,7 @@ TEST_F(GinAnvilSdmaTemplateTest, MarkSdmaDirty_SetsPeerBit) {
 TEST_F(GinAnvilSdmaTemplateTest, Flush_CapturesAndClearsDirty) {
   DeviceBuffer<uint8_t> d_src(1);
   DeviceBuffer<uint8_t> d_dst(1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
@@ -766,7 +740,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Flush_CapturesAndClearsDirty) {
   uint64_t one = 1;
   d_dirty.copyFrom(&one, 1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   resetQuietCount();
   kernelFlushQuiet<<<1, 1>>>(d_h.ptr, d_dirty.ptr);
   syncAndCheck();
@@ -779,7 +753,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Flush_CapturesAndClearsDirty) {
 TEST_F(GinAnvilSdmaTemplateTest, Flush_MarkDuringQuietSurvives) {
   DeviceBuffer<uint8_t> d_src(1);
   DeviceBuffer<uint8_t> d_dst(1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
@@ -787,7 +761,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Flush_MarkDuringQuietSurvives) {
   uint64_t one = 1;
   d_dirty.copyFrom(&one, 1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   resetQuietCount();
   setMarkDirtyOnQuiet(d_dirty.ptr, 1ULL << 1);
   kernelFlushQuiet<<<1, 1>>>(d_h.ptr, d_dirty.ptr);
@@ -833,7 +807,7 @@ static unsigned long long readInQuiet() {
 TEST_F(GinAnvilSdmaTemplateTest, Flush_ClearsOnlyAfterDraining) {
   DeviceBuffer<uint8_t> d_src(1);
   DeviceBuffer<uint8_t> d_dst(1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
@@ -843,7 +817,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Flush_ClearsOnlyAfterDraining) {
   uint64_t one = 1;
   d_dirty.copyFrom(&one, 1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
 
   hipStream_t s0 = nullptr;
   hipStream_t s1 = nullptr;
@@ -905,13 +879,13 @@ TEST_F(GinAnvilSdmaTemplateTest, Get_IpcCopiesRemoteToLocal) {
   DeviceBuffer<uint8_t> d_dst(static_cast<size_t>(kN));
   d_src.copyFrom(pat);
   d_dst.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
-  mapIpcTo(&host, &d_entry, &d_src, static_cast<size_t>(kN));
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
+  mapPeerSrcWindow(&host, &d_peer, &d_src);
   d_h.upload(host);
   kernelGetIpc<<<1, 1>>>(d_h.ptr, static_cast<size_t>(kN));
   syncAndCheck();
@@ -930,15 +904,15 @@ TEST_F(GinAnvilSdmaTemplateTest, Get_SdmaPathSetsDirty) {
   DeviceBuffer<uint8_t> d_dst(static_cast<size_t>(kN));
   d_src.copyFrom(pat);
   d_dst.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.zero();
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
-  mapIpcTo(&host, &d_entry, &d_src, static_cast<size_t>(kN));
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 0);
+  mapPeerSrcWindow(&host, &d_peer, &d_src);
   host.ctx.sdmaDirty = d_dirty.ptr;
   d_h.upload(host);
   kernelGetIpc<<<1, 1>>>(d_h.ptr, static_cast<size_t>(kN));
@@ -950,7 +924,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Get_SdmaPathSetsDirty) {
   }
 }
 
-// H15: bytes==0 is a no-op even when the IPC table would otherwise hit.
+// H15: bytes==0 is a no-op even when the peer's src window resolves.
 TEST_F(GinAnvilSdmaTemplateTest, Get_ZeroBytesNoOp) {
   constexpr int kN = 16;
   std::vector<uint8_t> pat(kN, 0xAB);
@@ -958,15 +932,15 @@ TEST_F(GinAnvilSdmaTemplateTest, Get_ZeroBytesNoOp) {
   DeviceBuffer<uint8_t> d_dst(static_cast<size_t>(kN));
   d_src.copyFrom(pat);
   d_dst.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.zero();
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
-  mapIpcTo(&host, &d_entry, &d_src, static_cast<size_t>(kN));
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
+  mapPeerSrcWindow(&host, &d_peer, &d_src);
   host.ctx.sdmaDirty = d_dirty.ptr;
   d_h.upload(host);
   kernelGetIpc<<<1, 1>>>(d_h.ptr, 0);
@@ -985,15 +959,15 @@ TEST_F(GinAnvilSdmaTemplateTest, Get_MissingHandleFallsBackToIpc) {
   DeviceBuffer<uint8_t> d_dst(static_cast<size_t>(kN));
   d_src.copyFrom(pat);
   d_dst.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.zero();
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
-  mapIpcTo(&host, &d_entry, &d_src, static_cast<size_t>(kN));
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 0);
+  mapPeerSrcWindow(&host, &d_peer, &d_src);
   host.ctx.sdmaDirty = d_dirty.ptr;
   host.ctx.queueHandles = nullptr;
   d_h.upload(host);
@@ -1011,7 +985,7 @@ struct SdmaEnv {
   static constexpr int kQueues = 4;
   DeviceBuffer<uint8_t> src{1};
   DeviceBuffer<uint8_t> dst{1};
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> entry{1};
+  DeviceBuffer<PeerAddrs> peerAddrs{1};
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> q{kQueues};
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> row{kQueues};
   DeviceBuffer<TemplateHarness> h{1};
@@ -1020,7 +994,7 @@ struct SdmaEnv {
 
   explicit SdmaEnv(uint64_t dirtyBits, int numChannels = 1) {
     dirty.copyFrom(&dirtyBits, 1);
-    uploadHarness(&h, &host, &src, &dst, &entry, &q, &row, 128);
+    uploadHarness(&h, &host, &src, &dst, &peerAddrs, &q, &row, 128);
     q.zero();
     std::vector<sdma_anvil::SdmaQueueDeviceHandle*> rowHost(kQueues);
     for (int i = 0; i < kQueues; ++i) rowHost[i] = q.ptr + i;
@@ -1046,10 +1020,10 @@ struct SdmaEnv {
 };
 
 // H17: FlushAsync records the dirty channels and queue target of the requested peer without quieting or clearing them.
-__global__ void kernelFlushAsync(TemplateHarness* h, ncclGinRequest_t* req, int peer) {
+__global__ void kernelFlushAsync(TemplateHarness* h, ncclGinRequest_t* req, int peer, int nRanks = 2) {
   ncclGinCtx ginCtx{};
   ginCtx.handle = &h->ctx;
-  ginCtx.nRanks = 2;
+  ginCtx.nRanks = nRanks;
   ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(ginCtx, peer, req, false, nullptr, 0);
 }
 
@@ -1173,16 +1147,16 @@ TEST_P(GinAnvilSdmaStandaloneSignalQuietTest, SkipsQuietWhateverTheDirtyBitSays)
   // rather than the nullptr early-out; the params pick which peer's bit is set.
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.copyFrom(&p.dirtyBits, 1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 0);
   host.ctx.signals = d_signals.ptr;
   host.ctx.nSignals = 2;
   host.ctx.sdmaDirty = d_dirty.ptr;
-  mapIpcTo(&host, &d_entry, &d_signals, 2 * sizeof(uint64_t));
+  mapPeerSignals(&host, &d_peer, &d_signals);
   d_h.upload(host);
   resetQuietCount();
   resetThreadfenceCount();
@@ -1217,16 +1191,16 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_WindowedIpcPutWeakSignalSkipsQuietWhenClean
   DeviceBuffer<uint64_t> d_dirty(1);
   uint64_t peer0Bit = 1ULL << 0;  // peer 0 dirty; signal targets peer 1
   d_dirty.copyFrom(&peer0Bit, 1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(2);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.signals = d_signals.ptr;
   host.ctx.nSignals = 2;
   host.ctx.sdmaDirty = d_dirty.ptr;
-  mapIpcToTwo(&host, &d_entry, &d_dst, static_cast<size_t>(kN), &d_signals, 2 * sizeof(uint64_t));
+  mapPeerSignals(&host, &d_peer, &d_signals);
   d_h.upload(host);
   resetQuietCount();
   resetThreadfenceCount();
@@ -1280,16 +1254,16 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_WindowedIpcPutDoesNotQuietEarlierSdmaToSame
   d_signals.zero();
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(2);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.signals = d_signals.ptr;
   host.ctx.nSignals = 2;
   host.ctx.sdmaDirty = d_dirty.ptr;
-  mapIpcToTwo(&host, &d_entry, &d_dst, static_cast<size_t>(kSdma), &d_signals, 2 * sizeof(uint64_t));
+  mapPeerSignals(&host, &d_peer, &d_signals);
   d_h.upload(host);
   resetQuietCount();
   resetThreadfenceCount();
@@ -1345,15 +1319,14 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_WindowedIpcPutCounterOnlySkipsQuietWhenClea
   DeviceBuffer<uint64_t> d_dirty(1);
   uint64_t peer0Bit = 1ULL << 0;  // peer 0 dirty; counter put targets peer 1
   d_dirty.copyFrom(&peer0Bit, 1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.counters = d_counters.ptr;
   host.ctx.sdmaDirty = d_dirty.ptr;
-  mapIpcTo(&host, &d_entry, &d_dst, static_cast<size_t>(kN));
   d_h.upload(host);
   resetQuietCount();
   resetThreadfenceCount();
@@ -1377,16 +1350,16 @@ TEST_F(GinAnvilSdmaTemplateTest, PutValue_WindowedIpcPutWeakSignalSkipsQuietWhen
   DeviceBuffer<uint64_t> d_dirty(1);
   uint64_t peer0Bit = 1ULL << 0;  // peer 0 dirty; signal targets peer 1
   d_dirty.copyFrom(&peer0Bit, 1);
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(2);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_dst, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_dst, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.signals = d_signals.ptr;
   host.ctx.nSignals = 2;
   host.ctx.sdmaDirty = d_dirty.ptr;
-  mapIpcToTwo(&host, &d_entry, &d_dst, sizeof(uint64_t), &d_signals, 2 * sizeof(uint64_t));
+  mapPeerSignals(&host, &d_peer, &d_signals);
   d_h.upload(host);
   resetQuietCount();
   resetThreadfenceCount();
@@ -1408,10 +1381,7 @@ static uint64_t downloadU64(const DeviceBuffer<uint8_t>& buf) {
   return v;
 }
 
-// Peer 1, one channel, sdmaChannel 0: markSdmaDirty sets bit peer * numCh + effCh.
-constexpr uint64_t kPeer1DirtyBit = 1ULL << 1;
-
-// mapDst IPC-maps dst; remoteSignalAddrs routes signals only via signal_remote_addrs and enables fusion on OSS7.
+// mapDst gives peer 1 a copy of dst; fusedSignal lets an SDMA put carry its SignalInc, on OSS7 only.
 struct SdmaSignalEnv {
   DeviceBuffer<uint8_t> src{1};
   DeviceBuffer<uint8_t> dst{sizeof(uint64_t)};
@@ -1419,47 +1389,30 @@ struct SdmaSignalEnv {
   DeviceBuffer<uint64_t> dirty{1};
   DeviceBuffer<uint64_t> counters{1};
   DeviceBuffer<uintptr_t> sigAddrs{2};
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> entry{2};
+  DeviceBuffer<PeerAddrs> peerAddrs{1};
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> q{1};
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> row{2};
   DeviceBuffer<TemplateHarness> h{1};
   TemplateHarness host{};
 
-  SdmaSignalEnv(int threshold, bool mapDst, bool remoteSignalAddrs) {
+  SdmaSignalEnv(int threshold, bool mapDst, bool fusedSignal) {
     dst.zero();
     signals.zero();
     dirty.zero();
-    uploadHarness(&h, &host, &src, &dst, &entry, &q, &row, threshold);
+    uploadHarness(&h, &host, &src, &dst, &peerAddrs, &q, &row, threshold);
     host.ctx.signals = signals.ptr;
     host.ctx.nSignals = 2;
     host.ctx.sdmaDirty = dirty.ptr;
     host.ctx.counters = counters.ptr;
     sigAddrs.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(signals.ptr)});
-    host.ctx.signal_remote_addrs = remoteSignalAddrs ? sigAddrs.ptr : nullptr;
-    if (remoteSignalAddrs) {
-      mapIpcTo(&host, &entry, &dst, sizeof(uint64_t));  // Signals resolve only via signal_remote_addrs[peer].
-    } else if (mapDst) {
-      mapIpcToTwo(&host, &entry, &dst, sizeof(uint64_t), &signals, 2 * sizeof(uint64_t));
-    } else {
-      mapIpcTo(&host, &entry, &signals, 2 * sizeof(uint64_t));
-    }
+    host.ctx.signal_remote_addrs = sigAddrs.ptr;
+    host.ctx.fusedSdmaSignal = fusedSignal ? 1 : 0;
+    if (!mapDst) host.dstMh.remote_vas = nullptr;
     h.upload(host);
     resetQuietCount();
     resetThreadfenceCount();
   }
 };
-
-// sizeof(T) > sdmaThreshold takes the SDMA path and marks dirty; at the threshold it stays on IPC and leaves it clean.
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_ThresholdPicksSdmaOrIpcPath) {
-  for (const int threshold : {0, static_cast<int>(sizeof(uint64_t))}) {
-    SCOPED_TRACE(::testing::Message() << "sdmaThreshold=" << threshold);
-    SdmaSignalEnv env(threshold, /*mapDst=*/true, /*remoteSignalAddrs=*/false);
-    kernelPutValueSdma<<<1, 1>>>(env.h.ptr);
-    syncAndCheck();
-    EXPECT_EQ(downloadU64(env.dst), 0xAABBCCDDEEFF0011ULL);
-    EXPECT_EQ(env.dirty.download(), threshold == 0 ? kPeer1DirtyBit : 0ULL);
-  }
-}
 
 static void setStubRecordOnly(bool on) {
   sdma_anvil::SdmaStubLog log{};
@@ -1530,8 +1483,7 @@ static const std::vector<SegCase> kRel3Of4SegCases = {{kPutSeg, {kPutSeg}},
 // The put goes to peer 1, which rank and nRanks place rel ranks ahead; the first copy gives up
 // gin_sdma::ginPutLeadBytes, so the expected sizes depend on rel.
 static void checkMultiSegmentSplit(bool fused, int nRanks, int rank, const std::vector<SegCase>& cases) {
-  SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, /*remoteSignalAddrs=*/true);
-  env.host.ctx.fusedSdmaSignal = fused ? 1 : 0;
+  SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, fused);
   env.host.ctx.nRanks = nRanks;
   env.host.ctx.rank = rank;
   env.h.upload(env.host);
@@ -1597,7 +1549,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFusedSignalsLastSegment) {
   checkMultiSegmentSplit(/*fused=*/true, /*nRanks=*/2, /*rank=*/1, kUnshiftedSegCases);
   checkMultiSegmentSplit(/*fused=*/true, /*nRanks=*/4, /*rank=*/2, kRel3Of4SegCases);
   // Fusion needs SignalInc and no counter: a counter or a SignalAdd keeps one segment unfused (put, then quiet).
-  SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, /*remoteSignalAddrs=*/true);
+  SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, /*fusedSignal=*/true);
   for (const bool counter : {true, false}) {
     StubRecordOnlyScope recordOnly;
     ASSERT_TRUE(readStubLog().recordOnly);
@@ -1610,50 +1562,51 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFusedSignalsLastSegment) {
   }
 }
 
-// Unfused SDMA-path PutValue: a hit lands, marks dirty and quiets; a dst resolve miss drops the value and skips quiet.
-// A hit fences in fenceBeforeSignal and again in signalPeer; a miss issued no SDMA, so only signalPeer fences.
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_SdmaPathSignalQuietsOnlyOnHit) {
-  constexpr uint64_t kVal = 0x1122334455667788ULL;
-  for (const bool mapDst : {true, false}) {
-    SCOPED_TRACE(::testing::Message() << "mapDst=" << mapDst);
-    SdmaSignalEnv env(/*threshold=*/0, mapDst, /*remoteSignalAddrs=*/false);
-    kernelPutValueIpcSignalQuiesce<<<1, 1>>>(env.h.ptr, kVal);
+// At any threshold PutValue stores directly: the record-only stub logs no put, the value lands, no queue is marked.
+TEST_F(GinAnvilSdmaTemplateTest, PutValue_StoresDirectlyAtAnyThreshold) {
+  for (const int threshold : {0, static_cast<int>(sizeof(uint64_t))}) {
+    SCOPED_TRACE(::testing::Message() << "sdmaThreshold=" << threshold);
+    SdmaSignalEnv env(threshold, /*mapDst=*/true, /*fusedSignal=*/false);
+    StubRecordOnlyScope recordOnly;
+    ASSERT_TRUE(readStubLog().recordOnly);
+    kernelPutValueScalar<<<1, 1>>>(env.h.ptr);
     syncAndCheck();
-    EXPECT_EQ(downloadU64(env.dst), mapDst ? kVal : 0ULL);
-    EXPECT_EQ(env.dirty.download(), mapDst ? kPeer1DirtyBit : 0ULL);
-    EXPECT_EQ(env.signals.download(), 1ULL);
-    EXPECT_EQ(readQuietCount(), mapDst ? 1ULL : 0ULL);
-    EXPECT_EQ(readThreadfenceCount(), mapDst ? 2ULL : 1ULL);
+    EXPECT_EQ(readStubLog().count, 0U);
+    EXPECT_EQ(downloadU64(env.dst), 0xAABBCCDDEEFF0011ULL);
+    EXPECT_EQ(env.dirty.download(), 0ULL);
   }
 }
 
-// Fused SDMA-path PutValue issues one putSignal to the remote signal and skips the fence, quiet and signalPeer.
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_SdmaFusedSignalSkipsSignalPeer) {
-  if (!sdmaIsOss7()) {
-    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
+// Above the threshold a signalled PutValue still stores directly and signals through signalPeer, never fused into
+// an SDMA put, even where fusion is on. Only a strong signal drains the peer's queue. A dst resolve miss drops the
+// value but still signals.
+TEST_F(GinAnvilSdmaTemplateTest, PutValue_AboveThresholdSignalsAfterDirectStore) {
+  constexpr uint64_t kVal = 0x1122334455667788ULL;
+  for (const bool fusedSignal : {false, true}) {
+    for (const bool strong : {false, true}) {
+      for (const bool mapDst : {true, false}) {
+        SCOPED_TRACE(::testing::Message() << "fusedSignal=" << fusedSignal << " strong=" << strong
+                                          << " mapDst=" << mapDst);
+        SdmaSignalEnv env(/*threshold=*/0, mapDst, fusedSignal);
+        sdma_anvil::SdmaStubLog log{};
+        {
+          StubRecordOnlyScope recordOnly;
+          ASSERT_TRUE(readStubLog().recordOnly);
+          kernelPutValueIpcSignalQuiesce<<<1, 1>>>(env.h.ptr, kVal, /*signalId=*/1, strong);
+          syncAndCheck();
+          log = readStubLog();
+        }
+        const unsigned nQuiet = strong ? 1U : 0U;
+        ASSERT_EQ(log.count, nQuiet);
+        if (strong) EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubQuiet);
+        EXPECT_EQ(downloadU64(env.dst), mapDst ? kVal : 0ULL);
+        EXPECT_EQ(env.dirty.download(), 0ULL);
+        EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
+        EXPECT_EQ(readQuietCount(), static_cast<unsigned long long>(nQuiet));
+        EXPECT_EQ(readThreadfenceCount(), 1ULL);
+      }
+    }
   }
-  constexpr uint64_t kVal = 0x5A5A5A5A5A5A5A5AULL;
-  SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, /*remoteSignalAddrs=*/true);
-  sdma_anvil::SdmaStubLog log{};
-  {
-    StubRecordOnlyScope recordOnly;
-    ASSERT_TRUE(readStubLog().recordOnly);
-    kernelPutValueIpcSignalQuiesce<<<1, 1>>>(env.h.ptr, kVal, /*signalId=*/1);
-    syncAndCheck();
-    log = readStubLog();
-  }
-  ASSERT_EQ(log.count, 1U);
-  EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubPutSignal);
-  EXPECT_EQ(log.calls[0].dst, static_cast<void*>(env.dst.ptr));
-  EXPECT_EQ(log.calls[0].size, sizeof(uint64_t));
-  EXPECT_EQ(log.calls[0].signal, env.signals.ptr + 1) << "signal_remote_addrs[peer 1] + signalId * 8";
-  EXPECT_EQ(env.dirty.download(), kPeer1DirtyBit);
-  EXPECT_EQ(env.signals.copyTo()[1], 0ULL);
-  EXPECT_EQ(readQuietCount(), 0ULL);
-  EXPECT_EQ(readThreadfenceCount(), 0ULL);
-  kernelPutValueIpcSignalQuiesce<<<1, 1>>>(env.h.ptr, kVal, /*signalId=*/1);  // Copying stub: the value must land.
-  syncAndCheck();
-  EXPECT_EQ(downloadU64(env.dst), kVal);
 }
 
 // H26: system-fence count on each signal path. On the clean-queue IPC SignalInc
@@ -1686,18 +1639,18 @@ TEST_P(GinAnvilSdmaSignalFenceTest, FenceCount) {
   d_counters.zero();
   DeviceBuffer<uint64_t> d_dirty(1);
   d_dirty.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(2);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 128);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 128);
   host.ctx.signals = d_signals.ptr;
   host.ctx.nSignals = 2;
   host.ctx.counters = d_counters.ptr;
   host.ctx.nCounters = 1;
   host.ctx.sdmaDirty = d_dirty.ptr;
-  mapIpcToTwo(&host, &d_entry, &d_dst, bytes, &d_signals, 2 * sizeof(uint64_t));
+  mapPeerSignals(&host, &d_peer, &d_signals);
   d_h.upload(host);
   resetQuietCount();
   resetThreadfenceCount();
@@ -1716,7 +1669,7 @@ TEST_P(GinAnvilSdmaSignalFenceTest, FenceCount) {
   EXPECT_EQ(readThreadfenceCount(), p.expectSystem);
 }
 
-// SdmaThenSignal is not fused (no signal_remote_addrs), so fenceBeforeSignal
+// SdmaThenSignal is not fused (mapPeerSignals clears fusedSdmaSignal), so fenceBeforeSignal
 // quiets and system-fences, then signalPeer fences again before the atomic.
 // expectSystem pins how many NCCL_GIN_THREADFENCE_SYSTEM fences each path emits
 // now, not the 2 -> 1 drop on IpcSignal: the stub counts only that macro, and the
@@ -1738,15 +1691,15 @@ INSTANTIATE_TEST_SUITE_P(
 // The strong launches below pass strong=true to the weak kernels. That forces
 // the intermediate default arguments, which the weak call sites omit.
 
-// Buffers for the H27 cases: a 2-rank harness with a real sdmaDirty word and the
-// dst window plus signal cells in the IPC table.
+// Buffers for the H27 cases: a 2-rank harness with a real sdmaDirty word, and
+// peer 1's dst window and signal cells in the local buffers.
 struct StrongSignalFixture {
   static constexpr size_t kBytes = 512;
   DeviceBuffer<uint8_t> d_src{kBytes};
   DeviceBuffer<uint8_t> d_dst{kBytes};
   DeviceBuffer<uint64_t> d_signals{2};
   DeviceBuffer<uint64_t> d_dirty{1};
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry{2};
+  DeviceBuffer<PeerAddrs> d_peer{1};
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q{1};
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row{2};
   DeviceBuffer<TemplateHarness> d_h{1};
@@ -1757,11 +1710,11 @@ struct StrongSignalFixture {
     d_dst.zero();
     d_signals.zero();
     d_dirty.zero();
-    uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, threshold);
+    uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, threshold);
     host.ctx.signals = d_signals.ptr;
     host.ctx.nSignals = 2;
     host.ctx.sdmaDirty = d_dirty.ptr;
-    mapIpcToTwo(&host, &d_entry, &d_dst, kBytes, &d_signals, 2 * sizeof(uint64_t));
+    mapPeerSignals(&host, &d_peer, &d_signals);
     d_h.upload(host);
     resetQuietCount();
     resetThreadfenceCount();
@@ -1843,10 +1796,10 @@ TEST_F(GinAnvilSdmaTemplateTest, PutValue_StrongSignalQuietsPeerQueue) {
   EXPECT_EQ(downloadU64(f.d_dst), kVal);
 }
 
-// H28: VA signals. The cell sits inside the dst window, which the fixture
-// IPC-maps for kBytes, past every payload these cases write. A zeroed VA
-// descriptor aliases indexedSignal.signalId to 0, so an untouched indexed cell
-// 0 also shows the VA descriptor was not read as indexed.
+// H28: VA signals. The cell sits inside the dst window, past every payload
+// these cases write. A zeroed VA descriptor aliases indexedSignal.signalId to
+// 0, so an untouched indexed cell 0 also shows the VA descriptor was not read
+// as indexed.
 constexpr size_t kVaSignalOff = 256;
 constexpr uint64_t kVaPutValue = 0x1122334455667788ULL;
 
@@ -1922,28 +1875,27 @@ TEST_F(GinAnvilSdmaTemplateTest, ResetSignal_VaClearsWindowCell) {
   EXPECT_EQ(f.d_signals.copyTo(), (std::vector<uint64_t>{7, 7}));
 }
 
-// Fused SDMA signal, indexed or VA. A weak one is a single putSignal. A strong
+// Fused SDMA signal on a Put, indexed or VA. A weak one is a single putSignal. A strong
 // one quiets the peer's queues and fences first, then still fuses, so the put
 // it carries is never waited on. The stub putSignal does not bump the cell, so
 // cells left at 0 show signalPeer did not run. useSdmaFusedSignal compiles to
 // false off gfx1250, where these cases would pass without reaching the fused path.
-static void checkFusedSignal(bool va, bool putValue, bool strong) {
-  SCOPED_TRACE(::testing::Message() << "va=" << va << " putValue=" << putValue << " strong=" << strong);
+static void checkFusedSignal(bool va, bool strong) {
+  SCOPED_TRACE(::testing::Message() << "va=" << va << " strong=" << strong);
   StrongSignalFixture f(0);
   DeviceBuffer<uintptr_t> d_sigAddrs(2);
   uintptr_t sigAddrs[2] = {reinterpret_cast<uintptr_t>(f.d_signals.ptr),
                            reinterpret_cast<uintptr_t>(f.d_signals.ptr)};
   d_sigAddrs.copyFrom(sigAddrs, 2);
   f.host.ctx.signal_remote_addrs = d_sigAddrs.ptr;
+  f.host.ctx.fusedSdmaSignal = 1;
   f.d_h.upload(f.host);
   sdma_anvil::SdmaStubLog log{};
   {
     StubRecordOnlyScope recordOnly;
     ASSERT_TRUE(readStubLog().recordOnly);
     if (va) {
-      kernelPutVaSignal<<<1, 1>>>(f.d_h.ptr, putValue, StrongSignalFixture::kBytes / 2, strong);
-    } else if (putValue) {
-      kernelPutValueIpcSignalQuiesce<<<1, 1>>>(f.d_h.ptr, kVaPutValue, /*signalId=*/1, strong);
+      kernelPutVaSignal<<<1, 1>>>(f.d_h.ptr, /*putValue=*/false, StrongSignalFixture::kBytes / 2, strong);
     } else {
       kernelPutSignalQuiesce<<<1, 1>>>(f.d_h.ptr, /*hasWins=*/true, StrongSignalFixture::kBytes / 2,
                                        /*signalId=*/1, /*hasCounter=*/false, ncclGinSignalInc, strong);
@@ -1970,9 +1922,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FusedSdmaSignal_StrongQuietsPeerQueuesFirst) {
     GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
   }
   for (const bool va : {false, true}) {
-    for (const bool putValue : {false, true}) {
-      checkFusedSignal(va, putValue, /*strong=*/true);
-    }
+    checkFusedSignal(va, /*strong=*/true);
   }
 }
 
@@ -1981,9 +1931,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FusedSdmaSignal_WeakIssuesOnlyPutSignal) {
     GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
   }
   for (const bool va : {false, true}) {
-    for (const bool putValue : {false, true}) {
-      checkFusedSignal(va, putValue, /*strong=*/false);
-    }
+    checkFusedSignal(va, /*strong=*/false);
   }
 }
 
@@ -2170,12 +2118,12 @@ static auto expectSdmaModeDataLands = [](uint8_t mode) {
   DeviceBuffer<uint8_t> d_dst(static_cast<size_t>(kN));
   d_src.copyFrom(pat);
   d_dst.zero();
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
+  DeviceBuffer<PeerAddrs> d_peer(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
   DeviceBuffer<TemplateHarness> d_h(1);
   TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_entry, &d_q, &d_row, 0);
+  uploadHarness(&d_h, &host, &d_src, &d_dst, &d_peer, &d_q, &d_row, 0);
   kernelPutDataMode<<<1, 1>>>(d_h.ptr, static_cast<size_t>(kN), mode);
   ASSERT_EQ(hipGetLastError(), hipSuccess);
   ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
@@ -2650,12 +2598,12 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerRequestDrainsThePeersQueues
   env.splitPeers.upload(1ULL << 3);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   EXPECT_EQ(readRequest(d_req).channelMask, 0u) << "nothing dirty, nothing to wait for";
 
   env.dirty.upload(1ULL << 0);
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   const ncclGinAnvilSdmaRequest req = readRequest(d_req);
   EXPECT_EQ(req.peer, 3);
@@ -2680,7 +2628,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_SplitPeerSkipsQueuesItsPiecesDoNotUs
     env.dirty.upload(1ULL << 0);
     DeviceBuffer<ncclGinRequest_t> d_req(1);
     d_req.zero();
-    kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, c.peer);
+    kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, c.peer, kSplitRanks);
     syncAndCheck();
     EXPECT_NE(readRequest(d_req).channelMask & nccl::gin::anvil::detail::kSdmaSplitRequest, 0u);
     kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
@@ -2701,7 +2649,7 @@ TEST_F(GinAnvilSdmaTemplateTest, WaitTimeout_SplitPeerCoversOnlyWorkBeforeFlushA
   for (int i = 0; i < 3; ++i) env.setQueue(i, before[i], 0);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   DeviceBuffer<ncclResult_t> d_result(1);
   auto waitWithLag = [&](int laggingQueue, uint64_t laggingAhead, uint64_t laggingLag) {
@@ -2733,12 +2681,12 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_UnsplitPeerWaitsOnItsOwnQueue) {
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
   env.dirty.upload(1ULL << 2);
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   EXPECT_EQ(readRequest(d_req).channelMask, 0u) << "only peer 2 is dirty";
 
   env.dirty.upload((1ULL << 2) | (1ULL << 3));
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/3, kSplitRanks);
   syncAndCheck();
   const ncclGinAnvilSdmaRequest req = readRequest(d_req);
   EXPECT_EQ(req.peer, 3);
@@ -2776,7 +2724,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_SplitPostsAndDrainsThroughEachQueuesSlot) {
   env.dirty.upload(1ULL << 3);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/2);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/2, kSplitRanks);
   syncAndCheck();
   EXPECT_NE(readRequest(d_req).channelMask & nccl::gin::anvil::detail::kSdmaSplitRequest, 0u);
   kernelWait<<<1, 1>>>(env.h.ptr, d_req.ptr, nullptr);
@@ -2806,7 +2754,7 @@ struct WidePodEnv {
   static constexpr int kWords = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS;
   DeviceBuffer<uint8_t> src{1};
   DeviceBuffer<uint8_t> dst{1};
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> entry{1};
+  DeviceBuffer<PeerAddrs> peerAddrs{1};
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> q{kRanks};
   DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> row{kRanks};
   DeviceBuffer<TemplateHarness> h{1};
@@ -2815,7 +2763,7 @@ struct WidePodEnv {
   TemplateHarness host{};
 
   explicit WidePodEnv(std::vector<uint64_t> dirtyWords = std::vector<uint64_t>(kWords, 0)) {
-    uploadHarness(&h, &host, &src, &dst, &entry, &q, &row, 128);
+    uploadHarness(&h, &host, &src, &dst, &peerAddrs, &q, &row, 128);
     std::vector<sdma_anvil::SdmaQueueDeviceHandle> queues(kRanks);
     std::vector<sdma_anvil::SdmaQueueDeviceHandle*> rowHost(kRanks);
     for (int i = 0; i < kRanks; ++i) {
@@ -2922,19 +2870,19 @@ TEST_F(GinAnvilSdmaTemplateTest, FlushTimeout_WidePodPollsTheDirtyQueuesInBothWo
   for (int i : {6, 64, 66}) EXPECT_EQ(env.polls(i), 0ULL) << "queue " << i;
 }
 
-// kernelFlushAsync passes nRanks = 2, so this also checks FlushAsync reads the word of the peer it is given.
+// The context spans the whole pod, so FlushAsync reads the word of the peer it is given.
 TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_WidePodReadsThePeersWord) {
   WidePodEnv env({0, 1ULL << 6});  // peer 70
   env.setQueue(70, /*writeIndex=*/9, /*busyPolls=*/0);
   DeviceBuffer<ncclGinRequest_t> d_req(1);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/70);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/70, WidePodEnv::kRanks);
   syncAndCheck();
   ncclGinAnvilSdmaRequest req = readRequest(d_req);
   EXPECT_EQ(req.channelMask, 1u);
   EXPECT_EQ(req.target, 9ULL);
   d_req.zero();
-  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/6);
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/6, WidePodEnv::kRanks);
   syncAndCheck();
   EXPECT_EQ(readRequest(d_req).channelMask, 0u);
   EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{0, 1ULL << 6}));

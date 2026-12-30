@@ -149,6 +149,7 @@ util::FailureOr<SystemGraph> manifest_graph(const fb::SimulationConfig *config,
 
   SystemGraph graph;
   graph.explicit_manifest = true;
+  graph.advertise_sdma_peer_links = manifest->advertise_sdma_peer_links();
   auto base = kfd_device_from_fb(config->vm()->gpu()->device(), "vm.gpu.device", emit_error);
   if (base.failed()) {
     return util::Result::failure();
@@ -560,8 +561,9 @@ util::FailureOr<SystemGraph> load_system_graph_from_string(const std::string &js
   // Preserve the legacy loader's forward-compatible top-level behavior, but an
   // explicit manifest opts the full config into strict typo rejection. Plugin
   // fields remain plugin-owned and are validated when plugins are loaded.
-  if (validate_system_config_json(json, schema_text, emit_error).failed())
+  if (validate_system_config_json(json, schema_text, emit_error).failed()) {
     return util::Result::failure();
+  }
   return graph;
 }
 

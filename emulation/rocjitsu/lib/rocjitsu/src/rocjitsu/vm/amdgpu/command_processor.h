@@ -54,6 +54,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -170,6 +171,42 @@ public:
     scratch_allocator_ = std::move(cb);
   }
 
+  /// Returns the time to stamp now, in the GPU clock domain of gpu_timestamp()
+  /// (hsa_clock.h) for this CP's architecture.
+  using ProfilingClock = std::function<uint64_t()>;
+  /// @brief Take dispatch profiling timestamps from @p clock instead of the host clock.
+  ///
+  /// @details An extension point for out-of-tree models, such as a timing model
+  /// that reports simulated time. The clock supplies the start and end stamps of
+  /// completion signals, which HIP events and profilers read, and the timestamps
+  /// PM4 RELEASE_MEM and COPY_DATA write. Without one, these stamp gpu_timestamp().
+  ///
+  /// Threads: attach the clock before this CP's queues run and do not change it
+  /// while they do. The CP calls it from the thread that runs the CP, which is its
+  /// engine partition's thread, or the submitting thread while the CP has no
+  /// engine. Calls from one CP never overlap. CPs of other partitions or engines
+  /// call concurrently, so a clock shared between CPs must synchronize itself.
+  ///
+  /// Values: the CP writes them as returned; it does not rebase or clamp them,
+  /// except that a completion signal's end stamp is at least its start + 1.
+  /// - Return non-decreasing values on one CP. HIP and profilers report the
+  ///   difference of two stamps as elapsed time.
+  /// - Never return less than gpu_timestamp() read when the client that reads the
+  ///   stamp initialized. ROCr translates stamps with clock samples taken from the
+  ///   host clock (KFD get_clock_counters), and reports a dispatch whose stamps
+  ///   precede its client's first sample as having zero start and end times. A
+  ///   client samples before it creates queues, so a clock that never falls behind
+  ///   the host clock reading taken when the stamped queue was created is safe,
+  ///   including for a client that attaches long after the engine started.
+  /// - A clock shared between CPs of several engines or VMs owns their common time
+  ///   base. Starting or restarting one engine must not shift the stamps that
+  ///   another engine's queues are measuring.
+  void set_profiling_clock(ProfilingClock clock) { profiling_clock_ = std::move(clock); }
+
+  /// @brief The timestamp a dispatch profiling stamp taken now records: the
+  /// profiling clock's, or gpu_timestamp() without one.
+  uint64_t profiling_timestamp() const;
+
   /// @brief Number of shader engines per XCC (array_count / simd_arrays_per_engine).
   /// Used as the divisor when publishing COMPUTE_TMPRING_SIZE.WAVES so that
   /// rocm-dbgapi's scratch_memory_region does not disable private access.
@@ -177,7 +214,8 @@ public:
     scratch_wave_divisor_ = se_per_xcc == 0 ? 1 : se_per_xcc;
   }
 
-  /// @brief Configure scratch-backed wave slots independently of CU execution slots.
+  /// @brief Set the common scratch ID stride. A CU can use at most its wave slots.
+  /// Without an explicit stride, the largest CU determines the stride for all CUs.
   void set_scratch_slots_per_cu(uint32_t slots);
 
   /// @brief Tell this CP where its XCD sits among the SoC's XCDs.
@@ -245,6 +283,10 @@ public:
   [[nodiscard]] QueuePrepareCloseStatus
   prepare_preempt_queue_registration(uint64_t registration_id) noexcept;
 
+  /// @brief Remove one registration under the binding's close policy.
+  [[nodiscard]] QueuePrepareCloseStatus
+  prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
+
   /// @brief Register one DRM indirect-buffer submission queue.
   [[nodiscard]] bool register_drm_queue(ComputeQueueConfig config);
   /// @brief Cancel DRM work before its frontend revokes the process VM binding.
@@ -256,6 +298,10 @@ public:
   void unregister_queue(uint32_t queue_id, uint32_t process_id);
   void set_queue_cu_selection(uint32_t queue_id, uint32_t process_id,
                               const QueueCuSelection &enabled_cus);
+
+  /// Select CUs for a live owner registration and its fanout replicas.
+  [[nodiscard]] QueueCuSelectionStatus
+  set_registered_queue_cu_selection(uint64_t registration_id, const QueueCuSelection &selection);
 
   /// @brief Enqueue a doorbell for a specific queue registration without waiting on execution.
   void notify_queue_doorbell(uint64_t registration_id, uint64_t value);
@@ -301,6 +347,13 @@ public:
     }
   }
 
+  /// Observe this processor's packet admission and execution end after the
+  /// VM plugin group. Install during setup. Other plugin events and lifecycle
+  /// callbacks stay with the VM group.
+  void add_local_plugin(std::shared_ptr<ExecutionPlugin> plugin) {
+    dispatch_observers_.add(std::move(plugin));
+  }
+
   void add_spi(ShaderProcessorInput *spi);
 
   /// @brief Attach a CU during topology construction, before execution starts.
@@ -314,19 +367,19 @@ public:
                                                 simdojo::PortProtocol::DISPATCH);
     dispatch_ports_.push_back(add_port(std::move(port)));
     cus_.push_back(cu);
-    if (configured_scratch_slots_per_cu_ != 0) {
-      cu->set_scratch_slots_per_cu(configured_scratch_slots_per_cu_);
-    }
+    const uint32_t sgprs = cu->sgpr_allocation_block_size();
+    const uint32_t vgprs = cu->vgpr_allocation_block_size();
+    registers_.include({sgprs, sgprs, vgprs, vgprs});
     scratch_shader_engine_count_ =
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
-    scratch_waves_per_se_ =
-        std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
+    layout_scratch_ids();
     cu->set_dispatch_driver(dispatch_threads_ > 1, doorbell_event_);
     if (auto rank = xcc_id()) {
       cu->set_xcc_id(*rank);
     }
     cu->set_queue_fault_sink(&queue_fault_sink_);
     cu->set_cluster_operations(&cluster_operations_);
+    cu->set_shader_engine_scratch_operations(&shader_engine_scratch_operations_);
     bind_retirement(*cu);
     cu->set_gpu_vm(gpu_vm_);
     // Forward the shared GWS store (like set_gpu_vm above) so a CU added after the
@@ -335,8 +388,10 @@ public:
       cu->set_gws_device(gws_device_);
     }
     cu->set_on_idle([this]() { on_cu_idle(); });
-    cu->set_on_pool_ready([this, cu]() { on_cu_pool_ready(cu); });
-    on_cu_pool_ready(cu);
+    if (!cu->externally_driven()) {
+      cu->set_on_pool_ready([this, cu]() { on_cu_pool_ready(cu); });
+      on_cu_pool_ready(cu);
+    }
   }
 
   void startup() override;
@@ -540,6 +595,10 @@ public:
   const std::vector<simdojo::Port *> &dispatch_ports() const { return dispatch_ports_; }
   const std::vector<ComputeUnitCore *> &compute_units() const { return cus_; }
 
+  /// @brief Exclusive bound on a shader engine's scratch scoreboard IDs: the
+  /// extent of the CUs' fixed ID ranges (set_scratch_slots_per_cu()).
+  uint32_t scratch_waves_per_se() const { return scratch_waves_per_se_; }
+
   /// @brief Return LDS targets selected by a cluster multicast mask.
   /// @details Resolve targets only after all cluster peers have been admitted.
   /// Dispatch plugin callbacks may run before cluster admission is complete.
@@ -659,9 +718,13 @@ private:
     CommandProcessor *owner_ = nullptr;
   };
 
+  /// Lay out disjoint scratch ID ranges using the configured stride or the largest CU.
+  void layout_scratch_ids();
+  /// Bounds shared by all XCDs when addressing the same scratch pool.
+  uint32_t device_scratch_waves_per_se() const;
+  uint32_t device_scratch_shader_engine_count() const;
+
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
-  [[nodiscard]] QueuePrepareCloseStatus
-  prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
   [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
                                                                  QueueCloseMode mode) noexcept;
 
@@ -688,6 +751,12 @@ private:
   [[nodiscard]] VmAccessOutcome init_wavefront_regs(ComputeUnitCore *cu, Wavefront *wf,
                                                     const DispatchEntry &entry,
                                                     uint32_t global_wg_id, uint32_t wf_index_in_wg);
+
+  [[nodiscard]] VmAccessOutcome init_wavefront_scratch(ComputeUnitCore *cu, Wavefront *wf,
+                                                       const DispatchEntry &entry,
+                                                       uint32_t global_wg_id,
+                                                       uint32_t wf_index_in_wg, uint32_t sys_idx,
+                                                       int flat_scratch_init_sgpr);
 
   void handle_doorbell(simdojo::Tick timestamp);
 
@@ -798,7 +867,8 @@ private:
   /// the one before it. Packets that run no shader are copied across as well, by
   /// replicate_non_kernel_entry(), so a replica's entry list is the owner's whole
   /// sequence rather than a subsequence of it.
-  void fan_out_dispatch(DispatchEntry &dp, const DispatchLaunchMetadata &launch_metadata);
+  void fan_out_dispatch(DispatchEntry &dp, const DispatchLaunchMetadata &launch_metadata,
+                        std::span<const uint32_t> participants);
 
   /// @brief Give every peer XCD a copy of a packet that runs no shader.
   ///
@@ -1010,6 +1080,31 @@ private:
   size_t active_queue_registrations_ = 0;
 
   size_t next_cu_ = 0;
+  // Static physical limits of this XCD and of the full fan-out topology.
+  struct RegisterLimits {
+    uint32_t min_sgprs = UINT32_MAX, max_sgprs = 0;
+    uint32_t min_vgprs = UINT32_MAX, max_vgprs = 0;
+    void include(RegisterLimits other) {
+      min_sgprs = std::min(min_sgprs, other.min_sgprs);
+      max_sgprs = std::max(max_sgprs, other.max_sgprs);
+      min_vgprs = std::min(min_vgprs, other.min_vgprs);
+      max_vgprs = std::max(max_vgprs, other.max_vgprs);
+    }
+    bool fits_all(const DispatchEntry &dp) const {
+      return dp.sgprs_per_wf <= min_sgprs && dp.vgprs_per_wf <= min_vgprs;
+    }
+  };
+  RegisterLimits registers_, device_registers_;
+  std::optional<uint32_t> kernel_wave_sgprs(IsaFamily arch, uint32_t rsrc1,
+                                            const DispatchEntry &entry, bool fanout) const;
+  bool has_eligible_cu(const DispatchEntry &entry) const;
+  std::optional<uint64_t> max_wgp_lds_bytes(const DispatchEntry &entry) const;
+  bool fits_when_idle(const DispatchEntry &entry) const;
+
+  // Clocked placement rotates across shader engines. Cluster members stay
+  // within one engine and rotate across its CUs.
+  size_t next_spi_ = 0;
+  std::vector<size_t> cluster_cursors_;
   size_t next_queue_idx_ = 0;
   // Almost always accessed under hw_queue_mutex_, but the teardown path in
   // handle_doorbell() must clear it AFTER unlocking (stop_doorbell_monitor() joins
@@ -1049,6 +1144,7 @@ private:
   void bind_retirement(ComputeUnitCore &cu);
   ComputeUnitCore::QueueFaultSink queue_fault_sink_;
   ComputeUnitCore::ClusterOperations cluster_operations_;
+  ComputeUnitCore::ShaderEngineScratchOperations shader_engine_scratch_operations_;
   struct PendingWorkgroupCompletion {
     ShaderProcessorInput *issuer;
     uint32_t dispatch_id = 0;
@@ -1103,7 +1199,7 @@ private:
   simdojo::Event doorbell_event_{this, simdojo::EventType::TIMER_CALLBACK};
   simdojo::Event dispatch_continuation_event_{this, simdojo::EventType::TIMER_CALLBACK};
   bool dispatch_continuation_pending_ = false;
-  simdojo::Tick dispatch_continuation_tick_ = simdojo::TICK_MAX;
+  simdojo::Tick dispatch_continuation_tick_ = simdojo::kMaxTick;
   uintptr_t dispatch_continuation_generation_ = 0;
   // Guards changes to the shape of hw_queues_ and new_queue_states_. The
   // dispatch handler holds a shared lock while worker execution temporarily
@@ -1169,12 +1265,16 @@ private:
   std::chrono::milliseconds runtime_exception_ack_timeout_ = kRuntimeExceptionAckTimeout;
   ScratchBackingResolver scratch_resolver_;
   ScratchBackingAllocator scratch_allocator_;
-  uint32_t scratch_wave_divisor_ = 1;
+  /// Fixed while the CP's queues run; see set_profiling_clock().
+  ProfilingClock profiling_clock_;
+  /// Zero until a frontend or device topology supplies the advertised count.
+  uint32_t scratch_wave_divisor_ = 0;
   uint32_t scratch_shader_engine_count_ = 1;
   uint32_t scratch_waves_per_se_ = 1;
   uint32_t configured_scratch_slots_per_cu_ = 0;
   uint32_t scratch_xcc_id_ = 0;
   uint32_t scratch_xcc_count_ = 1;
+  DispatchObservers dispatch_observers_;
   std::unique_ptr<CompletionTracker> completion_;
 
   std::atomic<bool> invalid_pending_{false};
@@ -1189,7 +1289,7 @@ private:
   // Owned by the CP's engine thread, unlike the external poller retry below.
   // The generation rejects superseded deadlines without duplicating live retries.
   bool stall_recheck_pending_ = false;
-  simdojo::Tick stall_recheck_tick_ = simdojo::TICK_MAX;
+  simdojo::Tick stall_recheck_tick_ = simdojo::kMaxTick;
   uintptr_t stall_recheck_generation_ = 0;
   simdojo::Event stall_recheck_event_{this, simdojo::EventType::TIMER_CALLBACK};
 

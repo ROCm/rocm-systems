@@ -161,6 +161,21 @@ TEST_F(PatMicrotest, InitOneRpnModelsOnlyAllGatherAndReduceScatter) {
   }
 }
 
+// gfx1101 (111), gfx1151 (115) and gfx1250 (125) satisfy RUBIN_AND_LATER, so the upstream Rubin halving of the
+// PAT bandwidth must stay compiled out on AMD.
+TEST_F(PatMicrotest, InitOneRpnKeepsFullBandwidthOnRubinLikeAmdCompCaps) {
+  SetPatEnable(1);
+  for (int compCap : {111, 115, 125}) {
+    comm_->minCompCap = compCap;
+    ResetEnabled();
+    ASSERT_EQ(ncclSuccess, Init(NCCL_PROTO_SIMPLE));
+    for (int f : {ncclFuncAllGather, ncclFuncReduceScatter}) {
+      EXPECT_EQ(1, enabled_[f]) << compCap << " " << f;
+      EXPECT_NEAR(4.5f, Bw(f), 1e-4) << compCap << " " << f;
+    }
+  }
+}
+
 TEST_F(PatMicrotest, InitDisablesAGraphWithoutBandwidth) {
   SetPatEnable(1);
   comm_->graphs[NCCL_ALGO_PAT].nChannels = 0;

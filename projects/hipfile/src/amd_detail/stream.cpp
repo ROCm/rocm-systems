@@ -70,9 +70,9 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool blocking_only
         !blocking_only &&
         Context<Hip>::get()->hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, device_id) != 0;
 
-#ifdef AIS_TESTING
+#ifdef HIPFILE_TESTING
     // Test hook: force the blocking (non-wait-value) async path even on capable hardware, so system
-    // tests can exercise it. Compiled out of consumer builds.
+    // tests can exercise it. Compiled in only when BUILD_TESTING is on.
     if (Context<Sys>::get()->getenv("HIPFILE_FORCE_BLOCKING_ASYNC") != nullptr) {
         can_use_stream_wait_value = false;
     }

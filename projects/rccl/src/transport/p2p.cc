@@ -18,6 +18,7 @@
 #include "mem_manager.h"
 #include "shm.h"
 #include "register_inline.h"
+#include <atomic>
 
 enum p2pType {
   P2P_DIRECT,
@@ -357,6 +358,86 @@ ncclResult_t ncclP2pAllocateShareableBuffer(size_t size, int directMap, ncclIpcD
 
 ncclResult_t ncclP2pFreeShareableBuffer(ncclIpcDesc* ipcDesc) {
   return ncclSuccess;
+}
+
+// Legacy-IPC export of a buffer allocated like p2pAllocateShareableBuffer's. hipIpcGetMemHandle fails for this
+// memory under HSA_ENABLE_IPC_MODE_LEGACY=1 when the kernel driver has no legacy KFD IPC ioctls (only
+// amdgpu-dkms has them). If the probe buffer can't be allocated, P2P keeps its previous behavior.
+// rcclProbeP2pBufferExport's result; -1 until probed. The IPC mode is per process, so one probe serves every comm (two
+// threads may both probe the first time).
+static std::atomic<int> rcclP2pBufferExportCache{-1};
+
+static bool rcclProbeP2pBufferExport() {
+  void* ptr = nullptr;
+#if defined(HIP_UNCACHED_MEMORY)
+  if (hipExtMallocWithFlags(&ptr, CUDA_IPC_MIN, hipDeviceMallocUncached) != hipSuccess) {
+#else
+  if (hipExtMallocWithFlags(&ptr, CUDA_IPC_MIN, hipDeviceMallocFinegrained) != hipSuccess) {
+#endif
+    (void)hipGetLastError();
+    return true;
+  }
+  hipIpcMemHandle_t handle;
+  hipError_t res = hipIpcGetMemHandle(&handle, ptr);
+  if (res != hipSuccess) {
+    (void)hipGetLastError();
+    INFO(NCCL_INIT | NCCL_P2P, "hipIpcGetMemHandle failed on a P2P buffer (%s): no P2P between processes",
+         hipGetErrorString(res));
+  }
+  (void)hipFree(ptr);
+  return res == hipSuccess;
+}
+
+bool rcclCanExportP2pBuffer() {
+#if defined(NCCL_OS_WINDOWS)
+  return true;
+#else
+  // With cuMem, P2P buffers export through cuMem. The copy-engine staging buffers that force legacy IPC fall back to
+  // cuMem when that export fails (p2pProxyAllocateShareableBuffer).
+  if (ncclCuMemEnable()) return true;
+  int canExport = rcclP2pBufferExportCache.load(std::memory_order_relaxed);
+  if (canExport < 0) {
+    canExport = rcclProbeP2pBufferExport();
+    rcclP2pBufferExportCache.store(canExport, std::memory_order_relaxed);
+  }
+  return canExport;
+#endif
+}
+
+void rcclFillPeerAccess(int cudaDev, struct ncclPeerInfo* info) {
+  info->nPeerAccessBusIds = 0;
+  info->peerAccessListsReachable = false;
+  int ndev;
+  if (!CUDASUCCESS(cudaGetDeviceCount(&ndev))) return;
+  int nReachable = 0, nUnreachable = 0;
+  int64_t reachable[RCCL_MAX_PEER_ACCESS_LIST], unreachable[RCCL_MAX_PEER_ACCESS_LIST];
+  for (int dev = 0; dev < ndev; dev++) {
+    if (dev == cudaDev) continue;
+    char busIdStr[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
+    int64_t busId;
+    if (!CUDASUCCESS(cudaDeviceGetPCIBusId(busIdStr, NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE, dev)) ||
+        busIdToInt64(busIdStr, &busId) != ncclSuccess || busId == info->busId)
+      continue;
+    // A failed query counts as no access, as in p2pCanConnect.
+    int canAccess = 0;
+    bool reach = CUDASUCCESS(cudaDeviceCanAccessPeer(&canAccess, cudaDev, dev)) && canAccess;
+    int& n = reach ? nReachable : nUnreachable;
+    if (n < RCCL_MAX_PEER_ACCESS_LIST) (reach ? reachable : unreachable)[n] = busId;
+    n++;
+  }
+  if (nUnreachable == 0) return;
+  if (nUnreachable <= RCCL_MAX_PEER_ACCESS_LIST || nReachable <= RCCL_MAX_PEER_ACCESS_LIST) {
+    info->peerAccessListsReachable = nUnreachable > RCCL_MAX_PEER_ACCESS_LIST;
+    info->nPeerAccessBusIds = info->peerAccessListsReachable ? nReachable : nUnreachable;
+    memcpy(info->peerAccessBusIds, info->peerAccessListsReachable ? reachable : unreachable,
+           info->nPeerAccessBusIds * sizeof(int64_t));
+  } else {
+    info->nPeerAccessBusIds = -1;
+    WARN("GPU %d (busId %lx): %d GPUs with and %d without peer access are too many to list; P2P to all is disabled",
+         cudaDev, info->busId, nReachable, nUnreachable);
+  }
+  INFO(NCCL_INIT | NCCL_P2P, "GPU %d (busId %lx) has no peer access to %d visible GPU(s)", cudaDev, info->busId,
+       nUnreachable);
 }
 
 static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, size_t size, ncclIpcDesc* ipcDesc,
@@ -1455,7 +1536,12 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
               (void)cudaGetLastError();
               // if cuMem* export fails, retry legacy export
               if (comm->directMode || !ncclParamLegacyCudaRegister()) goto fail;
-              CUDACHECKGOTO(cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr), ret, fail);
+              if (cudaError_t err = cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr); err != cudaSuccess) {
+                (void)cudaGetLastError();
+                INFO(NCCL_REG, "IPC: cudaIpcGetMemHandle of buffer %p failed: %s; leaving it unregistered", userbuff,
+                     cudaGetErrorString(err));
+                goto fail;
+              }
               ipcInfo->legacyIpcCap = true;
               if (isLegacyIpc) *isLegacyIpc = true;
             } else {
@@ -1501,7 +1587,13 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
         } else if (legacyIpcCap) {
           // legacy export
           if (comm->directMode || !ncclParamLegacyCudaRegister()) goto fail;
-          CUDACHECKGOTO(cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr), ret, fail);
+          // The export fails in some IPC modes (see rcclCanExportP2pBuffer); leave the buffer unregistered.
+          if (cudaError_t err = cudaIpcGetMemHandle(&ipcInfo->ipcDesc.devIpc, baseAddr); err != cudaSuccess) {
+            (void)cudaGetLastError();
+            INFO(NCCL_REG, "IPC: cudaIpcGetMemHandle of buffer %p failed: %s; leaving it unregistered", userbuff,
+                 cudaGetErrorString(err));
+            goto fail;
+          }
           ipcInfo->legacyIpcCap = true;
           if (isLegacyIpc) *isLegacyIpc = true;
         } else {

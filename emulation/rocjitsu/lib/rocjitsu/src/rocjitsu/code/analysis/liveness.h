@@ -270,7 +270,8 @@ public:
   LivenessAnalysis(KernelBlockScope blocks, uint8_t wave_size,
                    std::unique_ptr<ExecMaskAnalysis> exec = nullptr,
                    LivenessAnalysisOptions options = {},
-                   std::span<const ScopedCfgEdge> extra_edges = {});
+                   std::span<const ScopedCfgEdge> extra_edges = {},
+                   uint64_t cpu_flags = resolve_host_cpu_flags());
   ~LivenessAnalysis();
 
   LivenessAnalysis(const LivenessAnalysis &) = delete;
@@ -436,6 +437,7 @@ private:
                std::span<const Instruction *const> live_before_instructions,
                std::span<const ScopedCfgEdge> extra_edges) const;
 
+  uint64_t cpu_flags_ = 0;
   bool available_ = true;
   mutable bool analyzed_ = false;
   bool exec_masked_defs_kill_ = false;

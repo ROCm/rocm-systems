@@ -148,7 +148,6 @@ CMake options.
    :header: "Third-Party Library", "CMake Enable Option"
    :widths: 15, 45
 
-   "PAPI", "``ROCPROFSYS_USE_PAPI`` (default: ON)"
    "MPI", "``ROCPROFSYS_USE_MPI`` (default: OFF)"
    "MPI (header-only)", "``ROCPROFSYS_USE_MPI_HEADERS`` (default: ON)"
 
@@ -220,8 +219,8 @@ Additional CMake options
 ------------------------
 
 ROCm support is always enabled. You can still pass extra ``-D`` flags with a
-preset, including OpenMP-Tools (``ROCPROFSYS_USE_OMPT``) and hardware counters via
-PAPI (``ROCPROFSYS_USE_PAPI``).
+preset, including OpenMP-Tools (``ROCPROFSYS_USE_OMPT``). Hardware counters via
+PAPI are always built in.
 
 Python profiling is enabled by the presets (``ROCPROFSYS_USE_PYTHON=ON``).
 Use ``ROCPROFSYS_PYTHON_VERSIONS`` and, for multiple versions,

@@ -58,10 +58,10 @@ The first domains are:
 - `graph_update`: graph exec whole-graph update and memcpy, memset, host, child graph, and event node parameter update contracts
 - `graph_exec_lifecycle`: executable graph instantiate-with-flags, upload, and flag query contracts
 - `graph_node_types`: graph node type introspection and dependency edit contracts
-- `graph_child`: child graph node creation, introspection, and embedded execution contracts
+- `graph_child`: child graph node creation, introspection, and embedded execution contracts, plus clone-versus-move ownership contracts covering moved-graph lifetime, rejected-move recovery, and embedded-source move rejection
 - `graph_host`: host graph node callback, parameter, and node-type contracts
 - `graph_mem_nodes`: graph memory allocation/free node and graph memory attribute contracts
-- `graph_generic_node`: unified generic graph node add (including AMD-gated batch memcpy nodes), parameter getter, and pre/post-instantiation parameter setter contracts
+- `graph_generic_node`: unified generic graph node add (including AMD-gated batch and extended batch memcpy nodes), parameter getter, and pre/post-instantiation parameter setter contracts
 - `graph_memcpy3d_node`: struct-based 3D memcpy graph node add, parameter round-trip, and pre/post-instantiation setter contracts
 - `graph_batch_mem_op`: batch memory operation graph node add, write-value launch, parameter round-trip, and executable setter contracts
 - `driver_graph_node`: AMD-gated driver-style context-bound 3D memcpy and memset graph node add, parameter round-trip, and executable setter contracts

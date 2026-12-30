@@ -48,7 +48,7 @@ def test_ds_routing_preserves_offsets_and_selects_wave64_architecture(arch, name
             if arch not in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and '_FI_' not in name
             else '_w64'
         )
-        assert_routes_symbol(body, 'rj_arith_' + name.lower() + suffix)
+        assert_routes_symbol(body, 'rj_internal_arith_' + name.lower() + suffix)
     assert gen_ds(context('unknown', name, ['vdst'], sources)) is None
 
 

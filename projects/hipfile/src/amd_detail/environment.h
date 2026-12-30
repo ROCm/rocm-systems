@@ -12,9 +12,10 @@
 #include <concepts>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <optional>
-#include <strings.h>
 #include <string_view>
+#include <system_error>
 
 namespace hipFile {
 
@@ -33,10 +34,11 @@ public:
         const char *value{Context<Sys>::get()->getenv(key)};
         if (value == nullptr)
             return std::nullopt;
-        std::string_view sv{value};
-        T                x{};
-        auto [ptr, ec]{std::from_chars(sv.data(), sv.data() + sv.size(), x, 10)};
-        if (ec == std::errc::invalid_argument || *ptr != '\0')
+        const std::string_view sv{value};
+        const char *const      end{std::to_address(sv.end())};
+        T                      x{};
+        auto [ptr, ec]{std::from_chars(sv.data(), end, x, 10)};
+        if (ec == std::errc::invalid_argument || ptr != end)
             return std::nullopt;
         else if (ec == std::errc::result_out_of_range)
             return std::numeric_limits<T>::max();

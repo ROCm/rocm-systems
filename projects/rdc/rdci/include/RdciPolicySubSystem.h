@@ -36,7 +36,7 @@ class RdciPolicySubSystem : public RdciSubSystem {
   void process() override;
 
  private:
-  void show_help() const;
+  void show_help() const override;
 
   enum OPERATIONS {
     POLICY_UNKNOWN = 0,

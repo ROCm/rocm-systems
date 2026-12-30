@@ -6,8 +6,8 @@
 
 #pragma once
 
+#include "rocjitsu/base/host_cpu.h"
 #include "util/result.h"
-#include "util/simd_control.h"
 
 #include <cstdint>
 #include <string_view>
@@ -35,21 +35,22 @@ const char *arithmetic_semantics_name(ArithmeticSemantics semantics);
 /// @brief Instruction-independent rj-arith policy initialized before CU execution.
 class ArithmeticExecution {
 public:
-  explicit ArithmeticExecution(ArithmeticPolicy policy = {});
+  explicit ArithmeticExecution(ArithmeticPolicy policy = {},
+                               uint64_t cpu_flags = resolve_host_cpu_flags());
 
-  /// @brief Cap the arithmetic CPU tier before execution. A scalar limit also disables legacy SIMD.
+  /// @brief Cap the arithmetic CPU tier before execution. The simulation's configured level is the
+  /// ceiling.
   void limit_cpu_level(uint64_t max_level);
-  bool force_scalar() const { return force_scalar_ || util::force_scalar(); }
 
-  /// @brief Return cached CPU/semantics flags with the live scalar-test override.
+  /// Host array dispatch retains the simulation level when the fuzzer limits arithmetic.
+  uint64_t host_cpu_flags() const { return configured_cpu_; }
+
+  /// @brief Return cached CPU/semantics flags for this CU.
   /// Guest instruction controls are added separately by the execution adapters.
-  uint64_t flags() const { return util::force_scalar() ? flags_ & ~cpu_flags_mask : flags_; }
+  uint64_t flags() const { return flags_; }
 
 private:
-  // The low 16 bits contain CPU level and feature flags; checked against the API in the
-  // constructor.
-  static constexpr uint64_t cpu_flags_mask = 0xffff;
+  uint64_t configured_cpu_;
   uint64_t flags_;
-  bool force_scalar_ = false;
 };
 } // namespace rocjitsu::amdgpu

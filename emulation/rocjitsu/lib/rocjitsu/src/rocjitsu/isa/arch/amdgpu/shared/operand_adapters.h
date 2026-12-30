@@ -13,16 +13,11 @@
 #include "rocjitsu/isa/operand.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
-#include "util/simd_control.h"
 
 #include <cstdint>
 
 namespace rocjitsu {
 namespace amdgpu {
-
-/// Module-local override that disables SIMD fast paths. Initialized from
-/// RJ_FORCE_SCALAR at module load; test hooks may override the local copy.
-inline bool simd_force_scalar(const Wavefront &wf) { return wf.cu().force_scalar(); }
 
 /// True when a packed 16-bit body has to re-narrow this source itself. An
 /// inline float constant reaches a 32-bit source in single precision, so the

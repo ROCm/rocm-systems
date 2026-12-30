@@ -17,8 +17,8 @@ namespace rocjitsu::arith {
 
 // Copy active words, preserving inactive lanes and all bits except requested signs.
 void move_words_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a) {
-  auto keep = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 0x7fffffffU : 0xffffffffU);
-  auto sign = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? 0x80000000U : 0);
+  auto keep = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fffffffU : 0xffffffffU);
+  auto sign = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x80000000U : 0);
   RJ_ARITH_UNROLL(4)
   for (int lane = 0; lane < 32; lane += 8) {
     auto value = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
@@ -47,11 +47,11 @@ void swap_words_x86_64_v3(uint32_t exec_mask, uint32_t *d, uint32_t *a) {
 // exec_mask.
 // Requires the named CPU features and validated instruction controls.
 void move_half_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a) {
-  auto sa = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0);
-  auto sd = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0);
+  auto sa = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0);
+  auto sd = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0);
   auto destination = _mm256_sll_epi32(_mm256_set1_epi32(65535), sd);
-  auto keep = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 32767 : 65535);
-  auto sign = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? 32768 : 0);
+  auto keep = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 32767 : 65535);
+  auto sign = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 32768 : 0);
   for (int lane = 0; lane < 32; lane += 8) {
     auto value = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
     value = _mm256_xor_si256(_mm256_and_si256(_mm256_srl_epi32(value, sa), keep), sign);
@@ -68,8 +68,8 @@ void move_half_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
 // exec_mask.
 // Requires the named CPU features and validated instruction controls.
 void swap_half_x86_64_v3(int lanes, uint64_t exec_mask, uint32_t mode, uint32_t *d, uint32_t *a) {
-  auto sa = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0);
-  auto sd = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0);
+  auto sa = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0);
+  auto sd = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0);
   auto destination = _mm256_sll_epi32(_mm256_set1_epi32(65535), sd);
   auto source = _mm256_sll_epi32(_mm256_set1_epi32(65535), sa);
   auto same_register = _mm256_set1_epi32(d == a ? -1 : 0);

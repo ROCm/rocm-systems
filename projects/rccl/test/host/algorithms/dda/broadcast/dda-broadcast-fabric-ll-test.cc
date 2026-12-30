@@ -5,7 +5,9 @@
  ************************************************************************/
 
 // Host-only microtests for src/algorithms/dda/broadcast/dda_broadcast_fabric_ll.cu: the block budget, the
-// threads override, the root/non-root grids, the IPC LL region, rank-uniform eligibility, and the launch.
+// threads override, the root/non-root grids, rank-uniform eligibility, and the launch.
+
+#include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -14,11 +16,8 @@
 #include <tuple>
 #include <utility>
 
-#include <gtest/gtest.h>
-
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
-#include "algorithms/dda/dda_init_detail.h"
 
 #include "fakes/param_redirect.h"
 
@@ -66,11 +65,6 @@ class DdaBroadcastFabricLLMicrotest : public ::testing::Test {
   }
 
   ncclComm& comm() { return mock_.comm; }
-
-  // The single-node IPC path: no fabric handler, and the Simple scratch ncclDdaIpcCommInit sets.
-  void UseIpc() {
-    mock_.setIpcResourcesPresent();
-  }
 
   // int8 so count is bytes; broadcast is datatype-agnostic.
   bool Eligible(size_t count, ncclDataType_t datatype = ncclInt8) {
@@ -197,8 +191,8 @@ TEST_F(DdaBroadcastFabricLLMicrotest, Eligible_NeedsScratchPeersAndEpoch) {
   EXPECT_FALSE(ncclBroadcastDdaFabricLLEligible(nullptr, 16, ncclInt8));
   for (int missing = 0; missing < 3; ++missing) {
     mock_.setFabricResourcesPresent(true);
-    comm().ddaScratch = missing == 0 ? nullptr : comm().ddaScratch;
-    comm().ddaPeerPtrsDev = missing == 1 ? nullptr : comm().ddaPeerPtrsDev;
+    comm().ddaRegionLL.self = missing == 0 ? nullptr : comm().ddaRegionLL.self;
+    comm().ddaRegionLL.peersDev = missing == 1 ? nullptr : comm().ddaRegionLL.peersDev;
     comm().ddaLLEpochDev = missing == 2 ? nullptr : comm().ddaLLEpochDev;
     EXPECT_FALSE(Eligible(16)) << "missing resource " << missing;
   }
@@ -253,11 +247,11 @@ TEST_F(DdaBroadcastFabricLLMicrotest, Eligible_UpToBroadcastLLThreshold) {
 
 TEST_F(DdaBroadcastFabricLLMicrotest, Eligible_PayloadMustFitBankAfterTokenLines) {
   // A 1152 B bank is 72 lines: 8 rank tokens leave 64 packets, 512 B.
-  comm().ddaScratchBytes = 2 * 1152;
+  comm().ddaRegionLL.bytes = 2 * 1152;
   EXPECT_TRUE(Eligible(512));
   EXPECT_FALSE(Eligible(528));
   // The bank floors to 128 B.
-  comm().ddaScratchBytes = 2 * 1152 + 254;
+  comm().ddaRegionLL.bytes = 2 * 1152 + 254;
   EXPECT_TRUE(Eligible(512));
   EXPECT_FALSE(Eligible(528));
   // Four rank tokens leave 68 packets, 544 B.
@@ -317,7 +311,7 @@ TEST_F(DdaBroadcastFabricLLMicrotest, Launch_AlignedKernelFromOwnBuffersOnly) {
 }
 
 TEST_F(DdaBroadcastFabricLLMicrotest, Launch_PassesBuffersBytesRanksEpochAndBank) {
-  comm().ddaScratchBytes = 4096 + 40;
+  comm().ddaRegionLL.bytes = 4096 + 40;
   ASSERT_EQ(Run(/*root=*/2, 8, kSendbuff, kRecvbuff, ncclFloat16), ncclSuccess);
   ASSERT_EQ(g_ddaLaunches.size(), 1u);
   const DdaLaunch& launch = g_ddaLaunches[0];
@@ -331,7 +325,7 @@ TEST_F(DdaBroadcastFabricLLMicrotest, Launch_PassesBuffersBytesRanksEpochAndBank
   EXPECT_EQ(launch.sharedMemBytes, 0u);
   EXPECT_EQ(launch.flags, 0u);
   ASSERT_EQ(launch.args.size(), 11u);
-  EXPECT_EQ(launch.Arg<char* const*>(0), comm().ddaPeerPtrsDev); // fabric banks start at the scratch bases
+  EXPECT_EQ(launch.Arg<char* const*>(0), comm().ddaRegionLL.peersDev);
   EXPECT_EQ(launch.Arg<char*>(1), kRecvbuff);
   EXPECT_EQ(launch.Arg<const char*>(2), kSendbuff);
   EXPECT_EQ(launch.Arg<size_t>(3), 16u);
@@ -342,45 +336,6 @@ TEST_F(DdaBroadcastFabricLLMicrotest, Launch_PassesBuffersBytesRanksEpochAndBank
   EXPECT_EQ(launch.Arg<int>(8), comm().ddaLLEpochLen);
   EXPECT_EQ(launch.Arg<size_t>(9), 2048u);
   EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(10).flag, comm().abortFlagDev);
-}
-
-// IPC banks live in the LL region bases of the peer table (ddaLLRegion), sized by the region, not the Simple scratch.
-TEST_F(DdaBroadcastFabricLLMicrotest, Launch_IpcBanksSitInTheLLRegionPastSimpleScratch) {
-  UseIpc();
-  const DdaLaunch launch = RunOne(kOtherRoot, 16);
-  ASSERT_EQ(launch.args.size(), 11u);
-  char* const* const table = static_cast<char* const*>(comm().ddaPeerPtrsDev);
-  EXPECT_EQ(launch.Arg<char* const*>(0), table + nccl_dda_detail::kDdaNranks);
-  EXPECT_EQ(launch.Arg<size_t>(9), dda::common::kDdaIpcLLRegionBytes / 2);
-}
-
-TEST_F(DdaBroadcastFabricLLMicrotest, Eligible_IpcPayloadMustFitTheLLRegionBank) {
-  UseIpc();
-  // A Simple scratch this small would reject 528 B on fabric; the IPC bank is half the LL region.
-  comm().ddaScratchBytes = 2 * 1152;
-  // Lift the LL threshold so only the bank bounds the payload.
-  g_rcclDdaLLThreshold = [](const ncclComm*, ncclFunc_t) { return SIZE_MAX; };
-  const size_t maxBytes = (dda::common::kDdaIpcLLRegionBytes / 2 / 16 - 8) * 8;
-  EXPECT_TRUE(Eligible(528));
-  EXPECT_TRUE(Eligible(maxBytes));
-  EXPECT_FALSE(Eligible(maxBytes + 16));
-}
-
-// The 8-rank IPC grid over the table's 2-256 KiB range: the root runs a column per peer x up to 8 chunk rows (at most
-// 56 blocks), a non-root up to 8 blocks; the CU budget never binds.
-TEST_F(DdaBroadcastFabricLLMicrotest, Launch_IpcGridIsColumnPerPeerUpTo56RootBlocks) {
-  UseIpc();
-  comm().ddaFabricMaxBlocks = 0;
-  comm().cuCount = 256;
-  const std::pair<size_t, unsigned> cases[] = {{2048, 1}, {4096, 2}, {8192, 4}, {16384, 8}, {262144, 8}};
-  for (const auto& [bytes, rows] : cases) {
-    const DdaLaunch root = RunOne(kRank, bytes);
-    EXPECT_EQ(root.grid.x, 7u) << "bytes " << bytes;
-    EXPECT_EQ(root.grid.y, rows) << "bytes " << bytes;
-    const DdaLaunch peer = RunOne(kOtherRoot, bytes);
-    EXPECT_EQ(peer.grid.x, rows) << "bytes " << bytes;
-    EXPECT_EQ(peer.grid.y, 1u) << "bytes " << bytes;
-  }
 }
 
 TEST_F(DdaBroadcastFabricLLMicrotest, Launch_LaunchErrorIsReported) {
