@@ -6,6 +6,7 @@
 #include "rocjitsu/isa/isa_traits.h"
 
 #include "rocjitsu/code/analysis/waitcheck/target.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_buffer.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_metadata.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
@@ -191,15 +192,58 @@ bool omits_buffer_counter(const Instruction &inst, const amdgpu::Wavefront &wf) 
 }
 
 /// Record a counter position without LDS bytes.
-void register_counter_slot(WaveRaceState &race, const InstructionSnapshot &instruction,
-                           std::span<const amdgpu::MemoryCounterObligation> obligations,
-                           MemoryOrderClass memoryOrder, bool is_load) {
+EventId register_counter_slot(WaveRaceState &race, const InstructionSnapshot &instruction,
+                              std::span<const amdgpu::MemoryCounterObligation> obligations,
+                              MemoryOrderClass memoryOrder, bool is_load) {
   if (obligations.empty()) {
-    return;
+    return {};
   }
-  race.registerEvent(instruction,
-                     is_load ? MemoryEventType::GLOBAL_TO_VGPR : MemoryEventType::VGPR_TO_GLOBAL,
-                     obligations, memoryOrder);
+  const auto type = is_load ? MemoryEventType::GLOBAL_TO_VGPR : MemoryEventType::VGPR_TO_GLOBAL;
+  return race.registerEventWithIntervals(instruction, type, {}, obligations, memoryOrder);
+}
+
+bool ordinary_global_access(amdgpu::Operation operation) {
+  using enum amdgpu::Operation;
+  switch (operation) {
+  case GLOBAL_LOAD_I8:
+  case GLOBAL_LOAD_U8:
+  case GLOBAL_LOAD_I16:
+  case GLOBAL_LOAD_U16:
+  case GLOBAL_LOAD_B32:
+  case GLOBAL_LOAD_B64:
+  case GLOBAL_LOAD_B96:
+  case GLOBAL_LOAD_B128:
+  case GLOBAL_LOAD_ADDTID_B32:
+  case GLOBAL_LOAD_D16_U8:
+  case GLOBAL_LOAD_D16_I8:
+  case GLOBAL_LOAD_D16_B16:
+  case GLOBAL_LOAD_D16_HI_U8:
+  case GLOBAL_LOAD_D16_HI_I8:
+  case GLOBAL_LOAD_D16_HI_B16:
+  case GLOBAL_STORE_B8:
+  case GLOBAL_STORE_B16:
+  case GLOBAL_STORE_B32:
+  case GLOBAL_STORE_B64:
+  case GLOBAL_STORE_B96:
+  case GLOBAL_STORE_B128:
+  case GLOBAL_STORE_ADDTID_B32:
+  case GLOBAL_STORE_D16_HI_B8:
+  case GLOBAL_STORE_D16_HI_B16:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// The simulator's mtype also encodes the temporal hint, so it cannot
+// distinguish all scope and NV combinations. Call only for CDNA5 VGLOBAL.
+std::optional<cdna5::VglobalMachineInst> vglobal_fields(const InstructionSnapshot &instruction) {
+  cdna5::VglobalMachineInst fields{};
+  if (instruction.encoding().size_bytes() != sizeof(fields)) {
+    return std::nullopt;
+  }
+  std::memcpy(&fields, instruction.encoding().data(), sizeof(fields));
+  return fields;
 }
 
 /// The counter slot a gfx1250 wait-counter producer without memory issue
@@ -304,7 +348,9 @@ util::FailureOr<std::string> formatTrace(
     }
   }
   std::optional<size_t> conflict_index;
-  if (conflict && conflict->wave == access.wave) {
+  const bool same_wave =
+      conflict && conflict->wave == access.wave && conflict->workgroup == access.workgroup;
+  if (same_wave) {
     for (size_t i = 0; i < trace_size; ++i) {
       if (trace[i] == conflict->instruction) {
         conflict_index = i;
@@ -316,7 +362,7 @@ util::FailureOr<std::string> formatTrace(
          "race conflict follows the current access in the wave trace");
   const size_t last = access_index ? *access_index + 1 : trace_size;
   size_t first = access_index.value_or(trace_size);
-  if (conflict && conflict->wave == access.wave) {
+  if (same_wave) {
     first = conflict_index.value_or(0);
   } else if (conflict) {
     // Waves usually run the same code, so start where this wave last ran the
@@ -370,6 +416,9 @@ util::FailureOr<std::string> formatTrace(
     if (mark.lane >= 0) {
       oss << " lane " << mark.lane;
     }
+    if (mark.workgroup) {
+      oss << " workgroup " << *mark.workgroup;
+    }
   };
   auto external = [&](const MarkedInstruction &mark, std::string_view note) -> util::Result {
     const InstructionSnapshot &instruction = mark.instruction;
@@ -383,14 +432,17 @@ util::FailureOr<std::string> formatTrace(
     return util::Result::success();
   };
   if (conflict && !conflict_index) {
-    if (external(*conflict, conflict->wave == access.wave ? "  (before trace window)" : "")
-            .failed()) {
+    if (external(*conflict, same_wave ? "  (before trace window)" : "").failed()) {
       return util::Result::failure();
     }
-    if (conflict->wave == access.wave) {
+    if (same_wave) {
       oss << "       ... earlier instructions not recorded ...\n";
     } else {
-      oss << "       Execution trace below is for wave " << access.wave << ".\n";
+      oss << "       Execution trace below is for wave " << access.wave;
+      if (access.workgroup) {
+        oss << " in workgroup " << *access.workgroup;
+      }
+      oss << ".\n";
     }
   }
   auto is_marked = [&](size_t i) {
@@ -610,6 +662,7 @@ RaceDetectorPlugin::RaceDetectorPlugin() : ExecutionPlugin("race") {}
 util::Result RaceDetectorPlugin::initialize(const char *config_json,
                                             util::DiagnosticEmitter diagnostic) {
   initialization_failed_ = false;
+  global_max_records_ = 0;
   workgroup_trace_.reset();
   trace_events_ = kDefaultTraceEvents;
   if (!config_json || !*config_json) {
@@ -625,6 +678,16 @@ util::Result RaceDetectorPlugin::initialize(const char *config_json,
   if (!root.IsMap()) {
     initialization_failed_ = true;
     return diagnostic.emit() << "Race plugin configuration must be an object";
+  }
+  const auto global = root.AsMap()["global_max_records"];
+  if (!global.IsNull()) {
+    if (!global.IsIntOrUint() || (global.IsInt() && global.AsInt64() < 0) ||
+        global.AsUInt64() > std::numeric_limits<uint32_t>::max()) {
+      initialization_failed_ = true;
+      return diagnostic.emit()
+             << "Race plugin 'global_max_records' must be an unsigned 32-bit integer";
+    }
+    global_max_records_ = global.AsUInt32();
   }
   const flexbuffers::Reference lds_waw = root.AsMap()["lds_waw"];
   if (!lds_waw.IsNull()) {
@@ -711,13 +774,19 @@ std::string RaceDetectorPlugin::getSummary() const {
       lds_flush_checked_
           ? "  " + std::to_string(missing_flush_reports_) + " missing LDS flush report(s)\n"
           : std::string();
+  const auto global =
+      global_max_records_
+          ? std::format("  gfx1250 ordinary global checks: {} dispatch(es) exceeded "
+                        "the history limit\n",
+                        global_overflows_)
+          : std::string();
   if (reports_emitted_) {
     return std::string(banner) + "  " + std::to_string(reports_emitted_) +
            " race report(s) emitted; " + std::to_string(observations_suppressed_) +
-           " observation(s) suppressed by PC deduplication\n" + missing_flush +
+           " observation(s) suppressed by PC deduplication\n" + missing_flush + global +
            "========================================\n";
   }
-  return std::string(banner) + "  No races detected.\n" + missing_flush +
+  return std::string(banner) + "  No races detected.\n" + missing_flush + global +
          "========================================\n";
 }
 
@@ -727,24 +796,33 @@ bool RaceDetectorPlugin::observes_hot_hooks_for_wavefront(const amdgpu::Wavefron
 
 void RaceDetectorPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) {
   std::lock_guard<std::mutex> lock(report_mutex_);
-  auto &reports = dispatch_reports_[info.dispatch_id];
+  // The packet starts a new incarnation even if the CP has wrapped its ID.
+  auto &reports =
+      dispatch_reports_.insert_or_assign(info.dispatch_id, DispatchReports{}).first->second;
   reports.kernel_name = info.kernelNameOrUnknown();
   reports.kernel_symbol = info.kernelSymbolOrUnknown();
   reports.entry_pc = info.entry_pc;
+  if (global_max_records_) {
+    if (info.code_target == ROCJITSU_CODE_TARGET_GFX1250) {
+      reports.global_history = std::make_shared<GlobalHistory>(global_max_records_);
+    } else {
+      sink().write(std::format("[rocjitsu] dispatch={} global checking skipped: requires gfx1250\n",
+                               info.dispatch_id));
+    }
+  }
   sink().write(std::format("[rocjitsu] Kernel dispatch: \"{}\" symbol=\"{}\"\n",
                            reports.kernel_name, reports.kernel_symbol));
 }
 
 void RaceDetectorPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
+  std::erase_if(draining_members_,
+                [dispatch_id](const auto &member) { return member.first.first == dispatch_id; });
   std::lock_guard lock(report_mutex_);
   dispatch_reports_.erase(dispatch_id);
 }
 
 void RaceDetectorPlugin::onAmdgpuDispatchCancelled(uint32_t dispatch_id) {
-  std::erase_if(draining_members_,
-                [dispatch_id](const auto &member) { return member.first.first == dispatch_id; });
-  std::lock_guard lock(report_mutex_);
-  dispatch_reports_.erase(dispatch_id);
+  onAmdgpuDispatchExecutionEnd(dispatch_id);
 }
 
 void RaceDetectorPlugin::onAmdgpuWorkgroupCompleted(uint32_t dispatch_id, uint32_t wg_id) {
@@ -761,6 +839,98 @@ void RaceDetectorPlugin::writeReport(uint32_t dispatch, const DispatchReports &r
                            write ? "write" : "read", index, wave, lane, workgroup.x, workgroup.y,
                            workgroup.z, conflict, fields, details));
   ++reports_emitted_;
+}
+
+void RaceDetectorPlugin::commitGlobalIssue(const amdgpu::Wavefront &wf, RaceWavefrontState &state) {
+  auto &race = *state.race_state;
+  auto *global = race.global();
+  if (!global || !global->hasIssue()) {
+    return;
+  }
+  // An unavailable request blocks the wave and may still be cancelled.
+  // Publish as soon as the wave can advance, before processing any wait,
+  // signal or other effect of its next instruction.
+  const auto check = global->commit(race.getDetector()->acquiredEpochs(race.getWaveId()));
+  if (check.firstOverflow) {
+    std::lock_guard lock(report_mutex_);
+    ++global_overflows_;
+    sink().write(std::format("[rocjitsu] dispatch={} incomplete global coverage: "
+                             "global_max_records={} exhausted, checking retained ranges only\n",
+                             wf.dispatch_id(), global_max_records_));
+  }
+  if (check.conflict) {
+    reportGlobalConflict(wf, state, *check.conflict);
+  }
+}
+
+void RaceDetectorPlugin::reportGlobalConflict(const amdgpu::Wavefront &wf,
+                                              const RaceWavefrontState &state,
+                                              const GlobalConflict &conflict) {
+  const uint32_t dispatch = wf.dispatch_id();
+  const auto &prior = conflict.earlier;
+  const auto &current = conflict.later;
+  const std::string_view kind = conflict.missingVisibility ? "VISIBILITY"
+                                : !current.write           ? "RAW"
+                                : prior.write              ? "WAW"
+                                                           : "WAR";
+  const uint64_t producer_pc = prior.instruction.pc();
+  const uint64_t consumer_pc = current.instruction.pc();
+  {
+    // Claim the report before disassembling, leaving other workers free
+    // to publish unrelated findings while we build the trace.
+    std::lock_guard lock(report_mutex_);
+    const auto entry = dispatch_reports_.find(dispatch);
+    if (entry == dispatch_reports_.end()) {
+      return; // Another XCD cancelled this dispatch.
+    }
+    if (!entry->second.global_sites.emplace(producer_pc, consumer_pc, kind).second) {
+      ++observations_suppressed_;
+      return;
+    }
+  }
+  const auto fields =
+      std::format(" address={:#x} producer_wg={} producer_wave={} producer_lane={} "
+                  "producer_pc={:#x} consumer_pc={:#x}{}",
+                  conflict.address, prior.workgroup, prior.wave.value, conflict.earlierLane,
+                  producer_pc, consumer_pc, codeBaseField(wf.code_load_bias()));
+  auto description = std::format("Race on GLOBAL byte {:#x} [workgroup {}, wave {} lane {}]: {}.\n"
+                                 "  Conflicting {} by workgroup {}, wave {} lane {}.\n",
+                                 conflict.address, current.workgroup, current.wave.value,
+                                 conflict.laterLane, kind, prior.write ? "write" : "read",
+                                 prior.workgroup, prior.wave.value, conflict.earlierLane);
+  if (conflict.missingVisibility) {
+    description += "  The load can read a stale cache line after the ordered store. "
+                   "Use an SE or wider invalidate after the handoff or an SE or wider load.\n";
+  } else if (conflict.completed) {
+    description += "  The accessing wave lacks an acquire for the completed access.\n";
+  } else {
+    description += "  The earlier access was still pending at its wave's wait counter.\n";
+  }
+  util::StringDiagnostic diagnostic;
+  const auto trace = formatTrace(
+      state.trace,
+      [&wf, &diagnostic](const InstructionSnapshot &inst) {
+        return wf.disassemble_instruction(inst.encoding(), inst.pc(), diagnostic.emitter());
+      },
+      MarkedInstruction{prior.instruction, prior.wave.value, conflict.earlierLane, prior.workgroup},
+      MarkedInstruction{current.instruction, current.wave.value, conflict.laterLane,
+                        current.workgroup},
+      trace_context_, wf.code_load_bias());
+  if (trace.failed()) {
+    report_plugin_failure(wf, "race detector could not disassemble the global access trace");
+    std::lock_guard lock(report_mutex_);
+    sink().write(diagnostic.message());
+    return;
+  }
+  description += trace.value();
+  const auto &coord = wf.wg_coord();
+  // The existing report format uses a signed register index. Keep the
+  // full 64-bit virtual address in the address field.
+  std::lock_guard lock(report_mutex_);
+  if (const auto entry = dispatch_reports_.find(dispatch); entry != dispatch_reports_.end()) {
+    writeReport(dispatch, entry->second, "GLOBAL", current.write, /*index=*/-1, current.wave.value,
+                conflict.laterLane, Dim3d(coord[0], coord[1], coord[2]), kind, fields, description);
+  }
 }
 
 void RaceDetectorPlugin::writeLdsTrace(const amdgpu::Wavefront &wf, WaveId wave,
@@ -1047,10 +1217,22 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
     lds_flush_checked_ = true;
   }
 
+  std::shared_ptr<GlobalHistory> history;
+  if (global_max_records_) {
+    std::lock_guard lock(report_mutex_);
+    const auto dispatch = dispatch_reports_.find(dispatch_id);
+    if (dispatch != dispatch_reports_.end()) {
+      history = dispatch->second.global_history;
+    }
+  }
+
   for (uint32_t w = 0; w < num_waves; ++w) {
     auto state = std::make_unique<RaceWavefrontState>();
     state->race_state =
         std::shared_ptr<WaveRaceState>(detector, &detector->getWaveRaceState(static_cast<int>(w)));
+    if (history) {
+      state->race_state->enableGlobalChecking(history);
+    }
     wavefronts[w]->set_plugin_state(slot_index(), std::move(state));
   }
 }
@@ -1062,6 +1244,7 @@ void RaceDetectorPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
     flushRegisterHazards(wf, state->register_reads);
     flushRegisterHazards(wf, state->register_writes);
     WaveRaceState &race = *state->race_state;
+    commitGlobalIssue(wf, *state);
     if (wf.end_reason() != amdgpu::Wavefront::EndReason::None && wf.wait_counters().empty()) {
       drain_wave_counters(race, wf.cu().arch());
     }
@@ -1777,7 +1960,28 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
                              memoryOrder, sourceLanes, bytes);
       }
     } else {
-      register_counter_slot(*rs, instruction, obligations, memoryOrder, d.is_load);
+      const EventId event =
+          register_counter_slot(*rs, instruction, obligations, memoryOrder, d.is_load);
+      if (auto *global = rs->global(); global && event.isValid() && access.request_lane_mask &&
+                                       ordinary_global_access(inst.amdgpu_operation())) {
+        const auto fields = vglobal_fields(instruction);
+        if (!fields || fields->nv) {
+          std::lock_guard lock(report_mutex_);
+          const auto entry = dispatch_reports_.find(wf.dispatch_id());
+          if (entry != dispatch_reports_.end() &&
+              !std::exchange(entry->second.global_nv_skipped, true)) {
+            sink().write(std::format("[rocjitsu] dispatch={} incomplete global coverage: "
+                                     "NV or missing VGLOBAL encoding at {:#x}\n",
+                                     wf.dispatch_id(), instruction.pc()));
+          }
+          return;
+        }
+        const GlobalSite site{
+            instruction, wf.wg_id(), wf.cluster_base_wg_id(), detector->clusterIndex(waveId),
+            waveId,      !d.is_load, fields->scope >= 1};
+        global->stage(event, site, access.request_lane_mask, d.per_lane_addr,
+                      d.num_elems * d.elem_size);
+      }
     }
   }
 
@@ -2049,6 +2253,7 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       flushRegisterHazards(wf, *pending);
     }
   }
+  commitGlobalIssue(wf, *s);
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
   if (traces(wf)) {
@@ -2128,6 +2333,16 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       }
       register_counter_slot(*s->race_state, instruction.value(), obligations,
                             memoryOrderForObligations(obligations), slot->is_load);
+      if (auto *global = s->race_state->global();
+          global && (operation == amdgpu::Operation::GLOBAL_INV ||
+                     operation == amdgpu::Operation::GLOBAL_WBINV)) {
+        if (const auto fields = vglobal_fields(instruction.value()); fields && fields->scope >= 1) {
+          // CDNA5 orders invalidation with following loads at issue. Only
+          // epochs already acquired by this wave gain visibility.
+          global->invalidate(
+              s->race_state->getDetector()->acquiredEpochs(s->race_state->getWaveId()));
+        }
+      }
     }
   }
 

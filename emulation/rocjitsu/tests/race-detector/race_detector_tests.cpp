@@ -33,12 +33,14 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
+#include "rocjitsu/vm/plugins/race_detector/core/global_history.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -2352,6 +2354,123 @@ TEST(RaceDetector, SplitBarrier_LoopDoesNotAccumulate) {
   EXPECT_EQ(b.events().totalAllocated(), kIterations);
   EXPECT_EQ(b.events().trimmedCount(), kIterations - 1);
   EXPECT_EQ(b.events().size(), 1);
+}
+
+TEST(GlobalHistoryTest, MatchesOnlyRequestedBytesAcrossBucketBoundaries) {
+  const auto history = std::make_shared<GlobalHistory>(16);
+  GlobalWaveState writer(history), reader(history);
+  constexpr uint64_t base = 0x100000000ull;
+  const GlobalSite store{testInstruction(0x100), 0, 0, 0, WaveId{0}, true, false};
+  const GlobalSite load{testInstruction(0x200), 1, 0, 1, WaveId{0}, false, false};
+  const std::array<uint32_t, 2> acquired{};
+  std::array<uint64_t, 8> addresses{};
+  addresses[2] = base + 124;
+  addresses[3] = base + 128;
+  addresses[4] = base + 132; // Masked out.
+  addresses[5] = base + 136;
+  writer.stage(EventId{0}, store, 0b101100, addresses, 4);
+  EXPECT_FALSE(writer.commit(acquired).conflict);
+
+  int event = 0;
+  const auto read = [&](uint64_t address) {
+    addresses[7] = address;
+    reader.stage(EventId{event++}, load, 1u << 7, addresses, 2);
+    return reader.commit(acquired).conflict;
+  };
+  EXPECT_FALSE(read(128)); // Same low 32 bits.
+  EXPECT_FALSE(read(base + 132));
+  EXPECT_FALSE(read(base + 134));
+  EXPECT_FALSE(read(base + 140));
+  const auto tail = read(base + 131);
+  ASSERT_TRUE(tail);
+  EXPECT_EQ(tail->address, base + 131);
+  EXPECT_EQ(tail->earlierLane, 3);
+  EXPECT_EQ(tail->laterLane, 7);
+  EXPECT_FALSE(tail->completed);
+  const auto start = read(base + 135);
+  ASSERT_TRUE(start);
+  EXPECT_EQ(start->address, base + 136);
+  EXPECT_EQ(start->earlierLane, 5);
+}
+
+TEST(GlobalHistoryTest, AcquiringOneReaderDoesNotCoverTheOther) {
+  for (int acquiredReader : {0, 1}) {
+    const auto history = std::make_shared<GlobalHistory>(3);
+    const std::array<uint64_t, 1> address{0x100};
+    std::array<uint32_t, 3> acquired{};
+    for (int wave : {0, 1}) {
+      GlobalWaveState reader(history);
+      const GlobalSite load{testInstruction(0x100), 0, 0, wave, WaveId{wave}, false, false};
+      reader.stage(EventId{wave}, load, 1, address, 4);
+      EXPECT_FALSE(reader.commit(acquired).conflict);
+      reader.complete(EventId{wave}, 1);
+    }
+    acquired[acquiredReader] = 1;
+    GlobalWaveState writer(history);
+    writer.stage(EventId{0}, {testInstruction(0x200), 1, 0, 2, WaveId{0}, true, false}, 1, address,
+                 4);
+    const auto check = writer.commit(acquired);
+    ASSERT_TRUE(check.conflict);
+    EXPECT_EQ(check.conflict->earlier.wave.value, 1 - acquiredReader);
+    EXPECT_TRUE(check.conflict->completed);
+    EXPECT_FALSE(check.conflict->missingVisibility);
+    EXPECT_FALSE(check.firstOverflow);
+  }
+}
+
+TEST(GlobalHistoryTest, FullHistoryRetainsTheOldWitnessIfPartialReplacementWouldOverflow) {
+  const auto history = std::make_shared<GlobalHistory>(1);
+  GlobalWaveState writer(history), reader(history);
+  const std::array<uint64_t, 1> address{0x100};
+  const std::array<uint32_t, 2> acquired{1, 1};
+  GlobalSite store{testInstruction(0x100), 0, 0, 0, WaveId{0}, true, false};
+  writer.stage(EventId{0}, store, 1, address, 4);
+  EXPECT_FALSE(writer.commit(acquired).firstOverflow);
+  writer.complete(EventId{0}, 1);
+  store.instruction = testInstruction(0x110);
+  writer.stage(EventId{1}, store, 1, address, 4);
+  EXPECT_FALSE(writer.commit(acquired).firstOverflow);
+  writer.complete(EventId{1}, 2);
+  writer.stage(EventId{2}, store, 1, address, 2);
+  EXPECT_TRUE(writer.commit(acquired).firstOverflow);
+  reader.stage(EventId{0}, {testInstruction(0x200), 1, 0, 1, WaveId{0}, false, true}, 1, address,
+               4);
+  const auto check = reader.commit(acquired);
+  ASSERT_TRUE(check.conflict);
+  EXPECT_EQ(check.conflict->earlier.instruction.pc(), 0x110u);
+  EXPECT_TRUE(check.conflict->completed);
+  EXPECT_FALSE(check.firstOverflow);
+}
+
+TEST(GlobalHistoryTest, OverwriteReclaimsOrderedStoresAndKeepsAnUnorderedWriter) {
+  const auto history = std::make_shared<GlobalHistory>(3);
+  std::array<uint32_t, 4> acquired{};
+  const auto store = [&](int wave, uint64_t address, uint32_t width) {
+    GlobalWaveState writer(history);
+    const GlobalSite site{testInstruction(0x100), 0, 0, wave, WaveId{wave}, true, false};
+    writer.stage(EventId{0}, site, 1, std::array{address}, width);
+    const auto check = writer.commit(acquired);
+    writer.complete(EventId{0}, 1);
+    return check;
+  };
+  EXPECT_FALSE(store(0, 0x100, 2).conflict);
+  EXPECT_FALSE(store(0, 0x102, 2).conflict);
+  EXPECT_TRUE(store(1, 0x101, 1).conflict);
+  acquired[0] = 1;
+  const auto merged = store(2, 0x100, 4);
+  ASSERT_TRUE(merged.conflict);
+  EXPECT_EQ(merged.conflict->earlier.wave.value, 1);
+  EXPECT_FALSE(merged.firstOverflow);
+  // Combining wave 0's two ranges freed a slot in the full history.
+  EXPECT_FALSE(store(2, 0x200, 4).firstOverflow);
+  acquired[2] = 1;
+  GlobalWaveState reader(history);
+  reader.stage(EventId{0}, {testInstruction(0x200), 0, 0, 3, WaveId{3}, false, false}, 1,
+               std::array<uint64_t, 1>{0x100}, 4);
+  const auto read = reader.commit(acquired);
+  ASSERT_TRUE(read.conflict);
+  EXPECT_EQ(read.conflict->earlier.wave.value, 1);
+  EXPECT_EQ(read.conflict->address, 0x101u);
 }
 
 // The follower missed a cluster notification. Its next wait can still

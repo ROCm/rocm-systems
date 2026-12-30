@@ -231,6 +231,15 @@ public:
 
   WaveRaceState &getWaveRaceState(int waveIndex);
 
+  /// @brief Complete an access in the epoch its owner's next signal will release.
+  uint32_t currentEpoch(WaveId wave) const { return acquired(wave, wave); }
+
+  int clusterIndex(WaveId wave) const { return localOffset_ + wave.value; }
+
+  std::span<const uint32_t> acquiredEpochs(WaveId wave) const {
+    return acquiredRow(wave).first(clusterWaves_);
+  }
+
   /// Whether every other wave of the workgroup has ended, or there is none,
   /// so that no other wave can race with an event `wave` completes.
   bool isOnlyLiveWave(WaveId wave) const { return liveWaves_ == 1 && !ended_[wave.value]; }
@@ -349,10 +358,10 @@ private:
   /// Highest epoch of `owner` that `accessor` has acquired. A wave's own
   /// entry is its current epoch.
   uint32_t &acquired(WaveId accessor, WaveId owner) {
-    return acquiredRow(accessor)[localOffset_ + owner.value];
+    return acquiredRow(accessor)[clusterIndex(owner)];
   }
   uint32_t acquired(WaveId accessor, WaveId owner) const {
-    return acquiredRow(accessor)[localOffset_ + owner.value];
+    return acquiredRow(accessor)[clusterIndex(owner)];
   }
 
   /// Whether `matches` holds for any event an LDS access by `accessor` in

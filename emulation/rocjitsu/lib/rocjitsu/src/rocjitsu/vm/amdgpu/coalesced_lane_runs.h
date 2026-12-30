@@ -73,26 +73,10 @@ inline void scatter_lane_run(uint64_t address, uint64_t lane_mask, uint32_t size
   }
 }
 
-namespace detail {
-
-/// Address and originating physical lane used by the shared standard sort.
-struct CoalescedLaneAddress {
-  uint64_t address;
-  uint32_t index;
-};
-
-/// Share the standard address sort across callback instantiations and keep it out of line.
-RJ_NOINLINE void sort_lane_addresses(CoalescedLaneAddress *lanes, uint32_t count);
-
-/// Return the lane mask of the first row of a dense, column-major tile.
-/// Rows must occupy distinct transactions. Return zero for other layouts.
-uint64_t interleaved_row_mask(const uint64_t *addrs, uint32_t rows, uint32_t wf_size,
-                              uint32_t stride, MemoryTransactionPolicy transactions);
-
 /// Visit maximal runs of adjacent active lanes whose addresses are contiguous.
 template <typename F>
 bool for_each_lane_ordered_run(const uint64_t *addrs, uint64_t lane_mask, uint32_t wf_size,
-                               uint32_t stride, F &fn) {
+                               uint32_t stride, F &&fn) {
   for (uint64_t remaining = lane_mask; remaining;) {
     const uint32_t first = std::countr_zero(remaining);
     uint32_t last = first;
@@ -115,6 +99,22 @@ bool for_each_lane_ordered_run(const uint64_t *addrs, uint64_t lane_mask, uint32
   }
   return true;
 }
+
+namespace detail {
+
+/// Address and originating physical lane used by the shared standard sort.
+struct CoalescedLaneAddress {
+  uint64_t address;
+  uint32_t index;
+};
+
+/// Share the standard address sort across callback instantiations and keep it out of line.
+RJ_NOINLINE void sort_lane_addresses(CoalescedLaneAddress *lanes, uint32_t count);
+
+/// Return the lane mask of the first row of a dense, column-major tile.
+/// Rows must occupy distinct transactions. Return zero for other layouts.
+uint64_t interleaved_row_mask(const uint64_t *addrs, uint32_t rows, uint32_t wf_size,
+                              uint32_t stride, MemoryTransactionPolicy transactions);
 
 /// Whether `lane`, the first active lane to break ascending disjoint order,
 /// proves that the operands overlap or wrap. Active lanes through `previous`
@@ -360,7 +360,7 @@ bool for_each_coalesced_lane_run(uint64_t cpu_flags, const uint64_t *addrs, uint
     }
     lane_mask &= ~leading_mask;
   }
-  return detail::for_each_lane_ordered_run(addrs, lane_mask, wf_size, stride, fn);
+  return for_each_lane_ordered_run(addrs, lane_mask, wf_size, stride, fn);
 }
 
 } // namespace rocjitsu::amdgpu

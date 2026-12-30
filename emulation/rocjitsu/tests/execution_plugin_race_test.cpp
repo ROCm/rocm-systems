@@ -1941,6 +1941,123 @@ protected:
   }
 };
 
+class Gfx1250GlobalRaceIssueTest : public Gfx1250CounterCapacityRaceTest {
+protected:
+  void SetUp() override {
+    plugin_config = R"({"global_max_records":2})";
+    ASSERT_NO_FATAL_FAILURE(Gfx1250CounterCapacityRaceTest::SetUp());
+    // The base fixture places waves directly, without a dispatch packet.
+    for (auto *wave : waves) {
+      fixture.plugin_group_->onAmdgpuWavefrontCancelled(*wave);
+    }
+    start_dispatch();
+  }
+
+  void start_dispatch() {
+    KernelDispatchInfo info;
+    info.dispatch_id = 1;
+    info.code_target = ROCJITSU_CODE_TARGET_GFX1250;
+    fixture.plugin_group_->onAmdgpuDispatchPacketProcessed(info);
+    fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 128, waves);
+  }
+
+  // Drive a real decoded issue to the last point where a failed translation
+  // can cancel it, then either cancel it or let the wave advance.
+  void access(int wave, bool load, bool cancel = false, bool nv = false) {
+    const auto op = load ? cdna5::kGlobalLoadB32Vglobal : cdna5::kGlobalStoreB32Vglobal;
+    const auto words = cdna5::build_vglobal(op, {.nv = static_cast<uint8_t>(nv)});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    auto state = std::make_unique<VectorMemState>(GLOBAL_MEM);
+    state->elem_size = 4;
+    state->num_elems = 1;
+    state->is_load = load;
+    state->wf_size = waves[wave]->wf_size();
+    state->exec_mask = state->lane_mask = 1;
+    state->per_lane_addr[0] = 0x100000004ull;
+    inst->set_data(std::move(state));
+    waves[wave]->pc = 0x100 + 16 * wave;
+    issue(wave, *inst, {}, 1);
+    if (cancel) {
+      fixture.plugin_group_->onAmdgpuMemoryAccessCancelled(*inst, *waves[wave]);
+    }
+    issue_word(wave, S_NOP);
+  }
+};
+
+TEST_F(Gfx1250GlobalRaceIssueTest, CancelledAccessNeitherPublishesNorReportsAndCanRetry) {
+  access(0, /*load=*/false, /*cancel=*/true);
+  access(1, /*load=*/true);
+  wait_loadcnt(1, 0);
+  access(0, /*load=*/false, /*cancel=*/true);
+  EXPECT_FALSE(has_race_since(0)) << sink->str();
+  EXPECT_FALSE(race_state(0).hasPendingCounter(WaitCounterType::STORECNT));
+  access(0, /*load=*/false);
+  EXPECT_NE(sink->str().find(" conflict=WAR address=0x100000004 "), std::string::npos)
+      << sink->str();
+  EXPECT_EQ(sink->str().find("incomplete global coverage"), std::string::npos);
+}
+
+TEST_F(Gfx1250GlobalRaceIssueTest, CancellationPreservesOlderStoreCompletedByBackpressure) {
+  access(0, /*load=*/false);
+  for (int i = 1; i < kCapacity; ++i) {
+    vmem(0, /*is_load=*/false, /*vgpr=*/0);
+  }
+  // Admitting one more store proves completion of the first. Cancelling
+  // the new request to the same bytes must leave that proof intact.
+  access(0, /*load=*/false, /*cancel=*/true);
+  EXPECT_TRUE(race_state(0).hasPendingCounter(WaitCounterType::STORECNT));
+  barrier();
+  access(1, /*load=*/true);
+  EXPECT_FALSE(has_race_since(0)) << sink->str();
+  // A retry after the handoff still conflicts with the new read.
+  access(0, /*load=*/false);
+  EXPECT_NE(sink->str().find(" conflict=WAR address=0x100000004 "), std::string::npos)
+      << sink->str();
+  EXPECT_EQ(sink->str().find("incomplete global coverage"), std::string::npos);
+}
+
+TEST_F(Gfx1250GlobalRaceIssueTest, DispatchIdReuseStartsWithEmptyHistoryAndReportSites) {
+  for (bool cancel : {true, false}) {
+    const auto previous = sink->str().size();
+    access(0, /*load=*/false);
+    wait_storecnt(0, 0);
+    EXPECT_FALSE(has_race_since(previous));
+    access(1, /*load=*/true);
+    wait_loadcnt(1, 0);
+    EXPECT_TRUE(has_race_since(previous)) << sink->str();
+    for (auto *wave : waves) {
+      if (cancel) {
+        fixture.plugin_group_->onAmdgpuWavefrontCancelled(*wave);
+      } else {
+        fixture.plugin_group_->onAmdgpuWavefrontHalted(*wave);
+      }
+    }
+    if (cancel) {
+      fixture.plugin_group_->onAmdgpuDispatchCancelled(1);
+    } else {
+      fixture.plugin_group_->onAmdgpuWorkgroupCompleted(1, 0);
+      fixture.plugin_group_->onAmdgpuDispatchExecutionEnd(1);
+    }
+    start_dispatch();
+  }
+  const auto previous = sink->str().size();
+  access(1, /*load=*/true);
+  EXPECT_FALSE(has_race_since(previous));
+}
+
+TEST_F(Gfx1250GlobalRaceIssueTest, SkippedNvAccessKeepsItsCounterAndWarnsOnce) {
+  access(0, /*load=*/false, /*cancel=*/false, /*nv=*/true);
+  access(0, /*load=*/false, /*cancel=*/false, /*nv=*/true);
+  EXPECT_TRUE(race_state(0).hasPendingCounter(WaitCounterType::STORECNT));
+  wait_storecnt(0, 0);
+  access(1, /*load=*/true);
+  EXPECT_FALSE(has_race_since(0)) << sink->str();
+  const auto &text = sink->str();
+  EXPECT_NE(text.find("incomplete global coverage"), std::string::npos);
+  EXPECT_EQ(text.find("incomplete global coverage"), text.rfind("incomplete global coverage"));
+}
+
 // Loads and stores use separate counters on gfx1250 (CDNA5 ISA 5.7.1), so even
 // a store issued against a full STOREcnt says nothing about a pending load.
 

@@ -127,7 +127,7 @@ void RaceDetector::markEventWaveComplete(EventId eventId) { events_.markComplete
 
 void RaceDetector::stampReleaseEpoch(EventId eventId) {
   const WaveId owner = events_.waveId(eventId);
-  events_.setReleaseEpoch(eventId, acquired(owner, owner));
+  events_.setReleaseEpoch(eventId, currentEpoch(owner));
   // The caller appends the event to its wave's history, where the other waves
   // find it until they acquire this epoch.
   if (!events_.hasLiveLdsIntervals(eventId)) {
