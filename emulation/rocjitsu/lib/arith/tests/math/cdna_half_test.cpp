@@ -75,50 +75,36 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
 } // namespace
 
 TEST(CdnaHalfMath, Rcp) {
-  check_inherited<32>(rj_internal_arith_v_rcp_f16_w32_gfx942, rj_internal_arith_v_rcp_f16_w32);
-  check_inherited<64>(rj_internal_arith_v_rcp_f16_w64_gfx942, rj_internal_arith_v_rcp_f16_w64);
   check_inherited<32>(rj_internal_arith_v_rcp_f16_w32_gfx1250,
                       rj_internal_arith_v_rcp_f16_w32_gfx12);
 }
 
 TEST(CdnaHalfMath, Rsq) {
-  check_inherited<32>(rj_internal_arith_v_rsq_f16_w32_gfx942, rj_internal_arith_v_rsq_f16_w32);
-  check_inherited<64>(rj_internal_arith_v_rsq_f16_w64_gfx942, rj_internal_arith_v_rsq_f16_w64);
   check_inherited<32>(rj_internal_arith_v_rsq_f16_w32_gfx1250,
                       rj_internal_arith_v_rsq_f16_w32_gfx12);
 }
 
 TEST(CdnaHalfMath, Sqrt) {
-  check_inherited<32>(rj_internal_arith_v_sqrt_f16_w32_gfx942, rj_internal_arith_v_sqrt_f16_w32);
-  check_inherited<64>(rj_internal_arith_v_sqrt_f16_w64_gfx942, rj_internal_arith_v_sqrt_f16_w64);
   check_inherited<32>(rj_internal_arith_v_sqrt_f16_w32_gfx1250,
                       rj_internal_arith_v_sqrt_f16_w32_gfx12);
 }
 
 TEST(CdnaHalfMath, Exp) {
-  check_inherited<32>(rj_internal_arith_v_exp_f16_w32_gfx942, rj_internal_arith_v_exp_f16_w32);
-  check_inherited<64>(rj_internal_arith_v_exp_f16_w64_gfx942, rj_internal_arith_v_exp_f16_w64);
   check_inherited<32>(rj_internal_arith_v_exp_f16_w32_gfx1250,
                       rj_internal_arith_v_exp_f16_w32_gfx12);
 }
 
 TEST(CdnaHalfMath, Log) {
-  check_inherited<32>(rj_internal_arith_v_log_f16_w32_gfx942, rj_internal_arith_v_log_f16_w32);
-  check_inherited<64>(rj_internal_arith_v_log_f16_w64_gfx942, rj_internal_arith_v_log_f16_w64);
   check_inherited<32>(rj_internal_arith_v_log_f16_w32_gfx1250,
                       rj_internal_arith_v_log_f16_w32_gfx12);
 }
 
 TEST(CdnaHalfMath, Sin) {
-  check_inherited<32>(rj_internal_arith_v_sin_f16_w32_gfx942, rj_internal_arith_v_sin_f16_w32);
-  check_inherited<64>(rj_internal_arith_v_sin_f16_w64_gfx942, rj_internal_arith_v_sin_f16_w64);
   check_inherited<32>(rj_internal_arith_v_sin_f16_w32_gfx1250,
                       rj_internal_arith_v_sin_f16_w32_gfx12);
 }
 
 TEST(CdnaHalfMath, Cos) {
-  check_inherited<32>(rj_internal_arith_v_cos_f16_w32_gfx942, rj_internal_arith_v_cos_f16_w32);
-  check_inherited<64>(rj_internal_arith_v_cos_f16_w64_gfx942, rj_internal_arith_v_cos_f16_w64);
   check_inherited<32>(rj_internal_arith_v_cos_f16_w32_gfx1250,
                       rj_internal_arith_v_cos_f16_w32_gfx12);
 }
@@ -168,7 +154,8 @@ TEST(CdnaHalfMath, SdwaOutput) {
 }
 
 namespace {
-template <int Lanes, typename Call> void check_gfx950(Call call, Call reference) {
+template <int Lanes, bool Vop3Div2 = false, bool Vop3Omod4 = false, typename Call>
+void check_gfx950(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   Registers<2, Lanes> input;
@@ -180,10 +167,14 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
   input.v[0][1] = 0xfc007c00U;
   input.v[0][2] = 0x80010001U;
   input.v[0][3] = 0x80000000U;
-  const uint64_t modes[] = {
-      0, RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D,
-      RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 | RJ_INTERNAL_ARITH_ALU_CLAMP,
-      RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_HALF};
+  const uint64_t modes[] = {0,
+                            RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D,
+                            RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 |
+                                RJ_INTERNAL_ARITH_ALU_CLAMP,
+                            RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2,
+                            RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
+                            RJ_INTERNAL_ARITH_ALU_OMOD_4,
+                            RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF};
   const uint64_t fp_modes[] = {
       0, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -198,7 +189,12 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
           const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
           const int result = call(flags, exec_mask, mode, actual.v[1], actual.v[0], &state);
           const uint64_t omod = mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
-          const bool uncaptured_active_omod = omod != 0 && omod != RJ_INTERNAL_ARITH_ALU_OMOD_2 &&
+          const bool sdwa = (mode & RJ_INTERNAL_ARITH_ALU_SDWA) != 0;
+          const bool omod_captured =
+              omod == 0 || omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 ||
+              (!sdwa && ((Vop3Div2 && omod == RJ_INTERNAL_ARITH_ALU_OMOD_HALF) ||
+                         (Vop3Omod4 && omod == RJ_INTERNAL_ARITH_ALU_OMOD_4)));
+          const bool uncaptured_active_omod = !omod_captured &&
                                               (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                                               !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
           if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
@@ -221,7 +217,7 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
           ASSERT_EQ(result,
                     reference(ref_flags, exec_mask, mode & ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA),
                               expected.v[1], expected.v[0], &expected_state));
-          if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && (omod == RJ_INTERNAL_ARITH_ALU_OMOD_2) &&
+          if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && omod &&
               (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
               !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
             for (int lane = 0; lane < Lanes; ++lane) {
@@ -256,4 +252,35 @@ TEST(CdnaHalfMath, Gfx950ExactAndActiveOmodGuard) {
   check_gfx950<64>(rj_internal_arith_v_sin_f16_w64_gfx950, rj_internal_arith_v_sin_f16_w64);
   check_gfx950<32>(rj_internal_arith_v_cos_f16_w32_gfx950, rj_internal_arith_v_cos_f16_w32);
   check_gfx950<64>(rj_internal_arith_v_cos_f16_w64_gfx950, rj_internal_arith_v_cos_f16_w64);
+}
+
+TEST(CdnaHalfMath, Gfx942ExactAndActiveOmodGuard) {
+  check_gfx950<32, true, true>(rj_internal_arith_v_rcp_f16_w32_gfx942,
+                               rj_internal_arith_v_rcp_f16_w32);
+  check_gfx950<64, true, true>(rj_internal_arith_v_rcp_f16_w64_gfx942,
+                               rj_internal_arith_v_rcp_f16_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_rsq_f16_w32_gfx942,
+                                rj_internal_arith_v_rsq_f16_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_rsq_f16_w64_gfx942,
+                                rj_internal_arith_v_rsq_f16_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_sqrt_f16_w32_gfx942,
+                                rj_internal_arith_v_sqrt_f16_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_sqrt_f16_w64_gfx942,
+                                rj_internal_arith_v_sqrt_f16_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_exp_f16_w32_gfx942,
+                                rj_internal_arith_v_exp_f16_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_exp_f16_w64_gfx942,
+                                rj_internal_arith_v_exp_f16_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_log_f16_w32_gfx942,
+                                rj_internal_arith_v_log_f16_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_log_f16_w64_gfx942,
+                                rj_internal_arith_v_log_f16_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_sin_f16_w32_gfx942,
+                                rj_internal_arith_v_sin_f16_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_sin_f16_w64_gfx942,
+                                rj_internal_arith_v_sin_f16_w64);
+  check_gfx950<32, true, false>(rj_internal_arith_v_cos_f16_w32_gfx942,
+                                rj_internal_arith_v_cos_f16_w32);
+  check_gfx950<64, true, false>(rj_internal_arith_v_cos_f16_w64_gfx942,
+                                rj_internal_arith_v_cos_f16_w64);
 }

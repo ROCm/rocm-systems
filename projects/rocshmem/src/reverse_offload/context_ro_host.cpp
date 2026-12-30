@@ -34,7 +34,7 @@
 namespace rocshmem {
 
 __host__ ROHostContext::ROHostContext(Backend* backend, [[maybe_unused]] long options)
-    : Context(backend) {
+    : Context(backend), backend_(backend) {
   ROBackend* b{static_cast<ROBackend*>(backend)};
 
   host_interface = b->host_interface;
@@ -103,14 +103,11 @@ __host__ void ROHostContext::quiet() {
 }
 
 __host__ void* ROHostContext::shmem_ptr(const void* dest, int pe) {
-  void* ret = nullptr;
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(my_pe, pe, &local_pe)) {
-    void* dst         = const_cast<void*>(dest);
-    uint64_t L_offset = reinterpret_cast<char*>(dst) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ret               = ipcImpl_.ipc_bases[local_pe] + L_offset;
+  if (!ipcImpl_.isIpcAvailable(my_pe, pe, &local_pe)) {
+    return nullptr;
   }
-  return ret;
+  return backend_->host_peer_ptr(dest, local_pe, ipcImpl_.ipc_bases);
 }
 
 __host__ void ROHostContext::sync_all() {

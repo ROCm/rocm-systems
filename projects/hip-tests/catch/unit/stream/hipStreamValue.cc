@@ -789,14 +789,14 @@ void testIncrementDecrementMultiStreamMultiDevice(uint32_t operationFlag) {
   HIP_CHECK(hipHostFree(mem));
 }
 
-TEMPLATE_TEST_CASE("Unit_hipStreamWriteValue_Increment_MultiStream_MultiDevice", "", uint32_t,
-                   uint64_t) {
+HIP_TEMPLATE_TEST_CASE(Unit_hipStreamWriteValue_Increment_MultiStream_MultiDevice, uint32_t,
+                       uint64_t) {
   testIncrementDecrementMultiStreamMultiDevice<TestType>(hipExtStreamWriteValueIncrement);
 }
 
 
-TEMPLATE_TEST_CASE("Unit_hipStreamWriteValue_Decrement_MultiStream_MultiDevice", "", uint32_t,
-                   uint64_t) {
+HIP_TEMPLATE_TEST_CASE(Unit_hipStreamWriteValue_Decrement_MultiStream_MultiDevice, uint32_t,
+                       uint64_t) {
   testIncrementDecrementMultiStreamMultiDevice<TestType>(hipExtStreamWriteValueDecrement);
 }
 #endif

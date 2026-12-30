@@ -46,18 +46,21 @@ namespace {
 
 void record_vm_exit(rj_vm_t *vm, const simdojo::ExitStatus &exit) {
   vm->stop_requested.store(true, std::memory_order_release);
-  if (!vm->vm || !vm->vm->statistics())
+  if (!vm->vm || !vm->vm->statistics()) {
     return;
+  }
   const auto &statistics = vm->vm->statistics();
   statistics->value.mark_run_complete();
   const bool orderly = exit.reason == simdojo::ExitReason::EXIT_REQUEST &&
                        vm->statistics_orderly_stop.load(std::memory_order_acquire);
   if (exit.code != 0 || (exit.reason != simdojo::ExitReason::COMPLETED && !orderly) ||
       exit.cause == simdojo::ExitCause::MAX_TICKS ||
-      exit.cause == simdojo::ExitCause::ACTIVE_PRIMARY_STALL)
+      exit.cause == simdojo::ExitCause::ACTIVE_PRIMARY_STALL) {
     statistics->value.mark_incomplete();
-  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu)
+  }
+  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
     vm->vm->soc(gpu)->mark_statistics_incomplete_if_pending();
+  }
 }
 
 void shutdown_plugin_group(rj_vm_t *vm) {
@@ -486,14 +489,17 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
 }
 
 void rocjitsu::request_vm_shutdown(rj_vm_t *vm, const char *reason) {
-  if (!vm || !vm->engine)
+  if (!vm || !vm->engine) {
     return;
+  }
   // A component can stop the engine directly before run() reports its exit.
-  if (vm->stop_requested.exchange(true, std::memory_order_acq_rel) || vm->engine->is_stopping())
+  if (vm->stop_requested.exchange(true, std::memory_order_acq_rel) || vm->engine->is_stopping()) {
     return;
+  }
   config::drain_topology(std::as_const(*vm->engine).topology());
-  if (vm->engine->is_stopping())
+  if (vm->engine->is_stopping()) {
     return;
+  }
   vm->statistics_orderly_stop.store(true, std::memory_order_release);
   vm->engine->request_exit(reason ? reason : "orderly shutdown");
 }
@@ -503,8 +509,9 @@ void rj_vm_request_exit(rj_vm_t *vm, const char *reason) {
     return;
   }
   vm->stop_requested.store(true, std::memory_order_release);
-  if (vm->vm && vm->vm->statistics())
+  if (vm->vm && vm->vm->statistics()) {
     vm->vm->statistics()->value.mark_incomplete();
+  }
   vm->engine->request_exit(reason ? reason : "shutdown");
 }
 

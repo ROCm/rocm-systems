@@ -995,7 +995,7 @@ hipError_t ihipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams*
     if (0 == blockDims) {
       return hipErrorInvalidConfiguration;
     }
-    if (launch.hStream != nullptr) {
+    if (launch.hStream != nullptr && launch.hStream != hipStreamLegacy) {
       // Validate devices to make sure it dosn't have duplicates
       hip::Stream* hip_stream = reinterpret_cast<hip::Stream*>(launch.hStream);
       auto device = &hip_stream->vdev()->device();
@@ -1096,6 +1096,27 @@ hipError_t hipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams* 
       HIP_RETURN(hipErrorInvalidValue);
     }
     CHECK_STREAM_DETACHED_API(launchParamsList[i].hStream);
+  }
+
+  // Multi-device cooperative launch is not supported during stream capture.
+  // Check all participating streams before any synchronization or dispatch so
+  // an earlier device cannot execute when a later stream is capturing.
+  bool captureUnsupported = false;
+  for (uint32_t i = 0; i < numDevices; ++i) {
+    hipStream_t stream = launchParamsList[i].hStream;
+    if (stream != nullptr && stream != hipStreamLegacy) {
+      auto* hip_stream = reinterpret_cast<hip::Stream*>(stream);
+      const auto captureStatus = hip_stream->GetCaptureStatus();
+      if (captureStatus == hipStreamCaptureStatusActive) {
+        hip_stream->InvalidateCapture();
+        captureUnsupported = true;
+      } else if (captureStatus == hipStreamCaptureStatusInvalidated) {
+        captureUnsupported = true;
+      }
+    }
+  }
+  if (captureUnsupported) {
+    HIP_RETURN(hipErrorStreamCaptureUnsupported);
   }
 
   HIP_RETURN(ihipModuleLaunchCooperativeKernelMultiDevice(
