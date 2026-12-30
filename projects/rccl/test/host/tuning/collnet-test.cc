@@ -193,7 +193,11 @@ TEST_F(CollnetMicrotest, InitMultiNodeNeedsEnoughHeads) {
   ResetEnabled();
   comm_->collNetHeadsNum = 3;
   ASSERT_EQ(ncclSuccess, Init(NCCL_ALGO_COLLNET_DIRECT));
-  for (int f : {ncclFuncAllGather, ncclFuncReduceScatter, ncclFuncAllReduce}) EXPECT_EQ(0, enabled_[f]) << f;
+  for (int f : {ncclFuncAllGather, ncclFuncReduceScatter, ncclFuncAllReduce}) {
+    EXPECT_EQ(0, enabled_[f]) << f;
+    EXPECT_EQ(-1.0f, Bw(f, NCCL_ALGO_COLLNET_DIRECT)) << f;
+    EXPECT_EQ(-1.0f, Lat(f, NCCL_ALGO_COLLNET_DIRECT)) << f;
+  }
 }
 
 TEST_F(CollnetMicrotest, InitMultiNodeNeedsThePluginCollective) {

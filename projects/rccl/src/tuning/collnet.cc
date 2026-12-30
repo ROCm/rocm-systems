@@ -77,17 +77,8 @@ ncclResult_t ncclTuningCollnetModelInit(struct ncclComm* comm, int id, int enabl
         busBw = -1.0;
         enabled[c] = 0; // Hard disable
       }
-      if (busBw > 0.0f) {
-        for (int r = 0; r < comm->nRanks; r++) {
-          int node = comm->rankToNode[r];
-          if (comm->nodeRanks[node].localRanks > nHeads) {
-            comm->tuningContext.generalBandwidths[c][algo][proto] = -1.0;
-            enabled[c] = 0; // Hard disable
-            continue;
-          }
-        }
-      } else {
-        comm->tuningContext.generalBandwidths[c][algo][proto] = -1.0;
+      const bool hasUsableBandwidth = busBw > 0.0f;
+      if (!hasUsableBandwidth || comm->maxLocalRanks > nHeads) {
         enabled[c] = 0; // Hard disable
         continue;
       }
