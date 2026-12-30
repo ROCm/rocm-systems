@@ -172,6 +172,8 @@ public:
     MemoryWaitDiagnostics memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
     /// Opt in to gfx1250 replay-source overwrite diagnostics independently.
     MemoryWaitDiagnostics xcnt_diagnostics = MemoryWaitDiagnostics::Off;
+    /// Opt in to gfx1250 WMMA co-execution spacing diagnostics independently.
+    MemoryWaitDiagnostics wmma_hazard_diagnostics = MemoryWaitDiagnostics::Off;
 
     ArithmeticPolicy arithmetic{};
     std::optional<uint64_t> host_cpu_flags = std::nullopt; ///< Absent for standalone construction.
@@ -191,6 +193,8 @@ public:
   uint64_t memory_wait_diagnostic_count() const { return memory_wait_diagnostic_count_; }
   /// @brief Number of replay-source hazards, including suppressed reports.
   uint64_t xcnt_diagnostic_count() const { return xcnt_diagnostic_count_; }
+  /// @brief Number of WMMA spacing hazards, including suppressed reports.
+  uint64_t wmma_hazard_diagnostic_count() const { return wmma_hazard_diagnostic_count_; }
   /// @brief Number of ISA diagnostics, including suppressed reports.
   uint64_t isa_diagnostic_count() const {
     return isa_diagnostic_count_.load(std::memory_order_relaxed);
@@ -205,6 +209,13 @@ public:
     }
   }
   void report_static_isa_diagnostics(const Instruction &inst, Wavefront &wf);
+  /// @brief Check gfx1250 WMMA co-execution spacing once per issued instruction.
+  void check_wmma_hazards(const Instruction &inst, Wavefront &wf) {
+    if (wmma_hazard_checks_) [[unlikely]] {
+      wf.ensure_wmma_hazards().issue(inst, wf, &wf, &ComputeUnitCore::report_wmma_hazard);
+    }
+  }
+  static void report_wmma_hazard(void *context, const WmmaHazardTracker::Hazard &hazard);
   /// @brief Report only conditions explicitly undefined for the executing architecture.
   void report_undefined_behavior(const Wavefront &wf, std::string_view reason);
   /// @brief Register a producer using planned FLAT lanes before execution.
@@ -2151,6 +2162,7 @@ private:
       return util::Result::success();
     }
     check_static_isa_diagnostics(*inst, wf);
+    check_wmma_hazards(*inst, wf);
     if (wf.discards_valu_result(*inst)) {
       return util::Result::success();
     }
@@ -2502,6 +2514,8 @@ protected:
   uint32_t scratch_scoreboard_base_ = 0;
   bool sram_ecc_ = false;
   const bool setreg_vgpr_msb_fixup_ = false;
+  // The spacing table is specific to gfx1250.
+  const bool wmma_hazard_checks_ = false;
   bool direct_alu_hints_ = false;
   bool uses_registry_decoder_ = true;
   std::unique_ptr<Decoder> decoder_;
@@ -2888,6 +2902,9 @@ protected:
   std::string execution_failure_detail_;
   std::vector<waitcheck_detail::ClassifiedEvent> memory_wait_classification_;
   uint64_t xcnt_diagnostic_count_ = 0;
+  uint64_t wmma_hazard_diagnostic_count_ = 0;
+  /// Producer and consumer PCs of the WMMA spacing hazards printed by this CU.
+  std::vector<std::pair<uint64_t, uint64_t>> reported_wmma_hazard_sites_;
   // Reports come only from the CU issuing thread; helpers must not report.
   std::atomic<uint64_t> isa_diagnostic_count_{0};
 

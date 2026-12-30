@@ -17,6 +17,7 @@
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/register_allocation.h"
 #include "rocjitsu/vm/amdgpu/cu/wait_counters.h"
+#include "rocjitsu/vm/amdgpu/cu/wmma_hazards.h"
 #include "rocjitsu/vm/amdgpu/gpu_handles.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "rocjitsu/vm/plugins/wavefront_state.h"
@@ -838,6 +839,12 @@ public:
     }
     return *memory_wait_scoreboard_;
   }
+  WmmaHazardTracker &ensure_wmma_hazards() {
+    if (!wmma_hazards_) {
+      wmma_hazards_ = std::make_unique<WmmaHazardTracker>();
+    }
+    return *wmma_hazards_;
+  }
 
   /// @brief Return the wait counters for outstanding memory operations.
   /// @returns Reference to the wait counters.
@@ -1571,6 +1578,9 @@ public:
     if (memory_wait_scoreboard_) {
       memory_wait_scoreboard_->clear();
     }
+    if (wmma_hazards_) {
+      wmma_hazards_->clear();
+    }
     wait_counters_ = {};
     end_reason_ = EndReason::None;
     wait_target_ = {};
@@ -1819,6 +1829,7 @@ private:
       0; ///< Unpaused CU steps since this process last executed an instruction.
   MemoryWaitShadow memory_wait_shadow_;
   std::unique_ptr<MemoryWaitScoreboard> memory_wait_scoreboard_;
+  std::unique_ptr<WmmaHazardTracker> wmma_hazards_;
   WaitCounters wait_counters_; ///< Outstanding memory operation counters.
 
   uint32_t ttmp_[16] = {}; ///< Trap temporary registers (TTMP0-15).

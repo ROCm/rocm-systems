@@ -2033,6 +2033,7 @@ add_executable(
     waitcnt_counter_test.cpp
     wait_hazard_test.cpp
     memory_wait_scoreboard_test.cpp
+    wmma_hazard_test.cpp
     register_access_test.cpp
     register_file_test.cpp
     mfma_lazy_storage_test.cpp

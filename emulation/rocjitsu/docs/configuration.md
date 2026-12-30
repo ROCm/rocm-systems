@@ -695,6 +695,9 @@ each with values `warn` or `off`. Invalid per-CU values are rejected even with a
 global override. Checkpoints preserve each CU's effective diagnostic settings;
 older checkpoints without these fields use the defaults. See
 [memory wait diagnostics](memory-wait-diagnostics.md) for coverage and limitations.
+The independent gfx1250 `wmma_hazard_diagnostics` key (`off` by default, or `warn`)
+checks WMMA co-execution spacing; `wait_checking` does not override it. See
+[WMMA co-execution diagnostics](memory-wait-diagnostics.md#wmma-co-execution-diagnostics).
 
 Qualified [ISA diagnostics](isa-diagnostics.md) are always enabled, independently
 of memory-wait checking. The checks use decoded fields and existing operands;

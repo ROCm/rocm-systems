@@ -87,6 +87,66 @@ simulating faults. Warnings describe a possible replay failure, even when the ea
 execution's numerical results are correct. Atomic replay ordering and memory
 visibility are outside this register-source check.
 
+## WMMA co-execution diagnostics
+
+On gfx1250, the hardware does not detect register dependencies between an XDL
+WMMA or SWMMAC and later instructions of the same wave that co-execute with it.
+Section 7.12.1 of the
+[CDNA5 ISA](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf)
+(27 July 2026) lists the number of V_NOPs or independent VALUs that must separate
+them. The core can check this spacing in each wave. The check is off by default.
+Enable it for one launch with
+
+```sh
+rocjitsu --config /path/to/config.json \
+    --component-config compute_unit:wmma_hazard_diagnostics=warn -- <command>
+```
+
+or add `{"key": "wmma_hazard_diagnostics", "value": "warn"}` to each `compute_unit`
+node's `config` array. The top-level `wait_checking` override does not change it.
+gfx1251 uses different WMMA latencies, and the check stays off there.
+
+| Earlier XDL instruction | VALU reads D, or writes D, A, B or index | XDL reads D as A, B or index |
+|---|---|---|
+| F16 or BF16 WMMA | 4 | 5 |
+| 16x16x64 FP8/BF8 WMMA; F8F6F4 WMMA with F4 A and B | 1 | 2 |
+| 16x16x128 FP8/BF8 WMMA; other F8F6F4 WMMA; 32x16x128 F4 WMMA | 3 | 4 |
+| IU8 WMMA | 8 | 9 |
+| F16, BF16, FP8 or BF8 SWMMAC | 2 | 3 |
+| IU8 SWMMAC | 4 | 5 |
+
+Scaled WMMAs use the row of their formats. Every issued VALU counts toward the
+distance, including V_NOP, another WMMA and a VALU that depends on the earlier
+WMMA. Scalar instructions, including `s_nop`, and memory instructions do not count.
+A VALU skipped for an empty EXEC mask neither accesses registers nor counts, but
+instructions that ignore EXEC, such as V_NOP and V_WRITELANE, do. A zero VA_VDST
+wait, `s_wait_alu depctr_va_vdst(0)` or `s_wait_idle`, waits until every older VALU,
+including each WMMA, has written its result and ends every window. A nonzero
+VA_VDST wait does not, because the WMMA can complete after younger VALUs.
+
+```asm
+v_wmma_f32_16x16x128_fp8_fp8 v[64:71], v[0:15], v[16:31], v[64:71]
+v_nop
+v_xor_b32 v31, -1, v31   // wmma-hazard: overwrites B 1 VALU issue after the WMMA; 3 are required
+```
+
+Two more V_NOPs before the overwrite, or `s_wait_alu depctr_va_vdst(0)`, remove the
+warning. Registers are physical, after VGPR-MSB bank selection and M0-relative
+addressing, and partial overlaps report only the shared registers. Each warning
+gives both PCs, the overlapping registers, the WMMA operand, the issued and required
+distance, the table row and the wave's `DEP_MODE` and `DISABLE_XDL_ARB_STALL`
+fields. The table applies in every scheduling mode. Each issue of an earlier WMMA
+is reported at most once. Each CU prints a given producer and consumer PC pair once
+and at most 16 pairs, while its count includes every hazard.
+
+The table does not list the C operand of a dense WMMA or the scale operands of a
+scaled WMMA, and its VALU rows do not describe later XDL instructions. The check
+therefore does not report accesses to C or scale registers, an XDL read of an
+earlier D as C, or an XDL write to an earlier WMMA's operands.
+A warning means the ISA's spacing requirement is not met in that execution; it
+does not show that hardware produced a wrong value. Emulation computes WMMA results
+eagerly, so the emulated values do not change.
+
 ## Coverage
 
 The checker tracks scalar and vector register results from both memory pipelines and
