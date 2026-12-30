@@ -8152,18 +8152,20 @@ TEST_F(CommWindowDeregisterImplTest, NonSymmetricUnknownWindow_ReturnsInvalidArg
 }
 
 // Branch: a second deregister of the same handle is the caller's error too, and
-// leaves the other windows registered.
+// leaves the other windows registered. winDev sorts after other, so the lookup
+// has to return its index and not just the first one.
 TEST_F(CommWindowDeregisterImplTest, NonSymmetricTwice_ReturnsInvalidArgument) {
   comm->symmetricSupport = 0;
   ncclWindow_t winDev = nullptr;
   ncclWindow_t other = nullptr;
-  ASSERT_EQ(windowRegisterNonSym(comm, kUserPtr, 4096, 0, nullptr, &winDev), ncclSuccess);
-  ASSERT_EQ(windowRegisterNonSym(comm, reinterpret_cast<void*>(0x200000), 4096, 0, nullptr, &other), ncclSuccess);
+  ASSERT_EQ(windowRegisterNonSym(comm, reinterpret_cast<void*>(0x200000), 4096, 0, nullptr, &winDev), ncclSuccess);
+  ASSERT_EQ(windowRegisterNonSym(comm, kUserPtr, 4096, 0, nullptr, &other), ncclSuccess);
   ASSERT_EQ(ncclCommWindowDeregister_impl(comm, winDev), ncclSuccess);
+  ASSERT_EQ(comm->devrState.winSortedCount, 1);
+  ASSERT_EQ(comm->devrState.winSorted[0].win->vidmem, other);
 
   EXPECT_EQ(ncclCommWindowDeregister_impl(comm, winDev), ncclInvalidArgument);
-  ASSERT_EQ(comm->devrState.winSortedCount, 1);
-  EXPECT_EQ(comm->devrState.winSorted[0].win->vidmem, other);
+  EXPECT_EQ(comm->devrState.winSortedCount, 1);
 }
 
 // The symmetric arm needs a real symmetric window to tear down, so it borrows

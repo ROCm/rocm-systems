@@ -3023,9 +3023,7 @@ fail:
   goto exit;
 }
 
-// Finds the window behind a user's handle. Every live window is in winSorted, so a handle that is not there is a caller
-// error: already deregistered, or another communicator's. Call this before any shadow pool lookup, which reports an
-// unknown handle as ncclInternalError and crashes if the pool never allocated.
+// Looks up winDev in winSorted; call before any shadow pool lookup so an unknown handle returns ncclInvalidArgument.
 static ncclResult_t findRegisteredWindow(struct ncclDevrState* devr, struct ncclWindow_vidmem* winDev, int* outIdx) {
   for (int i = 0; i < devr->winSortedCount; i++) {
     if (devr->winSorted[i].win->vidmem == winDev) {
