@@ -107,7 +107,7 @@ set(PYTHON_TEST_COMMAND
     CACHE STRING
     "Python command for running tests (portable)"
 )
-enable_sanitizer_python_launcher(PYTHON_TEST_COMMAND)
+add_sanitizer_env_to_python_command(PYTHON_TEST_COMMAND)
 message(STATUS "Python test command: ${PYTHON_TEST_COMMAND}")
 
 # ----------------------
