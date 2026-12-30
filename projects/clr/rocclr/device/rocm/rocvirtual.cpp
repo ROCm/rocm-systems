@@ -6215,7 +6215,6 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
           gpuKernel.KernargSegmentByteSize(), gpuKernel.KernargSegmentAlignment());
 
   amd::NDRange local_size(sizes.local());
-  address coopKernArgs = nullptr;  // Kernel arguments, allocated together with sync info
   address hidden_arguments = const_cast<address>(parameters);
   // Calculate local size if it wasn't provided
   devKernel->FindLocalWorkSize(sizes.dimensions(), sizes.global(), local_size);
@@ -6227,6 +6226,7 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     local[i] = static_cast<uint16_t>(local_size[i]);
   }
   uint64_t spVA = 0;
+  const amd::KernelParameterDescriptor* syncInfoArg = nullptr;
   // Check if runtime has to setup hidden arguments
   for (uint32_t i = signature.numParameters(); i < signature.numParametersAll(); ++i) {
     const auto& it = signature.at(i);
@@ -6295,35 +6295,11 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
         WriteAqlArgAt(hidden_arguments, spVA, it.size_, it.offset_);
         break;
       }
-      case amd::KernelParameterDescriptor::HiddenMultiGridSync: {
-        bool multiGridSync = (vcmd != nullptr) ? vcmd->cooperativeMultiDeviceGroups() : false;
-        bool singleGridSync = (vcmd != nullptr) ? vcmd->cooperativeGroups() : false;
-        Device::MGSyncInfo* syncInfo = nullptr;
-        if (multiGridSync || singleGridSync) {
-          // Launches can overlap, hence each one needs its own sync info. Only the grids of the
-          // same launch share the barrier state across devices.
-          // Allocate the kernel arguments in the same block. Otherwise the pool can switch to the
-          // next chunk in between and reuse the sync info while the kernel is still running.
-          const size_t alignment = std::max<size_t>(64, gpuKernel.KernargSegmentAlignment());
-          const size_t infoSize = amd::alignUp(Device::kSGInfoSize, alignment);
-          address block = reinterpret_cast<address>(
-              allocKernArg(infoSize + gpuKernel.KernargSegmentByteSize(), alignment));
-          syncInfo = reinterpret_cast<Device::MGSyncInfo*>(block);
-          coopKernArgs = block + infoSize;
-          syncInfo->mgs = multiGridSync ? vcmd->mgSync() : nullptr;
-          // Reset the barrier state of the current grid
-          syncInfo->sgs = {0};
-          // Fill rest of sync info fields
-          syncInfo->grid_id = vcmd->gridId();
-          syncInfo->num_grids = vcmd->numGrids();
-          syncInfo->prev_sum = vcmd->prevGridSum();
-          syncInfo->all_sum = vcmd->allGridSum();
-          syncInfo->num_wg = vcmd->numWorkgroups();
-        }
-        // Update GPU address for grid sync info
-        WriteAqlArgAt(hidden_arguments, reinterpret_cast<uint64_t>(syncInfo), it.size_, it.offset_);
+      case amd::KernelParameterDescriptor::HiddenMultiGridSync:
+        // Cooperative launches set it below, after all other hidden arguments
+        syncInfoArg = &it;
+        WriteAqlArgAt(hidden_arguments, static_cast<uint64_t>(0), it.size_, it.offset_);
         break;
-      }
       case amd::KernelParameterDescriptor::HiddenHeap:
         // Allocate hidden heap for HIP applications only
         if ((amd::IS_HIP) && (dev().HeapBuffer() == nullptr)) {
@@ -6399,6 +6375,36 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
         break;
     }
   }
+
+  address coopKernArgs = nullptr;
+  if (syncInfoArg != nullptr && vcmd != nullptr &&
+      (vcmd->cooperativeGroups() || vcmd->cooperativeMultiDeviceGroups())) {
+    // Launches can overlap, hence each one needs its own sync info. Allocate it in the same block
+    // with the kernel arguments and after all hidden arguments, since the heap initialization can
+    // dispatch a kernel. Otherwise the pool can switch to the next chunk in between and reuse the
+    // sync info while the kernel is still running.
+    const size_t alignment = std::max<size_t>(64, gpuKernel.KernargSegmentAlignment());
+    const size_t infoSize = amd::alignUp(Device::kSGInfoSize, alignment);
+    address block = reinterpret_cast<address>(
+        allocKernArg(infoSize + gpuKernel.KernargSegmentByteSize(), alignment));
+    coopKernArgs = block + infoSize;
+
+    auto syncInfo = reinterpret_cast<Device::MGSyncInfo*>(block);
+    // Only the grids of the same launch share the barrier state across devices
+    syncInfo->mgs = vcmd->cooperativeMultiDeviceGroups() ? vcmd->mgSync() : nullptr;
+    // Reset the barrier state of the current grid
+    syncInfo->sgs = {0};
+    // Fill rest of sync info fields
+    syncInfo->grid_id = vcmd->gridId();
+    syncInfo->num_grids = vcmd->numGrids();
+    syncInfo->prev_sum = vcmd->prevGridSum();
+    syncInfo->all_sum = vcmd->allGridSum();
+    syncInfo->num_wg = vcmd->numWorkgroups();
+    // Update GPU address for grid sync info
+    WriteAqlArgAt(hidden_arguments, reinterpret_cast<uint64_t>(syncInfo), syncInfoArg->size_,
+                  syncInfoArg->offset_);
+  }
+
   address argBuffer = hidden_arguments;
   size_t argSize = std::min(gpuKernel.KernargSegmentByteSize(), signature.paramsSize());
 
