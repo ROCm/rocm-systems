@@ -1180,9 +1180,10 @@ protected:
     ncclCuMemHandleType = savedHandleType;
     ResetDevRuntimeMicroFakes();
   }
-  // Runs an import that must fail and checks that the warning names the step that failed and the peer.
-  // LSA rank 1 is global rank 3, so a peer looked up by LSA rank instead of global rank shows up.
-  void ExpectFailureAt(const char* step, hipMemGenericAllocationHandle_t handle = {}, bool reuseLocal = false) {
+  // Runs an import that must fail and checks that the warning names the step that failed, the peer and the
+  // handle. LSA rank 1 is global rank 3, so a peer looked up by LSA rank instead of global rank shows up.
+  void ExpectFailureAt(const char* step, const char* label, hipMemGenericAllocationHandle_t handle = {},
+                       bool reuseLocal = false) {
     lsaRankList[1] = 3;
     peers.resize(4);
     comm->peerInfo = peers.data();
@@ -1195,6 +1196,8 @@ protected:
     const std::string expected =
         std::string("Symmetric window: ") + step + " failed for segment 2 of LSA rank 1 (rank 3, busId c1000,";
     EXPECT_TRUE(RcclUnitTesting::LogHas(log, expected.c_str())) << "actual log:\n" << log;
+    const std::string handleText = std::string(" bytes, ") + label + " handle, at ";
+    EXPECT_TRUE(RcclUnitTesting::LogHas(log, handleText.c_str())) << "actual log:\n" << log;
   }
 };
 
@@ -1280,13 +1283,13 @@ TEST_F(SymImportAndMapSegmentTest, ProxyFdFails_ReturnsErrorWithoutImporting) {
   ScopedHook import(g_hipMemImportFromShareableHandle,
                     [](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType) { return hipSuccess; });
 
-  ExpectFailureAt("fd fetch");
+  ExpectFailureAt("fd fetch", "POSIX fd");
   EXPECT_EQ(import.calls, 0);
 }
 
 // Branch: the import itself fails.
 TEST_F(SymImportAndMapSegmentTest, ImportFails_ReturnsErrorWithoutMapping) {
-  UseHandleType(kMemHandleTypeNonPosix);
+  UseHandleType(kFabricHandle);
   ScopedHook import(g_hipMemImportFromShareableHandle,
                     [](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType) {
                       return hipErrorInvalidValue;
@@ -1294,7 +1297,7 @@ TEST_F(SymImportAndMapSegmentTest, ImportFails_ReturnsErrorWithoutMapping) {
   ScopedHook map(g_hipMemMap,
                  [](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) { return hipSuccess; });
 
-  ExpectFailureAt("import");
+  ExpectFailureAt("import", "fabric");
   EXPECT_EQ(map.calls, 0);
 }
 
@@ -1322,7 +1325,7 @@ TEST_F(SymImportAndMapSegmentTest, PosixFdImportFails_ReturnsError) {
                       return hipErrorInvalidValue;
                     });
 
-  ExpectFailureAt("import");
+  ExpectFailureAt("import", "POSIX fd");
   EXPECT_EQ(import.calls, 1);
 
   ASSERT_GE(handedOut, 0);
@@ -1338,7 +1341,7 @@ TEST_F(SymImportAndMapSegmentTest, CloseFdFails_ReturnsError) {
     return ncclSuccess;
   });
 
-  ExpectFailureAt("fd close");
+  ExpectFailureAt("fd close", "POSIX fd");
   EXPECT_EQ(proxy.calls, 1);
 }
 
@@ -1350,7 +1353,7 @@ TEST_F(SymImportAndMapSegmentTest, MapFails_ReturnsErrorWithoutSettingAccess) {
   ScopedHook setAccess(g_hipMemSetAccess,
                        [](void*, size_t, const hipMemAccessDesc*, size_t) { return hipSuccess; });
 
-  ExpectFailureAt("map", kLocal, /*reuseLocal=*/true);
+  ExpectFailureAt("map", "local", kLocal, /*reuseLocal=*/true);
   EXPECT_EQ(setAccess.calls, 0);
 }
 
@@ -1359,7 +1362,7 @@ TEST_F(SymImportAndMapSegmentTest, SetAccessFails_ReturnsError) {
   ScopedHook setAccess(g_hipMemSetAccess,
                        [](void*, size_t, const hipMemAccessDesc*, size_t) { return hipErrorInvalidValue; });
 
-  ExpectFailureAt("access", kLocal, /*reuseLocal=*/true);
+  ExpectFailureAt("access", "local", kLocal, /*reuseLocal=*/true);
   EXPECT_EQ(setAccess.calls, 1);
 }
 
@@ -1368,7 +1371,7 @@ TEST_F(SymImportAndMapSegmentTest, ReleaseFails_ReturnsError) {
   UseHandleType(kMemHandleTypeNonPosix);
   ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipErrorInvalidValue; });
 
-  ExpectFailureAt("release");
+  ExpectFailureAt("release", "unknown");
   EXPECT_EQ(release.calls, 1);
 }
 
