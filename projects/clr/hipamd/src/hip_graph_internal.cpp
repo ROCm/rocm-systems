@@ -1349,7 +1349,12 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
       }
     }
   }
-  newGraph->memAllocNodePtrs_ = memAllocNodePtrs_;
+  {
+    // TrackMemAllocPtr/UntrackMemAllocPtr modify this set from other threads. Lock only the
+    // copy: cloning a child graph above constructs a Graph, which takes the same lock.
+    amd::ScopedLock lock(graphSetLock_);
+    newGraph->memAllocNodePtrs_ = memAllocNodePtrs_;
+  }
 
   if (!cloneNodes) {
     newGraph->clonedNodes_.clear();
