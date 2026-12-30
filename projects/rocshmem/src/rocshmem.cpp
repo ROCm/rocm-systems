@@ -58,6 +58,7 @@
 #include "util.hpp"
 #include "bootstrap/bootstrap.hpp"
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -83,6 +84,25 @@ Backend* backend          = nullptr;
 MPIInstance* mpi_instance = nullptr;
 TcpBootstrap* bootstr     = nullptr;
 rocshmem_ctx_t ROCSHMEM_HOST_CTX_DEFAULT;
+
+/*
+ * Library state reported by rocshmem_init_status(). Tracked separately from
+ * the backend pointer so that the query is always safe and reflects
+ * finalization.
+ *
+ * Atomic so that rocshmem_init_status() may be called from any thread while
+ * another thread runs init or finalize. IS_INITIALIZED is only stored by the
+ * public init entry points, after the whole of library_init() has returned
+ * (library_init may nest, e.g. unique-ID bootstrap with the RO backend).
+ * Its release store pairs with the acquire load in rocshmem_init_status(), so
+ * a thread that observes IS_INITIALIZED also observes all of initialization.
+ * This does not make init/finalize themselves thread-safe.
+ */
+static std::atomic<int> init_status{ROCSHMEM_STATUS_NOT_INITIALIZED};
+
+static inline void set_init_status(rocshmem_init_status_t status) {
+  init_status.store(status, std::memory_order_release);
+}
 
 /**
  * Begin Host Code
@@ -203,6 +223,7 @@ static void setFilesLimit() {
 
   mpi_instance  = new MPIInstance(comm);
   log_pe_number = mpi_instance->get_rank();
+  set_init_status(ROCSHMEM_STATUS_IS_BOOTSTRAPPED);
 
   // Print build info and/or environment variables based on DEBUG_LEVEL.
   // Only PE 0 prints to avoid duplicated output.
@@ -411,6 +432,7 @@ static void setFilesLimit() {
   if (flags == ROCSHMEM_INIT_WITH_MPI_COMM) {
     comm = *(static_cast<MPI_Comm*>(attr->mpi_comm));
     library_init(comm);
+    set_init_status(ROCSHMEM_STATUS_IS_INITIALIZED);
     return ROCSHMEM_SUCCESS;
   }
 
@@ -422,12 +444,14 @@ static void setFilesLimit() {
     log_pe_number = attr->rank;
     bootstr       = new TcpBootstrap(attr->rank, attr->nranks);
     bootstr->initialize(attr->uid, envvar::bootstrap::timeout);
+    set_init_status(ROCSHMEM_STATUS_IS_BOOTSTRAPPED);
 
     if (envvar::uniqueid_with_mpi) {
       library_init_subcomm(bootstr, attr->nranks, attr->rank);
     } else {
       library_init(bootstr);
     }
+    set_init_status(ROCSHMEM_STATUS_IS_INITIALIZED);
   }
 
   return ROCSHMEM_SUCCESS;
@@ -467,6 +491,7 @@ static void setFilesLimit() {
 #if defined(HAVE_EXTERNAL_MPI)
 [[maybe_unused]] __host__ void rocshmem_init(MPI_Comm comm) {
   library_init(comm);
+  set_init_status(ROCSHMEM_STATUS_IS_INITIALIZED);
 }
 #endif
 
@@ -479,6 +504,7 @@ static void setFilesLimit() {
         "  ");
   }
   library_init(MPI_COMM_WORLD);
+  set_init_status(ROCSHMEM_STATUS_IS_INITIALIZED);
 }
 
 #if defined(HAVE_EXTERNAL_MPI)
@@ -488,6 +514,7 @@ static void setFilesLimit() {
     comm = MPI_COMM_WORLD;
   }
   library_init(comm);
+  set_init_status(ROCSHMEM_STATUS_IS_INITIALIZED);
   rocshmem_query_thread(provided);
 
   return ROCSHMEM_SUCCESS;
@@ -661,6 +688,8 @@ __host__ int rocshmem_buffer_unregister_symmetric(void* addr) {
 }
 
 __host__ void* rocshmem_ptr(const void* dest, int pe) {
+  VERIFY_BACKEND();
+
   Context* ctx = reinterpret_cast<Context*>(ROCSHMEM_HOST_CTX_DEFAULT.ctx_opaque);
 
   return ctx->shmem_ptr(dest, pe);
@@ -679,6 +708,9 @@ __host__ void* rocshmem_ptr(const void* dest, int pe) {
 
 [[maybe_unused]] __host__ void rocshmem_finalize() {
   VERIFY_BACKEND();
+
+  // The backend is being torn down from here on: no longer usable.
+  set_init_status(ROCSHMEM_STATUS_IS_BOOTSTRAPPED);
 
   /*
    * Dump backend statistics if ROCSHMEM_DEBUG_LEVEL=...:stats was requested.
@@ -714,6 +746,12 @@ __host__ void* rocshmem_ptr(const void* dest, int pe) {
   delete_default_allocator();
   // TODO This crashes
   // MPIInstance::mpilib_dl_close();
+
+  set_init_status(ROCSHMEM_STATUS_NOT_INITIALIZED);
+}
+
+__host__ int rocshmem_init_status() {
+  return init_status.load(std::memory_order_acquire);
 }
 
 __host__ void rocshmem_query_thread(int* provided) {

@@ -43,6 +43,7 @@ bool LegacyAddressSpace::local_ingress_mapped(
   for (const auto &run : runs) {
     if (run.memory == instance_id_ && run.vmid == vmid && run.policies == policies &&
         run.generation == generation && run.begin <= begin && end <= run.end && admitted(run)) {
+      cache.current_coverage = static_cast<unsigned>(&run - runs.data());
       return true;
     }
   }
@@ -98,6 +99,7 @@ bool LegacyAddressSpace::local_ingress_mapped(
       run.driver_owned = driver_owned;
       run.host_begin = host_begin;
       if (end <= run.end && admitted(run)) {
+        cache.current_coverage = static_cast<unsigned>(&run - runs.data());
         return true;
       }
     }
@@ -349,8 +351,9 @@ PageWritability LegacyAddressSpace::host_page_writability(const uint8_t *page, u
     const auto start = address - address % size;
     constexpr int populate_write = 23; // MADV_POPULATE_WRITE since Linux 5.14.
     if (syscall(SYS_madvise, start, size, populate_write) == 0) {
-      if (vma_end)
+      if (vma_end) {
         *vma_end = start + size;
+      }
       return PageWritability::Writable;
     }
   }

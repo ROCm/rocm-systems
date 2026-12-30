@@ -1586,8 +1586,9 @@ void GpuPciDevice::close_doorbell_admission_for_reset() {
   if (doorbell_reset_epoch_ == 0) {
     ++doorbell_reset_epoch_;
   }
-  if ((!doorbell_inbox_.empty() || !doorbell_retry_inbox_.empty()) && soc_ && soc_->statistics())
+  if ((!doorbell_inbox_.empty() || !doorbell_retry_inbox_.empty()) && soc_ && soc_->statistics()) {
     soc_->statistics()->value.mark_incomplete();
+  }
   doorbell_inbox_.clear();
   doorbell_retry_inbox_.clear();
   doorbell_retry_wake_tick_.reset();
@@ -1830,8 +1831,9 @@ util::Result GpuPciDevice::reset(simdojo::ResetKind kind, util::DiagnosticEmitte
           ? soc_->statistics()->value.observe_reset(soc_->statistics_gpu_index(), statistics_kind)
           : StatisticsReset{};
   close_doorbell_admission_for_reset();
-  if (soc_)
+  if (soc_) {
     soc_->mark_statistics_incomplete_if_pending();
+  }
   const bool restart_transport = quiesce_transport_session();
   util::Logger::warn(std::format("{}: reset requested, kind {}", name(), static_cast<int>(kind)));
   const util::Result result = reset_asic_state(diag);

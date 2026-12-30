@@ -200,8 +200,9 @@ inline std::vector<uint8_t> make_mixed_native_cdna_exchange_elf(const AtomicTarg
       native_cdna_exchange_words(fixture, NativeCdnaExchangeForm::Exchange2B32, modifiers),
       atomic_ds_words(fixture, AtomicDsForm::AddReturning, 4, 5, modifiers)};
   std::vector<uint32_t> words;
-  for (const std::array<uint32_t, 2> &instruction : instructions)
+  for (const std::array<uint32_t, 2> &instruction : instructions) {
     words.insert(words.end(), instruction.begin(), instruction.end());
+  }
   return make_atomic_ds_sequence_elf(fixture, std::move(words));
 }
 
@@ -210,14 +211,16 @@ inline std::vector<uint8_t> make_mixed_native_cdna_exchange_elf(const AtomicTarg
 inline bool atomic_ds_output_matches(const FaultMutationContext &source, uint64_t selected_offset,
                                      uint32_t delta, std::span<const uint8_t> candidate) {
   const Section &original_text = *source.source().text_sections().front();
-  if (selected_offset > original_text.size() || original_text.size() - selected_offset < 8)
+  if (selected_offset > original_text.size() || original_text.size() - selected_offset < 8) {
     return false;
+  }
   const auto *original = reinterpret_cast<const uint8_t *>(original_text.data());
   std::array<uint32_t, 2> original_words = {};
   std::memcpy(original_words.data(), original + selected_offset, sizeof(original_words));
   const uint64_t next = static_cast<uint64_t>(original_words[0] & 0xffu) + delta;
-  if (next > 255 || next % 4 != 0)
+  if (next > 255 || next % 4 != 0) {
     return false;
+  }
   std::array<uint32_t, 2> expected_words = original_words;
   expected_words[0] = (original_words[0] & ~0xffu) | static_cast<uint32_t>(next);
   std::vector<uint8_t> expected_source(original + selected_offset, original + selected_offset + 8);
@@ -227,27 +230,32 @@ inline bool atomic_ds_output_matches(const FaultMutationContext &source, uint64_
       .offset = selected_offset, .expected = expected_source, .replacement = replacement}};
   const IsaTargetDescriptor *binding =
       default_isa_target_registry().find(source.source().target_id());
-  if (!binding)
+  if (!binding) {
     return false;
+  }
   const std::optional<std::vector<uint8_t>> expected =
       expected_replacement_image(source.source(), edits, binding->family);
-  if (!expected || !std::ranges::equal(*expected, candidate))
+  if (!expected || !std::ranges::equal(*expected, candidate)) {
     return false;
+  }
   const FaultMutationContext mutant(candidate);
   if (!mutant.source().is_valid() || mutant.source().text_sections().size() != 1 ||
       mutant.source().target_id() != source.source().target_id() ||
-      !descriptors_preserved(source, mutant))
+      !descriptors_preserved(source, mutant)) {
     return false;
+  }
   const Section &text = *mutant.source().text_sections().front();
   const std::optional<uint64_t> guest =
       atomic_emitted_guest(text, selected_offset, source.source().target_id());
-  if (!guest || *guest > text.size() || text.size() - *guest < 12)
+  if (!guest || *guest > text.size() || text.size() - *guest < 12) {
     return false;
+  }
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), source.source().target_id());
   if (!decoder || !branch_reaches(*decoder, text, selected_offset, *guest) ||
-      !branch_reaches(*decoder, text, *guest + 8, selected_offset + 8))
+      !branch_reaches(*decoder, text, *guest + 8, selected_offset + 8)) {
     return false;
+  }
   std::array<uint32_t, 2> guest_words = {};
   std::memcpy(guest_words.data(), text.data() + *guest, sizeof(guest_words));
   const DecodeResult before = decoder->decode_window(original_words, selected_offset);
