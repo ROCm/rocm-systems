@@ -2137,12 +2137,33 @@ typedef struct hipMemcpyNodeParams {
   hipMemcpy3DParms copyParams;  ///< Params set for the memory copy.
 } hipMemcpyNodeParams;
 
+/** 
+ * Child graph node ownership
+ */
+typedef enum hipGraphChildGraphNodeOwnership {
+  hipGraphChildGraphOwnershipClone = 0,     ///< Default. The child graph is cloned into
+                                            ///< the node.
+  hipGraphChildGraphOwnershipMove = 1,      ///< The child graph is moved into the parent.
+                                            ///< The handle is owned by the parent and is
+                                            ///< destroyed with it. A moved graph cannot be
+                                            ///< independently instantiated or destroyed,
+                                            ///< added to a second parent, or passed to
+                                            ///< hipGraphExecUpdate. A graph that an active
+                                            ///< stream capture records into cannot be moved,
+                                            ///< and a moved graph cannot be passed to
+                                            ///< hipStreamBeginCaptureToGraph.
+  hipGraphChildGraphOwnershipInvalid = -1   ///< Returned by hipGraphNodeGetParams so the
+                                            ///< node's graph can't be reused by accident;
+                                            ///< not accepted on creation.
+} hipGraphChildGraphNodeOwnership;
 /**
  * Child graph node params
  */
 typedef struct hipChildGraphNodeParams {
   hipGraph_t graph;  ///< Either the child graph to clone into the node, or
                      ///< a handle to the graph possesed by the node used during query
+  hipGraphChildGraphNodeOwnership ownership;  ///< Clone (default) or move the child graph
+                                              ///< into the parent.
 } hipChildGraphNodeParams;
 
 /**
@@ -3047,9 +3068,10 @@ hipError_t hipIpcOpenMemHandle(void** devPtr, hipIpcMemHandle_t handle, unsigned
  * Any resources used to enable peer access will be freed if this is the
  * last mapping using them.
  *
- * @param devPtr - Device pointer returned by hipIpcOpenMemHandle
+ * @param devPtr - Device pointer returned by hipIpcOpenMemHandle. Must be the exact pointer
+ *                 returned; any other pointer results in #hipErrorInvalidValue.
  *
- * @returns #hipSuccess, #hipErrorMapFailed, #hipErrorInvalidHandle
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorMapFailed, #hipErrorInvalidHandle
  *
  * @note This IPC memory related feature API on Windows may behave differently from Linux.
  *
@@ -7786,7 +7808,7 @@ hipError_t hipFuncGetAttribute(int* value, hipFunction_attribute attrib, hipFunc
  * @param [out] functionPtr  Device entry function
  * @param [in]  symbolPtr  Pointer to device entry function to search for
  *
- * @returns #hipSuccess, #hipErrorInvalidDeviceFunction
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDeviceFunction
  *
  */
 hipError_t hipGetFuncBySymbol(hipFunction_t* functionPtr, const void* symbolPtr);
@@ -9656,6 +9678,11 @@ hipError_t hipGraphUpload(hipGraphExec_t graphExec, hipStream_t stream);
  * @param [in] numDependencies - Number of dependencies.
  * @param [in] nodeParams - Pointer to the node parameters.
  * @returns #hipSuccess, #hipErrorInvalidValue.
+ *
+ * @note @p nodeParams must be zero-initialized by the caller. Fields that are left
+ * uninitialized are still read, so stale stack contents can select unintended behavior
+ * or be rejected with #hipErrorInvalidValue. In particular #hipChildGraphNodeParams::ownership
+ * must be zeroed to get the default #hipGraphChildGraphOwnershipClone.
  *
  */
 hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,

@@ -71,8 +71,9 @@ extern "C" __global__ void relocation_function_table_dispatch(unsigned selector,
                                                               unsigned *__restrict__ output,
                                                               unsigned count) {
   const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-  if (index >= count)
+  if (index >= count) {
     return;
+  }
 
   const unsigned table_index = selector & 7u;
   output[index] = relocation_function_table[table_index](input[index]);

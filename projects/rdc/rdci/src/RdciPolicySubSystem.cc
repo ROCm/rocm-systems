@@ -253,7 +253,8 @@ void RdciPolicySubSystem::process() {
       }
       uint32_t count = 0;
       result = rdc_policy_get(rdc_handle_, group_id_, &count, policies);
-      // A group whose policies were all deleted keeps an empty list: it has none either.
+      // An older rdcd keeps an empty list for a group whose policies were all deleted: it has
+      // none either.
       if (result == RDC_ST_OK && count == 0) {
         result = RDC_ST_NOT_FOUND;
       }

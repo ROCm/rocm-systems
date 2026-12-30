@@ -21,7 +21,6 @@
 #include "library/components/backtrace_timestamp.hpp"
 #include "library/components/callchain.hpp"
 #include "library/perf.hpp"
-#include "library/pmc/sampler.hpp"
 #include "library/process_sampler.hpp"
 #include "library/runtime.hpp"
 #include "library/thread_data.hpp"
@@ -30,13 +29,9 @@
 #include <algorithm>
 #include <cstdint>
 
-#include <timemory/backends/papi.hpp>
 #include <timemory/backends/threading.hpp>
 #include <timemory/components/data_tracker/components.hpp>
 #include <timemory/components/macros.hpp>
-#include <timemory/components/papi/extern.hpp>
-#include <timemory/components/papi/papi_array.hpp>
-#include <timemory/components/papi/papi_vector.hpp>
 #include <timemory/components/trip_count/extern.hpp>
 #include <timemory/macros.hpp>
 #include <timemory/math.hpp>
@@ -87,7 +82,6 @@ using ::tim::sampling::dynamic;
 using ::tim::sampling::overflow;
 using ::tim::sampling::timer;
 
-using hw_counters               = component::backtrace_metrics::hw_counters;
 using signal_type_instances     = thread_data<std::set<int>, category::sampling>;
 using sampler_running_instances = thread_data<bool, category::sampling>;
 using bundle_t =
@@ -803,7 +797,7 @@ configure(bool _setup, std::int64_t _tid)
                 if(::rocprofsys::state::process::get() !=
                    ::rocprofsys::state::process::Active)
                 {
-                    ::rocprofsys::process_sampler::sampler::shutdown();
+                    ::rocprofsys::process_sampler::shutdown();
                 }
                 std::exit(EXIT_FAILURE);
             }
@@ -1378,35 +1372,27 @@ parse_timer_data(std::int64_t _tid, const bundle_t* _init,
     const auto* _last = _init;
     for(const auto& itr : _data)
     {
-        auto const* _bt_data      = itr->get<backtrace>();
-        auto const* _bt_time      = itr->get<backtrace_timestamp>();
-        auto const* _bt_metrics   = itr->get<backtrace_metrics>();
-        const auto* _last_metrics = _last->get<backtrace_metrics>();
+        auto const* bt_data = itr->get<backtrace>();
+        auto const* bt_time = itr->get<backtrace_timestamp>();
 
-        if(!_bt_data || !_bt_time || _bt_data->empty() || _bt_time->get_tid() != _tid)
+        if(!bt_data || !bt_time || bt_data->empty() || bt_time->get_tid() != _tid)
         {
             continue;
         }
 
         auto _ret  = timer_sampling_data{};
-        _ret.m_tid = _bt_time->get_tid();
+        _ret.m_tid = bt_time->get_tid();
         _ret.m_beg = _last->get<backtrace_timestamp>()->get_timestamp();
-        _ret.m_end = _bt_time->get_timestamp();
+        _ret.m_end = bt_time->get_timestamp();
 
-        _ret.m_stack = backtrace::filter_and_patch(_bt_data->get());
-        if constexpr(tim::trait::is_available<hw_counters>::value)
+        _ret.m_stack = backtrace::filter_and_patch(bt_data->get());
+
+        // a previous sample without metrics would make the delta a running total
+        const auto* metrics  = itr->get<backtrace_metrics>();
+        const auto* previous = _last->get<backtrace_metrics>();
+        if(metrics && previous && *previous)
         {
-            auto const _hw_counters_enabled = [](const auto* _bt_v) {
-                return (_bt_v != nullptr) &&
-                       (*_bt_v)(type_list<backtrace_metrics::hw_counters>{}) &&
-                       (*_bt_v)(category::thread_hardware_counter{});
-            };
-
-            if(_bt_metrics && _last_metrics && _hw_counters_enabled(_bt_metrics) &&
-               _hw_counters_enabled(_last_metrics))
-            {
-                _ret.m_metrics = (*_bt_metrics) - (*_last_metrics);
-            }
+            _ret.m_metrics = (*metrics) - (*previous);
         }
 
         if(!spans_pause_interval(_ret.m_beg, _ret.m_end))
@@ -1529,7 +1515,7 @@ post_process_timemory(std::int64_t                               _tid,
     for(const auto& itr : _timer_data)
     {
         using bundle_t = tim::lightweight_tuple<comp::trip_count, sampling_wall_clock,
-                                                sampling_cpu_clock, hw_counters>;
+                                                sampling_cpu_clock>;
 
         const double _elapsed_wc = (itr.m_end - itr.m_beg);
 
@@ -1574,19 +1560,6 @@ post_process_timemory(std::int64_t                               _tid,
 
                     _cc->set_value(elapsed_cpu);
                     _cc->set_accum(elapsed_cpu);
-                }
-            }
-
-            if constexpr(tim::trait::is_available<hw_counters>::value)
-            {
-                auto* _hw_counter = iitr.get<hw_counters>();
-
-                if(_hw_counter && _metrics &&
-                   _metrics(type_list<backtrace_metrics::hw_counters>{}) &&
-                   _metrics(category::thread_hardware_counter{}))
-                {
-                    _hw_counter->set_value(_metrics.get_hw_counters());
-                    _hw_counter->set_accum(_metrics.get_hw_counters());
                 }
             }
 
@@ -1751,51 +1724,6 @@ struct sampling_initialization
     }
 };
 }  // namespace
-void
-postfork_parent_reinit()
-{
-    if(config::get_use_process_sampling())
-    {
-        pmc::postfork_parent_reinit();
-    }
-}
-
-void
-postfork_child_cleanup()
-{
-    if(config::get_use_process_sampling())
-    {
-        pmc::postfork_child_cleanup();
-    }
-}
-
-void
-prefork_lock_pmc_sampler()
-{
-    if(config::get_use_process_sampling() && config::get_use_amd_smi())
-    {
-        pmc::prefork_lock_sampler();
-    }
-}
-
-void
-postfork_parent_unlock_pmc_sampler()
-{
-    if(config::get_use_process_sampling() && config::get_use_amd_smi())
-    {
-        pmc::postfork_parent_unlock_sampler();
-    }
-}
-
-void
-postfork_child_reset_pmc_sampler_lock()
-{
-    if(config::get_use_process_sampling() && config::get_use_amd_smi())
-    {
-        pmc::postfork_child_reset_sampler_lock();
-    }
-}
-
 void
 pause()
 {

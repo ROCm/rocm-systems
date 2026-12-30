@@ -2056,6 +2056,7 @@ add_executable(
     race-detector/race_detector_tests.cpp
     race-detector/interval_set_tests.cpp
     race-detector/lds_flush_tests.cpp
+    race-detector/lds_footprint_cache_tests.cpp
     daemon_api_test.cpp
     matmul_test.cpp
     vector_add_test.cpp
@@ -2518,6 +2519,8 @@ string(
     APPEND _rj_gtest_exclusions
     ":SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
 )
+set(_rj_worker_exit PrivateKfdFdTest.ThreadExitJoinsIsolatedReader)
+string(APPEND _rj_gtest_exclusions ":${_rj_worker_exit}")
 if(RJ_ENABLE_TSAN)
     # These KFD alias and mapping cases can enter scoped maintenance. The
     # one-page IPC-import mmap reaches the ordinary mapping drain on a single
@@ -2650,6 +2653,29 @@ if(RJ_ENABLE_TSAN)
                 "rj_run_exact_gtest.cmake"
         )
     endforeach()
+endif()
+
+# Bound the join if a regression leaves the worker parked on the reader's stack.
+rj_add_test(
+    NAME ${_rj_worker_exit}
+    COMMAND $<TARGET_FILE:rocjitsu_tests> "--gtest_filter=${_rj_worker_exit}"
+    TIMEOUT 30
+    INSTALL_COMMAND "bin/rocjitsu_tests" "--gtest_filter=${_rj_worker_exit}"
+)
+if(RJ_ENABLE_TSAN)
+    # pthread_exit from SIGSYS deliberately invokes the native unwinder.
+    # Keep inherited TSan options and the race and mutex diagnostics.
+    set(_rj_worker_env "TSAN_OPTIONS=string_append::report_signal_unsafe=0")
+    set_tests_properties(
+        ${_rj_worker_exit}
+        PROPERTIES ENVIRONMENT_MODIFICATION "${_rj_worker_env}"
+    )
+    if(RJ_INSTALL_TESTS)
+        file(
+            APPEND "${RJ_INSTALL_CTEST_FILE}"
+            "set_tests_properties(${_rj_worker_exit} PROPERTIES ENVIRONMENT_MODIFICATION ${_rj_worker_env})\n"
+        )
+    endif()
 endif()
 
 # Keep the low-limit senders exclusive in both build-tree and installed CTest
@@ -2921,6 +2947,7 @@ add_executable(
     patch/checked_text_edits_test.cpp
     patch/bi_edit_safety_test.cpp
     patch/instrumentor_replacement_test.cpp
+    patch/text_growth_plan_test.cpp
 )
 target_include_directories(
     rocjitsu_text_edit_tests
@@ -3120,15 +3147,6 @@ function(rj_add_waitcheck_c_test target library name)
     target_link_libraries(${target} PRIVATE ${library})
     rj_configure_target(${target} PRIVATE_INCLUDES WARNINGS)
     rj_add_test(NAME ${name} COMMAND ${target} LABELS waitcheck)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # The SDK compiler can force RUNPATH, which LD_LIBRARY_PATH overrides.
-        set_tests_properties(
-            ${name}
-            PROPERTIES
-                ENVIRONMENT_MODIFICATION
-                    "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:${library}>"
-        )
-    endif()
 endfunction()
 
 rj_add_waitcheck_c_test(waitcheck_c_header_test rocjitsu_waitcheck RjWaitcheck.CHeader)
@@ -4491,14 +4509,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             vm_config_c_api_test
             ${CMAKE_CURRENT_SOURCE_DIR}/race-detector/race_test_config.json
     )
-    # An installed ROCm SDK may provide an older library with the same SONAME.
-    set_tests_properties(
-        CodeTargetCApi.CClient
-        VmConfigCApi
-        PROPERTIES
-            ENVIRONMENT_MODIFICATION
-                "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_shared>"
-    )
 
     # Resolve only public C symbols through RTLD_LOCAL. Linking simulator
     # objects here would hide whether an ordinary embedder can map its handles.
@@ -4713,20 +4723,36 @@ endforeach()
 
 set(_rj_maintenance_interposer_cases
     FinalKfdCloseReportsDeferredWritebackFailure
+    ExitingStreamCloserReleasesDetachedRoute
     FinalKfdStreamCloseReportsDeferredWritebackFailure
+    ReusedKfdStreamReportsDeferredWritebackFailure
     FinalDrmCloseReportsDeferredWritebackFailure
     FinalDrmStreamCloseReportsDeferredWritebackFailure
+    ReusedDrmStreamReportsDeferredWritebackFailure
+    OccupiedDrmStreamSlotReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
 set(_rj_hook_interposer_cases
+    CancelledDaemonWaitDisconnectsAndAllowsReopen
+    FreshDuplicatesPublishInAnyOrder
+    SplitProcMapsMarkerIsRewritten
+    ProcMapsScratchRecoversAfterGrowthFailure
     PrivateSourcesCannotEscapeDuringDup
     HugeRemapsPreserveDoorbellViews
     CancelledMappingReleasesInternalKfdPin
+    PendingMappingCloseRequiresExec
+    PendingSocketCloseRequiresExec
+    PendingMarkerRequiresExec
+    BlockedObserverBoundsFork
+    ConcurrentMappingsDrainPendingPins
+    ExitedWaitersAllowChildStartup
+    ExitedObserverAllowsChildStartup
     KfdOverwriteBalancesReferences
     PrivateKfdOverwriteDuringStartupPreservesRouting
     LingeringCloseDoesNotPinLocalVm
     Dup2WaitingForCloseDefersCancellation
+    ExitingPrivateRedirectChecksInstalledEvent
     RouteWaitAllowsThreadExitFromSignal
     FopenOfSameInodeRetiresPendingClose
     FixedDupTracksReusedSourceAndTarget
@@ -4755,7 +4781,7 @@ function(rj_add_interposer_test_suite _suite)
         1
         ARG
         ""
-        "CONFIG;SUFFIX"
+        "CONFIG;SUFFIX;TIMEOUT"
         "ENVIRONMENT;PREFIX"
     )
     set(_config "${RJ_CDNA4_KMD_CONFIG}")
@@ -4770,6 +4796,17 @@ function(rj_add_interposer_test_suite _suite)
     foreach(_case IN LISTS ARG_UNPARSED_ARGUMENTS)
         set(_launcher "${RJ_CLI}")
         set(_case_env ${ARG_ENVIRONMENT})
+        if(
+            RJ_ENABLE_ASAN
+            AND _case
+                STREQUAL
+                "UnmarkedProcMapsAliasPreservesStreamFlagsAndPosition"
+        )
+            # Native glibc fopen with ccs=UTF-8 leaks conversion steps
+            # from its binary cache. Use the system text configuration
+            # for this case and keep LeakSanitizer enabled.
+            list(APPEND _case_env "GCONV_PATH=")
+        endif()
         set(_installed_command
             "\${RJ_INSTALLED_BINDIR}/rocjitsu"
             "--config"
@@ -4796,6 +4833,7 @@ function(rj_add_interposer_test_suite _suite)
                 "--gtest_filter=${_suite}.${_case}"
             ENVIRONMENT ${_case_env}
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            TIMEOUT "${ARG_TIMEOUT}"
             SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]"
             INSTALL_COMMAND ${_installed_command}
             INSTALL_ENVIRONMENT ${_case_env}
@@ -4812,6 +4850,7 @@ function(rj_add_interposer_test_suite _suite)
 endfunction()
 
 set(_rj_interposer_dup_tests
+    FreshDuplicatesPublishInAnyOrder
     ConstructorPreservesDescriptorLimit
     ConstructorPreparesTopologyBeforeFileLimitDrops
     TrackedMunmapFailureUsesLibcErrno
@@ -4823,9 +4862,13 @@ set(_rj_interposer_dup_tests
     ClientHostChangesClearOnlyReplacedSvmPolicy
     LiveSvmDenialEndsOnHostVmaReplacement
     FinalKfdCloseReportsDeferredWritebackFailure
+    ExitingStreamCloserReleasesDetachedRoute
     FinalKfdStreamCloseReportsDeferredWritebackFailure
+    ReusedKfdStreamReportsDeferredWritebackFailure
     FinalDrmCloseReportsDeferredWritebackFailure
     FinalDrmStreamCloseReportsDeferredWritebackFailure
+    ReusedDrmStreamReportsDeferredWritebackFailure
+    OccupiedDrmStreamSlotReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
     DupKeepsKfdRoutingAfterPrimaryClose
@@ -4839,6 +4882,11 @@ set(_rj_interposer_dup_tests
     SerializedReopenUnderContentionStaysRoutable
     VforkChildCloseKeepsParentKfdRoutable
     ProcMapsNamesRemoteKfdMarker
+    SplitProcMapsMarkerIsRewritten
+    UnmarkedProcMapsAliasPreservesStreamFlagsAndPosition
+    OrdinaryMapsFifoRetainsQueuedBytes
+    HandledSeccompTrapsReachCaller
+    ProcMapsScratchRecoversAfterGrowthFailure
 )
 # TSan models concurrent close/dup on one descriptor as an application-level fd
 # race even though the interposer deliberately serializes the kernel operation.
@@ -4858,6 +4906,7 @@ if(NOT RJ_ENABLE_TSAN)
         LingeringReplacementAllowsIndependentKfdOpen
         CancelledLingeringCloseReleasesItsSlot
         Dup2WaitingForCloseDefersCancellation
+        ExitingPrivateRedirectChecksInstalledEvent
         RouteWaitAllowsThreadExitFromSignal
         LingeringCloseDoesNotPinLocalVm
     )
@@ -5161,10 +5210,21 @@ rj_add_interposer_test_suite(
 )
 
 rj_add_interposer_test_suite(
+    InterposerDrmTest
+    CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x_4gpu_scaleup.json"
+    ManifestDoesNotDelegateUnselectedRenderNode
+)
+
+rj_add_interposer_test_suite(
     InterposerFreshForkTest
     ChildAndGrandchildInitializeIndependentBackends
+    KernelWorkerDoesNotStrandChildStreams
+    PendingMappingCloseRequiresExec
+    PendingSocketCloseRequiresExec
+    PendingMarkerRequiresExec
     ChildFopenPreservesLibcModeSemantics
 )
+rj_add_interposer_test_suite(InterposerFreshForkTest TIMEOUT 60 BlockedObserverBoundsFork)
 
 # TSan cannot start backend threads after a multithreaded fork. Keep the
 # single-threaded nested-fork case above in TSan, and run concurrent mappings in
@@ -5172,6 +5232,10 @@ rj_add_interposer_test_suite(
 if(NOT RJ_ENABLE_TSAN)
     rj_add_interposer_test_suite(
         InterposerFreshForkTest
+        TIMEOUT 60
+        ExitedWaitersAllowChildStartup
+        ExitedObserverAllowsChildStartup
+        ConcurrentMappingsDrainPendingPins
         ConcurrentMappingsPreserveIndependentChildBackends
     )
 endif()
@@ -7085,6 +7149,7 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.InterposerProcMapsNamesRemoteKfdMarker
             DaemonTest.ShortHugeReplacementClearsSvmTail
             DaemonTest.ClientHostChangesClearOnlyReplacedSvmPolicy
+            DaemonTest.InterposerHandledSeccompTrapsReachCaller
             DaemonTest.InterposerStartupDuringNativeFifoWait
             DaemonTest.RemoteRenderGrowthPreservesBacking
             DaemonTest.RemotePrimeImportRetainsExportedBacking

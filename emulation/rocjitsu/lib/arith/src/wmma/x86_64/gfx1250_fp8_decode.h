@@ -50,21 +50,24 @@ template <bool Bf8> struct Gfx1250Fp8Bf16Table {
 
 template <bool Bf8> alignas(64) inline constexpr Gfx1250Fp8Bf16Table<Bf8> kGfx1250Fp8Bf16Table{};
 
-// Convert 32 OCP FP8/BF8 bytes (16 adjacent K pairs) into 16 packed BF16 pairs in a ZMM.
-template <bool Bf8> inline __m512i gfx1250_fp8_to_bf16_pairs(__m256i packed_bytes) {
+// Each word holds the input magnitude in bits 6:0 and the sign in bit 15.
+template <bool Bf8> inline __m512i gfx1250_lookup_fp8_bf16(__m512i b) {
   const uint16_t *tbl = kGfx1250Fp8Bf16Table<Bf8>.entries;
   const __m512i t0 = _mm512_load_si512(tbl);
   const __m512i t1 = _mm512_load_si512(tbl + 32);
   const __m512i t2 = _mm512_load_si512(tbl + 64);
   const __m512i t3 = _mm512_load_si512(tbl + 96);
-  const __m512i b = _mm512_cvtepu8_epi16(packed_bytes);
   const __m512i lo = _mm512_permutex2var_epi16(t0, b, t1);
   const __m512i hi = _mm512_permutex2var_epi16(t2, b, t3);
   const __mmask32 hi_mask = _mm512_test_epi16_mask(b, _mm512_set1_epi16(64));
   const __m512i mag = _mm512_mask_mov_epi16(lo, hi_mask, hi);
-  // 0xf8 = A | (B & C): combine 15-bit BF16 magnitude with sign bit shifted from bit 7 to bit 15.
-  return _mm512_ternarylogic_epi32(mag, _mm512_slli_epi16(b, 8),
-                                   _mm512_set1_epi16(static_cast<int16_t>(0x8000)), 0xf8);
+  // 0xf8 = A | (B & C).
+  return _mm512_ternarylogic_epi32(mag, b, _mm512_set1_epi16(static_cast<int16_t>(0x8000)), 0xf8);
+}
+
+// Convert 32 OCP FP8/BF8 bytes (16 adjacent K pairs) into 16 packed BF16 pairs in a ZMM.
+template <bool Bf8> inline __m512i gfx1250_fp8_to_bf16_pairs(__m256i packed_bytes) {
+  return gfx1250_lookup_fp8_bf16<Bf8>(_mm512_cvtepi8_epi16(packed_bytes));
 }
 
 // Convert 16 OCP FP8 (E4M3FN) bytes in an XMM to 16 exact FP32 values via F16C (256 * F16).

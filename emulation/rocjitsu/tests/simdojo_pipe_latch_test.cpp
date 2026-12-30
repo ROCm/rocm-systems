@@ -93,14 +93,16 @@ TEST(ClockedTest, EarlierInputsPreemptDeferredEdgesWithoutDuplicateCallbacks) {
       EXPECT_EQ(now, clock_domain().edge(clock_cycle()));
       EXPECT_EQ(now, current_tick());
       cycles.push_back(clock_cycle());
-      if (clock_cycle() == 4)
+      if (clock_cycle() == 4) {
         wake_on(9);
+      }
       if (clock_cycle() == 9) {
         wake_on(14);
         return true;
       }
-      if (clock_cycle() == 10)
+      if (clock_cycle() == 10) {
         wake_on(14);
+      }
       return false;
     }
     std::vector<uint64_t> cycles;

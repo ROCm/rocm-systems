@@ -63,6 +63,10 @@ __device__ __forceinline__ void tile_copy_contig_wg_vectors(char* dst, char* src
   const uint32_t total  = bytes / W;
   const uint32_t stride = static_cast<uint32_t>(worker_count);
   uint32_t v            = static_cast<uint32_t>(worker_id);
+  // Workgroup scope: dst/src are uniform by API contract. The remote side's
+  // buffer resource is built from a wave_uniform() base so it lives in SGPRs
+  // (see copy_bulk); the plain accesses keep the original pointer.
+  char* const buf = wave_uniform(is_put(Kind) ? dst : src);
 
   for (; v + (Unroll - 1) * stride < total; v += Unroll * stride) {
     T regs[Unroll];
@@ -72,14 +76,14 @@ __device__ __forceinline__ void tile_copy_contig_wg_vectors(char* dst, char* src
       if constexpr (is_put(Kind)) {
         regs[u] = Acc::load(src + offset);
       } else {
-        regs[u] = Acc::load_buffer(src, bytes, offset);
+        regs[u] = Acc::load_buffer(buf, bytes, offset);
       }
     }
 #pragma unroll
     for (int u = 0; u < Unroll; u++) {
       const uint32_t offset = (v + u * stride) * W;
       if constexpr (is_put(Kind)) {
-        Acc::store_buffer(dst, bytes, offset, regs[u]);
+        Acc::store_buffer(buf, bytes, offset, regs[u]);
       } else {
         Acc::store(dst + offset, regs[u]);
       }
@@ -88,9 +92,9 @@ __device__ __forceinline__ void tile_copy_contig_wg_vectors(char* dst, char* src
   for (; v < total; v += stride) {
     const uint32_t offset = v * W;
     if constexpr (is_put(Kind)) {
-      Acc::store_buffer(dst, bytes, offset, Acc::load(src + offset));
+      Acc::store_buffer(buf, bytes, offset, Acc::load(src + offset));
     } else {
-      Acc::store(dst + offset, Acc::load_buffer(src, bytes, offset));
+      Acc::store(dst + offset, Acc::load_buffer(buf, bytes, offset));
     }
   }
 }
@@ -105,8 +109,9 @@ __device__ __forceinline__ void tile_memcpy_contig_wg(char* dst, char* src, size
     return;
   }
 
+  // Uniform by API contract (workgroup scope): selects the vector width.
   const uintptr_t bits =
-      bytes | reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src);
+      wave_uniform(bytes | reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src));
   const uint32_t size = static_cast<uint32_t>(bytes);
   if ((bits & 15) == 0) {
     tile_copy_contig_wg_vectors<Kind, __uint128_t>(dst, src, size, worker_id, worker_count);
@@ -209,7 +214,11 @@ __device__ inline bool tile_make_runs(const TileView& view, TileRuns* r) {
     close_group(0);
 
   if (empty) {
-    r->num_runs = 0;
+    // Write every field, not just num_runs: a store made only on this path is
+    // merged with its counterpart below through a phi of two field addresses,
+    // which keeps TileRuns in scratch. Private loads are divergent, so the
+    // buffer resources built from it would need a waterfall per access.
+    *r = TileRuns{};
     return true;
   }
 
@@ -242,10 +251,13 @@ __device__ inline bool tile_make_runs(const TileView& view, TileRuns* r) {
 }
 
 // Widest access size that keeps every vector of every run naturally aligned.
+// Uniform: _wave/_wg callers, whose copy bases are uniform by API contract
+// (see wave_uniform); they select the vector width.
+template <bool Uniform>
 __device__ __forceinline__ int tile_runs_vec_width(const TileRuns& r, const char* dst,
                                                    const char* src) {
-  uintptr_t bits =
-      r.run_bytes | reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src);
+  uintptr_t bits = r.run_bytes | wave_uniform_if<Uniform>(reinterpret_cast<uintptr_t>(dst) |
+                                                          reinterpret_cast<uintptr_t>(src));
 #pragma unroll
   for (int i = 0; i < TileView::MAX_NDIM; i++)
     bits |= r.src_sb[i] | r.dst_sb[i];
@@ -264,7 +276,8 @@ __device__ __forceinline__ int tile_runs_vec_width(const TileRuns& r, const char
 // touch adjacent addresses within a run. The remote side goes through buffer
 // instructions, which the compiler can keep in flight without a wait per
 // access; the local side uses plain accesses so it may live in any segment.
-template <MemcpyKind Kind, typename ChunkT>
+// Uniform: the remote base only feeds the buffer resource (see copy_bulk).
+template <MemcpyKind Kind, typename ChunkT, bool Uniform>
 __device__ inline void tile_copy_runs(char* dst, char* src, const TileRuns& r, int worker_id,
                                       int worker_count) {
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
@@ -277,6 +290,7 @@ __device__ inline void tile_copy_runs(char* dst, char* src, const TileRuns& r, i
   const uint32_t vecs_per_run = r.run_bytes / W;
   const uint32_t total        = r.num_runs * vecs_per_run;
   const uint32_t stride       = static_cast<uint32_t>(worker_count);
+  char* const buf             = wave_uniform_if<Uniform>(is_put(Kind) ? dst : src);
 
   auto offsets = [&](uint32_t v, uint32_t* src_off, uint32_t* dst_off) {
     uint32_t run          = v / vecs_per_run;
@@ -298,12 +312,12 @@ __device__ inline void tile_copy_runs(char* dst, char* src, const TileRuns& r, i
     if constexpr (is_put(Kind)) {
       return Acc::load(src + off);
     } else {
-      return Acc::load_buffer(src, r.src_span, off);
+      return Acc::load_buffer(buf, r.src_span, off);
     }
   };
   auto store = [&](uint32_t off, T val) {
     if constexpr (is_put(Kind)) {
-      Acc::store_buffer(dst, r.dst_span, off, val);
+      Acc::store_buffer(buf, r.dst_span, off, val);
     } else {
       Acc::store(dst + off, val);
     }
@@ -332,7 +346,7 @@ __device__ inline void tile_copy_runs(char* dst, char* src, const TileRuns& r, i
 }
 
 // Returns false when the tile is too large for the run-based copy.
-template <MemcpyKind Kind>
+template <MemcpyKind Kind, bool Uniform>
 __device__ inline bool tile_memcpy_runs(const TileView& view, int worker_id, int worker_count) {
   TileRuns r;
   if (!tile_make_runs(view, &r))
@@ -342,21 +356,21 @@ __device__ inline bool tile_memcpy_runs(const TileView& view, int worker_id, int
 
   char* dst = view.dst_base;
   char* src = view.src_base;
-  switch (tile_runs_vec_width(r, dst, src)) {
+  switch (tile_runs_vec_width<Uniform>(r, dst, src)) {
   case 16:
-    tile_copy_runs<Kind, __uint128_t>(dst, src, r, worker_id, worker_count);
+    tile_copy_runs<Kind, __uint128_t, Uniform>(dst, src, r, worker_id, worker_count);
     break;
   case 8:
-    tile_copy_runs<Kind, uint64_t>(dst, src, r, worker_id, worker_count);
+    tile_copy_runs<Kind, uint64_t, Uniform>(dst, src, r, worker_id, worker_count);
     break;
   case 4:
-    tile_copy_runs<Kind, uint32_t>(dst, src, r, worker_id, worker_count);
+    tile_copy_runs<Kind, uint32_t, Uniform>(dst, src, r, worker_id, worker_count);
     break;
   case 2:
-    tile_copy_runs<Kind, uint16_t>(dst, src, r, worker_id, worker_count);
+    tile_copy_runs<Kind, uint16_t, Uniform>(dst, src, r, worker_id, worker_count);
     break;
   default:
-    tile_copy_runs<Kind, uint8_t>(dst, src, r, worker_id, worker_count);
+    tile_copy_runs<Kind, uint8_t, Uniform>(dst, src, r, worker_id, worker_count);
     break;
   }
   return true;
@@ -372,6 +386,8 @@ __device__ inline void tile_memcpy_rma(void* dst_data, const void* src_data,
                                        size_t element_size) {
   const TileView view = tile_make_view(dst_data, src_data, dst_strides, src_strides, start_coord,
                                        boundary, ndim, element_size);
+  // _wave/_wg: the copy bases are uniform by API contract (see wave_uniform).
+  constexpr bool kUniform = Scope != TileScope::Lane;
 
   int worker_id{0};
   int worker_count{1};
@@ -383,7 +399,7 @@ __device__ inline void tile_memcpy_rma(void* dst_data, const void* src_data,
       tile_memcpy_contig<Kind, Scope>(view.dst_base, view.src_base,
                                       view.ext[0] * view.ext[1] * view.element_size, worker_id);
     } else if (layout == TileLayout::RowContig) {
-      if (!tile_memcpy_runs<Kind>(view, worker_id, worker_count)) {
+      if (!tile_memcpy_runs<Kind, kUniform>(view, worker_id, worker_count)) {
         const size_t row_size = view.ext[1] * view.element_size;
         for (size_t i = worker_id; i < view.ext[0]; i += worker_count) {
           memcpy_lane<Kind>(view.dst_base + i * view.dst_s[0] * view.element_size,
@@ -391,7 +407,7 @@ __device__ inline void tile_memcpy_rma(void* dst_data, const void* src_data,
         }
       }
     } else if (layout == TileLayout::ColContig) {
-      if (!tile_memcpy_runs<Kind>(view, worker_id, worker_count)) {
+      if (!tile_memcpy_runs<Kind, kUniform>(view, worker_id, worker_count)) {
         const size_t col_size = view.ext[0] * view.element_size;
         for (size_t j = worker_id; j < view.ext[1]; j += worker_count) {
           memcpy_lane<Kind>(view.dst_base + j * view.dst_s[1] * view.element_size,
@@ -399,7 +415,7 @@ __device__ inline void tile_memcpy_rma(void* dst_data, const void* src_data,
         }
       }
     } else {
-      if (!tile_memcpy_runs<Kind>(view, worker_id, worker_count)) {
+      if (!tile_memcpy_runs<Kind, kUniform>(view, worker_id, worker_count)) {
         const int total_elements = view.ext[0] * view.ext[1];
         for (int idx = worker_id; idx < total_elements; idx += worker_count) {
           const int i = idx / view.ext[1];
@@ -415,7 +431,7 @@ __device__ inline void tile_memcpy_rma(void* dst_data, const void* src_data,
     if (tile_classify(view) == TileLayout::Contiguous) {
       tile_memcpy_contig<Kind, Scope>(view.dst_base, view.src_base, view.ext[0] * view.element_size,
                                       worker_id);
-    } else if (!tile_memcpy_runs<Kind>(view, worker_id, worker_count)) {
+    } else if (!tile_memcpy_runs<Kind, kUniform>(view, worker_id, worker_count)) {
       for (size_t i = worker_id; i < view.ext[0]; i += worker_count) {
         memcpy_lane<Kind>(view.dst_base + i * view.dst_s[0] * view.element_size,
                           view.src_base + i * view.src_s[0] * view.element_size, view.element_size);
@@ -430,7 +446,7 @@ __device__ inline void tile_memcpy_rma(void* dst_data, const void* src_data,
     if (tile_classify(view) == TileLayout::Contiguous) {
       tile_memcpy_contig<Kind, Scope>(view.dst_base, view.src_base, total * view.element_size,
                                       worker_id);
-    } else if (!tile_memcpy_runs<Kind>(view, worker_id, worker_count)) {
+    } else if (!tile_memcpy_runs<Kind, kUniform>(view, worker_id, worker_count)) {
       // General strided: recover per-dimension coordinates from a flat index.
       for (size_t idx = worker_id; idx < total; idx += worker_count) {
         size_t src_off = 0, dst_off = 0, rem = idx;

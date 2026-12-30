@@ -457,9 +457,11 @@ TEST(GuestKfdLifecycleTest, ReopensAfterLastClose) {
     if (attempt == 0) {
       const auto prefix = "rocjitsu_guest_topology_" + std::to_string(getpid()) + "_";
       for (const auto &tree :
-           std::filesystem::directory_iterator(rocjitsu::rpc_default_runtime_dir()))
-        if (tree.path().filename().string().starts_with(prefix))
+           std::filesystem::directory_iterator(rocjitsu::rpc_default_runtime_dir())) {
+        if (tree.path().filename().string().starts_with(prefix)) {
           retired = tree.path();
+        }
+      }
       ASSERT_FALSE(retired.empty());
       // Reproduce the directory open error from an unrelated flushing
       // stream. Do not wait for it during final close.
@@ -639,12 +641,14 @@ TEST(GuestKfdConfigTest, LongPathHandoffSkipsWhenRuntimeDirIsTooDeep) {
 static int private_host_kfd(int app_fd, int keeper) {
   for (const auto &entry : std::filesystem::directory_iterator("/proc/self/fd")) {
     const int fd = std::atoi(entry.path().filename().c_str());
-    if (fd == app_fd || fd == keeper)
+    if (fd == app_fd || fd == keeper) {
       continue;
+    }
     char name[64]{};
     if (syscall(SYS_readlinkat, AT_FDCWD, entry.path().c_str(), name, sizeof(name) - 1) > 0 &&
-        std::string_view(name) == kKfdPath)
+        std::string_view(name) == kKfdPath) {
       return fd;
+    }
   }
   return -1;
 }
@@ -680,8 +684,9 @@ static void check_concurrent_hardware_waits(int app_fd, int keeper, int pipe_rea
       EXPECT_EQ(args.wait_result, KFD_IOC_WAIT_RESULT_COMPLETE);
     });
   }
-  while (started.load() < count)
+  while (started.load() < count) {
     std::this_thread::yield();
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(25));
   EXPECT_EQ(dup2(pipe_read, original), original);
   for (const auto &event : events) {
@@ -775,12 +780,14 @@ static void check_hardware_wakeup(int app_fd, int keeper, int pipe_read) {
       entered.store(true);
       waited = ioctl(app_fd, AMDKFD_IOC_WAIT_EVENTS, &wait);
     });
-    while (!entered.load())
+    while (!entered.load()) {
       std::this_thread::yield();
+    }
     if (pin_slot >= 0) {
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-      while (fcntl(pin_slot, F_GETFD) < 0 && std::chrono::steady_clock::now() < deadline)
+      while (fcntl(pin_slot, F_GETFD) < 0 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::yield();
+      }
       EXPECT_GE(fcntl(pin_slot, F_GETFD), 0);
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
