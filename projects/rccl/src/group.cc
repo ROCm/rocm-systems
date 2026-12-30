@@ -77,11 +77,56 @@ ncclResult_t ncclAsyncLaunch(struct ncclAsyncJob* job, ncclResult_t (*func)(stru
   return ret;
 }
 
+// A failed job stops its siblings through their comms' abort flags. The launcher raises them with its own value
+// (every reader tests for non-zero), so it can lower exactly those again and leave a user abort (1) in place.
+static constexpr uint32_t ncclGroupCancelFlag = 2;
+
+static void groupRaiseFlag(uint32_t* flag, uint32_t value) {
+  uint32_t expected = 0;
+  (void)COMPILER_ATOMIC_COMPARE_EXCHANGE(flag, &expected, value, std::memory_order_release, std::memory_order_relaxed);
+}
+
+static void groupLowerFlag(uint32_t* flag) {
+  uint32_t expected = ncclGroupCancelFlag;
+  // The compare-exchange may fail spuriously, so retry while the flag still holds our value.
+  while (!COMPILER_ATOMIC_COMPARE_EXCHANGE(flag, &expected, uint32_t(0), std::memory_order_release,
+                                           std::memory_order_relaxed) &&
+         expected == ncclGroupCancelFlag) {
+  }
+}
+
+// An aborted group raises 1, which stays. A job failure raises ncclGroupCancelFlag, which is lowered after the joins.
+static void groupCancelJob(struct ncclAsyncJob* job, bool groupAborted) {
+  const uint32_t value = groupAborted ? 1u : ncclGroupCancelFlag;
+  groupRaiseFlag(job->abortFlag, value);
+  groupRaiseFlag(job->abortFlagDev, value);
+  if (job->childAbortFlag) {
+    groupRaiseFlag(job->childAbortFlag, value);
+    groupRaiseFlag(job->childAbortFlagDev, value);
+  }
+}
+
+// Call once every job is joined. A comm that did not finish initialization keeps its flags, so that destroying it
+// does not enter any barrier.
+static void groupLowerCancelFlags(struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next>* jobs) {
+  for (struct ncclAsyncJob* job = ncclIntruQueueHead(jobs); job != nullptr; job = job->next) {
+    if (job->destroyFlag) continue;
+    if (job->comm && COMPILER_ATOMIC_LOAD(&job->comm->initState, std::memory_order_acquire) != ncclSuccess) continue;
+    groupLowerFlag(job->abortFlag);
+    groupLowerFlag(job->abortFlagDev);
+    if (job->childAbortFlag) {
+      groupLowerFlag(job->childAbortFlag);
+      groupLowerFlag(job->childAbortFlagDev);
+    }
+  }
+}
+
 ncclResult_t ncclGroupJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next>* asyncJobsMain,
                                 volatile bool* groupAbortFlag) {
   ncclResult_t ret = ncclSuccess;
   bool jobsDone = false;
   bool errorJobAbortFlag = false;
+  bool unjoinedJob = false;  // set if a job may still be running when the loop ends
 
   if (!ncclIntruQueueEmpty(asyncJobsMain)) {
     struct ncclAsyncJob* job = ncclIntruQueueHead(asyncJobsMain);
@@ -119,21 +164,18 @@ ncclResult_t ncclGroupJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &nccl
           assert(state == ncclGroupJobJoined);
         }
 
-        if (!job->destroyFlag &&
-            (COMPILER_ATOMIC_LOAD(groupAbortFlag, std::memory_order_acquire) || errorJobAbortFlag == true)) {
-          COMPILER_ATOMIC_STORE(job->abortFlag, uint32_t(1), std::memory_order_release);
-          COMPILER_ATOMIC_STORE(job->abortFlagDev, uint32_t(1), std::memory_order_release);
-          if (job->childAbortFlag) {
-            COMPILER_ATOMIC_STORE(job->childAbortFlag, uint32_t(1), std::memory_order_release);
-            COMPILER_ATOMIC_STORE(job->childAbortFlagDev, uint32_t(1), std::memory_order_release);
-          }
-        }
+        const bool groupAborted = COMPILER_ATOMIC_LOAD(groupAbortFlag, std::memory_order_acquire);
+        if (!job->destroyFlag && (groupAborted || errorJobAbortFlag == true)) groupCancelJob(job, groupAborted);
 
         job = job->next;
       } while (job != nullptr);
       // Let preconnect threads progress.
       if (jobsDone == false) std::this_thread::sleep_for(std::chrono::microseconds(1));
     } while (jobsDone == false);
+
+    if (errorJobAbortFlag && !unjoinedJob && !COMPILER_ATOMIC_LOAD(groupAbortFlag, std::memory_order_acquire)) {
+      groupLowerCancelFlags(asyncJobsMain);
+    }
 
     if (ret != ncclSuccess) goto fail;
   }
@@ -768,6 +810,7 @@ static ncclResult_t asyncJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &n
   ncclResult_t ret = ncclSuccess;
   bool jobsDone = false;
   bool errorJobAbortFlag = false;
+  bool unjoinedJob = false;  // set if a job may still be running when the loop ends
 
   if (!ncclIntruQueueEmpty(asyncJobsMain)) {
     struct ncclAsyncJob* job = ncclIntruQueueHead(asyncJobsMain);
@@ -806,24 +849,22 @@ static ncclResult_t asyncJobLaunch(struct ncclIntruQueue<struct ncclAsyncJob, &n
             WARN("Async job state is %d, expected %d", state, ncclGroupJobJoined);
             if (ret == ncclSuccess) ret = ncclInternalError;
             errorJobAbortFlag = true;
+            unjoinedJob = true;
           }
         }
 
-        if (!job->destroyFlag &&
-            (COMPILER_ATOMIC_LOAD(groupAbortFlag, std::memory_order_acquire) || errorJobAbortFlag == true)) {
-          COMPILER_ATOMIC_STORE(job->abortFlag, uint32_t(1), std::memory_order_release);
-          COMPILER_ATOMIC_STORE(job->abortFlagDev, uint32_t(1), std::memory_order_release);
-          if (job->childAbortFlag) {
-            COMPILER_ATOMIC_STORE(job->childAbortFlag, uint32_t(1), std::memory_order_release);
-            COMPILER_ATOMIC_STORE(job->childAbortFlagDev, uint32_t(1), std::memory_order_release);
-          }
-        }
+        const bool groupAborted = COMPILER_ATOMIC_LOAD(groupAbortFlag, std::memory_order_acquire);
+        if (!job->destroyFlag && (groupAborted || errorJobAbortFlag == true)) groupCancelJob(job, groupAborted);
 
         job = job->next;
       } while (job != nullptr);
       // Let preconnect threads progress.
       if (jobsDone == false) std::this_thread::sleep_for(std::chrono::microseconds(1));
     } while (jobsDone == false);
+
+    if (errorJobAbortFlag && !unjoinedJob && !COMPILER_ATOMIC_LOAD(groupAbortFlag, std::memory_order_acquire)) {
+      groupLowerCancelFlags(asyncJobsMain);
+    }
 
     if (ret != ncclSuccess) goto fail;
   }
