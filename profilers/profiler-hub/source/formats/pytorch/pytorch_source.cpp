@@ -1351,7 +1351,6 @@ pytorch_source::read_table_events(const resolved_event_query& query,
     {
         return 0;
     }
-    if(query.agent_id && *type == event_type_t::region) return 0;
     if(query.has_string_filter && query.string_ids.empty()) return 0;
 
     uint32_t filled = 0;
@@ -1411,7 +1410,6 @@ pytorch_source::summarize_name_durations(const resolved_event_query&           q
     {
         return true;
     }
-    if(query.agent_id && *type == event_type_t::region) return true;
     if(query.has_string_filter && query.string_ids.empty()) return true;
 
     std::map<std::string, name_duration_summary_t> groups;
