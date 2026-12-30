@@ -392,8 +392,6 @@ Requires `ROCDECODE_PERF_DIR` (streams + baseline) as described under
 [`perf_regression.py`](#perf_regressionpy--performance-regression-check) above. On Windows,
 `pandas` and `lxml` must be installed (`pip install pandas lxml`).
 
-<!-- Add future skills here as new "### /<skill-name> — <summary>" subsections. -->
-
 ### `/stability` — error-stream stability check
 
 Defined in `.claude/skills/stability/SKILL.md`. Runs
@@ -411,3 +409,5 @@ Optional arguments: `avc`/`hevc`/`av1`/`vp9` (codecs), `ffmpeg`/`builtin` (one d
 `/stability avc quick`. Requires `ROCDECODE_STABILITY_DIR` as described
 [above](#stability-stream-location); streams known to hang VCN on the machine are skipped
 through its [exclude file](#excluding-streams-that-hang-vcn).
+
+<!-- Add future skills here as new "### /<skill-name> — <summary>" subsections. -->

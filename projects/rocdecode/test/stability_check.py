@@ -44,8 +44,10 @@
 # them is a stream. MD5s are not compared: corrupted input has no reference.
 
 import argparse
+import csv
 import datetime
 import fnmatch
+import io
 import os
 import re
 import shutil
@@ -551,6 +553,16 @@ def main():
     )
     args = ap.parse_args()
 
+    # Each decode runs in its own session, so a signal to this script doesn't reach it.
+    # Turn SIGTERM and SIGHUP into KeyboardInterrupt, which run_stream() handles by
+    # killing the running decode, so it isn't left running without its timeout.
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        if sig is not None:
+            signal.signal(sig, interrupt)
+
     ok, msg = check_rocm()
     if not ok:
         print(msg, file=sys.stderr)
@@ -670,15 +682,13 @@ def main():
 
     def csv_row(rec):
         disp, dkey, rel, status, detail, secs, _, session = rec
-        return '%s,%s,"%s",%s,%s,"%s",%.1f\n' % (
-            disp,
-            dkey,
-            rel,
-            status,
-            session,
-            detail.replace('"', "'"),
-            secs,
+        # The csv module quotes fields that need it, such as a stream name with a comma
+        # or a double quote.
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="\n").writerow(
+            [disp, dkey, rel, status, session, detail, "%.1f" % secs]
         )
+        return buf.getvalue()
 
     # Each row is written as its stream finishes, so a hard reboot after a VCN
     # hang keeps the results up to that stream.

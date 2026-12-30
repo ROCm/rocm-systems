@@ -29,9 +29,11 @@ import importlib.util
 import io
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -380,6 +382,64 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.status("a_pass.264"), "PASS")
         self.assertEqual(self.status("b_pass.264"), "GPU")
         self.assertEqual(self.status("c_pass.264"), "NOT RUN")
+
+    def test_stream_name_with_quote_and_comma(self):
+        name = 'pass "q",x.264'
+        self.add_streams(name)
+        self.assertEqual(self.run_sweep("--demuxer", "ffmpeg"), 0)
+        self.assertEqual(self.status(name), "PASS")
+
+    def test_sigterm_kills_the_running_decode(self):
+        # The script runs in a subprocess, with the same stubs, so it can be sent SIGTERM.
+        self.add_streams("hang.264")
+        runner = self.tmp / "runner.py"
+        runner.write_text(
+            "import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('stability_check', %r)\n"
+            "sc = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(sc)\n"
+            "sc.check_rocm = lambda: (True, '')\n"
+            "class NoKernelLog(object):\n"
+            "    available = False\n"
+            "    def mark(self): pass\n"
+            "    def poll(self, final=False): return []\n"
+            "sc.KernelLog = NoKernelLog\n"
+            "sys.argv = ['stability_check.py'] + sys.argv[1:]\n"
+            "sys.exit(sc.main())\n" % _spec.origin
+        )
+        script = subprocess.Popen(
+            [
+                sys.executable,
+                str(runner),
+                "--stability-dir",
+                str(self.streams),
+                "--exe",
+                str(self.exe),
+                "--demuxer",
+                "ffmpeg",
+                "--timeout",
+                "60",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        pid_file = self.pid_dir / "hang.264.pid"
+        for _ in range(100):
+            if pid_file.exists() and pid_file.read_text().strip():
+                break
+            time.sleep(0.1)
+        decode_pid = int(pid_file.read_text())
+        script.send_signal(signal.SIGTERM)
+        script.wait(timeout=60)
+        for _ in range(50):
+            try:
+                os.kill(decode_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(decode_pid, signal.SIGKILL)
+            self.fail("the decode kept running after the script got SIGTERM")
 
     def test_foreign_reset_fails_even_with_keep_going(self):
         self.add_streams("a_pass.264", "b_pass.264")
