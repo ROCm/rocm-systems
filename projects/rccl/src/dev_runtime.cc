@@ -3023,7 +3023,7 @@ fail:
   goto exit;
 }
 
-// Looks up winDev in winSorted; call before any shadow pool lookup so an unknown handle returns ncclInvalidArgument.
+// RCCL: look winDev up in winSorted before any shadow pool lookup, so an unknown handle returns ncclInvalidArgument.
 static ncclResult_t findRegisteredWindow(struct ncclDevrState* devr, struct ncclWindow_vidmem* winDev, int* outIdx) {
   for (int i = 0; i < devr->winSortedCount; i++) {
     if (devr->winSorted[i].win->vidmem == winDev) {
@@ -3125,6 +3125,7 @@ ncclResult_t ncclCommWindowDeregister_impl(struct ncclComm* comm, struct ncclWin
     goto fail; // shared epilogue, restores the capture mode
   }
 #endif
+  // RCCL: only checks that winDev is registered; symWindowDestroy looks it up again, so winIdx is unused.
   NCCLCHECKGOTO(findRegisteredWindow(&comm->devrState, winDev, &winIdx), ret, fail);
   CUDACHECKGOTO(cudaGetDevice(&saveDev), ret, fail);
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), ret, fail);
