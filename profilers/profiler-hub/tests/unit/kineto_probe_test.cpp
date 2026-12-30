@@ -6,8 +6,8 @@
 // rows run the production file system and the production gzip codec. The read and zlib
 // failures are in kineto_probe_io_test.cpp.
 //
-// KP-17, KP-26 and KP-27 are defect rows (D-14, D-4): they assert the correct behaviour
-// and stay red until task 045 (DL-020, no skip).
+// KP-17 and KP-26 (case b) are defect rows (D-14): they assert the correct behaviour and
+// stay red until task 045-schema-version (DL-020, no skip).
 
 #include "fakes/trace_builder.hpp"
 #include "formats/pytorch/kineto_format.hpp"
@@ -86,23 +86,17 @@ f_min_with_version(const std::string& value)
     return text;
 }
 
-const std::string&
-user_annotation_event()
-{
-    static const std::string event =
-        R"({"ph":"X","cat":"user_annotation","name":"a","pid":1,"tid":1,"ts":1,"dur":1})";
-    return event;
-}
-
-// Events (comma separated, none of them a marker) of at least @p bytes bytes.
+// Events (comma separated) of category @p category, of at least @p bytes bytes.
 std::string
-events_of_size(std::size_t bytes)
+events_of_size(std::size_t bytes, const std::string& category = "user_annotation")
 {
+    const std::string event = R"({"ph":"X","cat":")" + category +
+                              R"(","name":"a","pid":1,"tid":1,"ts":1,"dur":1})";
     std::string text;
     while(text.size() < bytes)
     {
         if(!text.empty()) text += ',';
-        text += user_annotation_event();
+        text += event;
     }
     return text;
 }
@@ -347,44 +341,60 @@ TEST_F(KinetoProbeFile, TruncatedGzipStillMatches)
     EXPECT_TRUE(matches(path));
 }
 
-// KP-23: a multi-member gzip is probed on its first member, which ends at
-// "schemaVersion":1, so the digit run reaches the end of the text and the version is read
-// as cut: 0.
-TEST_F(KinetoProbeFile, FirstGzipMemberOnly)
+// KP-23 (D-4): the probe's window is the file's text across gzip members (DL-031). Member
+// 1 ends at "schemaVersion":1 and member 2 is the closing brace: the digit is not the end
+// of the text, so the version is 1.
+TEST_F(KinetoProbeFile, GzipMembersAreOneText)
 {
     const auto path = write_gz_members(per_test_dir(),
                                        "members.json.gz",
                                        { R"({"traceEvents":[],"schemaVersion":1)", "}" });
 
     EXPECT_TRUE(matches(path));
-    expect_version(probe(path), 0u);
+    expect_version(probe(path), 1u);
 }
 
-// KP-24: the probe reads 65536 bytes and no more.
+// KP-24 (D-4, case a): the window is 65536 bytes of text and the key "schemaVersion" must
+// lie wholly inside it. In (a) the closing quote of the key is byte 65536 and the colon
+// and the digit lie past the window: the value is read on to its end. In (b) the quote is
+// byte 65537: the window holds no whole marker and the file is refused.
 TEST_F(KinetoProbeFile, PrefixBoundary)
 {
-    const std::string head   = R"({"traceEvents":[)";
-    const std::string marker = R"("cpu_op")";
+    const std::string head = R"({"traceEvents":[)";
+    const std::string key  = R"("schemaVersion")";
+    const std::string tail = ":1}";
 
-    // (a) the closing quote of "cpu_op" is byte 65536: the whole file is the prefix
-    std::string inside = head;
-    inside += std::string(k_probe_bytes - head.size() - marker.size(), ' ');
-    inside += marker;
-    ASSERT_EQ(inside.size(), k_probe_bytes);
-    EXPECT_TRUE(matches(write_text(per_test_dir(), "inside.json", inside)));
+    {
+        SCOPED_TRACE("(a) the closing quote of the key is byte 65536");
+        std::string text = head;
+        text += std::string(k_probe_bytes - head.size() - key.size(), ' ');
+        text += key;
+        ASSERT_EQ(text.size(), k_probe_bytes);
+        text += tail;
+        const auto path = write_text(per_test_dir(), "inside.json", text);
 
-    // (b) the closing quote is byte 65537: the prefix ends with "cpu_op, no closing quote
-    std::string outside = head;
-    outside += std::string(k_probe_bytes - head.size() - marker.size() + 1, ' ');
-    outside += marker;
-    ASSERT_EQ(outside.size(), k_probe_bytes + 1);
-    EXPECT_FALSE(matches(write_text(per_test_dir(), "outside.json", outside)));
+        EXPECT_TRUE(matches(path));
+        expect_version(probe(path), 1u);
+        EXPECT_EQ(probe_file(path.string()).status, PH_RESULT_SUCCESS);
+    }
+    {
+        SCOPED_TRACE("(b) the closing quote of the key is byte 65537");
+        std::string text = head;
+        text += std::string(k_probe_bytes - head.size() - key.size() + 1, ' ');
+        text += key;
+        ASSERT_EQ(text.size(), k_probe_bytes + 1);
+        text += tail;
+        const auto path = write_text(per_test_dir(), "outside.json", text);
+
+        EXPECT_FALSE(matches(path));
+        EXPECT_EQ(probe_file(path.string()).status, PH_RESULT_UNSUPPORTED_FILE);
+    }
 }
 
-// KP-25: the digit of "schemaVersion":1 is the last byte read, so the run reaches the end
-// of the prefix and is read as possibly cut: 0. One byte earlier the run ends inside the
-// prefix and the version is 1.
-TEST_F(KinetoProbeFile, VersionCutAtBoundary)
+// KP-25 (D-4): a "schemaVersion":1 whose digit is the last byte of the window is read to
+// its end: the "," at byte 65537 closes the run. The control puts the digit at byte
+// 65535.
+TEST_F(KinetoProbeFile, VersionAtBoundaryIsReadToItsEnd)
 {
     const std::string head = R"({"traceEvents":["cpu_op")";
     const std::string key  = R"("schemaVersion":1)";
@@ -395,55 +405,72 @@ TEST_F(KinetoProbeFile, VersionCutAtBoundary)
         std::string text = head;
         text += std::string(digit_at - head.size() - key.size(), ' ');
         text += key;
+        ASSERT_EQ(text.size(), digit_at);
         text += ",";
-        ASSERT_EQ(text.size(), digit_at + 1);
         const auto path =
             write_text(per_test_dir(), "v" + std::to_string(digit_at) + ".json", text);
 
         EXPECT_TRUE(matches(path));
-        expect_version(probe(path), digit_at == k_probe_bytes ? 0u : 1u);
+        expect_version(probe(path), 1u);
     }
 }
 
-// KP-26 (D-4): a Kineto file whose only marker is past the first 64 KiB is still a Kineto
-// file. Red until 045: today matches false, probe_file rc 7, create rc 7. The control is
-// the same events with the key first.
-TEST_F(KinetoProbeFile, LateMarkerIsRefused)
+// KP-26 (D-4 case a, D-14 case b): a file whose schemaVersion starts past the first
+// 64 KiB of text is refused, though the key is present later (DL-031). (a) holds
+// user_annotation events, which carry no marker. (b) holds cpu_op events, a marker inside
+// the window: red until 045-schema-version, which refuses a file with no schemaVersion
+// in the window (DL-030). The control is the events of (a) with the key first.
+TEST_F(KinetoProbeFile, LateSchemaVersionIsRefused)
 {
-    const std::string events = events_of_size(70 * 1024);
-    const auto        early =
-        write_text(per_test_dir(),
-                   "early.json",
-                   R"({"schemaVersion":1,"traceEvents":[)" + events + "]}");
-    const std::string late_text =
-        R"({"traceEvents":[)" + events + R"(],"schemaVersion":1})";
-    ASSERT_GT(late_text.find("schemaVersion"), k_probe_bytes);
-    const auto late = write_text(per_test_dir(), "late.json", late_text);
-
+    struct case_t
     {
-        SCOPED_TRACE("control: the key first");
-        EXPECT_TRUE(matches(early));
-        EXPECT_EQ(create_rc(early), PH_RESULT_SUCCESS);
+        const char* what;
+        const char* category;
+        bool        late_key;
+    };
+    for(const case_t c :
+        { case_t{ "(a) user_annotation events", "user_annotation", true },
+          case_t{ "(b) cpu_op events", "cpu_op", true },
+          case_t{ "control: the key first", "user_annotation", false } })
+    {
+        SCOPED_TRACE(c.what);
+        const std::string events = events_of_size(70 * 1024, c.category);
+        const std::string text =
+            c.late_key ? R"({"traceEvents":[)" + events + R"(],"schemaVersion":1})"
+                       : R"({"schemaVersion":1,"traceEvents":[)" + events + "]}";
+        const auto key_at = text.find("\"schemaVersion\"");
+        ASSERT_NE(key_at, std::string::npos);
+        if(c.late_key) ASSERT_GT(key_at, k_probe_bytes);
+        const auto path = write_text(per_test_dir(), "late.json", text);
+
+        EXPECT_EQ(matches(path), !c.late_key);
+        EXPECT_EQ(probe_file(path.string()).status,
+                  c.late_key ? PH_RESULT_UNSUPPORTED_FILE : PH_RESULT_SUCCESS);
+        EXPECT_EQ(create_rc(path),
+                  c.late_key ? PH_RESULT_UNSUPPORTED_FILE : PH_RESULT_SUCCESS);
     }
-    EXPECT_TRUE(matches(late));
-    expect_version(probe(late), 1u);
-    EXPECT_EQ(create_rc(late), PH_RESULT_SUCCESS);
 }
 
-// KP-27 (D-4): the same for a multi-member gzip. Member 1 holds the first 70 KiB of the
-// events and no marker; member 2 holds the rest and the key. Red until 045: today probe
-// rc 7, create rc 7.
-TEST_F(KinetoProbeFile, LateMarkerAfterFirstGzipMember)
+// KP-27 (D-4): a schemaVersion inside the window but in a later gzip member is found
+// (DL-031). The text is under 64 KiB, cut into two members at 40 KiB: member 1 holds no
+// marker and the key ends before byte 65536 of the text.
+TEST_F(KinetoProbeFile, SchemaVersionInSecondGzipMember)
 {
     const std::string whole =
-        R"({"traceEvents":[)" + events_of_size(80 * 1024) + R"(],"schemaVersion":1})";
-    const std::size_t cut = std::size_t{ 70 } * 1024;
-    ASSERT_GT(whole.find("schemaVersion"), cut);
+        R"({"traceEvents":[)" + events_of_size(58 * 1024) + R"(],"schemaVersion":1})";
+    const std::size_t cut    = std::size_t{ 40 } * 1024;
+    const std::string key    = R"("schemaVersion")";
+    const auto        key_at = whole.find(key);
+    ASSERT_GT(key_at, cut);
+    ASSERT_LE(key_at + key.size(), k_probe_bytes);
+    ASSERT_LT(whole.size(), k_probe_bytes);
     const std::string first  = whole.substr(0, cut);
     const std::string second = whole.substr(cut);
+    ASSERT_FALSE(looks_like_kineto(first));
     const auto path = write_gz_members(per_test_dir(), "late.json.gz", { first, second });
 
     EXPECT_TRUE(matches(path));
+    expect_version(probe(path), 1u);
     EXPECT_EQ(probe_file(path.string()).status, PH_RESULT_SUCCESS);
     EXPECT_EQ(create_rc(path), PH_RESULT_SUCCESS);
 }
