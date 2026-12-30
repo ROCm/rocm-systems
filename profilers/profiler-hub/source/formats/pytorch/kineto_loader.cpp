@@ -46,13 +46,15 @@ public:
 
         unsigned char magic[2] = {};
         const auto    n        = m_file->read(magic, sizeof(magic));
-        m_file->rewind();
-        m_gzip = n == 2 && magic[0] == 0x1f && magic[1] == 0x8b;
+        if(m_file->read_error()) throw std::runtime_error("cannot read " + path);
+        const bool rewound = m_file->rewind();
+        m_gzip             = n == 2 && magic[0] == 0x1f && magic[1] == 0x8b;
         if(m_gzip)
         {
             m_stream = codec.open_stream();
             if(!m_stream) throw std::runtime_error("inflateInit2 failed");
         }
+        if(!rewound) throw std::runtime_error("cannot rewind " + path);
         setg(m_out.data(), m_out.data(), m_out.data());
     }
 
@@ -65,6 +67,7 @@ public:
 
     [[nodiscard]] bool               gzip() const { return m_gzip; }
     [[nodiscard]] const std::string& error() const { return m_error; }
+    [[nodiscard]] bool               read_failed() const { return m_read_failed; }
     [[nodiscard]] std::uint64_t      inflate_ms() const { return m_inflate_ms; }
 
 protected:
@@ -88,7 +91,16 @@ protected:
     }
 
 private:
-    std::size_t fill_plain() { return m_file->read(m_out.data(), m_out.size()); }
+    std::size_t fill_plain()
+    {
+        const auto n = m_file->read(m_out.data(), m_out.size());
+        if(m_file->read_error())
+        {
+            m_read_failed = true;
+            return 0;
+        }
+        return n;
+    }
 
     std::size_t fill_gzip()
     {
@@ -98,6 +110,11 @@ private:
             {
                 m_buffers.avail_in = m_file->read(m_in.data(), m_in.size());
                 m_buffers.next_in  = m_in.data();
+                if(m_file->read_error())
+                {
+                    m_read_failed = true;
+                    return 0;
+                }
                 if(m_buffers.avail_in == 0)
                 {
                     if(!m_member_ended) m_error = "unexpected end of gzip stream";
@@ -112,7 +129,12 @@ private:
                     --m_buffers.avail_in;
                 }
                 if(m_buffers.avail_in == 0) continue;
-                m_stream->reset();
+                if(!m_stream->reset())
+                {
+                    const char* msg = m_stream->message();
+                    m_error         = msg != nullptr ? msg : "reset failed";
+                    return 0;
+                }
                 m_member_ended = false;
             }
 
@@ -141,6 +163,7 @@ private:
     bool                         m_gzip         = false;
     bool                         m_member_ended = false;
     bool                         m_done         = false;
+    bool                         m_read_failed  = false;
     std::string                  m_error;
     std::uint64_t                m_inflate_ms = 0;
 };
@@ -987,6 +1010,7 @@ load_kineto(const std::string&    path,
         throw std::runtime_error(std::string{ "JSON: " } + e.what());
     }
 
+    if(buf.read_failed()) throw std::runtime_error("cannot read " + path);
     if(!buf.error().empty()) throw std::runtime_error("gzip: " + buf.error());
     if(!ok) throw std::runtime_error("JSON: " + handler.parse_error_message());
 

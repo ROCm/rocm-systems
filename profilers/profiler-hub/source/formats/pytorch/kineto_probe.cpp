@@ -18,7 +18,7 @@ read_plain_prefix(input_file& file, std::string& text)
 {
     text.resize(k_text_probe_bytes);
     text.resize(file.read(text.data(), text.size()));
-    return !text.empty();
+    return !file.read_error() && !text.empty();
 }
 
 bool
@@ -39,6 +39,11 @@ read_gzip_prefix(input_file& file, const gzip_codec& codec, std::string& text)
         {
             buffers.avail_in = file.read(in.data(), in.size());
             buffers.next_in  = in.data();
+            if(file.read_error())
+            {
+                ok = false;
+                break;
+            }
             if(buffers.avail_in == 0) break;
         }
         buffers.next_out  = reinterpret_cast<unsigned char*>(text.data()) + produced;
@@ -68,7 +73,7 @@ read_prefix(const std::string& path,
 
     unsigned char head[2] = {};
     const auto    n       = file->read(head, sizeof(head));
-    if(!file->rewind()) return false;
+    if(file->read_error() || !file->rewind()) return false;
     const bool gzip = n == sizeof(head) && head[0] == 0x1f && head[1] == 0x8b;
     return gzip ? read_gzip_prefix(*file, codec, text) : read_plain_prefix(*file, text);
 }
@@ -93,7 +98,7 @@ reader_types::file_probe_result_t
 probe_kineto(const std::string& path, const file_system& fs, const gzip_codec& codec)
 {
     reader_types::file_probe_result_t result;
-    result.status       = PH_RESULT_SUCCESS;
+    result.status       = PH_RESULT_INVALID_FILE;
     result.trace_schema = reader_types::trace_schema_t::pytorch_kineto;
     try
     {
@@ -101,6 +106,7 @@ probe_kineto(const std::string& path, const file_system& fs, const gzip_codec& c
         if(read_prefix(path, fs, codec, text))
         {
             result.schema_version.major = schema_version_in_prefix(text);
+            result.status               = PH_RESULT_SUCCESS;
         }
     } catch(...)
     {
