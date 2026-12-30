@@ -1836,10 +1836,9 @@ HIP_TEST_CASE(Unit_hipStreamBeginCapture_Negative_QueryEventOfDestroyedFork) {
  * Test Description
  * ------------------------
  *    - Stress test for forked streams leaving a capture on their own threads while the origin
- *      ends it. Each worker forks from the capture, records a join event and stays alive until
- *      the origin has waited on every event, because a wait must not overlap the destruction of
- *      the recording stream. The workers then leave, by hipStreamDestroy or by thread exit,
- *      concurrently with hipStreamEndCapture.
+ *      waits on their events or ends it. Each worker forks from the capture and records a join
+ *      event. The workers then leave, by hipStreamDestroy or by thread exit, concurrently with
+ *      hipStreamWaitEvent in odd iterations and with hipStreamEndCapture in even ones.
  * Test source
  * ------------------------
  *    - catch\unit\graph\hipStreamBeginCapture.cc
@@ -1897,6 +1896,7 @@ HIP_TEST_CASE(Unit_hipStreamBeginCapture_Positive_ForksLeaveDuringEndCapture) {
     while (recorded != kWorkers) {
       std::this_thread::yield();
     }
+    leave = iteration % 2 != 0;
     // No REQUIRE until the workers are joined.
     hipError_t waitStatus = hipSuccess;
     for (int i = 0; i < kWorkers && waitStatus == hipSuccess; ++i) {

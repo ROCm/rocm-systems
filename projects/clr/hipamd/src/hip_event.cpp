@@ -392,21 +392,6 @@ hipError_t hipEventCreate(hipEvent_t* event) {
 }
 
 // ================================================================================================
-// Removes the event from the stream that tracks it for a capture, if that stream still exists.
-static void EraseFromCaptureStream(hipEvent_t event) {
-  auto* const e = reinterpret_cast<hip::Event*>(event);
-  hipStream_t stream;
-  // A stream leaving a capture hands its events to the origin. Look again if that happened
-  // between reading the stream and erasing the event from it.
-  do {
-    stream = e->GetCaptureStream();
-    if (stream != nullptr && stream != hipStreamLegacy && hip::isValid(stream)) {
-      reinterpret_cast<hip::Stream*>(stream)->EraseCaptureEvent(event);
-    }
-  } while (stream != e->GetCaptureStream());
-}
-
-// ================================================================================================
 hipError_t hipEventDestroy(hipEvent_t event) {
   HIP_INIT_API(hipEventDestroy, event);
 
@@ -420,7 +405,12 @@ hipError_t hipEventDestroy(hipEvent_t event) {
   }
 
   auto* e = reinterpret_cast<hip::Event*>(event);
-  EraseFromCaptureStream(event);
+  // Handle capture stream cleanup (stream might be destroyed first)
+  hipStream_t stream = e->GetCaptureStream();
+  if (hip::isValid(stream) && stream != nullptr && stream != hipStreamLegacy) {
+    reinterpret_cast<hip::Stream*>(stream)->EraseCaptureEvent(event);
+  }
+
   delete e;
   HIP_RETURN(hipSuccess);
 }
@@ -466,7 +456,11 @@ hipError_t hipEventRecord_common(hipEvent_t event, hipStream_t stream, uint32_t 
   }
 
   // Clean up previous capture stream association
-  EraseFromCaptureStream(event);
+  hipStream_t lastCaptureStream = e->GetCaptureStream();
+  if (hip::isValid(lastCaptureStream) && lastCaptureStream != nullptr &&
+      lastCaptureStream != hipStreamLegacy) {
+    reinterpret_cast<hip::Stream*>(lastCaptureStream)->EraseCaptureEvent(event);
+  }
   e->SetCaptureStream(stream);
 
   // Handle stream capture mode
@@ -474,7 +468,11 @@ hipError_t hipEventRecord_common(hipEvent_t event, hipStream_t stream, uint32_t 
       hip_stream->GetCaptureStatus() == hipStreamCaptureStatusActive) {
     ClPrint(amd::LOG_INFO, amd::LOG_CODE,
             "[hipGraph] Current capture node EventRecord on stream : %p, Event %p", stream, event);
-    hip_stream->SetCaptureEvent(event);
+    // Track the event on the origin, so it keeps its place in the capture when this stream is
+    // destroyed.
+    auto* const origin = hip_stream->GetCaptureOwner();
+    e->SetCaptureStream(reinterpret_cast<hipStream_t>(origin));
+    origin->SetCaptureEvent(event);
     const auto& lastCapturedNodes = hip_stream->GetLastCapturedNodes();
     e->SetNodesPrevToRecorded(lastCapturedNodes);
 
