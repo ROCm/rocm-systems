@@ -75,20 +75,8 @@ void ImageLoadVimage::append_src_operand(std::string &out, uint8_t operand_index
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageLoadVimage::implicit_uses(RegisterSet &uses) const {
@@ -167,21 +155,10 @@ void ImageLoadMipVimage::append_src_operand(std::string &out, uint8_t operand_in
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageLoadMipVimage::implicit_uses(RegisterSet &uses) const {
@@ -263,20 +240,8 @@ void ImageLoadPckVimage::append_src_operand(std::string &out, uint8_t operand_in
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageLoadPckVimage::implicit_uses(RegisterSet &uses) const {
@@ -355,20 +320,8 @@ void ImageLoadPckSgnVimage::append_src_operand(std::string &out, uint8_t operand
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageLoadPckSgnVimage::implicit_uses(RegisterSet &uses) const {
@@ -447,21 +400,10 @@ void ImageLoadMipPckVimage::append_src_operand(std::string &out, uint8_t operand
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageLoadMipPckVimage::implicit_uses(RegisterSet &uses) const {
@@ -543,21 +485,10 @@ void ImageLoadMipPckSgnVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageLoadMipPckSgnVimage::implicit_uses(RegisterSet &uses) const {
@@ -636,20 +567,8 @@ void ImageStoreVimage::append_src_operand(std::string &out, uint8_t operand_inde
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageStoreVimage::implicit_uses(RegisterSet &uses) const {
@@ -706,21 +625,10 @@ void ImageStoreMipVimage::append_src_operand(std::string &out, uint8_t operand_i
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageStoreMipVimage::implicit_uses(RegisterSet &uses) const {
@@ -778,20 +686,8 @@ void ImageStorePckVimage::append_src_operand(std::string &out, uint8_t operand_i
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageStorePckVimage::implicit_uses(RegisterSet &uses) const {
@@ -848,21 +744,10 @@ void ImageStoreMipPckVimage::append_src_operand(std::string &out, uint8_t operan
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageStoreMipPckVimage::implicit_uses(RegisterSet &uses) const {
@@ -947,20 +832,8 @@ void ImageAtomicSwapVimage::append_src_operand(std::string &out, uint8_t operand
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicSwapVimage::implicit_uses(RegisterSet &uses) const {
@@ -1035,20 +908,8 @@ void ImageAtomicCmpswapVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicCmpswapVimage::implicit_uses(RegisterSet &uses) const {
@@ -1093,20 +954,8 @@ void ImageAtomicAddUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicAddUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1151,20 +1000,8 @@ void ImageAtomicSubUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicSubUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1209,20 +1046,8 @@ void ImageAtomicMinIntVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMinIntVimage::implicit_uses(RegisterSet &uses) const {
@@ -1267,20 +1092,8 @@ void ImageAtomicMinUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMinUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1325,20 +1138,8 @@ void ImageAtomicMaxIntVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMaxIntVimage::implicit_uses(RegisterSet &uses) const {
@@ -1383,20 +1184,8 @@ void ImageAtomicMaxUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMaxUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1441,20 +1230,8 @@ void ImageAtomicAndVimage::append_src_operand(std::string &out, uint8_t operand_
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicAndVimage::implicit_uses(RegisterSet &uses) const {
@@ -1499,20 +1276,8 @@ void ImageAtomicOrVimage::append_src_operand(std::string &out, uint8_t operand_i
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicOrVimage::implicit_uses(RegisterSet &uses) const {
@@ -1557,20 +1322,8 @@ void ImageAtomicXorVimage::append_src_operand(std::string &out, uint8_t operand_
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicXorVimage::implicit_uses(RegisterSet &uses) const {
@@ -1615,20 +1368,8 @@ void ImageAtomicIncUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicIncUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1673,20 +1414,8 @@ void ImageAtomicDecUintVimage::append_src_operand(std::string &out, uint8_t oper
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicDecUintVimage::implicit_uses(RegisterSet &uses) const {
@@ -1827,17 +1556,20 @@ DecodeResult decodeImageBvh64IntersectRayVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageBvhDualIntersectRayVimage::ImageBvhDualIntersectRayVimage(const MachineInst *inst)
-    : Vimage("image_bvh_dual_intersect_ray", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageBvhDualIntersectRayVimage)),
+    : ImageAddressInstruction(
+          "image_bvh_dual_intersect_ray", reinterpret_cast<const OpEncoding *>(inst),
+          selected_exec_fn(InstructionExecutionId::ImageBvhDualIntersectRayVimage)),
       vdata(320, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(384, OperandType::OPR_VGPR, 0),
       rsrc(128, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc) {
   dst_operands_[0] = &vdata;
-  dst_operands_[1] = &vaddr;
-  src_operands_[0] = &rsrc;
-  num_src_ = 1;
-  num_dst_ = 2;
+  src_operands_[0] = &vaddr;
+  src_operands_[1] = &rsrc;
+  num_src_ = 2;
+  num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::BVHCNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_BVH_DUAL_INTERSECT_RAY);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Bvh);
@@ -1857,17 +1589,20 @@ DecodeResult decodeImageBvhDualIntersectRayVimage(const MachineInst *opcode,
 } // namespace detail
 
 ImageBvh8IntersectRayVimage::ImageBvh8IntersectRayVimage(const MachineInst *inst)
-    : Vimage("image_bvh8_intersect_ray", reinterpret_cast<const OpEncoding *>(inst),
-             selected_exec_fn(InstructionExecutionId::ImageBvh8IntersectRayVimage)),
+    : ImageAddressInstruction(
+          "image_bvh8_intersect_ray", reinterpret_cast<const OpEncoding *>(inst),
+          selected_exec_fn(InstructionExecutionId::ImageBvh8IntersectRayVimage)),
       vdata(320, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(352, OperandType::OPR_VGPR, 0),
       rsrc(128, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->rsrc) {
   dst_operands_[0] = &vdata;
-  dst_operands_[1] = &vaddr;
-  src_operands_[0] = &rsrc;
-  num_src_ = 1;
-  num_dst_ = 2;
+  src_operands_[0] = &vaddr;
+  src_operands_[1] = &rsrc;
+  num_src_ = 2;
+  num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::BVHCNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_BVH8_INTERSECT_RAY);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Bvh);
@@ -1902,20 +1637,8 @@ void ImageAtomicAddFltVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicAddFltVimage::implicit_uses(RegisterSet &uses) const {
@@ -1960,20 +1683,8 @@ void ImageAtomicMinFltVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMinFltVimage::implicit_uses(RegisterSet &uses) const {
@@ -2018,20 +1729,8 @@ void ImageAtomicMaxFltVimage::append_src_operand(std::string &out, uint8_t opera
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicMaxFltVimage::implicit_uses(RegisterSet &uses) const {
@@ -2076,20 +1775,8 @@ void ImageAtomicPkAddF16Vimage::append_src_operand(std::string &out, uint8_t ope
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicPkAddF16Vimage::implicit_uses(RegisterSet &uses) const {
@@ -2134,20 +1821,8 @@ void ImageAtomicPkAddBf16Vimage::append_src_operand(std::string &out, uint8_t op
     Vimage::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0) {
-      out += ", ";
-    }
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageAtomicPkAddBf16Vimage::implicit_uses(RegisterSet &uses) const {

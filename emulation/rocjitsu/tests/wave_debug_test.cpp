@@ -1361,6 +1361,7 @@ TEST(WaveDebugTest, ShaderRealtimeUsesTheDeviceTickPeriodInTheModelEpoch) {
     ASSERT_TRUE(inst.succeeded());
     for (const uint64_t ticks : {999ull, 1000ull, 48776ull, 0x123456789ull * 1000 + 999}) {
       f.cu->restore_model_realtime(ticks);
+      EXPECT_EQ(wave->cu().simulation_tick(), 0u); // No engine is attached to this CU.
       ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).succeeded());
       const uint64_t value = wave->debug_read_sgpr(0) | (uint64_t{wave->debug_read_sgpr(1)} << 32);
       EXPECT_EQ(value, ticks / 1000);

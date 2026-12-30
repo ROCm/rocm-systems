@@ -114,7 +114,13 @@ amd_intercept_marker_handler_callback(const struct amd_aql_intercept_marker_s* p
     dispatch_pkt.dispatch_id    = packet->user_data[2];
 
     auto* parser = pcs_session->parser.get();
-    if(parser->shouldFlipRocrBuffer(dispatch_pkt))
+    // No samples can reference a reused slot before the first start attempt.
+    // Always track dispatches so sampling can start mid-kernel.
+    // Known benign race: a start() overlapping this check can skip the flush for one
+    // wrapped slot whose previous kernel is still in flight (~queue_size dispatches old);
+    // worst case is one mis-attributed sample.
+    if(pcs_session->sampling_ever_started.load(std::memory_order_acquire) &&
+       parser->shouldFlipRocrBuffer(dispatch_pkt))
     {
         rocprofiler::hsa::get_table().pc_sampling_ext_->hsa_ven_amd_pcs_flush_fn(
             pcs_session->hsa_pc_sampling);
@@ -267,6 +273,9 @@ pc_sampling_service_start(context::pc_sampling_service* service)
         // Please check `pc_sampling_service_finish_configuration` for more information.
         if(!agent_session->hsa_agent.has_value()) continue;
 
+        // Enable collision checks before ROCr can produce the first sample. Intentionally set
+        // even if the start below fails: a concurrent caller may have started sampling.
+        agent_session->sampling_ever_started.store(true, std::memory_order_release);
         if(pc_sampling_table_->hsa_ven_amd_pcs_start_fn(agent_session->hsa_pc_sampling) !=
            HSA_STATUS_SUCCESS)
         {

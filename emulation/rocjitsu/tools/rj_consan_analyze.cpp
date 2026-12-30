@@ -88,8 +88,9 @@ int main(int argc, char **argv) {
     }
     std::cout << render_execution_trace(trace.value());
     std::cout.flush();
-    if (!std::cout)
+    if (!std::cout) {
       return kExitOutputFailure;
+    }
     return require_complete && !trace.value().transport_complete ? kExitPolicyFailure
                                                                  : kExitSuccess;
   }

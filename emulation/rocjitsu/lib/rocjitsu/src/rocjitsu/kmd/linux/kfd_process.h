@@ -14,6 +14,7 @@
 #include "rocjitsu/kmd/linux/events.h"
 #include "rocjitsu/kmd/linux/kfd_topology.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/vm/amdgpu/gpu_backing_range.h"
 #include "rocjitsu/vm/amdgpu/gpu_handles.h"
 #include "rocjitsu/vm/amdgpu/legacy_page_table.h"
@@ -56,6 +57,12 @@ namespace rocjitsu {
 /// @details The KFD code only stores and copies pointers to it.
 struct GemObject;
 class PrivateGttCopySourceGate;
+
+/// Identity of the socket connection that received a provisional backing.
+struct AllocationSession {};
+
+/// An offer is held only until the mapping decision on its connection.
+enum class RenderOffer : uint8_t { None, Initialize, Check, Preview };
 
 /// @brief Per-process KFD state.
 ///
@@ -227,6 +234,23 @@ public:
     int export_access_mode = -1;
     uint32_t gpu_id = 0;
     bool user_va = false;
+    // Only the socket daemon stages a range claim until the backing is
+    // delivered. A nonzero cursor marks the end of an automatic reservation.
+    bool pending_delivery = false;
+    uint64_t reserved_va_end = 0;
+    // A render view may initialize each page of a socket backing once.
+    RenderOffer render_offer = RenderOffer::None;
+    uint64_t render_pages = 0;
+    std::weak_ptr<AllocationSession> render_owner;
+    bool unavailable() const {
+      return pending_delivery || render_offer != RenderOffer::None || retirement_in_progress;
+    }
+    // A residency check never writes the backing. Queues with an
+    // existing grant must remain usable while it is outstanding.
+    bool gpu_access_blocked() const {
+      return pending_delivery || retirement_in_progress ||
+             (render_offer != RenderOffer::None && render_offer != RenderOffer::Check);
+    }
     // Original USERPTR CPU address; GPU VA may be a separate range.
     uint64_t userptr_cpu_address = 0;
     // Bytes of the original USERPTR client VMA that still survive host mapping
@@ -1123,6 +1147,11 @@ private:
     next->ranges.reserve(allocations_.size() + retired_ranges.size());
     for (const auto &[handle, allocation] : allocations_) {
       (void)handle;
+      // Delivery reserves the KFD address and handle only. A grant
+      // without admission would shadow any existing pageable SVM.
+      if (allocation.pending_delivery) {
+        continue;
+      }
       const auto domain =
           allocation.driver_gpu_mapping ? GpuGrantDomain::Driver : allocation.domain;
       next->ranges.push_back({allocation.gpu_va, allocation.size, allocation.admission_generations,
@@ -1269,8 +1298,9 @@ public:
     void consume_process_notification(uint64_t mask, uint32_t source_id = 0) {
       source_notifications[source_id].notified_mask &= ~mask;
       for (auto &[_, claim] : notification_claims) {
-        if (claim.source_id == source_id)
+        if (claim.source_id == source_id) {
           claim.consumed_mask |= claim.exception_mask & mask;
+        }
       }
     }
 
@@ -1308,18 +1338,9 @@ public:
     /// @brief Current wave-launch trap override mask.
     uint32_t launch_override_enable = 0;
 
-    /// @brief Mirrors @c kfd_process::dbg_ev_file (flattened from @c struct @c file* to fd).
-    /// File descriptor used as the debugger notification / poll target.
-    /// -1 when no debugger is attached.
-    int dbg_fd = -1;
-
-    /// @brief Owns @ref dbg_fd when the daemon received it out-of-band.
-    /// @details In daemon mode the notifier is a descriptor dup'd into the
-    /// daemon's own fd table (SCM_RIGHTS), which the session must close when the
-    /// debug session ends (DISABLE) or the process tears down. Engaged only in
-    /// daemon mode; empty in local mode, where @ref dbg_fd is the debugger's own
-    /// descriptor and is not owned here. RAII replaces an explicit close.
-    UniqueDriverFd owned_dbg_fd;
+    /// Reference to the file supplied at ENABLE. A debugger can close or
+    /// replace its original descriptor while the session is attached.
+    PrivateKfdFd dbg_fd;
 
     /// @brief Debugger-authorized access to the target's address space.
     /// @details The ptrace parent opens /proc/<target>/mem and transfers it to
@@ -1329,12 +1350,12 @@ public:
     /// @brief Pins the target process identity and reports target exit.
     /// @details Prevents a stale session from being mistaken for a later process
     /// that reuses the same numeric pid.
-    UniqueDriverFd target_pidfd;
+    PrivateKfdFd target_pidfd;
 
     /// @brief Pins the target's procfs directory used for ptrace authorization.
     /// @details Status is opened relative to this descriptor so authorization
     /// cannot silently switch to a process that reuses the numeric pid.
-    UniqueDriverFd target_procfd;
+    PrivateKfdFd target_procfd;
 
     /// @brief Mirrors @c kfd_process::debugger_process (stored as pid instead of pointer).
     /// Linux PID of the attached debugger (ptrace parent). 0 when not attached.
@@ -1357,7 +1378,7 @@ public:
     /// @brief Pins the debugger process identity and reports debugger exit.
     /// @details Mirrors the kernel's debugger-process notifier: the session is
     /// disabled when the debugger task exits, even if the target remains alive.
-    UniqueDriverFd debugger_pidfd;
+    PrivateKfdFd debugger_pidfd;
 
     /// @brief One programmed hardware address-watch register (TCP_WATCH0..3).
     struct AddressWatch {

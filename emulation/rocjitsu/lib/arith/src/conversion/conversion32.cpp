@@ -647,32 +647,58 @@ int rj_internal_arith_v_cvt_u32_f32_w64_gfx942(uint64_t flags, uint64_t exec_mas
       flags, exec_mask, instruction_flags, d, a);
 }
 
+namespace {
+
+template <rocjitsu::arith::Conversion32 Op, bool Wave64, typename Mask>
+int run_cdna_fixed_round_i32_f32(uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
+                                 uint32_t *d, const uint32_t *a) {
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
+  if ((instruction_flags >> 32) && rocjitsu::arith::reports_fp_status(flags)) {
+    if (int error = convert<Op, true>(numeric_flags, 0, instruction_flags, nullptr, nullptr)) {
+      return error;
+    }
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  if constexpr (Wave64) {
+    return convert_wave64<Op, true>(numeric_flags, exec_mask, instruction_flags, d, a);
+  } else {
+    return convert<Op, true>(numeric_flags, exec_mask, instruction_flags, d, a);
+  }
+}
+
+} // namespace
+
+// MI300X (gfx942) and MI350X (gfx950) V_CVT_FLR_I32_F32 and V_CVT_RPI_I32_F32 leave TRAPSTS
+// unchanged across all 8 guest MODE presets; DPP remains unqualified for mode 3.
 int rj_internal_arith_v_cvt_floor_i32_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                      uint64_t instruction_flags, uint32_t *d,
                                                      const uint32_t *a) {
-  return convert<rocjitsu::arith::Conversion32::Floor, true>(flags, exec_mask, instruction_flags, d,
-                                                             a);
+  return run_cdna_fixed_round_i32_f32<rocjitsu::arith::Conversion32::Floor, false>(
+      flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_internal_arith_v_cvt_floor_i32_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                      uint64_t instruction_flags, uint32_t *d,
                                                      const uint32_t *a) {
-  return convert_wave64<rocjitsu::arith::Conversion32::Floor, true>(flags, exec_mask,
-                                                                    instruction_flags, d, a);
+  return run_cdna_fixed_round_i32_f32<rocjitsu::arith::Conversion32::Floor, true>(
+      flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_internal_arith_v_cvt_nearest_i32_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                        uint64_t instruction_flags, uint32_t *d,
                                                        const uint32_t *a) {
-  return convert<rocjitsu::arith::Conversion32::Nearest, true>(flags, exec_mask, instruction_flags,
-                                                               d, a);
+  return run_cdna_fixed_round_i32_f32<rocjitsu::arith::Conversion32::Nearest, false>(
+      flags, exec_mask, instruction_flags, d, a);
 }
 
 int rj_internal_arith_v_cvt_nearest_i32_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                        uint64_t instruction_flags, uint32_t *d,
                                                        const uint32_t *a) {
-  return convert_wave64<rocjitsu::arith::Conversion32::Nearest, true>(flags, exec_mask,
-                                                                      instruction_flags, d, a);
+  return run_cdna_fixed_round_i32_f32<rocjitsu::arith::Conversion32::Nearest, true>(
+      flags, exec_mask, instruction_flags, d, a);
 }
 
 // gfx950 shares the gfx942 numeric model; empirically exact on MI350X.

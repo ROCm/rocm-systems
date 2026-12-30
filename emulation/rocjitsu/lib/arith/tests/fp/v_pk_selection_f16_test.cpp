@@ -177,9 +177,10 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
   using namespace rocjitsu::arith::test;
   for (uint64_t semantics : semantics_modes()) {
     uint32_t status = 0x80000000U;
-    const int expected = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                             ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                             : RJ_INTERNAL_ARITH_SUCCESS;
+    const int expected =
+        !Gfx950 && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+            ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+            : RJ_INTERNAL_ARITH_SUCCESS;
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, &status), expected);
     EXPECT_EQ(status, 0x80000000U);
   }
@@ -319,6 +320,55 @@ TEST(FpPkTernarySelection, Wave32Gfx950) {
 TEST(FpPkTernarySelection, Wave64Gfx950) {
   check_packed_ternary<64, true>(rj_internal_arith_v_pk_minimum3_f16_w64_gfx950, false, true);
   check_packed_ternary<64, true>(rj_internal_arith_v_pk_maximum3_f16_w64_gfx950, true, true);
+}
+
+TEST(FpPkTernarySelection, Gfx950TrapstsCauses) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    for (bool maximum : {false, true}) {
+      auto fn32 = maximum ? rj_internal_arith_v_pk_maximum3_f16_w32_gfx950
+                          : rj_internal_arith_v_pk_minimum3_f16_w32_gfx950;
+      auto fn64 = maximum ? rj_internal_arith_v_pk_maximum3_f16_w64_gfx950
+                          : rj_internal_arith_v_pk_minimum3_f16_w64_gfx950;
+      Registers<4, 64> r;
+      // MI350X capture: low half (0x0001, 0x0000, 0x7c00) raises stage-1 INPUT_DENORM (0x02)
+      // despite infinite C; high half (0x7e01, 0x7c00, 0xfc00) has qNaN and raises nothing.
+      r.v[0][0] = 0x7e010001U;
+      r.v[1][0] = 0x7c000000U;
+      r.v[2][0] = 0xfc007c00U;
+      uint32_t status = 0x40U;
+      ASSERT_EQ(fn32(flags, 1U, 0, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x42U);
+
+      // Aliased destination d == a with sNaN in high half and subnormal in low half.
+      r.v[0][63] = 0x7c050001U;
+      r.v[1][63] = 0x3c003c00U;
+      r.v[2][63] = 0x40004000U;
+      status = 0x40U;
+      ASSERT_EQ(fn64(flags, 1ULL << 63, 0, r.v[0], r.v[0], r.v[1], r.v[2], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x43U);
+
+      // DX10_CLAMP and PK_CLAMP both suppress TRAPSTS, while active EXEC requires non-null status.
+      r.v[0][0] = 0x7c050001U;
+      r.v[1][0] = 0x3c003c00U;
+      r.v[2][0] = 0x40004000U;
+      status = 0x40U;
+      ASSERT_EQ(fn32(flags & ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 1U, 0, r.v[3], r.v[0], r.v[1],
+                     r.v[2], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x40U);
+      ASSERT_EQ(
+          fn32(flags, 1U, RJ_INTERNAL_ARITH_PK_CLAMP, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x40U);
+      EXPECT_EQ(fn32(flags, 1U, 0, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    }
+  }
 }
 
 // Preserve the inherited NaN-selection captures while exercising the public APIs.

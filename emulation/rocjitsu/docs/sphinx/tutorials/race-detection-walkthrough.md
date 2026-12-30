@@ -95,18 +95,19 @@ The following report was captured from the gfx950 example above. PCs,
 register assignments, and dispatch IDs can vary between builds and runs.
 
 ``` text
-RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=read reg=508 wave=0 lane=0 wg=0,0,0 conflict=unknown
+RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=read reg=508 wave=0 lane=0 wg=0,0,0 conflict=RAW producer_wave=1 producer_pc=0x71ba64c7d71c consumer_pc=0x71ba64c7d728 code_base=0x71ba64c7c000
 Race on LDS byte 508 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).
-  Current access: read at PC 0x73aee4951728.
-  Conflict: transfer from VGPRs into LDS at PC 0x73aee495171c, wave 1.
+  Current access: read at PC 0x71ba64c7d728 (code object 0x1728).
+  Conflict: transfer from VGPRs into LDS at PC 0x71ba64c7d71c (code object 0x171c), wave 1.
   Completion for wave 1 is not guaranteed; pending counters: lgkmcnt.
   The detector observed no synchronization between waves 1 and 0 for this access.
-       PC              Instruction
-  ==>  0x73aee495171c  ds_write_b32 v0, v1  ; <-- wave 1
+       Code object addresses; the code object is loaded at 0x71ba64c7c000.
+       PC      Instruction
+  ==>  0x171c  ds_write_b32 v0, v1  ; <-- wave 1
        Execution trace below is for wave 0.
-       0x73aee495171c  ds_write_b32 v0, v1
-       0x73aee4951724  v_sub_u32_e32 v1, 0, v0
-  ==>  0x73aee4951728  ds_read_b32 v1, v1 offset:508  ; <-- wave 0 lane 0
+       0x171c  ds_write_b32 v0, v1
+       0x1724  v_sub_u32_e32 v1, 0, v0
+  ==>  0x1728  ds_read_b32 v1, v1 offset:508  ; <-- wave 0 lane 0
 END_RACE
 ```
 
@@ -118,6 +119,10 @@ Each field tells you something specific:
 -   **wave=0, lane=0** --- the wave and lane that performed the
     conflicting read.
 -   **wg=0,0,0** --- the workgroup coordinates.
+-   **conflict=RAW** --- a read after another wave's write. `producer_wave`
+    and `producer_pc` identify that write, and `consumer_pc` this read.
+-   **code_base** --- where the kernel's code object is loaded. The trace
+    shows addresses within the code object, matching `llvm-objdump`.
 -   **Marked ds_write_b32** --- the store instruction from wave 1 that
     wrote to LDS byte 508. The unmarked row is wave 0's own execution of
     that store, at the beginning of its trace.

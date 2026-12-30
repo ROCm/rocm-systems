@@ -3,6 +3,12 @@
 
 #include "cdna5_sim_test_common.h"
 #include "decode_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vds.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vglobal.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop1.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop2.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop3.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vopd.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
@@ -13,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <thread>
@@ -480,6 +487,8 @@ TEST(Gfx1250SimulationTest, SGetShaderCyclesU64ReadsSimulationTime) {
 
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  // A restored realtime epoch must leave the raw simulation tick unchanged.
+  sim.cu()->restore_model_realtime(simdojo::TICKS_PER_SECOND);
   sim.engine->schedule_event_async(sim.cp()->doorbell_event(), 17);
   ASSERT_TRUE(sim.engine->step());
   ASSERT_EQ(sim.engine->global_time(), 17u);
@@ -511,6 +520,88 @@ TEST(Gfx1250SimulationTest, SSendmsgRtnReadsRealtimeAndReportsUnmappedDoorbell) 
   EXPECT_GE(observed_time, 23u);
   EXPECT_LE(observed_time, sim.engine->global_time() / ticks_per_ns);
   EXPECT_EQ(wf->sgpr(6), 0xbadu);
+}
+
+void check_sendmsg_cluster_placement(std::span<const uint32_t> xcc_mask) {
+  const uint32_t code[] = {
+      0xBE8700C1u, // s_mov_b32 s7, -1
+      0xBE844C87u, // s_sendmsg_rtn_b32 s4, sendmsg(MSG_RTN_GET_SE_AID_ID)
+      0xBE864D87u, // s_sendmsg_rtn_b64 s[6:7], sendmsg(MSG_RTN_GET_SE_AID_ID)
+      0xBFC70000u, // s_wait_kmcnt 0
+      S_ENDPGM_GFX12,
+  };
+
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  const auto kernel = sim.write_kernel(0x10000, code, std::size(code));
+  auto queue = test::make_fanout_queue(sim.memory, sim.cp());
+  if (!xcc_mask.empty()) {
+    amdgpu::QueueCuSelection selected(std::in_place);
+    for (uint32_t xcc : xcc_mask) {
+      ASSERT_LT(xcc, sim.soc->num_xcds());
+      const auto &cus = sim.soc->xcd(xcc)->command_processor()->compute_units();
+      selected->insert(selected->end(), cus.begin(), cus.end());
+    }
+    sim.cp()->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, selected);
+  }
+
+  // Fill both shader engines on each participating MI455X XCC.
+  const uint32_t num_xccs =
+      xcc_mask.empty() ? sim.soc->num_xcds() : static_cast<uint32_t>(xcc_mask.size());
+  ASSERT_GT(num_xccs, 1u);
+  const uint32_t clusters = 16 * num_xccs;
+  constexpr uint32_t kPeers = 2;
+  queue->dispatch_clustered(kernel, clusters, kPeers, 32);
+  sim.engine->run();
+
+  ASSERT_EQ(sim.snapshot->snapshots().size(), clusters * kPeers);
+  bool saw_second_engine = false;
+  for (uint32_t wg = 0; wg < clusters * kPeers; ++wg) {
+    SCOPED_TRACE(wg);
+    const auto *wave = sim.snapshot->by_wg_id(wg);
+    ASSERT_NE(wave, nullptr);
+    const uint32_t shard = (wg / kPeers) % num_xccs;
+    const uint32_t xcc = xcc_mask.empty() ? shard : xcc_mask[shard];
+    const uint32_t expected = (xcc << 16) | wave->shader_engine_id;
+    ASSERT_EQ(wave->sgpr(4), expected);
+    ASSERT_EQ(wave->sgpr64(6), expected);
+    saw_second_engine |= wave->shader_engine_id == 1;
+  }
+  EXPECT_TRUE(saw_second_engine);
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnReportsClusterPlacement) {
+  check_sendmsg_cluster_placement({});
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnPreservesDeviceXccIdsOnMaskedQueue) {
+  constexpr uint32_t xccs[] = {2, 6};
+  check_sendmsg_cluster_placement(xccs);
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnChecksPlacementBounds) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+
+  sim.cu()->set_xcc_id(15);
+  sim.cu()->set_shader_engine_location(15, 0);
+  const auto placement = wf->cu().return_message(0x87);
+  ASSERT_TRUE(placement.succeeded());
+  EXPECT_EQ(placement.value(), 0x000f000fu);
+
+  auto expect_rejected = [&](std::optional<uint32_t> xcc, uint32_t se) {
+    sim.cu()->set_xcc_id(xcc);
+    sim.cu()->set_shader_engine_location(se, 0);
+    wf->clear_instruction_execution_error();
+    EXPECT_TRUE(wf->cu().return_message(0x87).failed());
+    EXPECT_EQ(wf->instruction_execution_error(),
+              amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  };
+  expect_rejected(std::nullopt, 0);
+  expect_rejected(16, 0);
+  expect_rejected(0, 16);
 }
 
 TEST(Gfx1250SimulationTest, SMovrelsReadsM0IndexedScalarSources) {
@@ -2987,6 +3078,43 @@ TEST(Gfx1250SimulationTest, VMovrelsReadsM0RelativeVgpr) {
   }
 }
 
+TEST(Gfx1250ExecutionTest, Vopd3SwapsAliasedRegistersOnlyOnWritableLanes) {
+  constexpr auto swap = make_vopd3_pair(
+      {.op = VopdOp::MovB32, .src0 = vopd_src0_vgpr(5), .src1 = 0, .src2 = 0, .dst = 2},
+      {.op = VopdOp::MovB32, .src0 = vopd_src0_vgpr(2), .src1 = 0, .src2 = 0, .dst = 5});
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, swap.data()));
+  ASSERT_NE(inst, nullptr);
+  // Bank zero exercises the private paired writer. The high bank is remapped
+  // and must produce the same result through the staged pair.
+  sim.cu()->set_plugin_group(nullptr);
+  ASSERT_FALSE(sim.cu()->observes_register_access());
+  for (uint32_t bank : {0u, 1u}) {
+    // Both MOV operands use SRC0. Keep DST in the same bank so the pair aliases.
+    wf->set_vgpr_msb_mode(bank | (bank << 6));
+    const uint32_t base = wf->vgpr_alloc().base + 256 * bank;
+    for (uint32_t exec : {~0u, 0x8123'4567u}) {
+      const uint32_t mask = exec == UINT32_MAX ? UINT32_MAX : 0xAAAA'AAAAu;
+      wf->set_exec(exec);
+      wf->set_vgpr_write_mask(mask);
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        sim.cu()->write_vgpr(base + 2, lane, lane);
+        sim.cu()->write_vgpr(base + 5, lane, ~lane);
+      }
+      ASSERT_TRUE(sim.cu()->execute_instruction(inst.get(), *wf).succeeded());
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        const bool active = ((exec & mask) >> lane) & 1;
+        EXPECT_EQ(sim.cu()->read_vgpr(base + 2, lane), active ? ~lane : lane);
+        EXPECT_EQ(sim.cu()->read_vgpr(base + 5, lane), active ? lane : ~lane);
+      }
+    }
+  }
+}
+
 TEST(Gfx1250SimulationTest, VopdMulDx9ZeroOverridesNanProducts) {
   constexpr auto dx9_mul = make_vopd3_pair(
       {.op = VopdOp::MulDx9ZeroF32, .src0 = vopd_src0_vgpr(0), .src1 = 1, .src2 = 0, .dst = 4},
@@ -3013,6 +3141,48 @@ TEST(Gfx1250SimulationTest, VopdMulDx9ZeroOverridesNanProducts) {
     EXPECT_EQ(wf->vgpr(5, lane), 0x00000000u) << "lane " << lane;
     EXPECT_TRUE(std::isnan(std::bit_cast<float>(wf->vgpr(6, lane)))) << "lane " << lane;
     EXPECT_TRUE(std::isnan(std::bit_cast<float>(wf->vgpr(7, lane)))) << "lane " << lane;
+  }
+}
+
+TEST(Gfx1250ExecutionTest, BufferResultBoundIncludesSeparateStatusAtAllocationEdge) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf(16);
+  ASSERT_NE(wf, nullptr);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  for (uint8_t dst : {11, 12, 13}) {
+    for (uint8_t tfe : {0, 1}) {
+      const auto words =
+          cdna5::build_vbuffer(cdna5::kBufferLoadB128Vbuffer, {.tfe = tfe, .vdata = dst});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_EQ(wf->memory_destination_out_of_range(*inst), dst + 4 + tfe > 16);
+      wf->set_vgpr_msb_mode(1u << 6);
+      EXPECT_TRUE(wf->memory_destination_out_of_range(*inst));
+      wf->set_vgpr_msb_mode(0);
+    }
+  }
+}
+
+TEST(Gfx1250ExecutionTest, Vopd3RequiresBothDestinationsInTheCurrentBank) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf(16);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(1);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  for (uint8_t dst : {15, 17}) {
+    const auto words =
+        make_vopd3_pair({.op = VopdOp::MovB32, .src0 = 129, .src1 = 0, .src2 = 0, .dst = 4},
+                        {.op = VopdOp::MovB32, .src0 = 129, .src1 = 0, .src2 = 0, .dst = dst});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    wf->set_vgpr_msb_mode(1u << 6);
+    EXPECT_TRUE(wf->discards_valu_result(*inst));
+    wf->set_vgpr_msb_mode(0);
+    sim.cu()->write_vgpr(wf->vgpr_alloc().base + 4, 0, 0);
+    ASSERT_TRUE(sim.cu()->execute_instruction(inst.get(), *wf).succeeded());
+    EXPECT_EQ(sim.cu()->read_vgpr(wf->vgpr_alloc().base + 4, 0), dst == 15 ? 1u : 0u);
   }
 }
 

@@ -28,8 +28,12 @@ virtualMemoryManagement:
     disabled:
       targets: [amd_wsl]
       reason: "AIRUNTIME-3125 - wsl fails, need to debug and fix"
-  Unit_hipMemImportFromShareableHandle_ImportFromPeersCopiesOverlapAcrossStreams: *level_default
-  Unit_hipMemImportFromShareableHandle_ImportOnPeersCopiesOverlapAcrossStreams: *level_default
+  Unit_hipMemImportFromShareableHandle_ImportFromPeersCopiesOverlapAcrossStreams:
+    <<: *level_default
+    tags: [multigpu]
+  Unit_hipMemImportFromShareableHandle_ImportOnPeersCopiesOverlapAcrossStreams:
+    <<: *level_default
+    tags: [multigpu]
   Unit_hipMemImportFromShareableHandle_MulProc_CloseFdBeforeMapAndBatchCopy: *level_default
   Unit_hipMemImportFromShareableHandle_Negative_Parameters: *level_default
   Unit_hipMemImportFromShareableHandle_MulProc_ChldUseHdl: *level_default

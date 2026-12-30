@@ -13,6 +13,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <poll.h>
 #include <pthread.h>
@@ -453,6 +454,18 @@ void *watch_lease(void *argument) {
       host_close_fd(incoming);
       return region != nullptr;
     }
+    if (!region && request.operation == KeeperOperation::ReopenToken) {
+      // The authenticated client sent its captured token. Its private
+      // connection now serves as the reply pair. The token's keeper
+      // can be this very event loop, so forward without waiting.
+      const KeeperRequest reopen{0, request.mode, KeeperOperation::Backing, {}};
+      if (incoming < 0 || send_keeper_descriptor(incoming, &reopen, sizeof(reopen), socket) < 0) {
+        const int error = incoming < 0 ? EMFILE : errno;
+        send_keeper_descriptor(socket, &error, sizeof(error), -1);
+      }
+      host_close_fd(incoming);
+      return false;
+    }
     if (!region && request.operation == KeeperOperation::Identify) {
       host_close_fd(incoming);
       return incoming < 0 && !missing_descriptor && channel.files.count == 0 &&
@@ -483,9 +496,26 @@ void *watch_lease(void *argument) {
         policy.error = EINVAL;
       } else if (request.operation == KeeperOperation::SetAllocationFlags) {
         const uint32_t flags = request.export_flags();
-        const uint32_t gpu_id = request.export_gpu_id();
-        if (region->has_allocation_flags &&
-            (region->allocation_flags != flags || (gpu_id && region->export_gpu_id != gpu_id))) {
+        uint32_t gpu_id = request.export_gpu_id();
+        auto matches = [&](const Region &existing) {
+          if (existing.allocation_flags != flags || (gpu_id && existing.export_gpu_id != gpu_id)) {
+            return false;
+          }
+          gpu_id = existing.export_gpu_id;
+          return true;
+        };
+        bool conflict = region->has_allocation_flags && !matches(*region);
+        if (!region->has_allocation_flags && region->file >= 0) {
+          for (auto *other = file_regions; other; other = other->next_file) {
+            if (other->has_allocation_flags &&
+                other->identity.ipc_namespace == region->identity.ipc_namespace &&
+                other->identity.object == region->identity.object && !matches(*other)) {
+              conflict = true;
+              break;
+            }
+          }
+        }
+        if (conflict) {
           policy.error = EEXIST;
         } else if (!region->has_allocation_flags) {
           region->export_gpu_id = gpu_id;
@@ -506,8 +536,10 @@ void *watch_lease(void *argument) {
     int descriptor = -1;
     if (missing_descriptor) {
       result = EMFILE;
-    } else if (!region && request.operation == KeeperOperation::WrapFile && incoming >= 0 &&
-               (request.mode == O_RDONLY || request.mode == O_RDWR) &&
+    } else if (!region &&
+               (request.operation == KeeperOperation::WrapFile ||
+                request.operation == KeeperOperation::WrapPendingFile) &&
+               incoming >= 0 && (request.mode == O_RDONLY || request.mode == O_RDWR) &&
                (request.name[0] == 0 || request.name[0] == 1)) {
       struct stat info {};
       const int file_flags = host_call(libc_passthrough().fcntl, ::fcntl, incoming, F_GETFL);
@@ -517,11 +549,15 @@ void *watch_lease(void *argument) {
                  (file_flags & O_ACCMODE) != request.mode) {
         result = EINVAL;
       } else {
+        const bool pending = request.operation == KeeperOperation::WrapPendingFile;
         Region *backing = nullptr;
         uint32_t gpu_id = request.export_gpu_id();
         bool conflicting_policy = false;
         for (Region *candidate = file_regions; candidate; candidate = candidate->next_file) {
-          if (candidate->identity.ipc_namespace != info.st_dev ||
+          // A provisional wrapper cannot prescribe a policy for any
+          // other export. Its first SetAllocationFlags checks live aliases.
+          if (pending || !candidate->has_allocation_flags ||
+              candidate->identity.ipc_namespace != info.st_dev ||
               candidate->identity.object != info.st_ino) {
             continue;
           }
@@ -552,7 +588,7 @@ void *watch_lease(void *argument) {
           backing->file = incoming;
           backing->allocation_flags = request.export_flags();
           backing->export_gpu_id = gpu_id;
-          backing->has_allocation_flags = true;
+          backing->has_allocation_flags = !pending;
           incoming = -1;
           descriptor = create_token(epoll, backing, request.mode, ++serial);
           result = descriptor >= 0 ? 0 : errno;
@@ -578,6 +614,20 @@ void *watch_lease(void *argument) {
                          static_cast<off_t>(request.size)) == 0
                    ? 0
                    : errno;
+    } else if (!region && request.operation == KeeperOperation::SnapshotFile && incoming < 0 &&
+               request.mode == O_RDWR && request.size &&
+               request.size <= static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
+      descriptor = create_scratch_fd("rocjitsu_proc_maps");
+      if (descriptor < 0) {
+        result = errno;
+      } else if (host_call(libc_passthrough().fallocate, ::fallocate, descriptor, 0, 0,
+                           static_cast<off_t>(request.size)) != 0) {
+        result = errno;
+        host_close_fd(descriptor);
+        descriptor = -1;
+      } else {
+        result = 0;
+      }
     } else if (!region && (request.operation == KeeperOperation::SizeFile || batch_file)) {
       if (incoming >= 0) {
         result = host_call(libc_passthrough().ftruncate, ::ftruncate, incoming, request.size) == 0

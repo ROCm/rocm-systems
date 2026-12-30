@@ -93,7 +93,7 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
       // Nested IBs never advance the root ring. The journal retains the
       // stream's snapshot until this packet's writeback is durable.
       queue.read_pointer_journal.retire(cursor, cursor % (ring_bytes / 4), *access);
-      return queue.read_pointer_journal.publish();
+      return queue.publish_pm4_read_pointer();
     };
     // Bound one event's packet work, including IB chains.
     const uint32_t packet_budget = queue.submission_queue ? 4096 : 256;
@@ -108,7 +108,7 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         return util::Result::success();
       }
       // A committed root packet must publish before another packet can execute.
-      const auto published = queue.read_pointer_journal.publish();
+      const auto published = queue.publish_pm4_read_pointer();
       if (published == VmAccessOutcome::Unavailable) {
         context.retry();
         return util::Result::success();
@@ -283,6 +283,26 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         continue;
       }
       switch (static_cast<Pm4Opcode>(opcode)) {
+      case Pm4Opcode::InvalidateTlbs: {
+        auto *kiq = queue.packet_callbacks.kernel_interface;
+        const auto pasid = kiq ? kiq->packets.invalidate_pasid(words) : std::nullopt;
+        if (!pasid) {
+          return fail("unsupported INVALIDATE_TLBS request");
+        }
+        if (!context.flush_all_caches || context.flush_all_caches() != VmAccessOutcome::Complete) {
+          return fail("KIQ cache flush failed");
+        }
+        if (!kiq->invalidate_tlbs(*pasid)) {
+          return fail("failed to invalidate process address space");
+        }
+        break;
+      }
+      case Pm4Opcode::SetResources:
+        if (!queue.packet_callbacks.kernel_interface ||
+            !queue.packet_callbacks.kernel_interface->packets.accepts_resources(words)) {
+          return fail("unsupported SET_RESOURCES request");
+        }
+        break;
       case Pm4Opcode::Nop:
         break;
       case Pm4Opcode::PredExec: {
@@ -407,6 +427,13 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
           return fail("invalid WRITE_DATA payload");
         }
         const uint32_t destination = (words[0] >> 8) & 15;
+        if (destination == 0 && queue.packet_callbacks.kernel_interface) {
+          if (words.size() != 4 || words[0] != (1u << 16) || words[2] != 0 ||
+              !queue.packet_callbacks.kernel_interface->write_register(words[1], words[3])) {
+            return fail("unsupported kernel WRITE_DATA register");
+          }
+          break;
+        }
         if ((destination != 1 && destination != 2 && destination != 5) || (words[0] & (1u << 16))) {
           return fail("unsupported WRITE_DATA destination");
         }
@@ -561,6 +588,11 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
           // Host mappings are coherent; the synchronous cache flush above
           // completes the modeled request before its acknowledgement.
           value = words[3];
+        } else if (space == 0 && operation == 0 && words[2] == 0 &&
+                   queue.packet_callbacks.kernel_interface) {
+          if (!queue.packet_callbacks.kernel_interface->read_register(words[1], value)) {
+            return fail("unsupported kernel WAIT_REG_MEM register");
+          }
         } else if (space == 1 && (operation == 0 || operation == 3)) {
           const auto loaded =
               access->read(address(1), {reinterpret_cast<std::byte *>(&value), sizeof(value)});

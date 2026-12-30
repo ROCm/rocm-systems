@@ -43,6 +43,32 @@ public:
     return stripe.lock_contended_reader();
   }
 
+  static uintptr_t colliding_row_region(uintptr_t key) {
+    using Space = LegacyAddressSpace;
+    // A real key equal to the full-drain sentinel shares its neighbors' tag.
+    static_assert(Space::BackingStripeLock::row_region_tag(UINTPTR_MAX) ==
+                  Space::BackingStripeLock::row_region_tag(UINTPTR_MAX - 1));
+    const uintptr_t region = uintptr_t{1} << Space::BackingStripeLock::kRowRegionShift;
+    for (size_t i = 0; i < Space::kBackingAtomicLockStripes; ++i) {
+      const uintptr_t other = region + (i << Space::kBackingAtomicGranuleShift);
+      if (Space::backing_atomic_mutex_index(other) == Space::backing_atomic_mutex_index(key) &&
+          Space::BackingStripeLock::row_region_tag(other) !=
+              Space::BackingStripeLock::row_region_tag(key)) {
+        return other;
+      }
+    }
+    return key;
+  }
+
+  static auto split_copy_stripes(const uint8_t *host, uintptr_t first, uintptr_t last) {
+    return LegacyAddressSpace::backing_copy_stripes(host, 2, [=](uintptr_t target) {
+      return target == reinterpret_cast<uintptr_t>(host) ? first : last;
+    });
+  }
+
+  static constexpr bool kBatchesRows = !LegacyAddressSpace::kCheckAsanBacking;
+  using RowLease = LegacyAddressSpace::BackingStripeLock::RowLease;
+
   static uint64_t rejected_identity_accesses(const LegacyAddressSpace &address_space) {
     return address_space.rejected_identity_accesses_.load(std::memory_order_relaxed);
   }

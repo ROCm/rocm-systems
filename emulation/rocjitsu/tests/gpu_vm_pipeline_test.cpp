@@ -8,14 +8,17 @@
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
+#include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
+#include "util/statistics.h"
 
 #include <gtest/gtest.h>
 
@@ -27,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -620,7 +624,7 @@ public:
   std::function<void(amdgpu::Wavefront &)> after_instruction;
 };
 
-void check_nested_step_preserves_outer_instruction_snapshot(bool retain) {
+void check_nested_step_preserves_outer_instruction_snapshot(bool retain, bool debugging = true) {
   TranslatedPipelineContext context;
   ASSERT_NO_FATAL_FAILURE(context.initialize());
   ASSERT_NE(context.wf, nullptr);
@@ -649,11 +653,19 @@ void check_nested_step_preserves_outer_instruction_snapshot(bool retain) {
   auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
   auto plugin = std::make_unique<InstructionVmPlugin>();
   bool entered = false;
+  bool handle_nested_fault = !debugging;
   plugin->before_instruction = [&](amdgpu::Wavefront &wf) {
-    if (&wf != context.wf || std::exchange(entered, true)) {
+    if (&wf != context.wf || wf.pc != kCode || std::exchange(entered, true)) {
       return;
     }
+    nested->set_debug_halted(false);
     wf.set_debug_halted(true);
+    if (handle_nested_fault) {
+      // A handled nested fetch fault leaves its PC available for retry.
+      static_cast<void>(context.cu->step());
+      EXPECT_EQ(nested->pc, kData);
+      EXPECT_FALSE(handle_nested_fault);
+    }
     static_cast<void>(context.cu->step());
     wf.set_debug_halted(false);
     // The recursive step must not retain its backing in the outer quantum.
@@ -663,27 +675,34 @@ void check_nested_step_preserves_outer_instruction_snapshot(bool retain) {
     EXPECT_TRUE(retired.expired());
   };
   plugin->after_instruction = [&](amdgpu::Wavefront &wf) {
-    if (&wf == context.wf) {
+    if (&wf == context.wf && entered) {
       context.cu->request_functional_yield();
     }
   };
   ASSERT_TRUE(group->add(std::move(plugin)));
   context.sim.soc->set_plugin_group(group);
   uint32_t faults = 0;
-  context.cu->set_debug_active(true);
+  context.cu->set_debug_active(debugging);
   context.cu->set_memory_violation_handler([&](amdgpu::Wavefront &wf, uint64_t, bool, uint64_t) {
     if (&wf != context.wf) {
-      return false;
+      return std::exchange(handle_nested_fault, false);
     }
     ++faults;
     return true;
   });
   context.wf->pc = kCode;
+  if (!debugging) {
+    // Recurse on the second issue of the worker batch.
+    constexpr uint32_t kNop = 0xBF800000u;
+    context.wf->pc -= 4;
+    context.external->store(context.wf->pc, kNop);
+    nested->set_debug_halted(true);
+  }
   context.wf->set_exec(1);
   context.cu->write_sgpr(context.wf->sgpr_alloc().base, kData);
   context.cu->write_sgpr(context.wf->sgpr_alloc().base + 1, 0);
   context.cu->write_vgpr(context.wf->vgpr_alloc().base, 0, 0);
-  context.cu->set_functional_quantum(1);
+  context.cu->set_functional_quantum(2);
   static_cast<void>(context.cu->run_quantum());
   EXPECT_TRUE(entered);
   EXPECT_EQ(faults, 0u);
@@ -696,6 +715,12 @@ TEST(GpuVmPipeline, NestedStepPreservesOuterInstructionSnapshot) {
 
 TEST(GpuVmPipeline, NestedStepPreservesRetainedInstructionSnapshot) {
   check_nested_step_preserves_outer_instruction_snapshot(true);
+}
+
+TEST(GpuVmPipeline, NestedStepPreservesWorkerInstructionSnapshot) {
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  check_nested_step_preserves_outer_instruction_snapshot(/*retain=*/true, /*debugging=*/false);
+  check_nested_step_preserves_outer_instruction_snapshot(/*retain=*/false, /*debugging=*/false);
 }
 
 TEST(GpuVmPipeline, QuantumInstructionFetchTracksAddressSpaceChanges) {
@@ -1653,6 +1678,87 @@ TEST(GpuVmPipeline, Cdna5InstructionFetchPreservesTheFullPcWidth) {
       context.cu->step();
       EXPECT_FALSE(context.wf->is_halted());
       EXPECT_EQ(context.wf->pc, pc);
+    }
+  }
+}
+
+// An async load doesn't read global memory for a lane whose LDS address is out
+// of range, so that lane's global address may be unmapped. It still faults if
+// the address is outside the global segments (ROCm/rocm-systems#18948). Lanes 0
+// and 2 load mapped memory; lane 1 has the out-of-range LDS address.
+TEST(GpuVmPipeline, AsyncLoadWithOutOfRangeLdsAddressFaultsOnlyOutsideGlobalSegments) {
+  constexpr struct {
+    uint64_t address;
+    bool faults;
+  } kLane1Cases[] = {
+      {0, false},
+      {0x20000, false},
+      {0x00ff'ffff'ffff'fff0, false},
+      {0x0100'0000'0000'0000, true},
+      {uint64_t{1} << 60, true},
+      {0xfeff'ffff'ffff'fff0, true},
+      {0xff00'0000'0000'0000, false},
+  };
+  constexpr struct {
+    uint16_t opcode;
+    std::string_view mnemonic;
+  } kLoads[] = {
+      {cdna5::kGlobalLoadAsyncToLdsB32Vglobal, "global_load_async_to_lds_b32"},
+      {cdna5::kClusterLoadAsyncToLdsB32Vglobal, "cluster_load_async_to_lds_b32"},
+  };
+  constexpr uint64_t kCode = 0x1000, kData = 0x2000;
+  constexpr uint32_t kNullSaddr = 124, kOutOfRangeLdsAddress = 0x7fffffff;
+  constexpr uint32_t kSentinel = 0xa5a5a5a5;
+  constexpr std::array<uint32_t, 3> kValues{0x11111111, 0x22222222, 0x33333333};
+  for (const auto &load : kLoads) {
+    for (const auto &lane1 : kLane1Cases) {
+      SCOPED_TRACE(testing::Message()
+                   << load.mnemonic << " lane 1 at 0x" << std::hex << lane1.address);
+      TranslatedPipelineContext context;
+      ASSERT_NO_FATAL_FAILURE(context.initialize());
+      ASSERT_NE(context.wf, nullptr);
+      const auto words = cdna5::build_vglobal(
+          load.opcode, {.saddr = kNullSaddr, .vdst = 2, .vaddr = 0, .ioffset = 0});
+      constexpr uint32_t kWaitAsyncCnt0 = 0xBFCA0000u;
+      context.external->store(
+          kCode, std::array{words[0], words[1], words[2], kWaitAsyncCnt0, S_ENDPGM_GFX12});
+      constexpr uint64_t kEnd = kCode + 4 * sizeof(uint32_t);
+      context.external->store(kData, kValues);
+      context.wf->pc = kCode;
+      context.wf->set_exec(0x7u);
+      context.wf->set_lds_base(context.cu->allocate_lds(256));
+      context.wf->set_lds_size(256);
+      const uint32_t vgpr = context.wf->vgpr_alloc().base;
+      for (uint32_t lane = 0; lane < 3; ++lane) {
+        const uint32_t offset = lane * sizeof(uint32_t);
+        const uint64_t address = lane == 1 ? lane1.address : kData + offset;
+        context.cu->write_vgpr(vgpr, lane, static_cast<uint32_t>(address));
+        context.cu->write_vgpr(vgpr + 1, lane, static_cast<uint32_t>(address >> 32));
+        context.cu->write_vgpr(vgpr + 2, lane, lane == 1 ? kOutOfRangeLdsAddress : offset);
+        context.cu->lds().write32(context.wf->lds_base() + offset, kSentinel);
+      }
+      uint32_t faults = 0;
+      context.cu->set_memory_violation_handler(
+          [&](amdgpu::Wavefront &wf, uint64_t, bool, uint64_t issue_pc) {
+            ++faults;
+            EXPECT_EQ(issue_pc, kCode);
+            wf.set_fatal_exception_pending(true);
+            wf.set_debug_suspended(true);
+            return true;
+          });
+      constexpr uint32_t kMaxSteps = 16;
+      for (uint32_t i = 0; i < kMaxSteps && faults == 0 && context.wf->pc != kEnd; ++i) {
+        context.cu->step();
+      }
+      EXPECT_EQ(faults, lane1.faults ? 1u : 0u);
+      if (lane1.faults) {
+        continue;
+      }
+      EXPECT_EQ(context.wf->pc, kEnd);
+      const uint32_t lds = context.wf->lds_base();
+      EXPECT_EQ(context.cu->lds().read32(lds), kValues[0]);
+      EXPECT_EQ(context.cu->lds().read32(lds + 4), kSentinel);
+      EXPECT_EQ(context.cu->lds().read32(lds + 8), kValues[2]);
     }
   }
 }
@@ -2905,8 +3011,9 @@ TEST(GpuVmPipeline, EmptyVectorRequestsZeroFillWithoutIngress) {
       EXPECT_EQ(calls, 0);
       EXPECT_EQ(result, amdgpu::VmAccessOutcome::Complete);
       EXPECT_EQ(state.response_data.size(), state.wf_size * 16u);
-      for (size_t i = 0; i < state.response_data.size(); ++i)
+      for (size_t i = 0; i < state.response_data.size(); ++i) {
         EXPECT_EQ(state.response_data.data()[i], 0u);
+      }
     } else {
       EXPECT_EQ(calls, 1);
       EXPECT_EQ(result, amdgpu::VmAccessOutcome::Unavailable);
@@ -2947,6 +3054,11 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
     TestMemoryInstruction instruction(std::move(sample));
     Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
     bool open = false;
+    pipeline.set_local_range_handler(
+        [](uint32_t, const amdgpu::GpuVmAccess &, amdgpu::MemoryIngressSpan) {
+          ADD_FAILURE() << "A single contiguous grant cannot describe the contributing taps";
+          return amdgpu::MemoryIngressAdmission{};
+        });
     std::vector<uint64_t> routed, admitted;
     context.external->data_route = [&](uint64_t address, size_t bytes, amdgpu::VmAccessKind kind) {
       EXPECT_EQ(bytes, sizeof(uint32_t));
@@ -2990,6 +3102,51 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
     EXPECT_EQ(tap(1), 0u);
     EXPECT_EQ(tap(2), second_value);
   }
+}
+
+TEST(GpuVmPipeline, PairedBvhRequiresAdmissionForBothNodes) {
+  class Pipeline : public amdgpu::GlobalMemPipeline {
+  public:
+    using GlobalMemPipeline::GlobalMemPipeline;
+    using GlobalMemPipeline::initiate_access;
+  };
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize(/*legacy_cache_compatible=*/true));
+  Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
+  auto load = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  load->is_load = true;
+  load->elem_size = 64;
+  load->num_elems = 4;
+  load->wf_size = context.wf->wf_size();
+  load->exec_mask = load->lane_mask = 1;
+  load->per_lane_addr[0] = 0x300;
+  load->bvh = std::make_unique<amdgpu::BvhIntersectionAccess>();
+  load->bvh->pair = std::make_unique<amdgpu::BvhPairAccess>();
+  auto &pair = *load->bvh->pair;
+  pair.inputs.fetch[0] = pair.inputs.fetch[1] = 1;
+  pair.second_address[0] = 0x900;
+  TestMemoryInstruction inst(std::move(load));
+  // The first node's local grant cannot cover the second node.
+  pipeline.set_local_range_handler(
+      [](uint32_t, const amdgpu::GpuVmAccess &,
+         amdgpu::MemoryIngressSpan span) -> std::optional<amdgpu::MemoryIngressAdmission> {
+        if (span.address + span.size <= 0x800) {
+          return amdgpu::MemoryIngressAdmission{};
+        }
+        return std::nullopt;
+      });
+  std::vector<uint64_t> admitted;
+  pipeline.set_ingress_handler(
+      [&](uint32_t, const amdgpu::GpuVmAccess &, std::span<const amdgpu::MemoryIngressSpan> spans) {
+        for (const auto &span : spans) {
+          EXPECT_EQ(span.size, 64u);
+          admitted.push_back(span.address);
+        }
+        return amdgpu::MemoryIngressAdmission{.outcome = amdgpu::VmAccessOutcome::Unavailable,
+                                              .permit = {}};
+      });
+  EXPECT_EQ(pipeline.initiate_access(inst, *context.wf), amdgpu::VmAccessOutcome::Unavailable);
+  EXPECT_EQ(admitted, (std::vector<uint64_t>{0x300, 0x900}));
 }
 
 TEST(GpuVmPipeline, LocalRangePermitReleasedAfterStoreOrBeforeExactIngress) {
@@ -4411,7 +4568,7 @@ TEST(GpuVmPipeline, TranslatedTensorLoadRetriesBeforeCommittingLdsOrBarrier) {
   EXPECT_EQ(context.external->read_history[2].address, kGlobalAddress + sizeof(uint32_t));
 }
 
-TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
+void check_padded_tensor_load_retry(uint32_t tile_width, bool gather) {
   using namespace amdgpu::tensor_dma_detail;
   TranslatedPipelineContext context;
   ASSERT_NO_FATAL_FAILURE(context.initialize());
@@ -4424,25 +4581,32 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   desc.count = 1;
   desc.tensor_rank = 2;
   desc.elem_size = 8;
-  desc.tile_dims = {1, 3};
+  desc.tile_dims = {tile_width, 3};
   desc.tensor_dims = {1, 2};
   desc.global_base = 0x2fec;
   desc.global_strides[0] = 2;
+  if (gather) {
+    desc.gather = true;
+    desc.valid_indices = 3;
+    desc.tile_dims[1] = 0;
+    desc.gather_indices = {0, 2, 1};
+  }
   desc.pad = true;
   desc.pad_interval = 2;
   desc.pad_amount = 2;
   desc.atomic_barrier = true;
-  desc.atomic_barrier_addr = 64;
+  desc.atomic_barrier_addr = 128;
 
   constexpr uint64_t kFirst = 0x123456789abcdef0ull;
   constexpr uint64_t kSecond = 0x23456789abcdef01ull;
   context.external->store(0x2fec, kFirst);
   context.external->store(0x2ffc, kSecond);
-  // The second row crosses a page. Only its second half needs to retry.
+  // The second global row crosses a page. Only its second half needs to retry.
   context.external->translation_granule = 4096;
   context.external->unavailable_read_call = 3;
   const uint32_t base = wf.lds_base();
-  for (uint32_t offset = 0; offset <= 32; offset += 8) {
+  const uint32_t elements = 3 * tile_width;
+  for (uint32_t offset = 0; offset < 16 * elements; offset += 8) {
     wf.lds().write64(base + offset, UINT64_MAX);
   }
   const uint32_t barrier = base + desc.atomic_barrier_addr;
@@ -4453,9 +4617,10 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   ASSERT_TRUE(prepare_tensor(state, wf).succeeded());
   ASSERT_TRUE(state.dense_lds_base);
   ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Unavailable);
-  EXPECT_EQ(state.next_element, 1u);
+  const uint32_t last_valid = gather ? 2 * tile_width : tile_width;
+  EXPECT_EQ(state.next_element, last_valid);
   EXPECT_EQ(state.completed_bytes, 4u);
-  for (uint32_t offset = 0; offset <= 32; offset += 8) {
+  for (uint32_t offset = 0; offset < 16 * elements; offset += 8) {
     EXPECT_EQ(wf.lds().read64(base + offset), UINT64_MAX);
   }
   EXPECT_EQ(wf.lds().read64(barrier), initial);
@@ -4463,12 +4628,16 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   context.external->store(0x2fec, uint64_t{0});
   context.external->store(0x2ffc, uint32_t{0});
   ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Complete);
-  EXPECT_EQ(state.next_element, 3u);
-  EXPECT_EQ(wf.lds().read64(base), kFirst);
-  EXPECT_EQ(wf.lds().read64(base + 8), UINT64_MAX);
-  EXPECT_EQ(wf.lds().read64(base + 16), kSecond);
-  EXPECT_EQ(wf.lds().read64(base + 24), UINT64_MAX);
-  EXPECT_EQ(wf.lds().read64(base + 32), 0u);
+  EXPECT_EQ(state.next_element, elements);
+  for (uint32_t i = 0; i < elements; ++i) {
+    const uint64_t expected = i == 0 ? kFirst : i == last_valid ? kSecond : 0;
+    EXPECT_EQ(wf.lds().read64(base + 16 * i), expected);
+    EXPECT_EQ(wf.lds().read64(base + 16 * i + 8), UINT64_MAX);
+  }
+  std::array<uint64_t, 2> addresses{};
+  ASSERT_EQ(state.dense_in_bounds_count(), addresses.size());
+  ASSERT_TRUE(materialize_observed_addresses(&state.desc, addresses));
+  EXPECT_EQ(addresses, (std::array<uint64_t, 2>{0x2fec, 0x2ffc}));
   wf.lds().write64(base, 42u);
   ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Complete);
   EXPECT_EQ(wf.lds().read64(base), 42u);
@@ -4476,6 +4645,21 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   ASSERT_EQ(context.external->read_history.size(), 4u);
   EXPECT_EQ(context.external->read_history.back().address, 0x3000u);
   EXPECT_EQ(context.external->read_history.back().size, 4u);
+}
+
+TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
+  // With a wider tile the second row follows a masked column in the retry cursor.
+  for (uint32_t width : {1u, 2u}) {
+    SCOPED_TRACE(width);
+    ASSERT_NO_FATAL_FAILURE(check_padded_tensor_load_retry(width, /*gather=*/false));
+  }
+}
+
+TEST(GpuVmPipeline, PaddedTensorGatherResumesWithinAnElementAfterAMaskedRow) {
+  for (uint32_t width : {1u, 2u}) {
+    SCOPED_TRACE(width);
+    ASSERT_NO_FATAL_FAILURE(check_padded_tensor_load_retry(width, /*gather=*/true));
+  }
 }
 
 // A tensor load deferred for memory arrives at its barrier cell when it
@@ -4676,8 +4860,9 @@ int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) 
       continue;
     }
     const auto record = flexbuffers::GetRoot(builder.GetBuffer()).AsMap();
-    if (record["metric_id"].AsString().str() != "cu:memory.tensor." + std::string(name))
+    if (record["metric_id"].AsString().str() != "cu:memory.tensor." + std::string(name)) {
       continue;
+    }
     const std::string value = record["value"].AsString().str();
     int64_t parsed = 0;
     const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
@@ -4693,14 +4878,17 @@ int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) 
 // terminal outcome. An unavailable transfer issues once before any data moves;
 // its eventual completion reports the original instruction PC.
 TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
-  class TensorDmaStepObserver final : public ExecutionPlugin {
+  class TensorDmaStepObserver final : public ExecutionPlugin,
+                                      public AmdgpuLdsDestinationWriteObserver {
   public:
     TensorDmaStepObserver() : ExecutionPlugin("tensor-dma-step") {}
+    bool observes_memory_routing() const override { return true; }
     bool observes_tensor_dma_issue() const override { return true; }
     bool observes_tensor_dma_memory_access() const override { return true; }
     void onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
                                  const amdgpu::Wavefront &) override {
       ++issues;
+      issued = issue.instruction;
       lds_ranges.assign(issue.lds_ranges.begin(), issue.lds_ranges.end());
       if (on_issue) {
         on_issue();
@@ -4710,7 +4898,13 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
     onAmdgpuTensorDmaMemoryAccess(const amdgpu::TensorDmaMemoryAccessObservation &access) override {
       completion_pcs.push_back(access.pc);
     }
+    void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+      EXPECT_EQ(&inst, issued);
+      lds_writes.push_back(wf.lds().read32(wf.lds_base()));
+    }
     int issues = 0;
+    const Instruction *issued = nullptr;
+    std::vector<uint32_t> lds_writes;
     std::vector<amdgpu::TensorDmaLdsRange> lds_ranges;
     std::vector<uint64_t> completion_pcs;
     std::function<void()> on_issue;
@@ -4767,15 +4961,17 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
       context.wf->pc = kCodeAddress;
       context.wf->set_exec(1);
       if (outcome == amdgpu::VmAccessOutcome::Unavailable) {
-        if (store)
+        if (store) {
           context.external->unavailable_write_call = 1;
-        else
+        } else {
           context.external->unavailable_read_call = 2;
+        }
       } else if (outcome == amdgpu::VmAccessOutcome::Faulted) {
-        if (store)
+        if (store) {
           context.external->faulted_write_call = 1;
-        else
+        } else {
           context.external->faulted_read_call = 2;
+        }
       }
 
       EXPECT_EQ(context.cu->step(), outcome != amdgpu::VmAccessOutcome::Faulted);
@@ -4788,6 +4984,7 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
         EXPECT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
         EXPECT_EQ(destination_value(), kSentinel);
         EXPECT_TRUE(observer->completion_pcs.empty());
+        EXPECT_TRUE(observer->lds_writes.empty());
         EXPECT_EQ(metric("completed"), 0);
         EXPECT_EQ(metric("pending"), 1);
         EXPECT_EQ(metric("retry_depth"), 1);
@@ -4796,6 +4993,8 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
       const bool failed = outcome == amdgpu::VmAccessOutcome::Faulted;
       EXPECT_EQ(observer->issues, 1);
       EXPECT_EQ(destination_value(), failed ? kSentinel : kValue);
+      EXPECT_EQ(observer->lds_writes,
+                failed || store ? std::vector<uint32_t>{} : std::vector<uint32_t>{kValue});
       EXPECT_EQ(observer->completion_pcs,
                 failed ? std::vector<uint64_t>{} : std::vector<uint64_t>{kCodeAddress});
       EXPECT_EQ(context.wf->is_halted(), failed);

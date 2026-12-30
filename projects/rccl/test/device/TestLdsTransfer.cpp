@@ -47,7 +47,7 @@ constexpr uint8_t kLdsSentinel = 0xAB;
 
 // A non-default cache policy, to prove the cp template argument threads through
 // to both implementations' memory instructions without breaking correctness.
-constexpr CachePolicy kLdsAltCachePolicy = createCachePolicy(TemporalHint::NT, MemScope::DEV);
+constexpr CachePolicy kLdsAltCachePolicy = cachePolicy<TemporalHint::NT, MemScope::DEV>;
 
 // ---------------------------------------------------------------------------
 //  Dispatch shims: one per implementation of the primitive.

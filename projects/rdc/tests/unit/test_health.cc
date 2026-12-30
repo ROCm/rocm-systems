@@ -193,20 +193,18 @@ TEST_F(Health, ClearOfADestroyedGroupDropsTheWatch) {
   ASSERT_EQ(groups_->rdc_group_gpu_destroy(group_), RDC_ST_OK);
 
   // The clear drops the field group, the cached values and the watch although the group is
-  // gone. It returns RDC_ST_GROUP_NOT_FOUND when ending the field watch needs the group, and
-  // RDC_ST_OK when it does not.
-  const rdc_status_t cleared = watch_table_.rdc_health_clear(group_);
-  EXPECT_TRUE(cleared == RDC_ST_GROUP_NOT_FOUND || cleared == RDC_ST_OK) << cleared;
+  // gone, and the unwatch of a destroyed group works.
+  EXPECT_EQ(watch_table_.rdc_health_clear(group_), RDC_ST_OK);
   EXPECT_TRUE(health_field_groups().empty());
   EXPECT_FALSE(cached(RDC_HEALTH_PCIE_REPLAY_COUNT));
   EXPECT_EQ(check(), RDC_ST_NOT_FOUND);
 }
 
-TEST_F(Health, SetReplacesAWatchThatCannotStop) {
+TEST_F(Health, SetReplacesAWatchWhoseFieldGroupIsGone) {
   fetcher_->values = {{{0, RDC_HEALTH_PCIE_REPLAY_COUNT}, 0},
                       {{0, RDC_HEALTH_THERMAL_THROTTLE_TIME}, 0}};
   ASSERT_EQ(watch_table_.rdc_health_set(group_, RDC_HEALTH_WATCH_PCIE), RDC_ST_OK);
-  // Without its field group, the field watch of the PCIe watch cannot stop.
+  // The field group of the PCIe watch is gone: the set replaces the watch all the same.
   const std::vector<rdc_field_grp_t> pcie = health_field_groups();
   ASSERT_EQ(pcie.size(), 1u);
   ASSERT_EQ(groups_->rdc_group_field_destroy(pcie[0]), RDC_ST_OK);

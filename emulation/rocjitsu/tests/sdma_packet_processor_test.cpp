@@ -1127,6 +1127,107 @@ TEST(SdmaPacketProcessorTest, CacheLeaseIsReleasedOnUnavailableAndReacquiredOnRe
   EXPECT_EQ(fixture.memory->load<uint32_t>(kDestination), 0x11223344u);
 }
 
+TEST(SdmaPacketProcessorTest, Sdma4RegisterWriteUsesDwordIndicesAndRequiresAllBytes) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  uint32_t writes = 0;
+  SdmaPacketCallbacks callbacks;
+  callbacks.write_register = [&](uint32_t address, uint32_t value) {
+    EXPECT_EQ(address, 0x6302cu);
+    EXPECT_EQ(value, 0x3fe00001u);
+    ++writes;
+    return VmAccessOutcome::Complete;
+  };
+  SdmaPacketProcessor processor(SdmaPacketDialect::LegacyExtendedCount, std::move(callbacks));
+  std::array<uint32_t, 3> packet = {0xf000000e, 0x18c0b, 0x3fe00001};
+  const auto submit = [&] {
+    return processor.process({.available_dwords = packet,
+                              .access = *fixture.access,
+                              .continuation = fixture.continuation});
+  };
+  EXPECT_EQ(submit().packet.status, PacketProcessStatus::Complete);
+  packet[0] = 0x7000000e;
+  EXPECT_EQ(submit().packet.status, PacketProcessStatus::Malformed);
+  packet[0] = 0xf000000e;
+  packet[1] = 0x40000;
+  EXPECT_EQ(submit().packet.status, PacketProcessStatus::Malformed);
+  EXPECT_EQ(writes, 1u);
+}
+
+TEST(SdmaPacketProcessorTest, Sdma4HdpPollAcknowledgesOnlyAfterCacheMaintenance) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  uint32_t attempts = 0;
+  SdmaPacketCallbacks callbacks;
+  constexpr uint32_t base = 0xd20 + 0x40;
+  callbacks.hdp_registers = {(base + 0x107) * 4, (base + 0x106) * 4};
+  callbacks.acquire_cache_maintenance = [&](SdmaCacheOperation operation) {
+    EXPECT_EQ(operation, SdmaCacheOperation::WritebackInvalidate);
+    if (++attempts == 1) {
+      return CacheMaintenanceResult{.outcome = CacheMaintenanceOutcome::Retry};
+    }
+    return CacheMaintenanceResult{};
+  };
+  SdmaPacketProcessor processor(SdmaPacketDialect::LegacyExtendedCount, std::move(callbacks));
+  std::array<uint32_t, 6> packet = {
+      0x34000008, (base + 0x107) * 4, (base + 0x106) * 4, 0x400, 0x400, 10};
+  const auto submit = [&](std::span<const uint32_t> words) {
+    return processor.process({.available_dwords = words,
+                              .access = *fixture.access,
+                              .continuation = fixture.continuation});
+  };
+  const auto first = submit(packet);
+  EXPECT_EQ(first.packet.status, PacketProcessStatus::Blocked);
+  EXPECT_EQ(first.packet.retirement, PacketRetirement::Hold);
+  EXPECT_FALSE(first.operation_committed);
+  EXPECT_EQ(submit({}).packet.status, PacketProcessStatus::Complete);
+  packet[3] = packet[4] = 0x800;
+  EXPECT_EQ(submit(packet).packet.status, PacketProcessStatus::Complete);
+  packet[2] += 4;
+  EXPECT_EQ(submit(packet).packet.status, PacketProcessStatus::Malformed);
+  EXPECT_EQ(attempts, 3u);
+}
+
+TEST(SdmaPacketProcessorTest, Sdma4RocrFlushRetriesWithoutReadingPrivilegedRegisters) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  uint32_t reads = 0;
+  uint32_t attempts = 0;
+  SdmaPacketCallbacks callbacks;
+  callbacks.read_register = [&](uint32_t) {
+    ++reads;
+    return SdmaPacketRegisterReadResult{.outcome = VmAccessOutcome::Faulted};
+  };
+  callbacks.acquire_cache_maintenance = [&](SdmaCacheOperation operation) {
+    EXPECT_EQ(operation, SdmaCacheOperation::WritebackInvalidate);
+    return CacheMaintenanceResult{.outcome = ++attempts == 1 ? CacheMaintenanceOutcome::Retry
+                                                             : CacheMaintenanceOutcome::Complete};
+  };
+  SdmaPacketProcessor processor(SdmaPacketDialect::LegacyExtendedCount, std::move(callbacks));
+  const auto submit = [&](std::span<const uint32_t> words) {
+    return processor.process({.available_dwords = words,
+                              .access = *fixture.access,
+                              .continuation = fixture.continuation});
+  };
+  std::array<uint32_t, 6> packet = {8, 0, 0x80000000, 0, 0, 0};
+  const auto blocked = submit(packet);
+  ASSERT_EQ(blocked.packet.status, PacketProcessStatus::Blocked);
+  EXPECT_EQ(blocked.packet.retirement, PacketRetirement::Hold);
+  EXPECT_FALSE(blocked.operation_committed);
+  const auto resumed = submit({});
+  EXPECT_EQ(resumed.packet.status, PacketProcessStatus::Complete);
+  EXPECT_EQ(resumed.packet.retirement_bytes, sizeof(packet));
+  EXPECT_TRUE(resumed.operation_committed);
+  EXPECT_EQ(reads, 0u);
+  EXPECT_EQ(attempts, 2u);
+
+  // A different register poll on a user ring must still reach the rejecting hook.
+  packet[1] = 4;
+  EXPECT_EQ(submit(packet).packet.status, PacketProcessStatus::Faulted);
+  EXPECT_EQ(reads, 1u);
+  EXPECT_EQ(attempts, 2u);
+}
+
 TEST(SdmaPacketProcessorTest, PreEffectMaintenanceRefusalRetainsFenceForRetry) {
   PacketProcessorFixture fixture;
   ASSERT_TRUE(fixture.access);
