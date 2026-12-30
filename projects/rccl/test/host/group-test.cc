@@ -2000,8 +2000,8 @@ TEST_F(AsyncJobLaunchDirectTest, FailingJobPropagatesResultAsRet) {
   // The job-failure branch must trip errorJobAbortFlag, which forwards the abort back onto this
   // same job (and, transitively, every other non-destroyFlag job still in the queue). Without
   // this, ret/state above still look right but a failing init never actually unwinds its siblings.
-  EXPECT_EQ(0u, failing.abortFlag) << "lowered once every job is joined";
-  EXPECT_EQ(0u, failing.abortFlagDev);
+  EXPECT_EQ(1u, failing.abortFlag);
+  EXPECT_EQ(1u, failing.abortFlagDev);
 }
 
 TEST_F(AsyncJobLaunchDirectTest, UnexpectedStateJobTripsInternalErrorAndForwardsAbort) {
@@ -2024,10 +2024,10 @@ TEST_F(AsyncJobLaunchDirectTest, UnexpectedStateJobTripsInternalErrorAndForwards
   // jobsDone for that job, so asyncJobLaunch can return in the same pass it aborts spinning,
   // before its real background thread has had a chance to observe abortFlag and finish (that
   // thread does still get safely joined moments later, by ~ncclAsyncJob's own destructor).
-  EXPECT_EQ(2u, spinning.abortFlag) << "forwarded, and kept because the job may still be running";
-  EXPECT_EQ(2u, spinning.abortFlagDev);
-  EXPECT_EQ(2u, spinning.childAbortFlag) << "childAbortFlag must also be forwarded when non-null";
-  EXPECT_EQ(2u, spinning.childAbortFlagDev);
+  EXPECT_EQ(1u, spinning.abortFlag) << "the unexpected-state branch forwards the shared abort";
+  EXPECT_EQ(1u, spinning.abortFlagDev);
+  EXPECT_EQ(1u, spinning.childAbortFlag) << "childAbortFlag must also be forwarded when non-null";
+  EXPECT_EQ(1u, spinning.childAbortFlagDev);
 }
 
 TEST_F(AsyncJobLaunchDirectTest, GroupAbortFlagAloneForwardsToAJobWithNoFailure) {
@@ -2053,9 +2053,6 @@ TEST_F(AsyncJobLaunchDirectTest, DestroyFlagJobIsNeverToldToAbort) {
   FlaggedJob failing(FakeInitJobFails);
   FlaggedJob destroying(FakeInitJobSucceeds);
   destroying.job.destroyFlag = 1;  // must never be told to abort, even once errorJobAbortFlag trips
-  auto uninitialized = std::make_unique<ncclComm>();  // its flags stay raised, which the control below needs
-  uninitialized->initState = ncclInProgress;
-  failing.job.comm = uninitialized.get();
   ncclIntruQueueEnqueue(&jobs_, &failing.job);
   ncclIntruQueueEnqueue(&jobs_, &destroying.job);
   volatile bool groupAbortFlag = false;
@@ -2066,7 +2063,7 @@ TEST_F(AsyncJobLaunchDirectTest, DestroyFlagJobIsNeverToldToAbort) {
   // Positive control: the abort-forwarding mechanism itself is alive (failing gets it), so
   // destroying's 0 below proves destroyFlag excludes it specifically, not that forwarding never
   // fired at all.
-  EXPECT_EQ(2u, failing.abortFlag);
+  EXPECT_EQ(1u, failing.abortFlag);
   EXPECT_EQ(0u, destroying.abortFlag) << "destroyFlag must gate out the abort-forwarding branch entirely";
   EXPECT_EQ(0u, destroying.abortFlagDev);
 }
@@ -2292,82 +2289,55 @@ TEST_F(GroupRegisterSymmetricDevCommTest, QueuedTask_OlderDeviceCodeVersion_Down
   EXPECT_EQ(1, newToOldCalls_);
 }
 
-// ROCM-36655: the flags a launcher raises to stop sibling jobs are lowered once they are joined.
-using GroupLauncher = ncclResult_t (*)(struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next>*,
-                                       volatile bool*);
-
-std::atomic<uint32_t> g_flagSeenBySibling{0};
-ncclResult_t RecordRaisedAbortFlag(struct ncclAsyncJob* job) {
-  const ncclResult_t ret = SpinUntilAbortFlagObserved(job);
-  g_flagSeenBySibling = COMPILER_ATOMIC_LOAD(job->abortFlag, std::memory_order_acquire);
-  return ret;
+// ROCM-36655: with a grace period, a failed job aborts nobody if its siblings end on their own.
+ncclResult_t FakeJobFailsLater(struct ncclAsyncJob*) {
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  return ncclInvalidArgument;
 }
 
-class GroupCancelFlagTest : public ::testing::TestWithParam<GroupLauncher> {
+class GroupCancelGraceTest : public ::testing::Test {
  protected:
-  std::unique_ptr<ncclComm> comm_ = std::make_unique<ncclComm>();  // zeroed, so initState is ncclSuccess
-  ncclAsyncJob failing_{}, sibling_{};
-  uint32_t failingFlags_[2] = {0, 0};
-  uint32_t flags_[4] = {0, 0, 0, 0};  // sibling: host, device, child host, child device
-  volatile bool groupAbort_ = false;
+  ncclAsyncJob first_{}, second_{};
+  uint32_t firstFlags_[2] = {0, 0};
+  uint32_t secondFlags_[2] = {0, 0};
 
-  ncclResult_t Launch() {
-    g_flagSeenBySibling = 0;
-    failing_.func = FakeInitJobFails;
-    failing_.abortFlag = &failingFlags_[0];
-    failing_.abortFlagDev = &failingFlags_[1];
-    sibling_.func = RecordRaisedAbortFlag;
-    sibling_.comm = comm_.get();
-    sibling_.abortFlag = &flags_[0];
-    sibling_.abortFlagDev = &flags_[1];
-    sibling_.childAbortFlag = &flags_[2];
-    sibling_.childAbortFlagDev = &flags_[3];
-    failing_.state = sibling_.state = ncclGroupJobRunning;
+  ncclResult_t Launch(ncclResult_t (*second)(struct ncclAsyncJob*), bool groupAbort, int graceMs) {
+    first_.func = FakeInitJobFails;
+    first_.abortFlag = &firstFlags_[0];
+    first_.abortFlagDev = &firstFlags_[1];
+    second_.func = second;
+    second_.abortFlag = &secondFlags_[0];
+    second_.abortFlagDev = &secondFlags_[1];
+    first_.state = second_.state = ncclGroupJobRunning;
     struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next> jobs;
     ncclIntruQueueConstruct(&jobs);
-    ncclIntruQueueEnqueue(&jobs, &failing_);
-    ncclIntruQueueEnqueue(&jobs, &sibling_);
-    return GetParam()(&jobs, &groupAbort_);
+    ncclIntruQueueEnqueue(&jobs, &first_);
+    ncclIntruQueueEnqueue(&jobs, &second_);
+    volatile bool groupAbortFlag = groupAbort;
+    return asyncJobLaunch(&jobs, &groupAbortFlag, graceMs);
   }
 };
 
-TEST_P(GroupCancelFlagTest, FailedJob_LowersTheFlagsItRaisedOnItsSiblings) {
-  EXPECT_EQ(ncclSystemError, Launch());
+TEST_F(GroupCancelGraceTest, SiblingThatEndsOnItsOwn_AbortsNobody) {
+  EXPECT_EQ(ncclSystemError, Launch(FakeJobFailsLater, /*groupAbort=*/false, /*graceMs=*/5000));
 
-  EXPECT_EQ(2u, g_flagSeenBySibling.load()) << "the sibling is stopped with the launcher's own value";
-  for (uint32_t flag : flags_) EXPECT_EQ(0u, flag);
-  for (uint32_t flag : failingFlags_) EXPECT_EQ(0u, flag);
+  for (uint32_t flag : firstFlags_) EXPECT_EQ(0u, flag);
+  for (uint32_t flag : secondFlags_) EXPECT_EQ(0u, flag);
 }
 
-TEST_P(GroupCancelFlagTest, FailedJob_KeepsAFlagTheUserRaised) {
-  flags_[0] = 1;
-  flags_[1] = 1;
+TEST_F(GroupCancelGraceTest, SiblingStillRunningAfterTheGrace_AbortsTheGroup) {
+  EXPECT_EQ(ncclSystemError, Launch(SpinUntilAbortFlagObserved, /*groupAbort=*/false, /*graceMs=*/20));
 
-  EXPECT_EQ(ncclSystemError, Launch());
-
-  EXPECT_EQ(1u, flags_[0]);
-  EXPECT_EQ(1u, flags_[1]);
-  EXPECT_EQ(0u, flags_[2]);
-  EXPECT_EQ(0u, flags_[3]);
+  EXPECT_EQ(ncclSuccess, second_.result) << "it saw the abort flag and returned";
+  for (uint32_t flag : secondFlags_) EXPECT_EQ(1u, flag);
+  for (uint32_t flag : firstFlags_) EXPECT_EQ(1u, flag) << "as without a grace period";
 }
 
-TEST_P(GroupCancelFlagTest, AbortedGroup_LeavesTheFlagsRaised) {
-  groupAbort_ = true;
+TEST_F(GroupCancelGraceTest, AbortedGroup_DoesNotWaitForTheGrace) {
+  (void)Launch(SpinUntilAbortFlagObserved, /*groupAbort=*/true, /*graceMs=*/600000);
 
-  EXPECT_EQ(ncclSystemError, Launch());
-
-  for (uint32_t flag : flags_) EXPECT_EQ(1u, flag);
+  EXPECT_EQ(ncclSuccess, second_.result);
+  for (uint32_t flag : secondFlags_) EXPECT_EQ(1u, flag);
 }
-
-TEST_P(GroupCancelFlagTest, FailedJob_LeavesTheFlagsOfAnUninitializedCommRaised) {
-  comm_->initState = ncclInProgress;
-
-  EXPECT_EQ(ncclSystemError, Launch());
-
-  for (uint32_t flag : flags_) EXPECT_EQ(2u, flag);
-  for (uint32_t flag : failingFlags_) EXPECT_EQ(0u, flag);
-}
-
-INSTANTIATE_TEST_SUITE_P(Launchers, GroupCancelFlagTest, ::testing::Values(&ncclGroupJobLaunch, &asyncJobLaunch));
 
 }  // namespace
