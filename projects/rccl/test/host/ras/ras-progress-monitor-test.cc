@@ -282,6 +282,21 @@ TEST_F(RasProgressMonitorMicrotest, DestroyDrainsTheSideStreamWhenCaptureModeExc
   EXPECT_EQ(1, exchangeCalls);
 }
 
+TEST_F(RasProgressMonitorMicrotest, DestroyLogsAFailedDrainAfterAnotherTeardownError) {
+  RcclUnitTesting::ScopedDebugLogging debugLogging(NCCL_LOG_INFO, NCCL_RAS);
+  RecordLog();
+  ncclComm* comm = AddComm(1, 10);
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(comm));
+
+  setDeviceResult_ = hipErrorInvalidDevice;
+  captureModeResult_ = hipErrorUnknown;
+  g_hipStreamSynchronize = [](hipStream_t) { return hipErrorUnknown; };
+  EXPECT_EQ(ncclSuccess, ncclProgressCounterMonitorDestroy(comm));
+  EXPECT_EQ(1, LogCount("during unregister failed ("));
+  EXPECT_EQ(0, LogCount("failed to set relaxed CUDA stream capture mode during unregister"));  // rate limited
+  EXPECT_EQ(1, LogCount("side-stream sync during unregister failed"));
+}
+
 TEST_F(RasProgressMonitorMicrotest, InitFailsWhenTheDeviceCannotBeSelected) {
   setDeviceResult_ = hipErrorInvalidDevice;
   EXPECT_EQ(ncclUnhandledCudaError, ncclProgressCounterMonitorInit(AddComm(1, 10)));

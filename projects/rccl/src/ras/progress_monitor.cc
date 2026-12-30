@@ -398,7 +398,8 @@ ncclResult_t ncclProgressCounterMonitorDestroy(struct ncclComm* comm) {
              cudaGetErrorString(captureErr));
       }
       cudaError_t e = cudaStreamSynchronize(g->sideStream);
-      if (e != cudaSuccess && progressCounterMonitorErrorLogAllowed(g)) {
+      // Not rate limited: an earlier teardown error must not hide that the copies may not have drained.
+      if (e != cudaSuccess) {
         INFO(NCCL_RAS, "NCCL progress counter monitor: side-stream sync during unregister failed on cudaDev %d (%s)",
              g->cudaDev, cudaGetErrorString(e));
       }
