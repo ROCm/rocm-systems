@@ -1181,15 +1181,19 @@ protected:
     ResetDevRuntimeMicroFakes();
   }
   // Runs an import that must fail and checks that the warning names the step that failed and the peer.
+  // LSA rank 1 is global rank 3, so a peer looked up by LSA rank instead of global rank shows up.
   void ExpectFailureAt(const char* step, hipMemGenericAllocationHandle_t handle = {}, bool reuseLocal = false) {
-    peers[1].rank = 1;
-    peers[1].busId = 0xc1000;
+    lsaRankList[1] = 3;
+    peers.resize(4);
+    comm->peerInfo = peers.data();
+    peers[3].rank = 3;
+    peers[3].busId = 0xc1000;
     ncclResult_t res = ncclSuccess;
     const std::string log = RcclUnitTesting::CaptureLog(
         [&] { res = symMemoryImportAndMapSegmentHandle(comm, 1, kSegment, kAddr, &msg, handle, reuseLocal); });
     EXPECT_NE(res, ncclSuccess);
     const std::string expected =
-        std::string("Symmetric window: ") + step + " failed for segment 2 of LSA rank 1 (rank 1, busId c1000,";
+        std::string("Symmetric window: ") + step + " failed for segment 2 of LSA rank 1 (rank 3, busId c1000,";
     EXPECT_TRUE(RcclUnitTesting::LogHas(log, expected.c_str())) << "actual log:\n" << log;
   }
 };
@@ -1548,15 +1552,28 @@ TEST_F(SymImportAndMapForRankTest, SegmentFails_StopsWithoutMappingTheRest) {
                    return hipErrorInvalidValue;
                  });
 
+  EXPECT_NE(symMemoryImportAndMapSegmentsForRank(comm, 0, messages.data(), kMaxSegments, 2, memHandles.data(),
+                                                 kMaxSegments, 0),
+            ncclSuccess);
+  EXPECT_EQ(map.calls, 1);  // stopped after the first, did not attempt the second
+}
+
+// The warning names the segment that failed, not the rank or the first segment. This comm has no
+// peerInfo, so the warning names only the step, segment and LSA rank.
+TEST_F(SymImportAndMapForRankTest, SecondSegmentFails_WarnsWithItsIndex) {
+  int mapCalls = 0;
+  ScopedHook map(g_hipMemMap, [&](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) {
+    return ++mapCalls == 2 ? hipErrorInvalidValue : hipSuccess;
+  });
+
   ncclResult_t res = ncclSuccess;
   const std::string log = RcclUnitTesting::CaptureLog([&] {
     res = symMemoryImportAndMapSegmentsForRank(comm, 0, messages.data(), kMaxSegments, 2, memHandles.data(),
                                                kMaxSegments, 0);
   });
   EXPECT_NE(res, ncclSuccess);
-  EXPECT_EQ(map.calls, 1);  // stopped after the first, did not attempt the second
-  // This comm has no peerInfo, so the warning names only the step, segment and LSA rank.
-  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "Symmetric window: map failed for segment 0 of LSA rank 0")) << log;
+  EXPECT_EQ(map.calls, 2);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "Symmetric window: map failed for segment 1 of LSA rank 0")) << log;
 }
 
 
