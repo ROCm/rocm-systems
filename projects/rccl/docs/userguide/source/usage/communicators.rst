@@ -454,10 +454,11 @@ at and try to fix, potentially with the help of the administrators of the system
 fix in the NCCL source code. NCCL_DEBUG=INFO will print the back trace which led to the error.
 
 (3) :c:enumerator:`ncclInvalidArgument <ncclResult_t.ncclInvalidArgument>` indicates an argument value is incorrect, like a NULL pointer or an out-of-bounds value.
-When this error is returned, the NCCL call had no effect. The group state remains unchanged, the communicator is
-still functioning normally. The application can call :c:func:`ncclCommAbort` or continue as if the call did not happen.
-This error will be returned immediately for a call happening within a group and applies to that specific NCCL
-call. It will not be returned by :c:func:`ncclGroupEnd` since :c:func:`ncclGroupEnd` takes no argument.
+When this error is returned, the NCCL call had no effect and the communicator is still functioning normally. Outside a
+group, the application can call :c:func:`ncclCommAbort` or continue as if the call did not happen. Within a group, the
+call returns the error immediately and also records it for the group: :c:func:`ncclGroupEnd` returns it and does not
+launch the operations queued in the group, on any of its communicators. The application has to issue the whole group
+again. Ranks whose own group did not fail still launch theirs, so every rank has to handle the error the same way.
 
 (4) :c:enumerator:`ncclInvalidUsage <ncclResult_t.ncclInvalidUsage>` is returned when a dynamic condition causes a failure, which denotes an incorrect usage of
 the NCCL API.

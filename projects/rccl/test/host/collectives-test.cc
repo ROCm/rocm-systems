@@ -1287,6 +1287,59 @@ TEST_F(CollectivesMicrotest, AllReduceWithBias_RejectsANullAccumulator) {
   EXPECT_TRUE(fake.enqueued.empty());
 }
 
+// ROCM-37251: inside a group, a call rejected before it is enqueued still has to fail the group.
+TEST_F(CollectivesMicrotest, ConfigCollectives_RejectedConfigInAGroup_IsRecordedForTheGroup) {
+  ScopedHook parse(g_parseCollConfig, [](const ncclCollConfig_t*, ncclCollConfig_t*) { return ncclInvalidArgument; });
+  ncclCollConfig_t config{};
+  const std::function<ncclResult_t()> calls[] = {
+      [&] {
+        return ncclAllGatherConfig(send_.data(), recv_.data(), kCount, ncclFloat32, comm_.get(), stream_, &config);
+      },
+      [&] {
+        return ncclAlltoAllConfig(send_.data(), recv_.data(), kCount, ncclFloat32, comm_.get(), stream_, &config);
+      },
+      [&] {
+        return ncclAllReduceConfig(send_.data(), recv_.data(), kCount, ncclFloat32, ncclSum, comm_.get(), stream_,
+                                        &config);
+      },
+      [&] {
+        return ncclBroadcastConfig(send_.data(), recv_.data(), kCount, ncclFloat32, 0, comm_.get(), stream_,
+                                        &config);
+      },
+      [&] {
+        return ncclGatherConfig(send_.data(), recv_.data(), kCount, ncclFloat32, 0, comm_.get(), stream_, &config);
+      },
+      [&] {
+        return ncclReduceConfig(send_.data(), recv_.data(), kCount, ncclFloat32, ncclSum, 0, comm_.get(), stream_,
+                                     &config);
+      },
+      [&] {
+        return ncclReduceScatterConfig(send_.data(), recv_.data(), kCount, ncclFloat32, ncclSum, comm_.get(),
+                                            stream_, &config);
+      },
+      [&] {
+        return ncclScatterConfig(send_.data(), recv_.data(), kCount, ncclFloat32, 0, comm_.get(), stream_, &config);
+      },
+  };
+  ncclGroupDepth = 1;
+  int index = 0;
+  for (const auto& call : calls) {
+    SCOPED_TRACE(index++);
+    ncclGroupError = ncclSuccess;
+    EXPECT_EQ(ncclInvalidArgument, call());
+    EXPECT_EQ(ncclInvalidArgument, ncclGroupError);
+  }
+  EXPECT_TRUE(fake.enqueued.empty());
+}
+
+TEST_F(CollectivesMicrotest, AllReduceWithBias_NullAccumulatorInAGroup_IsRecordedForTheGroup) {
+  ncclGroupDepth = 1;
+  EXPECT_EQ(ncclInvalidArgument,
+            ncclAllReduceWithBias_impl(send_.data(), recv_.data(), kCount, ncclFloat32, ncclSum, comm_.get(), stream_,
+                                       nullptr));
+  EXPECT_EQ(ncclInvalidArgument, ncclGroupError);
+}
+
 TEST_F(CollectivesMicrotest, AllReduceWithBias_EnqueuesTheAccumulatorWithoutADecision) {
   float acc[kCount] = {};
   EXPECT_EQ(ncclSuccess, ncclAllReduceWithBias_impl(send_.data(), recv_.data(), kCount, ncclFloat32, ncclMax,

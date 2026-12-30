@@ -8007,6 +8007,17 @@ TEST_F(CommWindowRegisterImplTest, NullUserPtr_ReturnsInvalidArgument) {
   EXPECT_TRUE(ncclIntruQueueEmpty(&comm->devrState.regTaskQueue));
 }
 
+// ROCM-37251: a rejected registration inside a group has to fail the group.
+TEST_F(CommWindowRegisterImplTest, RejectedArgumentsInAGroup_AreRecordedForTheGroup) {
+  const int depth = ncclGroupDepth;
+  ncclGroupDepth = 1;
+  ncclGroupError = ncclSuccess;
+  EXPECT_EQ(ncclCommWindowRegister_impl(comm, nullptr, 8192, &out, 0), ncclInvalidArgument);
+  EXPECT_EQ(ncclGroupError, ncclInvalidArgument);
+  ncclGroupDepth = depth;
+  ncclGroupError = ncclSuccess;
+}
+
 // Branch: so is a zero-length window.
 TEST_F(CommWindowRegisterImplTest, ZeroSize_ReturnsInvalidArgument) {
   EXPECT_EQ(ncclCommWindowRegister_impl(comm, kUserPtr, 0, &out, 0), ncclInvalidArgument);

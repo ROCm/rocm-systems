@@ -1,0 +1,1 @@
+* Fixed: inside a group, a rejected `nccl*Config`, `ncclAllReduceWithBias`, `ncclCommSuspend` or `ncclCommWindowRegister` call now makes `ncclGroupEnd` return the error, as for other collectives. Before, `ncclGroupEnd` returned success and launched the rest of the group, which could hang the GPU.

@@ -1031,6 +1031,12 @@ TEST_F(MemManagerMicrotest, SuspendImpl_RejectsBadCommAndFlagsBeforeTheGroup) {
   ScopedHook commCheck2(g_commCheck, [](ncclComm*) { return ncclSuccess; });
   EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), 0), ncclInvalidArgument);
   EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), NCCL_SUSPEND_MEM | 0x10), ncclInvalidArgument);
+  ncclGroupDepth = 1;
+  ncclGroupError = ncclSuccess;
+  EXPECT_EQ(ncclCommSuspend_impl(comm_.get(), 0), ncclInvalidArgument);
+  EXPECT_EQ(ncclGroupError, ncclInvalidArgument) << "ROCM-37251: the rejected call fails the surrounding group";
+  ncclGroupDepth = 0;
+  ncclGroupError = ncclSuccess;
   EXPECT_EQ(ncclGroupDepth, 0);
   EXPECT_TRUE(jobs_.empty());
 }
