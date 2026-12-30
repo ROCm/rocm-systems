@@ -403,8 +403,8 @@ ncclResult_t ncclDevrFinalize(struct ncclComm* comm) {
       int before = devr->winSortedCount;
       struct ncclDevrWindow* win = devr->winSorted[0].win;
       NCCLCHECKIGNORE(windowDeregisterNonSym(comm, win->vidmem, /*forceCleanup=*/true), ret);
-      // forceCleanup drops the entry on nearly every failure path; this guard
-      // covers the two early exits (shadow decode, stale handle) that return first.
+      // forceCleanup drops the entry on every failure path past the lookup; this
+      // guard keeps the drain finite if the lookup itself ever fails.
       if (devr->winSortedCount >= before) {
         listRemove(devr->winSorted, &devr->winSortedCount, 0);
       }
@@ -3023,6 +3023,20 @@ fail:
   goto exit;
 }
 
+// Finds the window behind a user's handle. Every live window is in winSorted, so a handle that is not there is a caller
+// error: already deregistered, or another communicator's. Call this before any shadow pool lookup, which reports an
+// unknown handle as ncclInternalError and crashes if the pool never allocated.
+static ncclResult_t findRegisteredWindow(struct ncclDevrState* devr, struct ncclWindow_vidmem* winDev, int* outIdx) {
+  for (int i = 0; i < devr->winSortedCount; i++) {
+    if (devr->winSorted[i].win->vidmem == winDev) {
+      *outIdx = i;
+      return ncclSuccess;
+    }
+  }
+  WARN("ncclCommWindowDeregister: window %p is not registered (already deregistered?)", (void*)winDev);
+  return ncclInvalidArgument;
+}
+
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 // RCCL: deregister mirror of windowRegisterNonSym
 static ncclResult_t windowDeregisterNonSym(struct ncclComm* comm, struct ncclWindow_vidmem* winDev, bool forceCleanup) {
@@ -3033,26 +3047,8 @@ static ncclResult_t windowDeregisterNonSym(struct ncclComm* comm, struct ncclWin
   struct ncclDevrWindow* win = nullptr;
   int winIdx = -1;
 
-  // Decode win from winDev via the shadow pool
-  struct ncclWindow_vidmem* winDevHost = nullptr;
-  NCCLCHECKGOTO(ncclShadowPoolToHost(&devr->shadows, winDev, &winDevHost), ret, fail);
-  win = (struct ncclDevrWindow*)winDevHost->winHost;
-
-  // Locate this window's registration. A stale handle (e.g. a second
-  // deregister of an already-freed window) is no longer in winSorted
-  for (int i = 0; i < devr->winSortedCount; i++) {
-    if (devr->winSorted[i].win == win) {
-      winIdx = i;
-      break;
-    }
-  }
-  if (winIdx < 0) {
-    WARN("ncclCommWindowDeregister: window %p is not registered (already "
-         "deregistered?)",
-         (void*)winDev);
-    ret = ncclInvalidArgument;
-    goto fail;
-  }
+  NCCLCHECK(findRegisteredWindow(devr, winDev, &winIdx));
+  win = devr->winSorted[winIdx].win;
 
   // Undo stage 2: inter-node proxy MR. rmaHostWins[0] is a reliable witness
   // because ncclRmaProxyRegister fills NCCL_GIN_MAX_CONNECTIONS handles.
@@ -3121,6 +3117,7 @@ NCCL_API(ncclResult_t, ncclCommWindowDeregister, ncclComm_t comm, ncclWindow_t w
 ncclResult_t ncclCommWindowDeregister_impl(struct ncclComm* comm, struct ncclWindow_vidmem* winDev) {
   ncclResult_t ret = ncclSuccess;
   int saveDev;
+  int winIdx;
   cudaStream_t stream;
   cudaStreamCaptureMode captureMode = cudaStreamCaptureModeRelaxed;
 
@@ -3133,6 +3130,7 @@ ncclResult_t ncclCommWindowDeregister_impl(struct ncclComm* comm, struct ncclWin
     goto fail; // shared epilogue, restores the capture mode
   }
 #endif
+  NCCLCHECKGOTO(findRegisteredWindow(&comm->devrState, winDev, &winIdx), ret, fail);
   CUDACHECKGOTO(cudaGetDevice(&saveDev), ret, fail);
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), ret, fail);
   CUDACHECKGOTO(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), ret, fail_dev);
