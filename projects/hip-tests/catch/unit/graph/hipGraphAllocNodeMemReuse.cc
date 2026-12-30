@@ -1368,5 +1368,107 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_StolenPhysicalDataIntegrity) {
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - Two-GPU AutoFreeOnLaunch: each device gets its own exec with an unmatched alloc node
+ *    and hipGraphInstantiateFlagAutoFreeOnLaunch.  Each exec is launched kLaunches times and
+ *    the AutoFreeOnLaunch path must free and reallocate on each launch.  Verifies that the
+ *    per-device pool lookup (phys->getUserData().deviceId) correctly routes each physical
+ *    back to its owning pool and that cross-device pointer ownership in va_alloc_owner_ does
+ *    not collide.
+ *  - Skipped if fewer than two GPUs are available.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ *  - 2 GPUs
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch) {
+#if !HT_AMD
+  HipTest::HIP_SKIP_TEST("ROCM-only test");
+  return;
+#endif
+  int numDevices = 0;
+  HIP_CHECK(hipGetDeviceCount(&numDevices));
+  if (numDevices < 2) {
+    HIP_SKIP_TEST("Requires at least 2 GPUs");
+    return;
+  }
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;  // 4 MB per device
+  constexpr int64_t numElems = static_cast<int64_t>(kAllocSize / sizeof(float));
+  constexpr float kValue0 = 1.0f, kValue1 = 2.0f;
+  const int gridSize = static_cast<int>((numElems + kBlockSize - 1) / kBlockSize);
+  constexpr int kLaunches = 4;
+
+  // --- Device 0 ---
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipDeviceGraphMemTrim(0));
+  const uint64_t base0 = queryGraphMem(0).usedCurrent;
+
+  hipStream_t stream0 = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream0));
+  HIP_CHECK(hipStreamBeginCapture(stream0, hipStreamCaptureModeGlobal));
+  float* ptr0 = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&ptr0), kAllocSize, stream0));
+  fillKernel<<<gridSize, kBlockSize, 0, stream0>>>(ptr0, kValue0, numElems);
+  hipGraph_t g0 = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream0, &g0));
+  hipGraphExec_t e0 = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&e0, g0, hipGraphInstantiateFlagAutoFreeOnLaunch));
+  HIP_CHECK(hipGraphDestroy(g0));
+
+  // --- Device 1 ---
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipDeviceGraphMemTrim(1));
+  const uint64_t base1 = queryGraphMem(1).usedCurrent;
+
+  hipStream_t stream1 = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream1));
+  HIP_CHECK(hipStreamBeginCapture(stream1, hipStreamCaptureModeGlobal));
+  float* ptr1 = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&ptr1), kAllocSize, stream1));
+  fillKernel<<<gridSize, kBlockSize, 0, stream1>>>(ptr1, kValue1, numElems);
+  hipGraph_t g1 = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream1, &g1));
+  hipGraphExec_t e1 = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&e1, g1, hipGraphInstantiateFlagAutoFreeOnLaunch));
+  HIP_CHECK(hipGraphDestroy(g1));
+
+  // Launch each exec kLaunches times; AutoFreeOnLaunch must reclaim on every iteration.
+  for (int i = 0; i < kLaunches; ++i) {
+    HIP_CHECK(hipSetDevice(0));
+    HIP_CHECK(hipGraphLaunch(e0, stream0));
+    HIP_CHECK(hipStreamSynchronize(stream0));
+    REQUIRE(queryGraphMem(0).usedCurrent == base0 + kAllocSize);
+
+    HIP_CHECK(hipSetDevice(1));
+    HIP_CHECK(hipGraphLaunch(e1, stream1));
+    HIP_CHECK(hipStreamSynchronize(stream1));
+    REQUIRE(queryGraphMem(1).usedCurrent == base1 + kAllocSize);
+  }
+
+  // Free the most-recent escaped allocations and trim.
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipFreeAsync(ptr0, stream0));
+  HIP_CHECK(hipStreamSynchronize(stream0));
+  HIP_CHECK(hipGraphExecDestroy(e0));
+  HIP_CHECK(hipDeviceGraphMemTrim(0));
+  REQUIRE(queryGraphMem(0).usedCurrent == base0);
+
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipFreeAsync(ptr1, stream1));
+  HIP_CHECK(hipStreamSynchronize(stream1));
+  HIP_CHECK(hipGraphExecDestroy(e1));
+  HIP_CHECK(hipDeviceGraphMemTrim(1));
+  REQUIRE(queryGraphMem(1).usedCurrent == base1);
+
+  HIP_CHECK(hipStreamDestroy(stream0));
+  HIP_CHECK(hipStreamDestroy(stream1));
+}
+
+/**
  * @}
  */
