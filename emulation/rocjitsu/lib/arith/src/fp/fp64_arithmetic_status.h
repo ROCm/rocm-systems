@@ -26,14 +26,14 @@ inline uint32_t fp64_fused_causes(uint64_t flags, uint32_t mode, uint64_t a, uin
       if (magnitude > F::infinity) {
         nan = true;
         if (!(magnitude & quiet)) {
-          causes |= RJ_ARITH_EXCEPTION_INVALID;
+          causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
         }
       }
     } else if (magnitude && magnitude < normal) {
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         input &= F::sign;
       } else {
-        causes |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+        causes |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
       }
     }
   };
@@ -45,13 +45,14 @@ inline uint32_t fp64_fused_causes(uint64_t flags, uint32_t mode, uint64_t a, uin
     if ((!x && y == F::infinity) || (!y && x == F::infinity) ||
         ((x == F::infinity || y == F::infinity) && x <= F::infinity && y <= F::infinity &&
          z == F::infinity && ((a ^ b ^ c) & F::sign))) {
-      causes |= RJ_ARITH_EXCEPTION_INVALID;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
     }
-    return nan || (causes & RJ_ARITH_EXCEPTION_INVALID) ? causes & ~RJ_ARITH_EXCEPTION_INPUT_DENORM
-                                                        : causes;
+    return nan || (causes & RJ_INTERNAL_ARITH_EXCEPTION_INVALID)
+               ? causes & ~RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM
+               : causes;
   }
 
-  const unsigned rounding = (flags & RJ_ARITH_FP_ROUND_MASK) >> 24;
+  const unsigned rounding = (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24;
   FmaSumF64 sum = fma_sum_f64(a, b, c, rounding);
   if (!sum.significand) {
     return causes;
@@ -60,26 +61,29 @@ inline uint32_t fp64_fused_causes(uint64_t flags, uint32_t mode, uint64_t a, uin
   const uint64_t magnitude =
       fma_round_ieee(sum.significand, sum.exponent, sum.negative, rounding, &round) & ~F::sign;
   if (round.overflow) {
-    causes |= RJ_ARITH_EXCEPTION_OVERFLOW;
+    causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
   }
-  const uint32_t omod = mode & RJ_ARITH_ALU_OMOD_MASK;
+  const uint32_t omod = mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
   if (omod) {
-    const unsigned scale = omod == RJ_ARITH_ALU_OMOD_2 ? 1 : omod == RJ_ARITH_ALU_OMOD_4 ? 2 : 0;
+    const unsigned scale = omod == RJ_INTERNAL_ARITH_ALU_OMOD_2   ? 1
+                           : omod == RJ_INTERNAL_ARITH_ALU_OMOD_4 ? 2
+                                                                  : 0;
     if (scale && (magnitude >> F::fraction) >= 0x7ffU - scale) {
-      causes |= RJ_ARITH_EXCEPTION_OVERFLOW;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     }
     return causes;
   }
   if (round.inexact) {
-    causes |= RJ_ARITH_EXCEPTION_INEXACT;
+    causes |= RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
   }
-  if (magnitude <= normal && (round.inexact || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
+  if (magnitude <= normal &&
+      (round.inexact || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
     // A rounded minimum normal can still be tiny at full precision with unbounded exponent.
     constexpr uint64_t scaled_min_normal = uint64_t(1 + 64) << F::fraction;
     if (magnitude < normal ||
         (fma_round_ieee(sum.significand, sum.exponent + 64, sum.negative, rounding) & ~F::sign) <
             scaled_min_normal) {
-      causes |= RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     }
   }
   return causes;
@@ -89,9 +93,9 @@ template <Fp64 Op, FpArch Arch>
 uint32_t fp64_arithmetic_causes(uint64_t flags, uint32_t exec, uint32_t encoded,
                                 const uint32_t *const *a, const uint32_t *const *b,
                                 const uint32_t *const *c) {
-  if ((encoded & RJ_ARITH_ALU_CLAMP) ||
-      (Arch == FpArch::PreGfx12 &&
-       (!(flags & RJ_ARITH_FP_DX10_CLAMP_OFF) || (encoded & RJ_ARITH_ALU_OMOD_MASK)))) {
+  if ((encoded & RJ_INTERNAL_ARITH_ALU_CLAMP) ||
+      (Arch == FpArch::PreGfx12 && (!(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) ||
+                                    (encoded & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)))) {
     return 0;
   }
   uint32_t causes = 0;

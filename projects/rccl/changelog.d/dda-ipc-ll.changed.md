@@ -1,1 +1,0 @@
-* gfx950 and gfx942 single-node 8-rank `ncclAllReduce` up to 4 KiB and `ncclReduceScatter` up to 32 KiB run the DDA LL one-shot over IPC; `RCCL_DDA_LL_THRESHOLD` now also sets these ceilings, and `RCCL_DDA_THRESHOLD=0` no longer keeps them off DDA.

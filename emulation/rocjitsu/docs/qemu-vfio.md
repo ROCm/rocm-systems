@@ -92,11 +92,62 @@ IOVA is denied rather than reinterpreted as ordinary guest RAM. GPU peer
 effects cross the modeled local fabric. Ordinary guest RAM uses its usual
 descriptor-backed VFIO-user DMA map and never routes through the GPU fabric.
 
-A former nonstandard peer transport is removed from the active source and
-launch path. Runs that depended on it are historical controls, not evidence
-for the current stock-transport gate. The peer endpoint does not advertise
-AtomicOp completion; peer BAR atomics are rejected. The selected stock
-driver emits UC peer PTEs, so cacheable peer coherence is a later gate.
+An endpoint with shared VRAM advertises 32-bit and 64-bit AtomicOp completion
+when every other local GPU has a unique functional Infinity Fabric route to
+it. For each aligned atomic, the server checks the live route, the target
+width and the mapping permissions. Compare-and-swap requires both read and
+write access. The server pins all grants overlapping the backing line and
+performs a synchronous operation on the same word used by the owner.
+These operations have no modeled link latency. The selected stock driver
+uses uncached peer PTEs. Cacheable peer coherence remains unqualified.
+
+### Iris SDMA queues in a guest
+
+Iris calls ROCm XIO's `create_queue` and `create_host_queue` for each local
+peer. The guest's AMDGPU driver owns the KFD topology. The simulator's
+`system.advertise_sdma_peer_links` setting only affects daemon clients.
+
+On a PCIe pair, inspect both directions in
+`/sys/class/kfd/kfd/topology/nodes/*/p2p_links/*/properties`. A peer can
+have `recommended_sdma_engine_id_mask 0` even though its source has PCIe
+SDMA engines. Without an xGMI physical ID the XIO version used by Iris
+passes engine ID `-1` to KFD on that direction. KFD rejects the queue.
+
+For [ROCm XIO at 3d46d7e](https://github.com/ROCm/rocm-xio/tree/3d46d7e2456167eb0c8953a8028f1f766812c58e),
+apply the guest library patch before building the wheel. Start in the
+rocjitsu directory and set `XIO` to a clean checkout of that revision.
+The example builds for gfx950. Install the wheel in the guest Python
+environment that runs Iris.
+
+```sh
+fix="$PWD/patches/rocm-xio/pcie-sdma-fallback.patch"
+git -C "$XIO" apply --check "$fix"
+git -C "$XIO" apply "$fix"
+CMAKE_ARGS="-DOFFLOAD_ARCH=gfx950" python3 -m pip wheel --no-deps "$XIO"
+```
+
+After installing `iris[sdma]` in the guest, set `WHEEL` to the path of that
+patched wheel and replace the dependency installed by Iris. Both wheels
+report version 0.1.0.
+
+```sh
+python3 -m pip install --force-reinstall --no-deps "$WHEEL"
+```
+
+The fallback uses local engine 0 only for a matching PCIe peer with no
+recommendation or OAM mapping, at least one local engine and no prohibition
+on peer DMA. Existing recommendations still win. Set
+`ROCM_XIO_SDMA_DEBUG=1` in the guest. Exercise at least one PCIe direction
+with `recSdmaEngIdMask=0x0` and `fallbackEngineId=-1`, and verify XIO
+requests `engineId=0` for that direction. Check `create_queue_status=0`
+in both directions. Verify the copied bytes and
+remote completion counter as well. Drop the patch once the XIO version in
+the guest handles PCIe links without a recommendation.
+
+On gfx950 the guest reads the posted ATOM image from VRAM page zero.
+AMDGPU can reuse that page after initialization. Reset the PCI function
+before rebinding the driver. A function reset or VFIO disconnect restores
+the image and the posted bit.
 
 ## GPU VM hardware path
 
@@ -160,10 +211,10 @@ unchanged between those runs.
 With root and switch AtomicOp properties left off, the same driver bound both
 PCI functions, but KFD rejected PCIe atomics and HIP reported no ROCm-capable
 device. The working run enabled root completion and switch routing for the
-VFIO backend's guest-RAM atomic operations. The peer endpoint's AtomicOp
-completer bits stayed clear, and peer BAR atomics are rejected. This checks
-ordinary peer reads and writes on one host; it does not qualify peer atomics,
-cacheable coherence, or the four-guest same-host RCCL exit gate below. The
+VFIO backend's guest-RAM atomic operations. In that run the peer endpoint's
+AtomicOp completer bits stayed clear. The run covered ordinary peer reads and
+writes on one host. It did not qualify peer atomics, cacheable coherence, or
+the four-guest same-host RCCL exit gate below. The
 [original two-GPU record][driver-control] includes the commands and hashes.
 
 ## Host prerequisites
@@ -543,8 +594,8 @@ code or PCIe AtomicOp capability.
 port 32-bit and 64-bit completer properties and PCIe switch routing property
 default to off. The VFIO DMA backend completes aligned 32-bit and 64-bit
 atomics on mapped guest RAM; the launcher enables those PCIe bits only with
-`--p2v-atomic-root`. The peer GPU endpoint continues to advertise no AtomicOp
-completion, and the server rejects atomics aimed at a peer BAR grant.
+`--p2v-atomic-root`. The peer GPU advertises endpoint completion separately
+under the [peer BAR transport rules](#standard-peer-bar-transport).
 
 `qemu-10.1-vfio-user-pending-interrupts.patch` combines the server's
 MSI-X pending bits with QEMU's local pending bits. After the server signals
@@ -560,19 +611,18 @@ the patch when the upstream handler passes the same check.
 
 These QEMU fixes do not change the VFIO-user protocol. Standard
 descriptorless peer BAR DMA maps carry no owner trailer or socket ordinal;
-the server resolves them through its live PCI BAR address decoder. For a two-
-or four-GPU peer-admission diagnostic, pass
-`--p2v-switch-topology`. It places every ordered GPU socket behind its own
-downstream port of one X3130 switch. The option requires exactly two or four
-sockets and does not change the default PCI layout. A four-GPU run also needs
-BAR0 to cover each GPU's used VRAM; the default 256 MiB aperture with a 1 GiB
-guest VRAM limit is insufficient for peer admission. The switch option alone
+the server resolves them through its live PCI BAR address decoder. For
+two, four or eight local GPUs, `--p2v-switch-topology` places each GPU on
+its own downstream port of one X3130 switch in socket order. Eight GPUs
+require a local run without socket networking. Size each BAR0 to cover
+the VRAM used in the guest. For example, a 1 GiB guest VRAM limit needs
+at least a 1 GiB aperture for peer admission. The switch option alone
 does not qualify peer mappings or coherent traffic.
 Preserve the exact QEMU source commit, patch choice, binary hash, launcher
 arguments, and server binary hash in the run record.
 
 The selected gfx1250 AMDKFD driver requires PCIe atomics to guest RAM before
-it exposes a ROCm device. For the two-GPU switch path, pass
+it exposes a ROCm device. For any of these switch layouts, pass
 `--p2v-atomic-root` only with a server that implements aligned guest-RAM
 atomics. The launcher checks that patched QEMU exposes the root and switch
 properties, then enables both root completion widths and routing on that

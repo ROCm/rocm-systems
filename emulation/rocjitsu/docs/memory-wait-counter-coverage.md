@@ -52,9 +52,10 @@ but readiness still requires zero. Mixed hardware event types sharing a counter 
 positions: a nonzero wait proves an ordered result complete only when at least that
 many younger operations in its own class follow it. Generic FLAT on CDNA1–4 is
 treated conservatively as unordered. Zero waits reset this ordering state.
-Each issued generic FLAT instruction occupies both its vector-memory and LDS
-counter positions. This includes empty EXEC on RDNA and CDNA5. On CDNA1–4,
-generic FLAT contributes both positions when EXEC is nonzero.
+With nonzero EXEC, generic FLAT occupies both vector-memory and LDS counter
+positions. With empty EXEC on RDNA3/3.5, FLAT gives no credit toward an older
+LDS result and counts toward VM only while a load or store is outstanding.
+On other RDNA generations and CDNA5, empty FLAT counts toward both.
 Functional execution routes the requesting lanes by address space.
 
 A gfx1250 buffer load with resource TYPE other than 0 produces no register
@@ -105,11 +106,13 @@ release an older load even when the younger load uses the other pipeline.
 Overlapping register writes from different pipelines still require a wait.
 A newer result supersedes a fully covered older dependency only within
 the same ordered class; other classes and unordered results remain tracked.
-On RDNA1 through RDNA3.5, a partial VMcnt wait retires these reads in issue
-order across writeback classes. RDNA3 ISA §5.6 distinguishes VGPR write order
-from in-order counter decrement. LLVM's SIInsertWaitcnts normalizes sample and
-BVH reads to VMEM reads on these targets in counterOutOfOrder, while checking
-the VMEM writeback type separately for overwrites.
+On RDNA1/2, a partial `vmcnt` wait retires these reads across writeback
+classes in issue order. On RDNA3/3.5, samples and ordinary loads share
+that order only when the kernel enables `MEM_ORDERED`. With the bit clear,
+a sample followed by an ordinary load can leave the sample pending after
+`vmcnt(1)`. The static checker also treats an unknown launch mode as
+unordered. Even with `MEM_ORDERED` set, overlapping writes from different
+writeback classes still require a wait.
 
 Indexed LDS results are written to registers in issue order on every target, so
 an incoming indexed LDS load does not need a wait before overwriting a pending
@@ -307,9 +310,11 @@ The probe tested only those two targets.
 | gfx1250 scalar address operations and multi-group VMEM, including async LDS transfers | X translation queue; protect source dwords against overwrite, plus VMEM EXEC. One X unit per instruction, independently of completion-counter units. Tensor DMA has no X event |
 
 Zero-EXEC vector producers generally still contribute positions behind pending requests.
-The checker may skip bookkeeping on an empty queue. On RDNA and CDNA5 generic
-FLAT contributes both positions even with empty EXEC. CDNA1–4 use both counters
-when EXEC is nonzero. Empty-EXEC generic FLAT on CDNA1–4 remains unqualified.
+The checker may skip bookkeeping on an empty queue. On RDNA3/3.5, an empty
+generic FLAT counts toward VM only if a load or store is outstanding. It cannot
+make a partial LDS wait sufficient. On other RDNA generations and CDNA5, empty
+generic FLAT counts toward both counters. Empty-EXEC generic FLAT on CDNA1–4
+remains unqualified.
 Scalar producers do not depend on EXEC. Prefetches that do not
 increment completion counters contribute no entries.
 If a zero-EXEC instruction occupies an X position but no completion position, it

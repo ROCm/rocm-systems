@@ -360,6 +360,9 @@ protected:
   virtual const std::string &soc_config_path() const { return CONFIG_PATH; }
   virtual bool daemon_mode() const { return true; }
   virtual bool install_peer_route() const { return true; }
+  virtual rocjitsu::config::SystemLinkClass peer_link_class() const {
+    return rocjitsu::config::SystemLinkClass::ScaleUp;
+  }
 
   void SetUp() override {
     auto requester = load_standalone_soc(soc_config_path());
@@ -386,8 +389,7 @@ protected:
       graph.endpoints = {{"e0", rocjitsu::config::SystemEndpointKind::Gpu, "requester", ""},
                          {"sw", rocjitsu::config::SystemEndpointKind::Switch, "", ""},
                          {"e1", rocjitsu::config::SystemEndpointKind::Gpu, "owner", ""}};
-      graph.links = {{"e0", "sw", rocjitsu::config::SystemLinkClass::ScaleUp},
-                     {"e1", "sw", rocjitsu::config::SystemLinkClass::ScaleUp}};
+      graph.links = {{"e0", "sw", peer_link_class()}, {"e1", "sw", peer_link_class()}};
     }
     auto routes = project_test_routes(graph, "local");
     ASSERT_EQ(routes.routes().size(), install_peer_route() ? 1u : 0u);

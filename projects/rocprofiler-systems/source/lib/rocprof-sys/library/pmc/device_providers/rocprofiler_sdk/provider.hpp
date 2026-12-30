@@ -5,16 +5,15 @@
 
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "core/agent.hpp"
-#include "library/pmc/collectors/gpu_perf_counter/counter_definitions.hpp"
-#include "library/pmc/collectors/gpu_perf_counter/derived_expression.hpp"
-#include "library/pmc/collectors/gpu_perf_counter/device.hpp"
-#include "library/pmc/collectors/gpu_perf_counter/expression_tree.hpp"
-#include "library/pmc/collectors/gpu_perf_counter/types.hpp"
 #include "library/pmc/common/types.hpp"
+#include "library/pmc/readers/gpu_perf_counter/counter_definitions.hpp"
+#include "library/pmc/readers/gpu_perf_counter/derived_expression.hpp"
+#include "library/pmc/readers/gpu_perf_counter/device.hpp"
+#include "library/pmc/readers/gpu_perf_counter/expression_tree.hpp"
+#include "library/pmc/readers/gpu_perf_counter/types.hpp"
 #include "logger/debug.hpp"
 #include "policies/rocprofiler-sdk/gpu_perf_counters/backend.hpp"
 
-#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -43,10 +42,10 @@ class provider
 {
 public:
     using backend_t = BackendFactory::backend_t;
-    using device_t  = collectors::gpu_perf_counter::device<backend_t>;
+    using device_t  = readers::gpu_perf_counter::device<backend_t>;
 
-    provider(const std::vector<std::shared_ptr<agent>>&           agent_list,
-             const collectors::gpu_perf_counter::enabled_metrics& enabled)
+    provider(const std::vector<std::shared_ptr<agent>>&        agent_list,
+             const readers::gpu_perf_counter::enabled_metrics& enabled)
     : m_backend_api{ BackendFactory::create_backend() }
     {
         configure_agents(agent_list, enabled);
@@ -90,8 +89,8 @@ public:
     }
 
 private:
-    void configure_agents(const std::vector<std::shared_ptr<agent>>&           agent_list,
-                          const collectors::gpu_perf_counter::enabled_metrics& enabled)
+    void configure_agents(const std::vector<std::shared_ptr<agent>>&        agent_list,
+                          const readers::gpu_perf_counter::enabled_metrics& enabled)
     {
         for(const auto& gpu_agent : agent_list)
         {
@@ -191,14 +190,14 @@ private:
     // One SDK counter and the metadata of its dimension instances.
     struct catalog_entry
     {
-        backend_t::counter_id_t                                     counter_id;
-        std::vector<collectors::gpu_perf_counter::counter_metadata> details;
+        backend_t::counter_id_t                                  counter_id;
+        std::vector<readers::gpu_perf_counter::counter_metadata> details;
     };
 
     // Resolves the counter names used in derived counter expressions.
     struct catalog_lookup
     {
-        collectors::gpu_perf_counter::counter_definitions     definitions;
+        readers::gpu_perf_counter::counter_definitions        definitions;
         std::unordered_map<std::string, const catalog_entry*> entries;
     };
 
@@ -206,7 +205,7 @@ private:
     struct resolved_counters
     {
         std::vector<typename backend_t::counter_id_t> config_ids;
-        collectors::gpu_perf_counter::device_counters counters;
+        readers::gpu_perf_counter::device_counters    counters;
     };
 
     [[nodiscard]] std::vector<catalog_entry> query_catalog(
@@ -227,11 +226,11 @@ private:
 
     [[nodiscard]] resolved_counters resolve_counters(
         const std::vector<typename backend_t::counter_id_t>& supported,
-        const collectors::gpu_perf_counter::enabled_metrics& enabled, size_t device_index)
+        const readers::gpu_perf_counter::enabled_metrics& enabled, size_t device_index)
     {
         auto const catalog = query_catalog(supported);
-        auto all_details = std::vector<collectors::gpu_perf_counter::counter_metadata>{};
-        auto lookup      = catalog_lookup{};
+        auto all_details   = std::vector<readers::gpu_perf_counter::counter_metadata>{};
+        auto lookup        = catalog_lookup{};
         for(const auto& entry : catalog)
         {
             all_details.insert(all_details.end(), entry.details.begin(),
@@ -239,7 +238,7 @@ private:
             lookup.entries.try_emplace(entry.details.front().name, &entry);
         }
         lookup.definitions =
-            collectors::gpu_perf_counter::counter_definitions{ all_details };
+            readers::gpu_perf_counter::counter_definitions{ all_details };
 
         auto result = resolved_counters{};
         for(const auto& entry : catalog)
@@ -269,11 +268,11 @@ private:
         {
             try
             {
-                collectors::gpu_perf_counter::derived_expression expression =
-                    collectors::gpu_perf_counter::expression_parser::parse(
+                readers::gpu_perf_counter::derived_expression expression =
+                    readers::gpu_perf_counter::expression_parser::parse(
                         meta.expression, lookup.definitions, counters.slots);
                 is_interval = expression.evaluation ==
-                              collectors::gpu_perf_counter::derived_evaluation::interval;
+                              readers::gpu_perf_counter::derived_evaluation::interval;
                 counters.expressions.insert_or_assign(meta.name, std::move(expression));
             } catch(const std::invalid_argument& e)
             {

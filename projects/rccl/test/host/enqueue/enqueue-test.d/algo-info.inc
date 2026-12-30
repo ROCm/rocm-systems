@@ -502,3 +502,215 @@ TEST_F(EnqueueMicrotest, GetAlgoInfo_SingleRankZeroCost_StaysZeroWithoutATuner) 
   EXPECT_EQ(NCCL_PROTO_SIMPLE, task.protocol);
   EXPECT_FLOAT_EQ(0.0f, sim.estimatedTime);
 }
+
+// ===========================================================================
+// ROCM-36597: a per-call algSelection holds RCCL's tuning after the argmin.
+//
+// RCCL's arch tuning (the rcclUpdateCollective* hooks, the pivot and treeDefined arms, the gfx950 and
+// gfx1200/gfx1201 arms of getAlgoInfo) checks NCCL_ALGO and NCCL_PROTO only. Each may still refine the
+// choice inside the selection, but a pair outside it must not run while the call reports success.
+// ===========================================================================
+
+namespace {
+constexpr rcclTuningMask kRingSimple = GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+constexpr rcclTuningMask kRingLl = GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_LL);
+constexpr rcclTuningMask kTreeLl = GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_LL);
+constexpr rcclTuningMask kTreeSimple = GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE);
+constexpr rcclTuningMask kTree = kTreeLl | GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_LL128) | kTreeSimple;
+}  // namespace
+
+// The ticket's case on gfx1201: a single-node AllReduce of 4 MiB. The protocol hook stands in for
+// rcclGetProtoForGfx120x, which picks Simple above its 16 KiB LL cutoff, and getAlgoInfo forces Ring.
+// Before the fix every selection below ran RING/SIMPLE and returned ncclSuccess.
+TEST_F(EnqueueMicrotest, GetAlgoInfo_Gfx1201AllReduce_RunsWhatTheSelectionNames) {
+  struct {
+    const char* name;
+    rcclTuningMask mask;
+    int algo;
+    int proto;
+  } const cases[] = {
+      {"TREE_LL", kTreeLl, NCCL_ALGO_TREE, NCCL_PROTO_LL},
+      {"TREE_SIMPLE", kTreeSimple, NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE},
+      // TREE names every Tree protocol, so the gfx120x protocol pick inside it stands.
+      {"TREE", kTree, NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE},
+      {"RING_LL", kRingLl, NCCL_ALGO_RING, NCCL_PROTO_LL},
+      // No selection: the arch tuning applies as before.
+      {"automatic", rcclTuningMask(), NCCL_ALGO_RING, NCCL_PROTO_SIMPLE},
+  };
+  for (const auto& c : cases) {
+    AlgoInfoComm cc;
+    SetSingleGpuArch(&cc.base.topo(), "gfx1201");
+    ScriptCheapest(NCCL_ALGO_TREE, NCCL_PROTO_LL);
+    g_rcclUpdateCollectiveProtocol = [](ncclComm*, size_t const&, ncclTaskColl* info) {
+      info->protocol = NCCL_PROTO_SIMPLE;
+    };
+    ncclTaskColl task = NoTunerTask((4 << 20) / sizeof(float));
+    task.algMask = c.mask;
+    ASSERT_EQ(ncclSuccess, getAlgoInfo(cc.get(), &task, 0, 0, 1, nullptr)) << c.name;
+    EXPECT_EQ(c.algo, task.algorithm) << c.name;
+    EXPECT_EQ(c.proto, task.protocol) << c.name;
+  }
+}
+
+// The no-tuner arch arms of getAlgoInfo apply only when their pair is selected: gfx950 moves a small
+// single-node AllReduce to Tree/LL, gfx1200/gfx1201 move a single-node AllReduce to Ring.
+// (The gfx1201 arm outside the selection is covered by the test above.)
+TEST_F(EnqueueMicrotest, GetAlgoInfo_NoTunerArchOverrides_ApplyOnlyInsideTheSelection) {
+  struct {
+    const char* name;
+    const char* gcn;
+    size_t bytes;
+    int cheapAlgo;
+    int cheapProto;
+    rcclTuningMask mask;
+    int algo;
+    int proto;
+  } const cases[] = {
+      {"gfx950 RING_SIMPLE", "gfx950", 128 << 10, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, kRingSimple, NCCL_ALGO_RING,
+       NCCL_PROTO_SIMPLE},
+      {"gfx950 RING_SIMPLE,TREE_LL", "gfx950", 128 << 10, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, kRingSimple | kTreeLl,
+       NCCL_ALGO_TREE, NCCL_PROTO_LL},
+      // The Ring arm keeps the protocol it finds, so Ring/LL must be the pair it asks for.
+      {"gfx1201 TREE_LL,RING_LL", "gfx1201", 4 << 20, NCCL_ALGO_TREE, NCCL_PROTO_LL, kTreeLl | kRingLl, NCCL_ALGO_RING,
+       NCCL_PROTO_LL},
+  };
+  for (const auto& c : cases) {
+    AlgoInfoComm cc;
+    SetSingleGpuArch(&cc.base.topo(), c.gcn);
+    ScriptCheapest(c.cheapAlgo, c.cheapProto);
+    ncclTaskColl task = NoTunerTask(c.bytes / sizeof(float));
+    task.algMask = c.mask;
+    ASSERT_EQ(ncclSuccess, getAlgoInfo(cc.get(), &task, 0, 0, 1, nullptr)) << c.name;
+    EXPECT_EQ(c.algo, task.algorithm) << c.name;
+    EXPECT_EQ(c.proto, task.protocol) << c.name;
+  }
+}
+
+// A selection that does not apply leaves the arch tuning alone: force=0 with no named row available
+// falls back to automatic, and an env-forced function (NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL) ignores
+// the selection. Neither may block the gfx950 Tree/LL arm or fail the call.
+TEST_F(EnqueueMicrotest, GetAlgoInfo_SelectionThatDoesNotApply_KeepsTheArchOverride) {
+  struct {
+    const char* name;
+    rcclTuningMask mask;
+    int force;
+    int envForced;
+  } const cases[] = {
+      {"unavailable NVLS_SIMPLE, force=0", GeneralBit(NCCL_ALGO_NVLS, NCCL_PROTO_SIMPLE), 0, 0},
+      {"RING_SIMPLE on an env-forced function", kRingSimple, 1, 1},
+  };
+  for (const auto& c : cases) {
+    AlgoInfoComm cc;
+    SetSingleGpuArch(&cc.base.topo(), "gfx950");
+    cc.get()->tuningContext.forced[ncclFuncAllReduce] = c.envForced;
+    ScriptCheapest(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+    ncclTaskColl task = NoTunerTask((128 << 10) / sizeof(float));
+    task.algMask = c.mask;
+    task.forceAlgSelection = c.force;
+    ASSERT_EQ(ncclSuccess, getAlgoInfo(cc.get(), &task, 0, 0, 1, nullptr)) << c.name;
+    EXPECT_EQ(NCCL_ALGO_TREE, task.algorithm) << c.name;
+    EXPECT_EQ(NCCL_PROTO_LL, task.protocol) << c.name;
+  }
+}
+
+// rcclUpdateCollectiveAlgorithm and rcclUpdateRemoteFlushAlgoProto can move a Ring choice to Tree. Their
+// fakes cannot change the choice, so the scriptable protocol hook makes the move here. Outside the
+// selection the whole move is undone, including the remote-flush channel count that belonged to it;
+// inside the selection it stands.
+TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_ArchMoveOutsideTheSelection_IsUndoneWithItsChannels) {
+  struct {
+    const char* name;
+    rcclTuningMask mask;
+    int algo;
+    int proto;
+    int nMaxChannels;
+  } const cases[] = {
+      {"RING_SIMPLE", kRingSimple, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, 64},
+      {"RING_SIMPLE,TREE_LL", kRingSimple | kTreeLl, NCCL_ALGO_TREE, NCCL_PROTO_LL, 48},
+  };
+  for (const auto& c : cases) {
+    AlgoInfoComm cc;
+    cc.get()->nChannels = 64;
+    auto task = CostTask(ncclFuncAllReduce);
+    task.algMask = c.mask;
+    CostTable tbl;
+    ScriptCheapest(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+    ASSERT_EQ(ncclSuccess, updateCollCostTable(cc.get(), &task, 1 << 20, 0, 0, 1, 0, tbl.ptr()));
+    g_rcclUpdateCollectiveProtocol = [](ncclComm*, size_t const&, ncclTaskColl* info) {
+      info->algorithm = NCCL_ALGO_TREE;
+      info->protocol = NCCL_PROTO_LL;
+    };
+    g_rcclUpdateRemoteFlushAlgoProtoChannels = 48;
+    ASSERT_EQ(ncclSuccess, topoGetAlgoInfo(cc.get(), &task, 1 << 20, tbl.ptr(), /*simInfo=*/nullptr));
+    EXPECT_EQ(c.algo, task.algorithm) << c.name;
+    EXPECT_EQ(c.proto, task.protocol) << c.name;
+    EXPECT_EQ(c.nMaxChannels, task.nMaxChannels) << c.name;
+  }
+}
+
+// The pivot-A2A arm (Tree/LL capped at 24 channels up to its 2200008-byte cutoff, Ring/Simple above it) and
+// the treeDefined arm (Tree for AllReduce, keeping the protocol) apply only inside the selection, channel cap
+// included. Their unselected behavior is pinned above.
+TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_PivotAndTreeDefinedArms_ApplyOnlyInsideTheSelection) {
+  struct {
+    const char* name;
+    bool pivot;
+    size_t nBytes;
+    int cheapAlgo;
+    int cheapProto;
+    rcclTuningMask mask;
+    int algo;
+    int proto;
+  } const cases[] = {
+      {"pivot <= cutoff, RING_SIMPLE", true, 1 << 20, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, kRingSimple, NCCL_ALGO_RING,
+       NCCL_PROTO_SIMPLE},
+      {"pivot > cutoff, TREE_LL", true, 4 << 20, NCCL_ALGO_TREE, NCCL_PROTO_LL, kTreeLl, NCCL_ALGO_TREE,
+       NCCL_PROTO_LL},
+      {"treeDefined, RING_SIMPLE", false, 1 << 20, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, kRingSimple, NCCL_ALGO_RING,
+       NCCL_PROTO_SIMPLE},
+      {"treeDefined, RING_LL,TREE_LL", false, 1 << 20, NCCL_ALGO_RING, NCCL_PROTO_LL, kRingLl | kTreeLl,
+       NCCL_ALGO_TREE, NCCL_PROTO_LL},
+  };
+  for (const auto& c : cases) {
+    AlgoInfoComm cc;
+    cc.get()->nChannels = 32;
+    if (c.pivot) {
+      cc.base.topo().pivotA2ANumBiRings = 3;
+    } else {
+      cc.base.topo().treeDefined = 1;
+    }
+    auto task = CostTask(ncclFuncAllReduce);
+    task.algMask = c.mask;
+    CostTable tbl;
+    ScriptCheapest(c.cheapAlgo, c.cheapProto);
+    ASSERT_EQ(ncclSuccess, updateCollCostTable(cc.get(), &task, c.nBytes, 0, 0, 1, 0, tbl.ptr())) << c.name;
+    ASSERT_EQ(ncclSuccess, topoGetAlgoInfo(cc.get(), &task, c.nBytes, tbl.ptr(), /*simInfo=*/nullptr)) << c.name;
+    EXPECT_EQ(c.algo, task.algorithm) << c.name;
+    EXPECT_EQ(c.proto, task.protocol) << c.name;
+    EXPECT_EQ(32, task.nMaxChannels) << c.name << ": no arm ran a 24-channel cap";
+  }
+}
+
+// A pair outside the selection can still come from outside RCCL's tuning, here a tuner plugin that
+// claims a blanked cell. With force on the call must fail instead of reporting success; with force
+// off the plugin's row runs.
+TEST_F(EnqueueMicrotest, GetAlgoInfo_PairOutsideTheSelection_FailsOnlyWhenForced) {
+  for (int force : {1, 0}) {
+    AlgoInfoComm cc;
+    ncclTuner_t tuner{};
+    AttachZeroTuner(cc.get(), &tuner);  // writes 0 into TREE/LL whatever the table holds
+    ScriptCheapest(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+    ncclTaskColl task = CostTask(ncclFuncAllReduce);
+    task.count = 1024;
+    task.algMask = kRingSimple;
+    task.forceAlgSelection = force;
+    const ncclResult_t res = getAlgoInfo(cc.get(), &task, 0, 0, 1, nullptr);
+    if (force) {
+      EXPECT_EQ(ncclInvalidArgument, res);
+    } else {
+      ASSERT_EQ(ncclSuccess, res);
+      EXPECT_EQ(NCCL_ALGO_TREE, task.algorithm);
+      EXPECT_EQ(NCCL_PROTO_LL, task.protocol);
+    }
+  }
+}

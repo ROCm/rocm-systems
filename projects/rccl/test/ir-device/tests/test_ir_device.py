@@ -316,6 +316,7 @@ _B128_PROBE_SRC = r"""
 // nccl_device.h pulls the flow helpers in only under __CUDACC_EXTENDED_LAMBDA__; they stand alone.
 #include "nccl_device/impl/flow__ll_funcs.h"
 #include "nccl_device/impl/flow__ll128_funcs.h"
+#include "nccl_device/impl/lsa_flow__funcs.h"
 extern "C" __global__ void compat_store(void* p, uint32_t a) { nccl_st_volatile_v4_u32(p, a, a + 1, a + 2, a + 3); }
 extern "C" __global__ void compat_load(const void* p, uint32_t* o) {
   uint32_t a, b, c, d;
@@ -338,15 +339,16 @@ extern "C" __global__ void flow_ll128_load(const uint64_t* p, uint64_t* o) {
   ncclFlowLL128Load128(p, lo, hi);
   o[0] = lo ^ hi;
 }
+extern "C" __global__ void lsa_flow_post(uint64_t* p, uint64_t v) { ncclLsaFlowFence(); ncclLsaFlowStoreSignal(p, v); }
 """
 
 _PROBE_KERNELS = ("compat_store", "compat_load", "lla2a_store", "lla2a_load",
                   "flow_ll_store", "flow_ll_load", "flow_ll128_store", "flow_ll128_load")
-# Kernels whose helper takes its 128-bit system-scope path on each arch: hip_compat only on
-# gfx942/gfx950, and the flow LL FIFO only on gfx1250 (RCCL_LL_FIFO_SYS_SCOPE).
+# 128-bit system-scope paths: hip_compat on gfx942/gfx950, flow LL store on gfx1250 (RCCL_LL_FIFO_SYS_SCOPE),
+# flow LL load on all (RCCL_HAVE_SYS_B128).
 _PROBE_B128_KERNELS = {
-    "gfx942": set(_PROBE_KERNELS) - {"flow_ll_store", "flow_ll_load"},
-    "gfx950": set(_PROBE_KERNELS) - {"flow_ll_store", "flow_ll_load"},
+    "gfx942": set(_PROBE_KERNELS) - {"flow_ll_store"},
+    "gfx950": set(_PROBE_KERNELS) - {"flow_ll_store"},
     "gfx1250": set(_PROBE_KERNELS) - {"compat_store", "compat_load"},
 }
 
@@ -368,6 +370,22 @@ def _has_av_b128(paths, arch):
 def _kernel_bodies(ir):
     """Map each `define` in textual IR to its body."""
     return {m.group(1): m.group(2) for m in re.finditer(r"^define [^\n]*@(\w+)\([^\n]*\{\n(.*?)^\}", ir, re.S | re.M)}
+
+
+def _compile_probe(paths, tmp_path, arch):
+    """Textual IR of the b128 probe built for `arch` at -O3 against the hipified headers."""
+    src = tmp_path / "b128_probe.hip"
+    src.write_text(_B128_PROBE_SRC)
+    # Build include/ first, as for llvm_ir: a GIN build copies the rocSHMEM headers there, not into the hipify tree.
+    probe = subprocess.run(
+        [paths.AMDCLANGPP, "-x", "hip", "--cuda-device-only", f"--offload-arch={arch}", "-O3",
+         "-D__HIP_PLATFORM_AMD__=1", "-DNCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1",
+         f"-I{paths.GENERATED_INC}", f"-I{paths.HIPIFY_INC}", f"-I{os.path.join(paths.HIPIFY_INC, 'nccl_device')}",
+         "-emit-llvm", "-S", "-o", "-", str(src)],
+        capture_output=True, text=True,
+    )
+    assert probe.returncode == 0, f"compiling the b128 probe for {arch} failed:\n{probe.stderr[-2000:]}"
+    return probe.stdout
 
 
 @pytest.mark.ir_device
@@ -392,22 +410,44 @@ def test_b128_accesses_use_upstream_builtins(ir_bitcode, paths, tmp_path):
     # Not vacuous: the GIN barrier's proxy descriptor writes are 128-bit stores.
     assert re.search(r"@llvm\.amdgcn\.av\.store\.b128", bitcode_ir), f"no 128-bit system-scope store in {ir_bitcode}"
 
-    src = tmp_path / "b128_probe.hip"
-    src.write_text(_B128_PROBE_SRC)
     archs = [paths.ARCH] + (["gfx1250"] if paths.ARCH != "gfx1250" and _has_av_b128(paths, "gfx1250") else [])
     for arch in archs:
-        probe = subprocess.run(
-            [paths.AMDCLANGPP, "-x", "hip", "--cuda-device-only", f"--offload-arch={arch}", "-O3",
-             "-D__HIP_PLATFORM_AMD__=1", "-DNCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1",
-             f"-I{paths.HIPIFY_INC}", f"-I{os.path.join(paths.HIPIFY_INC, 'nccl_device')}", f"-I{paths.GENERATED_INC}",
-             "-emit-llvm", "-S", "-o", "-", str(src)],
-            capture_output=True, text=True,
-        )
-        assert probe.returncode == 0, f"compiling the b128 probe for {arch} failed:\n{probe.stderr[-2000:]}"
-        bodies = _kernel_bodies(probe.stdout)
+        bodies = _kernel_bodies(_compile_probe(paths, tmp_path, arch))
         assert set(_PROBE_KERNELS) <= set(bodies), f"{arch}: probe kernels missing from IR: {set(_PROBE_KERNELS) - set(bodies)}"
         legacy = {k for k in _PROBE_KERNELS if re.search(_LEGACY_B128, bodies[k])}
         assert not legacy, f"{arch}: these helpers still call the AMD-only global b128 builtins: {sorted(legacy)}"
         # Not vacuous: every helper with a 128-bit path on this arch must reach the av intrinsic.
         missing = {k for k in _PROBE_B128_KERNELS.get(arch, ()) if not re.search(r"@llvm\.amdgcn\.av\.(?:store|load)\.b128", bodies[k])}
         assert not missing, f"{arch}: no av b128 access in {sorted(missing)}"
+
+
+# The flow LL poll load: one 128-bit load where RCCL_HAVE_SYS_B128, else two 64-bit atomic loads (gfx90a).
+_POLL_LOAD = r"@llvm\.amdgcn\.(?:av|global)\.load\.b128[^\n]*metadata (![0-9]+)\)|load atomic i64, [^\n]*"
+
+
+@pytest.mark.ir_device
+def test_flow_ll_poll_reloads_at_system_scope(paths, tmp_path):
+    """ncclFlowLLLoad reloads the FIFO line on every spin, at system scope: a load hoisted out of the loop or at a
+    narrower scope spins on a stale line. Also pins the system-scope fence before the LSA Flow signal store.
+    Compile-only, for the 128-bit arches and the gfx90a 64-bit fallback.
+    """
+    if not os.path.isdir(paths.HIPIFY_INC) or not os.access(paths.AMDCLANGPP, os.X_OK):
+        pytest.skip(f"needs {paths.AMDCLANGPP} and the hipify-staged headers in {paths.HIPIFY_INC}")
+    archs = ["gfx90a", "gfx942", "gfx950"] + (["gfx1250"] if _has_av_b128(paths, "gfx1250") else [])
+    for arch in archs:
+        ir = _compile_probe(paths, tmp_path, arch)
+        body = _kernel_bodies(ir)["flow_ll_load"]
+        blocks = re.split(r"^(?=\d+:)", body, flags=re.M)  # blocks[0] is the entry block
+        loads = [(i, m) for i, block in enumerate(blocks) for m in re.finditer(_POLL_LOAD, block)]
+        expected = 2 if arch == "gfx90a" else 1
+        assert len(loads) == expected, f"{arch}: unexpected poll loads {[m.group(0) for _, m in loads]}"
+        for i, m in loads:
+            label = blocks[i].split(":", 1)[0]
+            back_edge = any(re.search(rf"label %{label}\b", b) for b in blocks[i:]) if i > 0 else False
+            assert back_edge, f"{arch}: the poll load is not inside the spin loop: {m.group(0)}"
+            scope = re.search(rf"^{m.group(1)} = !\{{!\"(\w*)\"\}}", ir, re.M) if m.group(1) else None
+            scope = scope.group(1) if scope else ("" if m.group(1) is None else "unknown")
+            assert scope == "" and "syncscope" not in m.group(0), f"{arch}: poll load not at system scope: {m.group(0)}"
+        post = _kernel_bodies(ir)["lsa_flow_post"]
+        fenced = re.search(r"^\s*fence acq_rel\n\s*store atomic i64", post, re.M)
+        assert fenced, f"{arch}: no system-scope fence before the LSA Flow signal store:\n{post}"

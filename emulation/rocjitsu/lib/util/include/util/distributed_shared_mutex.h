@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -91,16 +92,27 @@ public:
     __tsan_mutex_pre_lock(this, 0);
 #endif
     writers_.lock();
-    for (auto &shard : shards_) {
-      if (shard.count.fetch_sub(1, std::memory_order_acquire) != 1) {
-        while (uint32_t readers = shard.count.load(std::memory_order_acquire)) {
-          shard.count.wait(readers, std::memory_order_relaxed);
-        }
-      }
-    }
+    drain_readers();
 #ifdef ROCJITSU_DISTRIBUTED_MUTEX_TSAN
     __tsan_mutex_post_lock(this, 0, 0);
 #endif
+  }
+
+  /// Let a caller bound its wait for another writer. Once admitted,
+  /// exclude new readers and drain existing ones exactly as lock() does.
+  bool lock_writer_for(std::chrono::milliseconds timeout) {
+#ifdef ROCJITSU_DISTRIBUTED_MUTEX_TSAN
+    __tsan_mutex_pre_lock(this, __tsan_mutex_try_lock);
+#endif
+    const bool acquired = writers_.try_lock() || writers_.try_lock_for(timeout);
+    if (acquired) {
+      drain_readers();
+    }
+#ifdef ROCJITSU_DISTRIBUTED_MUTEX_TSAN
+    __tsan_mutex_post_lock(
+        this, __tsan_mutex_try_lock | (acquired ? 0 : __tsan_mutex_try_lock_failed), 0);
+#endif
+    return acquired;
   }
 
   bool try_lock() {
@@ -142,7 +154,7 @@ private:
     std::atomic<uint32_t> count{1};
   };
   std::array<Shard, kShards> shards_;
-  std::mutex writers_;
+  std::timed_mutex writers_;
 
   std::atomic<uint32_t> &reader_count() { return shards_[util::reader_shard<kShards>()].count; }
 
@@ -155,6 +167,16 @@ private:
       }
     }
     return false;
+  }
+
+  void drain_readers() {
+    for (auto &shard : shards_) {
+      if (shard.count.fetch_sub(1, std::memory_order_acquire) != 1) {
+        while (uint32_t readers = shard.count.load(std::memory_order_acquire)) {
+          shard.count.wait(readers, std::memory_order_relaxed);
+        }
+      }
+    }
   }
 
   void unlock_prefix(size_t count) {

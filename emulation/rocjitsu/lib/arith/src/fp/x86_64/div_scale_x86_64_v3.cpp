@@ -108,7 +108,7 @@ __m256i scale_value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool quiet_n
   constexpr int threshold = Width == 32 ? 96 : 768, scale = Width == 32 ? 64 : 128;
   auto zero = VectorOps::set(0), one = VectorOps::set(1), inf = VectorOps::set(F::infinity),
        signbit = VectorOps::set(F::sign), magmask = VectorOps::set(F::sign - 1);
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     a = VectorOps::select(VectorOps::eq(_mm256_and_si256(a, inf), zero),
                           _mm256_and_si256(a, signbit), a);
     b = VectorOps::select(VectorOps::eq(_mm256_and_si256(b, inf), zero),
@@ -189,7 +189,7 @@ __m256i scale_value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool quiet_n
                                                                      _mm256_and_si256(kept, one))),
                           shift);
   }
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   auto overflow_limit = inf;
   if (rounding) {
     auto away = rounding == 1   ? VectorOps::eq(sign, zero)
@@ -211,7 +211,7 @@ __m256i scale_value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool quiet_n
       _mm256_or_si256(a, quiet), result);
   result = VectorOps::select(VectorOps::either(VectorOps::eq(bm, zero), VectorOps::eq(cm, zero)),
                              VectorOps::set(F::sign | F::infinity | F::quiet), result);
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     result = VectorOps::select(VectorOps::eq(_mm256_and_si256(result, inf), zero),
                                _mm256_and_si256(result, signbit), result);
   }
@@ -239,14 +239,14 @@ __m256i scale_value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool quiet_n
     result = VectorOps::select(VectorOps::eq(exponent, inf), result, scaled);
     result = VectorOps::select(VectorOps::eq(exponent, zero), zero, result);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     const auto unclamped = result;
     auto negative = VectorOps::inverse(VectorOps::eq(_mm256_and_si256(result, signbit), zero));
     result =
         VectorOps::select(VectorOps::either(negative, VectorOps::gt(result, inf)), zero, result);
     auto one = VectorOps::set(uint64_t(F::bias) << F::fraction);
     result = VectorOps::select(VectorOps::gt(result, one), one, result);
-    if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
       result = VectorOps::select(
           VectorOps::gt(_mm256_and_si256(unclamped, VectorOps::set(F::sign - 1)), inf), unclamped,
           result);
@@ -269,7 +269,7 @@ template <int Width> __m256i load(const uint32_t *const *v, int lane, uint32_t m
   } else {
     result = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v[0] + lane));
   }
-  auto flip = VectorOps::set(mode & (RJ_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
+  auto flip = VectorOps::set(mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
   return _mm256_xor_si256(result, flip);
 }
 

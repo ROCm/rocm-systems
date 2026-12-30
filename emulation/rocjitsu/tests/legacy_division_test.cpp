@@ -156,8 +156,8 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
               if (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
                 // The FMAS midpoint is inexact under each nonempty GFX10 rounding
                 // case. FIXUP receives a zero denominator in the last active lane.
-                const uint32_t causes = operation == 1   ? RJ_ARITH_EXCEPTION_INEXACT
-                                        : operation == 2 ? RJ_ARITH_EXCEPTION_FLOAT_DIV0
+                const uint32_t causes = operation == 1   ? RJ_INTERNAL_ARITH_EXCEPTION_INEXACT
+                                        : operation == 2 ? RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0
                                                          : 0;
                 EXPECT_EQ(wave->trapsts(), 0x100U | (exec_mask ? causes : 0));
               }

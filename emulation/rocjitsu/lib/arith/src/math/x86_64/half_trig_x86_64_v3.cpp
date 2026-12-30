@@ -41,7 +41,7 @@ __m256i output(__m256i bits, uint32_t mode, bool preserve_nan) {
     bits =
         _mm256_blendv_epi8(bits, scaled, _mm256_cmpgt_epi32(_mm256_set1_epi32(0x7c00), magnitude));
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     const __m256i negative = _mm256_cmpgt_epi32(bits, _mm256_set1_epi32(0x7fff));
     const __m256i nan = _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7c00));
     auto clamped = _mm256_blendv_epi8(_mm256_min_epu32(bits, _mm256_set1_epi32(0x3c00)), zero,
@@ -55,16 +55,17 @@ __m256i output(__m256i bits, uint32_t mode, bool preserve_nan) {
 // inactive destination lanes.
 template <bool Cosine>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a) {
-  const int a_shift = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  const int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int a_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  const int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const __m256i keep = _mm256_set1_epi32(d_shift ? 0xffff : -65536);
   for (int lane = 0; lane < 32; lane += 8) {
     auto words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
-    auto raw = _mm256_and_si256(_mm256_srl_epi32(words, _mm_cvtsi32_si128(a_shift)),
-                                _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-    raw = _mm256_xor_si256(raw, _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? 0x8000 : 0));
+    auto raw =
+        _mm256_and_si256(_mm256_srl_epi32(words, _mm_cvtsi32_si128(a_shift)),
+                         _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+    raw = _mm256_xor_si256(raw, _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x8000 : 0));
     auto input = half_input<false>(words, a_shift, mode);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       auto tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400),
                                      _mm256_and_si256(raw, _mm256_set1_epi32(0x7fff)));
       input = _mm256_blendv_ps(input, _mm256_and_ps(input, _mm256_set1_ps(-0.0f)),
@@ -79,18 +80,18 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
                          _mm256_cmpeq_epi32(_mm256_and_si256(raw, _mm256_set1_epi32(0x7fff)),
                                             _mm256_set1_epi32(Cosine ? 0x3251 : 0x2abc)));
     result = _mm256_add_epi32(result, repair);
-    if (!(flags & RJ_ARITH_FP_IEEE_MODE)) {
+    if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
       auto nan = _mm256_cmpgt_epi32(_mm256_and_si256(raw, _mm256_set1_epi32(0x7fff)),
                                     _mm256_set1_epi32(0x7c00));
       result = _mm256_blendv_epi8(result, raw, nan);
     }
-    if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
       auto tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400),
                                      _mm256_and_si256(result, _mm256_set1_epi32(0x7fff)));
       result =
           _mm256_blendv_epi8(result, _mm256_and_si256(result, _mm256_set1_epi32(0x8000)), tiny);
     }
-    result = output(result, mode, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+    result = output(result, mode, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
     result = _mm256_sll_epi32(result, _mm_cvtsi32_si128(d_shift));
     const __m256i previous = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(d + lane));
     result = _mm256_or_si256(result, _mm256_and_si256(previous, keep));

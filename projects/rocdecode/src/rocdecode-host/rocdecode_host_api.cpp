@@ -31,6 +31,11 @@ THE SOFTWARE.
 rocDecStatus ROCDECAPI
 rocDecCreateDecoderHost(rocDecDecoderHandle *decoder_handle, RocDecoderHostCreateInfo *decoder_create_info) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(decoder_handle) + ", " + RocDecFmtPtr(decoder_create_info));
+    // A failed create returns NULL in *decoder_handle. Clearing it first covers every failure below, so a caller that
+    // destroys the handle after a failed create can't destroy a stale handle left in its variable.
+    if (decoder_handle != nullptr) {
+        *decoder_handle = nullptr;
+    }
     if (decoder_handle == nullptr || decoder_create_info == nullptr) {
         CriticalLog(g_rocdec_logger, "Null pointer");
         FunctionExitLog(g_rocdec_logger);
@@ -45,8 +50,15 @@ rocDecCreateDecoderHost(rocDecDecoderHandle *decoder_handle, RocDecoderHostCreat
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_INITIALIZED;
     }
-    *decoder_handle = handle;
     rocDecStatus ret = static_cast<DecHandleHost *>(handle)->roc_decoder_host_->InitializeDecoder();
+    if (ret != ROCDEC_SUCCESS) {
+        // A failed create returns no handle, so the caller has nothing to destroy. Free what InitializeDecoder
+        // allocated before it failed, such as the codec context, here.
+        delete static_cast<DecHandleHost *>(handle);
+        FunctionExitLog(g_rocdec_logger);
+        return ret;
+    }
+    *decoder_handle = handle;
     FunctionExitLog(g_rocdec_logger);
     return ret;
 }
@@ -100,6 +112,12 @@ rocDecDecodeFrameHost(rocDecDecoderHandle decoder_handle, _RocdecPicParamsHost *
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(decoder_handle) + ", " + RocDecFmtPtr(pic_params));
     if (decoder_handle == nullptr || pic_params == nullptr) {
         CriticalLog(g_rocdec_logger, "Null pointer");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_INVALID_PARAMETER;
+    }
+    // Null data with a zero length is the end of stream packet; with a non-zero length it faults in SubmitDecode().
+    if (pic_params->bitstream_data == nullptr && pic_params->bitstream_data_len > 0) {
+        CriticalLog(g_rocdec_logger, "Null bitstream data with a non-zero bitstream data length");
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
@@ -216,6 +234,9 @@ const char* ROCDECAPI rocDecGetErrorNameHost(rocDecStatus rocdec_status) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(rocdec_status));
     const char* name;
     switch (rocdec_status) {
+        case ROCDEC_SUCCESS:
+            name = "ROCDEC_SUCCESS";
+            break;
         case ROCDEC_DEVICE_INVALID:
             name = "ROCDEC_DEVICE_INVALID";
             break;

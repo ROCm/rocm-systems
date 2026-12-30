@@ -283,8 +283,12 @@ private:
   /// is still being built therefore takes the gate, which costs a little and
   /// excludes nothing.
   [[nodiscard]] std::optional<util::ObservableSharedMutex::ExclusiveGuard> exclude_mapped_copies();
-  [[nodiscard]] simdojo::DmaAccessOutcome atomic_destination(uint64_t guest_phys, uint32_t width,
-                                                             bool to_guest) const;
+  /// Apply a single shared-word operation while retaining the selected guest
+  /// mapping or all overlapping peer grants through the memory effect.
+  /// The operation returns true if it wrote the word.
+  template <typename Effect>
+  [[nodiscard]] simdojo::DmaAccessOutcome
+  with_atomic_word(uint64_t guest_phys, uint32_t width, simdojo::DmaAccess access, Effect effect);
   [[nodiscard]] bool
   finish_session_reset(simdojo::ResetKind kind,
                        std::shared_ptr<simdojo::PciTransportSession> closing_session);

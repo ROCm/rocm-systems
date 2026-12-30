@@ -2010,15 +2010,10 @@ ncclResult_t ncclTopoGetAlgoTime(struct ncclComm* comm, int coll, int algorithm,
 #include "rccl_arch_thresholds.h"
 
 void rcclApplyTuningOverrides(struct ncclTopoSystem* system) {
-  auto nicInfo = rcclPrimaryNic();
-  if (IsArchMatch(system->nodes[GPU].nodes[0].gpu.gcn, "gfx950")) {
-    system->tuning = 6;
-  }
-
-  if (nicInfo.type == rcclIBNicTypeAINIC) {
-    if (IsArchMatch(system->nodes[GPU].nodes[0].gpu.gcn, "gfx942")) {
-      system->tuning = 8;
-    }
+  // Takes precedence over the tuning option a Rome topology model has just set.
+  const char* arch = system->nodes[GPU].nodes[0].gpu.gcn;
+  if (IsArchMatch(arch, "gfx950") || (rcclUseAinic() && IsArchMatch(arch, "gfx942"))) {
+    system->tuning = rcclGetTuningIndexForArch(arch);
   }
 }
 
@@ -2027,26 +2022,35 @@ void rcclApplyTuningOverrides(struct ncclTopoSystem* system) {
  * takes gfx arch name as C-style string and returns a tuning index to
  */
 int rcclGetTuningIndexForArch(const char* gfxarch) {
-  static const std::vector<std::pair<std::string, int>> tuningIndexMap = {
-    {"gfx906", 0},  {"gfx908", 0},  {"gfx90a", 0},  {"gfx942", 5},  {"gfx950", 6},  {"gfx1250", 11}, {"gfx1030", 0},
-    {"gfx1100", 10}, {"gfx1101", 10}, {"gfx1102", 10}, {"gfx1151", 9},
-    {"gfx1170", 12}, {"gfx1171", 12}, {"gfx1200", 7}, {"gfx1201", 7}
+  struct ArchTuningIndex {
+    const char* archPrefix;
+    int index;
+    int ainicIndex;  // used when the primary NIC is an AMD Pensando AI NIC
   };
-
-  static const std::vector<std::pair<std::string, int>> tuningIndexMapAINIC = {
-    {"gfx906", 0},  {"gfx908", 0},  {"gfx90a", 0},  {"gfx942", 8},  {"gfx950", 6},  {"gfx1250", 11},
-    {"gfx1030", 0}, {"gfx1100", 10}, {"gfx1102", 10}, {"gfx1170", 12}, {"gfx1171", 12},
-    {"gfx1200", 7}, {"gfx1201", 7}
+  static const ArchTuningIndex tuningIndexTable[] = {
+    // arch      index  ainicIndex
+    {"gfx906",   0,     0},
+    {"gfx908",   0,     0},
+    {"gfx90a",   0,     0},
+    {"gfx942",   5,     8},
+    {"gfx950",   6,     6},
+    {"gfx1250",  11,    11},
+    {"gfx1030",  0,     0},
+    {"gfx1100",  10,    10},
+    {"gfx1101",  10,    10},
+    {"gfx1102",  10,    10},
+    {"gfx1151",  9,     9},
+    {"gfx1170",  12,    12},
+    {"gfx1171",  12,    12},
+    {"gfx1200",  7,     7},
+    {"gfx1201",  7,     7},
   };
 
   if (gfxarch == nullptr) return 0;
-  std::string arch(gfxarch);
-  auto nicInfo = rcclPrimaryNic();
-  const auto& tuningMap = (nicInfo.type == rcclIBNicTypeAINIC) ? tuningIndexMapAINIC : tuningIndexMap;
-  for (const auto& p : tuningMap) {
-    const std::string& prefix = p.first;
-    if (arch.size() >= prefix.size() && arch.compare(0, prefix.size(), prefix) == 0) {
-      return p.second;
+  const bool ainic = rcclUseAinic();
+  for (const auto& entry : tuningIndexTable) {
+    if (strncmp(gfxarch, entry.archPrefix, strlen(entry.archPrefix)) == 0) {
+      return ainic ? entry.ainicIndex : entry.index;
     }
   }
   return 0;

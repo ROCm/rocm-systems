@@ -4667,13 +4667,10 @@ def amdsmi_get_power_info(processor_handle: processor_handle_t) -> Dict[str, cty
         "ubb_power": power_info.ubb_power,
     }
 
+    # Unavailable members hold UINT32_MAX or UINT64_MAX; the WSL backend also
+    # leaves UINT32_MAX in uint64_t members. A smaller maximum such as 255 is real.
     for key, value in power_info_dict.items():
-        if value in (
-            MaxUIntegerTypes.UINT8_T,
-            MaxUIntegerTypes.UINT16_T,
-            MaxUIntegerTypes.UINT32_T,
-            MaxUIntegerTypes.UINT64_T,
-        ):
+        if value in (MaxUIntegerTypes.UINT32_T, MaxUIntegerTypes.UINT64_T):
             power_info_dict[key] = "N/A"
 
     return power_info_dict
@@ -7271,7 +7268,8 @@ def amdsmi_get_gpu_od_volt_curve_regions(
 
     result = []
 
-    for index in range(region_count.value):
+    # Read no more records than the buffer holds.
+    for index in range(min(region_count.value, num_regions)):
         result.extend(
             [
                 {
@@ -7370,13 +7368,23 @@ def amdsmi_status_code_to_string(status: amdsmi_wrapper.amdsmi_status_t) -> Unio
 
 
 def amdsmi_get_gpu_compute_process_info() -> List[Dict[str, int]]:
-    num_items = ctypes.c_uint32(0)
     nullptr = POINTER(amdsmi_wrapper.amdsmi_process_info_t)()
-    _check_res(amdsmi_wrapper.amdsmi_get_gpu_compute_process_info(nullptr, ctypes.byref(num_items)))
+    # A process that starts between the count and the read makes the read
+    # return INSUFFICIENT_SIZE; count again. Processes that keep starting make
+    # the call fail after count_attempts instead of looping.
+    count_attempts = 3
+    for _ in range(count_attempts):
+        num_items = ctypes.c_uint32(0)
+        _check_res(
+            amdsmi_wrapper.amdsmi_get_gpu_compute_process_info(nullptr, ctypes.byref(num_items))
+        )
+        procs = (amdsmi_wrapper.amdsmi_process_info_t * num_items.value)()
+        ret = amdsmi_wrapper.amdsmi_get_gpu_compute_process_info(procs, ctypes.byref(num_items))
+        if ret != amdsmi_wrapper.AMDSMI_STATUS_INSUFFICIENT_SIZE:
+            break
+    _check_res(ret)
 
-    procs = (amdsmi_wrapper.amdsmi_process_info_t * num_items.value)()
-    _check_res(amdsmi_wrapper.amdsmi_get_gpu_compute_process_info(procs, ctypes.byref(num_items)))
-
+    # The read lowers num_items when processes exited after the count.
     return [
         {
             "process_id": proc.process_id,
@@ -7385,7 +7393,7 @@ def amdsmi_get_gpu_compute_process_info() -> List[Dict[str, int]]:
             "cu_occupancy": proc.cu_occupancy,
             "evicted_time": proc.evicted_time,
         }
-        for proc in procs
+        for proc in procs[: num_items.value]
     ]
 
 
@@ -7413,20 +7421,28 @@ def amdsmi_get_gpu_compute_process_gpus(pid: int) -> List[int]:
     if not isinstance(pid, int):
         raise AmdSmiParameterException(pid, int)
 
-    num_devices = ctypes.c_uint32(0)
     nullptr = POINTER(ctypes.c_uint32)()
-    _check_res(
-        amdsmi_wrapper.amdsmi_get_gpu_compute_process_gpus(pid, nullptr, ctypes.byref(num_devices))
-    )
-
-    dv_indices = (ctypes.c_uint32 * num_devices.value)()
-    _check_res(
-        amdsmi_wrapper.amdsmi_get_gpu_compute_process_gpus(
+    # As in amdsmi_get_gpu_compute_process_info(), count again when the process
+    # starts using another GPU between the count and the read.
+    count_attempts = 3
+    for _ in range(count_attempts):
+        num_devices = ctypes.c_uint32(0)
+        _check_res(
+            amdsmi_wrapper.amdsmi_get_gpu_compute_process_gpus(
+                pid, nullptr, ctypes.byref(num_devices)
+            )
+        )
+        dv_indices = (ctypes.c_uint32 * num_devices.value)()
+        ret = amdsmi_wrapper.amdsmi_get_gpu_compute_process_gpus(
             pid, dv_indices, ctypes.byref(num_devices)
         )
-    )
+        if ret != amdsmi_wrapper.AMDSMI_STATUS_INSUFFICIENT_SIZE:
+            break
+    _check_res(ret)
 
-    return [dv_index.value for dv_index in dv_indices]
+    # The read lowers num_devices when the process stopped using a GPU after the
+    # count.
+    return list(dv_indices[: num_devices.value])
 
 
 def amdsmi_gpu_xgmi_error_status(processor_handle: processor_handle_t) -> AmdSmiXgmiStatus:

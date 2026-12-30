@@ -137,6 +137,69 @@ TEST_F(DevCommCacheTest, InvalidCapacityEnvironmentDoesNotReplaceCurrentValue) {
   }
 }
 
+class PipeControlSlotsTest : public DevCommCacheTest {
+protected:
+  int savedSlots = 0;
+  std::string savedSlotsEnv;
+  bool hadSlotsEnv = false;
+  ReshardLogLevel savedLogLevel = RESHARD_LOG_WARN;
+  std::string savedLogLevelEnv;
+  bool hadLogLevelEnv = false;
+
+  void SetUp() override {
+    DevCommCacheTest::SetUp();
+    savedSlots = gReshardPipeControlSlots;
+    const char* value = getenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS");
+    if (value != nullptr) { hadSlotsEnv = true; savedSlotsEnv = value; }
+    savedLogLevel = reshardGetLogLevel();
+    value = getenv("NCCL_RESHARD_LOG_LEVEL");
+    if (value != nullptr) { hadLogLevelEnv = true; savedLogLevelEnv = value; }
+  }
+
+  void TearDown() override {
+    gReshardPipeControlSlots = savedSlots;
+    if (hadSlotsEnv) setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", savedSlotsEnv.c_str(), 1);
+    else unsetenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS");
+    if (hadLogLevelEnv) setenv("NCCL_RESHARD_LOG_LEVEL", savedLogLevelEnv.c_str(), 1);
+    else unsetenv("NCCL_RESHARD_LOG_LEVEL");
+    reshardSetLogLevel(savedLogLevel);
+    DevCommCacheTest::TearDown();
+  }
+};
+
+TEST_F(PipeControlSlotsTest, EnvironmentAcceptsMaximumAndIgnoresLargerValues) {
+  gReshardPipeControlSlots = 7;
+  ASSERT_EQ(0, setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", "256", 1));
+  applyReshardEnv();
+  EXPECT_EQ(256, gReshardPipeControlSlots);
+  EXPECT_EQ(256, STAGING_PIPE_MAX_CONTROL_SLOTS);
+
+  gReshardPipeControlSlots = 7;
+  ASSERT_EQ(0, setenv("NCCL_RESHARD_PIPE_CONTROL_SLOTS", "257", 1));
+  // The warning is the only output checked, and applyReshardEnv reapplies NCCL_RESHARD_LOG_LEVEL.
+  ASSERT_EQ(0, setenv("NCCL_RESHARD_LOG_LEVEL", "WARN", 1));
+  testing::internal::CaptureStdout();
+  applyReshardEnv();
+  const std::string out = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(7, gReshardPipeControlSlots);
+  EXPECT_NE(std::string::npos, out.find("ignoring NCCL_RESHARD_PIPE_CONTROL_SLOTS=257"));
+}
+
+TEST_F(PipeControlSlotsTest, NewSignatureFailsOnceSlotsAreExhausted) {
+  gReshardPipeControlSlots = 2;
+  ReshardStagingPipeSignature signatures[3] = {};
+  for (int i = 0; i < 3; i++) signatures[i].tensorSignature.srcNdims = i + 1;
+  int slot = -1;
+  ASSERT_EQ(ncclSuccess, reshardGetOrCreatePersistentControlSlot(comm, signatures[0], 0, &slot));
+  EXPECT_EQ(0, slot);
+  ASSERT_EQ(ncclSuccess, reshardGetOrCreatePersistentControlSlot(comm, signatures[1], 0, &slot));
+  EXPECT_EQ(1, slot);
+  EXPECT_EQ(ncclInvalidArgument, reshardGetOrCreatePersistentControlSlot(comm, signatures[2], 0, &slot));
+  EXPECT_NE(std::string::npos, std::string(ncclM2nGetLastError()).find("PIPE persistent control slots exhausted"));
+  ASSERT_EQ(ncclSuccess, reshardGetOrCreatePersistentControlSlot(comm, signatures[0], 0, &slot));
+  EXPECT_EQ(0, slot);
+}
+
 struct ReleaseGate {
   cudaStream_t stream = nullptr;
   std::atomic<bool> open{false};
@@ -200,13 +263,13 @@ TEST_F(DevCommCacheTest, MultiBucketFallbackReturnsBeforeSplitSetup) {
 TEST_F(DevCommCacheTest, StagingPoolCapsEntriesPerGpu) {
   StagingBufferState* state = nullptr;
   for (int i = 0; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(0);
-  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, &state));
+  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, false, &state));
   EXPECT_EQ(nullptr, state);
 
   // The same number of entries on another GPU leaves room on this one.
   cacheFinalize();
   for (int i = 0; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(1);
-  ASSERT_EQ(ncclSuccess, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, &state));
+  ASSERT_EQ(ncclSuccess, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, false, &state));
   EXPECT_NE(nullptr, state);
   EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm, 1, stream));
   EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream));
@@ -238,7 +301,8 @@ TEST_F(DevCommCacheTest, HostRmaChannelSizePoolIgnoresCallOrder) {
     for (int active : {manyFirst ? many : few, manyFirst ? few : many}) {
       StagingBufferState* state = nullptr;
       const ncclResult_t r =
-        ensureStagingBufferPool(comm, 1, stream, active, stagingPoolCapacityChannels(true, true, active), 1, &state);
+        ensureStagingBufferPool(comm, 1, stream, active, stagingPoolCapacityChannels(true, true, active), 1, false,
+                                &state);
       if (active == many) {
         EXPECT_NE(ncclSuccess, r);
         EXPECT_EQ(nullptr, state);
@@ -274,11 +338,11 @@ TEST_F(DevCommCacheTest, StagingPoolCountsRealEntriesOnTheirGpu) {
   ASSERT_EQ(cudaSuccess, cudaStreamCreateWithFlags(&stream1, cudaStreamNonBlocking));
 
   StagingBufferState* state = nullptr;
-  EXPECT_EQ(ncclSuccess, ensureStagingBufferPool(comm1, 1, stream1, 1, 1, 1, &state));
+  EXPECT_EQ(ncclSuccess, ensureStagingBufferPool(comm1, 1, stream1, 1, 1, 1, false, &state));
   EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm1, 1, stream1));
   for (int i = 1; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(1);
   state = nullptr;
-  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm1, 2, stream1, 1, 1, 1, &state));
+  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm1, 2, stream1, 1, 1, 1, false, &state));
   EXPECT_EQ(nullptr, state);
 
   EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream1));

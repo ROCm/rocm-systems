@@ -472,6 +472,9 @@ message GpuUsageInfo {
   JobStatsSummary memory_clock = 14;
   JobStatsSummary gpu_temperature = 15;
   JobStatsSummary pcie_total = 16;
+  uint32 pcie_lc_perf_other_end_recovery_count = 17;
+  uint32 pcie_nak_sent_count_acc = 18;
+  uint32 pcie_nak_rcvd_count_acc = 19;
 }
 
 message RdcProcessStatsInfo {
@@ -530,18 +533,22 @@ message DiagnosticPerGpuResult {
 message DiagnosticTestResult {
   uint32 status = 1;
   DiagnosticDetail details = 2;
+  // rdc_diag_test_cases_t of rdc.h, which rdcd and the client cast to and from.
   enum DiagnosticTestCase {
     COMPUTE_PROCESS = 0;
-    SDMA_QUEUE = 1;
-    COMPUTE_QUEUE = 2;
-    VRAM_CHECK = 3;
-    SYS_MEM_CHECK = 4;
-    NODE_TOPOLOGY = 5;
-    GPU_PARAMETERS = 6;
-    RVS_GST_TEST = 7;
-    RVS_MEMBW_TEST = 8;
-    RVS_H2DD2H_TEST = 9;
-    RVS_IET_TEST = 10;
+    COMPUTE_QUEUE = 1;
+    SYS_MEM_CHECK = 2;
+    NODE_TOPOLOGY = 3;
+    GPU_PARAMETERS = 4;
+    RVS_GST_TEST = 5;
+    RVS_MEMBW_TEST = 6;
+    RVS_H2DD2H_TEST = 7;
+    RVS_IET_TEST = 8;
+    RVS_GST_LONG_TEST = 9;
+    RVS_MEMBW_LONG_TEST = 10;
+    RVS_H2DD2H_LONG_TEST = 11;
+    RVS_IET_LONG_TEST = 12;
+    RVS_CUSTOM = 13;
   };
   DiagnosticTestCase test_case = 3;
   uint32 per_gpu_result_count = 4;
@@ -562,18 +569,22 @@ message DiagnosticRunResponse {
 
 message DiagnosticTestCaseRunRequest {
     uint32 group_id = 1;
+    // rdc_diag_test_cases_t of rdc.h, which rdcd and the client cast to and from.
     enum TestCaseType {
       COMPUTE_PROCESS = 0;
-      SDMA_QUEUE = 1;
-      COMPUTE_QUEUE = 2;
-      VRAM_CHECK = 3;
-      SYS_MEM_CHECK = 4;
-      NODE_TOPOLOGY = 5;
-      GPU_PARAMETERS = 6;
-      RVS_GST_TEST = 7;
-      RVS_MEMBW_TEST = 8;
-      RVS_H2DD2H_TEST = 9;
-      RVS_IET_TEST = 10;
+      COMPUTE_QUEUE = 1;
+      SYS_MEM_CHECK = 2;
+      NODE_TOPOLOGY = 3;
+      GPU_PARAMETERS = 4;
+      RVS_GST_TEST = 5;
+      RVS_MEMBW_TEST = 6;
+      RVS_H2DD2H_TEST = 7;
+      RVS_IET_TEST = 8;
+      RVS_GST_LONG_TEST = 9;
+      RVS_MEMBW_LONG_TEST = 10;
+      RVS_H2DD2H_LONG_TEST = 11;
+      RVS_IET_LONG_TEST = 12;
+      RVS_CUSTOM = 13;
     };
     TestCaseType test_case = 2;
     string config = 3;
@@ -782,11 +793,11 @@ message GpuLinkStatus{
     RDC_IOLINK_TYPE_XGMI = 2;
   };
   LinkTypes link_types = 3;
+  // rdc_link_state_t of rdc.h, which rdcd and the client cast to and from.
   enum LinkState{
-    RDC_LINK_STATE_NOT_SUPPORTED = 0;
-    RDC_LINK_STATE_DISABLED = 1;
-    RDC_LINK_STATE_DOWN = 2;
-    RDC_LINK_STATE_UP = 3;
+    RDC_LINK_STATE_DOWN = 0;
+    RDC_LINK_STATE_UP = 1;
+    RDC_LINK_STATE_DISABLED = 2;
   };
   repeated LinkState link_states = 4;
 }

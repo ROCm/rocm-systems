@@ -42,11 +42,36 @@ inline bool image_depth_comparison(uint32_t function, float reference, float dep
   }
 }
 
+/// The two GFX12 node slots have independent addresses and fetch masks.
+/// The first addresses are in VectorMemState::per_lane_addr.
+struct BvhPairAccess {
+  rj_internal_arith_bvh_pair inputs{};
+  std::array<uint64_t, 64> second_address{};
+  uint64_t box32[2]{};
+  uint64_t instance_lanes = 0;
+  uint16_t origin = 0, direction = 0;
+
+  // Each instance updates two result pairs and two source groups.
+  template <typename Visit>
+  void visit_destinations(uint16_t destination, uint64_t active, Visit visit) const {
+    if (active & ~instance_lanes) {
+      visit(destination, 10u, active & ~instance_lanes);
+    }
+    if (const uint64_t lanes = active & instance_lanes) {
+      visit(destination + 2, 2u, lanes);
+      visit(destination + 6, 2u, lanes);
+      visit(origin, 3u, lanes);
+      visit(direction, 3u, lanes);
+    }
+  }
+};
+
 /// @brief Ray inputs and resource controls captured before a BVH memory request.
 struct BvhIntersectionAccess {
-  using Ray = rj_arith_bvh_ray;
+  using Ray = rj_internal_arith_bvh_ray;
   std::array<Ray, 64> rays{};
-  rj_arith_bvh_controls controls{};
+  rj_internal_arith_bvh_controls controls{};
+  std::unique_ptr<BvhPairAccess> pair;
 };
 
 /// A partially resident texture records the requested mip and fetch outcome per lane.

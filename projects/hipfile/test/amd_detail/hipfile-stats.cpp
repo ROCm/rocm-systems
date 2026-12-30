@@ -3,11 +3,14 @@
  * SPDX-License-Identifier: MIT
  */
 #include "hipfile-test.h"
+#include "hipfile-warnings.h"
 #include "include_internal/hipfile-stats.h"
 #include "msys.h"
 #include "stats.h"
 
 #include <array>
+#include <cerrno>
+#include <cstddef>
 #include <fcntl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -16,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <sys/types.h>
+#include <system_error>
 #include <unistd.h>
 
 using namespace hipFile;
@@ -161,6 +165,23 @@ TEST_F(HipFileStatsApi, GenerateReportWritesTheReport)
     ASSERT_GE(nbytes, 0);
     const auto received{std::span{text}.first(static_cast<size_t>(nbytes))};
     EXPECT_EQ(std::string(received.begin(), received.end()), expected);
+}
+
+TEST_F(HipFileStatsApi, GenerateReportWriteFailure)
+{
+    StrictMock<MStatsClient> client{};
+    EXPECT_CALL(client, generateReport).WillOnce([](std::string &report) {
+        report += "The report\n";
+        return true;
+    });
+    std::array<int, 2> pipe_fds{};
+    ASSERT_EQ(pipe2(pipe_fds.data(), O_CLOEXEC), 0);
+    const auto [read_fd, write_fd] = pipe_fds;
+    // Writing to the read end of a pipe fails with EBADF
+    EXPECT_EQ(hipFileStatsGenerateReport(to_stats_context(&client), read_fd),
+              hipFileStatsReportGenerationFailed);
+    close(read_fd);
+    close(write_fd);
 }
 
 TEST_F(HipFileStatsApi, GenerateReportFailure)

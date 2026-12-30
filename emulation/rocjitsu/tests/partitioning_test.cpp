@@ -6,8 +6,10 @@
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/config/effective_config.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
 #include "rocjitsu/vm/soc.h"
@@ -904,6 +906,53 @@ TEST(XcdPartitioningTest, NonXcdComponentsStayOnPartitionZero) {
 
   for (uint32_t i = 0; i < topology.soc->num_iods(); ++i) {
     expect_subtree_partition(topology.soc->iod(i), 0);
+  }
+}
+
+TEST(XcdPartitioningTest, VmRunSharesDecodesOnTheSubmittingPartitionThread) {
+  class Observer final : public ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("partition_decodes") {}
+    bool observes_before_execute_instruction() const override { return true; }
+    void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &inst,
+                                          amdgpu::Wavefront &) override {
+      seen.push_back(reinterpret_cast<uintptr_t>(&inst));
+    }
+    std::vector<uintptr_t> seen;
+  };
+
+  for (uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    std::string json;
+    ASSERT_TRUE(config_json_with_num_threads(json, CONFIG_PATH, threads));
+    json.insert(json.find('{') + 1, R"("cpu_dispatch_threads":1,"async_helper_threads":0,)");
+    rj_vm_t *raw = nullptr;
+    ASSERT_EQ(rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_DEFAULT, &raw),
+              ROCJITSU_STATUS_SUCCESS);
+    std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, rj_vm_destroy);
+    ASSERT_EQ(vm->engine_config.num_threads, threads);
+
+    auto plugins = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    auto observer = std::make_unique<Observer>();
+    auto *observed = observer.get();
+    ASSERT_TRUE(plugins->add(std::move(observer)));
+    constexpr uint64_t pc = 0x1000;
+    vm->soc->memory()->write32(pc, 0xbf810000); // s_endpgm
+    unsigned dispatched = 0;
+    for (auto *cu : vm->soc->all_cus()) {
+      if (cu->partition_id() != threads - 1) {
+        continue;
+      }
+      cu->set_plugin_group(plugins);
+      ASSERT_NE(cu->dispatch_wf(0, pc, 16, 16), nullptr);
+      if (++dispatched == 2) {
+        break;
+      }
+    }
+    ASSERT_EQ(dispatched, 2u);
+    ASSERT_EQ(rj_vm_run(vm.get(), nullptr), ROCJITSU_STATUS_SUCCESS);
+    ASSERT_EQ(observed->seen.size(), 2u);
+    EXPECT_EQ(observed->seen[0], observed->seen[1]);
   }
 }
 

@@ -88,6 +88,7 @@ set(COMMON_FILES
   rccl_vector_types.h
   multimem_ops.h
   timer.h
+  timing_diag.h
   timer.cc
   util.h
   util.cu

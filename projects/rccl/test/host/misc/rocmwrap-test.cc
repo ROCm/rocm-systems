@@ -749,6 +749,19 @@ TEST_F(RocmwrapMicrotest, Init_RecordsTheCuMemCapability) {
   EXPECT_EQ(ncclCuMemSupported, 0);
 }
 
+// NCCL_CUMEM_ENABLE=0 never reaches the VMM probe: a driver that stalls in it would hang init.
+TEST_F(RocmwrapMicrotest, Init_CuMemDisabledByParamSkipsTheProbe) {
+  SetKernelConfig(true, true);
+  g_params["CUMEM_ENABLE"] = 0;
+  VmmLog log;
+  InstallVmm(log);
+  initOnceFunc();
+  EXPECT_EQ(ncclCuMemSupported, 0);
+  EXPECT_TRUE(log.calls.empty());
+  EXPECT_EQ(ncclCuMemEnable(), 0);
+  EXPECT_TRUE(log.calls.empty());
+}
+
 TEST_F(RocmwrapMicrotest, Init_DmaBufDisabledByParamStopsBeforeHsaInit) {
   g_params["DMABUF_ENABLE"] = 0;
   // Pin cuMem off: in-window builds would otherwise auto-enable it on this gfx1250 fixture, and

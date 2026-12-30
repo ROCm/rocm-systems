@@ -1008,7 +1008,7 @@ def test_generated_scc_accesses_match_mrisa(isa_name, profile_type):
                     )
                 if sem.semantic_class == 'scalar_addk':
                     # All AMDGPU profiles delegate ADDK's overflow result to rj-arith.
-                    if f'rj_arith_{inst.name.lower()}(' not in body:
+                    if f'rj_internal_arith_{inst.name.lower()}(' not in body:
                         mismatches.append(
                             f'{inst.name}/{inst.enc_name}: ADDK does not delegate signed overflow'
                         )
@@ -2113,7 +2113,7 @@ def test_replicated_halfwave_dense_layout_does_not_depend_on_arch_name():
     )
 
     assert 'const uint32_t dst = vb + vdst.encoding_value_;' in body
-    assert 'rj_arith_v_wmma_f32_16x16x16_f16_w32 :' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w32')
 
 
 def _generated_matrix_call(body: str, callee: str) -> str:
@@ -2366,9 +2366,9 @@ def test_every_matrix_executor_uses_profile_selected_operand_bases(
         ),
     )
     if arch in ('rdna3', 'rdna4') and mnemonic.startswith('V_WMMA_'):
-        assert 'rj_arith_' + mnemonic.lower() in body
+        assert 'rj_internal_arith_' + mnemonic.lower() in body
     if arch == 'rdna4' and mnemonic.startswith('V_SWMMAC_'):
-        assert 'rj_arith_' + mnemonic.lower() in body
+        assert 'rj_internal_arith_' + mnemonic.lower() in body
     call = _generated_matrix_call(body, callee)
     is_standalone_smfmac = mnemonic.startswith('V_SMFMAC_')
     is_rdna_sparse = (
@@ -2658,7 +2658,7 @@ def test_generated_sparse_integer_mma_dispatches_cross_lane_helper(
     assert 'amdgpu::arith::exec_sparse_matrix<' in body
     assert 'inst_.cbsz | (uint64_t(inst_.abid) << 3)' in body
     # MI300A and MI350X both saturate the I32 sum under MODE.FP16_OVFL.
-    assert '(wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)' in body
+    assert '(wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0)' in body
     assert 'inst_.acc_cd' in body
     assert 'InstructionExecutionError::UnimplementedInstruction' not in body
 
@@ -2702,7 +2702,7 @@ def test_cdna3_real_spec_mfma_destination_uses_acc_cd(generated_cdna3_isa):
     vop2 = (generated_cdna3_isa / 'vop2_exec.cpp').read_text()
     vop3 = (generated_cdna3_isa / 'vop3_exec.cpp').read_text()
     for cls in ('Add', 'Sub', 'Subrev', 'Mul'):
-        status = f'rj_arith_v_{cls.lower()}_f16_w64_gfx942'
+        status = f'rj_internal_arith_v_{cls.lower()}_f16_w64_gfx942'
         compact = vop2.split(f'void V{cls}F16Vop2::execute_impl(', 1)[1].split(
             '\n}', 1
         )[0]
@@ -2722,9 +2722,9 @@ def test_gfx1250_wmma_f32_passes_c_modifier_to_accumulator_helper():
     body = _gen_mfma(inst, 'cdna5')
 
     assert 'amdgpu::arith::exec_dense_fp_matrix<8, 8, 32>(' in body
-    assert_routes_symbol(body, 'rj_arith_v_wmma_f32_16x16x32_f16_w32')
-    assert '(inst_.neg & 4) ? RJ_ARITH_WMMA_NEG_C : 0' in body
-    assert 'if (inst_.neg_hi & 4) controls |= RJ_ARITH_WMMA_ABS_C' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x32_f16_w32')
+    assert '(inst_.neg & 4) ? RJ_INTERNAL_ARITH_WMMA_NEG_C : 0' in body
+    assert 'if (inst_.neg_hi & 4) controls |= RJ_INTERNAL_ARITH_WMMA_ABS_C' in body
 
 
 def test_gfx1250_mixed_wmma_uses_public_opsel_hi_2_field():
@@ -2776,10 +2776,10 @@ def test_gfx1250_wmma_f16_f8_passes_fp16_overflow_mode(
     body = _gen_mfma(inst, 'cdna5')
 
     assert_routes_symbol(
-        body, f'rj_arith_v_wmma_f16_16x16x{k}_{input_type.lower()}_w32'
+        body, f'rj_internal_arith_v_wmma_f16_16x16x{k}_{input_type.lower()}_w32'
     )
     assert f'exec_dense_fp_matrix<{k // 8}, 4, 32, 4, true>' in body
-    assert 'if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;' in body
+    assert 'if (wf.fp16_ovfl()) flags |= RJ_INTERNAL_ARITH_FP16_OVFL;' in body
 
 
 def test_gfx1250_wmma_f16_passes_overflow_mode() -> None:
@@ -2787,8 +2787,8 @@ def test_gfx1250_wmma_f16_passes_overflow_mode() -> None:
     body = _gen_mfma(inst, 'cdna5')
 
     assert 'amdgpu::arith::exec_dense_fp_matrix<8, 4, 32, 4, true>(' in body
-    assert_routes_symbol(body, 'rj_arith_v_wmma_f16_16x16x32_f16_w32')
-    assert 'if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f16_16x16x32_f16_w32')
+    assert 'if (wf.fp16_ovfl()) flags |= RJ_INTERNAL_ARITH_FP16_OVFL;' in body
     assert '!src2_off ? std::optional<uint32_t>(const_acc) : std::nullopt' in body
 
 
@@ -2805,13 +2805,13 @@ def test_rdna_wmma_uses_arch_specific_wave32_operand_layout():
         body = _gen_mfma(inst, arch)
 
         assert 'uint32_t dst = vb + vdst.encoding_value_;' in body
-        assert 'rj_arith_v_wmma_f32_16x16x16_f16_w32 :' in body
-        assert 'rj_arith_v_wmma_f32_16x16x16_f16_w64,' in body
+        assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w32')
+        assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w64')
         assert 'amdgpu::exec_f32(cu, 16, 16, 16' not in body
 
     body = _gen_mfma(inst, 'rdna4')
     assert 'uint32_t dst = vb + vdst.encoding_value_;' in body
-    assert_routes_symbol(body, 'rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12')
+    assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w32_gfx12')
     assert 'amdgpu::exec_f32(cu, 16, 16, 16' not in body
 
 
@@ -2824,12 +2824,12 @@ def test_rdna_wmma_i32_uses_measured_accumulation_policy(bits, arch):
     assert 'src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)' in body
     suffix = '_gfx12' if arch == 'rdna4' else ''
     for wave in (32, 64):
-        assert (
-            f'rj_arith_v_wmma_i32_16x16x16_iu{bits}_w{wave}{suffix}'
-            + (' :' if wave == 32 else ',')
-            in body
+        assert_routes_symbol(
+            body, f'rj_internal_arith_v_wmma_i32_16x16x16_iu{bits}_w{wave}{suffix}'
         )
-    assert '(inst_.neg & 3u) | (inst_.clamp ? RJ_ARITH_WMMA_CLAMP : 0u)' in body
+    assert (
+        '(inst_.neg & 3u) | (inst_.clamp ? RJ_INTERNAL_ARITH_WMMA_CLAMP : 0u)' in body
+    )
     assert 'amdgpu::exec_i32_mixed(cu, 16, 16, 16' not in body
 
 
@@ -2852,8 +2852,8 @@ def test_rdna4_unmeasured_sparse_integer_shape_is_not_approximated(dtype, k):
 def test_rdna4_iu4_k32_uses_measured_saturation():
     inst = Instruction('V_WMMA_I32_16X16X32_IU4', 'ENC_VOP3P', 0, [])
     body = _gen_mfma(inst, 'rdna4')
-    assert_routes_symbol(body, 'rj_arith_v_wmma_i32_16x16x32_iu4_w32_gfx12')
-    assert 'RJ_ARITH_WMMA_CLAMP' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_wmma_i32_16x16x32_iu4_w32_gfx12')
+    assert 'RJ_INTERNAL_ARITH_WMMA_CLAMP' in body
     assert 'src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)' in body
     assert 'exec_wmma_i32<' not in body
 
@@ -2862,7 +2862,7 @@ def test_rdna4_iu4_k32_uses_measured_saturation():
 def test_rdna4_sparse_integers_use_full_index_key_and_measured_groups(bits, k):
     inst = Instruction(f'V_SWMMAC_I32_16X16X{k}_IU{bits}', 'ENC_VOP3P', 0, [])
     body = _gen_mfma(inst, 'rdna4')
-    assert_routes_to(body, f'rj_arith_v_swmmac_i32_16x16x{k}_iu{bits}')
+    assert_routes_to(body, f'rj_internal_arith_v_swmmac_i32_16x16x{k}_iu{bits}')
     key_mask = (
         'lanes == 32 ? 0u : 1u'
         if k == 64
@@ -2870,7 +2870,9 @@ def test_rdna4_sparse_integers_use_full_index_key_and_measured_groups(bits, k):
     )
     assert f'uint32_t index_key = inst_.opsel & ({key_mask});' in body
     assert 'uint64_t(index_key) << 7' in body
-    assert '(inst_.neg & 3u) | (inst_.clamp ? RJ_ARITH_WMMA_CLAMP : 0u)' in body
+    assert (
+        '(inst_.neg & 3u) | (inst_.clamp ? RJ_INTERNAL_ARITH_WMMA_CLAMP : 0u)' in body
+    )
     assert 'const_acc' not in body
 
 
@@ -2879,7 +2881,7 @@ def test_rdna_wmma_f8_uses_native_eight_product_steps(input_type):
     inst = Instruction(f'V_WMMA_F32_16X16X16_{input_type}', 'ENC_VOP3P', 0, [])
     body = _gen_mfma(inst, 'rdna4')
     assert_routes_to(
-        body, f'rj_arith_v_wmma_f32_16x16x16_{input_type.lower()}', '_gfx12'
+        body, f'rj_internal_arith_v_wmma_f32_16x16x16_{input_type.lower()}', '_gfx12'
     )
     assert 'uint64_t modifiers = 0;' in body
     assert 'src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)' in body
@@ -2912,7 +2914,8 @@ def test_rdna4_sparse_float_uses_measured_arithmetic(result_type, input_type):
     )
     body = _gen_mfma(inst, 'rdna4')
     assert_routes_to(
-        body, f'rj_arith_v_swmmac_{result_type.lower()}_16x16x32_{input_type.lower()}'
+        body,
+        f'rj_internal_arith_v_swmmac_{result_type.lower()}_16x16x32_{input_type.lower()}',
     )
     assert ('wf.fp16_ovfl()' in body) == (result_type != 'F32')
     assert 'uint64_t(index_key) << 7' in body
@@ -2950,13 +2953,12 @@ def test_rdna_wmma_f16_bf16_use_arch_specific_wave32_dispatch():
 
             assert 'uint32_t dst = vb + vdst.encoding_value_;' in body
             for wave in (32, 64):
-                assert (
-                    f'rj_arith_v_wmma_{dtype.lower()}_16x16x16_{dtype.lower()}_w{wave}'
-                    + (' :' if wave == 32 else ',')
-                    in body
+                assert_routes_symbol(
+                    body,
+                    f'rj_internal_arith_v_wmma_{dtype.lower()}_16x16x16_{dtype.lower()}_w{wave}',
                 )
             assert '(inst_.op_sel & 4u) != 0' in body
-            assert 'RJ_ARITH_WMMA_HIGH_C_D' in body
+            assert 'RJ_INTERNAL_ARITH_WMMA_HIGH_C_D' in body
             assert 'inst_.neg | (uint64_t(inst_.neg_hi) << 3)' in body
             assert 'wf.fp16_ovfl()' in body
             assert f'dot_packed16::inline_word<{bf16}>' in body
@@ -2965,7 +2967,7 @@ def test_rdna_wmma_f16_bf16_use_arch_specific_wave32_dispatch():
         assert 'uint32_t dst = vb + vdst.encoding_value_;' in body
         assert_routes_symbol(
             body,
-            f'rj_arith_v_wmma_{dtype.lower()}_16x16x16_{dtype.lower()}_w32_gfx12',
+            f'rj_internal_arith_v_wmma_{dtype.lower()}_16x16x16_{dtype.lower()}_w32_gfx12',
         )
         assert 'inst_.neg | (uint64_t(inst_.neg_hi) << 3)' in body
         assert 'wf.fp16_ovfl()' in body
@@ -2977,14 +2979,14 @@ def test_cdna3_fp8_mfma_uses_library_binding():
     inst = Instruction('V_MFMA_F32_16X16X32_FP8_FP8', 'ENC_VOP3P_MFMA', 0, [])
     body = _gen_mfma(inst, 'cdna3')
 
-    assert 'rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64,' in body
+    assert 'rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64,' in body
 
 
 def test_cdna3_fp8_smfmac_uses_fnuz_readers():
     inst = Instruction('V_SMFMAC_F32_16X16X64_FP8_BF8', 'ENC_VOP3P_MFMA', 0, [])
     body = _gen_mfma(inst, 'cdna3')
 
-    assert 'rj_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64,' in body
+    assert 'rj_internal_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64,' in body
     assert '_gfx950' not in body
 
 
@@ -2992,7 +2994,7 @@ def test_cdna4_fp8_mfma_uses_ocp_library_binding():
     inst = Instruction('V_MFMA_F32_16X16X32_FP8_FP8', 'ENC_VOP3P_MFMA', 0, [])
     body = _gen_mfma(inst, 'cdna4')
 
-    assert 'rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950,' in body
+    assert 'rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950,' in body
 
 
 def test_cdna4_matrix_bases_apply_gpr_idx_by_operand_role():
@@ -3060,7 +3062,7 @@ def test_disabled_gpr_idx_capability_reaches_sparse_and_dense_mixed_matrix_branc
 
     assert 'apply_gpr_idx_to_mma_base' not in sparse_body
     assert 'apply_gpr_idx_to_mma_base' not in dense_body
-    assert 'rj_arith_v_mfma_f32_16x16x128_f8f6f4_w64,' in dense_body
+    assert 'rj_internal_arith_v_mfma_f32_16x16x128_f8f6f4_w64,' in dense_body
     assert 'exec_f32_scaled_mixed' not in dense_body
     assert 'raw_words_' not in dense_body
 
@@ -3108,7 +3110,7 @@ def test_gfx1251_f64_wmma_uses_wave32_mode_independent_executor():
     body = gen_mfma(inst, ['vdst'], ['src0', 'src1', 'src2'], 'cdna5')
 
     assert 'exec_dense_fp_matrix<4, 16, 32, 16, false, true>' in body
-    assert 'rj_arith_v_wmma_f64_16x16x4_f64_w32,' in body
+    assert 'rj_internal_arith_v_wmma_f64_16x16x4_f64_w32,' in body
     assert 'inst_.neg | (uint64_t(inst_.neg_hi) << 3)' in body
     assert '!src2_off ? std::optional<uint64_t>(const_acc) : std::nullopt' in body
     assert 'amdgpu::RegisterAccess(wf).read_scalar64(src2)' in body
@@ -3463,7 +3465,7 @@ def test_gfx1250_generated_high_vgpr_paths_use_logical_operands(
     assert 'base + (inst_.vdst & 0x7fu), lane)' not in fmac_f16
 
     add_co = _generated_method_body(cdna4_vop2_exec, 'VAddCoU32Vop2', 'VSubCoU32Vop2')
-    assert_routes_symbol(add_co, 'rj_arith_v_add_co_u32_w64')
+    assert_routes_symbol(add_co, 'rj_internal_arith_v_add_co_u32_w64')
     assert 'execute_carry32' in add_co
 
     # Migrated DS routing passes logical operands to the bridge, preserving
@@ -3501,10 +3503,10 @@ def test_gfx1250_generated_vop3_mad_u16_uses_true16_helpers(
     vop3_ternary = (gfx1250_generated_root / 'vop3_exec_ternary.cpp').read_text()
     body = _generated_method_body(vop3_ternary, 'VMadU16Vop3', 'VXadU32Vop3')
 
-    assert_routes_symbol(body, 'rj_arith_v_mad_u16_w32')
+    assert_routes_symbol(body, 'rj_internal_arith_v_mad_u16_w32')
     assert 'execute_integer16<3>' in body
     for selector in ('A', 'B', 'C', 'D'):
-        assert f'RJ_ARITH_ALU_HIGH_{selector}' in body
+        assert f'RJ_INTERNAL_ARITH_ALU_HIGH_{selector}' in body
 
 
 def test_generated_special_vop3_true16_paths_use_selected_halves(
@@ -3514,24 +3516,24 @@ def test_generated_special_vop3_true16_paths_use_selected_halves(
     execute_shared = execute_shared_path.read_text()
 
     rdna2_vop3 = (amdgpu_generated_root / 'rdna2' / 'vop3_exec.cpp').read_text()
-    for name, api in [
-        ('VMadU32U16Vop3', 'rj_arith_v_mad_u32_u16_w32'),
-        ('VMadI32I16Vop3', 'rj_arith_v_mad_i32_i16_w32'),
+    for name, func in [
+        ('VMadU32U16Vop3', 'rj_internal_arith_v_mad_u32_u16_w32'),
+        ('VMadI32I16Vop3', 'rj_internal_arith_v_mad_i32_i16_w32'),
     ]:
         body = _generated_function_body(rdna2_vop3, f'void {name}::execute_impl')
-        assert_routes_symbol(body, api)
-        assert 'RJ_ARITH_ALU_HIGH_A' in body
-        assert 'RJ_ARITH_ALU_HIGH_B' in body
+        assert_routes_symbol(body, func)
+        assert 'RJ_INTERNAL_ARITH_ALU_HIGH_A' in body
+        assert 'RJ_INTERNAL_ARITH_ALU_HIGH_B' in body
     div_fixup = _generated_function_body(
         rdna2_vop3, 'void VDivFixupF16Vop3::execute_impl'
     )
-    assert_routes_symbol(div_fixup, 'rj_arith_v_div_fixup_f16_w32_gfx10')
+    assert_routes_symbol(div_fixup, 'rj_internal_arith_v_div_fixup_f16_w32_gfx10')
     assert 'execute_float_ternary16' in div_fixup
 
     pack = _generated_function_body(rdna2_vop3, 'void VPackB32F16Vop3::execute_impl')
-    assert_routes_symbol(pack, 'rj_arith_v_pack_b32_f16_w64_gfx10')
-    assert 'RJ_ARITH_ALU_HIGH_A' in pack
-    assert 'RJ_ARITH_ALU_HIGH_B' in pack
+    assert_routes_symbol(pack, 'rj_internal_arith_v_pack_b32_f16_w64_gfx10')
+    assert 'RJ_INTERNAL_ARITH_ALU_HIGH_A' in pack
+    assert 'RJ_INTERNAL_ARITH_ALU_HIGH_B' in pack
     assert '/*half_sources=*/true' in pack
     assert 'inline void execute_v_pack_b32_f16_vop3' not in execute_shared
 
@@ -3554,8 +3556,8 @@ def test_cdna_generated_vop3_b16_i16_u16_paths_use_selected_halves(
         assert 'const uint32_t opsel = amdgpu::vop3_opsel(inst_);' in body
         assert f'execute_integer16<{src_count}, true>' in body
         for selector in ('A', 'B', 'C')[:src_count]:
-            assert f'RJ_ARITH_ALU_HIGH_{selector}' in body
-        assert 'RJ_ARITH_ALU_HIGH_D' in body
+            assert f'RJ_INTERNAL_ARITH_ALU_HIGH_{selector}' in body
+        assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' in body
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
@@ -3565,11 +3567,11 @@ def test_older_f32_to_f64_conversion_uses_arithmetic(arch, amdgpu_generated_root
     suffix = (
         '' if arch == 'rdna3_5' else '_gfx9' if arch in ('cdna1', 'cdna2') else '_gfx10'
     )
-    assert_routes_symbol(body, 'rj_arith_v_cvt_f64_f32_w64' + suffix)
+    assert_routes_symbol(body, 'rj_internal_arith_v_cvt_f64_f32_w64' + suffix)
     assert 'execute_float_conversion' in body
     for field in ('inst_.abs', 'inst_.neg', 'inst_.omod', 'inst_.clamp'):
         assert field in body
-    assert 'RJ_ARITH_FP_DX10_CLAMP_OFF' in body
+    assert 'RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF' in body
 
 
 def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
@@ -3589,8 +3591,8 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
         (amdgpu_generated_root / 'rdna2' / 'vop3_exec.cpp').read_text(),
         'void VCeilF16Vop3::execute_impl',
     )
-    assert_routes_symbol(unary, 'rj_arith_v_ceil_f16_w32')
-    assert 'RJ_ARITH_ALU_HIGH_A' not in unary
+    assert_routes_symbol(unary, 'rj_internal_arith_v_ceil_f16_w32')
+    assert 'RJ_INTERNAL_ARITH_ALU_HIGH_A' not in unary
     assert 'execute_float_unary16' in unary
 
     # No shared ADD VOP3 caller remains: gfx10 owns its status in the library,
@@ -3599,7 +3601,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
     for arch, suffix in [('rdna1', 'gfx1010'), ('rdna2', 'gfx1030')]:
         source = (amdgpu_generated_root / arch / 'vop3_exec.cpp').read_text()
         binary = _generated_function_body(source, 'void VAddF16Vop3::execute_impl')
-        assert_routes_symbol(binary, 'rj_arith_v_add_f16_w32_gfx11')
+        assert_routes_symbol(binary, 'rj_internal_arith_v_add_f16_w32_gfx11')
         assert 'const uint32_t opsel = 0;' in binary
         assert 'read_vop3_true16_src' not in binary
         assert 'write_vop3_true16_dst' not in binary
@@ -3607,7 +3609,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
     rdna2_vop3 = (amdgpu_generated_root / 'rdna2' / 'vop3_exec.cpp').read_text()
     ternary = _generated_function_body(rdna2_vop3, 'void VFmaF16Vop3::execute_impl')
     assert 'arith::execute_float_ternary16' in ternary
-    assert_routes_symbol(ternary, 'rj_arith_v_fma_f16_w32_gfx11')
+    assert_routes_symbol(ternary, 'rj_internal_arith_v_fma_f16_w32_gfx11')
     assert 'fp_mode::fma_f16' not in ternary
     assert 'read_vop3_true16_src' not in ternary
     assert 'write_vop3_true16_dst' not in ternary
@@ -3615,31 +3617,31 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
     true16_unary = _generated_method_body(
         gfx1250_vop3_alu, 'VCeilF16Vop3', 'VTruncF16Vop3'
     )
-    assert_routes_symbol(true16_unary, 'rj_arith_v_ceil_f16_w32_gfx1250')
+    assert_routes_symbol(true16_unary, 'rj_internal_arith_v_ceil_f16_w32_gfx1250')
     assert 'execute_cdna_integral_unary<true, false>' in true16_unary
-    assert 'RJ_ARITH_ALU_HIGH_A' in true16_unary
-    assert 'RJ_ARITH_ALU_HIGH_D' in true16_unary
+    assert 'RJ_INTERNAL_ARITH_ALU_HIGH_A' in true16_unary
+    assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' in true16_unary
 
     assert 'read_vop3_true16_src' not in true16_unary
 
     true16_binary = _generated_method_body(
         gfx1250_vop3_alu, 'VAddF16Vop3', 'VSubF16Vop3'
     )
-    assert_routes_symbol(true16_binary, 'rj_arith_v_add_f16_w32_gfx1250')
+    assert_routes_symbol(true16_binary, 'rj_internal_arith_v_add_f16_w32_gfx1250')
     assert 'execute_float_binary16' in true16_binary
-    assert 'RJ_ARITH_ALU_HIGH_A' in true16_binary
-    assert 'RJ_ARITH_ALU_HIGH_B' in true16_binary
-    assert 'RJ_ARITH_ALU_HIGH_D' in true16_binary
+    assert 'RJ_INTERNAL_ARITH_ALU_HIGH_A' in true16_binary
+    assert 'RJ_INTERNAL_ARITH_ALU_HIGH_B' in true16_binary
+    assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' in true16_binary
     assert 'modifiers, vdst, src0, src1, false);' in true16_binary
 
     true16_ternary = _generated_method_body(
         gfx1250_vop3_ternary, 'VFmaF16Vop3', 'VMin3I16Vop3'
     )
 
-    assert_routes_symbol(true16_ternary, 'rj_arith_v_fma_f16_w32_gfx1250')
+    assert_routes_symbol(true16_ternary, 'rj_internal_arith_v_fma_f16_w32_gfx1250')
     assert 'execute_float_ternary16' in true16_ternary
     for operand in ('A', 'B', 'C', 'D'):
-        assert 'RJ_ARITH_ALU_HIGH_' + operand in true16_ternary
+        assert 'RJ_INTERNAL_ARITH_ALU_HIGH_' + operand in true16_ternary
     assert 'modifiers, vdst, src0, src1, src2, false);' in true16_ternary
 
 
@@ -3698,7 +3700,7 @@ def test_scalar_f16_source_lowering_uses_numeric_operand_format(arch_name):
                     if arch_name == 'cdna5'
                     else '_gfx1150' if arch_name == 'rdna3_5' else ''
                 )
-                assert f'rj_arith_s_cvt_hi_f32_f16{suffix}(' in body
+                assert f'rj_internal_arith_s_cvt_hi_f32_f16{suffix}(' in body
             else:
                 assert '>> 16' in body, name
 
@@ -3884,13 +3886,17 @@ def test_generated_legacy_16bit_alu_destinations_preserve_the_other_half(
             execution = generator._gen_execute_body(
                 inst, generator.semantics.instructions[name], encoding
             )
-            assert_routes_symbol(execution, 'rj_arith_v_sat_pk_u8_i16_w64_gfx942')
+            assert_routes_symbol(
+                execution, 'rj_internal_arith_v_sat_pk_u8_i16_w64_gfx942'
+            )
             assert 'const uint64_t modifiers = 0u;' in execution
-            assert '0xF, modifiers & RJ_ARITH_ALU_HIGH_D ? 0xC : 0xF' in execution
+            assert (
+                '0xF, modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 0xC : 0xF' in execution
+            )
             assert 'write_vop3_true16_dst' not in execution
 
 
-def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
+def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_select_rdna4_half(
     execute_shared_path: Path,
     gfx1250_generated_root: Path,
     rdna4_generated_root: Path,
@@ -3903,7 +3909,9 @@ def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
         )
         assert 'wf.exec()' not in body
         assert 'arith::execute_pseudo_scalar(' in body
-        assert_routes_symbol(body, f'rj_arith_v_s_{operation.lower()}_f32_gfx1250')
+        assert_routes_symbol(
+            body, f'rj_internal_arith_v_s_{operation.lower()}_f32_gfx1250'
+        )
         # The pseudo-scalar model ignores guest FP32 rounding and denorm modes.
         assert 'src0, false);' in body
 
@@ -3935,12 +3943,14 @@ def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
             assert '>> 16' not in body
             assert 'read_scalar_f16_carrier' not in body
             if generated_root in (rdna4_generated_root, gfx1250_generated_root):
-                # Both targets delegate the same scalar/low-half contract to rj-arith.
+                # The RDNA4 scalar handler selects the half of the full input word.
                 operation = (
                     class_name.removeprefix('VS').removesuffix('F16Vop3').lower()
                 )
                 suffix = '_gfx1250' if generated_root == gfx1250_generated_root else ''
-                assert_routes_symbol(body, f'rj_arith_v_s_{operation}_f16{suffix}')
+                assert_routes_symbol(
+                    body, f'rj_internal_arith_v_s_{operation}_f16{suffix}'
+                )
                 assert 'amdgpu::arith::execute_pseudo_scalar(' in body
                 assert 'src0, true);' in body
                 bridge = (
@@ -3961,8 +3971,13 @@ def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
                 assert 'raw &= 65535' in rj_arith
 
             constructor = _generated_constructor_body(constructor_source, class_name)
-            assert 'vop3_opsel' not in constructor
-            assert 'simm32 & 0xFFFFu' in constructor
+            if generated_root == rdna4_generated_root:
+                assert 'amdgpu::vop3_opsel(inst_)' in constructor
+                assert 'simm32 >>' in constructor
+                assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' in body
+            else:
+                assert 'vop3_opsel' not in constructor
+                assert 'simm32 & 0xFFFFu' in constructor
             assert (
                 'src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);'
                 in constructor
@@ -4004,7 +4019,7 @@ def test_generated_pseudo_scalar_vop3_paths_ignore_exec_and_f16_opsel(
         (rdna4_generated_root / 'vop1_exec.cpp').read_text(),
         'void VExpF32Vop1::execute_impl(',
     )
-    assert_routes_symbol(ordinary_exp, 'rj_arith_v_exp_f32_w32_gfx12')
+    assert_routes_symbol(ordinary_exp, 'rj_internal_arith_v_exp_f32_w32_gfx12')
     assert 'amdgpu::arith::execute_float_unary32(' in ordinary_exp
     assert 'execute_pseudo_scalar' not in ordinary_exp
 
@@ -4016,8 +4031,8 @@ def test_generated_scalar_f16_arithmetic_delegates_overflow_policy(
     body = _generated_method_body(source, 'SAddF16Sop2', 'SSubF16Sop2')
 
     # The library keeps Compatibility's fixed narrowing; Loose may honor FP16_OVFL.
-    assert 'rj_arith_s_add_f16_gfx1250(flags,' in body
-    assert 'flags |= RJ_ARITH_FP16_OVFL' in body
+    assert 'rj_internal_arith_s_add_f16_gfx1250(flags,' in body
+    assert 'flags |= RJ_INTERNAL_ARITH_FP16_OVFL' in body
     assert 'util::f32_to_f16' not in body
 
 
@@ -4058,12 +4073,15 @@ def test_local_true16_vop3_probe_routes_dpp_to_arithmetic(tmp_path):
     )
 
     assert 'arith::execute_float_unary16' in ceil_body
-    assert_routes_symbol(ceil_body, 'rj_arith_v_ceil_f16_w64_gfx12')
-    assert 'RJ_ARITH_ALU_HIGH_A' in ceil_body and 'RJ_ARITH_ALU_HIGH_D' in ceil_body
+    assert_routes_symbol(ceil_body, 'rj_internal_arith_v_ceil_f16_w64_gfx12')
+    assert (
+        'RJ_INTERNAL_ARITH_ALU_HIGH_A' in ceil_body
+        and 'RJ_INTERNAL_ARITH_ALU_HIGH_D' in ceil_body
+    )
     assert 'inst_.src0 != amdgpu::SRC_DPP' not in ceil_body
     assert 'src0.clear_delegate();' not in ceil_body
     assert 'arith::execute_dpp_selection<16, true>' in ceil_modifier_body
-    assert_routes_symbol(ceil_modifier_body, 'rj_arith_v_ceil_f16_w64_gfx12')
+    assert_routes_symbol(ceil_modifier_body, 'rj_internal_arith_v_ceil_f16_w64_gfx12')
     assert 'false, vdst, src0' in ceil_modifier_body
     assert 'ScopedOperandDelegate' not in ceil_modifier_body
 
@@ -4320,7 +4338,7 @@ def test_single_isa_cndmask_routes_source_modifiers_to_rj_arith():
         ('neg', 1, 'NEG_A'),
         ('neg', 2, 'NEG_B'),
     ]:
-        assert f'((inst_.{field} & {bit}) ? RJ_ARITH_ALU_{flag} : 0u)' in body
+        assert f'((inst_.{field} & {bit}) ? RJ_INTERNAL_ARITH_ALU_{flag} : 0u)' in body
     assert 'amdgpu::read_wave_mask_scalar(src2, wf)' in body
 
 
@@ -4416,13 +4434,13 @@ def test_generated_rdna4_local_vop3_pack_paths_use_selected_halves(
                 rdna4_vop3, f'void VPackB32F16Vop3::{method}'
             ).split()
         )
-        assert '((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u)' in pack
-        assert '((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u)' in pack
+        assert '((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u)' in pack
+        assert '((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u)' in pack
         assert 'execute_float_pack' in pack
         assert '/*half_sources=*/true' in pack
-        assert_routes_symbol(pack, 'rj_arith_v_pack_b32_f16_w64_gfx12')
+        assert_routes_symbol(pack, 'rj_internal_arith_v_pack_b32_f16_w64_gfx12')
         assert 'vdst, src0, src1' in pack
-        assert 'RJ_ARITH_ALU_HIGH_D' not in pack
+        assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' not in pack
 
     for kind in ('I16', 'U16'):
         for method in ('execute_impl', 'execute_modifier_impl'):
@@ -4432,21 +4450,26 @@ def test_generated_rdna4_local_vop3_pack_paths_use_selected_halves(
                 ).split()
             )
             assert 'const uint32_t opsel = amdgpu::vop3_opsel(inst_);' in pknorm
-            assert '((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u)' in pknorm
-            assert '((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u)' in pknorm
-            assert 'RJ_ARITH_ALU_HIGH_D' not in pknorm
+            assert '((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u)' in pknorm
+            assert '((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u)' in pknorm
+            assert '((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u)' in pknorm
             assert 'execute_float_pack' in pknorm
-            assert '/*half_sources=*/true' in pknorm
+            if method == 'execute_modifier_impl':
+                assert 'vdst, src0, src1, true, 0xf, route' in pknorm
+            else:
+                assert '/*half_sources=*/true' in pknorm
             assert_routes_symbol(
-                pknorm, f'rj_arith_v_cvt_pk_norm_{kind.lower()}_f16_w64_gfx12'
+                pknorm, f'rj_internal_arith_v_cvt_pk_norm_{kind.lower()}_f16_w64_gfx12'
             )
             assert 'vdst, src0, src1' in pknorm
             for operand, bit in (('A', 1), ('B', 2)):
                 assert (
-                    f'((inst_.abs & {bit}) ? RJ_ARITH_ALU_ABS_{operand} : 0u)' in pknorm
+                    f'((inst_.abs & {bit}) ? RJ_INTERNAL_ARITH_ALU_ABS_{operand} : 0u)'
+                    in pknorm
                 )
                 assert (
-                    f'((inst_.neg & {bit}) ? RJ_ARITH_ALU_NEG_{operand} : 0u)' in pknorm
+                    f'((inst_.neg & {bit}) ? RJ_INTERNAL_ARITH_ALU_NEG_{operand} : 0u)'
+                    in pknorm
                 )
 
 
@@ -4456,10 +4479,10 @@ def test_gfx1250_generated_vop3_lshrrev_b16_uses_true16_helpers(
     vop3_alu = (gfx1250_generated_root / 'vop3_exec_alu.cpp').read_text()
     body = _generated_method_body(vop3_alu, 'VLshrrevB16Vop3', 'VAshrrevI16Vop3')
 
-    assert_routes_symbol(body, 'rj_arith_v_lshrrev_b16_w32')
+    assert_routes_symbol(body, 'rj_internal_arith_v_lshrrev_b16_w32')
     assert 'execute_integer16<2>' in body
     for selector in ('A', 'B', 'D'):
-        assert f'RJ_ARITH_ALU_HIGH_{selector}' in body
+        assert f'RJ_INTERNAL_ARITH_ALU_HIGH_{selector}' in body
     assert 'inst.vdst.write_lane' not in body
 
 
@@ -4721,30 +4744,30 @@ def test_gfx1250_generator_wires_instruction_specific_integer_saturation():
         )
 
     vop3 = generated_body('V_ADD_NC_U32', 'ENC_VOP3')
-    assert_routes_symbol(vop3, 'rj_arith_v_add_nc_u32_w64')
-    assert 'RJ_ARITH_ALU_CLAMP' in vop3
+    assert_routes_symbol(vop3, 'rj_internal_arith_v_add_nc_u32_w64')
+    assert 'RJ_INTERNAL_ARITH_ALU_CLAMP' in vop3
     assert 'inst_.clamp' in vop3
 
     subrev = generated_body('V_SUBREV_NC_U32', 'ENC_VOP3')
-    assert_routes_symbol(subrev, 'rj_arith_v_subrev_nc_u32_w64')
+    assert_routes_symbol(subrev, 'rj_internal_arith_v_subrev_nc_u32_w64')
     assert 'vdst, src0, src1' in subrev
     assert 'inst_.clamp' in subrev
 
     add_u64 = generated_body('V_ADD_NC_U64', 'ENC_VOP3')
     assert 'execute_binary64' in add_u64
-    assert_routes_symbol(add_u64, 'rj_arith_v_add_nc_u64_w32')
+    assert_routes_symbol(add_u64, 'rj_internal_arith_v_add_nc_u64_w32')
     assert 'inst_.clamp' in add_u64
 
     sub_u64 = generated_body('V_SUB_NC_U64', 'ENC_VOP3')
     assert 'execute_binary64' in sub_u64
-    assert_routes_symbol(sub_u64, 'rj_arith_v_sub_nc_u64_w32')
+    assert_routes_symbol(sub_u64, 'rj_internal_arith_v_sub_nc_u64_w32')
     assert 'inst_.clamp' in sub_u64
 
     # Intrinsic saturation now belongs to the library, independently of CLAMP.
     for name in ('V_ADD_MAX_I32', 'V_ADD_MAX_U32', 'V_ADD_MIN_I32', 'V_ADD_MIN_U32'):
         body = generated_body(name, 'ENC_VOP3')
         assert 'execute_ternary32' in body
-        assert_routes_to(body, f'rj_arith_{name.lower()}')
+        assert_routes_to(body, f'rj_internal_arith_{name.lower()}')
         assert 'vop3_integer_add_minmax' not in body
 
     for name, enc_name, result_writer in (
@@ -4756,11 +4779,11 @@ def test_gfx1250_generator_wires_instruction_specific_integer_saturation():
         body = generated_body(name, enc_name, result_writer=result_writer)
         if result_writer:
             assert 'execute_mad64' in body
-            assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
+            assert_routes_symbol(body, 'rj_internal_arith_' + name.lower() + '_w64')
             assert 'commit_result' in body
         else:
             assert 'execute_mad64_nc' in body
-            assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
+            assert_routes_symbol(body, 'rj_internal_arith_' + name.lower() + '_w64')
             assert 'commit_result' not in body
         assert '__int128' not in body
         assert 'inst_.clamp' in body
@@ -4770,8 +4793,8 @@ def test_gfx1250_generator_wires_instruction_specific_integer_saturation():
         ('V_PK_MAD_U16', 'vop3_integer_mad<uint16_t, 16>'),
     ):
         body = generated_body(name, 'ENC_VOP3P')
-        assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
-        assert 'inst_.clamp ? RJ_ARITH_PK_CLAMP' in body
+        assert_routes_symbol(body, 'rj_internal_arith_' + name.lower() + '_w64')
+        assert 'inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP' in body
 
     for name in ('V_QSAD_PK_U16_U8', 'V_MQSAD_PK_U16_U8', 'V_MQSAD_U32_U8'):
         body = generated_body(name, 'ENC_VOP3')
@@ -4784,8 +4807,8 @@ def test_gfx1250_generator_wires_instruction_specific_integer_saturation():
     carry = generated_body(
         'V_ADD_CO_U32', 'VOP3_SDST_ENC', result_writer='commit_result'
     )
-    assert_routes_symbol(carry, 'rj_arith_v_add_co_u32_w64')
-    assert 'RJ_ARITH_ALU_CLAMP' in carry
+    assert_routes_symbol(carry, 'rj_internal_arith_v_add_co_u32_w64')
+    assert 'RJ_INTERNAL_ARITH_ALU_CLAMP' in carry
     assert 'inst_.clamp' in carry
     assert 'input_carry, commit_result' in carry
 
@@ -4811,23 +4834,23 @@ def test_rdna4_generator_uses_instruction_policy_for_integer_clamp():
     assert 'vop3_integer_' not in add3
     # rj-arith accepts CLAMP but ignores it for ADD3 and OR3. The adapter forwards
     # the bit; each instruction API owns whether it saturates or ignores it.
-    assert_routes_symbol(add3, 'rj_arith_v_add3_u32_w32')
-    assert 'inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u' in add3
+    assert_routes_symbol(add3, 'rj_internal_arith_v_add3_u32_w32')
+    assert 'inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u' in add3
 
     expected_helpers = {
-        'V_MUL_I32_I24': 'rj_arith_v_mul_i32_i24_w32',
-        'V_MUL_U32_U24': 'rj_arith_v_mul_u32_u24_w32',
-        'V_MAD_I32_I24': 'rj_arith_v_mad_i32_i24_w32',
-        'V_MAD_U32_U24': 'rj_arith_v_mad_u32_u24_w32',
-        'V_MAD_I16': 'rj_arith_v_mad_i16_w32',
-        'V_MAD_U16': 'rj_arith_v_mad_u16_w32',
-        'V_MAD_I32_I16': 'rj_arith_v_mad_i32_i16_w32',
-        'V_MAD_U32_U16': 'rj_arith_v_mad_u32_u16_w32',
-        'V_SAD_HI_U8': 'rj_arith_v_sad_hi_u8_w32',
-        'V_SAD_U8': 'rj_arith_v_sad_u8_w32',
-        'V_SAD_U16': 'rj_arith_v_sad_u16_w32',
-        'V_SAD_U32': 'rj_arith_v_sad_u32_w32',
-        'V_MSAD_U8': 'rj_arith_v_msad_u8_w32',
+        'V_MUL_I32_I24': 'rj_internal_arith_v_mul_i32_i24_w32',
+        'V_MUL_U32_U24': 'rj_internal_arith_v_mul_u32_u24_w32',
+        'V_MAD_I32_I24': 'rj_internal_arith_v_mad_i32_i24_w32',
+        'V_MAD_U32_U24': 'rj_internal_arith_v_mad_u32_u24_w32',
+        'V_MAD_I16': 'rj_internal_arith_v_mad_i16_w32',
+        'V_MAD_U16': 'rj_internal_arith_v_mad_u16_w32',
+        'V_MAD_I32_I16': 'rj_internal_arith_v_mad_i32_i16_w32',
+        'V_MAD_U32_U16': 'rj_internal_arith_v_mad_u32_u16_w32',
+        'V_SAD_HI_U8': 'rj_internal_arith_v_sad_hi_u8_w32',
+        'V_SAD_U8': 'rj_internal_arith_v_sad_u8_w32',
+        'V_SAD_U16': 'rj_internal_arith_v_sad_u16_w32',
+        'V_SAD_U32': 'rj_internal_arith_v_sad_u32_w32',
+        'V_MSAD_U8': 'rj_internal_arith_v_msad_u8_w32',
     }
     for name, helper in expected_helpers.items():
         body = generated_body(name)
@@ -4836,8 +4859,8 @@ def test_rdna4_generator_uses_instruction_policy_for_integer_clamp():
 
     or3 = generated_body('V_OR3_B32')
     assert 'vop3_integer_add3' not in or3
-    assert_routes_symbol(or3, 'rj_arith_v_or3_b32_w32')
-    assert 'inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u' in or3
+    assert_routes_symbol(or3, 'rj_internal_arith_v_or3_b32_w32')
+    assert 'inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u' in or3
 
 
 def test_noop_format_validation_is_inherited(amdgpu_generated_root: Path):
@@ -5526,6 +5549,30 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
     }
     if arch == 'rdna1':
         arithmetic.add('VMacF32Vop2')
+    conversions = {
+        f'VCvt{name}Vop1'
+        for name in (
+            'F16F32',
+            'F16I16',
+            'F16U16',
+            'F32F16',
+            'F32I32',
+            'F32U32',
+            'F32Ubyte0',
+            'F32Ubyte1',
+            'F32Ubyte2',
+            'F32Ubyte3',
+            'FlrI32F32',
+            'I16F16',
+            'I32F32',
+            'NormI16F16',
+            'NormU16F16',
+            'OffF32I4',
+            'RpiI32F32',
+            'U16F16',
+            'U32F32',
+        )
+    }
     selection = {
         f'V{op}F{bits}Vop{2 if op in ("Min", "Max") else 1}'
         for op in ('Ceil', 'Floor', 'Rndne', 'Trunc', 'FrexpMant', 'Min', 'Max')
@@ -5538,6 +5585,7 @@ def test_gfx10_native_dpp_footprint_matches_execute_route(
         == sfu
         | {'VRcpIflagF32Vop1', 'VMovB32Vop1', 'VLdexpF16Vop2'}
         | arithmetic
+        | conversions
         | selection
     )
     assert all(name in opcodes for name in native_names)
@@ -6310,19 +6358,21 @@ def test_gfx1250_packed_f32_execution_and_selectors(
     fma_body = _generated_method_body(source, 'VPkFmaF32Vop3p', 'VFmaMixF32Vop3p')
 
     for operation, body in (('add', add_body), ('mul', mul_body)):
-        assert_routes_symbol(body, f'rj_arith_v_pk_{operation}_f32_w32_gfx1250')
+        assert_routes_symbol(
+            body, f'rj_internal_arith_v_pk_{operation}_f32_w32_gfx1250'
+        )
         assert 'execute_packed_binary32' in body
         for operand in ('A', 'B'):
-            assert 'RJ_ARITH_PK_LO_' + operand + '_HIGH' in body
-            assert 'RJ_ARITH_PK_HI_' + operand + '_LOW' in body
+            assert 'RJ_INTERNAL_ARITH_PK_LO_' + operand + '_HIGH' in body
+            assert 'RJ_INTERNAL_ARITH_PK_HI_' + operand + '_LOW' in body
 
         assert 'amdgpu::execute_v_pk_' not in body
 
-    assert_routes_symbol(fma_body, 'rj_arith_v_pk_fma_f32_w32_gfx1250')
+    assert_routes_symbol(fma_body, 'rj_internal_arith_v_pk_fma_f32_w32_gfx1250')
     assert 'execute_packed_fma32' in fma_body
     for operand in ('A', 'B', 'C'):
-        assert 'RJ_ARITH_PK_LO_' + operand + '_HIGH' in fma_body
-        assert 'RJ_ARITH_PK_HI_' + operand + '_LOW' in fma_body
+        assert 'RJ_INTERNAL_ARITH_PK_LO_' + operand + '_HIGH' in fma_body
+        assert 'RJ_INTERNAL_ARITH_PK_HI_' + operand + '_LOW' in fma_body
 
 
 def test_gfx1251_packed_u64_decode_rejects_undefined_layouts_and_register_tuples(
@@ -6624,14 +6674,18 @@ def test_cdna5_variant_execution_callback_inventory(
         assert executable_class in execution_source
     assert 'PkU64Pair' not in execution_source
     assert 'PkU32Pair read_pk_u32_pair' not in execution_source
-    assert 'rj_arith_v_pk_lshl_add_u64_w32, 0,' in execution_source
+    assert 'rj_internal_arith_v_pk_lshl_add_u64_w32, 0,' in execution_source
     assert 'rj_arith_packed_u64_exec.h' in execution_source
     assert 'rj_arith_packed_f64_exec.h' in execution_source
     for operation in ('add', 'mul', 'fma', 'min_num', 'max_num'):
-        assert_routes_symbol(execution_source, f'rj_arith_v_pk_{operation}_f64_w32')
+        assert_routes_symbol(
+            execution_source, f'rj_internal_arith_v_pk_{operation}_f64_w32'
+        )
     assert 'packed_register_dword_offset' not in execution_source
     assert 'make_after_selector_validation' not in execution_source
-    assert_routes_symbol(execution_source, 'rj_arith_v_wmma_f64_16x16x4_f64_w32')
+    assert_routes_symbol(
+        execution_source, 'rj_internal_arith_v_wmma_f64_16x16x4_f64_w32'
+    )
     execute_body = execution_source.split(
         'void VWmmaF6416x16x4F64Vop3p::execute_impl', 1
     )[1].split('void VWmmaScaleF32Vop3px2::execute_impl', 1)[0]
@@ -6721,6 +6775,28 @@ def test_generated_legal_64bit_dpp_uses_masked_commit_for_both_dwords(
     assert 'ScopedVgprWriteMask dpp_write_mask_scope_' in add_f64
     assert 'read_operand_storage64' not in add_f64
     assert 'write_operand_storage64' not in add_f64
+
+
+@pytest.mark.parametrize(
+    ('arch', 'inactive_uses_bound_ctrl'),
+    [('cdna1', False), ('cdna2', True), ('cdna3', True), ('cdna4', True)],
+)
+def test_cdna_dpp_inactive_source_follows_bound_ctrl(
+    amdgpu_generated_root: Path, arch: str, inactive_uses_bound_ctrl: bool
+):
+    # MI210, MI300A and MI350X: an inactive DPP16 source suppresses the write
+    # with BOUND_CTRL=0 and reads +0 with BOUND_CTRL=1. No MI100 capture.
+    arch_root = amdgpu_generated_root / arch
+    vop1 = _execution_source_path(
+        arch_root / 'vop1.cpp', _profile_for_arch(arch)
+    ).read_text()
+    body = _generated_method_body(vop1, 'VCvtF16F32Vop1', 'VCvtF32F16Vop1')
+    flag = 'true' if inactive_uses_bound_ctrl else 'false'
+    assert f'dpp_fi_, wf.exec(), {flag});' in body
+    encodings_h = (arch_root / 'encodings.h').read_text()
+    vop1_class = _generated_class_body(encodings_h, 'Vop1')
+    fi_default = 0 if inactive_uses_bound_ctrl else 1
+    assert f'uint32_t dpp_fi_ = {fi_default};' in vop1_class
 
 
 def test_generated_dpp_commit_separates_modern_source_and_destination_masks(
@@ -6869,7 +6945,10 @@ def test_generated_vop3_compare_dpp_masks_scalar_or_exec_destination(
             == 1
         )
         assert 'amdgpu::dpp::write_vop3_compare_result(' not in cmp_body
-        assert 'arith::execute_compare<32>(wf, rj_arith_v_cmp_eq_u32_w32,' in cmp_body
+        assert (
+            'arith::execute_compare<32>(wf, rj_internal_arith_v_cmp_eq_u32_w32,'
+            in cmp_body
+        )
         assert re.search(r'false,\s*commit_result\);', cmp_body)
         assert 'write_vgpr_storage' not in cmp_body
 
@@ -6888,10 +6967,10 @@ def test_generated_vop3_compare_dpp_masks_scalar_or_exec_destination(
             assert cmp_true_body.count('commit_result') >= 2
             if arch in ('rdna3', 'rdna3_5'):
                 assert 'arith::execute_float_compare<32>' in cmp_true_body
-                assert 'rj_arith_v_cmp_t_f32_w32_gfx1150,' in cmp_true_body
-                assert 'RJ_ARITH_FP_DX10_CLAMP_OFF' in cmp_true_body
+                assert 'rj_internal_arith_v_cmp_t_f32_w32_gfx1150,' in cmp_true_body
+                assert 'RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF' in cmp_true_body
                 assert 'execute_compare_with_exceptions' not in cmp_true_body
-                assert 'RJ_ARITH_ALU_CLAMP' in cmp_true_body
+                assert 'RJ_INTERNAL_ARITH_ALU_CLAMP' in cmp_true_body
             else:
                 assert 'execute_v_cmp_t_f32_vop3' in cmp_true_body
 
@@ -6930,9 +7009,16 @@ def test_generated_modern_dpp_source_policy_covers_non_vop1_families(
             rdna4 / filename, _profile_for_arch('rdna4')
         ).read_text()
         body = _generated_method_body(source, class_name, next_class_name)
+        if class_name == 'VFmaMixF32Vop3p':
+            # Mixed FMA routes DPP through the arithmetic library's native descriptor.
+            assert 'decode_native_dpp(*this, wf)' in body
+            assert 'arith::execute_mixed_fma' in body
+            assert_routes_symbol(body, 'rj_internal_arith_v_fma_mix_f32_w64_gfx12')
+            assert 'amdgpu::dpp::make_dpp_plan(' not in body
+            continue
         if class_name in ('VAddF32Vop2', 'VAddF32Vop3'):
             assert 'execute_dpp_binary_f32' in body, class_name
-            assert_routes_symbol(body, 'rj_arith_v_add_f32_w32_gfx12')
+            assert_routes_symbol(body, 'rj_internal_arith_v_add_f32_w32_gfx12')
             continue
         assert body.count('amdgpu::dpp::make_dpp_plan(') == 1, class_name
         assert 'dpp_plan_.row_bank_mask' in body, class_name
@@ -7025,6 +7111,10 @@ def test_generated_vop2_dpp_carry_mask(
         'cdna3',
         'cdna4',
         'gfx1250',
+        # Probe 7 (rdna-carry-probe-1210): a DPP-suppressed RDNA1/2 lane keeps its
+        # destination but writes the carry as 0, matching RDNA3 and RDNA4.
+        'rdna1',
+        'rdna2',
         'rdna3',
         'rdna3_5',
         'rdna4',
@@ -7327,7 +7417,7 @@ def test_multi_isa_regen_keeps_divergent_fp8_cvt_bodies_isa_local(tmp_path):
 
     assert 'inline void execute_v_cvt_f32_fp8_vop1' not in shared
     assert 'inline void execute_v_cvt_f32_bf8_vop1' not in shared
-    assert_not_routes_symbol(shared, 'rj_arith_v_cvt_f32_fp8_w64_gfx942')
+    assert_not_routes_symbol(shared, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx942')
 
     cdna3_fp8_body = _generated_method_body(
         cdna3_vop1, 'VCvtF32Fp8Vop1', 'VCvtF32Bf8Vop1'
@@ -7336,9 +7426,11 @@ def test_multi_isa_regen_keeps_divergent_fp8_cvt_bodies_isa_local(tmp_path):
         cdna4_vop1, 'VCvtF32Fp8Vop1', 'VCvtF32Bf8Vop1'
     )
 
-    assert_routes_symbol(cdna3_fp8_body, 'rj_arith_v_cvt_f32_fp8_w64_gfx942')
-    assert_routes_symbol(cdna4_fp8_body, 'rj_arith_v_cvt_f32_fp8_w64_gfx950')
-    assert_not_routes_symbol(cdna4_fp8_body, 'rj_arith_v_cvt_f32_fp8_w64_gfx942')
+    assert_routes_symbol(cdna3_fp8_body, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx942')
+    assert_routes_symbol(cdna4_fp8_body, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx950')
+    assert_not_routes_symbol(
+        cdna4_fp8_body, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx942'
+    )
     assert 'amdgpu::execute_v_cvt_f32_fp8_vop1' not in cdna3_fp8_body
     assert 'amdgpu::execute_v_cvt_f32_fp8_vop1' not in cdna4_fp8_body
 
@@ -7350,16 +7442,16 @@ def test_cdna3_generated_cvt_and_mfma_use_same_fnuz_format(
     cdna3_vop3 = (amdgpu_generated_root / 'cdna3' / 'vop3_exec.cpp').read_text()
     cdna3_vop3p = (amdgpu_generated_root / 'cdna3' / 'vop3p_exec.cpp').read_text()
 
-    assert_routes_symbol(cdna3_vop1, 'rj_arith_v_cvt_f32_fp8_w64_gfx942')
-    assert_routes_symbol(cdna3_vop1, 'rj_arith_v_cvt_f32_bf8_w64_gfx942')
-    assert_routes_symbol(cdna3_vop3, 'rj_arith_v_cvt_f32_fp8_w64_gfx942')
-    assert_routes_symbol(cdna3_vop3, 'rj_arith_v_cvt_f32_bf8_w64_gfx942')
-    assert_routes_symbol(cdna3_vop3, 'rj_arith_v_cvt_pk_fp8_f32_w64_gfx942')
-    assert_routes_symbol(cdna3_vop3, 'rj_arith_v_cvt_pk_bf8_f32_w64_gfx942')
-    assert_routes_symbol(cdna3_vop3, 'rj_arith_v_cvt_sr_fp8_f32_w64_gfx942')
-    assert_routes_symbol(cdna3_vop3, 'rj_arith_v_cvt_sr_bf8_f32_w64_gfx942')
-    assert 'rj_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64,' in cdna3_vop3p
-    assert 'rj_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64,' in cdna3_vop3p
+    assert_routes_symbol(cdna3_vop1, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx942')
+    assert_routes_symbol(cdna3_vop1, 'rj_internal_arith_v_cvt_f32_bf8_w64_gfx942')
+    assert_routes_symbol(cdna3_vop3, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx942')
+    assert_routes_symbol(cdna3_vop3, 'rj_internal_arith_v_cvt_f32_bf8_w64_gfx942')
+    assert_routes_symbol(cdna3_vop3, 'rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx942')
+    assert_routes_symbol(cdna3_vop3, 'rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx942')
+    assert_routes_symbol(cdna3_vop3, 'rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx942')
+    assert_routes_symbol(cdna3_vop3, 'rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx942')
+    assert 'rj_internal_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64,' in cdna3_vop3p
+    assert 'rj_internal_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64,' in cdna3_vop3p
 
 
 def test_cdna4_generated_cvt_keeps_ocp_format(
@@ -7375,21 +7467,25 @@ def test_cdna4_generated_cvt_keeps_ocp_format(
     assert 'inline void execute_v_cvt_f32_fp8_vop3' not in shared
     assert 'inline void execute_v_cvt_f32_bf8_vop3' not in shared
     # CDNA4 selects sign-preserving OCP widening rather than gfx942 FNUZ.
-    assert_routes_symbol(cdna4_vop1, 'rj_arith_v_cvt_f32_fp8_w64_gfx950')
-    assert_routes_symbol(cdna4_vop1, 'rj_arith_v_cvt_f32_bf8_w64_gfx950')
-    assert_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_f32_fp8_w64_gfx950')
-    assert_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_f32_bf8_w64_gfx950')
-    assert_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_pk_fp8_f32_w64_gfx950')
-    assert_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_pk_bf8_f32_w64_gfx950')
-    assert_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_sr_fp8_f32_w64_gfx950')
-    assert_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_sr_bf8_f32_w64_gfx950')
+    assert_routes_symbol(cdna4_vop1, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx950')
+    assert_routes_symbol(cdna4_vop1, 'rj_internal_arith_v_cvt_f32_bf8_w64_gfx950')
+    assert_routes_symbol(cdna4_vop3, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx950')
+    assert_routes_symbol(cdna4_vop3, 'rj_internal_arith_v_cvt_f32_bf8_w64_gfx950')
+    assert_routes_symbol(cdna4_vop3, 'rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx950')
+    assert_routes_symbol(cdna4_vop3, 'rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx950')
+    assert_routes_symbol(cdna4_vop3, 'rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx950')
+    assert_routes_symbol(cdna4_vop3, 'rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx950')
     assert 'amdgpu::conversion::decode_fp8' not in cdna4_vop1 + cdna4_vop3
     assert 'amdgpu::conversion_to_fp8' not in cdna4_vop3
-    assert_not_routes_symbol(shared, 'rj_arith_v_cvt_f32_fp8_w64_gfx942')
-    assert_not_routes_symbol(cdna4_vop1, 'rj_arith_v_cvt_f32_fp8_w64_gfx942')
-    assert_not_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_f32_fp8_w64_gfx942')
-    assert_not_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_pk_fp8_f32_w64_gfx942')
-    assert_not_routes_symbol(cdna4_vop3, 'rj_arith_v_cvt_pk_bf8_f32_w64_gfx942')
+    assert_not_routes_symbol(shared, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx942')
+    assert_not_routes_symbol(cdna4_vop1, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx942')
+    assert_not_routes_symbol(cdna4_vop3, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx942')
+    assert_not_routes_symbol(
+        cdna4_vop3, 'rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx942'
+    )
+    assert_not_routes_symbol(
+        cdna4_vop3, 'rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx942'
+    )
 
 
 def test_generated_pseudo_scalar_users_include_dependency(
@@ -7415,11 +7511,14 @@ def test_generated_vop3_dot2_true16_uses_rj_arith_true16_adapter(
     assert 'pk16_src_needs_narrowing(inst_.src1, src1.size_bits())' in body
     assert 'dot2_src_needs_half_replication(inst_.src0)' in body
     assert 'dot2_src_needs_half_replication(inst_.src2) ? 4u : 0u' in body
-    assert '((opsel & 4) ? RJ_ARITH_ALU_HIGH_C : 0u)' in body
-    assert '((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u)' in body
-    assert 'RJ_ARITH_ALU_HIGH_A' not in body and 'RJ_ARITH_ALU_HIGH_B' not in body
+    assert '((opsel & 4) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0u)' in body
+    assert '((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u)' in body
+    assert (
+        'RJ_INTERNAL_ARITH_ALU_HIGH_A' not in body
+        and 'RJ_INTERNAL_ARITH_ALU_HIGH_B' not in body
+    )
     assert 'arith::execute_dot2_f16(wf,' in body
-    assert_routes_to(body, 'rj_arith_v_dot2_f16_f16', '_gfx12')
+    assert_routes_to(body, 'rj_internal_arith_v_dot2_f16_f16', '_gfx12')
     assert 'modifiers, vdst, src0, src1, src2' in body
     assert 'throw util::UnimplementedInst' not in body
 
@@ -7433,20 +7532,25 @@ def test_generated_rdna4_vop3_cvt_f32_f16_applies_true16_source_modifiers(
             _generated_function_body(vop3, f'void VCvtF32F16Vop3::{method}').split()
         )
         assert 'const uint32_t opsel = amdgpu::vop3_opsel(inst_);' in body
-        assert '((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u)' in body
-        assert '((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u)' in body
-        assert '((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u)' in body
-        assert 'RJ_ARITH_ALU_HIGH_D' not in body
+        assert '((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u)' in body
+        assert '((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u)' in body
+        assert '((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u)' in body
+        assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' not in body
         assert (
-            'const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;'
+            'const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;'
             in body
         )
         assert 'const uint8_t destination_bytes = 0xF;' in body
-        assert_routes_to(body, 'rj_arith_v_cvt_f32_f16', '_gfx12')
-        assert 'execute_float_conversion' in body
+        assert_routes_to(body, 'rj_internal_arith_v_cvt_f32_f16', '_gfx12')
+        helper = (
+            'execute_dpp_conversion'
+            if method == 'execute_modifier_impl'
+            else 'execute_float_conversion'
+        )
+        assert helper in body
         assert 'wf.fp_denorm_mode_f16_f64() & 1' in body
-        assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
-        assert 'wf.ieee_mode()' in body and 'RJ_ARITH_FP_IEEE_MODE' in body
+        assert 'RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
+        assert 'wf.ieee_mode()' in body and 'RJ_INTERNAL_ARITH_FP_IEEE_MODE' in body
         assert 'source_bytes, destination_bytes' in body
 
 
@@ -7469,7 +7573,7 @@ def test_gfx1250_swmmac_rejects_disputed_index_bit():
     assert 'dst, src0_base, src1_base, index_base);' in body
     # Reject the disputed low bit while accepting the remaining reuse hints.
     assert 'index_key' not in body
-    assert '(inst_.opsel & 1u) ? RJ_ARITH_SWMMAC_INDEX_KEY_1 : 0' in body
+    assert '(inst_.opsel & 1u) ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 : 0' in body
     assert body.index('UnsupportedOperandValue') < body.index('exec_sparse_matrix<')
 
 
@@ -7484,10 +7588,10 @@ def test_gfx1250_float_swmmac_uses_32_index_entries_for_k128(result_type, input_
     assert f'exec_sparse_matrix<8, 16, {outputs}, 2, 32, {outputs}>' in body
     assert_routes_symbol(
         body,
-        f'rj_arith_v_swmmac_{result_type.lower()}_16x16x128_{input_type.lower()}_w32',
+        f'rj_internal_arith_v_swmmac_{result_type.lower()}_16x16x128_{input_type.lower()}_w32',
     )
     assert 'index_key' not in body
-    assert '(inst_.opsel & 1u) ? RJ_ARITH_SWMMAC_INDEX_KEY_1 : 0' in body
+    assert '(inst_.opsel & 1u) ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 : 0' in body
     assert body.index('UnsupportedOperandValue') < body.index('exec_sparse_matrix<')
 
 
@@ -7511,7 +7615,7 @@ def test_rdna4_swmmac_uses_src2_as_sparse_index_vgpr():
     assert 'uint32_t s2' not in body
     assert 'uint32_t index_base = amdgpu::src_base(vb, src2.encoding_value_);' in body
     assert 'index_key = inst_.opsel & (lanes == 32 ? 1u : 3u);' in body
-    assert_routes_symbol(body, 'rj_arith_v_swmmac_f32_16x16x32_fp8_fp8_w32')
+    assert_routes_symbol(body, 'rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w32')
     assert 'flags, modifiers, dst, src0_base, src1_base, index_base,' in body
     assert 'resolve_acc' not in body
 
@@ -7530,15 +7634,15 @@ def test_gfx1250_generated_fp8_vop3_byte_select_uses_local_inst_member(
     body = _generated_method_body(gfx1250_vop3_cvt, 'VCvtF32Fp8Vop3', 'VCvtF32Bf8Vop3')
 
     assert 'amdgpu::vop3_opsel(inst_)' in body
-    assert_routes_symbol(body, 'rj_arith_v_cvt_f32_fp8_w64_gfx1250')
-    assert 'inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_cvt_f32_fp8_w64_gfx1250')
+    assert 'inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u' in body
     assert 'execute_unary32' in body
 
     body = _generated_method_body(gfx1250_vop3_cvt, 'VCvtF16Fp8Vop3', 'VCvtF16Bf8Vop3')
     assert 'const unsigned selector = amdgpu::vop3_opsel(inst_);' in body
     assert '((selector & 1) << 1) | ((selector & 2) >> 1)' in body
-    assert_routes_symbol(body, 'rj_arith_v_cvt_f16_fp8_w64')
-    assert 'inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_cvt_f16_fp8_w64')
+    assert 'inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u' in body
     assert 'source_bytes, (selector & 8) ? 0xC : 0x3' in body
 
 
@@ -8108,7 +8212,7 @@ def test_vopd_execution_failure_stops_before_either_slot_commits(
     )
     assert 'return;' in wave_check
     assert 'amdgpu::InstructionExecutionError::UnimplementedInstruction' in invoke
-    assert 'return RJ_ARITH_ERROR_INVALID_FLAGS;' in invoke
+    assert 'return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;' in invoke
 
 
 def test_gfx1250_vopd_template_uses_dx9_zero_and_fma(tmp_path):
@@ -8151,13 +8255,13 @@ def test_gfx1250_vopd_template_uses_dx9_zero_and_fma(tmp_path):
     assert 'Vopd::execute_slot' not in cpp
     assert 'Vopd::execute_impl' not in cpp
     assert 'ROCJITSU_ISA_MODEL_ONLY' not in cpp
-    for opcode, api in (
+    for opcode, func in (
         ('MulDx9ZeroF32', 'mul_dx9_zero_f32'),
         ('FmaF32', 'fma_f32'),
         ('CndmaskB32', 'cndmask_b32'),
     ):
         body = exec_cpp.split(f'case kVopd{opcode}:', 1)[1].split('case ', 1)[0]
-        assert_routes_symbol(body, f'rj_arith_v_dual_{api}_w32_gfx1250')
+        assert_routes_symbol(body, f'rj_internal_arith_v_dual_{func}_w32_gfx1250')
         assert 'slot.neg & 1' in body
         assert 'slot.neg & 2' in body
         if opcode != 'CndmaskB32':
@@ -8199,12 +8303,12 @@ def test_vopd_subtraction_delegates_nan_policy_to_arith(tmp_path, arch):
     suffix = '_gfx12' if arch == 'rdna4' else ''
     for opcode, operation in [('kVopdSubF32', 'sub'), ('kVopdSubrevF32', 'subrev')]:
         text = body(opcode)
-        assert f'rj_arith_v_dual_{operation}_f32_w32{suffix}(' in text
+        assert f'rj_internal_arith_v_dual_{operation}_f32_w32{suffix}(' in text
         assert f'float32_flags(wf, flags, {str(arch == "rdna3").lower()})' in text
         assert 'a(registers, wf, *slot.src0, wf.exec())' in text
         assert 'b(registers, wf, *slot.src1, wf.exec())' in text
         assert 'flags, exec_mask,' in text
-        assert '&a.data, &b.data, state)' in text
+        assert 'a.data, b.data, state)' in text
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
@@ -8230,8 +8334,8 @@ def test_vopd_subtraction_adds_negated_subtrahend(tmp_path, arch):
 
     # rj-arith owns subtraction ordering and NaN policy after migration.
     suffix = '_gfx12' if arch == 'rdna4' else ''
-    assert f'rj_arith_v_dual_sub_f32_w32{suffix}(' in body('kVopdSubF32')
-    assert f'rj_arith_v_dual_subrev_f32_w32{suffix}(' in body('kVopdSubrevF32')
+    assert f'rj_internal_arith_v_dual_sub_f32_w32{suffix}(' in body('kVopdSubF32')
+    assert f'rj_internal_arith_v_dual_subrev_f32_w32{suffix}(' in body('kVopdSubrevF32')
 
 
 def test_rdna4_profile_enables_generated_vopd():
@@ -9901,7 +10005,7 @@ def test_conditional_wave_mask_reads_use_decoded_operands(amdgpu_generated_root:
     source = (amdgpu_generated_root / 'rdna2' / 'vop3_exec.cpp').read_text()
     body = _generated_function_body(source, 'void VCndmaskB32Vop3::execute_impl')
     assert 'read_wave_mask_scalar(src2, wf)' in body
-    assert_routes_symbol(body, 'rj_arith_v_cndmask_b32_w32')
+    assert_routes_symbol(body, 'rj_internal_arith_v_cndmask_b32_w32')
     shared = (amdgpu_generated_root / 'shared' / 'execute_shared.h').read_text()
     assert 'read_wave_mask_scalar(src2, wf)' not in shared
 
@@ -9910,7 +10014,8 @@ def _preserved_dst_codegen(*, uses_vgpr_msb_indexing: bool, supports_dpp: bool):
     """Bare CodeGenerator wired just enough to exercise the two implicit hooks."""
     codegen = object.__new__(CodeGenerator)
     codegen.isa_spec = SimpleNamespace(
-        profile=SimpleNamespace(uses_vgpr_msb_indexing=uses_vgpr_msb_indexing)
+        arch_name='cdna5',
+        profile=SimpleNamespace(uses_vgpr_msb_indexing=uses_vgpr_msb_indexing),
     )
     codegen._supports_vop_dpp_encoding = lambda enc_name: supports_dpp
     return codegen
@@ -10186,8 +10291,11 @@ def test_vop3_integer_results_ignore_output_modifiers(
         source = execute_shared_path.read_text()
         start = source.index(f'inline void {shared}')
         body = source[start : source.index('\n}\n', start)]
-    # FREXP returns an integer exponent but still gates reporting with both controls.
-    gates_status = arch_name == 'rdna4' and name.startswith('V_FREXP_EXP_')
+    # RDNA4 CVT_NORM and FREXP_EXP return integers but forward encoded CLAMP and OMOD, which
+    # gate their exception causes.
+    gates_status = arch_name == 'rdna4' and name.startswith(
+        ('V_CVT_NORM_', 'V_FREXP_EXP_')
+    )
     assert ('inst_.omod' in body) == gates_status
     assert ('inst_.clamp' in body) == gates_status
     assert 'output_modifier' not in body
@@ -10285,7 +10393,7 @@ def test_half_mfma_migration_retains_bank_resolution(arch, format, shape):
         enc_field_names={'acc_cd'},
     )
     assert 'amdgpu::arith::exec_dense_fp_matrix<' in body
-    assert ('wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL' in body) == (
+    assert ('wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL' in body) == (
         arch == 'cdna3' or arch == 'cdna4' and format == 'BF16'
     )
     assert 'inst_.acc_cd' in body
@@ -10295,7 +10403,7 @@ def test_half_mfma_migration_retains_bank_resolution(arch, format, shape):
         if arch == 'cdna1'
         else ('_gfx90a' if arch == 'cdna2' else ('_gfx950' if arch == 'cdna4' else ''))
     )
-    assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64' + target)
+    assert_routes_symbol(body, 'rj_internal_arith_' + name.lower() + '_w64' + target)
     assert 'arithmetic_flags()' in body
     assert 'inst_.cbsz' in body and 'inst_.abid' in body and 'inst_.blgp' in body
     assert 'std::optional<uint32_t>(const_acc)' in body
@@ -10315,9 +10423,9 @@ def test_xf32_mfma_library_dispatch(arch, m, k):
     )
     assert f'exec_dense_fp_matrix<2, {m * m // 64}, 64>' in body
     suffix = '_gfx950' if arch == 'cdna4' else ''
-    assert f'rj_arith_{name.lower()}_w64{suffix},' in body
+    assert f'rj_internal_arith_{name.lower()}_w64{suffix},' in body
     assert 'inst_.acc_cd' in body
-    assert ('wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL' in body) == (arch == 'cdna3')
+    assert ('wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL' in body) == (arch == 'cdna3')
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
@@ -10332,10 +10440,10 @@ def test_fp8_mfma_library_dispatch_distinguishes_fnuz_and_ocp(arch, formats, m, 
         enc_field_names={'acc_cd'},
     )
     suffix = '_gfx950' if arch == 'cdna4' else ''
-    assert f'rj_arith_{name.lower()}_w64{suffix},' in body
+    assert f'rj_internal_arith_{name.lower()}_w64{suffix},' in body
     assert f'exec_dense_fp_matrix<2, {m * m // 64}, 64>' in body
     assert 'inst_.acc_cd' in body
-    assert ('wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL' in body) == (arch == 'cdna3')
+    assert ('wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL' in body) == (arch == 'cdna3')
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
@@ -10355,7 +10463,7 @@ def test_f32_mfma_library_dispatch(arch, m, k, batch):
     )
     assert f'exec_dense_fp_matrix<1, {m * m * batch // 64}, 64>' in body
     target_suffix = '_gfx950' if arch == 'cdna4' else ''
-    assert f'rj_arith_{name.lower()}_w64{target_suffix},' in body
+    assert f'rj_internal_arith_{name.lower()}_w64{target_suffix},' in body
     assert ('wf.fp_denorm_mode_f32()' in body) == (arch == 'cdna4')
     assert 'inst_.acc_cd' in body
 
@@ -10367,7 +10475,7 @@ def test_f32_gfx1250_wmma_library_dispatch():
         'cdna5',
     )
     assert 'exec_dense_fp_matrix<2, 8, 32>' in body
-    assert_routes_symbol(body, 'rj_arith_v_wmma_f32_16x16x4_f32_w32')
+    assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x4_f32_w32')
 
 
 @pytest.mark.parametrize('arch', ['cdna2', 'cdna3', 'cdna4'])
@@ -10386,7 +10494,7 @@ def test_f64_mfma_library_dispatch(arch, m, batch):
     )
     assert f'exec_dense_fp_matrix<2, {outputs}, 64, {outputs}, false, true>' in body
     target_suffix = '_gfx950' if arch == 'cdna4' else ''
-    assert f'rj_arith_{name.lower()}_w64{target_suffix},' in body
+    assert f'rj_internal_arith_{name.lower()}_w64{target_suffix},' in body
     if arch == 'cdna2':
         assert 'cu.arithmetic_flags(), 0u' in body
         assert 'inst_.blgp' not in body
@@ -10426,13 +10534,13 @@ def test_dense_integer_mfma_library_dispatch(arch, m, k, batch):
         enc_field_names={'acc_cd'},
     )
     assert f'exec_dense_fp_matrix<{m*k*batch//256}, {outputs}, 64>' in body
-    assert 'wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL' in body
+    assert 'wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL' in body
     api_suffix = (
         '_gfx950'
         if arch == 'cdna4' and (m, k, batch) in {(32, 16, 1), (16, 32, 1)}
         else ''
     )
-    assert f'rj_arith_{name.lower()}_w64{api_suffix},' in body
+    assert f'rj_internal_arith_{name.lower()}_w64{api_suffix},' in body
     assert 'inst_.cbsz' in body and 'inst_.blgp' in body and 'inst_.acc_cd' in body
     assert 'mfma_broadcast()' in body
 
@@ -10454,11 +10562,11 @@ def test_older_integer_mfma_keeps_target_controls(arch, target, m, k, batch):
     )
     batch_suffix = f'_{batch}b' if batch > 1 else ''
     assert_routes_symbol(
-        body, f'rj_arith_v_mfma_i32_{m}x{m}x{k}{batch_suffix}_i8_w64_{target}'
+        body, f'rj_internal_arith_v_mfma_i32_{m}x{m}x{k}{batch_suffix}_i8_w64_{target}'
     )
     assert f'exec_dense_fp_matrix<{m*k*batch//256}, {outputs}, 64>' in body
     # MI210 saturates the I32 sum under MODE.FP16_OVFL; gfx908 has no capture and wraps.
-    assert ('wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL' in body) == (arch == 'cdna2')
+    assert ('wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL' in body) == (arch == 'cdna2')
     assert 'mfma_broadcast()' in body
     assert 'std::optional<uint32_t>(const_acc)' in body
 
@@ -10469,8 +10577,8 @@ def test_dense_integer_gfx1250_wmma_library_dispatch():
         Instruction('V_WMMA_I32_16X16X64_IU8', 'ENC_VOP3P', 0, [destination]), 'cdna5'
     )
     assert 'exec_dense_fp_matrix<8, 8, 32>' in body
-    assert_routes_symbol(body, 'rj_arith_v_wmma_i32_16x16x64_iu8_w32')
-    assert 'inst_.neg & 3' in body and 'RJ_ARITH_WMMA_CLAMP' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_wmma_i32_16x16x64_iu8_w32')
+    assert 'inst_.neg & 3' in body and 'RJ_INTERNAL_ARITH_WMMA_CLAMP' in body
 
 
 @pytest.mark.parametrize('m,k,outputs', [(16, 128, 4), (32, 64, 16)])
@@ -10478,12 +10586,12 @@ def test_cdna4_mixed_mfma_delegates_with_independent_operand_widths(m, k, output
     body = _gen_mfma(
         Instruction(f'V_MFMA_F32_{m}X{m}X{k}_F8F6F4', 'ENC_VOP3P_MFMA', 0, []), 'cdna4'
     )
-    assert_routes_symbol(body, f'rj_arith_v_mfma_f32_{m}x{m}x{k}_f8f6f4_w64')
+    assert_routes_symbol(body, f'rj_internal_arith_v_mfma_f32_{m}x{m}x{k}_f8f6f4_w64')
     assert f'exec_dense_fp_matrix<8, {outputs}, 64>' in body
-    assert 'wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0' in body
+    assert 'wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0' in body
     assert 'registers_for(inst_.cbsz), registers_for(inst_.blgp)' in body
     assert 'inst_.cbsz > 4 || inst_.blgp > 4' in body
-    assert 'RJ_ARITH_MATRIX_FORMAT_B_SHIFT' in body
+    assert 'RJ_INTERNAL_ARITH_MATRIX_FORMAT_B_SHIFT' in body
 
 
 @pytest.mark.parametrize(
@@ -10507,7 +10615,7 @@ def test_sparse_integer_mfma_library_dispatch(arch, m, k):
     )
     assert f'exec_sparse_matrix<{m*k//512}, {m*k//256}, {m*m//64}, 1, 64>' in body
     api_suffix = '_gfx950' if arch == 'cdna4' and m * k == 1024 else ''
-    assert f'rj_arith_{name.lower()}_w64{api_suffix},' in body
+    assert f'rj_internal_arith_{name.lower()}_w64{api_suffix},' in body
     assert 'inst_.cbsz' in body and 'inst_.abid' in body and 'inst_.acc_cd' in body
 
 
@@ -10518,7 +10626,7 @@ def test_sparse_integer_gfx1250_wmma_library_dispatch():
         'cdna5',
     )
     assert 'exec_sparse_matrix<8, 16, 8, 2, 32>' in body
-    assert_routes_symbol(body, 'rj_arith_v_swmmac_i32_16x16x128_iu8_w32')
+    assert_routes_symbol(body, 'rj_internal_arith_v_swmmac_i32_16x16x128_iu8_w32')
 
 
 @pytest.mark.parametrize('arch,suffix', [('cdna3', ''), ('cdna4', '_gfx950')])
@@ -10536,10 +10644,10 @@ def test_sparse_fp8_library_uses_architecture_specific_encoding(
     arch, suffix, name, out_regs
 ):
     body = _gen_mfma(Instruction(name, 'ENC_VOP3P_MFMA', 0, []), arch)
-    assert f'rj_arith_{name.lower()}_w64{suffix},' in body
+    assert f'rj_internal_arith_{name.lower()}_w64{suffix},' in body
     assert f'exec_sparse_matrix<2, 4, {out_regs}, 1, 64>' in body
     assert 'inst_.cbsz | (uint64_t(inst_.abid) << 3)' in body
-    flags = 'cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)'
+    flags = 'cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0)'
     assert f'{flags}, controls, dst, s0b, s1b, idx' in body
 
 
@@ -10556,7 +10664,7 @@ def test_gfx1250_mullit_reuses_gfx12_mode_aware_adapter():
         )
         body = gen_mullit(ctx)
         if arch == 'cdna5':
-            assert_routes_to(body, 'rj_arith_v_mullit_f32', '_gfx1250')
+            assert_routes_to(body, 'rj_internal_arith_v_mullit_f32', '_gfx1250')
             assert 'src0, src1, src2, false' in body
         else:
             assert body is None
@@ -10614,7 +10722,7 @@ def test_older_f32_mfma_library_controls(arch, target, m, k, batch):
     )
     batches = f'_{batch}b' if batch > 1 else ''
     assert_routes_symbol(
-        body, f'rj_arith_v_mfma_f32_{m}x{m}x{k}{batches}_f32_w64_{target}'
+        body, f'rj_internal_arith_v_mfma_f32_{m}x{m}x{k}{batches}_f32_w64_{target}'
     )
     assert 'FP16_OVFL' not in body
     assert 'mfma_broadcast()' in body
@@ -10628,8 +10736,8 @@ def test_older_half_narrowing_uses_arithmetic(arch, amdgpu_generated_root: Path)
     suffix = (
         '' if arch == 'rdna3_5' else '_gfx9' if arch in ('cdna1', 'cdna2') else '_gfx10'
     )
-    assert_routes_symbol(body, 'rj_arith_v_cvt_f16_f32_w64' + suffix)
-    assert 'RJ_ARITH_FP16_OVFL' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_cvt_f16_f32_w64' + suffix)
+    assert 'RJ_INTERNAL_ARITH_FP16_OVFL' in body
     assert 'execute_v_cvt_f16_f32' not in body
 
 
@@ -10685,7 +10793,7 @@ def test_vopd_arith_binding_requires_available_opcodes(
     mov_case = exec_cpp[start : exec_cpp.index('case kVopdCndmaskB32:', start)]
     assert '*slot.src0' in mov_case
     assert '*slot.src1' not in mov_case
-    assert_routes_symbol(mov_case, 'rj_arith_v_dual_mov_b32_w32')
+    assert_routes_symbol(mov_case, 'rj_internal_arith_v_dual_mov_b32_w32')
 
 
 def test_native_math_stays_out_of_shared_executors(execute_shared_path: Path):
@@ -10727,9 +10835,9 @@ def test_generated_f16_sdwa_uses_arithmetic_entrypoints(
     else:
         assert 'execute_half_unary_sdwa' in body
         suffix = 'gfx908' if operation in {'ceil', 'floor'} else 'gfx10'
-    assert_routes_symbol(body, f'rj_arith_v_{operation}_f16_w32_{suffix}')
+    assert_routes_symbol(body, f'rj_internal_arith_v_{operation}_f16_w32_{suffix}')
     if operation in {'rcp', 'rsq', 'sqrt', 'sin', 'cos', 'exp', 'log'}:
-        assert 'RJ_ARITH_ALU_SDWA' in body
+        assert 'RJ_INTERNAL_ARITH_ALU_SDWA' in body
 
 
 @pytest.mark.parametrize(
@@ -10752,7 +10860,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
             source, 'void VFractF16Vop1::execute_modifier_impl('
         )
         assert 'execute_half_unary_sdwa' in body
-        assert_routes_symbol(body, 'rj_arith_v_fract_f16_w32_gfx10')
+        assert_routes_symbol(body, 'rj_internal_arith_v_fract_f16_w32_gfx10')
         return
     if instruction in {'V_MIN_F16', 'V_MAX_F16'}:
         # Both generation modes keep migrated arithmetic out of shared executors.
@@ -10772,7 +10880,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
         store = _generated_function_body(
             helper, 'inline void execute_sdwa_float_binary16('
         )
-        assert 'RJ_ARITH_ALU_SDWA' in store
+        assert 'RJ_INTERNAL_ARITH_ALU_SDWA' in store
         assert 'sdwa_float_modifiers(inst)' in store
         assert 'sdwa::write_lane(inst, wave, destination, lane,' in store
         return
@@ -10782,7 +10890,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
         source, 'void VLdexpF16Vop2::execute_modifier_impl('
     )
     assert 'execute_float_binary16_sdwa' in body
-    assert_routes_symbol(body, 'rj_arith_v_ldexp_f16_w32_gfx10')
+    assert_routes_symbol(body, 'rj_internal_arith_v_ldexp_f16_w32_gfx10')
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
@@ -10810,30 +10918,50 @@ def test_batched_cdna3_cdna4_mfma_selects_adjacent_a_blocks(
 @pytest.mark.parametrize(
     'filename,signature,expected_stem',
     [
-        ('vop2_exec.cpp', 'void VMacF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop2_exec.cpp',
+            'void VMacF32Vop2::execute_impl(',
+            'rj_internal_arith_v_mad_f32',
+        ),
         (
             'vop2_exec.cpp',
             'void VMacF32Vop2::execute_modifier_impl(',
-            'rj_arith_v_mad_f32',
+            'rj_internal_arith_v_mad_f32',
         ),
         (
             'vop2_exec.cpp',
             'void VMacLegacyF32Vop2::execute_impl(',
-            'rj_arith_v_mad_legacy_f32',
+            'rj_internal_arith_v_mad_legacy_f32',
         ),
-        ('vop2_exec.cpp', 'void VMadakF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
-        ('vop2_exec.cpp', 'void VMadmkF32Vop2::execute_impl(', 'rj_arith_v_mad_f32'),
-        ('vop3_exec.cpp', 'void VMacF32Vop3::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop2_exec.cpp',
+            'void VMadakF32Vop2::execute_impl(',
+            'rj_internal_arith_v_mad_f32',
+        ),
+        (
+            'vop2_exec.cpp',
+            'void VMadmkF32Vop2::execute_impl(',
+            'rj_internal_arith_v_mad_f32',
+        ),
+        (
+            'vop3_exec.cpp',
+            'void VMacF32Vop3::execute_impl(',
+            'rj_internal_arith_v_mad_f32',
+        ),
         (
             'vop3_exec.cpp',
             'void VMacLegacyF32Vop3::execute_impl(',
-            'rj_arith_v_mad_legacy_f32',
+            'rj_internal_arith_v_mad_legacy_f32',
         ),
-        ('vop3_exec.cpp', 'void VMadF32Vop3::execute_impl(', 'rj_arith_v_mad_f32'),
+        (
+            'vop3_exec.cpp',
+            'void VMadF32Vop3::execute_impl(',
+            'rj_internal_arith_v_mad_f32',
+        ),
         (
             'vop3_exec.cpp',
             'void VMadLegacyF32Vop3::execute_impl(',
-            'rj_arith_v_mad_legacy_f32',
+            'rj_internal_arith_v_mad_legacy_f32',
         ),
     ],
 )
@@ -10948,14 +11076,18 @@ def test_rdna2_dot2_f32_f16_routes_to_gfx1030_exact_entries():
             rdna2_vop2, 'void VDot2cF32F16Vop2::execute_modifier_impl('
         ),
     ):
-        assert re.search(r'\brj_arith_v_dot2_f32_f16_w32_gfx1030\b', body)
-        assert re.search(r'\brj_arith_v_dot2_f32_f16_w64_gfx1030\b', body)
-        assert not re.search(r'\brj_arith_v_dot2_f32_f16_w(?:32|64)_gfx942\b', body)
+        assert re.search(r'\brj_internal_arith_v_dot2_f32_f16_w32_gfx1030\b', body)
+        assert re.search(r'\brj_internal_arith_v_dot2_f32_f16_w64_gfx1030\b', body)
+        assert not re.search(
+            r'\brj_internal_arith_v_dot2_f32_f16_w(?:32|64)_gfx942\b', body
+        )
 
     cdna3_vop3p = (generated / 'cdna3/vop3p_exec.cpp').read_text()
     cdna3_body = _generated_function_body(
         cdna3_vop3p, 'void VDot2F32F16Vop3p::execute_impl('
     )
-    assert re.search(r'\brj_arith_v_dot2_f32_f16_w32_gfx942\b', cdna3_body)
-    assert re.search(r'\brj_arith_v_dot2_f32_f16_w64_gfx942\b', cdna3_body)
-    assert not re.search(r'\brj_arith_v_dot2_f32_f16_w(?:32|64)_gfx1030\b', cdna3_body)
+    assert re.search(r'\brj_internal_arith_v_dot2_f32_f16_w32_gfx942\b', cdna3_body)
+    assert re.search(r'\brj_internal_arith_v_dot2_f32_f16_w64_gfx942\b', cdna3_body)
+    assert not re.search(
+        r'\brj_internal_arith_v_dot2_f32_f16_w(?:32|64)_gfx1030\b', cdna3_body
+    )

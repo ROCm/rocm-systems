@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -437,13 +438,13 @@ class IBatchContext {
 public:
     static constexpr unsigned MAX_SIZE = 128;
 
-    virtual ~IBatchContext()                               = default;
-    virtual unsigned getCapacity() const noexcept          = 0;
-    virtual void     submitOperations(BatchOperations ops) = 0;
-    virtual void     getStatus(unsigned min_nr, unsigned *nr, hipFileIOEvents_t *iocbp,
-                               BatchDeadline deadline)     = 0;
-    virtual void     cancelOperations()                    = 0;
-    virtual void     cancelOperationsAndWait()             = 0;
+    virtual ~IBatchContext()                                             = default;
+    virtual unsigned               getCapacity() const noexcept          = 0;
+    virtual void                   submitOperations(BatchOperations ops) = 0;
+    [[nodiscard]] virtual unsigned getStatus(unsigned min_nr, std::span<hipFileIOEvents_t> events,
+                                             BatchDeadline deadline)     = 0;
+    virtual void                   cancelOperations()                    = 0;
+    virtual void                   cancelOperationsAndWait()             = 0;
 };
 
 class BatchContext : public IBatchContext, public std::enable_shared_from_this<BatchContext> {
@@ -475,12 +476,16 @@ public:
 
     ///
     /// @brief Poll for completed operations from this Context.
-    /// @param [in]     min_nr   Minimum number of events requested before returning.
-    /// @param [in,out] nr       Input event capacity and output number of events returned.
-    /// @param [out]    iocbp    Event output buffer.
-    /// @param [in]     deadline Point in time to stop waiting, or empty to wait indefinitely.
+    /// @param [in]  min_nr   Minimum number of events requested before returning.
+    /// @param [out] events   Event output buffer. Its size is the most events returned.
+    /// @param [in]  deadline Point in time to stop waiting, or empty to wait indefinitely.
     ///
-    void getStatus(unsigned min_nr, unsigned *nr, hipFileIOEvents_t *iocbp, BatchDeadline deadline) override;
+    /// @return The number of events written to the start of @p events.
+    /// @throws std::invalid_argument if @p events is empty, or @p min_nr exceeds
+    ///         the size of @p events or the batch capacity.
+    ///
+    [[nodiscard]] unsigned getStatus(unsigned min_nr, std::span<hipFileIOEvents_t> events,
+                                     BatchDeadline deadline) override;
 
     ///
     /// @brief Cancel outstanding operations from this Context.

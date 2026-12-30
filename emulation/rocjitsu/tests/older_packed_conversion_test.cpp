@@ -5,7 +5,6 @@
 // controls, source staging, destination placement, aliases and inactive lanes.
 
 #include "compute_unit_test_util.h"
-#include "conversion_binding.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -25,6 +24,7 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "unary_binding.h"
 
 #include <array>
 #include <bit>
@@ -58,15 +58,16 @@ uint32_t reference(int operation, uint32_t a, uint32_t b, const Wavefront &wave,
     };
     return narrow(a, absolute & 1, negate & 1) | (narrow(b, absolute & 2, negate & 2) << 16);
   }
-  uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_ROUND_ZERO;
-  flags |= (wave.fp_denorm_mode_f32() & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  flags |= (wave.fp_denorm_mode_f16_f64() & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-  flags |= wave.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
+  uint64_t flags =
+      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_INTERNAL_ARITH_FP_ROUND_ZERO;
+  flags |= (wave.fp_denorm_mode_f32() & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  flags |= (wave.fp_denorm_mode_f16_f64() & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  flags |= wave.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0;
   const auto narrow = [&](uint32_t raw, unsigned operand) {
-    const uint64_t modifiers = ((absolute >> operand) & 1 ? RJ_ARITH_ALU_ABS_A : 0) |
-                               ((negate >> operand) & 1 ? RJ_ARITH_ALU_NEG_A : 0);
-    return uint32_t(rocjitsu::test::conversion_binding(rj_arith_v_cvt_f16_f32_w32_gfx942, flags,
-                                                       modifiers, raw));
+    const uint64_t modifiers = ((absolute >> operand) & 1 ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                               ((negate >> operand) & 1 ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0);
+    return uint32_t(rocjitsu::test::evaluate_unary32(rj_internal_arith_v_cvt_f16_f32_w32_gfx942,
+                                                     flags, modifiers, raw));
   };
   return narrow(a, 0) | (narrow(b, 1) << 16);
 }

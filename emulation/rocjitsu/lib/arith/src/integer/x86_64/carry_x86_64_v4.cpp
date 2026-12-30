@@ -15,14 +15,14 @@ namespace rocjitsu::arith {
 // Add/subtract with carry or borrow masks. Preserve destination lanes outside exec_mask.
 // Requires the named CPU features and validated instruction controls.
 template <CarryOp Op, bool WithCarry>
-uint32_t carry_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
-                         const uint32_t *const *a, const uint32_t *const *b, uint32_t input_carry) {
+uint32_t carry_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
+                         const uint32_t *b, uint32_t input_carry) {
   uint32_t output_carry = 0;
   for (int lane = 0; lane < 32; lane += 16) {
     auto av = _mm512_loadu_si512(
-        reinterpret_cast<const __m512i *>((Op == CarryOp::Subrev ? b : a)[0] + lane));
+        reinterpret_cast<const __m512i *>((Op == CarryOp::Subrev ? b : a) + lane));
     auto bv = _mm512_loadu_si512(
-        reinterpret_cast<const __m512i *>((Op == CarryOp::Subrev ? a : b)[0] + lane));
+        reinterpret_cast<const __m512i *>((Op == CarryOp::Subrev ? a : b) + lane));
     __m512i result;
     __mmask16 co;
     if constexpr (Op == CarryOp::Add) {
@@ -44,31 +44,29 @@ uint32_t carry_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       }
     }
     output_carry |= uint32_t(co) << lane;
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       result = _mm512_mask_mov_epi32(result, co, _mm512_set1_epi32(Op == CarryOp::Add ? -1 : 0));
     }
-    _mm512_mask_storeu_epi32(d[0] + lane, __mmask16(exec_mask >> lane), result);
+    _mm512_mask_storeu_epi32(d + lane, __mmask16(exec_mask >> lane), result);
   }
   return output_carry & exec_mask;
 }
 
-template uint32_t carry_x86_64_v4<CarryOp::Add, false>(uint32_t, uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *, uint32_t);
-template uint32_t carry_x86_64_v4<CarryOp::Add, true>(uint32_t, uint32_t, uint32_t *const *,
-                                                      const uint32_t *const *,
-                                                      const uint32_t *const *, uint32_t);
-template uint32_t carry_x86_64_v4<CarryOp::Sub, false>(uint32_t, uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *, uint32_t);
-template uint32_t carry_x86_64_v4<CarryOp::Sub, true>(uint32_t, uint32_t, uint32_t *const *,
-                                                      const uint32_t *const *,
-                                                      const uint32_t *const *, uint32_t);
-template uint32_t carry_x86_64_v4<CarryOp::Subrev, false>(uint32_t, uint32_t, uint32_t *const *,
-                                                          const uint32_t *const *,
-                                                          const uint32_t *const *, uint32_t);
-template uint32_t carry_x86_64_v4<CarryOp::Subrev, true>(uint32_t, uint32_t, uint32_t *const *,
-                                                         const uint32_t *const *,
-                                                         const uint32_t *const *, uint32_t);
+template uint32_t carry_x86_64_v4<CarryOp::Add, false>(uint32_t, uint32_t, uint32_t *,
+                                                       const uint32_t *, const uint32_t *,
+                                                       uint32_t);
+template uint32_t carry_x86_64_v4<CarryOp::Add, true>(uint32_t, uint32_t, uint32_t *,
+                                                      const uint32_t *, const uint32_t *, uint32_t);
+template uint32_t carry_x86_64_v4<CarryOp::Sub, false>(uint32_t, uint32_t, uint32_t *,
+                                                       const uint32_t *, const uint32_t *,
+                                                       uint32_t);
+template uint32_t carry_x86_64_v4<CarryOp::Sub, true>(uint32_t, uint32_t, uint32_t *,
+                                                      const uint32_t *, const uint32_t *, uint32_t);
+template uint32_t carry_x86_64_v4<CarryOp::Subrev, false>(uint32_t, uint32_t, uint32_t *,
+                                                          const uint32_t *, const uint32_t *,
+                                                          uint32_t);
+template uint32_t carry_x86_64_v4<CarryOp::Subrev, true>(uint32_t, uint32_t, uint32_t *,
+                                                         const uint32_t *, const uint32_t *,
+                                                         uint32_t);
 
 } // namespace rocjitsu::arith

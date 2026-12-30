@@ -45,11 +45,6 @@ class CounterSampler {
   // Decode the counter name of a record
   const std::string& decode_record_name(const rocprofiler_record_counter_t& rec) const;
 
-  // Get the dimensions of a record (what CU/SE/etc the counter is for). High cost operation
-  // should be cached if possible.
-  std::unordered_map<std::string, size_t> get_record_dimensions(
-      const rocprofiler_record_counter_t& rec);
-
   // Sample the counter values for a set of counters, returns the records in the out parameter.
   void sample_counter_values(const std::vector<std::string>& counters,
                              std::vector<rocprofiler_record_counter_t>& out, uint64_t duration);
@@ -99,10 +94,6 @@ class CounterSampler {
   // Starts the context, samples it into out after duration microseconds and stops it.
   // Throws on a failure, after stopping a context that it started.
   void sample_context(std::vector<rocprofiler_record_counter_t>& out, uint64_t duration);
-
-  // Get the dimensions of a counter
-  std::vector<rocprofiler_counter_record_dimension_info_t> get_counter_dimensions(
-      rocprofiler_counter_id_t counter);
 
   // Create profiles using greedy packing algorithm
   ProfileSet create_profiles_for_counters(const std::vector<std::string>& counters);

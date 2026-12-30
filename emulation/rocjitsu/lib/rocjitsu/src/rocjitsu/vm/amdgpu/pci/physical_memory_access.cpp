@@ -228,7 +228,7 @@ amdgpu::AtomicLoadResult PciPhysicalMemoryAccess::atomic_load(amdgpu::VmMemoryDo
   }
 
   const simdojo::DmaAtomicLoadResult result = lease.atomic_load(address, width);
-  return {.outcome = to_vm_outcome(result.outcome), .value = result.value};
+  return {.outcome = to_vm_outcome(result.outcome), .peer = result.peer, .value = result.value};
 }
 
 amdgpu::VmAccessOutcome PciPhysicalMemoryAccess::atomic_store(amdgpu::VmMemoryDomain domain,

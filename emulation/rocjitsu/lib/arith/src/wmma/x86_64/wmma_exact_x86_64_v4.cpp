@@ -51,10 +51,11 @@ template <bool Bf16, bool Rdna3, bool Packed, int Groups>
       for (int p = 0; p < Step / 2; ++p) {
         int pair = step / 2 + p;
         __m512i b_packed = load<__m512i>(b[group][pair]);
-        __m512i bh[2] = {bit_xor(bit_and(b_packed, splat(0xffff)),
-                                 splat(instruction_flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0)),
-                         bit_xor(shift_right(b_packed, 16),
-                                 splat(instruction_flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0))};
+        __m512i bh[2] = {
+            bit_xor(bit_and(b_packed, splat(0xffff)),
+                    splat(instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0)),
+            bit_xor(shift_right(b_packed, 16),
+                    splat(instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0))};
         RJ_ARITH_UNROLL(2)
         for (int h = 0; h < 2; ++h) {
           int j = 2 * p + h;
@@ -70,7 +71,8 @@ template <bool Bf16, bool Rdna3, bool Packed, int Groups>
         RJ_ARITH_UNROLL(4)
         for (int j = 0; j < Step; ++j) {
           int pair = (step + j) / 2, shift = 16 * (j % 2);
-          uint32_t neg_a = j % 2 ? RJ_ARITH_WMMA_NEG_HI_A : RJ_ARITH_WMMA_NEG_LO_A;
+          uint32_t neg_a =
+              j % 2 ? RJ_INTERNAL_ARITH_WMMA_NEG_HI_A : RJ_INTERNAL_ARITH_WMMA_NEG_LO_A;
           int abits =
               int(((a[pair][row] >> shift) & 0xffffu) ^ (instruction_flags & neg_a ? 0x8000u : 0u));
           int amag = abits & 0x7fff;
@@ -138,8 +140,9 @@ inline void decode_a_stage(int step, uint32_t instruction_flags, const uint32_t 
   using namespace exact_dot;
   constexpr int Step = Rdna3 ? 2 : 4;
   constexpr int Infinity = Bf16 ? 0x7f80 : 0x7c00;
-  const __m512i neg_a = splat(int((instruction_flags & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000u : 0) |
-                                  (instruction_flags & RJ_ARITH_WMMA_NEG_HI_A ? 0x80000000u : 0)));
+  const __m512i neg_a =
+      splat(int((instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A ? 0x8000u : 0) |
+                (instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A ? 0x80000000u : 0)));
   __m512i amax = splat(0);
   __m512i a_mags[Step / 2];
 
@@ -190,8 +193,9 @@ inline void decode_b_stage(int step, uint32_t instruction_flags, const uint32_t 
   using namespace exact_dot;
   constexpr int Step = Rdna3 ? 2 : 4;
   constexpr int Infinity = Bf16 ? 0x7f80 : 0x7c00;
-  const __m512i neg_b = splat(int((instruction_flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000u : 0) |
-                                  (instruction_flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x80000000u : 0)));
+  const __m512i neg_b =
+      splat(int((instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B ? 0x8000u : 0) |
+                (instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B ? 0x80000000u : 0)));
   __m512i bmax = splat(0);
 
   RJ_ARITH_UNROLL(2)
@@ -625,7 +629,7 @@ void wmma_exact_x86_64_v4(uint32_t instruction_flags, bool saturate, uint32_t *c
   using namespace wmma_v4;
   constexpr int Registers = 256 / Lanes,
                 DestinationRegisters = Packed && !Rdna3 ? Registers / 2 : Registers;
-  const int high = instruction_flags & RJ_ARITH_WMMA_HIGH_C_D ? 16 : 0;
+  const int high = instruction_flags & RJ_INTERNAL_ARITH_WMMA_HIGH_C_D ? 16 : 0;
   auto layout = [](int row, int &reg, int &lane) {
     reg = Rdna3 ? row / (Lanes / 16) : row % Registers;
     lane = Rdna3 ? 16 * (row % (Lanes / 16))
@@ -646,10 +650,10 @@ void wmma_exact_x86_64_v4(uint32_t instruction_flags, bool saturate, uint32_t *c
       int shift = Rdna3 ? high : 16 * (reg % 2);
       v = bit_and(shift_right(v, splat(shift)), splat(0xffff));
     }
-    if (instruction_flags & RJ_ARITH_WMMA_ABS_C) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
       v = bit_and(v, splat(Packed ? 0x7fff : 0x7fffffff));
     }
-    if (instruction_flags & RJ_ARITH_WMMA_NEG_C) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
       v = bit_xor(v, splat(Packed ? 0x8000 : int(0x80000000U)));
     }
     c_init[row] = v;
