@@ -609,7 +609,7 @@ hipError_t hipDeviceGetPCIBusId(char* pciBusId, int len, int device) {
   }
 
   // pciBusId should be large enough to store 13 characters including the NULL-terminator.
-  if (pciBusId == nullptr) {
+  if (pciBusId == nullptr || len <= 0) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
