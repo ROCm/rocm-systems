@@ -1872,6 +1872,19 @@ TEST_F(NetIbCastP2pTestMicrotest, Test_Resiliency_HandsErrorsOverAndDrivesProgre
   EXPECT_EQ(done, 1);
 }
 
+TEST_F(NetIbCastP2pTestMicrotest, RequestIsComplete_AnyDeviceCounterKeepsRequestOpen) {
+  ncclIbRequest request{};
+  request.base = &recv_->base;
+
+  EXPECT_TRUE(IbCastRequestIsComplete(&request));
+  for (int dev = 0; dev < NCCL_IB_MAX_DEVS_PER_NIC; dev++) {
+    SCOPED_TRACE(::testing::Message() << "device " << dev);
+    request.events[dev] = 1;
+    EXPECT_FALSE(IbCastRequestIsComplete(&request));
+    request.events[dev] = 0;
+  }
+}
+
 // Pins AICOMRCCL-3078; a fix flips this pin.
 TEST_F(NetIbCastP2pTestMicrotest, RequestIsComplete_KnownBug_ResiliencyErrorReadsAsComplete) {
   WireRecv();
