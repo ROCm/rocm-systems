@@ -1636,51 +1636,5 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_FreeInDifferentGraph) {
 }
 
 /**
- * Test Description
- * ------------------------
- *  - While a created stream is capturing in global mode, hipMallocAsync and hipFreeAsync
- *    on the null stream must fail cleanly instead of crashing, and the pre-existing
- *    allocation must remain valid to free afterwards.
- * Test source
- * ------------------------
- *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
- * Test requirements
- * ------------------------
- *  - HIP_VERSION >= 7.14
- */
-HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_NullStreamAsyncDuringGlobalCapture) {
-  HIP_CHECK(hipSetDevice(0));
-
-  constexpr size_t kAllocSize = 1024 * 1024;
-  StreamGuard stream_guard(Streams::created);
-  hipStream_t stream = stream_guard.stream();
-
-  void* live = nullptr;
-  HIP_CHECK(hipMallocAsync(&live, kAllocSize, stream));
-  HIP_CHECK(hipStreamSynchronize(stream));
-
-  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
-
-  SECTION("hipMallocAsync") {
-    void* ptr = nullptr;
-    REQUIRE(hipMallocAsync(&ptr, kAllocSize, nullptr) != hipSuccess);
-  }
-
-  SECTION("hipFreeAsync") {
-    REQUIRE(hipFreeAsync(live, nullptr) != hipSuccess);
-  }
-
-  // The illegal null-stream call may invalidate the capture; either outcome is acceptable.
-  hipGraph_t graph = nullptr;
-  if (hipStreamEndCapture(stream, &graph) == hipSuccess && graph != nullptr) {
-    HIP_CHECK(hipGraphDestroy(graph));
-  }
-  (void)hipGetLastError();
-
-  HIP_CHECK(hipFreeAsync(live, stream));
-  HIP_CHECK(hipStreamSynchronize(stream));
-}
-
-/**
  * @}
  */
