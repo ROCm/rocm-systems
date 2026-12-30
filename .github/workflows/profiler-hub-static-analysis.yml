@@ -33,12 +33,14 @@ jobs:
   clang-tidy:
     name: clang-tidy
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # The merge commit and its parents, to list the files a PR changes.
+          fetch-depth: 2
           sparse-checkout: |
             profilers/profiler-hub
             .github/workflows
@@ -80,11 +82,58 @@ jobs:
         working-directory: profilers/profiler-hub
         run: cmake --build build --parallel $(nproc)
 
+      # A PR analyses only the files it changes, unless it changes how clang-tidy
+      # runs. Everything else (develop, manual runs) analyses all files, because a
+      # header change can cause findings in files the PR did not touch.
+      - name: Select files
+        working-directory: profilers/profiler-hub
+        run: |
+          FULL_RUN=true
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            # HEAD is the merge commit, so HEAD^1..HEAD is what the PR changes.
+            CONFIG_CHANGES=$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+              .clang-tidy CMakeLists.txt cmake \
+              ':(glob)source/**/CMakeLists.txt' ':(glob)include/**/CMakeLists.txt' \
+              ':(top).github/workflows/profiler-hub-static-analysis.yml')
+            [ -n "${CONFIG_CHANGES}" ] || FULL_RUN=false
+          fi
+
+          if [ "${FULL_RUN}" = "true" ]; then
+            find source include \( -path 'source/*.cpp' -o -name '*.hpp' \) -print0 \
+              > "${RUNNER_TEMP}/tidy-files"
+          else
+            git diff -z --name-only --no-renames --diff-filter=d --relative HEAD^1 HEAD -- \
+              ':(glob)source/**/*.cpp' ':(glob)source/**/*.hpp' ':(glob)include/**/*.hpp' \
+              > "${RUNNER_TEMP}/tidy-files"
+          fi
+          echo "Full run: ${FULL_RUN}, files: $(tr -cd '\0' < "${RUNNER_TEMP}/tidy-files" | wc -c)"
+
       - name: Run clang-tidy
         working-directory: profilers/profiler-hub
         run: |
-          set -o pipefail
-          cmake --build build --target clang-tidy 2>&1 | tee clang-tidy.log
+          export OUT_DIR="${RUNNER_TEMP}/tidy-output"
+          mkdir -p "${OUT_DIR}"
+
+          # One process and one output file per source file, so output never interleaves.
+          STATUS=0
+          xargs -0 -r -n 1 -P "$(nproc)" bash -c '
+            clang-tidy -p build --quiet --config-file=.clang-tidy \
+              --extra-arg="-I${PWD}/build/include" "$1" \
+              > "${OUT_DIR}/${1//\//__}.log" 2>&1 || { echo "FAILED: $1"; exit 1; }
+            echo "done: $1"
+          ' _ < "${RUNNER_TEMP}/tidy-files" || STATUS=$?
+
+          # Each process repeats the findings of the headers it includes, sometimes under
+          # another spelling of the path (a/../b.hpp): keep the first of each.
+          find "${OUT_DIR}" -name '*.log' -print0 | sort -z | xargs -0 -r cat | awk '
+            /: (warning|error): / {
+              key = $0
+              while (sub(/[^\/]+\/\.\.\//, "", key)) {}
+              skip = seen[key]++
+            }
+            !skip' > clang-tidy.log
+          cat clang-tidy.log
+
           WARNINGS=$(grep -cE 'warning:' clang-tidy.log || true)
           ERRORS=$(grep -cE 'error:' clang-tidy.log || true)
           {
@@ -96,6 +145,7 @@ jobs:
             echo "| Warnings | ${WARNINGS} |"
           } >> "${GITHUB_STEP_SUMMARY}"
           echo "Errors: ${ERRORS}, Warnings: ${WARNINGS}"
+          exit "${STATUS}"
 
       - name: Report clang-tidy findings (non-blocking)
         working-directory: profilers/profiler-hub
