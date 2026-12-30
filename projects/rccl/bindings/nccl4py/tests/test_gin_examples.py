@@ -384,9 +384,12 @@ def _rank_1_dies(rank, nranks, uid, backend, barrier):
 
 
 def test_run_ranks_reports_a_dead_rank(monkeypatch):
-    """A rank killed by a signal never reports: run_ranks names it and the signal at once, and
-    breaks the barrier, so the rank waiting there for it fails too rather than both reading as
-    "no result" when the timeout runs out."""
+    """A rank killed by a signal is reported at once and its barrier is aborted."""
+    for var in ("NCCL_GIN_TYPE", "NCCL_CUMEM_ENABLE"):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.delenv(var, raising=False)
     h = _harness(monkeypatch)
     start = time.monotonic()
     results = h.run_ranks(_rank_1_dies, 2, None, timeout=300)

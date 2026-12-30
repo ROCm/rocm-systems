@@ -51,10 +51,10 @@ import torch
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 
-from gin_harness import (COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, MO_RELAXED, NET_BYTES, NUM_SIGNALS,
-                         GinRank, _clock, _halves, _load_u64, _put, _setup, _store_lsa_time, _u64,
-                         _wait, _world, add_node_args, human, node_kwargs, on_host, ops, pattern,
-                         run_meta, run_ranks, zero_, zeros)
+from gin_harness import (COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, NET_BYTES, NUM_SIGNALS, GinRank,
+                         _clock, _halves, _load_u64, _put, _store_lsa_time, _u64, _wait, _world,
+                         add_node_args, human, node_kwargs, on_host, ops, pattern, run_meta,
+                         run_ranks, zero_, zeros)
 
 KIB, MIB = 1 << 10, 1 << 20
 BLOCK_BYTES = 256 * KIB         # one CTA per this much of a contribution, up to MAX_BLOCKS
@@ -94,17 +94,6 @@ def k_allgather(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.I
     ops.gin_flush(net, coop, fx.Int32(MO_ACQUIRE))
 
 
-@flyc.kernel
-def k_read(dc_lo: fx.Int32, dc_hi: fx.Int32, net_lo: fx.Int32, net_hi: fx.Int32,
-           coop_lo: fx.Int32, coop_hi: fx.Int32, out_lo: fx.Int32, out_hi: fx.Int32,
-           count: fx.Int32):
-    _, net, _ = _setup(dc_lo, dc_hi, net_lo, net_hi, coop_lo, coop_hi)
-    out = ops.recombine(out_lo, out_hi)
-    for s in fx.range(count):
-        _store_lsa_time(out, s, ops.gin_read_signal(net, fx.Uint32(s), fx.Int32(64),
-                                                    fx.Int32(MO_RELAXED)))
-
-
 @flyc.jit
 def launch_allgather(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32, a4: fx.Int32,
                      a5: fx.Int32, a6: fx.Int32, a7: fx.Int32, s0: fx.Int32, s1: fx.Int32,
@@ -114,14 +103,6 @@ def launch_allgather(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32, a4:
     k_allgather(a0, a1, a2, a3, a4, a5, a6, a7, s0, s1, c0, c1, b0, b1, t0, t1,
                 fx.Int32(nblocks), fx.Int32(iters)).launch(
         grid=(nblocks, 1, 1), block=(1, 1, 1), stream=stream)
-
-
-@flyc.jit
-def launch_read(a0: fx.Int32, a1: fx.Int32, a2: fx.Int32, a3: fx.Int32, a4: fx.Int32,
-                a5: fx.Int32, o0: fx.Int32, o1: fx.Int32, count: fx.Int32 = 1,
-                stream: fx.Stream = fx.Stream(None)):
-    k_read(a0, a1, a2, a3, a4, a5, o0, o1, fx.Int32(count)).launch(
-        grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
 
 
 def blocks_for(size, cap):
@@ -139,7 +120,6 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, max_blocks, budget):
     rounds = [0] * max_blocks
     bases = zeros(max_blocks, torch.int64, g.device)
     times = zeros(2 * MAX_BLOCKS, torch.int64, g.device)
-    signals = zeros(nsig, torch.int64, g.device)
     rows, failures = [], []
 
     def allgather(size, blocks, iters):
@@ -169,9 +149,7 @@ def rank_main(rank, nranks, uid, backend, barrier, sizes, max_blocks, budget):
         rows.append(dict(bytes=size, blocks=blocks, iters=iters, us=ticks / hz / iters * 1e6))
 
     barrier.wait()
-    launch_read(*g.handles()[:6], *_halves(signals.data_ptr()), count=max_blocks * nranks)
-    torch.cuda.synchronize()
-    got = signals[:max_blocks * nranks].tolist()
+    got = g.read_signals(max_blocks * nranks)
     want = [0 if s % nranks == rank else rounds[s // nranks] for s in range(max_blocks * nranks)]
     if got != want:
         bad = [s for s in range(len(want)) if got[s] != want[s]]
