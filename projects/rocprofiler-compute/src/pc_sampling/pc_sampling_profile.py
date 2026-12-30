@@ -9,12 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union, cast
 
-from utils import csv_compression, rocprofv3_avail_interface
+from utils import rocprofv3_avail_interface
 from utils.logger import console_debug, console_error, console_log
 from utils.utils_common import (
-    NATIVE_PC_SAMPLES_PREFIX,
     NATIVE_PC_SAMPLING_FBASE,
     capture_subprocess_output,
+    find_native_artifacts,
     get_rocprof_cmd,
 )
 from utils.utils_profile import (
@@ -135,11 +135,8 @@ class PCSamplingProfile:
         if self._native_tool_used:
             workload_dir = Path(self._args.output_directory)
             keep_native_artifacts(workload_dir, workload_dir, NATIVE_PC_SAMPLING_FBASE)
-            samples_pattern = (
-                f"{NATIVE_PC_SAMPLES_PREFIX}_{NATIVE_PC_SAMPLING_FBASE}_*"
-                f".csv{csv_compression.GZIP_SUFFIX}"
-            )
-            if not any(workload_dir.glob(samples_pattern)):
+            artifacts = find_native_artifacts(workload_dir)
+            if not any(artifact.pc_samples for artifact in artifacts):
                 console_error(
                     "profiling",
                     "PC sampling collected no samples. "

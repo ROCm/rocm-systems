@@ -131,26 +131,32 @@ def check_csv_files(output_dir, num_devices, num_kernels):
     """
     files_in_workload = os.listdir(output_dir)
 
+    # An attach leaves the native tool's counters_*.csv.gz and no results_*.csv.gz.
+    counter_prefixes = ("results_", "counters_")
+
     # Profile counter artifacts are gzip; sysinfo.csv and the other plain
     # profile CSVs are not.
     def is_csv(name):
-        if name.startswith("results_"):
+        if name.startswith(counter_prefixes):
             return name.endswith(".csv.gz")
         return name.endswith(".csv")
 
-    # Validate PMC data exists (profile creates pmc_perf_*.csv or results_*.csv.gz)
+    # Validate PMC data exists (pmc_perf_*.csv, results_*.csv.gz or counters_*.csv.gz)
     has_separate = any(
         f.startswith("pmc_perf_") and is_csv(f) for f in files_in_workload
     )
-    has_results = any(f.startswith("results_") and is_csv(f) for f in files_in_workload)
+    has_results = any(
+        f.startswith(counter_prefixes) and is_csv(f) for f in files_in_workload
+    )
 
     assert has_separate or has_results, (
-        "Expected pmc_perf_*.csv or results_*.csv.gz from profile mode"
+        "Expected pmc_perf_*.csv, results_*.csv.gz or counters_*.csv.gz "
+        "from profile mode"
     )
 
     # Validate row counts for PMC files (but don't add to return dict)
     for file in files_in_workload:
-        is_pmc = file.startswith("pmc_perf_") or file.startswith("results_")
+        is_pmc = file.startswith(("pmc_perf_", *counter_prefixes))
         if is_pmc and is_csv(file):
             df = pd.read_csv(output_dir + "/" + file)
             err_msg = (

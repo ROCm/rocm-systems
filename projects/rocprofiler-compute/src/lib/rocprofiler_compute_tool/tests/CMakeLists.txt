@@ -27,6 +27,8 @@ add_executable(
     test_marker_writer.cpp
     test_pc_sample_writer.h
     test_pc_sample_writer.cpp
+    test_attach.h
+    test_attach.cpp
     mocks.h
     mocks.cpp
     main.cpp

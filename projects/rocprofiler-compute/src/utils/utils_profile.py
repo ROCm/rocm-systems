@@ -26,6 +26,7 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
+from utils.native_tool_finder import NativeToolFinder
 from utils.utils_common import (
     NATIVE_AGENTS_PREFIX,
     NATIVE_COUNTERS_PREFIX,
@@ -35,6 +36,7 @@ from utils.utils_common import (
     NATIVE_PC_SAMPLES_PREFIX,
     capture_subprocess_output,
     create_temp_rocprofiler_metrics_path,
+    find_native_artifacts,
     get_rocprof_cmd,
     parse_pmc_perf,
     resolve_rocm_library_path,
@@ -64,8 +66,18 @@ _FIRMWARE_TOO_OLD_RE = re.compile(
 _OUTDATED_FIRMWARE_MESSAGE = (
     "GPU firmware on this machine is below the minimum rocprofiler-sdk requires."
 )
+_NO_KERNEL_DATA_WARNING = (
+    "No GPU kernel data collected. "
+    "The workload may not have dispatched any GPU kernels."
+)
 
 PROCFS_ROOT = Path("/proc")
+# Attach function, detach function and pid type of the attach library, newest first
+_ATTACH_APIS = (
+    ("rocattach_attach_tree", "rocattach_detach_tree", ctypes.c_int),
+    ("rocattach_attach", "rocattach_detach", ctypes.c_int),
+    ("attach", "detach", ctypes.c_uint),
+)
 
 ProfilerOptions = Union[List[str], Dict[str, Union[str, List[str]]]]
 
@@ -85,6 +97,14 @@ def pc_sampling_unit(method: str) -> str:
     return "time" if method == "host_trap" else "cycles"
 
 
+def is_in_container(pid: int) -> bool:
+    """Return True if the root directory of process pid is not ours."""
+    try:
+        return not (PROCFS_ROOT / str(pid) / "root").samefile("/")
+    except OSError as error:
+        console_error(f"Cannot read the root directory of process {pid}: {error}")
+
+
 def perform_attach_detach(new_env: Dict[str, str], options: Dict[str, Any]) -> None:
     """Attach to the process in ROCPROF_ATTACH_PID, profile it, and detach.
 
@@ -93,10 +113,10 @@ def perform_attach_detach(new_env: Dict[str, str], options: Dict[str, Any]) -> N
     folder is copied to our output directory and deleted.
     """
     pid = options["ROCPROF_ATTACH_PID"]
-    target_root = PROCFS_ROOT / str(pid) / "root"
-    if target_root.samefile("/"):
+    if not is_in_container(pid):
         _attach_and_detach(new_env, options)
         return
+    target_root = PROCFS_ROOT / str(pid) / "root"
     output_path = new_env["ROCPROF_OUTPUT_PATH"]
     staging_path = Path(
         tempfile.mkdtemp(
@@ -125,19 +145,27 @@ def find_attach_tool_library(pid: int) -> Optional[str]:
     The path is inside the root directory of the process, so it also works for a
     process in a container.
     """
-    attach_library_dir = _find_mapped_library_directory(
-        _read_process_maps(pid), "librocprofiler-sdk-attach.so"
+    return _find_in_process_rocm(
+        pid, Path("rocprofiler-sdk", "librocprofiler-sdk-tool.so")
     )
-    if attach_library_dir is None:
-        return None
-    tool_path = Path(
-        attach_library_dir, "rocprofiler-sdk", "librocprofiler-sdk-tool.so"
+
+
+def find_attach_native_tool_library(pid: int) -> Optional[str]:
+    """Return the native tool from the ROCm installation of process pid.
+
+    The path is inside the root directory of the process. None if the tool is
+    missing or cannot attach.
+    """
+    tool_path = _find_in_process_rocm(
+        pid, Path("rocprofiler-compute", NativeToolFinder.lib_name)
     )
-    target_root = PROCFS_ROOT / str(pid) / "root"
-    resolved = resolve_rocm_library_path(str(target_root / tool_path.relative_to("/")))
-    if resolved is None or not Path(resolved).is_file():
+    if tool_path is None:
         return None
-    return str(tool_path.parent / Path(resolved).name)
+    # Read the file: loading it would need the libraries of the process.
+    local_path = PROCFS_ROOT / str(pid) / "root" / Path(tool_path).relative_to("/")
+    if b"rocprofiler_configure_attach" not in local_path.read_bytes():
+        return None
+    return tool_path
 
 
 @contextmanager
@@ -400,6 +428,13 @@ def run_prof(
         # out_pmc_1 is deleted at the end of this function, so move the files
         # analyze needs into the workload directory first.
         keep_native_artifacts(out_pmc_1, Path(workload_dir), fbase)
+        # An attach loads only the native tool, so there is no rocpd database.
+        if is_live_attach(profiler_options):
+            artifacts = find_native_artifacts(Path(workload_dir))
+            if not any(artifact.counters for artifact in artifacts):
+                console_warning(_NO_KERNEL_DATA_WARNING)
+            shutil.rmtree(str(out_dir), ignore_errors=True)
+            return
     # Write results_fbase.csv
     counter_csv = csv_compression.compressed_name(
         out_pmc_1 / f"{fbase}_counter_collection.csv"
@@ -458,10 +493,7 @@ def run_prof(
     if not rows_written:
         results_csv.unlink(missing_ok=True)
         kernel_symbols_csv.unlink(missing_ok=True)
-        console_warning(
-            "No GPU kernel data collected. "
-            "The workload may not have dispatched any GPU kernels."
-        )
+        console_warning(_NO_KERNEL_DATA_WARNING)
         shutil.rmtree(str(out_dir), ignore_errors=True)
         return
     # The native tool traced the ROCTX ranges, so the rocpd conversion has none to copy.
@@ -579,49 +611,27 @@ def _attach_and_detach(new_env: Dict[str, str], options: Dict[str, Any]) -> None
         except Exception as e:
             console_error(f"Error loading {libname}: {e}")
 
-        # Set argument and return types for live attach functions
-        try:
-            # new live attach API
-            c_lib.rocattach_attach.restype = ctypes.c_int
-            c_lib.rocattach_attach.argtypes = [ctypes.c_int]
-            c_lib.rocattach_detach.restype = ctypes.c_int
-            c_lib.rocattach_detach.argtypes = [ctypes.c_int]
-        except Exception as e:
-            console_debug(
-                "Error setting new live attach API argument "
-                f"types: {e}, trying legacy live attach API"
-            )
-            try:
-                # old live attach API
-                c_lib.attach.restype = ctypes.c_int
-                c_lib.attach.argtypes = [ctypes.c_uint]
-                c_lib.detach.restype = ctypes.c_int
-                c_lib.detach.argtypes = [ctypes.c_uint]
-            except Exception as e:
-                console_error(f"Error setting live attach function argument types: {e}")
+        api = next((api for api in _ATTACH_APIS if hasattr(c_lib, api[0])), None)
+        if api is None:
+            console_error(f"No live attach functions found in {libname}")
+        attach_name, detach_name, pid_type = api
+        attach, detach = getattr(c_lib, attach_name), getattr(c_lib, detach_name)
+        for function in (attach, detach):
+            function.restype = ctypes.c_int
+            function.argtypes = [pid_type]
 
         pid = options["ROCPROF_ATTACH_PID"]
         if pid is None:
             console_error("Live attach mode requires a process ID (ROCPROF_ATTACH_PID)")
 
-        try:
-            # new live attach API
-            attach_status = c_lib.rocattach_attach(int(pid))
-            if attach_status != 0:
-                console_error(
-                    f"Error attaching to process {pid}, "
-                    f"rocattach_attach returned {attach_status}"
-                )
-        except Exception as e:
-            console_debug(
-                "Error attaching with latest live attach "
-                f"API: {e}, trying legacy live attach API"
+        attach_status = attach(int(pid))
+        if attach_status != 0:
+            console_error(
+                f"Error attaching to process {pid}, "
+                f"{attach_name} returned {attach_status}. "
+                "If you attached to this process before, use the same counters, "
+                "kernel filters and PC sampling settings, or restart the process."
             )
-            try:
-                # old live attach API
-                c_lib.attach(int(pid))
-            except Exception as e:
-                console_error(f"Error attaching to process {pid}: {e}")
 
         duration = os.environ.get("ROCPROF_ATTACH_DURATION", None)
         if duration is None:
@@ -637,33 +647,74 @@ def _attach_and_detach(new_env: Dict[str, str], options: Dict[str, Any]) -> None
             )
             time.sleep(int(duration) / 1000)
 
-        try:
-            # new live attach API
-            detach_status = c_lib.rocattach_detach(int(pid))
-            if detach_status != 0:
-                console_error(
-                    f"Error detaching from process {pid}, "
-                    f"rocattach_detach returned {detach_status}"
-                )
-        except Exception as e:
-            console_debug(
-                f"Error detaching with latest live attach API: {e}, "
-                "trying detach with legacy live attach API"
+        detach_status = detach(int(pid))
+        if detach_status == 0:
+            return
+        # The tree call also fails when a child exits while attached.
+        if detach_name == "rocattach_detach_tree":
+            console_warning(
+                f"Some processes did not detach cleanly, {detach_name} returned "
+                f"{detach_status}."
             )
-            try:
-                # old live attach API
-                c_lib.detach(int(pid))
-            except Exception as e:
-                console_error(f"Error detaching from process {pid}: {e}")
+        else:
+            console_error(
+                f"Error detaching from process {pid}, "
+                f"{detach_name} returned {detach_status}"
+            )
 
 
 def _read_process_maps(pid: int) -> List[str]:
     """Return the lines of /proc/<pid>/maps."""
-    try:
-        maps_path = PROCFS_ROOT / str(pid) / "maps"
-        return maps_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError as error:
-        console_error(f"Cannot read the memory map of process {pid}: {error}")
+    maps_path = PROCFS_ROOT / str(pid) / "maps"
+    return maps_path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+def _read_child_pids(pid: int) -> List[int]:
+    """Return the child processes of pid, which each of its threads lists."""
+    child_pids: List[int] = []
+    for children_path in (PROCFS_ROOT / str(pid) / "task").glob("*/children"):
+        try:
+            child_pids += map(int, children_path.read_text(encoding="utf-8").split())
+        except OSError:
+            continue  # The thread has exited.
+    return child_pids
+
+
+def _find_attach_library_directory(pid: int) -> Optional[str]:
+    """Return the attach library directory of process pid, or else of the first
+    child process that has one, searched breadth first as the SDK attaches.
+    """
+    tree_pids = [pid]
+    # tree_pids grows while the loop reads it, which walks the tree breadth first.
+    for tree_pid in tree_pids:
+        try:
+            maps_lines = _read_process_maps(tree_pid)
+        except OSError as error:
+            if tree_pid == pid:
+                console_error(f"Cannot read the memory map of process {pid}: {error}")
+            continue  # The child has exited.
+        directory = _find_mapped_library_directory(
+            maps_lines, "librocprofiler-sdk-attach.so"
+        )
+        if directory is not None:
+            return directory
+        tree_pids += _read_child_pids(tree_pid)
+    return None
+
+
+def _find_in_process_rocm(pid: int, library: Path) -> Optional[str]:
+    """Find library in the ROCm that process pid, or a child of it, loaded."""
+    attach_library_dir = _find_attach_library_directory(pid)
+    if attach_library_dir is None:
+        return None
+    library_path = Path(attach_library_dir, library)
+    target_root = PROCFS_ROOT / str(pid) / "root"
+    resolved = resolve_rocm_library_path(
+        str(target_root / library_path.relative_to("/"))
+    )
+    if resolved is None or not Path(resolved).is_file():
+        return None
+    return str(library_path.parent / Path(resolved).name)
 
 
 def _find_mapped_library_directory(

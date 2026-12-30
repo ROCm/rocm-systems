@@ -64,6 +64,13 @@ void SdkWrapperImpl::start_context(rocprofiler_context_id_t context_id)
     ROCPROFILER_CALL(rocprofiler_start_context(context_id), "start context");
 }
 
+bool SdkWrapperImpl::is_context_active(rocprofiler_context_id_t context_id)
+{
+    int active = 0;
+    ROCPROFILER_CALL(rocprofiler_context_is_active(context_id, &active), "query context state");
+    return active != 0;
+}
+
 void SdkWrapperImpl::iterate_agent_supported_counters(rocprofiler_agent_id_t              agent_id,
                                                       rocprofiler_available_counters_cb_t cb,
                                                       void*                               user_data)

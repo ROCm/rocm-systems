@@ -233,7 +233,7 @@ Examples:
         metavar="<pid>",
         default=None,
         required=False,
-        help="Process id to be attached for profiling.\nImplies --no-native-tool.",
+        help="Process id to be attached for profiling.",
     )
     profile_group.add_argument(
         "--attach-duration-msec",
@@ -406,8 +406,7 @@ Examples:
             "Do not use the native counter collection tool (advanced).\n"
             "Native tool is not used if ROCPROF env. var. is set "
             "and not equal to rocprofiler-sdk.\n"
-            "Native tool is not used for ROCm version < 7.x.x.\n"
-            "Native tool is not used in attach/detach scenarios."
+            "Native tool is not used for ROCm version < 7.x.x."
         ),
     )
     profile_group.add_argument(

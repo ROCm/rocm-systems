@@ -52,6 +52,22 @@ OUTDATED_FIRMWARE_TAIL = [
 ]
 
 
+# The /proc/<pid>/maps line of a process that loaded ROCm from /opt/rocm-9
+TARGET_ATTACH_MAPS_LINE = (
+    "7f20-7f30 r-xp 00000000 08:01 3 /opt/rocm-9/lib/librocprofiler-sdk-attach.so.1"
+)
+TARGET_NATIVE_TOOL = (
+    "/opt/rocm-9/lib/rocprofiler-compute/librocprofiler-compute-tool.so"
+)
+TARGET_SDK_TOOL = "/opt/rocm-9/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so"
+# A maps line of a process that has not loaded ROCm
+NO_ROCM_MAPS_LINE = "7f10-7f20 r-xp 00000000 08:01 2 /usr/lib/libc.so.6"
+# The attach and detach functions that attach libraries have had
+TREE_API = ("rocattach_attach_tree", "rocattach_detach_tree")
+SINGLE_PROCESS_API = ("rocattach_attach", "rocattach_detach")
+LEGACY_API = ("attach", "detach")
+
+
 SUBMODULE_DISCOVERY_PACKAGE = SimpleNamespace(__path__=["/fake/path"])
 mock_submodules = [
     (None, "module_parse", False),
@@ -139,6 +155,11 @@ def stub_run_prof_deps(monkeypatch, counter_csv_body, warnings):
     )
 
 
+def raise_system_exit(message):
+    """Stand in for console_error that keeps the message on the exception."""
+    raise SystemExit(message)
+
+
 # =============================================================================
 # RUN_PROF TESTS
 # =============================================================================
@@ -161,35 +182,67 @@ def make_shared_root_target(tmp_path, monkeypatch):
     monkeypatch.setattr(utils_profile, "PROCFS_ROOT", procfs_root)
 
 
-def write_target_maps(lines):
-    """Write /proc/42/maps under the patched PROCFS_ROOT."""
-    maps_path = utils_profile.PROCFS_ROOT / "42" / "maps"
+def write_target_maps(lines, pid=42):
+    """Write /proc/<pid>/maps under the patched PROCFS_ROOT."""
+    maps_path = utils_profile.PROCFS_ROOT / str(pid) / "maps"
+    maps_path.parent.mkdir(parents=True, exist_ok=True)
     maps_path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
 
-def make_fake_attach_library(target_root, attach_status=0, on_detach=None):
-    """Return a fake librocprofiler-sdk-rocattach.so and what it saw.
+def write_child_processes(pid, *child_pids):
+    """List child_pids as the children of pid under the patched PROCFS_ROOT."""
+    task_dir = utils_profile.PROCFS_ROOT / str(pid) / "task" / str(pid)
+    task_dir.mkdir(parents=True)
+    (task_dir / "children").write_text(
+        "".join(f"{child_pid} " for child_pid in child_pids), encoding="utf-8"
+    )
+
+
+def write_target_sdk_tool(target_root):
+    """Put the SDK tool into the ROCm of the fake target."""
+    tool_path = target_root / TARGET_SDK_TOOL.lstrip("/")
+    tool_path.parent.mkdir(parents=True)
+    tool_path.touch()
+
+
+def make_fake_attach_library(
+    target_root,
+    attach_status=0,
+    on_detach=None,
+    detach_status=0,
+    apis=(SINGLE_PROCESS_API,),
+):
+    """Return a fake attach library with the functions of apis, and what it saw.
 
     On detach, it writes results.db to ROCPROF_OUTPUT_PATH inside target_root.
     Then it calls on_detach with the local path of that folder.
     """
-    seen = {}
+    seen = {"calls": []}
 
-    def rocattach_attach(pid):
-        return attach_status
+    def make_attach(name):
+        def attach(pid):
+            seen["calls"].append(name)
+            return attach_status
 
-    def rocattach_detach(pid):
-        seen["output_path"] = os.environ["ROCPROF_OUTPUT_PATH"]
-        local_output = target_root / seen["output_path"].lstrip("/")
-        (local_output / "results.db").write_text("rows", encoding="utf-8")
-        if on_detach is not None:
-            on_detach(local_output)
-        return 0
+        return attach
 
-    library = SimpleNamespace(
-        rocattach_attach=rocattach_attach, rocattach_detach=rocattach_detach
-    )
-    return library, seen
+    def make_detach(name):
+        def detach(pid):
+            seen["calls"].append(name)
+            seen["output_path"] = os.environ["ROCPROF_OUTPUT_PATH"]
+            local_output = target_root / seen["output_path"].lstrip("/")
+            (local_output / "results.db").write_text("rows", encoding="utf-8")
+            if on_detach is not None:
+                on_detach(local_output)
+            return detach_status
+
+        return detach
+
+    functions = {}
+    for attach_name, detach_name in apis:
+        functions[attach_name] = make_attach(attach_name)
+        functions[detach_name] = make_detach(detach_name)
+    return SimpleNamespace(**functions), seen
 
 
 def run_attach(monkeypatch, attach_library, output_dir):
@@ -224,6 +277,35 @@ def run_prof_attached_to_container(tmp_path, monkeypatch, fake_attach):
     utils_profile.run_prof(
         str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
     )
+
+
+def run_prof_attached_with_native_tool(tmp_path, monkeypatch, tool_files, warnings):
+    """Run run_prof in attach mode on process 42, where the native tool writes
+    tool_files. Return the workload directory."""
+    make_container_target(tmp_path, monkeypatch)
+    fname = tmp_path / "pmc_perf_test.yaml"
+    fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n")
+    workload_dir = tmp_path / "workload"
+    output_path = workload_dir / "out" / "pmc_1"
+
+    def fake_attach(new_env, options):
+        for tool_file in tool_files:
+            (output_path / f"42_{tool_file}.csv.gz").touch()
+
+    stub_run_prof_deps(monkeypatch, None, warnings)
+    monkeypatch.setattr(utils_profile, "perform_attach_detach", fake_attach)
+    utils_profile.run_prof(
+        str(fname),
+        {
+            "ROCPROF_ATTACH_PID": 42,
+            "ROCPROF_OUTPUT_PATH": str(output_path),
+            "ROCPROF_COUNTER_COLLECTION": "0",
+        },
+        str(workload_dir),
+        FAKE_ARCH,
+        EMPTY_SDK_CONFIG,
+    )
+    return workload_dir
 
 
 def test_run_prof_success_rocprofiler_sdk(tmp_path, monkeypatch):
@@ -394,6 +476,33 @@ def test_run_prof_zero_kernels_writes_no_results_csv(
     assert any("No GPU kernel data collected" in m for m in warnings)
     assert sorted(workload_dir.glob("results_*.csv.gz")) == []
     assert sorted(workload_dir.glob("ml_api_trace_*.csv.gz")) == []
+    assert not (workload_dir / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "tool_files, expect_warning",
+    [
+        pytest.param(
+            ("native_counter_collection", "dispatch", "kernel_symbols", "agents"),
+            False,
+            id="with_counters",
+        ),
+        pytest.param(("kernel_symbols", "agents"), True, id="without_counters"),
+    ],
+)
+def test_run_prof_attach_with_native_tool_checks_its_counters(
+    tmp_path, monkeypatch, tool_files, expect_warning
+):
+    """An attach writes no rocpd database, so the native files tell whether any
+    kernel data was collected."""
+    warnings: List[str] = []
+
+    workload_dir = run_prof_attached_with_native_tool(
+        tmp_path, monkeypatch, tool_files, warnings
+    )
+
+    assert any("No GPU kernel data" in m for m in warnings) is expect_warning
+    assert (workload_dir / "kernel_symbols_pmc_perf_test_42.csv.gz").is_file()
     assert not (workload_dir / "out").exists()
 
 
@@ -1276,6 +1385,114 @@ def test_perform_attach_detach_writes_output_directly_for_shared_root(
     assert (output_dir / "results.db").is_file()
 
 
+@pytest.mark.parametrize(
+    "apis, expected_calls",
+    [
+        pytest.param((LEGACY_API, SINGLE_PROCESS_API, TREE_API), TREE_API, id="tree"),
+        pytest.param(
+            (LEGACY_API, SINGLE_PROCESS_API), SINGLE_PROCESS_API, id="single_process"
+        ),
+        pytest.param((LEGACY_API,), LEGACY_API, id="legacy"),
+    ],
+)
+def test_attach_uses_the_newest_functions_of_the_library(
+    tmp_path, monkeypatch, apis, expected_calls
+):
+    make_shared_root_target(tmp_path, monkeypatch)
+    attach_library, seen = make_fake_attach_library(Path("/"), apis=apis)
+
+    run_attach(monkeypatch, attach_library, tmp_path)
+
+    assert tuple(seen["calls"]) == expected_calls
+
+
+def test_attach_errors_when_the_library_has_no_attach_functions(tmp_path, monkeypatch):
+    make_shared_root_target(tmp_path, monkeypatch)
+    attach_library, _seen = make_fake_attach_library(Path("/"), apis=())
+
+    with pytest.raises(SystemExit):
+        run_attach(monkeypatch, attach_library, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "api",
+    [TREE_API, SINGLE_PROCESS_API, LEGACY_API],
+    ids=["tree", "single_process", "legacy"],
+)
+def test_refused_attach_asks_for_the_settings_of_the_first_attach(
+    tmp_path, monkeypatch, api
+):
+    make_shared_root_target(tmp_path, monkeypatch)
+    attach_library, _seen = make_fake_attach_library(
+        Path("/"), attach_status=1, apis=(api,)
+    )
+    monkeypatch.setattr(utils_profile, "console_error", raise_system_exit)
+
+    message = f"{api[0]} returned 1.*kernel filters and PC sampling settings"
+    with pytest.raises(SystemExit, match=message):
+        run_attach(monkeypatch, attach_library, tmp_path)
+
+
+def test_failed_tree_detach_warns_and_continues(tmp_path, monkeypatch):
+    make_shared_root_target(tmp_path, monkeypatch)
+    attach_library, _seen = make_fake_attach_library(
+        Path("/"), detach_status=1, apis=(TREE_API,)
+    )
+    warnings: List[str] = []
+    monkeypatch.setattr(utils_profile, "console_warning", warnings.append)
+
+    run_attach(monkeypatch, attach_library, tmp_path)
+
+    assert "did not detach cleanly" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "api", [SINGLE_PROCESS_API, LEGACY_API], ids=["single_process", "legacy"]
+)
+def test_failed_detach_of_one_process_is_an_error(tmp_path, monkeypatch, api):
+    make_shared_root_target(tmp_path, monkeypatch)
+    attach_library, _seen = make_fake_attach_library(
+        Path("/"), detach_status=1, apis=(api,)
+    )
+    monkeypatch.setattr(utils_profile, "console_error", raise_system_exit)
+
+    with pytest.raises(SystemExit, match=f"{api[1]} returned 1"):
+        run_attach(monkeypatch, attach_library, tmp_path)
+
+
+def test_is_in_container_errors_when_the_process_is_gone(tmp_path, monkeypatch):
+    monkeypatch.setattr(utils_profile, "PROCFS_ROOT", tmp_path / "proc")
+
+    with pytest.raises(SystemExit):
+        utils_profile.is_in_container(42)
+
+
+@pytest.mark.parametrize(
+    "tool_content, expected_path",
+    [
+        pytest.param(
+            b"\0rocprofiler_configure_attach\0",
+            TARGET_NATIVE_TOOL,
+            id="attach_capable",
+        ),
+        pytest.param(b"\0rocprofiler_configure\0", None, id="too_old"),
+        pytest.param(None, None, id="missing"),
+    ],
+)
+def test_find_attach_native_tool_library(
+    tmp_path, monkeypatch, tool_content, expected_path
+):
+    """Only a native tool that exports rocprofiler_configure_attach is used."""
+    target_root = make_container_target(tmp_path, monkeypatch)
+    write_target_maps([TARGET_ATTACH_MAPS_LINE])
+    if tool_content is not None:
+        tool_path = target_root / TARGET_NATIVE_TOOL.lstrip("/")
+        tool_path.parent.mkdir(parents=True)
+        tool_path.write_bytes(tool_content)
+
+    assert utils_profile.find_attach_native_tool_library(42) == expected_path
+
+
 def test_find_attach_tool_library_uses_target_rocm(tmp_path, monkeypatch):
     """Use the tool library next to the attach library that the process maps."""
     target_root = make_container_target(tmp_path, monkeypatch)
@@ -1315,6 +1532,36 @@ def test_find_attach_tool_library_none_when_target_rocm_lacks_tool(
     (target_root / "opt/rocm-9/lib").mkdir(parents=True)
 
     assert utils_profile.find_attach_tool_library(42) is None
+
+
+def test_find_attach_tool_library_searches_child_processes_breadth_first(
+    tmp_path, monkeypatch
+):
+    """Child 44 is searched before grandchild 45, which loaded another ROCm."""
+    target_root = make_container_target(tmp_path, monkeypatch)
+    write_target_maps([NO_ROCM_MAPS_LINE])
+    write_child_processes(42, 43, 44)
+    write_target_maps([NO_ROCM_MAPS_LINE], pid=43)
+    write_child_processes(43, 45)
+    write_target_maps([TARGET_ATTACH_MAPS_LINE], pid=44)
+    write_target_maps(
+        ["7f20-7f30 r-xp 00000000 08:01 3 /opt/old/lib/librocprofiler-sdk-attach.so.1"],
+        pid=45,
+    )
+    write_target_sdk_tool(target_root)
+
+    assert utils_profile.find_attach_tool_library(42) == TARGET_SDK_TOOL
+
+
+def test_find_attach_tool_library_skips_a_child_that_exited(tmp_path, monkeypatch):
+    target_root = make_container_target(tmp_path, monkeypatch)
+    write_target_maps([NO_ROCM_MAPS_LINE])
+    # Child 43 has no /proc folder, as after it exited.
+    write_child_processes(42, 43, 44)
+    write_target_maps([TARGET_ATTACH_MAPS_LINE], pid=44)
+    write_target_sdk_tool(target_root)
+
+    assert utils_profile.find_attach_tool_library(42) == TARGET_SDK_TOOL
 
 
 def test_find_attach_tool_library_errors_when_maps_are_unreadable(

@@ -1404,8 +1404,6 @@ Launch parameters are the grid size, workgroup size, and LDS size.
      <core-install-native-tool>`. Do not use ``--no-native-tool`` with
      ``--iteration-multiplexing``.
 
-   * Do not use ``--attach-pid`` with ``--iteration-multiplexing``. Ensure that ``--attach-pid`` is not used in your profiling command.
-
    * Ensure that your workload runs for enough iterations to cover all counter subsets.
      When using iteration multiplexing, the total number of iterations for each unique kernel
      and launch parameters combination specified in the workload should be sufficient to cover

@@ -41,7 +41,12 @@ from utils.utils_exceptions import (
     ExecutableNotFoundError,
     NoScriptInCommandError,
 )
-from utils.utils_profile import gen_sysinfo, run_prof
+from utils.utils_profile import (
+    find_attach_native_tool_library,
+    gen_sysinfo,
+    is_in_container,
+    run_prof,
+)
 from vendored import yaml
 
 # Only the specs classes that can be power-gated carry a perf_level, so seeing
@@ -166,12 +171,6 @@ class RocProfCompute_Base:
                 "Please remove one of these options."
             )
 
-        if args.attach_pid and args.iteration_multiplexing:
-            console_error(
-                "--attach-pid cannot be used with --iteration-multiplexing. "
-                "Please remove one of these options."
-            )
-
         validate_ml_api_trace_attach(frameworks, args)
 
         # Each --kernel-iteration-range token must be a positive integer or a
@@ -284,7 +283,6 @@ class RocProfCompute_Base:
         self,
         fnames: Union[List[Path], Path],
         options: Union[List[str], Dict[str, Any]],
-        total_runs: int = 1,
     ) -> float:
         args = self.get_args()
 
@@ -299,20 +297,6 @@ class RocProfCompute_Base:
 
         start_time = time.time()
 
-        # Only 1-run case is permitted for attach/detach
-        if (isinstance(options, list) and "--pid" in options) or (
-            isinstance(options, dict)
-            and (options.get("ROCPROF_ATTACH_PID") is not None)
-        ):
-            if total_runs > 1:
-                console_error(
-                    f"Cannot attach process for profiling as the requested "
-                    f"performance counters exceed the collection capacity of "
-                    f"single pass counter collection. The current setup of "
-                    f"requested counter blocks needs {total_runs} number of "
-                    f'passes. Please use "--block" or "--set" '
-                    f"to adjust or reduce the requested performance metrics!"
-                )
         console_debug(f"Sending profiler options to run_prof: {options}")
 
         run_prof(
@@ -393,10 +377,19 @@ class RocProfCompute_Base:
         else:
             options = self.get_profiler_options()
 
-        # Compute total workload runs including PC sampling for warning check
-        total_workload_runs = total_runs
+        # Application runs, including PC sampling. Iteration multiplexing needs one run.
+        total_workload_runs = (
+            min(total_runs, 1) if args.iteration_multiplexing else total_runs
+        )
         if pc_sampling.is_requested():
             total_workload_runs += 1
+
+        if args.attach_pid and total_workload_runs > 1:
+            console_error(
+                "--attach-pid allows a single run, but this request needs "
+                f"{total_workload_runs} runs. Select fewer metrics with --block "
+                "or --set, and do not combine counters with --pc-sampling."
+            )
 
         # Warn about multi-rank profiling when multiple workload runs are needed
         # Skip warning when iteration multiplexing is enabled (single application run)
@@ -462,7 +455,7 @@ class RocProfCompute_Base:
                         "pending first measurement...]"
                     )
 
-                duration = self.profile(fname, options, total_runs)
+                duration = self.profile(fname, options)
                 total_profiling_time += duration
 
         if not pc_sampling.is_requested():
@@ -483,8 +476,11 @@ class RocProfCompute_Base:
         try:
             if (
                 self.__is_native_tool_requested(args)  # noqa: E501
-                and self.__is_native_tool_supported(args)
+                and self.__is_native_tool_supported()
             ):
+                # A process in a container cannot see our library.
+                if args.attach_pid and is_in_container(args.attach_pid):
+                    return find_attach_native_tool_library(args.attach_pid)
                 compute_root_path = Path(__file__).resolve().parents[1]
                 native_tool_finder = NativeToolFinder(compute_root_path)
                 return str(native_tool_finder.get_artifact_path())
@@ -499,14 +495,10 @@ class RocProfCompute_Base:
     def __is_native_tool_requested(self, args: argparse.Namespace) -> bool:
         return self.__profiler == "rocprofiler-sdk" and not args.no_native_tool
 
-    def __is_native_tool_supported(self, args: argparse.Namespace) -> bool:
+    def __is_native_tool_supported(self) -> bool:
         # Native tool is compatible with the rocprofiler-sdk public API for
         # ROCm >= 7.x.x. It is used for both counter collection and PC sampling.
-        # Do not use the native tool in attach mode.
-        return (
-            int(self._soc._mspec.rocm_version.split(".")[0]) >= 7
-            and not args.attach_pid
-        )
+        return int(self._soc._mspec.rocm_version.split(".")[0]) >= 7
 
     @abstractmethod
     def post_processing(self) -> None:

@@ -18,6 +18,55 @@ using code_object_load_data_t = rocprofiler_callback_tracing_code_object_load_da
 using kernel_dispatch_data_t  = rocprofiler_callback_tracing_kernel_dispatch_data_t;
 using marker_data_t           = rocprofiler_callback_tracing_marker_api_data_t;
 
+namespace
+{
+std::vector<std::string> split_by_regex(const std::string& s, const std::string& regex_pattern)
+{
+    std::vector<std::string> tokens;
+    std::regex               re(regex_pattern);
+
+    // -1 indicates to return the submatches that are not part of the delimiter
+    // itself
+    std::sregex_token_iterator iter(s.begin(), s.end(), re, -1);
+    std::sregex_token_iterator end;
+
+    while (iter != end)
+    {
+        // Ensure that empty strings resulting from consecutive delimiters are not
+        // added
+        if (!iter->str().empty())
+        {
+            tokens.push_back(*iter);
+        }
+        ++iter;
+    }
+    return tokens;
+}
+}  // namespace
+
+std::set<std::set<std::string>> rocprofiler_compute_tool::parse_counter_groups(const std::string& requested_counters)
+{
+    std::set<std::set<std::string>> counter_groups;
+    for (const std::string& counters_str : split_by_regex(requested_counters, "[,]"))
+    {
+        if (!counters_str.empty())
+        {
+            auto pos = counters_str.find(':');
+            if (pos != std::string::npos)
+            {
+                std::istringstream    ss(counters_str.substr(pos + 1));
+                std::set<std::string> counters;
+                for (std::string token; ss >> token;)
+                {
+                    counters.insert(token);
+                }
+                counter_groups.insert(counters);
+            }
+        }
+    }
+    return counter_groups;
+}
+
 SdkCallbacksImpl::SdkCallbacksImpl(const std::shared_ptr<SdkWrapper>& sdk_wrapper)
     : m_sdk_wrapper(sdk_wrapper)
 {
@@ -128,25 +177,7 @@ void SdkCallbacksImpl::create_counter_collection_profile(
     rocprofiler_agent_id_t                                                      agent_id,
     std::unordered_map<uint64_t, std::vector<rocprofiler_counter_config_id_t>>& profile_cache) const
 {
-    // get counters to collect
-    std::set<std::set<std::string>> counters_to_collect;
-    for (const std::string& counters_str : split_by_regex(tool->requested_counters, "[,]"))
-    {
-        if (!counters_str.empty())
-        {
-            auto pos = counters_str.find(':');
-            if (pos != std::string::npos)
-            {
-                std::istringstream    ss(counters_str.substr(pos + 1));
-                std::set<std::string> counters;
-                for (std::string token; ss >> token;)
-                {
-                    counters.insert(token);
-                }
-                counters_to_collect.insert(counters);
-            }
-        }
-    }
+    const auto counters_to_collect = parse_counter_groups(tool->requested_counters);
 
     // Get available counters for this agent
     std::vector<rocprofiler_counter_id_t> gpu_counters;
@@ -408,28 +439,10 @@ void SdkCallbacksImpl::tool_tracing_callback(rocprofiler_callback_tracing_record
     }
 }
 
-std::vector<std::string> SdkCallbacksImpl::split_by_regex(const std::string& s,
-                                                          const std::string& regex_pattern)
+void SdkCallbacksImpl::reset_session()
 {
-    std::vector<std::string> tokens;
-    std::regex               re(regex_pattern);
-
-    // -1 indicates to return the submatches that are not part of the delimiter
-    // itself
-    std::sregex_token_iterator iter(s.begin(), s.end(), re, -1);
-    std::sregex_token_iterator end;
-
-    while (iter != end)
-    {
-        // Ensure that empty strings resulting from consecutive delimiters are not
-        // added
-        if (!iter->str().empty())
-        {
-            tokens.push_back(*iter);
-        }
-        ++iter;
-    }
-    return tokens;
+    std::unique_lock<std::shared_mutex> lock(m_kernel_id_iteration_mutex);
+    m_kernel_dispatch_count_by_kernel_id.clear();
 }
 
 std::string SdkCallbacksImpl::range_message(const rocprofiler_callback_tracing_record_t& record)

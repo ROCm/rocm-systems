@@ -158,6 +158,45 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_OnlyAHiddenGpuWouldAcceptPcSampling_
                 "No GPU accepts PC sampling");
 }
 
+TEST_F(TestRocprofilerComputeTool, CodeObjectWithoutMachineCode_KeepsTheKernelNameAndDoesNotThrow)
+{
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2)});
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    m_input_parameters->set_pc_sampling_interval("1048576");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    const auto& services = m_sdk_wrapper->get_callback_tracing_service_info();
+    const auto  service  = std::find_if(services.begin(),
+                                        services.end(),
+                                        [](const auto& candidate)
+                                        {
+                                          return candidate.kind ==
+                                                 ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;
+                                        });
+    ASSERT_NE(service, services.end());
+
+    rocprofiler_callback_tracing_code_object_load_data_t code_object{};
+    code_object.code_object_id = 1;
+    code_object.storage_type   = ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY;
+    rocprofiler_callback_tracing_code_object_kernel_symbol_register_data_t symbol{};
+    symbol.kernel_id      = 7;
+    symbol.code_object_id = 1;
+    symbol.kernel_name    = "transpose.kd";
+
+    rocprofiler_user_data_t               user_data{};
+    rocprofiler_callback_tracing_record_t record{};
+    record.kind      = ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;
+    record.phase     = ROCPROFILER_CALLBACK_PHASE_LOAD;
+    record.operation = ROCPROFILER_CODE_OBJECT_LOAD;
+    record.payload   = &code_object;
+    EXPECT_NO_THROW(service->callback(record, &user_data, service->callback_args));
+    record.operation = ROCPROFILER_CODE_OBJECT_DEVICE_KERNEL_SYMBOL_REGISTER;
+    record.payload   = &symbol;
+    EXPECT_NO_THROW(service->callback(record, &user_data, service->callback_args));
+
+    EXPECT_EQ(get_tool_data(cfg)->kernel_symbols.at(7).kernel_name, "transpose");
+}
+
 TEST_F(TestRocprofilerComputeTool, ProvidedNoPcSamplingMethod_DoesNotEnablePcSampling)
 {
     const auto cfg       = rocprofiler_configure(1, "", 1, &m_client_id);
@@ -354,6 +393,23 @@ TEST_F(TestRocprofilerComputeTool, OnToolInit_ConfiguresDispatchCountingService)
     EXPECT_TRUE(args.dispatch_callback_args != nullptr);
     EXPECT_TRUE(args.record_callback != nullptr);
     EXPECT_TRUE(args.record_callback_args != nullptr);
+}
+
+// An attach reports the loaded kernels only to contexts that run before HSA loads.
+TEST_F(TestRocprofilerComputeTool, OnToolInit_TracesCodeObjectsInTheContextItStarts)
+{
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    const auto& services     = m_sdk_wrapper->get_callback_tracing_service_info();
+    const auto  code_objects = std::find_if(services.begin(),
+                                            services.end(),
+                                            [](const auto& service)
+                                            {
+                                               return service.kind ==
+                                                      ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;
+                                            });
+    ASSERT_NE(code_objects, services.end());
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(), std::vector<uint64_t>{code_objects->context});
 }
 
 TEST_F(TestRocprofilerComputeTool, OnToolInit_ConfiguresKernelDispatchTracingForCompletions)

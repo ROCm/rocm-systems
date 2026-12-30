@@ -35,6 +35,12 @@ def _make_pc_sampling_profile(profiler="rocprofiler-sdk", pc_sampling=True):
     )
 
 
+def write_tool_files(workload_dir, *tool_files):
+    """Write the files the native tool leaves for process 4242."""
+    for tool_file in tool_files:
+        (workload_dir / f"4242_{tool_file}.csv.gz").write_bytes(b"")
+
+
 def _patch_avail_configs(monkeypatch, configs_by_agent):
     """Stub the avail interface with canned per-agent configurations.
 
@@ -204,8 +210,16 @@ def test_run_launches_and_logs(monkeypatch):
     )
 
 
-def test_run_with_native_tool_and_no_samples_errors(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "tool_files",
+    [
+        pytest.param((), id="no_files"),
+        pytest.param(("dispatch", "kernel_symbols", "agents"), id="no_samples_file"),
+    ],
+)
+def test_run_with_native_tool_and_no_samples_errors(monkeypatch, tmp_path, tool_files):
     """A native tool run that wrote no samples file stops with advice."""
+    write_tool_files(tmp_path, *tool_files)
     monkeypatch.setattr(
         f"{MODULE}.capture_subprocess_output", Mock(return_value=(True, ""))
     )
@@ -223,7 +237,7 @@ def test_run_with_native_tool_and_no_samples_errors(monkeypatch, tmp_path):
 
 def test_run_with_native_tool_and_samples_succeeds(monkeypatch, tmp_path):
     """With a samples file, the run goes on and the file gets the pass name."""
-    (tmp_path / "4242_pc_samples.csv.gz").write_bytes(b"")
+    write_tool_files(tmp_path, "dispatch", "kernel_symbols", "agents", "pc_samples")
     monkeypatch.setattr(
         f"{MODULE}.capture_subprocess_output", Mock(return_value=(True, ""))
     )

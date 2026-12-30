@@ -28,6 +28,8 @@ public:
 
     virtual void start_context(rocprofiler_context_id_t context_id) = 0;
 
+    [[nodiscard]] virtual bool is_context_active(rocprofiler_context_id_t context_id) = 0;
+
     virtual void iterate_agent_supported_counters(rocprofiler_agent_id_t              agent_id,
                                                   rocprofiler_available_counters_cb_t cb,
                                                   void* user_data) = 0;
@@ -98,6 +100,7 @@ public:
                                             rocprofiler_callback_tracing_cb_t      callback,
                                             void* callback_args) override;
     void start_context(rocprofiler_context_id_t context_id) override;
+    bool is_context_active(rocprofiler_context_id_t context_id) override;
     void iterate_agent_supported_counters(rocprofiler_agent_id_t              agent_id,
                                           rocprofiler_available_counters_cb_t cb,
                                           void*                               user_data) override;

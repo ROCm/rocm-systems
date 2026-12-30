@@ -103,18 +103,15 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
         if args.attach_pid:
             # In attach mode, tools are provided using ROCPROF_ATTACH_TOOL_LIBRARY
             # instead of LD_PRELOAD.
-            # Build attach tool list (only our tools, not user's LD_PRELOAD)
-            sdk_attach_tool = find_attach_tool_library(args.attach_pid)
-            if sdk_attach_tool is None:
+            # Attach one tool: the SDK reports loaded kernels only to the first.
+            attach_tool = native_tool_path or find_attach_tool_library(args.attach_pid)
+            if attach_tool is None:
                 console_error(
                     "Cannot find librocprofiler-sdk-tool.so in the ROCm "
                     f"installation of process {args.attach_pid}."
                 )
-            attach_tools = [sdk_attach_tool]
-            if native_tool_path:
-                attach_tools.append(native_tool_path)
             options.update({
-                "ROCPROF_ATTACH_TOOL_LIBRARY": ":".join(attach_tools),
+                "ROCPROF_ATTACH_TOOL_LIBRARY": attach_tool,
             })
             options.pop("LD_PRELOAD", None)
 
@@ -171,7 +168,11 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
                     iterations.append(f"{iteration}")
         if iterations:
             options["ROCPROF_KERNEL_FILTER_RANGE"] = f"[{','.join(iterations)}]"
-        if not args.attach_pid:
+        if args.attach_pid:
+            # An earlier attach leaves its filters set in the process.
+            options.setdefault("ROCPROF_KERNEL_FILTER_INCLUDE_REGEX", "")
+            options.setdefault("ROCPROF_KERNEL_FILTER_RANGE", "")
+        else:
             options["APP_CMD"] = app_cmd
         return options
 

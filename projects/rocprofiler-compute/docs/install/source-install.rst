@@ -282,4 +282,4 @@ The division of responsibility between the two injected libraries is:
 * **Native tool** (``librocprofiler-compute-tool.so``): collects hardware performance counters per dispatch.
 * **SDK tool** (``librocprofiler-sdk-tool.so``): handles kernel tracing and output database generation.
 
-The native tool is required for :ref:`iteration multiplexing <iteration-multiplexing>`. Use ``--no-native-tool`` to disable it, but note that doing so also disables iteration multiplexing. The native tool is not used in :doc:`dynamic process attachment mode <../how-to/live_attach_detach>` or with the ``rocprofv3`` backend.
+The native tool is required for :ref:`iteration multiplexing <iteration-multiplexing>`. Use ``--no-native-tool`` to disable it, but note that doing so also disables iteration multiplexing. The native tool is not used with the ``rocprofv3`` backend.

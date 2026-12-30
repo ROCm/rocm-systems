@@ -33,6 +33,10 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Added a guide for profiling SGLang workloads and its caveats.
 
+* `--attach-pid` now works with `--iteration-multiplexing`.
+
+* `--attach-pid` now also profiles the child processes of the process.
+
 ### Changed
 
 * Analyze mode accepts numpy versions from 1.26.4 to 2.5.x. It previously required exactly 1.26.4, or 2.5.2 on Python 3.13 and newer.
@@ -61,6 +65,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * For stochastic PC sampling, `active_thread_percent` is now a weighted average, where the weight of a sample is its wave occupancy. It shows what an average wave sees, so its values change.
 
 * When ML API trace analysis stops because the profiling runs of a workload differ, the error now says how to fix it.
+
+* Attaching again to a process with other counters, kernel filters or PC sampling settings now stops with an error, and the application keeps running.
 
 ### Removed
 

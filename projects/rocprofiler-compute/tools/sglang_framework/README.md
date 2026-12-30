@@ -24,7 +24,7 @@ Run the model in the profiled process instead, as `sglang_inference.py` does. [P
 
 ## Known issue: online profiling is not supported
 
-`profile_sglang_online.py` fails to attach, with `Cannot find librocprofiler-sdk-tool.so in the ROCm installation of process <pid>`, when the image's PyTorch defines `rocprofiler_configure` in `libtorch_cpu.so`. `profile_sglang_offline.py` does not attach, so it is not affected.
+`profile_sglang_online.py` fails to attach when the image's PyTorch defines `rocprofiler_configure` in `libtorch_cpu.so`. `profile_sglang_offline.py` does not attach, so it is not affected.
 
 - To attach, rocprofiler-register must load `librocprofiler-sdk-attach.so` into the target. It skips that library when it can see the symbol `rocprofiler_configure`.
 - `libtorch_cpu.so` defines `rocprofiler_configure` in recent ROCm PyTorch builds. It is how Kineto, the PyTorch profiler, registers with rocprofiler-sdk.

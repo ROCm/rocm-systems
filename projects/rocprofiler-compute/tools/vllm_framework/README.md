@@ -20,7 +20,7 @@ python tools/vllm_framework/profile_vllm_online.py
 
 ## Known issue: online profiling is not supported
 
-`profile_vllm_online.py` fails to attach, with `Cannot find librocprofiler-sdk-tool.so in the ROCm installation of process <pid>`. `profile_vllm_offline.py` does not attach, so it is not affected.
+`profile_vllm_online.py` fails to attach. `profile_vllm_offline.py` does not attach, so it is not affected.
 
 - To attach, rocprofiler-register must load `librocprofiler-sdk-attach.so` into the target. It skips that library when it can see the symbol `rocprofiler_configure`.
 - `libtorch_cpu.so` defines `rocprofiler_configure` in recent ROCm PyTorch builds. It is how Kineto, the PyTorch profiler, registers with rocprofiler-sdk.

@@ -3,6 +3,7 @@
 #pragma once
 #include "code_object_writer.h"
 #include "counters_writer.h"
+#include "environ_cache.h"
 #include "input_parameters.h"
 #include "sdk_callbacks.h"
 #include "sdk_wrapper.h"
@@ -13,7 +14,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -31,6 +34,10 @@ public:
     std::string_view get_pc_sampling_method() override;
     std::string_view get_pc_sampling_interval() override;
     std::string_view get_ml_api_trace() override;
+    std::string_view get_attach_pid() override;
+
+    /// Does nothing, since the getters already return the latest values.
+    void reload() override;
 
     void set_output_path(const std::string& output_path);
     void set_requested_counters(const std::string& counters);
@@ -82,6 +89,7 @@ public:
         uint64_t                                     context = 0;
         rocprofiler_callback_tracing_kind_t          kind    = ROCPROFILER_CALLBACK_TRACING_NONE;
         std::vector<rocprofiler_tracing_operation_t> operations;
+        rocprofiler_callback_tracing_cb_t            callback      = nullptr;
         void*                                        callback_args = nullptr;
     };
 
@@ -130,6 +138,8 @@ public:
                                             rocprofiler_callback_tracing_cb_t      callback,
                                             void* callback_args) override;
     void start_context(rocprofiler_context_id_t context_id) override;
+    /// True from a start of the context until stop_all_contexts.
+    bool is_context_active(rocprofiler_context_id_t context_id) override;
     void iterate_agent_supported_counters(rocprofiler_agent_id_t              agent_id,
                                           rocprofiler_available_counters_cb_t cb,
                                           void*                               user_data) override;
@@ -186,6 +196,9 @@ public:
     void set_available_counters(const std::vector<std::string>& counter_names);
     void set_available_agents(const std::vector<rocprofiler_agent_t>& agents);
     void set_query_available_agents_fails(bool fails);
+    void set_start_context_fails(bool fails);
+    /// Stands for the SDK, which stops the tool's contexts on a detach.
+    void stop_all_contexts();
     void set_pc_sampling_refusal(uint64_t agent_handle, rocprofiler_status_t status);
     void set_records_delivered_on_flush(std::vector<rocprofiler_record_header_t*> headers);
     void set_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type, std::string name);
@@ -207,6 +220,8 @@ private:
 
     std::vector<uint64_t>                        m_created_contexts;
     std::vector<uint64_t>                        m_started_contexts;
+    std::set<uint64_t>                           m_active_contexts;
+    bool                                         m_start_context_fails = false;
     std::vector<dispatch_counting_service_info>  m_dispatch_counting_service_info;
     std::vector<callback_tracing_service_info>   m_callback_tracing_service_info;
     std ::vector<create_counter_config_info>     m_create_counter_config_info;
@@ -239,6 +254,43 @@ public:
 
 private:
     std::vector<write_counters_info> m_write_counters_args;
+};
+
+/// An environment held by the test, in place of the process's own.
+class FakeEnvironCache : public rocprofiler_compute_tool::EnvironCache
+{
+public:
+    using values_t = std::map<std::string, std::string, std::less<>>;
+
+    explicit FakeEnvironCache(values_t values);
+    std::optional<std::string_view> get(std::string_view name) const override;
+
+private:
+    values_t m_values;
+};
+
+/// Keeps what each write was given, instead of writing a file.
+class RecordingOutputWriter : public rocprofiler_compute_tool::OutputWriter
+{
+public:
+    struct written_session_t
+    {
+        std::string              output_filename;
+        std::vector<uint64_t>    counter_dispatch_ids;
+        std::vector<uint64_t>    dispatch_ids;
+        std::vector<std::string> marker_messages;
+    };
+
+    explicit RecordingOutputWriter(std::string name);
+
+    void             write(rocprofiler_compute_tool::tool_data_t& tool_data) override;
+    std::string_view name() const override;
+
+    const std::vector<written_session_t>& get_sessions() const;
+
+private:
+    std::string                    m_name;
+    std::vector<written_session_t> m_sessions;
 };
 
 class MockCodeObjectWriter : public rocprofiler_compute_tool::code_object_writer_t

@@ -10,13 +10,17 @@
 
 namespace rocprofiler_compute_tool
 {
-// Snapshots all ROCPROF_* variables directly from the process environment block
-// at load time. Bypasses libc getenv() so LD_PRELOAD shims, such as shell-script
+// Snapshots all ROCPROF_* variables directly from the process environment block.
+// Bypasses libc getenv() so LD_PRELOAD shims, such as shell-script
 // launchers, cannot intercept the lookup.
 class EnvironCache
 {
 public:
+    /// The snapshot taken at load time.
     static std::shared_ptr<const EnvironCache> instance();
+
+    /// A new snapshot of the environment as it is now.
+    static std::shared_ptr<const EnvironCache> snapshot();
 
     explicit EnvironCache(char** envp);
     virtual ~EnvironCache() = default;

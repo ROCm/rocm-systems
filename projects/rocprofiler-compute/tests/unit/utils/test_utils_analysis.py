@@ -15,14 +15,13 @@ import utils.utils_analysis as utils_analysis
 from utils.utils_analysis import (
     COUNTER_RESULTS_COLUMNS,
     assign_native_ids,
-    find_native_artifacts,
     join_native_counters,
     number_gpus_by_node,
     process_rocpd_csv,
     split_counters_by_pass,
 )
 
-ALL_NATIVE_KINDS = ("counters", "dispatch", "kernel_symbols", "agents")
+NATIVE_COUNTER_HEADER = "dispatch_id,counter_id,counter_name,counter_value\n"
 DISPATCH_FIELDS = {
     "Kernel_Name": "kernel_a",
     "Grid_Size": 64,
@@ -107,9 +106,11 @@ def native_symbols(kernel_id=7):
     ])
 
 
-def touch_native_process(workload_dir, fbase, pid, kinds):
-    for kind in kinds:
-        (workload_dir / f"{kind}_{fbase}_{pid}.csv.gz").touch()
+def write_native_process(workload_dir, counters_file_bytes):
+    """Write one process's native files, with counters_file_bytes as its counters."""
+    for kind in ("dispatch", "kernel_symbols", "agents"):
+        (workload_dir / f"{kind}_pmc_perf_0_100.csv.gz").touch()
+    (workload_dir / "counters_pmc_perf_0_100.csv.gz").write_bytes(counters_file_bytes)
 
 
 def test_validate_workload_valid_data_file(tmp_path):
@@ -277,6 +278,46 @@ def test_validate_workload_no_result_files(tmp_path):
     error_args = console_error_calls[0][0]
     assert error_args[0] == "analysis"
     assert error_args[1] == "No profiling data found."
+
+
+def test_validate_workload_accepts_native_counters_alone(tmp_path, monkeypatch):
+    """An attach writes no results_*.csv.gz, so the native counters are checked."""
+    counters = f"{NATIVE_COUNTER_HEADER}1,0,SQ_WAVES,4\n"
+    write_native_process(tmp_path, gzip.compress(counters.encode()))
+    errors = []
+    monkeypatch.setattr(
+        utils_analysis, "console_error", lambda *args, **kwargs: errors.append(args)
+    )
+
+    utils_analysis.validate_workload(str(tmp_path))
+
+    assert errors == []
+
+
+@pytest.mark.parametrize(
+    "counters_file_bytes, expected_message",
+    [
+        pytest.param(gzip.compress(b""), "No counter data", id="empty"),
+        pytest.param(
+            gzip.compress(NATIVE_COUNTER_HEADER.encode()),
+            "Found empty cells",
+            id="headers_only",
+        ),
+        pytest.param(b"not gzip", "Could not read", id="corrupt"),
+    ],
+)
+def test_validate_workload_rejects_bad_native_counters(
+    tmp_path, monkeypatch, counters_file_bytes, expected_message
+):
+    write_native_process(tmp_path, counters_file_bytes)
+    errors = []
+    monkeypatch.setattr(
+        utils_analysis, "console_error", lambda *args, **kwargs: errors.append(args)
+    )
+
+    utils_analysis.validate_workload(str(tmp_path))
+
+    assert expected_message in errors[0][1]
 
 
 def test_validate_workload_nonexistent_directory():
@@ -2162,62 +2203,6 @@ def test_undersampled_kernel_nullified_against_perfmon_file_count(
 # =============================================================================
 # TESTS FOR NATIVE COUNTER ARTIFACTS
 # =============================================================================
-
-
-def test_find_native_artifacts_sorts_by_counter_set_then_pid(tmp_path):
-    touch_native_process(tmp_path, "pmc_perf_0", 200, ALL_NATIVE_KINDS)
-    touch_native_process(tmp_path, "pmc_perf_0", 100, ALL_NATIVE_KINDS)
-    touch_native_process(tmp_path, "pmc_perf_1", 300, ALL_NATIVE_KINDS)
-
-    artifacts = find_native_artifacts(tmp_path)
-
-    assert [(a.fbase, a.pid) for a in artifacts] == [
-        ("pmc_perf_0", 100),
-        ("pmc_perf_0", 200),
-        ("pmc_perf_1", 300),
-    ]
-
-
-def test_find_native_artifacts_ignores_the_rocpd_csvs(tmp_path):
-    (tmp_path / "results_pmc_perf_0.csv.gz").touch()
-    (tmp_path / "rocpd_kernel_symbols_pmc_perf_0.csv.gz").touch()
-
-    assert find_native_artifacts(tmp_path) == []
-
-
-def test_find_native_artifacts_records_the_markers_file_only_where_written(tmp_path):
-    touch_native_process(tmp_path, "pmc_perf_0", 100, (*ALL_NATIVE_KINDS, "markers"))
-    touch_native_process(tmp_path, "pmc_perf_0", 200, ALL_NATIVE_KINDS)
-
-    artifacts = find_native_artifacts(tmp_path)
-
-    assert [a.markers for a in artifacts] == [
-        tmp_path / "markers_pmc_perf_0_100.csv.gz",
-        None,
-    ]
-
-
-def test_find_native_artifacts_skips_an_incomplete_set(tmp_path):
-    touch_native_process(tmp_path, "pmc_perf_0", 100, ("counters",))
-
-    assert find_native_artifacts(tmp_path) == []
-
-
-def test_find_native_artifacts_finds_the_pc_sampling_pass_without_counters(
-    tmp_path,
-):
-    """The PC sampling pass has no counters file, and its samples file is found."""
-    touch_native_process(
-        tmp_path,
-        "pc_sampling",
-        100,
-        ("dispatch", "kernel_symbols", "agents", "pc_samples"),
-    )
-
-    (artifact,) = find_native_artifacts(tmp_path)
-
-    assert artifact.counters is None
-    assert artifact.pc_samples == tmp_path / "pc_samples_pc_sampling_100.csv.gz"
 
 
 def test_number_gpus_by_node_numbers_every_node_once_in_order():

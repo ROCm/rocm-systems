@@ -35,7 +35,7 @@ from pc_sampling.pc_samples import (
     pc_samples_from_sdk_json,
     process_pc_sampling_kernel_traces,
 )
-from utils.utils_analysis import NativeArtifacts
+from utils.utils_common import NativeArtifacts
 
 STALL_REASON_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
 SDK_INSTRUCTION_TYPE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"

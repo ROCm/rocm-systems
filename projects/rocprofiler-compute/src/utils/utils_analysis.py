@@ -1,11 +1,9 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-import re
 from collections import ChainMap
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
@@ -17,14 +15,7 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
-from utils.utils_common import (
-    NATIVE_AGENTS_PREFIX,
-    NATIVE_COUNTERS_PREFIX,
-    NATIVE_DISPATCH_PREFIX,
-    NATIVE_KERNEL_SYMBOLS_PREFIX,
-    NATIVE_MARKERS_PREFIX,
-    NATIVE_PC_SAMPLES_PREFIX,
-)
+from utils.utils_common import find_native_artifacts
 
 # Canonical column-name preference order for Percent of Peak lookups
 VALUE_COL_PREFERENCE: tuple[str, ...] = ("Avg", "Value")
@@ -51,13 +42,6 @@ COUNTER_RESULTS_COLUMNS: List[str] = [
     "Counter_Name",
     "Counter_Value",
 ]
-
-_NATIVE_ARTIFACT_RE = re.compile(
-    rf"^(?P<kind>{NATIVE_COUNTERS_PREFIX}|{NATIVE_DISPATCH_PREFIX}"
-    rf"|{NATIVE_KERNEL_SYMBOLS_PREFIX}|{NATIVE_AGENTS_PREFIX}|{NATIVE_MARKERS_PREFIX}"
-    rf"|{NATIVE_PC_SAMPLES_PREFIX})"
-    rf"_(?P<fbase>.+)_(?P<pid>\d+)\.csv\.gz$"
-)
 
 # Native CSV column names mapped to their results_*.csv names.
 _NATIVE_TO_RESULTS_COLUMNS = {
@@ -105,30 +89,19 @@ def get_bw_scale_and_unit(value: float) -> tuple[float, str]:
     return 1e-9, "B/s"
 
 
-@dataclass(frozen=True)
-class NativeArtifacts:
-    """The CSVs one process wrote in one pass.
-
-    counters is None in the PC sampling pass. pc_samples is None in a counter
-    pass, or when no sample was caught. markers is None without ROCTX ranges.
-    """
-
-    fbase: str
-    pid: int
-    counters: Optional[Path]
-    dispatch: Path
-    kernel_symbols: Path
-    agents: Path
-    markers: Optional[Path]
-    pc_samples: Optional[Path]
-
-
 def validate_workload(path: str) -> None:
     """Validate workload directory contains readable, non-empty profiling output."""
     workload_dir = Path(path)
     files_to_check = sorted(
         workload_dir.glob(f"results_*.csv{csv_compression.GZIP_SUFFIX}")
     )
+    # An attach writes no results_*.csv.gz, only the native tool's files.
+    if not files_to_check:
+        files_to_check = [
+            artifact.counters
+            for artifact in find_native_artifacts(workload_dir)
+            if artifact.counters is not None
+        ]
 
     if not files_to_check:
         console_error("analysis", "No profiling data found.")
@@ -457,44 +430,6 @@ def pass_tables_on_rows(
         counters = table.maps[0]
         tables_on_rows.append(ChainMap(counters.loc[rows.index], dispatches_on_rows))
     return tables_on_rows
-
-
-def find_native_artifacts(workload_dir: Path) -> List[NativeArtifacts]:
-    """Return the complete per-pid native artifact sets in workload_dir.
-
-    Sorted by counter set then pid, since ids are numbered in read order. An
-    incomplete set cannot be joined, so it is skipped.
-    """
-    found: Dict[Tuple[str, int], Dict[str, Path]] = {}
-    for path in workload_dir.glob(f"*.csv{csv_compression.GZIP_SUFFIX}"):
-        match = _NATIVE_ARTIFACT_RE.match(path.name)
-        if match is None:
-            continue
-        key = (match["fbase"], int(match["pid"]))
-        found.setdefault(key, {})[match["kind"]] = path
-
-    kinds = {
-        NATIVE_DISPATCH_PREFIX,
-        NATIVE_KERNEL_SYMBOLS_PREFIX,
-        NATIVE_AGENTS_PREFIX,
-    }
-    artifacts = []
-    for (fbase, pid), paths in sorted(found.items()):
-        if not kinds <= set(paths):
-            continue
-        artifacts.append(
-            NativeArtifacts(
-                fbase=fbase,
-                pid=pid,
-                counters=paths.get(NATIVE_COUNTERS_PREFIX),
-                dispatch=paths[NATIVE_DISPATCH_PREFIX],
-                kernel_symbols=paths[NATIVE_KERNEL_SYMBOLS_PREFIX],
-                agents=paths[NATIVE_AGENTS_PREFIX],
-                markers=paths.get(NATIVE_MARKERS_PREFIX),
-                pc_samples=paths.get(NATIVE_PC_SAMPLES_PREFIX),
-            )
-        )
-    return artifacts
 
 
 def number_gpus_by_node(agents: pd.DataFrame) -> Dict[int, int]:
