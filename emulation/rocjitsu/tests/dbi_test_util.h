@@ -30,6 +30,11 @@
 
 namespace rocjitsu::test {
 
+// DBI ends the original .text with one s_endpgm and appends its code after it, so the first
+// appended byte is this far past the old end. Tests state the layout with it rather than reading
+// offsets back from the Instrumentor.
+inline constexpr uint64_t kTextEndGuardBytes = 4;
+
 // Declare 40 SGPRs for a callable returning through s[30:31]. The gfx942
 // 32-SGPR allocation aliases that pair to VCC.
 inline constexpr uint32_t kCallableProbeGranulatedSgprCount = 40 / 8 - 1;

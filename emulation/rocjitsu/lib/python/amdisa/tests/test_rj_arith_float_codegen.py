@@ -3183,20 +3183,30 @@ def test_scaled_narrow_gfx950_bindings_and_gates():
         )
         ternary = len(sources) == 3
         pair_a = fp4 and stochastic and f32
-        special_policy = f', false, true, {str(stochastic).lower()}' if fp4 else ''
+        special_policy = (
+            f', false, {str(fp4).lower()}, {str(stochastic).lower()}'
+            if fp4 or stochastic
+            else ''
+        )
         assert (
             f'execute_scaled_conversion<true, {str(ternary).lower()}, {str(pair_a).lower()}{special_policy}>'
             in body
         )
         assert 'RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
+        uses_f16_denorm = (
+            name.endswith('_F16') or name == 'V_CVT_SCALEF32_SR_PK_FP4_BF16'
+        )
         expected_denorm = (
-            'fp_denorm_mode_f16_f64' if name.endswith('_F16') else 'fp_denorm_mode_f32'
+            'fp_denorm_mode_f16_f64' if uses_f16_denorm else 'fp_denorm_mode_f32'
         )
         other_denorm = (
-            'fp_denorm_mode_f32' if name.endswith('_F16') else 'fp_denorm_mode_f16_f64'
+            'fp_denorm_mode_f32' if uses_f16_denorm else 'fp_denorm_mode_f16_f64'
         )
         assert f'!(wf.{expected_denorm}() & 1)' in body
         assert other_denorm not in body
+        assert ('RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF' in body) == (
+            not fp4 and not name.endswith('_BF16')
+        )
         source_bytes = '0x3' if stochastic and not f32 and not fp4 else '0xF'
         assert f'{source_bytes}, destination_bytes' in body
         if not f32 and source_bytes == '0xF':
@@ -4061,6 +4071,7 @@ def test_cdna_half_math_binding(arch, name, vop3):
             assert 'sdwa_half_math_writer(*this)' in body
             assert 'sdwa_omod_' in body and 'sdwa_clamp_' in body
             assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
+        assert ('UnsupportedOperandValue' in body) == (arch == 'cdna4' and not vop3)
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
@@ -5264,9 +5275,10 @@ def test_rdna1_fp32_mac_mad_routes_to_gfx1010_without_unqualified_guard(
 @pytest.mark.parametrize('vop3', [False, True])
 def test_older_special_math_reuses_existing_policy(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    suffix = '_gfx10' if arch.startswith('rdna') else '_gfx942'
+    suffix = '_gfx10' if arch.startswith('rdna') else '_gfx908'
     assert_routes_to(body, 'rj_internal_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
+    assert ('UnsupportedOperandValue' in body) == (arch in ('cdna1', 'cdna2'))
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
     else:
@@ -5280,7 +5292,7 @@ def test_older_trig_preop_reuses_legacy_table_alongside_ldexp(arch):
     body = gen_float64_word(
         context(arch, 'V_TRIG_PREOP_F64', ['dst'], ['src', 'selector'], is_vop3=True)
     )
-    assert_routes_to(body, 'rj_internal_arith_v_trig_preop_f64', '_gfx942')
+    assert_routes_to(body, 'rj_internal_arith_v_trig_preop_f64', '_gfx908')
     if arch in ('rdna1', 'rdna2'):
         assert_routes_to(body, 'rj_internal_arith_v_trig_preop_f64')
         assert '/*preop_rounding=*/legacy_numeric' in body
@@ -5333,9 +5345,10 @@ def test_older_native_f64_reuses_raw_host_model(arch):
 @pytest.mark.parametrize('vop3', [False, True])
 def test_older_root_architecture_routes(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    suffix = '_gfx10' if arch.startswith('rdna') else '_gfx942'
+    suffix = '_gfx10' if arch.startswith('rdna') else '_gfx908'
     assert_routes_to(body, 'rj_internal_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
+    assert ('UnsupportedOperandValue' in body) == (arch in ('cdna1', 'cdna2'))
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
     else:

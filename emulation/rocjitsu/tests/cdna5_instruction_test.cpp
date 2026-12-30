@@ -3078,6 +3078,43 @@ TEST(Gfx1250SimulationTest, VMovrelsReadsM0RelativeVgpr) {
   }
 }
 
+TEST(Gfx1250ExecutionTest, Vopd3SwapsAliasedRegistersOnlyOnWritableLanes) {
+  constexpr auto swap = make_vopd3_pair(
+      {.op = VopdOp::MovB32, .src0 = vopd_src0_vgpr(5), .src1 = 0, .src2 = 0, .dst = 2},
+      {.op = VopdOp::MovB32, .src0 = vopd_src0_vgpr(2), .src1 = 0, .src2 = 0, .dst = 5});
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  std::unique_ptr<Instruction> inst(decode_valid(*decoder, swap.data()));
+  ASSERT_NE(inst, nullptr);
+  // Bank zero exercises the private paired writer. The high bank is remapped
+  // and must produce the same result through the staged pair.
+  sim.cu()->set_plugin_group(nullptr);
+  ASSERT_FALSE(sim.cu()->observes_register_access());
+  for (uint32_t bank : {0u, 1u}) {
+    // Both MOV operands use SRC0. Keep DST in the same bank so the pair aliases.
+    wf->set_vgpr_msb_mode(bank | (bank << 6));
+    const uint32_t base = wf->vgpr_alloc().base + 256 * bank;
+    for (uint32_t exec : {~0u, 0x8123'4567u}) {
+      const uint32_t mask = exec == UINT32_MAX ? UINT32_MAX : 0xAAAA'AAAAu;
+      wf->set_exec(exec);
+      wf->set_vgpr_write_mask(mask);
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        sim.cu()->write_vgpr(base + 2, lane, lane);
+        sim.cu()->write_vgpr(base + 5, lane, ~lane);
+      }
+      ASSERT_TRUE(sim.cu()->execute_instruction(inst.get(), *wf).succeeded());
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        const bool active = ((exec & mask) >> lane) & 1;
+        EXPECT_EQ(sim.cu()->read_vgpr(base + 2, lane), active ? ~lane : lane);
+        EXPECT_EQ(sim.cu()->read_vgpr(base + 5, lane), active ? lane : ~lane);
+      }
+    }
+  }
+}
+
 TEST(Gfx1250SimulationTest, VopdMulDx9ZeroOverridesNanProducts) {
   constexpr auto dx9_mul = make_vopd3_pair(
       {.op = VopdOp::MulDx9ZeroF32, .src0 = vopd_src0_vgpr(0), .src1 = 1, .src2 = 0, .dst = 4},
@@ -3104,6 +3141,48 @@ TEST(Gfx1250SimulationTest, VopdMulDx9ZeroOverridesNanProducts) {
     EXPECT_EQ(wf->vgpr(5, lane), 0x00000000u) << "lane " << lane;
     EXPECT_TRUE(std::isnan(std::bit_cast<float>(wf->vgpr(6, lane)))) << "lane " << lane;
     EXPECT_TRUE(std::isnan(std::bit_cast<float>(wf->vgpr(7, lane)))) << "lane " << lane;
+  }
+}
+
+TEST(Gfx1250ExecutionTest, BufferResultBoundIncludesSeparateStatusAtAllocationEdge) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf(16);
+  ASSERT_NE(wf, nullptr);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  for (uint8_t dst : {11, 12, 13}) {
+    for (uint8_t tfe : {0, 1}) {
+      const auto words =
+          cdna5::build_vbuffer(cdna5::kBufferLoadB128Vbuffer, {.tfe = tfe, .vdata = dst});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_EQ(wf->memory_destination_out_of_range(*inst), dst + 4 + tfe > 16);
+      wf->set_vgpr_msb_mode(1u << 6);
+      EXPECT_TRUE(wf->memory_destination_out_of_range(*inst));
+      wf->set_vgpr_msb_mode(0);
+    }
+  }
+}
+
+TEST(Gfx1250ExecutionTest, Vopd3RequiresBothDestinationsInTheCurrentBank) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf(16);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(1);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  for (uint8_t dst : {15, 17}) {
+    const auto words =
+        make_vopd3_pair({.op = VopdOp::MovB32, .src0 = 129, .src1 = 0, .src2 = 0, .dst = 4},
+                        {.op = VopdOp::MovB32, .src0 = 129, .src1 = 0, .src2 = 0, .dst = dst});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    wf->set_vgpr_msb_mode(1u << 6);
+    EXPECT_TRUE(wf->discards_valu_result(*inst));
+    wf->set_vgpr_msb_mode(0);
+    sim.cu()->write_vgpr(wf->vgpr_alloc().base + 4, 0, 0);
+    ASSERT_TRUE(sim.cu()->execute_instruction(inst.get(), *wf).succeeded());
+    EXPECT_EQ(sim.cu()->read_vgpr(wf->vgpr_alloc().base + 4, 0), dst == 15 ? 1u : 0u);
   }
 }
 
