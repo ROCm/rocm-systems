@@ -18,7 +18,6 @@ template <ImageLodModel Model, typename Footprint>
 inline void lod_values(const Footprint &footprint, const rj_internal_arith_image_gradients &input,
                        const rj_internal_arith_image_lod_controls &control, float &selected,
                        float &raw) {
-  constexpr bool Gfx10 = Model == ImageLodModel::Gfx10;
   constexpr bool LevelZero = Model == ImageLodModel::LevelZero;
   const bool zero = footprint.norms[0] == 0 && footprint.norms[1] == 0;
   int32_t fixed = footprint.lods[0];
@@ -48,7 +47,7 @@ inline void lod_values(const Footprint &footprint, const rj_internal_arith_image
   if (input.unbounded) {
     value = control.max_lod;
   }
-  raw = float(!Gfx10 && zero && !anisotropic ? 0 : value);
+  raw = float(zero && !anisotropic ? 0 : value);
   if constexpr (LevelZero) {
     // The raw result is signed 8.8. Mip selection uses the unwrapped LOD.
     raw = int16_t(int32_t(raw * 256)) / 256.0f;
@@ -59,16 +58,11 @@ inline void lod_values(const Footprint &footprint, const rj_internal_arith_image
     }
   }
   double lod = clamp(value, control.min_lod, control.max_lod);
-  if constexpr (Gfx10) {
-    lod =
-        control.mip_filter ? clamp(lod, 0.0, double(control.last_level - control.first_level)) : 0;
-  } else {
-    lod = round_even8(maximum(lod, control.resident_min_lod - control.first_level));
-    if (!control.mip_filter) {
-      lod = __builtin_floor(control.resident_min_lod) - control.first_level;
-    }
-    lod = clamp(lod, 0.0, double(control.last_level - control.first_level));
+  lod = round_even8(maximum(lod, control.resident_min_lod - control.first_level));
+  if (!control.mip_filter) {
+    lod = __builtin_floor(control.resident_min_lod) - control.first_level;
   }
+  lod = clamp(lod, 0.0, double(control.last_level - control.first_level));
   double level = __builtin_floor(lod + (control.mip_filter == 1 ? 0.5 : 0));
   if (control.mip_filter == 2) {
     level +=

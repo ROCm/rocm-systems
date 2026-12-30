@@ -29,8 +29,9 @@ extern "C" {
 /// On Linux, a native embedding host can leave descriptors 0 through 2
 /// vacant. VM operations that acquire files temporarily occupy vacancies
 /// with non-writable guards. Serialize closes and redirects into vacant
-/// slots with these operations. Native dup2/dup3 can redirect a slot
-/// that stays occupied.
+/// slots with these operations. When the descriptor table is full, also
+/// serialize redirects into occupied slots with VM operations that copy
+/// the file table.
 typedef struct rj_vm_t rj_vm_t;
 
 /// @brief Platform-specific handle type (fd on Linux, HANDLE on Windows).

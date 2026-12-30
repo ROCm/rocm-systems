@@ -232,9 +232,11 @@ TEST(RocjitsuCliDaemon, VacantStandardSlotsRemainVacantOnlyInTheApplication) {
     if (launcher == 0) {
       setenv("XDG_RUNTIME_DIR", directory.path().c_str(), 1);
       setenv("ROCJITSU_RUNTIME_DIR", runtime.c_str(), 1);
-      for (int fd = 0; fd <= STDERR_FILENO; ++fd)
-        if (mask & (1u << fd))
+      for (int fd = 0; fd <= STDERR_FILENO; ++fd) {
+        if (mask & (1u << fd)) {
           close(fd);
+        }
+      }
       execl(daemon_bin(), daemon_bin(), "--daemon", "--config", daemon_config(), "--", "/bin/sh",
             "-c", check.c_str(), "stdio", interposer_dup_bin(), nullptr);
       _exit(127);
@@ -327,7 +329,8 @@ protected:
     }
   }
 
-  ProcessResult run_hip_test(const char *binary, const char *gtest_filter) {
+  ProcessResult run_hip_test(const char *binary, const char *gtest_filter,
+                             bool signal_exit = false) {
     // CTest sets ROCJITSU_RUNTIME_DIR for isolation and the RPC layer prefers it
     // over XDG_RUNTIME_DIR. Override both here so the daemon and all client
     // subprocesses agree on the same socket and config-path directory.
@@ -340,7 +343,12 @@ protected:
     cmd += preload_lib();
     // Apply HIP runtime suppressions only to this client, leaving the daemon
     // and its simulator threads subject to full TSan checking.
-    if (std::getenv("ROCJITSU_TEST_HIP_TSAN_OPTIONS")) {
+    if (signal_exit) {
+      // Deliberate pthread_exit from a seccomp handler loads the unwinder.
+      // Leave the other client diagnostics and all daemon checks enabled.
+      cmd += " TSAN_OPTIONS=\"${ROCJITSU_TEST_HIP_TSAN_OPTIONS:-$TSAN_OPTIONS}:report_signal_"
+             "unsafe=0\"";
+    } else if (std::getenv("ROCJITSU_TEST_HIP_TSAN_OPTIONS")) {
       cmd += " TSAN_OPTIONS=\"$ROCJITSU_TEST_HIP_TSAN_OPTIONS\"";
     }
     cmd += " HSA_ENABLE_SDMA=1 ";
@@ -708,6 +716,11 @@ TEST_F(DaemonTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 
+TEST_F(DaemonTest, InterposerHandledSeccompTrapsReachCaller) {
+  auto r = run_hip_test(interposer_dup_bin(), "InterposerDupTest.HandledSeccompTrapsReachCaller");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
 TEST_F(DaemonTest, InterposerStartupDuringNativeFifoWait) {
   auto r = run_hip_test(interposer_dup_bin(), "InterposerDupTest.StartupDuringNativeFifoWait");
   EXPECT_EQ(r.exit_code, 0) << r.output;
@@ -715,7 +728,8 @@ TEST_F(DaemonTest, InterposerStartupDuringNativeFifoWait) {
 
 TEST_F(DaemonTest, RemoteRenderGrowthPreservesBacking) {
   auto r =
-      run_hip_test(interposer_dup_bin(), "InterposerDupTest.RemoteRenderGrowthPreservesBacking");
+      run_hip_test(interposer_dup_bin(), "InterposerDupTest.RemoteRenderGrowthPreservesBacking",
+                   /*signal_exit=*/true);
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 

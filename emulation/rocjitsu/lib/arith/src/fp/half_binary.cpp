@@ -608,7 +608,7 @@ int loose_only_binary(uint64_t flags, Mask exec_mask, uint64_t instruction_flags
 }
 
 // GFX10 has no high-half selectors on these opcodes. Its named binary entries
-// share the measured RDNA arithmetic for both exact modes.
+// share the measured RDNA arithmetic for all bit-exact policies.
 template <rocjitsu::arith::Binary Op, bool Gfx1010, auto Qualified, bool NamedChip = true,
           typename Mask>
 int gfx10_binary_policy(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint32_t *a,
@@ -618,7 +618,7 @@ int gfx10_binary_policy(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, c
     return error;
   }
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool qualified = semantics >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+  const bool qualified = semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
   if ((NamedChip || qualified) &&
       (mode & (RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B |
                RJ_INTERNAL_ARITH_ALU_HIGH_D))) {

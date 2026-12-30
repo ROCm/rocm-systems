@@ -31,7 +31,7 @@ enum class Normalized {
 template <int Lanes, int Operands, bool Cdna = false, bool Exact = true, bool CdnaMode3 = false,
           bool AllowMode3Clamp = true, typename Call>
 void check_normalized(Call call, Normalized operation, bool rdna = false,
-                      bool packed_high_d = false) {
+                      bool packed_high_d = false, bool clear_low = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(op < 2 ? 32 : 16);
   // Retain edge classes, but spend the other lanes inside the nonsaturated
@@ -77,6 +77,9 @@ void check_normalized(Call call, Normalized operation, bool rdna = false,
       b = flush(b);
     }
     uint32_t result = normalized_reference(op, uint32_t(a), b, d, mode);
+    if (clear_low && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
+      return result & 0xffff0000u;
+    }
     if (Cdna) {
       if (!(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
         result &= 0xffffU;
@@ -468,22 +471,26 @@ TEST(ConversionCvtNormU16F16W64Gfx10, Arithmetic) {
 
 TEST(ConversionCvtPkNormI16F16W32Gfx10, Arithmetic) {
   check_normalized<32, 2, false, true>(rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx10,
-                                       Normalized::SignedPackedHalf, true);
+                                       Normalized::SignedPackedHalf, true, /*packed_high_d=*/true,
+                                       /*clear_low=*/true);
 }
 
 TEST(ConversionCvtPkNormI16F16W64Gfx10, Arithmetic) {
   check_normalized<64, 2, false, true>(rj_internal_arith_v_cvt_pk_norm_i16_f16_w64_gfx10,
-                                       Normalized::SignedPackedHalf, true);
+                                       Normalized::SignedPackedHalf, true, /*packed_high_d=*/true,
+                                       /*clear_low=*/true);
 }
 
 TEST(ConversionCvtPkNormU16F16W32Gfx10, Arithmetic) {
   check_normalized<32, 2, false, true>(rj_internal_arith_v_cvt_pk_norm_u16_f16_w32_gfx10,
-                                       Normalized::UnsignedPackedHalf, true);
+                                       Normalized::UnsignedPackedHalf, true, /*packed_high_d=*/true,
+                                       /*clear_low=*/true);
 }
 
 TEST(ConversionCvtPkNormU16F16W64Gfx10, Arithmetic) {
   check_normalized<64, 2, false, true>(rj_internal_arith_v_cvt_pk_norm_u16_f16_w64_gfx10,
-                                       Normalized::UnsignedPackedHalf, true);
+                                       Normalized::UnsignedPackedHalf, true, /*packed_high_d=*/true,
+                                       /*clear_low=*/true);
 }
 
 TEST(ConversionCvtPkNormI16F32W32Gfx10, Arithmetic) {
@@ -515,6 +522,11 @@ TEST(ConversionNormalizedGfx10, ExactMatchesHardware) {
                                    0, 0, d, 0x0000ffffU);
   expect_captured_conversion<2, 1>(rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx10, 0, 0x3c00U,
                                    0xbc00U, 0, 0, 0x80017fffU);
+  // OP_SEL[3] moves the first converted half into bits 31:16, clearing bits 15:0.
+  expect_captured_conversion_lane<2, 1>(rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx10,
+                                        RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                                        RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D,
+                                        0x34003800U, 0x3a003c00U, 0, d, 0x20000000U);
   expect_captured_conversion<2, 1>(rj_internal_arith_v_cvt_pk_norm_u16_f32_w32_gfx10, 0,
                                    0x3f800000U, 0xbf800000U, 0, 0, 0x0000ffffU);
 }

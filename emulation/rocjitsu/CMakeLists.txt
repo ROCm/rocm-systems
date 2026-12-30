@@ -461,6 +461,7 @@ if(BUILD_TESTING)
         set(CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE PRE_TEST)
     endif()
     include(rj_test_registration)
+    include(rj_test_library_path)
 endif()
 
 # These libraries are internal to rocjitsu. Keep their targets, archives, and
@@ -577,6 +578,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 if(BUILD_TESTING)
     add_subdirectory(tests)
+    # Needs every library target, so it runs after the last subdirectory.
+    rj_set_test_library_path()
 endif()
 
 # ---------------------------------------------------------------------------

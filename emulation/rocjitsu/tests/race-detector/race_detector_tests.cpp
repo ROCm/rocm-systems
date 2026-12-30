@@ -633,8 +633,9 @@ TEST(RaceDetector, LdsCrossWave_WawGlobalToLdsMissingBarrier) {
     RaceTestBuilder builder(/*numWaves=*/2, /*waveSize=*/4);
     builder.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
     builder.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/-1);
-    if (barrier)
+    if (barrier) {
       builder.barrier();
+    }
     builder.globalToLds(/*wave=*/1, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
     EXPECT_EQ(builder.hasLdsRace(0), !barrier);
   }
@@ -1785,8 +1786,9 @@ TEST(RaceDetector, DualAddress_CrossWaveRace) {
 TEST(RaceDetector, EventRegistry_NarrowWindow) {
   constexpr int window = 10;
   RaceTestBuilder b(1);
-  for (int i = 0; i < window; ++i)
+  for (int i = 0; i < window; ++i) {
     b.counterIssue(0, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
+  }
 
   for (int i = 0; i < 1000; ++i) {
     SCOPED_TRACE(i);
@@ -2807,6 +2809,46 @@ TEST(RaceDetector, SplitBarrier_HistoryBoundsKeepNewRangesAndBoundaryBytes) {
   b.ldsOperandRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/3, /*bytes=*/1);
   expectOneLdsRace(b, /*wave=*/1, /*addr=*/3, /*isWrite=*/true);
+}
+
+// At threshold three, both departures are needed for wave 2's single signal
+// to complete the round.
+TEST(RaceDetector, SplitBarrier_WaitAcquiresBothDeparturesThatLoweredTheThreshold) {
+  RaceTestBuilder builder(/*numWaves=*/3, kWave32);
+  const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
+  dsWrite(builder, 0, kX);
+  builder.waitDscnt(0, 0);
+  builder.leaveNamedBarrier(0, round.namedId, /*alreadyZero=*/false);
+  dsWrite(builder, 1, kY);
+  builder.waitDscnt(1, 0);
+  builder.leaveNamedBarrier(1, round.namedId, /*alreadyZero=*/false);
+  builder.signal(2, round);
+  builder.completeRound(round, {2});
+  builder.waitPassed(2, round);
+  builder.checkLdsRead(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
+  builder.checkLdsRead(/*wave=*/2, /*lane=*/0, kY, /*bytes=*/4);
+  EXPECT_EQ(builder.raceCount(), 0);
+}
+
+// The first departure lowers the threshold from one to zero. Wave 2 rejoins,
+// discarding that notification. In the emulator the next departure notifies
+// wave 2 again without a signal.
+TEST(RaceDetector, SplitBarrier_WaitAcquiresOnlyTheDepartureThatNotifiedAtZero) {
+  RaceTestBuilder builder(/*numWaves=*/3, kWave32);
+  const BarrierRoundId first = RaceTestBuilder::namedRound(1, 0);
+  const BarrierRoundId second = RaceTestBuilder::namedRound(1, 1);
+  dsWrite(builder, 0, kX);
+  builder.waitDscnt(0, 0);
+  builder.leaveNamedBarrier(0, first.namedId, /*alreadyZero=*/false);
+  builder.completeRound(first, {1, 2});
+  dsWrite(builder, 1, kY);
+  builder.waitDscnt(1, 0);
+  builder.leaveNamedBarrier(1, second.namedId, /*alreadyZero=*/true);
+  builder.completeRound(second, {2});
+  builder.waitPassed(2, second);
+  builder.checkLdsRead(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
+  builder.checkLdsRead(/*wave=*/2, /*lane=*/0, kY, /*bytes=*/4);
+  expectOneLdsRace(builder, /*wave=*/2, kX, /*isWrite=*/false);
 }
 
 // ===== Reads of a barrier's signal count =====

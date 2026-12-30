@@ -5649,6 +5649,11 @@ ncclResult_t ncclEnqueueCommCheck(struct ncclComm* comm, const char* opName) {
     WARN("%s: communicator was revoked", opName);
     return ncclGroupErrCheck(ncclInvalidUsage);
   }
+  // Finalize and destroy free the peer buffers and proxy resources; a launch after either would fault on the GPU.
+  if (comm->finalizeCalled || COMPILER_ATOMIC_LOAD(&comm->destroyFlag, std::memory_order_acquire) != 0) {
+    WARN("%s: communicator was finalized or destroyed", opName);
+    return ncclGroupErrCheck(ncclInvalidUsage);
+  }
   // A comm whose init or grow job has not finished passes CommCheck while the job still writes the fields callers
   // read next. initState also covers a comm used in the same group as its own init, where asyncResult is still zero.
   // Read the atomics directly: ncclCommGetAsyncError also reads proxyState and ginState and records to the Recorder.

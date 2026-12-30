@@ -156,9 +156,22 @@ struct CfgBlockView {
 
 struct ScalarValueConstraint {
   std::optional<uint32_t> equal;
-  std::set<uint32_t> not_equal;
+  // Branches copy these facts. Keep exclusions in one allocation and in
+  // ascending order so equivalent paths still produce identical keys.
+  std::vector<uint32_t> not_equal;
   std::optional<uint32_t> unsigned_min;
   std::optional<uint32_t> unsigned_max;
+
+  [[nodiscard]] bool excludes(uint32_t value) const {
+    return std::ranges::binary_search(not_equal, value);
+  }
+
+  void exclude(uint32_t value) {
+    const auto pos = std::ranges::lower_bound(not_equal, value);
+    if (pos == not_equal.end() || *pos != value) {
+      not_equal.insert(pos, value);
+    }
+  }
 };
 
 // Branches copy the small set of live scalar facts. Keep it contiguous and
