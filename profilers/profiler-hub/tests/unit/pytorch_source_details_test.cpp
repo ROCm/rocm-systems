@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -125,6 +126,14 @@ std::string
 json_module()
 {
     return R"JSON({"schemaVersion":1,"traceEvents":[{"ph":"X","cat":"cpu_op","name":"aten::add","pid":10,"tid":11,"ts":100.0,"dur":5.0,"args":{"Module Hierarchy":"a.b"}}]})JSON";
+}
+
+// F-CORR: shared correlations across kernels, copies and an allocation, and a flow with
+// args.
+std::string
+json_corr()
+{
+    return R"JSON({"schemaVersion":1,"deviceProperties":[{"id":0,"name":"G0"}],"traceEvents":[{"ph":"X","cat":"cuda_runtime","name":"cudaGraphLaunch","pid":10,"tid":11,"ts":100,"dur":10,"args":{"correlation":11}},{"ph":"s","cat":"fwdbwd","name":"flow","id":21,"pid":10,"tid":11,"ts":105,"args":{"note":"x","n":2}},{"ph":"X","cat":"kernel","name":"gA","pid":0,"tid":7,"ts":120,"dur":5,"args":{"device":0,"stream":7,"correlation":11,"grid":[1,1,1],"block":[1,1,1]}},{"ph":"X","cat":"kernel","name":"gB","pid":0,"tid":7,"ts":130,"dur":5,"args":{"device":0,"stream":7,"correlation":11,"grid":[1,1,1],"block":[1,1,1]}},{"ph":"X","cat":"gpu_memcpy","name":"c1","pid":0,"tid":7,"ts":140,"dur":5,"args":{"device":0,"stream":7,"kind":"HtoD","bytes":4,"correlation":12}},{"ph":"X","cat":"gpu_memcpy","name":"c2","pid":0,"tid":7,"ts":150,"dur":5,"args":{"device":0,"stream":7,"kind":"HtoD","bytes":4,"correlation":12}},{"ph":"X","cat":"kernel","name":"kX","pid":0,"tid":7,"ts":160,"dur":5,"args":{"device":0,"stream":7,"correlation":13,"grid":[1,1,1],"block":[1,1,1]}},{"ph":"X","cat":"gpu_memcpy","name":"cX","pid":0,"tid":7,"ts":170,"dur":5,"args":{"device":0,"stream":7,"kind":"HtoD","bytes":4,"correlation":13}},{"ph":"X","cat":"kernel","name":"kY","pid":0,"tid":7,"ts":180,"dur":5,"args":{"device":0,"stream":7,"correlation":14,"grid":[1,1,1],"block":[1,1,1]}},{"ph":"i","cat":"cpu_instant_event","name":"[memory]","pid":10,"tid":11,"ts":300,"s":"t","args":{"Bytes":8,"Device Id":0,"Device Type":1,"Addr":1,"correlation":14}},{"ph":"X","cat":"cpu_op","name":"bwd","pid":10,"tid":11,"ts":400,"dur":10},{"ph":"f","cat":"fwdbwd","name":"flow","id":21,"pid":10,"tid":11,"ts":405}]})JSON";
 }
 
 // ---------------------------------------------------------------------------------------
@@ -615,6 +624,13 @@ protected:
     {
         m_source =
             load_source(data_path(name).string(), pytorch::production_store_loader());
+        return *m_source;
+    }
+
+    // A source over a file at @p path, through the production loader.
+    pytorch_source& open_path(const std::string& path)
+    {
+        m_source = load_source(path, pytorch::production_store_loader());
         return *m_source;
     }
 
@@ -1254,6 +1270,104 @@ TEST_F(KinetoSourceDetails, AmdTraceGeometryFromLaunch)  // KE-35 (KD-19)
     EXPECT_EQ(d->workgroup_size_x, 128u);
     EXPECT_EQ(d->workgroup_size_y, 1u);
     EXPECT_EQ(d->workgroup_size_z, 1u);
+}
+
+// ---------------------------------------------------------------------------------------
+// KE-36 .. KE-40: shared correlations and flow-end args, over F-CORR as a real file
+// ---------------------------------------------------------------------------------------
+
+// The (id, type, name) of each event correlated_events returned; the order is not pinned.
+std::multiset<std::string>
+correlated_set(const rt::timeline_event_list_t& events)
+{
+    std::multiset<std::string> out;
+    for(const auto& e : events)
+    {
+        out.insert(std::to_string(e.unique_identifier.id) + ":" +
+                   std::string{ type_name(e.unique_identifier.type) } + ":" +
+                   std::string{ e.display_name });
+    }
+    return out;
+}
+
+using strings_t = std::multiset<std::string>;
+
+TEST_F(KinetoSourceDetails, CorrelatedKernelToKernel)  // KE-36
+{
+    auto& source =
+        open_path(write_text(per_test_dir(), "f_corr.json", json_corr()).string());
+    EXPECT_EQ(
+        correlated_set(source.correlated_events(event(event_type_t::kernel_dispatch, 1))),
+        (strings_t{ "1:region:cudaGraphLaunch", "2:kernel:gB" }));
+    EXPECT_EQ(
+        correlated_set(source.correlated_events(event(event_type_t::kernel_dispatch, 2))),
+        (strings_t{ "1:region:cudaGraphLaunch", "1:kernel:gA" }));
+    EXPECT_EQ(correlated_set(source.correlated_events(event(event_type_t::region, 1))),
+              (strings_t{ "1:kernel:gA", "2:kernel:gB" }));
+}
+
+TEST_F(KinetoSourceDetails, CorrelatedCopyToCopy)  // KE-37
+{
+    auto& source =
+        open_path(write_text(per_test_dir(), "f_corr.json", json_corr()).string());
+    EXPECT_EQ(
+        correlated_set(source.correlated_events(event(event_type_t::memory_copy, 1))),
+        (strings_t{ "2:copy:c2" }));
+    EXPECT_EQ(
+        correlated_set(source.correlated_events(event(event_type_t::memory_copy, 2))),
+        (strings_t{ "1:copy:c1" }));
+}
+
+TEST_F(KinetoSourceDetails, CorrelatedAcrossGpuTypesEmpty)  // KE-38
+{
+    auto& source =
+        open_path(write_text(per_test_dir(), "f_corr.json", json_corr()).string());
+
+    // The partners are loaded and share the correlation, so an empty result is the rule
+    // and not a missing event.
+    const auto kx =
+        source.kernel_dispatch_details(event(event_type_t::kernel_dispatch, 3));
+    ASSERT_TRUE(kx.has_value());
+    EXPECT_EQ(kx->name, "kX");
+    const auto cx = source.memory_copy_details(event(event_type_t::memory_copy, 3));
+    ASSERT_TRUE(cx.has_value());
+    EXPECT_EQ(cx->name, "cX");
+    const auto ky =
+        source.kernel_dispatch_details(event(event_type_t::kernel_dispatch, 4));
+    ASSERT_TRUE(ky.has_value());
+    EXPECT_EQ(ky->name, "kY");
+    ASSERT_TRUE(
+        source.memory_alloc_details(event(event_type_t::memory_allocate, 1)).has_value());
+
+    EXPECT_TRUE(
+        source.correlated_events(event(event_type_t::kernel_dispatch, 3)).empty());
+    EXPECT_TRUE(source.correlated_events(event(event_type_t::memory_copy, 3)).empty());
+    EXPECT_TRUE(
+        source.correlated_events(event(event_type_t::kernel_dispatch, 4)).empty());
+}
+
+TEST_F(KinetoSourceDetails, CorrelatedFromAllocEmpty)  // KE-39
+{
+    auto& source =
+        open_path(write_text(per_test_dir(), "f_corr.json", json_corr()).string());
+    ASSERT_TRUE(
+        source.memory_alloc_details(event(event_type_t::memory_allocate, 1)).has_value());
+    EXPECT_TRUE(
+        source.correlated_events(event(event_type_t::memory_allocate, 1)).empty());
+}
+
+TEST_F(KinetoSourceDetails, RegionExtdataFlowArgs)  // KE-40
+{
+    auto& source =
+        open_path(write_text(per_test_dir(), "f_corr.json", json_corr()).string());
+    const auto r1 = source.region_details(event(event_type_t::region, 1));
+    ASSERT_TRUE(r1.has_value());
+    EXPECT_EQ(
+        r1->extdata,
+        R"({"correlation":11,"flows":[{"category":"fwdbwd","id":21,"end":"start","args":{"note":"x","n":2}}]})");
+    const auto r2 = source.region_details(event(event_type_t::region, 2));
+    ASSERT_TRUE(r2.has_value());
+    EXPECT_EQ(r2->extdata, R"({"flows":[{"category":"fwdbwd","id":21,"end":"finish"}]})");
 }
 
 // ---------------------------------------------------------------------------------------
