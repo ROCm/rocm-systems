@@ -162,7 +162,9 @@ HIP_TEST_CASE(Unit_hipGraphLaunch_Negative_CapturingStream) {
   hipGraph_t outer = nullptr;
   HIP_CHECK(hipStreamBeginCapture(stream, mode));
   HIP_CHECK_ERROR(hipGraphLaunch(exec, stream), hipErrorStreamCaptureUnsupported);
+  HIP_CHECK_ERROR(hipGraphLaunch(exec, stream), hipErrorStreamCaptureInvalidated);
   HIP_CHECK_ERROR(hipStreamEndCapture(stream, &outer), hipErrorStreamCaptureInvalidated);
+  (void)hipGetLastError();
   int result = -1;
   HIP_CHECK(hipMemcpy(&result, data, sizeof(int), hipMemcpyDeviceToHost));
   REQUIRE(result == 0);

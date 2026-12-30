@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 668 | 668 | 0 |
-| **total** | **668** | **668** | **0** |
+| `contract` | 669 | 669 | 0 |
+| **total** | **669** | **669** | **0** |
 
 ## Tier: `contract`
 
@@ -423,10 +423,11 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphBatchMemOp_HipGraphBatchMemOpNodeSetParams_Default_UpdatesWriteValueBeforeInstantiate` | hipGraphBatchMemOpNodeSetParams | re-parameterizing a node before instantiate makes the launch write the updated value |
 | `Contract_GraphBatchMemOp_HipGraphExecBatchMemOpNodeSetParams_ExecSetParams_UpdatesWriteValueAfterInstantiate` | hipGraphExecBatchMemOpNodeSetParams | updating an instantiated node's write value takes effect on the next launch without re-instantiation |
 
-### `graph_capture` (4 cases)
+### `graph_capture` (5 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_GraphCapture_HipGraphLaunch_CapturingStream_ReturnsUnsupportedAndInvalidates` | hipGraphLaunch | launching on a capturing stream returns hipErrorStreamCaptureUnsupported and invalidates the capture |
 | `Contract_GraphCapture_HipStreamBeginCapture_Memcpy_RoundTripsBytes` | hipStreamBeginCapture | a captured H2D/D2H memcpy graph, once instantiated and launched, round-trips bytes intact |
 | `Contract_GraphCapture_HipStreamEndCapture_BeginEndEmptyStream_ProducesGraph` | hipStreamEndCapture | begin/end capture over an empty stream produces a non-null graph |
 | `Contract_GraphCapture_HipStreamGetCaptureInfo_Default_ReturnsActiveState` | hipStreamGetCaptureInfo | reports Active status and a nonzero capture id while a stream is capturing |
