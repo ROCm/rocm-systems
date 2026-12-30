@@ -4344,7 +4344,7 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
     } else if (pending_mem_partition_str == "NPS8") {
       config->pending_mp_mode = AMDSMI_MEMORY_PARTITION_NPS8;
     }
-    config->pending_action = static_cast<uint32_t>(pending_action);
+    config->pending_action = static_cast<amdsmi_memory_partition_pending_action_t>(pending_action);
   } else if (status_pending != AMDSMI_STATUS_NOT_SUPPORTED) {
     // NOT_SUPPORTED just means this device/driver has no pending-state capability -
     // defaults already cover that. Anything else (e.g. a genuine sysfs read

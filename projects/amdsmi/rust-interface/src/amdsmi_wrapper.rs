@@ -1456,8 +1456,8 @@ pub struct AmdsmiMemoryPartitionConfigT {
     pub mp_mode: AmdsmiMemoryPartitionTypeT,
     pub num_numa_ranges: u32,
     pub numa_range: [AmdsmiMemoryPartitionConfigTNumaRange; 32usize],
-    pub pending_mp_mode: u32,
-    pub pending_action: u32,
+    pub pending_mp_mode: AmdsmiMemoryPartitionTypeT,
+    pub pending_action: AmdsmiMemoryPartitionPendingActionT,
     pub reserved: [u64; 10usize],
 }
 #[repr(C)]

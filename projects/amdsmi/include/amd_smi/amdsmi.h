@@ -1262,16 +1262,13 @@ typedef struct {
     uint64_t start;
     uint64_t end;
   } numa_range[AMDSMI_MAX_NUM_NUMA_NODES];
-  uint32_t pending_mp_mode; /**< amdsmi_memory_partition_type_t value of a pending mode
-                                 change, or AMDSMI_MEMORY_PARTITION_UNKNOWN when none is
-                                 pending or the pending mode is not known:
-                                 pending_action tells which. */
-  uint32_t pending_action;  /**< amdsmi_memory_partition_pending_action_t value for the
-                                 action required to apply pending_mp_mode. On an amdgpu
-                                 driver that doesn't report pending state it is always
-                                 AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD,
-                                 with pending_mp_mode unknown: a reload is how such a
-                                 driver applies a change. */
+  //! Mode of a pending change, or AMDSMI_MEMORY_PARTITION_UNKNOWN when none is pending or the
+  //! pending mode is not known: pending_action tells which.
+  amdsmi_memory_partition_type_t pending_mp_mode;
+  //! Action required to apply pending_mp_mode. On an amdgpu driver that doesn't report pending
+  //! state it is always AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD, with
+  //! pending_mp_mode unknown: a reload is how such a driver applies a change.
+  amdsmi_memory_partition_pending_action_t pending_action;
   uint64_t reserved[10];
 } amdsmi_memory_partition_config_t;
 
