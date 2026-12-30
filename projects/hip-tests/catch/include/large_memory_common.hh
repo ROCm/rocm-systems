@@ -140,6 +140,20 @@ class SkippingDeviceAlloc {
   unsigned char* ptr_ = nullptr;
 };
 
+// Restores the device that was current at construction, so a test that switches devices leaves
+// device 0 current even when it skips, fails a HIP_CHECK, or fails a REQUIRE. Declare it before
+// any allocation so it is destroyed last.
+class CurrentDeviceGuard {
+ public:
+  CurrentDeviceGuard() { HIP_CHECK(hipGetDevice(&device_)); }
+  ~CurrentDeviceGuard() { static_cast<void>(hipSetDevice(device_)); }
+  CurrentDeviceGuard(const CurrentDeviceGuard&) = delete;
+  CurrentDeviceGuard& operator=(const CurrentDeviceGuard&) = delete;
+
+ private:
+  int device_ = 0;
+};
+
 // A pageable (malloc) or pinned (hipHostMalloc) host allocation that skips the test when the
 // allocation fails for lack of memory.
 class SkippingHostAlloc {

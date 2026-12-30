@@ -70,22 +70,26 @@ void LinearCopy(LinearApi api, hipMemcpyKind kind, void* dst, const void* src, s
     case LinearApi::kMemcpyWithStream:
       HIP_CHECK(hipMemcpyWithStream(dst, src, bytes, kind, stream));
       return;
+    // The directional APIs take hipDeviceptr_t, which is an integer (CUdeviceptr) on NVIDIA, and
+    // their host source is non-const there.
     case LinearApi::kDirectional:
       if (kind == hipMemcpyHostToDevice) {
-        HIP_CHECK(hipMemcpyHtoD(dst, src, bytes));
+        HIP_CHECK(hipMemcpyHtoD(reinterpret_cast<hipDeviceptr_t>(dst), src_mut, bytes));
       } else if (kind == hipMemcpyDeviceToHost) {
-        HIP_CHECK(hipMemcpyDtoH(dst, src_mut, bytes));
+        HIP_CHECK(hipMemcpyDtoH(dst, reinterpret_cast<hipDeviceptr_t>(src_mut), bytes));
       } else {
-        HIP_CHECK(hipMemcpyDtoD(dst, src_mut, bytes));
+        HIP_CHECK(hipMemcpyDtoD(reinterpret_cast<hipDeviceptr_t>(dst),
+                                reinterpret_cast<hipDeviceptr_t>(src_mut), bytes));
       }
       return;
     case LinearApi::kDirectionalAsync:
       if (kind == hipMemcpyHostToDevice) {
-        HIP_CHECK(hipMemcpyHtoDAsync(dst, src, bytes, stream));
+        HIP_CHECK(hipMemcpyHtoDAsync(reinterpret_cast<hipDeviceptr_t>(dst), src_mut, bytes, stream));
       } else if (kind == hipMemcpyDeviceToHost) {
-        HIP_CHECK(hipMemcpyDtoHAsync(dst, src_mut, bytes, stream));
+        HIP_CHECK(hipMemcpyDtoHAsync(dst, reinterpret_cast<hipDeviceptr_t>(src_mut), bytes, stream));
       } else {
-        HIP_CHECK(hipMemcpyDtoDAsync(dst, src_mut, bytes, stream));
+        HIP_CHECK(hipMemcpyDtoDAsync(reinterpret_cast<hipDeviceptr_t>(dst),
+                                     reinterpret_cast<hipDeviceptr_t>(src_mut), bytes, stream));
       }
       break;
   }
@@ -267,6 +271,7 @@ HIP_TEST_CASE(Unit_hipMemcpyPeerLarge_DeviceToDevice) {
   const size_t dst_total = dst_start + kLargeBytes + kGuard;
   const auto salt = static_cast<unsigned int>(kLargeBytes);
 
+  large_memory::CurrentDeviceGuard device_guard;
   HIP_CHECK(hipSetDevice(src_device));
   large_memory::RequireFreeDeviceMemory(src_total);
   large_memory::SkippingDeviceAlloc src(src_total);
@@ -293,7 +298,6 @@ HIP_TEST_CASE(Unit_hipMemcpyPeerLarge_DeviceToDevice) {
   HIP_CHECK(hipSetDevice(dst_device));
   REQUIRE(CountDeviceMismatches(dst.ptr(), dst_total, dst_start, kLargeBytes, kSrcOffset, salt) ==
           0);
-  HIP_CHECK(hipSetDevice(src_device));
 }
 
 /**
@@ -343,6 +347,7 @@ HIP_TEST_CASE(Unit_hipMemcpyPeerLarge_NearCapacity) {
   constexpr int kSrcDevice = 0;
   constexpr int kDstDevice = 1;
 
+  large_memory::CurrentDeviceGuard device_guard;
   HIP_CHECK(hipSetDevice(kSrcDevice));
   const size_t src_total = large_memory::NearCapacityBufferBytes(1);
   HIP_CHECK(hipSetDevice(kDstDevice));
@@ -375,5 +380,4 @@ HIP_TEST_CASE(Unit_hipMemcpyPeerLarge_NearCapacity) {
 
   HIP_CHECK(hipSetDevice(kDstDevice));
   REQUIRE(CountDeviceMismatches(dst.ptr(), dst_total, dst_start, len, kSrcOffset, salt) == 0);
-  HIP_CHECK(hipSetDevice(kSrcDevice));
 }

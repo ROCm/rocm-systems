@@ -59,11 +59,24 @@ class Buffer {
   std::optional<large_memory::SkippingDeviceAlloc> device_;
 };
 
-// Fails unless the symbol has its full size; a size truncated by the toolchain or the loader
-// would make the offsets below invalid.
+// Skips unless the device can hold the symbol, then fails unless the symbol has its full size; a
+// size truncated by the toolchain or the loader would make the offsets below invalid.
+// The symbol is allocated when the code object loads, on the first symbol call, so a device that
+// cannot hold it fails that call. The check uses total memory: once the code object is loaded,
+// free memory no longer includes the symbol.
 void RequireFullSymbolSize() {
+  size_t free_mem = 0, total_mem = 0;
+  HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
+  if (total_mem < kSymbolBytes + kGiB) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kNotEnoughFreeGpuMemory);
+  }
   size_t size = 0;
-  HIP_CHECK(hipGetSymbolSize(&size, HIP_SYMBOL(gLargeSymbol)));
+  const hipError_t status = hipGetSymbolSize(&size, HIP_SYMBOL(gLargeSymbol));
+  if (status == hipErrorOutOfMemory) {
+    static_cast<void>(hipGetLastError());
+    HIP_SKIP_TEST(HipTest::SkipReason::kNotEnoughFreeGpuMemory);
+  }
+  HIP_CHECK(status);
   REQUIRE(size == kSymbolBytes);
 }
 }  // namespace
