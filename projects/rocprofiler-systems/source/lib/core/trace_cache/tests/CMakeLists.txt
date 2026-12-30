@@ -52,6 +52,8 @@ target_link_libraries(
         rocprofiler-systems-json
         rocprofiler-systems-timemory
         trace-cache-tests-sqlite
+        # The tests instantiate buffer_storage, so TSan must see its atomics here too.
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>
 )
 
 target_include_directories(
