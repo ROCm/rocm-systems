@@ -1636,5 +1636,233 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_FreeInDifferentGraph) {
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - An AutoFreeOnLaunch exec's allocation has a free node in a different graph, but that
+ *    graph is never launched.  Each relaunch must still free the previous allocation, so
+ *    usedCurrent stays at one allocation and returns to baseline after the final free.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeWithUnlaunchedFreeGraph) {
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  constexpr float kValue = 3.0f;
+  constexpr int kLaunches = 4;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  const uint64_t baseline = queryGraphMem(device).usedCurrent;
+
+  hipGraph_t allocGraph = nullptr;
+  HIP_CHECK(hipGraphCreate(&allocGraph, 0));
+  void* dptr = addAllocFillNodes(allocGraph, device, kAllocSize, kValue);
+
+  hipGraph_t freeGraph = nullptr;
+  HIP_CHECK(hipGraphCreate(&freeGraph, 0));
+  hipGraphNode_t freeNode;
+  HIP_CHECK(hipGraphAddMemFreeNode(&freeNode, freeGraph, nullptr, 0, dptr));
+
+  hipGraphExec_t allocExec = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&allocExec, allocGraph,
+                                         hipGraphInstantiateFlagAutoFreeOnLaunch));
+
+  for (int i = 0; i < kLaunches; ++i) {
+    HIP_CHECK(hipGraphLaunch(allocExec, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    REQUIRE(queryGraphMem(device).usedCurrent == baseline + kAllocSize);
+  }
+  requireFilled(dptr, kAllocSize, kValue);
+
+  HIP_CHECK(hipFreeAsync(dptr, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipGraphExecDestroy(allocExec));
+  HIP_CHECK(hipGraphDestroy(freeGraph));
+  HIP_CHECK(hipGraphDestroy(allocGraph));
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - An AutoFreeOnLaunch exec with an escaped allocation is launched several times
+ *    back-to-back without synchronizing.  Each launch must free the previous one's
+ *    allocation even though that launch may still be queued, so usedCurrent ends at one
+ *    allocation and the data is valid.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeUnsyncedRelaunches) {
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  constexpr float kValue = 6.0f;
+  constexpr int kLaunches = 16;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  const uint64_t baseline = queryGraphMem(device).usedCurrent;
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  void* dptr = addAllocFillNodes(graph, device, kAllocSize, kValue);
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&exec, graph, hipGraphInstantiateFlagAutoFreeOnLaunch));
+
+  for (int i = 0; i < kLaunches; ++i) {
+    HIP_CHECK(hipGraphLaunch(exec, stream));
+  }
+  HIP_CHECK(hipStreamSynchronize(stream));
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline + kAllocSize);
+  requireFilled(dptr, kAllocSize, kValue);
+
+  HIP_CHECK(hipFreeAsync(dptr, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - An AutoFreeOnLaunch exec's escaped allocation is freed by the application between
+ *    launches.  The next launch must not free that allocation a second time: usedCurrent
+ *    stays at one allocation, the data is valid, and the pool returns to baseline.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeWithExternalFree) {
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  constexpr float kValue = 8.0f;
+  constexpr int kLaunches = 4;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  const uint64_t baseline = queryGraphMem(device).usedCurrent;
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  void* dptr = addAllocFillNodes(graph, device, kAllocSize, kValue);
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&exec, graph, hipGraphInstantiateFlagAutoFreeOnLaunch));
+
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  SECTION("hipFreeAsync") {
+    for (int i = 0; i < kLaunches; ++i) {
+      HIP_CHECK(hipFreeAsync(dptr, stream));
+      HIP_CHECK(hipGraphLaunch(exec, stream));
+    }
+    HIP_CHECK(hipStreamSynchronize(stream));
+  }
+
+  SECTION("hipFree") {
+    for (int i = 0; i < kLaunches; ++i) {
+      HIP_CHECK(hipFree(dptr));
+      HIP_CHECK(hipGraphLaunch(exec, stream));
+      HIP_CHECK(hipStreamSynchronize(stream));
+    }
+  }
+
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline + kAllocSize);
+  requireFilled(dptr, kAllocSize, kValue);
+
+  HIP_CHECK(hipFreeAsync(dptr, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Regression for #18659: an AutoFreeOnLaunch exec with no alloc or free nodes is
+ *    launched while a hipFreeAsync of another graph's allocation is still pending on the
+ *    null stream.  The launch must not touch that allocation and must complete (no hang).
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeNoAllocNodesWithPendingFree) {
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  constexpr int64_t numElems = static_cast<int64_t>(kAllocSize / sizeof(float));
+  const int gridSize = static_cast<int>((numElems + kBlockSize - 1) / kBlockSize);
+  constexpr float kValue = 2.0f;
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  // Graph A: escaped allocation.
+  hipGraph_t graphA = nullptr;
+  HIP_CHECK(hipGraphCreate(&graphA, 0));
+  void* ptrA = addAllocFillNodes(graphA, device, kAllocSize, kValue);
+  hipGraphExec_t execA = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&execA, graphA, 0));
+  HIP_CHECK(hipGraphLaunch(execA, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  // Graph B: kernel only, AutoFreeOnLaunch.
+  float* buf = nullptr;
+  HIP_CHECK(hipMalloc(&buf, kAllocSize));
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  fillKernel<<<gridSize, kBlockSize, 0, stream>>>(buf, kValue, numElems);
+  hipGraph_t graphB = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream, &graphB));
+  hipGraphExec_t execB = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&execB, graphB, hipGraphInstantiateFlagAutoFreeOnLaunch));
+
+  constexpr int kLaunches = 4;
+  HIP_CHECK(hipFreeAsync(ptrA, nullptr));
+  for (int i = 0; i < kLaunches; ++i) {
+    HIP_CHECK(hipGraphLaunch(execB, stream));
+  }
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipDeviceSynchronize());
+  requireFilled(buf, kAllocSize, kValue);
+
+  HIP_CHECK(hipGraphExecDestroy(execB));
+  HIP_CHECK(hipGraphExecDestroy(execA));
+  HIP_CHECK(hipGraphDestroy(graphB));
+  HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipFree(buf));
+}
+
+/**
  * @}
  */

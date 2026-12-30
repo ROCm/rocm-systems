@@ -2251,6 +2251,18 @@ graph:
   Unit_hipGraphAllocNodeMemReuse_FreeInDifferentGraph:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeWithUnlaunchedFreeGraph:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeUnsyncedRelaunches:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeWithExternalFree:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeNoAllocNodesWithPendingFree:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraph_SimpleGraphWithKernel_kernel_arg_prefetch:
     <<: *level_default
     tags: [exec]

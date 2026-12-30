@@ -123,6 +123,10 @@ class FreeAsyncCommand : public amd::Command {
     // wrapper that re-fetches TLS each call.
     auto memory = getMemoryObjectForCurrentDevice(ptr_, offset);
     if (memory != nullptr) {
+      // Second notify point (the first is in hipFreeAsync): covers a free issued before the
+      // owning AllocNode's queued submit() had registered the owner. Idempotent: the first
+      // successful notify erases the entry, so the counter is decremented exactly once.
+      hip::NotifyGraphExternalFree(ptr_);
       auto id = memory->getUserData().deviceId;
       if (!g_devices[id]->FreeMemory(memory, static_cast<hip::Stream*>(queue()), event_)) {
         // @note It's not the most optimal logic.
@@ -162,9 +166,10 @@ hipError_t hipFreeAsync(void* dev_ptr, hipStream_t stream) {
 
   STREAM_CAPTURE(hipFreeAsync, stream, dev_ptr);
 
-  // Release the graph exec's claim at API time, not in FreeAsyncCommand::submit(): the free is
-  // stream-ordered, so a relaunch of a non-AutoFreeOnLaunch exec enqueued right after this call
-  // is legal and must not see a stale memalloc count.
+  // Release the graph exec's claim at API time: the free is stream-ordered, so a relaunch of a
+  // non-AutoFreeOnLaunch exec enqueued right after this call is legal and must not see a stale
+  // memalloc count. FreeAsyncCommand::submit() notifies again for the case where the owning
+  // AllocNode's submit() had not run yet at this point.
   hip::NotifyGraphExternalFree(dev_ptr);
 
   hip::Event* event = nullptr;

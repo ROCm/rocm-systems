@@ -2133,6 +2133,9 @@ void GraphExecBase::AutoFreeOnLaunch(Node firstNode, hip::Stream* launch_stream)
       launch_stream->finish();
     }
   }
+  // Safe to reset here: on !AMD_DIRECT_DISPATCH the finish() above drained the queued submit()
+  // calls that increment the counter; on AMD_DIRECT_DISPATCH submit() runs synchronously on this
+  // thread, so the count is already final.
   parentGraph->ResetMemAllocNodeCount();
 }
 
