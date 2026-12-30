@@ -1278,12 +1278,15 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeReclaimsUsedCurrent) {
 /**
  * Test Description
  * ------------------------
- *  - Data-integrity regression: exec B alloc+fill+free (same-exec pair) is launched first so
- *    its physical lands in the pool.  Exec A alloc+fill (no free, escaped) then acquires that
- *    same physical.  When exec B relaunches, it must NOT reuse exec A's physical — the pool
- *    ownership check must redirect B to a fresh block, leaving A's data intact.
- *  - Before the busy_reuse removal: an owner-map collision could cause B to skip a fresh
- *    allocation and corrupt A's data.
+ *  - Data-integrity regression: pool is trimmed to empty before the test so the collision is
+ *    deterministic.  Exec B alloc+fill+free is launched first; its physical X is the only block
+ *    in the pool.  Exec A alloc+fill (no free, escaped) therefore gets X.  After A writes to X,
+ *    B relaunches: the pool ownership check (va_alloc_owner_[VA_B] == exec_B, but X.refcount>0)
+ *    must redirect B to a fresh block Y, leaving A's data on X intact.
+ *  - Asserts usedCurrent progression: kAllocSize → kAllocSize (A shares X) → 2×kAllocSize
+ *    (B gets Y) → 0 (after full reclaim).
+ *  - Before the busy_reuse removal: an owner-map collision caused B to skip AllocateMemory,
+ *    giving B X back while A still held it, corrupting A's data.
  * Test source
  * ------------------------
  *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
@@ -1335,19 +1338,29 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_StolenPhysicalDataIntegrity) {
   HIP_CHECK(hipGraphInstantiate(&eA, gA, nullptr, nullptr, 0));
   HIP_CHECK(hipGraphDestroy(gA));
 
-  // 1. Launch B first — physical X goes to pool after free.
+  // 1. Launch B first — physical X goes to pool's busy_heap after free.
+  //    The trim before instantiation ensures this is the only physical in the pool,
+  //    so the collision (A gets X) is deterministic.
   HIP_CHECK(hipGraphLaunch(eB, streamB));
   HIP_CHECK(hipStreamSynchronize(streamB));
+  // Confirm the pool now holds exactly one physical (B's freed block).
+  REQUIRE(queryGraphMem(device).usedCurrent == kAllocSize);
 
-  // 2. Launch A — pool may hand A the same physical X that B just freed.
-  //    A writes kValueA to it.
+  // 2. Launch A — the pool's only available physical is B's freed block X.
+  //    A acquires X (deterministic because trim zeroed the pool before this test)
+  //    and writes kValueA to it.
   HIP_CHECK(hipGraphLaunch(eA, streamA));
   HIP_CHECK(hipStreamSynchronize(streamA));
+  // Both B's VA and A's VA now share physical X; usedCurrent is still kAllocSize.
+  REQUIRE(queryGraphMem(device).usedCurrent == kAllocSize);
 
   // 3. Relaunch B — B must get a fresh physical (not A's).  If B were to reuse
   //    A's physical it would overwrite A's kValueA with kValueB.
+  //    After this launch usedCurrent must be 2×kAllocSize: A still holds X and
+  //    B now has a new physical Y.
   HIP_CHECK(hipGraphLaunch(eB, streamB));
   HIP_CHECK(hipStreamSynchronize(streamB));
+  REQUIRE(queryGraphMem(device).usedCurrent == 2 * kAllocSize);
 
   // 4. Verify A's allocation still holds kValueA.
   int* dErr = nullptr;
@@ -1360,11 +1373,13 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_StolenPhysicalDataIntegrity) {
   HIP_CHECK(hipFree(dErr));
   REQUIRE(hErr == 0);
 
-  // 5. Free A's escaped allocation and clean up.
+  // 5. Free A's escaped allocation, destroy execs, trim, and confirm full reclaim.
   HIP_CHECK(hipFreeAsync(pA, streamA));
   HIP_CHECK(hipStreamSynchronize(streamA));
   HIP_CHECK(hipGraphExecDestroy(eA));
   HIP_CHECK(hipGraphExecDestroy(eB));
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  REQUIRE(queryGraphMem(device).usedCurrent == 0);
 }
 
 /**
@@ -1451,6 +1466,184 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_AutoFreeOnLaunch) {
   }
 
   // Free the most-recent escaped allocations and trim.
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipFreeAsync(ptr0, stream0));
+  HIP_CHECK(hipStreamSynchronize(stream0));
+  HIP_CHECK(hipGraphExecDestroy(e0));
+  HIP_CHECK(hipDeviceGraphMemTrim(0));
+  REQUIRE(queryGraphMem(0).usedCurrent == base0);
+
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipFreeAsync(ptr1, stream1));
+  HIP_CHECK(hipStreamSynchronize(stream1));
+  HIP_CHECK(hipGraphExecDestroy(e1));
+  HIP_CHECK(hipDeviceGraphMemTrim(1));
+  REQUIRE(queryGraphMem(1).usedCurrent == base1);
+
+  HIP_CHECK(hipStreamDestroy(stream0));
+  HIP_CHECK(hipStreamDestroy(stream1));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Cross-graph free: exec is destroyed without an explicit hipFree, leaving pA as an
+ *    escaped allocation.  The application then frees pA via hipFreeAsync.
+ *    NotifyGraphExternalFree must decrement the owning exec's memAllocNodeCount and erase
+ *    the va_alloc_owner_ entry so that (a) no double-free occurs and (b) usedCurrent
+ *    returns to baseline after trim.
+ *  - Exercises the fix for chrispaquot's cross-graph-free-leak: before the fix,
+ *    hipFreeAsync on an escaped pointer from a destroyed exec silently skipped the
+ *    counter decrement, leaving usedCurrent permanently elevated after trim.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_CrossGraphFreeAfterExecDestroy) {
+#if !HT_AMD
+  HipTest::HIP_SKIP_TEST("ROCM-only regression test");
+  return;
+#endif
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+  (void)hipGetLastError();
+
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  const uint64_t baseline = queryGraphMem(device).usedCurrent;
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  constexpr int64_t numElems = static_cast<int64_t>(kAllocSize / sizeof(float));
+  constexpr float kValue = 5.0f;
+  const int gridSize = static_cast<int>((numElems + kBlockSize - 1) / kBlockSize);
+
+  StreamGuard sg(Streams::created);
+  hipStream_t stream = sg.stream();
+
+  // Capture: unmatched alloc + fill (no matching free inside the graph).
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  float* pA = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&pA), kAllocSize, stream));
+  fillKernel<<<gridSize, kBlockSize, 0, stream>>>(pA, kValue, numElems);
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphDestroy(graph));
+
+  // Launch and sync: pA is live, va_alloc_owner_[pA] = exec.
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline + kAllocSize);
+
+  // Destroy exec WITHOUT freeing pA — pA is now an escaped allocation owned by a dead exec.
+  // va_alloc_owner_[pA] still holds the (now-destroyed) exec pointer at this point.
+  HIP_CHECK(hipGraphExecDestroy(exec));
+
+  // The application frees pA via hipFreeAsync.  NotifyGraphExternalFree must handle
+  // the case where the owning exec is gone and must not decrement a stale counter.
+  HIP_CHECK(hipFreeAsync(pA, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  // After trim, usedCurrent must return to baseline — no phantom usage.
+  HIP_CHECK(hipDeviceGraphMemTrim(device));
+  REQUIRE(queryGraphMem(device).usedCurrent == baseline);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Two-GPU cross-device pool routing: device 0 and device 1 each have an exec with an
+ *    unmatched alloc node and AutoFreeOnLaunch.  Both are launched together, then device 0's
+ *    exec is relaunched alone.  The FreeNodeAllocations loop must route each physical back to
+ *    its owning device's pool (via phys->getUserData().deviceId), not to the launching exec's
+ *    device.  Verifies that device 1's usedCurrent is unchanged when only device 0's exec
+ *    relaunches (no cross-device pool contamination).
+ *  - Skipped if fewer than two GPUs are available.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ *  - 2 GPUs
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_TwoGPU_CrossDevicePoolRouting) {
+#if !HT_AMD
+  HipTest::HIP_SKIP_TEST("ROCM-only test");
+  return;
+#endif
+  int numDevices = 0;
+  HIP_CHECK(hipGetDeviceCount(&numDevices));
+  if (numDevices < 2) {
+    HIP_SKIP_TEST("Requires at least 2 GPUs");
+    return;
+  }
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  constexpr int64_t numElems = static_cast<int64_t>(kAllocSize / sizeof(float));
+  constexpr float kValue0 = 10.0f, kValue1 = 20.0f;
+  const int gridSize = static_cast<int>((numElems + kBlockSize - 1) / kBlockSize);
+
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipDeviceGraphMemTrim(0));
+  const uint64_t base0 = queryGraphMem(0).usedCurrent;
+
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipDeviceGraphMemTrim(1));
+  const uint64_t base1 = queryGraphMem(1).usedCurrent;
+
+  // Build exec0 on device 0 (AutoFreeOnLaunch, unmatched alloc).
+  HIP_CHECK(hipSetDevice(0));
+  hipStream_t stream0 = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream0));
+  HIP_CHECK(hipStreamBeginCapture(stream0, hipStreamCaptureModeGlobal));
+  float* ptr0 = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&ptr0), kAllocSize, stream0));
+  fillKernel<<<gridSize, kBlockSize, 0, stream0>>>(ptr0, kValue0, numElems);
+  hipGraph_t g0 = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream0, &g0));
+  hipGraphExec_t e0 = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&e0, g0, hipGraphInstantiateFlagAutoFreeOnLaunch));
+  HIP_CHECK(hipGraphDestroy(g0));
+
+  // Build exec1 on device 1 (AutoFreeOnLaunch, unmatched alloc).
+  HIP_CHECK(hipSetDevice(1));
+  hipStream_t stream1 = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream1));
+  HIP_CHECK(hipStreamBeginCapture(stream1, hipStreamCaptureModeGlobal));
+  float* ptr1 = nullptr;
+  HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&ptr1), kAllocSize, stream1));
+  fillKernel<<<gridSize, kBlockSize, 0, stream1>>>(ptr1, kValue1, numElems);
+  hipGraph_t g1 = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream1, &g1));
+  hipGraphExec_t e1 = nullptr;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&e1, g1, hipGraphInstantiateFlagAutoFreeOnLaunch));
+  HIP_CHECK(hipGraphDestroy(g1));
+
+  // First launch: both execs run once, physicals are allocated on their respective devices.
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipGraphLaunch(e0, stream0));
+  HIP_CHECK(hipStreamSynchronize(stream0));
+  REQUIRE(queryGraphMem(0).usedCurrent == base0 + kAllocSize);
+
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipGraphLaunch(e1, stream1));
+  HIP_CHECK(hipStreamSynchronize(stream1));
+  REQUIRE(queryGraphMem(1).usedCurrent == base1 + kAllocSize);
+
+  // Second launch of exec0 only: AutoFreeOnLaunch frees device-0's physical back to
+  // device-0's pool.  Device 1's usedCurrent must be unchanged (pool routing is correct).
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipGraphLaunch(e0, stream0));
+  HIP_CHECK(hipStreamSynchronize(stream0));
+  REQUIRE(queryGraphMem(0).usedCurrent == base0 + kAllocSize);  // device 0: stable
+  HIP_CHECK(hipSetDevice(1));
+  REQUIRE(queryGraphMem(1).usedCurrent == base1 + kAllocSize);  // device 1: untouched
+
+  // Teardown.
   HIP_CHECK(hipSetDevice(0));
   HIP_CHECK(hipFreeAsync(ptr0, stream0));
   HIP_CHECK(hipStreamSynchronize(stream0));
