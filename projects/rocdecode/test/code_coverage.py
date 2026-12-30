@@ -60,8 +60,16 @@ ROCM = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
 LLVM_BIN = ROCM / "lib" / "llvm" / "bin"
 PROFDATA = LLVM_BIN / "llvm-profdata"
 LLVM_COV = LLVM_BIN / "llvm-cov"
+# Absolute: run dirs under it are exported to the tests as LLVM_PROFILE_FILE, and CTest
+# and the conformance script start the samples from other working directories.
 COV_BASE = Path(
-    os.environ.get("ROCDECODE_COVERAGE_DIR", str(Path.home() / "rocDecode_coverage"))
+    os.path.abspath(
+        os.path.expanduser(
+            os.environ.get(
+                "ROCDECODE_COVERAGE_DIR", str(Path.home() / "rocDecode_coverage")
+            )
+        )
+    )
 )
 DEFAULT_BUILD_DIR = COV_BASE / "build"
 REGULAR_BUILD_DIR = PROJECT_ROOT / "build"
@@ -70,6 +78,7 @@ REGULAR_BUILD_DIR = PROJECT_ROOT / "build"
 # put its hit counts on the wrong lines; reports render from this copy instead.
 SNAPSHOT = "sources"
 SNAPSHOT_SHA = "lib_sha256"
+PROVENANCE = "provenance"
 INSTALLED_LIB = ROCM / "lib" / "librocdecode.so"
 VIDEODECODE = PROJECT_ROOT / "samples" / "videoDecode" / "build" / "videodecode"
 COV_FLAGS = "-fprofile-instr-generate -fcoverage-mapping"
@@ -140,10 +149,25 @@ def lib_sha(path):
 
 
 def is_instrumented(path):
+    # A failed inspection must not pass for "not instrumented": restore would then
+    # report the regular library as reinstalled without having checked it.
     try:
         return "__llvm_prf_cnts" in run_output(["readelf", "-S", path])
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise CoverageError("cannot inspect %s with readelf: %s" % (path, e))
+
+
+def git_provenance():
+    """Return (HEAD, number of changed files under api/ and src/), or blanks outside git."""
+    git = ["git", "-C", PROJECT_ROOT]
+    try:
+        head = run_output(git + ["rev-parse", "HEAD"]).strip()
+        dirty = len(
+            run_output(git + ["status", "--porcelain", "--", "api", "src"]).splitlines()
+        )
     except (OSError, subprocess.CalledProcessError):
-        return False
+        head, dirty = "", ""
+    return head, dirty
 
 
 def read_meta(run_dir):
@@ -194,11 +218,23 @@ def check_tools():
     )
 
 
+def has_streams(codec_dir):
+    """The conformance script needs Streams/ with at least one stream and an MD5/ file
+    for each; anything else makes it stop before decoding."""
+    streams, md5 = codec_dir / "Streams", codec_dir / "MD5"
+    if not streams.is_dir() or not md5.is_dir():
+        return False
+    count = lambda d: sum(1 for p in d.iterdir() if p.is_file())
+    num_streams = count(streams)
+    return num_streams > 0 and count(md5) == num_streams
+
+
 def conformance_codecs():
-    """Return (present, missing) codec names under CONFORMANCE_DIR."""
+    """Return (present, missing) codec names under CONFORMANCE_DIR; a codec folder
+    without usable streams counts as missing."""
     present, missing = [], []
     for codec, folder in CONFORMANCE_CODECS:
-        (present if (CONFORMANCE_DIR / folder).is_dir() else missing).append(codec)
+        (present if has_streams(CONFORMANCE_DIR / folder) else missing).append(codec)
     return present, missing
 
 
@@ -293,6 +329,11 @@ def cmd_build(args):
     # a different library into the same ROCM_PATH later.
     with open(str(build_dir / SNAPSHOT / SNAPSHOT_SHA), "w") as f:
         f.write(lib_sha(lib) + "\n")
+    # The checkout the snapshot was taken from, for the report: run may come later,
+    # from a changed checkout.
+    head, dirty = git_provenance()
+    with open(str(build_dir / SNAPSHOT / PROVENANCE), "w") as f:
+        f.write("git_head=%s\ngit_dirty=%s\n" % (head, dirty))
     print("Instrumented librocdecode installed: %s" % lib)
 
 
@@ -325,6 +366,19 @@ def cmd_restore(args):
 
 
 # --- run ---------------------------------------------------------------------
+
+
+def check_library_path(lib):
+    """Every sample, CTest's included, must load the library being measured; an
+    LD_LIBRARY_PATH entry holding another librocdecode would silently produce empty
+    profiles."""
+    for entry in os.environ.get("LD_LIBRARY_PATH", "").split(":"):
+        candidate = Path(entry or ".") / "librocdecode.so.1"
+        if candidate.exists() and candidate.resolve() != lib:
+            raise CoverageError(
+                "LD_LIBRARY_PATH entry %s has another librocdecode (%s); the tests would "
+                "load it instead of %s" % (entry or ".", candidate.resolve(), lib)
+            )
 
 
 def check_samples_load(lib):
@@ -417,12 +471,14 @@ def cmd_run(args):
                 "a different library); run 'code_coverage.py build --build-dir %s' first"
                 % (lib, build_dir, build_dir)
             )
-    if os.access(str(VIDEODECODE), os.X_OK):
+    check_library_path(lib)
+    # Only conformance runs samples/videoDecode/build; CTest builds its own samples.
+    if not args.skip_conformance:
+        if not os.access(str(VIDEODECODE), os.X_OK):
+            raise CoverageError(
+                "samples not built: %s (run test/build_samples.sh)" % VIDEODECODE
+            )
         check_samples_load(lib)
-    elif not args.skip_conformance:
-        raise CoverageError(
-            "samples not built: %s (run test/build_samples.sh)" % VIDEODECODE
-        )
 
     phases = []
     if not args.skip_ctest:
@@ -456,14 +512,16 @@ def cmd_run(args):
         )
         snapshot_sources(run_dir / SNAPSHOT)
         snapshot_from = "run"
-    git = ["git", "-C", PROJECT_ROOT]
-    try:
-        head = run_output(git + ["rev-parse", "HEAD"]).strip()
-        dirty = len(
-            run_output(git + ["status", "--porcelain", "--", "api", "src"]).splitlines()
+    # The snapshot's checkout when it came from build (recorded then); otherwise this one.
+    head, dirty = git_provenance()
+    provenance = run_dir / SNAPSHOT / PROVENANCE
+    if snapshot_from == "build" and provenance.is_file():
+        recorded = dict(
+            line.split("=", 1)
+            for line in provenance.read_text().splitlines()
+            if "=" in line
         )
-    except (OSError, subprocess.CalledProcessError):
-        head, dirty = "", ""
+        head, dirty = recorded.get("git_head", ""), recorded.get("git_dirty", "")
     with open(str(run_dir / "meta.txt"), "w") as f:
         f.write("date=%s\n" % datetime.datetime.now().isoformat(timespec="seconds"))
         f.write("source_root=%s\n" % PROJECT_ROOT)
