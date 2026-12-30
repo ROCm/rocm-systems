@@ -72,17 +72,18 @@ to_spec(const ev_t& e)
     if(!args.empty()) args += "}";
 
     event_spec_t s;
-    s.name   = e.name;
-    s.cat    = e.cat;
-    s.pid    = e.pid;
-    s.tid    = e.tid;
-    s.ts_ns  = e.ts_ns;
-    s.dur_ns = e.dur_ns;
-    s.device = e.device.value_or(-1);
-    s.stream = e.stream.value_or(-1);
-    s.corr   = e.corr;
-    s.ext    = e.ext;
-    s.args   = args;
+    s.name       = e.name;
+    s.cat        = e.cat;
+    s.pid        = e.pid;
+    s.tid        = e.tid;
+    s.ts_ns      = e.ts_ns;
+    s.dur_ns     = e.dur_ns;
+    s.device     = e.device.value_or(-1);
+    s.stream     = e.stream.value_or(-1);
+    s.has_stream = e.stream.has_value();
+    s.corr       = e.corr;
+    s.ext        = e.ext;
+    s.args       = args;
     return s;
 }
 

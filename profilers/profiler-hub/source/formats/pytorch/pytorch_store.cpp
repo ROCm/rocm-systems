@@ -203,7 +203,7 @@ derive_store(loaded_trace_t&& trace)
         if(cls.gpu)
         {
             const track_key_t k{ e.device >= 0 ? e.device : e.pid,
-                                 e.stream >= 0 ? e.stream : e.tid };
+                                 e.has_stream ? e.stream : e.tid };
             gpu_groups[k].push_back(idx);
         }
         else

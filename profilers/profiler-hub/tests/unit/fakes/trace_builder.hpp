@@ -79,6 +79,7 @@ struct event_spec_t
     std::int64_t dur_ns{};
     std::int64_t device{ -1 };
     std::int64_t stream{ -1 };
+    bool         has_stream{};  // the event's args carry "stream"
     std::int64_t corr{ -1 };
     std::int64_t ext{ -1 };
     std::string
@@ -120,15 +121,16 @@ public:
         {
             m_trace.cat_classes.push_back(hand_class_of(spec.cat));
         }
-        e.pid    = spec.pid;
-        e.tid    = spec.tid;
-        e.stream = spec.stream;
-        e.device = spec.device;
-        e.ts_ns  = spec.ts_ns;
-        e.dur_ns = spec.dur_ns;
-        e.corr   = spec.corr;
-        e.ext    = spec.ext;
-        e.phase  = phase_t::complete;
+        e.pid        = spec.pid;
+        e.tid        = spec.tid;
+        e.stream     = spec.stream;
+        e.has_stream = spec.has_stream;
+        e.device     = spec.device;
+        e.ts_ns      = spec.ts_ns;
+        e.dur_ns     = spec.dur_ns;
+        e.corr       = spec.corr;
+        e.ext        = spec.ext;
+        e.phase      = phase_t::complete;
         place_args(spec.args, e.args_off, e.args_len);
         m_trace.events.push_back(e);
         return static_cast<std::uint32_t>(m_trace.events.size() - 1);

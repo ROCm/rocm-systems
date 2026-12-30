@@ -39,6 +39,7 @@ struct event_t
     std::uint64_t args_off{};  // the args object's text in loaded_trace_t::args
     std::uint32_t args_len{};  // 0 when the event has no args or an empty object
     phase_t       phase{};
+    bool          has_stream{};  // args carry "stream"
 };
 static_assert(sizeof(event_t) == 88, "event_t is the 88-byte layout");
 

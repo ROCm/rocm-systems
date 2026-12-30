@@ -601,7 +601,7 @@ private:
     {
         std::string     name, cat, args_name;
         char            ph     = '\0';
-        bool            has_ts = false, has_dur = false;
+        bool            has_ts = false, has_dur = false, has_stream = false;
         std::int64_t    ts_ns = 0, dur_ns = 0;
         std::int64_t    pid = 0, tid = 0, stream = -1, device = -1;
         std::int64_t    corr = -1, ext = -1;
@@ -737,7 +737,8 @@ private:
             }
             else if(m_k4 == "stream")
             {
-                m_cur.stream = i;
+                m_cur.stream     = i;
+                m_cur.has_stream = true;
             }
             else if(m_k4 == "device")
             {
@@ -880,6 +881,7 @@ private:
         e.pid                            = m_cur.pid;
         e.tid                            = m_cur.tid;
         e.stream                         = m_cur.stream;
+        e.has_stream                     = m_cur.has_stream;
         e.device                         = m_cur.device;
         e.ts_ns                          = m_cur.ts_ns;
         e.dur_ns                         = m_cur.dur_ns;
