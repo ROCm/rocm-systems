@@ -1272,71 +1272,19 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetMemoryUserData(const void* Pointer, void* User
 HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMGetAttr(void* start_addr, HSAuint64 size, unsigned int nattr,
                                           HSA_SVM_ATTRIBUTE* attrs) {
   CHECK_VIRTIO_KFD_OPEN();
-  if (nattr > VHSAKMT_MEMORY_MAX_NATTR) return -EINVAL;
 
-  vhsakmt_device_handle dev = vhsakmt_dev();
-  struct vhsakmt_ccmd_memory_rsp* rsp;
-  vhsakmt_bo_handle bo;
-  size_t req_len = sizeof(struct vhsakmt_ccmd_memory_req) + nattr * sizeof(HSA_SVM_ATTRIBUTE);
-  size_t rsp_len = sizeof(struct vhsakmt_ccmd_memory_rsp) + nattr * sizeof(HSA_SVM_ATTRIBUTE);
-  struct vhsakmt_ccmd_memory_req req = {
-      .hdr = VHSAKMT_CCMD(MEMORY, req_len),
-      .type = VHSAKMT_CCMD_MEMORY_SVM_GET_ATTR,
-      .svm_attr_args =
-          {
-              .start_addr = (uint64_t)start_addr,
-              .size = size,
-              .nattr = nattr,
-          },
-  };
-
-  bo = vhsakmt_find_bo_by_addr(dev, start_addr);
-  if (!bo) return HSAKMT_STATUS_INVALID_HANDLE;
-  req.res_id = bo->real.res_id;
-
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, rsp_len);
-  if (!rsp) return -ENOMEM;
-
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-  if (rsp->ret) return rsp->ret;
-
-  memcpy(req.payload, attrs, nattr * sizeof(HSA_SVM_ATTRIBUTE));
-
-  return rsp->ret;
+  // SVM attributes are a placeholder in the virtio front end: SVM needs MMU notifier support in
+  // the guest, so it cannot be served by the host alone. Applications use the register-memory
+  // API instead.
+  return HSAKMT_STATUS_NOT_SUPPORTED;
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMSetAttr(void* start_addr, HSAuint64 size, unsigned int nattr,
                                           HSA_SVM_ATTRIBUTE* attrs) {
   CHECK_VIRTIO_KFD_OPEN();
-  if (nattr > VHSAKMT_MEMORY_MAX_NATTR) return -EINVAL;
-  vhsakmt_device_handle dev = vhsakmt_dev();
-  vhsakmt_bo_handle bo;
-  struct vhsakmt_ccmd_memory_rsp* rsp;
-  size_t req_len = sizeof(struct vhsakmt_ccmd_memory_req) + nattr * sizeof(HSA_SVM_ATTRIBUTE);
-  struct vhsakmt_ccmd_memory_req req = {
-      .hdr = VHSAKMT_CCMD(MEMORY, req_len),
-      .type = VHSAKMT_CCMD_MEMORY_SVM_SET_ATTR,
-      .svm_attr_args =
-          {
-              .start_addr = (uint64_t)start_addr,
-              .size = size,
-              .nattr = nattr,
-          },
-  };
 
-  bo = vhsakmt_find_bo_by_addr(dev, start_addr);
-  if (!bo) return HSAKMT_STATUS_INVALID_HANDLE;
-  req.res_id = bo->real.res_id;
-
-  memcpy(req.payload, attrs, nattr * sizeof(HSA_SVM_ATTRIBUTE));
-
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
-  if (!rsp) return -ENOMEM;
-
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-  if (rsp->ret) return rsp->ret;
-
-  return rsp->ret;
+  // See vhsaKmtSVMGetAttr.
+  return HSAKMT_STATUS_NOT_SUPPORTED;
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtReplaceAsanHeaderPage(void* addr) {
