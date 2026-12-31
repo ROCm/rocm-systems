@@ -426,7 +426,7 @@ get_ids()
 }
 
 // Wrap the four graph lifecycle entry points on the HIP runtime dispatch table. The launch state
-// they maintain is only consumed by HIP_GRAPH tracing and by kernel replay (which must not replay
+// they maintain is only consumed by HIP_GRAPH tracing, by kernel replay (which must not replay
 // graph dispatches), and the wrappers add work to every hipGraphLaunch, so skip them otherwise.
 template <>
 void

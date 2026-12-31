@@ -143,6 +143,8 @@ HIP_TEST_CASE(Unit_hipGetFuncBySymbol_PositiveTest) {
  * ------------------------
  *    - Pass the NULL as a symbolPtr it should return
  *      hipErrorInvalidDeviceFunction
+ *    - Pass NULL as the functionPtr with a valid kernel symbol it should
+ *      return hipErrorInvalidValue (must not dereference the NULL output)
  *    - Pass a host function as a symbolPtr it should return
  *      hipErrorInvalidDeviceFunction
  * Test source
@@ -158,9 +160,16 @@ HIP_TEST_CASE(Unit_hipGetFuncBySymbol_NegativeTests) {
 
   // Passing NULL as second parameter
   REQUIRE(hipGetFuncBySymbol(&funcPointer, NULL) != hipSuccess);
+  (void)hipGetLastError();
+
+  // Passing NULL as the functionPtr with a valid kernel symbol
+  REQUIRE(hipGetFuncBySymbol(nullptr, reinterpret_cast<const void*>(hipKernel)) ==
+          hipErrorInvalidValue);
+  (void)hipGetLastError();
 
   // Passing hostFunction as second parameter
   REQUIRE(hipGetFuncBySymbol(&funcPointer, reinterpret_cast<const void*>(hostFunction)));
+  (void)hipGetLastError();
 }
 
 /**

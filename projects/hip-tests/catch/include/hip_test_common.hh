@@ -407,6 +407,22 @@ static inline bool IsStrixHalo() {
 #endif
 }
 
+static inline bool IsGfx90a() {
+#if HT_NVIDIA
+  return false;
+#elif HT_AMD
+  int device = -1;
+  hipDeviceProp_t props{};
+  HIP_CHECK(hipGetDevice(&device));
+  HIP_CHECK(hipGetDeviceProperties(&props, device));
+  std::string arch = std::string(props.gcnArchName);
+  return arch.find("gfx90a") != std::string::npos;
+#else
+  std::cout << "Have to be either Nvidia or AMD platform, asserting" << std::endl;
+  assert(false);
+#endif
+}
+
 // Utility Functions
 namespace HipTest {
 static inline int getDeviceCount() {
@@ -617,6 +633,10 @@ inline constexpr char const kFineGrainHwUnsupported[] =
     "fine-grained memory / atomic hardware support is not available on this device.";
 inline constexpr char const kTextureImageUnsupported[] =
     "texture/image is not supported on this device.";
+inline constexpr char const kTextureSamplingLimitedGfx90a[] =
+    "gfx90a reports image support but returns wrong data for LOD, gradient and gather "
+    "sampling, normalized-float layered/3D textures and mipmapped texture objects "
+    "(ROCm/rocm-systems#17143, #17039).";
 inline constexpr char const kApiUnsupportedOnNvidia[] =
     "API is not supported on NVIDIA.";
 inline constexpr char const kTextureGatherUnsupportedAmd[] =
@@ -919,6 +939,15 @@ inline Backend ActiveBackend() {
     HIP_SKIP_TEST(HipTest::SkipReason::kTextureImageUnsupported);                                  \
   }
 
+// Use instead of CHECK_IMAGE_SUPPORT in tests that sample textures with LOD, gradients,
+// gather, normalized-float layered/3D formats or mipmapped texture objects. gfx90a reports
+// image support, so CHECK_IMAGE_SUPPORT alone lets these run there and return wrong data.
+#define CHECK_TEXTURE_SAMPLING_SUPPORT                                                             \
+  CHECK_IMAGE_SUPPORT                                                                              \
+  if (IsGfx90a()) {                                                                                \
+    HIP_SKIP_TEST(HipTest::SkipReason::kTextureSamplingLimitedGfx90a);                             \
+  }
+
 // Call at the start of tests that require managed memory support to indicate
 // whether it is supported on the current device.
 #define CHECK_MANAGED_MEMORY_SUPPORT                                           \
@@ -972,6 +1001,13 @@ inline Backend ActiveBackend() {
   HIP_CHECK(hipGetDevice(&current_device_));                                                       \
   HIP_CHECK(hipGetDeviceProperties(&device_properties_, current_device_));                         \
   if (!device_properties_.cooperativeLaunch) {                                                     \
+    HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);                             \
+  }
+
+// Check both cooperative launch capabilities on the current device.
+#define CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT                                              \
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT                                                                \
+  if (!device_properties_.cooperativeMultiDeviceLaunch) {                                          \
     HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);                             \
   }
 

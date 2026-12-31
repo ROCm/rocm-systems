@@ -48,13 +48,16 @@ TEST_F(StatisticsSessionTest, ConcurrentCountersAndRetainedHandlesOwnTheirStorag
   auto scope = session->value.scope("worker-0", "worker");
   auto counter = scope->value.counter("cache.hits", "requests", "Demand hits");
   std::vector<std::thread> threads;
-  for (unsigned index = 0; index != 4; ++index)
+  for (unsigned index = 0; index != 4; ++index) {
     threads.emplace_back([counter] {
-      for (unsigned increment = 0; increment != 1000; ++increment)
+      for (unsigned increment = 0; increment != 1000; ++increment) {
         counter->value.increment();
+      }
     });
-  for (std::thread &thread : threads)
+  }
+  for (std::thread &thread : threads) {
     thread.join();
+  }
   EXPECT_EQ(counter->value.value(), 4000u);
   session->value.finish(true);
   session.reset();
@@ -92,8 +95,9 @@ TEST_F(StatisticsSessionTest, EveryMetricHandleSurvivesRegistryGrowthAndOwnerDes
   stats::SampleSummaryHandle summary = scope->value.sample_summary("duration", "seconds", "Time");
   ASSERT_TRUE(counter && current && histogram && summary);
 
-  for (unsigned index = 0; index < 64; ++index)
+  for (unsigned index = 0; index < 64; ++index) {
     ASSERT_TRUE(scope->value.counter("extra" + std::to_string(index), "items", "Extra"));
+  }
   EXPECT_EQ(scope->value.counter("count", "items", "Count"), counter);
   EXPECT_EQ(scope->value.sampled_value("current", "items", "Current"), current);
   EXPECT_EQ(scope->value.histogram("sizes", "bytes", "Sizes", bounds), histogram);
@@ -151,17 +155,19 @@ TEST_F(StatisticsSessionTest, ConcurrentRegistrationsShareEachConcreteMetric) {
       }
     });
   }
-  for (std::thread &thread : threads)
+  for (std::thread &thread : threads) {
     thread.join();
+  }
   EXPECT_FALSE(scope->value.registration_failed());
   EXPECT_EQ(scope->value.counter("count", "items", "Count")->value.value(), 1024u);
   EXPECT_EQ(scope->value.sampled_value("current", "items", "Current")->value.value(), 1024);
   std::ostringstream output;
   scope->value.write_samples(output);
-  for (std::string_view name : {"sizes", "duration"})
+  for (std::string_view name : {"sizes", "duration"}) {
     EXPECT_NE(
         output.str().find("\"metric_id\":\"0:" + std::string(name) + ".count\",\"value\":\"1024\""),
         std::string::npos);
+  }
 }
 
 TEST_F(StatisticsSessionTest, UnsetSampledValueIsUnavailableUntilAnExplicitUpdate) {
@@ -244,8 +250,9 @@ TEST_F(StatisticsSessionTest, ExportPreservesIntegerPrecisionHistogramBoundaries
   scope->value.counter("cache.hits", "requests", "Demand hits")->value.add((uint64_t{1} << 53) + 1);
   constexpr std::array<double, 2> bounds{4, 16};
   auto histogram = scope->value.histogram("memory.request_bytes", "bytes", "Request size", bounds);
-  for (double value : {1.0, 4.0, 5.0, 16.0, 17.0})
+  for (double value : {1.0, 4.0, 5.0, 16.0, 17.0}) {
     histogram->value.observe(value);
+  }
   session->value.finish(false);
   session->value.finish(false);
   std::ifstream file(session->value.output_path());

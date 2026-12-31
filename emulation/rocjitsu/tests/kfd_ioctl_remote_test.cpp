@@ -399,12 +399,15 @@ TEST(RemoteDriverDisconnectTest, HandshakeRejectsUnrelatedReplies) {
     std::jthread server([field, fd = sv[1]] {
       rocjitsu::RpcHeader reply{};
       EXPECT_TRUE(rocjitsu::rpc_recv_exact(fd, &reply, sizeof(reply)));
-      if (field == 0)
+      if (field == 0) {
         reply.opcode = rocjitsu::RPC_CLOSE;
-      if (field == 1)
+      }
+      if (field == 1) {
         ++reply.request_id;
-      if (field == 2)
+      }
+      if (field == 2) {
         reply.reserved = 1;
+      }
       reply.result = -ENOMEM;
       EXPECT_TRUE(rocjitsu::rpc_send_exact(fd, &reply, sizeof(reply)));
       close(fd);
@@ -1842,8 +1845,9 @@ TEST(RemoteDriverExportTest, ExportRequiresTransferredDescriptor) {
         // the received alias in that interval, before the caller can
         // publish it. The file and policy must travel together.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline)
+        while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline) {
           std::this_thread::yield();
+        }
         ASSERT_TRUE(rocjitsu::PrivateKfdFd::owns(slot));
         EXPECT_EQ(
             rocjitsu::PrivateKfdFd::replace(slot, [&](int) { return dup2(unrelated.get(), slot); }),
@@ -1996,8 +2000,9 @@ TEST(RemoteDriverDisconnectTest, CancellationBeforeSendKeepsConnection) {
                     },
                     &worker),
                 0);
-      while (!pending.load())
+      while (!pending.load()) {
         std::this_thread::yield();
+      }
     }
     kfd_ioctl_get_version_args reply{};
     reply.major_version = 1;
@@ -2064,8 +2069,9 @@ TEST(RemoteDriverExportTest, CancellationReleasesAReceivedDescriptor) {
     ASSERT_EQ(rocjitsu::rpc_recv_msg(server.get(), &header, sizeof(header), transferred, &n),
               sizeof(header));
     ASSERT_EQ(n, debug ? 3u : 0u);
-    for (size_t i = 0; i < n; ++i)
+    for (size_t i = 0; i < n; ++i) {
       EXPECT_EQ(close(transferred[i]), 0);
+    }
     std::vector<uint8_t> request(header.payload_bytes);
     ASSERT_TRUE(rocjitsu::rpc_recv_exact(server.get(), request.data(), request.size()));
     if (!debug) {
@@ -2074,13 +2080,15 @@ TEST(RemoteDriverExportTest, CancellationReleasesAReceivedDescriptor) {
       ASSERT_EQ(rocjitsu::rpc_send_msg(server.get(), &header, sizeof(header), &fd, 1),
                 sizeof(header));
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline)
+      while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::yield();
+      }
       EXPECT_TRUE(rocjitsu::PrivateKfdFd::owns(slot));
     } else {
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (fcntl(slot, F_GETFD) != -1 && std::chrono::steady_clock::now() < deadline)
+      while (fcntl(slot, F_GETFD) != -1 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::yield();
+      }
       EXPECT_EQ(fcntl(slot, F_GETFD), -1);
     }
     EXPECT_EQ(pthread_cancel(client), 0);

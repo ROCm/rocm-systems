@@ -863,8 +863,9 @@ void check_caller_fixed_replacement(bool exits) {
     if (exits) {
       ASSERT_GE(backing, 0);
       ASSERT_EQ(::fstat(backing, &file), 0);
-      if (!S_ISREG(file.st_mode))
+      if (!S_ISREG(file.st_mode)) {
         GTEST_SKIP() << "Requires a regular shared backing";
+      }
     }
     auto interrupted = [&](size_t page, bool install) {
       auto *target = cpu + page * kPage;
@@ -3122,8 +3123,9 @@ TEST(PrivateKfdFdTest, ProcReaderAllocatesOnCallerInSparseReservation) {
   const rlimit limit{3, saved.rlim_max};
   ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
   const int status = rocjitsu::read_proc_file("/proc/self/maps", [&](rocjitsu::ProcReader f) {
-    if (syscall(SYS_gettid) != caller)
+    if (syscall(SYS_gettid) != caller) {
       return EINVAL;
+    }
     std::string text(16384, ' ');
     return f.invoke(SYS_read, text.data(), text.size()) > 0 ? 0 : EIO;
   });
@@ -3146,8 +3148,9 @@ TEST(PrivateKfdFdTest, ProcReaderAllocatesOnCallerInSparseReservation) {
 template <typename Test> static void with_private_test_files(Test test) {
   std::jthread runner([&] {
     ASSERT_EQ(syscall(SYS_close_range, 0U, ~0U, 1U << 1), 0);
-    for (int fd = 0; fd < 3; ++fd)
+    for (int fd = 0; fd < 3; ++fd) {
       ASSERT_EQ(syscall(SYS_openat, AT_FDCWD, "/dev/null", O_RDWR | O_CLOEXEC, 0), fd);
+    }
     test();
   });
 }
@@ -3166,15 +3169,17 @@ static void check_fork_interrupts_reader() {
         char path[64]{};
         if (delivery) {
           error = worker.start(-1);
-          if (!error)
+          if (!error) {
             error = worker.call([&] {
               const int fd = static_cast<int>(syscall(SYS_memfd_create, "maps", MFD_CLOEXEC));
-              if (fd < 0 || syscall(SYS_write, fd, "test", 4) != 4)
+              if (fd < 0 || syscall(SYS_write, fd, "test", 4) != 4) {
                 return EIO;
+              }
               std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid),
                             fd);
               return 0;
             });
+          }
         }
         ready.arrive_and_wait();
         ready.arrive_and_wait();
@@ -3339,8 +3344,9 @@ static void check_thread_exit_joins_reader() {
       ADD_FAILURE() << "reader did not reach the timed registry wait";
       return -1;
     });
-    if (reader.joinable())
+    if (reader.joinable()) {
       reader.join();
+    }
     EXPECT_FALSE(returned);
     EXPECT_FALSE(worker.active());
   }
@@ -3357,8 +3363,9 @@ static void check_thread_exit_joins_reader() {
   std::jthread reader([&] {
     auto finished = [&] { exiting.release(); };
     rocjitsu::with_exit_cleanup(finished, [&] {
-      if (worker.start(-1) == 0)
+      if (worker.start(-1) == 0) {
         worker.call(request);
+      }
       returned = true;
     });
   });
@@ -3377,8 +3384,9 @@ static void check_thread_exit_joins_reader() {
   std::jthread last_reply([&] {
     worker.run([&] {
       int error = worker.start(-1);
-      if (!error)
+      if (!error) {
         error = worker.call([] { return 0; });
+      }
       EXPECT_EQ(error, 0);
       EXPECT_EQ(pthread_kill(pthread_self(), SIGSYS), 0);
       return error;
@@ -3418,8 +3426,9 @@ static void check_thread_exit_joins_reader() {
     Files::parent_after_fork();
     prepared = true;
   });
-  while (!Files::fork_pending() && !prepared.load())
+  while (!Files::fork_pending() && !prepared.load()) {
     std::this_thread::yield();
+  }
   EXPECT_EQ(pthread_kill(parent.native_handle(), SIGSYS), 0);
   parent.join();
   EXPECT_FALSE(prepared.load());
@@ -3430,8 +3439,9 @@ static void check_thread_exit_joins_reader() {
   for (bool finish : {false, true}) {
     std::jthread([finish] {
       Files::prepare_fork();
-      if (finish)
+      if (finish) {
         Files::parent_after_fork();
+      }
       raise(SIGSYS);
       ADD_FAILURE() << "forking thread did not exit";
     }).join();
@@ -3471,8 +3481,9 @@ TEST(PrivateKfdFdTest, RetiringVmWorkerWakesAllQueries) {
     // Reuse is safe once the detached thread has left the kernel.
     int result;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while ((result = worker.start(-1)) == EAGAIN && std::chrono::steady_clock::now() < deadline)
+    while ((result = worker.start(-1)) == EAGAIN && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::yield();
+    }
     EXPECT_EQ(result, 0);
   });
 }
@@ -3503,15 +3514,17 @@ TEST(PrivateKfdFdTest, WorkerPreservesCallerMaskAndRejectsUnknownDevices) {
     EXPECT_EQ(observer.start(device), EMFILE);
     EXPECT_EQ(close(device), 0);
     ASSERT_EQ(pthread_sigmask(SIG_SETMASK, nullptr, &after), 0);
-    for (int signal = 1; signal < NSIG; ++signal)
+    for (int signal = 1; signal < NSIG; ++signal) {
       EXPECT_EQ(sigismember(&before, signal), sigismember(&after, signal));
+    }
   });
 }
 
 static void check_unix98_pair() {
   const int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
-  if (master < 0)
+  if (master < 0) {
     GTEST_SKIP() << "Unix98 PTYs unavailable";
+  }
   ASSERT_EQ(grantpt(master), 0);
   ASSERT_EQ(unlockpt(master), 0);
   char path[128];
@@ -3584,8 +3597,9 @@ TEST(PrivateKfdFdTest, RedirectRetiresTheOldIndexAndPreservesCollidingOwners) {
       break;
     }
   }
-  if (slot >= saved.rlim_max || slot >= INT_MAX)
+  if (slot >= saved.rlim_max || slot >= INT_MAX) {
     GTEST_SKIP() << "No colliding descriptor within the hard limit";
+  }
   const rlimit limit{std::max(saved.rlim_cur, slot + 1), saved.rlim_max};
   ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
   Files other;
@@ -3623,22 +3637,28 @@ TEST(PrivateKfdFdTest, ForkPreservesEarlierChildPipesAndRecordLocks) {
   const pid_t child = fork();
   if (!child) {
     // A bulk close bypasses individual descriptor notifications.
-    if (syscall(SYS_close_range, target, target, 0) < 0 && syscall(SYS_close, target) < 0)
+    if (syscall(SYS_close_range, target, target, 0) < 0 && syscall(SYS_close, target) < 0) {
       _exit(1);
+    }
     int ends[2];
-    if (pipe2(ends, O_CLOEXEC) || (ends[0] != target && ends[1] != target))
+    if (pipe2(ends, O_CLOEXEC) || (ends[0] != target && ends[1] != target)) {
       _exit(2);
+    }
     struct flock lock {};
     lock.l_type = F_WRLCK;
-    if (fcntl(file, F_SETLK, &lock) < 0)
+    if (fcntl(file, F_SETLK, &lock) < 0) {
       _exit(3);
-    if (Files::stable_after_fork())
+    }
+    if (Files::stable_after_fork()) {
       _exit(6); // Both private owners crossed the fork.
-    if (fcntl(ends[0], F_GETFD) < 0 || fcntl(ends[1], F_GETFD) < 0)
+    }
+    if (fcntl(ends[0], F_GETFD) < 0 || fcntl(ends[1], F_GETFD) < 0) {
       _exit(4);
+    }
     // An open-file-description query sees even our own process lock.
-    if (fcntl(file, F_OFD_GETLK, &lock) || lock.l_type != F_WRLCK || lock.l_pid != getpid())
+    if (fcntl(file, F_OFD_GETLK, &lock) || lock.l_type != F_WRLCK || lock.l_pid != getpid()) {
       _exit(5);
+    }
     _exit(0);
   }
   Files::parent_after_fork();
@@ -3655,8 +3675,9 @@ TEST(PrivateKfdFdTest, ForkPreservesEarlierChildPipesAndRecordLocks) {
 static void check_fork_snapshot(bool stable) {
   using Files = rocjitsu::PrivateKfdFd;
   const pid_t child = fork();
-  if (!child)
+  if (!child) {
     _exit(Files::stable_after_fork() == stable ? 0 : 1);
+  }
   Files::parent_after_fork();
   ASSERT_GT(child, 0);
   int status = 0;
@@ -3696,8 +3717,9 @@ TEST(PrivateKfdFdTest, FailedSnapshotCreationAccountsForDiscardedFiles) {
     Files::prepare_fork();
     std::jthread writer([&] {
       rocjitsu::test::set_syscall_error(SYS_memfd_create, discarded ? ENOSYS : EMFILE);
-      if (discarded)
+      if (discarded) {
         rocjitsu::test::set_syscall_error(SYS_fchmod, EACCES);
+      }
       Files output;
       EXPECT_EQ(output.create_snapshot(), -1);
       EXPECT_EQ(errno, discarded ? EACCES : EMFILE);
@@ -3803,8 +3825,9 @@ TEST(PrivateKfdFdTest, StreamCannotFreeTargetDuringAnUntaggedAllocation) {
   std::jthread closer;
   rocjitsu::PrivateKfdFd owner;
   int created = owner.ensure([&] {
-    if (closer.joinable())
+    if (closer.joinable()) {
       return -1;
+    }
     closer = std::jthread([&] {
       attempted.store(true);
       attempted.notify_one();

@@ -8,8 +8,8 @@
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
-#include "rocjitsu/kmd/linux/host_futex.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/host_parking_lock.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/legacy_page_table.h"
@@ -17,7 +17,6 @@
 #include "rocjitsu/vm/amdgpu/raw_backing_write_gate.h"
 #include "simdojo/components/sparse_memory.h"
 #include "simdojo/sim/component.h"
-#include "util/conditional_wake_spinlock.h"
 #include "util/diagnostic.h"
 #include "util/distributed_shared_mutex.h"
 #include "util/log.h"
@@ -834,8 +833,8 @@ public:
   /// The mapping lease pins sealed driver RAM, which can copy directly. Other
   /// mappings keep guarded writes and staged reads: a write to one host page
   /// faults on its first store, and a refused read leaves its destination intact.
-  bool try_copy_contiguous(uint64_t addr, void *bytes, size_t size, uint32_t vmid,
-                           bool into_memory) const {
+  bool try_copy_contiguous(uint64_t addr, void *bytes, size_t size, uint32_t vmid, bool into_memory,
+                           const VmLocalGrantView *grant = nullptr) const {
     if (size == 0 || size > GpuVmAccess::kMaxContiguousBytes ||
         size > PAGE_SIZE - (addr & PAGE_MASK)) {
       return false;
@@ -846,7 +845,8 @@ public:
       }
       const auto mapping_lease = rocjitsu::host_mapping_lock().lock_shared();
       const LegacyHostExtent *extent = contiguous_extent(*pte, addr, size);
-      if (!extent) {
+      // Grant publication can change while waiting for the mapping lease.
+      if (!extent || (grant && !grant->covers(addr, size))) {
         return false;
       }
       uint8_t *host = extent->host_ptr + ((addr & PAGE_MASK) - extent->gpu_page_offset);
@@ -870,13 +870,10 @@ public:
     });
   }
 
-  // Keep the page table and backing mappings live across the bounded row run.
-  // Only complete in-page rows are published. A declined row goes back through
-  // ordinary translation, including scalar fault reporting and deferred access.
-  size_t try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
-                       std::span<std::byte> dst, uint32_t vmid,
-                       const std::shared_ptr<util::DistributedSharedMutex> &expected,
-                       const VmLocalGrantView &grant) const;
+  // Pin the table and backing across a bounded run of complete read spans.
+  size_t try_read_strided(const VmStridedRead &read, std::span<std::byte> dst, uint32_t vmid,
+                          const std::shared_ptr<util::DistributedSharedMutex> &expected,
+                          const VmLocalGrantView &grant) const;
 
   /// Ordered private stores with one live admission and no effects on refusal.
   /// The binding must retain expected beyond its enclosing VM-state lock.
@@ -1983,28 +1980,27 @@ private:
   // A racing registration can miss that wake; bounded timed retries are
   // required for progress. Notification-only protocols elsewhere cannot
   // replace their ordering with this best-effort hint without timed retries.
-  using BackingLock = util::ConditionalWakeSpinlock<HostFutexParking<>>;
+  using BackingLock = HostParkingLock;
   static_assert(sizeof(BackingLock) == 2 * sizeof(uint32_t));
 
   // Cold stripes use one lock. If a reader contends, it enables separate
   // reader locks until the next write. Only the primary owner changes modes.
   class alignas(64) BackingStripeLock {
+    static constexpr uint64_t kRowRegions = 64;
+
   public:
     static BackingStripeLock &at(size_t index) {
       static BackingStripeLock stripes[kBackingAtomicLockStripes];
       return stripes[index];
     }
 
-    void lock() noexcept {
-      primary_.lock();
-      drain_readers(/*wait=*/true);
-    }
+    void lock() noexcept { lock_exclusive(UINTPTR_MAX); }
 
     bool try_lock() noexcept {
       if (!primary_.try_lock()) {
         return false;
       }
-      if (drain_readers(/*wait=*/false)) {
+      if (drain_rows(/*wait=*/false, UINTPTR_MAX) && drain_readers(/*wait=*/false)) {
         return true;
       }
       primary_.unlock();
@@ -2013,9 +2009,9 @@ private:
 
     void unlock() noexcept { primary_.unlock(); }
 
-    [[nodiscard]] std::unique_lock<BackingLock> lock_copy(bool write) {
+    [[nodiscard]] std::unique_lock<BackingLock> lock_copy(bool write, uintptr_t key = UINTPTR_MAX) {
       if (write) {
-        lock();
+        lock_exclusive(key);
         return {primary_, std::adopt_lock};
       }
       if (sharing_.load(std::memory_order_relaxed)) {
@@ -2032,6 +2028,128 @@ private:
       }
       return lock_contended_reader();
     }
+
+    // A writer closes the stripe gate before inspecting these slots. A reader
+    // claims its slot before inspecting the gate. Their seq_cst order ensures
+    // at least one sees the other. The epoch lets a waiting writer ignore a
+    // later reader of a different stripe that reuses the slot.
+    class RowLease {
+    public:
+      RowLease() = default;
+      RowLease(const RowLease &) = delete;
+      RowLease &operator=(const RowLease &) = delete;
+      ~RowLease() { release(); }
+
+      bool try_admit(uintptr_t key) {
+        const uint64_t region = row_region(key);
+        const uint64_t tag = uint64_t{1} << region;
+        if (held_tag_ != tag) {
+          release();
+          uint64_t idle = slot_.load(std::memory_order_relaxed);
+          const uint64_t flags = (region << kRegionBit) | kReading;
+          if ((idle & kReading) || !slot_.compare_exchange_strong(idle, idle | flags)) {
+            return false;
+          }
+          held_tag_ = tag;
+          next_ = idle + kEpochStep;
+        }
+        auto &stripe = at(backing_atomic_mutex_index(key));
+        if (stripe.row_sharing_.load() & tag) {
+          return true;
+        }
+        // A writer can own the primary while waiting for this slot.
+        // Drop the lease before any blocking fallback.
+        std::unique_lock primary(stripe.primary_, std::try_to_lock);
+        if (!primary.owns_lock()) {
+          release();
+          return false;
+        }
+        // A previous primary owner may have opened other regions.
+        const uint64_t open = stripe.row_sharing_.load(std::memory_order_relaxed);
+        stripe.row_sharing_.store(open | tag);
+        return true;
+      }
+
+      void release() {
+        if (held_tag_) {
+          if (slot_.exchange(next_) & kWaiting) {
+            slot_.notify_all();
+          }
+          held_tag_ = 0;
+        }
+      }
+
+      static bool drain(uint64_t closed, bool wait) {
+        for (unsigned i = 0; i < kRowShards; ++i) {
+          const uint64_t epoch = state(i).load();
+          if (matches(epoch, closed)) {
+            if (!wait) {
+              return false;
+            }
+            drain_active(closed, i, epoch);
+            break;
+          }
+        }
+        return true;
+      }
+
+    private:
+      // A slot can only admit transactions with the region bit it published.
+      // To switch regions the reader releases its current epoch first.
+      static bool matches(uint64_t epoch, uint64_t closed) {
+        const uint64_t region = (epoch >> kRegionBit) & (kRowRegions - 1);
+        return (epoch & kReading) && (closed & (uint64_t{1} << region));
+      }
+
+      // Capture all remaining epochs before waiting. Otherwise a busy
+      // region can make us wait for one unrelated reader after another.
+      RJ_NOINLINE static void drain_active(uint64_t closed, unsigned first, uint64_t epoch) {
+        std::array<uint64_t, kRowShards> epochs;
+        epochs[first] = epoch;
+        for (unsigned i = first + 1; i < kRowShards; ++i) {
+          epochs[i] = state(i).load();
+        }
+        for (unsigned i = first; i < kRowShards; ++i) {
+          if (!matches(epochs[i], closed)) {
+            continue;
+          }
+          auto &slot = state(i);
+          const uint64_t waiting = epochs[i] | kWaiting;
+          uint64_t old = slot.load();
+          if ((old | kWaiting) != waiting) {
+            continue;
+          }
+          if (!slot.compare_exchange_strong(old, waiting) && old != waiting) {
+            continue;
+          }
+          slot.wait(waiting);
+        }
+      }
+
+      static constexpr uint64_t kReading = 1;
+      static constexpr uint64_t kWaiting = 2;
+      static constexpr unsigned kRegionBit = 2;
+      static constexpr uint64_t kEpochStep = kRowRegions << kRegionBit;
+
+      static std::atomic<uint64_t> &state(unsigned shard) {
+        struct alignas(64) Slot {
+          std::atomic<uint64_t> state{0};
+        };
+        static Slot slots[kRowShards];
+        return slots[shard].state;
+      }
+
+      static unsigned thread_shard() {
+        static std::atomic<unsigned> next{0};
+        static thread_local const unsigned shard =
+            next.fetch_add(1, std::memory_order_relaxed) % kRowShards;
+        return shard;
+      }
+
+      std::atomic<uint64_t> &slot_ = state(thread_shard());
+      uint64_t held_tag_ = 0;
+      uint64_t next_ = 0;
+    };
 
   private:
     friend class LegacyAddressSpaceTestAccess;
@@ -2080,8 +2198,48 @@ private:
       return readers[stripe / kStripesPerLine][shard].locks[stripe % kStripesPerLine];
     }
 
+    static constexpr unsigned kRowShards = 64;
+
+    // Canonical aliases of a backing granule always select the same bit.
+    // Collisions serialize unrelated accesses. Using coarse regions keeps
+    // runs of adjacent rows on one bit without tracking individual keys.
+    static constexpr unsigned kRowRegionShift = 26;
+    static_assert(kRowRegionShift >= kBackingAtomicGranuleShift);
+
+    static constexpr uint64_t row_region(uintptr_t key) {
+      // Resolved reads always have a real key, including the last byte
+      // in the identity namespace. Only writers use the unknown sentinel.
+      return (key >> kRowRegionShift) & (kRowRegions - 1);
+    }
+
+    static constexpr uint64_t row_region_tag(uintptr_t key) {
+      return uint64_t{1} << row_region(key);
+    }
+
+    void lock_exclusive(uintptr_t key) noexcept {
+      primary_.lock();
+      drain_readers(/*wait=*/true);
+      drain_rows(/*wait=*/true, key);
+    }
+
+    bool drain_rows(bool wait, uintptr_t key) noexcept {
+      const uint64_t open = row_sharing_.load(std::memory_order_relaxed);
+      const uint64_t tags = key == UINTPTR_MAX ? UINT64_MAX : row_region_tag(key);
+      if (!(open & tags)) {
+        return true;
+      }
+      // Keep publishing the untouched regions while draining this one.
+      row_sharing_.store(open & ~tags);
+      if (!RowLease::drain(open & tags, wait)) {
+        row_sharing_.store(open);
+        return false;
+      }
+      return true;
+    }
+
     BackingLock primary_;
     std::atomic<bool> sharing_{false};
+    std::atomic<uint64_t> row_sharing_{0};
   };
 
   static size_t backing_atomic_mutex_index(uintptr_t key) {
@@ -2137,8 +2295,15 @@ private:
     return (address & range.mask) + range.delta;
   }
 
-  static std::pair<size_t, size_t> backing_copy_stripes(const uint8_t *host, size_t size,
-                                                        const auto &backing_key) {
+  struct BackingCopyStripes {
+    size_t first, last;
+    // A cross-granule transfer excludes all tags, even if its two
+    // canonical keys happen to hash to the same lock stripe.
+    uintptr_t single_granule_key = UINTPTR_MAX;
+  };
+
+  static BackingCopyStripes backing_copy_stripes(const uint8_t *host, size_t size,
+                                                 const auto &backing_key) {
     const auto first = reinterpret_cast<uintptr_t>(host);
     const auto last = first + size - 1;
     const auto first_key = backing_key(first);
@@ -2146,7 +2311,7 @@ private:
     // All key namespaces preserve the offset within a host granule.
     // Most transfers need only one stripe, including aligned full lines.
     if (((first ^ last) >> kBackingAtomicGranuleShift) == 0) {
-      return {first_index, first_index};
+      return {first_index, first_index, first_key};
     }
     // A transfer crossing host pages may reach two unrelated mappings.
     const auto last_key =
@@ -2179,8 +2344,8 @@ private:
           __builtin_prefetch(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(host) + 64));
         }
       }
-      const auto [first, last] = backing_copy_stripes(host, size, host_backing_key);
-      auto first_lock = backing_atomic_mutex_at(first).lock_copy(into_memory);
+      const auto [first, last, key] = backing_copy_stripes(host, size, host_backing_key);
+      auto first_lock = backing_atomic_mutex_at(first).lock_copy(into_memory, key);
       std::unique_lock<BackingLock> last_lock;
       if (last != first) {
         last_lock = backing_atomic_mutex_at(last).lock_copy(into_memory);
@@ -2224,8 +2389,8 @@ private:
       const size_t chunk = transactions_.chunk_size(address + copied, size - copied);
       auto *target = host + copied;
       auto *value = static_cast<uint8_t *>(local) + copied;
-      const auto [first, last] = backing_copy_stripes(target, chunk, backing_key);
-      first_lock = backing_atomic_mutex_at(first).lock_copy(into_memory);
+      const auto [first, last, key] = backing_copy_stripes(target, chunk, backing_key);
+      first_lock = backing_atomic_mutex_at(first).lock_copy(into_memory, key);
       if (last != first) {
         last_lock = backing_atomic_mutex_at(last).lock_copy(into_memory);
       }
@@ -2996,30 +3161,63 @@ private:
     return extent;
   }
 
-  // Read one resolved driver-sealed row under its transactions' backing locks.
-  void copy_sealed_row(uint64_t address, uint8_t *host, void *local, size_t size) const {
+  // All lock owners must outlive the host fault guard.
+  struct BackingReadLocks {
+    BackingStripeLock::RowLease lease;
+    std::unique_lock<BackingLock> first;
+    std::unique_lock<BackingLock> last;
+  };
+
+  // A resolved span stays in one host page and backing identity range.
+  void read_backing_span(uint64_t address, uint8_t *host, void *local, size_t size,
+                         BackingReadLocks &locks) const {
+    const uintptr_t key = host_backing_key(reinterpret_cast<uintptr_t>(host));
+    constexpr size_t granule = size_t{1} << kBackingAtomicGranuleShift;
+    auto *dst = static_cast<uint8_t *>(local);
+    for (size_t off = 0; off < size;) {
+      const size_t chunk = transactions_.chunk_size(address + off, size - off);
+      const uintptr_t current = key + off;
+      if (chunk > granule - (current % granule) || !locks.lease.try_admit(current)) {
+        // A split transaction still takes both backing stripes in sorted order.
+        locks.lease.release();
+        copy_backing_transactions(address + off, host + off, dst + off, size - off, false,
+                                  locks.first, locks.last);
+        return;
+      }
+      if (chunk == kMaxMemoryTransactionBytes) {
+        std::memcpy(dst + off, host + off, kMaxMemoryTransactionBytes);
+      } else {
+        std::memcpy(dst + off, host + off, chunk);
+      }
+      off += chunk;
+    }
+  }
+
+  void copy_sealed_row(uint64_t address, uint8_t *host, void *local, size_t size,
+                       BackingReadLocks &locks) const {
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
     void *host_page = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(host) &
                                                ~static_cast<uintptr_t>(PAGE_MASK));
     __tsan_acquire(host_page);
 #endif
-    std::unique_lock<BackingLock> first_lock;
-    std::unique_lock<BackingLock> last_lock;
-    copy_backing_transactions(address, host, local, size, false, first_lock, last_lock);
+    read_backing_span(address, host, local, size, locks);
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
     __tsan_release(host_page);
 #endif
   }
 
-  // A single fault guard covers a run of application-owned rows. Keep the
-  // lock owners and the completed prefix outside the guard so a fault releases
-  // the current stripes and leaves the incomplete row out of the destination.
-  size_t copy_guarded_rows(const VmLocalGrantView &grant, uint64_t address, uint64_t stride,
-                           size_t row_bytes, std::span<uint8_t *const> hosts,
-                           std::span<std::byte> dst) const {
+  struct ResolvedRead {
+    uint64_t address;
+    uint8_t *host;
+    size_t offset;
+    uint32_t bytes;
+    bool sealed;
+  };
+
+  // Keep lock owners and the completed prefix outside the host fault guard.
+  size_t copy_guarded_spans(const VmLocalGrantView &grant, std::span<const ResolvedRead> spans,
+                            std::span<std::byte> dst, BackingReadLocks &locks) const {
     volatile size_t completed = 0;
-    std::unique_lock<BackingLock> first_lock;
-    std::unique_lock<BackingLock> last_lock;
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
     // The page acquired for the row in flight, kept in memory so that a
     // recovered fault can still release it.
@@ -3027,24 +3225,23 @@ private:
 #endif
     static_cast<void>(rocjitsu::with_host_access_guard([&] {
       std::array<uint8_t, GpuVmAccess::kMaxContiguousBytes> staging;
-      for (size_t row = 0; row < hosts.size(); ++row) {
-        if (!grant.covers(address + row * stride, row_bytes)) {
+      for (const auto &span : spans) {
+        if (!grant.covers(span.address, span.bytes)) {
           return;
         }
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
-        void *host_page = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(hosts[row]) &
+        void *host_page = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(span.host) &
                                                    ~static_cast<uintptr_t>(PAGE_MASK));
         acquired_page = host_page;
         __tsan_acquire(host_page);
 #endif
-        copy_backing_transactions(address + row * stride, hosts[row], staging.data(), row_bytes,
-                                  false, first_lock, last_lock);
+        read_backing_span(span.address, span.host, staging.data(), span.bytes, locks);
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
         __tsan_release(host_page);
         acquired_page = nullptr;
 #endif
-        std::memcpy(dst.data() + row * row_bytes, staging.data(), row_bytes);
-        completed = row + 1;
+        std::memcpy(dst.data() + span.offset, staging.data(), span.bytes);
+        completed = completed + 1;
       }
     }));
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
@@ -3220,6 +3417,23 @@ private:
     }
   }
 
+  class PteReaderGuard {
+  public:
+    PteReaderGuard(const LegacyPageTableCacheState &state, uint64_t generation)
+        : state_(state.try_acquire(generation) ? &state : nullptr) {}
+    PteReaderGuard(const PteReaderGuard &) = delete;
+    PteReaderGuard &operator=(const PteReaderGuard &) = delete;
+    ~PteReaderGuard() {
+      if (state_) {
+        state_->release();
+      }
+    }
+    explicit operator bool() const { return state_ != nullptr; }
+
+  private:
+    const LegacyPageTableCacheState *state_;
+  };
+
   class PteCache {
   public:
     const LegacyAddressSpace *memory = nullptr;
@@ -3264,6 +3478,8 @@ private:
     std::array<Coverage, 8> coverage_runs;
     // Round-robin replacement position in coverage_runs.
     unsigned next_coverage = 0;
+    // The last admitted run usually supplies the following backing reads.
+    unsigned current_coverage = 0;
   };
 
   /// @brief The command's PTE cache, or this worker thread's persistent cache.
@@ -3449,12 +3665,8 @@ private:
     // admission covers only this callback, never the surrounding quantum.
     if (cache.memory == this && cache.memory_instance == instance_id_ && cache.vmid == vmid &&
         cache.page_key == page_key && cache.found && cache.page_table_cache_state) {
-      auto *state = cache.page_table_cache_state.get();
-      if (state->try_acquire(cache.page_table_cache_generation)) {
-        struct ReaderGuard {
-          LegacyPageTableCacheState *state;
-          ~ReaderGuard() { state->release(); }
-        } reader_guard{state};
+      if (const PteReaderGuard guard{*cache.page_table_cache_state,
+                                     cache.page_table_cache_generation}) {
         return fn(&cache.pte);
       }
     }
@@ -3840,30 +4052,42 @@ private:
       }
     }
     bool policy_fault = false;
-    const bool copied =
-        with_page_mapping(addr, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage page) {
-          // One complete page proves both the translation boundary and
-          // coverage. Keep reads staged and guarded under the mapping lease.
-          if constexpr (!IntoMemory) {
-            if (pte && pte->host_extents.size() == 1) {
-              const auto &extent = pte->host_extents.front();
-              if (extent.gpu_page_offset == 0 && extent.host_backed_bytes == PAGE_SIZE &&
-                  extent.host_ptr) {
-                const auto mapping_lease = rocjitsu::host_mapping_lock().lock_shared();
-                auto *host = extent.host_ptr + (addr & PAGE_MASK);
-                return addressable_prefix(host, chunk) == chunk &&
-                       copy_backing_span(addr, 0, host, copy_bytes, chunk, vmid, false);
-              }
+    const auto read_page = [&](uint8_t *host) {
+      const auto mapping_lease = rocjitsu::host_mapping_lock().lock_shared();
+      return addressable_prefix(host, chunk) == chunk &&
+             copy_backing_span(addr, 0, host, copy_bytes, chunk, vmid, false);
+    };
+    const auto copy = [&] {
+      if constexpr (!IntoMemory && !kCheckAsanBacking) {
+        if (vmid != 0) {
+          // Ingress remembers contiguous runs of complete pages. Pin their
+          // copied PTE generation across the same guarded copy as a page hit.
+          const auto &cache = thread_pte_caches();
+          const auto &run = cache.coverage_runs[cache.current_coverage];
+          if (run.memory == instance_id_ && run.vmid == vmid && run.host_begin &&
+              run.begin <= addr && addr < run.end) {
+            if (const PteReaderGuard guard{*run.policies, run.generation}) {
+              return read_page(reinterpret_cast<uint8_t *>(run.host_begin + (addr - run.begin)));
             }
           }
-          // A sub-page extent is a hard translation boundary even when another
-          // adjacent extent could satisfy the strict transport's coverage test.
-          if (pte && mapped_translation_policy(addr, *pte).contiguous_bytes < chunk) {
-            policy_fault = true;
-            return false;
+        }
+      }
+      return with_page_mapping(addr, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage page) {
+        if constexpr (!IntoMemory) {
+          if (pte && pte->host_extents.size() == 1 && backs_full_page(pte->host_extents.front())) {
+            return read_page(pte->host_extents.front().host_ptr + (addr & PAGE_MASK));
           }
-          return copy_resolved_span(addr, copy_bytes, chunk, vmid, IntoMemory, pte, page);
-        });
+        }
+        // A sub-page extent is a hard translation boundary even when another
+        // adjacent extent could satisfy the strict transport's coverage test.
+        if (pte && mapped_translation_policy(addr, *pte).contiguous_bytes < chunk) {
+          policy_fault = true;
+          return false;
+        }
+        return copy_resolved_span(addr, copy_bytes, chunk, vmid, IntoMemory, pte, page);
+      });
+    };
+    const bool copied = copy();
     if (policy_fault) {
       return {.outcome = CopyOutcome::Faulted, .policy_fault = true};
     }
