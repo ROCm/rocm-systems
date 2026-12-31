@@ -3,12 +3,21 @@ import { expect } from '@playwright/test';
 
 export const RAW_DATA_PREFIX = 'https://raw.githubusercontent.com/ROCm/rocm-systems/refs/heads/gh-pages-rocjitsu/rocjitsu-dashboard/data/';
 
+const isDataFileUrl = (url) => url.startsWith(`${RAW_DATA_PREFIX}runs/`) || url.startsWith(`${RAW_DATA_PREFIX}bundles/`);
+
+// A bundled index loads its bundles in place of the runs they hold.
+function expectedDataFiles(index) {
+  const bundles = index.bundles ?? [];
+  const bundledRuns = bundles.reduce((sum, { runCount }) => sum + runCount, 0);
+  return [...bundles.map(({ file }) => file), ...index.runFiles.slice(bundledRuns)];
+}
+
 export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = {}) {
   const pageErrors = [];
   const dialogs = [];
   const indexResponses = [];
-  const runResponses = new Map();
-  const runRequests = [];
+  const dataResponses = new Map();
+  const dataRequests = [];
   const localDataRequests = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('dialog', async (dialog) => {
@@ -18,12 +27,12 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
   page.on('response', (response) => {
     if (response.url() === `${RAW_DATA_PREFIX}index.json`) {
       indexResponses.push(response);
-    } else if (response.url().startsWith(`${RAW_DATA_PREFIX}runs/`)) {
-      runResponses.set(response.url(), response.ok());
+    } else if (isDataFileUrl(response.url())) {
+      dataResponses.set(response.url(), response.ok());
     }
   });
   page.on('request', (request) => {
-    if (request.url().startsWith(`${RAW_DATA_PREFIX}runs/`)) runRequests.push(request.url());
+    if (isDataFileUrl(request.url())) dataRequests.push(request.url());
     const url = new URL(request.url());
     if (url.origin === new URL(testInfo.project.use.baseURL).origin && url.pathname.startsWith('/data/')) {
       localDataRequests.push(url.href);
@@ -50,7 +59,7 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
       await expect(loadError).toBeVisible();
       await expect(loadError).toHaveText(/^No available test data\s*No published test data is available\.\s*Dashboard values will remain empty until benchmark data is published to the site\.\s*Retry$/);
       await expect(download).toBeDisabled();
-      expect(runRequests, 'Missing publication must not request runs').toEqual([]);
+      expect(dataRequests, 'Missing publication must not request runs').toEqual([]);
       return;
     }
     expect(indexResponse.ok(), 'Published index HTTP status').toBe(true);
@@ -69,11 +78,11 @@ export async function checkPublishedData(page, testInfo, { timeout = 60_000 } = 
     if (index.runFiles.length > 0) {
       expect(source.runs.length).toBeGreaterThan(0);
     } else {
-      expect(runRequests, 'Empty publication must not request runs').toEqual([]);
+      expect(dataRequests, 'Empty publication must not request runs').toEqual([]);
     }
-    expect([...runResponses.keys()].sort())
-      .toEqual(index.runFiles.map((file) => `${RAW_DATA_PREFIX}${file}`).sort());
-    expect([...runResponses.values()].every(Boolean), 'Every published run must load successfully').toBe(true);
+    expect([...dataResponses.keys()].sort())
+      .toEqual(expectedDataFiles(index).map((file) => `${RAW_DATA_PREFIX}${file}`).sort());
+    expect([...dataResponses.values()].every(Boolean), 'Every published run must load successfully').toBe(true);
   } finally {
     expect(pageErrors, 'Uncaught browser page errors').toEqual([]);
     expect(dialogs, 'Unexpected JavaScript dialogs').toEqual([]);

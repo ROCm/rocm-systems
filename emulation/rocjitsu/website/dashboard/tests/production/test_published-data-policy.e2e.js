@@ -70,6 +70,40 @@ test('published smoke accepts a run that loads after a transient HTTP 503', asyn
   expect(attempts).toBe(2);
 });
 
+// Publishes the first two groups of eight runs in bundles and serves them alongside the individual run files.
+function bundledPublication() {
+  const publication = createMaintainedPublication();
+  const bundles = {
+    'bundles/fictional-0.json': publication.runs.slice(0, 8),
+    'bundles/fictional-1.json': publication.runs.slice(8, 16),
+  };
+  publication.index.bundles = Object.keys(bundles).map((file) => ({ file, runCount: 8 }));
+  return { publication, bundles };
+}
+
+test('published smoke loads bundled runs from their bundles and the rest individually', async ({ page }, testInfo) => {
+  const { publication, bundles } = bundledPublication();
+  const { requests } = await installPublication(page, {
+    prefix: RAW_DATA_PREFIX,
+    publication,
+    beforeResponse: ({ relative }) => (Object.hasOwn(bundles, relative)
+      ? { status: 200, contentType: 'application/json', json: bundles[relative] }
+      : undefined),
+  });
+
+  await checkPublishedData(page, testInfo);
+  const dataFiles = requests
+    .map((url) => url.slice(RAW_DATA_PREFIX.length))
+    .filter((file) => file !== 'index.json');
+  expect(dataFiles.sort()).toEqual([...Object.keys(bundles), ...publication.index.runFiles.slice(16)].sort());
+});
+
+test('published smoke rejects a missing bundle', async ({ page }, testInfo) => {
+  const { publication } = bundledPublication();
+  await installPublication(page, { prefix: RAW_DATA_PREFIX, publication });
+  await expect(checkPublishedData(page, testInfo)).rejects.toThrow(/Published data must load successfully|No available test data/);
+});
+
 test('published smoke accepts valid empty index with a successful empty source download', async ({ page }, testInfo) => {
   await installPublication(page, {
     prefix: RAW_DATA_PREFIX,

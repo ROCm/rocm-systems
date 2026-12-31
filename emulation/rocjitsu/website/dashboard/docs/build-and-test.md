@@ -55,11 +55,12 @@ distinguishes three published states: index HTTP 404 requires the specific
 missing-data banner, disabled Download JSON, and no run requests; a valid empty
 `runFiles: []` index requires successful loading and an empty source JSON download,
 without data-error banners or run requests; a nonempty index requires successful
-run loads and a source download matching the index and run count. Unexpected
-alerts, uncaught browser errors, and JavaScript dialogs fail in every state.
+loads of its bundles and remaining runs and a source download matching the index
+and run count. Unexpected alerts, uncaught browser errors, and JavaScript dialogs
+fail in every state.
 Malformed data, incompatible runs, and HTTP or network errors that prevent
-loading the publication fail the smoke test. Index and run requests that recover
-on retry count as successful loads.
+loading the publication fail the smoke test. Index, bundle, and run requests that
+recover on retry count as successful loads.
 
 Pull requests run the deterministic production and fixture suites through
 `npm run verify`. On matching `develop` pushes and manual workflow runs, the
