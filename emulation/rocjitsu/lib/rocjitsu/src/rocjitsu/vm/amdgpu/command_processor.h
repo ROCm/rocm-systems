@@ -385,7 +385,7 @@ public:
     scratch_shader_engine_count_ =
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
     layout_scratch_ids();
-    cu->set_dispatch_driver(dispatch_threads_ > 1, doorbell_event_);
+    set_cu_dispatch_driver(*cu);
     if (auto rank = xcc_id()) {
       cu->set_xcc_id(*rank);
     }
@@ -991,6 +991,8 @@ private:
   /// @brief Process all queues: dispatch undispatched entries, handle non-kernel entries.
   void process_queues();
 
+  bool batches_cu_quanta() const;
+  void set_cu_dispatch_driver(ComputeUnitCore &cu);
   FunctionalQuantumResult run_active_cus_once(simdojo::Tick now);
   void prune_pooled_due_ticks();
   simdojo::Tick next_pooled_due_tick();
@@ -1118,8 +1120,8 @@ private:
   std::optional<uint64_t> max_wgp_lds_bytes(const DispatchEntry &entry) const;
   bool fits_when_idle(const DispatchEntry &entry) const;
 
-  // Clocked placement rotates across shader engines. Cluster members stay
-  // within one engine and rotate across its CUs.
+  // Clocked and WGP-mode placement rotate across shader engines. Cluster
+  // members stay within one engine and rotate across its CUs.
   size_t next_spi_ = 0;
   std::vector<size_t> cluster_cursors_;
   size_t next_queue_idx_ = 0;

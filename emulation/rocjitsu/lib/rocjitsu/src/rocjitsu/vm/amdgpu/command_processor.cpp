@@ -592,6 +592,23 @@ void CommandProcessor::set_shared_dispatch_pool(CpuDispatchPool *pool) {
   }
 }
 
+// WGP and CU queues compete for the same sibling pairs. Use the same
+// admission and retirement order for both, even with one host thread.
+bool CommandProcessor::batches_cu_quanta() const {
+  return exec_mode_ == simdojo::ExecMode::FUNCTIONAL &&
+         (dispatch_threads_ > 1 ||
+          (!cus_.empty() && isa_properties(cus_.front()->arch()).supports_wgp_mode));
+}
+
+void CommandProcessor::set_cu_dispatch_driver(ComputeUnitCore &cu) {
+  // Even a lone CU must yield. A batch holds the queue structure lock,
+  // and the host may need to register or close a queue.
+  const uint32_t step_limit = isa_properties(cu.arch()).supports_wgp_mode
+                                  ? ComputeUnitCore::kFunctionalQuantum
+                                  : UINT32_MAX;
+  cu.set_dispatch_driver(batches_cu_quanta() ? dispatch_threads_ : 0, step_limit, doorbell_event_);
+}
+
 void CommandProcessor::set_dispatch_threads(uint32_t threads) {
   threads = std::max(threads, 1u);
   if (exec_mode_ != simdojo::ExecMode::FUNCTIONAL) {
@@ -601,14 +618,14 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
     return;
   }
 
-  const bool was_pool_driven = dispatch_threads_ > 1;
-  const bool pool_driven = threads > 1;
+  const bool was_pool_driven = batches_cu_quanta();
   dispatch_threads_ = threads;
+  const bool pool_driven = batches_cu_quanta();
   local_dispatch_pool_.reset();
 
   if (was_pool_driven == pool_driven) {
     for (auto *cu : cus_) {
-      cu->set_dispatch_driver(pool_driven, doorbell_event_);
+      set_cu_dispatch_driver(*cu);
     }
     return;
   }
@@ -625,7 +642,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
         continue;
       }
       const simdojo::Tick serial_due = cu->suspend_scheduled_work();
-      cu->set_dispatch_driver(true, doorbell_event_);
+      set_cu_dispatch_driver(*cu);
       if (cu->has_runnable_wfs()) {
         simdojo::Tick tick = serial_due == simdojo::kMaxTick ? now + 1 : serial_due;
         if (tick < now) {
@@ -646,7 +663,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
     if (cu->externally_driven()) {
       continue;
     }
-    cu->set_dispatch_driver(false, doorbell_event_);
+    set_cu_dispatch_driver(*cu);
     if (!cu->has_active_wfs()) {
       continue;
     }
@@ -1182,7 +1199,7 @@ void CommandProcessor::startup() {
       });
   // Waves admitted before engine attachment could not notify the pool driver.
   // Seed those CUs once; admission and resume callbacks maintain the set later.
-  if (dispatch_threads_ > 1) {
+  if (batches_cu_quanta()) {
     for (auto *cu : cus_) {
       on_cu_pool_ready(cu);
     }
@@ -3272,7 +3289,10 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     // SPI selects the CU or sibling-CU WGP based on descriptor mode and
     // resource availability.
     std::optional<ShaderProcessorInput::WorkgroupPlacement> placement;
-    size_t selected_spi = next_spi_;
+    // Spread WGPs across engines. Functional CU-mode dispatches keep
+    // their original starting engine even when a WGP dispatch runs first.
+    const bool rotate_engines = exec_mode_ == simdojo::ExecMode::CLOCKED || entry.wgp_mode;
+    size_t selected_spi = rotate_engines ? next_spi_ : 0;
     if (!spis_.empty()) {
       for (size_t attempt = 0; attempt < spis_.size(); ++attempt) {
         placement = spis_[selected_spi]->allocate_workgroup(entry, global_wg_id);
@@ -3313,7 +3333,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     if (placement_outcome != VmAccessOutcome::Complete) {
       return {.dispatched = dispatched, .outcome = placement_outcome};
     }
-    if (exec_mode_ == simdojo::ExecMode::CLOCKED && !spis_.empty()) {
+    if (rotate_engines && !spis_.empty()) {
       next_spi_ = (selected_spi + 1) % spis_.size();
     }
   }
@@ -3330,11 +3350,10 @@ void CommandProcessor::notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id,
       [&](auto &os) { os << std::format("WG_COMPLETE d={} wg={}", dispatch_id, wg_id); });
   std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
   pending_wg_completions_.push_back({issuer, dispatch_id, wg_id});
-  if (dispatch_threads_ <= 1) {
+  if (dispatch_threads_ <= 1 && !dispatch_workers_active_) {
     drain_pending_wg_completions();
-    // Without worker fan-out, completion arrives on the CP's engine thread, so
-    // retire promptly while another resident dispatch may wait on this signal.
-    // Parallel workers defer all stateful retirement until their batch rejoins.
+    // Outside a batch, a serial caller can retire promptly. During a
+    // batch, drain only after every CU has finished its quantum.
     (void)drain_completions();
   }
 }
@@ -3603,7 +3622,7 @@ void CommandProcessor::on_cu_idle() {
 }
 
 void CommandProcessor::on_cu_pool_ready(ComputeUnitCore *cu) {
-  if (dispatch_threads_ <= 1 || !engine() || cu->externally_driven() || !cu->has_runnable_wfs()) {
+  if (!batches_cu_quanta() || !engine() || cu->externally_driven() || !cu->has_runnable_wfs()) {
     return;
   }
 
@@ -3738,8 +3757,10 @@ FunctionalQuantumResult CommandProcessor::run_active_cus_once(simdojo::Tick now)
     result =
         local_dispatch_pool_->run(active_cu_scratch_, effective_threads, quantum_result_scratch_);
   } else {
-    quantum_result_scratch_.front() = active_cu_scratch_.front()->run_quantum();
-    result = quantum_result_scratch_.front();
+    for (size_t i = 0; i < active_cu_scratch_.size(); ++i) {
+      quantum_result_scratch_[i] = active_cu_scratch_[i]->run_quantum();
+      result.merge(quantum_result_scratch_[i]);
+    }
   }
 
   for (size_t i = 0; i < active_cu_scratch_.size(); ++i) {
@@ -5933,8 +5954,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
 
   bool completion_drain_failed = false;
   auto run_dispatch_workers = [&]() {
-    if (exec_mode_ != simdojo::ExecMode::FUNCTIONAL || dispatch_threads_ <= 1 ||
-        pooled_due_ticks_.empty()) {
+    if (!batches_cu_quanta() || pooled_due_ticks_.empty()) {
       return FunctionalQuantumResult{};
     }
 
@@ -6172,7 +6192,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
     is_primary_ = true;
   }
 
-  if (dispatch_threads_ > 1) {
+  if (batches_cu_quanta()) {
     const simdojo::Tick next = next_pooled_due_tick();
     if (next != simdojo::kMaxTick) {
       arm_dispatch_continuation(next);

@@ -801,18 +801,23 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
   const bool shared_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
   const uint32_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se, shared_ids);
   auto reserve = [&](auto next_id) {
-    std::lock_guard lock(wave_state_mutex_);
-    return place_waves(active_slot_limit_, slot_limit, admission_capacity(), num_vgprs,
-                       waves.size(), [&](uint32_t slot, size_t index) {
-                         auto *wf =
-                             dispatch_wf_at_locked(slot, wg_id, pc, num_sgprs, num_vgprs, wave_size,
-                                                   std::nullopt, launch, next_id());
-                         if (!wf) {
-                           return false;
-                         }
-                         waves[index] = wf;
-                         return true;
-                       });
+    std::unique_lock lock(wave_state_mutex_);
+    const size_t placed =
+        place_waves(active_slot_limit_, slot_limit, admission_capacity(), num_vgprs, waves.size(),
+                    [&](uint32_t slot, size_t index) {
+                      auto *wf = dispatch_wf_at_locked(slot, wg_id, pc, num_sgprs, num_vgprs,
+                                                       wave_size, std::nullopt, launch, next_id());
+                      if (!wf) {
+                        return false;
+                      }
+                      waves[index] = wf;
+                      return true;
+                    });
+    lock.unlock();
+    if (placed && launch == Launch::Immediate) {
+      schedule_work();
+    }
+    return placed;
   };
   if (!shared_ids) {
     return reserve([] { return kNoShaderEngineScratchId; });
@@ -859,10 +864,15 @@ Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint6
       return nullptr;
     }
   }
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-  return dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block,
-                               Launch::Immediate,
-                               shader_engine_scratch_id.value_or(kNoShaderEngineScratchId));
+  std::unique_lock lock(wave_state_mutex_);
+  auto *wave = dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size,
+                                     register_block, Launch::Immediate,
+                                     shader_engine_scratch_id.value_or(kNoShaderEngineScratchId));
+  lock.unlock();
+  if (wave) {
+    schedule_work();
+  }
+  return wave;
 }
 
 Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t pc,
@@ -964,11 +974,10 @@ Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id
        << std::hex << pc << std::dec << " wg=" << wg_id << " pid=" << wf->process_id();
   });
 
-  if (launch == Launch::Immediate) {
-    if (wave_reservation_handler_) {
-      wave_reservation_handler_(*wf);
-    }
-    schedule_work();
+  // The caller schedules work after releasing the wave-state lock. A
+  // pooled wakeup takes the CP queue lock, which precedes this lock.
+  if (launch == Launch::Immediate && wave_reservation_handler_) {
+    wave_reservation_handler_(*wf);
   }
   return wf;
 }

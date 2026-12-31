@@ -503,20 +503,26 @@ A producer writes an AQL packet into the ring and rings the doorbell; the poll
 thread notices the change and fires the doorbell event. For each workgroup in
 this XCD's share -- the whole grid unless the queue fans out, in which case the
 owner hands each peer its shard through `accept_fanout_shard()` and every CP
-walks only its own -- the CP calls `dispatch_wf()` on the next CU in round-robin
-order. `dispatch_wf()`
-self-schedules the CU's tick via `schedule_work()`; there is no separate
-`activate()` call.
+walks only its own -- the CP selects a placement and calls `dispatch_wf()`
+for each wave. In WGP mode it rotates across shader engines and eligible
+CU pairs. Each pair alternates its preferred CU. All waves of a workgroup
+still run on one CU, which owns the barriers and completion for that group.
 
-Each CU runs its dispatched wavefronts independently. With serial CU dispatch,
-the CU is self-driving: `dispatch_wf()` calls `schedule_work()`, which schedules
-a tick event (only when the CU has runnable wavefronts) that calls
-`execute_quantum()`. With pooled functional dispatch, the CP owns the
-continuation event, gathers its runnable CUs, and submits one `run_quantum()`
-task per CU to the SoC's shared host pool. Pool workers mutate only their
-assigned CU state; the CP waits for the batch and then performs queue
-advancement, completion publication, cache maintenance, and cross-CU effects on
-its engine thread.
+A self-driven CU uses `schedule_work()` to schedule `execute_quantum()` when
+it has runnable waves. With batched functional dispatch, the CP owns the
+continuation event and runs one `run_quantum()` per CU due at that tick.
+After the batch, the CP handles queue advancement, completion publication,
+cache maintenance and cross-CU effects on its engine thread.
+
+On WGP-capable targets, functional dispatch uses batches even with a single
+CPU thread. That thread runs the CUs in sequence. With more threads the
+SoC's shared pool runs the same batch in parallel. Each worker mutates
+only the state of its assigned CU. Competing CU- and WGP-mode queues
+see the same free pairs when the CP refills them. The CP limits each CU
+to `kFunctionalQuantum` steps per batch even if its configured quantum
+is larger or unbounded. This lets other CUs run and the CP publish
+completion signals while a kernel is polling. Even a lone CU must yield
+so the CP releases the lock that protects queue registration and teardown.
 
 The pool is host acceleration machinery, not part of the modeled GPU topology.
 Its thread budget includes the calling CP thread plus retained workers, and
@@ -588,12 +594,12 @@ producer writes an AQL packet into the ring, then rings the doorbell
               fetch_from_queue() reads the packet and builds a DispatchEntry
                 (a fanned-out packet also hands each peer XCD its shard here)
               then, for each workgroup of this XCD's share:
-                cu = next CU (round-robin)
+                cu = select an eligible CU for this dispatch mode
                 cu->dispatch_wf(wg_id, pc, sgprs, vgprs)
                   └── find idle slot, allocate SGPR/VGPR blocks
                       initialize wavefront state (pc, wg_id)
-                      serial: schedule_work() -> CU tick event
-                      pooled: CP continuation -> shared SoC pool -> CU quantum
+                      self-driven: schedule_work() -> CU tick event
+                      batched: CP continuation -> CU quantum on caller or pool
 ```
 
 The in-flight record the CP builds from that packet is a `DispatchEntry`, which
