@@ -73,6 +73,8 @@ if(HIP_FOUND AND rocjpeg_FOUND AND rocprofiler-register_FOUND AND Threads_FOUND)
     set(LINK_LIBRARY_LIST ${LINK_LIBRARY_LIST} rocprofiler-register::rocprofiler-register)
     # threads
     set(LINK_LIBRARY_LIST ${LINK_LIBRARY_LIST} Threads::Threads)
+    # dlsym, used to list extra /dev/dri entries
+    set(LINK_LIBRARY_LIST ${LINK_LIBRARY_LIST} ${CMAKE_DL_LIBS})
     # sample app exe
     list(APPEND SOURCES ${PROJECT_SOURCE_DIR} rocjpegnegativetest.cpp rocjpeg_api_negative_tests.cpp)
     add_executable(${PROJECT_NAME} ${SOURCES})

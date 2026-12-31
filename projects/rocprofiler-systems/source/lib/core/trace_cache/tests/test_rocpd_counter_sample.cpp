@@ -177,7 +177,10 @@ TEST_F(rocpd_counter_sample_test_interface, schema_with_thread_links_track_to_th
     schema.thread_id                      = k_unseen_thread;
     static_cast<void>(m_metadata->add_counter_schema(schema));
 
-    process();
+    process([](rocpd_processor_t<policy>& processor) {
+        processor.handle(parsed_counter_sample{
+            .schema_id = 0, .timestamp_ns = k_first_ts, .values = { k_busy, k_temp } });
+    });
 
     for(const auto& track : writer().tracks())
     {

@@ -6785,6 +6785,30 @@ TEST_F(L1CacheMtypeTest, OrderedVectorRunRequiresAdmissionAcrossLocalGrants) {
   EXPECT_EQ(result, (std::array<uint32_t, 2>{}));
 }
 
+TEST_F(L1CacheMtypeTest, GrantedVectorReadsFallBackForAnIncompleteLine) {
+  using namespace rocjitsu::amdgpu;
+  ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::RW));
+  std::memcpy(first_page_.data(), &kFirst, sizeof(kFirst));
+  process_.page_table_[kBase >> rocjitsu::KfdProcess::kPageShift].host_extents = {
+      {first_page_.data(), sizeof(kFirst), 0, LegacyHostExtentOwner::Application}};
+  GpuVmAccessBatchGuard batch;
+  L1VectorCache l1(&l2_);
+  l1.set_gpu_vm(&gpu_vm_);
+
+  // Two disjoint reads share the grant and line. Only the first can fall
+  // back to a partial fill. Its cached bytes must survive the second fault.
+  const uint64_t addresses[] = {kBase, kBase + 2 * sizeof(uint32_t)};
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    std::array<uint32_t, 2> observed{kFirstReplacement, kSecondReplacement};
+    EXPECT_EQ(l1.load(addresses, 3, sizeof(uint32_t), 1,
+                      reinterpret_cast<uint8_t *>(observed.data()), Mtype::RW, false, false, 2,
+                      kVmid),
+              VmAccessOutcome::Faulted);
+    EXPECT_EQ(observed, (std::array{kFirst, kSecondReplacement}));
+    std::memcpy(first_page_.data(), &kFirstReplacement, sizeof(kFirstReplacement));
+  }
+}
+
 TEST_F(L1CacheMtypeTest, GrantedVectorRunChecksBackingAndBypassPerTransaction) {
   using namespace rocjitsu::amdgpu;
   ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::RW));

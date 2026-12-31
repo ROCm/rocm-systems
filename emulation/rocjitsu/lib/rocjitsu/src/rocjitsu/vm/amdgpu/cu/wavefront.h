@@ -185,33 +185,38 @@ public:
 
   /// @brief Return the number of allocated vector registers.
   /// @returns Per-dispatch VGPR allocation count.
-  uint32_t num_vgprs() const { return num_vgprs_; }
+  uint32_t num_vgprs() const { return vgpr_alloc_.count; }
 
   // GFX10 wave64 shared VGPRs follow the private allocation. Lane i and
   // lane i+32 name the same word in this register range.
   void set_shared_vgpr_count(uint32_t count) {
-    assert(count <= num_vgprs_ && (!count || wf_size_ == 64));
-    shared_vgprs_ = {vgpr_alloc_.base + num_vgprs_ - count, count};
+    assert(count <= num_vgprs() && (!count || wf_size_ == 64));
+    shared_vgprs_ = {vgpr_alloc_.base + num_vgprs() - count, count};
   }
   const RegAllocation &shared_vgprs() const { return shared_vgprs_; }
   RegAllocation logical_shared_vgprs() const {
-    return {num_vgprs_ - shared_vgprs_.count, shared_vgprs_.count};
+    return {num_vgprs() - shared_vgprs_.count, shared_vgprs_.count};
   }
   bool overlaps_shared_vgprs(uint32_t base, uint32_t count) const {
     return shared_vgprs_.count && count && base < shared_vgprs_.base + shared_vgprs_.count &&
            uint64_t{base} + count > shared_vgprs_.base;
   }
   uint32_t accum_vgpr_base() const { return accum_vgpr_base_; }
-  void set_accum_vgpr_base(uint32_t base) { accum_vgpr_base_ = base; }
+  void set_accum_vgpr_base(uint32_t base) {
+    accum_vgpr_base_ = base;
+    const uint32_t ordinary = base ? std::min(num_vgprs(), base) : num_vgprs();
+    const uint32_t accum = base ? num_vgprs() - ordinary : ordinary;
+    static_assert(ACC_VGPR_OFFSET <= UINT16_MAX);
+    vgpr_bank_counts_[0] = static_cast<uint16_t>(std::min(ordinary, ACC_VGPR_OFFSET));
+    vgpr_bank_counts_[1] = static_cast<uint16_t>(std::min(accum, ACC_VGPR_OFFSET));
+  }
 
   /// GFX90A places AccVGPRs after this many ordinary VGPRs in the unified allocation.
   void set_accum_offset(uint32_t offset) { set_accum_vgpr_base(offset); }
   /// Architectural VGPR or AccVGPR range in the wave's logical register file. CDNA2–4
   /// descriptors split the total allocation at ACCUM_OFFSET; direct dispatch can omit it.
   RegAllocation vgpr_bank(bool acc) const {
-    const auto ordinary = accum_vgpr_base_ ? std::min(num_vgprs_, accum_vgpr_base_) : num_vgprs_;
-    const auto count = acc && accum_vgpr_base_ ? num_vgprs_ - ordinary : ordinary;
-    return {acc ? ACC_VGPR_OFFSET : 0u, std::min(count, ACC_VGPR_OFFSET)};
+    return {acc ? ACC_VGPR_OFFSET : 0u, vgpr_bank_counts_[acc]};
   }
   bool unified_vgpr_range_is_allocated(uint32_t index, uint32_t words) const {
     return vgpr_bank(index >= ACC_VGPR_OFFSET).contains(index, words);
@@ -250,16 +255,23 @@ public:
   /// @brief Write the raw MODE register value.
   void set_mode_raw(uint32_t val) {
     mode_raw_ = val;
-    vgpr_msb_mode_ = mode_layout_to_set_vgpr_msb(
+    vgpr_index_mode_ = mode_layout_to_set_vgpr_msb(
         static_cast<uint8_t>((val & VGPR_MSB_MODE_MASK) >> VGPR_MSB_MODE_SHIFT));
+    if (mode_has_gpr_idx_en_ && (val & GPR_IDX_EN_BIT)) {
+      vgpr_index_mode_ |= kRelativeVgprIndex;
+    }
   }
 
   /// @brief Return current S_SET_VGPR_MSB-format VGPR high-bank bits.
-  uint8_t vgpr_msb_mode() const { return vgpr_msb_mode_; }
+  uint8_t vgpr_msb_mode() const { return static_cast<uint8_t>(vgpr_index_mode_); }
+
+  /// Whether MODE supplies any VGPR bank bits or enables relative indexing.
+  bool has_vgpr_index_mode() const { return vgpr_index_mode_ != 0; }
 
   /// @brief Set current S_SET_VGPR_MSB-format VGPR high-bank bits.
   void set_vgpr_msb_mode(uint8_t val) {
-    vgpr_msb_mode_ = val;
+    static_assert((VGPR_MSB_MODE_MASK & GPR_IDX_EN_BIT) == 0);
+    vgpr_index_mode_ = (vgpr_index_mode_ & kRelativeVgprIndex) | val;
     uint32_t mode_bits = static_cast<uint32_t>(set_vgpr_msb_to_mode_layout(val))
                          << VGPR_MSB_MODE_SHIFT;
     mode_raw_ = (mode_raw_ & ~VGPR_MSB_MODE_MASK) | mode_bits;
@@ -325,7 +337,7 @@ public:
     }
     // The zero field for None precedes Src0/Src1/Src2/Dst. Padding the byte
     // with that field makes every role one shift without a selector switch.
-    return ((uint32_t{vgpr_msb_mode_} << 2) >> (field * 2)) & 3u;
+    return ((uint32_t{vgpr_msb_mode()} << 2) >> (field * 2)) & 3u;
   }
 
   /// @brief Return the wavefront slot index within the CU.
@@ -740,7 +752,7 @@ public:
 
   bool dx10_clamp() const { return (mode_raw_ & DX10_CLAMP_BIT) != 0; }
   bool ieee_mode() const { return (mode_raw_ & IEEE_BIT) != 0; }
-  bool gpr_idx_en() const { return mode_has_gpr_idx_en_ && ((mode_raw_ & GPR_IDX_EN_BIT) != 0); }
+  bool gpr_idx_en() const { return (vgpr_index_mode_ & kRelativeVgprIndex) != 0; }
   bool fp16_ovfl() const { return (mode_raw_ & FP16_OVFL_BIT) != 0; }
 
   /// @brief Return MODE.CSP, the number of pending fork stack entries.
@@ -1518,7 +1530,7 @@ public:
     cluster_rank_ = 0;
     cluster_size_ = 1;
     direct_sgpr_count_ = 0;
-    num_vgprs_ = 0;
+    vgpr_bank_counts_ = {};
     accum_vgpr_base_ = 0;
     sgpr_alloc_ = {};
     vgpr_alloc_ = {};
@@ -1658,6 +1670,12 @@ private:
   uint8_t clause_run_ = 0;
   mutable LdsSourceRead lds_source_read_{}; ///< Valid for one instruction when bytes is nonzero.
 
+  // Resolve both indexing modes together on a MODE write. The low byte keeps
+  // the S_SET_VGPR_MSB selectors so an ordinary tuple needs one zero check.
+  static constexpr uint16_t kRelativeVgprIndex = 1u << 8;
+  uint16_t vgpr_index_mode_ = 0;
+  bool setreg_vgpr_msb_hazard_ = false; ///< Drop an immediately following S_SET_VGPR_MSB.
+
 protected:
   /// @brief Construct a wavefront bound to a CU slot.
   /// @param cu Parent compute unit (permanent binding).
@@ -1717,9 +1735,9 @@ protected:
   uint32_t max_wf_size_ = 0;       ///< Maximum wavefront width supported by the ISA.
   uint32_t direct_sgpr_count_ = 0; ///< Ordinary scalar window after target allocation rules.
   uint32_t accum_vgpr_base_ = 0;   ///< CDNA4 descriptor split. Zero for descriptor-less waves.
-  uint32_t num_vgprs_ = 0;         ///< Allocated vector registers (set at dispatch).
-  uint32_t max_sgprs_ = 0;         ///< ISA maximum SGPRs per wavefront.
-  uint32_t max_vgprs_ = 0;         ///< ISA maximum VGPRs per wavefront.
+  std::array<uint16_t, 2> vgpr_bank_counts_{}; ///< Ordinary and accumulator VGPR counts.
+  uint32_t max_sgprs_ = 0;                     ///< ISA maximum SGPRs per wavefront.
+  uint32_t max_vgprs_ = 0;                     ///< ISA maximum VGPRs per wavefront.
 
   RegAllocation sgpr_alloc_; ///< Slice in CU's SGPR file.
   RegAllocation shared_vgprs_;
@@ -1758,13 +1776,11 @@ private:
   SgprPair vcc_;
   uint32_t m0_ = 0; ///< M0 special register (misc addressing).
   uint32_t ib_sts2_gfx11_ = 0;
-  bool mode_has_gpr_idx_en_ = false; ///< True when MODE[27] is GPR_IDX_EN.
+  const bool mode_has_gpr_idx_en_; ///< True when MODE[27] is GPR_IDX_EN.
   // Immutable across wave reuse and helper execution. Disabled accesses skip
   // register indexing and shadow loads before consulting diagnostic state.
   const bool memory_wait_checks_enabled_;
-  uint8_t vgpr_msb_mode_ = 0;           ///< S_SET_VGPR_MSB layout for MODE VGPR_MSB bits.
-  bool setreg_vgpr_msb_hazard_ = false; ///< Drop an immediately following S_SET_VGPR_MSB.
-  uint32_t wave_sched_mode_raw_ = 0;    ///< WAVE_SCHED_MODE register state.
+  uint32_t wave_sched_mode_raw_ = 0; ///< WAVE_SCHED_MODE register state.
   uint32_t gfx12_excp_flag_user_extra_raw_ = 0;
   uint32_t gfx12_trap_ctrl_raw_ = 0;
   uint32_t gfx1250_xnack_state_priv_raw_ = 0;
