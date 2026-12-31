@@ -13,6 +13,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_power_info()` reporting a `power_limit` of 0 when the driver's power cap value does not parse**.  
+  - The power cap and bad page threshold readers only treated an empty file as a parse failure, so non-numeric contents were reported as success with the value left unwritten. `power_limit` now stays `N/A`, and `amdsmi_get_gpu_bad_page_threshold()` returns `AMDSMI_STATUS_API_FAILED`.
+
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 
