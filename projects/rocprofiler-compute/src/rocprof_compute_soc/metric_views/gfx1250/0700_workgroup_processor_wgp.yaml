@@ -173,15 +173,6 @@ tables:
   - metric: compute.pipeline_util_smacc
   - metric: compute.pipeline_util_double_precision
   - metric: compute.pipeline_util_xdl
-- title: WGP Latencies
-  header:
-    metric: Metric
-    avg: Avg
-    min: Min
-    max: Max
-    unit: Unit
-  metrics:
-  - metric: lds.access_lat
 - title: WGP-TXA Interface
   header:
     metric: Metric
