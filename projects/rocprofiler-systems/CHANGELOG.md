@@ -69,6 +69,14 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `rocshmem` are removed; use `hip_api`, `hsa_api`, `kernel_dispatch`, `memory_copy`,
   `memory_allocation`, and `rocshmem_api`. `rocsys traces --help` lists the defaults and
   the short names; run `rocsys avail -S -d -r ROCM_DOMAINS` for every domain name.
+- `rocsys <subcommand> --traces` is renamed to `--trace`. `--traces` still works, prints a
+  warning, and will be removed in a future release. `rocsys trace --help` replaces
+  `rocsys traces --help`.
+- `rocsys profile` reads its own options instead of forwarding them to `rocprof-sys-run`,
+  and an option it does not have, such as `--rocm`, `-o`, or `--export-config`, is an
+  error. `rocsys profile --help` lists the option categories. An option on the command
+  line overrides `--preset`. `--trace` selects what is traced; for the Perfetto output, use
+  `--output-format pftrace`. `rocsys profile --list-presets` and `--explain` need no `--`.
 
 ### Resolved issues
 

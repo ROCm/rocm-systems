@@ -12,8 +12,9 @@ The ``rocsys`` command is a new unified command-line entry point for profiling.
 Running ``rocsys -- ./app`` or ``rocsys profile -- ./app`` produces a full trace
 profile, and ``rocsys rewrite`` runs ``rocprof-sys-instrument`` in binary-rewrite
 mode (``-o``). A ``rocsys`` subcommand selects the tool. ``rocsys`` reads its own
-options, described in :ref:`rocsys-options`, and forwards every other argument after the
-subcommand, unchanged and in order, to the selected tool.
+options, described in :ref:`rocsys-options`. It also reads every option of ``profile``,
+described in :ref:`rocsys-profile-options`. For the other subcommands, it forwards every
+other argument, unchanged and in order, to the selected tool.
 
 Usage
 =====
@@ -31,15 +32,15 @@ Usage
 ``rocsys -- ./app``, ``rocsys --preset=balanced -- ./app``, and
 ``rocsys profile -- ./app`` produce a full trace profile. With no other flags,
 a profile records a rocpd trace of the default ROCm domains and default GPU
-telemetry. You can change the data that is collected by using ``--preset`` or
-domain flags, as described in :doc:`using-preset-profiles`.
+telemetry. You can change the data that is collected by using ``--trace``,
+``--preset``, ``--gpu``, or ``--cpu``.
 
 The application and its arguments always follow ``--``. ``rocsys`` reports an error
 for a command without ``--``, such as ``rocsys python ./script.py`` or
 ``rocsys rewrite -o app.inst ./app``, because it cannot tell the application from a
-tool option's value. A command that runs no application still ends with ``--``, as in
-``rocsys --preset=balanced --export-config --``. ``avail`` and ``attach`` run no
-application and take no ``--``.
+tool option's value. ``rocsys profile --list-presets`` and
+``rocsys profile --explain=<preset>`` run no application and need no ``--``. ``avail`` and
+``attach`` run no application and take no ``--``.
 
 ``rocsys`` with no arguments prints the top-level help. ``rocsys --version``
 prints the version. Print the top-level help, or run a profile with a preset:
@@ -66,7 +67,7 @@ option: ``rocsys causal --log-level debug -- ./app`` uses the ``--log-level`` of
 
    * - Option
      - Effect
-   * - ``--traces <names>``
+   * - ``--trace <names>``
      - Selects what is traced: ROCm domains, named as ``ROCPROFSYS_ROCM_DOMAINS``
        names them (for example ``hip_runtime_api``, ``kernel_dispatch``, or
        ``memory_copy``), the short names ``hip`` (``hip_api``), ``hsa``
@@ -80,54 +81,82 @@ option: ``rocsys causal --log-level debug -- ./app`` uses the ``--log-level`` of
 
 .. code-block:: shell
 
-   rocsys --traces hip mpi -- ./app
-   rocsys --traces hip,mpi -- ./app
-   rocsys --traces hip --traces mpi -- ./app
-   rocsys instrument --traces kernel_dispatch -- ./app
+   rocsys --trace hip mpi -- ./app
+   rocsys --trace hip,mpi -- ./app
+   rocsys --trace hip --trace mpi -- ./app
+   rocsys instrument --trace kernel_dispatch -- ./app
    rocsys --output-path out --log-level debug -- ./app
 
-Names are separated by spaces or commas, and ``--traces`` can be repeated. With ``=``,
-separate names with commas only: ``--traces=hip,mpi``. An unknown name, or a domain the
-installed ROCprofiler-SDK does not support, is an error. ``rocsys traces --help`` lists
+Names are separated by spaces or commas, and ``--trace`` can be repeated. With ``=``,
+separate names with commas only: ``--trace=hip,mpi``. An unknown name, or a domain the
+installed ROCprofiler-SDK does not support, is an error. ``rocsys trace --help`` lists
 the domains traced by default, and ``rocsys avail -S -d -r ROCM_DOMAINS`` lists every
 domain name.
-``--traces`` is the whole selection: a name you leave out is not traced, so
-``rocsys --traces hip -- ./app`` also turns MPI tracing off. Without ``--traces``, the
-tool's own defaults apply.
+``--trace`` is the whole selection: a name you leave out is not traced, so
+``rocsys --trace hip -- ./app`` also turns MPI and OpenMP tracing off. Without
+``--trace``, the tool's own defaults apply.
+
+``--traces``, the earlier spelling of ``--trace``, still works and prints a warning. It
+will be removed in a future release. ``--trace`` is not the ``--trace`` switch of
+``rocprof-sys-run``, which turns the Perfetto output on: with ``rocsys profile``, use
+``--output-format pftrace`` for that.
+
+.. _rocsys-profile-options:
+
+Options of rocsys profile
+=========================
+
+``rocsys profile --help`` lists the option categories, ``rocsys profile --help=<topic>``
+describes one category or option, and ``rocsys profile --help=all`` describes every
+option. The options are not the same as those of ``rocprof-sys-run``. An option that
+``rocsys profile`` does not have, such as ``--rocm``, ``-o``, or ``--export-config``, is an
+error and the application does not run.
+
+.. code-block:: shell
+
+   rocsys profile --list-presets
+   rocsys profile --explain=balanced
+   rocsys profile --preset=balanced --gpu=temp,power -- ./app
+   rocsys profile --output-format pftrace -- ./app
 
 .. _rocsys-precedence:
 
 Setting precedence
 ==================
 
-``rocsys`` uses the order below, and the highest source in this list wins:
+For ``profile``, the highest source in this list wins:
 
-#. A tool option forwarded by ``rocsys``, such as ``--rocm`` or ``-o``, or a preset
-   named with ``--preset``. Where both set the same thing, ``--rocm`` overrides the
-   preset, but the preset overrides ``--gpu`` and ``--cpu``, and overrides ``-o`` when
-   the preset sets an output path.
-#. A ``rocsys`` option: ``--traces``, ``--output-path``, or ``--log-level``.
+#. An option on the command line. This includes the ``rocsys`` options.
+#. A preset named with ``--preset``.
 #. An environment variable.
 #. A configuration file (:ref:`creating-a-configuration-file`).
+#. The built-in default.
+
+An option given without its value, such as ``--gpu``, also overrides the preset.
+
+For ``instrument``, ``python``, and ``attach``, the highest source in this list wins:
+
+#. A tool option forwarded by ``rocsys``.
+#. A ``rocsys`` option: ``--trace``, ``--output-path``, or ``--log-level``.
+#. An environment variable.
+#. A configuration file.
 #. The tool's built-in default.
 
 .. note::
 
-   This order might change in a future release. Don't rely on a preset to override
-   ``--traces``, ``--output-path``, or ``--log-level``.
+   This order might change in a future release.
 
-``rocsys`` writes only an option you type, and that write replaces the environment
-variable of the same name. The tool then applies the preset and its own command line, so
-``rocsys --traces hip --rocm=hsa -- ./app`` keeps the domains from ``--rocm``.
-With no ``rocsys`` option for a setting, the shell value is left unchanged.
-For ``rewrite``, pass ``--traces`` when the rewritten binary runs, as in
-``rocsys --traces hip -- ./app.inst``.
+``rocsys`` writes only what you select, and that write replaces the environment
+variable of the same name. With no option or preset for a setting, the shell value is
+left unchanged.
+For ``rewrite``, pass ``--trace`` when the rewritten binary runs, as in
+``rocsys --trace hip -- ./app.inst``.
 
 ``rocsys --help`` lists these options after the subcommands. ``rocsys <subcommand> --help``,
-``-h``, or ``-?`` names the tool whose own ``--help`` lists every other option, and also
-lists these options for ``profile``, ``instrument``, ``python``, and ``attach``. A help topic
-such as ``rocsys profile --help=tracing`` is passed to the tool. A ``--help`` after ``--``
-belongs to the application.
+``-h``, or ``-?`` lists these options for ``profile``, ``instrument``, ``python``, and
+``attach``. For ``profile``, it also lists the categories of the ``profile`` options. For the
+other subcommands, it names the tool whose own ``--help`` lists every other option. A
+``--help`` after ``--`` belongs to the application.
 
 Subcommands
 ===========
@@ -204,7 +233,7 @@ There is no ``sample`` subcommand. ``rocsys sample -- ./app`` reports an unknown
 subcommand error.
 
 To turn call-stack sampling on during a profile run, pass ``--sample``
-(``-S``) or ``--cpu``. ``--sample`` accepts a timer, ``cputime`` or
+or ``--cpu``. ``--sample`` accepts a timer, ``cputime`` or
 ``realtime``. ``--cpu`` sets the sampling frequency in Hz and defaults to
 100 Hz. The same flags apply when ``profile`` is implicit:
 

@@ -20,8 +20,8 @@ The following example runs use the ``rocprof-sys-run`` tool.
 ``rocprof-sys-sample`` also accepts ``--preset``. Sampling mode enables
 call-stack sampling by default. A ``rocprof-sys-run`` launch enables sampling
 only when the preset or a sampling flag turns it on. The experimental
-``rocsys profile`` command accepts the same preset and domain flags. See
-:doc:`using-rocsys`.
+``rocsys profile`` command accepts ``--preset``, ``--list-presets``, ``--explain``,
+``--gpu``, and ``--cpu``, but not the other flags on this page. See :doc:`using-rocsys`.
 
 .. code-block:: shell
 

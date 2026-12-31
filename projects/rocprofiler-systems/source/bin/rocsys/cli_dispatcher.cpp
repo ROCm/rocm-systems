@@ -19,16 +19,19 @@ namespace rocprofsys::cli
 {
 namespace
 {
-constexpr std::string_view k_help_short      = "-h";
-constexpr std::string_view k_help_alt_short  = "-?";
-constexpr std::string_view k_help_long       = "--help";
-constexpr std::string_view k_help_long_eq    = "--help=";
-constexpr std::string_view k_version_long    = "--version";
-constexpr std::string_view k_output_short    = "-o";
-constexpr std::string_view k_output_long     = "--output";
-constexpr std::string_view k_output_long_eq  = "--output=";
-constexpr std::string_view k_output_short_eq = "-o=";
-constexpr std::size_t      k_min_name_column = 14;
+constexpr std::string_view k_help_short        = "-h";
+constexpr std::string_view k_help_alt_short    = "-?";
+constexpr std::string_view k_help_long         = "--help";
+constexpr std::string_view k_help_long_eq      = "--help=";
+constexpr std::string_view k_version_long      = "--version";
+constexpr std::string_view k_list_presets_long = "--list-presets";
+constexpr std::string_view k_explain_long      = "--explain";
+constexpr std::string_view k_explain_long_eq   = "--explain=";
+constexpr std::string_view k_output_short      = "-o";
+constexpr std::string_view k_output_long       = "--output";
+constexpr std::string_view k_output_long_eq    = "--output=";
+constexpr std::string_view k_output_short_eq   = "-o=";
+constexpr std::size_t      k_min_name_column   = 14;
 constexpr std::string_view k_docs_url =
     "https://rocm.docs.amd.com/projects/rocprofiler-systems/en/latest/";
 
@@ -97,7 +100,7 @@ details_hint(std::string_view program)
 {
     return fmt::format(
         "Use '{0} <option> --help' for one rocsys option in full, such as\n"
-        "'{0} traces --help', '{0} --help=<category>' for one category,\n"
+        "'{0} trace --help', '{0} --help=<category>' for one category,\n"
         "and '{0} --help=all' for every option.\n",
         program);
 }
@@ -135,6 +138,16 @@ asks_for_help(int argc, char** argv, int start)
 make_tool_result(const subcommand_spec* spec, bool strip_subcommand, int argc,
                  char** argv)
 {
+    const auto options =
+        before_separator(payload(argc, argv, payload_index(strip_subcommand)));
+    const auto topic = std::ranges::find_if(options, is_topic_help_flag, as_text);
+    if(spec->make_catalog != nullptr && topic != options.end())
+    {
+        return { .kind             = dispatch_kind::show_subcommand_help,
+                 .spec             = spec,
+                 .strip_subcommand = strip_subcommand,
+                 .topic            = help_topic(*topic) };
+    }
     const auto kind = asks_for_help(argc, argv, payload_index(strip_subcommand))
                           ? dispatch_kind::show_subcommand_help
                           : dispatch_kind::run_subcommand;
@@ -159,9 +172,27 @@ separator_error(std::string_view command, std::string_view app, std::string_view
         command, app, help_hint(program));
 }
 
+/// Whether @p token is an option that prints something about the presets and exits.
+[[nodiscard]] bool
+is_preset_action(std::string_view token) noexcept
+{
+    return token == k_list_presets_long || token == k_explain_long ||
+           token.starts_with(k_explain_long_eq);
+}
+
+/// Whether @p options, the ones before "--", make @p spec run no application: a tool help
+/// topic, as in "rocsys profile --help=all", or a preset action of a subcommand whose
+/// options rocsys reads.
+[[nodiscard]] bool
+runs_no_application(const subcommand_spec& spec, std::span<char*> options)
+{
+    return std::ranges::any_of(options, is_topic_help_flag, as_text) ||
+           (spec.make_catalog != nullptr &&
+            std::ranges::any_of(options, is_preset_action, as_text));
+}
+
 /// @p result, or an error when it runs a subcommand with requires_app without "--", or
-/// one without requires_app with "--". A tool help topic, as in
-/// "rocsys profile --help=all", runs no application.
+/// one without requires_app with "--". Options that run no application need no "--".
 [[nodiscard]] dispatch_result
 check_separator(dispatch_result result, int argc, char** argv, std::string_view program)
 {
@@ -174,8 +205,7 @@ check_separator(dispatch_result result, int argc, char** argv, std::string_view 
     const auto  options = before_separator(args);
     const bool  has_separator = options.size() < args.size();
     const auto  command       = command_name(program, spec, result.strip_subcommand);
-    if(spec.requires_app && !has_separator &&
-       !std::ranges::any_of(options, is_topic_help_flag, as_text))
+    if(spec.requires_app && !has_separator && !runs_no_application(spec, options))
     {
         return { .kind          = dispatch_kind::error,
                  .error_message = separator_error(command, "<app>", program) };
@@ -328,7 +358,7 @@ rocsys options:
 {options}Examples:
   {program} -- ./app
   {program} profile -- ./app
-  {program} --traces hip mpi -- ./app
+  {program} --trace hip mpi -- ./app
   {program} instrument -- ./app
   {program} rewrite -- ./app
 
