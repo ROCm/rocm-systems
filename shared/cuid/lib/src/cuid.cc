@@ -49,9 +49,9 @@ void amdcuid_get_library_version(uint32_t* major, uint32_t* minor, uint32_t* pat
 }
 
 const char* amdcuid_library_version_to_string() {
-  static std::string version_str = std::to_string(AMDCUID_LIB_VERSION_MAJOR) + "." +
-                                   std::to_string(AMDCUID_LIB_VERSION_MINOR) + "." +
-                                   std::to_string(AMDCUID_LIB_VERSION_PATCH);
+  static const std::string& version_str = *new std::string(
+      std::to_string(AMDCUID_LIB_VERSION_MAJOR) + "." + std::to_string(AMDCUID_LIB_VERSION_MINOR) +
+      "." + std::to_string(AMDCUID_LIB_VERSION_PATCH));
   return version_str.c_str();
 }
 

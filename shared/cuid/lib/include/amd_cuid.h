@@ -57,8 +57,8 @@ extern "C" {
 //! UnitID unless the compute partition mode fixes the count. A missing
 //! machine-id is logged at INFO, not WARN.
 //!
-//! 2.2.1: the device manager is never destroyed, so a process that exits while
-//! other threads still call the library does not crash.
+//! 2.2.1: the device manager and the version string are never destroyed, so a
+//! process that exits while other threads still call the library does not crash.
 #define AMDCUID_LIB_VERSION_PATCH 1
 
 /**

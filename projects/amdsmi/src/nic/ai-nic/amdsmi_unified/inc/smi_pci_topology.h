@@ -12,7 +12,7 @@
 namespace amd::smi::nic::pci {
 
 /** Where sysfs lists PCI devices. Every lookup takes the root, so a test can use a fake tree. */
-inline const auto& kDefaultPciRoot = *new std::string{"/sys/bus/pci/devices"};
+inline constexpr const char* kDefaultPciRoot = "/sys/bus/pci/devices";
 
 /** How two PCI devices are connected. The values equal smi_nic_link_type_t. */
 enum class LinkType_t : uint8_t { Unknown = 0, Pcie = 1, Numa = 2, Xnuma = 3 };

@@ -117,7 +117,7 @@ static const auto& kMonitorNameMap = *new std::map<MonitorTypes, const char*>{
     {kMonVoltLabel, kMonVoltLabelName},
 };
 
-static auto& kMonInfoVarTypeToRSMIVariant = *new std::map<MonitorTypes, uint64_t>{
+static const auto& kMonInfoVarTypeToRSMIVariant = *new std::map<MonitorTypes, uint64_t>{
     // rsmi_temperature_metric_t
     {kMonTemp, RSMI_TEMP_CURRENT},
     {kMonTempMax, RSMI_TEMP_MAX},

@@ -5867,8 +5867,8 @@ rsmi_status_t rsmi_dev_gpu_metrics_info_get(uint32_t dv_ind, rsmi_gpu_metrics_t*
   TRY DEVICE_MUTEX CHK_SUPPORT_NAME_ONLY(smu)
 
       auto status_code(rsmi_status_t::RSMI_STATUS_SUCCESS);
-  thread_local std::ostringstream ostrstream;
-  thread_local std::ostringstream ss;
+  std::ostringstream ostrstream;
+  std::ostringstream ss;
 
   ss << __PRETTY_FUNCTION__ << "| ======= start =======";
   LOG_TRACE(ss);
@@ -5943,8 +5943,8 @@ rsmi_status_t rsmi_dev_gpu_partition_metrics_info_get(uint32_t dv_ind, rsmi_gpu_
   TRY DEVICE_MUTEX CHK_SUPPORT_NAME_ONLY(smu)
 
       auto status_code(rsmi_status_t::RSMI_STATUS_SUCCESS);
-  thread_local std::ostringstream ostrstream;
-  thread_local std::ostringstream ss;
+  std::ostringstream ostrstream;
+  std::ostringstream ss;
 
   ss << __PRETTY_FUNCTION__ << "| ======= start =======";
   LOG_TRACE(ss);

@@ -25,6 +25,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -255,7 +256,7 @@ bool is_writable_slot(const std::vector<uint32_t>& writable_slots, uint32_t inde
 // Resolves a profile_name (e.g. "profile_2") to its numeric slot index.
 // Returns false if the name doesn't parse as "profile_<N>".
 bool parse_profile_index(const std::string& profile_name, uint32_t* index) {
-  static const std::string& kPrefix = *new std::string("profile_");
+  static constexpr std::string_view kPrefix = "profile_";
   if (profile_name.rfind(kPrefix, 0) != 0) {
     return false;
   }

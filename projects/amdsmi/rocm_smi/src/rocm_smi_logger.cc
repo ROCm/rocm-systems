@@ -57,7 +57,6 @@ ROCmLogging::Logger::~Logger() {
   }
 }
 
-// Updated to Meyers Singleton pattern
 ROCmLogging::Logger* ROCmLogging::Logger::getInstance() noexcept {
   static auto& instance = *new Logger();  // Never destroyed; see RocmSMI::getInstance()
   return &instance;

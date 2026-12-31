@@ -577,16 +577,18 @@ rsmi_status_t rsmi_dev_ecc_enabled_get(uint32_t dv_ind, uint64_t* enabled_blks) 
   CATCH
 }
 
-static const std::map<std::string, rsmi_ras_err_state_t> kRocmSMIStateMap = {
-    {"none", RSMI_RAS_ERR_STATE_NONE},
-    {"disabled", RSMI_RAS_ERR_STATE_DISABLED},
-    {"parity", RSMI_RAS_ERR_STATE_PARITY},
-    {"single_correctable", RSMI_RAS_ERR_STATE_SING_C},
-    {"multi_uncorrectable", RSMI_RAS_ERR_STATE_MULT_UC},
-    {"poison", RSMI_RAS_ERR_STATE_POISON},
-    {"off", RSMI_RAS_ERR_STATE_DISABLED},
-    {"on", RSMI_RAS_ERR_STATE_ENABLED},
-};
+// Unused, so `used` keeps the reference: LeakSanitizer then sees the table as reachable.
+__attribute__((used)) static const auto& kRocmSMIStateMap =
+    *new std::map<std::string, rsmi_ras_err_state_t>{
+        {"none", RSMI_RAS_ERR_STATE_NONE},
+        {"disabled", RSMI_RAS_ERR_STATE_DISABLED},
+        {"parity", RSMI_RAS_ERR_STATE_PARITY},
+        {"single_correctable", RSMI_RAS_ERR_STATE_SING_C},
+        {"multi_uncorrectable", RSMI_RAS_ERR_STATE_MULT_UC},
+        {"poison", RSMI_RAS_ERR_STATE_POISON},
+        {"off", RSMI_RAS_ERR_STATE_DISABLED},
+        {"on", RSMI_RAS_ERR_STATE_ENABLED},
+    };
 static_assert(RSMI_RAS_ERR_STATE_LAST == RSMI_RAS_ERR_STATE_ENABLED,
               "rsmi_gpu_block_t and/or above name map need to be updated"
               " and then this assert");
@@ -2470,9 +2472,9 @@ rsmi_status_t rsmi_dev_soc_pstate_set(uint32_t dv_ind, uint32_t policy_id) {
   CATCH
 }
 
-static auto& pci_name_files =
-    *new std::vector<std::string>{"/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids",
-                                  "/usr/share/pci.ids", "/var/lib/pciutils/pci.ids"};
+static constexpr const char* pci_name_files[] = {"/usr/share/misc/pci.ids",
+                                                 "/usr/share/hwdata/pci.ids", "/usr/share/pci.ids",
+                                                 "/var/lib/pciutils/pci.ids"};
 
 enum eNameStrType { NAME_STR_VENDOR = 0, NAME_STR_DEVICE, NAME_STR_SUBSYS };
 
