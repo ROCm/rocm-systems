@@ -500,7 +500,9 @@ def test_process_missing_source_warnings_share_one_id(
     assert "aten::add" not in cli_text
     assert "Start_Timestamp" not in cli_text
     diagnostics_text = diagnostics_path().read_text()
-    assert diagnostics_text.startswith("(1) warning MissingSourceLocationError")
+    assert diagnostics_text.startswith(
+        f"Workload: {tmp_path}\n\n(1) warning MissingSourceLocationError"
+    )
     assert "Missing source location for operator aten::mm" in diagnostics_text
     assert "aten::add" in diagnostics_text
     assert "(2)" not in diagnostics_text
