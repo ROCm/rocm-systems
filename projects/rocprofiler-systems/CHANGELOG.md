@@ -58,6 +58,15 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `-DROCPROFSYS_USE_PAPI=OFF` is ignored. `ROCPROFSYS_BUILD_PAPI` still selects between
   the bundled submodule (`ON`, default) and an installed PAPI (`OFF`).
 
+### Added
+
+- `rocsys export config` writes a configuration file, `rocsys-config.json` by
+  default, with the options that have a default, each set to it. `--format text` writes
+  the same options as text, to `rocsys-config.txt`. Options whose default depends on the
+  machine are left out.
+- `rocsys export config --full` (or `-f`) writes every option `rocsys` reads to
+  `rocsys-config-full.json`, grouped by mode.
+
 ### Changed
 
 - `rocsys <subcommand> --traces` now takes every ROCm domain the installed ROCprofiler-SDK

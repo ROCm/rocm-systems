@@ -13,6 +13,7 @@
 #include "parser/precedence.hpp"
 #include "parser/preset_parser.hpp"
 #include "parser/schema.hpp"
+#include "parser/schema_document.hpp"
 #include "parser/schema_validator.hpp"
 #include "parser/value_text.hpp"
 
@@ -561,6 +562,16 @@ configuration_parser::export_as_json() const
                          resolved_value{ .value = slot.value, .source = slot.source });
     }
     return catalog_document(*schema_ptr, resolved).dump(k_json_indent);
+}
+
+nlohmann::json
+configuration_parser::export_schema() const
+{
+    if(m_store == nullptr)
+    {
+        return json::object();
+    }
+    return schema_document(*m_store->config_schema(), m_backends.get());
 }
 
 void

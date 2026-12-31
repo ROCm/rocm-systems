@@ -877,15 +877,21 @@ constexpr auto k_generated_rows = std::to_array<generated_row>({
                    .default_value = "false" },
 });
 
+std::string
+row_id(const generated_row& row)
+{
+    return utility::string::to_lower(row.env.substr(k_variable_prefix.size()));
+}
+
 schema_param
 make_row(const generated_row& row)
 {
-    auto param     = schema_param{};
-    param.env      = std::string{ row.env };
-    param.id       = utility::string::to_lower(row.env.substr(k_variable_prefix.size()));
-    param.category = std::string{ row.category };
-    param.level    = parser::param_level::advanced;
-    param.type     = row.type;
+    auto param        = schema_param{};
+    param.env         = std::string{ row.env };
+    param.id          = row_id(row);
+    param.category    = std::string{ row.category };
+    param.level       = parser::param_level::advanced;
+    param.type        = row.type;
     param.description = std::string{ row.description };
     param.default_value =
         row.system_default ? row.system_default() : std::string{ row.default_value };
@@ -904,6 +910,20 @@ generated_rows()
     rows.reserve(k_generated_rows.size());
     std::ranges::transform(k_generated_rows, std::back_inserter(rows), make_row);
     return rows;
+}
+
+std::vector<std::string>
+system_default_ids()
+{
+    auto ids = std::vector<std::string>{};
+    for(const auto& row : k_generated_rows)
+    {
+        if(row.system_default != nullptr)
+        {
+            ids.push_back(row_id(row));
+        }
+    }
+    return ids;
 }
 
 // --- Help.
@@ -994,10 +1014,11 @@ make_schema()
 verb::catalog
 make_catalog(std::shared_ptr<preset_registry> presets)
 {
-    return { .schema      = make_schema(),
-             .presets     = std::move(presets),
-             .command     = std::string{ k_command },
-             .topics      = topics(),
-             .quick_start = quick_start() };
+    return { .schema             = make_schema(),
+             .presets            = std::move(presets),
+             .command            = std::string{ k_command },
+             .topics             = topics(),
+             .quick_start        = quick_start(),
+             .system_default_ids = system_default_ids() };
 }
 }  // namespace rocprofsys::rocsys::profile

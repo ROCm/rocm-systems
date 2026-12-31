@@ -16,6 +16,7 @@ add_library(
     cli_dispatcher.cpp
     options.cpp
     schema.cpp
+    option_export.cpp
     verb/help.cpp
     verb/parse.cpp
     profile/schema.cpp

@@ -22,12 +22,12 @@ namespace
 std::optional<int>
 run_action(const catalog& verb, const parser::configuration_parser& config)
 {
-    if(config.get<bool>("list_presets").value_or(false))
+    if(config.get<bool>(k_list_presets_id).value_or(false))
     {
         verb.presets->list(verb.command);
         return 0;
     }
-    if(const auto name = config.get<std::string>("explain"))
+    if(const auto name = config.get<std::string>(k_explain_id))
     {
         return verb.presets->explain(*name, verb.command) ? 0 : 1;
     }
