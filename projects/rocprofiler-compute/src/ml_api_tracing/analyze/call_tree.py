@@ -3,6 +3,7 @@
 
 """ML API call-tree processing, inclusive statistics, and copied views."""
 
+from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
@@ -401,29 +402,33 @@ def _empty_pmap_shard_map_windows(
     windows: List[Tuple[float, float]] = []
     if trace_df.empty:
         return windows
-    markers = list(trace_df.itertuples(index=False))
-    for index, row in enumerate(markers):
-        if not _is_empty_jax_parallel_marker(row):
-            continue
-        try:
-            start = float(row.Start_Timestamp)
-            marker_end = float(row.End_Timestamp)
-        except (TypeError, ValueError):
-            continue
-        thread_id = row.Thread_Id
-        sibling_start = float("inf")
-        for other_index, other in enumerate(markers):
-            if other_index == index or other.Thread_Id != thread_id:
+    ordered = trace_df.sort_values(
+        by=["Thread_Id", "Start_Timestamp"],
+        kind="mergesort",
+    )
+    for _thread_id, group in ordered.groupby("Thread_Id", sort=False):
+        rows = list(group.itertuples(index=False))
+        starts = [float(row.Start_Timestamp) for row in rows]
+        for index, row in enumerate(rows):
+            if not _is_empty_jax_parallel_marker(row):
                 continue
-            try:
-                other_start = float(other.Start_Timestamp)
-            except (TypeError, ValueError):
-                continue
-            if other_start < marker_end:
-                continue
-            sibling_start = min(sibling_start, other_start)
-        windows.append((start, sibling_start))
+            windows.append((
+                starts[index],
+                _next_start_on_or_after(starts, float(row.End_Timestamp), index),
+            ))
     return windows
+
+
+def _next_start_on_or_after(
+    starts: List[float], threshold: float, self_index: int
+) -> float:
+    """Return the earliest start at or after threshold, skipping this marker."""
+    index = bisect_left(starts, threshold)
+    if index == self_index:
+        index += 1
+    if index >= len(starts):
+        return float("inf")
+    return starts[index]
 
 
 def _unmatched_start_in_windows(
