@@ -21,7 +21,7 @@
 #include "logger/debug.hpp"
 
 #include <fmt/format.h>
-#include <profiler-hub/cpp/writer/writer.hpp>
+#include <profiler-hub/cpp/writer.hpp>
 
 #include <sched.h>
 #include <sys/stat.h>

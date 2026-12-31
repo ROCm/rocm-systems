@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <profiler-hub/cpp/writer/writer.hpp>
+#include <profiler-hub/cpp/writer.hpp>
 
 namespace rocprofsys::trace_cache
 {

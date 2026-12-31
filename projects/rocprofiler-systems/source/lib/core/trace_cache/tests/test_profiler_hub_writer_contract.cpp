@@ -19,7 +19,7 @@
 #include <fmt/format.h>
 #include <memory>
 #include <optional>
-#include <profiler-hub/cpp/writer/writer.hpp>
+#include <profiler-hub/cpp/writer.hpp>
 #include <stdexcept>
 #include <unistd.h>
 
