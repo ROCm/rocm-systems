@@ -23,7 +23,10 @@ import pytest
 import torch
 from common import normalize_kernel_names
 
-from ml_api_tracing.analyze.orchestrator import process_ml_api_trace_output
+from ml_api_tracing.analyze.orchestrator import (
+    MlApiTraceDiagnostics,
+    process_ml_api_trace_output,
+)
 from ml_api_tracing.inject_roctx.backends.torch_wraps import (
     DEEP_TENSOR_METHOD_WRAPS,
     EXTRA_STRUCTURAL_WRAPS,
@@ -3929,7 +3932,9 @@ def multiline_coverage_failure_warning(
 def call_trees_from_workload(workload_dir: str) -> Dict[str, List[Any]]:
     """Build analyze call trees from a profiled workload directory."""
     workload = Workload()
-    process_ml_api_trace_output(workload, workload_dir)
+    diagnostics = MlApiTraceDiagnostics()
+    diagnostics.clear()
+    process_ml_api_trace_output(workload, workload_dir, diagnostics)
     return workload.ml_api_call_trees
 
 

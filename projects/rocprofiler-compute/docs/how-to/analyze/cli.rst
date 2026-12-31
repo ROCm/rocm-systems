@@ -963,6 +963,9 @@ List all operators
 ``--list-operators`` accepts one or more groups, separated by spaces. For
 example, ``--list-operators torch user`` lists both groups.
 With no values, it lists every captured operator and user ROCTx region.
+``--list-operators`` also prints Unattributed Dispatches when unmatched
+kernel dispatches are present. A group filter such as ``torch`` still
+prints that node.
 
 Display all PyTorch operators captured during profiling:
 
@@ -1089,8 +1092,9 @@ them. A comma is part of the pattern; it does not separate patterns.
 * **Match all**: no arguments, or ``**``
 
 rocprof-compute prints the call tree of the matching operators. The metric
-tables then cover only the kernels that those operators launched. To narrow
-the metric tables further:
+tables then cover only the kernels that those operators launched.
+``--operator`` does not print Unattributed Dispatches. Filter those kernels
+with ``-k``. To narrow the metric tables further:
 
 * ``-k`` keeps only the listed kernels. Use the ``(id N)`` shown next to each
   kernel in the operator tree.

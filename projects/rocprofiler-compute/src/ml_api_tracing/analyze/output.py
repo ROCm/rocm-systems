@@ -12,6 +12,7 @@ import pandas as pd
 from tabulate import tabulate
 
 from ml_api_tracing.analyze.call_tree import (
+    UNATTRIBUTED_FOREST_KEY,
     copy_matched_operator_subtree,
     fold_identical_sibling_subtrees,
 )
@@ -545,7 +546,10 @@ def _operator_listing_view(
         for node in iter_pre_order(roots)
         if node.backend in backends
     ]
-    return copy_matched_operator_subtree(call_trees, matched_nodes)
+    forest_view = copy_matched_operator_subtree(call_trees, matched_nodes)
+    if UNATTRIBUTED_FOREST_KEY in call_trees:
+        forest_view[UNATTRIBUTED_FOREST_KEY] = call_trees[UNATTRIBUTED_FOREST_KEY]
+    return forest_view
 
 
 def _operator_display_name(node: CallTreeNode) -> str:

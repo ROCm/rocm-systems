@@ -10,6 +10,8 @@ import pandas as pd
 import pytest
 
 from ml_api_tracing.analyze.call_tree import (
+    UNATTRIBUTED_DISPATCHES_NAME,
+    UNATTRIBUTED_FOREST_KEY,
     rollup_node_stats,
 )
 from ml_api_tracing.analyze.definitions import CallTreeForest, CallTreeNode, KernelStats
@@ -707,6 +709,25 @@ def test_list_ml_operators_lists_mixed_subtree_by_backend(
         assert (f"{kernel_name} (id " in first_output) == (
             kernel_name in expected_kernels
         )
+
+
+def test_list_ml_operators_keeps_unattributed_under_backend_filter(
+    capsys, mixed_user_region_forest
+):
+    forest = dict(mixed_user_region_forest)
+    unattributed = CallTreeNode(
+        name=UNATTRIBUTED_DISPATCHES_NAME,
+        kernels={"orphan_kernel": KernelStats(launches=1, total_duration_ns=10.0)},
+        backend=None,
+    )
+    rollup_node_stats(unattributed)
+    forest[UNATTRIBUTED_FOREST_KEY] = [unattributed]
+    list_ml_operators(
+        "/workload", forest, [operator_backend_labels(["torch"])], ["torch"], {}
+    )
+    printed_tree = capsys.readouterr().out
+    assert "Unattributed Dispatches" in printed_tree
+    assert "orphan_kernel" in printed_tree
 
 
 def test_show_matched_operator_report_names_the_bound_patterns(

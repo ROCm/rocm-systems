@@ -7,6 +7,7 @@ from typing import Dict, List
 
 from membw_analysis.engine import run_membw_analysis
 from ml_api_tracing.analyze.orchestrator import (
+    MlApiTraceDiagnostics,
     apply_operator_filter,
     apply_sliced_kernel_top,
     process_ml_api_trace_output,
@@ -41,6 +42,10 @@ class cli_analysis(OmniAnalyze_Base):
         filter_requested = args.operator is not None and not listing_requested
 
         process_records_per_workload: Dict[str, List[ProcessRecord]] = {}
+        diagnostics = None
+        if listing_requested or filter_requested:
+            diagnostics = MlApiTraceDiagnostics()
+            diagnostics.clear()
         for path_info in args.path:
             workload = self._runs[path_info[0]]
             profiling_config = (
@@ -80,7 +85,7 @@ class cli_analysis(OmniAnalyze_Base):
                 )
                 if filter_requested:
                     workload.operator_patterns = bound_patterns
-                process_ml_api_trace_output(workload, path_info[0])
+                process_ml_api_trace_output(workload, path_info[0], diagnostics)
 
             if filter_requested:
                 pmc_group_keys = apply_operator_filter(workload, path_info[0])

@@ -912,6 +912,9 @@ value.
    profile command with ``--trace-ml-api``, and to the analyze command with
    ``--list-operators`` or ``--operator``.
 
+   * Analyze writes ML API trace warning and error details to
+     ``ml_api_trace_diagnostics.txt`` in the current working directory.
+
 .. code-block:: shell-session
 
    $ rocprof-compute profile --experimental --trace-ml-api --name torch_triton_net -- python torch_triton_net.py
@@ -920,6 +923,9 @@ Each kernel is attributed to the framework that launched it. Analyze the
 results with ``--list-operators`` and ``--operator`` (see
 :doc:`../analyze/cli`). To select a user ROCTx region and the GPU work inside
 it, use ``--list-operators user`` or ``--operator 'user:PATTERN'``.
+``--list-operators`` also prints Unattributed Dispatches when unmatched
+kernel dispatches are present. ``--operator`` does not print that node.
+Filter those kernels with ``-k``.
 
 Workloads that behave differently on each profiling run
 -------------------------------------------------------
@@ -936,7 +942,17 @@ random input sizes. Analyze stops with this error:
 
 .. code-block:: text
 
-   ERROR [analysis] Every profiling run must launch the same operators and kernels, but these runs differ.
+   ERROR [analysis] PassMarkerMismatchError (1): The profiling runs of this workload differ.
+       See ml_api_trace_diagnostics.txt.
+
+The details are in ``ml_api_trace_diagnostics.txt``:
+
+.. code-block:: text
+
+   Workload: workloads/torch_triton_net/MI350
+
+   (1) error PassMarkerMismatchError
+       Every profiling run must launch the same operators and kernels, but these runs differ.
        Profile again with --iteration-multiplexing, which collects all counters in one run.
        See: https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#ml-api-trace
 
@@ -955,7 +971,17 @@ with this error:
 
 .. code-block:: text
 
-   ERROR [analysis] Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
+   ERROR [analysis] PassMarkerMismatchError (1): The first profiling run launched extra operators or kernels.
+       See ml_api_trace_diagnostics.txt.
+
+The details are in ``ml_api_trace_diagnostics.txt``:
+
+.. code-block:: text
+
+   Workload: workloads/torch_triton_net/MI350
+
+   (1) error PassMarkerMismatchError
+       Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
        A cold compilation cache can cause this, for example on the first torch.compile or JAX call.
        Run the workload once, then profile it again.
        Or profile again with --iteration-multiplexing, which collects all counters in one run.
@@ -1246,8 +1272,56 @@ launched each kernel. That call is a ``jax.jit``, ``jax.pmap``, or
      ``matmul_relu`` appear under ``train_step``, which calls it.
    * Kernels that JAX launches from its own worker threads are not
      attributed to any operator. Multi-GPU ``jax.pmap`` and
-     ``jax.shard_map`` calls launch their kernels this way. Analyze reports
-     them as unmatched dispatches.
+     ``jax.shard_map`` calls launch their kernels this way.
+   * Those kernels appear under JAX worker threads. JAX worker threads is
+     a child of Unattributed Dispatches.
+   * ``--list-operators`` prints Unattributed Dispatches, including
+     ``--list-operators jax``. ``--operator`` does not print that node.
+     Filter those kernels with ``-k``.
+   * The JAX worker threads warning says no immediate user action is
+     required.
+
+.. code-block:: text
+
+   ========================================================================================
+   ML API Operator Call Tree: workloads/im_jax_workload/MI300X_A1
+   Sorted by total GPU kernel duration.
+   ========================================================================================
+
+   Unattributed Dispatches (dispatches: 96, total: 3.31 ms, dispatch_mean: 0.03 ms, dispatch_min: 1.80 us, dispatch_max:
+   0.26 ms)
+   ├─ JAX worker threads (dispatches: 47, total: 1.27 ms, dispatch_mean: 0.03 ms, dispatch_min: 1.80 us, dispatch_max:
+   |  0.26 ms)
+   |  ├─ __amd_rocclr_copyBuffer (id 0) (dispatches: 23, total: 1.19 ms)
+   |  ├─ gemm_fusion_dot__1 (id 6) (dispatches: 8, total: 0.03 ms)
+   |  ├─ wrapped_transpose (id 7) (dispatches: 8, total: 0.02 ms)
+   |  └─ loop_reduce_fusion (id 8) (dispatches: 8, total: 0.02 ms)
+   ├─ __amd_rocclr_copyBuffer (id 0) (dispatches: 9, total: 1.75 ms)
+   ├─ __amd_rocclr_fillBufferUnAligned (id 1) (dispatches: 32, total: 0.21 ms)
+   └─ gemm_fusion_dot_general_3 (id 4) (dispatches: 8, total: 0.07 ms)
+
+The diagnostics file writes a JAX worker threads warning and an unmatched
+warning:
+
+.. code-block:: text
+
+   Workload: workloads/im_jax_workload/MI300X_A1
+
+   (1) warning UnaccountedKernelError
+       47 dispatches launched from JAX worker threads were not attributed to an operator; total duration 1.27 ms; 35.3% of GPU kernel time.
+       This is a known JAX attribution gap; no immediate user action is required.
+           Kernel_Names:
+               __amd_rocclr_copyBuffer
+               wrapped_transpose
+               gemm_fusion_dot__1
+               loop_reduce_fusion
+
+   (2) warning UnaccountedKernelError
+       49 unmatched dispatches; total duration 2.04 ms; 56.9% of GPU kernel time.
+           Kernel_Names:
+               __amd_rocclr_fillBufferUnAligned
+               __amd_rocclr_copyBuffer
+               gemm_fusion_dot_general_3
 
 Requirements
 ------------
