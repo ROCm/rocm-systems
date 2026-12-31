@@ -3,6 +3,27 @@ name: TheRock CI for rccl
 on:
   schedule:
     - cron: '17 6 * * *'    # Nightly 06:17 UTC (smoke)
+  # Presubmit only for suites that gate their own code, see PRESUBMIT_PATHS.
+  pull_request:
+    paths:
+      - 'projects/rccl/contrib/nccl_m2n/**'
+      - 'projects/rccl/bindings/nccl_m2n/**'
+      - 'projects/rccl/bindings/nccl4py/**'
+      - 'projects/rccl/ci/scripts/test_nccl_m2n.py'
+      - 'projects/rccl/ci/scripts/rccl_ci_utils.py'
+      - 'projects/rccl/ci/scripts/plan_rccl_ci.py'
+      - '.github/workflows/therock-rccl-ci.yml'
+      - '.github/workflows/therock-rccl-test-nccl-m2n.yml'
+      - 'projects/rccl/src/nccl.h.in'
+      - 'projects/rccl/src/include/nccl_device.h'
+      - 'projects/rccl/src/include/nccl_device/**'
+      - 'projects/rccl/src/include/gin/**'
+      - 'projects/rccl/src/gin/**'
+      - 'projects/rccl/src/plugin/gin.cc'
+      - 'projects/rccl/src/plugin/gin/**'
+      - 'projects/rccl/src/plugin/rma.cc'
+      - 'projects/rccl/src/plugin/rma/**'
+      - 'projects/rccl/src/dev_runtime.cc'
   workflow_dispatch:
     inputs:
       artifact_run_id:
@@ -14,7 +35,7 @@ on:
         type: string
         default: 'smoke'
       test_suites:
-        description: 'auto, or comma-separated: single-node,rocprof,pytorch,jax,madengine,accl-profiler'
+        description: 'auto, or comma-separated: single-node,rocprof,pytorch,jax,madengine,accl-profiler,nccl-m2n'
         type: string
         default: 'auto'
       notify_email:
@@ -47,11 +68,16 @@ concurrency:
 
 jobs:
   setup:
+    # A fork pull request has no credentials to push build artifacts, so the
+    # build-to-test handoff would have nothing to fetch. Skip the whole run
+    # rather than fail partway through a build.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork != true }}
     runs-on: ubuntu-24.04
     outputs:
       run_linux_ci: ${{ steps.plan.outputs.run_linux_ci }}
       test_scope: ${{ steps.plan.outputs.test_scope }}
       amdgpu_families: ${{ steps.plan.outputs.amdgpu_families }}
+      test_suites: ${{ steps.plan.outputs.test_suites }}
 
     steps:
       - name: "Checking out repository"
@@ -94,9 +120,13 @@ jobs:
       package_version: ADHOCBUILD
       artifact_run_id: ${{ inputs.artifact_run_id }}
       test_scope: ${{ needs.setup.outputs.test_scope }}
-      test_suites: ${{ inputs.test_suites || 'auto' }}
-      notify_email: ${{ inputs.notify_email || 'collectives-ci@amd.com' }}
-      notify_webhook: ${{ inputs.notify_webhook }}
+      test_suites: ${{ needs.setup.outputs.test_suites }}
+      # A pull request notifies nobody. The reports carry no run link, so on
+      # a PR they are indistinguishable from the nightly they would join.
+      # The empty string is falsy here, so it has to be the final fallback:
+      # putting it in the true branch falls straight through to the default.
+      notify_email: ${{ github.event_name != 'pull_request' && (inputs.notify_email || 'collectives-ci@amd.com') || '' }}
+      notify_webhook: ${{ github.event_name != 'pull_request' && inputs.notify_webhook || '' }}
       madengine_nodes: ${{ inputs.madengine_nodes || '2' }}
       accl_profiler_nodes: ${{ inputs.accl_profiler_nodes || '2' }}
       cmake_options: >
