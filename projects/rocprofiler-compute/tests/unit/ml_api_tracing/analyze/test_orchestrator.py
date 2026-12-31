@@ -196,7 +196,9 @@ def test_fatal_reports_as_diagnostics_id_one(
     assert isinstance(pending_groups[0][0], LauncherThreadNotFoundError)
     assert flush_calls == []
     diagnostics_text = diagnostics_path().read_text()
-    assert diagnostics_text.startswith("(1) error MarkerNotNestedError")
+    assert diagnostics_text.startswith(
+        f"Workload: {tmp_path}\n\n(1) error MarkerNotNestedError"
+    )
     assert "warning" not in diagnostics_text
 
 
