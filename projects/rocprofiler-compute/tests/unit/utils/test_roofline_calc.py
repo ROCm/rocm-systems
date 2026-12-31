@@ -19,9 +19,11 @@ from utils.roofline_calc import (
     calc_ai_analyze,
     calc_ceilings,
     construct_roof,
+    detailed_csv_rows,
     machine_ceilings,
     roofline_mem_levels,
     sanitize_ai_value,
+    write_detailed_csv,
 )
 
 
@@ -963,3 +965,172 @@ def test_calc_ceilings_uses_xmax_default_for_compute_roofs() -> None:
 
     assert result["valu"][0][1] == XMAX_DEFAULT
     assert result["matrix_ops"][0][1] == XMAX_DEFAULT
+
+
+# =============================================================================
+# detailed_csv_rows / write_detailed_csv tests
+# =============================================================================
+
+
+def _mock_ai_data(num_kernels=2):
+    """Build a PlotPoints-style dict with controlled values."""
+    names = [f"kernel_{i}" for i in range(num_kernels)]
+    perf = [100.0 * (i + 1) for i in range(num_kernels)]  # GFLOPs/s
+    ai_l1 = [10.0 * (i + 1) for i in range(num_kernels)]
+    ai_l2 = [5.0 * (i + 1) for i in range(num_kernels)]
+    ai_hbm = [2.0 * (i + 1) for i in range(num_kernels)]
+    return {
+        "ai_l0": [[], []],
+        "ai_l1": [ai_l1, perf],
+        "ai_l2": [ai_l2, perf],
+        "ai_hbm": [ai_hbm, perf],
+        "ai_vram": [[], []],
+        "ai_lds": [[], []],
+        "kernelNames": names,
+        "counts": [10.0, 20.0][:num_kernels],
+        "kernelTime": [1000.0, 2000.0][:num_kernels],
+        "kernelPctRuntime": [33.3, 66.7][:num_kernels],
+        "totalAppTime": 3000.0,
+        "totalAppDispatches": 30.0,
+        "timeUnit": "ns",
+    }
+
+
+def _mock_ceiling_data():
+    """Build a GraphPoints-style dict with known peak bandwidths."""
+    return {
+        "hbm": [[0.01, 10], [1, 1000], 500.0],
+        "l2": [[0.01, 5], [1, 500], 1000.0],
+        "l1": [[0.01, 2], [1, 200], 2000.0],
+        "l0": [None, None, None],
+        "vram": [None, None, None],
+        "lds": [None, None, None],
+        "valu": [[10, 1000], [1000, 1000], 1000.0],
+        "matrix_ops": [[5, 1000], [2000, 2000], 2000.0],
+    }
+
+
+def _mock_limiter(level_ai, ceiling_data, performance, compute_peaks):
+    """Simple limiter: always returns Memory/HBM."""
+    return "HBM", "Memory", 800.0
+
+
+class TestDetailedCsvRows:
+    def test_returns_rows_for_each_kernel(self):
+        rows = detailed_csv_rows(
+            _mock_ai_data(2),
+            _mock_ceiling_data(),
+            ["L1", "L2", "HBM"],
+            _mock_limiter,
+            [("FP32", 1000.0)],
+        )
+        assert len(rows) == 2
+        assert rows[0]["Kernel"] == "kernel_0"
+        assert rows[1]["Kernel"] == "kernel_1"
+
+    def test_columns_include_all_memory_levels(self):
+        rows = detailed_csv_rows(
+            _mock_ai_data(1),
+            _mock_ceiling_data(),
+            ["L1", "L2", "HBM"],
+            _mock_limiter,
+            [("FP32", 1000.0)],
+        )
+        row = rows[0]
+        for level in ["L1", "L2", "HBM"]:
+            assert f"{level} AI" in row
+            assert f"{level} Bandwidth Used (%)" in row
+            assert f"{level} Bandwidth Used (GB/s)" in row
+            assert f"{level} Bandwidth Peak (GB/s)" in row
+
+    def test_total_flops_column_present(self):
+        rows = detailed_csv_rows(
+            _mock_ai_data(1),
+            _mock_ceiling_data(),
+            ["L1", "L2", "HBM"],
+            _mock_limiter,
+            [("FP32", 1000.0)],
+        )
+        assert "Total FLOPs" in rows[0]
+        # perf=100 GFLOPs/s * duration=1000 ns = 100000
+        assert rows[0]["Total FLOPs"] == 100000
+
+    def test_limiter_values_from_callable(self):
+        rows = detailed_csv_rows(
+            _mock_ai_data(1),
+            _mock_ceiling_data(),
+            ["HBM"],
+            _mock_limiter,
+            [("FP32", 1000.0)],
+        )
+        assert rows[0]["Limiter Category"] == "Memory"
+        assert rows[0]["Limiter Detail"] == "HBM"
+        assert rows[0]["Roofline Peak (GFLOPs/s)"] == 800
+
+    def test_performance_percent(self):
+        rows = detailed_csv_rows(
+            _mock_ai_data(1),
+            _mock_ceiling_data(),
+            ["HBM"],
+            _mock_limiter,
+            [("FP32", 1000.0)],
+        )
+        # perf=100, roof=800 → 12.5%
+        assert rows[0]["Performance (%)"] == 12.5
+
+    def test_empty_kernel_names_returns_empty(self):
+        ai_data = _mock_ai_data(0)
+        ai_data["kernelNames"] = []
+        rows = detailed_csv_rows(
+            ai_data, _mock_ceiling_data(), ["HBM"], _mock_limiter, []
+        )
+        assert rows == []
+
+    def test_empty_ceilings_no_peaks_returns_empty(self):
+        rows = detailed_csv_rows(
+            _mock_ai_data(1),
+            GraphPoints.empty().__dict__,
+            ["HBM"],
+            _mock_limiter,
+            [],
+        )
+        assert rows == []
+
+    def test_dispatch_and_duration_stats(self):
+        rows = detailed_csv_rows(
+            _mock_ai_data(2),
+            _mock_ceiling_data(),
+            ["HBM"],
+            _mock_limiter,
+            [("FP32", 1000.0)],
+        )
+        assert rows[0]["Dispatch Count"] == 10
+        assert rows[0]["Dispatch Count Total"] == 30
+        assert rows[0]["Duration (ns)"] == 1000
+        assert rows[0]["Duration Total (ns)"] == 3000
+
+
+class TestWriteDetailedCsv:
+    def test_writes_valid_csv(self, tmp_path):
+        rows = detailed_csv_rows(
+            _mock_ai_data(2),
+            _mock_ceiling_data(),
+            ["L1", "L2", "HBM"],
+            _mock_limiter,
+            [("FP32", 1000.0)],
+        )
+        csv_path = tmp_path / "test_detailed.csv"
+        write_detailed_csv(csv_path, rows)
+        assert csv_path.exists()
+        import csv
+
+        with open(csv_path, newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            read_rows = list(reader)
+        assert len(read_rows) == 2
+        assert read_rows[0]["Kernel"] == "kernel_0"
+
+    def test_empty_rows_no_file(self, tmp_path):
+        csv_path = tmp_path / "should_not_exist.csv"
+        write_detailed_csv(csv_path, [])
+        assert not csv_path.exists()
