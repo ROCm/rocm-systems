@@ -90,6 +90,28 @@ void check(Function function) {
         }
       }
     }
+    if constexpr (Exact) {
+      // Split distinct causes across lane 0 (low word INEXACT / UNDERFLOW|INEXACT) and the last
+      // lane (high word sNaN INVALID with IEEE=0) so skipping lanes 32-63 on Wave64 fails.
+      uint32_t a_words[2][Lanes] = {}, b_words[2][Lanes] = {}, out_words[2][Lanes] = {};
+      a_words[0][0] = 0x3f7fffffU;
+      b_words[0][0] = 0x00800000U;
+      a_words[1][Lanes - 1] = 0x7f800123U;
+      b_words[1][Lanes - 1] = 0x3f800000U;
+      const uint32_t *a[] = {a_words[0], a_words[1]};
+      const uint32_t *b[] = {b_words[0], b_words[1]};
+      uint32_t *d[] = {out_words[0], out_words[1]};
+      const uint64_t exec_mask = 1ULL | (1ULL << (Lanes - 1));
+      const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+      uint32_t status = 0x40U;
+      ASSERT_EQ(function(flags, exec_mask, 0, d, a, b, &status), RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(out_words[0][0], Multiply ? 0x00800000U : 0x3f7fffffU);
+      EXPECT_EQ(out_words[1][0], 0x00000000U);
+      EXPECT_EQ(out_words[0][Lanes - 1], 0x00000000U);
+      EXPECT_EQ(out_words[1][Lanes - 1], 0x7f800123U);
+      EXPECT_EQ(status, Multiply ? 0x71U : 0x61U);
+    }
   }
   EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, 0, nullptr, nullptr,
                      nullptr, nullptr),

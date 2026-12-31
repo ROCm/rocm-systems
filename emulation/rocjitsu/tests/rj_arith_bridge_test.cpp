@@ -16688,50 +16688,126 @@ TEST(ArithBridgeTest, Cdna3And4PackedFp32StrictAndTrapsts) {
         ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
         EXPECT_EQ(f.wave->trapsts(), 0x55U);
 
-        f.wave->set_exec(1);
+        const unsigned hi_lane = lanes - 1;
+        const uint64_t split_exec = 1ULL | (1ULL << hi_lane);
+        f.wave->set_exec(split_exec);
         f.wave->set_mode_raw(0x0f0U); // IEEE=0, DX10_CLAMP=0, denorms preserved.
-        f.wave->set_trapsts(0x55U);
-        // Low word: (1 - 2^-24) op 2^-126 (+ -1 on FMA); High word: sNaN 0x7f800123 op 1 (+ 0).
+        f.wave->set_trapsts(0x40U);
+        f.wave->clear_pending_alu_causes();
+        // Split causes across Wave64 halves: lane 0 carries only the low-word finite vector
+        // (1 - 2^-24) op 2^-126 (+ -1 on FMA), while lane 63 (31 on Wave32) carries only the
+        // high-word sNaN 0x7f800123 op 1 (+ 0).
+        for (unsigned l : {0U, hi_lane}) {
+          for (uint32_t r = 0; r < 6; ++r) {
+            f.cu->write_vgpr(f.base() + r, l, 0U);
+          }
+          f.cu->write_vgpr(f.base() + 6, l, 0xdeadbeefU);
+          f.cu->write_vgpr(f.base() + 7, l, 0xdeadbeefU);
+        }
         f.cu->write_vgpr(f.base() + 0, 0, 0x3f7fffffU);
-        f.cu->write_vgpr(f.base() + 1, 0, 0x7f800123U);
         f.cu->write_vgpr(f.base() + 2, 0, 0x00800000U);
-        f.cu->write_vgpr(f.base() + 3, 0, 0x3f800000U);
         f.cu->write_vgpr(f.base() + 4, 0, 0xbf800000U);
-        f.cu->write_vgpr(f.base() + 5, 0, 0x00000000U);
-        f.cu->write_vgpr(f.base() + 6, 0, 0xdeadbeefU);
-        f.cu->write_vgpr(f.base() + 7, 0, 0xdeadbeefU);
+        f.cu->write_vgpr(f.base() + 1, hi_lane, 0x7f800123U);
+        f.cu->write_vgpr(f.base() + 3, hi_lane, 0x3f800000U);
         const auto res = f.cu->execute_instruction(inst.value().get(), *f.wave);
         if (!qualified) {
           EXPECT_TRUE(res.failed());
           f.wave->clear_instruction_execution_error();
           EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0xdeadbeefU);
-          EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0xdeadbeefU);
-          EXPECT_EQ(f.wave->trapsts(), 0x55U);
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, hi_lane), 0xdeadbeefU);
+          EXPECT_EQ(f.wave->trapsts(), 0x40U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), 0U);
           continue;
         }
         ASSERT_TRUE(res.succeeded());
         const uint32_t exp_lo = op_idx == 0 ? 0x3f7fffffU : op_idx == 1 ? 0x00800000U : 0xbf800000U;
         const uint32_t exp_causes =
-            op_idx == 1 ? (0x30U | 0x01U) : (0x20U | 0x01U); // MUL raises UNDERFLOW|INEXACT|INVALID
+            op_idx == 1 ? (0x30U | 0x01U) : (0x20U | 0x01U); // 0x71 for MUL, 0x61 for ADD/FMA
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), exp_lo);
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x7f800123U); // IEEE=0 preserves sNaN
-        EXPECT_EQ(f.wave->trapsts(), mode3 ? (0x55U | exp_causes) : 0x55U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x00000000U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, hi_lane), 0x00000000U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, hi_lane), 0x7f800123U); // IEEE=0 preserves sNaN
+        EXPECT_EQ(f.wave->trapsts(), mode3 ? (0x40U | exp_causes) : 0x40U);
+        EXPECT_EQ(f.wave->pending_alu_causes(), mode3 ? exp_causes : 0U);
 
         // DX10_CLAMP = 1 (0x3f0) quiets sNaN (IEEE=1) and suppresses all TRAPSTS causes.
         f.wave->set_mode_raw(0x3f0U);
         f.wave->set_trapsts(0U);
+        f.wave->clear_pending_alu_causes();
         ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x7fc00123U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, hi_lane), 0x7fc00123U);
         EXPECT_EQ(f.wave->trapsts(), 0U);
+        EXPECT_EQ(f.wave->pending_alu_causes(), 0U);
 
-        // CLAMP = 1 suppresses TRAPSTS even when DX10_CLAMP = 0 (0x0f0), preserving NaN.
+        // CLAMP = 1 suppresses TRAPSTS: preserves raw sNaN when DX10_CLAMP = 0 (0x0f0) and clamps
+        // NaN to +0.0 when DX10_CLAMP = 1 (0x1f0), even with IEEE = 0.
         auto clamped = f.decoder->decode_window(build_op(op_idx, /*clamp=*/1));
         ASSERT_TRUE(clamped.succeeded());
         f.wave->set_mode_raw(0x0f0U);
         f.wave->set_trapsts(0U);
+        f.wave->clear_pending_alu_causes();
         ASSERT_TRUE(f.cu->execute_instruction(clamped.value().get(), *f.wave).succeeded());
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x7f800123U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, hi_lane), 0x7f800123U);
         EXPECT_EQ(f.wave->trapsts(), 0U);
+
+        f.wave->set_mode_raw(0x1f0U);
+        f.wave->set_trapsts(0U);
+        f.wave->clear_pending_alu_causes();
+        ASSERT_TRUE(f.cu->execute_instruction(clamped.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, hi_lane), 0x00000000U);
+        EXPECT_EQ(f.wave->trapsts(), 0U);
+      }
+
+      if (!qualified) {
+        continue;
+      }
+
+      // Pin isolated single-lane (EXEC=1, other packed word zero, seed=0) MI300X (gfx942) &
+      // MI350X (gfx950) silicon captures:
+      // - FMA 0 * +Inf + 0x00000001 -> -qNaN with INVALID only (0x01; INPUT_DENORM suppressed)
+      // - ADD 0x00000001 + qNaN -> qNaN with 0x00 (qNaN suppresses INPUT_DENORM)
+      // - ADD 0x007fffff + 0x00000001 -> 0x00800000 with INPUT_DENORM only (0x02)
+      // - MUL 0x00c00000 * 0x3f2aaaab -> 0x00800000 with INEXACT only (0x20), whereas
+      //   0x00c00000 * 0x3f2aaaaa -> 0x00800000 with UNDERFLOW | INEXACT (0x30)
+      // - MUL 0x00800001 * 0x3f7ffffe -> 0x20 under RNE (0x2f0) vs 0x30 under RTZ (0x2ff)
+      struct IsolatedCase {
+        int op_idx;
+        uint32_t mode;
+        uint32_t a, b, c;
+        uint32_t exp_out;
+        uint32_t exp_causes;
+      };
+      const IsolatedCase isolated_cases[] = {
+          {2, 0x2f0U, 0x00000000U, 0x7f800000U, 0x00000001U, 0xffc00000U, 0x01U},
+          {0, 0x2f0U, 0x00000001U, 0x7fc00000U, 0x00000000U, 0x7fc00000U, 0x00U},
+          {0, 0x2f0U, 0x007fffffU, 0x00000001U, 0x00000000U, 0x00800000U, 0x02U},
+          {1, 0x2f0U, 0x00c00000U, 0x3f2aaaabU, 0x00000000U, 0x00800000U, 0x20U},
+          {1, 0x2f0U, 0x00c00000U, 0x3f2aaaaaU, 0x00000000U, 0x00800000U, 0x30U},
+          {1, 0x2f0U, 0x00800001U, 0x3f7ffffeU, 0x00000000U, 0x00800000U, 0x20U},
+          {1, 0x2ffU, 0x00800001U, 0x3f7ffffeU, 0x00000000U, 0x007fffffU, 0x30U},
+      };
+      for (const auto &ic : isolated_cases) {
+        auto inst = f.decoder->decode_window(build_op(ic.op_idx));
+        ASSERT_TRUE(inst.succeeded());
+        for (int word = 0; word < 2; ++word) {
+          f.wave->set_exec(1ULL);
+          f.wave->set_mode_raw(ic.mode);
+          f.wave->set_trapsts(0U);
+          f.wave->clear_pending_alu_causes();
+          for (uint32_t r = 0; r < 6; ++r) {
+            f.cu->write_vgpr(f.base() + r, 0, 0U);
+          }
+          f.cu->write_vgpr(f.base() + word, 0, ic.a);
+          f.cu->write_vgpr(f.base() + 2 + word, 0, ic.b);
+          f.cu->write_vgpr(f.base() + 4 + word, 0, ic.c);
+          f.cu->write_vgpr(f.base() + 6, 0, 0xdeadbeefU);
+          f.cu->write_vgpr(f.base() + 7, 0, 0xdeadbeefU);
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 6 + word, 0), ic.exp_out);
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 6 + (1 - word), 0), 0x00000000U);
+          EXPECT_EQ(f.wave->trapsts(), mode3 ? ic.exp_causes : 0U);
+          EXPECT_EQ(f.wave->pending_alu_causes(), mode3 ? ic.exp_causes : 0U);
+        }
       }
     }
   }
