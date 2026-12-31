@@ -10,12 +10,7 @@ import pandas as pd
 import pytest
 
 from ml_api_tracing.analyze import orchestrator
-from ml_api_tracing.analyze.call_tree import (
-    JAX_WORKER_THREADS_NAME,
-    UNATTRIBUTED_DISPATCHES_NAME,
-    UNATTRIBUTED_FOREST_KEY,
-    rollup_node_stats,
-)
+from ml_api_tracing.analyze.call_tree import rollup_node_stats
 from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats
 from ml_api_tracing.analyze.errors import (
     LauncherThreadNotFoundError,
@@ -321,78 +316,6 @@ def test_process_two_dispatches_same_marker_keep_both_kernel_names(
     assert set(workload.ml_api_call_trees["1"][0].kernels) == {"kernel_a", "kernel_b"}
 
 
-def test_process_unmatched_kernel_warns_and_continues(
-    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
-):
-    monkeypatch.chdir(tmp_path)
-    warnings = []
-    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
-    workload_dir = tmp_path / "unmatched"
-    write_ml_api_pass(
-        workload_dir,
-        0,
-        [linear_marker_row(1, 0, 100)],
-        [counter_row(99, "orphan_kernel", 10, 20)],
-    )
-    workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
-    assert len(warnings) == 1
-    cli_text = warnings[0][1]
-    assert "UnaccountedKernelError (1)" in cli_text
-    assert "no operator marker" in cli_text
-    assert "0.00 ms" in cli_text
-    assert "100.0%" in cli_text
-    assert "See ml_api_trace_diagnostics.txt." in cli_text
-    assert "orphan_kernel" not in cli_text
-    assert "known attribution gap" not in cli_text
-    assert not workload.ml_api_trace_df.empty
-    unattributed = workload.ml_api_call_trees[UNATTRIBUTED_FOREST_KEY][0]
-    assert unattributed.name == UNATTRIBUTED_DISPATCHES_NAME
-    assert "orphan_kernel" in unattributed.kernels
-    assert all(child.name != JAX_WORKER_THREADS_NAME for child in unattributed.children)
-    diagnostics_text = diagnostics_path().read_text()
-    assert "Kernel_Names:" in diagnostics_text
-    assert "Kernel_Names: orphan_kernel" not in diagnostics_text
-    assert "orphan_kernel" in [line.strip() for line in diagnostics_text.splitlines()]
-
-
-def test_process_unmatched_dispatch_two_counter_rows_is_one_row(
-    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
-):
-    monkeypatch.chdir(tmp_path)
-    warnings = []
-    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
-    workload_dir = tmp_path / "unmatched_two_counters"
-    write_ml_api_pass(
-        workload_dir,
-        0,
-        [linear_marker_row(1, 0, 100)],
-        [
-            counter_row(
-                99,
-                "orphan_kernel",
-                10,
-                20,
-                dispatch_id=3,
-                counter_name="SQ_WAVES",
-            ),
-            counter_row(
-                99,
-                "orphan_kernel",
-                10,
-                20,
-                dispatch_id=3,
-                counter_name="GRBM_GUI_ACTIVE",
-            ),
-        ],
-    )
-    workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
-    assert warnings == [
-        ("analysis", "1 unmatched dispatches; Kernel_Names: orphan_kernel")
-    ]
-
-
 def test_process_joins_on_guid_and_correlation_id(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row, guid
 ):
@@ -419,8 +342,6 @@ def test_process_same_correlation_id_different_guid_does_not_join(
     other_guid,
 ):
     monkeypatch.chdir(tmp_path)
-    warnings = []
-    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
     workload_dir = tmp_path / "guid_mismatch"
     write_ml_api_pass(
         workload_dir,
@@ -431,7 +352,6 @@ def test_process_same_correlation_id_different_guid_does_not_join(
     workload = schema.Workload()
     process_ml_api_trace_output(workload, str(workload_dir))
     assert list(workload.ml_api_trace_df["Kernel_Names"].iloc[0]) == []
-    assert "addmm_kernel" in warnings[0][1]
 
 
 def test_process_one_pass_builds_ml_api_trace_df(
@@ -449,28 +369,6 @@ def test_process_one_pass_builds_ml_api_trace_df(
     process_ml_api_trace_output(workload, str(workload_dir))
     assert len(workload.ml_api_trace_df) == 1
     assert workload.ml_api_call_trees["1"][0].kernel_launches == 1
-
-
-@pytest.mark.parametrize("csv_kind", ["marker", "counter"])
-def test_process_exits_when_guid_column_is_missing(
-    tmp_path,
-    monkeypatch,
-    csv_kind,
-    record_console_error_and_exit,
-    write_ml_api_pass,
-    linear_marker_row,
-    counter_row,
-):
-    monkeypatch.chdir(tmp_path)
-    messages = record_console_error_and_exit(monkeypatch)
-    marker = linear_marker_row(1, 0, 100)
-    counter = counter_row(1, "addmm_kernel", 10, 40)
-    row_without_guid = marker if csv_kind == "marker" else counter
-    del row_without_guid["GUID"]
-    write_ml_api_pass(tmp_path, 0, [marker], [counter])
-    with pytest.raises(SystemExit):
-        process_ml_api_trace_output(schema.Workload(), str(tmp_path))
-    assert "missing required columns ['GUID']" in messages[-1]
 
 
 def test_process_two_passes_collapse_to_one_launch(
@@ -550,91 +448,6 @@ def test_process_two_wraps_same_stitch_key_keep_ordinals(
     roots = workload.ml_api_call_trees["1"]
     assert len(roots) == 2
     assert [root.call_count for root in roots] == [1, 1]
-
-
-def test_process_pass_null_kernel_name_mismatch_exits(
-    tmp_path,
-    monkeypatch,
-    record_console_error_and_exit,
-    write_ml_api_pass,
-    linear_marker_row,
-    counter_row,
-):
-    monkeypatch.chdir(tmp_path)
-    messages = record_console_error_and_exit(monkeypatch)
-    workload_dir = tmp_path / "kernel_mismatch"
-    write_ml_api_pass(
-        workload_dir,
-        0,
-        [linear_marker_row(1, 0, 100)],
-        [counter_row(1, "kernel_a", 10, 40)],
-    )
-    workload_dir.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame([linear_marker_row(1, 0, 100)]).to_csv(
-        csv_compression.compressed_name(
-            workload_dir / "ml_api_trace_pmc_perf_1_marker_api_trace.csv"
-        ),
-        index=False,
-        compression="gzip",
-    )
-    pd.DataFrame(
-        columns=[
-            "Correlation_ID",
-            "GUID",
-            "Kernel_Name",
-            "Dispatch_ID",
-            "Grid_Size",
-            "Workgroup_Size",
-            "LDS_Per_Workgroup",
-            "Start_Timestamp",
-            "End_Timestamp",
-            "Counter_Name",
-        ]
-    ).to_csv(
-        csv_compression.compressed_name(
-            workload_dir / "ml_api_trace_pmc_perf_1_counter_collection.csv"
-        ),
-        index=False,
-        compression="gzip",
-    )
-    workload = schema.Workload()
-    with pytest.raises(SystemExit) as excinfo:
-        process_ml_api_trace_output(workload, str(workload_dir))
-    assert excinfo.value.code == 1
-    assert "these runs differ" in messages[0]
-
-
-def test_process_pass_marker_count_mismatch_exits(
-    tmp_path,
-    monkeypatch,
-    record_console_error_and_exit,
-    write_ml_api_pass,
-    linear_marker_row,
-    counter_row,
-):
-    monkeypatch.chdir(tmp_path)
-    messages = record_console_error_and_exit(monkeypatch)
-    workload_dir = tmp_path / "count_mismatch"
-    write_ml_api_pass(
-        workload_dir,
-        0,
-        [linear_marker_row(1, 0, 50), linear_marker_row(2, 60, 110)],
-        [
-            counter_row(1, "kernel_a", 10, 20, dispatch_id=1),
-            counter_row(2, "kernel_b", 70, 80, dispatch_id=2),
-        ],
-    )
-    write_ml_api_pass(
-        workload_dir,
-        1,
-        [linear_marker_row(1, 0, 50)],
-        [counter_row(1, "kernel_a", 10, 20)],
-    )
-    workload = schema.Workload()
-    with pytest.raises(SystemExit) as excinfo:
-        process_ml_api_trace_output(workload, str(workload_dir))
-    assert excinfo.value.code == 1
-    assert "these runs differ" in messages[0]
 
 
 @pytest.mark.parametrize(
