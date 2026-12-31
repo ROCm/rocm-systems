@@ -438,7 +438,7 @@ ncclResult_t Recorder::record(rcclCall_t type, int size, int rank, ncclUniqueId*
     initCall.comm = comm;
     initCall.commId = (uint64_t)commId;
   } else {
-    initCall.commId = hashUniqueId(*commId);
+    initCall.commId = commId ? hashUniqueId(*commId) : 0;
   }
 
   initCall.nRanks = size;
