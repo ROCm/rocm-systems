@@ -65,6 +65,9 @@ public:
   const SoC *soc(uint32_t idx) const { return idx < socs_.size() ? socs_[idx] : nullptr; }
   /// @brief Number of SoCs (GPUs) in this VM. At least 1 for any constructed VM.
   uint32_t num_socs() const { return static_cast<uint32_t>(socs_.size()); }
+
+  /// Report the installed CU policies once a frontend has initialized this VM.
+  void log_arithmetic_policy() const;
   amdgpu::GpuMemory *memory() { return soc_->memory(); }
   const amdgpu::GpuMemory *memory() const { return soc_->memory(); }
   const Config &config() const { return config_; }

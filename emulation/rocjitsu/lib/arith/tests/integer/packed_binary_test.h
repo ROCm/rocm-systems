@@ -23,8 +23,8 @@ void check_packed_binary(Call call, HalfBinary operation) {
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode,
           [[maybe_unused]] int lane) { return packed_integer_reference(operation, a, b, mode); },
-      RJ_ARITH_PK_CLAMP | RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_HI_A_LOW |
-          RJ_ARITH_PK_HI_B_LOW,
+      RJ_INTERNAL_ARITH_PK_CLAMP | RJ_INTERNAL_ARITH_PK_LO_A_HIGH | RJ_INTERNAL_ARITH_PK_LO_B_HIGH |
+          RJ_INTERNAL_ARITH_PK_HI_A_LOW | RJ_INTERNAL_ARITH_PK_HI_B_LOW,
       false);
 }
 

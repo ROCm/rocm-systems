@@ -620,10 +620,16 @@ if(TARGET consan_hsa_runner)
         set(_plugin hsa_consan_testable)
         set(_statistics --test-statistics)
         set(_variant_name)
-        if(variant STREQUAL "production")
+        set(_quota_options)
+        if(variant MATCHES "^production([1-9][0-9]*)?$")
+            set(_quota "${CMAKE_MATCH_1}")
             set(_plugin hsa_consan)
             set(_statistics)
             set(_variant_name Production)
+            if(_quota)
+                set(_variant_name ProductionG${_quota})
+                set(_quota_options --address-groups-per-site ${_quota})
+            endif()
         elseif(NOT variant STREQUAL "testable")
             message(FATAL_ERROR "Unknown ConSan plugin variant: ${variant}")
         endif()
@@ -645,6 +651,16 @@ if(TARGET consan_hsa_runner)
         if(ARGC GREATER 8)
             list(APPEND _geometry_options --workgroups ${ARGV8})
             string(APPEND _name ".groups${ARGV8}")
+        endif()
+        if(ARGC GREATER 9)
+            list(
+                APPEND _geometry_options
+                --code-object-version
+                ${ARGV9}
+                --readelf
+                ${ROCM_PATH}/lib/llvm/bin/llvm-readelf
+            )
+            string(APPEND _name ".code-object-v${ARGV9}")
         endif()
         set(_case ${scenario})
         set(_entry_options)
@@ -698,7 +714,7 @@ if(TARGET consan_hsa_runner)
                 ${RJ_CONSAN_TEST_ARTIFACT_ROOT} --case ${_case} --target ${gpu}
                 --wave-size ${wave_size} --threads ${threads} --fixture-kind
                 ${kind} ${_entry_options} ${_signal_options}
-                ${_execution_options} ${_geometry_options}
+                ${_execution_options} ${_geometry_options} ${_quota_options}
         )
         set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
         if(environment STREQUAL "Sim")
@@ -781,6 +797,9 @@ if(TARGET consan_hsa_runner)
                         ${_case} ${_threads} production analysis
                     )
                 endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                    preset_higher ${_threads} production8 analysis
+                )
                 foreach(
                     _case
                     IN
@@ -791,6 +810,9 @@ if(TARGET consan_hsa_runner)
                     )
                 endforeach()
                 consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                    cell_dual ${_threads} production8 analysis
+                )
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                     cell_ordered ${_threads} production analysis 2
                 )
                 if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
@@ -800,6 +822,11 @@ if(TARGET consan_hsa_runner)
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         cell_transpose_loss ${_wave_size} production analysis
                     )
+                    foreach(_quota IN ITEMS 8 16 32)
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                            cell_transpose_loss ${_wave_size} production${_quota} analysis
+                        )
+                    endforeach()
                 endif()
                 if(_gpu STREQUAL "gfx1250")
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
@@ -829,6 +856,9 @@ if(TARGET consan_hsa_runner)
                         barrier_site_none ${_threads} production analysis
                     )
                 endif()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} ${_kind}
+                    disjoint ${_threads} production analysis 1 6
+                )
                 if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
                     foreach(_bits IN ITEMS 4 6 8 16)
                         foreach(
@@ -864,6 +894,82 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
+                set(_publication_scenarios
+                    publication
+                    publication_no_release
+                    publication_wrong_token
+                )
+                if(NOT _gpu STREQUAL "gfx1100")
+                    list(
+                        APPEND _publication_scenarios
+                        publication_earlier_ds_wait
+                    )
+                endif()
+                if(_gpu STREQUAL "gfx1201" AND _wave_size EQUAL 64)
+                    list(APPEND _publication_scenarios publication_upper_exec)
+                endif()
+                foreach(_scenario IN LISTS _publication_scenarios)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_scenario} ${_threads} production analysis
+                    )
+                endforeach()
+                if(_gpu STREQUAL "gfx1250")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        publication_sampled_out 64 production analysis
+                    )
+                    foreach(_scenario IN LISTS _pipeline_cases)
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                            ${_scenario} 96 production analysis
+                        )
+                    endforeach()
+                    foreach(_scenario IN LISTS _tensor_cases)
+                        if(
+                            _scenario STREQUAL "tensor_load_b32_extent"
+                            AND _environment STREQUAL "Physical"
+                        )
+                            continue()
+                        endif()
+                        set(_variant production)
+                        if(_scenario STREQUAL "tensor_load_b32_two_writers")
+                            set(_variant production32)
+                        endif()
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                            ${_scenario} ${_threads} ${_variant} analysis
+                        )
+                    endforeach()
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        tensor_load_cell ${_threads} production analysis
+                    )
+                endif()
+                if(_gpu MATCHES "^(gfx942|gfx950|gfx1250)$")
+                    set(_transfers direct_lds)
+                    if(_gpu STREQUAL "gfx1250")
+                        set(_transfers async_to_lds async_from_lds)
+                    endif()
+                    foreach(_transfer IN LISTS _transfers)
+                        set(_transfer_scenarios correct racy overlap adjacent)
+                        if(_transfer STREQUAL "async_from_lds")
+                            list(APPEND _transfer_scenarios readread)
+                        elseif(
+                            _transfer STREQUAL "async_to_lds"
+                            AND _environment STREQUAL "Sim"
+                        )
+                            list(APPEND _transfer_scenarios bounds)
+                        endif()
+                        foreach(_scenario IN LISTS _transfer_scenarios)
+                            set(_variant production)
+                            if(
+                                _scenario STREQUAL "correct"
+                                OR _scenario STREQUAL "racy"
+                            )
+                                set(_variant production${_wave_size})
+                            endif()
+                            consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                                ${_transfer}_${_scenario} ${_threads} ${_variant} analysis
+                            )
+                        endforeach()
+                    endforeach()
+                endif()
                 foreach(
                     _scenario
                     IN
@@ -873,6 +979,19 @@ if(TARGET consan_hsa_runner)
                         ${_scenario} ${_threads} production analysis
                     )
                 endforeach()
+                foreach(_scenario IN LISTS _recording_cases)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_scenario} ${_threads} production8 analysis
+                    )
+                endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                    recording_fifth_address ${_threads} production${_wave_size} analysis
+                )
+                if(_gpu STREQUAL "gfx942")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        recording_full_wave ${_threads} production64 analysis
+                    )
+                endif()
                 foreach(
                     _fixture
                     IN

@@ -26,7 +26,6 @@
 #include <type_traits>
 
 namespace rocjitsu::arith::test {
-
 enum class GraphicsFamily { Cube, Interp16, Interp32, Mullit };
 
 // Check family references, modifiers, aliases and unsupported semantics.
@@ -41,12 +40,11 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
                                                                  : 0;
   const bool lighting = family == GraphicsFamily::Mullit;
   // Lighting has an FP-status output; the other call shapes are identical.
-  auto invoke = [&](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
-                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-                    uint32_t *status) {
-    if constexpr (std::is_invocable_v<Call, uint64_t, WaveMask<Lanes>, uint64_t, uint32_t *const *,
-                                      const uint32_t *const *, const uint32_t *const *,
-                                      const uint32_t *const *, uint32_t *>) {
+  auto invoke = [&](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode, uint32_t *d,
+                    const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *status) {
+    if constexpr (std::is_invocable_v<Call, uint64_t, WaveMask<Lanes>, uint64_t, uint32_t *,
+                                      const uint32_t *, const uint32_t *, const uint32_t *,
+                                      uint32_t *>) {
       return call(flags, exec_mask, mode, d, a, b, c, status);
     } else {
       return call(flags, exec_mask, mode, d, a, b, c);
@@ -71,7 +69,7 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
       r.v[0][0] = op == 1 ? 0xbf800000 : 0x7f7fffff;
       r.v[1][0] = 0;
       r.v[2][0] = op == 1 ? 0x7f800001 : 0;
-      fp = op == 3 ? RJ_ARITH_FP_ROUND_ZERO : 0;
+      fp = op == 3 ? RJ_INTERNAL_ARITH_FP_ROUND_ZERO : 0;
       expected = op == 1 ? (gfx12 ? 0x7fc00001 : 0x7f800001) : 0x7f7fffff;
       check = true;
     }
@@ -79,9 +77,9 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
       // Packed FP16 output preserves the other destination half.
       r.v[3][0] = 0;
       uint32_t status = 0;
-      ASSERT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | fp, WaveMask<Lanes>(1), 0, r.v + 3,
-                       r.v, r.v + 1, r.v + 2, &status),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp,
+                       WaveMask<Lanes>(1), 0, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], expected);
     }
   }
@@ -108,11 +106,12 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
       input.v[reg][17] = 0x3f800000U;
     }
   }
-  uint64_t modifiers = interpolation ? RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B |
-                                           RJ_ARITH_ALU_NEG_C | RJ_ARITH_ALU_CLAMP
+  uint64_t modifiers = interpolation ? RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
+                                           RJ_INTERNAL_ARITH_ALU_NEG_C | RJ_INTERNAL_ARITH_ALU_CLAMP
                                      : 0x1ff;
   if (interpolation == 16) {
-    modifiers |= RJ_ARITH_ALU_HIGH_A | (op & 1 ? RJ_ARITH_ALU_HIGH_D : RJ_ARITH_ALU_HIGH_C);
+    modifiers |= RJ_INTERNAL_ARITH_ALU_HIGH_A |
+                 (op & 1 ? RJ_INTERNAL_ARITH_ALU_HIGH_D : RJ_INTERNAL_ARITH_ALU_HIGH_C);
   }
   for (auto cpu : supported_cpu_levels()) {
     for (auto semantics : semantics_modes()) {
@@ -129,17 +128,19 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
             mode |= dpp_modes[scenario - 33];
           }
           uint64_t guest =
-              (!interpolation && scenario % 3 == 0 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
-              (scenario % 3 == 1 ? RJ_ARITH_FP16_OVFL : 0);
+              (!interpolation && scenario % 3 == 0 ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+                                                   : 0) |
+              (scenario % 3 == 1 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
           uint32_t status = 0x80000000U;
-          int error = invoke(cpu | semantics | guest, exec_mask, mode, actual.v + d, actual.v,
-                             actual.v + 1, actual.v + 2, &status);
-          int expected_error = RJ_ARITH_SUCCESS;
-          if (lighting && loose_only && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-            expected_error = RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+          int error = invoke(cpu | semantics | guest, exec_mask, mode, actual.v[d], actual.v[0],
+                             actual.v[1], actual.v[2], &status);
+          int expected_error = RJ_INTERNAL_ARITH_SUCCESS;
+          if (lighting && loose_only && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+            expected_error = RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
-          if (lighting && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            expected_error = RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+          if (lighting && loose_only &&
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            expected_error = RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
           }
           ASSERT_EQ(error, expected_error);
           EXPECT_EQ(status, 0x80000000U);
@@ -149,7 +150,7 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
           }
           for (int lane = 0; lane < Lanes; ++lane) {
             int source = lane;
-            bool enabled = (mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16))
+            bool enabled = (mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16))
                                ? dpp_source(mode, exec_mask, lane, source)
                                : bool((exec_mask >> lane) & 1);
             if (!enabled) {
@@ -160,7 +161,7 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
             if (interpolation == 16) {
               expected =
                   interp16_reference(op, input.v[0], input.v[1], input.v[2], input.v[d][lane], lane,
-                                     scenario * 7 % 64, guest & RJ_ARITH_FP16_OVFL);
+                                     scenario * 7 % 64, guest & RJ_INTERNAL_ARITH_FP16_OVFL);
             } else if (interpolation == 32) {
               expected = std::bit_cast<uint32_t>(
                   interp32_reference(op, input.v[0], input.v[1], input.v[2], lane, scenario % 16));
@@ -174,14 +175,15 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
             // P2 writes one FP16 halfword: compare its numeric value tolerantly but require the
             // other half to remain bit-identical.
             if (interpolation == 16 && (op & 1)) {
-              int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+              int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
               EXPECT_EQ(actual.v[d][lane] & ~(0xffffU << shift), expected & ~(0xffffU << shift));
               expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(actual.v[d][lane] >> shift))),
-                         f16_value(uint16_t(expected >> shift)), RJ_ARITH_SEMANTICS_LOOSE,
+                         f16_value(uint16_t(expected >> shift)), RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/0x1p-24f, /*rtol=*/1e-3f);
             } else {
               expect_f32(actual.v[d][lane], std::bit_cast<float>(expected),
-                         !interpolation && !lighting ? semantics : RJ_ARITH_SEMANTICS_LOOSE,
+                         !interpolation && !lighting ? semantics
+                                                     : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/1e-44f, /*rtol=*/2e-7f);
             }
           }
@@ -193,8 +195,8 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
   auto unchanged = input;
   auto invalid = [&](uint64_t flags, uint64_t mode) {
     uint32_t status = 0x80000000U;
-    int result = invoke(flags, WaveMask<Lanes>(~WaveMask<Lanes>(0)), mode, unchanged.v + 3,
-                        unchanged.v, unchanged.v + 1, unchanged.v + 2, &status);
+    int result = invoke(flags, WaveMask<Lanes>(~WaveMask<Lanes>(0)), mode, unchanged.v[3],
+                        unchanged.v[0], unchanged.v[1], unchanged.v[2], &status);
     unchanged.expect_preserved(input, 0, 0);
     EXPECT_EQ(status, 0x80000000U);
     return result;
@@ -205,5 +207,4 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
     expect_alu_invalid_flags<true>(invalid, modifiers);
   }
 }
-
 } // namespace rocjitsu::arith::test

@@ -150,7 +150,17 @@ class RdcStandaloneHandler : public RdcHandler {
   // Helper function to handle the error
   rdc_status_t error_handle(::grpc::Status status, uint32_t rdc_status);
 
-  bool copy_gpu_usage_info(const ::rdc::GpuUsageInfo& src, rdc_gpu_usage_info_t* target);
+  // Calls a unary RPC of rdcd with the calls' deadline: RDC_ST_CLIENT_ERROR when the call
+  // fails, else the reply's status. The second form is for a reply that holds nothing but the
+  // status. Defined in RdcStandaloneHandler.cc, the only file that calls them.
+  template <typename Request, typename Reply>
+  rdc_status_t call(::grpc::Status (::rdc::RdcAPI::Stub::*rpc)(::grpc::ClientContext*,
+                                                               const Request&, Reply*),
+                    const Request& request, Reply* reply);
+  template <typename Request, typename Reply>
+  rdc_status_t call(::grpc::Status (::rdc::RdcAPI::Stub::*rpc)(::grpc::ClientContext*,
+                                                               const Request&, Reply*),
+                    const Request& request);
 
   std::unique_ptr<::rdc::RdcAPI::Stub> stub_;
 

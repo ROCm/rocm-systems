@@ -76,6 +76,19 @@ int gin_anvil_sdma_get_n_ranks(gin_anvil_sdma_handle_t handle);
 int gin_anvil_sdma_get_num_channels(gin_anvil_sdma_handle_t handle);
 /** 1 = spread wavefronts across channels (NCCL_GIN_ANVIL_SDMA_SPREAD_CHANNELS, default on) */
 int gin_anvil_sdma_get_channel_stride(gin_anvil_sdma_handle_t handle);
+/**
+ * How large puts are split once ranks share SDMA queues (ginAnvilPlanSplitPut).
+ * @param out_slots       Device array of out_queue_count indices into out_gpu_handles,
+ *                        one per distinct queue; nullptr when puts are not split.
+ * @param out_queue_count Distinct queues in out_slots; 0 when puts are not split.
+ * @return Queues one split put spans; 1 when puts are not split.
+ */
+int gin_anvil_sdma_get_split_plan(gin_anvil_sdma_handle_t handle, const int** out_slots, int* out_queue_count);
+/**
+ * Device bitmask of the peers a split put has gone to (bit = peer), zeroed at create and never
+ * cleared by the host. nullptr when puts are not split.
+ */
+uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle);
 
 #ifdef __cplusplus
 }

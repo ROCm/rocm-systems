@@ -56,7 +56,8 @@ template <bool Signed, bool Odd> __m512i saturated(__m512i a, __m512i b, __m512i
 template <int Bits, bool Signed>
 void integer_mad_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                            const uint32_t *b, const uint32_t *c) {
-  const int sa = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0, sb = mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
+  const int sa = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0,
+            sb = mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
   for (int lane = 0; lane < 32; lane += 16) {
     auto x =
         input<Bits, Signed>(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(a + lane)), sa);
@@ -64,7 +65,7 @@ void integer_mad_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const
         input<Bits, Signed>(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane)), sb);
     auto z = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(c + lane));
     __m512i result;
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto even = saturated<Signed, false>(x, y, z), odd = saturated<Signed, true>(x, y, z);
       result = _mm512_or_si512(_mm512_and_si512(even, _mm512_set1_epi64(INT64_C(0xffffffff))),
                                _mm512_slli_epi64(odd, 32));

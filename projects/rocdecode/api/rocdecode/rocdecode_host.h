@@ -120,14 +120,16 @@ typedef struct _RocDecoderHostCreateInfo {
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecCreateDecoderHost(rocDecDecoderHandle *decoder_handle, RocDecoderHostCreateInfo *decoder_create_info)
 //! \ingroup group_amd_rocdecode
-//! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned
+//! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned in
+//! *decoder_handle; if the call fails and decoder_handle isn't NULL, *decoder_handle is set to NULL instead.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecCreateDecoderHost(rocDecDecoderHandle *decoder_handle, RocDecoderHostCreateInfo *decoder_create_info);
 
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecDestroyDecoderHost(rocDecDecoderHandle decoder_handle)
 //! \ingroup group_amd_rocdecode
-//! Destroy the decoder object
+//! Destroy the decoder object. Only a successful rocDecCreateDecoderHost call returns one: a failed call sets the
+//! caller's handle variable to NULL, so there is nothing to destroy.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecDestroyDecoderHost(rocDecDecoderHandle decoder_handle);
 
@@ -181,7 +183,8 @@ extern rocDecStatus ROCDECAPI rocDecGetVideoFrameHost(rocDecDecoderHandle decode
 /*****************************************************************************************************/
 //! \fn const char* ROCDECAPI rocDecGetErrorNameHost(rocDecStatus rocdec_status)
 //! \ingroup group_amd_rocdecode
-//! Return name of the specified error code in text form.
+//! Return name of the specified status code in text form, for example "ROCDEC_SUCCESS" for ROCDEC_SUCCESS.
+//! Returns "UNKNOWN_ERROR" for a value that isn't a rocDecStatus code.
 /*****************************************************************************************************/
 extern const char *ROCDECAPI rocDecGetErrorNameHost(rocDecStatus rocdec_status);
 

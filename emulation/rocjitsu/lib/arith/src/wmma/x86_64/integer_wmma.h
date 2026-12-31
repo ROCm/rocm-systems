@@ -71,7 +71,8 @@ void integer_wmma_tile(const Dot &dot, uint32_t *const *d, const uint32_t *const
   using V = typename Dot::V;
   constexpr bool Early = Dot::early_store;
   constexpr int Registers = 256 / Lanes;
-  constexpr int Groups = Lanes / 16;
+  constexpr int FactorGroups = wmma_groups<Lanes, Rdna3>();
+  constexpr int LaneGroups = Lanes / 16;
   constexpr int Block = RowsPerBlock < 16 ? RowsPerBlock : 16;
   constexpr int Chunks = 16 / Dot::width;
   constexpr int Stages = !Dot::staged_clamp ? 1 : Rdna3 ? K / (Bits == 8 ? 2 : 4) : 2;
@@ -89,46 +90,47 @@ void integer_wmma_tile(const Dot &dot, uint32_t *const *d, const uint32_t *const
     }
   }
 
-  // gfx11 replicates A and B across every 16-lane group, so group 0 supplies the
-  // entire 16x16 tile. gfx12 Wave64 storage has already been mapped into Wave32.
-  alignas(64) uint32_t left[Stages][Dots][16];
-  V right[Stages][Dots][Chunks], bias[Stages][Chunks];
-  for (int stage = 0; stage < Stages; ++stage) {
-    if constexpr (Dot::biased) {
-      for (auto &value : bias[stage]) {
-        value = V{};
-      }
-    }
-    RJ_ARITH_UNROLL(8)
-    for (int q = 0; q < Dots; ++q) {
-      int step = q * Dot::products;
-      int k = Rdna3               ? stage * (K / Stages) + step
-              : Dot::staged_clamp ? wmma_gfx12_integer_stage_k(stage, step)
-                                  : step;
-      int local = Rdna3 ? k : wmma_gfx12_packed_local(k);
-      int reg = local * Bits / 32;
-      int lane = Rdna3 ? 0 : 16 * ((k / 8) % 2);
-      for (int chunk = 0; chunk < Chunks; ++chunk) {
-        int col = chunk * Dot::width;
-        V av = dot.unpack_a(dot.load(a[reg] + lane + col), local);
-        V bv = dot.unpack_b(dot.load(b[reg] + lane + col), local);
-        dot.store(left[stage][q] + col, av);
-        right[stage][q][chunk] = bv;
-        if constexpr (Dot::biased) {
-          bias[stage][chunk] = dot.sum_b(bias[stage][chunk], bv);
+  // Read every factor group before D can overwrite any input. gfx11 uses
+  // each group's own sixteen lanes; gfx12 keeps its existing K layout.
+  alignas(64) uint32_t left[FactorGroups][Stages][Dots][16];
+  V right[FactorGroups][Stages][Dots][Chunks], bias[FactorGroups][Stages][Chunks];
+  for (int group = 0; group < FactorGroups; ++group) {
+    for (int stage = 0; stage < Stages; ++stage) {
+      if constexpr (Dot::biased) {
+        for (V &value : bias[group][stage]) {
+          value = V{};
         }
       }
-    }
-    if constexpr (Dot::biased) {
-      for (auto &value : bias[stage]) {
-        value = dot.bias_correction(value);
+      RJ_ARITH_UNROLL(8)
+      for (int q = 0; q < Dots; ++q) {
+        int step = q * Dot::products;
+        int k = Rdna3               ? stage * (K / Stages) + step
+                : Dot::staged_clamp ? wmma_gfx12_integer_stage_k(stage, step)
+                                    : step;
+        int local = Rdna3 ? k : wmma_gfx12_packed_local(k);
+        int reg = local * Bits / 32;
+        int lane = 16 * (Rdna3 ? group : (k / 8) % 2);
+        for (int chunk = 0; chunk < Chunks; ++chunk) {
+          int col = chunk * Dot::width;
+          V av = dot.unpack_a(dot.load(a[reg] + lane + col), local);
+          V bv = dot.unpack_b(dot.load(b[reg] + lane + col), local);
+          dot.store(left[group][stage][q] + col, av);
+          right[group][stage][q][chunk] = bv;
+          if constexpr (Dot::biased) {
+            bias[group][stage][chunk] = dot.sum_b(bias[group][stage][chunk], bv);
+          }
+        }
+      }
+      if constexpr (Dot::biased) {
+        for (V &value : bias[group][stage]) {
+          value = dot.bias_correction(value);
+        }
       }
     }
   }
 
   // Early stores visit rows in destination order, so each block ends with its
-  // ascending stores and repeated or overlapping D registers keep the last
-  // register written. Otherwise rows keep their matrix order until the end.
+  // ascending stores. Otherwise rows keep their matrix order until the end.
   V late[Early ? 1 : 16];
   for (int first = 0; first < 16; first += Block) {
     typename Dot::Accumulator acc[Block][Chunks];
@@ -136,8 +138,8 @@ void integer_wmma_tile(const Dot &dot, uint32_t *const *d, const uint32_t *const
     for (int i = 0; i < Block; ++i) {
       int slot = first + i;
       int row = Rdna3 || !Early ? slot : slot / 2 + 8 * (slot % 2);
-      int reg = Rdna3 ? row / Groups : row % 8;
-      int lane = 16 * (Rdna3 ? row % Groups : row / 8);
+      int reg = Rdna3 ? row / LaneGroups : row % 8;
+      int lane = 16 * (Rdna3 ? row % LaneGroups : row / 8);
       rows[i] = row;
       for (int chunk = 0; chunk < Chunks; ++chunk) {
         acc[i][chunk] = dot.accumulator(dot.load(acc_in[reg] + lane + chunk * Dot::width));
@@ -146,16 +148,19 @@ void integer_wmma_tile(const Dot &dot, uint32_t *const *d, const uint32_t *const
     for (int stage = 0; stage < Stages; ++stage) {
       V sums[Block][Chunks];
       for (int i = 0; i < Block; ++i) {
+        const int group = Rdna3 ? rows[i] % FactorGroups : 0;
         for (int chunk = 0; chunk < Chunks; ++chunk) {
-          sums[i][chunk] = dot.start_stage(acc[i][chunk], bias[stage][chunk]);
+          const V correction = Dot::biased ? bias[group][stage][chunk] : V{};
+          sums[i][chunk] = dot.start_stage(acc[i][chunk], correction);
         }
       }
       RJ_ARITH_UNROLL(8)
       for (int q = 0; q < Dots; ++q) {
         for (int i = 0; i < Block; ++i) {
-          V av = dot.broadcast(left[stage][q][rows[i]]);
+          const int group = Rdna3 ? rows[i] % FactorGroups : 0;
+          V av = dot.broadcast(left[group][stage][q][rows[i]]);
           for (int chunk = 0; chunk < Chunks; ++chunk) {
-            sums[i][chunk] = dot.product(sums[i][chunk], av, right[stage][q][chunk]);
+            sums[i][chunk] = dot.product(sums[i][chunk], av, right[group][stage][q][chunk]);
           }
         }
       }
@@ -167,8 +172,8 @@ void integer_wmma_tile(const Dot &dot, uint32_t *const *d, const uint32_t *const
     }
     for (int i = 0; i < Block; ++i) {
       if constexpr (Early) {
-        int reg = Rdna3 ? rows[i] / Groups : rows[i] % 8;
-        int lane = 16 * (Rdna3 ? rows[i] % Groups : rows[i] / 8);
+        int reg = Rdna3 ? rows[i] / LaneGroups : rows[i] % 8;
+        int lane = 16 * (Rdna3 ? rows[i] % LaneGroups : rows[i] / 8);
         for (int chunk = 0; chunk < Chunks; ++chunk) {
           dot.store(d[reg] + lane + chunk * Dot::width, dot.result(acc[i][chunk]));
         }
@@ -179,8 +184,8 @@ void integer_wmma_tile(const Dot &dot, uint32_t *const *d, const uint32_t *const
   }
   if constexpr (!Early) {
     for (int reg = 0; reg < Registers; ++reg) {
-      for (int group = 0; group < Groups; ++group) {
-        int row = Rdna3 ? reg * Groups + group : reg + 8 * group;
+      for (int group = 0; group < LaneGroups; ++group) {
+        int row = Rdna3 ? reg * LaneGroups + group : reg + 8 * group;
         dot.store(d[reg] + 16 * group, late[row]);
       }
     }

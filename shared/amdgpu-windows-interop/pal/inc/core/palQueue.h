@@ -213,7 +213,8 @@ struct QueueCreateInfo
 #else
         uint32 placeholder3                    :  1; ///< Reserved field. Set to 0.
 #endif
-        uint32 reserved                        : 25; ///< Reserved for future use.
+        uint32 forceOffUserModeSubmission      :  1; ///< Ensure user mode submission is not enabled for this queue
+        uint32 reserved                        : 24; ///< Reserved for future use.
     };
 
     uint32 numReservedCu;           ///< The number of reserved compute units for RT CU queue

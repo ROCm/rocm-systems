@@ -173,7 +173,7 @@ TEST_F(HipFileHandle, register_handle_internal_linux_fd)
 TEST_F(HipFileHandle, file_initialization)
 {
     int          fd{0x12345678};
-    int          fd_flags{~O_DIRECT}; // All flags, except O_DIRECT, set
+    int          fd_flags{~(O_DIRECT | O_APPEND)}; // All flags, except O_DIRECT and O_APPEND, set
     struct statx stxbuf {};
 #if defined(STATX_DIOALIGN)
     stxbuf.stx_mask             = STATX_TYPE | STATX_MODE | STATX_DIOALIGN;
@@ -349,6 +349,69 @@ TEST_F(HipFileHandle, hipFileHandleRegisterRejectsUnknownFileType)
     ASSERT_EQ(fh, nullptr);
 }
 
+struct OpenFlagsParam {
+    int         flags;
+    const char *name;
+};
+
+// Readable test parameter in gtest/ctest output
+static void
+PrintTo(const OpenFlagsParam &param, std::ostream *os)
+{
+    *os << param.name;
+}
+
+struct HipFileHandleAppend : public HipFileHandle, public WithParamInterface<OpenFlagsParam> {};
+
+// Registering a file that's open with O_APPEND returns
+// hipFileInvalidFileOpenFlag, whatever its access mode, without reopening the
+// file. The StrictMocks fail the test if getMountInfo() or open() is called.
+TEST_P(HipFileHandleAppend, hipFileHandleRegisterRejectsAppendOnRegularFile)
+{
+    hipFileHandle_t fh{};
+    hipFileDescr_t  rfd{};
+    rfd.type      = hipFileHandleTypeOpaqueFD;
+    rfd.handle.fd = 0xBADF00D;
+
+    EXPECT_CALL(msys, statx).WillOnce(Return(regular_file_statx()));
+    EXPECT_CALL(msys, fcntl(_, F_GETFL, 0)).WillOnce(Return(GetParam().flags));
+
+    ASSERT_EQ(hipFileHandleRegister(&fh, &rfd), HipFileOpError(hipFileInvalidFileOpenFlag));
+    ASSERT_EQ(fh, nullptr);
+}
+
+TEST_P(HipFileHandleAppend, hipFileHandleRegisterRejectsAppendOnBlockDevice)
+{
+    hipFileHandle_t fh{};
+    hipFileDescr_t  rfd{};
+    rfd.type      = hipFileHandleTypeOpaqueFD;
+    rfd.handle.fd = 0xBADF00D;
+
+    auto stxbuf{regular_file_statx()};
+    stxbuf.stx_mode = S_IFBLK;
+    EXPECT_CALL(msys, statx).WillOnce(Return(stxbuf));
+    EXPECT_CALL(msys, fcntl(_, F_GETFL, 0)).WillOnce(Return(GetParam().flags));
+
+    ASSERT_EQ(hipFileHandleRegister(&fh, &rfd), HipFileOpError(hipFileInvalidFileOpenFlag));
+    ASSERT_EQ(fh, nullptr);
+}
+
+TEST_P(HipFileHandleAppend, UnregisteredFileThrowsForAppend)
+{
+    EXPECT_CALL(msys, statx).WillOnce(Return(regular_file_statx()));
+    EXPECT_CALL(msys, fcntl(_, F_GETFL, 0)).WillOnce(Return(GetParam().flags));
+
+    ASSERT_THROW(UnregisteredFile{777777}, InvalidFileOpenFlag);
+}
+
+INSTANTIATE_TEST_SUITE_P(, HipFileHandleAppend,
+                         Values(OpenFlagsParam{O_RDONLY | O_APPEND, "ReadOnly"},
+                                OpenFlagsParam{O_WRONLY | O_APPEND, "WriteOnly"},
+                                OpenFlagsParam{O_RDWR | O_APPEND, "ReadWrite"},
+                                OpenFlagsParam{O_WRONLY | O_APPEND | O_DIRECT, "WriteOnlyDirect"},
+                                OpenFlagsParam{~0, "AllFlags"}),
+                         PrintToStringParamName());
+
 struct ErrnoParam {
     int         value;
     const char *name;
@@ -374,7 +437,7 @@ TEST_P(HipFileHandleOutOfFds, hipfileHandleRegisterReopenError)
 
     // Deliberately test the registering non-O_DIRECT path as it catches std::system_error.
     ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
-        .fd_flags(~O_DIRECT)
+        .fd_flags(~(O_DIRECT | O_APPEND))
         .open_throws(GetParam().value)
         .build();
 
@@ -501,9 +564,9 @@ TEST_F(HipFileHandle, UnregisteredFileCreatesOpensBufferedIfClientFdIsUnbuffered
     int open_fd{888888};
 
     ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
-        .fd_flags(~0) // All flags, including O_DIRECT, set
+        .fd_flags(~O_APPEND) // All flags except O_APPEND, including O_DIRECT, set
         .open_fd(open_fd)
-        .open_flags(~O_DIRECT) // All flags, excluding O_DIRECT, set
+        .open_flags(~(O_DIRECT | O_APPEND)) // All flags except O_APPEND, excluding O_DIRECT, set
         .build();
 
     UnregisteredFile uf{777777};
@@ -546,9 +609,9 @@ TEST_F(HipFileHandle, UnregisteredFileOpensUnbufferedIfClientFdIsBuffered)
     int open_fd{888888};
 
     ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
-        .fd_flags(~O_DIRECT) // All flags, excluding O_DIRECT, set
+        .fd_flags(~(O_DIRECT | O_APPEND)) // All flags except O_APPEND, excluding O_DIRECT, set
         .open_fd(open_fd)
-        .open_flags(~0) // All flags, including O_DIRECT, set
+        .open_flags(~O_APPEND) // All flags except O_APPEND, including O_DIRECT, set
         .build();
 
     UnregisteredFile uf{777777};
@@ -566,14 +629,20 @@ TEST_F(HipFileHandle, UnregisteredFileClosesOpenedFileWhenDestroyed)
 
 TEST_F(HipFileHandle, UnregisteredFilesUnbufferedFdIsNulloptIfOpenThrowsEinval)
 {
-    ExpectUnregisteredFileBuilder(msys, mlibmounthelper).fd_flags(~O_DIRECT).open_throws(EINVAL).build();
+    ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
+        .fd_flags(~(O_DIRECT | O_APPEND))
+        .open_throws(EINVAL)
+        .build();
     UnregisteredFile uf{777777};
     ASSERT_EQ(uf.unbuffered_fd, nullopt);
 }
 
 TEST_F(HipFileHandle, UnregisteredFileConstructorThrowsOnErrOtherThanEinval)
 {
-    ExpectUnregisteredFileBuilder(msys, mlibmounthelper).fd_flags(~O_DIRECT).open_throws(EPERM).build();
+    ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
+        .fd_flags(~(O_DIRECT | O_APPEND))
+        .open_throws(EPERM)
+        .build();
     ASSERT_THROW(UnregisteredFile{777777}, std::system_error);
 }
 
@@ -653,14 +722,20 @@ TEST_F(HipFileHandle, UnregisteredFileDioOffsetAlignIsPageSizeIfStatxDoesntHaveD
 
 TEST_F(HipFileHandle, UnregisteredFileDioMemAlignIsZeroIfUnableToOpenUnbufferedFd)
 {
-    ExpectUnregisteredFileBuilder(msys, mlibmounthelper).fd_flags(~O_DIRECT).open_throws(EINVAL).build();
+    ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
+        .fd_flags(~(O_DIRECT | O_APPEND))
+        .open_throws(EINVAL)
+        .build();
     UnregisteredFile uf{777777};
     ASSERT_EQ(uf.m_dio_mem_align, 0);
 }
 
 TEST_F(HipFileHandle, UnregisteredFileDioOffsetAlignIsZeroIfUnableToOpenUnbufferedFd)
 {
-    ExpectUnregisteredFileBuilder(msys, mlibmounthelper).fd_flags(~O_DIRECT).open_throws(EINVAL).build();
+    ExpectUnregisteredFileBuilder(msys, mlibmounthelper)
+        .fd_flags(~(O_DIRECT | O_APPEND))
+        .open_throws(EINVAL)
+        .build();
     UnregisteredFile uf{777777};
     ASSERT_EQ(uf.m_dio_offset_align, 0);
 }

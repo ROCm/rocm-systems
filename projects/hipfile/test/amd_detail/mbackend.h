@@ -39,6 +39,5 @@ struct MBackendWithFallback : BackendWithFallback {
                  hoff_t file_offset, hoff_t buffer_offset),
                 (override));
     MOCK_METHOD(bool, is_fallback_eligible, (std::exception_ptr e_ptr, ssize_t nbytes), (const, override));
-    MOCK_METHOD(void, on_fallback, (), (const, override));
 };
 }

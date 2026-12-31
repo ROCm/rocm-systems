@@ -38,7 +38,5 @@ bool Hart::advance(simdojo::Tick /*now*/) {
   return !state_.halted;
 }
 
-void Hart::shutdown() {}
-
 } // namespace risc_v
 } // namespace rocjitsu

@@ -39,8 +39,9 @@ const Preset *find_preset(std::string_view value) {
   static constexpr Preset presets[] = {
       {"low", 1024, 1024}, kDefaultPreset, {"high", 16, 16}, {"higher", 1, 4}, {"max", 1, 1}};
   std::string lower(value);
-  for (char &ch : lower)
+  for (char &ch : lower) {
     ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
   const Preset *found = std::ranges::find(presets, lower, &Preset::name);
   return found == std::end(presets) ? nullptr : found;
 }
@@ -48,8 +49,9 @@ const Preset *find_preset(std::string_view value) {
 int run(int argc, char **argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--producer-contract") {
     constexpr std::string_view digits = "0123456789abcdef";
-    for (const uint8_t byte : rocjitsu::consan::kProducerContract)
+    for (const uint8_t byte : rocjitsu::consan::kProducerContract) {
       std::cout << digits[byte >> 4] << digits[byte & 15];
+    }
     std::cout << '\n';
     return std::cout ? 0 : 3;
   }
@@ -73,11 +75,14 @@ int run(int argc, char **argv) {
            "Options: [--profile lds|execution-trace] [--flat-policy=likely|strict] "
            "[--require-all]\n"
            "         [--site-stride=N] [--site-offset=N]\n"
-           "         [--sampling-preset=low|default|high|higher|max]\n"
+           "         [--sampling-preset=low|default|high|higher|max] "
+           "[--address-groups-per-site=N]\n"
            "         [--workgroup-stride=N] [--workgroup-offset=N] "
            "[--cell-stride=N] [--cell-offset=N]\n"
            "     or: [--runtime-stride=N] [--runtime-offset=N] for both selectors\n"
            "For LDS, omitting the preset uses default (workgroup and cell strides 256).\n"
+           "For LDS, address groups per site default to 4 and must be a power of two up to "
+           "the wave size.\n"
            "The execution-trace profile records all admitted workgroups.\n";
     return 2;
   }
@@ -95,16 +100,20 @@ int run(int argc, char **argv) {
   rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
   const Preset *preset = nullptr;
   std::optional<uint32_t> site_stride, site_offset, workgroup_stride, workgroup_offset, cell_stride,
-      cell_offset, runtime_stride, runtime_offset;
+      cell_offset, runtime_stride, runtime_offset, address_groups_per_site;
   struct NumericOption {
     std::string_view name;
     std::optional<uint32_t> &value;
   };
-  const NumericOption numeric_options[] = {
-      {"--site-stride", site_stride},           {"--site-offset", site_offset},
-      {"--workgroup-stride", workgroup_stride}, {"--workgroup-offset", workgroup_offset},
-      {"--cell-stride", cell_stride},           {"--cell-offset", cell_offset},
-      {"--runtime-stride", runtime_stride},     {"--runtime-offset", runtime_offset}};
+  const NumericOption numeric_options[] = {{"--site-stride", site_stride},
+                                           {"--site-offset", site_offset},
+                                           {"--workgroup-stride", workgroup_stride},
+                                           {"--workgroup-offset", workgroup_offset},
+                                           {"--cell-stride", cell_stride},
+                                           {"--cell-offset", cell_offset},
+                                           {"--runtime-stride", runtime_stride},
+                                           {"--runtime-offset", runtime_offset},
+                                           {"--address-groups-per-site", address_groups_per_site}};
   bool seen_policy = false;
   bool require_all = false;
   for (; index < argc; ++index) {
@@ -142,8 +151,9 @@ int run(int argc, char **argv) {
     const std::string_view value = option.substr(equals + 1);
     if (!seen_policy && name == "--flat-policy" && (value == "strict" || value == "likely")) {
       seen_policy = true;
-      if (value == "strict")
+      if (value == "strict") {
         policy = rocjitsu::consan::FlatPolicy::Strict;
+      }
       continue;
     }
     if (!preset && name == "--sampling-preset") {
@@ -163,7 +173,7 @@ int run(int argc, char **argv) {
     const std::from_chars_result parsed =
         std::from_chars(value.data(), end, field->value.emplace());
     if (parsed.ec != std::errc{} || parsed.ptr != end) {
-      std::cerr << "Expected unsigned 32-bit selection value\n";
+      std::cerr << "Expected unsigned 32-bit prepare option value\n";
       return 2;
     }
   }
@@ -181,6 +191,10 @@ int run(int argc, char **argv) {
       std::cerr << "Cell selection applies only to the LDS profile\n";
       return 2;
     }
+    if (address_groups_per_site) {
+      std::cerr << "Address groups per site apply only to the LDS profile\n";
+      return 2;
+    }
     if (preset || runtime_stride || runtime_offset) {
       std::cerr << "Sampling presets and runtime selection apply only to the LDS profile\n";
       return 2;
@@ -189,6 +203,12 @@ int run(int argc, char **argv) {
       std::cerr << "--flat-policy applies only to the LDS profile\n";
       return 2;
     }
+  }
+  const uint32_t quota = address_groups_per_site.value_or(rocjitsu::consan::kAddressGroupsPerSite);
+  if (!rocjitsu::consan::supported_address_quota(quota,
+                                                 rocjitsu::consan::kMaxAddressGroupsPerSite)) {
+    std::cerr << "Address groups per site must be a power of two up to the wave size\n";
+    return 2;
   }
   const Preset &effective_preset = preset ? *preset : kDefaultPreset;
   if (runtime_stride || runtime_offset) {
@@ -233,7 +253,7 @@ int run(int argc, char **argv) {
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparationResult> preparation =
       rocjitsu::consan::prepare_image_best_effort(original, *target, entries, error, policy, scope,
-                                                  selection, workgroups, cells);
+                                                  selection, workgroups, cells, quota);
   if (preparation.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;
@@ -295,13 +315,14 @@ int run(int argc, char **argv) {
       return 3;
     }
   }
-  if (skipped != 0)
+  if (skipped != 0) {
     util::Logger::warn("ConSan requested=", result.entries.size(), " instrumented=",
                        std::ranges::count_if(result.entries,
                                              [](const rocjitsu::consan::EntryPreparation &entry) {
                                                return entry.instrumented;
                                              }),
                        " blocked=", skipped, "; see ", (destination / "preparation.json").string());
+  }
   if (!result.artifact) {
     std::cout << "outcome=native_only original=" << (destination / "original.hsaco").string()
               << '\n';

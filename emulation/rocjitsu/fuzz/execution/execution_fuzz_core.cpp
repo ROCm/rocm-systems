@@ -45,13 +45,13 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/target_registry.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
-#include "rocjitsu/vm/amdgpu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -70,20 +70,19 @@
 
 namespace rocjitsu::execution_fuzz {
 namespace {
-
 constexpr uint64_t kCodeBase = 0x10000;
 constexpr uint64_t kDataBase = 0x20000;
 
 using amdgpu::ArithmeticSemantics;
 
+// Preserve the meaning of existing corpus selectors; zero now uses the default.
 constexpr std::array kArithmeticSemantics = {
-    ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
-    ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict,
-    ArithmeticSemantics::BitExactStrictWithFpStatus};
+    ArithmeticSemantics::Loose, ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+    ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus};
 // The generated CDNA5 WMMA prefix supports the first three semantics.
 constexpr size_t kWmmaSemanticsCount = 3;
-constexpr std::array kArithmeticCpuLimits = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
-                                             RJ_CPU_X86_64_V4};
+constexpr std::array kArithmeticCpuLimits = {RJ_INTERNAL_CPU_X86_64_ZEN4, RJ_INTERNAL_CPU_BASELINE,
+                                             RJ_INTERNAL_CPU_X86_64_V3, RJ_INTERNAL_CPU_X86_64_V4};
 
 struct TargetInfo {
   std::string_view name;
@@ -104,6 +103,7 @@ constexpr std::array<TargetInfo, static_cast<size_t>(FuzzTarget::Count)> kTarget
     {"gfx1201", rocjitsu::IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201},
     {"gfx1250", rocjitsu::IsaFamily::Cdna5, ROCJITSU_CODE_TARGET_GFX1250},
     {"gfx1251", rocjitsu::IsaFamily::Cdna5, ROCJITSU_CODE_TARGET_GFX1251},
+    {"gfx1151", rocjitsu::IsaFamily::Rdna3_5, ROCJITSU_CODE_TARGET_GFX1151},
 }};
 
 const TargetInfo &target_info(FuzzTarget target) {
@@ -114,11 +114,12 @@ const TargetInfo &target_info(FuzzTarget target) {
 
 class BoundedFuzzAddressSpace final : public amdgpu::AddressSpaceTranslator {
 public:
-  BoundedFuzzAddressSpace(uint64_t code_size, uint64_t data_size)
-      : code_end_(kCodeBase + code_size), data_end_(kDataBase + data_size) {}
+  BoundedFuzzAddressSpace(uint64_t code_size, uint64_t data_size, bool fixed_program)
+      : code_end_(kCodeBase + code_size), data_end_(kDataBase + data_size),
+        fixed_program_(fixed_program) {}
 
   amdgpu::VmTranslationResult translate(uint64_t address, std::size_t size,
-                                        amdgpu::VmAccessKind) const override {
+                                        amdgpu::VmAccessKind access) const override {
     const auto in_range = [&](uint64_t begin, uint64_t end) {
       return size != 0 && address >= begin && address < end && size <= end - address;
     };
@@ -131,18 +132,24 @@ public:
       return {.outcome = amdgpu::VmAccessOutcome::Faulted, .translation = {}};
     }
 
-    return {
-        .outcome = amdgpu::VmAccessOutcome::Complete,
-        .translation = {.domain = amdgpu::VmMemoryDomain::Local,
-                        .address = address,
-                        .contiguous_bytes = end - address,
-                        .mtype = amdgpu::Mtype::RW,
-                        .permissions = {.readable = true, .writable = true, .executable = true}}};
+    const amdgpu::VmPermissions permissions{.readable = true,
+                                            .writable = !fixed_program_ || end == data_end_,
+                                            .executable = !fixed_program_ || end == code_end_};
+    if (!permissions.allows(access)) {
+      return {.outcome = amdgpu::VmAccessOutcome::Faulted, .translation = {}};
+    }
+    return {.outcome = amdgpu::VmAccessOutcome::Complete,
+            .translation = {.domain = amdgpu::VmMemoryDomain::Local,
+                            .address = address,
+                            .contiguous_bytes = end - address,
+                            .mtype = amdgpu::Mtype::RW,
+                            .permissions = permissions}};
   }
 
 private:
   uint64_t code_end_ = 0;
   uint64_t data_end_ = 0;
+  bool fixed_program_;
 };
 
 uint64_t next_random(uint64_t &state) {
@@ -175,14 +182,16 @@ uint32_t initial_value(uint64_t &seed) {
   return (bits & 1) ? static_cast<uint32_t>(bits >> 32) : edges[(bits >> 1) % std::size(edges)];
 }
 
-std::string fuzz_config(FuzzTarget target, bool check_waits, ArithmeticSemantics semantics) {
+std::string fuzz_config(FuzzTarget target, std::string_view wait_mode,
+                        ArithmeticSemantics semantics) {
   const TargetInfo &info = target_info(target);
-  std::string json = R"({"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
+  std::string json =
+      R"({"config_version":1,"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
   json += config::arch_to_string(info.arch);
   json += R"(","target":")";
   json += info.name;
   json += R"("},"wait_checking":")";
-  json += check_waits ? "all" : "off";
+  json += wait_mode;
   json += R"(","arithmetic":{"semantics":")";
   json += amdgpu::arithmetic_semantics_name(semantics);
   json +=
@@ -194,7 +203,7 @@ std::string fuzz_config(FuzzTarget target, bool check_waits, ArithmeticSemantics
   return json;
 }
 
-class ExecutionCounter final : public ExecutionPlugin {
+class ExecutionCounter : public ExecutionPlugin {
 public:
   explicit ExecutionCounter(RunStats &stats)
       : ExecutionPlugin("execution_fuzz_raw_counter"), stats_(stats) {}
@@ -221,6 +230,31 @@ public:
 
 private:
   RunStats &stats_;
+};
+
+struct WaitProbe {
+  uint32_t wave_size;
+  bool scc;
+  std::vector<WaitRequirement> waits;
+};
+
+class WaitObserver final : public ExecutionCounter, public AmdgpuRegisterHazardObserver {
+public:
+  WaitObserver(RunStats &stats, WaitProbe &probe, std::size_t size)
+      : ExecutionCounter(stats), probe_(probe), size_(size) {}
+
+  void onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObservation &hazard,
+                              const amdgpu::Wavefront &) override {
+    const uint64_t producer = hazard.producer_pc - kCodeBase;
+    const uint64_t consumer = hazard.consumer_pc - kCodeBase;
+    if (producer < size_ && consumer < size_) {
+      probe_.waits.push_back({producer, consumer, hazard.counter, hazard.required_wait});
+    }
+  }
+
+private:
+  WaitProbe &probe_;
+  std::size_t size_;
 };
 
 template <typename Encodings>
@@ -276,10 +310,10 @@ const util::FailureOr<std::vector<std::vector<uint8_t>>> &instruction_seeds(Fuzz
           make_instruction_seeds(FuzzTarget::Gfx1201, rdna4::test_data::ENCODINGS),
           make_instruction_seeds(FuzzTarget::Gfx1250, cdna5::test_data::ENCODINGS),
           make_instruction_seeds(FuzzTarget::Gfx1251, cdna5::test_data::ENCODINGS),
+          make_instruction_seeds(FuzzTarget::Gfx1151, rdna3_5::test_data::ENCODINGS),
       };
   return seeds[static_cast<size_t>(target)];
 }
-
 } // namespace
 
 uint32_t terminating_instruction(FuzzTarget target) {
@@ -391,7 +425,7 @@ util::FailureOr<RunStats> run_input_once(
     std::span<const uint8_t> input, std::span<const uint8_t> instructions,
     FuzzTarget resolved_target, ArithmeticSemantics semantics,
     const std::shared_ptr<amdgpu::matrix_coexecution::ExecutionResources> &async_resources,
-    util::DiagnosticEmitter diagnostic) {
+    util::DiagnosticEmitter diagnostic, WaitProbe *probe = nullptr) {
   const auto terminated = terminated_program(instructions, resolved_target, diagnostic);
   if (terminated.failed()) {
     return util::Result::failure();
@@ -402,7 +436,7 @@ util::FailureOr<RunStats> run_input_once(
   // points into this region while other registers retain high-entropy values.
   std::array<uint8_t, 64 * 1024> data{};
   const uint8_t control = input.size() >= kHeaderSize ? input[1] : 0;
-  const bool check_waits = (control & kWaitCheckingBit) != 0;
+  const auto wait_mode = probe ? "on" : (control & kWaitCheckingBit) ? "all" : "off";
   uint64_t seed = 0x4f1bbcdc6762c73bULL;
   for (size_t byte_index = 0; byte_index < input.size(); ++byte_index) {
     // These harness settings leave the initial guest state unchanged.
@@ -422,7 +456,7 @@ util::FailureOr<RunStats> run_input_once(
 
   util::StringDiagnostic config_diagnostic;
   util::FailureOr<config::LoadedConfig> maybe_loaded = config::load_config_from_string(
-      fuzz_config(resolved_target, check_waits, semantics), kEmbeddedSchema,
+      fuzz_config(resolved_target, wait_mode, semantics), kEmbeddedSchema,
       config_diagnostic.emitter(), 1, async_resources);
   if (maybe_loaded.failed()) {
     return diagnostic.emit() << "execution fuzz config failed: " << config_diagnostic.message();
@@ -437,7 +471,7 @@ util::FailureOr<RunStats> run_input_once(
   memory->load_image(data.data(), data.size(), kDataBase);
   amdgpu::GpuVm &gpu_vm = soc->gpu_vm();
   auto translator =
-      std::make_shared<BoundedFuzzAddressSpace>(code.size(), static_cast<uint64_t>(data.size()));
+      std::make_shared<BoundedFuzzAddressSpace>(code.size(), data.size(), probe != nullptr);
   auto physical_memory = std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*memory);
   const auto address_space = gpu_vm.register_address_space(
       1, translator, physical_memory, [](uint64_t, auto) {}, (control & kCacheMemoryBit) != 0);
@@ -445,16 +479,19 @@ util::FailureOr<RunStats> run_input_once(
     return diagnostic.emit() << "execution fuzz address-space registration failed";
   }
   cu->set_gpu_vm(&gpu_vm);
-  RunStats stats{.arithmetic_flags = cu->arithmetic_flags(), .force_scalar = cu->force_scalar()};
+  RunStats stats{.arithmetic_flags = cu->arithmetic_flags()};
   auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-  if (!group->add(std::make_unique<ExecutionCounter>(stats))) {
+  std::unique_ptr<ExecutionCounter> counter =
+      probe ? std::make_unique<WaitObserver>(stats, *probe, instructions.size())
+            : std::make_unique<ExecutionCounter>(stats);
+  if (!group->add(std::move(counter))) {
     return diagnostic.emit() << "cannot attach execution fuzz counter";
   }
   cu->set_plugin_group(group);
 
   const TargetInfo &info = target_info(resolved_target);
   const uint32_t vgprs_per_wf = isa_properties(info.arch).max_addressable_vgprs_per_wf;
-  auto *wf = cu->dispatch_wf(0, kCodeBase, 128, vgprs_per_wf);
+  auto *wf = cu->dispatch_wf(0, kCodeBase, 128, vgprs_per_wf, probe ? probe->wave_size : 0);
   if (!wf) {
     return diagnostic.emit() << "execution fuzz wave allocation failed";
   }
@@ -471,7 +508,7 @@ util::FailureOr<RunStats> run_input_once(
   wf->set_address_space(address_space);
   wf->set_lds_size(arch_lds_bytes(info.arch));
   const uint64_t initial_exec = next_random(seed) | 1;
-  const bool full_exec = control & (kAsyncSelectBit | kFullExecMaskBit);
+  const bool full_exec = probe || (control & (kAsyncSelectBit | kFullExecMaskBit));
   wf->set_exec_raw(full_exec ? (wf->wf_size() == 64 ? ~uint64_t{0} : 0xffffffffu) : initial_exec);
   wf->set_vcc_raw(next_random(seed));
   wf->write_scc(next_random(seed) & 1);
@@ -497,9 +534,21 @@ util::FailureOr<RunStats> run_input_once(
     }
   }
 
-  constexpr uint32_t kStepBudget = 256;
+  if (probe) {
+    // Waitcheck starts at a kernel entry. Model one full workgroup with
+    // the x work-item ID in v0, keeping the other address pairs available.
+    for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+      wf->debug_write_vgpr(0, lane, lane);
+    }
+    wf->write_scc(probe->scc);
+  }
+
+  const uint32_t step_budget = probe ? 64 : 256;
   uint32_t steps = 0;
-  while (steps++ < kStepBudget && cu->has_active_wfs()) {
+  while (steps++ < step_budget && cu->has_active_wfs()) {
+    if (probe && wf->pc - kCodeBase >= instructions.size()) {
+      break;
+    }
     cu->step();
   }
   if (cu->has_active_wfs()) {
@@ -513,6 +562,22 @@ util::FailureOr<RunStats> run_input_once(
   return stats;
 }
 } // namespace
+
+util::FailureOr<std::vector<WaitRequirement>> observe_waits(FuzzTarget target,
+                                                            std::span<const uint8_t> program,
+                                                            uint32_t wave_size, bool scc,
+                                                            util::DiagnosticEmitter diagnostic) {
+  if (!indexed_target(static_cast<uint8_t>(target)) || program.empty() ||
+      program.size() > kMaxInputSize || program.size() % sizeof(uint32_t) != 0) {
+    return diagnostic.emit() << "invalid execution wait probe";
+  }
+  WaitProbe probe{wave_size, scc, {}};
+  if (run_input_once({}, program, target, ArithmeticSemantics::Loose, nullptr, diagnostic, &probe)
+          .failed()) {
+    return util::Result::failure();
+  }
+  return std::move(probe.waits);
+}
 
 util::FailureOr<RunStats>
 run_input(std::span<const uint8_t> input, std::optional<FuzzTarget> target,
@@ -545,7 +610,7 @@ run_input(std::span<const uint8_t> input, std::optional<FuzzTarget> target,
   const FuzzTarget resolved_target = *selected;
   const auto semantics = semantics_selector < kArithmeticSemantics.size()
                              ? kArithmeticSemantics[semantics_selector]
-                             : ArithmeticSemantics::Compatibility;
+                             : ArithmeticSemantics::Loose;
   const uint8_t control = has_header ? input[1] : 0;
   const std::span<const uint8_t> instructions = input.subspan(std::min(kHeaderSize, input.size()));
   const auto arch = target_info(resolved_target).arch;
@@ -599,7 +664,6 @@ run_input(std::span<const uint8_t> input, std::optional<FuzzTarget> target,
     stopped |= result.inputs_stopped != 0;
   }
   total.arithmetic_flags = results.front().value().arithmetic_flags;
-  total.force_scalar = results.front().value().force_scalar;
   total.async_capable_inputs = async_capable;
   total.async_enabled_inputs = async_enabled;
   total.concurrent_inputs = issuer_count > 1;
@@ -740,5 +804,4 @@ util::FailureOr<std::vector<uint8_t>> random_input(uint64_t seed, size_t size,
   }
   return result;
 }
-
 } // namespace rocjitsu::execution_fuzz

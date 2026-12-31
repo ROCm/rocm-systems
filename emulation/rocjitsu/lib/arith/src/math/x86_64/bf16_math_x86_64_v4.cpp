@@ -17,10 +17,10 @@ namespace {
 // Widen the selected BF16 source halves and apply ABS/NEG.
 [[gnu::always_inline]] inline __m512 load_input(const uint32_t *a, uint32_t mode) {
   auto bits = _mm512_loadu_si512(a);
-  bits = mode & RJ_ARITH_ALU_HIGH_A ? _mm512_and_si512(bits, _mm512_set1_epi32(-65536))
-                                    : _mm512_slli_epi32(bits, 16);
-  const auto keep = _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1);
-  const auto flip = _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  bits = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? _mm512_and_si512(bits, _mm512_set1_epi32(-65536))
+                                             : _mm512_slli_epi32(bits, 16);
+  const auto keep = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1);
+  const auto flip = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
   return _mm512_castsi512_ps(_mm512_xor_si512(_mm512_and_si512(bits, keep), flip));
 }
 
@@ -29,21 +29,22 @@ namespace {
                                                 uint32_t exec_mask) {
   const float scales[] = {1, 2, 4, 0.5f};
   const auto scale = _mm512_set1_ps(scales[(mode >> 6) & 3]);
-  const auto keep_destination = _mm512_set1_epi32(mode & RJ_ARITH_ALU_HIGH_D ? 65535 : -65536);
+  const auto keep_destination =
+      _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 65535 : -65536);
   auto bits = _mm512_castps_si512(value);
-  if (mode & RJ_ARITH_ALU_OMOD_MASK) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
     bits = _mm512_castps_si512(_mm512_mul_ps(_mm512_castsi512_ps(bits), scale));
     const auto magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(0x7fffffff));
     bits =
         _mm512_mask_mov_epi32(bits, _mm512_cmplt_epi32_mask(magnitude, _mm512_set1_epi32(0x800000)),
                               _mm512_setzero_si512());
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     bits = _mm512_castps_si512(clamp_f32(_mm512_castsi512_ps(bits), false));
   }
   // Truncate, never RNE: AVX512BF16 narrowing would change the legacy numeric contract.
-  bits = mode & RJ_ARITH_ALU_HIGH_D ? _mm512_and_si512(bits, _mm512_set1_epi32(-65536))
-                                    : _mm512_srli_epi32(bits, 16);
+  bits = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? _mm512_and_si512(bits, _mm512_set1_epi32(-65536))
+                                             : _mm512_srli_epi32(bits, 16);
   bits = _mm512_or_si512(
       bits,
       _mm512_and_si512(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(d)), keep_destination));
@@ -75,20 +76,16 @@ int bf16_math_x86_64_v4(Bf16MathCore core, uint64_t flags, uint32_t exec_mask, u
   for (int lane = 0; lane < 32; lane += 16) {
     _mm512_storeu_si512(input + lane, _mm512_castps_si512(load_input(a + lane, mode)));
   }
-  const uint32_t *sources[] = {input};
-  uint32_t *destinations[] = {output};
-  const auto semantics = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY
-                             ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
-                             : RJ_ARITH_SEMANTICS_LOOSE;
-  if (int error = core((flags & RJ_CPU_LEVEL_MASK) | semantics, exec_mask, 0, destinations, sources,
-                       nullptr)) {
+  const auto semantics = RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
+  if (int error = core((flags & RJ_INTERNAL_CPU_LEVEL_MASK) | semantics, exec_mask, 0, output,
+                       input, nullptr)) {
     return error;
   }
   for (int lane = 0; lane < 32; lane += 16) {
     store_output(d + lane, _mm512_castsi512_ps(_mm512_loadu_si512(output + lane)), mode,
                  exec_mask >> lane);
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Fuse source decoding and BF16 publication around the shared native arithmetic.
@@ -112,5 +109,4 @@ template void bf16_math_loose_x86_64_v4<Bf16MathOp::Log>(uint32_t, uint32_t, uin
                                                          const uint32_t *);
 template void bf16_math_loose_x86_64_v4<Bf16MathOp::Tanh>(uint32_t, uint32_t, uint32_t *,
                                                           const uint32_t *);
-
 } // namespace rocjitsu::arith

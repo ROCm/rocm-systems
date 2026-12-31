@@ -33,13 +33,16 @@ set(TEST_SOURCE_FILES
     stats.cpp
     stream.cpp
     thread-pool.cpp
+    util.cpp
 )
 
-set(TEST_SYSINCLS
+set(TEST_INCLS
     ${HIPFILE_AMD_SOURCE_PATH}
     ${HIPFILE_INCLUDE_PATH}
     ${HIPFILE_TEST_COMMON_PATH}
     ${HIPFILE_AMD_TEST_PATH}
+)
+set(TEST_SYSINCLS
     ${HIPFILE_THIRD_PARTY_PATH}
 )
 
@@ -47,6 +50,7 @@ hipfile_add_test_executable(
     NAME internal_tests
     DEPS hipfile
     SRCS ${TEST_SOURCE_FILES} ${SHARED_SOURCE_FILES}
+    INCLS    ${TEST_INCLS}
     SYSINCLS ${TEST_SYSINCLS}
 )
 
@@ -67,49 +71,65 @@ hipfile_gtest_discover_tests(
 # may "pass" in CI for a while after buggy code has been committed,
 # so test failures may not be due to the commit in which you
 # observe the failure.
+#
+# They run under gdb, which prints every thread's backtrace if the program
+# crashes. LeakSanitizer can't run under ptrace, so a build with
+# HIPFILE_USE_SANITIZERS runs them directly, and the sanitizers print their
+# own stack traces.
+if(HIPFILE_USE_SANITIZERS)
+    set(_hipfile_stress_launcher)
+else()
+    set(_hipfile_stress_launcher
+        gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result --args
+    )
+endif()
 
 hipfile_add_test_executable(
     NAME state_mt
     DEPS hipfile
     SRCS "state_mt.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
 )
 
 target_link_libraries(state_mt PRIVATE Threads::Threads)
 
 add_test(
     NAME state_mt_test
-    COMMAND gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result --args $<TARGET_FILE:state_mt>
+    COMMAND ${_hipfile_stress_launcher} $<TARGET_FILE:state_mt>
 )
 set_tests_properties(state_mt_test PROPERTIES LABELS "stress;internal")
+hipfile_set_sanitizer_test_environment(state_mt_test)
 
 hipfile_add_test_executable(
     NAME batch_mt
     DEPS hipfile
     SRCS "batch/batch_mt.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
 )
 
 target_link_libraries(batch_mt PRIVATE Threads::Threads)
 
 add_test(
     NAME batch_mt_test
-    COMMAND gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result --args $<TARGET_FILE:batch_mt>
+    COMMAND ${_hipfile_stress_launcher} $<TARGET_FILE:batch_mt>
 )
 set_tests_properties(batch_mt_test PROPERTIES LABELS "stress;internal")
+hipfile_set_sanitizer_test_environment(batch_mt_test)
 
 hipfile_add_test_executable(
     NAME hipfile-fastpath-gate
     DEPS hipfile
     SRCS "hipfile-fastpath-gate.cpp" "${HIPFILE_TEST_COMMON_PATH}/ais-capability.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH} ${HIPFILE_TEST_COMMON_PATH} ${HIPFILE_THIRD_PARTY_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH} ${HIPFILE_TEST_COMMON_PATH}
+    SYSINCLS ${HIPFILE_THIRD_PARTY_PATH}
 )
 
 hipfile_add_test_executable(
     NAME hipfileread-cpu-visibility
     DEPS hipfile
     SRCS "hipfileread-cpu-visibility.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH} ${HIPFILE_TEST_COMMON_PATH} ${HIPFILE_THIRD_PARTY_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH} ${HIPFILE_TEST_COMMON_PATH}
+    SYSINCLS ${HIPFILE_THIRD_PARTY_PATH}
 )
 
 target_link_libraries(hipfileread-cpu-visibility PRIVATE Threads::Threads)
@@ -126,14 +146,14 @@ endif()
 # hipfileread-cpu-visibility still gets a backtrace
 add_test(
     NAME hipfileread_cpu_visibility_fastpath_test
-    COMMAND gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result
-            --args $<TARGET_FILE:hipfile-fastpath-gate> ${_hipfile_fastpath_gate_args} ${HIPFILE_CAPABLE_DIR}
+    COMMAND ${_hipfile_stress_launcher}
+            $<TARGET_FILE:hipfile-fastpath-gate> ${_hipfile_fastpath_gate_args} ${HIPFILE_CAPABLE_DIR}
             -- $<TARGET_FILE:hipfileread-cpu-visibility> ${_hipfileread_cpu_visibility_args}
 )
 add_test(
     NAME hipfileread_cpu_visibility_fallback_test
-    COMMAND gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result
-            --args $<TARGET_FILE:hipfileread-cpu-visibility> ${_hipfileread_cpu_visibility_args}
+    COMMAND ${_hipfile_stress_launcher}
+            $<TARGET_FILE:hipfileread-cpu-visibility> ${_hipfileread_cpu_visibility_args}
 )
 set_tests_properties(
     hipfileread_cpu_visibility_fastpath_test hipfileread_cpu_visibility_fallback_test
@@ -152,18 +172,22 @@ set_tests_properties(hipfileread_cpu_visibility_fallback_test PROPERTIES
     ENVIRONMENT "HIPFILE_FORCE_COMPAT_MODE=true"
     SKIP_REGULAR_EXPRESSION "VRAM is not CPU-accessible"
 )
+hipfile_set_sanitizer_test_environment(
+    hipfileread_cpu_visibility_fastpath_test hipfileread_cpu_visibility_fallback_test
+)
 
 hipfile_add_test_executable(
     NAME async_mt
     DEPS hipfile
     SRCS "async_mt.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
 )
 
 target_link_libraries(async_mt PRIVATE Threads::Threads)
 
 add_test(
     NAME async_mt_test
-    COMMAND gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result --args $<TARGET_FILE:async_mt>
+    COMMAND ${_hipfile_stress_launcher} $<TARGET_FILE:async_mt>
 )
 set_tests_properties(async_mt_test PROPERTIES LABELS "stress;internal")
+hipfile_set_sanitizer_test_environment(async_mt_test)

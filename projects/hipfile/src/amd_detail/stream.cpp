@@ -70,9 +70,9 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool blocking_only
         !blocking_only &&
         Context<Hip>::get()->hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, device_id) != 0;
 
-#ifdef AIS_TESTING
+#ifdef HIPFILE_TESTING
     // Test hook: force the blocking (non-wait-value) async path even on capable hardware, so system
-    // tests can exercise it. Compiled out of consumer builds.
+    // tests can exercise it. Compiled in only when BUILD_TESTING is on.
     if (Context<Sys>::get()->getenv("HIPFILE_FORCE_BLOCKING_ASYNC") != nullptr) {
         can_use_stream_wait_value = false;
     }
@@ -189,20 +189,30 @@ Stream::drainAndRelease()
     signal_slot.reset();
 }
 
-void
-StreamMap::registerStream(hipStream_t hip_stream, uint32_t flags)
+std::shared_ptr<IStream>
+StreamMap::makeRegisteredStream(hipStream_t hip_stream, uint32_t flags)
 {
     // The default stream is per-device and always available; registering it is a no-op, matching cuFile.
     if (isDefaultStream(hip_stream)) {
-        return;
+        return nullptr;
     }
 
-    if (StreamMap::from_ptr.find(hip_stream) != StreamMap::from_ptr.end()) {
+    return std::shared_ptr<Stream>(
+        new Stream(hip_stream, flags, /*blocking_only=*/false, PassKey<StreamMap>{}));
+}
+
+void
+StreamMap::registerStream(std::shared_ptr<IStream> stream)
+{
+    if (!stream) {
+        throw std::invalid_argument("Stream cannot be null");
+    }
+
+    // try_emplace() leaves stream alone if the key is already present
+    auto hip_stream = stream->getHipStream();
+    if (!from_ptr.try_emplace(hip_stream, std::move(stream)).second) {
         throw std::invalid_argument("Stream is already registered");
     }
-
-    StreamMap::from_ptr[hip_stream] =
-        std::shared_ptr<Stream>(new Stream(hip_stream, flags, /*blocking_only=*/false, PassKey<StreamMap>{}));
 }
 
 std::shared_ptr<IStream>

@@ -10,10 +10,10 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <algorithm>
 #include <array>
@@ -21,7 +21,6 @@
 #include <cassert>
 #include <cstdint>
 #include <optional>
-#include <span>
 
 namespace rocjitsu {
 namespace rdna4 {
@@ -120,19 +119,8 @@ void flat_calculate_addresses(const VflatMachineInst &inst, amdgpu::Wavefront &w
   }
   uint32_t vbase = wf.vgpr_alloc().base + inst.vaddr;
   auto vaddr_region = regs.read_vgpr_region(vbase, has_saddr(inst.saddr) ? 1 : 2, exec);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
-    uint64_t vaddr;
-    if (has_saddr(inst.saddr)) {
-      vaddr = vaddr_region.lane(0, lane);
-    } else {
-      vaddr = vaddr_region.lane64(0, lane);
-    }
-    d.per_lane_addr[lane] = amdgpu::addr_calc::capture_flat_private_address(
-        wf, d, saddr_val + vaddr, lane, d.flat_aperture_offset);
-  }
+  amdgpu::addr_calc::capture_vector_addresses<true>(wf, d, vaddr_region, saddr_val,
+                                                    d.flat_aperture_offset, exec);
 }
 
 void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront &wf,
@@ -144,7 +132,7 @@ void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront 
     return;
   }
   const uint64_t address_lanes = amdgpu::transpose_request_lane_mask(d, wf.wf_size());
-  int64_t offset = static_cast<int64_t>(static_cast<int32_t>(inst.ioffset << 8) >> 8);
+  const int32_t offset = static_cast<int32_t>(inst.ioffset << 8) >> 8;
   amdgpu::RegisterAccess regs(cu);
   uint64_t saddr_val = 0;
   const bool scalar_base = has_saddr(inst.saddr);
@@ -159,26 +147,8 @@ void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront 
   }
   const uint32_t vbase = wf.vgpr_alloc().base + inst.vaddr;
   const auto region = regs.read_vgpr_region(vbase, scalar_base ? 1 : 2, address_lanes);
-  const auto lo = region.lanes(0).value();
-  const auto hi = scalar_base ? std::span<const uint32_t>{} : region.lanes(1).value();
-  const auto store = [&](unsigned lane) {
-    uint64_t vaddr = lo[lane];
-    if (!scalar_base) {
-      vaddr |= uint64_t{hi[lane]} << 32;
-    }
-    d.per_lane_addr[lane] = saddr_val + offset + vaddr;
-  };
-  // Even a full wave64 can request only the low 32 addresses for transpose.
-  if (address_lanes == UINT32_MAX || address_lanes == UINT64_MAX) {
-    const unsigned count = address_lanes == UINT32_MAX ? 32 : 64;
-    for (unsigned lane = 0; lane < count; ++lane) {
-      store(lane);
-    }
-  } else {
-    for (uint64_t pending = address_lanes; pending; pending &= pending - 1) {
-      store(std::countr_zero(pending));
-    }
-  }
+  amdgpu::addr_calc::capture_vector_addresses<false>(wf, d, region, saddr_val, offset,
+                                                     address_lanes);
 }
 
 void flat_calculate_addresses(const VscratchMachineInst &inst, amdgpu::Wavefront &wf,
@@ -262,8 +232,7 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
   const int64_t ioff = static_cast<int32_t>(inst.ioffset << 8) >> 8;
   const auto vaddr = amdgpu::addr_calc::read_buffer_address_registers(
       regs, wf.vgpr_alloc().base + inst.vaddr, inst.idxen, inst.offen, d.exec_mask);
-  amdgpu::addr_calc::rdna_buffer_apply_swizzle(d, srd1, srd3, inst.idxen != 0, d.exec_mask,
-                                               base_addr, *soffset);
+  amdgpu::addr_calc::rdna_buffer_apply_add_tid_swizzle(d, srd1, srd3, inst.idxen != 0, d.exec_mask);
   const bool per_element =
       d.num_elems > 1 && !d.buffer_components && d.atomic_op == amdgpu::AtomicOp::NONE;
   d.element_lane_masks.clear();

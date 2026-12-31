@@ -10,12 +10,12 @@ namespace rocjitsu::arith {
 void publish_packed_f64_x86_64_v3(bool selection, uint64_t flags, uint32_t exec_mask, uint32_t mode,
                                   uint32_t *const *d, uint32_t *const *result,
                                   const uint32_t *const *a, const uint32_t *const *b) {
-  if (selection || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+  if (selection || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     for (int reg = 0; reg < 4; reg += 2) {
       for (int lane = 0; lane < 32; lane += 8) {
         auto low = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(result[reg] + lane)),
              high = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(result[reg + 1] + lane));
-        if (selection && !(mode & RJ_ARITH_PK_CLAMP)) {
+        if (selection && !(mode & RJ_INTERNAL_ARITH_PK_CLAMP)) {
           // Legacy packed number selection canonicalizes two NaNs rather than keeping a payload.
           auto isnan = [&](const uint32_t *lo, const uint32_t *hi) {
             auto ah =
@@ -33,7 +33,7 @@ void publish_packed_f64_x86_64_v3(bool selection, uint64_t flags, uint32_t exec_
           low = _mm256_andnot_si256(both, low);
           high = _mm256_blendv_epi8(high, _mm256_set1_epi32(0x7ff80000), both);
         }
-        if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+        if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
           auto tiny = _mm256_cmpeq_epi32(_mm256_and_si256(high, _mm256_set1_epi32(0x7ff00000)),
                                          _mm256_setzero_si256());
           low = _mm256_andnot_si256(tiny, low);

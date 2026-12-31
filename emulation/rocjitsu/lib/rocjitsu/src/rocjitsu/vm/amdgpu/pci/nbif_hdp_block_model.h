@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file nbif_hdp_block_model.h
-/// @brief NBIF's BAR-remapped host data path flush register.
+/// @brief NBIF partition reporting and the BAR-remapped host data path flush.
 
 #pragma once
 
@@ -23,8 +23,7 @@ class SoC;
 /// completion is visible. It does not authorize a cacheable peer alias.
 class NbifHdpBlockModel final : public IpBlockModel {
 public:
-  [[nodiscard]] static std::unique_ptr<NbifHdpBlockModel> create(const IpBlock &block,
-                                                                 IpRegisterWindow registers);
+  NbifHdpBlockModel(IpRegisterWindow registers, uint32_t flush_dword);
 
   [[nodiscard]] std::vector<RegisterClaim> claims() const override;
   bool reset() override;
@@ -35,8 +34,6 @@ public:
   }
 
 private:
-  explicit NbifHdpBlockModel(IpRegisterWindow registers, uint32_t flush_dword);
-
   uint32_t flush_dword_ = 0;
   SoC *soc_ = nullptr;
   std::atomic<uint64_t> completed_flushes_{0};

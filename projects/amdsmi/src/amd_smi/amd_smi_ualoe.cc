@@ -834,6 +834,17 @@ amdsmi_status_t get_physical_acc_id_from_ualoe(amd::smi::AMDSmiGPUDevice* device
   return get_gpu_identity_via_ualoe(device, *phys_id, unused_tray_info);
 }
 
+void apply_physical_acc_id_oam_fallback(bool has_ualink, uint32_t oam_id,
+                                        uint32_t* physical_acc_id) {
+  if (physical_acc_id == nullptr) {
+    return;
+  }
+  if (!has_ualink && *physical_acc_id == std::numeric_limits<uint32_t>::max() &&
+      oam_id != std::numeric_limits<uint32_t>::max()) {
+    *physical_acc_id = oam_id;
+  }
+}
+
 // Isolates the per-device mutex guard so a busy device only drops out of the
 // amdsmi_get_tray_info() scan below, instead of the embedded `return
 // AMDSMI_STATUS_BUSY;` in SMIGPUDEVICE_MUTEX aborting the whole multi-GPU scan.

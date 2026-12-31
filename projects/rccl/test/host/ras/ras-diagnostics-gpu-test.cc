@@ -162,7 +162,8 @@ struct FakeNode {
 
 // One rank of the communicator under test, registered the way ncclCommInit leaves it in ncclComms.
 struct FakeRank {
-  explicit FakeRank(int rank) : comm(std::make_unique<ncclComm>()), peer(std::make_unique<ncclPeerInfo[]>(1)) {
+  explicit FakeRank(int rank)
+      : comm(std::make_unique<ncclComm>()), peer(std::make_unique<ncclPeerInfo[]>(kRanks + 1)) {
     comm->commHash = kCommHash;
     comm->peerInfo = peer.get();
     comm->peerInfoValid = true;
@@ -173,8 +174,12 @@ struct FakeRank {
     comm->busId = BusIdOfRank(rank);
     comm->localRank = rank % kRanksPerNode;
     comm->localRanks = kRanksPerNode;
-    peer[0].hostHash = UINT64_C(0x99aabbccddeeff00);
-    peer[0].pidHash = UINT64_C(0x0123456789abcdef);
+    // Same table on every rank, as ncclCommInit fills it: peer[0] identifies the communicator, and the diagnostics
+    // read peer[comm->rank] for the rank's own host.
+    for (int r = 0; r < kRanks; r++) {
+      peer[r].hostHash = UINT64_C(0x99aabbccddeeff00) + r / kRanksPerNode;
+      peer[r].pidHash = UINT64_C(0x0123456789abcdef) + r;
+    }
   }
 
   std::unique_ptr<ncclComm> comm;

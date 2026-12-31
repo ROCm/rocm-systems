@@ -56,10 +56,10 @@
                 },
                 {
                     "comparison": "equals",
-                    "description": "Check that every non-zero counter event has a matching zero end marker (paired start/end)",
-                    "error_message": "Mismatch between non-zero counter events and zero end markers \u2014 some counter intervals are not closed",
+                    "description": "Check that each GPU HW counter's events alternate value/zero-end-marker in timestamp order (a measured value of 0 is a valid start event)",
+                    "error_message": "Counter events are not paired \u2014 an end marker is non-zero or a counter has an unclosed interval",
                     "expected_result": 0,
-                    "query": "SELECT (SELECT COUNT(*) FROM {table_name} event JOIN rocpd_info_pmc info ON event.pmc_id = info.id WHERE info.name LIKE 'GPU %' AND event.value > 0.0) - (SELECT COUNT(*) FROM {table_name} event JOIN rocpd_info_pmc info ON event.pmc_id = info.id WHERE info.name LIKE 'GPU %' AND event.value = 0.0) as count"
+                    "query": "WITH ranked AS (SELECT event.pmc_id, event.value, ROW_NUMBER() OVER (PARTITION BY event.pmc_id ORDER BY smp.timestamp, event.event_id) AS rn FROM {table_name} event JOIN rocpd_info_pmc info ON event.pmc_id = info.id JOIN rocpd_sample smp ON smp.event_id = event.event_id WHERE info.name LIKE 'GPU %') SELECT (SELECT COUNT(*) FROM ranked WHERE rn % 2 = 0 AND value != 0.0) + (SELECT COUNT(*) FROM (SELECT pmc_id FROM ranked GROUP BY pmc_id HAVING COUNT(*) % 2 = 1)) AS count"
                 }
             ]
         }
