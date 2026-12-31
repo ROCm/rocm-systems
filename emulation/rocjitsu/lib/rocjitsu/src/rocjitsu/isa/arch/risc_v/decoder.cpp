@@ -4,7 +4,9 @@
 #include "rocjitsu/isa/arch/risc_v/decoder.h"
 #include "rocjitsu/isa/arch/risc_v/insts.h"
 
+#include <initializer_list>
 #include <memory>
+#include <utility>
 
 namespace rocjitsu {
 namespace risc_v {
@@ -169,6 +171,57 @@ using detail::SwInst;
 using detail::WfiInst;
 using detail::XoriInst;
 using detail::XorInst;
+
+// Zba Extension
+using detail::AdduwInst;
+using detail::Sh1addInst;
+using detail::Sh1adduwInst;
+using detail::Sh2addInst;
+using detail::Sh2adduwInst;
+using detail::Sh3addInst;
+using detail::Sh3adduwInst;
+using detail::SlliuwInst;
+
+// Zbb Extension
+using detail::ClzInst;
+using detail::ClzwInst;
+using detail::CpopInst;
+using detail::CpopwInst;
+using detail::CtzInst;
+using detail::CtzwInst;
+using detail::MaxInst;
+using detail::MaxuInst;
+using detail::MinInst;
+using detail::MinuInst;
+using detail::OrcbInst;
+using detail::SextbInst;
+using detail::SexthInst;
+
+// Zbb and Zbkb shared instructions, plus Zbkb packing and bit reversal
+using detail::AndnInst;
+using detail::Brev8Inst;
+using detail::OrnInst;
+using detail::PackhInst;
+using detail::PackInst;
+using detail::PackwInst;
+using detail::Rev8Inst;
+using detail::RolInst;
+using detail::RolwInst;
+using detail::RoriInst;
+using detail::RorInst;
+using detail::RoriwInst;
+using detail::RorwInst;
+using detail::XnorInst;
+
+// Zbs Extension
+using detail::BclriInst;
+using detail::BclrInst;
+using detail::BextiInst;
+using detail::BextInst;
+using detail::BinviInst;
+using detail::BinvInst;
+using detail::BsetiInst;
+using detail::BsetInst;
 
 // Decode stub definitions - each leaf returns a concrete instruction object.
 // illegal_decode returns nullptr.
@@ -370,6 +423,147 @@ std::unique_ptr<Instruction> Decoder::zicsr_csrrci_decode(uint32_t instr) {
 // Zifencei Extension
 std::unique_ptr<Instruction> Decoder::zifencei_fence_i_decode(uint32_t instr) {
   return std::make_unique<FenceIInst>(instr);
+}
+
+// Zbs Extension
+std::unique_ptr<Instruction> zbs_bclr_decode(uint32_t instr) {
+  return std::make_unique<BclrInst>(instr);
+}
+std::unique_ptr<Instruction> zbs_bclri_decode(uint32_t instr) {
+  return std::make_unique<BclriInst>(instr);
+}
+std::unique_ptr<Instruction> zbs_bext_decode(uint32_t instr) {
+  return std::make_unique<BextInst>(instr);
+}
+std::unique_ptr<Instruction> zbs_bexti_decode(uint32_t instr) {
+  return std::make_unique<BextiInst>(instr);
+}
+std::unique_ptr<Instruction> zbs_binv_decode(uint32_t instr) {
+  return std::make_unique<BinvInst>(instr);
+}
+std::unique_ptr<Instruction> zbs_binvi_decode(uint32_t instr) {
+  return std::make_unique<BinviInst>(instr);
+}
+std::unique_ptr<Instruction> zbs_bset_decode(uint32_t instr) {
+  return std::make_unique<BsetInst>(instr);
+}
+std::unique_ptr<Instruction> zbs_bseti_decode(uint32_t instr) {
+  return std::make_unique<BsetiInst>(instr);
+}
+
+// Zba Extension
+std::unique_ptr<Instruction> zba_sh1add_decode(uint32_t instr) {
+  return std::make_unique<Sh1addInst>(instr);
+}
+std::unique_ptr<Instruction> zba_sh2add_decode(uint32_t instr) {
+  return std::make_unique<Sh2addInst>(instr);
+}
+std::unique_ptr<Instruction> zba_sh3add_decode(uint32_t instr) {
+  return std::make_unique<Sh3addInst>(instr);
+}
+std::unique_ptr<Instruction> zba_add_uw_decode(uint32_t instr) {
+  return std::make_unique<AdduwInst>(instr);
+}
+std::unique_ptr<Instruction> zba_sh1add_uw_decode(uint32_t instr) {
+  return std::make_unique<Sh1adduwInst>(instr);
+}
+std::unique_ptr<Instruction> zba_sh2add_uw_decode(uint32_t instr) {
+  return std::make_unique<Sh2adduwInst>(instr);
+}
+std::unique_ptr<Instruction> zba_sh3add_uw_decode(uint32_t instr) {
+  return std::make_unique<Sh3adduwInst>(instr);
+}
+std::unique_ptr<Instruction> zba_slli_uw_decode(uint32_t instr) {
+  return std::make_unique<SlliuwInst>(instr);
+}
+
+// Zbb and Zbkb shared instructions, plus Zbkb packing and bit reversal
+std::unique_ptr<Instruction> zbkb_andn_decode(uint32_t instr) {
+  return std::make_unique<AndnInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_orn_decode(uint32_t instr) {
+  return std::make_unique<OrnInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_xnor_decode(uint32_t instr) {
+  return std::make_unique<XnorInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_rol_decode(uint32_t instr) {
+  return std::make_unique<RolInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_ror_decode(uint32_t instr) {
+  return std::make_unique<RorInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_rori_decode(uint32_t instr) {
+  return std::make_unique<RoriInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_pack_decode(uint32_t instr) {
+  return std::make_unique<PackInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_packh_decode(uint32_t instr) {
+  return std::make_unique<PackhInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_brev8_decode(uint32_t instr) {
+  return std::make_unique<Brev8Inst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_rev8_decode(uint32_t instr) {
+  return std::make_unique<Rev8Inst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_rolw_decode(uint32_t instr) {
+  return std::make_unique<RolwInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_rorw_decode(uint32_t instr) {
+  return std::make_unique<RorwInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_roriw_decode(uint32_t instr) {
+  return std::make_unique<RoriwInst>(instr);
+}
+std::unique_ptr<Instruction> zbkb_packw_decode(uint32_t instr) {
+  return std::make_unique<PackwInst>(instr);
+}
+
+// Zbb Extension
+std::unique_ptr<Instruction> zbb_clz_decode(uint32_t instr) {
+  return std::make_unique<ClzInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_ctz_decode(uint32_t instr) {
+  return std::make_unique<CtzInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_cpop_decode(uint32_t instr) {
+  return std::make_unique<CpopInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_clzw_decode(uint32_t instr) {
+  return std::make_unique<ClzwInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_ctzw_decode(uint32_t instr) {
+  return std::make_unique<CtzwInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_cpopw_decode(uint32_t instr) {
+  return std::make_unique<CpopwInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_sextb_decode(uint32_t instr) {
+  return std::make_unique<SextbInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_sexth_decode(uint32_t instr) {
+  return std::make_unique<SexthInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_min_decode(uint32_t instr) {
+  return std::make_unique<MinInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_minu_decode(uint32_t instr) {
+  return std::make_unique<MinuInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_max_decode(uint32_t instr) {
+  return std::make_unique<MaxInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_maxu_decode(uint32_t instr) {
+  return std::make_unique<MaxuInst>(instr);
+}
+std::unique_ptr<Instruction> zbb_orcb_decode(uint32_t instr) {
+  // ORC.B fixes all 12 immediate bits.
+  if ((instr >> 20) != 0x287) {
+    return nullptr;
+  }
+  return std::make_unique<OrcbInst>(instr);
 }
 
 // M Extension
@@ -680,9 +874,27 @@ std::unique_ptr<Instruction> Decoder::vendor3_ext_decode(uint32_t) { return null
 // Decode method - dispatches through the opcode table
 
 std::unique_ptr<Instruction> Decoder::decode(uint32_t instr) {
+  if ((instr & 0x3) != 0x3) {
+    return nullptr;
+  }
+
   auto fn = opcode_table_[(instr >> 2) & 0x1F];
   return fn ? fn(instr) : nullptr;
 }
+
+namespace {
+
+template <std::size_t Size>
+constexpr std::array<DecodeFn, Size>
+make_decode_table(std::initializer_list<std::pair<std::size_t, DecodeFn>> entries) {
+  std::array<DecodeFn, Size> table{};
+  for (const auto &[encoding, decode] : entries) {
+    table[encoding] = decode;
+  }
+  return table;
+}
+
+} // namespace
 
 // Decode tables - directly initialized, bottom-up (leaves before branches).
 // nullptr entries represent illegal/reserved encodings.
@@ -705,17 +917,61 @@ const DecodeFn Decoder::system_priv_mret_rs2_[32] = {
     &mret_decode,
 };
 
-// Level 2: OP-IMM / OP-IMM-32 shift-right bit30 (2 entries each)
+// OP-IMM funct3=001: SLLI(0x00), BSETI(0x0a), BCLRI(0x12), CLZ/CTZ/CPOP/SEXT.B/SEXT.H(0x18),
+// BINVI(0x1a)
+const std::array<DecodeFn, 64> Decoder::op_imm_f3_001_funct6_ = make_decode_table<64>({
+    {0x00, &slli_decode},
+    {0x0a, &zbs_bseti_decode},
+    {0x12, &zbs_bclri_decode},
+    {0x18, &decode_field<op_imm_f3_001_f6_18_imm_low_, 20, 6>},
+    {0x1a, &zbs_binvi_decode},
+});
 
-const DecodeFn Decoder::op_imm_sri_bit30_[2] = {
-    &srli_decode,
-    &srai_decode,
+// OP-IMM funct3=101: SRLI(0x00), ORC.B(0x0a), SRAI(0x10), BEXTI(0x12), RORI(0x18), BREV8/REV8(0x1A)
+const std::array<DecodeFn, 64> Decoder::op_imm_f3_101_funct6_ = make_decode_table<64>({
+    {0x00, &srli_decode},
+    {0x0a, &zbb_orcb_decode},
+    {0x10, &srai_decode},
+    {0x12, &zbs_bexti_decode},
+    {0x18, &zbkb_rori_decode},
+    {0x1a, &decode_field<op_imm_f3_101_f6_1a_shamt_, 20, 6>},
+});
+
+// OP-IMM funct3=101 funct6=0x1A shamt: BREV8(0x07) REV8(0x38)
+const std::array<DecodeFn, 64> Decoder::op_imm_f3_101_f6_1a_shamt_ = make_decode_table<64>({
+    {0x07, &zbkb_brev8_decode},
+    {0x38, &zbkb_rev8_decode},
+});
+
+// OP-IMM funct3=001 funct6=0x18 immediate bits [25:20]: CLZ(0x00) CTZ(0x01) CPOP(0x02) SEXT.B(0x04)
+// SEXT.H(0x05)
+const DecodeFn Decoder::op_imm_f3_001_f6_18_imm_low_[64] = {
+    &zbb_clz_decode, &zbb_ctz_decode,   &zbb_cpop_decode,
+    nullptr,         &zbb_sextb_decode, &zbb_sexth_decode,
 };
 
-const DecodeFn Decoder::op_imm32_sri_bit30_[2] = {
-    &srliw_decode,
-    &sraiw_decode,
+// OP-IMM-32 funct3=001 funct7: SLLIW(0x00), SLLI.UW(0x04-0x05),
+// CLZW/CTZW/CPOPW(0x30). SLLI.UW uses bit 25 as the high shift bit.
+const std::array<DecodeFn, 128> Decoder::op_imm32_f3_001_funct7_ = make_decode_table<128>({
+    {0x00, &slliw_decode},
+    {0x04, &zba_slli_uw_decode},
+    {0x05, &zba_slli_uw_decode},
+    {0x30, &decode_field<op_imm32_f3_001_f7_30_rs2_, 20, 5>},
+});
+
+// OP-IMM-32 funct3=001 funct7=0x30 rs2: CLZW(0x00), CTZW(0x01), CPOPW(0x02)
+const DecodeFn Decoder::op_imm32_f3_001_f7_30_rs2_[32] = {
+    &zbb_clzw_decode,
+    &zbb_ctzw_decode,
+    &zbb_cpopw_decode,
 };
+
+// OP-IMM-32 funct3=101 funct7: SRLIW(0x00) SRAIW(0x20) RORIW(0x30)
+const std::array<DecodeFn, 128> Decoder::op_imm32_f3_101_funct7_ = make_decode_table<128>({
+    {0x00, &srliw_decode},
+    {0x20, &sraiw_decode},
+    {0x30, &zbkb_roriw_decode},
+});
 
 // Level 2: AMO funct5[31:27] (32 entries per width)
 
@@ -795,17 +1051,22 @@ const DecodeFn Decoder::op_f3_000_funct7_[128] = {
     &sub_decode,                                                                      // 0x20
 };
 
-// funct3=001: SLL(0x00) MULH(0x01)
-const DecodeFn Decoder::op_f3_001_funct7_[128] = {
-    &sll_decode,
-    &m_mulh_decode,
-};
+// funct3=001: SLL(0x00) MULH(0x01) BSET(0x14) BCLR(0x24) ROL(0x30) BINV(0x34)
+const std::array<DecodeFn, 128> Decoder::op_f3_001_funct7_ = make_decode_table<128>({
+    {0x00, &sll_decode},
+    {0x01, &m_mulh_decode},
+    {0x14, &zbs_bset_decode},
+    {0x24, &zbs_bclr_decode},
+    {0x30, &zbkb_rol_decode},
+    {0x34, &zbs_binv_decode},
+});
 
-// funct3=010: SLT(0x00) MULHSU(0x01)
-const DecodeFn Decoder::op_f3_010_funct7_[128] = {
-    &slt_decode,
-    &m_mulhsu_decode,
-};
+// funct3=010: SLT(0x00) MULHSU(0x01) SH1ADD(0x10)
+const std::array<DecodeFn, 128> Decoder::op_f3_010_funct7_ = make_decode_table<128>({
+    {0x00, &slt_decode},
+    {0x01, &m_mulhsu_decode},
+    {0x10, &zba_sh1add_decode},
+});
 
 // funct3=011: SLTU(0x00) MULHU(0x01)
 const DecodeFn Decoder::op_f3_011_funct7_[128] = {
@@ -813,75 +1074,88 @@ const DecodeFn Decoder::op_f3_011_funct7_[128] = {
     &m_mulhu_decode,
 };
 
-// funct3=100: XOR(0x00) DIV(0x01)
-const DecodeFn Decoder::op_f3_100_funct7_[128] = {
-    &xor_decode,
-    &m_div_decode,
-};
+// funct3=100: XOR(0x00) DIV(0x01) PACK(0x04) MIN(0x05) SH2ADD(0x10) XNOR(0x20)
+const std::array<DecodeFn, 128> Decoder::op_f3_100_funct7_ = make_decode_table<128>({
+    {0x00, &xor_decode},
+    {0x01, &m_div_decode},
+    {0x04, &zbkb_pack_decode},
+    {0x05, &zbb_min_decode},
+    {0x10, &zba_sh2add_decode},
+    {0x20, &zbkb_xnor_decode},
+});
 
-// funct3=101: SRL(0x00) DIVU(0x01) SRA(0x20)
-const DecodeFn Decoder::op_f3_101_funct7_[128] = {
-    &srl_decode, &m_divu_decode, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, // 0x00
-    nullptr,     nullptr,        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, // 0x08
-    nullptr,     nullptr,        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, // 0x10
-    nullptr,     nullptr,        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, // 0x18
-    &sra_decode,                                                                       // 0x20
-};
+// funct3=101: SRL(0x00) DIVU(0x01) MINU(0x05) SRA(0x20) BEXT(0x24) ROR(0x30)
+const std::array<DecodeFn, 128> Decoder::op_f3_101_funct7_ = make_decode_table<128>({
+    {0x00, &srl_decode},
+    {0x01, &m_divu_decode},
+    {0x05, &zbb_minu_decode},
+    {0x20, &sra_decode},
+    {0x24, &zbs_bext_decode},
+    {0x30, &zbkb_ror_decode},
+});
 
-// funct3=110: OR(0x00) REM(0x01)
-const DecodeFn Decoder::op_f3_110_funct7_[128] = {
-    &or_decode,
-    &m_rem_decode,
-};
+// funct3=110: OR(0x00) REM(0x01) MAX(0x05) SH3ADD(0x10) ORN(0x20)
+const std::array<DecodeFn, 128> Decoder::op_f3_110_funct7_ = make_decode_table<128>({
+    {0x00, &or_decode},
+    {0x01, &m_rem_decode},
+    {0x05, &zbb_max_decode},
+    {0x10, &zba_sh3add_decode},
+    {0x20, &zbkb_orn_decode},
+});
 
-// funct3=111: AND(0x00) REMU(0x01)
-const DecodeFn Decoder::op_f3_111_funct7_[128] = {
-    &and_decode,
-    &m_remu_decode,
-};
+// funct3=111: AND(0x00) REMU(0x01) PACKH(0x04) MAXU(0x05) ANDN(0x20)
+const std::array<DecodeFn, 128> Decoder::op_f3_111_funct7_ = make_decode_table<128>({
+    {0x00, &and_decode},
+    {0x01, &m_remu_decode},
+    {0x04, &zbkb_packh_decode},
+    {0x05, &zbb_maxu_decode},
+    {0x20, &zbkb_andn_decode},
+});
 
 // Level 2: OP-32 funct7[31:25] (128 entries x 8 funct3 values)
 
-// funct3=000: ADDW(0x00) MULW(0x01) SUBW(0x20)
-const DecodeFn Decoder::op32_f3_000_funct7_[128] = {
-    &addw_decode, &m_mulw_decode, nullptr, nullptr, nullptr,      nullptr, nullptr,
-    nullptr,      nullptr,        nullptr, nullptr, nullptr,      nullptr, nullptr,
-    nullptr,      nullptr,        nullptr, nullptr, nullptr,      nullptr, nullptr,
-    nullptr,      nullptr,        nullptr, nullptr, nullptr,      nullptr, nullptr,
-    nullptr,      nullptr,        nullptr, nullptr, &subw_decode,
-};
+// funct3=000: ADDW(0x00) MULW(0x01) ADD.UW(0x04) SUBW(0x20)
+const std::array<DecodeFn, 128> Decoder::op32_f3_000_funct7_ = make_decode_table<128>({
+    {0x00, &addw_decode},
+    {0x01, &m_mulw_decode},
+    {0x04, &zba_add_uw_decode},
+    {0x20, &subw_decode},
+});
 
-// funct3=001: SLLW(0x00)
-const DecodeFn Decoder::op32_f3_001_funct7_[128] = {
-    &sllw_decode,
-};
+// funct3=001: SLLW(0x00) ROLW(0x30)
+const std::array<DecodeFn, 128> Decoder::op32_f3_001_funct7_ = make_decode_table<128>({
+    {0x00, &sllw_decode},
+    {0x30, &zbkb_rolw_decode},
+});
 
-// funct3=010: all illegal
-const DecodeFn Decoder::op32_f3_010_funct7_[128] = {};
+// funct3=010: SH1ADD.UW(0x10)
+const std::array<DecodeFn, 128> Decoder::op32_f3_010_funct7_ = make_decode_table<128>({
+    {0x10, &zba_sh1add_uw_decode},
+});
 
 // funct3=011: all illegal
 const DecodeFn Decoder::op32_f3_011_funct7_[128] = {};
 
-// funct3=100: DIVW(0x01)
-const DecodeFn Decoder::op32_f3_100_funct7_[128] = {
-    nullptr,
-    &m_divw_decode,
-};
+// funct3=100: DIVW(0x01) PACKW(0x04) SH2ADD.UW(0x10)
+const std::array<DecodeFn, 128> Decoder::op32_f3_100_funct7_ = make_decode_table<128>({
+    {0x01, &m_divw_decode},
+    {0x04, &zbkb_packw_decode},
+    {0x10, &zba_sh2add_uw_decode},
+});
 
-// funct3=101: SRLW(0x00) DIVUW(0x01) SRAW(0x20)
-const DecodeFn Decoder::op32_f3_101_funct7_[128] = {
-    &srlw_decode, &m_divuw_decode, nullptr, nullptr, nullptr,      nullptr, nullptr,
-    nullptr,      nullptr,         nullptr, nullptr, nullptr,      nullptr, nullptr,
-    nullptr,      nullptr,         nullptr, nullptr, nullptr,      nullptr, nullptr,
-    nullptr,      nullptr,         nullptr, nullptr, nullptr,      nullptr, nullptr,
-    nullptr,      nullptr,         nullptr, nullptr, &sraw_decode,
-};
+// funct3=101: SRLW(0x00) DIVUW(0x01) SRAW(0x20) RORW(0x30)
+const std::array<DecodeFn, 128> Decoder::op32_f3_101_funct7_ = make_decode_table<128>({
+    {0x00, &srlw_decode},
+    {0x01, &m_divuw_decode},
+    {0x20, &sraw_decode},
+    {0x30, &zbkb_rorw_decode},
+});
 
-// funct3=110: REMW(0x01)
-const DecodeFn Decoder::op32_f3_110_funct7_[128] = {
-    nullptr,
-    &m_remw_decode,
-};
+// funct3=110: REMW(0x01) SH3ADD.UW(0x10)
+const std::array<DecodeFn, 128> Decoder::op32_f3_110_funct7_ = make_decode_table<128>({
+    {0x01, &m_remw_decode},
+    {0x10, &zba_sh3add_uw_decode},
+});
 
 // funct3=111: REMUW(0x01)
 const DecodeFn Decoder::op32_f3_111_funct7_[128] = {
@@ -1071,24 +1345,25 @@ const DecodeFn Decoder::misc_mem_funct3_[8] = {
     &zifencei_fence_i_decode,
 };
 
+// Opcode=4 [14:12]:
 const DecodeFn Decoder::op_imm_funct3_[8] = {
-    &addi_decode,                            // 000
-    &slli_decode,                            // 001
-    &slti_decode,                            // 010
-    &sltiu_decode,                           // 011
-    &xori_decode,                            // 100
-    &decode_field<op_imm_sri_bit30_, 30, 1>, // 101 SRLI/SRAI
-    &ori_decode,                             // 110
-    &andi_decode,                            // 111
+    &addi_decode,                                // 000
+    &decode_field<op_imm_f3_001_funct6_, 26, 6>, // 001 SLLI/BSETI/BCLRI/BINVI
+    &slti_decode,                                // 010
+    &sltiu_decode,                               // 011
+    &xori_decode,                                // 100
+    &decode_field<op_imm_f3_101_funct6_, 26, 6>, // 101 SRLI/SRAI/BEXTI
+    &ori_decode,                                 // 110
+    &andi_decode,                                // 111
 };
 
 const DecodeFn Decoder::op_imm_32_funct3_[8] = {
-    &addiw_decode, // 000
-    &slliw_decode, // 001
+    &addiw_decode,                                 // 000
+    &decode_field<op_imm32_f3_001_funct7_, 25, 7>, // 001 SLLIW/SLLI.UW
     nullptr,
     nullptr,
-    nullptr,                                   // 010-100
-    &decode_field<op_imm32_sri_bit30_, 30, 1>, // 101 SRLIW/SRAIW
+    nullptr,                                       // 010-100
+    &decode_field<op_imm32_f3_101_funct7_, 25, 7>, // 101 SRLIW/SRAIW/RORIW
 };
 
 const DecodeFn Decoder::store_funct3_[8] = {

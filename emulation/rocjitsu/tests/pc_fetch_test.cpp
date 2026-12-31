@@ -4,12 +4,13 @@
 #include "compute_unit_test_util.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/target_profile.h"
 
 #include <gtest/gtest.h>
 
@@ -31,13 +32,12 @@ struct PcFetchArchitecture {
 class PcFetchTest : public ::testing::TestWithParam<PcFetchArchitecture> {
 protected:
   void SetUp() override {
-    const auto profile = GetParam().arch == rocjitsu::IsaFamily::Rdna4
-                             ? amdgpu::Gfx12VmConfig::gfx12_0()
-                             : amdgpu::Gfx12VmConfig::gfx12_1();
-    first_page_table_shift = 12 + 9 * (profile.page_table_levels() - 1);
+    const auto profile = amdgpu::gpu_target_profile(GetParam().arch).page_tables;
+    ASSERT_TRUE(profile);
+    first_page_table_shift = 12 + 9 * (profile->page_table_levels() - 1);
     vm = std::make_unique<amdgpu::GpuVm>(profile);
     physical = std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(memory);
-    address_space = vm->register_gfx12_address_space(77, kPageTableRoot, physical);
+    address_space = vm->register_gfx_address_space(77, kPageTableRoot, physical);
     ASSERT_TRUE(address_space);
 
     amdgpu::ComputeUnitCore::Config config{};

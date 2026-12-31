@@ -1199,6 +1199,10 @@ pub async fn wait_gone(pid: u32, timeout: Duration) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -1454,9 +1458,8 @@ mod tests {
 
     #[tokio::test]
     async fn terminate_reaps_the_whole_process_tree() {
-        // The shell spawns a grandchild and exits, leaving it running.
-        // Signalling only the direct child would leave the grandchild
-        // alive; the group kill must reach it.
+        // The shell and its grandchild both loop until signalled.
+        // Termination must reach the whole process group.
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("grandchild.pid");
         let script = format!(
@@ -1472,7 +1475,7 @@ mod tests {
         child.terminate().await;
 
         assert!(
-            wait_gone(grandchild, Duration::from_secs(10)).await,
+            common::wait_for_grandchild_exit(grandchild).await,
             "grandchild {grandchild} survived teardown; the process tree leaked"
         );
     }
@@ -1506,7 +1509,7 @@ mod tests {
         assert_eq!(exit.code, 0, "the workload exited normally");
 
         assert!(
-            wait_gone(grandchild, Duration::from_secs(10)).await,
+            common::wait_for_grandchild_exit(grandchild).await,
             "grandchild {grandchild} outlived a workload that exited normally"
         );
     }

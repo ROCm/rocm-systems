@@ -36,11 +36,11 @@ namespace rocjitsu::arith {
   }
   if (destination == MixedFma::Float) {
     uint32_t value = fma_value_f32(operands[0], operands[1], operands[2], flags, rdna3);
-    return instruction_flags & RJ_ARITH_ALU_CLAMP ? fma_clamp_f32(value, flags) : value;
+    return instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP ? fma_clamp_f32(value, flags) : value;
   }
   int shift = destination == MixedFma::High ? 16 : 0;
   auto half = mixed_fma_half_value(operands[0], operands[1], operands[2],
-                                   instruction_flags & RJ_ARITH_ALU_CLAMP, flags);
+                                   instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP, flags);
   return (d & ~(0xffffU << shift)) | (uint32_t(half) << shift);
 }
 

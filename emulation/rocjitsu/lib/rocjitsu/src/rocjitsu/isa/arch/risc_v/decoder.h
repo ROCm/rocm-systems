@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/decode_result.h"
 #include "rocjitsu/isa/instruction.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -36,7 +37,7 @@ private:
   // Dispatch template: extracts bit-field from instr, indexes into subtable,
   // calls the function pointer found there. Returns nullptr for null entries.
   // =========================================================================
-  template <const DecodeFn *table, unsigned shift, unsigned num_bits>
+  template <const auto &table, unsigned shift, unsigned num_bits>
   static std::unique_ptr<Instruction> decode_field(uint32_t instr) {
     uint32_t idx = (instr >> shift) & ((1u << num_bits) - 1);
     auto fn = table[idx];
@@ -262,9 +263,24 @@ private:
   // Level 1: OP-FP funct7 (128 entries)
   static const DecodeFn op_fp_funct7_[128];
 
-  // Level 2: OP-IMM / OP-IMM-32 shift-right bit30 (2 entries each)
-  static const DecodeFn op_imm_sri_bit30_[2];
-  static const DecodeFn op_imm32_sri_bit30_[2];
+  // Level 2: OP-IMM funct6 tables (64 entries x 2 funct3 values)
+  static const std::array<DecodeFn, 64> op_imm_f3_001_funct6_;
+  static const std::array<DecodeFn, 64> op_imm_f3_101_funct6_;
+
+  // Level 2: OP-IMM funct3=101 funct6=0x1A shamt (64 entries)
+  static const std::array<DecodeFn, 64> op_imm_f3_101_f6_1a_shamt_;
+
+  // Level 2: OP-IMM funct3=001 funct6=0x18 immediate bits [25:20] (64 entries)
+  static const DecodeFn op_imm_f3_001_f6_18_imm_low_[64];
+
+  // Level 2: OP-IMM-32 funct3=001 funct7=0x30 rs2 (32 entries)
+  static const DecodeFn op_imm32_f3_001_f7_30_rs2_[32];
+
+  // Level 2: OP-IMM-32 funct3=001 funct7 (128 entries)
+  static const std::array<DecodeFn, 128> op_imm32_f3_001_funct7_;
+
+  // Level 2: OP-IMM-32 funct3=101 funct7 (128 entries)
+  static const std::array<DecodeFn, 128> op_imm32_f3_101_funct7_;
 
   // Level 2: AMO funct5 (32 entries per width)
   static const DecodeFn amo_w_funct5_[32];
@@ -272,22 +288,22 @@ private:
 
   // Level 2: OP funct7 tables (128 entries x 8 funct3 values)
   static const DecodeFn op_f3_000_funct7_[128];
-  static const DecodeFn op_f3_001_funct7_[128];
-  static const DecodeFn op_f3_010_funct7_[128];
+  static const std::array<DecodeFn, 128> op_f3_001_funct7_;
+  static const std::array<DecodeFn, 128> op_f3_010_funct7_;
   static const DecodeFn op_f3_011_funct7_[128];
-  static const DecodeFn op_f3_100_funct7_[128];
-  static const DecodeFn op_f3_101_funct7_[128];
-  static const DecodeFn op_f3_110_funct7_[128];
-  static const DecodeFn op_f3_111_funct7_[128];
+  static const std::array<DecodeFn, 128> op_f3_100_funct7_;
+  static const std::array<DecodeFn, 128> op_f3_101_funct7_;
+  static const std::array<DecodeFn, 128> op_f3_110_funct7_;
+  static const std::array<DecodeFn, 128> op_f3_111_funct7_;
 
   // Level 2: OP-32 funct7 tables (128 entries x 8 funct3 values)
-  static const DecodeFn op32_f3_000_funct7_[128];
-  static const DecodeFn op32_f3_001_funct7_[128];
-  static const DecodeFn op32_f3_010_funct7_[128];
+  static const std::array<DecodeFn, 128> op32_f3_000_funct7_;
+  static const std::array<DecodeFn, 128> op32_f3_001_funct7_;
+  static const std::array<DecodeFn, 128> op32_f3_010_funct7_;
   static const DecodeFn op32_f3_011_funct7_[128];
-  static const DecodeFn op32_f3_100_funct7_[128];
-  static const DecodeFn op32_f3_101_funct7_[128];
-  static const DecodeFn op32_f3_110_funct7_[128];
+  static const std::array<DecodeFn, 128> op32_f3_100_funct7_;
+  static const std::array<DecodeFn, 128> op32_f3_101_funct7_;
+  static const std::array<DecodeFn, 128> op32_f3_110_funct7_;
   static const DecodeFn op32_f3_111_funct7_[128];
 
   // Level 2: OP-FP subtables keyed by funct3 (8 entries each)

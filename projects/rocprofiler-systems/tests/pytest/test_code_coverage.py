@@ -117,8 +117,8 @@ class TestCodeCoverage(RocprofsysTest):
 
         run_args = [
             "-i",
-            brw_coverage_path / "coverage.json",
-            ri_coverage_path / "coverage.json",
+            brw_coverage_path,
+            ri_coverage_path,
             "-o",
             self.test_output_dir / "coverage.json",
         ]

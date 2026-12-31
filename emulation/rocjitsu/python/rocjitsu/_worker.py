@@ -9,6 +9,7 @@ import socket
 import sys
 import traceback
 
+from ._launch import DAEMON_PID_ENV
 from ._protocol import PROTOCOL_VERSION, dumps, receive, receive_payload, send
 
 
@@ -26,7 +27,11 @@ def main():
         send(channel, dumps(("ready", PROTOCOL_VERSION, sys.version_info[:3])))
         paths = receive(channel)
         sys.path[:] = paths + [path for path in sys.path if path not in paths]
-        send(channel, dumps(("initialized", os.getpid())))
+        daemon = os.environ.get(DAEMON_PID_ENV)
+        send(
+            channel,
+            dumps(("initialized", os.getpid(), int(daemon) if daemon else None)),
+        )
         while True:
             try:
                 payload = receive_payload(channel)

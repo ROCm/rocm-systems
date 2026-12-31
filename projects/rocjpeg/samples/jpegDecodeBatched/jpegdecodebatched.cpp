@@ -65,8 +65,12 @@ int main(int argc, char **argv) {
     bool is_roi_valid = false;
     uint32_t roi_width;
     uint32_t roi_height;
+    bool generate_md5 = false;
+    std::string md5_check_path;
 
-    RocJpegUtils::ParseCommandLine(input_path, output_file_path, save_images, device_id, rocjpeg_backend, decode_params, nullptr, &batch_size, argc, argv);
+    RocJpegUtils::ParseCommandLine(input_path, output_file_path, save_images, device_id, rocjpeg_backend, decode_params, nullptr, &batch_size, argc, argv,
+                                   nullptr, &generate_md5, &md5_check_path);
+    RocJpegMd5Checker md5_checker(md5_check_path);
     if (!RocJpegUtils::GetFilePaths(input_path, file_paths, is_dir, is_file)) {
         std::cerr << "ERROR: Failed to get input file paths!" << std::endl;
         return EXIT_FAILURE;
@@ -175,6 +179,9 @@ int main(int argc, char **argv) {
                     prior_channel_sizes[current_batch_size][n] = channel_sizes[n];
                 }
             }
+            if (generate_md5) {
+                RocJpegUtils::ClearOutputImage(&output_images[current_batch_size], num_channels, channel_sizes);
+            }
             rocjpeg_stream_handles_for_current_batch[current_batch_size] = rocjpeg_stream_handles[index];
             subsamplings[current_batch_size] = temp_subsampling;
             widths[current_batch_size] = temp_widths;
@@ -198,19 +205,22 @@ int main(int argc, char **argv) {
 
         total_images += current_batch_size;
 
-        if (save_images) {
-            for (int b = 0; b < current_batch_size; b++) {
+        for (int b = 0; b < current_batch_size; b++) {
+            //if ROI is present, need to pass roi_width and roi_height
+            roi_width = decode_params_batch[b].crop_rectangle.right - decode_params_batch[b].crop_rectangle.left;
+            roi_height = decode_params_batch[b].crop_rectangle.bottom - decode_params_batch[b].crop_rectangle.top;
+            is_roi_valid = (roi_width > 0 && roi_height > 0 && roi_width <= widths[b][0] && roi_height <= heights[b][0]) ? true : false;
+            uint32_t width = is_roi_valid ? roi_width : widths[b][0];
+            uint32_t height = is_roi_valid ? roi_height : heights[b][0];
+            if (save_images) {
                 std::string image_save_path = output_file_path;
-                //if ROI is present, need to pass roi_width and roi_height
-                roi_width = decode_params_batch[b].crop_rectangle.right - decode_params_batch[b].crop_rectangle.left;
-                roi_height = decode_params_batch[b].crop_rectangle.bottom - decode_params_batch[b].crop_rectangle.top;
-                is_roi_valid = (roi_width > 0 && roi_height > 0 && roi_width <= widths[b][0] && roi_height <= heights[b][0]) ? true : false;
-                uint32_t width = is_roi_valid ? roi_width : widths[b][0];
-                uint32_t height = is_roi_valid ? roi_height : heights[b][0];
                 if (is_dir) {
                     rocjpeg_utils.GetOutputFileExt(decode_params_batch[b].output_format, base_file_names[b], width, height, subsamplings[b], image_save_path);
                 }
                 rocjpeg_utils.SaveImage(image_save_path, &output_images[b], width, height, subsamplings[b], decode_params_batch[b].output_format);
+            }
+            if (generate_md5) {
+                md5_checker.CheckImage(&output_images[b], width, height, subsamplings[b], decode_params_batch[b].output_format, base_file_names[b]);
             }
         }
 
@@ -250,6 +260,9 @@ int main(int argc, char **argv) {
         }
     }
 
+    uint64_t num_skipped_images = num_bad_jpegs + num_jpegs_with_411_subsampling + num_jpegs_with_unknown_subsampling + num_jpegs_with_unsupported_resolution;
+    bool md5_check_failed = generate_md5 && !md5_checker.Finish(num_skipped_images, is_dir, decode_params.output_format);
+
     //cleanup
     for (auto& it : output_images) {
         for (int i = 0; i < ROCJPEG_MAX_COMPONENT; i++) {
@@ -265,5 +278,5 @@ int main(int argc, char **argv) {
     }
 
     std::cout << "Decoding completed!" << std::endl;
-    return EXIT_SUCCESS;
+    return md5_check_failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }

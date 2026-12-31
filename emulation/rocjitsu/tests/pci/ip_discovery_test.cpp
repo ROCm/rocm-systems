@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/vm/amdgpu/pci/gfx1250/profile.h"
 #include "rocjitsu/vm/amdgpu/pci/ip_discovery.h"
 #include "util/diagnostic.h"
 
@@ -615,6 +616,71 @@ TEST(GpuGenerations, ResolveTheSameGenerationByTargetAndByName) {
   EXPECT_FALSE(by_target->discovery_factory(by_target->topology_defaults).blocks.empty());
 }
 
+TEST(GpuGenerations, Gfx950PublishesConfiguredCacheSizesInGcInfo21) {
+  rocjitsu::config::KfdDeviceConfig device;
+  device.gfx_target_version = 90500;
+  device.l1_size_kb = 16;
+  device.l2_size_kb = 8192;
+  ASSERT_TRUE(rocjitsu::resolve_gpu_generation_topology(device));
+  const auto spec = rocjitsu::gpu_pci_spec_from_config(device, {});
+  auto built = rocjitsu::build_ip_discovery_table(spec.discovery);
+  ASSERT_TRUE(built.ok()) << built.problem;
+  auto &table = built.table;
+  const std::size_t gc = graphics_table_offset(table);
+  ASSERT_NE(gc, 0u);
+  ASSERT_EQ(read16(table, gc + 4), 2u);
+  ASSERT_EQ(read16(table, gc + 6), 1u);
+  ASSERT_EQ(read32(table, gc + 8), 108u);
+  ASSERT_GE(table.size(), gc + 108);
+  EXPECT_EQ(read32(table, gc + 80), device.num_cu_per_sh);
+  EXPECT_EQ(read32(table, gc + 84), device.l1_size_kb);
+  EXPECT_EQ(read32(table, gc + 104), device.l2_size_kb);
+  EXPECT_TRUE(rocjitsu::validate_ip_discovery_table(table).valid);
+
+  // A valid checksum cannot make the extended table a v2.0 record.
+  write16(table, gc + 6, 0);
+  reseal_graphics_table(table);
+  reseal_binary(table);
+  EXPECT_FALSE(rocjitsu::validate_ip_discovery_table(table).valid);
+}
+
+TEST(GpuGenerations, Gfx950PublishesCdna4BlocksAndWave64Topology) {
+  const auto *generation = rocjitsu::gpu_generations().find(uint32_t{90500});
+  ASSERT_NE(generation, nullptr);
+  EXPECT_EQ(generation, rocjitsu::gpu_generations().find("gfx950"));
+  rocjitsu::config::KfdDeviceConfig device;
+  device.gfx_target_version = 90500;
+  ASSERT_TRUE(rocjitsu::resolve_gpu_generation_topology(device));
+  const auto spec = rocjitsu::gpu_pci_spec_from_config(device, {});
+  const auto &graphics = spec.discovery.graphics;
+  EXPECT_EQ(graphics.shader_engines, 4u);
+  EXPECT_EQ(graphics.shader_arrays_per_engine, 1u);
+  EXPECT_EQ(graphics.compute_units_per_shader_array, 9u);
+  EXPECT_EQ(graphics.wavefront_size, 64u);
+  EXPECT_EQ(graphics.lds_size_kb, 160u);
+  const auto built = rocjitsu::build_ip_discovery_table(spec.discovery);
+  ASSERT_TRUE(built.ok()) << built.problem;
+  using Id = rocjitsu::IpHardwareId;
+  const rocjitsu::IpBlockIndex blocks(spec.discovery);
+  const auto check = [&](Id id, uint8_t instance, uint8_t major, uint8_t minor, uint8_t revision,
+                         uint64_t first) {
+    const auto *block = blocks.find(id, instance);
+    ASSERT_NE(block, nullptr);
+    EXPECT_EQ(block->major, major);
+    EXPECT_EQ(block->minor, minor);
+    EXPECT_EQ(block->revision, revision);
+    EXPECT_EQ(block->register_bases.front(), first);
+  };
+  check(Id::Gc, 0, 9, 5, 0, 0x2000);
+  check(Id::Sdma0, 0, 4, 4, 5, 0x1260);
+  check(Id::Sdma0, 1, 4, 4, 5, 0x1860);
+  check(Id::MmHub, 0, 1, 8, 0, 0x18000);
+  check(Id::Nbif, 0, 7, 9, 0, 0);
+  check(Id::OssSys, 0, 4, 4, 5, 0x10a0);
+  EXPECT_EQ(blocks.find(Id::Gc, 1), nullptr);
+  EXPECT_EQ(blocks.find(Id::Sdma0, 2), nullptr);
+}
+
 TEST(GpuGenerations, TargetOnlyDeviceKeepsGenerationTopologyDefaults) {
   rocjitsu::config::KfdDeviceConfig device;
   device.gfx_target_version = 120500;
@@ -672,7 +738,7 @@ TEST(GpuGenerations, PartialDirectDeviceTopologyIsRejected) {
 TEST(GpuGenerations, ParsedOmittedTopologyKeepsGenerationDefaults) {
   util::StringDiagnostic diagnostic;
   auto device_result = rocjitsu::config::with_parsed_simulation_config_json(
-      R"({"vm":{"gpu":{"device":{"gfx_target_version":120500,"num_sdma_engines":0}}}})",
+      R"({"config_version":1,"vm":{"gpu":{"device":{"gfx_target_version":120500,"num_sdma_engines":0}}}})",
       rocjitsu::kEmbeddedSchema, diagnostic.emitter(),
       [&](const rocjitsu::fb::SimulationConfig *config) {
         return rocjitsu::config::kfd_device_from_fb(config->vm()->gpu()->device(), "vm.gpu.device",
@@ -698,7 +764,7 @@ TEST(GpuGenerations, ParsedOmittedTopologyKeepsGenerationDefaults) {
 TEST(GpuGenerations, ParsedTopologyFieldExplicitlyOverridesGenerationDefault) {
   util::StringDiagnostic diagnostic;
   auto device_result = rocjitsu::config::with_parsed_simulation_config_json(
-      R"({"vm":{"gpu":{"device":{"gfx_target_version":120500,"wave_front_size":64,"num_sdma_engines":0}}}})",
+      R"({"config_version":1,"vm":{"gpu":{"device":{"gfx_target_version":120500,"wave_front_size":64,"num_sdma_engines":0}}}})",
       rocjitsu::kEmbeddedSchema, diagnostic.emitter(),
       [&](const rocjitsu::fb::SimulationConfig *config) {
         return rocjitsu::config::kfd_device_from_fb(config->vm()->gpu()->device(), "vm.gpu.device",

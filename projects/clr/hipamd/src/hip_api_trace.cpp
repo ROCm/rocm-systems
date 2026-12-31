@@ -10,6 +10,14 @@
 #include "hip_internal.hpp"
 #include "platform/activity.hpp"
 
+#if defined(HIP_ROCM_TRACE) && HIP_ROCM_TRACE > 0
+#include "trace/hip_trace.hpp"
+#endif
+// In every build, probes or not: it asserts the dispatch tables' sizes as they were when
+// the rocm_hip probes were generated, so adding an entry fails here until they are
+// regenerated (trace/README.md).
+#include "trace/hip_trace_probes.h"
+
 #include <atomic>
 #include <cstdint>
 
@@ -967,6 +975,9 @@ hipError_t hipGraphNodeGetLocalId(hipGraphNode_t node, unsigned int* nodeId);
 hipError_t hipGraphNodeGetToolsId(hipGraphNode_t node, unsigned long long* toolsId);
 hipError_t hipGraphGetId(hipGraph_t graph, unsigned int* graphId);
 hipError_t hipGraphExecGetId(hipGraphExec_t graphExec, unsigned int* graphId);
+hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                         hipArray_t array, hipDevice_t device);
+hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams);
 }  // namespace hip
 
 namespace hip {
@@ -1326,6 +1337,8 @@ void UpdateDispatchTable(HipDispatchTable* ptrDispatchTable) {
   ptrDispatchTable->hipMipmappedArrayGetMemoryRequirements_fn =
      hip::hipMipmappedArrayGetMemoryRequirements;
   ptrDispatchTable->hipArrayGetSparseProperties_fn = hip::hipArrayGetSparseProperties;
+  ptrDispatchTable->hipArrayGetMemoryRequirements_fn = hip::hipArrayGetMemoryRequirements;
+  ptrDispatchTable->hipGraphNodeGetParams_fn = hip::hipGraphNodeGetParams;
   ptrDispatchTable->hipMipmappedArrayGetLevel_fn = hip::hipMipmappedArrayGetLevel;
   ptrDispatchTable->hipModuleGetFunction_fn = hip::hipModuleGetFunction;
   ptrDispatchTable->hipModuleGetFunctionCount_fn = hip::hipModuleGetFunctionCount;
@@ -1628,6 +1641,10 @@ template <typename Tp> Tp* GetDispatchTableImpl(std::atomic<bool>& registered) {
   static auto dispatch_table = Tp{};
   static auto* table = [] {
     UpdateDispatchTable(&dispatch_table);
+#if defined(HIP_ROCM_TRACE) && HIP_ROCM_TRACE > 0
+    // Before ToolsInit, so tools wrap the probe and it stays innermost.
+    hip::trace::InstallProbes(&dispatch_table);
+#endif
     return &dispatch_table;
   }();
   if (!registered.load(std::memory_order_acquire)) {
@@ -2346,9 +2363,12 @@ HIP_ENFORCE_ABI(HipDispatchTable, hipGraphGetId_fn, 555);
 HIP_ENFORCE_ABI(HipDispatchTable, hipGraphExecGetId_fn, 556);
 // HIP_RUNTIME_API_TABLE_STEP_VERSION == 43
 HIP_ENFORCE_ABI(HipDispatchTable, hipDeviceGetExecAffinitySupport_fn, 557);
-
 // HIP_RUNTIME_API_TABLE_STEP_VERSION == 44
 HIP_ENFORCE_ABI(HipDispatchTable, hipArrayGetPlane_fn, 558);
+// HIP_RUNTIME_API_TABLE_STEP_VERSION == 45
+HIP_ENFORCE_ABI(HipDispatchTable, hipArrayGetMemoryRequirements_fn, 559);
+// HIP_RUNTIME_API_TABLE_STEP_VERSION == 46
+HIP_ENFORCE_ABI(HipDispatchTable, hipGraphNodeGetParams_fn, 560);
 
 // if HIP_ENFORCE_ABI entries are added for each new function pointer in the table, the number below
 // will be +1 of the number in the last HIP_ENFORCE_ABI line. E.g.:
@@ -2356,9 +2376,9 @@ HIP_ENFORCE_ABI(HipDispatchTable, hipArrayGetPlane_fn, 558);
 //  HIP_ENFORCE_ABI(<table>, <functor>, 8)
 //
 //  HIP_ENFORCE_ABI_VERSIONING(<table>, 9) <- 8 + 1 = 9
-HIP_ENFORCE_ABI_VERSIONING(HipDispatchTable, 559)
+HIP_ENFORCE_ABI_VERSIONING(HipDispatchTable, 561)
 
-static_assert(HIP_RUNTIME_API_TABLE_MAJOR_VERSION == 0 && HIP_RUNTIME_API_TABLE_STEP_VERSION == 44,
+static_assert(HIP_RUNTIME_API_TABLE_MAJOR_VERSION == 0 && HIP_RUNTIME_API_TABLE_STEP_VERSION == 46,
               "If you get this error, add new HIP_ENFORCE_ABI(...) code for the new function "
               "pointers and then update this check so it is true");
 #endif

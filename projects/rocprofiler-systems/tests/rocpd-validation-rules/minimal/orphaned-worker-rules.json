@@ -1,0 +1,23 @@
+{
+    "required_tables": [
+        {
+            "name": "regions",
+            "required_columns": [
+                "category",
+                "name",
+                "tid",
+                "start",
+                "end"
+            ],
+            "validation_queries": [
+                {
+                    "comparison": "equals",
+                    "description": "The incomplete region uses the worker TID and ends before finalization",
+                    "error_message": "Expected one positive-duration orphaned worker region with its recorded TID and an end at least 300 ms before the process region ends.",
+                    "expected_result": 1,
+                    "query": "SELECT COUNT(*) FROM regions AS process_region INNER JOIN regions AS orphan_region ON process_region.end - orphan_region.end >= 300000000 WHERE process_region.category = 'host' AND process_region.name = 'minimal-orphaned-worker' AND orphan_region.category = 'host' AND orphan_region.name GLOB 'orphaned_worker_[0-9]* [[]incomplete]' AND orphan_region.start < orphan_region.end AND CAST(SUBSTR(orphan_region.name, 17, INSTR(orphan_region.name, ' [incomplete]') - 17) AS INTEGER) = orphan_region.tid"
+                }
+            ]
+        }
+    ]
+}

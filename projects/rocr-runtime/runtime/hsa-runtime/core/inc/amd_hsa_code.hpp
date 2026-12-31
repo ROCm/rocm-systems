@@ -114,10 +114,15 @@ namespace code {
     class Symbol {
     protected:
       amd::elf::Symbol* elfsym;
+      // Size as declared in the source, recovered from the sanitizer's own
+      // metadata, for a global the address sanitizer padded with a redzone.
+      // Unset for every symbol in a non-instrumented code object.
+      uint64_t declared_size;
+      bool has_declared_size;
 
     public:
       explicit Symbol(amd::elf::Symbol* elfsym_)
-        : elfsym(elfsym_) { }
+        : elfsym(elfsym_), declared_size(0), has_declared_size(false) { }
       virtual ~Symbol() { }
       virtual bool IsKernelSymbol() const { return false; }
       virtual KernelSymbol* AsKernelSymbol() { assert(false); return 0; }
@@ -138,6 +143,7 @@ namespace code {
       hsa_variable_segment_t Segment() const;
       uint64_t Size() const;
       uint32_t Size32() const;
+      void SetDeclaredSize(uint64_t size) { declared_size = size; has_declared_size = true; }
       uint32_t Alignment() const;
       bool IsConst() const;
       virtual hsa_status_t GetInfo(hsa_code_symbol_info_t attribute, void *value);
@@ -196,6 +202,11 @@ namespace code {
       bool PullElf();
       bool PullElfV1();
       bool PullElfV2();
+      // Recovers, from the asan_globals section, a map of the virtual address of
+      // an instrumented global to its source-declared size and the padded size
+      // the compiler reserved for it. Empty unless the code object was built
+      // with -fsanitize=address.
+      std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> PullAsanGlobalSizes();
 
       void AddAmdNote(uint32_t type, const void* desc, uint32_t desc_size);
       template <typename S>
