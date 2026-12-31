@@ -78,9 +78,19 @@ SDMA = nccl.NcclGinType(BACKENDS["sdma"])
 CROSS = {"proxy": nccl.NcclGinType(BACKENDS["proxy"]), "sdma": SDMA}
 # Threads per CTA, a put each; a step with more puts than threads goes round again.
 PUT_THREADS = 32
+# From this many hosts, each CTA takes at least 1 MiB of a contribution over 1 MiB.
+MANY_HOSTS = 4
 # Kernel parameter block, int64 each. BASES: per CTA, the rail signal count
 # before this launch, then the host one. TIMES: per CTA, end tick, then start.
 (P_RDC, P_RNET, P_HDC, P_HNET, P_COOP, P_RWIN, P_HWIN, P_BASES, P_TIMES, NPARAMS) = range(10)
+
+
+def ctas_for(size, hosts, cap):
+    """``blocks_for``, with fewer CTAs over 1 MiB from ``MANY_HOSTS`` hosts, where fewer, larger
+    puts ran faster on MI450. With 2 hosts they did not."""
+    if hosts >= MANY_HOSTS and size > MIB:
+        cap = min(cap, size // MIB)
+    return blocks_for(size, cap)
 
 
 @flyc.kernel
@@ -256,7 +266,7 @@ def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, max_bloc
         return (max(t[:blocks]) - min(t[MAX_BLOCKS:MAX_BLOCKS + blocks])) & ((1 << 64) - 1)
 
     for size in sizes:
-        blocks = blocks_for(size, max_blocks)
+        blocks = ctas_for(size, hosts, max_blocks)
         zero_(g.buf)
         g.buf[rank * size:(rank + 1) * size].copy_(pattern(rank, size, g.device))
         torch.cuda.synchronize()
