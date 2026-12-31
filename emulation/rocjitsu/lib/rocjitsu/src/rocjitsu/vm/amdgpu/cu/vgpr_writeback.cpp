@@ -14,8 +14,9 @@ void write_back(uint64_t cpu_flags, const DstFormat &f, uint32_t *const *dst, bo
                 uint32_t wave, uint64_t exec, const uint8_t *lanes) {
   assert(format_of(f.elem_size, f.num_elems, f.sign_extend, f.d16_hi, f.d16_lo) == f);
   assert((wave == 32 || wave == 64) && (exec & ~prefix(wave)) == 0);
-  if (exec == 0)
+  if (exec == 0) {
     return;
+  }
   // A full-wave one-dword writeback is a single contiguous copy; retain the
   // bulk memcpy instead of going through the runtime dispatch path.
   if (f.elem_size == 4 && f.num_elems == 1 && exec == prefix(wave)) {

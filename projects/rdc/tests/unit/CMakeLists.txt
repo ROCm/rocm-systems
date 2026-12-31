@@ -430,6 +430,18 @@ rdc_unit_test(
     LIBS rdc_bootstrap GTest::gtest_main pthread
 )
 
+# rdc_policy_tests: the policy check. A GPU_RESET policy resets a GPU, and its XGMI
+# hive, once per violation; deleting a group's policies
+# or destroying the group frees what RDC keeps for them. It compiles
+# RdcPolicyImpl.cc instead of linking librdc, so it needs no GPU; librdc_bootstrap
+# provides the logger.
+rdc_unit_test(
+    rdc_policy_tests
+    SOURCES ${SRC_DIR}/test_policy.cc ${RDC_SRC}/RdcPolicyImpl.cc
+    INCLUDES ${RDC_TEST_INCLUDES}
+    LIBS rdc_bootstrap GTest::gtest_main pthread
+)
+
 # rdc_watch_table_tests: watches of destroyed groups, samples for every job and
 # health watch that holds them, job stats from process events and power
 # samples, the events that the cache keeps, rdc_field_get_value_since() and the

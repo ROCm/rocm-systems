@@ -12,8 +12,9 @@ namespace rocjitsu {
 
 void CacheStatistics::bind(const stats::ScopeHandle &scope) {
   *this = CacheStatistics{};
-  if (!scope)
+  if (!scope) {
     return;
+  }
   requests_ = scope->value.counter("cache.read_requests", "requests",
                                    "Nonempty incoming read spans attempted, including retries");
   bytes_ =
@@ -36,8 +37,9 @@ void CacheStatistics::bind(const stats::ScopeHandle &scope) {
 
 void ComputeStatistics::bind(const stats::ScopeHandle &scope) {
   *this = ComputeStatistics{};
-  if (!scope)
+  if (!scope) {
     return;
+  }
   steps_ = scope->value.counter("scheduler.steps", "steps", "Functional CU scheduler iterations",
                                 "scheduler_steps");
   active_ = scope->value.counter(
@@ -62,18 +64,21 @@ void ComputeStatistics::bind(const stats::ScopeHandle &scope) {
       "Wave observations prevented from issuing by architectural STATUS halt",
       "Running wave observations prevented from issuing by S_SLEEP",
       "Running wave observations prevented from issuing by modeled instruction readiness"};
-  for (std::size_t index = 0; index < names.size(); ++index)
+  for (std::size_t index = 0; index < names.size(); ++index) {
     blocked_[index] = scope->value.counter("scheduler." + std::string(names[index]) + "_wave_steps",
                                            "wave_steps", descriptions[index], "scheduler_steps");
+  }
   observes_waves_ = static_cast<bool>(active_);
-  for (const auto &counter : blocked_)
+  for (const auto &counter : blocked_) {
     observes_waves_ = observes_waves_ || static_cast<bool>(counter);
+  }
 }
 
 void MemoryPipelineStatistics::bind(const stats::ScopeHandle &scope, std::string_view pipeline) {
   *this = MemoryPipelineStatistics{};
-  if (!scope)
+  if (!scope) {
     return;
+  }
   const std::string prefix = "memory." + std::string(pipeline) + ".";
   accepted_ = scope->value.counter(
       prefix + "accepted", "instructions",
@@ -99,10 +104,12 @@ void MemoryPipelineStatistics::bind(const stats::ScopeHandle &scope, std::string
       scope->value.sampled_value(prefix + "retry_depth", "instructions",
                                  "Instructions retained for retry after transient unavailability");
   // Binding is permitted only before the pipeline owns any instructions.
-  if (pending_)
+  if (pending_) {
     pending_->value.set(0);
-  if (retry_depth_)
+  }
+  if (retry_depth_) {
     retry_depth_->value.set(0);
+  }
   track_lifecycle_ = accepted_ || completed_ || cancelled_ || failed_ || pending_;
 }
 

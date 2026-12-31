@@ -75,8 +75,9 @@ inline double image_half_border_coordinate(double value, uint32_t size, ImageCla
     // Keep the sign until the individual taps reflect. Taking abs here
     // reverses the gather order on the negative side.
     const double extent = size;
-    if (wrap == ImageClamp::MirrorHalfBorder && image_sample_round_even8(value) < -extent - 0.5)
+    if (wrap == ImageClamp::MirrorHalfBorder && image_sample_round_even8(value) < -extent - 0.5) {
       value = extent;
+    }
     value = std::clamp(value, wrap == ImageClamp::MirrorHalfBorder ? -extent : 0.0,
                        linear ? extent : extent - 1);
   }
@@ -115,8 +116,9 @@ inline std::array<double, 2> image_cube_lod_coordinate(uint32_t face, uint32_t s
   // Bias is one. NaN selects the low edge.
   const double u = std::min(2.0, std::max(1.0, s)) - 1;
   const double v = std::min(2.0, std::max(1.0, t)) - 1;
-  if (face == source)
+  if (face == source) {
     return {u, v};
+  }
   if (face / 2 == source / 2) {
     const double infinity = std::numeric_limits<double>::infinity();
     return {infinity, infinity}; // Opposite faces select the coarsest available mip.
@@ -126,8 +128,9 @@ inline std::array<double, 2> image_cube_lod_coordinate(uint32_t face, uint32_t s
   // Complement the 23-bit fraction on reflected axes, preserving exact endpoints.
   for (uint32_t i = 0; i < 2; ++i) {
     const int orientation = policy.rounding_directions[i];
-    if (orientation * projected[i] < 0 && projected[i] != std::floor(projected[i]))
+    if (orientation * projected[i] < 0 && projected[i] != std::floor(projected[i])) {
       projected[i] += orientation * 0x1p-23;
+    }
   }
   return projected;
 }
@@ -350,8 +353,9 @@ inline util::Result prepare_image_sample(Wavefront &wf, VectorMemState &state,
     // Integer blending and non-depth comparisons force point filtering.
     // LWE reports the rounded mip even when linear filtering was requested.
     mag_filter = min_filter = ImageXyFilter::Point;
-    if (mip_filter == ImageMipFilter::Linear)
+    if (mip_filter == ImageMipFilter::Linear) {
       mip_filter = ImageMipFilter::Point;
+    }
   } else if (!fields.gather && integer &&
              (mag_filter == ImageXyFilter::Linear || min_filter == ImageXyFilter::Linear ||
               mip_filter == ImageMipFilter::Linear)) {
@@ -502,8 +506,9 @@ inline util::Result prepare_image_sample(Wavefront &wf, VectorMemState &state,
         footprint.lod =
             image_gradient_lod(dx, dy, scale, spatial_dimensions, 0, wf.cu().arithmetic_flags());
       }
-      if (rdna)
+      if (rdna) {
         footprint.lod -= resource.base_level;
+      }
       lod = footprint.lod;
     }
     // Shader bias has its own fixed-point rounding before footprint addition on RDNA.
@@ -547,8 +552,9 @@ inline util::Result prepare_image_sample(Wavefront &wf, VectorMemState &state,
         shared_choice = !gradients || fields.coarse_derivatives || uniform_gradients(lane);
       }
       const bool use_min = shared_choice ? quad_minifying : minifying;
-      if (!(use_min ? aniso_min : aniso_mag))
+      if (!(use_min ? aniso_min : aniso_mag)) {
         filters = 1;
+      }
     }
     access->filter_counts[lane] = filters;
     const double requested_lod = resource.base_level + lod;
@@ -611,8 +617,9 @@ inline util::Result prepare_image_sample(Wavefront &wf, VectorMemState &state,
                   6 * std::min(token >> 3, (resource.depth - resource.base_array - 6) / 6);
       array_layer = cube_base + face;
     }
-    if (access->taps.size() < filters * primary_taps)
+    if (access->taps.size() < filters * primary_taps) {
       access->taps.resize(filters * primary_taps);
+    }
     // The accumulator traverses footprints in reverse. Within a mip it
     // consumes anisotropic samples in increasing order along the major axis.
     for (uint32_t group = 0; group < mip_taps * filters; ++group) {
@@ -653,8 +660,9 @@ inline util::Result prepare_image_sample(Wavefront &wf, VectorMemState &state,
         value *= normalized ? sizes[axis] : 1;
         // With TRUNC_COORD the GFX10 sampler drops fractional bits before
         // applying offsets or addressing, including on the negative side.
-        if (rdna && truncates_linear && truncate_coordinates && linear)
+        if (rdna && truncates_linear && truncate_coordinates && linear) {
           value = std::floor(value * 256) / 256;
+        }
         const uint32_t encoded_offset = (offset >> (axis * 8)) & 0x3fu;
         if (rdna && cube) {
           value = std::clamp(value, 0., double(linear ? sizes[axis] : sizes[axis] - 1));

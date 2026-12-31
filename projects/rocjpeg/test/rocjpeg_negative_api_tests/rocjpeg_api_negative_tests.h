@@ -81,6 +81,11 @@ THE SOFTWARE.
  * rounded up, the YUV planar output must fill planes of those sizes, including
  * the last chroma row or column, which covers only the last image row or
  * column, and no output may write past the sizes the documentation gives.
+ *
+ * On Linux, TestCreateSkipsUnparsableDriEntries makes /dev/dri list one more
+ * entry whose name starts with "renderD" but is not a render node, such as
+ * "renderD" or "renderDabc", and checks that rocJpegCreate on device 0 skips it
+ * and succeeds.
  */
 class RocJpegApiNegativeTests {
     public:
@@ -92,6 +97,7 @@ class RocJpegApiNegativeTests {
         int TestInvalidStreamParse();
         int TestInvalidStreamDestroy();
         int TestInvalidCreate();
+        int TestCreateSkipsUnparsableDriEntries();
         int TestInvalidDestroy();
         int TestInvalidGetImageInfo();
         int TestInvalidDecode();

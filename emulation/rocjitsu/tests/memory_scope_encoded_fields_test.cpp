@@ -89,17 +89,20 @@ TEST(MemoryScopeEncodedFields, RejectsOtherTargetsFormatsExtentsAndOutOfRangeVal
       EXPECT_FALSE(amdgpu::read_vmem_raw_scope(target, words));
       EXPECT_FALSE(amdgpu::replace_vmem_raw_scope(target, words, 2));
     };
-    for (size_t size = 0; size < 3; ++size)
+    for (size_t size = 0; size < 3; ++size) {
       expect_rejected(std::span(source).first(size));
+    }
     expect_rejected(std::array<uint32_t, 4>{source[0], source[1], source[2], 0});
     // VSCRATCH has the same extent and a neighboring prefix; DS has two words.
     expect_rejected(Words{0xed050002, source[1], source[2]});
     expect_rejected(std::array<uint32_t, 2>{0xd8000000, source[1]});
-    for (uint32_t prefix : {0xd8000000u, 0xc3000000u, 0xc8000000u, 0xef000000u})
+    for (uint32_t prefix : {0xd8000000u, 0xc3000000u, 0xc8000000u, 0xef000000u}) {
       expect_rejected(Words{prefix, source[1], source[2]});
+    }
     for (uint64_t scope :
-         {uint64_t{4}, uint64_t{256}, uint64_t{1} << 32, std::numeric_limits<uint64_t>::max()})
+         {uint64_t{4}, uint64_t{256}, uint64_t{1} << 32, std::numeric_limits<uint64_t>::max()}) {
       EXPECT_FALSE(amdgpu::replace_vmem_raw_scope(target, source, scope));
+    }
   }
   EXPECT_EQ(source, pristine);
 }

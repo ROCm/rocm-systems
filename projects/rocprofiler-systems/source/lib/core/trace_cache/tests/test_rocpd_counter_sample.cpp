@@ -170,6 +170,31 @@ TEST_F(rocpd_counter_sample_test_interface,
     EXPECT_EQ(writer().track_registrations("busy_track"), 1U);
 }
 
+TEST_F(rocpd_counter_sample_test_interface, schema_with_thread_links_track_to_thread)
+{
+    constexpr std::size_t k_unseen_thread = 4242;  // not in the registry
+    auto                  schema          = make_gpu_schema();
+    schema.thread_id                      = k_unseen_thread;
+    static_cast<void>(m_metadata->add_counter_schema(schema));
+
+    process([](rocpd_processor_t<policy>& processor) {
+        processor.handle(parsed_counter_sample{
+            .schema_id = 0, .timestamp_ns = k_first_ts, .values = { k_busy, k_temp } });
+    });
+
+    for(const auto& track : writer().tracks())
+    {
+        if(track.name == "busy_track")
+        {
+            EXPECT_EQ(track.thread_id, k_unseen_thread);
+        }
+    }
+    EXPECT_EQ(track_count("busy_track"), 1U);
+    EXPECT_EQ(std::ranges::count(writer().threads(), k_unseen_thread,
+                                 [](const auto& thread) { return thread.thread_id; }),
+              1);
+}
+
 TEST_F(rocpd_counter_sample_test_interface, schema_without_agent_fails)
 {
     static_cast<void>(m_metadata->add_counter_schema(make_gpu_schema(k_missing_gpu)));
