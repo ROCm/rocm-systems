@@ -395,6 +395,40 @@ def test_process_empty_pmap_window_marks_jax_worker(
     assert "worker_kernel" not in parent.kernels
 
 
+def test_process_joined_pmap_does_not_open_worker_window(
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
+):
+    monkeypatch.chdir(tmp_path)
+    warnings = []
+    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
+    write_ml_api_pass(
+        tmp_path,
+        0,
+        [
+            linear_marker_row(
+                1,
+                0,
+                100,
+                function="jax.pmap.train_step:train.py:1|args=()|jax",
+            )
+        ],
+        [
+            counter_row(1, "pmap_kernel", 10, 20),
+            counter_row(99, "unmatched_kernel", 50, 60, dispatch_id=2),
+        ],
+    )
+    workload = schema.Workload()
+    process_ml_api_trace_output(workload, str(tmp_path))
+    assert len(warnings) == 1
+    cli_text = warnings[0][1]
+    assert "UnaccountedKernelError (1)" in cli_text
+    assert "no operator marker" in cli_text
+    assert "known attribution gap" not in cli_text
+    parent = workload.ml_api_call_trees[UNATTRIBUTED_FOREST_KEY][0]
+    assert "unmatched_kernel" in parent.kernels
+    assert all(child.name != JAX_WORKER_THREADS_NAME for child in parent.children)
+
+
 def test_process_one_pass_builds_ml_api_trace_df(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
