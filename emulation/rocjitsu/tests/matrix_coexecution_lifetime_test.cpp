@@ -6,8 +6,8 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
-#include "rocjitsu/vm/amdgpu/mma_admission.h"
+#include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/mma_admission.h"
 
 #include <gtest/gtest.h>
 

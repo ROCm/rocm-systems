@@ -36,6 +36,23 @@ TEST(LaunchFlags, OmissionExplicitZeroAndRepeatedOverrides) {
             (std::vector<std::string>{"application", "--wait-checking=all", ""}));
 }
 
+TEST(LaunchFlags, BitExactIsAnOptionalBooleanAndStopsAtSeparator) {
+  ucli::Command command{"rocjitsu"};
+  LaunchFlags flags;
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(flags.register_flags(command, diagnostic.emitter()).succeeded());
+  EXPECT_FALSE(flags.bit_exact->value());
+  const std::vector<std::string_view> args{"--bit-exact", "--", "app", "--bit-exact=false"};
+  auto parsed = ucli::parse(command, args, diagnostic.emitter());
+  ASSERT_TRUE(parsed.succeeded()) << diagnostic.message();
+  EXPECT_TRUE(flags.bit_exact->value());
+  EXPECT_EQ(parsed.value().positional, (std::vector<std::string>{"app", "--bit-exact=false"}));
+  EXPECT_TRUE(flags.bit_exact->parse_and_set("false", diagnostic.emitter()).succeeded());
+  EXPECT_FALSE(flags.bit_exact->value());
+  EXPECT_NE(ucli::format_help(command).find("--bit-exact"), std::string::npos);
+  EXPECT_EQ(command.find_flag("--arithmetic-semantics"), nullptr);
+}
+
 TEST(LaunchFlags, GenericAndTypedUpdatesValidateTheSameStorage) {
   ucli::Command command{"rocjitsu"};
   LaunchFlags flags;

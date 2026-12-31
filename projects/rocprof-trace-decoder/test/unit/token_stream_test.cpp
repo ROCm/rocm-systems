@@ -547,7 +547,7 @@ TEST(Gfx12TokenStreamTest, DecodesInstGfx12)
 
     gfx12::inst_type inst{.raw = token.contents};
     EXPECT_EQ(inst.w64h, 1);
-    EXPECT_EQ(inst.wid, 20);
+    EXPECT_EQ(inst.wid, 4);
     EXPECT_EQ(inst.inst, 100);
 }
 

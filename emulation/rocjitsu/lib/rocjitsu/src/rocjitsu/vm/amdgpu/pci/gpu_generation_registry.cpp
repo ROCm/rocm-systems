@@ -3,35 +3,20 @@
 
 #include "rocjitsu/vm/amdgpu/pci/gpu_generation_registry.h"
 
+#include "rocjitsu/vm/amdgpu/pci/gfx1250/profile.h"
+#include "rocjitsu/vm/amdgpu/pci/gfx950/profile.h"
+
 #include <algorithm>
 #include <format>
 
 namespace rocjitsu {
 namespace {
 
-/// @brief KFD target version gfx1250 reports.
-constexpr uint32_t kGfx1250TargetVersions[] = {120500};
-
-/// @details A row and its profile register a generation for discovery and
-/// target-version answers. Full PCI/VFIO support also requires matching
-/// register behavior in GraphicsBlockModel, the memory-hub layout table, and
-/// the NBIF/HDP layout table for the new IP revisions.
+/// Discovery also runs in offline tools. PCI register behavior is selected
+/// separately by the target's block profile when constructing a device.
 constexpr GpuGenerationDescriptor kGenerations[] = {
-    {.id = "gfx1250",
-     .gfx_target_versions = kGfx1250TargetVersions,
-     .discovery_factory = &gfx1250_discovery_spec,
-     .topology_defaults =
-         {
-             .graphics_instances = 1,
-             .shader_engines = 2,
-             .shader_arrays_per_engine = 2,
-             .compute_units_per_shader_array = 8,
-             .wavefront_size = 32,
-             .max_waves_per_simd = 16,
-             .max_scratch_slots_per_cu = 32,
-             .lds_size_kb = 320,
-         },
-     .pcie = {.max_link_speed = 5, .max_link_width = 16}},
+    kGfx950Generation,
+    kGfx1250Generation,
 };
 
 } // namespace

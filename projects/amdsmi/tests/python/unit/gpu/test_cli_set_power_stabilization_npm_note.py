@@ -32,6 +32,11 @@ primary-GPU command otherwise.
   * With ``prefix_messages``, they lead the stored/returned results list,
     followed by the normal per-field success/failure lines.
   * A multi-token apply with a prefix still stops at the first failure.
+  * A NOT_SUPPORTED failure's message drops the generic "not supported on
+    this device or platform" clause and names host control instead when a
+    follow-up read shows ``host_control_enabled`` is ``False``; it keeps the
+    generic message otherwise (including when the follow-up read itself
+    fails).
   * ``store_output``/``print_output``/``clear_multiple_devices_output`` are
     always called (no longer conditional on anything NPM-related).
 
@@ -157,6 +162,7 @@ def _build_fake_amdsmi():
     # Overwritten per-test.
     interface.amdsmi_set_power_stabilization_param = lambda _h, _p, _v: None
     interface.amdsmi_get_npm_info = lambda _handle: {"status": wrapper.AMDSMI_NPM_STATUS_ENABLED}
+    interface.amdsmi_get_power_stabilization_info = lambda _h: {"host_control_enabled": True}
 
     exception.AmdSmiException = _FakeAmdSmiException
     exception.AmdSmiLibraryException = _FakeLibraryException
@@ -371,6 +377,78 @@ class TestApplyPowerStabilizationParamsPrefixMessages(unittest.TestCase):
         self.assertIn("Successfully set enable to 1", results[1])
         self.assertIn("a dependent setting may be unmet", results[2])
 
+    def test_not_supported_hints_host_control_disabled_when_false(self):
+        def _fake_set(_h, _p, _v):
+            raise _FakeLibraryException(_STATUS_NOT_SUPPORTED, "dependency unmet")
+
+        seen_handles = []
+
+        def _fake_info(h):
+            seen_handles.append(h)
+            return {"host_control_enabled": False}
+
+        self.interface.amdsmi_set_power_stabilization_param = _fake_set
+        self.interface.amdsmi_get_power_stabilization_info = _fake_info
+        cmd = self._make_command()
+        args = types.SimpleNamespace(gpu="gpu0")
+
+        results = cmd._apply_power_stabilization_params(args, [(_POWER_FLOOR, 80)])
+
+        self.assertEqual(
+            results[0],
+            "[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set power_floor to 80: "
+            "a dependent setting may be unmet; host control is currently disabled",
+        )
+        self.assertEqual(seen_handles, ["gpu0"])
+
+    def test_not_supported_omits_host_control_hint_when_enabled(self):
+        def _fake_set(_h, _p, _v):
+            raise _FakeLibraryException(_STATUS_NOT_SUPPORTED, "dependency unmet")
+
+        seen_handles = []
+
+        def _fake_info(h):
+            seen_handles.append(h)
+            return {"host_control_enabled": True}
+
+        self.interface.amdsmi_set_power_stabilization_param = _fake_set
+        self.interface.amdsmi_get_power_stabilization_info = _fake_info
+        cmd = self._make_command()
+        args = types.SimpleNamespace(gpu="gpu0")
+
+        results = cmd._apply_power_stabilization_params(args, [(_POWER_FLOOR, 80)])
+
+        self.assertEqual(
+            results[0],
+            "[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set power_floor to 80: "
+            "not supported on this device or platform, a dependent setting may be unmet",
+        )
+        self.assertEqual(seen_handles, ["gpu0"])
+
+    def test_not_supported_omits_host_control_hint_when_info_read_fails(self):
+        def _fake_set(_h, _p, _v):
+            raise _FakeLibraryException(_STATUS_NOT_SUPPORTED, "dependency unmet")
+
+        def _fake_info(_h):
+            # A sibling of _FakeLibraryException (not a subclass), like the
+            # real AmdSmiParameterException/AmdSmiLibraryException -- a
+            # regression guard for 259447fb273, which narrowed the catch to
+            # AmdSmiLibraryException and missed this sibling.
+            raise _FakeParameterException("power stabilization unsupported")
+
+        self.interface.amdsmi_set_power_stabilization_param = _fake_set
+        self.interface.amdsmi_get_power_stabilization_info = _fake_info
+        cmd = self._make_command()
+        args = types.SimpleNamespace(gpu="gpu0")
+
+        results = cmd._apply_power_stabilization_params(args, [(_POWER_FLOOR, 80)])
+
+        self.assertEqual(
+            results[0],
+            "[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set power_floor to 80: "
+            "not supported on this device or platform, a dependent setting may be unmet",
+        )
+
 
 class TestConfigurePowerStabilizationFromFileNpmNote(unittest.TestCase):
     """Drives ``_configure_power_stabilization_from_file()`` against a real
@@ -426,8 +504,8 @@ class TestConfigurePowerStabilizationFromFileNpmNote(unittest.TestCase):
             "delay": {"value": 0, "unit": "ms"},
             "insertion_priority": "DYNAMIC",
             "ramp_enabled": True,
-            "ramp_max_ramp_up_rate": {"value": 10, "unit": "%PL/sec"},
-            "ramp_max_ramp_down_rate": {"value": 10, "unit": "%PL/sec"},
+            "ramp_max_ramp_up_rate": {"value": 10, "unit": "tenths of %PL/sec"},
+            "ramp_max_ramp_down_rate": {"value": 10, "unit": "tenths of %PL/sec"},
             "ramp_min_time_at_power_floor": {"value": 2, "unit": "sec"},
             "ramp_stop_delay": {"value": 1, "unit": "sec"},
         }

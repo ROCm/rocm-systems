@@ -175,6 +175,8 @@ def print_drop_warnings(summaries: List[dict]):
     total_leaked = sum(s.get('leaked_collectives', 0) for s in summaries)
     total_dropped_ops = sum(s.get('dropped_proxy_ops', 0) for s in summaries)
     total_dropped_steps = sum(s.get('dropped_proxy_steps', 0) for s in summaries)
+    # Only plugins that held finished proxy ops until their collective finalized
+    # capped them per collective and counted the excess here.
     total_overflow_ops = sum(s.get('overflow_proxy_ops', 0) for s in summaries)
     total_outstanding_ops = sum(s.get('outstanding_proxy_ops', 0) for s in summaries)
     total_outstanding_steps = sum(s.get('outstanding_proxy_steps', 0) for s in summaries)
@@ -197,7 +199,8 @@ def print_drop_warnings(summaries: List[dict]):
           f"{total_inflight} collectives in flight at finalize, "
           f"{total_dropped_ops} proxy ops dropped, "
           f"{total_dropped_steps} proxy steps dropped, "
-          f"{total_overflow_ops} proxy ops discarded (per-collective limit), "
+          + (f"{total_overflow_ops} proxy ops discarded (per-collective limit), "
+             if total_overflow_ops else "") +
           f"{total_stale_steps} proxy steps stale (parent slot reissued), "
           f"{total_outstanding_ops} proxy ops and {total_outstanding_steps} proxy "
           f"steps still outstanding at finalize, "

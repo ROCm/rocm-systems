@@ -5,9 +5,9 @@
 
 #pragma once
 
+#include <format>
 #include <fstream>
 #include <iostream>
-#include <sstream>
 #include <string>
 #include <unistd.h>
 
@@ -31,11 +31,9 @@ class MagicWord {
 public:
     MagicWord() : print_message{false}
     {
-        pid_t             parent = getppid();
-        std::stringstream parent_comm_path;
-        parent_comm_path << "/proc/" << parent << "/comm";
+        pid_t parent = getppid();
 
-        std::ifstream is{parent_comm_path.str()};
+        std::ifstream is{std::format("/proc/{}/comm", parent)};
         std::string   parent_comm;
         std::getline(is, parent_comm);
 

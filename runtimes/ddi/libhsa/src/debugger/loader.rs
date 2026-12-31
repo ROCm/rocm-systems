@@ -111,16 +111,20 @@ impl Entry {
             .map_err(|_| OUT_OF_RESOURCES)?;
         bytes.extend_from_slice(uri);
         let uri = CString::new(bytes).map_err(|_| ERROR)?;
-        Ok(Box::new(Self {
+        let mut entry = Box::new(Self {
             map: LinkMap {
                 load_bias,
-                name: uri.as_ptr() as usize,
+                name: 0,
                 dynamic: 0,
                 next: AtomicUsize::new(0),
                 previous: AtomicUsize::new(0),
             },
             uri,
-        }))
+        });
+        // Expose the name through the final owner. Moving the CString after
+        // taking its address can invalidate the pointer's borrow permissions.
+        entry.map.name = entry.uri.as_ptr() as usize;
+        Ok(entry)
     }
 
     /// Native address within this stable allocation.
