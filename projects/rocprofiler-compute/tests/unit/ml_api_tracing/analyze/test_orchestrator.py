@@ -4,6 +4,7 @@
 """Workload state and diagnostics for ML API trace analysis."""
 
 import argparse
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -18,6 +19,10 @@ from utils import csv_compression, file_io, schema
 
 FIRST_PMC_GROUP_KEY = ("guid", 1, 256, 64, 0)
 SECOND_PMC_GROUP_KEY = ("guid", 2, 256, 64, 0)
+
+
+def diagnostics_path() -> Path:
+    return Path.cwd() / "ml_api_trace_diagnostics.txt"
 
 
 def build_operator_workload():
@@ -135,6 +140,7 @@ def fail_validation(_trace, _forest):
 def test_unmatched_warning_precedes_pass_matching_fatal(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     write_ml_api_pass(
         tmp_path,
         0,
@@ -177,6 +183,7 @@ def test_attachment_warning_precedes_validation_fatal(
     linear_marker_row,
     counter_row,
 ):
+    monkeypatch.chdir(tmp_path)
     events = []
     monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(events))
 
@@ -201,8 +208,9 @@ def test_attachment_warning_precedes_validation_fatal(
 
 
 def test_parse_marker_function_ltid_and_thread_id_unchanged(
-    tmp_path, write_ml_api_pass, counter_row, guid
+    tmp_path, monkeypatch, write_ml_api_pass, counter_row, guid
 ):
+    monkeypatch.chdir(tmp_path)
     parsed = parse_marker_function(
         "aten::addmm:n/a|seqNr=1|tid=1|ftid=1|ltid=7|scope=FUNCTION|args=()|torch"
     )
@@ -234,8 +242,9 @@ def test_parse_marker_function_ltid_and_thread_id_unchanged(
 
 
 def test_process_outer_join_keeps_wrap_with_empty_kernel_names(
-    tmp_path, linear_marker_row
+    tmp_path, monkeypatch, linear_marker_row
 ):
+    monkeypatch.chdir(tmp_path)
     workload_dir = tmp_path / "empty_kernels"
     workload_dir.mkdir()
     pd.DataFrame([linear_marker_row(1, 10, 80)]).to_csv(
@@ -272,8 +281,9 @@ def test_process_outer_join_keeps_wrap_with_empty_kernel_names(
 
 
 def test_process_collapses_two_counter_rows_to_one_dispatch_duration(
-    tmp_path, write_ml_api_pass, linear_marker_row, counter_row
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     workload_dir = tmp_path / "two_counters"
     write_ml_api_pass(
         workload_dir,
@@ -306,8 +316,9 @@ def test_process_collapses_two_counter_rows_to_one_dispatch_duration(
 
 
 def test_process_two_dispatches_same_marker_keep_both_kernel_names(
-    tmp_path, write_ml_api_pass, linear_marker_row, counter_row
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     workload_dir = tmp_path / "two_kernels"
     write_ml_api_pass(
         workload_dir,
@@ -328,6 +339,7 @@ def test_process_two_dispatches_same_marker_keep_both_kernel_names(
 def test_process_unmatched_kernel_warns_and_continues(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     warnings = []
     monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
     workload_dir = tmp_path / "unmatched"
@@ -348,6 +360,7 @@ def test_process_unmatched_kernel_warns_and_continues(
 def test_process_unmatched_dispatch_two_counter_rows_is_one_row(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     warnings = []
     monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
     workload_dir = tmp_path / "unmatched_two_counters"
@@ -382,8 +395,9 @@ def test_process_unmatched_dispatch_two_counter_rows_is_one_row(
 
 
 def test_process_joins_on_guid_and_correlation_id(
-    tmp_path, write_ml_api_pass, linear_marker_row, counter_row, guid
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row, guid
 ):
+    monkeypatch.chdir(tmp_path)
     workload_dir = tmp_path / "guid_join"
     write_ml_api_pass(
         workload_dir,
@@ -405,6 +419,7 @@ def test_process_same_correlation_id_different_guid_does_not_join(
     guid,
     other_guid,
 ):
+    monkeypatch.chdir(tmp_path)
     warnings = []
     monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
     workload_dir = tmp_path / "guid_mismatch"
@@ -421,8 +436,9 @@ def test_process_same_correlation_id_different_guid_does_not_join(
 
 
 def test_process_one_pass_builds_ml_api_trace_df(
-    tmp_path, write_ml_api_pass, linear_marker_row, counter_row
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     workload_dir = tmp_path / "one_pass"
     write_ml_api_pass(
         workload_dir,
@@ -446,6 +462,7 @@ def test_process_exits_when_guid_column_is_missing(
     linear_marker_row,
     counter_row,
 ):
+    monkeypatch.chdir(tmp_path)
     messages = record_console_error_and_exit(monkeypatch)
     marker = linear_marker_row(1, 0, 100)
     counter = counter_row(1, "addmm_kernel", 10, 40)
@@ -458,8 +475,9 @@ def test_process_exits_when_guid_column_is_missing(
 
 
 def test_process_two_passes_collapse_to_one_launch(
-    tmp_path, write_ml_api_pass, linear_marker_row, counter_row
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     workload_dir = tmp_path / "two_pass_collapse"
     write_ml_api_pass(
         workload_dir,
@@ -480,8 +498,9 @@ def test_process_two_passes_collapse_to_one_launch(
 
 
 def test_process_collapse_keeps_pass0_gpu_time(
-    tmp_path, write_ml_api_pass, linear_marker_row, counter_row
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     workload_dir = tmp_path / "pass0_gpu_time"
     write_ml_api_pass(
         workload_dir,
@@ -502,8 +521,9 @@ def test_process_collapse_keeps_pass0_gpu_time(
 
 
 def test_process_two_wraps_same_stitch_key_keep_ordinals(
-    tmp_path, write_ml_api_pass, linear_marker_row, counter_row
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
+    monkeypatch.chdir(tmp_path)
     workload_dir = tmp_path / "two_ordinals"
     first = linear_marker_row(1, 0, 50)
     second = linear_marker_row(2, 60, 110)
@@ -541,6 +561,7 @@ def test_process_pass_null_kernel_name_mismatch_exits(
     linear_marker_row,
     counter_row,
 ):
+    monkeypatch.chdir(tmp_path)
     messages = record_console_error_and_exit(monkeypatch)
     workload_dir = tmp_path / "kernel_mismatch"
     write_ml_api_pass(
@@ -592,6 +613,7 @@ def test_process_pass_marker_count_mismatch_exits(
     linear_marker_row,
     counter_row,
 ):
+    monkeypatch.chdir(tmp_path)
     messages = record_console_error_and_exit(monkeypatch)
     workload_dir = tmp_path / "count_mismatch"
     write_ml_api_pass(
