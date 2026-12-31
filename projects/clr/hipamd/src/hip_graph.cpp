@@ -2026,6 +2026,19 @@ hipError_t hipGraphLaunch_common(hip::GraphExecBase* graphExec, hipStream_t stre
     return hipErrorContextIsDestroyed;
   }
   CHECK_STREAM_DETACHED(stream);
+  getStreamPerThread(stream);
+  if (stream != nullptr && stream != hipStreamLegacy) {
+    hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
+    // As in CUDA, a graph cannot be launched on a capturing stream, and trying invalidates it.
+    auto captureStatus = s->GetCaptureStatus();
+    if (captureStatus == hipStreamCaptureStatusInvalidated) {
+      return hipErrorStreamCaptureInvalidated;
+    }
+    if (captureStatus == hipStreamCaptureStatusActive) {
+      s->InvalidateCapture();
+      return hipErrorStreamCaptureUnsupported;
+    }
+  }
   if (graphExec->GetNodeCount() == 0) {
     return hipSuccess;
   }

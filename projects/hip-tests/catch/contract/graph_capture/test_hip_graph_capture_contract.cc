@@ -107,3 +107,28 @@ HIP_TEST_CASE(Contract_GraphCapture_HipStreamGetCaptureInfo_Default_ReturnsActiv
   HIP_CHECK(hipStreamEndCapture(stream, &graph));
   cleanup.Add([graph] { (void)hipGraphDestroy(graph); });
 }
+
+// @asserts: hipGraphLaunch - launching on a capturing stream returns hipErrorStreamCaptureUnsupported and invalidates the capture
+HIP_TEST_CASE(Contract_GraphCapture_HipGraphLaunch_CapturingStream_ReturnsUnsupportedAndInvalidates) {
+  hip::contract::ContractCleanup cleanup;
+  hipStream_t stream = nullptr;
+  hipGraph_t graph = nullptr;
+  hipGraph_t outer = nullptr;
+  hipGraphExec_t graph_exec = nullptr;
+
+  HIP_CHECK(hipStreamCreate(&stream));
+  cleanup.Add([stream] { (void)hipStreamDestroy(stream); });
+
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  cleanup.Add([graph] { (void)hipGraphDestroy(graph); });
+
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  cleanup.Add([graph_exec] { (void)hipGraphExecDestroy(graph_exec); });
+
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  HIP_CHECK_ERROR(hipGraphLaunch(graph_exec, stream), hipErrorStreamCaptureUnsupported);
+  HIP_CHECK_ERROR(hipGraphLaunch(graph_exec, stream), hipErrorStreamCaptureInvalidated);
+  HIP_CHECK_ERROR(hipStreamEndCapture(stream, &outer), hipErrorStreamCaptureInvalidated);
+  (void)hipGetLastError();
+}

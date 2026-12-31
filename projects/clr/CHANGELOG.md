@@ -11,6 +11,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
+* `hipGraphLaunch` on a capturing stream now returns `hipErrorStreamCaptureUnsupported` (or `hipErrorStreamCaptureInvalidated` if the capture is already invalidated) and invalidates the capture, matching CUDA behavior.
 * `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
   Previously this also required `ROC_P2P_SDMA_SIZE=0`. Same-device copies between device
   allocations stay on the shader. The default behavior is unchanged.
