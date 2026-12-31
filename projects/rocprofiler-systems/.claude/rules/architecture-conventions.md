@@ -61,9 +61,12 @@ Collectors record trace data at runtime. It is converted to output formats only
 after the run finishes:
 
 1. **Record (hot path).** `trace_cache::get_buffer_storage().store(sample)`
-   takes one mutex and `memcpy`s a type header and the serialized sample into a
-   100 MB in-memory ring buffer. A background thread writes the buffer to
-   `/tmp/buffered_storage_<ppid>_<pid>.bin` once 80 MB are used.
+   reserves space in a 100 MB in-memory ring buffer under one mutex, then
+   `memcpy`s a type header and the serialized sample without it. A background
+   thread writes the buffer to `/tmp/buffered_storage_<ppid>_<pid>.bin` once
+   80 MB are used; records are stored meanwhile. When the buffer is full,
+   `store()` waits for that thread. A record larger than the whole buffer is
+   skipped with a warning.
 2. **Metadata (once per entity).** `trace_cache::get_metadata_registry().add_*()`
    records threads, tracks, PMC info, queues, streams, strings and code objects
    in deduplicated sets. These are saved to `/tmp/metadata_<ppid>_<pid>.json`.

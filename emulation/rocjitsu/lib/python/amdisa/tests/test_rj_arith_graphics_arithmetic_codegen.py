@@ -146,6 +146,7 @@ def test_cube_reuses_ternary_adapter_and_guest_policies(arch):
 
     for name in CUBE_NAMES:
         body = gen_cube(context(arch, name, ['dst'], ['x', 'y', 'z'], is_vop3=True))
+        assert body.masked_ternary
         arch_suffix = '_gfx12' if arch == 'rdna4' else ''
         func = 'rj_internal_arith_' + name.lower()
         assert_routes_symbol(body, func + '_w64' + arch_suffix)
@@ -185,6 +186,7 @@ def test_cdna_cube_reuses_matching_nan_and_omod_policy(arch):
 
     for name in sorted(CUBE_NAMES):
         body = gen_cube(context(arch, name, ['d'], ['x', 'y', 'z'], is_vop3=True))
+        assert body.masked_ternary
         suffix = '_gfx12' if arch == 'cdna5' else ''
         assert_routes_to(body, f'rj_internal_arith_{name.lower()}', suffix)
         assert ('RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF' in body) == (arch != 'cdna5')

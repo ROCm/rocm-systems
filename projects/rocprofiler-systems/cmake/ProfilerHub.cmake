@@ -35,8 +35,10 @@ option(ROCPROFSYS_PROFILER_HUB_LINK_STATIC "Link profiler-hub statically" OFF)
 #   3. fallback: sparse checkout of ROCPROFSYS_PROFILER_HUB_GIT_SUBDIR from
 #      ROCPROFSYS_PROFILER_HUB_GIT_REPOSITORY at ROCPROFSYS_PROFILER_HUB_GIT_TAG
 # ------------------------------------------------------------------------------
+# 1.0.0 is the first release guaranteed to contain writer API v1. Installed 0.3.0 packages
+# exist without it, so they must not be accepted.
 set(ROCPROFSYS_PROFILER_HUB_MIN_VERSION
-    "0.3.0"
+    "1.0.0"
     CACHE STRING
     "Minimum profiler-hub package version; older installs fall back to in-tree or git sources"
 )
@@ -273,11 +275,7 @@ add_library(
     ALIAS rocprofiler-systems-profiler-hub
 )
 target_link_libraries(rocprofiler-systems-profiler-hub INTERFACE ${_PROFILER_HUB_TARGET})
-
-if(NOT _PROFILER_HUB_IS_EXTERNAL)
-    target_include_directories(
-        rocprofiler-systems-profiler-hub
-        SYSTEM
-        INTERFACE $<TARGET_PROPERTY:profiler-hub,INTERFACE_INCLUDE_DIRECTORIES>
-    )
-endif()
+target_compile_definitions(
+    rocprofiler-systems-profiler-hub
+    INTERFACE PROFILER_HUB_WRITER_API_VERSION=1
+)

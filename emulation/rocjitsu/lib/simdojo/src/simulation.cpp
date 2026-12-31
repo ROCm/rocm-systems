@@ -21,6 +21,12 @@ std::string link_endpoints(const Link &link) {
 } // namespace
 
 void PartitionContext::drain_incoming() {
+  if (!incoming_pending_.load(std::memory_order_acquire)) {
+    return;
+  }
+  // Clear before taking the queue locks. A concurrent push either enters
+  // this drain or publishes the flag again after its queue has been drained.
+  incoming_pending_.store(false, std::memory_order_relaxed);
   for (auto &queue : incoming) {
     queue->drain_into(event_queue);
   }
@@ -581,6 +587,7 @@ void SimulationEngine::send_cross_partition(PartitionID src_partition, Partition
 
   // Deposit into the destination partition's incoming queue for this source.
   dst_ctx.incoming[src_partition]->push(EventQueueEntry{timestamp, 0, event, std::move(message)});
+  dst_ctx.incoming_pending_.store(true, std::memory_order_release);
 
   // Update the source partition's min_outgoing (accessed only by owning thread).
   if (timestamp < src_ctx.local_min_outgoing) {
@@ -681,8 +688,11 @@ void SimulationEngine::wake_partition_locked(PartitionID pid) {
   PartitionContext &ctx = *contexts_[0];
   // Keep concurrent producers in one release sequence so consuming the wake
   // acquires every publication, including one followed by a delayed older wake.
-  ctx.idle_wakeup_.exchange(true, std::memory_order_release);
-  ctx.idle_wakeup_.notify_one();
+  // Only the waiter can clear the flag. Until it does, the first producer
+  // already owns the notification for this wake.
+  if (!ctx.idle_wakeup_.exchange(true, std::memory_order_release)) {
+    ctx.idle_wakeup_.notify_one();
+  }
 }
 
 void SimulationEngine::wake_partition(PartitionID pid) {

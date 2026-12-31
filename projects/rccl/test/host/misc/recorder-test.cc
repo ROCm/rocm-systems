@@ -477,6 +477,19 @@ TEST_F(RecorderMicrotest, Json_InitAndDestroyEntries) {
   EXPECT_NE(e[3].find("]], devlist : [4, 6]"), std::string::npos) << e[3];
 }
 
+TEST_F(RecorderMicrotest, Json_NullCommIdOnCommInitDev_DoesNotCrashAndHashesToZero) {
+  // ncclCommInitRankDev's exit: label (reached via goto from a rejected NULL commId) always
+  // records rrCommInitDev with its possibly-NULL commId; record() must not dereference it.
+  Recorder& r = StartJson();
+
+  r.record(rccl::rrCommInitDev, 8, 5, nullptr, comm_.get(), 3);
+
+  std::vector<std::string> e = Entries();
+  ASSERT_EQ(e.size(), 1u);
+  EXPECT_EQ(Head(e[0]), Fmt("  CommInitDev : [comm : %p, size : 8, uniqueID : 0, rank : 5, dev : 3, context : [",
+                            comm_.get()));
+}
+
 TEST_F(RecorderMicrotest, Json_CommInitAllNonPositiveNdev_OmitsDevlist) {
   // Recorded before ncclCommInitAll rejects ndev <= 0; devlist[ndev - 1] would read out of bounds.
   Recorder& r = StartJson();

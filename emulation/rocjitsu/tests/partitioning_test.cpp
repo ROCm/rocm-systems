@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "command_processor_placement_test_access.h"
 #include "config_test_util.h"
 #include "embedded_schema.h"
 #include "rocjitsu/config/config_common.h"
@@ -841,6 +842,9 @@ TEST(XcdPartitioningTest, ThreeThreadsDistributesCdna4XcdsRoundRobinWithoutSplit
 
   for (uint32_t i = 0; i < topology.soc->num_xcds(); ++i) {
     expect_subtree_partition(topology.soc->xcd(i), i % 3);
+    EXPECT_EQ(amdgpu::CommandProcessorPlacementTestAccess::pool_partition(
+                  *topology.soc->xcd(i)->command_processor()),
+              std::pair(i % 3, 3u));
   }
 }
 
@@ -1235,6 +1239,11 @@ TEST(XcdPartitioningTest, CApiClampsMultiGpuThreadsToTotalXcdCountAndRuns) {
     ASSERT_EQ(soc->num_xcds(), 8u);
     for (uint32_t i = 0; i < soc->num_xcds(); ++i, ++global_xcd_index) {
       expect_subtree_partition(soc->xcd(i), global_xcd_index % vm->engine_config.num_threads);
+      // Both pools see the same eight callers even though GPU 1 owns
+      // engine partitions 8 through 15.
+      EXPECT_EQ(amdgpu::CommandProcessorPlacementTestAccess::pool_partition(
+                    *soc->xcd(i)->command_processor()),
+                std::pair(i, 8u));
     }
   }
 

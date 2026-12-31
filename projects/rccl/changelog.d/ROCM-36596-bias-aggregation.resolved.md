@@ -1,0 +1,1 @@
+* `ncclAllReduceWithBias` calls grouped with `ncclAllReduce`, or with each other, between `ncclGroupStart` and `ncclGroupEnd` now each apply their own bias. Previously, calls with the same datatype and reduction operator and with similar sizes could all run with the bias of one of them, or with none, and return wrong results with `ncclSuccess`.
