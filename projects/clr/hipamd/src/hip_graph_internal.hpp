@@ -527,8 +527,12 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   virtual Graph* GetChildGraph() { return nullptr; }
   void SetParentGraph(Graph* graph) { parentGraph_ = graph; }
   virtual hipError_t SetParams(GraphNode* node) { return hipSuccess; }
-  // Default true: only child-graph nodes carry nested topology to compare.
-  virtual bool HasSameTopology(const GraphNode* node) const { return true; }
+  // Reports why an exec update cannot replace this node with a node of the same type. Default
+  // success: only child graphs carry nested topology, and only kernel nodes (and child graphs
+  // holding them) have attributes that an update cannot change.
+  virtual hipGraphExecUpdateResult CheckUpdateCompatibility(const GraphNode* node) const {
+    return hipGraphExecUpdateSuccess;
+  }
   // Default false: conservatively forces SetParams for node types without an override.
   virtual bool HasSameParams(const GraphNode* node) const { return false; }
   virtual GraphMemcpyNodeKind GetMemcpyNodeKind() const { return GraphMemcpyNodeKind::None; }
@@ -1692,7 +1696,7 @@ class ChildGraphNode : public GraphNode {
   hipError_t EnqueueCommands(hip::Stream* stream) override;
 
   hipError_t SetParams(const Graph* childGraph) {
-    if (!HasSameTopology(childGraph)) {
+    if (CheckUpdateCompatibility(childGraph) != hipGraphExecUpdateSuccess) {
       return hipErrorInvalidValue;
     }
     return SetParamsInternal(childGraph, false);
@@ -1706,25 +1710,24 @@ class ChildGraphNode : public GraphNode {
   //! Set by the parent exec's BeginAQLPacketUpdates with its kernarg-reuse decision.
   void SetParentKernargReuse(bool allow) { parentAllowsKernargReuse_ = allow; }
 
-  bool HasSameTopology(const Graph* childGraph) const {
+  //! Compares the nested graphs and reports the first mismatch. The topology of this graph is
+  //! compared before its nodes, so a topology change takes precedence over an attribute change.
+  hipGraphExecUpdateResult CheckUpdateCompatibility(const Graph* childGraph) const {
     const std::vector<Node>& newNodes = childGraph->GetNodes();
     const std::vector<Node>& oldNodes = childGraph_->GetNodes();
     if (newNodes.size() != oldNodes.size()) {
-      return false;
+      return hipGraphExecUpdateErrorTopologyChanged;
     }
 
     std::unordered_map<Node, Node> nodeMap;
     nodeMap.reserve(newNodes.size());
     for (size_t i = 0; i < newNodes.size(); ++i) {
       if (oldNodes[i]->GetType() != newNodes[i]->GetType()) {
-        return false;
+        return hipGraphExecUpdateErrorTopologyChanged;
       }
       if (oldNodes[i]->GetType() == hipGraphNodeTypeMemcpy &&
           oldNodes[i]->GetMemcpyNodeKind() != newNodes[i]->GetMemcpyNodeKind()) {
-        return false;
-      }
-      if (!oldNodes[i]->HasSameTopology(newNodes[i])) {
-        return false;
+        return hipGraphExecUpdateErrorTopologyChanged;
       }
       nodeMap.emplace(newNodes[i], oldNodes[i]);
     }
@@ -1732,15 +1735,22 @@ class ChildGraphNode : public GraphNode {
     for (size_t i = 0; i < newNodes.size(); ++i) {
       if (!HasMatchingDependencies(oldNodes[i]->GetDependencies(), newNodes[i]->GetDependencies(),
                                    nodeMap)) {
-        return false;
+        return hipGraphExecUpdateErrorTopologyChanged;
       }
     }
-    return true;
+
+    for (size_t i = 0; i < newNodes.size(); ++i) {
+      const hipGraphExecUpdateResult result = oldNodes[i]->CheckUpdateCompatibility(newNodes[i]);
+      if (result != hipGraphExecUpdateSuccess) {
+        return result;
+      }
+    }
+    return hipGraphExecUpdateSuccess;
   }
 
-  bool HasSameTopology(const GraphNode* node) const override {
+  hipGraphExecUpdateResult CheckUpdateCompatibility(const GraphNode* node) const override {
     const ChildGraphNode* childGraphNode = static_cast<const ChildGraphNode*>(node);
-    return HasSameTopology(childGraphNode->childGraph_);
+    return CheckUpdateCompatibility(childGraphNode->childGraph_);
   }
 
   virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
@@ -1770,7 +1780,6 @@ class GraphKernelNode : public GraphNode {
   int priority_;                              //!< hipLaunchAttributePriority
   ihipExtKernelEvents kernelEvents_;   //!< Events for Ext launch kernel
   bool hasHiddenHeap_ = false;         //!< Kernel has hidden heap(device side allocation)
-  int coopKernel_;                     //!< Launch cooperative kernel
   int globalWorkSizeX_remainder_;
   int globalWorkSizeY_remainder_;
   int globalWorkSizeZ_remainder_;
@@ -1788,7 +1797,6 @@ class GraphKernelNode : public GraphNode {
   GraphKernelNode(const GraphKernelNode& rhs) : GraphNode(rhs) {
     kernelParams_ = rhs.kernelParams_;
     kernelEvents_ = rhs.kernelEvents_;
-    coopKernel_ = rhs.coopKernel_;
     globalWorkSizeX_remainder_ = rhs.globalWorkSizeX_remainder_;
     globalWorkSizeY_remainder_ = rhs.globalWorkSizeY_remainder_;
     globalWorkSizeZ_remainder_ = rhs.globalWorkSizeZ_remainder_;
@@ -1804,6 +1812,7 @@ class GraphKernelNode : public GraphNode {
       ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] Failed to allocate memory to copy params");
     }
     ResetAttrs();
+    cooperative_ = rhs.cooperative_;  // keeps CopyAttr from validating again
     status = CopyAttr(&rhs);
     if (status != hipSuccess) {
       ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] Failed to during copy attrs");
@@ -2056,7 +2065,7 @@ class GraphKernelNode : public GraphNode {
     }
     ResetAttrs();
     hasHiddenHeap_ = false;
-    coopKernel_ = coopKernel;
+    cooperative_ = (coopKernel != 0);
     globalWorkSizeX_remainder_ = globalWorkSizeX_remainder;
     globalWorkSizeY_remainder_ = globalWorkSizeY_remainder;
     globalWorkSizeZ_remainder_ = globalWorkSizeZ_remainder;
@@ -2088,6 +2097,13 @@ class GraphKernelNode : public GraphNode {
     return static_cast<size_t>(g.x) * g.y * g.z * static_cast<size_t>(b.x) * b.y * b.z;
   }
 
+  hipGraphExecUpdateResult CheckUpdateCompatibility(const GraphNode* node) const override {
+    if (IsCooperative() != static_cast<const GraphKernelNode*>(node)->IsCooperative()) {
+      return hipGraphExecUpdateErrorAttributesChanged;
+    }
+    return hipGraphExecUpdateSuccess;
+  }
+
   bool HasSameParams(const GraphNode* node) const override {
     const GraphKernelNode* other = static_cast<const GraphKernelNode*>(node);
     const hipKernelNodeParams& lhs = kernelParams_;
@@ -2096,7 +2112,6 @@ class GraphKernelNode : public GraphNode {
         lhs.gridDim.z != rhs.gridDim.z || lhs.blockDim.x != rhs.blockDim.x ||
         lhs.blockDim.y != rhs.blockDim.y || lhs.blockDim.z != rhs.blockDim.z ||
         lhs.sharedMemBytes != rhs.sharedMemBytes || numParams_ != other->numParams_ ||
-        coopKernel_ != other->coopKernel_ ||
         globalWorkSizeX_remainder_ != other->globalWorkSizeX_remainder_ ||
         globalWorkSizeY_remainder_ != other->globalWorkSizeY_remainder_ ||
         globalWorkSizeZ_remainder_ != other->globalWorkSizeZ_remainder_ ||
@@ -2187,9 +2202,10 @@ class GraphKernelNode : public GraphNode {
                                        globalWorkSizeY_remainder_, globalWorkSizeZ_remainder_,
                                        clusterDim_.x, clusterDim_.y, clusterDim_.z);
 
+    const uint32_t coopParams = IsCooperative() ? amd::NDRangeKernelCommand::CooperativeGroups : 0;
     status = ihipLaunchKernelCommand(
         command, func, launch_params, stream, kernelParams_.kernelParams, kernelParams_.extra,
-        kernelEvents_.startEvent_, kernelEvents_.stopEvent_, flags, coopKernel_, 0, 0, 0, 0, 0);
+        kernelEvents_.startEvent_, kernelEvents_.stopEvent_, flags, coopParams, 0, 0, 0, 0, 0);
     if (status != hipSuccess) {
       return status;
     }
@@ -2276,6 +2292,28 @@ class GraphKernelNode : public GraphNode {
     return status;
   }
 
+  bool IsCooperative() const { return cooperative_ != 0; }
+
+  //! Validates the cooperative launch limits when the attribute is turned on.
+  hipError_t SetCooperative(int cooperative) {
+    const int previous = cooperative_;
+    cooperative_ = cooperative;
+    if (previous != 0 || cooperative == 0) {
+      return hipSuccess;
+    }
+
+    hipError_t status = hipErrorInvalidDeviceFunction;
+    hipFunction_t func = getFunc(kernelParams_, dev_id_);
+    if (func != nullptr) {
+      status = validateKernelParams(&kernelParams_, func, dev_id_, clusterDim_);
+    }
+    if (status != hipSuccess) {
+      cooperative_ = previous;
+    }
+
+    return status;
+  }
+
   hipError_t SetAttrParams(hipKernelNodeAttrID attr, const hipKernelNodeAttrValue* params) {
     hipDeviceProp_t prop = {};
     // Update device ID since new params may require validation for the current device.
@@ -2310,7 +2348,7 @@ class GraphKernelNode : public GraphNode {
       accessPolicyWindow_.missProp = params->accessPolicyWindow.missProp;
       accessPolicyWindow_.num_bytes = params->accessPolicyWindow.num_bytes;
     } else if (attr == hipKernelNodeAttributeCooperative) {
-      cooperative_ = params->cooperative;
+      return SetCooperative(params->cooperative);
     } else if (attr == hipLaunchAttributePriority) {
       // Priority::High is the numerically smallest value and Priority::Low the
       // largest, so the valid range is [High, Low] and not [Low, High].
@@ -2373,17 +2411,23 @@ class GraphKernelNode : public GraphNode {
   }
   //! Copy all attribute slots from srcNode, mirroring its exact state.
   hipError_t CopyAttr(const GraphKernelNode* srcNode) {
+    // First, so a failure leaves every slot untouched.
+    hipError_t status = SetCooperative(srcNode->cooperative_);
+    if (status != hipSuccess) {
+      return hipErrorInvalidValue;
+    }
+
     clusterDim_ = srcNode->clusterDim_;
     clusterDimsSpecified_ = srcNode->clusterDimsSpecified_;
     accessPolicyWindow_ = srcNode->accessPolicyWindow_;
-    cooperative_ = srcNode->cooperative_;
     priority_ = srcNode->priority_;
-    return hipSuccess;
+
+    return status;
   }
 
   hipError_t SetParams(GraphNode* node) override {
     const GraphKernelNode* kernelNode = static_cast<GraphKernelNode const*>(node);
-    if (coopKernel_ != kernelNode->coopKernel_) {
+    if (IsCooperative() != kernelNode->IsCooperative()) {
       return hipErrorInvalidValue;
     }
     int oldGlobalWorkSizeX_remainder = globalWorkSizeX_remainder_;
@@ -2424,8 +2468,9 @@ class GraphKernelNode : public GraphNode {
       HIP_RETURN(hipErrorInvalidConfiguration);
     }
 
+    const uint32_t coopParams = IsCooperative() ? amd::NDRangeKernelCommand::CooperativeGroups : 0;
     hipError_t status = ihipLaunchKernel_validate(func, launch_params, pNodeParams->kernelParams,
-                                                  pNodeParams->extra, devId, coopKernel_);
+                                                  pNodeParams->extra, devId, coopParams);
     if (status != hipSuccess) {
       return status;
     }
@@ -2434,7 +2479,7 @@ class GraphKernelNode : public GraphNode {
 
   virtual bool GraphCaptureEnabled() override {
     // Disable capture for cooperative kernels
-    return !coopKernel_;
+    return !IsCooperative();
   }
 };
 

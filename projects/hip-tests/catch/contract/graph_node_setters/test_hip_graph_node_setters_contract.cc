@@ -189,6 +189,8 @@ HIP_TEST_CASE(Contract_GraphNodeSetters_HipGraphEventRecordNodeSetEvent_EventNod
 
 // @asserts: hipGraphKernelNodeCopyAttributes - copies kernel-node attributes to the destination node (AMD carries cooperative; NVIDIA does not)
 HIP_TEST_CASE(Contract_GraphNodeSetters_HipGraphKernelNodeCopyAttributes_Default_PropagatesToDestination) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
   hip::contract::ContractCleanup cleanup;
   int value = kInitialValue;
   int* device_value = nullptr;

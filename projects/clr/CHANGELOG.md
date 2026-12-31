@@ -11,6 +11,9 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
+* When a kernel node switches between cooperative and non-cooperative launch, `hipGraphExecUpdate`
+  returns `hipErrorGraphExecUpdateFailure` and reports the new `hipGraphExecUpdateResult` value
+  `hipGraphExecUpdateErrorAttributesChanged` instead of `hipGraphExecUpdateErrorParametersChanged`.
 * `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
   Previously this also required `ROC_P2P_SDMA_SIZE=0`. Same-device copies between device
   allocations stay on the shader. The default behavior is unchanged.
@@ -22,6 +25,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Resolved issues
 
+* Fixed graph launches ignoring `hipKernelNodeAttributeCooperative` when set or copied onto a kernel
+  node. If the grid is too large for cooperative launch, `hipGraphKernelNodeSetAttribute` now returns
+  `hipErrorCooperativeLaunchTooLarge` and `hipGraphKernelNodeCopyAttributes` returns
+  `hipErrorInvalidValue`. Neither failure changes the destination node.
 * Fixed `hipMemset3D` and `hipMemset3DAsync` overwriting intervening rows in cropped full-width subvolumes. Direct, asynchronous and captured fills honor the allocation slice height, and reject invalid slice heights or out-of-allocation strided spans.
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
