@@ -199,8 +199,9 @@ TEST(Gfx1251Lds, ConcreteModeWritesAndAdjacencyDifferFromGfx1250) {
           discover_lds_wrong_address(source, "test_kernel", error);
       ASSERT_TRUE(inventory.succeeded()) << error.message;
       ASSERT_EQ(inventory.value().sites().size(), expected ? 1u : 0u);
-      if (!expected)
+      if (!expected) {
         continue;
+      }
       EXPECT_EQ(inventory.value().sites().front().address_bank, *expected);
       const FailureOr<LdsSelection> selected =
           select_lds_wrong_address(inventory.value(), {}, error);

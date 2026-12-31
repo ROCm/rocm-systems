@@ -441,10 +441,11 @@ TEST_F(EnqueueMicrotest, UpdateCollCostTable_NoAlgSelection_LeavesEveryEligibleC
   EXPECT_TRUE(tbl.written(NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE));
 }
 
-TEST_F(EnqueueMicrotest, UpdateCollCostTable_SymmetricOnlySelection_LeavesGeneralTableIntact) {
-  // A SYMK_*-only selection has no general bits, and the general table is what the symmetric
-  // scheduler falls back TO. forceAlgSelection is 1, the nccl.h.in default, so the error must
-  // stay inside the generalMask != 0 guard instead of firing on every SYMK_* selection.
+TEST_F(EnqueueMicrotest, UpdateCollCostTable_SymmetricOnlySelection_IsAnErrorWhenForced) {
+  // ROCM-36597: a SYMK_*-only selection has no general bits, so reaching the general table means the
+  // symmetric scheduler did not take the call (no window, symmetric kernels off). Running a general
+  // kernel and returning ncclSuccess would hide that, so the nccl.h.in default (force=1) is the error,
+  // as in NCCL.
   CostComm cc;
   CostTable tbl;
   auto task = CostTask(ncclFuncAllReduce);
@@ -452,9 +453,42 @@ TEST_F(EnqueueMicrotest, UpdateCollCostTable_SymmetricOnlySelection_LeavesGenera
   task.forceAlgSelection = 1;
   ScriptAllTimes(1.0f);
 
+  ncclResult_t rc = ncclSuccess;
+  const std::string log =
+      RcclUnitTesting::CaptureLog([&] { rc = updateCollCostTable(cc.get(), &task, 1 << 20, 1, 1, 1, 0, tbl.ptr()); });
+  EXPECT_EQ(ncclInvalidArgument, rc);
+  // The symmetric-only branch, not "unavailable general rows": that is what pins the general-kernel mask AND.
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "names only symmetric kernel")) << log;
+}
+
+TEST_F(EnqueueMicrotest, UpdateCollCostTable_SymmetricOnlySelection_ForceOffIsAutomatic) {
+  // force=0 is the documented fallback to automatic selection: success, and the general table is
+  // left wide rather than blanked.
+  CostComm cc;
+  CostTable tbl;
+  auto task = CostTask(ncclFuncAllReduce);
+  task.algMask = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET);
+  task.forceAlgSelection = 0;
+  ScriptAllTimes(1.0f);
+
   ASSERT_EQ(ncclSuccess, updateCollCostTable(cc.get(), &task, 1 << 20, 1, 1, 1, 0, tbl.ptr()));
   EXPECT_LT(1, tbl.countWritten()) << "symmetric-only selection must not narrow the general table";
   EXPECT_TRUE(tbl.written(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE));
+}
+
+TEST_F(EnqueueMicrotest, UpdateCollCostTable_SymmetricOnlySelection_EnvForcedFunctionIgnoresIt) {
+  // NCCL_SYM_KERNEL (or NCCL_ALGO/NCCL_PROTO) marks the function forced, which wins over the per-call
+  // selection: the call is automatic, so the symmetric-only error must not fire.
+  CostComm cc;
+  cc.get()->tuningContext.forced[ncclFuncAllReduce] = 1;
+  CostTable tbl;
+  auto task = CostTask(ncclFuncAllReduce);
+  task.algMask = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET);
+  task.forceAlgSelection = 1;
+  ScriptAllTimes(1.0f);
+
+  ASSERT_EQ(ncclSuccess, updateCollCostTable(cc.get(), &task, 1 << 20, 1, 1, 1, 0, tbl.ptr()));
+  EXPECT_LT(1, tbl.countWritten());
 }
 
 TEST_F(EnqueueMicrotest, UpdateCollCostTable_EnvForcedFunction_OverridesPerCallSelection) {

@@ -4,8 +4,11 @@
 #include "rocjitsu/cli.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/file_io.h"
+#include "rocjitsu/code/kernel_descriptor_scan.h"
+#include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
 #include "rocjitsu/code/patch/fault_injection/lds_wrong_address.h"
+#include "rocjitsu/code/patch/fault_injection/ordinary_wrong_address.h"
 #include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
@@ -36,7 +39,8 @@ constexpr std::string_view kMutationHelp =
     "\n"
     "List sites for the selected kind and exact kernel entry in this input.\n"
     "--exact is the .text-relative byte offset from --list, decimal or 0x hex:\n"
-    "the first member of a barrier, or the LDS instruction. Exact takes precedence\n"
+    "the first member of a barrier, or the LDS instruction. For atomic sites, it selects\n"
+    "the complete atomic instruction. Exact takes precedence\n"
     "over the zero-based --ordinal (default 0); invalid exact never falls back.\n"
     "Split pairs count as one barrier.\n"
     "--target only asserts the source identity; it cannot override the ELF.\n"
@@ -59,8 +63,91 @@ constexpr std::string_view kMutationHelp =
     "LDS output lists every affected owner when a helper is shared.\n"
     "Discovery can succeed while replacement growth or branch range prevents emission.\n"
     "The caller supplies its runtime value.\n"
+    "AtomicWrongAddress lists all owned atomic sites before form admission.\n"
+    "Mutation currently supports gfx1250/gfx1251 wave32 and gfx1200/gfx1201\n"
+    "wave32/wave64 flat/global/buffer forms; see --capabilities. It requires a positive\n"
+    "--address-delta, at most 8388607 bytes, divisible by four and preserving\n"
+    "the operation's natural alignment (8 bytes for 64-bit, 4 for 32-bit and\n"
+    "packed pairs; CAS uses the memory element width). The caller must supply\n"
+    "an aligned original address and valid source and mutant addresses. Only the\n"
+    "immediate offset changes; data, returning behavior, modifiers and waits remain.\n"
+    "An unsupported selected form fails without renumbering atomic ordinals.\n"
+    "CDNA5 and RDNA4 buffer atomics require a nonnegative original immediate offset.\n"
+    "gfx942/gfx950 wave64 and gfx1100 wave32/wave64 flat/global/buffer\n"
+    "atomics use their native\n"
+    "unsigned12 or signed13 immediate limits.\n"
+    "32-bit DS atomics are also supported on gfx942/gfx950 wave64 and\n"
+    "gfx1100 wave32/wave64, as well as the modern targets above. DS mutation\n"
+    "increments only raw offset0 and requires an aligned result without carry.\n"
+    "For two-address exchange this retains the original element-offset policy.\n"
+    "OrdinaryWrongAddress lists only bounded acquire-qualified GLOBAL 32-bit loads,\n"
+    "using global_load_b32 or global_load_dword with exact wait/cache members\n"
+    "and complete affected owners.\n"
+    "Mutation supports gfx1250/gfx1251 wave32 profile Cdna5GlobalB32 and\n"
+    "gfx1200/gfx1201 wave32/wave64 profile Rdna4GlobalB32; see --capabilities\n"
+    "and each listed address_supported value.\n"
+    "gfx950/gfx942 wave64 profile Cdna34GlobalDword uses waitcnt vmcnt(0)+buffer_inv.\n"
+    "gfx1100 wave32/wave64 profile Rdna3GlobalB32Pair requires waitcnt vmcnt(0)\n"
+    "and the complete ordered buffer_gl1_inv + buffer_gl0_inv acquire pair.\n"
+    "Legacy GLOBAL loads require at least Agent scope; encoded cache flags are preserved.\n"
+    "For ordinary sites --exact selects the qualified load and --ordinal counts\n"
+    "qualified loads only. Mutation requires a positive, four-byte-aligned\n"
+    "--address-delta, at most 8388607 bytes; the native signed sum must fit and align.\n"
+    "Modern profiles use signed24; legacy profiles use signed13.\n"
+    "Only the load offset changes; cache/wait/bookkeeping, data and scope remain.\n"
+    "CDNA5 scale_offset is preserved; the immediate and delta remain byte offsets.\n"
     "Output must be new; existing files, aliases and in-place mutation are refused.\n"
     "Host transformation only; no GPU execution or detector qualification.\n";
+
+std::string_view ordinary_profile_name(OrdinaryAcquireProfile profile) {
+  switch (profile) {
+  case OrdinaryAcquireProfile::Cdna5GlobalB32:
+    return "Cdna5GlobalB32";
+  case OrdinaryAcquireProfile::Rdna4GlobalB32:
+    return "Rdna4GlobalB32";
+  case OrdinaryAcquireProfile::Cdna34GlobalDword:
+    return "Cdna34GlobalDword";
+  case OrdinaryAcquireProfile::Rdna3GlobalB32Pair:
+    return "Rdna3GlobalB32Pair";
+  }
+  return "Unknown";
+}
+
+bool ordinary_address_supported(rj_code_target_id_t target, IsaFamily family,
+                                const OrdinaryAcquireSite &site,
+                                std::span<const OrdinaryWrongAddressCapability> capabilities,
+                                std::span<const KernelDescriptorInfo> kernels) {
+  if (site.affected_owners.empty()) {
+    return false;
+  }
+  const int32_t maximum_offset = (site.profile == OrdinaryAcquireProfile::Cdna34GlobalDword ||
+                                  site.profile == OrdinaryAcquireProfile::Rdna3GlobalB32Pair)
+                                     ? 0xfff
+                                     : 0x7fffff;
+  // The native recipe requires aligned offsets and room for at least +4 bytes.
+  if (site.byte_offset % 4 != 0 || site.byte_offset > maximum_offset - 4) {
+    return false;
+  }
+  for (const FaultMutationOwner &owner : site.affected_owners) {
+    const auto matches_owner = [&](const KernelDescriptorInfo &kernel) {
+      return kernel.kernel_name == owner.entry && kernel.entry_text_offset == owner.entry_offset &&
+             kernel.descriptor_file_offset == owner.descriptor_file_offset;
+    };
+    if (std::ranges::count_if(kernels, matches_owner) != 1) {
+      return false;
+    }
+    const std::span<const KernelDescriptorInfo>::iterator kernel =
+        std::ranges::find_if(kernels, matches_owner);
+    const uint32_t wave = kernel_wavefront_size(family, kernel->descriptor);
+    if (std::ranges::none_of(capabilities, [&](const OrdinaryWrongAddressCapability &capability) {
+          return capability.target == target && capability.wave_size == wave &&
+                 capability.profile == site.profile;
+        })) {
+      return false;
+    }
+  }
+  return true;
+}
 
 util::FailureOr<uint64_t> parse_number(std::string_view text, util::DiagnosticEmitter diagnostic) {
   if (!text.starts_with("0x")) {
@@ -149,6 +236,8 @@ std::string_view error_code_name(FaultMutationErrorCode code) {
   switch (code) {
   case FaultMutationErrorCode::None:
     return "None";
+  case FaultMutationErrorCode::NothingToRewrite:
+    return "NothingToRewrite";
   case FaultMutationErrorCode::BadIdentity:
     return "BadIdentity";
   case FaultMutationErrorCode::UnsupportedTarget:
@@ -234,6 +323,11 @@ int run(int argc, char **argv) {
                     .aliases = {},
                     .description = "Encoded LDS address VGPR selector",
                     .value_placeholder = "N"});
+  auto address_delta_flag = std::make_shared<MutationFlag<uint64_t>>(
+      cli::FlagInfo{.name = "--address-delta",
+                    .aliases = {},
+                    .description = "Positive atomic or ordinary byte delta preserving alignment",
+                    .value_placeholder = "N"});
   auto list_flag = std::make_shared<MutationFlag<bool>>(
       cli::FlagInfo{.name = "--list",
                     .aliases = {},
@@ -254,7 +348,7 @@ int run(int argc, char **argv) {
   if (command
           .add_flags("Mutation",
                      {input_flag, kernel_flag, output_flag, kind_flag, target_flag, exact_flag,
-                      ordinal_flag, address_vgpr_flag, list_flag},
+                      ordinal_flag, address_vgpr_flag, address_delta_flag, list_flag},
                      diagnostic)
           .failed() ||
       command.add_flags("Information", {capabilities_flag, help_flag}, diagnostic).failed()) {
@@ -289,6 +383,19 @@ int run(int argc, char **argv) {
       std::cout << "kind=LdsWrongAddress target=" << target->id << " wave=" << capability.wave_size
                 << " form=" << capability.form << " admission=proven-all-owners\n";
     }
+    for (const AtomicCapability &capability : atomic_wrong_address_capabilities()) {
+      const IsaTargetBinding *target = default_isa_target_registry().find_target(capability.target);
+      std::cout << "kind=AtomicWrongAddress target=" << target->id
+                << " wave=" << capability.wave_size << " form=" << capability.form
+                << " admission=proven-all-owners\n";
+    }
+    for (const OrdinaryWrongAddressCapability &capability : ordinary_wrong_address_capabilities()) {
+      const IsaTargetBinding *target = default_isa_target_registry().find_target(capability.target);
+      std::cout << "kind=OrdinaryWrongAddress target=" << target->id
+                << " wave=" << capability.wave_size
+                << " profile=" << ordinary_profile_name(capability.profile)
+                << " admission=proven-all-owners\n";
+    }
     return finish_stdout();
   }
   const std::string input = input_flag->value().value_or("");
@@ -310,6 +417,14 @@ int run(int argc, char **argv) {
     }
     address_vgpr = static_cast<uint32_t>(requested_address_vgpr);
   }
+  std::optional<uint32_t> address_delta = std::nullopt;
+  if (address_delta_flag->value()) {
+    const uint64_t requested_address_delta = *address_delta_flag->value();
+    if (requested_address_delta > UINT32_MAX) {
+      return reject("invalid unsigned integer for --address-delta");
+    }
+    address_delta = static_cast<uint32_t>(requested_address_delta);
+  }
   const bool list = list_flag->value().value_or(false);
   if (input.empty() || kernel.empty() ||
       (list ? output_flag->value().has_value() || exact.has_value() ||
@@ -318,11 +433,17 @@ int run(int argc, char **argv) {
     std::cerr << cli::format_help(command) << kMutationHelp;
     return reject("require input, exact kernel, and either --list or --output");
   }
-  if (kind != "DropBarrier" && kind != "LdsWrongAddress") {
+  if (kind != "DropBarrier" && kind != "LdsWrongAddress" && kind != "AtomicWrongAddress" &&
+      kind != "OrdinaryWrongAddress") {
     return reject("unsupported mutation kind: " + kind);
   }
-  if ((kind == "DropBarrier" && address_vgpr) || (list && address_vgpr)) {
+  if ((kind != "LdsWrongAddress" && address_vgpr) || (list && address_vgpr)) {
     return reject("--address-vgpr applies only to LdsWrongAddress mutation");
+  }
+  if (((kind != "AtomicWrongAddress" && kind != "OrdinaryWrongAddress") && address_delta) ||
+      (list && address_delta)) {
+    return reject(
+        "--address-delta applies only to AtomicWrongAddress or OrdinaryWrongAddress mutation");
   }
   const util::FailureOr<std::vector<char>> bytes =
       detail::read_file_bytes(input.c_str(), kMaxImageBytes);
@@ -332,6 +453,175 @@ int run(int argc, char **argv) {
   const FaultMutationContext context(
       std::span(reinterpret_cast<const uint8_t *>(bytes.value().data()), bytes.value().size()));
   FaultMutationError error;
+  if (kind == "AtomicWrongAddress") {
+    const FailureOr<AtomicInventory> inventory =
+        discover_atomic_wrong_address(context, kernel, error);
+    if (inventory.failed()) {
+      return reject(error, "discovery");
+    }
+    const IsaTargetBinding *target =
+        default_isa_target_registry().find_target(context.source().target_id());
+    if (!target_assertion.empty() && target_assertion != target->id) {
+      return reject("target assertion does not match source ELF identity");
+    }
+    if (list) {
+      size_t index = 0;
+      for (const AtomicSite &site : inventory.value().sites()) {
+        std::cout << "ordinal=" << index++ << " exact=" << site.offset
+                  << " size=" << site.instruction_size << " byte_offset=";
+        if (site.byte_offset) {
+          std::cout << *site.byte_offset;
+        } else {
+          std::cout << "unknown";
+        }
+        std::cout << " address_supported=" << site.address_supported << " target=" << target->id
+                  << " form=" << site.form << " affected_owners=" << site.affected_owners.size();
+        for (const FaultMutationOwner &owner : site.affected_owners) {
+          std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
+                    << owner.descriptor_file_offset;
+        }
+        std::cout << '\n';
+      }
+      return finish_stdout();
+    }
+    AtomicSelector selector = {.exact = std::nullopt, .ordinal = ordinal};
+    if (exact) {
+      const std::span<const AtomicSite> sites = inventory.value().sites();
+      const std::span<const AtomicSite>::iterator found =
+          std::ranges::find(sites, *exact, &AtomicSite::offset);
+      if (found == sites.end()) {
+        return reject({.code = FaultMutationErrorCode::InvalidParameters,
+                       .offset = *exact,
+                       .message = "no atomic site at the requested offset"},
+                      "selection", exact);
+      }
+      selector.ordinal = static_cast<size_t>(found - sites.begin());
+    }
+    const FailureOr<AtomicSelection> selection =
+        select_atomic_wrong_address(inventory.value(), selector, error);
+    if (selection.failed()) {
+      return reject(error, "selection");
+    }
+    const FailureOr<AtomicResult> mutant =
+        apply_atomic_wrong_address(context, selection.value(), address_delta, error);
+    if (mutant.failed()) {
+      return reject(error, "mutation");
+    }
+    if (!write_new_file(output.c_str(), mutant.value().image)) {
+      std::cerr << "rj_code_mutate: cannot create/write/close new output file\n";
+      return 3;
+    }
+    std::cout << "kind=AtomicWrongAddress target=" << target->id
+              << " exact=" << selection.value().site().offset << " address_delta=" << *address_delta
+              << " logical_mutations=" << mutant.value().logical_mutation_count
+              << " output_bytes=" << mutant.value().image.size()
+              << " affected_owners=" << selection.value().site().affected_owners.size();
+    for (const FaultMutationOwner &owner : selection.value().site().affected_owners) {
+      std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
+                << owner.descriptor_file_offset;
+    }
+    std::cout << '\n';
+    return finish_stdout();
+  }
+  if (kind == "OrdinaryWrongAddress") {
+    const FailureOr<OrdinaryAcquireInventory> inventory =
+        discover_ordinary_acquires(context, kernel, error);
+    if (inventory.failed()) {
+      return reject(error, "discovery");
+    }
+    const IsaTargetBinding *target =
+        default_isa_target_registry().find_target(context.source().target_id());
+    const IsaTargetDescriptor *binding =
+        default_isa_target_registry().find(context.source().target_id());
+    if (!target || !binding) {
+      return reject({.code = FaultMutationErrorCode::UnsupportedTarget,
+                     .message = "missing ordinary target binding"},
+                    "discovery");
+    }
+    if (!target_assertion.empty() && target_assertion != target->id) {
+      return reject("target assertion does not match source ELF identity");
+    }
+    if (list) {
+      const Section &text = *context.source().text_sections().front();
+      const std::vector<KernelDescriptorInfo> kernels = scan_kernel_descriptors(
+          context.image(), text.sectionOffset(), text.size(), text.sectionHeaderIndex());
+      const std::vector<OrdinaryWrongAddressCapability> capabilities =
+          ordinary_wrong_address_capabilities();
+      size_t index = 0;
+      for (const OrdinaryAcquireSite &site : inventory.value().sites()) {
+        std::cout << "ordinal=" << index++ << " exact=" << site.offset
+                  << " size=" << site.instruction_size << " byte_offset=" << site.byte_offset
+                  << " address_supported="
+                  << ordinary_address_supported(target->public_id, binding->family, site,
+                                                capabilities, kernels)
+                  << " target=" << target->id << " form=" << site.form
+                  << " profile=" << ordinary_profile_name(site.profile) << " raw_scope=";
+        if (site.raw_scope) {
+          std::cout << *site.raw_scope;
+        } else {
+          std::cout << "implicit";
+        }
+        std::cout << " container=" << site.container_name << ':' << site.container_entry << ':'
+                  << site.container_size << " cache_members=" << site.cache_members.size()
+                  << " wait_members=" << site.wait_members.size();
+        for (const OrdinaryAcquireMember &member : site.cache_members) {
+          std::cout << " cache=" << member.offset << ':' << member.instruction_size << ':'
+                    << member.form;
+        }
+        for (const OrdinaryAcquireMember &member : site.wait_members) {
+          std::cout << " wait=" << member.offset << ':' << member.instruction_size << ':'
+                    << member.form;
+        }
+        std::cout << " affected_owners=" << site.affected_owners.size();
+        for (const FaultMutationOwner &owner : site.affected_owners) {
+          std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
+                    << owner.descriptor_file_offset;
+        }
+        std::cout << '\n';
+      }
+      return finish_stdout();
+    }
+    OrdinaryAcquireSelector selector = {.exact = std::nullopt, .ordinal = ordinal};
+    if (exact) {
+      const std::span<const OrdinaryAcquireSite> sites = inventory.value().sites();
+      const std::span<const OrdinaryAcquireSite>::iterator found =
+          std::ranges::find(sites, *exact, &OrdinaryAcquireSite::offset);
+      if (found == sites.end()) {
+        return reject({.code = FaultMutationErrorCode::InvalidParameters,
+                       .offset = *exact,
+                       .message = "no qualified acquire load at the requested offset"},
+                      "selection", exact);
+      }
+      selector.ordinal = static_cast<size_t>(found - sites.begin());
+    }
+    const FailureOr<OrdinaryAcquireSelection> selection =
+        select_ordinary_acquire(inventory.value(), selector, error);
+    if (selection.failed()) {
+      return reject(error, "selection");
+    }
+    const FailureOr<OrdinaryWrongAddressResult> mutant =
+        apply_ordinary_wrong_address(context, selection.value(), address_delta, error);
+    if (mutant.failed()) {
+      return reject(error, "mutation");
+    }
+    if (!write_new_file(output.c_str(), mutant.value().image)) {
+      std::cerr << "rj_code_mutate: cannot create/write/close new output file\n";
+      return 3;
+    }
+    const OrdinaryAcquireSite &site = selection.value().site();
+    std::cout << "kind=OrdinaryWrongAddress target=" << target->id << " exact=" << site.offset
+              << " address_delta=" << *address_delta
+              << " profile=" << ordinary_profile_name(site.profile)
+              << " logical_mutations=" << mutant.value().logical_mutation_count
+              << " output_bytes=" << mutant.value().image.size()
+              << " affected_owners=" << site.affected_owners.size();
+    for (const FaultMutationOwner &owner : site.affected_owners) {
+      std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
+                << owner.descriptor_file_offset;
+    }
+    std::cout << '\n';
+    return finish_stdout();
+  }
   if (kind == "LdsWrongAddress") {
     const FailureOr<LdsInventory> inventory = discover_lds_wrong_address(context, kernel, error);
     if (inventory.failed()) {
@@ -349,9 +639,10 @@ int run(int argc, char **argv) {
                   << " address_vgpr=" << site.address_vgpr << " address_bank=" << site.address_bank
                   << " target=" << target->id << " form=" << site.form
                   << " affected_owners=" << site.affected_owners.size();
-        for (const FaultMutationOwner &owner : site.affected_owners)
+        for (const FaultMutationOwner &owner : site.affected_owners) {
           std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
                     << owner.descriptor_file_offset;
+        }
         std::cout << '\n';
       }
       return finish_stdout();
@@ -387,9 +678,10 @@ int run(int argc, char **argv) {
               << " exact=" << selection.value().site().offset << " address_vgpr=" << *address_vgpr
               << " logical_mutations=1 output_bytes=" << mutant.value().image.size()
               << " affected_owners=" << selection.value().site().affected_owners.size();
-    for (const FaultMutationOwner &owner : selection.value().site().affected_owners)
+    for (const FaultMutationOwner &owner : selection.value().site().affected_owners) {
       std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
                 << owner.descriptor_file_offset;
+    }
     std::cout << '\n';
     return finish_stdout();
   }

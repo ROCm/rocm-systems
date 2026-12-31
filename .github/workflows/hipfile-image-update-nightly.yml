@@ -1,4 +1,4 @@
-name: update_nightly_CI_image
+name: "hipFile CI image update (nightly)"
 run-name: Refresh the latest nightly hipFile CI image
 
 env:
@@ -27,15 +27,16 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: true
 
+# Read-only by default. packages: write only in update_nightly_AIS_CI_image,
+# the one job that pushes images.
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  # Resolve runs on the runner (not the docker:28.5 container) because the
+  # Resolve runs on the runner (not the docker:29.10 container) because the
   # resolver needs curl/bash, which the Alpine-based docker image lacks.
   resolve_nightly:
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     outputs:
       nightly_build: ${{ steps.nightly.outputs.nightly_build }}
       nightly_rocm_version: ${{ steps.nightly.outputs.nightly_rocm_version }}
@@ -46,6 +47,7 @@ jobs:
           sparse-checkout: |
             projects/hipfile
             .github/workflows
+          persist-credentials: false
       - name: Resolve ROCm nightly metadata
         id: nightly
         working-directory: projects/hipfile
@@ -53,6 +55,9 @@ jobs:
 
   update_nightly_AIS_CI_image:
     needs: resolve_nightly
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -65,8 +70,8 @@ jobs:
       AIS_CI_IMAGE_NAME: ais_ci_${{ matrix.supported_platforms }}
       AIS_NIGHTLY_BUILD: ${{ needs.resolve_nightly.outputs.nightly_build }}
       AIS_NIGHTLY_ROCM_VERSION: ${{ needs.resolve_nightly.outputs.nightly_rocm_version }}
-    runs-on: [ubuntu-24.04]
-    container: docker:28.5
+    runs-on: [ubuntu-26.04]
+    container: docker:29.10
     steps:
       - name: Fetching code repository...
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,6 +79,7 @@ jobs:
           sparse-checkout: |
             projects/hipfile
             .github/workflows
+          persist-credentials: false
 
       - name: Authenticating to GitHub Container Registry.
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

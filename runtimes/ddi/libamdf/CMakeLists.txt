@@ -23,6 +23,31 @@ if(BUILD_TESTING)
     add_executable(amdf_layout tests/abi/amdf_layout.c)
     target_compile_features(amdf_layout PRIVATE c_std_11)
     target_link_libraries(amdf_layout PRIVATE rocm_runtime::runtime_headers)
-    add_test(NAME amdf.layout COMMAND amdf_layout)
-    set_tests_properties(amdf.layout PROPERTIES LABELS "host;abi")
+    set(ROCM_RUNTIMES_HRX_SYSTEM "" CACHE PATH
+        "Optional HRX System checkout for AMDF header and ABI verification")
+    if(ROCM_RUNTIMES_HRX_SYSTEM)
+        set(layout_input --hrx-system "${ROCM_RUNTIMES_HRX_SYSTEM}")
+    else()
+        set(layout_input --c-probe "$<TARGET_FILE:amdf_layout>")
+    endif()
+    add_test(
+        NAME amdf.layout
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/check_layout.py" ${layout_input}
+    )
+    set_tests_properties(amdf.layout PROPERTIES
+        LABELS "host;abi"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        ENVIRONMENT "CC=${CMAKE_C_COMPILER};RUSTC=${ROCM_RUNTIMES_RUSTC}"
+    )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(kind IN ITEMS memory queue)
+            add_executable(amdf_smoke_${kind} tests/abi/native_${kind}_smoke.c)
+            target_compile_features(amdf_smoke_${kind} PRIVATE c_std_11)
+            target_link_libraries(amdf_smoke_${kind} PRIVATE rocm_runtime::amdf_shared)
+            add_test(NAME amdf.smoke.${kind} COMMAND amdf_smoke_${kind})
+            set_tests_properties(amdf.smoke.${kind} PROPERTIES LABELS "host;abi")
+        endforeach()
+        target_compile_definitions(amdf_smoke_memory PRIVATE ROCDDI_TEST_SHARED_HSA)
+    endif()
 endif()

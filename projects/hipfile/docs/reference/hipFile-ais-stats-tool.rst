@@ -6,13 +6,19 @@
 hipFile ais-stats tool
 ***********************
 
-The ``ais-stats`` tool generates a report of I/O statistics of a running hipFile application.
+The ``ais-stats`` tool generates a report of I/O statistics of a running
+hipFile application.
 
-The statistics gathered include the read size and write size for fastpath and fallback, the read bandwidth and write bandwidth for fastpath and fallback, the read latency and write latency for fastpath and fallback, the read error count and write error count for fastpath and fallback, and the unaligned read count and unaligned write count for fallback. Fastpath does not support unaligned I/O.
+The statistics gathered include the read size and write size for fastpath and
+fallback, the read bandwidth and write bandwidth for fastpath and fallback, the
+read latency and write latency for fastpath and fallback, the read error count
+and write error count for fastpath and fallback, and the unaligned read count
+and unaligned write count for fallback. Fastpath does not support unaligned
+I/O.
 
 Statistics are gathered and reported for each GPU.
 
-.. note:: 
+.. note::
 
    Statistics collection is on by default. If statistics collection has been turned off, set ``HIPFILE_STATS_LEVEL=1`` before launching the application.
 
@@ -22,7 +28,8 @@ Launch the application and pass the application's PID to ``ais-stats``:
 
    ais-stats -p PID
 
-The report is generated after the process exits. Use the ``-i`` option to generate a report before the process exits.
+The report is generated after the process exits. Use the ``-i`` option to
+generate a report before the process exits.
 
 You can also launch an application with ``ais-stats``:
 
@@ -35,9 +42,19 @@ You can also launch an application with ``ais-stats``:
 
    Running with statistics collection enabled may have a small performance impact on I/O operations. Set ``HIPFILE_STATS_LEVEL=0`` to disable statistics collection.
 
-The ``ais-stats`` report provides histogram data for I/O size, I/O latency, I/O time, and error count. Data is provided per GPU and per backend. Each metric is reported separately for read and write operations. Only GPUs that performed I/O operations appear in the report.
+The ``ais-stats`` report provides histogram data for I/O size, I/O latency, I/O
+time, and error count. Data is provided per GPU and per backend. Each metric is
+reported separately for read and write operations. Only GPUs that performed I/O
+operations appear in the report.
 
-The ``Average ... Bandwidth`` lines divide the total bytes transferred by the wall-clock time during which I/O was in flight (the union of the overlapping I/O intervals), so they report the aggregate throughput the system achieved even when several threads issue I/O concurrently. In contrast, the per-size-bucket ``IO Bandwidth Histogram`` is derived from the summed per-operation latency in each bucket, so it reflects the throughput of an individual I/O of that size rather than aggregate concurrency. These two bandwidth measurements can differ substantially under concurrent I/O.
+The ``Average ... Bandwidth`` lines divide the total bytes transferred by the
+wall-clock time during which I/O was in flight (the union of the overlapping
+I/O intervals), so they report the aggregate throughput the system achieved
+even when several threads issue I/O concurrently. In contrast, the
+per-size-bucket ``IO Bandwidth Histogram`` is derived from the summed
+per-operation latency in each bucket, so it reflects the throughput of an
+individual I/O of that size rather than aggregate concurrency. These two
+bandwidth measurements can differ substantially under concurrent I/O.
 
 Histograms use logarithmic bucket boundaries:
 
@@ -45,7 +62,8 @@ Histograms use logarithmic bucket boundaries:
 - Bucket 1: 4 KiB to 8 KiB
 - Bucket 2: 8 KiB to 16 KiB
 
-Each subsequent bucket doubles the range until bucket 15 which covers 64 MiB and above.
+Each subsequent bucket doubles the range until bucket 15 which covers 64 MiB
+and above.
 
 Example Output
 

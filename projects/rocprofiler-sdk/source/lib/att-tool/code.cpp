@@ -141,22 +141,33 @@ CodeFile::~CodeFile()
     {
         auto& isa = *line.second;
 
-        if(kernel_names.find(line.first) != kernel_names.end())
+        // Build rows as JSON values directly so that strings are properly escaped. Disassembly
+        // and source/kernel names may contain quotes or backslashes, e.g.
+        //   ds_swizzle_b32 v1, v2 offset:swizzle(BITMASK_PERM,"1pppp")
+        if(auto kname = kernel_names.find(line.first); kname != kernel_names.end())
         {
-            std::stringstream code;
-            code << "[\"; " << kernel_names.at(line.first).name << "\",0," << (isa.line_number - 1)
-                 << ",\"" << kernel_names.at(line.first).demangled << "\","
-                 << line.first.code_object_id << "," << line.first.address << ",0,0,0,0]";
-            jcode.push_back(nlohmann::json::parse(code.str()));
+            jcode.push_back(nlohmann::json::array({"; " + kname->second.name,
+                                                   0,
+                                                   isa.line_number - 1,
+                                                   kname->second.demangled,
+                                                   line.first.code_object_id,
+                                                   line.first.address,
+                                                   0,
+                                                   0,
+                                                   0,
+                                                   0}));
         }
 
-        std::stringstream code;
-        code << "[\"" << isa.code_line->inst << "\",0," << isa.line_number << ",\""
-             << isa.code_line->comment << "\"," << line.first.code_object_id << ","
-             << line.first.address << "," << isa.hitcount << "," << isa.latency << "," << isa.stall
-             << "," << isa.idle << "]";
-
-        jcode.push_back(nlohmann::json::parse(code.str()));
+        jcode.push_back(nlohmann::json::array({isa.code_line->inst,
+                                               0,
+                                               isa.line_number,
+                                               isa.code_line->comment,
+                                               line.first.code_object_id,
+                                               line.first.address,
+                                               isa.hitcount,
+                                               isa.latency,
+                                               isa.stall,
+                                               isa.idle}));
 
         auto&  comment  = isa.code_line->comment;
         size_t lineref  = comment.find(':');

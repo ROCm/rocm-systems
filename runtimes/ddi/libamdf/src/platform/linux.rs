@@ -10,6 +10,38 @@ use crate::generated::amdf::{
 use rocddi::topology::Endpoint;
 use rocddi::topology::platform::linux::{host_numa_node as native_host_numa_node, kfd_drm_info};
 
+/// Linux reports total RAM and reclaimable allocation headroom in KiB.
+pub(crate) fn host_memory_observation() -> Result<(u64, u64), u64> {
+    use crate::support::INTERNAL;
+
+    let contents = std::fs::read_to_string("/proc/meminfo").map_err(|error| {
+        error
+            .raw_os_error()
+            .and_then(|n| u32::try_from(n).ok())
+            .map_or(INTERNAL, |n| {
+                (u64::from(crate::generated::amdf::AMDF_STATUS_DOMAIN_ERRNO) << 32) | u64::from(n)
+            })
+    })?;
+    let bytes = |key: &str| {
+        contents
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(key)?
+                    .trim()
+                    .strip_suffix(" kB")?
+                    .parse::<u64>()
+                    .ok()?
+                    .checked_mul(1024)
+            })
+            .ok_or(INTERNAL)
+    };
+    let capacity = bytes("MemTotal:")?;
+    if capacity == 0 {
+        return Err(INTERNAL);
+    }
+    Ok((capacity, bytes("MemAvailable:")?.min(capacity)))
+}
+
 pub(crate) fn render_supported(endpoint: &Endpoint) -> bool {
     kfd_drm_info(endpoint)
         .and_then(|info| info.render_minor)

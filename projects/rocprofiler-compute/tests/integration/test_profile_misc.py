@@ -22,9 +22,9 @@ from tests.integration.common import (
 
 @pytest.mark.misc
 def test_analyze_rocpd(
-    binary_handler_profile_rocprof_compute, binary_handler_analyze_rocprof_compute
+    binary_handler_profile_rocprof_compute, binary_handler_analyze_rocprof_compute, soc
 ):
-    skip_unsupported_roofline_soc()
+    skip_unsupported_roofline_soc(soc)
 
     workload_dir = common.get_output_dir()
     options = ["--roofline-device", "0"]

@@ -46,25 +46,28 @@ inline std::vector<LdsFormCase> retained_lds_cases() {
   }};
   std::vector<LdsFormCase> forms;
   for (const B96Target &target : kB96Targets) {
-    for (const NamedWords &fixture : target.cdna ? cdna_basic : rdna_basic)
+    for (const NamedWords &fixture : target.cdna ? cdna_basic : rdna_basic) {
       forms.push_back({.target = target.target,
                        .machine = target.machine,
                        .arch = target.arch,
                        .form = fixture.form,
                        .words = fixture.words});
+    }
   }
   for (const TwoAddressTarget &target : kTwoAddressTargets) {
-    for (const NamedWords &fixture : target.cdna ? cdna_two : rdna_two)
+    for (const NamedWords &fixture : target.cdna ? cdna_two : rdna_two) {
       forms.push_back({.target = target.target,
                        .machine = target.machine,
                        .arch = target.arch,
                        .form = fixture.form,
                        .words = fixture.words});
+    }
   }
   for (std::span<const LdsFormCase> group :
        {std::span<const LdsFormCase>(kScalarTwoCases), std::span<const LdsFormCase>(kSubwordCases),
-        std::span<const LdsFormCase>(kRemainingSubwordCases)})
+        std::span<const LdsFormCase>(kRemainingSubwordCases)}) {
     forms.insert(forms.end(), group.begin(), group.end());
+  }
   return forms;
 }
 

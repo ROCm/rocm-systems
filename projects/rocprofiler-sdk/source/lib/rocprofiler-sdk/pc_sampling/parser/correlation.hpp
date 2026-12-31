@@ -176,9 +176,12 @@ public:
 
         // Using unique_lock showed better performance over the shared_lock
         std::unique_lock<std::mutex> lk(mut);
+        // look up first: at() throws for an unknown id, and a partially updated cache would
+        // make a later get() of the previously cached id return stale ids
+        auto id_out     = dispatch_to_correlation.at({correlation_in, dev});
         cache.increment = cache_reset_count.load();
         cache.object_id = object_id;
-        cache.id_out    = dispatch_to_correlation.at({correlation_in, dev});
+        cache.id_out    = id_out;
         cache.dev_id    = dev.handle;
         cache.id_in     = correlation_in;
         return cache.id_out;

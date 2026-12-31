@@ -10,7 +10,6 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <limits>
-#include <memory>
 
 using namespace hipFile;
 using namespace testing;
@@ -33,6 +32,22 @@ TEST(HipFileEnvironment, GetBoolReturnsNulloptIfValueIsInvalid)
     EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("blah")));
     ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
     EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("")));
+    ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
+}
+
+TEST(HipFileEnvironment, GetBoolReturnsNulloptIfValueOnlyStartsWithTrueOrFalse)
+{
+    StrictMock<MSys> msys;
+
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("tr")));
+    ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("TRUEX")));
+    ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("true ")));
+    ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("fal")));
+    ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("False1")));
     ASSERT_EQ(hipFile::Environment::get<bool>(""), nullopt);
 }
 
@@ -98,6 +113,14 @@ TEST(HipFileEnvironment, GetIntReturnsResultOutOfRange)
 
     EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("999999999999999999999999")));
     ASSERT_EQ(hipFile::Environment::get<unsigned int>(""), std::numeric_limits<unsigned int>::max());
+}
+
+TEST(HipFileEnvironment, GetIntReturnsNulloptIfOutOfRangeValueIsInvalid)
+{
+    StrictMock<MSys> msys;
+
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("999999999999999999999999abc")));
+    ASSERT_EQ(hipFile::Environment::get<unsigned int>(""), nullopt);
 }
 
 TEST(HipFileEnvironment, GetIntReturnsNegative)

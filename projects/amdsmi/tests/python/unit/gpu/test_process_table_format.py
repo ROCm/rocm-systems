@@ -10,9 +10,11 @@ without GPU hardware or the compiled ``amdsmi`` package. Pins the fix that
 aligned the ``CU %``/``SDMA`` columns and dropped the redundant ``%`` suffix.
 """
 
+import io
 import os
 import types
 import unittest
+from contextlib import redirect_stdout
 
 from common.common import amdsmi_path, cli_search_order, find_cli_dir, load_cli_module, stub_modules
 
@@ -101,3 +103,49 @@ class TestProcessTableFormat(unittest.TestCase):
         self.assertLessEqual(header.index("CU %"), row.index("99.9"))
         self.assertLessEqual(header.index("SDMA"), row.index("765"))
         self._assert_boxed(row)
+
+    def _default_output(self, processes, process_list_errors):
+        """The lines that the default view prints."""
+        payload = {
+            "version_info": {
+                "amd-smi": "1.0.0",
+                "amdgpu version": "N/A",
+                "kernel version": "6.8.0",
+                "fw pldm version": "N/A",
+                "vbios version": "N/A",
+                "rocm version": (True, "10.3.0"),
+            },
+            "gpu_info_list": [],
+            "processes": processes,
+        }
+        logger = self.logger.AMDSMILogger(helpers=types.SimpleNamespace(os_info=lambda: "Linux"))
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            logger.print_default_output(payload, process_list_errors)
+        return stdout.getvalue().splitlines()
+
+    def _process_rows(self, processes, process_list_errors):
+        """The rows of the process table that the default view prints."""
+        lines = self._default_output(processes, process_list_errors)
+        header = lines.index(self.logger.AMDSMILogger.PROCESS_TABLE_HEADER)
+        end = next(i for i in range(header + 2, len(lines)) if lines[i].startswith("+"))
+        return lines[header + 2 : end]
+
+    def test_failed_process_list_row_fits_box_after_the_processes(self):
+        message = "[AMDSMI_STATUS_DIRECTORY_NOT_FOUND] Unable to get the process list"
+        rows = self._process_rows([_process()], [(1, message)])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1], "|  " + f"GPU 1: {message}".ljust(76) + "|")
+        for row in rows:
+            self._assert_boxed(row)
+
+    def test_failed_process_list_row_is_clipped_to_the_box(self):
+        rows = self._process_rows([], [(12, "x" * 200)])
+        self.assertEqual(rows, ["|  " + ("GPU 12: " + "x" * 200)[:76] + "|"])
+        self._assert_boxed(rows[0])
+
+    def test_failed_process_list_row_keeps_the_elevated_permission_note(self):
+        message = "[AMDSMI_STATUS_RETRY] Unable to get the process list"
+        lines = self._default_output([_process(name="N/A")], [(1, message)])
+        self.assertIn("|  " + f"GPU 1: {message}".ljust(76) + "|", lines)
+        self.assertEqual(lines[-1], "Process Name may require elevated permissions.")

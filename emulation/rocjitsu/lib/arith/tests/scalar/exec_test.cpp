@@ -25,11 +25,11 @@ template <typename Word, typename Call> void check_exec(Call call, int truth, bo
           Word d = 123, exec_mask = old;
           uint32_t scc = 456;
           ASSERT_EQ(call(cpu | semantics, 0, &d, a, old, alias ? &d : &exec_mask, &scc),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(d, alias || !save ? expected : old);
           EXPECT_EQ(exec_mask, alias ? old : expected);
           EXPECT_EQ(scc, uint32_t(expected != 0));
-          ASSERT_EQ(call(cpu | semantics, 0, &d, a, old, nullptr, &scc), RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(cpu | semantics, 0, &d, a, old, nullptr, &scc), RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(d, save ? old : expected);
         }
       }
@@ -50,111 +50,127 @@ template <typename Word, typename Call> void check_exec(Call call, int truth, bo
 } // namespace
 
 // Check EXEC transformations, saved masks, and SCC results.
-TEST(s_and_saveexec_b32, Arithmetic) { check_exec<uint32_t>(rj_arith_s_and_saveexec_b32, 8, true); }
-
-// Check EXEC transformations, saved masks, and SCC results.
-TEST(s_or_saveexec_b32, Arithmetic) { check_exec<uint32_t>(rj_arith_s_or_saveexec_b32, 14, true); }
-
-// Check EXEC transformations, saved masks, and SCC results.
-TEST(s_xor_saveexec_b32, Arithmetic) { check_exec<uint32_t>(rj_arith_s_xor_saveexec_b32, 6, true); }
-
-// Check EXEC transformations, saved masks, and SCC results.
-TEST(s_nand_saveexec_b32, Arithmetic) {
-  check_exec<uint32_t>(rj_arith_s_nand_saveexec_b32, 7, true);
+TEST(s_and_saveexec_b32, Arithmetic) {
+  check_exec<uint32_t>(rj_internal_arith_s_and_saveexec_b32, 8, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
-TEST(s_nor_saveexec_b32, Arithmetic) { check_exec<uint32_t>(rj_arith_s_nor_saveexec_b32, 1, true); }
+TEST(s_or_saveexec_b32, Arithmetic) {
+  check_exec<uint32_t>(rj_internal_arith_s_or_saveexec_b32, 14, true);
+}
+
+// Check EXEC transformations, saved masks, and SCC results.
+TEST(s_xor_saveexec_b32, Arithmetic) {
+  check_exec<uint32_t>(rj_internal_arith_s_xor_saveexec_b32, 6, true);
+}
+
+// Check EXEC transformations, saved masks, and SCC results.
+TEST(s_nand_saveexec_b32, Arithmetic) {
+  check_exec<uint32_t>(rj_internal_arith_s_nand_saveexec_b32, 7, true);
+}
+
+// Check EXEC transformations, saved masks, and SCC results.
+TEST(s_nor_saveexec_b32, Arithmetic) {
+  check_exec<uint32_t>(rj_internal_arith_s_nor_saveexec_b32, 1, true);
+}
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_xnor_saveexec_b32, Arithmetic) {
-  check_exec<uint32_t>(rj_arith_s_xnor_saveexec_b32, 9, true);
+  check_exec<uint32_t>(rj_internal_arith_s_xnor_saveexec_b32, 9, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_and_not0_saveexec_b32, Arithmetic) {
-  check_exec<uint32_t>(rj_arith_s_and_not0_saveexec_b32, 4, true);
+  check_exec<uint32_t>(rj_internal_arith_s_and_not0_saveexec_b32, 4, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_or_not0_saveexec_b32, Arithmetic) {
-  check_exec<uint32_t>(rj_arith_s_or_not0_saveexec_b32, 13, true);
+  check_exec<uint32_t>(rj_internal_arith_s_or_not0_saveexec_b32, 13, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_and_not1_saveexec_b32, Arithmetic) {
-  check_exec<uint32_t>(rj_arith_s_and_not1_saveexec_b32, 2, true);
+  check_exec<uint32_t>(rj_internal_arith_s_and_not1_saveexec_b32, 2, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_or_not1_saveexec_b32, Arithmetic) {
-  check_exec<uint32_t>(rj_arith_s_or_not1_saveexec_b32, 11, true);
+  check_exec<uint32_t>(rj_internal_arith_s_or_not1_saveexec_b32, 11, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_and_not0_wrexec_b32, Arithmetic) {
-  check_exec<uint32_t>(rj_arith_s_and_not0_wrexec_b32, 4, false);
+  check_exec<uint32_t>(rj_internal_arith_s_and_not0_wrexec_b32, 4, false);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_and_not1_wrexec_b32, Arithmetic) {
-  check_exec<uint32_t>(rj_arith_s_and_not1_wrexec_b32, 2, false);
+  check_exec<uint32_t>(rj_internal_arith_s_and_not1_wrexec_b32, 2, false);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
-TEST(s_and_saveexec_b64, Arithmetic) { check_exec<uint64_t>(rj_arith_s_and_saveexec_b64, 8, true); }
+TEST(s_and_saveexec_b64, Arithmetic) {
+  check_exec<uint64_t>(rj_internal_arith_s_and_saveexec_b64, 8, true);
+}
 
 // Check EXEC transformations, saved masks, and SCC results.
-TEST(s_or_saveexec_b64, Arithmetic) { check_exec<uint64_t>(rj_arith_s_or_saveexec_b64, 14, true); }
+TEST(s_or_saveexec_b64, Arithmetic) {
+  check_exec<uint64_t>(rj_internal_arith_s_or_saveexec_b64, 14, true);
+}
 
 // Check EXEC transformations, saved masks, and SCC results.
-TEST(s_xor_saveexec_b64, Arithmetic) { check_exec<uint64_t>(rj_arith_s_xor_saveexec_b64, 6, true); }
+TEST(s_xor_saveexec_b64, Arithmetic) {
+  check_exec<uint64_t>(rj_internal_arith_s_xor_saveexec_b64, 6, true);
+}
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_nand_saveexec_b64, Arithmetic) {
-  check_exec<uint64_t>(rj_arith_s_nand_saveexec_b64, 7, true);
+  check_exec<uint64_t>(rj_internal_arith_s_nand_saveexec_b64, 7, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
-TEST(s_nor_saveexec_b64, Arithmetic) { check_exec<uint64_t>(rj_arith_s_nor_saveexec_b64, 1, true); }
+TEST(s_nor_saveexec_b64, Arithmetic) {
+  check_exec<uint64_t>(rj_internal_arith_s_nor_saveexec_b64, 1, true);
+}
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_xnor_saveexec_b64, Arithmetic) {
-  check_exec<uint64_t>(rj_arith_s_xnor_saveexec_b64, 9, true);
+  check_exec<uint64_t>(rj_internal_arith_s_xnor_saveexec_b64, 9, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_and_not0_saveexec_b64, Arithmetic) {
-  check_exec<uint64_t>(rj_arith_s_and_not0_saveexec_b64, 4, true);
-  check_exec<uint64_t>(rj_arith_s_andn1_saveexec_b64, 4, true);
+  check_exec<uint64_t>(rj_internal_arith_s_and_not0_saveexec_b64, 4, true);
+  check_exec<uint64_t>(rj_internal_arith_s_andn1_saveexec_b64, 4, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_or_not0_saveexec_b64, Arithmetic) {
-  check_exec<uint64_t>(rj_arith_s_or_not0_saveexec_b64, 13, true);
-  check_exec<uint64_t>(rj_arith_s_orn1_saveexec_b64, 13, true);
+  check_exec<uint64_t>(rj_internal_arith_s_or_not0_saveexec_b64, 13, true);
+  check_exec<uint64_t>(rj_internal_arith_s_orn1_saveexec_b64, 13, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_and_not1_saveexec_b64, Arithmetic) {
-  check_exec<uint64_t>(rj_arith_s_and_not1_saveexec_b64, 2, true);
-  check_exec<uint64_t>(rj_arith_s_andn2_saveexec_b64, 2, true);
+  check_exec<uint64_t>(rj_internal_arith_s_and_not1_saveexec_b64, 2, true);
+  check_exec<uint64_t>(rj_internal_arith_s_andn2_saveexec_b64, 2, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_or_not1_saveexec_b64, Arithmetic) {
-  check_exec<uint64_t>(rj_arith_s_or_not1_saveexec_b64, 11, true);
-  check_exec<uint64_t>(rj_arith_s_orn2_saveexec_b64, 11, true);
+  check_exec<uint64_t>(rj_internal_arith_s_or_not1_saveexec_b64, 11, true);
+  check_exec<uint64_t>(rj_internal_arith_s_orn2_saveexec_b64, 11, true);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_and_not0_wrexec_b64, Arithmetic) {
-  check_exec<uint64_t>(rj_arith_s_and_not0_wrexec_b64, 4, false);
-  check_exec<uint64_t>(rj_arith_s_andn1_wrexec_b64, 4, false);
+  check_exec<uint64_t>(rj_internal_arith_s_and_not0_wrexec_b64, 4, false);
+  check_exec<uint64_t>(rj_internal_arith_s_andn1_wrexec_b64, 4, false);
 }
 
 // Check EXEC transformations, saved masks, and SCC results.
 TEST(s_and_not1_wrexec_b64, Arithmetic) {
-  check_exec<uint64_t>(rj_arith_s_and_not1_wrexec_b64, 2, false);
-  check_exec<uint64_t>(rj_arith_s_andn2_wrexec_b64, 2, false);
+  check_exec<uint64_t>(rj_internal_arith_s_and_not1_wrexec_b64, 2, false);
+  check_exec<uint64_t>(rj_internal_arith_s_andn2_wrexec_b64, 2, false);
 }

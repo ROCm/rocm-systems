@@ -47,7 +47,9 @@ cmake -B build -DNCCL_EMIT_LLVM_IR=ON -DBITCODE_LIB_ARCH=gfx942 .
 
 `EMIT_LLVM_IR` is still accepted for `NCCL_EMIT_LLVM_IR`, and `IR_ARCH` for
 `BITCODE_LIB_ARCH` (default `gfx950`). The standalone `Makefile` in this directory takes
-the same variables and reuses the hipify-staged headers of an existing RCCL build.
+the same variables and reuses the hipify-staged headers of an existing RCCL build. If
+`IR_ARCH` and `BITCODE_LIB_ARCH` are both given, CMake uses `IR_ARCH` and the `Makefile`
+uses `BITCODE_LIB_ARCH`.
 
 Outputs under the build directory:
 

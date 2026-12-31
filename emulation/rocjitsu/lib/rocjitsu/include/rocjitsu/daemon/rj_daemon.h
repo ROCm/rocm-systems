@@ -57,6 +57,12 @@ enum { RJ_DAEMON_FABRIC_TRACE_MAX_CAPACITY = 200000u };
 /// non-socket path is never removed. Failure to create the daemon-owned engine
 /// or accept thread is fatal.
 ///
+/// On Linux, a native host must keep descriptors 0 through 2 open from
+/// startup through rj_daemon_stop. A vacant slot on the server can cause
+/// a client allocation to return -EBUSY. To retire a readiness pipe in
+/// one of these slots, use dup2 to replace it with an open /dev/null
+/// descriptor before closing the saved pipe end.
+///
 /// @param[in] json VM JSON configuration string.
 /// @param[in] socket_path Filesystem path for the Unix domain socket.
 /// @param[out] daemon Newly created daemon handle. Set to NULL on failure.
@@ -73,6 +79,8 @@ RJ_API_EXPORT rj_status_t rj_daemon_start(const char *json, const char *socket_p
 /// @brief Start a daemon with explicit optional diagnostics.
 /// @details NULL options have the same behavior as rj_daemon_start. Unknown
 /// flags and a mismatched struct_size are rejected before VM construction.
+/// As for rj_daemon_start, native Linux hosts must keep descriptors 0
+/// through 2 open from startup through rj_daemon_stop.
 RJ_API_EXPORT rj_status_t rj_daemon_start_with_options(const char *json, const char *socket_path,
                                                        const rj_daemon_options_t *options,
                                                        rj_daemon_t **daemon);

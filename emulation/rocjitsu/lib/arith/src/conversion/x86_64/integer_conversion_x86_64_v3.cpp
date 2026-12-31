@@ -38,7 +38,7 @@ void integer_conversion_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d
       auto vb = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
       result = _mm256_or_si256(narrow<Unsigned>(va), _mm256_slli_epi32(narrow<Unsigned>(vb), 16));
     } else {
-      va = _mm256_srl_epi32(va, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
+      va = _mm256_srl_epi32(va, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
       if constexpr (Unsigned) {
         result = _mm256_and_si256(va, _mm256_set1_epi32(65535));
       } else {

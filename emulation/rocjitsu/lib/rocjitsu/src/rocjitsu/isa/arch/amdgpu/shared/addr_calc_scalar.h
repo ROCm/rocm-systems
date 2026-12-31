@@ -14,14 +14,16 @@
 
 #include "rocjitsu/isa/arch/amdgpu/shared/buffer_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/log.h"
 
 #include <array>
+#include <bit>
 #include <cstdint>
+#include <format>
 #include <optional>
 
 namespace rocjitsu {
@@ -50,9 +52,9 @@ inline void scalar_buffer_load_mask(ScalarMemState *state, int64_t offset, uint6
 /// @p align_mask clears low bits of the returned address. @p size_align_mask
 /// clears low bits of the byte bound before the per-DWORD mask is built; zero
 /// leaves the bound unrounded, so a DWORD counts as in range when its first byte
-/// is. GFX9 passes 3, so a DWORD must lie wholly in range, and RDNA4 passes its
-/// access alignment. RDNA1 through RDNA3.5 pass zero; their hardware rule is
-/// unverified.
+/// is. GFX9, RDNA3/3.5, and RDNA4 pass 3, so the byte bound rounds down to whole
+/// DWORDs (verified on gfx90a, gfx1100, and gfx1201). RDNA1 and RDNA2 pass zero;
+/// their hardware rule is unverified.
 ///
 /// An atomic's mask is all set or all clear. An aligned atomic is accessed only
 /// if every DWORD of its element is in range. A misaligned atomic keeps its full
@@ -166,6 +168,68 @@ std::optional<uint64_t> smem_calculate_address(const SmemInst &inst, amdgpu::Wav
   return addr;
 }
 
+namespace detail {
+
+// Borrow one address VGPR. Observed reads report the original mask before
+// returning the same wave-owned storage (or zero if it is out of range).
+inline const uint32_t *ds_address_source(const InstructionComputeUnitView &cu, uint32_t addr,
+                                         uint64_t mask) {
+  RegisterAccess regs(cu);
+  if (const auto *addresses = regs.try_bulk_read_vgpr(addr)) {
+    return addresses;
+  }
+  auto lanes = regs.read_vgpr_region(addr, 1, mask).lanes();
+  return lanes.failed() ? nullptr : lanes.value().data();
+}
+
+// The caller supplies a wave-bounded mask.
+inline void for_each_ds_lane(uint64_t mask, auto visit) {
+  if (mask == UINT32_MAX || mask == UINT64_MAX) {
+    const uint32_t count = mask == UINT32_MAX ? 32 : 64;
+    for (uint32_t lane = 0; lane < count; ++lane) {
+      visit(lane);
+    }
+  } else {
+    for (; mask; mask &= mask - 1) {
+      visit(std::countr_zero(mask));
+    }
+  }
+}
+
+inline void ds_lane_addresses(VectorMemState &d, const uint32_t *addresses, uint64_t mask,
+                              uint32_t base, uint32_t offset) {
+  for_each_ds_lane(mask, [&](uint32_t lane) {
+    d.per_lane_addr[lane] = ds_address(base, addresses[lane], offset);
+  });
+}
+
+} // namespace detail
+
+/// @brief Capture both addresses of a dual DS load from one address VGPR.
+inline void ds_read2_addresses(Wavefront &wf, VectorMemState &d, uint32_t addr, uint32_t offset0,
+                               uint32_t offset1) {
+  if (!d.exec_mask) {
+    return;
+  }
+  const RegisterAccess regs(wf.cu());
+  const auto capture = [&](uint32_t lane, uint32_t address, uint32_t base) {
+    d.per_lane_addr[lane] = ds_address(base, address, offset0);
+    d.ds2_per_lane_addr[lane] = ds_address(base, address, offset1);
+  };
+  if (const auto *addresses = regs.try_bulk_read_vgpr(addr)) {
+    const uint32_t base = d.ds_base(wf.lds_base());
+    detail::for_each_ds_lane(d.exec_mask,
+                             [&](uint32_t lane) { capture(lane, addresses[lane], base); });
+    return;
+  }
+  // Dual DS loads report a separate read for each active lane in ascending order.
+  for (uint64_t mask = d.exec_mask; mask; mask &= mask - 1) {
+    const uint32_t lane = std::countr_zero(mask);
+    const uint32_t address = regs.read_vgpr(addr, lane);
+    capture(lane, address, d.ds_base(wf.lds_base()));
+  }
+}
+
 /// @brief Compute per-lane addresses for DS encoding.
 ///
 /// @details Populates d.per_lane_addr, d.lane_mask, and d.exec_mask.
@@ -185,21 +249,14 @@ void ds_calculate_addresses(const DsInst &inst, amdgpu::Wavefront &wf, VectorMem
   d.wg_id = wf.wg_id();
   d.wf_id = wf.wf_id();
   const uint32_t ds_base = d.ds_base(wf.lds_base());
-  uint32_t offset = (static_cast<uint32_t>(inst.offset1) << 8) | inst.offset0;
-  RegisterAccess regs(cu);
-  uint32_t addr = wf.vgpr_alloc().base + inst.addr;
-  addr = wf.ds_source_vgpr(addr);
-  auto addr_region = regs.read_vgpr_region(addr, 1, exec);
-  auto maybe_addresses = addr_region.lanes();
-  if (maybe_addresses.failed()) {
-    return;
-  }
-  const std::span<const uint32_t> addresses = maybe_addresses.value();
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
+  const uint32_t offset = (static_cast<uint32_t>(inst.offset1) << 8) | inst.offset0;
+  if (exec) {
+    const uint32_t addr = wf.ds_source_vgpr(wf.vgpr_alloc().base + inst.addr);
+    const auto *addresses = detail::ds_address_source(cu, addr, exec);
+    if (!addresses) {
+      return;
     }
-    d.per_lane_addr[lane] = ds_address(ds_base, addresses[lane], offset);
+    detail::ds_lane_addresses(d, addresses, exec, ds_base, offset);
   }
   util::Logger::vm([&](auto &os) {
     static uint64_t ds_addr_count = 0;

@@ -1,0 +1,1 @@
+* Fixed the IB write-bandwidth check of `NCCL_RUN_DIAGNOSTICS` passing `--use_cuda` to `ib_write_bw`, which fails on ROCm nodes because a CUDA build of perftest needs `libcuda.so`. It now measures from GPU memory with `--use_rocm` (and `--use_rocm_dmabuf` when DMA-BUF is supported) when the installed `ib_write_bw` lists it, and from host memory otherwise.

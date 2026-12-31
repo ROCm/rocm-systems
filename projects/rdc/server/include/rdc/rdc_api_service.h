@@ -203,7 +203,6 @@ class RdcAPIServiceImpl final : public ::rdc::RdcAPI::Service {
                                     ::rdc::GetInstanceProfileResponse* reply) override;
 
  private:
-  bool copy_gpu_usage_info(const rdc_gpu_usage_info_t& src, ::rdc::GpuUsageInfo* target);
   rdc_handle_t rdc_handle_;
 
   // The most diagnostics rdcd runs at once, DiagnosticRun and DiagnosticTestCaseRun together,

@@ -53,13 +53,13 @@ inline __m512d fp64_output_x86_64_v4(__m512d value, uint32_t instruction_flags, 
         _mm512_or_si512(sign, overflow));
   }
   value = _mm512_castsi512_pd(bits);
-  if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     auto clamped = _mm512_min_pd(_mm512_max_pd(value, _mm512_setzero_pd()), _mm512_set1_pd(1));
-    value = flags & RJ_ARITH_FP_DX10_CLAMP_OFF
+    value = flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
                 ? _mm512_mask_mov_pd(clamped, _mm512_cmp_pd_mask(value, value, _CMP_UNORD_Q), value)
                 : clamped;
   }
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     bits = _mm512_castpd_si512(value);
     auto tiny = _mm512_cmpeq_epi64_mask(
         _mm512_and_si512(bits, _mm512_set1_epi64(0x7ff0000000000000LL)), _mm512_setzero_si512());
