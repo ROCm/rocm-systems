@@ -153,28 +153,6 @@ pub unsafe extern "C" fn hsa_agent_get_info(
         if value.is_null() {
             return INVALID_ARGUMENT;
         }
-        if attribute == AMD_AGENT_INFO_SCRATCH_LIMIT_CURRENT {
-            let guard = match lock() {
-                Ok(guard) => guard,
-                Err(status) => return status,
-            };
-            let Some(runtime) = guard.as_ref() else {
-                return NOT_INITIALIZED;
-            };
-            let Some(index) = runtime.agents.gpu_index(agent) else {
-                return INVALID_AGENT;
-            };
-            let policy = &runtime.agents.gpus[index].scratch;
-            let limit = if policy.asynchronous {
-                policy
-                    .async_limit
-                    .load(std::sync::atomic::Ordering::Acquire)
-            } else {
-                0
-            };
-            // SAFETY: The attribute requires writable uint64_t storage.
-            return unsafe { write_value(value, limit) };
-        }
         if attribute == AMD_AGENT_INFO_AQL_EXTENSIONS {
             return match crate::queue::aql_extensions(agent) {
                 // SAFETY: The attribute requires writable eight-byte storage.
@@ -182,134 +160,93 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                 Err(status) => status,
             };
         }
-        let (
-            gpu_index,
-            endpoint,
-            name,
-            product_name,
-            cpu_compute_units,
-            cpu_maximum_clock_mhz,
-            native_device,
-            host_alloc_dmabuf,
-            cache_sizes,
-            asic_family_id,
-            hdp_flush,
-            persisting_l2_cache_size,
-            timestamp_frequency_hz,
-            pc_sampling_supported,
-            host_xgmi_atomics,
-            cacheline_size,
-            cpu_native_node,
-            nearest_cpu,
-        ) = {
-            let guard = match lock() {
-                Ok(guard) => guard,
-                Err(status) => return status,
+        let guard = match lock() {
+            Ok(guard) => guard,
+            Err(status) => return status,
+        };
+        let Some(runtime) = guard.as_ref() else {
+            return NOT_INITIALIZED;
+        };
+        let agents = &runtime.agents;
+        let gpu_index = agents.gpu_index(agent);
+        let device_agent = gpu_index.map(|index| &agents.gpus[index]);
+        let cpu = agents.cpu_index(agent).map(|index| &agents.cpus[index]);
+        let name = match (cpu, device_agent) {
+            (Some(cpu), _) => cpu.name.as_ref(),
+            (_, Some(device)) => device.name.as_ref(),
+            _ => return INVALID_AGENT,
+        };
+        // Only native queries need to retain the device beyond the session lock.
+        if let Some(device) = device_agent.filter(|_| {
+            matches!(
+                attribute,
+                AMD_AGENT_INFO_CLOCK_COUNTERS
+                    | AMD_AGENT_INFO_MEMORY_AVAIL
+                    | AMD_AGENT_INFO_HAS_EXPERT_SCHED_MODE
+            )
+        }) {
+            let Some(_token) = runtime.control.inflight.enter() else {
+                return OUT_OF_RESOURCES;
             };
-            let Some(runtime) = guard.as_ref() else {
-                return NOT_INITIALIZED;
-            };
-            if let Some(index) = runtime.agents.cpu_index(agent) {
-                (
-                    None,
-                    None,
-                    runtime.agents.cpus[index].name.clone(),
-                    runtime.agents.cpus[index].name.clone(),
-                    runtime.agents.cpus[index].compute_units,
-                    runtime.agents.cpus[index].maximum_clock_mhz,
-                    None,
-                    host_alloc_dmabuf_supported(runtime.agents.gpus.len()),
-                    runtime.agents.agent_cache_sizes(agent),
-                    0,
-                    [0; 2],
-                    None,
-                    1_000_000_000,
-                    false,
-                    false,
-                    64,
-                    Some(runtime.agents.cpus[index].native_node),
-                    HsaAgent { handle: 0 },
-                )
-            } else if let Some(index) = runtime.agents.gpu_index(agent) {
-                let endpoint = &runtime.agents.gpus[index].endpoint;
-                let host_xgmi_atomics =
-                    runtime
-                        .agents
-                        .route_from_nearest_cpu(index)
-                        .is_some_and(|link| {
-                            link.kind == rocddi::topology::MemoryLinkType::Xgmi
-                                && link.coherent_support
-                                && link.atomic_support_64bit
-                        });
-                let cacheline_size = runtime
-                    .agents
-                    .topology
-                    .caches_for_endpoint(endpoint)
-                    .filter(|cache| cache.level == 2)
-                    .filter_map(|cache| cache.line_size_bytes)
-                    .find(|line| *line != 0)
-                    .unwrap_or(256);
-                let native_device = if matches!(
-                    attribute,
-                    AMD_AGENT_INFO_CLOCK_COUNTERS
-                        | AMD_AGENT_INFO_MEMORY_AVAIL
-                        | AMD_AGENT_INFO_HAS_EXPERT_SCHED_MODE
-                ) {
-                    let Some(token) = runtime.control.inflight.enter() else {
-                        return OUT_OF_RESOURCES;
-                    };
-                    Some((runtime.agents.gpus[index].device.clone(), token))
-                } else {
-                    None
-                };
-                (
-                    Some(index),
-                    Some(runtime.agents.gpus[index].endpoint.clone()),
-                    runtime.agents.gpus[index].name.clone(),
-                    runtime.agents.gpus[index].product_name().into(),
-                    0,
-                    0,
-                    native_device,
-                    host_alloc_dmabuf_supported(runtime.agents.gpus.len()),
-                    runtime.agents.agent_cache_sizes(agent),
-                    runtime.agents.gpus[index].asic_family_id(),
-                    runtime.agents.gpus[index].hdp_flush,
-                    Some(runtime.agents.gpus[index].persisting_l2_cache_size.clone()),
-                    runtime.agents.gpus[index].timestamp_frequency_hz(),
-                    runtime.agents.gpus[index].pc_sampling_supported,
-                    host_xgmi_atomics,
-                    cacheline_size,
-                    None,
-                    runtime.agents.nearest_cpu_agent(endpoint),
-                )
+            let reclaimable = if attribute == AMD_AGENT_INFO_MEMORY_AVAIL {
+                runtime.memory_state.reclaimable_vram(agent)
             } else {
-                return INVALID_AGENT;
+                0
+            };
+            let device = device.device.clone();
+            // An idle mapping must stay charged to the driver while its bytes
+            // are added back. Otherwise a concurrent eviction can count it
+            // twice. The native availability ioctl invokes no callbacks.
+            if reclaimable == 0 {
+                drop(guard);
             }
+            // SAFETY: Each native query writes the public type for its attribute.
+            return unsafe {
+                match attribute {
+                    AMD_AGENT_INFO_MEMORY_AVAIL => {
+                        match device.gpu().and_then(|gpu| gpu.available_memory()) {
+                            Ok(bytes) => write_value(value, bytes.saturating_add(reclaimable)),
+                            Err(_) => INVALID_ARGUMENT,
+                        }
+                    }
+                    AMD_AGENT_INFO_HAS_EXPERT_SCHED_MODE => match device
+                        .gpu()
+                        .and_then(|gpu| gpu.supports_expert_scheduling())
+                    {
+                        Ok(supported) => write_value(value, supported),
+                        Err(error) => map_error(error),
+                    },
+                    _ => match crate::clock::clock_counters(&device) {
+                        Ok(counters) => write_value(
+                            value,
+                            HsaAmdClockCounters {
+                                gpu_clock_counter: counters.gpu,
+                                cpu_clock_counter: counters.host,
+                                system_clock_counter: counters
+                                    .system
+                                    .map_or(0, |sample| sample.ticks),
+                                system_clock_frequency: counters
+                                    .system
+                                    .map_or(0, |sample| sample.info.frequency_hz),
+                            },
+                        ),
+                        Err(error) => map_error(error),
+                    },
+                }
+            };
+        }
+        // Borrow immutable facts and walk topology only for attributes that need it.
+        let endpoint = device_agent.map(|device| &device.endpoint);
+        let host_xgmi_atomics = || {
+            gpu_index
+                .and_then(|index| agents.route_from_nearest_cpu(index))
+                .is_some_and(|link| {
+                    link.kind == rocddi::topology::MemoryLinkType::Xgmi
+                        && link.coherent_support
+                        && link.atomic_support_64bit
+                })
         };
-        let clock_counters = if attribute == AMD_AGENT_INFO_CLOCK_COUNTERS {
-            native_device
-                .as_ref()
-                .map(|(device, _)| crate::clock::clock_counters(device))
-        } else {
-            None
-        };
-        let available_memory = if attribute == AMD_AGENT_INFO_MEMORY_AVAIL {
-            native_device
-                .as_ref()
-                .map(|(device, _)| device.gpu().and_then(|gpu| gpu.available_memory()))
-        } else {
-            None
-        };
-        let expert_scheduling = if attribute == AMD_AGENT_INFO_HAS_EXPERT_SCHED_MODE {
-            native_device.as_ref().map(|(device, _)| {
-                device
-                    .gpu()
-                    .and_then(|gpu| gpu.supports_expert_scheduling())
-            })
-        } else {
-            None
-        };
-        let gpu = endpoint.as_ref().and_then(|endpoint| endpoint.gpu());
+        let gpu = endpoint.and_then(|endpoint| endpoint.gpu());
         let gpu_only = gpu.is_some();
         let image_gpu = gpu.is_some_and(image_descriptor::supported_gpu);
         // SAFETY: The caller supplies the storage selected by the attribute.
@@ -319,8 +256,8 @@ pub unsafe extern "C" fn hsa_agent_get_info(
         if !gpu_only && cpu_rejects_amd_agent_info(attribute) {
             return INVALID_ARGUMENT;
         }
-        let node = cpu_native_node.unwrap_or_else(|| platform::node_id(endpoint.as_ref()));
-        let pci = endpoint.as_ref().and_then(|endpoint| endpoint.pci);
+        let node = || cpu.map_or_else(|| platform::node_id(endpoint), |cpu| cpu.native_node);
+        let pci = endpoint.and_then(|endpoint| endpoint.pci);
         let bdf = pci.map_or(0, |pci| (pci.bus << 8) | (pci.device << 3) | pci.function);
         // SAFETY: Each arm writes the public value type for the attribute.
         unsafe {
@@ -399,11 +336,11 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                         QUEUE_TYPE_SINGLE
                     },
                 ),
-                AGENT_INFO_NODE => write_value(value, node),
+                AGENT_INFO_NODE => write_value(value, node()),
                 AGENT_INFO_DEVICE => {
                     write_value(value, if gpu_only { DEVICE_GPU } else { DEVICE_CPU })
                 }
-                AGENT_INFO_CACHE_SIZE => write_value(value, cache_sizes),
+                AGENT_INFO_CACHE_SIZE => write_value(value, agents.agent_cache_sizes(agent)),
                 AGENT_INFO_ISA => write_value(
                     value,
                     gpu_index.map_or(HsaIsa { handle: 0 }, |index| isa_handle(index, 0)),
@@ -411,24 +348,42 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                 AGENT_INFO_EXTENSIONS => write_value(
                     value,
                     if gpu_only {
-                        extension_mask(image_gpu, pc_sampling_supported)
+                        extension_mask(
+                            image_gpu,
+                            device_agent.is_some_and(|device| device.pc_sampling_supported),
+                        )
                     } else {
                         [0; 128]
                     },
                 ),
                 AGENT_INFO_VERSION_MAJOR | AGENT_INFO_VERSION_MINOR => write_value(value, 1_u16),
                 AMD_AGENT_INFO_CHIP_ID => write_value(value, pci.map_or(0, |info| info.device_id)),
-                AMD_AGENT_INFO_CACHELINE_SIZE => write_value(value, cacheline_size),
+                AMD_AGENT_INFO_CACHELINE_SIZE => write_value(
+                    value,
+                    endpoint.map_or(64, |endpoint| {
+                        agents
+                            .topology
+                            .caches_for_endpoint(endpoint)
+                            .filter(|cache| cache.level == 2)
+                            .filter_map(|cache| cache.line_size_bytes)
+                            .find(|line| *line != 0)
+                            .unwrap_or(256)
+                    }),
+                ),
                 AMD_AGENT_INFO_COMPUTE_UNIT_COUNT
                 | AMD_AGENT_INFO_COOPERATIVE_COMPUTE_UNIT_COUNT => write_value(
                     value,
-                    gpu.map_or(cpu_compute_units, |info| info.compute_unit_count),
+                    gpu.map_or(cpu.map_or(0, |cpu| cpu.compute_units), |info| {
+                        info.compute_unit_count
+                    }),
                 ),
                 AMD_AGENT_INFO_MAX_CLOCK_FREQUENCY => write_value(
                     value,
-                    gpu.map_or(cpu_maximum_clock_mhz, |info| info.maximum_engine_clock_mhz),
+                    gpu.map_or(cpu.map_or(0, |cpu| cpu.maximum_clock_mhz), |info| {
+                        info.maximum_engine_clock_mhz
+                    }),
                 ),
-                AMD_AGENT_INFO_DRIVER_NODE_ID => write_value(value, node),
+                AMD_AGENT_INFO_DRIVER_NODE_ID => write_value(value, node()),
                 AMD_AGENT_INFO_MAX_ADDRESS_WATCH_POINTS => write_value(
                     value,
                     gpu.map_or(1, |info| info.maximum_address_watch_point_count),
@@ -440,7 +395,13 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                 AMD_AGENT_INFO_MEMORY_MAX_FREQUENCY => {
                     write_value(value, gpu.map_or(0, |info| info.maximum_memory_clock_mhz))
                 }
-                AMD_AGENT_INFO_PRODUCT_NAME => write_bytes(value, product_name.as_bytes(), 64),
+                AMD_AGENT_INFO_PRODUCT_NAME => write_bytes(
+                    value,
+                    device_agent
+                        .map_or(name, |device| device.product_name())
+                        .as_bytes(),
+                    64,
+                ),
                 AMD_AGENT_INFO_MAX_WAVES_PER_CU => write_value(
                     value,
                     gpu.map_or(0, |info| info.maximum_wave_count_per_compute_unit),
@@ -460,7 +421,10 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                     value,
                     gpu.map_or(0, |info| info.shader_array_count_per_engine),
                 ),
-                AMD_AGENT_INFO_HDP_FLUSH => write_value(value, hdp_flush),
+                AMD_AGENT_INFO_HDP_FLUSH => write_value(
+                    value,
+                    device_agent.map_or([0; 2], |device| device.hdp_flush),
+                ),
                 AMD_AGENT_INFO_DOMAIN => write_value(value, pci.map_or(0, |info| info.domain)),
                 AMD_AGENT_INFO_COOPERATIVE_QUEUES => write_value(
                     value,
@@ -476,12 +440,14 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                 AMD_AGENT_INFO_SVM_DIRECT_HOST_ACCESS => {
                     write_value(value, gpu.is_none_or(|info| info.coherent_host_access))
                 }
-                AMD_AGENT_INFO_MEMORY_AVAIL => match available_memory {
-                    Some(Ok(bytes)) => write_value(value, bytes),
-                    Some(Err(_)) | None => INVALID_ARGUMENT,
-                },
-                AMD_AGENT_INFO_TIMESTAMP_FREQUENCY => write_value(value, timestamp_frequency_hz),
-                AMD_AGENT_INFO_ASIC_FAMILY_ID => write_value(value, asic_family_id),
+                AMD_AGENT_INFO_TIMESTAMP_FREQUENCY => write_value(
+                    value,
+                    device_agent.map_or(1_000_000_000, crate::agent::Gpu::timestamp_frequency_hz),
+                ),
+                AMD_AGENT_INFO_ASIC_FAMILY_ID => write_value(
+                    value,
+                    device_agent.map_or(0, crate::agent::Gpu::asic_family_id),
+                ),
                 AMD_AGENT_INFO_UCODE_VERSION => write_value(
                     value,
                     gpu.map_or(0, |info| info.packet_processor_firmware_version),
@@ -499,9 +465,7 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                     value,
                     u32::from(gpu.is_some_and(|info| info.iommu_v2_supported)),
                 ),
-                AMD_AGENT_INFO_DRIVER_UID => {
-                    write_value(value, platform::driver_uid(endpoint.as_ref()))
-                }
+                AMD_AGENT_INFO_DRIVER_UID => write_value(value, platform::driver_uid(endpoint)),
                 AMD_AGENT_INFO_MAX_DATA_PREFETCH_REGIONS => write_value(
                     value,
                     if gpu.is_some_and(|info| info.gfx_major == 12 && info.gfx_minor == 5) {
@@ -511,14 +475,16 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                     },
                 ),
                 AMD_AGENT_INFO_NUM_XCC => write_value(value, gpu.map_or(0, |info| info.xcc_count)),
-                AMD_AGENT_INFO_NEAREST_CPU => write_value(value, nearest_cpu),
+                AMD_AGENT_INFO_NEAREST_CPU => write_value(
+                    value,
+                    endpoint.map_or(HsaAgent { handle: 0 }, |endpoint| {
+                        agents.nearest_cpu_agent(endpoint)
+                    }),
+                ),
                 AMD_AGENT_INFO_MEMORY_PROPERTIES => {
                     let mut bits = [0_u8; 8];
                     // The public property has value 1 and is a bit index.
-                    if endpoint
-                        .as_ref()
-                        .is_some_and(|endpoint| endpoint.local_memory_bytes == 0)
-                    {
+                    if endpoint.is_some_and(|endpoint| endpoint.local_memory_bytes == 0) {
                         bits[0] |= 1 << 1;
                     }
                     write_value(value, bits)
@@ -527,46 +493,27 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                     value,
                     gpu.map_or(0, rocddi::topology::GpuInfo::maximum_scratch_aperture_bytes),
                 ),
-                AMD_AGENT_INFO_CLOCK_COUNTERS => {
-                    if gpu.is_some() {
-                        let Some(clock_counters) = clock_counters else {
-                            return ERROR;
-                        };
-                        match clock_counters {
-                            Ok(counters) => write_value(
-                                value,
-                                HsaAmdClockCounters {
-                                    gpu_clock_counter: counters.gpu,
-                                    cpu_clock_counter: counters.host,
-                                    system_clock_counter: counters
-                                        .system
-                                        .map_or(0, |sample| sample.ticks),
-                                    system_clock_frequency: counters
-                                        .system
-                                        .map_or(0, |sample| sample.info.frequency_hz),
-                                },
-                            ),
-                            Err(error) => map_error(error),
-                        }
-                    } else {
-                        write_value(
-                            value,
-                            HsaAmdClockCounters {
-                                gpu_clock_counter: 0,
-                                cpu_clock_counter: 0,
-                                system_clock_counter: 0,
-                                system_clock_frequency: 0,
-                            },
-                        )
-                    }
-                }
+                AMD_AGENT_INFO_CLOCK_COUNTERS => write_value(
+                    value,
+                    HsaAmdClockCounters {
+                        gpu_clock_counter: 0,
+                        cpu_clock_counter: 0,
+                        system_clock_counter: 0,
+                        system_clock_frequency: 0,
+                    },
+                ),
                 AMD_AGENT_INFO_PM4_EMULATION => write_value(value, false),
                 AMD_AGENT_INFO_LUID if gpu_only => write_value(value, HsaLuid::default()),
-                AMD_AGENT_INFO_HOST_ALLOC_DMABUF_SUPPORTED => write_value(value, host_alloc_dmabuf),
+                AMD_AGENT_INFO_HOST_ALLOC_DMABUF_SUPPORTED => {
+                    write_value(value, host_alloc_dmabuf_supported(agents.gpus.len()))
+                }
                 AMD_AGENT_INFO_REQUEST_PERSISTING_L2_CACHE_SIZE => {
-                    let Some(state) = persisting_l2_cache_size else {
+                    let Some(state) =
+                        device_agent.map(|device| device.persisting_l2_cache_size.clone())
+                    else {
                         return INVALID_ARGUMENT;
                     };
+                    drop(guard);
                     let requested = match state.lock() {
                         Ok(requested) => *requested,
                         Err(_) => return ERROR,
@@ -578,14 +525,31 @@ pub unsafe extern "C" fn hsa_agent_get_info(
                     gpu.map_or(0, |info| info.persisting_l2_cache_size_max as usize),
                 ),
                 AMD_AGENT_INFO_PCIE_STORES_NEED_FLUSH => {
-                    write_value(value, gpu_only && !host_xgmi_atomics)
+                    write_value(value, gpu_only && !host_xgmi_atomics())
                 }
-                AMD_AGENT_INFO_HOST_ATOMICS_SUPPORTED => write_value(value, host_xgmi_atomics),
-                AMD_AGENT_INFO_HAS_EXPERT_SCHED_MODE => match expert_scheduling {
-                    Some(Ok(supported)) => write_value(value, supported),
-                    Some(Err(error)) => map_error(error),
-                    None => INVALID_ARGUMENT,
-                },
+                AMD_AGENT_INFO_HOST_ATOMICS_SUPPORTED => write_value(value, host_xgmi_atomics()),
+                AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS => write_value(
+                    value,
+                    gpu_index.map_or(0, |index| {
+                        crate::memory::copy_svm::async_copy::broadcast_limit(runtime, index)
+                    }),
+                ),
+                AMD_AGENT_INFO_SCRATCH_LIMIT_CURRENT => {
+                    let Some(device) = device_agent else {
+                        return INVALID_AGENT;
+                    };
+                    let policy = &device.scratch;
+                    write_value(
+                        value,
+                        if policy.asynchronous {
+                            policy
+                                .async_limit
+                                .load(std::sync::atomic::Ordering::Acquire)
+                        } else {
+                            0
+                        },
+                    )
+                }
                 AMD_AGENT_INFO_CUID => write_value(value, [0_u8; 16]),
                 AMD_AGENT_INFO_KERNEL_CLUSTER_MAX_DIM | AMD_AGENT_INFO_KERNEL_WG_MAX_DIM
                     if gpu_only =>
@@ -847,7 +811,7 @@ pub unsafe extern "C" fn hsa_agent_major_extension_supported(
         let Some(runtime) = guard.as_ref() else {
             return NOT_INITIALIZED;
         };
-        if !valid_extension(extension) || result.is_null() {
+        if !valid_extension(extension) || version_minor.is_null() || result.is_null() {
             return INVALID_ARGUMENT;
         }
         // ROCr clears the result before validating the agent handle.
@@ -862,9 +826,6 @@ pub unsafe extern "C" fn hsa_agent_major_extension_supported(
             _ => true,
         });
         let supported = major_agent_extension_supported(extension, supported_gpu, version_major);
-        if supported && version_minor.is_null() {
-            return INVALID_ARGUMENT;
-        }
         // ROCr leaves version_minor untouched when the extension is unsupported.
         unsafe {
             if supported {

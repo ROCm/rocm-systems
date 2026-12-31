@@ -3,13 +3,16 @@
 
 #pragma once
 
+#include "common/defines.h"
 #include "common/static_object.hpp"
 #include "logger/debug.hpp"
 #include "utility.hpp"
 
 #include <fmt/format.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string_view>
@@ -24,7 +27,6 @@ enum class process_lifecycle : std::uint16_t
     init,
     active,
     finalized,
-    disabled,
 };
 
 enum class thread_lifecycle : std::uint16_t
@@ -78,7 +80,6 @@ struct fmt::formatter<rocprofsys::state::process_lifecycle>
             case rocprofsys::state::process_lifecycle::pre_init: str = "PreInit"; break;
             case rocprofsys::state::process_lifecycle::init: str = "Init"; break;
             case rocprofsys::state::process_lifecycle::active: str = "Active"; break;
-            case rocprofsys::state::process_lifecycle::disabled: str = "Disabled"; break;
             case rocprofsys::state::process_lifecycle::finalized:
                 str = "Finalized";
                 break;
@@ -157,7 +158,6 @@ public:
     static constexpr State Init      = State::init;
     static constexpr State Active    = State::active;
     static constexpr State Finalized = State::finalized;
-    static constexpr State Disabled  = State::disabled;
 
     process()                          = delete;
     process(const process&)            = delete;
@@ -173,14 +173,18 @@ public:
 
     [[gnu::cold]] static State set(State state_to_set)
     {
-        auto last_state = get();
-        if(state_to_set < last_state)
+        auto last_state = storage().load(std::memory_order_acquire);
+        do
         {
-            throw std::runtime_error(
-                fmt::format("State is being assigned to a lesser value :: {} -> {}",
-                            last_state, state_to_set));
-        }
-        storage().store(state_to_set, std::memory_order_relaxed);
+            if(state_to_set < last_state)
+            {
+                throw std::runtime_error(
+                    fmt::format("State is being assigned to a lesser value :: {} -> {}",
+                                last_state, state_to_set));
+            }
+        } while(!storage().compare_exchange_weak(last_state, state_to_set,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_acquire));
         LOG_DEBUG("Setting state :: {} -> {}", last_state, state_to_set);
         return last_state;
     }
@@ -236,7 +240,10 @@ public:
         {
             return get();
         }
-        return history().emplace_back(set(state_to_push));
+        auto const prior_state = get();
+        history().emplace_back(prior_state);
+        set(state_to_push);
+        return prior_state;
     }
 
     [[gnu::hot]] static State pop()
@@ -275,6 +282,25 @@ public:
         return scoped_guard{ state_to_set };
     }
 
+    /// Unlike scoped_guard, also applies when the thread state is Completed or Disabled.
+    class [[nodiscard]] override_guard
+    {
+    public:
+        explicit override_guard(State state_to_set) noexcept
+        : m_prior{ thread::set(state_to_set) }
+        {}
+
+        ~override_guard() { thread::set(m_prior); }
+
+        override_guard(const override_guard&)            = delete;
+        override_guard& operator=(const override_guard&) = delete;
+        override_guard(override_guard&&)                 = delete;
+        override_guard& operator=(override_guard&&)      = delete;
+
+    private:
+        State m_prior;
+    };
+
 private:
     static State& current() noexcept
     {
@@ -282,28 +308,31 @@ private:
         return current_state;
     }
 
+    static constexpr std::size_t k_history_capacity = 32;
+
     struct alignas(64) padded_history_t
     {
-        std::vector<State> entries;
+        std::vector<State> entries =
+            utility::get_reserved_vector<State>(k_history_capacity);
     };
 
     static std::vector<State>& history()
     {
         auto thread_index = utility::get_thread_index();
 
-        static auto state_history_array =
-            utility::get_filled_array<ROCPROFSYS_MAX_THREADS>([]() {
-                return padded_history_t{ utility::get_reserved_vector<State>(32) };
-            });
+        // Constructed in place: passing the array as an argument puts it on the stack.
+        static auto*& s_history =
+            common::static_object<std::array<padded_history_t, ROCPROFSYS_MAX_THREADS>>::
+                construct(common::do_not_destroy{});
 
         if(thread_index >= ROCPROFSYS_MAX_THREADS)
         {
             static thread_local auto local_vector =
-                utility::get_reserved_vector<State>(32);
+                utility::get_reserved_vector<State>(k_history_capacity);
             return local_vector;
         }
 
-        return state_history_array.at(thread_index).entries;
+        return s_history->at(thread_index).entries;
     }
 };
 }  // namespace rocprofsys::state

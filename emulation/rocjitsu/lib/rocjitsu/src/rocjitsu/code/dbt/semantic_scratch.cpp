@@ -49,9 +49,7 @@ bool SemanticScratchAllocator::window_is_allowed(uint16_t base,
     return false;
   }
 
-  RegisterSet candidate;
-  candidate.expand(RegisterRef{RegClass::VGPR, base, static_cast<uint8_t>(request.count)});
-  return !candidate.intersects(request.forbidden);
+  return !request.forbidden.intersects({RegClass::VGPR, base, static_cast<uint8_t>(request.count)});
 }
 
 SemanticScratchResult

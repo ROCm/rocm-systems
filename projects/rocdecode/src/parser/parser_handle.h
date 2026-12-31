@@ -37,7 +37,19 @@ public:
     bool NoError() { return error_.empty(); }
     const char* ErrorMsg() { return error_.c_str(); }
     void CaptureError(const std::string& err_msg) { error_ = err_msg; }
-    rocDecStatus ParseVideoData(RocdecSourceDataPacket *packet) { return roc_parser_->ParseVideoData(packet); }
+    rocDecStatus ParseVideoData(RocdecSourceDataPacket *packet) {
+        // The codec parser reads a copy of the packet, so that it and the end of stream check below see the same
+        // flags even if a display callback, which runs app code, changes the app's packet.
+        RocdecSourceDataPacket packet_copy = *packet;
+        rocDecStatus ret = roc_parser_->ParseVideoData(&packet_copy);
+        // Every codec parser flushes its remaining pictures for ROCDEC_PKT_ENDOFSTREAM, so the end of stream
+        // notification that ROCDEC_PKT_NOTIFY_EOS asks for is sent here, after them, as the last display callback.
+        // A packet that failed may not have been flushed, so it gets no notification.
+        if (ret == ROCDEC_SUCCESS && (packet_copy.flags & ROCDEC_PKT_ENDOFSTREAM) && (packet_copy.flags & ROCDEC_PKT_NOTIFY_EOS)) {
+            roc_parser_->NotifyEndOfStream();
+        }
+        return ret;
+    }
     rocDecStatus DestroyParser() { return DestroyParserInternal(); };
 
 private:

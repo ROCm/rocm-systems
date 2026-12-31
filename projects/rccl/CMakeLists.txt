@@ -176,7 +176,7 @@ endif()
 set(ROCSHMEM_CMAKE_OPTIONS "" CACHE STRING     "Extra cmake options passed to the rocSHMEM ExternalProject build")
 option(ENABLE_WARP_SPEED                       "Enable WARP_SPEED optimizations"               OFF)
 option(ENABLE_RCCL_EP_TESTS                    "Build rccl_ep multi-GPU tests; needs ENABLE_MPI_TESTS and a runtime with working cuMem symmetric memory" OFF)
-option(ENABLE_RCCL_EP_IN_LIBRCCL               "Compile rccl_ep into librccl.so instead of the standalone librccl_ep.so; gfx9 only" OFF)
+option(ENABLE_RCCL_EP_IN_LIBRCCL               "Compile rccl_ep into librccl.so instead of the standalone librccl_ep.so; gfx942 and gfx950 only" OFF)
 
 # Default GPU architectures to build
 #==================================================================================================
@@ -191,6 +191,8 @@ set(DEFAULT_GPUS
       gfx1101
       gfx1102
       gfx1151
+      gfx1170
+      gfx1171
       gfx1200
       gfx1201
       gfx1250)
@@ -399,19 +401,6 @@ if(NOT _enable_full_coverage_request STREQUAL "OFF")
       "${CMAKE_CXX_COMPILER}"
       RCCL_DEVICE_PROFILE_RT
       _device_coverage_capability_error)
-    if(NOT _device_coverage_capability_error)
-      rccl_compiler_supports_rdc_host_coverage(
-        "${CMAKE_CXX_COMPILER}"
-        "${CMAKE_BINARY_DIR}/CMakeFiles/rccl-rdc-coverage-probe"
-        _rdc_host_coverage_ok
-        _rdc_host_coverage_error)
-      if(NOT _rdc_host_coverage_ok)
-        string(CONCAT _device_coverage_capability_error
-          "it fails to compile -fgpu-rdc host code with -fprofile-instr-generate when the "
-          "file has a dynamic initializer (llvm/llvm-project#233655, fixed in ROCm 10.3). "
-          "Compiler output:\n${_rdc_host_coverage_error}")
-      endif()
-    endif()
     rccl_find_host_rocm_profile_runtime(
       "${CMAKE_CXX_COMPILER}"
       RCCL_HOST_ROCM_PROFILE_RT)
@@ -912,6 +901,11 @@ if(NCCL_EMIT_LLVM_IR)
   # nccl_device_header_symlinks provides the un-suffixed core.h/comm.h/gin.h
   # aliases (hipify renames them to *_tmp.h) that the verbatim IR wrapper needs.
   add_dependencies(llvm_ir copy_nccl_device_headers nccl_device_header_symlinks)
+  # A GIN build's device headers include the rocSHMEM GDA headers that
+  # copy_rocshmem_headers copies into the build tree.
+  if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
+    add_dependencies(llvm_ir copy_rocshmem_headers)
+  endif()
   # Convenience aggregate target: builds librccl.so together with the bitcode.
   add_custom_target(rccl_with_ir ALL DEPENDS rccl llvm_ir)
 endif()
@@ -919,6 +913,9 @@ if(NCCL_EMIT_LTO_IR)
   # Same staged-header dependency as llvm_ir: the LTO IR is compiled from the
   # identical translation unit, so it needs the hipify pass to have run too.
   add_dependencies(ltoir copy_nccl_device_headers nccl_device_header_symlinks)
+  if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
+    add_dependencies(ltoir copy_rocshmem_headers)
+  endif()
   # Convenience aggregate target: builds librccl.so together with the LTO IR.
   add_custom_target(rccl_with_ltoir ALL DEPENDS rccl ltoir)
 endif()

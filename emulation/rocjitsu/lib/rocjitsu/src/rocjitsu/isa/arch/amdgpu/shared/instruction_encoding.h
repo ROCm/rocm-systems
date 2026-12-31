@@ -227,17 +227,18 @@ constexpr std::array<uint8_t, 4> shader_export_sources(const Encoding &inst) {
 
 class Gfx10ShaderExportOperands {
 public:
+  static constexpr uint8_t kNull = 9;
   uint8_t target, enabled;
   bool compressed;
   std::array<uint8_t, 4> sources;
 
   bool valid() const {
-    return (target <= 9 || (target >= 12 && target <= 16) || target == 20 || target >= 32) &&
+    return (target <= kNull || (target >= 12 && target <= 16) || target == 20 || target >= 32) &&
            (!compressed || !((enabled ^ (enabled >> 1)) & 5u));
   }
 
   template <typename Visit> void for_each_source(uint32_t allocation, Visit visit) const {
-    if (target == 9) {
+    if (target == kNull) {
       return;
     }
     for (unsigned channel = 0; channel < 4; channel += compressed ? 2 : 1) {
@@ -257,6 +258,16 @@ public:
   bool done;
   bool row_from_m0;
   std::array<uint8_t, 4> sources;
+
+  /// GFX10 compressed exports read RG from VSRC0 and BA from VSRC1.
+  template <typename Encoding> static ShaderExportOperands decode_gfx10(const Encoding &inst) {
+    uint8_t components = inst.tgt == Gfx10ShaderExportOperands::kNull ? 0 : inst.en;
+    if (inst.compr) {
+      components = (components & 1u) | ((components >> 1u) & 2u);
+    }
+    return {static_cast<uint8_t>(inst.tgt), components, bool(inst.done), false,
+            shader_export_sources(inst)};
+  }
 
   /// Decode the shared GFX11 EXP and GFX12 VEXPORT operand layout.
   template <typename Encoding> static ShaderExportOperands decode(const Encoding &inst) {
@@ -305,17 +316,17 @@ struct CvtScaleSelection {
     return {base, pair, 1};
   }
 
-  // Table 37. Bit 3 selects Block16. In Block32, bit 0 selects the scale half-wave
-  // and bits 1 and 2 contribute 2 and 1 to the byte index shared by both data halves.
-  // In Block16, bit 1 selects both the scale half-wave and byte pair. Bit 0 is
-  // ignored. Selectors 12..15 are reserved.
+  // Bit 3 selects Block16. Bit 0 selects the scale half-wave in both modes.
+  // In Block16, bit 1 chooses byte pair 0/1 or 2/3. Table 37 lists the wrong
+  // scale half-wave for selectors 9 and 10. In Block32, bits 1 and 2 contribute
+  // 2 and 1 to the byte index shared by both data halves. Selectors 12..15 are reserved.
   static constexpr CvtScaleSelection f8(unsigned opsel) {
+    const auto base = static_cast<uint8_t>((opsel & 1) * 16);
+    const auto pair = static_cast<uint8_t>(opsel & 2);
     if (opsel & 8) {
-      const unsigned half = (opsel >> 1) & 1;
-      return {static_cast<uint8_t>(half * 16), static_cast<uint8_t>(half * 2), 1};
+      return {base, pair, 1};
     }
-    return {static_cast<uint8_t>((opsel & 1) * 16),
-            static_cast<uint8_t>((opsel & 2) | ((opsel >> 2) & 1)), 0};
+    return {base, static_cast<uint8_t>(pair | ((opsel >> 2) & 1)), 0};
   }
 
   constexpr unsigned lane(unsigned data_lane) const { return (data_lane & ~16u) | lane_base; }
@@ -328,6 +339,15 @@ constexpr bool has_gfx11_plus_image_operands(rocjitsu::IsaFamily arch) {
   return arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
          arch == rocjitsu::IsaFamily::Rdna4;
 }
+
+/// Zero controls describe two full-wave MFMA source operands.
+struct MfmaBroadcast {
+  uint8_t cbsz = 0;
+  uint8_t abid = 0;
+  uint8_t blgp = 0;
+  uint8_t block_lanes = 0; ///< Zero selects full-wave grouping.
+  bool gfx950_f32 = false;
+};
 
 /// @brief Decoded register-access modifiers.
 /// @details This view contains no wave state or values.
@@ -349,6 +369,7 @@ struct RegisterModifiers {
   const Operand *packed_store_data = nullptr; // Only the low half of the final word is stored.
   bool exec_all_if_nonzero = false;
   bool exec_whole_quads = false;
+  MfmaBroadcast mfma;
 
   /// VADDR operand enabling coordinate tracking.
   const Operand *image_address = nullptr;
@@ -358,6 +379,8 @@ struct RegisterModifiers {
   /// Leading VADDR words read for every active lane. The remaining ray words are
   /// read only for lanes whose pointer can fetch a complete node from that resource.
   uint8_t bvh_pointer_words = 0;
+  /// GFX12 paired BVH forms also consume one or two trailing offsets.
+  uint8_t bvh_offset_words = 0;
   const Operand *image_atomic_data = nullptr;
   const Operand *image_resource = nullptr;
   bool image_resource_info = false;
@@ -696,7 +719,7 @@ enum SdwaUnused : uint32_t {
   UNUSED_PRESERVE = 2,
 };
 
-/// @brief Semantic arithmetic result format for SDWA output modifiers.
+/// @brief Result-layout metadata used by SDWA conversion bindings.
 enum class ResultFormat {
   NONE,
   F16,
@@ -715,6 +738,12 @@ enum class SourceModifierFormat {
   BF16,
   F32,
 };
+
+// A plain half comparison reads the low word of a DWORD source. The
+// encoded sign modifiers request an observation of the selected source width.
+inline uint32_t half_compare_read_selection(uint32_t selection, bool absolute, bool negate) {
+  return selection == DWORD && !absolute && !negate ? uint32_t{WORD_0} : selection;
+}
 
 } // namespace sdwa
 

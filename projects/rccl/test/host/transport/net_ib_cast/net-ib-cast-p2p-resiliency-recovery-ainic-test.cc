@@ -129,6 +129,19 @@ TEST_F(P2pResiliencyRecoveryAinicMicrotest, RestoreAinic_Receiver_AlsoRecreatesT
   EXPECT_EQ(ctx_.nLocalQpns, 1);  // the flush QP talks to itself: its QPN is not exchanged
 }
 
+TEST_F(P2pResiliencyRecoveryAinicMicrotest, RestoreAinic_RmaQpsKeepTheirConnectionIndex) {
+  ncclIbNetCommBase* base = Make(false, 1, 1, 0);
+  ncclIbQp* flush = WithFlushQp(0);
+  base->qps[0].isRMA = flush->isRMA = true;
+  base->qps[0].rmaIdx = flush->rmaIdx = 3;
+  ASSERT_EQ(IbCastPortRecoveryQpsRestoreAinic(&ctx_), ncclSuccess);
+  ASSERT_EQ(creates_.size(), 2u);
+  for (const ncclIbQpCreateAttr& attr : creates_) {
+    EXPECT_TRUE(attr.isRMA);
+    EXPECT_EQ(attr.rmaIdx, 3);
+  }
+}
+
 TEST_F(P2pResiliencyRecoveryAinicMicrotest, RestoreAinic_FlushDisabled_LeavesFlushQpAlone) {
   Make(false, 1, 1, 0);
   ncclIbQp* flush = WithFlushQp(0);

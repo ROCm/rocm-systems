@@ -3,8 +3,10 @@
 
 foreach(mode IN ITEMS local daemon attach)
     set(arguments)
-    if(NOT mode STREQUAL "local")
-        list(APPEND arguments "--${mode}")
+    if(mode STREQUAL "daemon")
+        list(APPEND arguments "--daemon")
+    elseif(mode STREQUAL "attach")
+        list(APPEND arguments "--attach" "default")
     endif()
     execute_process(
         COMMAND

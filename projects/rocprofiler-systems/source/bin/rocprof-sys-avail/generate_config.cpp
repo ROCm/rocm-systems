@@ -170,7 +170,7 @@ struct setting_serialization<tsettings<Tp>, custom_setting_serializer>
             }
             if(custom_setting_serializer::options[CATEGORY])
             {
-                _ar(cereal::make_nvp("description", _val.get_categories()));
+                _ar(cereal::make_nvp("categories", _val.get_categories()));
             }
             if(custom_setting_serializer::options[VAL])
             {

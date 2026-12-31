@@ -138,6 +138,15 @@ def run_trial(library, name, operation, operations, size, baseline_probes):
             time.perf_counter_ns() - started)
 
 
+def check_bytes(address, size, value):
+    chunk = 64 * 1024
+    expected = bytes([value]) * chunk
+    for offset in range(0, size, chunk):
+        length = min(chunk, size - offset)
+        if ctypes.string_at(address + offset, length) != expected[:length]:
+            raise RuntimeError(f"incorrect payload in chunk at offset {offset}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", default="target/debug/librocddi_runtime.so")
@@ -160,15 +169,19 @@ def main():
         destination = ctypes.create_string_buffer(size)
         source_address = ctypes.addressof(source)
         destination_address = ctypes.addressof(destination)
+        ctypes.memset(source_address, 0xa5, size)
         print("scenario,phase,operations,bytes,query_samples,query_p50_us,"
               "query_p95_us,query_p99_us,query_max_us,elapsed_ms")
         run_trial(library, "copy", lambda: status(library.hsa_memory_copy,
                   destination_address, source_address, size),
                   args.operations, size, args.baseline_probes)
+        # Check outside the timer. Compare in chunks to bound temporary storage.
+        check_bytes(destination_address, size, 0xa5)
         fill_pointer = host_pool(library, size)
         run_trial(library, "fill", lambda: status(library.hsa_amd_memory_fill,
                   fill_pointer, 0x5a5a5a5a, size // 4),
                   args.operations, size, args.baseline_probes)
+        check_bytes(fill_pointer.value, size, 0x5a)
     finally:
         if fill_pointer is not None:
             status(library.hsa_amd_memory_pool_free, fill_pointer)

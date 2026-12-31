@@ -16,23 +16,23 @@ use crate::device::gpu::kernel_queue::{
 use crate::memory::storage::{Owned, Shared};
 use crate::{Error, ErrorKind};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::Instant;
 
 const IDLE: u64 = 0;
 const SUBMITTING: u64 = u64::MAX;
-const TERMINAL_DRIVER: u8 = 1;
-const TERMINAL_CONTRACT: u8 = 2;
-const TERMINAL_LOST: u8 = 3;
+// Positive terminal codes preserve a native errno.
+const TERMINAL_CONTRACT: i32 = -1;
+const TERMINAL_LOST: i32 = -2;
 
 fn retire_slot(slot: &AtomicU64, retired: &AtomicU64, submission: u64) {
     retired.fetch_max(submission, Ordering::AcqRel);
     let _ = slot.compare_exchange(submission, IDLE, Ordering::AcqRel, Ordering::Acquire);
 }
 
-// A mismatched DRM sequence cannot prove retirement of this submission. The
+// An unverified DRM sequence cannot prove retirement of this submission. The
 // preattached timeline point is the only independent completion evidence.
-fn resolve_mismatched_sequence(
+fn resolve_unverified_sequence(
     slot: &AtomicU64,
     retired: &AtomicU64,
     submission: u64,
@@ -41,10 +41,7 @@ fn resolve_mismatched_sequence(
     match result {
         Ok(true) => {
             retire_slot(slot, retired, submission);
-            Err(error(
-                ErrorKind::DriverContract,
-                "DRM returned an unexpected command sequence",
-            ))
+            Ok(KernelQueueWait::Retired)
         }
         Ok(false) => Ok(KernelQueueWait::TimedOut),
         Err(source) => Err(native_error("DRM command timeline wait", source)),
@@ -87,12 +84,11 @@ pub(crate) struct KfdKernelQueue {
     accepted: AtomicU64,
     /// Highest submission whose retirement has been proved.
     retired: AtomicU64,
-    /// A failed submission may have reached native execution.
-    ambiguous_submission: AtomicBool,
-    /// Native sequence did not match the expected submission identity.
-    sequence_mismatch: AtomicBool,
-    /// Sticky terminal error classification.
-    terminal: AtomicU8,
+    /// Copyout did not establish the expected native sequence. Only the
+    /// attached timeline point can prove this submission retired.
+    unverified_sequence: AtomicBool,
+    /// Sticky terminal status, including the native errno where available.
+    terminal: AtomicI32,
     /// Context release may have completed despite an error.
     context_free_ambiguous: bool,
     /// Timeline destruction may have completed despite an error.
@@ -135,9 +131,8 @@ impl KfdKernelQueue {
             slot: AtomicU64::new(IDLE),
             accepted: AtomicU64::new(0),
             retired: AtomicU64::new(0),
-            ambiguous_submission: AtomicBool::new(false),
-            sequence_mismatch: AtomicBool::new(false),
-            terminal: AtomicU8::new(0),
+            unverified_sequence: AtomicBool::new(false),
+            terminal: AtomicI32::new(0),
             context_free_ambiguous: false,
             syncobj_destroy_ambiguous: false,
         });
@@ -185,24 +180,15 @@ impl KfdKernelQueue {
         Ok(queue)
     }
 
-    fn observe_terminal(&self, kind: ErrorKind) {
-        let code = match kind {
-            ErrorKind::DeviceLost => TERMINAL_LOST,
-            ErrorKind::DriverContract => TERMINAL_CONTRACT,
-            _ => TERMINAL_DRIVER,
+    fn observe_terminal(&self, code: i32) {
+        let code = if self.vm.has_latched_loss() {
+            TERMINAL_LOST
+        } else {
+            code
         };
         let _ = self
             .terminal
             .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
-    }
-
-    fn terminal_kind(&self) -> Option<ErrorKind> {
-        match self.terminal.load(Ordering::Acquire) {
-            0 => None,
-            TERMINAL_DRIVER => Some(ErrorKind::Driver),
-            TERMINAL_CONTRACT => Some(ErrorKind::DriverContract),
-            _ => Some(ErrorKind::DeviceLost),
-        }
     }
 
     fn check_process(&self) -> Result<(), Error> {
@@ -219,8 +205,8 @@ impl KfdKernelQueue {
     pub(super) fn submit(&self, command: KernelCommand) -> Result<u64, Error> {
         self.check_process()?;
         let byte_length = validate_command(command)?;
-        if let Some(kind) = self.terminal_kind() {
-            return Err(error(kind, "kernel queue has a terminal failure"));
+        if let Some(failure) = self.status().terminal_error() {
+            return Err(failure);
         }
         if self
             .slot
@@ -230,8 +216,8 @@ impl KfdKernelQueue {
             // Reclaim a completed native slot once before rejecting work. A
             // concurrent submitter may still own the publication claim.
             let status = self.refresh_status()?;
-            if let Some(kind) = status.terminal {
-                return Err(error(kind, "kernel queue has a terminal failure"));
+            if let Some(failure) = status.terminal_error() {
+                return Err(failure);
             }
             if self
                 .slot
@@ -244,12 +230,9 @@ impl KfdKernelQueue {
                 ));
             }
         }
-        if self.vm.has_latched_loss() {
-            self.observe_terminal(ErrorKind::DeviceLost);
-        }
-        if let Some(kind) = self.terminal_kind() {
+        if let Some(failure) = self.status().terminal_error() {
             self.slot.store(IDLE, Ordering::Release);
-            return Err(error(kind, "kernel queue has a terminal failure"));
+            return Err(failure);
         }
         let Some(submission) = self
             .accepted
@@ -298,23 +281,23 @@ impl KfdKernelQueue {
         ) {
             Ok(native_sequence) => {
                 if native_sequence != submission {
-                    self.sequence_mismatch.store(true, Ordering::Release);
-                    self.observe_terminal(ErrorKind::DriverContract);
+                    self.unverified_sequence.store(true, Ordering::Release);
+                    self.observe_terminal(TERMINAL_CONTRACT);
                 }
                 self.slot.store(submission, Ordering::Release);
                 self.accepted.store(submission, Ordering::Release);
                 Ok(submission)
             }
             Err(source) if source.raw_os_error() == Some(errno::EFAULT) => {
-                self.observe_terminal(ErrorKind::DriverContract);
-                self.ambiguous_submission.store(true, Ordering::Release);
+                self.observe_terminal(errno::EFAULT);
+                self.unverified_sequence.store(true, Ordering::Release);
                 self.slot.store(submission, Ordering::Release);
                 self.accepted.store(submission, Ordering::Release);
                 Ok(submission)
             }
             Err(source) => {
                 if source.raw_os_error() == Some(errno::ENODEV) {
-                    self.observe_terminal(ErrorKind::DeviceLost);
+                    self.observe_terminal(errno::ENODEV);
                 }
                 self.slot.store(IDLE, Ordering::Release);
                 Err(native_error("DRM command submission", source))
@@ -323,11 +306,23 @@ impl KfdKernelQueue {
     }
 
     pub(super) fn status(&self) -> KernelQueueStatus {
+        // Retirement is published after any execution failure. Acquiring the
+        // frontier first ensures a completed failure can never appear active.
+        let retired_submission = self.retired.load(Ordering::Acquire);
+        let code = self.terminal.load(Ordering::Acquire);
+        let terminal = match code {
+            0 => self.vm.has_latched_loss().then_some(ErrorKind::DeviceLost),
+            TERMINAL_LOST | errno::ENODEV => Some(ErrorKind::DeviceLost),
+            TERMINAL_CONTRACT | errno::EFAULT => Some(ErrorKind::DriverContract),
+            _ => Some(ErrorKind::Driver),
+        };
         KernelQueueStatus {
-            retired_submission: self.retired.load(Ordering::Acquire),
-            terminal: self
-                .terminal_kind()
-                .or_else(|| self.vm.has_latched_loss().then_some(ErrorKind::DeviceLost)),
+            retired_submission,
+            terminal,
+            native_status: (code > 0).then_some(crate::NativeStatus {
+                domain: crate::NativeStatusDomain::Errno,
+                code: code.unsigned_abs(),
+            }),
         }
     }
 
@@ -335,12 +330,7 @@ impl KfdKernelQueue {
         self.check_process()?;
         let accepted = self.accepted.load(Ordering::Acquire);
         if accepted > self.retired.load(Ordering::Acquire) {
-            match self.wait(accepted, 0, 0) {
-                Err(error) if self.retired.load(Ordering::Acquire) < accepted => {
-                    return Err(error);
-                }
-                _ => {}
-            }
+            self.observe_submission(accepted, Some(0))?;
         }
         Ok(self.status())
     }
@@ -360,13 +350,11 @@ impl KfdKernelQueue {
                 "unknown kernel submission",
             ));
         }
-        if submission <= self.retired.load(Ordering::Acquire) {
-            return Ok(KernelQueueWait::Retired);
-        }
-        let context_id = self
-            .context_id
-            .ok_or_else(|| error(ErrorKind::Internal, "kernel queue context was released"))?;
-        let remaining = if timeout_nanoseconds == u64::MAX {
+        let remaining = if self.status().terminal.is_some() {
+            // A copy fault may have left no native submission to wait on.
+            // Attempt retirement once without blocking on a failed queue.
+            Some(0)
+        } else if timeout_nanoseconds == u64::MAX {
             None
         } else {
             Some(
@@ -374,15 +362,30 @@ impl KfdKernelQueue {
                     .saturating_sub(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)),
             )
         };
-        if self.sequence_mismatch.load(Ordering::Acquire) {
+        let result = self.observe_submission(submission, remaining)?;
+        self.status().terminal_error().map_or(Ok(result), Err)
+    }
+
+    fn observe_submission(
+        &self,
+        submission: u64,
+        remaining: Option<u64>,
+    ) -> Result<KernelQueueWait, Error> {
+        if submission <= self.retired.load(Ordering::Acquire) {
+            return Ok(KernelQueueWait::Retired);
+        }
+        let context_id = self
+            .context_id
+            .ok_or_else(|| error(ErrorKind::Internal, "kernel queue context was released"))?;
+        if self.unverified_sequence.load(Ordering::Acquire) {
             let syncobj = self
                 .completion_syncobj
                 .ok_or_else(|| error(ErrorKind::Internal, "kernel queue fence was released"))?;
-            return resolve_mismatched_sequence(
+            return resolve_unverified_sequence(
                 &self.slot,
                 &self.retired,
                 submission,
-                drm::wait_timeline_point(self.vm.render()?, syncobj, submission, remaining),
+                drm::wait_timeline_point(self.vm.render()?, syncobj, submission, Some(0)),
             );
         }
         let result = drm::wait_submission(
@@ -395,36 +398,32 @@ impl KfdKernelQueue {
         match result {
             Ok(true) => {
                 self.retire(submission);
-                if let Some(kind) = self.terminal_kind() {
-                    Err(error(kind, "kernel queue has a terminal failure"))
-                } else {
-                    Ok(KernelQueueWait::Retired)
-                }
+                Ok(KernelQueueWait::Retired)
             }
             Ok(false) => Ok(KernelQueueWait::TimedOut),
             Err(source) => {
-                if source.raw_os_error() == Some(errno::EINVAL)
-                    && self.ambiguous_submission.load(Ordering::Acquire)
+                // An interrupted observation leaves the result unknown and
+                // retryable. Fence errors can be returned even after a point
+                // signals. Latch the failure before publishing independent
+                // retirement evidence or making the slot reusable.
+                if let Some(
+                    code @ (errno::EIO | errno::EINVAL | errno::ENODEV | errno::ECANCELED),
+                ) = source.raw_os_error()
                 {
-                    // A private, primed context cannot allocate a future
-                    // sequence without this queue. EINVAL here proves the
-                    // ambiguous submission never reached native acceptance.
-                    self.retire(submission);
-                } else if let Some(syncobj) = self.completion_syncobj {
-                    // Fence errors make WAIT_CS return errno even after the
-                    // fence signals. The timeline can independently prove
-                    // retirement without interpreting that error as progress.
-                    if matches!(
-                        drm::wait_timeline_point(self.vm.render()?, syncobj, submission, Some(0)),
-                        Ok(true)
-                    ) {
-                        self.retire(submission);
+                    self.observe_terminal(code);
+                    if let Some(syncobj) = self.completion_syncobj {
+                        if matches!(
+                            drm::wait_timeline_point(
+                                self.vm.render()?,
+                                syncobj,
+                                submission,
+                                Some(0)
+                            ),
+                            Ok(true)
+                        ) {
+                            self.retire(submission);
+                        }
                     }
-                }
-                if source.raw_os_error() == Some(errno::ENODEV) || self.vm.has_latched_loss() {
-                    self.observe_terminal(ErrorKind::DeviceLost);
-                } else if matches!(source.raw_os_error(), Some(errno::EIO | errno::EINVAL)) {
-                    self.observe_terminal(ErrorKind::Driver);
                 }
                 Err(native_error("DRM command completion wait", source))
             }
@@ -453,6 +452,9 @@ impl KfdKernelQueue {
         if let Some(context_id) = self.context_id {
             if let Err(source) = drm::destroy_context(render, context_id) {
                 self.context_free_ambiguous = source.raw_os_error() == Some(errno::EFAULT);
+                if self.context_free_ambiguous {
+                    self.observe_terminal(errno::EFAULT);
+                }
                 return Err(native_error("DRM command context release", source));
             }
             self.context_id = None;
@@ -460,6 +462,9 @@ impl KfdKernelQueue {
         if let Some(syncobj) = self.completion_syncobj {
             if let Err(source) = drm::destroy_syncobj(render, syncobj) {
                 self.syncobj_destroy_ambiguous = source.raw_os_error() == Some(errno::EFAULT);
+                if self.syncobj_destroy_ambiguous {
+                    self.observe_terminal(errno::EFAULT);
+                }
                 return Err(native_error("DRM completion object release", source));
             }
             self.completion_syncobj = None;
@@ -515,6 +520,135 @@ mod tests {
             public_memory_bytes: 0,
         };
         memory::queue_fixture(kfd, File::open("/dev/null").unwrap(), node)
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn setup_retains_the_render_vm_only_for_unconfirmed_native_ownership() {
+        use drm::TestCall::*;
+
+        for (calls, retained) in [
+            (vec![FailCreateSyncobj(errno::ENOMEM)], false),
+            (vec![FailCreateSyncobj(errno::EFAULT)], true),
+            (
+                vec![
+                    CreateSyncobj(7),
+                    FailCreateContext(errno::ENOMEM),
+                    DestroySyncobj,
+                ],
+                false,
+            ),
+            (
+                vec![
+                    CreateSyncobj(7),
+                    FailCreateContext(errno::EFAULT),
+                    DestroySyncobj,
+                ],
+                true,
+            ),
+            (
+                vec![
+                    CreateSyncobj(7),
+                    CreateContext(5),
+                    WaitSubmission(Ok(false)),
+                    DestroyContext,
+                    DestroySyncobj,
+                ],
+                false,
+            ),
+        ] {
+            let vm = scripted_vm();
+            let before = Shared::strong_count(&vm);
+            drm::with_script(calls, || {
+                assert!(KfdKernelQueue::create(vm.clone(), KernelQueueFormat::Pm4).is_err());
+            });
+            assert_eq!(Shared::strong_count(&vm), before + usize::from(retained));
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn rejected_commands_leave_the_slot_reusable_until_device_loss() {
+        use drm::TestCall::*;
+
+        drm::with_script(
+            [
+                CreateSyncobj(7),
+                CreateContext(5),
+                WaitSubmission(Ok(true)),
+                Submit(Err(errno::ENOMEM)),
+                Submit(Ok(1)),
+                WaitSubmission(Ok(true)),
+                Submit(Err(errno::ENODEV)),
+                DestroyContext,
+                DestroySyncobj,
+            ],
+            || {
+                let mut queue =
+                    KfdKernelQueue::create(scripted_vm(), KernelQueueFormat::Pm4).unwrap();
+                for (device_address, byte_length) in [
+                    (0, 4),
+                    (1, 4),
+                    (4, 0),
+                    (4, 3),
+                    (u64::MAX - 3, 4),
+                    (4, 1_u64 << 32),
+                ] {
+                    assert_eq!(
+                        queue
+                            .submit(KernelCommand {
+                                device_address,
+                                byte_length
+                            })
+                            .unwrap_err()
+                            .kind(),
+                        ErrorKind::InvalidArgument
+                    );
+                }
+                let command = KernelCommand {
+                    device_address: 0x1000,
+                    byte_length: 4,
+                };
+                assert_eq!(
+                    queue
+                        .submit(command)
+                        .unwrap_err()
+                        .native_status()
+                        .unwrap()
+                        .errno_code(),
+                    Some(errno::ENOMEM)
+                );
+                assert_eq!(queue.status().terminal, None);
+                assert_eq!(queue.submit(command).unwrap(), 1);
+                for unknown in [0, 2] {
+                    assert_eq!(
+                        queue.wait(unknown, 0, 0).unwrap_err().kind(),
+                        ErrorKind::InvalidArgument
+                    );
+                }
+                assert_eq!(
+                    queue.wait(1, u64::MAX, 0).unwrap(),
+                    KernelQueueWait::Retired
+                );
+                assert_eq!(
+                    queue
+                        .submit(command)
+                        .unwrap_err()
+                        .native_status()
+                        .unwrap()
+                        .errno_code(),
+                    Some(errno::ENODEV)
+                );
+                let status = queue.status();
+                assert_eq!(status.terminal, Some(ErrorKind::DeviceLost));
+                assert_eq!(status.retired_submission, 1);
+                assert_eq!(
+                    queue.submit(command).unwrap_err().kind(),
+                    ErrorKind::DeviceLost
+                );
+                queue.destroy().unwrap();
+            },
+        );
     }
 
     #[test]
@@ -643,6 +777,96 @@ mod tests {
 
     #[test]
     #[allow(clippy::unwrap_used)]
+    fn signaled_timeline_does_not_hide_canceled_command_or_wait_error() {
+        drm::with_script(
+            [
+                drm::TestCall::CreateSyncobj(7),
+                drm::TestCall::CreateContext(5),
+                drm::TestCall::WaitSubmission(Ok(true)),
+                drm::TestCall::Submit(Ok(1)),
+                drm::TestCall::WaitSubmission(Err(errno::EINTR)),
+                drm::TestCall::WaitSubmission(Err(errno::ECANCELED)),
+                drm::TestCall::WaitTimeline(Ok(true)),
+                drm::TestCall::DestroyContext,
+                drm::TestCall::DestroySyncobj,
+            ],
+            || {
+                let mut queue =
+                    KfdKernelQueue::create(scripted_vm(), KernelQueueFormat::Pm4).unwrap();
+                let command = KernelCommand {
+                    device_address: 0x1000,
+                    byte_length: 4,
+                };
+                let submission = queue.submit(command).unwrap();
+                let error = queue.refresh_status().unwrap_err();
+                assert_eq!(
+                    error.native_status().unwrap().errno_code(),
+                    Some(errno::EINTR)
+                );
+                assert_eq!(queue.status().terminal, None);
+                assert_eq!(queue.status().retired_submission, 0);
+                let error = queue.refresh_status().unwrap_err();
+                let status = queue.status();
+                assert_eq!(status.retired_submission, submission);
+                assert_eq!(status.terminal, Some(ErrorKind::Driver));
+                for failure in [
+                    error,
+                    status.terminal_error().unwrap(),
+                    queue.wait(submission, 0, 0).unwrap_err(),
+                    queue.submit(command).unwrap_err(),
+                ] {
+                    assert_eq!(
+                        failure.native_status().unwrap().errno_code(),
+                        Some(errno::ECANCELED)
+                    );
+                }
+                queue.destroy().unwrap();
+            },
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn failed_submission_copyout_requires_independent_timeline_retirement() {
+        drm::with_script(
+            [
+                drm::TestCall::CreateSyncobj(7),
+                drm::TestCall::CreateContext(5),
+                drm::TestCall::WaitSubmission(Ok(true)),
+                drm::TestCall::Submit(Err(errno::EFAULT)),
+                drm::TestCall::WaitTimeline(Err(errno::EINVAL)),
+                drm::TestCall::WaitTimeline(Err(errno::ETIMEDOUT)),
+                drm::TestCall::WaitTimeline(Ok(true)),
+                drm::TestCall::DestroyContext,
+                drm::TestCall::DestroySyncobj,
+            ],
+            || {
+                let mut queue =
+                    KfdKernelQueue::create(scripted_vm(), KernelQueueFormat::Pm4).unwrap();
+                let submission = queue
+                    .submit(KernelCommand {
+                        device_address: 0x1000,
+                        byte_length: 4,
+                    })
+                    .unwrap();
+                assert_eq!(submission, 1);
+                assert_eq!(queue.status().terminal, Some(ErrorKind::DriverContract));
+                assert!(queue.refresh_status().is_err());
+                assert_eq!(queue.status().retired_submission, 0);
+                assert_eq!(queue.destroy().unwrap_err().kind(), ErrorKind::Busy);
+                let error = queue.wait(submission, 0, 0).unwrap_err();
+                assert_eq!(
+                    error.native_status().unwrap().errno_code(),
+                    Some(errno::EFAULT)
+                );
+                assert_eq!(queue.status().retired_submission, submission);
+                queue.destroy().unwrap();
+            },
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
     fn occupied_submission_slot_checks_progress_before_busy() {
         let vm = scripted_vm();
         drm::with_script(
@@ -702,8 +926,8 @@ mod tests {
                 assert_eq!(submission, 1);
                 assert_eq!(queue.status().terminal, Some(ErrorKind::DriverContract));
                 assert_eq!(
-                    queue.wait(submission, 0, 0).unwrap(),
-                    KernelQueueWait::TimedOut
+                    queue.wait(submission, 0, 0).unwrap_err().kind(),
+                    ErrorKind::DriverContract
                 );
                 assert_eq!(queue.status().retired_submission, 0);
                 assert_eq!(
@@ -741,6 +965,15 @@ mod tests {
                 let mut old = KfdKernelQueue::create(vm.clone(), KernelQueueFormat::Pm4).unwrap();
                 assert!(old.destroy().is_err());
                 let mut next = KfdKernelQueue::create(vm.clone(), KernelQueueFormat::Pm4).unwrap();
+                assert_eq!(
+                    old.submit(KernelCommand {
+                        device_address: 0x1000,
+                        byte_length: 4,
+                    })
+                    .unwrap_err()
+                    .kind(),
+                    ErrorKind::DriverContract
+                );
                 assert_eq!(old.destroy().unwrap_err().kind(), ErrorKind::DriverContract);
                 next.destroy().unwrap();
             },
@@ -798,13 +1031,13 @@ mod tests {
         let slot = AtomicU64::new(1);
         let retired = AtomicU64::new(0);
         assert!(matches!(
-            resolve_mismatched_sequence(&slot, &retired, 1, Ok(false)),
+            resolve_unverified_sequence(&slot, &retired, 1, Ok(false)),
             Ok(KernelQueueWait::TimedOut)
         ));
         assert_eq!(slot.load(Ordering::Acquire), 1);
         assert_eq!(retired.load(Ordering::Acquire), 0);
 
-        let failed_wait = resolve_mismatched_sequence(
+        let failed_wait = resolve_unverified_sequence(
             &slot,
             &retired,
             1,
@@ -814,11 +1047,8 @@ mod tests {
         assert_eq!(slot.load(Ordering::Acquire), 1);
         assert_eq!(retired.load(Ordering::Acquire), 0);
 
-        let completed = resolve_mismatched_sequence(&slot, &retired, 1, Ok(true));
-        assert_eq!(
-            completed.err().map(|failure| failure.kind()),
-            Some(ErrorKind::DriverContract)
-        );
+        let completed = resolve_unverified_sequence(&slot, &retired, 1, Ok(true));
+        assert!(matches!(completed, Ok(KernelQueueWait::Retired)));
         assert_eq!(slot.load(Ordering::Acquire), IDLE);
         assert_eq!(retired.load(Ordering::Acquire), 1);
     }

@@ -22,10 +22,10 @@ namespace rocjitsu::arith::test {
 // binary32 rounding before output scaling.
 inline float unary_reference(int op, float input, uint32_t flags) {
   double x = input;
-  if (flags & RJ_ARITH_ALU_ABS_A) {
+  if (flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     x = std::abs(x);
   }
-  if (flags & RJ_ARITH_ALU_NEG_A) {
+  if (flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     x = -x;
   }
   bool flush = op >= 4 && op <= 8;
@@ -83,7 +83,7 @@ inline float unary_reference(int op, float input, uint32_t flags) {
     result = std::copysign(0.0f, result);
   }
   result = rocjitsu::arith::test::omod_f32_reference(result, flags);
-  if (flags & RJ_ARITH_ALU_CLAMP) {
+  if (flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     result = std::isnan(result) || result <= 0 ? 0 : std::min(result, 1.0f);
   }
   return result;
