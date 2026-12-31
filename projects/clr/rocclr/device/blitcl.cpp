@@ -100,7 +100,8 @@ const char* BlitLinearSourceCode = BLIT_KERNELS(
 
     // copy_mode is the element size (16 or 4) for a cached copy. Above 16 it selects a 16-byte
     // copy with nontemporal stores (17), nontemporal loads and stores (18), or a cached copy
-    // that keeps four loads in flight (19). The range check keeps the compiler from turning the
+    // that keeps four loads in flight (19). 20 and 21 copy 16- and 4-byte elements to host
+    // memory with system-scope stores. The range check keeps the compiler from turning the
     // selection into a switch, so the cached 16-byte loop stays first. Each mode has its own
     // loop: with a shared loop the compiler merges the plain and nontemporal accesses and drops
     // the hint.
@@ -111,6 +112,8 @@ const char* BlitLinearSourceCode = BLIT_KERNELS(
       uint g = __builtin_amdgcn_workgroup_id_x();
       ulong id = (g * workgroup_size + l);
       ulong id_remainder = id;
+      // System-scope stores reach host memory by the kernel's end, whatever its release scope
+      const bool system_scope = copy_mode >= sizeof(ulong2) + 4;
 
       if (copy_mode == sizeof(ulong2)) {
         __global ulong2* srcD = (__global ulong2*)(src);
@@ -143,6 +146,23 @@ const char* BlitLinearSourceCode = BLIT_KERNELS(
         for (; id < n_elems; id += stride) {
           dstD[id] = srcD[id];
         }
+      } else if (system_scope) {
+        // Atomic stores are at most 8 bytes, so 16-byte elements are copied as 8-byte words
+        if (copy_mode == sizeof(ulong2) + 4) {
+          __global ulong* srcD = (__global ulong*)(src);
+          __global ulong* dstD = (__global ulong*)(dst);
+          while ((ulong)(&dstD[id]) < end_ptr) {
+            __scoped_atomic_store_n(&dstD[id], srcD[id], __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+            id += next_chunk;
+          }
+        } else {
+          __global uint* srcD = (__global uint*)(src);
+          __global uint* dstD = (__global uint*)(dst);
+          while ((ulong)(&dstD[id]) < end_ptr) {
+            __scoped_atomic_store_n(&dstD[id], srcD[id], __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+            id += next_chunk;
+          }
+        }
       } else if (copy_mode > sizeof(ulong2)) {
         __global ulong2* srcD = (__global ulong2*)(src);
         __global ulong2* dstD = (__global ulong2*)(dst);
@@ -166,17 +186,26 @@ const char* BlitLinearSourceCode = BLIT_KERNELS(
         }
       }
       if ((remainder != 0) && (id_remainder == 0)) {
-        for (ulong i = size - remainder; i < size; ++i) {
-          dst[i] = src[i];
+        if (system_scope) {
+          for (ulong i = size - remainder; i < size; ++i) {
+            __scoped_atomic_store_n(&dst[i], src[i], __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+          }
+        } else {
+          for (ulong i = size - remainder; i < size; ++i) {
+            dst[i] = src[i];
+          }
         }
       }
     }
 
+    // system_scope selects system-scope stores, for a destination in host memory, as in
+    // __amd_rocclr_copyBuffer
     typedef struct CopyBufferBatchDescriptor {
       ulong source_address;
       ulong destination_address;
       ulong aligned_element_count;
-      uint aligned_element_size;
+      ushort aligned_element_size;
+      ushort system_scope;
       uint trailing_byte_count;
     } CopyBufferBatchDescriptor;
 
@@ -194,7 +223,27 @@ const char* BlitLinearSourceCode = BLIT_KERNELS(
           (__global uchar *)descriptor.destination_address;
       ulong copy_index = ((ulong)group_ordinal * workgroup_size) + work_item_id;
 
-      if (descriptor.aligned_element_size == sizeof(ulong2)) {
+      if (descriptor.system_scope != 0) {
+        // 16-byte elements as 8-byte words, as in __amd_rocclr_copyBuffer
+        if (descriptor.aligned_element_size == sizeof(ulong2)) {
+          __global ulong *source_data = (__global ulong *)(source);
+          __global ulong *destination_data = (__global ulong *)(destination);
+          const ulong word_count = 2 * descriptor.aligned_element_count;
+          while (copy_index < word_count) {
+            __scoped_atomic_store_n(&destination_data[copy_index], source_data[copy_index],
+                                    __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+            copy_index += copy_stride;
+          }
+        } else {
+          __global uint *source_data = (__global uint *)(source);
+          __global uint *destination_data = (__global uint *)(destination);
+          while (copy_index < descriptor.aligned_element_count) {
+            __scoped_atomic_store_n(&destination_data[copy_index], source_data[copy_index],
+                                    __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+            copy_index += copy_stride;
+          }
+        }
+      } else if (descriptor.aligned_element_size == sizeof(ulong2)) {
         __global ulong2 *source_data = (__global ulong2 *)(source);
         __global ulong2 *destination_data = (__global ulong2 *)(destination);
         while (copy_index < descriptor.aligned_element_count) {
@@ -214,8 +263,15 @@ const char* BlitLinearSourceCode = BLIT_KERNELS(
         ulong tail_start =
             descriptor.aligned_element_count * descriptor.aligned_element_size;
         ulong tail_end = tail_start + descriptor.trailing_byte_count;
-        for (ulong i = tail_start; i < tail_end; ++i) {
-          destination[i] = source[i];
+        if (descriptor.system_scope != 0) {
+          for (ulong i = tail_start; i < tail_end; ++i) {
+            __scoped_atomic_store_n(&destination[i], source[i], __ATOMIC_RELAXED,
+                                    __MEMORY_SCOPE_SYSTEM);
+          }
+        } else {
+          for (ulong i = tail_start; i < tail_end; ++i) {
+            destination[i] = source[i];
+          }
         }
       }
     }

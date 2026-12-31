@@ -584,6 +584,7 @@ class KernelBlitManager : public DmaBlitManager {
     amd::CopyMetadata metadata;
     bool needs_system_scope;
     bool attach_signal;
+    bool system_scope_stores = false;
   };
 
   //! Copies a buffer object to an image object
@@ -636,22 +637,32 @@ class KernelBlitManager : public DmaBlitManager {
     return (dev().info().imageSupport_) ? BlitTotal : BlitLinearTotal;
   }
 
-  //! Streaming values of the copyBuffer kernel's copy_mode argument, must match blitcl.cpp.
+  //! Other values of the copyBuffer kernel's copy_mode argument, must match blitcl.cpp.
   //! Cached copies pass the element size instead.
   enum CopyStreamMode : uint32_t {
     CopyStreamStore = 2 * sizeof(uint64_t) + 1,
     CopyStreamLoadStore = 2 * sizeof(uint64_t) + 2,
     //! Cached 16-byte copy that issues four loads before their stores.
     CopyPipelined = 2 * sizeof(uint64_t) + 3,
+    //! 16- and 4-byte copies with system-scope stores.
+    CopySystemScope16 = 2 * sizeof(uint64_t) + 4,
+    CopySystemScope4 = 2 * sizeof(uint64_t) + 5,
   };
+
+  //! Largest shader copy to host memory written with system-scope stores, which reach memory by
+  //! the dispatch's end. They write through at about 80% of the bandwidth of cached stores, so a
+  //! larger copy keeps cached stores and takes a system-scope release instead.
+  static constexpr size_t kSystemScopeStoreMaxSize = 64 * Ki;
 
  protected:
   //! Copies a buffer using the shader path. localCopy marks a copy within this device's local
   //! memory, which uses a full grid with nontemporal accesses when it exceeds half of the MALL.
+  //! systemScopeStores writes the destination with system-scope stores.
   bool shaderCopyBuffer(address dst, address src, const amd::Coord3D& dstOrigin,
                         const amd::Coord3D& srcOrigin, const amd::Coord3D& size, bool entire,
                         const uint32_t blitWg, amd::CopyMetadata copyMetadata,
-                        bool attachSignal = false, bool localCopy = false) const;
+                        bool attachSignal = false, bool localCopy = false,
+                        bool systemScopeStores = false) const;
 
   //! Returns true if a linear buffer copy should use the shader path.
   bool useShaderCopyBufferPath(const Memory& srcMemory, const Memory& dstMemory, size_t size,
