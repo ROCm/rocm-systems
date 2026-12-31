@@ -1913,7 +1913,8 @@ TEST(DecodedInstructionCacheCuTest, FullWaveLdsPairsRespectWaveSizeAndVskip) {
   };
   constexpr auto pair = rdna4::build_vds(rdna4::kDsLoad2addrStride64B64Vds, {.offset1 = 1});
   constexpr Case cases[] = {
-      {IsaFamily::Cdna4, 64, cdna4::build_ds(cdna4::kDsRead2st64B64Ds, {.offset1 = 1})},
+      {IsaFamily::Cdna4, 64,
+       cdna4::build_ds(cdna4::kDsRead2st64B64Ds, {.offset1 = 1, .addr = 2, .vdst = 2})},
       {IsaFamily::Rdna3, 32, rdna3::build_ds(rdna3::kDsLoad2addrStride64B64Ds, {.offset1 = 1})},
       {IsaFamily::Rdna4, 64, pair},
       // Only the second dword of lane 63's second address lies outside the
@@ -1927,7 +1928,7 @@ TEST(DecodedInstructionCacheCuTest, FullWaveLdsPairsRespectWaveSizeAndVskip) {
     std::memcpy(code.data(), words.data(), sizeof(words));
     rocjitsu::KfdProcess process(process_id);
     GpuVm vm;
-    CuFixture fixture("wave_lds_pair", 1, false, arch);
+    CuFixture fixture("wave_lds_pair", 2, false, arch);
     auto *cu = fixture.cu();
     ASSERT_NE(cu, nullptr);
     amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
@@ -1936,43 +1937,70 @@ TEST(DecodedInstructionCacheCuTest, FullWaveLdsPairsRespectWaveSizeAndVskip) {
     const auto access = vm.snapshot_pinned(handle);
     ASSERT_TRUE(access);
     cu->set_gpu_vm(&vm);
-    cu->begin_workgroup(1, 0, 1);
-    auto *wave = cu->dispatch_wf(0, kCodeBase, 106, 256, lanes);
-    ASSERT_NE(wave, nullptr);
-    wave->set_dispatch_id(1);
-    wave->set_process_id(process_id);
-    wave->set_address_space(handle);
-    wave->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
-    wave->set_lds_size(size);
-    wave->set_exec(lanes == 32 ? UINT32_MAX : UINT64_MAX);
+    cu->begin_workgroup(1, 0, 2);
+    const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+    const std::array waves{cu->dispatch_wf(0, kCodeBase, 106, 256, lanes),
+                           cu->dispatch_wf(0, kCodeBase, 106, 256, lanes)};
+    for (auto *wave : waves) {
+      ASSERT_NE(wave, nullptr);
+      wave->set_dispatch_id(1);
+      wave->set_process_id(process_id);
+      wave->set_address_space(handle);
+      wave->set_vm_access(snapshot);
+      wave->set_lds_size(size);
+      wave->set_exec(lanes == 32 ? UINT32_MAX : UINT64_MAX);
+    }
     for (unsigned offset = 0; offset < 1024; offset += 4) {
-      wave->lds().write32(offset, 1024 + offset);
+      waves[0]->lds().write32(offset, 1024 + offset);
     }
-    const auto base = wave->vgpr_alloc().base;
-    auto &wait = wave->ensure_memory_wait_scoreboard();
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      cu->write_vgpr(base, lane, 8 * lane);
-    }
-    if (arch == IsaFamily::Cdna4) {
-      wave->set_mode_raw(wave->mode_raw() | amdgpu::Wavefront::VSKIP_BIT);
-      (void)cu->step();
-      ASSERT_EQ(wave->pc, kCodeBase + 8);
-      EXPECT_TRUE(wait.empty());
-      EXPECT_TRUE(wave->wait_counters().empty());
-      for (unsigned lane = 0; lane < lanes; ++lane) {
-        EXPECT_EQ(cu->read_vgpr(base, lane), 8 * lane);
+
+    const bool cdna = arch == IsaFamily::Cdna4;
+    const auto address = [&](unsigned slot, unsigned lane) {
+      return 8 * (slot ? lanes - 1 - lane : lane);
+    };
+    // Both slots use the same decode. On CDNA4 the second wave first
+    // skips issue, then has a v[2:5] destination crossing ACCUM_OFFSET.
+    for (unsigned pass = 0; pass < (cdna ? 2u : 1u); ++pass) {
+      SCOPED_TRACE(pass);
+      if (cdna) {
+        auto &second = *waves[1];
+        if (pass == 0) {
+          second.set_mode_raw(second.mode_raw() | amdgpu::Wavefront::VSKIP_BIT);
+        } else {
+          second.set_mode_raw(second.mode_raw() & ~amdgpu::Wavefront::VSKIP_BIT);
+          second.set_accum_vgpr_base(4);
+        }
       }
-      wave->pc = kCodeBase;
-      wave->set_mode_raw(wave->mode_raw() & ~amdgpu::Wavefront::VSKIP_BIT);
-    }
-    ASSERT_TRUE(cu->step());
-    EXPECT_EQ(wave->pc, kCodeBase + 8);
-    EXPECT_TRUE(wave->wait_counters().empty());
-    EXPECT_EQ(wait.outstanding(amdgpu::WaitCounterKind::Ds), 1u);
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      for (unsigned word = 0; word < 4; ++word) {
-        const auto offset = 8 * lane + 512 * (word / 2) + 4 * (word % 2);
-        EXPECT_EQ(cu->read_vgpr(base + word, lane), offset + 4 <= size ? 1024 + offset : 0u);
+      for (auto *wave : waves) {
+        wave->pc = kCodeBase;
+        wave->ensure_memory_wait_scoreboard().clear();
+        const auto base = wave->vgpr_alloc().base + (cdna ? 2 : 0);
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+          cu->write_vgpr(base, lane, address(wave->wf_id(), lane));
+          for (unsigned word = 1; word < 4; ++word) {
+            cu->write_vgpr(base + word, lane, ~word);
+          }
+        }
+      }
+      ASSERT_TRUE(cu->step());
+      for (auto *wave : waves) {
+        const bool suppressed = cdna && wave == waves[1];
+        SCOPED_TRACE(wave->wf_id());
+        EXPECT_EQ(wave->pc, kCodeBase + 8);
+        EXPECT_TRUE(wave->wait_counters().empty());
+        const auto &wait = wave->ensure_memory_wait_scoreboard();
+        EXPECT_EQ(wait.outstanding(amdgpu::WaitCounterKind::Ds), suppressed ? 0u : 1u);
+        EXPECT_EQ(wait.empty(), suppressed);
+        const auto base = wave->vgpr_alloc().base + (cdna ? 2 : 0);
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+          const auto addr = address(wave->wf_id(), lane);
+          for (unsigned word = 0; word < 4; ++word) {
+            const auto offset = addr + 512 * (word / 2) + 4 * (word % 2);
+            const auto original = word == 0 ? addr : ~word;
+            const auto loaded = offset + 4 <= size ? 1024 + offset : 0u;
+            EXPECT_EQ(cu->read_vgpr(base + word, lane), suppressed ? original : loaded);
+          }
+        }
       }
     }
   }

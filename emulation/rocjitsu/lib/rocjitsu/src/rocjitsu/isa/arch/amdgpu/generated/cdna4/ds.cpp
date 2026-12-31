@@ -1471,6 +1471,7 @@ DsRead2B32Ds::DsRead2B32Ds(const MachineInst *inst)
   if (!inst_.gds && !inst_.acc) {
     load_ = {1, 2, {inst_.offset0 * 4U, inst_.offset1 * 4U}};
     flags_ |= SIMPLE_MEMORY_RESULT;
+    flags_ |= CONDITIONAL_MEMORY_LANES;
   }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::LGKMCNT,
@@ -1512,6 +1513,7 @@ DsRead2st64B32Ds::DsRead2st64B32Ds(const MachineInst *inst)
   if (!inst_.gds && !inst_.acc) {
     load_ = {1, 2, {inst_.offset0 * 256U, inst_.offset1 * 256U}};
     flags_ |= SIMPLE_MEMORY_RESULT;
+    flags_ |= CONDITIONAL_MEMORY_LANES;
   }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::LGKMCNT,
@@ -3324,6 +3326,7 @@ DsRead2B64Ds::DsRead2B64Ds(const MachineInst *inst)
   if (!inst_.gds && !inst_.acc) {
     load_ = {2, 2, {inst_.offset0 * 8U, inst_.offset1 * 8U}};
     flags_ |= SIMPLE_MEMORY_RESULT;
+    flags_ |= CONDITIONAL_MEMORY_LANES;
   }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::LGKMCNT,
@@ -3365,6 +3368,7 @@ DsRead2st64B64Ds::DsRead2st64B64Ds(const MachineInst *inst)
   if (!inst_.gds && !inst_.acc) {
     load_ = {2, 2, {inst_.offset0 * 512U, inst_.offset1 * 512U}};
     flags_ |= SIMPLE_MEMORY_RESULT;
+    flags_ |= CONDITIONAL_MEMORY_LANES;
   }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::LGKMCNT,

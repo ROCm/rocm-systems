@@ -15132,6 +15132,10 @@ class CodeGenerator:
                             # Both addresses fill one contiguous full-dword result.
                             if _mem_sem.semantic_class == 'ds_read2':
                                 layout += ' flags_ |= SIMPLE_MEMORY_RESULT;'
+                                # CDNA4 can suppress issue when the result crosses
+                                # the wave's ordinary VGPR bank.
+                                if self.isa_spec.arch_name == 'cdna4':
+                                    layout += ' flags_ |= CONDITIONAL_MEMORY_LANES;'
                             if checks:
                                 guard = ' && '.join(checks)
                                 layout = f'if ({guard}) {{ {layout} }}'

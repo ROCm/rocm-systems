@@ -4124,14 +4124,19 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     // Operand completeness affects only dependency checking.
     const auto flags = instruction.flags() & ~EXPLICIT_REGISTER_ACCESSES;
     const bool nonmemory = (flags & categories) && !(flags & ~allowed);
-    const bool load =
-        (((flags & ~VSKIP_AFFECTED) == (simple | rocjitsu::LDS | DIRECT_REGISTER_ACCESSES) &&
-          instruction.amdgpu_memory_addressing() == MemoryAddressing::Lds) ||
-         ((flags & ~DIRECT_REGISTER_ACCESSES) == (simple | VMEM) &&
-          instruction.amdgpu_memory_addressing() == MemoryAddressing::Global) ||
-         (flags == (simple | SMEM) &&
-          instruction.amdgpu_memory_addressing() == MemoryAddressing::Scalar)) &&
-        instruction.amdgpu_memory_kind() == MemoryKind::Load;
+    // A described LDS transfer can reuse the decode. Its issue lanes and
+    // register allocation are still checked separately for every wave.
+    const bool local_load =
+        (flags & ~(VSKIP_AFFECTED | CONDITIONAL_MEMORY_LANES)) ==
+            (simple | rocjitsu::LDS | DIRECT_REGISTER_ACCESSES) &&
+        (!(flags & CONDITIONAL_MEMORY_LANES) || instruction.amdgpu_lds_load()) &&
+        instruction.amdgpu_memory_addressing() == MemoryAddressing::Lds;
+    const bool load = (local_load ||
+                       ((flags & ~DIRECT_REGISTER_ACCESSES) == (simple | VMEM) &&
+                        instruction.amdgpu_memory_addressing() == MemoryAddressing::Global) ||
+                       (flags == (simple | SMEM) &&
+                        instruction.amdgpu_memory_addressing() == MemoryAddressing::Scalar)) &&
+                      instruction.amdgpu_memory_kind() == MemoryKind::Load;
     if (eligible && (nonmemory || load)) {
       const auto pc = active->pc;
       for (;;) {

@@ -3019,16 +3019,26 @@ bool LocalMemPipeline::try_load_private_lds(const Instruction &inst, Wavefront &
     return false;
   }
   const auto counter = obligation.wait_counter_type();
+  // A plain LDS load names whole VGPRs. Only high-bank selection can
+  // change their decoded indices here. Check live ownership in either case.
+  const auto &addr = *inst.src_operand(0);
+  const auto &result = *inst.dst_operand(0);
+  if (addr.delegate() || result.delegate()) {
+    return false;
+  }
   const RegisterAccess access(wf);
-  const auto src = access.source_register(*inst.src_operand(0));
-  const auto dst = access.memory_destination_register(inst, *inst.dst_operand(0));
+  const bool banked = wf.vgpr_msb_mode() != 0;
+  const auto src = banked ? access.source_register(addr) : addr.decoded_vgpr();
+  const auto dst =
+      banked ? access.memory_destination_register(inst, result) : result.decoded_vgpr();
   if (!src || src->cls != RegClass::VGPR || !dst || dst->cls != RegClass::VGPR ||
       dst->width != info->parts * info->words) {
     return false;
   }
   const auto address = regs.base + src->index;
   const auto destination = regs.base + dst->index;
-  if (!regs.contains(address, 1) || !regs.contains(destination, info->parts * info->words)) {
+  if (!regs.contains(address, 1) || !regs.contains(destination, dst->width) ||
+      !cu.owns_memory_result_range(wf, destination, dst->width)) {
     return false;
   }
   const auto backing = wf.lds().materialized_prefix();
