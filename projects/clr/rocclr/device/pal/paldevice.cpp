@@ -1564,7 +1564,9 @@ pal::Memory* Device::createBuffer(amd::Memory& owner, bool directAccess) const {
       return nullptr;
     }
 
+    // A VMM reservation has no host backing, committing it would back the whole range
     if ((nullptr != owner.parent()->getSvmPtr()) &&
+        !(owner.parent()->getMemFlags() & CL_MEM_VA_RANGE_AMD) &&
         (owner.parent()->getContext().devices().size() > 1)) {
       amd::Memory* amdParent = owner.parent();
       {
