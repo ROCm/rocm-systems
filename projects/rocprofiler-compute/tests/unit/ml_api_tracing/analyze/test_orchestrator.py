@@ -10,7 +10,11 @@ import pandas as pd
 import pytest
 
 from ml_api_tracing.analyze import orchestrator
-from ml_api_tracing.analyze.call_tree import rollup_node_stats
+from ml_api_tracing.analyze.call_tree import (
+    JAX_WORKER_THREADS_NAME,
+    UNATTRIBUTED_FOREST_KEY,
+    rollup_node_stats,
+)
 from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats
 from ml_api_tracing.analyze.errors import (
     LauncherThreadNotFoundError,
@@ -352,6 +356,43 @@ def test_process_same_correlation_id_different_guid_does_not_join(
     workload = schema.Workload()
     process_ml_api_trace_output(workload, str(workload_dir))
     assert list(workload.ml_api_trace_df["Kernel_Names"].iloc[0]) == []
+
+
+def test_process_empty_pmap_window_marks_jax_worker(
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
+):
+    monkeypatch.chdir(tmp_path)
+    warnings = []
+    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(warnings))
+    write_ml_api_pass(
+        tmp_path,
+        0,
+        [
+            linear_marker_row(
+                1,
+                0,
+                100,
+                function="jax.pmap.train_step:train.py:1|args=()|jax",
+            )
+        ],
+        [counter_row(99, "worker_kernel", 10, 20)],
+    )
+    workload = schema.Workload()
+    process_ml_api_trace_output(workload, str(tmp_path))
+    assert len(warnings) == 1
+    cli_text = warnings[0][1]
+    assert "UnaccountedKernelError (1)" in cli_text
+    assert "known attribution gap" in cli_text
+    assert "no operator marker" not in cli_text
+    diagnostics_text = diagnostics_path().read_text()
+    assert "no immediate user action is required" in diagnostics_text
+    assert "Kernel_Names:" in diagnostics_text
+    parent = workload.ml_api_call_trees[UNATTRIBUTED_FOREST_KEY][0]
+    jax_child = next(
+        child for child in parent.children if child.name == JAX_WORKER_THREADS_NAME
+    )
+    assert "worker_kernel" in jax_child.kernels
+    assert "worker_kernel" not in parent.kernels
 
 
 def test_process_one_pass_builds_ml_api_trace_df(
