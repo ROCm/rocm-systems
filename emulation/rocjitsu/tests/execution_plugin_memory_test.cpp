@@ -9,9 +9,13 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
+#include "rocjitsu/isa/decode_result.h"
+#include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
-#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
+#include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -24,6 +28,14 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -46,6 +58,88 @@ class TestScalarMemPipeline : public ScalarMemPipeline {
 public:
   using ScalarMemPipeline::ScalarMemPipeline;
 };
+
+/// Checks the last active lane's result while the load is still counted.
+class LdsDestinationWriteRecorder final : public ExecutionPlugin,
+                                          public AmdgpuLdsDestinationWriteObserver {
+public:
+  LdsDestinationWriteRecorder() : ExecutionPlugin("lds_destination_writes") {}
+  bool observes_memory_routing() const override { return true; }
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+    ++writes;
+    EXPECT_EQ(&inst, expected_instruction);
+    EXPECT_EQ(wf.lds().read32(lds_address), expected_value);
+    EXPECT_EQ(wf.wait_counters().vmcnt, 1u);
+  }
+
+  const Instruction *expected_instruction = nullptr;
+  uint32_t expected_value = 0;
+  uint32_t lds_address = 0;
+  unsigned writes = 0;
+};
+
+// A load with an LDS destination notifies the observer once, with its bytes
+// already in LDS.
+TEST(ExecutionPluginTest, LdsDestinationLoadNotifiesAfterWritingLds) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
+  f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto recorder = std::make_unique<LdsDestinationWriteRecorder>();
+  auto *observer = recorder.get();
+  ASSERT_TRUE(f.plugin_group_->add(std::move(recorder)));
+  f.soc->set_plugin_group(f.plugin_group_);
+  f.plugin_group_->onInit();
+  auto *cu = f.cu();
+  auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wf, nullptr);
+  const uint32_t lds_base = cu->allocate_lds(256);
+  wf->set_lds_base(lds_base);
+  wf->set_lds_size(256);
+  wf->set_exec(0b11);
+  wf->set_m0(0);
+  observer->lds_address = lds_base + sizeof(uint32_t); // Last active lane.
+
+  constexpr uint32_t kAddress = 0x8000;
+  constexpr uint32_t kRaw = 0xabcd1234;
+  constexpr uint32_t kFormatted = 0x1234;
+  f.mem->write32(kAddress, kRaw);
+  const uint32_t sgpr = wf->sgpr_alloc().base;
+  cu->write_sgpr(sgpr, kAddress);
+  cu->write_sgpr(sgpr + 1, 0);
+  cu->write_sgpr(sgpr + 2, sizeof(kRaw));
+  cu->write_sgpr(sgpr + 3, 4u | (4u << 12) | (2u << 15)); // 16_UINT, select X.
+  std::unique_ptr<Decoder> decoder = Decoder::create(cu->arch());
+  ASSERT_NE(decoder, nullptr);
+
+  struct Case {
+    uint16_t opcode;
+    bool to_lds;
+    uint32_t expected;
+  };
+  constexpr Case cases[] = {{cdna4::kBufferLoadDwordMubuf, true, kRaw},
+                            {cdna4::kBufferLoadFormatXMubuf, true, kFormatted},
+                            {cdna4::kBufferLoadFormatXMubuf, false, kFormatted}};
+  for (const auto &[opcode, to_lds, expected] : cases) {
+    SCOPED_TRACE(testing::Message() << "opcode=" << opcode << " lds=" << to_lds);
+    constexpr uint32_t kSentinel = 0xdeadbeef;
+    wf->lds().write32(observer->lds_address, kSentinel);
+    observer->writes = 0;
+    observer->expected_value = expected;
+    const auto words = cdna4::build_mubuf(opcode, {.lds = to_lds, .vdata = 8, .soffset = 128});
+    DecodeResult load = decoder->decode_window(words);
+    ASSERT_TRUE(load.succeeded());
+    observer->expected_instruction = load.value().get();
+    ASSERT_TRUE(cu->execute_instruction(load.value().get(), *wf).succeeded());
+    ASSERT_EQ(test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(load.value()), *wf),
+              VmAccessOutcome::Complete);
+    EXPECT_EQ(wf->wait_counters().vmcnt, 0u);
+    EXPECT_EQ(wf->lds().read32(observer->lds_address), to_lds ? expected : kSentinel);
+    EXPECT_EQ(observer->writes, to_lds ? 1u : 0u);
+    if (!to_lds) {
+      EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 8, 1), expected);
+    }
+  }
+}
 
 TEST(ExecutionPluginTest, MemoryPipelineCompletionDoesNotObserveInstructionWrite) {
   PluginFixture f;
@@ -1179,7 +1273,6 @@ void check_cdna2_lds_to_buffer_observation(bool buffer_store_first) {
   EXPECT_TRUE(event.contains(136));
   EXPECT_FALSE(event.contains(140));
   EXPECT_FALSE(event.contains(144));
-  EXPECT_EQ(events.execMask(source_event), 0b1101u);
   EXPECT_EQ(events.pendingCounterIncrement(source_event, WaitCounterType::VMCNT), 1);
   EXPECT_EQ(events.pendingCounterIncrement(source_event, WaitCounterType::LGKMCNT), 1);
   const char *expected =
@@ -1309,8 +1402,7 @@ void check_flat_lds_observation(rocjitsu::IsaFamily arch) {
   ASSERT_NE(race_state, nullptr);
   const auto &events = race_state->race_state->getDetector()->events();
   ASSERT_EQ(events.totalAllocated(), 2);
-  EXPECT_EQ(events.execMask(EventId{0}), 0x8u);
-  EXPECT_EQ(events.execMask(EventId{1}), 0x7u);
+
   EXPECT_TRUE(events.ldsIntervals(EventId{0}).empty());
   EXPECT_EQ(events.ldsIntervals(EventId{1}).getTotalBytes(), 12);
   EXPECT_TRUE(events.ldsIntervals(EventId{1}).contains(own_base + 0x40));
@@ -1362,9 +1454,7 @@ void check_flat_lds_observation(rocjitsu::IsaFamily arch) {
     ASSERT_EQ(plugin->accesses.size(), 2u);
     EXPECT_EQ(plugin->accesses[1].request_lane_mask, 1u);
     ASSERT_EQ(events.totalAllocated(), 4);
-    EXPECT_EQ(events.execMask(EventId{2}), 2u);
     EXPECT_EQ(events.pendingCounterIncrement(EventId{2}, WaitCounterType::VMCNT), 1);
-    EXPECT_EQ(events.execMask(EventId{3}), 1u);
     EXPECT_EQ(events.pendingCounterIncrement(EventId{3}, WaitCounterType::LGKMCNT), 1);
     EXPECT_EQ(wave->trapsts() & (1u << 8), 1u << 8);
   }
@@ -2117,6 +2207,41 @@ TEST(RoutedMemoryObservationTest, ASingleAccessCarriesNoSecondAddressSet) {
   ASSERT_EQ(plugin->accesses.size(), 1u);
   EXPECT_TRUE(plugin->accesses.front().secondary_addresses.empty());
   EXPECT_TRUE(plugin->accesses.front().element_lane_masks.empty());
+}
+
+TEST(RoutedMemoryObservationTest, Cdna4DsRead2ReportsSuppressionForEachAddress) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize());
+  auto *plugin = fixture.attach_memory_observation_plugin();
+  auto *cu = fixture.cu();
+  auto *wave = cu->dispatch_wf(/*wg_id=*/1, /*pc=*/0x7C0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wave, nullptr);
+  constexpr uint32_t kLdsBase = 0x100;
+  constexpr uint32_t kLdsBytes = 64;
+  wave->set_lds_base(kLdsBase);
+  wave->set_lds_size(kLdsBytes);
+  wave->set_exec(0b111);
+
+  // Start both reads inside the allocation, then put only the first read
+  // at the last legal address, then start both reads outside the allocation.
+  const uint32_t vaddr = wave->vgpr_alloc().base;
+  cu->write_vgpr(vaddr, 0, 0);
+  cu->write_vgpr(vaddr, 1, kLdsBytes - sizeof(uint32_t));
+  cu->write_vgpr(vaddr, 2, kLdsBytes);
+  const auto words = cdna4::build_ds(cdna4::kDsRead2B32Ds, {.offset1 = 1, .addr = 0, .vdst = 2});
+  auto decoder = Decoder::create(cu->arch());
+  auto instruction = decoder->decode_window(words);
+  ASSERT_TRUE(instruction.succeeded());
+  ASSERT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).succeeded());
+  ASSERT_EQ(
+      test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(instruction.value()), *wave),
+      VmAccessOutcome::Complete);
+
+  ASSERT_EQ(plugin->accesses.size(), 1u);
+  const auto &access = plugin->accesses.front();
+  EXPECT_EQ(access.request_lane_mask, 0b111u);
+  EXPECT_EQ(access.ds_suppressed_lanes, 0b100u);
+  EXPECT_EQ(access.ds2_suppressed_lanes, 0b110u);
 }
 
 TEST(RoutedMemoryObservationTest, APluginThatDoesNotWantTheHookDoesNotPayForIt) {

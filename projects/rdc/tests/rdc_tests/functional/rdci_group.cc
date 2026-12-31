@@ -36,52 +36,15 @@ TestRdciGroup::TestRdciGroup() : TestBase() {
   set_description("\tThe Group tests verifies creation/deletion of GPU groups");
 }
 
-TestRdciGroup::~TestRdciGroup(void) {}
-
-void TestRdciGroup::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-  return;
-}
-
-void TestRdciGroup::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
-void TestRdciGroup::DisplayResults(void) const {
-  TestBase::DisplayResults();
-  return;
-}
-
 void TestRdciGroup::Close() {
   TestBase::Close();
-  rdc_status_t result;
-  if (standalone_) {
-    IF_VERB(STANDARD) { std::cout << "\t**Disconnecting from host....\n" << std::endl; }
-    result = rdc_disconnect(rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  } else {
-    IF_VERB(STANDARD) { std::cout << "\t**Stopping Embedded RDC Engine....\n" << std::endl; }
-    result = rdc_stop_embedded(rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  }
-
-  result = rdc_shutdown();
-  ASSERT_EQ(result, RDC_ST_OK);
+  Disconnect();
 }
 
 void TestRdciGroup::Run(void) {
   TestBase::Run();
+  ASSERT_NO_FATAL_FAILURE(Connect());
   rdc_status_t result;
-  if (standalone_) {
-    IF_VERB(STANDARD) { std::cout << "\t**Connecting to host....\n" << std::endl; }
-    char hostIpAddress[] = {"localhost:50051"};
-    result = rdc_connect(hostIpAddress, &rdc_handle, nullptr, nullptr, nullptr);
-    ASSERT_EQ(result, RDC_ST_OK);
-  } else {
-    IF_VERB(STANDARD) { std::cout << "\t**Starting embedded RDC engine....\n" << std::endl; }
-    result = rdc_start_embedded(RDC_OPERATION_MODE_AUTO, &rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  }
 
   rdc_gpu_group_t group_id = 0;
   uint32_t count = 0;
@@ -113,13 +76,13 @@ void TestRdciGroup::Run(void) {
 
   rdc_gpu_group_t group_id_list[RDC_MAX_NUM_GROUPS];
   result = rdc_group_get_all_ids(rdc_handle, group_id_list, NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_get_all_ids(rdc_handle, group_id_list, &count);
   ASSERT_EQ(result, RDC_ST_OK);
   for (uint32_t i = 0; i < count; i++) {
     result = rdc_group_gpu_get_info(rdc_handle, group_id_list[i], NULL);
-    ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+    ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
     result = rdc_group_gpu_get_info(rdc_handle, group_id_list[i], &group_info);
     ASSERT_EQ(result, RDC_ST_OK);
     std::cout << "\tGroupID\t"

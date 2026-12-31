@@ -5,6 +5,9 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <mutex>
 #include <poll.h>
@@ -16,6 +19,7 @@
 #include "diagnostics_log.h"
 #include "diagnostics.h"
 #include "diagnostics_checks.h"
+#include "diagnostics_checks_common.h"
 #include "nccl.h"
 #include "param/param.h"
 #include "profiler.h"
@@ -73,6 +77,10 @@ std::mutex ncclCommsMutex;
 struct ncclComm** ncclComms = nullptr;
 int nNcclComms = 0;
 bool ncclCommsSorted = false; // Whether the array is currently sorted. We sort by the comms' commHash and rank.
+
+// A communicator's wait deadline and completion flag are shared with the RAS thread.
+static std::mutex rasDiagInitMutex;
+static std::condition_variable rasDiagInitCond;
 
 static ncclResult_t rasLocalNotify(const struct rasNotification* msg);
 static ncclResult_t rasLocalHandle(bool* terminate);
@@ -194,6 +202,65 @@ ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
   msg.addRanks.nranks = nranks;
   NCCLCHECK(rasLocalNotify(&msg));
   return ncclSuccess;
+}
+
+// [RCCL] The request may already have reached this process while bootstrap was broadcasting its status.
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm) {
+  std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+  if (!comm->rasInitDiagFinished) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto deadline = now + std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT);
+    comm->rasInitDiagDeliveryDeadline =
+      std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_DELIVERY_GRACE_MS)).time_since_epoch().count();
+    comm->rasInitDiagDeadline = deadline.time_since_epoch().count();
+  }
+}
+
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
+  using Clock = std::chrono::steady_clock;
+  std::unique_lock<std::mutex> lock(rasDiagInitMutex);
+  if (!comm->rasInitDiagDeadline) return;
+  while (!comm->rasInitDiagFinished) {
+    const auto deadline = Clock::time_point(
+      Clock::duration(comm->rasInitDiagReceived ? comm->rasInitDiagDeadline : comm->rasInitDiagDeliveryDeadline));
+    if (comm->abortFlag && COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) return;
+    auto now = Clock::now();
+    if (now >= deadline) {
+      INFO(NCCL_RAS, "RAS init-time diagnostics timed out %s for comm 0x%lx",
+           comm->rasInitDiagReceived ? "waiting for the diagnostics response or report" : "waiting for delivery",
+           (unsigned long)comm->commHash);
+      return;
+    }
+    rasDiagInitCond.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_ABORT_POLL_MS)));
+  }
+}
+
+static void rasDiagInitUpdate(const struct rasCommId& filter, uint32_t generation, bool finished) {
+  struct rasDiagnosticsContext ctx = {};
+  ctx.hasCommFilter = true;
+  ctx.commFilter = filter;
+  ctx.generation = generation;
+  {
+    std::lock_guard<std::mutex> commsLock(ncclCommsMutex);
+    std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+    for (int i = 0; i < nNcclComms; ++i) {
+      auto* comm = ncclComms[i];
+      if (!comm || !COMPILER_ATOMIC_LOAD(&comm->peerInfoValid, std::memory_order_acquire)) continue;
+      if (rasDiagnosticsCommMatchesContext(&ctx, comm)) {
+        comm->rasInitDiagReceived = true;
+        if (finished) comm->rasInitDiagFinished = true;
+      }
+    }
+  }
+  rasDiagInitCond.notify_all();
+}
+
+void rasDiagInitReceived(const struct rasCommId& filter, uint32_t generation) {
+  rasDiagInitUpdate(filter, generation, false);
+}
+
+void rasDiagInitFinished(const struct rasCommId& filter, uint32_t generation) {
+  rasDiagInitUpdate(filter, generation, true);
 }
 
 // Requests the RAS thread to run RAS diagnostics for this communicator.
@@ -325,7 +392,7 @@ ncclResult_t rasMsgAlloc(struct rasMsg** msg, size_t msgLen) {
 // for received ones.
 void rasMsgFree(struct rasMsg* msg) {
   if (msg) {
-    struct rasMsgMeta* meta = (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+    struct rasMsgMeta* meta = rasMsgMetadata(msg);
     free(meta);
   }
 }
@@ -333,7 +400,7 @@ void rasMsgFree(struct rasMsg* msg) {
 // Enqueues a message for sending down a RAS connection.
 void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t msgLen, bool front) {
   // Get to the metadata of this message.
-  struct rasMsgMeta* meta = (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+  struct rasMsgMeta* meta = rasMsgMetadata(msg);
   bool ready = false;
 
   meta->enqueueTime = clockNano();
@@ -361,6 +428,20 @@ void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t ms
   }
 }
 
+// [RCCL] Sends whatever part of the queued messages the socket accepts now, without waiting for the next poll.
+// Errors and closed connections are left to the event loop, which still has POLLOUT armed and handles them as usual.
+void rasConnFlushMsgs(struct rasConnection* conn) {
+  bool closed = false;
+  bool allSent = false;
+  if (conn->sock == nullptr || conn->sock->status != RAS_SOCK_READY) return;
+  auto* head = ncclIntruQueueHead(&conn->sendQ);
+  const auto offset = head ? head->offset : 0;
+  if (rasConnSendMsg(conn, &closed, &allSent) != ncclSuccess || closed) return;
+  if (head && (ncclIntruQueueHead(&conn->sendQ) != head || head->offset != offset))
+    conn->sock->lastSendTime = clockNano();
+  if (allSent) rasPfds[conn->sock->pfd].events &= ~POLLOUT;
+}
+
 // Attempts to send the queued RAS messages to another RAS thread.
 ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allSent) {
   struct rasMsgMeta* meta;
@@ -384,6 +465,7 @@ ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allS
     if (*closed) return ncclSuccess;
     if (meta->offset < meta->length + sizeof(meta->length)) break;
     ncclIntruQueueDequeue(&conn->sendQ);
+    if (meta->initDiag.hasCommFilter) rasDiagInitFinished(meta->initDiag.commFilter, meta->initDiag.generation);
     free(meta);
   }
 

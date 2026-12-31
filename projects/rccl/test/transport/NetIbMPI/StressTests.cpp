@@ -1988,7 +1988,7 @@ TEST_F(NetIbMPITest, GpuMemoryTransferStress) {
     // Check GDR support
     ncclNetProperties_t props;
     ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
-    if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
         GTEST_SKIP() << "No GPU Direct RDMA support";
     }
 

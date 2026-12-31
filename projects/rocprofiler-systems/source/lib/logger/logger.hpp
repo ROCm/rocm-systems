@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/env_vars.hpp"
+#include "common/static_object.hpp"
 #include "common/string_utility.hpp"
 
 #include <spdlog/sinks/basic_file_sink.h>
@@ -203,8 +204,10 @@ private:
 
     static shared_state& state()
     {
-        static shared_state _state;
-        return _state;
+        // Never destroyed: threads can log during and after exit.
+        static auto*& s_state =
+            common::static_object<shared_state>::construct(common::do_not_destroy{});
+        return *s_state;
     }
 
     // Serializes _st sink access through an atomic spinlock.  Unlike a
@@ -223,25 +226,48 @@ private:
     protected:
         void sink_it_(const spdlog::details::log_msg& msg) override
         {
-            while(m_log_lock.exchange(true, std::memory_order_acquire))
-            {
-                std::this_thread::yield();
-            }
+            const sink_guard guard{ m_log_lock };
             spdlog::logger::sink_it_(msg);
-            m_log_lock.store(false, std::memory_order_release);
         }
 
         void flush_() override
         {
-            while(m_log_lock.exchange(true, std::memory_order_acquire))
-            {
-                std::this_thread::yield();
-            }
+            const sink_guard guard{ m_log_lock };
             spdlog::logger::flush_();
-            m_log_lock.store(false, std::memory_order_release);
         }
 
     private:
+        // Holds the sink spinlock with cancellation disabled: a sink write is a
+        // cancellation point, and logging must not be one (noexcept callers).
+        class sink_guard
+        {
+        public:
+            explicit sink_guard(std::atomic<bool>& lock)
+            : m_lock{ lock }
+            {
+                pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &m_cancel_state);
+                while(m_lock.exchange(true, std::memory_order_acquire))
+                {
+                    std::this_thread::yield();
+                }
+            }
+
+            ~sink_guard()
+            {
+                m_lock.store(false, std::memory_order_release);
+                pthread_setcancelstate(m_cancel_state, nullptr);
+            }
+
+            sink_guard(const sink_guard&)            = delete;
+            sink_guard& operator=(const sink_guard&) = delete;
+            sink_guard(sink_guard&&)                 = delete;
+            sink_guard& operator=(sink_guard&&)      = delete;
+
+        private:
+            std::atomic<bool>& m_lock;
+            int                m_cancel_state{ PTHREAD_CANCEL_ENABLE };
+        };
+
         std::atomic<bool>& m_log_lock;
     };
 

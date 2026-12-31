@@ -17,12 +17,12 @@ namespace {
 // controls.
 template <int Rounding>
 void round(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a, uint64_t flags) {
-  auto keep = _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1);
-  auto flip = _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  auto keep = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1);
+  auto flip = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
   const float scales[] = {1, 2, 4, 0.5f};
   for (int lane = 0; lane < 32; lane += 16) {
     auto bits = _mm512_xor_si512(_mm512_and_si512(_mm512_loadu_si512(a + lane), keep), flip);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       auto magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
       auto tiny = _mm512_cmplt_epi32_mask(magnitude, _mm512_set1_epi32(0x800000));
       bits =
@@ -31,14 +31,14 @@ void round(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a, ui
     // Instruction-local rounding, never an MXCSR change. NaNs are quieted
     // without losing their sign/payload, as in the inherited integer model.
     auto value = _mm512_roundscale_ps(_mm512_castsi512_ps(bits), Rounding | _MM_FROUND_NO_EXC);
-    if (mode & RJ_ARITH_ALU_OMOD_MASK) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
       // Integral results cannot be subnormal. OMOD maps either zero sign to +0.
       auto zero = _mm512_cmp_ps_mask(value, _mm512_setzero_ps(), _CMP_EQ_OQ);
       value = _mm512_mask_mov_ps(value, zero, _mm512_setzero_ps());
       const auto scale = _mm512_set1_ps(scales[(mode >> 6) & 3]);
       // Keep the fixed integral rounding separate from guest OMOD rounding.
       // Embedded rounding handles overflow without changing the host environment.
-      switch ((flags & RJ_ARITH_FP_ROUND_MASK) >> 24) {
+      switch ((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24) {
       case 1:
         value = _mm512_mul_round_ps(value, scale, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
         break;
@@ -52,8 +52,8 @@ void round(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a, ui
         value = _mm512_mul_round_ps(value, scale, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
       }
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
-      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+      if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
         value = _mm512_min_ps(_mm512_set1_ps(1), _mm512_max_ps(_mm512_setzero_ps(), value));
         auto zero = _mm512_cmp_ps_mask(value, _mm512_setzero_ps(), _CMP_EQ_OQ);
         value = _mm512_mask_mov_ps(value, zero, _mm512_setzero_ps());
@@ -61,8 +61,8 @@ void round(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a, ui
         value = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1));
       }
     }
-    if (!(flags & RJ_ARITH_FP_IEEE_MODE) &&
-        (!(mode & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+    if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
+        (!(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
       auto nan = _mm512_cmpgt_epi32_mask(_mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX)),
                                          _mm512_set1_epi32(0x7f800000));
       value = _mm512_mask_mov_ps(value, nan, _mm512_castsi512_ps(bits));

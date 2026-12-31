@@ -21,10 +21,6 @@ constexpr uint64_t kImageFixedBytes = 144;
 constexpr uint64_t kEntryFixedBytes = 128;
 constexpr uint64_t kNativeCodeRangeBytes = 24;
 constexpr uint64_t kNoProbesNeededProofBytes = 56;
-constexpr uint64_t kManifestFixedBytes = 64 + 248;
-constexpr uint64_t kSiteBytes = 68;
-constexpr uint64_t kBarrierBytes = 60;
-constexpr uint64_t kBoundaryBytes = 36;
 
 bool add_extent(uint64_t &total, uint64_t amount, uint64_t limit) {
   if (total > limit || amount > limit - total) {
@@ -67,12 +63,14 @@ Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKi
 
 Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope,
                                 const Digest &options, SiteSelection sites,
-                                WorkgroupSelection workgroups, CellSelection cells) {
+                                WorkgroupSelection workgroups, CellSelection cells,
+                                uint32_t address_groups_per_site) {
   util::Sha256 hash;
-  hash.update("consan-image-selection-v2");
-  std::array<uint8_t, 4> scope_bytes{};
-  wire::write_u32(scope_bytes, 0, static_cast<uint32_t>(scope));
-  hash.update(scope_bytes.data(), scope_bytes.size());
+  hash.update("consan-image-selection-v3");
+  std::array<uint8_t, 8> profile{};
+  wire::write_u32(profile, 0, static_cast<uint32_t>(scope));
+  wire::write_u32(profile, 4, address_groups_per_site);
+  hash.update(profile.data(), profile.size());
   hash.update(options.data(), options.size());
   std::array<uint8_t, 4> count{};
   wire::write_u32(count, 0, static_cast<uint32_t>(selected_keys.size()));
@@ -112,10 +110,11 @@ Digest image_selection_profile_digest(const ImageFacts &image) {
   }
   if (scope) {
     return selection_profile_digest(keys, *scope, selected->options, selected->site_selection,
-                                    selected->workgroup_selection, selected->cell_selection);
+                                    selected->workgroup_selection, selected->cell_selection,
+                                    selected->address_groups_per_site);
   }
   util::Sha256 hash;
-  hash.update("consan-image-mixed-lds-selection-v1");
+  hash.update("consan-image-mixed-lds-selection-v2");
   std::array<uint8_t, 4> count{};
   wire::write_u32(count, 0, static_cast<uint32_t>(keys.size()));
   hash.update(count.data(), count.size());
@@ -123,9 +122,10 @@ Digest image_selection_profile_digest(const ImageFacts &image) {
     if (!entry.selected) {
       continue;
     }
-    std::array<uint8_t, 12> identity{};
+    std::array<uint8_t, 16> identity{};
     wire::write_u64(identity, 0, entry.key);
     wire::write_u32(identity, 8, static_cast<uint32_t>(entry.selected->scope));
+    wire::write_u32(identity, 12, entry.selected->address_groups_per_site);
     hash.update(identity.data(), identity.size());
     hash.update(entry.selected->options.data(), entry.selected->options.size());
   }
@@ -156,7 +156,8 @@ ImageFacts single_entry_image_facts(const Manifest &manifest, uint32_t original_
                     .prepared = manifest.prepared,
                     .selection_profile = selection_profile_digest(
                         keys, manifest.scope, manifest.options, manifest.site_selection,
-                        manifest.workgroup_selection, manifest.cell_selection),
+                        manifest.workgroup_selection, manifest.cell_selection,
+                        manifest.address_groups_per_site),
                     .target = manifest.target,
                     .wave_size = manifest.wave_size,
                     .code_object_abi = manifest.code_object_abi,
@@ -177,8 +178,9 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
       image.original.bytes > limits.image_bytes || image.prepared.bytes > limits.image_bytes) {
     return diagnostic.emit() << "image entry or byte budget exceeded";
   }
-  if (target == nullptr || !supports_wave(*target, image.wave_size) || image.code_object_abi != 5 ||
-      image.original.bytes == 0 || image.prepared.bytes == 0 || image.original_text_bytes == 0 ||
+  if (target == nullptr || !supports_wave(*target, image.wave_size) ||
+      !supports_code_object_version(image.code_object_abi) || image.original.bytes == 0 ||
+      image.prepared.bytes == 0 || image.original_text_bytes == 0 ||
       image.original_text_bytes > image.original.bytes || image.prepared_text_bytes == 0 ||
       image.prepared_text_bytes > image.prepared.bytes) {
     return diagnostic.emit() << "invalid common image facts";
@@ -200,6 +202,8 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
   std::vector<std::pair<uint64_t, uint64_t>> prepared_descriptors;
   std::vector<std::pair<uint64_t, uint64_t>> original_sites;
   std::vector<std::pair<uint64_t, uint64_t>> prepared_observations;
+  const bool split_barrier = uses_split_workgroup_barrier(target->arch);
+  std::vector<uint64_t> split_barrier_drains;
   uint64_t previous_descriptor_end = 0;
   for (const ImageEntryFacts &entry : image.entries) {
     const EntryFacts &binding = entry.binding;
@@ -303,6 +307,9 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
         return diagnostic.emit() << "selected entry declares native code ranges";
       }
       const Manifest &manifest = *entry.selected;
+      if (manifest.scope == ScopeKind::DevicePublication && image.entries.size() != 1) {
+        return diagnostic.emit() << "device publication requires a single image entry";
+      }
       if (validate_manifest(manifest, diagnostic, limits).failed()) {
         return Result::failure();
       }
@@ -318,14 +325,7 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
                       manifest.sites.size() + manifest.flat_exclusions.size() +
                           manifest.boundaries.size() + manifest.excluded_sites.size(),
                       limits.sites) ||
-          !add_extent(encoded_bytes,
-                      kManifestFixedBytes + manifest.entry.name.size() +
-                          uint64_t{manifest.sites.size()} * kSiteBytes +
-                          uint64_t{manifest.barriers.size()} * kBarrierBytes +
-                          uint64_t{manifest.boundaries.size()} * kBoundaryBytes +
-                          wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size()) +
-                          wire::selection_bytes(manifest),
-                      limits.metadata_bytes)) {
+          !add_extent(encoded_bytes, wire::manifest_bytes(manifest), limits.metadata_bytes)) {
         return diagnostic.emit() << "aggregate image facts exceed budget";
       }
       for (const SiteFacts &site : manifest.sites) {
@@ -335,16 +335,20 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
                                            site.prepared_guest_offset + site.prepared_guest_size);
         prepared_observations.emplace_back(site.probe_offset, site.probe_offset + site.probe_size);
       }
-      for (const ExcludedAccessSite &excluded : manifest.excluded_sites)
+      for (const ExcludedAccessSite &excluded : manifest.excluded_sites) {
         original_sites.emplace_back(excluded.original_offset,
                                     excluded.original_offset + excluded.original_size);
-      for (const FlatExclusion &excluded : manifest.flat_exclusions)
+      }
+      for (const FlatExclusion &excluded : manifest.flat_exclusions) {
         original_sites.emplace_back(excluded.original_offset,
                                     excluded.original_offset + excluded.original_size);
+      }
       for (const BarrierFacts &barrier : manifest.barriers) {
-        original_sites.emplace_back(barrier.drain_proof == BarrierDrainProof::AdjacentZeroWait
-                                        ? barrier.original_drain
-                                        : barrier.original_signal,
+        const bool adjacent = barrier.drain_proof == BarrierDrainProof::AdjacentZeroWait;
+        if (split_barrier && adjacent) {
+          split_barrier_drains.push_back(barrier.original_drain);
+        }
+        original_sites.emplace_back(adjacent ? barrier.original_drain : barrier.original_signal,
                                     barrier.original_wait + 4);
         if (barrier.prepared_signal != barrier.prepared_wait) {
           prepared_observations.emplace_back(barrier.prepared_signal, barrier.prepared_signal + 4);
@@ -370,7 +374,8 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
           (previous_manifest->options != manifest.options ||
            previous_manifest->site_selection != manifest.site_selection ||
            previous_manifest->workgroup_selection != manifest.workgroup_selection ||
-           previous_manifest->cell_selection != manifest.cell_selection)) {
+           previous_manifest->cell_selection != manifest.cell_selection ||
+           previous_manifest->address_groups_per_site != manifest.address_groups_per_site)) {
         same_options = false;
       }
       previous_manifest = &manifest;
@@ -384,6 +389,22 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
     for (size_t index = 1; index < ranges->size(); ++index) {
       if ((*ranges)[index].first < (*ranges)[index - 1].second) {
         return diagnostic.emit() << "overlapping image entry ownership";
+      }
+    }
+  }
+  // Selected entries share the original text. Collect every drain before
+  // comparing transfer completions, since descriptor order is independent of PC order.
+  if (!split_barrier_drains.empty()) {
+    std::ranges::sort(split_barrier_drains);
+    for (const ImageEntryFacts &entry : image.entries) {
+      if (!entry.selected) {
+        continue;
+      }
+      for (const SiteFacts &site : entry.selected->sites) {
+        if (requires_transfer_wait(site.origin) &&
+            std::ranges::binary_search(split_barrier_drains, site.original_completion_wait)) {
+          return diagnostic.emit() << "transfer and split barrier require distinct original drains";
+        }
       }
     }
   }
@@ -516,15 +537,17 @@ FailureOr<ImageFacts> decode_image_facts(std::span<const uint8_t> bytes,
     uint32_t native_ranges = 0;
     uint64_t manifest_bytes = 0;
     if (!payload.u64(entry.key) || !payload.u32(disposition) || !payload.u32(proof_present) ||
-        proof_present > 1)
+        proof_present > 1) {
       return diagnostic.emit() << "invalid or truncated image entry certificate flag";
+    }
     if (proof_present != 0) {
       NoProbesNeededProof proof;
       uint32_t scope = 0;
       if (!payload.u32(proof.version) || !payload.u32(scope) ||
           !payload.u64(proof.instruction_count) || !payload.u64(proof.code_bytes) ||
-          !payload.bytes(proof.code_sha256))
+          !payload.bytes(proof.code_sha256)) {
         return diagnostic.emit() << "truncated no-probes-needed certificate";
+      }
       proof.scope = static_cast<ScopeKind>(scope);
       entry.no_probes_needed = proof;
     }

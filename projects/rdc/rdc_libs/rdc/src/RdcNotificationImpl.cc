@@ -277,6 +277,16 @@ rdc_status_t RdcNotificationImpl::listen(rdc_evnt_notification_t* events, uint32
     return RDC_ST_BAD_PARAMETER;
   }
 
+  {
+    // No GPU has its events open: AMD SMI has none to give, and is not asked.
+    std::lock_guard<std::mutex> guard(notif_mutex_);
+    if (std::none_of(gpus_.begin(), gpus_.end(),
+                     [](const auto& gpu) { return gpu.second.mask != 0; })) {
+      *num_events = 0;
+      return RDC_ST_NO_DATA;
+    }
+  }
+
   const uint32_t room = std::min(*num_events, kMaxRSMIEvents);
   uint32_t f_cnt = room;
   // Zeroed: an entry that AMD SMI did not write has event 0 and no handle, and is skipped below.
@@ -287,6 +297,11 @@ rdc_status_t RdcNotificationImpl::listen(rdc_evnt_notification_t* events, uint32
   if (ret != AMDSMI_STATUS_SUCCESS) {
     *num_events = 0;
     return Smi2RdcError(ret);
+  }
+  if (f_cnt == 0) {
+    // AMD SMI can return success without an event: as when it has no data.
+    *num_events = 0;
+    return RDC_ST_NO_DATA;
   }
   if (f_cnt > room) {
     // AMD SMI reports the events it wrote, which fit in the room it was given.

@@ -428,6 +428,26 @@ try
         _argv[i] = nullptr;
     }
 
+    // release the argument copies on every return path (e.g. --help, parse errors)
+    struct argv_guard
+    {
+        int&    argc_ref;
+        int&    cmdc_ref;
+        char**& argv_ref;
+        char**& cmdv_ref;
+
+        ~argv_guard()
+        {
+            std::for_each(argv_ref, argv_ref + argc_ref, std::free);
+            delete[] argv_ref;
+            std::for_each(cmdv_ref, cmdv_ref + cmdc_ref, std::free);
+            delete[] cmdv_ref;
+        }
+    };
+    const argv_guard argv_cleanup{
+        .argc_ref = argc, .cmdc_ref = _cmdc, .argv_ref = _argv, .cmdv_ref = _cmdv
+    };
+
     auto copy_str = [](char*& _dst, const char* _src) { _dst = strdup(_src); };
 
     copy_str(_argv[0], argv[0]);
@@ -687,6 +707,11 @@ try
                           "Input executable and arguments (if '-- <CMD>' not provided)")
             .count(1)
             .action([&](parser_t& p) {
+                // the parser runs this action once per alias (-c and --command)
+                if(_cmdc > 0)
+                {
+                    return;
+                }
                 auto keys = p.get<strvec_t>("c");
                 if(keys.empty())
                 {
@@ -696,7 +721,9 @@ try
                 keys.at(0) = path::realpath(get_absolute_filepath(keys.at(0)));
                 mutname    = keys.at(0);
                 _cmdc      = keys.size();
-                _cmdv      = new char*[_cmdc];
+                delete[] _cmdv;
+                _cmdv        = new char*[_cmdc + 1];
+                _cmdv[_cmdc] = nullptr;
                 for(int i = 0; i < _cmdc; ++i)
                 {
                     copy_str(_cmdv[i], keys.at(i).c_str());
@@ -2103,14 +2130,14 @@ try
     //
     //----------------------------------------------------------------------------------//
 
-    std::vector<point_t*>*       main_entr_points = nullptr;
-    std::vector<point_t*> const* main_exit_points = nullptr;
+    std::unique_ptr<std::vector<point_t*>> main_entr_points;
+    std::unique_ptr<std::vector<point_t*>> main_exit_points;
 
     if(main_func)
     {
         verbprintf(2, "Finding main function entry/exit... ");
-        main_entr_points = main_func->findPoint(BPatch_entry);
-        main_exit_points = main_func->findPoint(BPatch_exit);
+        main_entr_points.reset(main_func->findPoint(BPatch_entry));
+        main_exit_points.reset(main_func->findPoint(BPatch_exit));
         verbprintf(2, "Done\n");
     }
 
@@ -2353,7 +2380,8 @@ try
             if(main_entr_points)
             {
                 verbprintf(1, "Adding main entry snippets...\n");
-                addr_space->insertSnippet(_init_sequence, *main_entr_points);
+                const std::unique_ptr<snippet_handle_t> handle{ addr_space->insertSnippet(
+                    _init_sequence, *main_entr_points) };
             }
             else
             {
@@ -2406,14 +2434,22 @@ try
         }
     }
 
-    if(main_exit_points)
+    // An optimized main can end with a tail call (jmp) instead of a ret. Dyninst reports
+    // that jmp as an exit point, but main has not finished there: finalizing at that
+    // point shuts the tracing session down before the program does its work.
+    auto const main_end_points = filter_tail_call_points(main_exit_points.get());
+
+    if(!main_end_points.empty())
     {
         verbprintf(1, "Adding main exit snippets...\n");
-        // insert_instr(addr_space, *main_exit_points, _fini_sequence, BPatch_exit);
-        addr_space->insertSnippet(_fini_sequence, *main_exit_points);
+        // insert_instr(addr_space, main_end_points, _fini_sequence, BPatch_exit);
+        const std::unique_ptr<snippet_handle_t> handle{ addr_space->insertSnippet(
+            _fini_sequence, main_end_points) };
     }
     else
     {
+        verbprintf(
+            1, "Main has no exit point besides tail calls. Adding fini callbacks...\n");
         for(auto* itr : _objs)
         {
             if(itr->name().find("librocprof-sys") != std::string::npos)
@@ -2870,18 +2906,6 @@ try
         }
     }
 
-    // cleanup
-    for(int i = 0; i < argc; ++i)
-    {
-        free(_argv[i]);
-    }
-    delete[] _argv;
-    for(int i = 0; i < _cmdc; ++i)
-    {
-        free(_cmdv[i]);
-    }
-    delete[] _cmdv;
-
     verbprintf(0, "End of rocprof-sys\n");
     verbprintf((code != 0) ? 0 : 1, "Exit code: %i\n", code);
 
@@ -2910,22 +2934,24 @@ query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc, flow_graph_t* cf
         return false;
     }
 
-    std::vector<point_t*>* _points = nullptr;
+    std::unique_ptr<std::vector<point_t*>> _points;
 
     if(cfGraph && loopToInstrument)
     {
         if(traceLoc == BPatch_entry)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument));
         }
         else if(traceLoc == BPatch_exit)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument));
         }
     }
     else
     {
-        _points = funcToInstr->findPoint(traceLoc);
+        _points.reset(funcToInstr->findPoint(traceLoc));
     }
 
     if(_points == nullptr)
@@ -2968,7 +2994,7 @@ query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc, flow_graph_t* cf
         cfGraph = funcToInstr->getCFG();
     }
 
-    std::vector<point_t*>* _points = nullptr;
+    std::unique_ptr<std::vector<point_t*>> _points;
 
     if((cfGraph && loopToInstrument) ||
        (traceLoc == BPatch_locLoopEntry || traceLoc == BPatch_locLoopExit))
@@ -2984,11 +3010,13 @@ query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc, flow_graph_t* cf
 
         if(traceLoc == BPatch_entry || traceLoc == BPatch_locLoopEntry)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument));
         }
         else if(traceLoc == BPatch_exit || traceLoc == BPatch_locLoopExit)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument));
         }
         else
         {
@@ -2998,7 +3026,7 @@ query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc, flow_graph_t* cf
     }
     else
     {
-        _points = funcToInstr->findPoint(traceLoc);
+        _points.reset(funcToInstr->findPoint(traceLoc));
     }
 
     if(_points == nullptr)

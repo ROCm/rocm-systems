@@ -305,8 +305,10 @@ def build_qemu_arguments(
         raise GuestRunError("guest CPU count must be positive")
     if socket_network is not None and len(socket_paths) > 4:
         raise GuestRunError("socket networking supports at most four VFIO-user devices")
-    if p2v_switch_topology and len(socket_paths) not in (2, 4):
-        raise GuestRunError("P2V switch topology requires two or four GPU sockets")
+    if p2v_switch_topology and len(socket_paths) not in (2, 4, 8):
+        raise GuestRunError(
+            "P2V switch topology requires two, four or eight GPU sockets"
+        )
     if p2v_atomic_root and not p2v_switch_topology:
         raise GuestRunError("P2V AtomicOp root requires the switch topology")
     cpu = "host,+hypervisor" if accelerator == "kvm" else "qemu64,+hypervisor"
@@ -706,7 +708,7 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--p2v-switch-topology",
         action="store_true",
-        help="place two or four GPUs behind one diagnostic X3130 switch",
+        help="place two, four or eight GPUs behind one diagnostic X3130 switch",
     )
     parser.add_argument(
         "--p2v-atomic-root",

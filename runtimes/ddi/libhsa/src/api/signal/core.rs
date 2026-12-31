@@ -163,11 +163,16 @@ pub unsafe extern "C" fn hsa_amd_signal_batch_create(
             Ok(value) => value,
             Err(status) => return status,
         };
-        let (created_batch, created_signals) =
-            match runtime.create_signal_batch(values, interrupt, pool_kind, consumer_slice) {
-                Ok(created) => created,
-                Err(status) => return status,
-            };
+        let (created_batch, created_signals) = match runtime.create_signal_batch(
+            values,
+            interrupt,
+            pool_kind,
+            consumer_slice,
+            attributes,
+        ) {
+            Ok(created) => created,
+            Err(status) => return status,
+        };
         // SAFETY: The caller supplies count writable handles and a batch slot.
         // Inputs have all been consumed before either output is written.
         unsafe {

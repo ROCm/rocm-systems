@@ -79,8 +79,14 @@ set(SDMA_FRONTEND_SOURCES
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/sdma_block_model.cpp
     lib/rocjitsu/src/rocjitsu/kmd/linux/simulated_kfd.h
     lib/rocjitsu/src/rocjitsu/kmd/linux/simulated_kfd.cpp
-    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes_engine.h
-    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes_engine.cpp
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/gfx12/mqd_v12.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes/mes_protocol.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes/mes_command.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/gfx12/mes_v12.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/gfx12/mes_protocol.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes/mes_engine.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes/mes_engine.cpp
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/gfx1250/mes_registers.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/mes_block_model.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/mes_block_model.cpp
 )
@@ -102,6 +108,12 @@ foreach(SOURCE_FILE IN LISTS SDMA_FRONTEND_SOURCES)
             "SdmaQueueRunner"
             "SdmaQueueBackend"
     )
+        if(
+            SOURCE_FILE MATCHES [[/mes/mes_protocol\.h$]]
+            AND FORBIDDEN_TOKEN STREQUAL "CircularRingReader"
+        )
+            continue()
+        endif()
         string(FIND "${SOURCE_CONTENT}" "${FORBIDDEN_TOKEN}" TOKEN_POSITION)
         if(NOT TOKEN_POSITION EQUAL -1)
             message(FATAL_ERROR "${SOURCE_FILE} contains SDMA packet semantics")

@@ -166,6 +166,13 @@ class NcclGinType(IntEnum):
     EFA_GDA = 5
     """EFA GPUDirect Async. Kernel-initiated network operations on AWS
     Elastic Fabric Adapter NICs."""
+    ROCSHMEM_GDA = 6
+    """RCCL: rocSHMEM GPUDirect Async. The kernel posts RDMA work requests
+    to the NIC queue pair directly (librccl built with ENABLE_ROCSHMEM_GIN)."""
+    ANVIL_SDMA = 7
+    """RCCL: Anvil SDMA. The kernel queues copies on the GPU's SDMA engines,
+    reaching peers over XGMI/PCIe within a node, or across hosts in an MI450
+    fabric pod (librccl built with ENABLE_ROCSHMEM_GIN)."""
 
 
 class NcclGinConnectionType(IntEnum):

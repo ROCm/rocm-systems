@@ -83,6 +83,10 @@ extern "C" {
 //  LIBRARY VERSION NUMBERS
 // ***********************************************************************
 
+// This is the only place the version is set. CMakeLists.txt and
+// docs/conf.py read it from these lines, so keep each one in the form
+// #define HIPFILE_VERSION_<part> <number>.
+
 /*!
  * @brief hipFile major version number
  * @ingroup core
@@ -92,7 +96,7 @@ extern "C" {
  * @brief hipFile minor version number
  * @ingroup core
  */
-#define HIPFILE_VERSION_MINOR 7
+#define HIPFILE_VERSION_MINOR 8
 /*!
  * @brief hipFile patch version number
  * @ingroup core
@@ -189,7 +193,8 @@ typedef enum hipFileOpError {
  *
  * @param [in] status Return code provided by hipFile
  *
- * @return Description of the error encountered
+ * @return Description of the error encountered, or "Unknown hipFile error"
+ *         if @p status isn't one of the hipFileOpError_t values
  */
 HIPFILE_API
 const char *hipFileGetOpErrorString(hipFileOpError_t status);
@@ -263,7 +268,7 @@ typedef struct HIPFILE_NODISCARD hipFileError {
  * @return true/false
  */
 #ifndef IS_HIP_DRV_ERR
-#define IS_HIP_DRV_ERR(hip_err) (hip_err.err == hipFileHipDriverError)
+#define IS_HIP_DRV_ERR(hip_err) ((hip_err).err == hipFileHipDriverError)
 #endif
 
 /*!
@@ -279,7 +284,7 @@ typedef struct HIPFILE_NODISCARD hipFileError {
  * @return The hipError_t component of err
  */
 #ifndef HIP_DRV_ERR
-#define HIP_DRV_ERR(hip_err) (hip_err.hip_drv_err)
+#define HIP_DRV_ERR(hip_err) ((hip_err).hip_drv_err)
 #endif
 
 // ***********************************************************************
@@ -476,6 +481,20 @@ typedef void *hipFileHandle_t;
  *       file, such as a directory, pipe, socket, or character device, is
  *       rejected with `hipFileInvalidFileType`.
  *
+ * @note The file must not be open with `O_APPEND`, whatever its access mode,
+ *       because Linux writes to an `O_APPEND` file at its end rather than at
+ *       the offset requested. Such a file is rejected with
+ *       `hipFileInvalidFileOpenFlag`.
+ *
+ * @warning Setting `O_APPEND` on the file descriptor while the file is
+ *          registered, such as with `fcntl(F_SETFL)`, is an error. hipFile
+ *          only checks for `O_APPEND` when the file is registered, so it
+ *          won't report the error, and writes can go to the end of the file
+ *          rather than to the offset requested. `O_APPEND` belongs to the
+ *          open file description, so this includes setting it through
+ *          another descriptor that shares it, such as one made with `dup()`
+ *          or inherited by a child process. Deregister the file first.
+ *
  * @param [out] fh    \hipfile_handle_param
  * @param [in]  descr Parameters for opening the file
  *
@@ -537,9 +556,8 @@ hipFileError_t hipFileBufDeregister(const void *buffer_base);
  *
  * \max_io_size_note
  *
- * @note A failed read may leave the HIP Runtime's last error set, even when
- *       -1 is returned. The return value and `errno` describe the failure.
- *       Call hipGetLastError() to clear it.
+ * @note A failed read may cause the HIP Runtime's last error to be set,
+ *       unless -1 is returned (indicating a POSIX/system error).
  *
  * @return if >= 0: Number of bytes read
  * @return if -1:   System error (check `errno` for the specific error)
@@ -563,9 +581,8 @@ ssize_t hipFileRead(hipFileHandle_t fh, void *buffer_base, size_t size, hoff_t f
  *
  * \max_io_size_note
  *
- * @note A failed write may leave the HIP Runtime's last error set, even when
- *       -1 is returned. The return value and `errno` describe the failure.
- *       Call hipGetLastError() to clear it.
+ * @note A failed write may cause the HIP Runtime's last error to be set,
+ *       unless -1 is returned (indicating a POSIX/system error).
  *
  * @return if >= 0: Number of bytes written
  * @return if -1:   System error (check `errno` for the specific error)

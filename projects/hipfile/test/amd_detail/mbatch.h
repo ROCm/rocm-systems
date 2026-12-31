@@ -8,6 +8,7 @@
 #include "batch/batch.h"
 
 #include <gmock/gmock.h>
+#include <span>
 
 /*
  * A place to create mocks for the batch module.
@@ -28,9 +29,8 @@ class MBatchContext : public IBatchContext {
 public:
     MOCK_METHOD(unsigned, getCapacity, (), (const, noexcept, override));
     MOCK_METHOD(void, submitOperations, (BatchOperations ops), (override));
-    MOCK_METHOD(void, getStatus,
-                (unsigned min_nr, unsigned *nr, hipFileIOEvents_t *iocbp, BatchDeadline deadline),
-                (override));
+    MOCK_METHOD(unsigned, getStatus,
+                (unsigned min_nr, std::span<hipFileIOEvents_t> events, BatchDeadline deadline), (override));
     MOCK_METHOD(void, cancelOperations, (), (override));
     MOCK_METHOD(void, cancelOperationsAndWait, (), (override));
 };

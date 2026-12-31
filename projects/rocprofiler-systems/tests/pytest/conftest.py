@@ -445,12 +445,6 @@ def pytest_collection_modifyitems(config, items) -> None:
                 pass
 
         # Marker dependencies
-        add_marker_if(
-            item,
-            "papi",
-            req_mark="annotate",
-            unavailable_reason=lambda: annotate_unavailable_reason(rocprof_config),
-        )
         add_marker_if(item, "mpi", req_mark="mpi_implementation")
         add_marker_if(item, "python", req_mark="python_versions")
         add_marker_if(item, "gpu", req_mark="multi_gpu")
@@ -709,6 +703,7 @@ def pytest_runtest_makereport(item, call):
 
     =========================================
     Command: <command>
+    Exit status: <exit code, or the signal that killed the process>
     Environment:
     <environment>
     =========================================
@@ -734,6 +729,9 @@ def pytest_runtest_makereport(item, call):
     if cmd:
         report_output.append(f"{'='*70}")
         report_output.append(f"Command: {cmd}")
+    exit_description = getattr(test_result, "exit_description", None)
+    if exit_description:
+        report_output.append(f"Exit status: {exit_description}")
     test_env = getattr(test_result, "environment", None)
     if isinstance(test_env, environment.TestEnvironment):
         env_lines = test_env.format_layers()
@@ -935,15 +933,6 @@ def gpu_unavailable_reason() -> str | None:
     if gpu_info is not None and gpu_info.available:
         return None
     return "No valid GPU available"
-
-
-def annotate_unavailable_reason(rocprof_config: RocprofsysConfig) -> str | None:
-    msg = overflow_unavailable_reason(rocprof_config)
-    if msg is not None:
-        return msg
-    if not rocprof_config.capabilities.papi_availability:
-        return "PAPI not available"
-    return None
 
 
 def attach_unavailable_reason(rocprof_config: RocprofsysConfig) -> str | None:
@@ -1913,7 +1902,6 @@ def _build_rocprofsys_config_header() -> list[str]:
         _row("Ptrace scope:", ptrace_scope_str),
         _row("Attach usable:", attach_unavailable_reason(rocprof_config) is None),
         _row("Is inside docker:", rocprof_config.capabilities.is_inside_docker),
-        _row("PAPI available:", cap.papi_availability),
         _row("AI NIC devices:", cap.ai_nic_devices),
         _row("Default NIC:", cap.default_nic),
         *papi_nic_rows,
@@ -2694,6 +2682,8 @@ def run_test(
 
         if not result.success and not fail_on_pass:
             short_msg = fail_message or f"{runner_type} test failed"
+            if result.exit_description:
+                short_msg = f"{short_msg}: {result.exit_description}"
             if skip_on_error:
                 pytest.skip(short_msg)
             else:

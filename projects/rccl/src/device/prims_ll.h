@@ -56,6 +56,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
   volatile uint64_t* sendConnHeadPtr = NULL;
   uint64_t sendConnHead;
   uint64_t sendConnHeadCache; // Cache last seen value
+  bool sendConnHeadSys;       // Poll the head with system scope (see waitSend)
 
   // Avoid zero-length arrays while keeping the logical fan sizes unchanged.
   uint64_t recvStep[MaxRecv ? MaxRecv : 1];
@@ -144,7 +145,14 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
       int spins = 0;
       while (sendConnHeadCache + NCCL_STEPS < sendConnHead + 1) {
         __builtin_amdgcn_s_sleep(1);
-        sendConnHeadCache = atomicAdd((unsigned long long*)sendConnHeadPtr, 0);
+        // Unless a peer GPU kernel writes head into this GPU's memory (P2P), it is in host memory (SHM, NET, copy
+        // engine) or written by the proxy, where a device-scope read can stay stale and deadlock the ring.
+        if (sendConnHeadSys) {
+          sendConnHeadCache =
+            __scoped_atomic_load_n((uint64_t*)sendConnHeadPtr, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+        } else {
+          sendConnHeadCache = atomicAdd((unsigned long long*)sendConnHeadPtr, 0);
+        }
         if (checkAbort(abort, 1, spins)) break;
       }
       if (sendConnFifo) {
@@ -426,9 +434,11 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
       } else {
 #pragma unroll
         for (int i = 0; i < EltPerLine; i++) {
+          // Store every element unconditionally: a conditional store leaves u8 as a 64-bit PHI
+          // that the compiler does not split, which serializes the two input loads on AMDGPU.
           // Yes, for some template arguments this code will be unreachable.  That's fine.
           // coverity[dead_error_line]
-          if (i == 0 || i < eltN) elt[i] = load(src + i);
+          elt[i] = (i == 0 || i < eltN) ? load(src + i) : T();
         }
       }
     }
@@ -570,6 +580,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
     if (tid < fan.nsend()) {
       sendConnHeadPtr = sendConn->head;
       sendConnHeadCache = *sendConnHeadPtr;
+      sendConnHeadSys = ncclConnStepNeedsSysAcquire(sendConn->flags);
       sendConnHead = sendConn->step;
       sendConnFifo = sendConn->connFifo;
     }

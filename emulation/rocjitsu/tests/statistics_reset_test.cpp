@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -196,6 +197,39 @@ TEST_F(StatisticsResetTest, FailedPciResetIsRecordedWithoutClearingPreviousObser
   const auto devices = run()["devices"].AsVector();
   ASSERT_EQ(devices.size(), 1u);
   expect_reset(devices[0].AsMap(), "bus", 2, 1, 1);
+  EXPECT_EQ(devices[0].AsMap()["resets_in_progress"].AsString().str(), "0");
+}
+
+TEST_F(StatisticsResetTest, SmuMode2FailureAndRetryAreRecordedForTheSameGpu) {
+  auto session = create_session(true);
+  ASSERT_TRUE(session);
+  StatisticsResetGpu gpu("gpu");
+  ASSERT_TRUE(gpu.device.usable());
+  gpu.bind(session, 7);
+
+  constexpr uint64_t kSmuMessage = (0x1ce00 + 0x68) * sizeof(uint32_t);
+  constexpr uint64_t kSmuArg0 = kSmuMessage + 2 * sizeof(uint32_t);
+  const auto write_register = [&](uint64_t offset, uint32_t value) {
+    auto bytes = std::as_writable_bytes(std::span{&value, 1});
+    EXPECT_EQ(gpu.device.bar_access(GpuPciDevice::kRegisterBar, bytes, offset, true), 4);
+  };
+  // A rejected reset mode must not count as a MODE2 attempt.
+  write_register(kSmuArg0, 1);
+  write_register(kSmuMessage, 3);
+
+  const auto gart = gpu.soc.gpu_vm().gart_address_space();
+  ASSERT_TRUE(gpu.soc.gpu_vm().retain_queue(gart));
+  write_register(kSmuArg0, 2);
+  write_register(kSmuMessage, 3);
+  ASSERT_TRUE(gpu.soc.gpu_vm().release_queue(gart));
+  write_register(kSmuMessage, 3);
+
+  ASSERT_NO_FATAL_FAILURE(finish(session));
+  const auto devices = run()["devices"].AsVector();
+  ASSERT_EQ(devices.size(), 1u);
+  EXPECT_EQ(devices[0].AsMap()["gpu_id"].AsUInt32(), 7u);
+  expect_reset(devices[0].AsMap(), "mode2", 2, 1, 1);
+  expect_reset(devices[0].AsMap(), "lost_connection", 0, 0, 0);
   EXPECT_EQ(devices[0].AsMap()["resets_in_progress"].AsString().str(), "0");
 }
 

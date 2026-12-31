@@ -47,7 +47,7 @@ template <int Words, bool Read, typename Call> void check_relative(Call call) {
               }
             }
             ASSERT_EQ(call(cpu | semantics, 0, actual.data(), &result, count, base, offset),
-                      RJ_ARITH_SUCCESS);
+                      RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(actual, expected);
             if constexpr (Read) {
               EXPECT_EQ(result, value);
@@ -76,7 +76,7 @@ TEST(s_movreld_b32, Arithmetic) {
       [](auto f, auto m, auto data, auto result, auto count, auto base, auto offset) {
         (void)result;
         uint64_t value = uint64_t(data[0]) | (uint64_t(data[1]) << 32);
-        return rj_arith_s_movreld_b32(f, m, data, uint32_t(value), count, base, offset);
+        return rj_internal_arith_s_movreld_b32(f, m, data, uint32_t(value), count, base, offset);
       });
 }
 
@@ -85,7 +85,7 @@ TEST(s_movrels_b32, Arithmetic) {
   check_relative<1, true>(
       [](auto f, auto m, auto data, auto result, auto count, auto base, auto offset) {
         uint32_t output = uint32_t(*result);
-        int error = rj_arith_s_movrels_b32(f, m, &output, data, count, base, offset);
+        int error = rj_internal_arith_s_movrels_b32(f, m, &output, data, count, base, offset);
         if (!error) {
           *result = output;
         }
@@ -99,7 +99,7 @@ TEST(s_movreld_b64, Arithmetic) {
       [](auto f, auto m, auto data, auto result, auto count, auto base, auto offset) {
         (void)result;
         uint64_t value = uint64_t(data[0]) | (uint64_t(data[1]) << 32);
-        return rj_arith_s_movreld_b64(f, m, data, uint64_t(value), count, base, offset);
+        return rj_internal_arith_s_movreld_b64(f, m, data, uint64_t(value), count, base, offset);
       });
 }
 
@@ -108,7 +108,7 @@ TEST(s_movrels_b64, Arithmetic) {
   check_relative<2, true>(
       [](auto f, auto m, auto data, auto result, auto count, auto base, auto offset) {
         uint64_t output = uint64_t(*result);
-        int error = rj_arith_s_movrels_b64(f, m, &output, data, count, base, offset);
+        int error = rj_internal_arith_s_movrels_b64(f, m, &output, data, count, base, offset);
         if (!error) {
           *result = output;
         }
@@ -133,10 +133,10 @@ TEST(s_movrelsd_2_b32, Arithmetic) {
           if (relative_range(base, destination, 128, 1)) {
             expected[base + destination] = input[source];
           }
-          ASSERT_EQ(rj_arith_s_movrelsd_2_b32(cpu | semantics, 0, actual.data(), actual.data(), 128,
-                                              128, base, base,
-                                              0xfc00fc00U | offset | (destination << 16)),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(rj_internal_arith_s_movrelsd_2_b32(cpu | semantics, 0, actual.data(),
+                                                       actual.data(), 128, 128, base, base,
+                                                       0xfc00fc00U | offset | (destination << 16)),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(actual, expected);
         }
       }
@@ -145,8 +145,8 @@ TEST(s_movrelsd_2_b32, Arithmetic) {
   auto actual = input;
   rocjitsu::arith::test::expect_invalid_flags(
       [&](auto f, auto m) {
-        int error =
-            rj_arith_s_movrelsd_2_b32(f, m, actual.data(), actual.data(), 128, 128, 0, 0, 0);
+        int error = rj_internal_arith_s_movrelsd_2_b32(f, m, actual.data(), actual.data(), 128, 128,
+                                                       0, 0, 0);
         EXPECT_EQ(actual, input);
         return error;
       },

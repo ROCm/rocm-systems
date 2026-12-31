@@ -10,6 +10,13 @@ project(
 
 find_package(rocprofiler-sdk REQUIRED)
 
+# Convert the rocpd database to pftrace and otf2 via the rocpd python module
+find_package(Python3 REQUIRED)
+
+set(collection-period-rocpd-env
+    "PYTHONPATH=${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
+    )
+
 string(REPLACE "LD_PRELOAD=" "ROCPROF_PRELOAD=" PRELOAD_ENV
                "${ROCPROFILER_MEMCHECK_PRELOAD_ENV}")
 
@@ -26,7 +33,7 @@ rocprofiler_add_integration_execute_test(
     COMMAND
         $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --runtime-trace --summary -d
         ${CMAKE_CURRENT_BINARY_DIR}/collection-period -o out --output-format csv json
-        pftrace otf2 --log-level warning --collection-period 0:1:1 1:1:2 0.5:0.5:0
+        rocpd --log-level warning --collection-period 0:1:1 1:1:2 0.5:0.5:0
         --collection-period-unit sec -- $<TARGET_FILE:reproducible-runtime> 6000 4
     DEPENDS reproducible-runtime
     TIMEOUT 120
@@ -34,6 +41,20 @@ rocprofiler_add_integration_execute_test(
     PRELOAD "${PRELOAD_ENV}"
     ENVIRONMENT "ROCPROF_COLLECTION_PERIOD_TESTING=true"
     FIXTURES_SETUP rocprofv3-test-collection-period)
+
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-collection-period-rocpd-convert
+    COMMAND
+        ${Python3_EXECUTABLE} -m rocpd convert -f pftrace otf2 -d
+        ${CMAKE_CURRENT_BINARY_DIR}/collection-period -o out -i
+        ${CMAKE_CURRENT_BINARY_DIR}/collection-period/out_results.db
+    DEPENDS rocprofiler-sdk::rocprofv3
+    TIMEOUT 120
+    LABELS "integration-tests"
+    PRELOAD "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}"
+    ENVIRONMENT "${collection-period-rocpd-env}"
+    FIXTURES_REQUIRED rocprofv3-test-collection-period
+    FIXTURES_SETUP rocprofv3-test-collection-period-rocpd-convert)
 
 rocprofiler_add_integration_validate_test(
     rocprofv3-test-collection-period
@@ -50,7 +71,8 @@ rocprofiler_add_integration_validate_test(
          ${CMAKE_CURRENT_BINARY_DIR}/collection-period/out_collection_periods.log
     TIMEOUT 120
     LABELS "integration-tests"
-    FIXTURES_REQUIRED rocprofv3-test-collection-period)
+    FIXTURES_REQUIRED rocprofv3-test-collection-period
+                      rocprofv3-test-collection-period-rocpd-convert)
 
 # Conflict: --selected-regions + --collection-period should fail
 rocprofiler_add_integration_execute_test(

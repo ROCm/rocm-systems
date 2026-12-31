@@ -46,7 +46,8 @@ using amd::smi::getRSMIStatusString;
 using amd::smi::monitorTypesToString;
 
 static const uint32_t kMaxOverdriveLevel = 20;
-static const float kEnergyCounterResolution = 15.3F;
+// Energy counter unit: 2^-16 joules, expressed in microjoules per count.
+static const float kEnergyCounterResolution = 15.2587890625F;
 
 static const std::map<rsmi_clk_type_t, std::string> kClkStateMap = {
     {RSMI_CLK_TYPE_SYS, "SCLK"},   {RSMI_CLK_TYPE_DF, "DFCLK"}, {RSMI_CLK_TYPE_DCEF, "DCEFCLK"},
@@ -686,8 +687,9 @@ rsmi_status_t rsmi_dev_ecc_count_get(uint32_t dv_ind, rsmi_gpu_block_t block,
   DEVICE_MUTEX
 
   ret = GetDevValueVec(type, dv_ind, &val_vec);
-  if (val_vec.size() < 2) ret = RSMI_STATUS_FILE_ERROR;
-
+  if (ret == RSMI_STATUS_SUCCESS && val_vec.size() < 2) {
+    ret = RSMI_STATUS_UNEXPECTED_DATA;
+  }
   if (ret != RSMI_STATUS_SUCCESS) {
     if (ret == RSMI_STATUS_FILE_ERROR) {
       ss << __PRETTY_FUNCTION__ << " | ======= end ======="
@@ -1088,13 +1090,20 @@ rsmi_status_t rsmi_dev_pcie_slot_type_get(uint32_t dv_ind, rsmi_pcie_slot_type_t
   int ret = dev->readDevInfo(amd::smi::kDevBoardInfo, "type", value);
   if (ret != 0) return RSMI_STATUS_NOT_SUPPORTED;
 
-  *type = RSMI_PCIE_SLOT_PCIE;
-  if (value.compare("oam") == 0)
+  if (value.compare("oam") == 0) {
     *type = RSMI_PCIE_SLOT_OAM;
-  else if (value.compare("cem") == 0)
+  } else if (value.compare("cem") == 0) {
     *type = RSMI_PCIE_SLOT_CEM;
-  else if (value.compare("unknown") == 0)
+  } else if (value.compare("eam") == 0) {
+    *type = RSMI_PCIE_SLOT_EAM;
+  } else if (value.compare("unknown") == 0) {
     *type = RSMI_PCIE_SLOT_UNKNOWN;
+  } else {
+    // A board type newer than this library
+    ss << __PRETTY_FUNCTION__ << " | unrecognized board type: " << value;
+    LOG_INFO(ss);
+    *type = RSMI_PCIE_SLOT_UNKNOWN;
+  }
   return RSMI_STATUS_SUCCESS;
 
   CATCH
@@ -4734,6 +4743,13 @@ rsmi_status_t rsmi_utilization_count_get(uint32_t dv_ind,
   rsmi_gpu_metrics_t gpu_metrics;
   uint16_t val_counter(0);
 
+  // The firmware's accumulators are 32 bits and the field is 64 bits wide, so its all-ones
+  // "not available" marker arrives as 0xFFFFFFFF, not as the 64-bit maximum.
+  auto is_unavailable = [](uint64_t acc) {
+    return acc == std::numeric_limits<uint32_t>::max() ||
+           acc == std::numeric_limits<uint64_t>::max();
+  };
+
   ret = rsmi_dev_gpu_metrics_info_get(dv_ind, &gpu_metrics);
   if (ret != RSMI_STATUS_SUCCESS) {
     return ret;
@@ -4743,34 +4759,32 @@ rsmi_status_t rsmi_utilization_count_get(uint32_t dv_ind,
     switch (utilization_counters[index].type) {
       case RSMI_COARSE_GRAIN_GFX_ACTIVITY:
       case RSMI_FINE_GRAIN_GFX_ACTIVITY:
+        if (utilization_counters[index].type == RSMI_COARSE_GRAIN_GFX_ACTIVITY &&
+            is_unavailable(gpu_metrics.gfx_activity_acc)) {
+          return RSMI_STATUS_NOT_SUPPORTED;
+        }
         val_counter = 1;
         utilization_counters[index].value = gpu_metrics.gfx_activity_acc;
-        utilization_counters[index].fine_value[0] =
-            (gpu_metrics.gfx_activity_acc !=
-             std::numeric_limits<decltype(gpu_metrics.gfx_activity_acc)>::max())
-                ? gpu_metrics.gfx_activity_acc
-                : std::numeric_limits<uint64_t>::max();
+        utilization_counters[index].fine_value[0] = is_unavailable(gpu_metrics.gfx_activity_acc)
+                                                        ? std::numeric_limits<uint64_t>::max()
+                                                        : gpu_metrics.gfx_activity_acc;
         utilization_counters[index].fine_value_count =
-            (gpu_metrics.gfx_activity_acc ==
-             std::numeric_limits<decltype(gpu_metrics.gfx_activity_acc)>::max())
-                ? 0
-                : val_counter;
+            is_unavailable(gpu_metrics.gfx_activity_acc) ? 0 : val_counter;
         break;
 
       case RSMI_COARSE_GRAIN_MEM_ACTIVITY:
       case RSMI_FINE_GRAIN_MEM_ACTIVITY:
+        if (utilization_counters[index].type == RSMI_COARSE_GRAIN_MEM_ACTIVITY &&
+            is_unavailable(gpu_metrics.mem_activity_acc)) {
+          return RSMI_STATUS_NOT_SUPPORTED;
+        }
         val_counter = 1;
         utilization_counters[index].value = gpu_metrics.mem_activity_acc;
-        utilization_counters[index].fine_value[0] =
-            (gpu_metrics.mem_activity_acc !=
-             std::numeric_limits<decltype(gpu_metrics.mem_activity_acc)>::max())
-                ? gpu_metrics.mem_activity_acc
-                : std::numeric_limits<uint64_t>::max();
+        utilization_counters[index].fine_value[0] = is_unavailable(gpu_metrics.mem_activity_acc)
+                                                        ? std::numeric_limits<uint64_t>::max()
+                                                        : gpu_metrics.mem_activity_acc;
         utilization_counters[index].fine_value_count =
-            (gpu_metrics.mem_activity_acc ==
-             std::numeric_limits<decltype(gpu_metrics.mem_activity_acc)>::max())
-                ? 0
-                : val_counter;
+            is_unavailable(gpu_metrics.mem_activity_acc) ? 0 : val_counter;
         break;
 
       case RSMI_COARSE_DECODER_ACTIVITY:
@@ -5319,15 +5333,17 @@ rsmi_status_t rsmi_compute_process_info_get(rsmi_process_info_t* procs, uint32_t
     }
 
     for (uint32_t i = 0; i < procs_found; ++i) {
-      auto proc_err_code = amd::smi::GetProcessInfoForPID(procs[i].process_id, &procs[i], &gpu_set);
-      // Non-fatal: if a process disappeared between enumeration
-      // and info collection (ESRCH), zero-fill stats but keep process_id
+      const auto pid = procs[i].process_id;
+      auto proc_err_code = amd::smi::GetProcessInfoForPID(pid, &procs[i], &gpu_set);
+      // Non-fatal: if a process exited between enumeration and info
+      // collection, zero-fill stats but keep process_id.
       // cu_occupancy uses KFD_STATS_INVALID to signal N/A.
-      if (proc_err_code == ESRCH) {
-        const auto pid = procs[i].process_id;
+      if (amd::smi::KfdProcessExitedDuringRead(pid, proc_err_code)) {
         procs[i] = rsmi_process_info_t{pid, 0, 0, KFD_STATS_INVALID, 0};
       } else if (proc_err_code) {
-        return amd::smi::ErrnoToRsmiStatus(proc_err_code);
+        // Still running but unreadable: keep it with every stat not available,
+        // as the amdsmi process list does.
+        procs[i] = amd::smi::MakeUnavailableProcessInfo(pid);
       }
     }
   }
@@ -5484,7 +5500,8 @@ rsmi_status_t rsmi_compute_process_info_by_pid_get(uint32_t pid, rsmi_process_in
   int err = amd::smi::GetProcessInfoForPID(pid, proc, &gpu_set);
 
   if (err) {
-    return amd::smi::ErrnoToRsmiStatus(err);
+    return amd::smi::KfdProcessExitedDuringRead(pid, err) ? RSMI_STATUS_NOT_FOUND
+                                                          : amd::smi::ErrnoToRsmiStatus(err);
   }
 
   return RSMI_STATUS_SUCCESS;
@@ -5503,7 +5520,8 @@ rsmi_status_t rsmi_compute_process_info_by_device_get(uint32_t pid, uint32_t dv_
   int err = amd::smi::GetProcessInfoForPID(pid, proc, &gpu_set);
 
   if (err) {
-    return amd::smi::ErrnoToRsmiStatus(err);
+    return amd::smi::KfdProcessExitedDuringRead(pid, err) ? RSMI_STATUS_NOT_FOUND
+                                                          : amd::smi::ErrnoToRsmiStatus(err);
   }
 
   return RSMI_STATUS_SUCCESS;

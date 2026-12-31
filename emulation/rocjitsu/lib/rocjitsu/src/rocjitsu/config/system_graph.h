@@ -97,6 +97,7 @@ private:
 class SystemGraph {
 public:
   bool explicit_manifest = false;
+  bool advertise_sdma_peer_links = false;
   std::vector<SystemNode> nodes;
   std::vector<SystemEndpoint> endpoints;
   std::vector<SystemLink> links;
