@@ -36,7 +36,7 @@ Check the GPU against
 Match its gfx ID (for example `gfx1201`), which
 `rocminfo | grep -E 'Name:\s+gfx'` prints. If the GPU is not supported, stop
 and tell the user.
-If the table marks the GPU as experimental, add `--experimental` to every
+On ROCm 10.3, gfx1201 needs `--experimental` on every
 `rocprof-compute profile` and `rocprof-compute analyze` command.
 
 On gfx115x and gfx120x GPUs, counters can read zero while the performance level

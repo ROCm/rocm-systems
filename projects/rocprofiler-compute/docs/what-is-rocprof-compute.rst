@@ -20,7 +20,7 @@ ROCm Compute Profiler drills into a specific dispatch to explain why it runs at 
 it does, down to the hardware block level.
 
 AMD Instinct MI-Series GPUs are data center-class GPUs designed for compute and have some graphics capabilities disabled or removed.
-ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, and experimentally RDNA4 GPUs (gfx1200 and gfx1201). See :doc:`reference/compatible-accelerators` for the full support table.
+ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, and the gfx1200 and gfx1201 GPUs. See :doc:`reference/compatible-accelerators` for the full support table.
 
 ROCm Compute Profiler is built on top of :doc:`ROCprofiler-SDK <rocprofiler-sdk:index>` to
 monitor hardware performance counters. For the full performance-model reference, see
@@ -269,11 +269,11 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
    * - Navi 48 (RDNA4, gfx1201)
      - ✅
      - ✅
-     - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
+     - Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
    * - Navi 44 (RDNA4, gfx1200)
      - ✅
      - ✅
-     - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
+     - Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
    * - AMD Instinct MI50, MI60 (Vega 20)
      - ❌
      - ❌

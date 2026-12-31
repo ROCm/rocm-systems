@@ -20,6 +20,24 @@ from utils.specs import (
     spec_family_for_arch,
 )
 
+# The experimental-arch tests mark this arch as experimental, so they do not
+# depend on which archs the spec file marks. It must be an arch in the spec file,
+# like the gfx1151 workloads in the other tests here.
+EXPERIMENTAL_ARCH = "gfx1151"
+
+
+@pytest.fixture
+def experimental_workload(monkeypatch):
+    """Return sysinfo for a workload from EXPERIMENTAL_ARCH, marked experimental.
+    The workload version matches the running version, so analyze adds no
+    version warning."""
+    version = "3.0.0"
+    monkeypatch.setattr(specs, "get_version", lambda _home: {"version": version})
+    monkeypatch.setattr(
+        specs.mi_gpu_specs, "get_experimental_archs", lambda: {EXPERIMENTAL_ARCH}
+    )
+    return {"version": version, "gpu_arch": EXPERIMENTAL_ARCH}
+
 
 @pytest.mark.misc
 @pytest.mark.parametrize(
@@ -303,17 +321,30 @@ def test_reconstruct_specs_from_sysinfo_unsupported_arch_exits(monkeypatch):
 
 
 @pytest.mark.misc
-@pytest.mark.parametrize(
-    "gpu_arch", sorted(specs.mi_gpu_specs.get_experimental_archs())
-)
-def test_experimental_arch_without_flag_exits(monkeypatch, gpu_arch):
+def test_experimental_arch_without_flag_exits(monkeypatch, experimental_workload):
     """A workload from an experimental arch stops unless --experimental is given."""
     monkeypatch.setattr(specs, "console_error", sys.exit)
-    with pytest.raises(SystemExit, match=f"{gpu_arch} is an experimental GPU"):
+    with pytest.raises(SystemExit, match=f"{EXPERIMENTAL_ARCH} is an experimental GPU"):
         generate_machine_specs(
-            argparse.Namespace(experimental=False),
-            {"version": "3", "gpu_arch": gpu_arch},
+            argparse.Namespace(experimental=False), experimental_workload
         )
+
+
+@pytest.mark.misc
+def test_experimental_arch_with_flag_warns(monkeypatch, experimental_workload):
+    """--experimental lets an experimental arch load with a warning."""
+    warnings = []
+    monkeypatch.setattr(specs, "console_warning", warnings.append)
+
+    spec = generate_machine_specs(
+        argparse.Namespace(experimental=True), experimental_workload
+    )
+
+    assert spec.gpu_arch == EXPERIMENTAL_ARCH
+    assert warnings == [
+        f"{EXPERIMENTAL_ARCH} support is experimental and may change in future "
+        "releases."
+    ]
 
 
 @pytest.mark.misc

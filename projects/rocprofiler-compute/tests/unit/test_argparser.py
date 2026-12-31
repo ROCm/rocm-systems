@@ -107,6 +107,18 @@ def test_help_rejects_explicit_value(flag, capsys):
     assert "--help" in capsys.readouterr().err
 
 
+def test_help_lists_experimental_gpus_sorted(monkeypatch, capsys):
+    monkeypatch.setattr(
+        mi_gpu_specs, "get_experimental_archs", lambda: {"gfx1250", "gfx1151"}
+    )
+    assert "GPUs (gfx1151, gfx1250)" in help_text(HOME, [], capsys)
+
+
+def test_help_omits_gpus_without_experimental_archs(monkeypatch, capsys):
+    monkeypatch.setattr(mi_gpu_specs, "get_experimental_archs", lambda: set())
+    assert "GPUs (" not in help_text(HOME, [], capsys)
+
+
 # =============================================================================
 # -V / --verbose
 # =============================================================================
