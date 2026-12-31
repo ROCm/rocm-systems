@@ -1420,12 +1420,16 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_RailOptimizedTreesRepeatOnDoubledCh
   EXPECT_EQ(2 * kRailChannels, CheckTreeReach("gfx942", /*mnnvl=*/false, kRailChannels, unreached, /*railTrees=*/true));
   EXPECT_TRUE(unreached.empty()) << "first channel without a link to the other node: " << unreached.front();
   for (int c = 0; c < kRailChannels; c++) {
+    SCOPED_TRACE("channel " + std::to_string(c));
     const ncclTree& tree = comm_->channels[c].tree;
     const ncclTree& repeat = comm_->channels[c + kRailChannels].tree;
-    EXPECT_EQ(tree.up, repeat.up) << "channel " << c;
+    EXPECT_EQ(tree.depth, repeat.depth);
+    EXPECT_EQ(tree.up, repeat.up);
+    EXPECT_EQ(tree.upIndex, repeat.upIndex);
     EXPECT_EQ(std::vector<int>(tree.down, tree.down + NCCL_MAX_TREE_ARITY),
-              std::vector<int>(repeat.down, repeat.down + NCCL_MAX_TREE_ARITY))
-      << "channel " << c;
+              std::vector<int>(repeat.down, repeat.down + NCCL_MAX_TREE_ARITY));
+    EXPECT_EQ(std::vector<int>(tree.downIndices, tree.downIndices + NCCL_MAX_TREE_ARITY),
+              std::vector<int>(repeat.downIndices, repeat.downIndices + NCCL_MAX_TREE_ARITY));
   }
 }
 
