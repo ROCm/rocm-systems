@@ -1377,7 +1377,10 @@ amd::HandleExportResult Buffer::GetFDHandleForMem(void* dev_ptr, size_t size, bo
           dev_ptr, release_status);
       // The retained handle could not be balanced after a successful export. Don't hand back
       // a fd whose backing allocation's reference count is now in an unknown state.
-#if !IS_WINDOWS
+#if IS_WINDOWS
+      // On Windows the export is a caller-owned NT handle; ROCr closes it with CloseHandle.
+      Hsa::portable_close_dmabuf(dmabuffd);
+#else
       close(dmabuffd);
 #endif
       return amd::HandleExportResult::kError;

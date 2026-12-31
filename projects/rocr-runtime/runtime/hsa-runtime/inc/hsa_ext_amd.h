@@ -4811,6 +4811,11 @@ hsa_status_t HSA_API hsa_amd_agent_set_attribute(hsa_agent_t agent,
  * @param[out] dmabuf Pointer to a dma-buf file descriptor holding a reference to the
  * allocation.  Contents will not be altered in the event of failure.
  *
+ * On Windows the value written to @p dmabuf is an NT handle to the shared allocation,
+ * stored in an int. Every export returns a new handle owned by the caller, which keeps the
+ * allocation alive after it is freed. Close it with ::hsa_amd_portable_close_dmabuf or
+ * CloseHandle.
+ *
  * @param[out] offset Offset in bytes into the memory referenced by the dma-buf
  * object at which @p ptr resides.  Contents will not be altered in the event
  * of failure.
@@ -4834,7 +4839,7 @@ hsa_status_t HSA_API hsa_amd_agent_set_attribute(hsa_agent_t agent,
 hsa_status_t hsa_amd_portable_export_dmabuf(const void* ptr, size_t size, int* dmabuf,
                                             uint64_t* offset);
 
-                                            /**
+/**
  * @brief Obtains an OS specific, vendor neutral, handle to a memory allocation.
  *
  * Obtains an OS specific handle to GPU agent memory.  The memory must be part
@@ -4858,6 +4863,11 @@ hsa_status_t hsa_amd_portable_export_dmabuf(const void* ptr, size_t size, int* d
  *
  * @param[out] dmabuf Pointer to a dma-buf file descriptor holding a reference to the
  * allocation.  Contents will not be altered in the event of failure.
+ *
+ * On Windows the value written to @p dmabuf is an NT handle to the shared allocation,
+ * stored in an int. Every export returns a new handle owned by the caller, which keeps the
+ * allocation alive after it is freed. Close it with ::hsa_amd_portable_close_dmabuf or
+ * CloseHandle.
  *
  * @param[out] offset Offset in bytes into the memory referenced by the dma-buf
  * object at which @p ptr resides.  Contents will not be altered in the event
@@ -4893,6 +4903,8 @@ hsa_status_t hsa_amd_portable_export_dmabuf_v2(const void* ptr, size_t size,
  * is not required to remain open for the lifetime of imported mappings.  The
  * referenced allocation will remain valid until all handles and mappings
  * are closed.
+ *
+ * On Windows this closes the NT handle returned by the export functions.
  *
  * @param[in] dmabuf Handle to be closed.
  *
@@ -5148,6 +5160,10 @@ hsa_status_t hsa_amd_vmem_get_access(void* va, hsa_access_permission_t* perms,
  * re-create a virtual memory handle using hsa_amd_vmem_import_shareable_handle. The shareable
  * handle can be transferred using mechanisms that support posix file descriptors Once all shareable
  * handles are closed, the memory_handle is released.
+ *
+ * On Windows @p dmabuf_fd receives an NT handle, stored in an int. Every export returns a new
+ * handle owned by the caller, which must close it (::hsa_amd_portable_close_dmabuf or
+ * CloseHandle) once imports are done.
  *
  * @param[out] dmabuf_fd shareable handle
  * @param[in] handle previously allocated virtual memory handle

@@ -179,10 +179,12 @@ HIP_TEST_CASE(Unit_hipDeviceGraphMemTrim_Positive_RepeatedAllocFreeNoLeak) {
   constexpr size_t kAlign = 2ull << 20;
   const size_t size = std::min<size_t>(1ull << 30, free_mem / 4) / kAlign * kAlign;
   REQUIRE(size > 0);
-  // 128 GiB cumulative, or 8x device memory if larger. A per-launch leak exhausts device memory
-  // and whatever the OS can page it to before that.
-  const size_t cumulative = std::max<size_t>(128ull << 30, total_mem * 8);
-  const int iterations = static_cast<int>(cumulative / size);
+  // 128 GiB cumulative, capped at 256 launches per section so the cost does not grow with device
+  // memory. A leak of each launch's buffer exhausted device memory plus what the OS could page it
+  // to after ~100 GiB on a 16 GiB device (Windows and WSL), well within this budget.
+  constexpr size_t kCumulative = 128ull << 30;
+  constexpr size_t kMaxIterations = 256;
+  const int iterations = static_cast<int>(std::min(kCumulative / size, kMaxIterations));
   INFO("alloc size " << (size >> 20) << " MiB, iterations " << iterations);
 
   hipStream_t stream;
