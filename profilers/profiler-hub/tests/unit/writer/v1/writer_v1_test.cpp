@@ -4,7 +4,7 @@
 #include "mock_database.hpp"
 #include "temp_path.hpp"
 
-#include <profiler-hub/cpp/writer/writer.hpp>
+#include <profiler-hub/cpp/writer.hpp>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -55,7 +55,7 @@ using ::testing::Throw;
 using ::testing::ThrowsMessage;
 using ::testing::VariantWith;
 
-static_assert(std::is_same_v<types::node_info_t, types::v1::node_info_t>);
+static_assert(std::is_same_v<types::node_info_t, profiler_hub::writer::v1::node_info_t>);
 static_assert(sizeof(writer_t) == sizeof(void*));
 static_assert(!std::is_copy_constructible_v<writer_t>);
 static_assert(!std::is_move_constructible_v<writer_t>);
