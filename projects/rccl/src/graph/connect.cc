@@ -1009,6 +1009,12 @@ ncclResult_t connectRailOptimizedTrees(struct ncclComm* comm, int* treeToParent,
       }
     }
   }
+
+  // These trees use both halves of the channels, so the channels ncclTopoPostset adds by doubling them repeat the
+  // trees, as they repeat the rings.
+  for (int c = 0; c < comm->nChannels && c + comm->nChannels < MAXCHANNELS; c++) {
+    comm->channels[c + comm->nChannels].tree = comm->channels[c].tree;
+  }
   return ncclSuccess;
 }
 
