@@ -95,6 +95,7 @@ struct ComputeQueueConfig {
   /// Root ring format stays fixed while an indirect stream changes the active decoder.
   QueuePacketFormat packet_format = QueuePacketFormat::Aql;
   std::optional<uint64_t> initial_consumer_cursor = std::nullopt;
+  bool initially_faulted = false;
   Pm4PacketCallbacks packet_callbacks{};
   /// DRM supplies command buffers directly rather than a user-mode ring.
   bool submission_queue = false;
@@ -163,6 +164,11 @@ public:
   uint64_t signal_old_value = 0;
   uint64_t signal_new_value = 0;
   uint32_t event_id = 0;
+
+  /// @brief Whether a publication step has stored to the completion signal.
+  [[nodiscard]] bool guest_visible() const {
+    return phase > CompletionPublicationPhase::StoreStartTimestamp;
+  }
 };
 
 /// @brief Durable stages of the queue-inactive notification emitted after the
@@ -874,6 +880,8 @@ struct ComputeQueueRecord : ComputeQueueConfig {
   QueueIdlePublicationState idle_publication{};
   /// A scratch-needing head packet remains unconsumed while ROCr provisions backing.
   QueueScratchRequestState scratch_request{};
+  /// Set once admission has looked for a request that a preempted registration published.
+  bool scratch_request_recovery_checked = false;
   /// A use-once scratch dispatch blocks further fetch until its EOP reclaim handshake finishes.
   QueueScratchReclaimState scratch_reclaim{};
   /// A guest-visible completion or idle publication is waiting for its backing

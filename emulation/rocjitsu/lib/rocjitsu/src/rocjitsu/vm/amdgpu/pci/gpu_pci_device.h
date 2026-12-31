@@ -226,6 +226,8 @@ public:
   [[nodiscard]] amdgpu::AddressSpaceHandle hqd_address_space_for_test(uint32_t vmid) const;
   void deliver_cp_interrupt_for_test(uint32_t process_id, uint32_t event_id);
   void report_vm_fault_for_test(uint32_t process_id, uint64_t address, amdgpu::VmAccessKind access);
+  void report_queue_exception_for_test(uint32_t process_id, uint64_t doorbell_offset,
+                                       uint64_t exception_mask);
   [[nodiscard]] std::thread::id last_cp_interrupt_thread_for_test();
   [[nodiscard]] bool write_register_for_test(uint64_t byte_offset, uint32_t value) {
     return write_register(byte_offset, value);
@@ -422,7 +424,7 @@ private:
     bool terminal = false;
   };
 
-  enum class InterruptRequestKind : uint8_t { Completion, VmFault };
+  enum class InterruptRequestKind : uint8_t { Completion, VmFault, QueueException };
 
   class InterruptRequest {
   public:
@@ -455,6 +457,8 @@ private:
   void enqueue_cp_interrupt(uint32_t process_id, uint32_t event_id);
   void enqueue_vm_fault_interrupt(uint32_t process_id, uint64_t address,
                                   amdgpu::VmAccessKind access);
+  void enqueue_queue_exception_interrupt(uint32_t process_id, uint64_t doorbell_offset,
+                                         uint64_t exception_mask);
   void drain_interrupts();
   void drain_sdma_pci_effects();
   void cancel_sdma_pci_effects();

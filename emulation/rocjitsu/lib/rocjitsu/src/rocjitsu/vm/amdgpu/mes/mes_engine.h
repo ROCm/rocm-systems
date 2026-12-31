@@ -169,6 +169,7 @@ private:
     uint32_t queue_id = 0;
     uint32_t engine_id = 0;
     uint32_t sdma_context_switch_status = 0;
+    uint32_t compute_error = 0;
     bool active = false;
     bool aql = false;
     AddressSpaceHandle address_space;
@@ -201,9 +202,19 @@ private:
     std::optional<uint32_t> context_switch_status;
   };
 
-  struct SdmaQueueResume {
+  struct AqlQueueError {
+    uint64_t mqd_address;
+    uint32_t error;
+  };
+
+  struct QueueResume {
     QueueHandle handle;
     uint64_t producer;
+  };
+
+  struct QueueException {
+    uint32_t process_id;
+    uint64_t doorbell_offset;
   };
 
   class PendingMesFrame {
@@ -230,7 +241,9 @@ private:
     uintptr_t source_identity_ = 0;
     uint64_t source_generation_ = 0;
     std::optional<SdmaQueueSave> sdma_save_;
-    std::optional<SdmaQueueResume> sdma_resume_;
+    std::optional<QueueResume> queue_resume_;
+    std::optional<QueueException> queue_exception_;
+    std::optional<AqlQueueError> aql_error_;
   };
 
   [[nodiscard]] static Queue kernel_queue(const ComputeHqd &queue);

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/gfx12/mes_protocol.h"
 #include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 #include "rocjitsu/vm/amdgpu/gpu_queue_registry.h"
@@ -47,6 +48,7 @@ struct RecordingBindingState {
   rocjitsu::amdgpu::QueuePrepareCloseStatus preempt_close_status =
       rocjitsu::amdgpu::QueuePrepareCloseStatus::Ready;
   uint32_t preempt_close_calls = 0;
+  bool preempt_terminal = false;
 };
 
 class RecordingQueueBinding final : public rocjitsu::amdgpu::QueueBinding {
@@ -71,8 +73,9 @@ public:
   }
 
   rocjitsu::amdgpu::QueuePrepareCloseStatus
-  prepare_preempt_close(rocjitsu::amdgpu::QueuePreemptionState &) noexcept override {
+  prepare_preempt_close(rocjitsu::amdgpu::QueuePreemptionState &preemption) noexcept override {
     ++state_->preempt_close_calls;
+    preemption.terminal = state_->preempt_terminal;
     return state_->preempt_close_status;
   }
 
@@ -152,6 +155,14 @@ public:
     return rocjitsu::amdgpu::VmAccessOutcome::Complete;
   }
 
+  rocjitsu::amdgpu::AtomicLoadResult atomic_load(rocjitsu::amdgpu::VmMemoryDomain domain,
+                                                 uint64_t address, uint32_t width) override {
+    uint64_t value = 0;
+    const rocjitsu::amdgpu::VmAccessOutcome outcome =
+        read(domain, address, std::as_writable_bytes(std::span(&value, 1)).first(width));
+    return {.outcome = outcome, .value = value};
+  }
+
   template <typename T> void store(uint64_t address, T value) {
     const auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
     ASSERT_TRUE(contains(address, bytes.size()));
@@ -199,6 +210,7 @@ protected:
   static constexpr uint64_t kQueueDescriptor = 0x12000;
   static constexpr uint64_t kComputeWritePointer =
       kQueueDescriptor + offsetof(amd_queue_t, write_dispatch_id);
+  static constexpr uint64_t kComputeWritePointerMc = kGart + 0x710;
   static constexpr uint64_t kComputeDoorbell = 0x100;
   static constexpr uint64_t kSdmaDoorbell = 0x180;
   static constexpr uint32_t kFrameDwords = 64;
@@ -216,7 +228,7 @@ protected:
         {.page_table_base = kPageTable, .aperture_start = kGart, .aperture_end = kGart + 0xfff},
         memory_));
     EXPECT_TRUE(engine_.attach_frontend(
-        "test", sdma_factory_, {},
+        "test", sdma_factory_, queue_exception_subscription_.sink(),
         rocjitsu::amdgpu::MesFrontendCallbacks(
             {},
             [this](uint64_t read_pointer, uint64_t write_pointer) {
@@ -278,12 +290,14 @@ protected:
     store<uint32_t>(frame + 6 * sizeof(uint32_t), static_cast<uint32_t>(process_id) << 16);
   }
 
-  void write_compute_add_frame(uint64_t frame, bool aql, uint64_t completion_value) {
+  void write_compute_add_frame(uint64_t frame, bool aql, uint64_t completion_value,
+                               uint64_t write_pointer_mc = 0) {
     store<uint32_t>(frame, 0x00040021);
     store<uint32_t>(frame + sizeof(uint32_t), 7);
     store<uint64_t>(frame + 2 * sizeof(uint32_t), kProcessPageTable);
     store<uint64_t>(frame + 10 * sizeof(uint32_t), kProcessContext);
     store<uint64_t>(frame + 20 * sizeof(uint32_t), kMqd);
+    store<uint64_t>(frame + 22 * sizeof(uint32_t), write_pointer_mc);
     store<uint32_t>(frame + 28 * sizeof(uint32_t), 1);
     store<uint64_t>(frame + 38 * sizeof(uint32_t), kCompletion);
     store<uint64_t>(frame + 40 * sizeof(uint32_t), completion_value);
@@ -299,6 +313,17 @@ protected:
     store<uint32_t>(kMqd + 143 * sizeof(uint32_t), static_cast<uint32_t>(kComputeDoorbell));
     store<uint32_t>(kMqd + 145 * sizeof(uint32_t), 3 | (aql ? 0x08000000 : 0));
     store<uint32_t>(kMqd + 181 * sizeof(uint32_t), aql ? 1 : 0);
+  }
+
+  void write_compute_remove_frame(uint64_t frame, uint64_t completion_value) {
+    write_remove_frame(frame, completion_value);
+    store<uint32_t>(frame + sizeof(uint32_t),
+                    static_cast<uint32_t>(kComputeDoorbell / sizeof(uint32_t)));
+  }
+
+  rocjitsu::amdgpu::DoorbellDisposition ring_compute_doorbell(uint64_t value) {
+    return engine_.notify_doorbell(kComputeDoorbell, value, std::nullopt,
+                                   rocjitsu::amdgpu::MesDoorbellContext({}, 0x1234, 7));
   }
 
   void write_sdma_add_frame(uint64_t frame, uint64_t completion_value) {
@@ -357,6 +382,17 @@ protected:
   rocjitsu::amdgpu::QueueDoorbellBinding frontend_doorbell_;
   std::vector<std::pair<uint32_t, rocjitsu::amdgpu::QueuePacketFormat>> resolved_doorbells_;
   std::vector<std::pair<uint64_t, uint64_t>> published_pointers_;
+  struct QueueExceptionRecord {
+    uint32_t process_id;
+    uint64_t doorbell_offset;
+    uint64_t exception_mask;
+    bool operator==(const QueueExceptionRecord &) const = default;
+  };
+  std::vector<QueueExceptionRecord> queue_exceptions_;
+  rocjitsu::amdgpu::InterruptSubscription queue_exception_subscription_{
+      {}, {}, {}, [this](uint32_t process_id, uint64_t doorbell_offset, uint64_t exception_mask) {
+        queue_exceptions_.push_back({process_id, doorbell_offset, exception_mask});
+      }};
 };
 
 TEST(QueueRegistersTest, ComputeHqdChecksTheInclusiveLastByte) {
@@ -567,6 +603,133 @@ TEST_F(MesEngineStateTest, ComputeQueuesUseFrontendPlacementDoorbellsAndLifecycl
   EXPECT_EQ(bindings_.pm4->destructions, 1u);
 }
 
+TEST_F(MesEngineStateTest, ReaddedAqlQueueResumesAtTheWritePointerPublishedWhileRemoved) {
+  using rocjitsu::amdgpu::DoorbellDisposition;
+  write_compute_add_frame(kRing, true, 1, kComputeWritePointerMc);
+  ASSERT_EQ(notify(kFrameDwords), DoorbellDisposition::Complete);
+  EXPECT_TRUE(bindings_.aql->submissions.empty());
+
+  write_compute_remove_frame(kRing + kFrameDwords * sizeof(uint32_t), 2);
+  ASSERT_EQ(notify(2 * kFrameDwords), DoorbellDisposition::Complete);
+  ASSERT_EQ(engine_.active_queues(), 0u);
+
+  store<uint64_t>(kComputeWritePointerMc, 5);
+  EXPECT_EQ(ring_compute_doorbell(4), DoorbellDisposition::Ignored);
+  EXPECT_EQ(ring_compute_doorbell(3), DoorbellDisposition::Ignored);
+
+  write_compute_add_frame(kRing + 2 * kFrameDwords * sizeof(uint32_t), true, 3,
+                          kComputeWritePointerMc);
+  ASSERT_EQ(notify(3 * kFrameDwords), DoorbellDisposition::Complete);
+  ASSERT_EQ(bindings_.aql->requests.size(), 2u);
+  EXPECT_FALSE(bindings_.aql->requests.back().initially_terminal);
+  EXPECT_EQ(bindings_.aql->submissions, (std::vector<uint64_t>{4}));
+  EXPECT_TRUE(queue_exceptions_.empty());
+}
+
+TEST_F(MesEngineStateTest, ReaddedAqlQueueWhoseRemovalCancelledARunningPacketIsNotResumed) {
+  using rocjitsu::amdgpu::DoorbellDisposition;
+  constexpr uint64_t kMqdError = kMqd + 179 * sizeof(uint32_t);
+  constexpr uint32_t kAqlError = 1u << 5;
+  write_compute_add_frame(kRing, true, 1, kComputeWritePointerMc);
+  ASSERT_EQ(notify(kFrameDwords), DoorbellDisposition::Complete);
+  ASSERT_FALSE(bindings_.aql->requests.back().initially_terminal);
+
+  bindings_.aql->preempt_terminal = true;
+  write_compute_remove_frame(kRing + kFrameDwords * sizeof(uint32_t), 2);
+  memory_->fail_next_write(physical(kMqdError));
+  ASSERT_EQ(notify(2 * kFrameDwords), DoorbellDisposition::Retry);
+  EXPECT_EQ(load<uint64_t>(kCompletion), 1u);
+  ASSERT_EQ(notify(2 * kFrameDwords), DoorbellDisposition::Complete);
+  EXPECT_EQ(bindings_.aql->preempt_close_calls, 1u);
+  EXPECT_EQ(load<uint32_t>(kMqdError), kAqlError);
+  EXPECT_EQ(load<uint64_t>(kCompletion), 2u);
+
+  store<uint64_t>(kComputeWritePointerMc, 5);
+  write_compute_add_frame(kRing + 2 * kFrameDwords * sizeof(uint32_t), true, 3,
+                          kComputeWritePointerMc);
+  ASSERT_EQ(notify(3 * kFrameDwords), DoorbellDisposition::Complete);
+  ASSERT_EQ(bindings_.aql->requests.size(), 2u);
+  EXPECT_TRUE(bindings_.aql->requests.back().initially_terminal);
+  EXPECT_TRUE(bindings_.aql->submissions.empty());
+}
+
+TEST_F(MesEngineStateTest, ReaddedAqlQueueThatIsNotResumedRaisesOneQueueException) {
+  using rocjitsu::amdgpu::DoorbellDisposition;
+  const std::vector<QueueExceptionRecord> wave_abort = {
+      {7, kComputeDoorbell, rocjitsu::amdgpu::kAqlQueueWaveAbort}};
+  write_compute_add_frame(kRing, true, 1, kComputeWritePointerMc);
+  ASSERT_EQ(notify(kFrameDwords), DoorbellDisposition::Complete);
+  bindings_.aql->preempt_terminal = true;
+  write_compute_remove_frame(kRing + kFrameDwords * sizeof(uint32_t), 2);
+  ASSERT_EQ(notify(2 * kFrameDwords), DoorbellDisposition::Complete);
+  EXPECT_TRUE(queue_exceptions_.empty());
+
+  write_compute_add_frame(kRing + 2 * kFrameDwords * sizeof(uint32_t), true, 3,
+                          kComputeWritePointerMc);
+  memory_->fail_next_write(physical(kCompletion));
+  ASSERT_EQ(notify(3 * kFrameDwords), DoorbellDisposition::Retry);
+  EXPECT_EQ(load<uint64_t>(kCompletion), 2u);
+  EXPECT_EQ(queue_exceptions_, wave_abort);
+  ASSERT_EQ(notify(3 * kFrameDwords), DoorbellDisposition::Complete);
+  EXPECT_EQ(load<uint64_t>(kCompletion), 3u);
+  EXPECT_EQ(queue_exceptions_, wave_abort);
+
+  write_compute_remove_frame(kRing + 3 * kFrameDwords * sizeof(uint32_t), 4);
+  ASSERT_EQ(notify(4 * kFrameDwords), DoorbellDisposition::Complete);
+  EXPECT_EQ(queue_exceptions_, wave_abort);
+
+  store<uint64_t>(kReadPointer, 0);
+  write_compute_add_frame(kRing, false, 5);
+  ASSERT_EQ(notify(kFrameDwords), DoorbellDisposition::Complete);
+  ASSERT_EQ(bindings_.pm4->requests.size(), 1u);
+  EXPECT_EQ(load<uint32_t>(kMqd + 179 * sizeof(uint32_t)), 1u << 5);
+  EXPECT_EQ(queue_exceptions_, wave_abort);
+}
+
+TEST_F(MesEngineStateTest, QueueAddedAtAReusedDoorbellStaysIdleUntilItsOwnDoorbell) {
+  using rocjitsu::amdgpu::DoorbellDisposition;
+  constexpr uint32_t kOtherPasid = 8;
+  write_compute_add_frame(kRing, true, 1, kComputeWritePointerMc);
+  ASSERT_EQ(notify(kFrameDwords), DoorbellDisposition::Complete);
+  write_compute_remove_frame(kRing + kFrameDwords * sizeof(uint32_t), 2);
+  ASSERT_EQ(notify(2 * kFrameDwords), DoorbellDisposition::Complete);
+  EXPECT_EQ(ring_compute_doorbell(3), DoorbellDisposition::Ignored);
+
+  store<uint64_t>(kComputeWritePointerMc, 3);
+  write_compute_add_frame(kRing + 2 * kFrameDwords * sizeof(uint32_t), false, 3,
+                          kComputeWritePointerMc);
+  store<uint32_t>(kRing + 2 * kFrameDwords * sizeof(uint32_t) + sizeof(uint32_t), kOtherPasid);
+  ASSERT_EQ(notify(3 * kFrameDwords), DoorbellDisposition::Complete);
+  ASSERT_EQ(bindings_.pm4->requests.size(), 1u);
+  EXPECT_EQ(bindings_.pm4->requests.front().identity.process_id, kOtherPasid);
+  EXPECT_TRUE(bindings_.pm4->submissions.empty());
+  EXPECT_EQ(ring_compute_doorbell(3), DoorbellDisposition::Complete);
+  EXPECT_EQ(bindings_.pm4->submissions, (std::vector<uint64_t>{3}));
+
+  write_compute_remove_frame(kRing + 3 * kFrameDwords * sizeof(uint32_t), 4);
+  ASSERT_EQ(notify(4 * kFrameDwords), DoorbellDisposition::Complete);
+  EXPECT_EQ(ring_compute_doorbell(3), DoorbellDisposition::Ignored);
+
+  store<uint64_t>(kReadPointer, 0);
+  store<uint64_t>(kComputeWritePointerMc, 0);
+  write_compute_add_frame(kRing, true, 5, kComputeWritePointerMc);
+  ASSERT_EQ(notify(kFrameDwords), DoorbellDisposition::Complete);
+  ASSERT_EQ(bindings_.aql->requests.size(), 2u);
+  EXPECT_TRUE(bindings_.aql->submissions.empty());
+  EXPECT_EQ(ring_compute_doorbell(0), DoorbellDisposition::Complete);
+  EXPECT_EQ(bindings_.aql->submissions, (std::vector<uint64_t>{0}));
+}
+
+TEST_F(MesEngineStateTest, AqlQueueWithAnUnreadableWritePointerIsNotAdded) {
+  write_compute_add_frame(kRing, true, 1, kGart + 0x1000);
+  EXPECT_EQ(notify(kFrameDwords), rocjitsu::amdgpu::DoorbellDisposition::Faulted);
+  EXPECT_TRUE(bindings_.aql->requests.empty());
+  EXPECT_EQ(engine_.active_queues(), 0u);
+  EXPECT_EQ(engine_.active_address_spaces(), 0u);
+  EXPECT_EQ(load<uint64_t>(kCompletion), 0u);
+  EXPECT_EQ(load<uint64_t>(kReadPointer), 0u);
+}
+
 TEST_F(MesEngineStateTest, PasidDoesNotClaimTheSameNumericVmidRoute) {
   const auto routed = gpu_vm_.register_address_space(
       7, std::make_shared<rocjitsu::amdgpu::IdentityAddressSpaceTranslator>(), memory_);
@@ -664,6 +827,32 @@ TEST_F(MesEngineStateTest, SecondRingCannotRestoreAnMqdWithAnOutstandingCursorSa
     }
     ASSERT_TRUE(engine_.reset());
   }
+}
+
+TEST_F(MesEngineStateTest, SecondRingCannotRestoreAnAqlMqdWithAnOutstandingErrorWrite) {
+  using rocjitsu::amdgpu::DoorbellDisposition;
+  constexpr uint64_t kMqdError = kMqd + 179 * sizeof(uint32_t);
+  constexpr uint64_t kRemove = kRing + kFrameDwords * sizeof(uint32_t);
+  const auto restore = [&] {
+    return notify(kFrameDwords, kSchedulerRing, kSchedulerReadPointer, kSchedulerDoorbell);
+  };
+  write_compute_add_frame(kRing, true, 1, kComputeWritePointerMc);
+  ASSERT_EQ(notify(kFrameDwords), DoorbellDisposition::Complete);
+  write_compute_add_frame(kSchedulerRing, true, 3, kComputeWritePointerMc);
+  bindings_.aql->preempt_terminal = true;
+  write_compute_remove_frame(kRemove, 2);
+  store<uint64_t>(kComputeWritePointerMc, 5);
+  memory_->fail_next_write(physical(kMqdError));
+  ASSERT_EQ(notify(2 * kFrameDwords), DoorbellDisposition::Retry);
+  EXPECT_EQ(restore(), DoorbellDisposition::Retry);
+  EXPECT_EQ(engine_.active_queues(), 0u);
+  EXPECT_TRUE(bindings_.aql->submissions.empty());
+  ASSERT_EQ(notify(2 * kFrameDwords), DoorbellDisposition::Complete);
+  EXPECT_EQ(load<uint32_t>(kMqdError), 1u << 5);
+  EXPECT_EQ(restore(), DoorbellDisposition::Complete);
+  EXPECT_EQ(engine_.active_queues(), 1u);
+  EXPECT_TRUE(bindings_.aql->requests.back().initially_terminal);
+  EXPECT_TRUE(bindings_.aql->submissions.empty());
 }
 
 TEST_F(MesEngineStateTest, SdmaAddDoorbellAndRemoveUseTheSharedQueueRegistry) {

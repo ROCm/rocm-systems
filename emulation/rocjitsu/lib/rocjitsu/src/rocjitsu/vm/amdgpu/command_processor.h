@@ -284,8 +284,10 @@ public:
   prepare_preempt_queue_registration(uint64_t registration_id) noexcept;
 
   /// @brief Remove one registration under the binding's close policy.
+  /// @details Sets @p preemption->terminal when the closed AQL queue cannot be resumed.
   [[nodiscard]] QueuePrepareCloseStatus
-  prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
+  prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode,
+                                   QueuePreemptionState *preemption = nullptr) noexcept;
 
   /// @brief Register one DRM indirect-buffer submission queue.
   [[nodiscard]] bool register_drm_queue(ComputeQueueConfig config);
@@ -725,8 +727,9 @@ private:
   uint32_t device_scratch_shader_engine_count() const;
 
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
-  [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
-                                                                 QueueCloseMode mode) noexcept;
+  [[nodiscard]] QueuePrepareCloseStatus
+  close_queue_registration(uint64_t registration_id, QueueCloseMode mode,
+                           QueuePreemptionState *preemption = nullptr) noexcept;
 
   struct DispatchLaunchMetadata {
     std::array<uint32_t, 4> scratch_resource_descriptor{};
@@ -801,6 +804,11 @@ private:
   [[nodiscard]] AqlAdmissionResult request_dynamic_scratch(ComputeQueueRecord &queue,
                                                            const GpuVmAccess &transaction_access,
                                                            uint64_t packet_index, uint64_t status);
+
+  /// @brief Resume the wait for a request that a preempted registration published.
+  [[nodiscard]] VmAccessOutcome recover_scratch_request(ComputeQueueRecord &queue,
+                                                        const GpuVmAccess &transaction_access,
+                                                        uint64_t packet_index, uint64_t status);
 
   /// @brief Advertise and maintain ROCr's amd_queue_v2_t scratch-reclaim contract.
   [[nodiscard]] VmAccessOutcome
