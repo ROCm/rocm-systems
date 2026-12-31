@@ -9,12 +9,13 @@ from typing import Dict, List, Optional, Union
 
 from rocprof_compute_profile.profiler_base import RocProfCompute_Base
 from rocprof_compute_soc.soc_base import OmniSoC_Base
+from utils.attach import find_sdk_tool
 from utils.logger import console_debug, console_error, console_log, demarcate
 from utils.utils_common import (
     PROFILE_OUTPUT_FORMAT,
     resolve_rocm_library_path,
 )
-from utils.utils_profile import find_attach_tool_library, pc_sampling_unit
+from utils.utils_profile import pc_sampling_unit
 
 
 def _ld_preload_value(
@@ -103,8 +104,9 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
         if args.attach_pid:
             # In attach mode, tools are provided using ROCPROF_ATTACH_TOOL_LIBRARY
             # instead of LD_PRELOAD.
-            # Attach one tool: the SDK reports loaded kernels only to the first.
-            attach_tool = native_tool_path or find_attach_tool_library(args.attach_pid)
+            # Attach the native tool or the SDK tool, never both. The SDK reports the
+            # loaded kernels only to the first tool that attaches.
+            attach_tool = native_tool_path or find_sdk_tool(args.attach_pid)
             if attach_tool is None:
                 console_error(
                     "Cannot find librocprofiler-sdk-tool.so in the ROCm "
@@ -168,17 +170,7 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
                     iterations.append(f"{iteration}")
         if iterations:
             options["ROCPROF_KERNEL_FILTER_RANGE"] = f"[{','.join(iterations)}]"
-        if args.attach_pid:
-            # An earlier attach leaves its filters set in the process.
-            options.setdefault("ROCPROF_KERNEL_FILTER_INCLUDE_REGEX", "")
-            options.setdefault("ROCPROF_KERNEL_FILTER_RANGE", "")
-            if native_tool_path:
-                # The SDK tool may reject an empty value, so it does not get these.
-                options.setdefault("ROCPROF_COUNTERS", "")
-                options.setdefault("ROCPROF_ITERATION_MULTIPLEXING", "")
-                options.setdefault("ROCPROF_PC_SAMPLING_METHOD", "")
-                options.setdefault("ROCPROF_PC_SAMPLING_INTERVAL", "")
-        else:
+        if not args.attach_pid:
             options["APP_CMD"] = app_cmd
         return options
 

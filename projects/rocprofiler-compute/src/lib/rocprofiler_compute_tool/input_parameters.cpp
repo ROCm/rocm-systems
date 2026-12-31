@@ -6,6 +6,7 @@
 
 #include <unistd.h>
 
+#include <cstdlib>
 #include <utility>
 
 using namespace rocprofiler_compute_tool;
@@ -18,6 +19,12 @@ EnvInputParameters::EnvInputParameters(std::shared_ptr<const EnvironCache> envir
 void EnvInputParameters::reload()
 {
     m_environ = std::make_shared<const EnvironCache>(environ);
+}
+
+void EnvInputParameters::clear()
+{
+    for (const auto& [name, value] : m_environ->values())
+        ::unsetenv(name.c_str());
 }
 
 std::string_view EnvInputParameters::get(std::string_view env_var_name, std::string_view default_value)

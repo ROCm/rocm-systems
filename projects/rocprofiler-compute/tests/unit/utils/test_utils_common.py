@@ -14,7 +14,11 @@ from unittest import mock
 import pytest
 
 import utils.utils_common as utils_common
-from utils.utils_common import canonical_config_arch, find_native_artifacts
+from utils.utils_common import (
+    canonical_config_arch,
+    find_counter_files,
+    find_native_artifacts,
+)
 
 ALL_NATIVE_KINDS = ("counters", "dispatch", "kernel_symbols", "agents")
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
@@ -1266,3 +1270,13 @@ def test_find_native_artifacts_finds_the_pc_sampling_pass_without_counters(
 
     assert artifact.counters is None
     assert artifact.pc_samples == tmp_path / "pc_samples_pc_sampling_100.csv.gz"
+
+
+def test_find_counter_files_prefers_the_native_counters(tmp_path):
+    results = tmp_path / "results_pmc_perf_0.csv.gz"
+    results.touch()
+    assert find_counter_files(tmp_path) == [results]
+
+    touch_native_process(tmp_path, "pmc_perf_0", 100, ALL_NATIVE_KINDS)
+
+    assert find_counter_files(tmp_path) == [tmp_path / "counters_pmc_perf_0_100.csv.gz"]

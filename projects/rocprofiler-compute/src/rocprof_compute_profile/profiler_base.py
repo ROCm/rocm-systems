@@ -19,6 +19,7 @@ from ml_api_tracing.profiling.trace_selection import select_traced_frameworks
 from pc_sampling.pc_sampling_profile import PCSamplingProfile
 from rocprof_compute_soc.metric_views.loader import selected_panel_ids
 from rocprof_compute_soc.soc_base import OmniSoC_Base
+from utils.attach import is_in_container
 from utils.logger import (
     console_debug,
     console_error,
@@ -41,12 +42,7 @@ from utils.utils_exceptions import (
     ExecutableNotFoundError,
     NoScriptInCommandError,
 )
-from utils.utils_profile import (
-    find_attach_native_tool_library,
-    gen_sysinfo,
-    is_in_container,
-    run_prof,
-)
+from utils.utils_profile import counter_definitions_folder, gen_sysinfo, run_prof
 from vendored import yaml
 
 # Only the specs classes that can be power-gated carry a perf_level, so seeing
@@ -283,6 +279,7 @@ class RocProfCompute_Base:
         self,
         fnames: Union[List[Path], Path],
         options: Union[List[str], Dict[str, Any]],
+        metrics_path: Optional[Path],
     ) -> float:
         args = self.get_args()
 
@@ -303,8 +300,7 @@ class RocProfCompute_Base:
             fnames=str_fnames,
             profiler_options=options,
             workload_dir=args.output_directory,
-            arch=self._soc.get_arch(),
-            sdk_config=self._soc.sdk_counter_config(),
+            metrics_path=metrics_path,
             ml_api_trace_enabled=args.trace_ml_api is not None,
             retain_rocpd_output=args.retain_rocpd_output,
         )
@@ -377,7 +373,7 @@ class RocProfCompute_Base:
         else:
             options = self.get_profiler_options()
 
-        # Application runs, including PC sampling. Iteration multiplexing needs one run.
+        # Count the application runs. Iteration multiplexing needs a single run.
         total_workload_runs = (
             min(total_runs, 1) if args.iteration_multiplexing else total_runs
         )
@@ -388,8 +384,8 @@ class RocProfCompute_Base:
             console_error(
                 "--attach-pid allows a single run, but this request needs "
                 f"{total_workload_runs} runs. Select fewer metrics with --block "
-                "or --set, or use --iteration-multiplexing. Do not combine "
-                "counters with --pc-sampling."
+                "or --set, or use --iteration-multiplexing. Do not combine counter "
+                "collection with --pc-sampling."
             )
 
         # Warn about multi-rank profiling when multiple workload runs are needed
@@ -412,52 +408,29 @@ class RocProfCompute_Base:
                 "See documentation for more information."
             )
 
-        total_profiling_time = 0.0
-
-        if args.iteration_multiplexing:
-            if native_tool_path is None:
-                console_error(
-                    "Native tool is not supported which is required for "
-                    "iteration multiplexing."
+        with counter_definitions_folder(
+            self._soc.sdk_counter_config(), self._soc.get_arch(), args.attach_pid
+        ) as metrics_path:
+            if args.iteration_multiplexing:
+                if native_tool_path is None:
+                    console_error(
+                        "Native tool is not supported which is required for "
+                        "iteration multiplexing."
+                    )
+                console_log("profiling", "Iteration multiplexing: Enabled")
+                console_warning(
+                    "profiling",
+                    (
+                        "Each kernel should be called at least "
+                        f"{len(input_files)} times with the same launch parameters "
+                        "to collect all counters."
+                    ),
                 )
-            console_log("profiling", "Iteration multiplexing: Enabled")
-            console_warning(
-                "profiling",
-                (
-                    "Each kernel should be called at least "
-                    f"{len(input_files)} times with the same launch parameters "
-                    "to collect all counters."
-                ),
-            )
 
-            self.profile(input_files, options)
-        else:
-            console_log("profiling", "Iteration multiplexing: Disabled")
-
-            total_runs = len(input_files)
-            total_profiling_time = 0.0
-
-            for i, fname in enumerate(input_files):
-                run_number = i + 1
-
-                # Log progress and time estimation
-                if i > 0:
-                    avg_time = total_profiling_time / i
-                    time_left_seconds = (total_runs - run_number) * avg_time
-                    time_left = format_time(time_left_seconds)
-                    console_log(
-                        f"[Run {run_number}/{total_runs}]"
-                        f"[Approximate profiling time left: {time_left}]..."
-                    )
-                else:
-                    console_log(
-                        f"[Run {run_number}/{total_runs}]"
-                        "[Approximate profiling time left: "
-                        "pending first measurement...]"
-                    )
-
-                duration = self.profile(fname, options)
-                total_profiling_time += duration
+                self.profile(input_files, options, metrics_path)
+            else:
+                console_log("profiling", "Iteration multiplexing: Disabled")
+                self.__profile_each_file(input_files, options, metrics_path)
 
         if not pc_sampling.is_requested():
             console_warning(
@@ -473,15 +446,44 @@ class RocProfCompute_Base:
             pc_sampling_options = self.get_pc_sampling_profiler_options()
         pc_sampling.run(pc_sampling_options, total_runs)
 
+    def __profile_each_file(
+        self,
+        input_files: List[Path],
+        options: Union[List[str], Dict[str, Any]],
+        metrics_path: Optional[Path],
+    ) -> None:
+        """Run the application once for each counter file."""
+        total_runs = len(input_files)
+        total_profiling_time = 0.0
+
+        for i, fname in enumerate(input_files):
+            run_number = i + 1
+
+            # Log progress and time estimation
+            if i > 0:
+                avg_time = total_profiling_time / i
+                time_left_seconds = (total_runs - run_number) * avg_time
+                time_left = format_time(time_left_seconds)
+                console_log(
+                    f"[Run {run_number}/{total_runs}]"
+                    f"[Approximate profiling time left: {time_left}]..."
+                )
+            else:
+                console_log(
+                    f"[Run {run_number}/{total_runs}]"
+                    "[Approximate profiling time left: "
+                    "pending first measurement...]"
+                )
+
+            duration = self.profile(fname, options, metrics_path)
+            total_profiling_time += duration
+
     def __get_native_tool_path(self, args: argparse.Namespace) -> Optional[str]:
         try:
             if (
                 self.__is_native_tool_requested(args)  # noqa: E501
-                and self.__is_native_tool_supported()
+                and self.__is_native_tool_supported(args)
             ):
-                # A process in a container cannot see our library.
-                if args.attach_pid and is_in_container(args.attach_pid):
-                    return find_attach_native_tool_library(args.attach_pid)
                 compute_root_path = Path(__file__).resolve().parents[1]
                 native_tool_finder = NativeToolFinder(compute_root_path)
                 return str(native_tool_finder.get_artifact_path())
@@ -496,10 +498,13 @@ class RocProfCompute_Base:
     def __is_native_tool_requested(self, args: argparse.Namespace) -> bool:
         return self.__profiler == "rocprofiler-sdk" and not args.no_native_tool
 
-    def __is_native_tool_supported(self) -> bool:
+    def __is_native_tool_supported(self, args: argparse.Namespace) -> bool:
         # Native tool is compatible with the rocprofiler-sdk public API for
         # ROCm >= 7.x.x. It is used for both counter collection and PC sampling.
-        return int(self._soc._mspec.rocm_version.split(".")[0]) >= 7
+        # A process in a container uses the SDK tool of its own ROCm.
+        return int(self._soc._mspec.rocm_version.split(".")[0]) >= 7 and not (
+            args.attach_pid and is_in_container(args.attach_pid)
+        )
 
     @abstractmethod
     def post_processing(self) -> None:

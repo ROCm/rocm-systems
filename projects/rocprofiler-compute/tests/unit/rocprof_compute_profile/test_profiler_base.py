@@ -13,7 +13,7 @@ import common
 import pytest
 import yaml
 
-import utils.utils_profile as utils_profile
+import utils.attach as attach
 from ml_api_tracing.constants import KNOWN_ML_API_BACKENDS
 from ml_api_tracing.profiling import orchestrator as ml_api_profile
 from pc_sampling.pc_sampling_profile import PCSamplingLimits
@@ -33,11 +33,8 @@ from utils.utils_exceptions import (
 
 # The SoC whose arch sanitize() reads the metric views of for -b
 GFX942_SOC = SimpleNamespace(get_arch=lambda: "gfx942")
-# The tool libraries in the ROCm installation of the fake attach target
+# The SDK tool in the ROCm installation of the fake attach target
 TARGET_SDK_TOOL = "/opt/rocm-9/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so"
-TARGET_NATIVE_TOOL = (
-    "/opt/rocm-9/lib/rocprofiler-compute/librocprofiler-compute-tool.so"
-)
 
 
 def make_attach_sdk_tool_path(tmp_path):
@@ -48,26 +45,18 @@ def make_attach_sdk_tool_path(tmp_path):
     return str(lib_dir / "rocprofiler-sdk" / "librocprofiler-sdk-tool.so")
 
 
-def make_attach_target(tmp_path, monkeypatch, native_tool_content=None):
-    """Fake /proc/42 and the ROCm that the process loaded, with the SDK tool.
-
-    It has the native tool too when native_tool_content is given.
-    """
+def make_attach_target(tmp_path, monkeypatch):
+    """Fake /proc/42 and the ROCm that the process loaded, with the SDK tool."""
     procfs_root = tmp_path / "proc"
-    target_root = procfs_root / "42" / "root"
-    tool_files = {TARGET_SDK_TOOL: b""}
-    if native_tool_content is not None:
-        tool_files[TARGET_NATIVE_TOOL] = native_tool_content
-    for tool_file, content in tool_files.items():
-        tool_path = target_root / tool_file.lstrip("/")
-        tool_path.parent.mkdir(parents=True)
-        tool_path.write_bytes(content)
+    tool_path = procfs_root / "42" / "root" / TARGET_SDK_TOOL.lstrip("/")
+    tool_path.parent.mkdir(parents=True)
+    tool_path.touch()
     (procfs_root / "42" / "maps").write_text(
         "7f20-7f30 r-xp 00000000 08:01 3 "
         "/opt/rocm-9/lib/librocprofiler-sdk-attach.so.1\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr("utils.utils_profile.PROCFS_ROOT", procfs_root)
+    monkeypatch.setattr("utils.attach.PROCFS_ROOT", procfs_root)
 
 
 class ConsoleErrorRecorder:
@@ -439,7 +428,7 @@ def test_attach_library_resolution_with_fallback():
         "rocprof_compute_profile.profiler_rocprofiler_sdk.resolve_rocm_library_path"
     )
     attach_tool_target = (
-        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_attach_tool_library"
+        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_sdk_tool"
     )
     new_lib = output_dir / "librocprofiler-sdk-rocattach.so"
     old_lib = output_dir / "librocprofv3-attach.so"
@@ -530,7 +519,7 @@ def test_attach_tool_library_comes_from_target_rocm(tmp_path, monkeypatch):
     profiler = rocprofiler_sdk_profiler(args, profiler_mode="rocprofiler-sdk", soc=None)
     find_tool = Mock(return_value=target_tool)
     monkeypatch.setattr(
-        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_attach_tool_library",
+        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_sdk_tool",
         find_tool,
     )
     monkeypatch.setattr(
@@ -556,7 +545,7 @@ def test_attach_errors_when_target_rocm_has_no_tool_library(tmp_path, monkeypatc
     args.remaining = "-- /bin/true"
     profiler = rocprofiler_sdk_profiler(args, profiler_mode="rocprofiler-sdk", soc=None)
     monkeypatch.setattr(
-        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_attach_tool_library",
+        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_sdk_tool",
         lambda _pid: None,
     )
 
@@ -1088,7 +1077,11 @@ def _make_run_profiling_profiler(
     )
     # run_profiling() consumes remaining as the already-joined command string.
     args.remaining = "-- ./app"
-    soc = SimpleNamespace(_mspec=SimpleNamespace(gpu_model="MI300"))
+    soc = SimpleNamespace(
+        _mspec=SimpleNamespace(gpu_model="MI300"),
+        get_arch=lambda: "gfx942",
+        sdk_counter_config=lambda: None,
+    )
     profiler = RocProfCompute_Base(args, profiler_mode="rocprofv3", soc=soc)
     profiler._filter_blocks = filter_blocks
     return profiler
@@ -1327,7 +1320,9 @@ def _make_sdk_run_profiling_profiler(
     )
     args.remaining = "-- ./app"
     soc = SimpleNamespace(
-        _mspec=SimpleNamespace(gpu_model="MI300", rocm_version=rocm_version)
+        _mspec=SimpleNamespace(gpu_model="MI300", rocm_version=rocm_version),
+        get_arch=lambda: "gfx942",
+        sdk_counter_config=lambda: None,
     )
     profiler = profiler_class(args, profiler_mode=profiler_mode, soc=soc)
     profiler._filter_blocks = filter_blocks
@@ -1463,42 +1458,21 @@ def test_run_profiling_native_tool_path(
 
 
 @pytest.mark.parametrize(
-    "in_container, no_native_tool, native_tool_content, expected_tool",
+    "in_container, no_native_tool, expected_tool",
     [
-        pytest.param(False, False, None, "/n/native.so", id="host"),
-        pytest.param(
-            True,
-            False,
-            b"rocprofiler_configure_attach",
-            TARGET_NATIVE_TOOL,
-            id="container",
-        ),
-        pytest.param(
-            True,
-            False,
-            b"rocprofiler_configure",
-            TARGET_SDK_TOOL,
-            id="container_with_old_native_tool",
-        ),
-        pytest.param(
-            True, False, None, TARGET_SDK_TOOL, id="container_without_native_tool"
-        ),
-        pytest.param(False, True, None, TARGET_SDK_TOOL, id="no_native_tool"),
+        pytest.param(False, False, "/n/native.so", id="host"),
+        pytest.param(True, False, TARGET_SDK_TOOL, id="container"),
+        pytest.param(False, True, TARGET_SDK_TOOL, id="no_native_tool"),
     ],
 )
 def test_attach_loads_one_tool(
-    tmp_path,
-    monkeypatch,
-    in_container,
-    no_native_tool,
-    native_tool_content,
-    expected_tool,
+    tmp_path, monkeypatch, in_container, no_native_tool, expected_tool
 ):
     """An attach loads the native tool alone, or else the SDK tool of the target."""
-    make_attach_target(tmp_path, monkeypatch, native_tool_content)
-    find_sdk_tool = Mock(wraps=utils_profile.find_attach_tool_library)
+    make_attach_target(tmp_path, monkeypatch)
+    find_sdk_tool = Mock(wraps=attach.find_sdk_tool)
     monkeypatch.setattr(
-        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_attach_tool_library",
+        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_sdk_tool",
         find_sdk_tool,
     )
     profiler, mocks = _make_sdk_run_profiling_profiler(
@@ -1519,6 +1493,19 @@ def test_attach_loads_one_tool(
     options = mocks.profile.call_args.args[1]
     assert options["ROCPROF_ATTACH_TOOL_LIBRARY"] == expected_tool
     assert find_sdk_tool.called is (expected_tool == TARGET_SDK_TOOL)
+
+
+def test_run_profiling_uses_one_definitions_folder_for_all_runs(tmp_path, monkeypatch):
+    profiler, mocks = _make_sdk_run_profiling_profiler(
+        tmp_path, monkeypatch, filter_blocks=["2"], perfmon_files=2, pc_sampling=False
+    )
+    profiler._soc.sdk_counter_config = lambda: {"rocprofiler-sdk": {"counters": []}}
+
+    profiler.run_profiling(version="1.0.0", prog="rocprof-compute")
+
+    first, second = [call.args[2] for call in mocks.profile.call_args_list]
+    assert first == second
+    assert not first.exists()
 
 
 @pytest.mark.parametrize(
@@ -1590,16 +1577,6 @@ def test_attach_allows_a_single_run(tmp_path, monkeypatch, kwargs):
     [
         pytest.param(
             42,
-            None,
-            None,
-            {
-                "ROCPROF_KERNEL_FILTER_INCLUDE_REGEX": "",
-                "ROCPROF_KERNEL_FILTER_RANGE": "",
-            },
-            id="attach_without_filters",
-        ),
-        pytest.param(
-            42,
             ["vecCopy", "transpose"],
             ["2"],
             {
@@ -1614,7 +1591,7 @@ def test_attach_allows_a_single_run(tmp_path, monkeypatch, kwargs):
 def test_sdk_kernel_filter_variables(
     tmp_path, attach_pid, kernel, kernel_iteration_range, expected_filters
 ):
-    """An attach always sends both filters, so an earlier one does not stay."""
+    """Only the filters that the user gave are sent."""
     args = _make_sanitize_args(
         ["/bin/true"],
         rocprofiler_sdk_tool_path=make_attach_sdk_tool_path(tmp_path),
@@ -1633,63 +1610,6 @@ def test_sdk_kernel_filter_variables(
         for name, value in options.items()
         if name.startswith("ROCPROF_KERNEL_FILTER")
     } == expected_filters
-
-
-@pytest.mark.parametrize(
-    "native_tool_path, options_getter, expected_settings",
-    [
-        pytest.param(
-            "/n/native.so",
-            "get_profiler_options",
-            {
-                "ROCPROF_COUNTERS": "",
-                "ROCPROF_ITERATION_MULTIPLEXING": "",
-                "ROCPROF_PC_SAMPLING_METHOD": "",
-                "ROCPROF_PC_SAMPLING_INTERVAL": "",
-            },
-            id="counters",
-        ),
-        pytest.param(
-            "/n/native.so",
-            "get_pc_sampling_profiler_options",
-            {
-                "ROCPROF_COUNTERS": "",
-                "ROCPROF_ITERATION_MULTIPLEXING": "",
-                "ROCPROF_PC_SAMPLING_METHOD": "stochastic",
-                "ROCPROF_PC_SAMPLING_INTERVAL": "1000",
-            },
-            id="pc_sampling",
-        ),
-        pytest.param(None, "get_profiler_options", {}, id="sdk_tool"),
-    ],
-)
-def test_sdk_attach_sends_unused_settings_empty(
-    tmp_path, monkeypatch, native_tool_path, options_getter, expected_settings
-):
-    """Only the native tool gets empty values, and they replace no real value."""
-    monkeypatch.setattr(
-        "rocprof_compute_profile.profiler_rocprofiler_sdk.find_attach_tool_library",
-        lambda _pid: "/opt/sdk/tool.so",
-    )
-    args = _make_sanitize_args(
-        ["/bin/true"],
-        rocprofiler_sdk_tool_path=make_attach_sdk_tool_path(tmp_path),
-        output_directory=str(tmp_path),
-        attach_pid=42,
-        pc_sampling_method="stochastic",
-        pc_sampling_interval=1000,
-    )
-    args.remaining = ""
-    profiler = rocprofiler_sdk_profiler(args, profiler_mode="rocprofiler-sdk", soc=None)
-
-    options = getattr(profiler, options_getter)(native_tool_path=native_tool_path)
-
-    assert {
-        name: value
-        for name, value in options.items()
-        if name == "ROCPROF_COUNTERS"
-        or name.startswith(("ROCPROF_ITERATION", "ROCPROF_PC_SAMPLING"))
-    } == expected_settings
 
 
 @pytest.mark.parametrize(

@@ -48,4 +48,5 @@ The analyze options for Dynamic process attachment are completely compatible wit
   * On many Linux systems, a process can only trace its own child processes. To attach, first run ``sudo sysctl kernel.yama.ptrace_scope=0``. This setting lets processes trace any process of the same user on the whole system.
   * An attach allows a single run, so counters and ``--pc-sampling`` cannot be combined.
   * You can attach to the same process again, also with other counters or kernel filters. To change the PC sampling settings, or to switch between counters and PC sampling, restart the process.
+  * For a process in a container, an attach does not support ``--iteration-multiplexing``. If you attach to it again, use the same settings as the first time.
   * An attach also profiles the child processes of the process. Child processes that start after the attach are not profiled.

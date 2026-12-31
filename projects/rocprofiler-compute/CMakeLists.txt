@@ -553,6 +553,13 @@ add_test(
 )
 
 add_test(
+    NAME test_attach
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_attach.xml ${COV_OPTION}
+        tests/unit/utils/test_attach.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
     NAME test_common
     COMMAND
         ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_common.xml ${COV_OPTION}
@@ -1497,6 +1504,7 @@ if(${ENABLE_COVERAGE})
         test_ml_api_tracing_selection
         test_ml_api_tracing_orchestrator
         test_utils_profile
+        test_attach
         test_common
         test_amdsmi_interface
         test_benchmark_base

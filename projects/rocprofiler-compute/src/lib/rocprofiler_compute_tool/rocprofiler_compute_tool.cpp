@@ -34,7 +34,7 @@
 
 using namespace rocprofiler_compute_tool;
 
-// rocprof-compute uses this tool in one of two ways:
+// rocprof-compute uses this tool in two ways:
 // - Launch: rocprof-compute starts the application, and the tool is loaded with it.
 // - Attach: the application is already running, and the SDK loads the tool into it.
 //
@@ -82,7 +82,8 @@ static OutputRegistry&               g_output_registry = *new OutputRegistry{};
 static std::atomic<bool>             g_tool_shutting_down{false};
 static std::atomic<bool>             g_hsa_intercept_done{false};
 static sdk_setup_t                   g_sdk_setup;
-// The app can exit during a detach, so tool_detach and tool_fini can run at the same time.
+// The application can exit during a detach, so tool_detach and tool_fini can run at the
+// same time.
 static std::mutex g_output_mutex;
 
 void test_knobs::set_input_parameters(const std::shared_ptr<InputParameters>& input_parameters)
@@ -429,8 +430,8 @@ void generate_output(tool_data_t* tool_data)
     g_output_registry.generate_all(*tool_data);
 }
 
-/// Deletes the data and the output file names of one attach. Keeps the kernel names,
-/// because the SDK reports each kernel only once.
+/// Deletes the data, the output file names and the variables of an attach. Keeps the
+/// kernel names, because the SDK reports each kernel only once.
 void clear_attach_data(tool_data_t& tool_data)
 {
     std::lock_guard<std::mutex> lock(tool_data.mut);
@@ -445,6 +446,7 @@ void clear_attach_data(tool_data_t& tool_data)
     tool_data.agents_filename.clear();
     tool_data.markers_filename.clear();
     tool_data.pc_sampling->set_output_paths({}, {}, {});
+    g_input_parameters->clear();
 }
 
 void tool_fini(void* user_data)

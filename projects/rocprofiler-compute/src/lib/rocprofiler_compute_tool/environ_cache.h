@@ -28,6 +28,8 @@ public:
 
     virtual std::optional<std::string_view> get(std::string_view name) const;
 
+    const std::unordered_map<std::string, std::string>& values() const noexcept { return m_values; }
+
 private:
     std::unordered_map<std::string, std::string> m_values;
 };

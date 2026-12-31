@@ -34,7 +34,6 @@ from utils.counters.counter_file import flat_counters_in_perfmon_file
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import MEMBW_ANALYSIS_PANEL_ID, canonical_config_arch
 from utils.utils_counter_defs import extract_counters_and_variables
-from vendored import yaml
 
 # =============================================================================
 # Fixtures
@@ -342,51 +341,6 @@ def test_expand_tcc_no_templates(perfmon_config):
 
     # No templates: input unchanged
     assert result == inp
-
-
-# =============================================================================
-# perfmon_coalesce
-# =============================================================================
-
-
-@pytest.mark.parametrize(
-    "attach_pid, expected_names",
-    [
-        pytest.param(None, ["TCC_HIT[0]", "TCC_MISS[0]"], id="launch"),
-        pytest.param(
-            42,
-            ["TCC_HIT[0]", "TCC_HIT[1]", "TCC_MISS[0]", "TCC_MISS[1]"],
-            id="attach",
-        ),
-    ],
-)
-def test_perfmon_coalesce_tcc_channel_definitions(
-    perfmon_config, tmp_path, monkeypatch, attach_pid, expected_names
-):
-    """A launch defines the collected channel counters. An attach defines every
-    channel counter of the metric library once."""
-    perfmon_config["TCC"] = 1  # the two collected counters need two passes
-    soc = _make_soc(perfmon_config, l2_banks=2)
-    soc.get_args().output_directory = str(tmp_path)
-    soc.get_args().attach_pid = attach_pid
-    soc._profile_library().metrics = {
-        "toy.hit_rate": {"formula": "SUM(TCC_HIT[::_1]) / SUM(TCC_MISS[::_1])"}
-    }
-    monkeypatch.setattr(soc, "_default_metric_ids", lambda: [])
-    monkeypatch.setattr(
-        soc, "get_rocprof_supported_counters", lambda: {"TCC_HIT", "TCC_MISS"}
-    )
-
-    soc.perfmon_coalesce({"TCC_HIT[0]", "TCC_MISS[0]"})
-
-    names = [
-        counter["name"]
-        for path in (tmp_path / "perfmon").glob("counter_def_*.yaml")
-        for counter in yaml.safe_load(path.read_text(encoding="utf-8"))[
-            "rocprofiler-sdk"
-        ]["counters"]
-    ]
-    assert sorted(names) == expected_names
 
 
 # =============================================================================
@@ -710,7 +664,10 @@ def test_supported_counters_write_local_definitions_unless_sdk_ones_are_used(
     monkeypatch.setattr(
         "rocprof_compute_soc.soc_base.rocprofv3_avail_interface.get_counters",
         lambda _sdk_tool_path: {
-            "agent": [SimpleNamespace(name="SQ_WAVES", block="SQ")]
+            "agent": [
+                SimpleNamespace(name="SQ_WAVES", block="SQ"),
+                SimpleNamespace(name="TCC_HIT[0]", expression="select(TCC_HIT)"),
+            ]
         },
     )
 
@@ -733,3 +690,27 @@ def test_sdk_counter_config_is_loaded_once(monkeypatch) -> None:
     assert first is load_yaml.return_value
     assert soc.sdk_counter_config() is first
     load_yaml.assert_called_once()
+
+
+def test_sdk_counter_config_defines_every_per_channel_counter(monkeypatch) -> None:
+    """One definition per channel of each per-channel counter of the metric
+    library, for both XCDs of the partition."""
+    soc = _make_soc(PERFMON_CONFIG, num_xcd=2, l2_banks=2)
+    soc._profile_library().metrics = {"toy.hits": {"formula": "SUM(TCC_HIT[::_1])"}}
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: False,
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.load_yaml",
+        lambda _path: {"rocprofiler-sdk": {"counters": []}},
+    )
+
+    counters = soc.sdk_counter_config()["rocprofiler-sdk"]["counters"]
+
+    assert [counter["name"] for counter in counters] == [
+        f"TCC_HIT[{index}]" for index in range(4)
+    ]
+    assert counters[3]["definitions"][0]["expression"] == (
+        "select(TCC_HIT,[DIMENSION_XCC=[1], DIMENSION_INSTANCE=[1]])"
+    )

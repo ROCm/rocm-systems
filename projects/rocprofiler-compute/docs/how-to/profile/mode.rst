@@ -307,10 +307,6 @@ Examples:
    └── MI325X
     ├── log.txt
     ├── perfmon
-    │   ├── counter_def_0.yaml
-    │   ├── counter_def_1.yaml
-    │   ├── counter_def_2.yaml
-    │   ├── counter_def_3.yaml
     │   ├── pmc_perf_0.yaml
     │   ├── pmc_perf_1.yaml
     │   ├── pmc_perf_10.yaml
@@ -346,10 +342,6 @@ details on when the final ``pmc_perf.csv.gz`` is created.
    └── MI325X
     ├── log.txt
     ├── perfmon
-    │   ├── counter_def_0.yaml
-    │   ├── counter_def_1.yaml
-    │   ├── counter_def_2.yaml
-    │   ├── counter_def_3.yaml
     │   ├── pmc_perf_0.yaml
     │   ├── pmc_perf_1.yaml
     │   ├── pmc_perf_10.yaml
@@ -383,6 +375,7 @@ Raw performance counter data produced by the underlying
 * The rocpd database files are converted to gzip-compressed CSV files (``results_pmc_perf_0.csv.gz``, ``results_pmc_perf_1.csv.gz``, etc.) for each profiling run, after which the database files are removed.
 * These files are merged into a single gzip-compressed ``pmc_perf.csv.gz`` file when running ``rocprof-compute analyze``.
 * Use ``--retain-rocpd-output`` to preserve the ``rocpd`` database(s) in the workload folder for custom analysis.
+* An attach writes no ``rocpd`` database and no ``results_*.csv.gz`` files, except for a process in a container.
 
 .. note::
 
@@ -1501,10 +1494,6 @@ The example above produces:
    └── MI325X
     ├── log.txt
     ├── perfmon
-    │   ├── counter_def_0.yaml
-    │   ├── counter_def_1.yaml
-    │   ├── counter_def_2.yaml
-    │   ├── counter_def_3.yaml
     │   ├── pmc_perf_0.yaml
     │   ├── pmc_perf_1.yaml
     │   ├── pmc_perf_10.yaml
@@ -1544,10 +1533,6 @@ The example above produces:
    └── MI325X
     ├── log.txt
     ├── perfmon
-    │   ├── counter_def_0.yaml
-    │   ├── counter_def_1.yaml
-    │   ├── counter_def_2.yaml
-    │   ├── counter_def_3.yaml
     │   ├── pmc_perf_0.yaml
     │   ├── pmc_perf_1.yaml
     │   ├── pmc_perf_10.yaml
@@ -1585,10 +1570,6 @@ to your output directory. The following example is run on the host ``amd-ryzen``
    └── MI325X
     ├── log.txt
     ├── perfmon
-    │   ├── counter_def_0.yaml
-    │   ├── counter_def_1.yaml
-    │   ├── counter_def_2.yaml
-    │   ├── counter_def_3.yaml
     │   ├── pmc_perf_0.yaml
     │   ├── pmc_perf_1.yaml
     │   ├── pmc_perf_10.yaml

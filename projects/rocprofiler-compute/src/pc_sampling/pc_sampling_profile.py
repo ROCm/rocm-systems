@@ -10,19 +10,16 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union, cast
 
 from utils import rocprofv3_avail_interface
+from utils.attach import is_live_attach, perform_attach_detach
 from utils.logger import console_debug, console_error, console_log
 from utils.utils_common import (
     NATIVE_PC_SAMPLING_FBASE,
+    ProfilerOptions,
     capture_subprocess_output,
     find_native_artifacts,
     get_rocprof_cmd,
 )
-from utils.utils_profile import (
-    ProfilerOptions,
-    is_live_attach,
-    keep_native_artifacts,
-    perform_attach_detach,
-)
+from utils.utils_profile import keep_native_artifacts
 
 # Interval defaults: cycles for stochastic, microseconds for host_trap.
 PC_SAMPLING_DEFAULT_INTERVALS = {"stochastic": 1048576, "host_trap": 512}

@@ -175,7 +175,7 @@ def test_live_reattach_with_pc_sampling_is_refused(
     )
 
     assert code != 0
-    assert "If you attached to this process before" in f"{stdout}\n{stderr}"
+    assert "Cannot attach to process" in f"{stdout}\n{stderr}"
     assert attach_workload.poll() is None
     common.clean_output_dir(config["cleanup"], first_dir)
     common.clean_output_dir(config["cleanup"], second_dir)

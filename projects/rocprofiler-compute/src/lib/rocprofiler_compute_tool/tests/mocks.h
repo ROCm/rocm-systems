@@ -33,8 +33,9 @@ public:
     std::string_view get_ml_api_trace() override;
     std::string_view get_attach_pid() override;
 
-    /// Does nothing, because the getters always return the latest values.
+    /// Both do nothing, because the mock copies no environment variables.
     void reload() override;
+    void clear() override;
 
     void set_output_path(const std::string& output_path);
     void set_requested_counters(const std::string& counters);

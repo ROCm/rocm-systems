@@ -117,7 +117,6 @@ def run_soc_detect_and_coalesce(
         output_directory=str(workload_root.resolve()),
         filter_blocks=filter_block_list,
         membw_analysis=False,
-        attach_pid=None,
         set_selected=None,
     )
 

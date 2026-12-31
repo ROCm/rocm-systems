@@ -15,7 +15,7 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
-from utils.utils_common import find_native_artifacts
+from utils.utils_common import find_counter_files
 
 # Canonical column-name preference order for Percent of Peak lookups
 VALUE_COL_PREFERENCE: tuple[str, ...] = ("Avg", "Value")
@@ -91,17 +91,7 @@ def get_bw_scale_and_unit(value: float) -> tuple[float, str]:
 
 def validate_workload(path: str) -> None:
     """Validate workload directory contains readable, non-empty profiling output."""
-    workload_dir = Path(path)
-    files_to_check = sorted(
-        workload_dir.glob(f"results_*.csv{csv_compression.GZIP_SUFFIX}")
-    )
-    # An attach writes no results_*.csv.gz, only the native tool's files.
-    if not files_to_check:
-        files_to_check = [
-            artifact.counters
-            for artifact in find_native_artifacts(workload_dir)
-            if artifact.counters is not None
-        ]
+    files_to_check = find_counter_files(Path(path))
 
     if not files_to_check:
         console_error("analysis", "No profiling data found.")

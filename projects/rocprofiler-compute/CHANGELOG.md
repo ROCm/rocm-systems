@@ -33,7 +33,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Added a guide for profiling SGLang workloads and its caveats.
 
-* `--attach-pid` now works with `--iteration-multiplexing`.
+* `--attach-pid` now works with `--iteration-multiplexing`, except for a process in a container.
 
 * `--attach-pid` now also profiles the child processes of the process.
 
@@ -113,7 +113,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Fixed attaching with both counters and PC sampling, or when PC sampling is not available. It now shows an error instead of stopping the application.
 
-* Fixed re-attaching with other counters or kernel filters. It now uses the new ones.
+* Fixed re-attaching with other counters or kernel filters. It now uses the new ones, except for a process in a container.
 
 ### Upcoming changes
 

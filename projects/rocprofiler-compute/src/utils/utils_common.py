@@ -64,6 +64,7 @@ _NATIVE_ARTIFACT_RE = re.compile(
     rf"|{NATIVE_PC_SAMPLES_PREFIX})"
     rf"_(?P<fbase>.+)_(?P<pid>\d+)\.csv\.gz$"
 )
+ProfilerOptions = Union[List[str], Dict[str, Union[str, List[str]]]]
 # Panel id of block 30, Memory Bandwidth Analysis
 MEMBW_ANALYSIS_PANEL_ID: int = 3000
 # Panel id of block 3, Memory Chart, drawn as the memory chart in the CLI
@@ -1200,6 +1201,19 @@ def find_native_artifacts(workload_dir: Path) -> List[NativeArtifacts]:
             )
         )
     return artifacts
+
+
+def find_counter_files(workload_dir: Path) -> List[Path]:
+    """Return the files that hold the counters of a workload: those of the native
+    tool, or else results_*.csv.gz."""
+    native_files = [
+        artifact.counters
+        for artifact in find_native_artifacts(workload_dir)
+        if artifact.counters is not None
+    ]
+    return native_files or sorted(
+        workload_dir.glob(f"results_*.csv{csv_compression.GZIP_SUFFIX}")
+    )
 
 
 def _is_same_id_branch(metric_id: str, selected_id: str) -> bool:

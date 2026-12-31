@@ -406,7 +406,8 @@ Examples:
             "Do not use the native counter collection tool (advanced).\n"
             "Native tool is not used if ROCPROF env. var. is set "
             "and not equal to rocprofiler-sdk.\n"
-            "Native tool is not used for ROCm version < 7.x.x."
+            "Native tool is not used for ROCm version < 7.x.x.\n"
+            "Native tool is not used to attach to a process in a container."
         ),
     )
     profile_group.add_argument(

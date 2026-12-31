@@ -84,6 +84,8 @@ void MockInputParameters::set_attach_pid(const std::string& pid)
 
 void MockInputParameters::reload() {}
 
+void MockInputParameters::clear() {}
+
 void MockInputParameters::set_output_path(const std::string& output_path)
 {
     m_output_path     = output_path;

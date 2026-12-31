@@ -18,6 +18,9 @@ public:
     /// returned by the getters before this call are no longer valid.
     virtual void reload() = 0;
 
+    /// The SDK leaves the variables of an attach in the application.
+    virtual void clear() = 0;
+
     virtual std::string_view get_output_path()                 = 0;
     virtual std::string_view get_requested_counters()          = 0;
     virtual std::string_view get_iteration_multiplexing()      = 0;
@@ -45,6 +48,7 @@ public:
 
     explicit EnvInputParameters(std::shared_ptr<const EnvironCache> environ = EnvironCache::instance());
     void             reload() override;
+    void             clear() override;
     std::string_view get_output_path() override;
     std::string_view get_requested_counters() override;
     std::string_view get_iteration_multiplexing() override;

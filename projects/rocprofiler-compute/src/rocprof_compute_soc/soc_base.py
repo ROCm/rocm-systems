@@ -60,10 +60,9 @@ class OmniSoC_Base:
         console_debug("[omnisoc init]")
         self.__args = args
         self.__arch: Optional[str] = None
-        # The arch's views and metric library, read on first use
+        # The arch's views, metric library and counter definitions, read on first use
         self.__views: Optional[Dict[int, Dict[str, Any]]] = None
         self.__library: Optional[loader.MetricLibrary] = None
-        # sdk_config.yaml covers every arch, so set_arch keeps it
         self.__sdk_config: Optional[Dict[str, Any]] = None
         self._mspec = mspec
         # Per IP block, max number of simultaneous counters. GFX IP Blocks.
@@ -85,6 +84,7 @@ class OmniSoC_Base:
         self.__arch = arch
         self.__views = None
         self.__library = None
+        self.__sdk_config = None
 
     def get_arch(self) -> Optional[str]:
         return self.__arch
@@ -351,13 +351,48 @@ class OmniSoC_Base:
         return view_metric_ids(views)
 
     def sdk_counter_config(self) -> Optional[Dict[str, Any]]:
-        """Return the parsed sdk_config.yaml, or None for a GPU that uses the
-        rocprofiler-sdk counter definitions. Callers must not change the result."""
+        """Return sdk_config.yaml with the definitions of the per-channel L2 counters,
+        or None for a GPU that uses the rocprofiler-sdk counter definitions. Callers
+        must not change the result."""
         if mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
             return None
         if self.__sdk_config is None:
-            self.__sdk_config = load_yaml(config.sdk_config_path)
+            sdk_config = load_yaml(config.sdk_config_path)
+            sdk_config["rocprofiler-sdk"]["counters"].extend(
+                self._tcc_channel_definitions()
+            )
+            self.__sdk_config = sdk_config
         return self.__sdk_config
+
+    def _tcc_channel_definitions(self) -> List[Dict[str, Any]]:
+        """Return the definitions of the per-channel L2 counters that the metric
+        library uses, for every channel of the partition."""
+        library = self._profile_library()
+        counters = self._expand_tcc_template_counters(
+            library.get_counters_for_metrics(list(library.metrics))
+        )
+        definitions: Dict[str, Any] = {"rocprofiler-sdk": {"counters": []}}
+        for ctr in sorted(filter(is_tcc_channel_counter, counters)):
+            counter_name = ctr.split("[")[0]
+            idx = int(ctr.split("[")[1].split("]")[0])
+            xcd_idx = idx // int(self._mspec.l2_banks)
+            channel_idx = idx % int(self._mspec.l2_banks)
+            expression = (
+                f"select({counter_name},"
+                f"[DIMENSION_XCC=[{xcd_idx}], "
+                f"DIMENSION_INSTANCE=[{channel_idx}]])"
+            )
+            description = (
+                f"{counter_name} on {xcd_idx}th XCC and {channel_idx}th channel"
+            )
+            add_counter_extra_config_input_yaml(
+                definitions,
+                ctr,
+                description,
+                expression,
+                [self.__arch],
+            )
+        return definitions["rocprofiler-sdk"]["counters"]
 
     def get_rocprof_supported_counters(self) -> Set[str]:
         args = self.get_args()
@@ -389,10 +424,12 @@ class OmniSoC_Base:
                         old_rocprofiler_metrics_path
                     )
 
+        # The per-channel counters come from sdk_counter_config, not from the GPU.
         rocprof_counters = {
             counter.name
             for counter in counters[list(counters.keys())[0]]
-            if hasattr(counter, "block") or hasattr(counter, "expression")
+            if (hasattr(counter, "block") or hasattr(counter, "expression"))
+            and not is_tcc_channel_counter(counter.name)
         }
         return rocprof_counters
 
@@ -442,52 +479,6 @@ class OmniSoC_Base:
             # Write counters to file
             with open(pmc_filename, "w", encoding="utf-8") as fd:
                 fd.write(yaml.dump({"jobs": [{"pmc": pmc}]}, sort_keys=False))
-
-            if not self.get_args().attach_pid:
-                self._write_tcc_channel_definitions(
-                    workload_perfmon_dir / f"counter_def_{f.name}.yaml", pmc
-                )
-
-        # rocprofiler-sdk reads the definitions only on the first attach.
-        if self.get_args().attach_pid:
-            library = self._profile_library()
-            all_counters = library.get_counters_for_metrics(list(library.metrics))
-            self._write_tcc_channel_definitions(
-                workload_perfmon_dir / f"counter_def_{output_files[0].name}.yaml",
-                sorted(self._expand_tcc_template_counters(all_counters)),
-            )
-
-    def _write_tcc_channel_definitions(
-        self, counter_def_filename: Path, counters: List[str]
-    ) -> None:
-        """Write the definitions of the TCC channel counters in counters, if any."""
-        counter_def: Dict[str, Any] = {}
-        for ctr in counters:
-            if not is_tcc_channel_counter(ctr):
-                continue
-            counter_name = ctr.split("[")[0]
-            idx = int(ctr.split("[")[1].split("]")[0])
-            xcd_idx = idx // int(self._mspec.l2_banks)
-            channel_idx = idx % int(self._mspec.l2_banks)
-            expression = (
-                f"select({counter_name},"
-                f"[DIMENSION_XCC=[{xcd_idx}], "
-                f"DIMENSION_INSTANCE=[{channel_idx}]])"
-            )
-            description = (
-                f"{counter_name} on {xcd_idx}th XCC and {channel_idx}th channel"
-            )
-            counter_def = add_counter_extra_config_input_yaml(
-                counter_def,
-                ctr,
-                description,
-                expression,
-                [self.__arch],
-            )
-
-        if counter_def:
-            with open(counter_def_filename, "w", encoding="utf-8") as fp:
-                fp.write(yaml.dump(counter_def, sort_keys=False))
 
     # ----------------------------------------------------
     # Required methods to be implemented by child classes

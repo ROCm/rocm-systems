@@ -286,15 +286,14 @@ def create_df_pmc_with_slot_ids(
 
 
 def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
-    """Read the long counter rows of a workload, one row per counter per dispatch.
-
-    Workloads profiled without the native tool have no native artifacts, so they
-    fall back to the rocpd result artifacts. The PC sampling pass collects no
-    counters.
+    """Read the counters of a workload, with one row per counter and kernel
+    dispatch. Reads the files of the native tool. If there are none, reads
+    results_*.csv.gz.
     """
     artifacts = [
         artifact
         for artifact in find_native_artifacts(workload_dir)
+        # A PC sampling run has no counters.
         if artifact.counters is not None
     ]
     if artifacts:
