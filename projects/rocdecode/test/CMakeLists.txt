@@ -318,6 +318,21 @@ add_test(
 )
 set_test_env(rocDecode_Parser_Recovery_Test)
 
+# rocDecodeTruncatedStreamTest: a stream cut inside its last NAL unit must not change the pictures
+# the bitstream reader returns (AVC, HEVC). Uses only the bitstream reader, so no GPU is needed.
+add_test(
+  NAME
+  rocDecode_Truncated_Stream_Test
+  COMMAND
+    "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocdecode/test/rocDecodeTruncatedStreamTest"
+                              "${CMAKE_CURRENT_BINARY_DIR}/rocdecodetruncatedstreamtest"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "rocdecodetruncatedstreamtest"
+            -d ${ROCM_PATH}/share/rocdecode/video
+)
+set_test_env(rocDecode_Truncated_Stream_Test)
+
 # videoDecodeRaw invalid memory type: RocVideoDecoder must reject an output surface memory type
 # that isn't an OutputSurfaceMemoryType value (-m 9) instead of decoding with it.
 add_test(
