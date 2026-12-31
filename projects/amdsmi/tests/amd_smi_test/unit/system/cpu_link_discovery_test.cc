@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "amd_smi/amdsmi.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi_cpu_link.h"
 #include "rocm_smi/rocm_smi_io_link.h"
@@ -144,46 +145,62 @@ TEST(SystemUnit, DiscoverGpuCpuLinksSkipsPeerGpuIdThatFailsToRead) {
   EXPECT_EQ(links[0].numa_node_id, 0u);
 }
 
-// GPU node 1 has a CPU neighbor (node 0) and a peer GPU (node 2) whose gpu_id
-// file denies access (EACCES/EPERM, as under cgroup/Slurm/k8s per-GPU
-// isolation). ReadKFDGpuId() must report the permission error rather than
-// conflating it with ENXIO, and DiscoverGpuCpuLinks() must skip that peer and
-// still return the CPU link cleanly.
+// A stale EPERM in errno before ReadKFDGpuId() must not turn a readable empty
+// gpu_id file into a permission error instead of ENXIO.
+TEST(SystemUnit, ReadKfdGpuIdEmptyFileIgnoresStaleErrno) {
+  FakeSysfsTree tree;
+  tree.WriteFile("2/gpu_id", "");
+  amd::smi::testing::ScopedOverride<std::string> kfd_root(amd::smi::test_hooks::KfdNodesPathRoot,
+                                                          amd::smi::test_hooks::SetKfdNodesPathRoot,
+                                                          tree.root());
+
+  uint64_t gpu_id = 0;
+  errno = EPERM;
+  EXPECT_EQ(amd::smi::ReadKFDGpuId(2, &gpu_id), ENXIO);
+}
+
+// A peer GPU whose gpu_id cannot be opened (chmod 0 -> EACCES, distinct from
+// KFD's cgroup behavior where open succeeds and read fails with EPERM, covered
+// by DiscoverGpuCpuLinksSkipsPeerGpuIdThatFailsToRead) must also be skipped so
+// CPU link discovery still returns the CPU link.
 TEST(SystemUnit, DiscoverGpuCpuLinksSkipsPermissionDeniedPeerGpuId) {
-  if (::geteuid() == 0) {
-    GTEST_SKIP() << "Root bypasses chmod(0) permission checks";
-  }
+  constexpr mode_t kNoPermissions = 0000;
 
   FakeSysfsTree tree;
   WriteCpuNode(tree, /*node_idx=*/0);
   WriteGpuNode(tree, /*node_idx=*/1, /*card_idx=*/0, /*gpu_id=*/12345);
   tree.WriteFile("2/gpu_id", "23456\n");
+  tree.SetPermissions("2/gpu_id", kNoPermissions);
   WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/0, /*node_to=*/0, amd::smi::IOLINK_TYPE_PCIEXPRESS,
               /*weight=*/20);
   WriteIoLink(tree, /*node_idx=*/1, /*link_idx=*/1, /*node_to=*/2, amd::smi::IOLINK_TYPE_XGMI,
               /*weight=*/15);
 
-  const std::string peer_gpu_id_path = tree.root() + "/2/gpu_id";
-  ASSERT_EQ(::chmod(peer_gpu_id_path.c_str(), 0), 0);
-  struct RestorePermissions {
-    std::string path;
-    ~RestorePermissions() { ::chmod(path.c_str(), 0644); }
-  } restore{peer_gpu_id_path};
-
   amd::smi::testing::ScopedOverride<std::string> kfd_root(amd::smi::test_hooks::KfdNodesPathRoot,
                                                           amd::smi::test_hooks::SetKfdNodesPathRoot,
                                                           tree.root());
 
-  uint64_t peer_gpu_id = 0;
-  const int read_ret = amd::smi::ReadKFDGpuId(2, &peer_gpu_id);
-  EXPECT_TRUE(read_ret == EACCES || read_ret == EPERM) << "unexpected errno: " << read_ret;
+  auto discover = [&]() -> amdsmi_status_t {
+    uint64_t peer_gpu_id = 0;
+    const int read_ret = amd::smi::ReadKFDGpuId(2, &peer_gpu_id);
+    EXPECT_TRUE(read_ret == EACCES || read_ret == EPERM) << "unexpected errno: " << read_ret;
 
-  std::vector<amd::smi::GpuCpuLink> links;
-  ASSERT_EQ(amd::smi::DiscoverGpuCpuLinks(1, &links), 0);
+    std::vector<amd::smi::GpuCpuLink> links;
+    const int discover_ret = amd::smi::DiscoverGpuCpuLinks(1, &links);
+    EXPECT_EQ(discover_ret, 0);
+    if (discover_ret != 0) {
+      return AMDSMI_STATUS_FILE_ERROR;
+    }
 
-  ASSERT_EQ(links.size(), 1u);
-  EXPECT_EQ(links[0].numa_node_id, 0u);
-  EXPECT_EQ(links[0].type, amd::smi::IOLINK_TYPE_PCIEXPRESS);
+    EXPECT_EQ(links.size(), 1u);
+    if (links.size() == 1u) {
+      EXPECT_EQ(links[0].numa_node_id, 0u);
+      EXPECT_EQ(links[0].type, amd::smi::IOLINK_TYPE_PCIEXPRESS);
+    }
+    return AMDSMI_STATUS_SUCCESS;
+  };
+
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(discover), AMDSMI_STATUS_SUCCESS);
 }
 
 }  // namespace

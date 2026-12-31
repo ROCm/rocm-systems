@@ -27,9 +27,11 @@ struct GpuCpuLink {
 // additionally report *reachability* to a second, non-directly-connected
 // CPU via the fabric -- that's not a real physical link, so only io_links
 // are checked; a GPU has exactly one directly-connected CPU).
-// Returns 0 on success (including zero links found), matching
-// DiscoverIOLinksPerNode's non-zero-on-failure convention -- a non-zero
-// return means io_links discovery itself failed, not "no CPU link exists".
+// Neighbors whose gpu_id fails with EPERM or EACCES (e.g. peer GPUs hidden by
+// a device cgroup) are skipped. Returns 0 on success (including zero links
+// found), matching DiscoverIOLinksPerNode's non-zero-on-failure convention --
+// a non-zero return means io_links discovery failed or a neighbor had a
+// malformed gpu_id (ENXIO), not "no CPU link exists".
 int DiscoverGpuCpuLinks(uint32_t gpu_kfd_node_indx, std::vector<GpuCpuLink>* out);
 
 }  // namespace amd::smi

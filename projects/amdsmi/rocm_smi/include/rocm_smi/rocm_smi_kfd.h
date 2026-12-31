@@ -151,8 +151,12 @@ int read_node_properties(uint32_t node, std::string property_name, uint64_t* val
 int get_gpu_id(uint32_t node, uint64_t* gpu_id);
 
 // Reads a single KFD node's gpu_id directly (0 for a CPU node), without the
-// full KFDNode::Initialize() get_gpu_id() runs. Returns errno-style values;
-// ENOENT means the node has no gpu_id file at all.
+// full KFDNode::Initialize() get_gpu_id() runs. Returns 0 on success or an
+// errno-style error:
+//   - ENOENT: the node has no gpu_id file (e.g. a CPU node).
+//   - EPERM / EACCES: permission denied opening or reading gpu_id (e.g. a peer
+//     GPU hidden by a device cgroup).
+//   - ENXIO: gpu_id was readable but empty or malformed.
 int ReadKFDGpuId(uint32_t kfd_node_id, uint64_t* gpu_id);
 
 // Replaces the contents of *out with the KFD GPU ids for pid (clears first).

@@ -1139,6 +1139,7 @@ int ReadKFDGpuId(uint32_t kfd_node_id, uint64_t* gpu_id) {
     return ret;
   }
 
+  // Reset errno before read and save before close() so empty reads don't see stale EPERM/EACCES.
   errno = 0;
   std::stringstream ss;
   ss << fs.rdbuf();
