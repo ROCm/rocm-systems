@@ -29,18 +29,18 @@ THE SOFTWARE.
 #include <memory>
 #include <mutex>  // NOLINT(build/c++11)
 
-#include "rdc_lib/RdcMetricsUpdater.h"
 #include "rdc_lib/RdcWatchTable.h"
 
 namespace amd {
 namespace rdc {
 
-class RdcMetricsUpdaterImpl final : public RdcMetricsUpdater {
+class RdcMetricsUpdaterImpl final {
  public:
-  void start() override;
+  void start();
   // Returns once both threads have finished; start() may be called again after it.
-  void stop() override;
-  void wake() override;
+  void stop();
+  // Runs the next update at once, instead of when the next watched field falls due.
+  void wake();
   // Between two updates the update loop sleeps until the watch table's next update is
   // due, at least check_frequency microseconds and at most max_wait (100 ms with the
   // first constructor), or until wake() or stop().

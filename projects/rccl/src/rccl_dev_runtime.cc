@@ -21,7 +21,7 @@
 
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 ncclResult_t rcclDevrProbeNonSymWindow(struct ncclComm* comm, void* userPtr, size_t userSize, int winFlags) {
-  // Skip the probe when cuMem is off on any rank: ROCm 7.0.2.2 faults in hipMemRetainAllocationHandle.
+  // Skip the probe when cuMem is off on any rank: ROCm 7.0.2.x faults retaining a hipMalloc buffer.
   if (!comm->cuMemSupport) return ncclSuccess;
 
   // Classify the pointer before ncclCuMemGetAddressRange. hipMalloc is not
@@ -48,7 +48,7 @@ ncclResult_t rcclDevrProbeNonSymWindow(struct ncclComm* comm, void* userPtr, siz
   if (probeRet == ncclSuccess && memType == CU_MEMORYTYPE_HOST) {
     hasSysmemSegment = true;
   } else if (probeRet == ncclSuccess) {
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
     int legacyIpcCap = 0;
     CUdeviceptr base = 0;
     size_t baseSize = 0;
@@ -66,7 +66,7 @@ ncclResult_t rcclDevrProbeNonSymWindow(struct ncclComm* comm, void* userPtr, siz
                                           &numSegments, &hasSysmemSegment);
     }
 #else
-    // 7.0.2.x cannot retain the allocation. Walk every mapping: a device
+    // HIP without cuMem support cannot retain the allocation. Walk every mapping: a device
     // first page must not hide a later host page.
     uintptr_t cursor = reinterpret_cast<uintptr_t>(userPtr);
     uintptr_t end = cursor + userSize;

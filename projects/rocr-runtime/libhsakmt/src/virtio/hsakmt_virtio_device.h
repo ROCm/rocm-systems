@@ -94,13 +94,16 @@ struct vhsakmt_node {
   void* doorbell_base;
   uint64_t scratch_start;
   uint64_t scratch_size;
+  /* Virtio guest-local tokens; never pass these to host ioctl/libdrm APIs. */
   HsaAMDGPUDeviceHandle amdgpu_device_handle;
+  uint64_t drm_device_id;
+  /* Synthetic token consumed only by vdrmCommandWriteRead(). */
   int amdgpu_fd;
 };
 
 struct vhsakmt_device {
   struct virtio_gpu_device* vgdev;
-  int refcount;
+  _Atomic int refcount;
   pthread_mutex_t bo_handles_mutex;
   rbtree_t bo_rbt;
   interval_tree_t userptr_tree;

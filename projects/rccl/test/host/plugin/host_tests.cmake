@@ -20,6 +20,9 @@ set(_MICRO_PLUGIN_DEFS
   ENV_V2_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/env/env_v2.cc"
   # plugin/gin.cc is the first gin.cc in SRC_FILES, so hipify keeps the name.
   GIN_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/gin.cc"
+  GIN_V13_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/gin/gin_v13.cc"
+  GIN_V14_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/gin/gin_v14.cc"
+  GIN_V15_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/gin/gin_v15.cc"
   NET_V6_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/net/net_v6.cc"
   NET_V7_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/net/net_v7.cc"
   NET_V8_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/net/net_v8.cc"
@@ -38,10 +41,16 @@ set(_MICRO_PLUGIN_DEFS
   PROFILER_V6_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/profiler/profiler_v6.cc"
   PROFILER_V7_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/profiler/profiler_v7.cc"
   PROFILER_V8_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/profiler/profiler_v8.cc"
+  TUNER_V5_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/tuner/tuner_v5.cc"
+  TUNER_V6_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/tuner/tuner_v6.cc"
+  TUNER_V7_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/tuner/tuner_v7.cc"
   # src/CMakeLists.txt lists plugin/rma.cc before rma/rma.cc, so it keeps its own name.
   RMA_PLUGIN_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma.cc"
+  RMA_V13_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v13.cc"
   RMA_V14_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v14.cc"
-  RMA_V15_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v15.cc")
+  RMA_V15_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v15.cc"
+  RMA_V16_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v16.cc"
+  RMA_V17_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v17.cc")
 
 # One src/plugin/ test file per binary; see rccl_add_unit_micro_binary().
 macro(rccl_add_plugin_micro_binary _name _test)
@@ -54,6 +63,15 @@ rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginGinPluginInit gin-plugin-i
   SOURCES
     fakes/bootstrap_stubs.cc            # bootstrapAllGather, for the Anvil SDMA pod vote
     fakes/env_fakes.cc
+    fakes/nccl_fakes.cc)
+
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginGinV13 gin/gin-v13-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc)
+
+# Also covers gin_v15.cc, the loader v14 was bumped from.
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginGinV14 gin/gin-v14-test.cc
+  SOURCES
     fakes/nccl_fakes.cc)
 
 rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginNet plugin-net-test.cc
@@ -159,6 +177,10 @@ rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginProfilerV8 profiler/profil
     fakes/nccl_fakes.cc
     plugin/profiler/fake_lib_dlsym.cc)
 
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginRmaV13 rma/rma-v13-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc)
+
 rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginRmaV14 rma/rma-v14-test.cc
   SOURCES
     fakes/nccl_fakes.cc)
@@ -167,7 +189,24 @@ rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginRmaV15 rma/rma-v15-test.cc
   SOURCES
     fakes/nccl_fakes.cc)
 
+# Also covers rma_v17.cc, the loader v16 was bumped from.
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginRmaV16 rma/rma-v16-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc)
+
 rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginTunerCsvTuner tuner/csv-tuner-test.cc
   SOURCES
     fakes/env_fakes.cc
+    fakes/nccl_fakes.cc)
+
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginTunerV5 tuner/tuner-v5-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc)
+
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginTunerV6 tuner/tuner-v6-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc)
+
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginTunerV7 tuner/tuner-v7-test.cc
+  SOURCES
     fakes/nccl_fakes.cc)

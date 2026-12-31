@@ -23,7 +23,7 @@ def assert_routes_symbol(text: str, symbol: str, msg: str = '') -> None:
     """Assert that ``text`` references ``symbol`` as a complete identifier."""
     if routes_symbol(text, symbol):
         return
-    routed = sorted(set(re.findall(r'rj_arith_\w+', text)))
+    routed = sorted(set(re.findall(r'rj_internal_arith_\w+', text)))
     detail = f'{symbol} not routed; body routes {routed}'
     if msg:
         detail = f'{msg}: {detail}'
@@ -34,7 +34,7 @@ def assert_not_routes_symbol(text: str, symbol: str, msg: str = '') -> None:
     """Assert that ``text`` does not reference ``symbol`` as a complete identifier."""
     if not routes_symbol(text, symbol):
         return
-    routed = sorted(set(re.findall(r'rj_arith_\w+', text)))
+    routed = sorted(set(re.findall(r'rj_internal_arith_\w+', text)))
     detail = f'{symbol} unexpectedly routed; body routes {routed}'
     if msg:
         detail = f'{msg}: {detail}'
@@ -43,15 +43,15 @@ def assert_not_routes_symbol(text: str, symbol: str, msg: str = '') -> None:
 
 def assert_routes_to(
     text: str,
-    api: str,
+    func: str,
     suffix: str = '',
     waves: tuple[str, ...] = ('_w32', '_w64'),
 ) -> None:
-    """Assert wave entry points for ``api``, matching complete identifiers.
+    """Assert wave entry points for ``func``, matching complete identifiers.
 
     A plain substring check lets a longer suffix satisfy a shorter expectation, so
     `_w64_gfx12` silently passes when the generator emits `_w64_gfx1250`, and `_w64`
     silently passes when the generator emits `_w64_gfx942` or `_w64_gfx10`.
     """
     for wave in waves:
-        assert_routes_symbol(text, api + wave + suffix)
+        assert_routes_symbol(text, func + wave + suffix)

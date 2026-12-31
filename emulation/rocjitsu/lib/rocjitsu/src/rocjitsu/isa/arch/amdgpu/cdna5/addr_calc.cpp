@@ -2,22 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/isa/arch/amdgpu/cdna5/addr_calc.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_buffer.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_lanes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/bit.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <optional>
@@ -64,8 +65,8 @@ std::optional<uint64_t> read_sreg64_operand(amdgpu::Wavefront &wf, uint32_t oper
 
 uint32_t resolved_vgpr_base(const amdgpu::Wavefront &wf, uint32_t operand,
                             amdgpu::VgprMsbRole role) {
-  return wf.vgpr_alloc().base +
-         *Isa::resolved_vgpr_offset(wf, OperandType::OPR_VGPR, operand, role);
+  // Memory address fields encode the VGPR index directly (OPR_VGPR).
+  return wf.vgpr_alloc().base + operand + (wf.vgpr_msb_for_role(role) << 8);
 }
 
 void init_vector_mem_state(amdgpu::Wavefront &wf, amdgpu::VectorMemState &d) {
@@ -136,46 +137,64 @@ void flat_global_calculate_addresses(const Inst &inst, amdgpu::Wavefront &wf,
   uint32_t vbase = resolved_vgpr_base(wf, inst.vaddr, amdgpu::VgprMsbRole::Src0);
   amdgpu::RegisterAccess regs(cu);
   auto vaddr_region = regs.read_vgpr_region(vbase, saddr_present ? 1 : 2, exec);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
-    uint64_t vaddr;
-    if (saddr_present) {
-      // The VGPR half of a GLOBAL saddr address is a SIGNED 32-bit offset on
-      // gfx1250, and its scaled form scales that value signed as well. LLVM
-      // gates both on hasSignedGVSOffset, matching a sign extension over a zero
-      // extension and selecting the signed multiply-add, so it emits a negative
-      // value here whenever an access walks backwards from its base -- a
-      // reversed iteration order is enough. Zero-extending one does not reach
-      // below the base, it reaches 4 GiB above the allocation, where the access
-      // silently reads or drops rather than faulting. The steps are named
-      // rather than nested so both signed conversions stay visible: the offset
-      // is reinterpreted as signed before it is widened, and it is widened
-      // before it is scaled, which is what keeps the multiply signed.
-      const int32_t voffset = static_cast<int32_t>(vaddr_region.lane(0, lane));
-      vaddr = amdgpu::flat_vector_offset(static_cast<uint32_t>(voffset), true, scale);
-    } else {
-      vaddr = vaddr_region.lane64(0, lane);
-    }
-    uint64_t addr = saddr_val + vaddr + offset;
-    if (decode_flat_private) {
-      const auto translated = amdgpu::translate_flat_address(
-          wf, addr, lane, amdgpu::flat_private_layout(wf.cu().arch()));
-      if (translated.private_address) {
-        addr = translated.value;
-        d.scratch_swizzle = true;
-        d.requires_scratch_backing = true;
-        d.scratch_addr_stride = wf.wf_size() * sizeof(uint32_t);
-        d.scratch_lane_mask |= uint64_t{1} << lane;
-      }
-    } else {
-      assert(!amdgpu::translate_flat_address(wf, addr, lane,
-                                             amdgpu::flat_private_layout(wf.cu().arch()))
+  const uint64_t bias = saddr_val + static_cast<uint64_t>(offset);
+  if (saddr_present) {
+    // The VGPR half of a GLOBAL saddr address is a SIGNED 32-bit offset on
+    // gfx1250, and its scaled form scales that value signed as well. LLVM
+    // gates both on hasSignedGVSOffset, matching a sign extension over a zero
+    // extension and selecting the signed multiply-add, so it emits a negative
+    // value here whenever an access walks backwards from its base -- a
+    // reversed iteration order is enough. Zero-extending one does not reach
+    // below the base, it reaches 4 GiB above the allocation, where the access
+    // silently reads or drops rather than faulting. lane_addresses_s32 widens
+    // the offset as signed before it scales it, which keeps the multiply signed.
+    amdgpu::addr_calc::lane_addresses_s32(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(),
+                                          exec, wf.wf_size(), bias, scale, d.per_lane_addr.data());
+  } else {
+    amdgpu::addr_calc::lane_addresses_u64(wf.cu().host_cpu_flags(), vaddr_region.lanes(0).value(),
+                                          vaddr_region.lanes(1).value(), exec, wf.wf_size(), bias,
+                                          d.per_lane_addr.data());
+  }
+  // GLOBAL never decodes the private encoding; only debug builds check that.
+#ifdef NDEBUG
+  if (!decode_flat_private) {
+    return;
+  }
+#endif
+  const uint32_t wf_size = wf.wf_size();
+  if (!wf.scratch_lane_size()) {
+    return;
+  }
+  // The private encoding carries a lane number in high address bits. With
+  // those cleared, only addresses in the 4 GiB above the scratch base can be
+  // private, so only those lanes need the exact translation.
+  const uint64_t lane_bits = uint64_t{wf_size - 1} << (wf_size == 64 ? 51 : 52);
+  const uint64_t private_lanes =
+      amdgpu::addr_calc::lanes_in_window(wf.cu().host_cpu_flags(), d.per_lane_addr.data(), exec,
+                                         wf_size, ~lane_bits, wf.scratch_base() & ~lane_bits);
+  if (!decode_flat_private) {
+#ifndef NDEBUG
+    for (uint64_t lanes = private_lanes; lanes; lanes &= lanes - 1) {
+      const uint32_t lane = std::countr_zero(lanes);
+      assert(!amdgpu::translate_flat_address(wf, d.per_lane_addr[lane], lane,
+                                             amdgpu::FlatPrivateLayout::EncodedLane)
                   .private_address &&
              "gfx1250 global memory address must not use flat private scratch encoding");
     }
-    d.per_lane_addr[lane] = addr;
+#endif
+    return;
+  }
+  for (uint64_t lanes = private_lanes; lanes; lanes &= lanes - 1) {
+    const uint32_t lane = std::countr_zero(lanes);
+    const auto translated = amdgpu::translate_flat_address(wf, d.per_lane_addr[lane], lane,
+                                                           amdgpu::FlatPrivateLayout::EncodedLane);
+    if (translated.private_address) {
+      d.per_lane_addr[lane] = translated.value;
+      d.scratch_swizzle = true;
+      d.requires_scratch_backing = true;
+      d.scratch_addr_stride = wf_size * sizeof(uint32_t);
+      d.scratch_lane_mask |= uint64_t{1} << lane;
+    }
   }
 }
 
@@ -378,8 +397,14 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
   if (inst.idxen || inst.offen) {
     vbase = resolved_vgpr_base(wf, inst.vaddr, amdgpu::VgprMsbRole::Src0);
   }
+  // Borrow a lone active offset when unobserved. The region path validates
+  // IDXEN/OFFEN pairs together and preserves register observations.
+  const uint32_t *offsets =
+      inst.offen && !inst.idxen && exec ? regs.try_bulk_read_vgpr(vbase) : nullptr;
   const auto address_regs =
-      amdgpu::addr_calc::read_buffer_address_registers(regs, vbase, inst.idxen, inst.offen, exec);
+      offsets ? amdgpu::addr_calc::BufferAddressRegisters{{}, {offsets, wf.wf_size()}}
+              : amdgpu::addr_calc::read_buffer_address_registers(regs, vbase, inst.idxen,
+                                                                 inst.offen, exec);
   assert(d.elem_size != 0 && d.num_elems != 0);
   d.element_lane_masks.clear();
   if (ioff < 0) {
@@ -389,9 +414,11 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
     d.lane_mask = 0;
     return;
   }
-  // A linear single-element access has one bound for the whole wave. Its
-  // unsigned vector offset and nonnegative IOFFSET fit below the 45-bit wrap.
-  if (d.num_elems == 1 && !resource.swizzle_enabled && !inst.idxen && inst.offen &&
+  // The unsigned vector offset plus nonnegative IOFFSET fits below the
+  // 45-bit wrap. Resolve linear lanes with room for the whole payload together.
+  const uint32_t access_size = d.elem_size * d.num_elems;
+  d.lane_mask = 0;
+  if (!resource.swizzle_enabled && !inst.idxen && inst.offen &&
       (exec == UINT32_MAX || exec == UINT64_MAX)) {
     const uint64_t bias = uint64_t{soffset_val} + static_cast<uint32_t>(ioff);
     uint64_t bound = resource.num_records;
@@ -399,27 +426,20 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
       bound = std::min<uint64_t>(bound, resource.stride);
     }
     const unsigned lanes = exec == UINT32_MAX ? 32 : 64;
-    d.lane_mask = 0;
-    if (bias <= bound && d.elem_size <= bound - bias) {
-      const uint64_t maximum = bound - bias - d.elem_size;
+    if (bias <= bound && access_size <= bound - bias) {
+      const uint64_t maximum = bound - bias - access_size;
       const uint64_t base = resource.base_address + bias;
       const uint32_t limit = static_cast<uint32_t>(std::min<uint64_t>(maximum, UINT32_MAX));
-      // Reduce one 32-lane EXEC word at a time.
-      for (unsigned first = 0; first < lanes; first += 32) {
-        uint32_t mask = 0;
-        for (unsigned lane = 0; lane < 32; ++lane) {
-          const uint32_t offset = address_regs.offsets[first + lane];
-          const bool valid = offset <= limit;
-          mask |= uint32_t{valid} << lane;
-          d.per_lane_addr[first + lane] = valid ? base + offset : 0;
-        }
-        d.lane_mask |= uint64_t{mask} << first;
-      }
+      d.lane_mask = amdgpu::addr_calc::dense_buffer_addresses(
+          d, address_regs.offsets, lanes, 0, limit,
+          [base](uint32_t offset) { return base + offset; });
     } else {
       std::fill_n(d.per_lane_addr.begin(), lanes, uint64_t{0});
     }
-    d.element_lane_masks.assign(1, d.lane_mask);
-    return;
+    if (d.num_elems == 1) {
+      d.element_lane_masks.assign(1, d.lane_mask);
+      return;
+    }
   }
   if (!resource.swizzle_enabled) {
     d.element_lane_masks.assign(d.num_elems, exec);
@@ -431,12 +451,8 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
   // Other raw crossing cases extrapolate this rule. Whole accesses retain all DWORDs,
   // including exact fits. Structured accesses use the documented check.
   constexpr uint32_t kDwordBytes = sizeof(uint32_t);
-  const uint32_t access_size = d.elem_size * d.num_elems;
-  d.lane_mask = 0;
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
+  for (uint64_t remaining = exec & ~d.lane_mask; remaining; remaining &= remaining - 1) {
+    const uint32_t lane = std::countr_zero(remaining);
     const uint32_t index = inst.idxen ? address_regs.indices[lane] : 0;
     const uint32_t voffset = inst.offen ? address_regs.offsets[lane] : 0;
     if (resource.swizzle_enabled) {
@@ -489,22 +505,17 @@ void ds_calculate_addresses_masked(const VdsMachineInst &inst, amdgpu::Wavefront
   init_vector_mem_state(wf, d);
   d.lane_mask = lane_mask;
   d.exec_mask = lane_mask;
-  uint32_t addr_base = resolved_vgpr_base(wf, inst.addr, amdgpu::VgprMsbRole::Src0);
-  uint32_t offset = (static_cast<uint32_t>(inst.offset1) << 8) | inst.offset0;
-  amdgpu::RegisterAccess regs(cu);
-  amdgpu::RegisterAccess::VgprReadRegion addr_region =
-      regs.read_vgpr_region(addr_base, 1, lane_mask);
-  auto maybe_addresses = addr_region.lanes();
-  if (maybe_addresses.failed()) {
+  if (!lane_mask) {
     return;
   }
-  const std::span<const uint32_t> addresses = maybe_addresses.value();
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(lane_mask & (1ULL << lane))) {
-      continue;
-    }
-    d.per_lane_addr[lane] = amdgpu::ds_address(wf.lds_base(), addresses[lane], offset);
+  const uint32_t addr_base = resolved_vgpr_base(wf, inst.addr, amdgpu::VgprMsbRole::Src0);
+  const uint32_t offset = (static_cast<uint32_t>(inst.offset1) << 8) | inst.offset0;
+  const auto *addresses = amdgpu::addr_calc::detail::ds_address_source(cu, addr_base, lane_mask);
+  if (!addresses) {
+    return;
   }
+  lane_mask &= amdgpu::addr_calc::detail::wave_lanes(wf.wf_size());
+  amdgpu::addr_calc::detail::ds_lane_addresses(d, addresses, lane_mask, wf.lds_base(), offset);
 }
 
 void ds_calculate_addresses(const VdsMachineInst &inst, amdgpu::Wavefront &wf,
@@ -514,9 +525,7 @@ void ds_calculate_addresses(const VdsMachineInst &inst, amdgpu::Wavefront &wf,
 
 void ds_calculate_addresses_all_lanes(const VdsMachineInst &inst, amdgpu::Wavefront &wf,
                                       amdgpu::VectorMemState &d) {
-  const uint64_t full_mask =
-      wf.wf_size() == 64 ? ~uint64_t{0} : (uint64_t{1} << wf.wf_size()) - uint64_t{1};
-  ds_calculate_addresses_masked(inst, wf, d, full_mask);
+  ds_calculate_addresses_masked(inst, wf, d, amdgpu::addr_calc::detail::wave_lanes(wf.wf_size()));
 }
 
 } // namespace rocjitsu::cdna5

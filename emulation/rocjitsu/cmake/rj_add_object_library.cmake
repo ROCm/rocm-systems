@@ -14,7 +14,11 @@ function(_rj_configure_object_library name)
     )
     target_link_libraries(
         ${name}
-        PRIVATE rocm_runtime::runtime_headers rj_arith_headers ${ARGN}
+        PRIVATE
+            rocm_runtime::runtime_headers
+            rj_arith_headers
+            rocjitsu_host_arrays
+            ${ARGN}
     )
     if(MSVC)
         target_compile_options(${name} PRIVATE /W4 /WX)

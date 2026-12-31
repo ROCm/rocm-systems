@@ -55,6 +55,11 @@ THE SOFTWARE.
  * the same region of the full decode. It is skipped when the decoder crops
  * while decoding (hw_roi_decode in RocJpegDecodeCaps).
  *
+ * TestComponentIdentifiers relabels the components of 64x64 4:2:0 and 4:2:2
+ * images with identifier sets other than 1, 2, 3, which in JPEG only label
+ * the components, and checks that each set decodes to the same YUV planar and
+ * RGB pixels as 1, 2, 3.
+ *
  * The class also hosts a two-GPU regression test (TestCrossDeviceDecode). It
  * checks that a decode is finished on the handle's device whatever the calling
  * thread's current device is, and that the thread's current device is left
@@ -76,6 +81,11 @@ THE SOFTWARE.
  * rounded up, the YUV planar output must fill planes of those sizes, including
  * the last chroma row or column, which covers only the last image row or
  * column, and no output may write past the sizes the documentation gives.
+ *
+ * On Linux, TestCreateSkipsUnparsableDriEntries makes /dev/dri list one more
+ * entry whose name starts with "renderD" but is not a render node, such as
+ * "renderD" or "renderDabc", and checks that rocJpegCreate on device 0 skips it
+ * and succeeds.
  */
 class RocJpegApiNegativeTests {
     public:
@@ -87,11 +97,13 @@ class RocJpegApiNegativeTests {
         int TestInvalidStreamParse();
         int TestInvalidStreamDestroy();
         int TestInvalidCreate();
+        int TestCreateSkipsUnparsableDriEntries();
         int TestInvalidDestroy();
         int TestInvalidGetImageInfo();
         int TestInvalidDecode();
         int TestInvalidDecodeBatched();
         int TestUnsupportedSamplingDecode();
+        int TestComponentIdentifiers();
         int TestInvalidGetErrorName();
         int TestPlanarChromaPitches();
         int TestInvalidGetDecoderCaps();

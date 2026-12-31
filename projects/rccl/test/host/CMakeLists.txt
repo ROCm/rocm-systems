@@ -134,6 +134,8 @@ foreach(_param
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/net_ib_cast_connect_fakes.cc"
     "${_param}" "the connect.cc default")
 endforeach()
+rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/diagnostics/diag-ib-write-bw-test.cc"
+  "NCCL_PARAM(IbCastQpsPerConn, \"IB_QPS_PER_CONNECTION\", 2)" "the net_ib_cast/connect.cc default")
 foreach(_param
     "RCCL_PARAM(IbCastQpSharingEnable, \"IB_QP_SHARING_ENABLE\", 0)"
     "RCCL_PARAM(IbCastCommNGroups, \"IB_COMM_NGROUPS\", 4)"
@@ -337,7 +339,8 @@ foreach(_dda_param
     "RCCL_PARAM(DdaLLOneShotThreshold, \"DDA_LL_ONESHOT_THRESHOLD\", (size_t)(1) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128OneShotThreshold, \"DDA_LL128_ONESHOT_THRESHOLD\", (size_t)(4) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128AsyncWire, \"DDA_LL128_ASYNC_WIRE\", 0)"
-    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)")
+    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)"
+    "RCCL_PARAM(DdaAgHier, \"DDA_AG_HIER\", 0)")
   rccl_assert_source_line("${_rccl_src_root}/rccl_wrap.cc" "${_dda_param}" "algorithms/dda/dda-coll-seams.cc")
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/dda-coll-seams.cc" "${_dda_param}"
     "the rccl_wrap.cc DDA param")
@@ -426,6 +429,7 @@ function(rccl_define_micro_source_lists)
     fakes/transport_net_ib_fakes.cc      # src/transport/net_ib/connect.cc GDR flush flag seams
     fakes/transport_net_ib_connect_net_fakes.cc  # the rest of net_ib's flag entry points (rcclIbGdrFlushOpsFor)
     fakes/net_ib_multiseg_fakes.cc       # src/transport/net_ib_multiseg: ncclNetIbMseg, GDR flush flag seams
+    fakes/rccl_mseg_fakes.cc             # src/rccl_dev_runtime.cc: rcclMultiSegOn
     fakes/bootstrap_stubs.cc
     fakes/topo_stubs.cc
     fakes/search_fakes.cc
@@ -434,6 +438,7 @@ function(rccl_define_micro_source_lists)
     fakes/channel_fakes.cc
     fakes/nccl_fakes.cc
     fakes/hip_fakes.cc
+    fakes/hier_host_fakes.cc
     # Shared per-production-TU fakes (see MICROTEST_README.md for the map).
     fakes/amdsmi_fakes.cc
     fakes/api_trace_fakes.cc
@@ -774,6 +779,9 @@ function(rccl_standalone_setup)
   set(ACCL_PROFILER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/profiler/accl")
   set(RCCL_SRC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 
+  # --- inspector profiler plugin directory ---
+  set(INSPECTOR_PLUGIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/profiler/inspector")
+
   # --- Wrapper library for production .cc files that need link stubs ---
   add_library(rccl-source-wrappers STATIC
     mem_manager_src_wrapper.cc
@@ -793,14 +801,22 @@ function(rccl_standalone_setup)
   if(NOT TARGET hip::host)
     find_package(hip QUIET)
   endif()
-  foreach(_hip_tgt hip::host hip::device)
-    if(TARGET ${_hip_tgt})
-      target_include_directories(rccl-source-wrappers PRIVATE
-        $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_INCLUDE_DIRECTORIES>)
-      target_compile_definitions(rccl-source-wrappers PRIVATE
-        $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_COMPILE_DEFINITIONS>)
-    endif()
-  endforeach()
+  # Adds the HIP include dirs to <target>, and with WITH_DEFINITIONS also the
+  # HIP compile definitions.
+  function(rccl_host_use_hip_headers target)
+    cmake_parse_arguments(ARG "WITH_DEFINITIONS" "" "" ${ARGN})
+    foreach(_hip_tgt hip::host hip::device)
+      if(TARGET ${_hip_tgt})
+        target_include_directories(${target} PRIVATE
+          $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_INCLUDE_DIRECTORIES>)
+        if(ARG_WITH_DEFINITIONS)
+          target_compile_definitions(${target} PRIVATE
+            $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_COMPILE_DEFINITIONS>)
+        endif()
+      endif()
+    endforeach()
+  endfunction()
+  rccl_host_use_hip_headers(rccl-source-wrappers WITH_DEFINITIONS)
   # wrapper_link_stubs.cpp defines int-returning HIP stubs, so it must not see
   # the hip_runtime.h that the force-included poison_hip_atomics.h pulls in.
   set_source_files_properties(wrapper_link_stubs.cpp PROPERTIES
@@ -830,6 +846,34 @@ function(rccl_standalone_setup)
     fmt::fmt-header-only
   )
 
+  # --- Inspector plugin under test ---------------------------------------
+  # The inspector vendors its own nccl/ headers (nccl/profiler.h, nccl/common.h)
+  # which collide with RCCL's profiler.h/os.h. Scoping includes per-source is not
+  # enough: the target-level RCCL_INCLUDE_DIRS still win, and inspector.cc's
+  # #include "profiler.h" resolves to the hipified RCCL header. So the plugin
+  # gets its own library whose include path is deliberately only the plugin's own
+  # directories -- it needs nothing from RCCL's include tree.
+  add_library(rccl-inspector-under-test STATIC
+    inspector_wrapper.cc
+    # The inspector's JSON writer is linked for real so the output-file creation
+    # path InspectorPluginTests.cpp exercises is production code end to end.
+    ${INSPECTOR_PLUGIN_DIR}/json.cc
+  )
+  target_include_directories(rccl-inspector-under-test PRIVATE
+    ${INSPECTOR_PLUGIN_DIR}
+    ${INSPECTOR_PLUGIN_DIR}/nccl
+  )
+  # HIP headers only -- rccl-HostUnitTests links no HIP runtime. The few hip*
+  # symbols reached are stubbed in wrapper_link_stubs.cpp (rccl-source-wrappers)
+  # and the plugin's own externals in inspector_wrapper.cc.
+  rccl_host_use_hip_headers(rccl-inspector-under-test)
+  target_compile_definitions(rccl-inspector-under-test PRIVATE
+    __HIP_PLATFORM_AMD__
+    NCCL_OS_LINUX
+  )
+  set_target_properties(rccl-inspector-under-test PROPERTIES
+    POSITION_INDEPENDENT_CODE ON)
+
   # --- Main test executable ---
   add_test_executable(rccl-HostUnitTests
     main.cpp
@@ -848,6 +892,7 @@ function(rccl_standalone_setup)
     ${RCCL_TEST_DIR}/BootstrapBidirTests.cpp
     ${RCCL_TEST_DIR}/AltRsmiTests.cpp
     ${RCCL_TEST_DIR}/AcclProfilerTests.cpp
+    InspectorPluginTests.cpp
     ${RCCL_TEST_DIR}/common/GpuCountProbe.cpp
     ${RCCL_TEST_DIR}/common/ProcessIsolatedTestRunner.cpp
     ${RCCL_HIPIFY_DIR}/src/misc/kernel_config.cc
@@ -862,6 +907,9 @@ function(rccl_standalone_setup)
   set_source_files_properties(${RCCL_TEST_DIR}/AcclProfilerTests.cpp PROPERTIES
     COMPILE_FLAGS "-I${RCCL_SRC_ROOT}/src/include/plugin -I${RCCL_SRC_ROOT}/src/include"
   )
+  # InspectorPluginTests.cpp needs no include flags of its own: it reaches the
+  # units under test through inspector_wrapper.cc's C forwarders and deliberately
+  # includes none of the plugin's headers (see rccl-inspector-under-test above).
 
   target_compile_definitions(rccl-HostUnitTests PRIVATE
     __HIP_PLATFORM_AMD__
@@ -893,6 +941,7 @@ function(rccl_standalone_setup)
     -Wl,--whole-archive
     rccl-source-wrappers
     -Wl,--no-whole-archive
+    rccl-inspector-under-test
   )
 
   # --- Per-mode variables consumed by the shared micro-binary block ---------
@@ -1087,6 +1136,7 @@ set(_MICRO_ROOT_TEST_DEFS
   COMM_DUMP_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/commDump.cc"
   DEV_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/dev_runtime.cc"
   DEV_RUNTIME_SEGMENTS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/dev_runtime_segments.cc"
+  GENK_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/genk_runtime.cc"
   GROUP_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/group.cc"
   RCCL_DEV_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/rccl_dev_runtime.cc"
   SYM_KERNELS_HOST_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/gensrc/symmetric/sym_kernels_host.cc"
@@ -1129,6 +1179,10 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroDevRuntime dev-runtime-test.cc ${_
     RCCL_COLLECTIVE_STUBS_OMIT_P2P     # p2p_tmp.cc is compiled real
     RCCL_COLLECTIVE_STUBS_OMIT_RMA     # rma.cc is compiled real
     RCCL_COLLECTIVE_STUBS_OMIT_RMA_CE) # and rma_ce.cc
+
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroGenkRuntime genk-runtime-test.cc ${_MICRO_ROOT_TEST_ARGS}
+  SOURCES
+    fakes/nccl_fakes.cc)
 
 rccl_add_unit_micro_binary(rccl-UnitTestsMicroGroup group-test.cc ${_MICRO_ROOT_TEST_ARGS}
   SOURCES
@@ -1203,6 +1257,7 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroWrap wrap-test.cc ${_MICRO_ROOT_TE
     fakes/dev_runtime_micro_fakes.cc
     fakes/env_fakes.cc
     fakes/hip_fakes.cc
+    fakes/hier_host_fakes.cc
     fakes/nccl_fakes.cc
     fakes/rccl_arch_thresholds_fakes.cc
     fakes/strongstream_stubs.cc
@@ -1236,11 +1291,13 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollectives collectives-test.cc
     fakes/enqueue_fakes.cc
     fakes/group_fakes.cc
     fakes/hip_fakes.cc
+    fakes/hier_host_fakes.cc
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/profiler_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
+    fakes/sched_stubs.cc
     fakes/strongstream_stubs.cc
     fakes/sym_kernels_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
@@ -1255,12 +1312,38 @@ target_compile_options(rccl-UnitTestsMicroCollectives PRIVATE
 include("${CMAKE_CURRENT_LIST_DIR}/device/host_tests.cmake")
 
 # ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroHierHost -- src/hier_host.cc
+# ---------------------------------------------------------------------------
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroHierHost hier-host-test.cc
+  OBJECT_PREFIX rccl-root-obj
+  SOURCES
+    fakes/bootstrap_stubs.cc
+    fakes/comm_fakes.cc
+    fakes/hip_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/nccl_stubs.cc
+    fakes/recorder_fakes.cc
+    fakes/utils_fakes.cc)
+target_compile_definitions(rccl-UnitTestsMicroHierHost PRIVATE
+  HIER_HOST_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/hier_host.cc")
+
+# ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroCollSizes -- src/include/coll_sizes.h and src/channel.cc's ncclCollTrafficPerChannel
+# ---------------------------------------------------------------------------
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollSizes coll-sizes-test.cc
+  OBJECT_PREFIX rccl-root-obj
+  SOURCES
+    fakes/channel_fakes.cc)
+
+# ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroCpuset -- src/include/cpuset.h
 # ---------------------------------------------------------------------------
 rccl_add_unit_micro_binary(rccl-UnitTestsMicroCpuset cpuset-test.cc
   OBJECT_PREFIX rccl-root-obj)
 
 include("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/host_tests.cmake")
+
+include("${CMAKE_CURRENT_LIST_DIR}/algorithms/direct_a2a/host_tests.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/rma/host_tests.cmake")
 
@@ -1447,6 +1530,17 @@ if(_MICRO_BUILD_SYM_KERNELS)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/tuning/host_tests.cmake")
+
+# ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroProfilerExampleCe -- plugins/profiler/example/profiler_plugin_ce.cc
+# ---------------------------------------------------------------------------
+# The unit is the example plugin compiled unhipified, so the binary links no RCCL fakes.
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroProfilerExampleCe profiler-example-ce-test.cc
+  OBJECT_PREFIX rccl-root-obj)
+# -iquote resolves the plugin's quoted "profiler.h" and "err.h" to its own nccl/ headers ahead
+# of RCCL's; fakes/profiler_example_cuda/ supplies the cuda_runtime.h it includes.
+set_source_files_properties(profiler-example-ce-test.cc PROPERTIES COMPILE_OPTIONS
+  "-iquote;${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/profiler/example/nccl;-I${CMAKE_CURRENT_SOURCE_DIR}/fakes/profiler_example_cuda")
 
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroProxy -- src/proxy.cc

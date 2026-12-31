@@ -6,7 +6,10 @@
 
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 
+#include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
+#include "rocjitsu/kmd/linux/libc_passthrough.h"
+#include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 
 #include "rocjitsu/base/rj_compiler.h"
@@ -22,6 +25,24 @@ RJ_DIAGNOSTIC_POP
 #include <string_view>
 
 namespace rocjitsu {
+
+void *LinuxKfd::mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags,
+                                                     int fd, off_t offset) {
+  const bool file = !(flags & MAP_ANONYMOUS);
+  UniqueDriverFd pin(file ? host_call(libc_passthrough().fcntl, ::fcntl, fd, F_DUPFD_CLOEXEC, 0)
+                          : -1);
+  if (file && pin.get() < 0) {
+    return MAP_FAILED;
+  }
+  const auto extent = fixed_mapping_extent(length, flags, pin.get());
+  if (!extent) {
+    return MAP_FAILED;
+  }
+  return replace_client_views(addr, *extent, [&] {
+    auto lock = host_mapping_lock().lock_exclusive();
+    return map_memory_backing(addr, length, prot, flags, pin.get(), offset);
+  });
+}
 
 namespace {
 

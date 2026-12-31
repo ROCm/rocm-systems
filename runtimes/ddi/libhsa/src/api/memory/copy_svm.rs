@@ -6,7 +6,6 @@
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::sync::Arc;
-use std::sync::atomic::{Ordering, fence};
 use std::thread;
 
 pub(crate) mod async_copy;
@@ -63,45 +62,36 @@ pub unsafe extern "C" fn hsa_amd_memory_fill(
             Ok(None) => return SUCCESS,
             Err(status) => return status,
         };
-        let Some(description) = pointer_description(runtime, pointer as usize) else {
-            let host =
-                match crate::loader::loaded_host_range(&runtime.loader, pointer as usize, size) {
-                    Ok(Some(host)) => host,
-                    Ok(None) => return INVALID_ALLOCATION,
-                    Err(status) => return status,
-                };
-            if host % align_of::<u32>() != 0 {
+        let description = pointer_description_for_range(runtime, pointer as usize, size);
+        let destination = host_write(runtime, description.as_ref(), pointer as usize, size);
+        if let Ok(Some(host)) = destination {
+            if host.address % align_of::<u32>() != 0 {
                 return INVALID_ALLOCATION;
             }
-            // SAFETY: The registry lock retains the complete writable loaded
-            // mapping until the fill returns.
-            unsafe { std::slice::from_raw_parts_mut(host as *mut MaybeUninit<u32>, count) }
-                .fill(MaybeUninit::new(value));
-            fence(Ordering::SeqCst);
+            let retained = description
+                .as_ref()
+                .filter(|memory| size >= BULK_HOST_BYTES && memory.pointer_type == POINTER_TYPE_HSA)
+                .and_then(|memory| HostBorrows::acquire(runtime, [Some(memory.agent_base), None]));
+            if retained.is_some() {
+                drop(guard);
+            }
+            // SAFETY: The borrow or registry lock retains this writable,
+            // aligned mapping and readback permission through publication.
+            unsafe {
+                std::slice::from_raw_parts_mut(host.address as *mut MaybeUninit<u32>, count)
+                    .fill(MaybeUninit::new(value));
+                host.publish(size);
+            }
             return SUCCESS;
+        }
+        let Some(description) = description else {
+            return destination.err().unwrap_or(INVALID_ALLOCATION);
         };
         if description.pointer_type == POINTER_TYPE_RESERVED_ADDR {
             return INVALID_ALLOCATION;
         }
-        if let Some(host) = description.host_range(pointer as usize, size) {
-            if vmem_copy_access(
-                runtime,
-                &description,
-                HsaAgent { handle: CPU_AGENT },
-                ACCESS_PERMISSION_WO,
-            )
-            .is_ok()
-            {
-                // SAFETY: The complete aligned output range belongs to a live
-                // allocation retained by the runtime lock. Its prior contents
-                // need not have been initialized as u32 values.
-                unsafe { std::slice::from_raw_parts_mut(host as *mut MaybeUninit<u32>, count) }
-                    .fill(MaybeUninit::new(value));
-                fence(Ordering::SeqCst);
-                return SUCCESS;
-            }
-        }
-        let Some((index, agent)) = selected_copy_gpu(runtime, &description) else {
+        let Ok((index, agent)) = selected_copy_gpu(runtime, &description, ACCESS_PERMISSION_WO)
+        else {
             return INVALID_ALLOCATION;
         };
         let (address, base) = match gpu_copy_address(

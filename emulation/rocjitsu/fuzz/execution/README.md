@@ -10,8 +10,8 @@ An input has three parts:
 
 - The low nibble of byte zero selects `gfx908`, `gfx90a`, `gfx942`, `gfx950`,
   `gfx1010`, `gfx1030`, `gfx1100`, `gfx1150`, `gfx1200`, `gfx1201`, `gfx1250`,
-  or `gfx1251` using values 0 through 11. The high nibble selects arithmetic
-  semantics using values 0 through 4 in this order: `compatibility`, `loose`,
+  `gfx1251`, or `gfx1151` using values 0 through 12. The high nibble selects arithmetic
+  semantics using values 0 through 4 in this order: `loose`, `loose`,
   `bit_exact_best_effort`, `bit_exact_strict`,
   `bit_exact_strict_with_fp_status`. Unassigned values do no work in automatic target mode.
 - Byte one selects asynchronous execution, concurrent issuers, and full EXEC.
@@ -20,8 +20,7 @@ An input has three parts:
   Bits 6 and 7 select the host backend: 0 uses the best available CPU tier,
   1 forces scalar execution, 2 caps rj-arith at x86-64-v3, and 3 caps it at
   x86-64-v4. CPU and OS detection and the compiled backend set determine the
-  effective tier. Legacy SIMD uses the build's native vector width unless
-  scalar execution is requested or `RJ_FORCE_SCALAR` is set.
+  effective backend.
   The backend selectors, wait checking, and cache routing can be changed on
   replay while preserving the initial register and memory state.
   Execution can diverge once the memory paths see different cache state.
@@ -37,8 +36,7 @@ header fields during focused replay without changing the saved input. Pin a
 CDNA5 target to generate the WMMA prefixes. These inputs use the semantics
 supported by the prefixed instructions and request full EXEC so an async
 override preserves their guest state. The replay JSON reports the
-effective arithmetic semantics and CPU tier and whether scalar execution was
-forced. Replay on the same build and CPU to reproduce that backend.
+effective arithmetic semantics and CPU tier. Replay on the same build and CPU to reproduce that backend.
 
 `--random` mixes arbitrary bytes, streams assembled from generated target
 encodings, and bounded generated kernels. The kernel generator independently

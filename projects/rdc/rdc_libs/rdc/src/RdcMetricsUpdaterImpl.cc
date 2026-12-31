@@ -50,9 +50,11 @@ RdcMetricsUpdaterImpl::RdcMetricsUpdaterImpl(const RdcWatchTablePtr& watch_table
       _check_frequency(check_frequency),
       max_wait_(max_wait) {}
 
-// The longest one notification listen blocks, and so the longest stop() waits for the
-// notification thread. Events that arrive between listens wait in AMD SMI's queue.
-static const uint32_t kRdcFieldListenNotifTime_mS = 1000;
+// The notification thread reads the events that have arrived, then rests. Its reads do not
+// wait for events: AMD SMI keeps the events that a waiting read took until the wait ends, and
+// a job's stop, which applies the events that have arrived, would wait for that read (reads
+// run one at a time). Events that arrive between reads wait in AMD SMI's queue.
+static const uint32_t kRdcFieldListenNotifTime_mS = 0;
 static const uint32_t kRdcEventCheck_ms = 1000;
 
 RdcMetricsUpdaterImpl::~RdcMetricsUpdaterImpl() { stop(); }
@@ -111,7 +113,7 @@ void RdcMetricsUpdaterImpl::stop() {
     started_ = false;
   }
   cv_.notify_all();
-  // A notification listen in progress ends after its timeout (kRdcFieldListenNotifTime_mS).
+  // A notification read does not wait (kRdcFieldListenNotifTime_mS); the pauses end now.
   if (updater_.valid()) {
     updater_.wait();
   }

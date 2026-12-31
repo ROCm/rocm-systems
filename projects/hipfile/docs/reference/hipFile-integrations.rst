@@ -6,7 +6,12 @@
 Frameworks and applications using hipFile
 *******************************************
 
-Several frameworks and applications already call hipFile to move data between storage and GPU memory. Most of them reach hipFile through a direct storage-to-GPU-memory abstraction they already had, and select hipFile at build time or at run time when running on ROCm. This page lists the integrations AMD is aware of and points at each project's own documentation for configuration details.
+Several frameworks and applications already call hipFile to move data between
+storage and GPU memory. Most of them reach hipFile through a direct
+storage-to-GPU-memory abstraction they already had, and select hipFile at build
+time or at run time when running on ROCm. This page lists the integrations AMD
+is aware of and points at each project's own documentation for configuration
+details.
 
 LMCache
 =======
@@ -20,9 +25,13 @@ NIXL
 
 `NVIDIA Inference Xfer Library (NIXL <https://github.com/ai-dynamo/nixl>`_) transfers data such as key-value cache (KV cache) between memory and storage for distributed LLM inference. Its ``AIS`` storage backend is the ROCm counterpart to the ``GDS`` backend. AIS uses a pool of worker threads to run ``hipFileRead()`` and ``hipFileWrite()``, transferring data directly between GPU memory and files.
 
-To build the ``AIS`` backend, pass ``-Drocm_path=/opt/rocm`` (or your ROCm install path) to ``meson setup`` when configuring NIXL. To use it, request the ``AIS`` backend from your NIXL agent: 
+To build the ``AIS`` backend, pass ``-Drocm_path=/opt/rocm`` (or your ROCm
+install path) to ``meson setup`` when configuring NIXL. To use it, request the
+``AIS`` backend from your NIXL agent:
+
 * C++: Call ``nixlAgent::createBackend()`` with ``AIS`` , or
-* Python: ``create_backend("AIS")`` or ``nixl_agent_config(backends=["UCX", "AIS"])``.
+* Python: ``create_backend("AIS")`` or
+  ``nixl_agent_config(backends=["UCX", "AIS"])``.
 
 The ``AIS`` backend supports only GPU memory buffers. For more information, see the `NIXL AIS plugin documentation <https://github.com/ai-dynamo/nixl/blob/main/src/plugins/rocm_ais/README.md>`_.
 
@@ -31,14 +40,19 @@ fastsafetensors
 
 `fastsafetensors <https://pypi.org/project/fastsafetensors/>`_ loads tensor data from safetensors model files into GPU memory. It uses hipFile for direct storage-to-GPU I/O on ROCm when ``libhipfile.so`` is available.
 
-If ``libhipfile.so`` isn't on the dynamic linker search path, fastsafetensors uses the bounce-buffer path.  Ensure that ``ROCM_PATH`` has been set before installing the package.
+If ``libhipfile.so`` isn't on the dynamic linker search path, fastsafetensors
+uses the bounce-buffer path. Ensure that ``ROCM_PATH`` has been set before
+installing the package.
 
 rocAL
 =====
 
 `rocAL <https://rocm.docs.amd.com/projects/rocAL/en/latest/>`_ is AMD's augmentation library, the data loading and augmentation pipeline used for training. Its numpy reader can read ``.npy`` files directly into GPU memory using hipFile instead of reading them through the host.
 
-rocAL's build looks for the hipFile CMake package and, when it finds one, compiles the reader with ``ENABLE_HIPFILE=1`` and links against ``hip::hipfile``. You need to set ``ROCAL_USE_HIPFILE=1`` to enable this feature.
+rocAL's build looks for the hipFile CMake package and, when it finds one,
+compiles the reader with ``ENABLE_HIPFILE=1`` and links against
+``hip::hipfile``. You need to set ``ROCAL_USE_HIPFILE=1`` to enable this
+feature.
 
 PyTorch
 =======

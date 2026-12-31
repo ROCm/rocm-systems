@@ -12,6 +12,9 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <cpuid.h>
 #endif
+#include <dirent.h>
+#include <limits.h>
+#include <unistd.h>
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define NCCL_HOST_ARCH "x86_64"
@@ -356,6 +359,15 @@ TEST_F(XmlMicrotest, FuseXml_MergesEqualNodesAndAppendsTheRest) {
   EXPECT_EQ(5, xml_->maxIndex);
 }
 
+// NCCL v2.32.6-1: fusing into an empty XML too small for the source returns the overflow instead of success.
+TEST_F(XmlMicrotest, FuseXml_IntoEmptyXmlTooSmallFails) {
+  XmlPtr src = MustParseXml(XgmiSystem(2));
+  XmlPtr small = NewXml(3);
+
+  EXPECT_EQ(ncclInternalError, ncclTopoFuseXml(small.get(), src.get()));
+  EXPECT_TRUE(Logged("too many XML nodes (max 3)"));
+}
+
 TEST_F(XmlMicrotest, FindNode_NeedsTheSameNameTypeAndEveryAttribute) {
   ASSERT_EQ(ncclSuccess, Parse("<system version=\"2\"><cpu numaid=\"0\" arch=\"x\"/><cpu numaid=\"1\"/></system>"));
   XmlPtr src = MustParseXml("<system version=\"2\"><cpu numaid=\"0\" arch=\"y\"/><cpu numaid=\"1\"></cpu>"
@@ -404,6 +416,35 @@ TEST_F(XmlMicrotest, GetXmlGraphFromFile_WrongVersionIsInvalidUsage) {
   EXPECT_EQ(ncclInvalidUsage, ncclTopoGetXmlGraphFromFile(file.path(), xml_.get()));
 
   EXPECT_TRUE(Logged("XML Graph has wrong version 2, 1 needed"));
+}
+
+// Number of this process's descriptors open on `path`.
+int OpenFdsOn(const char* path) {
+  char target[PATH_MAX];
+  if (realpath(path, target) == nullptr) return -1;
+  int n = 0;
+  DIR* dir = opendir("/proc/self/fd");
+  if (dir == nullptr) return -1;
+  while (struct dirent* e = readdir(dir)) {
+    char link[PATH_MAX];
+    std::string fdPath = std::string("/proc/self/fd/") + e->d_name;
+    ssize_t len = readlink(fdPath.c_str(), link, sizeof(link) - 1);
+    if (len > 0 && std::string(link, len) == target) n++;
+  }
+  closedir(dir);
+  return n;
+}
+
+// NCCL 2.32.6 (3aaf66f3d40, a63cbabbb99): a file that fails to parse is closed before the error returns.
+TEST_F(XmlMicrotest, GetXmlFromFile_ParseFailureClosesTheFile) {
+  TempFile topo("<system version=\"2\"><cpu>");
+  TempFile graph("<graphs version=\"1\"><graph");
+  ASSERT_EQ(0, OpenFdsOn(topo.path()));
+
+  EXPECT_EQ(ncclInternalError, ncclTopoGetXmlFromFile(topo.path(), xml_.get(), 1));
+  EXPECT_EQ(0, OpenFdsOn(topo.path()));
+  EXPECT_NE(ncclSuccess, ncclTopoGetXmlGraphFromFile(graph.path(), xml_.get()));
+  EXPECT_EQ(0, OpenFdsOn(graph.path()));
 }
 
 // --- Trimming

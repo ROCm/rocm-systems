@@ -45,6 +45,7 @@ THE SOFTWARE.
 #include "rdc_lib/RdcNotification.h"
 #include "rdc_lib/RdcPartition.h"
 #include "rdc_lib/RdcTelemetry.h"
+#include "rdc_lib/impl/RdcCacheManagerImpl.h"
 #include "rdc_lib/impl/RdcGroupSettingsImpl.h"
 #include "rdc_lib/impl/RdcNotificationImpl.h"
 #include "rdc_lib/impl/RdcWatchTableImpl.h"
@@ -76,6 +77,7 @@ struct FakeSmi {
   std::vector<amdsmi_evt_notification_data_t> written;
   bool ignore_room;
   int64_t reported;
+  int gets;  // amdsmi_get_gpu_event_notification() calls
 };
 FakeSmi g_smi;
 
@@ -96,6 +98,7 @@ void reset_fake() {
   g_smi.written.clear();
   g_smi.ignore_room = false;
   g_smi.reported = -1;
+  g_smi.gets = 0;
 }
 
 amdsmi_processor_handle handle_of(uint32_t gpu) {
@@ -153,6 +156,7 @@ amdsmi_status_t amdsmi_stop_gpu_event_notification(amdsmi_processor_handle h) {
 
 amdsmi_status_t amdsmi_get_gpu_event_notification(int, uint32_t* num_elem,
                                                   amdsmi_evt_notification_data_t* data) {
+  ++g_smi.gets;
   if (g_smi.get_status != AMDSMI_STATUS_SUCCESS) {
     return g_smi.get_status;
   }
@@ -223,6 +227,11 @@ class Notifications : public ::testing::Test {
  protected:
   void SetUp() override { reset_fake(); }
 
+  // Opens GPU 0's events: listen() asks AMD SMI only while a GPU has its events open.
+  void open_events() {
+    ASSERT_EQ(notifications_.add_event_listeners({{0, RDC_EVNT_NOTIF_VMFAULT}}), RDC_ST_OK);
+  }
+
   // listen() with room for `room` events, in an array with `extra` more entries after them.
   rdc_status_t listen(uint32_t room, uint32_t* count, uint32_t extra = 8) {
     events_.assign(room + extra, rdc_evnt_notification_t{});
@@ -256,6 +265,7 @@ bool logged_error(const std::string& out, const std::string& text) {
 }
 
 TEST_F(Notifications, ListenReadsNoMoreEventsThanTheLibraryWrote) {
+  open_events();
   // A library that reports more events than it had room for: RDC uses only those it wrote.
   g_smi.written = {event_of(0, AMDSMI_EVT_NOTIF_VMFAULT, "zero"),
                    event_of(1, AMDSMI_EVT_NOTIF_THERMAL_THROTTLE, "one")};
@@ -275,6 +285,7 @@ TEST_F(Notifications, ListenReadsNoMoreEventsThanTheLibraryWrote) {
 }
 
 TEST_F(Notifications, ListenReportsNoMoreEventsThanItHasRoomFor) {
+  open_events();
   // A library that writes and reports more events than it had room for.
   g_smi.ignore_room = true;
   for (uint32_t i = 0; i < 6; ++i) {
@@ -289,6 +300,7 @@ TEST_F(Notifications, ListenReportsNoMoreEventsThanItHasRoomFor) {
 }
 
 TEST_F(Notifications, ListenIgnoresEntriesTheLibraryDidNotWrite) {
+  open_events();
   // The first read leaves four events where the second one's go (the second listen()'s buffer
   // reuses the first one's stack, so this depends on the compiler's stack layout); the second
   // library reports four but writes two.
@@ -305,6 +317,7 @@ TEST_F(Notifications, ListenIgnoresEntriesTheLibraryDidNotWrite) {
 }
 
 TEST_F(Notifications, ListenSkipsEventsOfKindsRdcDoesNotKnow) {
+  open_events();
   g_smi.written = {event_of(0, AMDSMI_EVT_NOTIF_VMFAULT, "known"), event_of(0, 0, "none"),
                    event_of(1, 14, "newer"), event_of(1, AMDSMI_EVT_NOTIF_PROCESS_START, "start")};
   uint32_t count = 0;
@@ -317,6 +330,7 @@ TEST_F(Notifications, ListenSkipsEventsOfKindsRdcDoesNotKnow) {
 }
 
 TEST_F(Notifications, ListenSkipsEventsOfGpusRdcDoesNotList) {
+  open_events();
   g_smi.lookup[2] = AMDSMI_STATUS_NOT_FOUND;  // RDC's table holds no handle for GPU 2
   g_smi.written = {event_of(0, AMDSMI_EVT_NOTIF_VMFAULT, "zero"),
                    event_of(kGpus, AMDSMI_EVT_NOTIF_VMFAULT, "unknown handle"),
@@ -332,6 +346,7 @@ TEST_F(Notifications, ListenSkipsEventsOfGpusRdcDoesNotList) {
 }
 
 TEST_F(Notifications, ListenGivesEveryEventItsOwnLaterTimestamp) {
+  open_events();
   // Two events of one kind on one GPU, read together: rdc_field_get_value_since() tells them
   // apart only by their timestamps.
   std::vector<uint64_t> ts;
@@ -352,10 +367,45 @@ TEST_F(Notifications, ListenGivesEveryEventItsOwnLaterTimestamp) {
 }
 
 TEST_F(Notifications, ListenReportsNoEventOnAnError) {
+  open_events();
   g_smi.get_status = AMDSMI_STATUS_NO_DATA;
   uint32_t count = 0;
   EXPECT_NE(listen(64, &count), RDC_ST_OK);
   EXPECT_EQ(count, 0u);
+}
+
+// AMD SMI can return success without an event: listen() reports no data, as AMD SMI does when
+// no event waits, so that a caller that reads until no event waits stops.
+TEST_F(Notifications, ListenReportsNoDataWhenTheLibraryReturnsNoEvent) {
+  open_events();
+  uint32_t count = 0;
+  EXPECT_EQ(listen(64, &count), RDC_ST_NO_DATA);
+  EXPECT_EQ(count, 0u);
+  EXPECT_EQ(g_smi.gets, 1);
+}
+
+// While no GPU has its events open, AMD SMI has no event to give: listen() does not ask it.
+TEST_F(Notifications, ListenDoesNotAskTheLibraryWhileNoGpuHasItsEventsOpen) {
+  g_smi.written = {event_of(0, AMDSMI_EVT_NOTIF_VMFAULT, "zero")};
+  events_.assign(64, rdc_evnt_notification_t{});
+  uint32_t count = 64;
+  EXPECT_EQ(notifications_.listen(events_.data(), &count, 0), RDC_ST_NO_DATA);
+  EXPECT_EQ(count, 0u);
+  // Nor once the last listener is gone, which stopped the GPU's events.
+  ASSERT_EQ(notifications_.add_event_listeners({{0, RDC_EVNT_NOTIF_VMFAULT}}), RDC_ST_OK);
+  ASSERT_EQ(notifications_.remove_event_listeners({{0, RDC_EVNT_NOTIF_VMFAULT}}), RDC_ST_OK);
+  count = 64;
+  EXPECT_EQ(notifications_.listen(events_.data(), &count, 0), RDC_ST_NO_DATA);
+  EXPECT_EQ(count, 0u);
+  EXPECT_EQ(g_smi.gets, 0);
+  // A GPU whose stop failed may still have its events open: listen() asks.
+  ASSERT_EQ(notifications_.add_event_listeners({{0, RDC_EVNT_NOTIF_VMFAULT}}), RDC_ST_OK);
+  g_smi.stop_status[0] = AMDSMI_STATUS_UNKNOWN_ERROR;
+  EXPECT_NE(notifications_.remove_event_listeners({{0, RDC_EVNT_NOTIF_VMFAULT}}), RDC_ST_OK);
+  count = 64;
+  EXPECT_EQ(notifications_.listen(events_.data(), &count, 0), RDC_ST_OK);
+  EXPECT_EQ(count, 1u);
+  EXPECT_EQ(g_smi.gets, 1);
 }
 
 TEST_F(Notifications, ListenersOfTwoWatchesAddUp) {
@@ -774,8 +824,10 @@ TEST(WatchTable, AWatchOfEventFieldsOnlyListensWithoutTelemetryCalls) {
   reset_fake();
   auto groups = std::make_shared<amd::rdc::RdcGroupSettingsImpl>(std::make_shared<OnePartition>());
   auto modules = std::make_shared<TelemetryOnly>();
-  // The watch and the unwatch use neither the cache nor the metric fetcher.
-  amd::rdc::RdcWatchTableImpl watch_table{groups, nullptr, nullptr, modules,
+  // The watch gives its limits to the cache; neither the watch nor the unwatch uses the metric
+  // fetcher.
+  amd::rdc::RdcWatchTableImpl watch_table{groups, std::make_shared<amd::rdc::RdcCacheManagerImpl>(),
+                                          nullptr, modules,
                                           std::make_shared<RdcNotificationImpl>()};
   rdc_gpu_group_t group_id = 0;
   ASSERT_EQ(groups->rdc_group_gpu_create("events", &group_id), RDC_ST_OK);

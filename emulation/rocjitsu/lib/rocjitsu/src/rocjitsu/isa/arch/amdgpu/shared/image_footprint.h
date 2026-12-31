@@ -50,18 +50,19 @@ inline uint32_t image_polygon_norm(int32_t first_component, int32_t second_compo
 /// its extent, then align coordinates for the polygonal norms. Conversion ties
 /// round away from zero; multiplication and alignment ties round upward.
 /// 1D/2D use the principal-axis construction; volumes use the larger of two
-/// nested XY/Z vector norms. GFX11/12 captures qualify the precision stages;
-/// older image architectures use the same model without physical qualification.
+/// nested XY/Z vector norms. Captures on GFX10, GFX11 and GFX12
+/// cover the precision stages. Earlier targets use the same approximation.
 inline double image_gradient_lod(std::array<double, 3> screen_dx, std::array<double, 3> screen_dy,
                                  const std::array<uint32_t, 3> &extents, uint32_t dimensions,
                                  uint32_t max_anisotropy = 0, uint64_t cpu_flags = 0) {
-  rj_arith_image_gradients gradients{};
+  rj_internal_arith_image_gradients gradients{};
   for (int i = 0; i < 3; ++i) {
     gradients.dx[i] = screen_dx[i];
     gradients.dy[i] = screen_dy[i];
   }
-  rj_arith_image_footprint result;
-  rj_arith_detail_image_footprint(cpu_flags, &gradients, extents.data(), dimensions, &result);
+  rj_internal_arith_image_footprint result;
+  rj_internal_arith_detail_image_footprint(cpu_flags, &gradients, extents.data(), dimensions,
+                                           &result);
   const bool zero = result.norms[0] == 0 && result.norms[1] == 0;
   const int32_t lod =
       max_anisotropy && dimensions < 3

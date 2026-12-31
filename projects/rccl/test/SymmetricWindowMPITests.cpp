@@ -36,8 +36,10 @@
 #include "TestChecks.hpp"
 #include "rccl_float8.h"
 #include "nccl_device.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -1195,6 +1197,15 @@ TEST_F(SymWin_ReduceScatter, BothWindows_Fp8Sum)
 
 class SymWin_AllGather : public SymmetricWindowTestBase {};
 
+// The default count, then a sweep of LL-sized counts. The LL kernel hands each
+// block whole 1 KiB cells and gathers up to one 8-byte pack per thread per
+// round. Once a slice has more cells than the kernel has blocks, a block can get
+// a round of more than half but fewer than all of its threads' packs, and the
+// unrolled receive loop's pack index then wraps to the next peer. On one
+// gfx950 node of 8 ranks 12069 and 12132 floats reach that wrap (on the
+// unaligned and the 8-byte path) and 28004 reaches it with more blocks; the
+// small counts cover single-cell and partial rounds. Each element carries its
+// rank and index, so a pack stored at the wrong peer or offset fails.
 TEST_F(SymWin_AllGather, BothWindows)
 {
     if (!setupForSymmetric()) {
@@ -1202,7 +1213,8 @@ TEST_F(SymWin_AllGather, BothWindows)
     }
 
     using T = float;
-    const size_t countPerRank = DEFAULT_COUNT;
+    const size_t counts[] = {DEFAULT_COUNT, 1, 3, 37, 1023, 4097, 12069, 12132, 28004};
+    const size_t maxCount = *std::max_element(std::begin(counts), std::end(counts));
 
     ncclComm_t comm = getActiveCommunicator();
     hipStream_t stream = getActiveStream();
@@ -1210,8 +1222,8 @@ TEST_F(SymWin_AllGather, BothWindows)
     ncclCommUserRank(comm, &rank);
     ncclCommCount(comm, &nRanks);
 
-    const size_t sendSize = countPerRank * sizeof(T);
-    const size_t recvSize = countPerRank * nRanks * sizeof(T);
+    const size_t sendSize = maxCount * sizeof(T);
+    const size_t recvSize = maxCount * nRanks * sizeof(T);
 
     void* sendBuf = allocNcclBuf(sendSize);
     void* recvBuf = allocNcclBuf(recvSize);
@@ -1223,13 +1235,25 @@ TEST_F(SymWin_AllGather, BothWindows)
     ASSERT_MPI_NE(sendWin, nullptr);
     ASSERT_MPI_NE(recvWin, nullptr);
 
-    initSendBuffer<T>(sendBuf, countPerRank, rank);
+    // Exact in float: rank * 2^16 + i stays below 2^24.
+    auto value = [](int r, size_t i) { return static_cast<T>(static_cast<float>(r * 65536 + i)); };
+    for (size_t countPerRank : counts) {
+        SCOPED_TRACE("countPerRank=" + std::to_string(countPerRank));
+        ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<T>(sendBuf, countPerRank,
+            [&](size_t i) { return value(rank, i); }));
+        // NaN everywhere, so a slot the collective skipped cannot match.
+        ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0xff, recvSize));
 
-    ASSERT_MPI_EQ(ncclSuccess,
-        ncclAllGather(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(stream));
+        ASSERT_MPI_EQ(ncclSuccess,
+            ncclAllGather(sendBuf, recvBuf, countPerRank, ncclFloat, comm, stream));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
 
-    ASSERT_TRUE(checkAllGatherResult<T>(recvBuf, countPerRank, nRanks));
+        // Collective, so a bad slice on one rank fails every rank instead of
+        // leaving the others waiting in the next count's checks.
+        ASSERT_MPI_TRUE(verifyBufferData<T>(recvBuf, countPerRank * nRanks, [&](size_t i) {
+            return value(static_cast<int>(i / countPerRank), i % countPerRank);
+        }));
+    }
     TEST_INFO("Rank %d: AllGather BothWindows passed", rank);
 }
 

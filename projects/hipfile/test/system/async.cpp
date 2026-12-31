@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <fcntl.h>
+#include <format>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <string>
@@ -400,10 +401,10 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<HipAsyncReadWriteParamsUnchanged::ParamType> &param_info) {
         auto params = param_info.param;
         auto flags  = std::get<1>(params) | std::get<2>(params) | std::get<3>(params);
-        return std::get<0>(param_info.param).name + "_" + std::to_string(flags);
+        return std::format("{}_{}", std::get<0>(param_info.param).name, flags);
     });
 
-// HIPFILE_FORCE_BLOCKING_ASYNC (an AIS_TESTING-only hook) makes a stream take the blocking
+// HIPFILE_FORCE_BLOCKING_ASYNC (a HIPFILE_TESTING-only hook) makes a stream take the blocking
 // host-function async path even on hardware that supports stream wait values, so the fallback path
 // is exercised here instead of only on devices that lack wait-value support. The variable is read in
 // the stream constructor, so it must be set before hipFileStreamRegister.

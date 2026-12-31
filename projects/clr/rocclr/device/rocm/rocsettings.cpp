@@ -48,8 +48,6 @@ Settings::Settings() {
   pinnedMinXferSize_ =
       flagIsDefault(GPU_PINNED_MIN_XFER_SIZE) ? 64 * Ki : GPU_PINNED_MIN_XFER_SIZE * Mi;
 
-  sdmaCopyThreshold_ = GPU_FORCE_BLIT_COPY_SIZE * Ki;
-
   // Don't support Denormals for single precision by default
   singleFpDenorm_ = false;
 
@@ -62,7 +60,11 @@ Settings::Settings() {
   lcWavefrontSize64_ = true;
   imageBufferWar_ = false;
 
-  sdma_p2p_threshold_ = ROC_P2P_SDMA_SIZE * Ki;
+  // An explicit GPU_FORCE_BLIT_COPY_SIZE=0 forces SDMA; OpenCL's implicit 0 does not.
+  constexpr size_t kP2pBlitSize = 1024 * Ki;  // built-in P2P/IPC shader cutoff
+  const bool forceSdma = !flagIsDefault(GPU_FORCE_BLIT_COPY_SIZE) && GPU_FORCE_BLIT_COPY_SIZE == 0;
+  sdma_p2p_threshold_ = forceSdma ? 0 : std::max(kP2pBlitSize, sdmaCopyThreshold_);
+
   hmmFlags_ = (!flagIsDefault(ROC_HMM_FLAGS)) ? ROC_HMM_FLAGS : 0;
 
   rocr_backend_ = true;
@@ -213,9 +215,9 @@ bool Settings::create(bool fullProfile, const amd::Isa& isa, bool enableXNACK, b
   // natively; for other devices it depends on the CP firmware, which ROCr reports once the device
   // has a queue, so Device::ResolveCpFirmwareCaps() replaces this ISA default before the device's
   // first VirtualGPU. The carveout stays gfx12.5's.
-  const bool gfx125 = (gfxipMajor == 12 && gfxipMinor >= 5);
-  ext_dispatch_packet_ = gfx125;
-  if (gfx125) {
+  // OpenCL needs standard packets to preserve exact grid sizes for non-uniform workgroups.
+  if (amd::IS_HIP && gfxipMajor == 12 && gfxipMinor >= 5) {
+    ext_dispatch_packet_ = true;
     groupMemCarveout_ = true;
   }
 
