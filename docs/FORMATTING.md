@@ -14,14 +14,20 @@ request, regardless of its target branch or changed paths:
 | rocprofiler-compute | `pre-commit / rocprofiler-compute` | `projects/rocprofiler-compute/.pre-commit-config.yaml` |
 
 `Scoped Formatting Summary` depends on the complete matrix and succeeds only
-when every scope succeeds. These CI results own formatting validation. The
-centralized ROCm PR bot owns PR-description and label policy; its results table
-does not enforce the scoped formatting checks. Repository branch rules can
-require the summary separately. RocJITsu retains its `pre-commit` check name.
-The workflow title records the PR number, target branch and target commit.
-Retargeting runs fresh validation. Title and description edits skip validation
-under separate check names and concurrency groups. Each matrix row reports
-independently, and a failure does not cancel the remaining rows.
+when every scope succeeds. Every PR edit, including title and description
+changes, runs the matrix against that event's head and base comparison. Run
+names record the PR number, target branch and target commit. Results from
+other workflows with a `pre-commit` job cannot replace this dependency.
+GitHub reruns dependent jobs when a formatter job is rerun, so the summary
+reports the new attempt with its matrix.
+
+These CI results own formatting validation. The centralized ROCm PR bot owns
+PR-description and label policy; its results table does not enforce scoped
+formatting. Repository branch rules can require `Scoped Formatting Summary`
+and an up-to-date branch to reject validation from before the target advanced.
+Other formatting workflows continue to report their own checks. RocJITsu
+retains its `pre-commit` check name, and a matrix failure does not cancel the
+remaining rows.
 
 Formatting steps live directly in the workflow. Each row calls the shared
 `.github/actions/changed-files` selector, also used by the unit-test workflow.
@@ -65,7 +71,8 @@ Include every directory the tests read in the sparse checkout. The runner
 provides Python 3.11 and reports each suite separately as `unit-tests / <suite>`.
 
 The workflow validates source changes and retargets on every PR, plus `develop`
-pushes. Metadata-only edits use the same isolation as formatting. Each row
+pushes. Metadata-only edits skip unit tests under a separate check name and
+concurrency group, while formatting validates every edit. Each row
 uses the complete Git-diff selector before provisioning test inputs or
 installing dependencies.
 Changes to the selector or test workflow activate every suite. Formatting
