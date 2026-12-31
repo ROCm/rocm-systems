@@ -520,7 +520,7 @@ TEST_F(WavefrontSlotsTest, ExecutesScalarMoveAndTerminates) {
 }
 
 TEST_F(WavefrontSlotsTest, FunctionalQuantumDeliversRetirementBeforeTheNextStep) {
-  // Cross a lock batch and retire the second workgroup one step after the first.
+  // Both workgroups run in one quantum. The second retires one step after the first.
   constexpr uint32_t moves = 17;
   for (uint32_t i = 0; i < moves; ++i) {
     memory.write32(kProgram + i * 4, kMovS5Seven);

@@ -10,6 +10,7 @@
 #include "rocjitsu/isa/instruction.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 namespace rocjitsu {
@@ -25,7 +26,7 @@ static Instruction::ImmediateWait single_memory_wait(const Instruction &inst, Is
     return {};
   }
   Instruction::ImmediateWait wait;
-  for (size_t index = 0; index < fields.value()->size(); ++index) {
+  for (std::size_t index = 0; index < fields.value()->size(); ++index) {
     if (const auto threshold = (*fields.value())[index]) {
       const auto counter = static_cast<WaitCounterKind>(index);
       // Keep multiple thresholds and ALU dependencies on the regular path.

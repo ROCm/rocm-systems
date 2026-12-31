@@ -1519,6 +1519,8 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
       {16, 0, 4, false, 1, 0}, // FP8 x FP4, 32 values per scale.
       {16, 4, 0, true, 0, 1},  // FP4 x FP8, 16 values per scale.
       {16, 2, 3, false, 1, 1}, // FP6 x BF6, including cross-VGPR packed values.
+      {32, 4, 4, false, 1, 1}, // Switch the selected half of packed B.
+      {32, 4, 4, false, 1, 0}, // Packed A scales consume both halves, ignoring the selector.
       {32, 4, 4, true, 0, 1},  // Two-slice FP4 A matrix and 64-bit scale words.
   };
 
@@ -1616,9 +1618,11 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
       return output;
     };
 
+    cu->set_plugin_group(sim.plugin_group);
     const auto result = run(kOutput, false);
     ASSERT_EQ(result.size(), tc.M * N);
-    // Packed scales remain in bank 0 and may both overlap the destination.
+    // Without the register observer, packed scales can borrow storage that aliases the output.
+    cu->set_plugin_group(nullptr);
     EXPECT_EQ(run(kScaleA, true), result);
 
     const uint32_t block_size = tc.scale16 ? 16u : 32u;
