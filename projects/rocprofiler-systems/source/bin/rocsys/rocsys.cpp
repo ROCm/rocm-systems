@@ -4,6 +4,7 @@
 #include "cli_dispatcher.hpp"
 #include "common/common_utils.hpp"
 #include "common/defines.h"
+#include "common/git_revision.h"
 #include "common/path.hpp"
 #include "common/tool_runner.hpp"
 #include "rocsys/options.hpp"

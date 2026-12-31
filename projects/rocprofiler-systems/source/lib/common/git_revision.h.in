@@ -1,0 +1,29 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+// Changes on every commit: include only from source files that report the revision,
+// never from a header, so that a new commit does not recompile the whole project.
+
+#include "common/defines.h"
+
+// clang-format off
+#define ROCPROFSYS_GIT_DESCRIBE "@ROCPROFSYS_GIT_DESCRIBE@"
+#define ROCPROFSYS_GIT_REVISION "@ROCPROFSYS_GIT_REVISION@"
+// clang-format on
+
+// this should be passed to argparse::argument_parser::enable_version
+// Example:
+//      parser.enable_version(<name>, ROCPROFSYS_ARGPARSE_VERSION_INFO);
+#if !defined(ROCPROFSYS_ARGPARSE_VERSION_INFO)
+#    define ROCPROFSYS_ARGPARSE_VERSION_INFO                                             \
+        "v" ROCPROFSYS_VERSION_STRING, ROCPROFSYS_GIT_DESCRIBE, ROCPROFSYS_GIT_REVISION, \
+        {                                                                                \
+            { "", ROCPROFSYS_LIBRARY_ARCH }, { "compiler", ROCPROFSYS_COMPILER_STRING }, \
+                { "rocm", "v" ROCPROFSYS_ROCM_VERSION_STRING },                          \
+            {                                                                            \
+                "profiler-hub", "v" ROCPROFSYS_PROFILER_HUB_VERSION_STRING               \
+            }                                                                            \
+        }
+#endif

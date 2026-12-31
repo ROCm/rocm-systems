@@ -6,6 +6,7 @@
 #include "common/defines.h"
 #include "common/delimit.hpp"
 #include "common/environment.hpp"
+#include "common/git_revision.h"
 #include "common/string_utility.hpp"
 #include "component_categories.hpp"
 #include "cpu_hw_counter_rows.hpp"
