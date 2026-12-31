@@ -2029,6 +2029,10 @@ TEST(FieldStatus, AThreadRunsInItsProcess) {
     changed.notify_all();
     other.join();
     fetcher.set_pid_namespace_link(host);
+    // /proc can still list a thread for a moment after its join.
+    for (int i = 0; i < 5000 && fetcher.process_of_thread(thread) != thread; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     EXPECT_EQ(fetcher.process_of_thread(thread), thread);
     unlink(host.c_str());
     unlink(elsewhere.c_str());
