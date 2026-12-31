@@ -482,12 +482,14 @@ __device__ __forceinline__ bool ddaLL128PollWireArch(const uint64_t* wire, uint6
 #endif
 }
 
-// Polls a batch of peers' slices together: waits until every valid flag in the batch is current; vr then holds the landed payload. Returns false on abort.
-// Every line is read, and all the batch's loads issue before its first flag check.
+// Polls a batch of peers' slices together: waits until every valid flag in the batch is current; vr then holds the
+// landed payload. Returns false on abort. Every line is read, and all the batch's loads issue before its first flag
+// check.
 template <int kBatch>
-__device__ __forceinline__ bool ddaLL128PollWirePeers(const uint64_t* const (&lines)[kBatch], const bool (&valid)[kBatch],
-                                                    int laneWord, uint64_t flag, bool flagLane, DdaKernelParams params,
-                                                    uint64_t (&vr)[kBatch][kDdaLL128WordsPerThread]) {
+__device__ __forceinline__ bool ddaLL128PollWirePeers(const uint64_t* const (&lines)[kBatch],
+                                                      const bool (&valid)[kBatch], int laneWord, uint64_t flag,
+                                                      bool flagLane, DdaKernelParams params,
+                                                      uint64_t (&vr)[kBatch][kDdaLL128WordsPerThread]) {
   int spins = 0;
   while (true) {
 #pragma unroll

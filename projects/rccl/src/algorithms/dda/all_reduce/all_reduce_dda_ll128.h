@@ -65,7 +65,6 @@ __launch_bounds__(512) __global__
   const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
   const int lane = wire.lane;
   const bool flagLane = wire.flagLane;
-  const uint64_t flag = wire.flag;
 
   // Slices stride by warp across the whole grid. The bound has to be the slice
   // count, not the warp count: the grid is capped at ddaFabricMaxBlocks, so a

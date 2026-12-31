@@ -72,13 +72,6 @@ __host__ __device__ constexpr int ddaLL128ArPeerWarps(int nRanks, int nwarps) {
   return nRanks < nwarps ? nRanks : nwarps;
 }
 
-// This thread's warp. When a warp is one wave its index is wave-uniform, so readfirstlane keeps the scratch
-// addresses derived from it scalar; on a wider wave two warps share it, and the index stays per lane.
-__device__ __forceinline__ int ddaLL128ArWarp() {
-  const int warp = threadIdx.x / kDdaLL128Warp;
-  return __builtin_amdgcn_wavefrontsize() == kDdaLL128Warp ? __builtin_amdgcn_readfirstlane(warp) : warp;
-}
-
 // Packed add of two 16B pairs, word by word.
 template <typename T>
 __device__ __forceinline__ DdaLL128Pair ddaLL128ArAddPair(const DdaLL128Pair& a, const DdaLL128Pair& b) {
@@ -208,7 +201,6 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   const bool flagLane = wire.flagLane;
   const uint64_t flag = wire.flag;
   const size_t slotWords = wire.slotWords;
-  const uint64_t bankWords = wire.bankWords;
 
   // Warp groupWarp of group `group` handles ranks congruent to groupWarp mod groupWarps. Leftover warps, when
   // groupWarps does not divide the block, only join the barriers.

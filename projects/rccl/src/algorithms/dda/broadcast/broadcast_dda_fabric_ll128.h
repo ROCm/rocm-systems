@@ -107,10 +107,9 @@ __launch_bounds__(512)
     for (size_t g = blockIdx.y; g < nGroups; g += gridDim.y) {
       const size_t s = g * nwarps + warp;
       if (s >= slices) continue;
-      const size_t rem = bytes - s * kSliceBytes;
       uint64_t regs[kDdaLL128WordsPerThread] = {};
-      ddaLL128LoadRegsBatched<int8_t, kLine, kAligned, kWarp>(regs, src + s * kSliceBytes,
-                                                      rem < kSliceBytes ? (int)rem : kSliceBytes, lane, flagLane);
+      ddaLL128LoadRegsBatched<int8_t, kLine, kAligned, kWarp>(
+        regs, src + s * kSliceBytes, ddaLL128SliceBytes<kLine, kWarp>(bytes, s), lane, flagLane);
       wire.push(reinterpret_cast<uint64_t*>(peerScratch[peer]) + dataWords, s, regs);
     }
 
@@ -144,9 +143,8 @@ __launch_bounds__(512)
         aborted = true;
         break;
       }
-      const size_t rem = bytes - s * kSliceBytes;
-      ddaLL128StoreRegs<int8_t, kLine, kAligned, kWarp>(dst + s * kSliceBytes, vr,
-                                                       rem < kSliceBytes ? (int)rem : kSliceBytes, lane, flagLane);
+      ddaLL128StoreRegs<int8_t, kLine, kAligned, kWarp>(
+        dst + s * kSliceBytes, vr, ddaLL128SliceBytes<kLine, kWarp>(bytes, s), lane, flagLane);
       ddaLL128ClearWire<kWarp>(line);
     }
 
