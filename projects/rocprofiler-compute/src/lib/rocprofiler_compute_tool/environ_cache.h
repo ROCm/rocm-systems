@@ -10,8 +10,8 @@
 
 namespace rocprofiler_compute_tool
 {
-// Snapshots all ROCPROF_* variables directly from the process environment block
-// at load time. Bypasses libc getenv() so LD_PRELOAD shims, such as shell-script
+// Copies all ROCPROF_* variables directly from the process environment block.
+// Bypasses libc getenv() so LD_PRELOAD shims, such as shell-script
 // launchers, cannot intercept the lookup.
 class EnvironCache
 {
@@ -27,6 +27,8 @@ public:
     EnvironCache& operator=(EnvironCache&&)      = delete;
 
     virtual std::optional<std::string_view> get(std::string_view name) const;
+
+    const std::unordered_map<std::string, std::string>& values() const noexcept { return m_values; }
 
 private:
     std::unordered_map<std::string, std::string> m_values;

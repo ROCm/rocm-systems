@@ -5,7 +5,6 @@
 
 import gzip
 import os
-import shutil
 import stat
 import sys
 from contextlib import nullcontext
@@ -153,55 +152,6 @@ def make_container_target(tmp_path, monkeypatch):
     return target_root
 
 
-def make_shared_root_target(tmp_path, monkeypatch):
-    """Create a fake /proc/42 for a process with the same root directory as ours."""
-    procfs_root = tmp_path / "proc"
-    (procfs_root / "42").mkdir(parents=True)
-    (procfs_root / "42" / "root").symlink_to("/")
-    monkeypatch.setattr(utils_profile, "PROCFS_ROOT", procfs_root)
-
-
-def write_target_maps(lines):
-    """Write /proc/42/maps under the patched PROCFS_ROOT."""
-    maps_path = utils_profile.PROCFS_ROOT / "42" / "maps"
-    maps_path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
-
-
-def make_fake_attach_library(target_root, attach_status=0, on_detach=None):
-    """Return a fake librocprofiler-sdk-rocattach.so and what it saw.
-
-    On detach, it writes results.db to ROCPROF_OUTPUT_PATH inside target_root.
-    Then it calls on_detach with the local path of that folder.
-    """
-    seen = {}
-
-    def rocattach_attach(pid):
-        return attach_status
-
-    def rocattach_detach(pid):
-        seen["output_path"] = os.environ["ROCPROF_OUTPUT_PATH"]
-        local_output = target_root / seen["output_path"].lstrip("/")
-        (local_output / "results.db").write_text("rows", encoding="utf-8")
-        if on_detach is not None:
-            on_detach(local_output)
-        return 0
-
-    library = SimpleNamespace(
-        rocattach_attach=rocattach_attach, rocattach_detach=rocattach_detach
-    )
-    return library, seen
-
-
-def run_attach(monkeypatch, attach_library, output_dir):
-    """Run perform_attach_detach on process 42 with a fake attach library."""
-    monkeypatch.setattr(utils_profile.ctypes, "CDLL", lambda _name: attach_library)
-    monkeypatch.setattr(utils_profile, "console_log", lambda *a, **k: None)
-    utils_profile.perform_attach_detach(
-        {"ROCPROF_OUTPUT_PATH": str(output_dir), "ROCPROF_ATTACH_DURATION": "0"},
-        {"ROCPROF_ATTACH_LIBRARY": "librocattach.so", "ROCPROF_ATTACH_PID": 42},
-    )
-
-
 def run_prof_attached_to_container(tmp_path, monkeypatch, fake_attach):
     """Run run_prof in attach mode on process 42 with fake_attach as the attach."""
     fname = tmp_path / "pmc_perf_test.yaml"
@@ -219,11 +169,39 @@ def run_prof_attached_to_container(tmp_path, monkeypatch, fake_attach):
         "utils.utils_profile.rocpd_data.convert_dbs_to_csv", lambda *a, **k: None
     )
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
-    monkeypatch.setattr("utils.utils_profile.console_log", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
+    with utils_profile.counter_definitions_folder(
+        EMPTY_SDK_CONFIG, FAKE_ARCH, 42
+    ) as metrics_path:
+        utils_profile.run_prof(str(fname), profiler_options, workload_dir, metrics_path)
+
+
+def run_prof_attached_with_native_tool(tmp_path, monkeypatch, tool_files, warnings):
+    """Run run_prof in attach mode on process 42, where the native tool writes
+    tool_files. Return the workload directory."""
+    make_container_target(tmp_path, monkeypatch)
+    fname = tmp_path / "pmc_perf_test.yaml"
+    fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n")
+    workload_dir = tmp_path / "workload"
+    output_path = workload_dir / "out" / "pmc_1"
+
+    def fake_attach(new_env, options):
+        for tool_file in tool_files:
+            (output_path / f"42_{tool_file}.csv.gz").touch()
+
+    stub_run_prof_deps(monkeypatch, None, warnings)
+    monkeypatch.setattr(utils_profile, "perform_attach_detach", fake_attach)
     utils_profile.run_prof(
-        str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
+        str(fname),
+        {
+            "ROCPROF_ATTACH_PID": 42,
+            "ROCPROF_OUTPUT_PATH": str(output_path),
+            "ROCPROF_COUNTER_COLLECTION": "0",
+        },
+        str(workload_dir),
+        None,
     )
+    return workload_dir
 
 
 def test_run_prof_success_rocprofiler_sdk(tmp_path, monkeypatch):
@@ -258,9 +236,7 @@ def test_run_prof_success_rocprofiler_sdk(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(
-        str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
-    )
+    utils_profile.run_prof(str(fname), profiler_options, workload_dir, None)
 
     assert captured["app_cmd"] == ["./test_app"]
     assert "APP_CMD" not in captured["env"]
@@ -302,8 +278,7 @@ def test_rocprofiler_sdk_env_log_excludes_user_env(tmp_path, monkeypatch):
             "ROCPROF_COUNTER_COLLECTION": "1",
         },
         workload_dir,
-        FAKE_ARCH,
-        EMPTY_SDK_CONFIG,
+        None,
     )
 
     assert sum("env vars" in m for m in logs) >= 1
@@ -352,9 +327,7 @@ def test_run_prof_rocpd_skips_pid_without_native_csv(tmp_path, monkeypatch):
     )
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(
-        str(fname), options, str(workload_dir), FAKE_ARCH, EMPTY_SDK_CONFIG
-    )
+    utils_profile.run_prof(str(fname), options, str(workload_dir), None)
 
     assert update_calls == []
     assert any("No native counter CSV for pid 12345" in m for m in debug_msgs)
@@ -386,14 +359,40 @@ def test_run_prof_zero_kernels_writes_no_results_csv(
         str(fname),
         {"APP_CMD": ["./test_app"], "ROCPROF_COUNTER_COLLECTION": "1"},
         str(workload_dir),
-        FAKE_ARCH,
-        EMPTY_SDK_CONFIG,
+        None,
         ml_api_trace_enabled=ml_api_trace_enabled,
     )
 
     assert any("No GPU kernel data collected" in m for m in warnings)
     assert sorted(workload_dir.glob("results_*.csv.gz")) == []
     assert sorted(workload_dir.glob("ml_api_trace_*.csv.gz")) == []
+    assert not (workload_dir / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "tool_files, expect_warning",
+    [
+        pytest.param(
+            ("native_counter_collection", "dispatch", "kernel_symbols", "agents"),
+            False,
+            id="with_counters",
+        ),
+        pytest.param(("kernel_symbols", "agents"), True, id="without_counters"),
+    ],
+)
+def test_run_prof_attach_with_native_tool_checks_its_counters(
+    tmp_path, monkeypatch, tool_files, expect_warning
+):
+    """An attach writes no rocpd database, so the native files tell whether any
+    kernel data was collected."""
+    warnings: List[str] = []
+
+    workload_dir = run_prof_attached_with_native_tool(
+        tmp_path, monkeypatch, tool_files, warnings
+    )
+
+    assert any("No GPU kernel data" in m for m in warnings) is expect_warning
+    assert (workload_dir / "kernel_symbols_pmc_perf_test_42.csv.gz").is_file()
     assert not (workload_dir / "out").exists()
 
 
@@ -405,7 +404,10 @@ def test_run_prof_with_native_tool_copies_no_rocpd_ml_api_trace_inputs(
     fname = tmp_path / "pmc_perf_test.yaml"
     fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n", encoding="utf-8")
     workload_dir = tmp_path / "workload"
-    (workload_dir / "out" / "pmc_1").mkdir(parents=True)
+    # run_prof converts only when the SDK tool wrote a rocpd database.
+    database = workload_dir / "out" / "pmc_1" / "100" / "100.db"
+    database.parent.mkdir(parents=True)
+    database.touch()
     stub_run_prof_deps(
         monkeypatch,
         COUNTER_CSV_HEADER + "100,77,kernel_a,256,64,0,10,20,9,SQ_WAVES,7\n",
@@ -420,8 +422,7 @@ def test_run_prof_with_native_tool_copies_no_rocpd_ml_api_trace_inputs(
             "ROCPROF_ML_API_TRACE": "1",
         },
         str(workload_dir),
-        FAKE_ARCH,
-        EMPTY_SDK_CONFIG,
+        None,
         ml_api_trace_enabled=True,
     )
 
@@ -463,8 +464,7 @@ def test_run_prof_ml_api_trace_retention_precedes_database_copy_and_cleanup(
             str(fname),
             {"APP_CMD": ["./test_app"], "ROCPROF_COUNTER_COLLECTION": "1"},
             str(workload_dir),
-            FAKE_ARCH,
-            EMPTY_SDK_CONFIG,
+            None,
             ml_api_trace_enabled=True,
             retain_rocpd_output=True,
         )
@@ -510,8 +510,7 @@ def test_run_prof_relabels_dispatch_and_kernel_ids(tmp_path, monkeypatch):
         str(fname),
         {"APP_CMD": ["./test_app"], "ROCPROF_COUNTER_COLLECTION": "1"},
         str(workload_dir),
-        FAKE_ARCH,
-        EMPTY_SDK_CONFIG,
+        None,
     )
 
     results_csv = workload_dir / "results_pmc_perf_test.csv.gz"
@@ -522,44 +521,6 @@ def test_run_prof_relabels_dispatch_and_kernel_ids(tmp_path, monkeypatch):
     # Kernel_ID keys off launch shape, so both kernel_a dispatches share one.
     assert results["Kernel_ID"].tolist() == [0, 0, 0, 1]
     assert results["Counter_Value"].tolist() == [1, 2, 3, 4]
-
-
-def test_run_prof_with_yaml_config(tmp_path, monkeypatch):
-    """run_prof merges the counter_def_<suffix>.yaml sitting beside the pmc file
-    into the rocprofiler-sdk counter definitions handed to the metrics-path
-    builder."""
-    fname = tmp_path / "pmc_perf_test.yaml"
-    fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n")
-    yaml_file = tmp_path / "counter_def_test.yaml"
-    yaml_file.write_text("rocprofiler-sdk:\n  counters:\n    - TCC_HIT\n")
-    workload_dir = str(tmp_path / "workload")
-
-    captured_config = {}
-
-    def fake_metrics_path(sdk_config, arch, parent_dir):
-        captured_config["sdk_config"] = sdk_config
-        return str(tmp_path / "metrics_path")
-
-    monkeypatch.setattr("utils.utils_common._rocprof_cmd", "rocprofv3")
-    monkeypatch.setattr(
-        "utils.utils_profile.capture_subprocess_output",
-        lambda *a, **k: (True, "success"),
-    )
-    monkeypatch.setattr(
-        "utils.utils_profile.create_temp_rocprofiler_metrics_path", fake_metrics_path
-    )
-    monkeypatch.setattr(
-        "utils.utils_profile.rocpd_data.convert_dbs_to_csv", lambda *a, **k: None
-    )
-    monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
-    monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
-
-    utils_profile.run_prof(
-        str(fname), ["--arg"], workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
-    )
-
-    merged_counters = captured_config["sdk_config"]["rocprofiler-sdk"]["counters"]
-    assert "TCC_HIT" in merged_counters
 
 
 @pytest.mark.parametrize(
@@ -604,9 +565,7 @@ def test_run_prof_failure_subprocess(
     monkeypatch.setattr("utils.utils_profile.console_error", mock_console_error)
 
     with pytest.raises(RuntimeError, match="console_error called"):
-        utils_profile.run_prof(
-            str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
-        )
+        utils_profile.run_prof(str(fname), profiler_options, workload_dir, None)
 
     messages = [msg for msg, *_ in errors]
     assert utils_profile._DUPLICATE_ROCM_MESSAGE not in messages
@@ -667,9 +626,7 @@ def test_run_prof_failure_prints_diagnostic_message(
     monkeypatch.setattr("utils.utils_profile.console_error", mock_console_error)
 
     with pytest.raises(RuntimeError, match="console_error called"):
-        utils_profile.run_prof(
-            str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
-        )
+        utils_profile.run_prof(str(fname), profiler_options, workload_dir, None)
 
     # The raw failure output stays visible; the diagnosis follows it.
     assert (abort_line, False, 1) in errors
@@ -708,22 +665,25 @@ def test_run_prof_success_ignores_outdated_firmware_warning(tmp_path, monkeypatc
             "ROCPROF_COUNTER_COLLECTION": "1",
         },
         workload_dir,
-        FAKE_ARCH,
-        EMPTY_SDK_CONFIG,
+        None,
     )
 
     assert errors == []
 
 
 @pytest.mark.parametrize(
-    ("sdk_config", "metrics_path"),
+    ("metrics_path", "expected_env_path"),
     [
-        pytest.param(EMPTY_SDK_CONFIG, "/tmp/metrics_path", id="local_definitions"),
+        pytest.param(
+            Path("/proc/42/root/tmp/definitions"),
+            "/tmp/definitions",
+            id="local_definitions",
+        ),
         pytest.param(None, None, id="sdk_definitions"),
     ],
 )
 def test_run_prof_rocprofv3_builds_command_and_env(
-    tmp_path, monkeypatch, sdk_config, metrics_path
+    tmp_path, monkeypatch, metrics_path, expected_env_path
 ):
     """run_prof (rocprofv3 backend) assembles the command with an absolute agent
     index, the input file, and the passed-through options. It points the
@@ -744,16 +704,12 @@ def test_run_prof_rocprofv3_builds_command_and_env(
     monkeypatch.setattr("utils.utils_common._rocprof_cmd", "rocprofv3")
     monkeypatch.setattr("utils.utils_profile.capture_subprocess_output", fake_capture)
     monkeypatch.setattr(
-        "utils.utils_profile.create_temp_rocprofiler_metrics_path",
-        lambda sdk_config, arch, parent_dir: str(tmp_path / "metrics_path"),
-    )
-    monkeypatch.setattr(
         "utils.utils_profile.rocpd_data.convert_dbs_to_csv", lambda *a, **k: None
     )
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, FAKE_ARCH, sdk_config)
+    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, metrics_path)
 
     assert captured["cmd"] == [
         "rocprofv3",
@@ -763,7 +719,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(
         str(fname),
         "--arg",
     ]
-    assert captured["env"].get("ROCPROFILER_METRICS_PATH") == metrics_path
+    assert captured["env"].get("ROCPROFILER_METRICS_PATH") == expected_env_path
 
 
 @mock.patch("importlib.import_module", return_value=SUBMODULE_DISCOVERY_PACKAGE)
@@ -1162,29 +1118,6 @@ def test_keep_native_artifacts_keeps_the_pc_samples_file(tmp_path):
     assert not (tmp_path / "1234_pc_samples.csv.gz").exists()
 
 
-def test_write_counter_definitions_keeps_each_pass_separate(tmp_path, monkeypatch):
-    """Each pass gets the shared definitions and only its own counter_def file."""
-    shared_config = {"rocprofiler-sdk": {"counters": ["SHARED"]}}
-    written = []
-
-    def fake_metrics_path(sdk_config, arch, parent_dir):
-        written.append(sdk_config["rocprofiler-sdk"]["counters"])
-        return str(tmp_path)
-
-    monkeypatch.setattr(
-        utils_profile, "create_temp_rocprofiler_metrics_path", fake_metrics_path
-    )
-    for name in ("0", "1"):
-        (tmp_path / f"counter_def_{name}.yaml").write_text(
-            f"rocprofiler-sdk:\n  counters:\n    - PASS_{name}\n", encoding="utf-8"
-        )
-        utils_profile._write_counter_definitions(
-            [str(tmp_path / f"pmc_perf_{name}.yaml")], {}, FAKE_ARCH, shared_config
-        )
-
-    assert written == [["SHARED", "PASS_0"], ["SHARED", "PASS_1"]]
-
-
 def test_run_prof_live_attach_writes_counter_definitions_to_target_tmp(
     tmp_path, monkeypatch
 ):
@@ -1215,112 +1148,3 @@ def test_run_prof_deletes_counter_definitions_when_attach_fails(tmp_path, monkey
         run_prof_attached_to_container(tmp_path, monkeypatch, failing_attach)
 
     assert list((target_root / "tmp").iterdir()) == []
-
-
-def test_perform_attach_detach_copies_output_from_container(tmp_path, monkeypatch):
-    """Copy the output of a process in a container back from its /tmp."""
-    target_root = make_container_target(tmp_path, monkeypatch)
-    output_dir = tmp_path / "workload"
-    output_dir.mkdir()
-    attach_library, seen = make_fake_attach_library(target_root)
-
-    run_attach(monkeypatch, attach_library, output_dir)
-
-    assert seen["output_path"].startswith("/tmp/rocprof_compute_attach_42_")
-    assert (output_dir / "results.db").read_text(encoding="utf-8") == "rows"
-    assert list((target_root / "tmp").iterdir()) == []
-
-
-def test_perform_attach_detach_deletes_container_folder_when_attach_fails(
-    tmp_path, monkeypatch
-):
-    target_root = make_container_target(tmp_path, monkeypatch)
-    output_dir = tmp_path / "workload"
-    output_dir.mkdir()
-    attach_library, _seen = make_fake_attach_library(target_root, attach_status=1)
-
-    with pytest.raises(SystemExit):
-        run_attach(monkeypatch, attach_library, output_dir)
-
-    assert list((target_root / "tmp").iterdir()) == []
-    assert list(output_dir.iterdir()) == []
-
-
-def test_perform_attach_detach_errors_when_process_exits_before_copy(
-    tmp_path, monkeypatch
-):
-    target_root = make_container_target(tmp_path, monkeypatch)
-    output_dir = tmp_path / "workload"
-    output_dir.mkdir()
-    attach_library, _seen = make_fake_attach_library(
-        target_root, on_detach=shutil.rmtree
-    )
-
-    with pytest.raises(SystemExit):
-        run_attach(monkeypatch, attach_library, output_dir)
-
-    assert list(output_dir.iterdir()) == []
-
-
-def test_perform_attach_detach_writes_output_directly_for_shared_root(
-    tmp_path, monkeypatch
-):
-    make_shared_root_target(tmp_path, monkeypatch)
-    output_dir = tmp_path / "workload"
-    output_dir.mkdir()
-    attach_library, seen = make_fake_attach_library(Path("/"))
-
-    run_attach(monkeypatch, attach_library, output_dir)
-
-    assert seen["output_path"] == str(output_dir)
-    assert (output_dir / "results.db").is_file()
-
-
-def test_find_attach_tool_library_uses_target_rocm(tmp_path, monkeypatch):
-    """Use the tool library next to the attach library that the process maps."""
-    target_root = make_container_target(tmp_path, monkeypatch)
-    write_target_maps([
-        "7f00-7f10 r-xp 00000000 08:01 1 "
-        "/opt/old/lib/librocprofiler-sdk-attach.so.1 (deleted)",
-        "7f10-7f20 r-xp 00000000 08:01 2 /usr/lib/libc.so.6",
-        "7f20-7f30 r-xp 00000000 08:01 3 "
-        "/opt/rocm-9/lib/librocprofiler-sdk-attach.so.1",
-    ])
-    for rocm_dir in ("opt/old/lib", "opt/rocm-9/lib"):
-        tool_dir = target_root / rocm_dir / "rocprofiler-sdk"
-        tool_dir.mkdir(parents=True)
-        (tool_dir / "librocprofiler-sdk-tool.so.1").touch()
-
-    assert utils_profile.find_attach_tool_library(42) == (
-        "/opt/rocm-9/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so.1"
-    )
-
-
-def test_find_attach_tool_library_none_without_mapped_attach_library(
-    tmp_path, monkeypatch
-):
-    make_container_target(tmp_path, monkeypatch)
-    write_target_maps(["7f10-7f20 r-xp 00000000 08:01 2 /usr/lib/libc.so.6"])
-
-    assert utils_profile.find_attach_tool_library(42) is None
-
-
-def test_find_attach_tool_library_none_when_target_rocm_lacks_tool(
-    tmp_path, monkeypatch
-):
-    target_root = make_container_target(tmp_path, monkeypatch)
-    write_target_maps([
-        "7f20-7f30 r-xp 00000000 08:01 3 /opt/rocm-9/lib/librocprofiler-sdk-attach.so.1"
-    ])
-    (target_root / "opt/rocm-9/lib").mkdir(parents=True)
-
-    assert utils_profile.find_attach_tool_library(42) is None
-
-
-def test_find_attach_tool_library_errors_when_maps_are_unreadable(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(utils_profile, "PROCFS_ROOT", tmp_path / "proc")
-
-    with pytest.raises(SystemExit):
-        utils_profile.find_attach_tool_library(42)

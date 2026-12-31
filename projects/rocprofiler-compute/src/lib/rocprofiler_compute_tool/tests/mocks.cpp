@@ -72,6 +72,20 @@ void MockInputParameters::set_ml_api_trace(const std::string& value)
     m_ml_api_trace = value;
 }
 
+std::string_view MockInputParameters::get_attach_pid()
+{
+    return std::string_view{m_attach_pid};
+}
+
+void MockInputParameters::set_attach_pid(const std::string& pid)
+{
+    m_attach_pid = pid;
+}
+
+void MockInputParameters::reload() {}
+
+void MockInputParameters::clear() {}
+
 void MockInputParameters::set_output_path(const std::string& output_path)
 {
     m_output_path     = output_path;
@@ -161,12 +175,32 @@ void MockSdkWrapper::configure_callback_tracing_service(rocprofiler_context_id_t
         callback_tracing_service_info{context_id.handle,
                                       kind,
                                       {operations, operations + operations_count},
+                                      callback,
                                       callback_args});
 }
 
 void MockSdkWrapper::start_context(rocprofiler_context_id_t context_id)
 {
+    if (m_start_context_fails)
+        throw std::runtime_error("start context failure");
+
     m_started_contexts.push_back(context_id.handle);
+    m_active_contexts.insert(context_id.handle);
+}
+
+bool MockSdkWrapper::is_context_active(rocprofiler_context_id_t context_id)
+{
+    return m_active_contexts.count(context_id.handle) > 0;
+}
+
+void MockSdkWrapper::set_start_context_fails(bool fails)
+{
+    m_start_context_fails = fails;
+}
+
+void MockSdkWrapper::stop_all_contexts()
+{
+    m_active_contexts.clear();
 }
 
 void MockSdkWrapper::iterate_agent_supported_counters(rocprofiler_agent_id_t              agent_id,
@@ -407,6 +441,38 @@ void MockCountersWriter::write_counters(rocprofiler_compute_tool::tool_data_t* t
 const std::vector<MockCountersWriter::write_counters_info>& MockCountersWriter::get_write_counters_info() const
 {
     return m_write_counters_args;
+}
+
+RecordingOutputWriter::RecordingOutputWriter(std::string name)
+    : m_name{std::move(name)}
+{
+}
+
+void RecordingOutputWriter::write(rocprofiler_compute_tool::tool_data_t& tool_data)
+{
+    // Like every writer of the tool, it skips a file without a name.
+    if (tool_data.output_filename.empty())
+        return;
+
+    output_t output;
+    output.filename = tool_data.output_filename;
+    for (const auto& record : tool_data.counter_records)
+        output.counter_dispatch_ids.push_back(record.dispatch_id);
+    for (const auto& record : tool_data.dispatch_records)
+        output.dispatch_ids.push_back(record.dispatch_id);
+    for (const auto& record : tool_data.marker_records)
+        output.marker_messages.push_back(record.message);
+    m_outputs.push_back(std::move(output));
+}
+
+std::string_view RecordingOutputWriter::name() const
+{
+    return m_name;
+}
+
+const std::vector<RecordingOutputWriter::output_t>& RecordingOutputWriter::get_outputs() const
+{
+    return m_outputs;
 }
 
 void MockCodeObjectWriter::start_code_obj(size_t obj_id, uint64_t /*load_base*/)

@@ -9,12 +9,13 @@ from typing import Dict, List, Optional, Union
 
 from rocprof_compute_profile.profiler_base import RocProfCompute_Base
 from rocprof_compute_soc.soc_base import OmniSoC_Base
+from utils.attach import find_sdk_tool
 from utils.logger import console_debug, console_error, console_log, demarcate
 from utils.utils_common import (
     PROFILE_OUTPUT_FORMAT,
     resolve_rocm_library_path,
 )
-from utils.utils_profile import find_attach_tool_library, pc_sampling_unit
+from utils.utils_profile import pc_sampling_unit
 
 
 def _ld_preload_value(
@@ -103,18 +104,16 @@ class rocprofiler_sdk_profiler(RocProfCompute_Base):
         if args.attach_pid:
             # In attach mode, tools are provided using ROCPROF_ATTACH_TOOL_LIBRARY
             # instead of LD_PRELOAD.
-            # Build attach tool list (only our tools, not user's LD_PRELOAD)
-            sdk_attach_tool = find_attach_tool_library(args.attach_pid)
-            if sdk_attach_tool is None:
+            # Attach the native tool or the SDK tool, never both. The SDK reports the
+            # loaded kernels only to the first tool that attaches.
+            attach_tool = native_tool_path or find_sdk_tool(args.attach_pid)
+            if attach_tool is None:
                 console_error(
                     "Cannot find librocprofiler-sdk-tool.so in the ROCm "
                     f"installation of process {args.attach_pid}."
                 )
-            attach_tools = [sdk_attach_tool]
-            if native_tool_path:
-                attach_tools.append(native_tool_path)
             options.update({
-                "ROCPROF_ATTACH_TOOL_LIBRARY": ":".join(attach_tools),
+                "ROCPROF_ATTACH_TOOL_LIBRARY": attach_tool,
             })
             options.pop("LD_PRELOAD", None)
 

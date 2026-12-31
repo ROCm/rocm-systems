@@ -664,7 +664,10 @@ def test_supported_counters_write_local_definitions_unless_sdk_ones_are_used(
     monkeypatch.setattr(
         "rocprof_compute_soc.soc_base.rocprofv3_avail_interface.get_counters",
         lambda _sdk_tool_path: {
-            "agent": [SimpleNamespace(name="SQ_WAVES", block="SQ")]
+            "agent": [
+                SimpleNamespace(name="SQ_WAVES", block="SQ"),
+                SimpleNamespace(name="TCC_HIT[0]", expression="select(TCC_HIT)"),
+            ]
         },
     )
 

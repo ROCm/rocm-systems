@@ -4,6 +4,9 @@
 
 #include "environ_cache.h"
 
+#include <unistd.h>
+
+#include <cstdlib>
 #include <utility>
 
 using namespace rocprofiler_compute_tool;
@@ -11,6 +14,17 @@ using namespace rocprofiler_compute_tool;
 EnvInputParameters::EnvInputParameters(std::shared_ptr<const EnvironCache> environ)
     : m_environ{std::move(environ)}
 {
+}
+
+void EnvInputParameters::reload()
+{
+    m_environ = std::make_shared<const EnvironCache>(environ);
+}
+
+void EnvInputParameters::clear()
+{
+    for (const auto& [name, value] : m_environ->values())
+        ::unsetenv(name.c_str());
 }
 
 std::string_view EnvInputParameters::get(std::string_view env_var_name, std::string_view default_value)
@@ -59,4 +73,9 @@ std::string_view EnvInputParameters::get_pc_sampling_interval()
 std::string_view EnvInputParameters::get_ml_api_trace()
 {
     return get("ROCPROF_ML_API_TRACE", kDefaultMlApiTrace);
+}
+
+std::string_view EnvInputParameters::get_attach_pid()
+{
+    return get("ROCPROF_ATTACH_PID", kDefaultAttachPid);
 }

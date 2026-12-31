@@ -132,6 +132,15 @@ pc_sampling_feature_t::pc_sampling_feature_t(pc_sampling_settings_t       settin
     Expects(m_sdk_wrapper);
 }
 
+void pc_sampling_feature_t::set_output_paths(std::filesystem::path samples_path,
+                                             std::filesystem::path code_object_info_path,
+                                             std::filesystem::path source_snapshot_path)
+{
+    m_settings.samples_path          = std::move(samples_path);
+    m_settings.code_object_info_path = std::move(code_object_info_path);
+    m_settings.source_snapshot_path  = std::move(source_snapshot_path);
+}
+
 size_t pc_sampling_feature_t::configure(rocprofiler_context_id_t context_id,
                                         const std::unordered_map<uint64_t, agent_record_t>& gpu_agents,
                                         rocprofiler_buffer_tracing_cb_t buffer_callback,

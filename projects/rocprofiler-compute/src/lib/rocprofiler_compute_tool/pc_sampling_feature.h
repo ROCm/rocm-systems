@@ -57,6 +57,11 @@ public:
 
     bool enabled() const { return m_enabled; }
 
+    /// Sets the paths of the PC sampling output files.
+    void set_output_paths(std::filesystem::path samples_path,
+                          std::filesystem::path code_object_info_path,
+                          std::filesystem::path source_snapshot_path);
+
     PcSamplingMode mode() const { return m_settings.mode; }
 
     const std::filesystem::path& samples_path() const { return m_settings.samples_path; }

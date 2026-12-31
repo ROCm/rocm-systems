@@ -17,6 +17,7 @@ import tempfile
 import textwrap
 import threading
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     Any,
@@ -31,6 +32,7 @@ from typing import (
     Union,
 )
 
+from utils import csv_compression
 from utils.logger import (
     console_debug,
     console_error,
@@ -56,6 +58,13 @@ NATIVE_MARKERS_PREFIX = "markers"
 NATIVE_PC_SAMPLES_PREFIX = "pc_samples"
 # Pass name in the file names of the PC sampling pass
 NATIVE_PC_SAMPLING_FBASE = "pc_sampling"
+_NATIVE_ARTIFACT_RE = re.compile(
+    rf"^(?P<kind>{NATIVE_COUNTERS_PREFIX}|{NATIVE_DISPATCH_PREFIX}"
+    rf"|{NATIVE_KERNEL_SYMBOLS_PREFIX}|{NATIVE_AGENTS_PREFIX}|{NATIVE_MARKERS_PREFIX}"
+    rf"|{NATIVE_PC_SAMPLES_PREFIX})"
+    rf"_(?P<fbase>.+)_(?P<pid>\d+)\.csv\.gz$"
+)
+ProfilerOptions = Union[List[str], Dict[str, Union[str, List[str]]]]
 # Panel id of block 30, Memory Bandwidth Analysis
 MEMBW_ANALYSIS_PANEL_ID: int = 3000
 # Panel id of block 3, Memory Chart, drawn as the memory chart in the CLI
@@ -73,6 +82,24 @@ DESCRIPTION_WIDTH_MIN = 40
 INVALID_BLOCK_HINT = (
     "\n\tRun rocprof-compute --list-metrics to see all block ids/aliases."
 )
+
+
+@dataclass(frozen=True)
+class NativeArtifacts:
+    """The CSVs one process wrote in one pass.
+
+    counters is None in the PC sampling pass. pc_samples is None in a counter
+    pass, or when no sample was caught. markers is None without ROCTX ranges.
+    """
+
+    fbase: str
+    pid: int
+    counters: Optional[Path]
+    dispatch: Path
+    kernel_symbols: Path
+    agents: Path
+    markers: Optional[Path]
+    pc_samples: Optional[Path]
 
 
 def is_gfx115x(gpu_arch: Optional[str]) -> bool:
@@ -1136,6 +1163,57 @@ def format_table_ascii(
         result.append(separator)
 
     return "\n".join(result)
+
+
+def find_native_artifacts(workload_dir: Path) -> List[NativeArtifacts]:
+    """Return the complete per-pid native artifact sets in workload_dir.
+
+    Sorted by counter set then pid, since ids are numbered in read order. An
+    incomplete set cannot be joined, so it is skipped.
+    """
+    found: Dict[Tuple[str, int], Dict[str, Path]] = {}
+    for path in workload_dir.glob(f"*.csv{csv_compression.GZIP_SUFFIX}"):
+        match = _NATIVE_ARTIFACT_RE.match(path.name)
+        if match is None:
+            continue
+        key = (match["fbase"], int(match["pid"]))
+        found.setdefault(key, {})[match["kind"]] = path
+
+    kinds = {
+        NATIVE_DISPATCH_PREFIX,
+        NATIVE_KERNEL_SYMBOLS_PREFIX,
+        NATIVE_AGENTS_PREFIX,
+    }
+    artifacts = []
+    for (fbase, pid), paths in sorted(found.items()):
+        if not kinds <= set(paths):
+            continue
+        artifacts.append(
+            NativeArtifacts(
+                fbase=fbase,
+                pid=pid,
+                counters=paths.get(NATIVE_COUNTERS_PREFIX),
+                dispatch=paths[NATIVE_DISPATCH_PREFIX],
+                kernel_symbols=paths[NATIVE_KERNEL_SYMBOLS_PREFIX],
+                agents=paths[NATIVE_AGENTS_PREFIX],
+                markers=paths.get(NATIVE_MARKERS_PREFIX),
+                pc_samples=paths.get(NATIVE_PC_SAMPLES_PREFIX),
+            )
+        )
+    return artifacts
+
+
+def find_counter_files(workload_dir: Path) -> List[Path]:
+    """Return the files that hold the counters of a workload: those of the native
+    tool, or else results_*.csv.gz."""
+    native_files = [
+        artifact.counters
+        for artifact in find_native_artifacts(workload_dir)
+        if artifact.counters is not None
+    ]
+    return native_files or sorted(
+        workload_dir.glob(f"results_*.csv{csv_compression.GZIP_SUFFIX}")
+    )
 
 
 def _is_same_id_branch(metric_id: str, selected_id: str) -> bool:

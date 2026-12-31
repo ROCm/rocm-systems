@@ -10,7 +10,8 @@ import pandas as pd
 
 from ml_api_tracing.analyze.definitions import MlApiTracePair
 from ml_api_tracing.analyze.errors import MlApiTraceInputError
-from utils import csv_compression, file_io, utils_analysis
+from utils import csv_compression, file_io
+from utils.utils_common import find_native_artifacts
 
 _REQUIRED_MARKER_COLUMNS = (
     "Function",
@@ -50,7 +51,7 @@ def load_ml_api_trace_pairs(workload_dir: Path) -> List[MlApiTracePair]:
     """
     native_tool_artifacts = [
         artifact
-        for artifact in utils_analysis.find_native_artifacts(workload_dir)
+        for artifact in find_native_artifacts(workload_dir)
         if artifact.counters is not None
     ]
     if not any(artifact.markers is not None for artifact in native_tool_artifacts):

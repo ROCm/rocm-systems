@@ -132,9 +132,14 @@ struct tool_data_t
     std::vector<marker_record_t>                         marker_records;
     std::set<uint64_t>                                   target_kernel_ids{};
     bool                                                 iteration_multiplexing{false};
-    bool                                                 trace_markers{false};
     pc_sampling_feature_t::ptr pc_sampling{std::make_shared<pc_sampling_feature_t>()};
+    /// The setup of an attach failed, so tool_attach returns an error.
+    bool setup_failed{false};
 };
+
+/// Collects counters for a kernel if it matches the kernel filter, or if there is no
+/// filter. The caller holds tool_data.mut.
+void add_target_kernel(tool_data_t& tool_data, uint64_t kernel_id);
 
 class SdkCallbacks
 {
@@ -162,6 +167,8 @@ public:
     virtual void pc_sampling_callback(rocprofiler_record_header_t** headers,
                                       size_t                        num_headers,
                                       void*                         callback_data) = 0;
+
+    virtual void reset() = 0;
 };
 
 class SdkCallbacksImpl : public SdkCallbacks
@@ -188,6 +195,8 @@ public:
     void pc_sampling_callback(rocprofiler_record_header_t** headers,
                               size_t                        num_headers,
                               void*                         callback_data) override;
+
+    void reset() override;
 
 private:
     /// A ROCTX range between its open and its close. The message is copied at

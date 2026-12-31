@@ -31,6 +31,11 @@ public:
     std::string_view get_pc_sampling_method() override;
     std::string_view get_pc_sampling_interval() override;
     std::string_view get_ml_api_trace() override;
+    std::string_view get_attach_pid() override;
+
+    /// Both do nothing, because the mock copies no environment variables.
+    void reload() override;
+    void clear() override;
 
     void set_output_path(const std::string& output_path);
     void set_requested_counters(const std::string& counters);
@@ -40,6 +45,7 @@ public:
     void set_pc_sampling_method(const std::string& method);
     void set_pc_sampling_interval(const std::string& interval);
     void set_ml_api_trace(const std::string& value);
+    void set_attach_pid(const std::string& pid);
 
     void unset_output_path();
     void unset_requested_counters();
@@ -57,6 +63,7 @@ private:
     std::string m_pc_sampling_method;
     std::string m_pc_sampling_interval;
     std::string m_ml_api_trace;
+    std::string m_attach_pid;
 
     bool m_output_path_set                 = true;
     bool m_requested_counters_set          = true;
@@ -82,6 +89,7 @@ public:
         uint64_t                                     context = 0;
         rocprofiler_callback_tracing_kind_t          kind    = ROCPROFILER_CALLBACK_TRACING_NONE;
         std::vector<rocprofiler_tracing_operation_t> operations;
+        rocprofiler_callback_tracing_cb_t            callback      = nullptr;
         void*                                        callback_args = nullptr;
     };
 
@@ -130,6 +138,7 @@ public:
                                             rocprofiler_callback_tracing_cb_t      callback,
                                             void* callback_args) override;
     void start_context(rocprofiler_context_id_t context_id) override;
+    bool is_context_active(rocprofiler_context_id_t context_id) override;
     void iterate_agent_supported_counters(rocprofiler_agent_id_t              agent_id,
                                           rocprofiler_available_counters_cb_t cb,
                                           void*                               user_data) override;
@@ -186,6 +195,9 @@ public:
     void set_available_counters(const std::vector<std::string>& counter_names);
     void set_available_agents(const std::vector<rocprofiler_agent_t>& agents);
     void set_query_available_agents_fails(bool fails);
+    void set_start_context_fails(bool fails);
+    /// Stops all contexts, like the SDK does on a detach.
+    void stop_all_contexts();
     void set_pc_sampling_refusal(uint64_t agent_handle, rocprofiler_status_t status);
     void set_records_delivered_on_flush(std::vector<rocprofiler_record_header_t*> headers);
     void set_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type, std::string name);
@@ -207,6 +219,8 @@ private:
 
     std::vector<uint64_t>                        m_created_contexts;
     std::vector<uint64_t>                        m_started_contexts;
+    std::set<uint64_t>                           m_active_contexts;
+    bool                                         m_start_context_fails = false;
     std::vector<dispatch_counting_service_info>  m_dispatch_counting_service_info;
     std::vector<callback_tracing_service_info>   m_callback_tracing_service_info;
     std ::vector<create_counter_config_info>     m_create_counter_config_info;
@@ -239,6 +253,30 @@ public:
 
 private:
     std::vector<write_counters_info> m_write_counters_args;
+};
+
+/// Records what the tool would write, instead of writing a file.
+class RecordingOutputWriter : public rocprofiler_compute_tool::OutputWriter
+{
+public:
+    struct output_t
+    {
+        std::string              filename;
+        std::vector<uint64_t>    counter_dispatch_ids;
+        std::vector<uint64_t>    dispatch_ids;
+        std::vector<std::string> marker_messages;
+    };
+
+    explicit RecordingOutputWriter(std::string name);
+
+    void             write(rocprofiler_compute_tool::tool_data_t& tool_data) override;
+    std::string_view name() const override;
+
+    const std::vector<output_t>& get_outputs() const;
+
+private:
+    std::string           m_name;
+    std::vector<output_t> m_outputs;
 };
 
 class MockCodeObjectWriter : public rocprofiler_compute_tool::code_object_writer_t

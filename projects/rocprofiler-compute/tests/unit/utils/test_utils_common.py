@@ -14,8 +14,13 @@ from unittest import mock
 import pytest
 
 import utils.utils_common as utils_common
-from utils.utils_common import canonical_config_arch
+from utils.utils_common import (
+    canonical_config_arch,
+    find_counter_files,
+    find_native_artifacts,
+)
 
+ALL_NATIVE_KINDS = ("counters", "dispatch", "kernel_symbols", "agents")
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
 # The metric library id of each metric of LISTED_METRIC_IDS
 LISTED_LIBRARY_IDS = {
@@ -45,6 +50,11 @@ class MockArgs:
         # Set kwargs as attributes
         for key, value in kwargs.items():
             setattr(self, key, value)
+
+
+def touch_native_process(workload_dir, fbase, pid, kinds):
+    for kind in kinds:
+        (workload_dir / f"{kind}_{fbase}_{pid}.csv.gz").touch()
 
 
 logging.trace = lambda *args, **kwargs: None
@@ -1199,3 +1209,74 @@ def test_canonical_config_arch_maps_variants_to_shared_dir():
     assert canonical_config_arch("gfx1200") == "gfx120x"
     assert canonical_config_arch("gfx1201") == "gfx120x"
     assert canonical_config_arch("gfx942") == "gfx942"
+
+
+# =============================================================================
+# NATIVE ARTIFACT TESTS
+# =============================================================================
+
+
+def test_find_native_artifacts_sorts_by_counter_set_then_pid(tmp_path):
+    touch_native_process(tmp_path, "pmc_perf_0", 200, ALL_NATIVE_KINDS)
+    touch_native_process(tmp_path, "pmc_perf_0", 100, ALL_NATIVE_KINDS)
+    touch_native_process(tmp_path, "pmc_perf_1", 300, ALL_NATIVE_KINDS)
+
+    artifacts = find_native_artifacts(tmp_path)
+
+    assert [(a.fbase, a.pid) for a in artifacts] == [
+        ("pmc_perf_0", 100),
+        ("pmc_perf_0", 200),
+        ("pmc_perf_1", 300),
+    ]
+
+
+def test_find_native_artifacts_ignores_the_rocpd_csvs(tmp_path):
+    (tmp_path / "results_pmc_perf_0.csv.gz").touch()
+    (tmp_path / "rocpd_kernel_symbols_pmc_perf_0.csv.gz").touch()
+
+    assert find_native_artifacts(tmp_path) == []
+
+
+def test_find_native_artifacts_records_the_markers_file_only_where_written(tmp_path):
+    touch_native_process(tmp_path, "pmc_perf_0", 100, (*ALL_NATIVE_KINDS, "markers"))
+    touch_native_process(tmp_path, "pmc_perf_0", 200, ALL_NATIVE_KINDS)
+
+    artifacts = find_native_artifacts(tmp_path)
+
+    assert [a.markers for a in artifacts] == [
+        tmp_path / "markers_pmc_perf_0_100.csv.gz",
+        None,
+    ]
+
+
+def test_find_native_artifacts_skips_an_incomplete_set(tmp_path):
+    touch_native_process(tmp_path, "pmc_perf_0", 100, ("counters",))
+
+    assert find_native_artifacts(tmp_path) == []
+
+
+def test_find_native_artifacts_finds_the_pc_sampling_pass_without_counters(
+    tmp_path,
+):
+    """The PC sampling pass has no counters file, and its samples file is found."""
+    touch_native_process(
+        tmp_path,
+        "pc_sampling",
+        100,
+        ("dispatch", "kernel_symbols", "agents", "pc_samples"),
+    )
+
+    (artifact,) = find_native_artifacts(tmp_path)
+
+    assert artifact.counters is None
+    assert artifact.pc_samples == tmp_path / "pc_samples_pc_sampling_100.csv.gz"
+
+
+def test_find_counter_files_prefers_the_native_counters(tmp_path):
+    results = tmp_path / "results_pmc_perf_0.csv.gz"
+    results.touch()
+    assert find_counter_files(tmp_path) == [results]
+
+    touch_native_process(tmp_path, "pmc_perf_0", 100, ALL_NATIVE_KINDS)
+
+    assert find_counter_files(tmp_path) == [tmp_path / "counters_pmc_perf_0_100.csv.gz"]

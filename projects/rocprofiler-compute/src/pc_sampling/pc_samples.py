@@ -21,8 +21,8 @@ from pc_sampling.code_object_analysis import (
 from pc_sampling.instruction_types import ExecutionPipeline
 from utils.file_io import load_pc_sampling_results, read_profiling_csv
 from utils.logger import console_warning
-from utils.utils_analysis import find_native_artifacts, number_gpus_by_node
-from utils.utils_common import NATIVE_PC_SAMPLING_FBASE
+from utils.utils_analysis import number_gpus_by_node
+from utils.utils_common import NATIVE_PC_SAMPLING_FBASE, find_native_artifacts
 
 # The SDK names every instruction type and stall reason with these prefixes.
 SDK_INSTRUCTION_TYPE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"

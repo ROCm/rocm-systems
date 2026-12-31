@@ -19,7 +19,11 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
-from utils.utils_common import normalize_filter_to_str_list
+from utils.utils_common import (
+    NativeArtifacts,
+    find_native_artifacts,
+    normalize_filter_to_str_list,
+)
 
 KERNEL_SYMBOLS_CSV_GLOB = f"rocpd_kernel_symbols_*.csv{csv_compression.GZIP_SUFFIX}"
 
@@ -214,14 +218,13 @@ def _read_kernel_symbol_csvs(workload_path: str) -> list[pd.DataFrame]:
     """Return the workload's symbol CSVs that hold symbols to read.
 
     Prefers the native tool's per-pid files; the rocpd conversion's file is
-    read only when there are none, as in attach mode. Columns are renamed to
-    one shape.
+    read only when there are none. Columns are renamed to one shape.
 
     The conversion opens each file before it runs its query, so an extract that
     failed leaves an empty file behind rather than no file.
     """
     symbol_frames = []
-    artifacts = utils_analysis.find_native_artifacts(Path(workload_path))
+    artifacts = find_native_artifacts(Path(workload_path))
     symbol_csv_paths = [artifact.kernel_symbols for artifact in artifacts] or sorted(
         Path(workload_path).glob(KERNEL_SYMBOLS_CSV_GLOB)
     )
@@ -283,14 +286,14 @@ def create_df_pmc_with_slot_ids(
 
 
 def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
-    """Read the long counter rows of a workload, one row per counter per dispatch.
-
-    Older workloads and attach mode have no native artifacts, so they fall back
-    to the rocpd result artifacts. The PC sampling pass collects no counters.
+    """Read the counters of a workload, with one row per counter and kernel
+    dispatch. Reads the files of the native tool. If there are none, reads
+    results_*.csv.gz.
     """
     artifacts = [
         artifact
-        for artifact in utils_analysis.find_native_artifacts(workload_dir)
+        for artifact in find_native_artifacts(workload_dir)
+        # A PC sampling run has no counters.
         if artifact.counters is not None
     ]
     if artifacts:
@@ -317,7 +320,7 @@ def _read_counter_rows(workload_dir: Path) -> pd.DataFrame:
 
 def read_native_counter_rows(
     workload_dir: Path,
-    artifacts: List[utils_analysis.NativeArtifacts],
+    artifacts: List[NativeArtifacts],
 ) -> pd.DataFrame:
     """Join each process's native CSVs, numbering ids per counter set and GPUs
     from the agents CSVs."""
