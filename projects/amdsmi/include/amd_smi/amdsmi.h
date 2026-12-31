@@ -1263,10 +1263,12 @@ typedef struct {
     uint64_t start;
     uint64_t end;
   } numa_range[AMDSMI_MAX_NUM_NUMA_NODES];
-  uint32_t pending_mp_mode; /**< Mode (::amdsmi_memory_partition_type_t) a pending change switches
-                                 to; AMDSMI_MEMORY_PARTITION_UNKNOWN when it is not reported, not
-                                 recognized, or no change is pending: see pending_action */
-  uint32_t pending_action;  //!< ::amdsmi_memory_partition_pending_action_t
+  amdsmi_memory_partition_type_t pending_mp_mode;          /**< Mode a pending change switches to;
+                                                                AMDSMI_MEMORY_PARTITION_UNKNOWN when
+                                                                it is not reported, not recognized,
+                                                                or no change is pending: see
+                                                                pending_action */
+  amdsmi_memory_partition_pending_action_t pending_action; /**< What applies the pending change */
   uint64_t reserved[10];
 } amdsmi_memory_partition_config_t;
 

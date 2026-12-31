@@ -1577,8 +1577,8 @@ struct_amdsmi_memory_partition_config_t._fields_ = [
     ('num_numa_ranges', ctypes.c_uint32),
     ('PADDING_0', ctypes.c_ubyte * 4),
     ('numa_range', struct_numa_range_ * 32),
-    ('pending_mp_mode', ctypes.c_uint32),
-    ('pending_action', ctypes.c_uint32),
+    ('pending_mp_mode', amdsmi_memory_partition_type_t),
+    ('pending_action', amdsmi_memory_partition_pending_action_t),
     ('reserved', ctypes.c_uint64 * 10),
 ]
 

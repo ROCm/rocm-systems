@@ -74,8 +74,7 @@
   }
 }
 
-// uint32_t: pending_mp_mode can hold a mode this build has no enumerator for.
-[[nodiscard]] static std::string_view mem_partition_type_str(uint32_t t) {
+[[nodiscard]] static std::string_view mem_partition_type_str(amdsmi_memory_partition_type_t t) {
   switch (t) {
     case AMDSMI_MEMORY_PARTITION_NPS1:
       return "NPS1";
@@ -90,7 +89,8 @@
   }
 }
 
-[[nodiscard]] static std::string_view pending_action_str(uint32_t action) {
+[[nodiscard]] static std::string_view pending_action_str(
+    amdsmi_memory_partition_pending_action_t action) {
   switch (action) {
     case AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE:
       return "none";
