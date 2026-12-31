@@ -1305,6 +1305,8 @@ warning:
 
 .. code-block:: text
 
+   Workload: workloads/im_jax_workload/MI300X_A1
+
    (1) warning UnaccountedKernelError
        47 dispatches launched from JAX worker threads were not attributed to an operator; total duration 1.27 ms; 35.3% of GPU kernel time.
        This is a known JAX attribution gap; no immediate user action is required.
