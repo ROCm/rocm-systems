@@ -74,10 +74,8 @@ def test_AllGatherSingleProcess(nthreads, ngpus_single, byte_range, op, step_fac
                 "-f", step_factor,
                 "-d", datatype,
                 "-Y", memory_type]
-        if memory_type == "fine":
-            args.insert(0, "HSA_FORCE_FINE_GRAIN_PCIE=1")
-        args_str = " ".join(args)
-        rccl_test = subprocess.run(args_str, stdout=subprocess.PIPE, universal_newlines=True, shell=True)
+        env = dict(os.environ, HSA_FORCE_FINE_GRAIN_PCIE="1") if memory_type == "fine" else None
+        rccl_test = subprocess.run(args, stdout=subprocess.PIPE, universal_newlines=True, env=env)
     except subprocess.CalledProcessError as err:
         print(rccl_test.stdout)
         pytest.fail("AllGather test error(s) detected.")
@@ -250,9 +248,9 @@ def test_AllGatherMPI(request, nthreads, nprocs, ngpus_mpi, byte_range, op, step
     try:
         mpi_hostfile = request.config.getoption('--hostfile')
         if not mpi_hostfile:
-            args = ["mpirun -np", nprocs,
+            args = ["mpirun", "-np", nprocs,
                     executable,
-                    "-p 1",
+                    "-p", "1",
                     "-t", nthreads,
                     "-g", ngpus_mpi,
                     "-b", byte_range[0],
@@ -261,10 +259,10 @@ def test_AllGatherMPI(request, nthreads, nprocs, ngpus_mpi, byte_range, op, step
                     "-f", step_factor,
                     "-d", datatype]
         else:
-            args = ["mpirun -np", nprocs,
+            args = ["mpirun", "-np", nprocs,
                     "-host", mpi_hostfile,
                     executable,
-                    "-p 1",
+                    "-p", "1",
                     "-t", nthreads,
                     "-g", ngpus_mpi,
                     "-b", byte_range[0],
@@ -272,9 +270,8 @@ def test_AllGatherMPI(request, nthreads, nprocs, ngpus_mpi, byte_range, op, step
                     "-o", op,
                     "-f", step_factor,
                     "-d", datatype]
-        args_str = " ".join(args)
-        print(args_str)
-        rccl_test = subprocess.run(args_str, universal_newlines=True, shell=True)
+        print(" ".join(args))
+        rccl_test = subprocess.run(args, universal_newlines=True)
     except subprocess.CalledProcessError as err:
         print(rccl_test.stdout)
         pytest.fail("AllGather test error(s) detected.")
