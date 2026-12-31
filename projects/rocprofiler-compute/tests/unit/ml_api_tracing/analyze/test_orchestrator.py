@@ -508,6 +508,41 @@ def test_process_missing_source_warnings_share_one_id(
     assert "(2)" not in diagnostics_text
 
 
+def test_process_shared_diagnostics_across_paths(
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder([]))
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_c = tmp_path / "c"
+    write_ml_api_pass(
+        dir_a,
+        0,
+        [linear_marker_row(1, 0, 100)],
+        [counter_row(99, "kernel_a", 10, 20)],
+    )
+    write_ml_api_pass(
+        dir_b,
+        0,
+        [linear_marker_row(1, 0, 100)],
+        [counter_row(99, "kernel_b", 10, 20)],
+    )
+    dir_c.mkdir()
+    diagnostics = MlApiTraceDiagnostics()
+    diagnostics.clear()
+    process_ml_api_trace_output(schema.Workload(), str(dir_a), diagnostics)
+    process_ml_api_trace_output(schema.Workload(), str(dir_b), diagnostics)
+    process_ml_api_trace_output(schema.Workload(), str(dir_c), diagnostics)
+    diagnostics_text = diagnostics_path().read_text()
+    a_block = f"Workload: {dir_a}\n\n(1) warning UnaccountedKernelError"
+    b_block = f"Workload: {dir_b}\n\n(2) warning UnaccountedKernelError"
+    assert diagnostics_text.index(a_block) < diagnostics_text.index(b_block)
+    assert "kernel_a" in diagnostics_text
+    assert "kernel_b" in diagnostics_text
+    assert f"Workload: {dir_c}" not in diagnostics_text
+
+
 def test_process_one_pass_builds_ml_api_trace_df(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
