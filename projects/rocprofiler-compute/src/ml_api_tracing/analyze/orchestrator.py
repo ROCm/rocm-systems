@@ -118,16 +118,13 @@ class MlApiTraceDiagnostics:
 def process_ml_api_trace_output(
     workload: schema.Workload,
     workload_dir: str,
-    diagnostics: Optional[MlApiTraceDiagnostics] = None,
+    diagnostics: MlApiTraceDiagnostics,
 ) -> None:
     """Populate a Workload with the parsed marker rows and the call trees.
 
     Integrity failures abort analyze; coverage issues are reported as warnings.
     """
     console_log(f"Looking for marker and counter csv files in {workload_dir}")
-    if diagnostics is None:
-        diagnostics = MlApiTraceDiagnostics()
-        diagnostics.clear()
     diagnostics.start_workload(workload_dir)
     try:
         pairs = load_ml_api_trace_pairs(Path(workload_dir))

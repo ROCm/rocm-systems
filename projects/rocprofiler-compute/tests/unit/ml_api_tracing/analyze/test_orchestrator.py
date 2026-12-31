@@ -20,7 +20,10 @@ from ml_api_tracing.analyze.errors import (
     LauncherThreadNotFoundError,
     MarkerNotNestedError,
 )
-from ml_api_tracing.analyze.orchestrator import process_ml_api_trace_output
+from ml_api_tracing.analyze.orchestrator import (
+    MlApiTraceDiagnostics,
+    process_ml_api_trace_output,
+)
 from ml_api_tracing.marker_format import parse_marker_function
 from utils import csv_compression, file_io, schema
 
@@ -30,6 +33,12 @@ SECOND_PMC_GROUP_KEY = ("guid", 2, 256, 64, 0)
 
 def diagnostics_path() -> Path:
     return Path.cwd() / "ml_api_trace_diagnostics.txt"
+
+
+def process_workload(workload, workload_dir):
+    diagnostics = MlApiTraceDiagnostics()
+    diagnostics.clear()
+    process_ml_api_trace_output(workload, workload_dir, diagnostics)
 
 
 def build_operator_workload():
@@ -180,7 +189,7 @@ def test_fatal_reports_as_diagnostics_id_one(
     )
 
     with pytest.raises(SystemExit) as failure:
-        process_ml_api_trace_output(schema.Workload(), str(tmp_path))
+        process_workload(schema.Workload(), str(tmp_path))
 
     assert failure.value.code == 1
     assert len(pending_groups) == 1
@@ -220,7 +229,7 @@ def test_parse_marker_function_ltid_and_thread_id_unchanged(
         [counter_row(8, "addmm_kernel", 30, 60, dispatch_id=1)],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     assert workload.ml_api_trace_df["Thread_Id"].tolist() == [42]
     assert workload.ml_api_trace_df["launcher_thread_id"].tolist() == ["7"]
 
@@ -259,7 +268,7 @@ def test_process_outer_join_keeps_wrap_with_empty_kernel_names(
         compression="gzip",
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     assert list(workload.ml_api_trace_df["Kernel_Names"].iloc[0]) == []
     assert workload.ml_api_call_trees == {}
 
@@ -293,7 +302,7 @@ def test_process_collapses_two_counter_rows_to_one_dispatch_duration(
         ],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     stats = workload.ml_api_call_trees["1"][0].kernels["addmm_kernel"]
     assert stats.launches == 1
     assert stats.total_duration_ns == 50
@@ -314,7 +323,7 @@ def test_process_two_dispatches_same_marker_keep_both_kernel_names(
         ],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     names = list(workload.ml_api_trace_df["Kernel_Names"].iloc[0])
     assert names == ["kernel_a", "kernel_b"]
     assert set(workload.ml_api_call_trees["1"][0].kernels) == {"kernel_a", "kernel_b"}
@@ -332,7 +341,7 @@ def test_process_joins_on_guid_and_correlation_id(
         [counter_row(1, "addmm_kernel", 10, 40, guid=guid)],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     assert list(workload.ml_api_trace_df["Kernel_Names"].iloc[0]) == ["addmm_kernel"]
 
 
@@ -354,7 +363,7 @@ def test_process_same_correlation_id_different_guid_does_not_join(
         [counter_row(1, "addmm_kernel", 10, 40, guid=other_guid)],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     assert list(workload.ml_api_trace_df["Kernel_Names"].iloc[0]) == []
 
 
@@ -378,7 +387,7 @@ def test_process_empty_pmap_window_marks_jax_worker(
         [counter_row(99, "worker_kernel", 10, 20)],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(tmp_path))
+    process_workload(workload, str(tmp_path))
     assert len(warnings) == 1
     cli_text = warnings[0][1]
     assert "UnaccountedKernelError (1)" in cli_text
@@ -418,7 +427,7 @@ def test_process_joined_pmap_does_not_open_worker_window(
         ],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(tmp_path))
+    process_workload(workload, str(tmp_path))
     assert len(warnings) == 1
     cli_text = warnings[0][1]
     assert "UnaccountedKernelError (1)" in cli_text
@@ -449,7 +458,7 @@ def test_process_empty_jit_does_not_open_worker_window(
         [counter_row(99, "unmatched_kernel", 10, 20)],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(tmp_path))
+    process_workload(workload, str(tmp_path))
     assert len(warnings) == 1
     cli_text = warnings[0][1]
     assert "UnaccountedKernelError (1)" in cli_text
@@ -478,7 +487,7 @@ def test_process_missing_source_warnings_share_one_id(
             counter_row(2, "add_kernel", 70, 80, dispatch_id=2),
         ],
     )
-    process_ml_api_trace_output(schema.Workload(), str(tmp_path))
+    process_workload(schema.Workload(), str(tmp_path))
     assert len(warnings) == 1
     cli_text = warnings[0][1]
     assert cli_text == (
@@ -507,7 +516,7 @@ def test_process_one_pass_builds_ml_api_trace_df(
         [counter_row(1, "addmm_kernel", 10, 40)],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     assert len(workload.ml_api_trace_df) == 1
     assert workload.ml_api_call_trees["1"][0].kernel_launches == 1
 
@@ -530,7 +539,7 @@ def test_process_two_passes_collapse_to_one_launch(
         [counter_row(22, "addmm_kernel", 1010, 1040, dispatch_id=9)],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     assert len(workload.ml_api_trace_df) == 1
     assert workload.ml_api_call_trees["1"][0].kernel_launches == 1
 
@@ -553,7 +562,7 @@ def test_process_collapse_keeps_pass0_gpu_time(
         [counter_row(22, "addmm_kernel", 1010, 1100, dispatch_id=9)],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     stats = workload.ml_api_call_trees["1"][0].kernels["addmm_kernel"]
     assert stats.total_duration_ns == 30
 
@@ -584,7 +593,7 @@ def test_process_two_wraps_same_stitch_key_keep_ordinals(
         ],
     )
     workload = schema.Workload()
-    process_ml_api_trace_output(workload, str(workload_dir))
+    process_workload(workload, str(workload_dir))
     assert len(workload.ml_api_trace_df) == 2
     roots = workload.ml_api_call_trees["1"]
     assert len(roots) == 2

@@ -383,7 +383,7 @@ def test_pre_processing_lists_operators_for_every_path(
     )
     monkeypatch.setattr(
         "rocprof_compute_analyze.analysis_cli.process_ml_api_trace_output",
-        lambda workload, workload_dir, diagnostics=None: None,
+        lambda workload, workload_dir, diagnostics: None,
     )
     monkeypatch.setattr(
         "rocprof_compute_analyze.analysis_cli.list_operators",
