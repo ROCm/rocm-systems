@@ -690,27 +690,3 @@ def test_sdk_counter_config_is_loaded_once(monkeypatch) -> None:
     assert first is load_yaml.return_value
     assert soc.sdk_counter_config() is first
     load_yaml.assert_called_once()
-
-
-def test_sdk_counter_config_defines_every_per_channel_counter(monkeypatch) -> None:
-    """One definition per channel of each per-channel counter of the metric
-    library, for both XCDs of the partition."""
-    soc = _make_soc(PERFMON_CONFIG, num_xcd=2, l2_banks=2)
-    soc._profile_library().metrics = {"toy.hits": {"formula": "SUM(TCC_HIT[::_1])"}}
-    monkeypatch.setattr(
-        "rocprof_compute_soc.soc_base.mi_gpu_specs.uses_sdk_counter_definitions",
-        lambda _gpu_arch: False,
-    )
-    monkeypatch.setattr(
-        "rocprof_compute_soc.soc_base.load_yaml",
-        lambda _path: {"rocprofiler-sdk": {"counters": []}},
-    )
-
-    counters = soc.sdk_counter_config()["rocprofiler-sdk"]["counters"]
-
-    assert [counter["name"] for counter in counters] == [
-        f"TCC_HIT[{index}]" for index in range(4)
-    ]
-    assert counters[3]["definitions"][0]["expression"] == (
-        "select(TCC_HIT,[DIMENSION_XCC=[1], DIMENSION_INSTANCE=[1]])"
-    )

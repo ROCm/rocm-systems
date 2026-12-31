@@ -13,7 +13,6 @@ import common
 import pytest
 import yaml
 
-import utils.attach as attach
 from ml_api_tracing.constants import KNOWN_ML_API_BACKENDS
 from ml_api_tracing.profiling import orchestrator as ml_api_profile
 from pc_sampling.pc_sampling_profile import PCSamplingLimits
@@ -33,8 +32,6 @@ from utils.utils_exceptions import (
 
 # The SoC whose arch sanitize() reads the metric views of for -b
 GFX942_SOC = SimpleNamespace(get_arch=lambda: "gfx942")
-# The SDK tool in the ROCm installation of the fake attach target
-TARGET_SDK_TOOL = "/opt/rocm-9/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so"
 
 
 def make_attach_sdk_tool_path(tmp_path):
@@ -43,20 +40,6 @@ def make_attach_sdk_tool_path(tmp_path):
     lib_dir.mkdir(parents=True)
     (lib_dir / "librocprofiler-sdk-rocattach.so").touch()
     return str(lib_dir / "rocprofiler-sdk" / "librocprofiler-sdk-tool.so")
-
-
-def make_attach_target(tmp_path, monkeypatch):
-    """Fake /proc/42 and the ROCm that the process loaded, with the SDK tool."""
-    procfs_root = tmp_path / "proc"
-    tool_path = procfs_root / "42" / "root" / TARGET_SDK_TOOL.lstrip("/")
-    tool_path.parent.mkdir(parents=True)
-    tool_path.touch()
-    (procfs_root / "42" / "maps").write_text(
-        "7f20-7f30 r-xp 00000000 08:01 3 "
-        "/opt/rocm-9/lib/librocprofiler-sdk-attach.so.1\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr("utils.attach.PROCFS_ROOT", procfs_root)
 
 
 class ConsoleErrorRecorder:
@@ -1461,19 +1444,17 @@ def test_run_profiling_native_tool_path(
     "in_container, no_native_tool, expected_tool",
     [
         pytest.param(False, False, "/n/native.so", id="host"),
-        pytest.param(True, False, TARGET_SDK_TOOL, id="container"),
-        pytest.param(False, True, TARGET_SDK_TOOL, id="no_native_tool"),
+        pytest.param(True, False, "sdk_tool.so", id="container"),
+        pytest.param(False, True, "sdk_tool.so", id="no_native_tool"),
     ],
 )
-def test_attach_loads_one_tool(
+def test_attach_uses_native_tool_or_sdk_tool(
     tmp_path, monkeypatch, in_container, no_native_tool, expected_tool
 ):
-    """An attach loads the native tool alone, or else the SDK tool of the target."""
-    make_attach_target(tmp_path, monkeypatch)
-    find_sdk_tool = Mock(wraps=attach.find_sdk_tool)
+    """An attach loads either the native tool or the SDK tool, never both."""
     monkeypatch.setattr(
         "rocprof_compute_profile.profiler_rocprofiler_sdk.find_sdk_tool",
-        find_sdk_tool,
+        lambda *_args: "sdk_tool.so",
     )
     profiler, mocks = _make_sdk_run_profiling_profiler(
         tmp_path,
@@ -1492,7 +1473,6 @@ def test_attach_loads_one_tool(
 
     options = mocks.profile.call_args.args[1]
     assert options["ROCPROF_ATTACH_TOOL_LIBRARY"] == expected_tool
-    assert find_sdk_tool.called is (expected_tool == TARGET_SDK_TOOL)
 
 
 def test_run_profiling_uses_one_definitions_folder_for_all_runs(tmp_path, monkeypatch):

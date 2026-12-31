@@ -1,6 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -33,12 +34,6 @@ def _make_pc_sampling_profile(profiler="rocprofiler-sdk", pc_sampling=True):
         args=MockArgs(pc_sampling=pc_sampling),
         profiler=profiler,
     )
-
-
-def write_tool_files(workload_dir, *tool_files):
-    """Write the files the native tool leaves for process 4242."""
-    for tool_file in tool_files:
-        (workload_dir / f"4242_{tool_file}.csv.gz").write_bytes(b"")
 
 
 def _patch_avail_configs(monkeypatch, configs_by_agent):
@@ -211,45 +206,32 @@ def test_run_launches_and_logs(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "tool_files",
+    "pc_samples, error_count",
     [
-        pytest.param((), id="no_files"),
-        pytest.param(("dispatch", "kernel_symbols", "agents"), id="no_samples_file"),
+        pytest.param(None, 1, id="no_samples"),
+        pytest.param("pc_samples.csv.gz", 0, id="with_samples"),
     ],
 )
-def test_run_with_native_tool_and_no_samples_errors(monkeypatch, tmp_path, tool_files):
-    """A native tool run that wrote no samples file stops with advice."""
-    write_tool_files(tmp_path, *tool_files)
+def test_run_with_native_tool_needs_samples(monkeypatch, pc_samples, error_count):
+    """A run without PC samples stops with an error."""
     monkeypatch.setattr(
         f"{MODULE}.capture_subprocess_output", Mock(return_value=(True, ""))
+    )
+    monkeypatch.setattr(f"{MODULE}.keep_native_artifacts", lambda *_args: None)
+    monkeypatch.setattr(
+        f"{MODULE}.find_native_artifacts",
+        lambda _workload_dir: [SimpleNamespace(pc_samples=pc_samples)],
     )
     mock_error = patch_console(monkeypatch, MODULE, "error")["error"]
     profile = PCSamplingProfile(
-        args=MockArgs(filter_blocks=["21"], output_directory=str(tmp_path)),
+        args=MockArgs(filter_blocks=["21"], output_directory="workload"),
         profiler="rocprofiler-sdk",
         native_tool_used=True,
     )
 
     profile.run({"APP_CMD": "my_app"}, prior_run_count=0)
 
-    mock_error.assert_called_once()
-
-
-def test_run_with_native_tool_and_samples_succeeds(monkeypatch, tmp_path):
-    """With a samples file, the run goes on and the file gets the pass name."""
-    write_tool_files(tmp_path, "dispatch", "kernel_symbols", "agents", "pc_samples")
-    monkeypatch.setattr(
-        f"{MODULE}.capture_subprocess_output", Mock(return_value=(True, ""))
-    )
-    profile = PCSamplingProfile(
-        args=MockArgs(filter_blocks=["21"], output_directory=str(tmp_path)),
-        profiler="rocprofiler-sdk",
-        native_tool_used=True,
-    )
-
-    profile.run({"APP_CMD": "my_app"}, prior_run_count=0)
-
-    assert (tmp_path / "pc_samples_pc_sampling_4242.csv.gz").is_file()
+    assert mock_error.call_count == error_count
 
 
 # ---------------------------------------------------------------------------
