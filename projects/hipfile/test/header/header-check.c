@@ -10,6 +10,17 @@
 
 #include <hipfile.h>
 
+/* Linking hipfile must not raise the language standard (see
+ * CMakeLists.txt)
+ */
+#if defined(__cplusplus)
+#if __cplusplus != 201103L
+#error "hipfile.h must be compiled as C++11 here; does hipfile export a cxx_std_* requirement?"
+#endif
+#elif !defined(__STDC_VERSION__) || __STDC_VERSION__ != 201112L
+#error "hipfile.h must be compiled as C11 here; does hipfile export a c_std_* requirement?"
+#endif
+
 /* A macro is only checked where it's expanded, so this uses every
  * macro hipfile.h defines
  */
@@ -36,12 +47,16 @@ int hipfile_header_check_macros[] = {
  * abs(), which takes an int in C. A hipFileOpError_t is unsigned, so
  * gcc and clang warn that abs() has no effect, and a ssize_t would be
  * truncated.
+ *
+ * IS_HIP_DRV_ERR() and HIP_DRV_ERR() are also passed *perr, which only
+ * compiles if the macros parenthesize their argument, since . binds
+ * tighter than unary *.
  */
-int hipfile_header_check_function_macros(int op_err, hipFileError_t err);
+int hipfile_header_check_function_macros(int op_err, hipFileError_t err, const hipFileError_t *perr);
 
 int
-hipfile_header_check_function_macros(int op_err, hipFileError_t err)
+hipfile_header_check_function_macros(int op_err, hipFileError_t err, const hipFileError_t *perr)
 {
     return IS_HIPFILE_ERR(op_err) && HIPFILE_ERRSTR(op_err) != NULL && IS_HIP_DRV_ERR(err) &&
-           HIP_DRV_ERR(err) != hipSuccess;
+           HIP_DRV_ERR(err) != hipSuccess && IS_HIP_DRV_ERR(*perr) && HIP_DRV_ERR(*perr) != hipSuccess;
 }

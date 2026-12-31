@@ -29,6 +29,7 @@ COCO_PATH_PATTERNS = [
     ".github/workflows/rccl-coco-run.yml",
     ".github/scripts/rccl_coco_matrix.py",
     ".github/scripts/rccl_resolve_coco_run.py",
+    ".github/scripts/rccl_coco_permanent.py",
     ".github/actions/rccl-resolve-coco-run/*",
     ".github/actions/rccl-checkout-coco-harness/*",
     ".github/scripts/rccl_detect_coco_changes.py",

@@ -149,8 +149,8 @@ TEST_F(CeAlltoAllvEligibilityTest, CeAvailable_LsaTeamSmallerThanCommRejected)
                                  ncclDevSum,
                                  ncclFloat32,
                                  ncclSymSendRegRecvReg,
-                                 /*sendWin=*/nullptr,
-                                 /*recvWin=*/nullptr));
+                                 /*sendWin=*/mockComm_.sendWin(),
+                                 /*recvWin=*/mockComm_.recvWin()));
 
     // Restoring only the team size flips both verdicts, so no other clause is
     // responsible for the rejection above.
@@ -170,8 +170,8 @@ TEST_F(CeAlltoAllvEligibilityTest, CeAvailable_LsaTeamSmallerThanCommRejected)
                                 ncclDevSum,
                                 ncclFloat32,
                                 ncclSymSendRegRecvReg,
-                                /*sendWin=*/nullptr,
-                                /*recvWin=*/nullptr));
+                                /*sendWin=*/mockComm_.sendWin(),
+                                /*recvWin=*/mockComm_.recvWin()));
 }
 
 TEST_F(CeAlltoAllvEligibilityTest, CeAvailable_NoSymmetricSupportRejected)
@@ -405,7 +405,7 @@ TEST_F(CeAlltoAllEligibilityTest, MultiNodeHierAvailable_DoesNotYieldDda)
                                     ncclFuncAlltoAll,
                                     ncclDevSum,
                                     ncclFloat32,
-                                    ncclSymSendRegRecvReg, nullptr, nullptr));
+                                    ncclSymSendRegRecvReg, mockComm_.sendWin(), mockComm_.recvWin()));
     EXPECT_FALSE(ncclCeAvailable(mockComm_.get(),
                                  ncclFuncAlltoAll,
                                  ncclDevSum,
@@ -430,8 +430,8 @@ TEST_F(CeAlltoAllEligibilityTest, UnequalRanksPerNode_HierUnavailable)
                                      ncclDevSum,
                                      ncclFloat32,
                                      ncclSymSendRegRecvReg,
-                                     /*sendWin=*/nullptr,
-                                     /*recvWin=*/nullptr));
+                                     /*sendWin=*/mockComm_.sendWin(),
+                                     /*recvWin=*/mockComm_.recvWin()));
 }
 
 // The internal RMA contexts ncclHierCeAvailable promises are allocated by
@@ -456,8 +456,8 @@ TEST_F(CeAlltoAllEligibilityTest, WantInternalCtxRequiresProxyEnabled)
                                      ncclDevSum,
                                      ncclFloat32,
                                      ncclSymSendRegRecvReg,
-                                     /*sendWin=*/nullptr,
-                                     /*recvWin=*/nullptr));
+                                     /*sendWin=*/mockComm_.sendWin(),
+                                     /*recvWin=*/mockComm_.recvWin()));
 }
 
 TEST_F(CeAlltoAllEligibilityTest, NoSymmetricSupportRejected)
@@ -505,8 +505,8 @@ protected:
         return ncclHierCeAlltoAllvEligible(mockComm_.get(),
                                            ncclFloat32,
                                            winRegType,
-                                           /*sendWin=*/nullptr,
-                                           /*recvWin=*/nullptr,
+                                           /*sendWin=*/mockComm_.sendWin(),
+                                           /*recvWin=*/mockComm_.recvWin(),
                                            hasSysmemSegment,
                                            capturing);
     }
@@ -521,7 +521,7 @@ TEST_F(CeHierAlltoAllvEligibilityTest, MultiNodeHierAvailable_SingleNodeCeReject
                                     ncclFuncAlltoAllv,
                                     ncclDevSum,
                                     ncclFloat32,
-                                    ncclSymSendRegRecvReg, nullptr, nullptr));
+                                    ncclSymSendRegRecvReg, mockComm_.sendWin(), mockComm_.recvWin()));
     EXPECT_TRUE(hierEligible());
     // The single-node CE entry must not also claim the multi-node comm, or
     // ncclLaunchCeColl would be the only thing keeping it off the LSA-only path.
@@ -547,7 +547,7 @@ TEST_F(CeHierAlltoAllvEligibilityTest, SingleNodeRejected)
                                      ncclFuncAlltoAllv,
                                      ncclDevSum,
                                      ncclFloat32,
-                                     ncclSymSendRegRecvReg, nullptr, nullptr));
+                                     ncclSymSendRegRecvReg, mockComm_.sendWin(), mockComm_.recvWin()));
     EXPECT_FALSE(hierEligible());
 }
 
@@ -586,17 +586,17 @@ TEST_F(CeHierAlltoAllvEligibilityTest, RailOnlyRmaRejectsAlltoAllvAndAlltoAll)
                                      ncclFuncAlltoAllv,
                                      ncclDevSum,
                                      ncclFloat32,
-                                     ncclSymSendRegRecvReg, nullptr, nullptr));
+                                     ncclSymSendRegRecvReg, mockComm_.sendWin(), mockComm_.recvWin()));
     EXPECT_FALSE(ncclHierCeAvailable(mockComm_.get(),
                                      ncclFuncAlltoAll,
                                      ncclDevSum,
                                      ncclFloat32,
-                                     ncclSymSendRegRecvReg, nullptr, nullptr));
+                                     ncclSymSendRegRecvReg, mockComm_.sendWin(), mockComm_.recvWin()));
     EXPECT_TRUE(ncclHierCeAvailable(mockComm_.get(),
                                     ncclFuncAllGather,
                                     ncclDevSum,
                                     ncclFloat32,
-                                    ncclSymSendRegRecvReg, nullptr, nullptr));
+                                    ncclSymSendRegRecvReg, mockComm_.sendWin(), mockComm_.recvWin()));
 }
 
 TEST_F(CeHierAlltoAllvEligibilityTest, RejectsSysmemSegmentOrCapture)
@@ -644,8 +644,8 @@ TEST_F(CeHierAlltoAllvEligibilityTest, UnequalRanksPerNode_HierUnavailable)
                                      ncclDevSum,
                                      ncclFloat32,
                                      ncclSymSendRegRecvReg,
-                                     /*sendWin=*/nullptr,
-                                     /*recvWin=*/nullptr));
+                                     /*sendWin=*/mockComm_.sendWin(),
+                                     /*recvWin=*/mockComm_.recvWin()));
     EXPECT_FALSE(hierEligible());
 }
 
@@ -664,8 +664,8 @@ TEST_F(CeHierAlltoAllvEligibilityTest, WantInternalCtxRequiresProxyEnabled)
                                      ncclDevSum,
                                      ncclFloat32,
                                      ncclSymSendRegRecvReg,
-                                     /*sendWin=*/nullptr,
-                                     /*recvWin=*/nullptr));
+                                     /*sendWin=*/mockComm_.sendWin(),
+                                     /*recvWin=*/mockComm_.recvWin()));
     EXPECT_FALSE(hierEligible());
 }
 

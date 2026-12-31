@@ -4,7 +4,7 @@
 #include "rocjitsu/vm/plugins/perfsim/plugin.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/encodings.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/plugins/perfsim/observer_abi_v13.h"
 #include "util/dynamic_loader.h"
 

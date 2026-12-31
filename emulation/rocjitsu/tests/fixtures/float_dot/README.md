@@ -34,9 +34,8 @@ half selections, wave32/wave64 and overlapping input/output registers. Separate
 regressions retain intermediate F16 overflow-mode and cancellation witnesses.
 Comparisons include every output bit, including NaNs and preserved halves.
 
-The GFX11 fixtures also test RDNA3.5 dispatch, without claiming a physical
-RDNA3.5 measurement. The captures qualify dense F16/BF16 DOT2/WMMA arithmetic
-on these two cards; they do not establish behavior for other matrix formats.
+The GFX11 fixtures also exercise RDNA 3.5 dispatch. For results collected
+directly on a Radeon 8060S, see the [gfx1151 replay](../../rdna_arithmetic/README.md).
 
 ## RDNA matrix regressions
 
@@ -105,7 +104,7 @@ with the same result each time; none of its 64 forms changes with MODE.
 ### The negative-C floor unit
 
 On `gfx1201`, a negative C whose bits all fall below the alignment grid still
-subtracts one unit. `gfx12_dot_terms` floors C's alignment exponent at 2^-14
+subtracts one unit. The gfx12 model floors C's alignment exponent at 2^-14
 for packed F16 and 2^-126 otherwise, and the unit applies at or below that
 floor, so the two output formats reach it from different directions:
 
@@ -138,4 +137,5 @@ matrix model, with a single group of four products.
 
 The DOT4 arithmetic fixture uses xorshift32 seed `0x713fa225` and retains all
 256 hardware outputs. It checks input format selection, NaN precedence and
-rounding, including independence from the host floating-point rounding mode.
+rounding. Numerical execution now lives in rj-arith and assumes the default host
+floating-point environment.

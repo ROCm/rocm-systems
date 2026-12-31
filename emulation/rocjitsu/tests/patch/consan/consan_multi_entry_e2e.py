@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Whole-image A/B/C/A, independent CPU outputs, and artifact-free replay."""
+"""Whole-image A/B/C/A outputs, native application dispatch, and capture replay."""
 
 import argparse
 import hashlib
@@ -24,6 +24,8 @@ def run(args):
         'RJ_CONSAN_ARTIFACT_DIR',
         'RJ_CONSAN_CAPTURE_PATH',
         'RJ_CONSAN_SELECTION_PROFILE',
+        'RJ_CONSAN_APPLICATION_PROFILE',
+        'RJ_CONSAN_NATIVE_IMAGES',
     ):
         environment.pop(name, None)
 
@@ -65,7 +67,7 @@ def run(args):
     roots = {owning_build(path) for path in tools}
     assert len(roots) == 1, 'mixed-checkout binaries'
     cache = (roots.pop() / 'CMakeCache.txt').read_text()
-    assert f'CMAKE_HOME_DIRECTORY:INTERNAL={args.source}' in cache
+    assert f'rocm_jit_suite_SOURCE_DIR:STATIC={args.source}' in cache.splitlines()
     hashes = {
         str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in tools
     }
@@ -73,7 +75,8 @@ def run(args):
     original = directory / 'original.hsaco'
     shutil.copyfile(args.fixture, original)
     app = [args.launcher, '--config', args.config, '--', args.runner, original]
-    baseline_text = execute('original-baseline', [*app, 'baseline'])
+    launch_options = ['--application-workgroups=1'] if args.application else []
+    baseline_text = execute('original-baseline', [*app, 'baseline', *launch_options])
     baseline = [
         json.loads(line) for line in baseline_text.splitlines() if line.startswith('{')
     ]
@@ -84,6 +87,38 @@ def run(args):
         'mk_c.kd',
         'mk_a.kd',
     ]
+    if args.native_application:
+        active = environment | {
+            'HSA_TOOLS_LIB': str(args.plugin),
+            'RJ_CONSAN_PLUGIN_PATH': str(args.plugin),
+            'RJ_CONSAN_APPLICATION_PROFILE': '1',
+            'RJ_CONSAN_NATIVE_IMAGES': str(original),
+        }
+        application = execute(
+            'native-application', [*app, 'native-application'], env=active
+        )
+        ledger = [
+            json.loads(line)
+            for line in application.splitlines()
+            if line.startswith('{')
+        ]
+        expected = [row | {'native': True} for row in baseline[:-1]]
+        assert ledger[:-1] == expected, 'native original ABI/output changed'
+        summary = ledger[-1]
+        assert summary['app_status'] == 0 and summary['finish_status'] is None
+        assert summary['initializations'] == summary['shutdowns'] == 2
+        assert summary['queues_created'] == summary['queues_destroyed'] == 17
+        assert summary['loads'] == 1 and summary['completed'] == 4
+        assert summary['native_submitted'] == summary['native_completed'] == 4
+        for counter in ('submitted', 'forwarded', 'copied', 'written', 'reused'):
+            assert summary[counter] == 0, (counter, summary)
+        assert not (directory / 'capture.bin').exists()
+        assert not (directory / 'artifact').exists()
+        stderr = (directory / 'native-application.stderr').read_text()
+        assert 'ConSan unloaded without finish' not in stderr, stderr
+        (directory / 'native-ledger.json').write_text(json.dumps(ledger, indent=2))
+        print(directory)
+        return
     artifact = directory / 'artifact'
     preparation = execute(
         'prepare',
@@ -96,6 +131,7 @@ def run(args):
             'mk_a',
             '--entry',
             'mk_b',
+            '--sampling-preset=max',
         ],
     )
     profile = next(
@@ -112,9 +148,11 @@ def run(args):
         'RJ_CONSAN_CAPTURE_PATH': str(capture),
         'RJ_CONSAN_SELECTION_PROFILE': '0' * 64 if args.wrong_profile else profile,
     }
+    if args.application:
+        active['RJ_CONSAN_APPLICATION_PROFILE'] = '1'
     application = execute(
         'instrumented',
-        [*app, 'instrumented'],
+        [*app, 'instrumented', *launch_options],
         expected=20 if args.wrong_profile else 0,
         env=active,
     )
@@ -129,8 +167,9 @@ def run(args):
     summary = ledger[-1]
     assert summary['app_status'] == summary['finish_status'] == 0
     assert summary['loads'] == 1 and summary['completed'] == 4
-    for counter in ('submitted', 'forwarded', 'copied', 'written'):
+    for counter in ('submitted', 'copied', 'written'):
         assert summary[counter] == 3, (counter, summary)
+    assert summary['forwarded'] == (0 if args.application else 3), summary
     assert summary['reused'] == 2, summary
     assert summary['native_submitted'] == summary['native_completed'] == 1, summary
     inspected = json.loads(execute('inspect', [args.inspect, capture]))
@@ -220,7 +259,10 @@ def main():
         parser.add_argument(
             '--' + name, type=lambda value: Path(value).resolve(), required=True
         )
-    parser.add_argument('--wrong-profile', action='store_true')
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument('--wrong-profile', action='store_true')
+    profile.add_argument('--native-application', action='store_true')
+    profile.add_argument('--application', action='store_true')
     parser.add_argument(
         '--variant', choices=('no-sync', 'barrier', 'loop'), default='no-sync'
     )

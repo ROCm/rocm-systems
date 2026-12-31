@@ -10,8 +10,9 @@ extern "C" __global__ void multikernel_indirect_branch_a(const unsigned *__restr
                                                          unsigned *__restrict__ output,
                                                          unsigned n) {
   const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
-  if (idx >= n)
+  if (idx >= n) {
     return;
+  }
 
   const unsigned base = input[idx];
   const unsigned first = multikernel_indirect_branch_shared_block(base + idx, 17u);
@@ -23,8 +24,9 @@ extern "C" __global__ void multikernel_indirect_branch_b(const unsigned *__restr
                                                          unsigned *__restrict__ output,
                                                          unsigned n) {
   const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
-  if (idx >= n)
+  if (idx >= n) {
     return;
+  }
 
   const unsigned base = input[idx] + (idx << 1);
   output[idx] = multikernel_indirect_branch_shared_block(base, 41u);
@@ -34,8 +36,9 @@ extern "C" __global__ void multikernel_indirect_branch_c(const unsigned *__restr
                                                          unsigned *__restrict__ output,
                                                          unsigned n) {
   const unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
-  if (idx >= n)
+  if (idx >= n) {
     return;
+  }
 
   const unsigned base = input[idx] ^ (idx * 3u);
   output[idx] = multikernel_indirect_branch_shared_block(base, 53u);

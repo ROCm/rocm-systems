@@ -354,7 +354,7 @@ static void CheckStreamWaitValueSupported(hipDevice_t device) {
 
 /**
  * Helper function to get a copy size that is a multiple of the granularity of devices
- * [0, num_devices) and above ROC_P2P_SDMA_SIZE (1 MiB), below which AMD copies imported memory
+ * [0, num_devices) and above the 1 MiB P2P cutoff, below which AMD copies imported memory
  * with a kernel
  */
 static size_t GetOverlapCopySize(int num_devices) {
@@ -487,6 +487,33 @@ static void CheckImportedCopiesOverlap(const std::vector<ImportedAllocation>& so
     HIP_CHECK(hipStreamDestroy(streams[i]));
     HIP_CHECK(hipFree(dsts[i]));
   }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - The POSIX file descriptor passed to hipMemImportFromShareableHandle may be closed as soon
+ *      as the import returns: the imported handle stays mappable and the mapping reaches the
+ *      exported memory.
+ * Test source
+ * ------------------------
+ *    - unit/virtualMemoryManagement/hipMemImportFromShareableHandle.cc
+ * Test requirements
+ * ------------------------
+ *    - Host specific (LINUX)
+ *    - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_FdClosedBeforeMap) {
+  checkVMMSupported(0);
+  const size_t size = GetOverlapCopySize(1);
+  // CreateImportedAllocation closes the descriptor right after the import, before hipMemMap.
+  const ImportedAllocation allocation = CreateImportedAllocation(0, 0, size);
+  HIP_CHECK(hipMemset(allocation.ptr, 0x5a, size));
+  HIP_CHECK(hipDeviceSynchronize());
+  std::vector<unsigned char> result(size);
+  HIP_CHECK(hipMemcpy(result.data(), allocation.ptr, size, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(result.begin(), result.end(), [](unsigned char v) { return v == 0x5a; }));
+  ReleaseImportedAllocation(allocation, size);
 }
 
 /**

@@ -63,32 +63,17 @@ rdc_status_t RdcTelemetryModule::rdc_telemetry_fields_query(uint32_t field_ids[M
 
 rdc_status_t RdcTelemetryModule::rdc_telemetry_fields_watch(rdc_gpu_field_t* fields,
                                                             uint32_t fields_count) {
-  if (fields == nullptr) {
-    return RDC_ST_BAD_PARAMETER;
-  }
-
-  std::map<RdcTelemetryPtr, std::vector<rdc_gpu_field_t>> fields_in_module;
-  std::vector<rdc_gpu_field_value_t> unsupport_fields;
-  get_fields_for_module(fields, fields_count, fields_in_module, unsupport_fields);
-
-  // Every library gets its fields; the first failure is returned.
-  rdc_status_t result = RDC_ST_OK;
-  auto ite = fields_in_module.begin();
-  for (; ite != fields_in_module.end(); ite++) {
-    if (ite->second.size() > 0) {
-      rdc_status_t status =
-          ite->first->rdc_telemetry_fields_watch(&ite->second[0], ite->second.size());
-      if (result == RDC_ST_OK) {
-        result = status;
-      }
-    }
-  }
-
-  return result;
+  return for_each_library(fields, fields_count, &RdcTelemetry::rdc_telemetry_fields_watch);
 }
 
 rdc_status_t RdcTelemetryModule::rdc_telemetry_fields_unwatch(rdc_gpu_field_t* fields,
                                                               uint32_t fields_count) {
+  return for_each_library(fields, fields_count, &RdcTelemetry::rdc_telemetry_fields_unwatch);
+}
+
+rdc_status_t RdcTelemetryModule::for_each_library(rdc_gpu_field_t* fields, uint32_t fields_count,
+                                                  rdc_status_t (RdcTelemetry::*op)(rdc_gpu_field_t*,
+                                                                                   uint32_t)) {
   if (fields == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -99,11 +84,9 @@ rdc_status_t RdcTelemetryModule::rdc_telemetry_fields_unwatch(rdc_gpu_field_t* f
 
   // Every library gets its fields; the first failure is returned.
   rdc_status_t result = RDC_ST_OK;
-  auto ite = fields_in_module.begin();
-  for (; ite != fields_in_module.end(); ite++) {
-    if (ite->second.size() > 0) {
-      rdc_status_t status =
-          ite->first->rdc_telemetry_fields_unwatch(&ite->second[0], ite->second.size());
+  for (auto& [library, library_fields] : fields_in_module) {
+    if (library_fields.size() > 0) {
+      rdc_status_t status = ((*library).*op)(&library_fields[0], library_fields.size());
       if (result == RDC_ST_OK) {
         result = status;
       }
@@ -140,7 +123,7 @@ void RdcTelemetryModule::get_fields_for_module(
       fields_in_module[found->second].push_back(fields[findex]);
     } else {
       RDC_LOG(RDC_DEBUG, "Unsupported field " << field_id_string(fields[findex].field_id));
-      rdc_gpu_field_value_t value;
+      rdc_gpu_field_value_t value = {};  // an integer 0, read at no time
       value.gpu_index = fields[findex].gpu_index;
       value.field_value.field_id = fields[findex].field_id;
       value.field_value.status = RDC_ST_NOT_SUPPORTED;

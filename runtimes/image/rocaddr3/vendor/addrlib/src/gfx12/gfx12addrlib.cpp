@@ -1285,7 +1285,7 @@ void Gfx12Lib::SanityCheckSurfSize(
         const ADDR_EXTENT3D  tailMaxDim    = GetMipTailDim(pIn->swizzleMode, pOut->blockExtent);
         const UINT_32        maxMipsInTail = GetMaxNumMipsInTail(pIn->swizzleMode, blockSizeLog2);
 
-        UINT_32  firstMipInTail = 0;
+        UINT_32  firstMipInTail = MaxMipLevels;
         for (INT_32 mipIdx = MaxMipLevels - 1; mipIdx >= 0; mipIdx--)
         {
             const ADDR_EXTENT3D  mipExtents = GetMipExtent(mip0Dims, mipIdx);
@@ -1298,12 +1298,8 @@ void Gfx12Lib::SanityCheckSurfSize(
             }
         }
 
-        for (INT_32  mipIdx = firstMipInTail - 1; mipIdx >= -1; mipIdx--)
+        for (INT_32 mipIdx = static_cast<INT_32>(firstMipInTail) - 1; mipIdx >= -1; mipIdx--)
         {
-            const ADDR_EXTENT3D  mipExtents     = GetMipExtent(mip0Dims, mipIdx);
-            const UINT_32        mipBlockWidth  = ShiftCeil(mipExtents.width,  Log2(pOut->blockExtent.width));
-            const UINT_32        mipBlockHeight = ShiftCeil(mipExtents.height, Log2(pOut->blockExtent.height));
-
             if (mipIdx < (static_cast<INT_32>(pIn->numMipLevels) - 1))
             {
                 dataChainSize += lastMipSize;
@@ -1311,6 +1307,10 @@ void Gfx12Lib::SanityCheckSurfSize(
 
             if (mipIdx >= 0)
             {
+                const ADDR_EXTENT3D  mipExtents     = GetMipExtent(mip0Dims, mipIdx);
+                const UINT_32        mipBlockWidth  = ShiftCeil(mipExtents.width,  Log2(pOut->blockExtent.width));
+                const UINT_32        mipBlockHeight = ShiftCeil(mipExtents.height, Log2(pOut->blockExtent.height));
+
                 lastMipSize = 4 * lastMipSize
                     - ((mipBlockWidth  & 1) ? mipBlockHeight : 0)
                     - ((mipBlockHeight & 1) ? mipBlockWidth  : 0)

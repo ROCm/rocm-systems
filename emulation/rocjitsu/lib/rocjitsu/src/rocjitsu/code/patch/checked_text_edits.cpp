@@ -7,12 +7,14 @@
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/analysis/instruction_boundaries.h"
+#include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/text_padding.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -143,19 +145,19 @@ Result decode_replacement(Decoder &decoder, std::span<const uint8_t> bytes, uint
 
 CheckedTextEdits::CheckedTextEdits(const AmdGpuCodeObject &source, Decoder &decoder,
                                    const InstructionBoundaries &boundaries,
-                                   const TextEditReferences &references)
-    : source_(source), decoder_(decoder), boundaries_(boundaries), references_(references) {}
+                                   const TextEditReferences &references,
+                                   rocjitsu::IsaFamily architecture)
+    : source_(source), architecture_(architecture), decoder_(decoder), boundaries_(boundaries),
+      references_(references) {}
 
-Result CheckedTextEdits::validate_source_extent(const AmdGpuCodeObject &source,
+Result CheckedTextEdits::validate_source_extent(const RewritableCodeObject &rewritable,
                                                 TextEditError &error) {
   error = {};
-  if (!source.is_valid() || source.text_sections().size() != 1) {
-    return reject(error, TextEditErrorCode::InvalidImage,
-                  "expected one allocated executable .text section");
-  }
+  const AmdGpuCodeObject &source = rewritable.object();
+  // The source is rewritable, so `.text` is its one allocated executable section and has a
+  // header (ElfAssumption::OneExecutableText). Editing also needs words to edit.
   const Section &text = *source.text_sections().front();
-  if ((text.flags() & (SHF_ALLOC | SHF_EXECINSTR)) != (SHF_ALLOC | SHF_EXECINSTR) ||
-      !text.sectionHeaderIndex() || text.size() == 0 || text.size() % 4 != 0 ||
+  if (text.size() == 0 || text.size() % 4 != 0 ||
       text.vaddr() > std::numeric_limits<uint64_t>::max() - text.size() ||
       text.sectionOffset() > source.image_size() ||
       text.size() > source.image_size() - text.sectionOffset()) {
@@ -165,12 +167,13 @@ Result CheckedTextEdits::validate_source_extent(const AmdGpuCodeObject &source,
 }
 
 FailureOr<TextEditReferences> CheckedTextEdits::collect_references(
-    const AmdGpuCodeObject &source, rocjitsu::IsaFamily architecture,
+    const RewritableCodeObject &rewritable, rocjitsu::IsaFamily architecture,
     const InstructionBoundaries &boundaries, const CodeObjectPatcher &patcher,
     std::span<const uint64_t> kernel_entries, TextEditError &error) {
-  if (validate_source_extent(source, error).failed()) {
+  if (validate_source_extent(rewritable, error).failed()) {
     return Result::failure();
   }
+  const AmdGpuCodeObject &source = rewritable.object();
   const Section &text = *source.text_sections().front();
   const std::vector<Elf64_Shdr> sections = patcher.section_headers();
   const auto aliases_text = [&](uint64_t offset, uint64_t size) {
@@ -200,19 +203,12 @@ FailureOr<TextEditReferences> CheckedTextEdits::collect_references(
                     ".text virtual addresses alias another allocated section");
     }
   }
-  if (patcher.has_relocations_within_text() || patcher.has_malformed_rocr_relocation_section() ||
-      patcher.has_rocr_rejected_none_relocation() || patcher.has_unsupported_relocation_to_text()) {
+  // Relocation sections are well formed (ElfAssumption::RelocationsRocrAccepts), and no loader
+  // write lands in `.text` (ElfAssumption::LoaderWritesInData). A section that names `.text` as its
+  // target, or a reference these edits cannot carry, is still refused here.
+  if (patcher.has_relocations_within_text() || patcher.has_unsupported_relocation_to_text()) {
     return reject(error, TextEditErrorCode::UnsupportedReferences,
                   "unsupported relocation place or reference to .text");
-  }
-  for (const Elf64_Shdr &section : sections) {
-    if ((section.sh_flags & (SHF_ALLOC | SHF_EXECINSTR)) == (SHF_ALLOC | SHF_EXECINSTR) &&
-        section.sh_size != 0 &&
-        elf_has_rocr_dynamic_write_in_range(image_bytes(source), header, sections, section.sh_addr,
-                                            section.sh_size)) {
-      return reject(error, TextEditErrorCode::UnsupportedReferences,
-                    "dynamic relocation overwrites executable source instructions");
-    }
   }
   TextEditReferences references;
   references.branch_addresses.assign(boundaries.reference_addresses().begin(),
@@ -336,7 +332,20 @@ Result CheckedTextEdits::validate_source_edits(std::span<const CheckedTextEdit> 
 
   for (const CheckedTextEdit &edit : edits) {
     const InstructionBoundaries::Entry *instruction = boundaries_.find(edit.offset);
-    if (!instruction || instruction->size != edit.expected.size()) {
+    if (edit.kind == CheckedTextEditKind::Cdna5TerminalExit) {
+      const InstructionBoundaries::Entry *end = boundaries_.find(edit.offset + 4);
+      const std::array<uint32_t, 2> expected = {
+          cdna5::build_sopp(cdna5::kSSendmsgSopp, {.simm16 = 3})[0],
+          build_s_endpgm(rocjitsu::IsaFamily::Cdna5).value()};
+      if (architecture_ != rocjitsu::IsaFamily::Cdna5 || edit.expected.size() != 8 ||
+          !instruction || instruction->size != 4 || !end || end->size != 4 || end->clause_member ||
+          end->clause || std::memcmp(edit.expected.data(), expected.data(), 8) != 0) {
+        return reject(error, TextEditErrorCode::InvalidInstruction,
+                      "edit does not cover a canonical CDNA5 terminal deallocation bundle",
+                      edit.offset);
+      }
+    } else if (edit.kind != CheckedTextEditKind::Instruction || !instruction ||
+               instruction->size != edit.expected.size()) {
       return reject(error, TextEditErrorCode::InvalidInstruction,
                     "edit does not cover one complete decoded source instruction", edit.offset);
     }

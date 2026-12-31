@@ -640,11 +640,17 @@ enumerate()
             read_property(
                 properties, "max_engine_clk_fcompute", agent_info.max_engine_clk_fcompute);
             read_property(properties, "local_mem_size", agent_info.local_mem_size);
-            read_property(properties, "fw_version", agent_info.fw_version.Value);
+            auto mec_fw_version = uint32_t{0};
+            read_property(properties, "fw_version", mec_fw_version);
             read_property(properties, "capability", agent_info.capability.Value);
             read_property(properties, "sdma_fw_version", agent_info.sdma_fw_version.Value);
-            agent_info.fw_version.Value &= 0x3ff;
+            // fw_version.uCode only has 10 bits. The full 16-bit compute version goes in
+            // sdma_fw_version, next to uCodeSDMA, where HSA_ENGINE_VERSION has room for it.
+            agent_info.fw_version.Value = mec_fw_version & 0x3ff;
             agent_info.sdma_fw_version.Value &= 0x3ff;
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+            agent_info.sdma_fw_version.uCodeCompute = mec_fw_version & 0xffff;
+#endif
             agent_info.workgroup_max_size = workgrp_max;  // hardcoded in hsa-runtime
             agent_info.workgroup_max_dim  = {workgrp_max, workgrp_max, workgrp_max};
             agent_info.grid_max_size      = grid_max;  // hardcoded in hsa-runtime
