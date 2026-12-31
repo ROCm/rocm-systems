@@ -1,5 +1,5 @@
 outs:
-- md5: 2ae5a189e246f8ab6c646d7a49408434
-  size: 291396
+- md5: 4cf4506d41109051eee996d0e7e681d4
+  size: 291942
   hash: md5
   path: pal_lz4.lib

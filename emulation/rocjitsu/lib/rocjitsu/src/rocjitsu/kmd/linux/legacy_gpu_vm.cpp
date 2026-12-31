@@ -28,7 +28,7 @@ constexpr VmAccessOutcome vm_access_outcome(CopyOutcome outcome) {
 
 class FaultedDeferredTransfer final : public VmDeferredTransfer {
 public:
-  void submit() override {}
+  void submit(CacheAllocation) override {}
   [[nodiscard]] VmAccessOutcome poll(std::span<std::byte>) override {
     return VmAccessOutcome::Faulted;
   }
@@ -39,6 +39,143 @@ public:
 };
 
 } // namespace
+
+// The legacy KMD target provides the host futex calls used by these backing locks.
+// Keep this path with its caller so standalone VM consumers can link independently.
+size_t
+LegacyAddressSpace::try_read_strided(const VmStridedRead &read, std::span<std::byte> dst,
+                                     uint32_t vmid,
+                                     const std::shared_ptr<util::DistributedSharedMutex> &expected,
+                                     const VmLocalGrantView &grant) const {
+  // The ordinary page walk checks allocator bounds outside the table lock.
+  if constexpr (kCheckAsanBacking) {
+    return 0;
+  }
+  if (!expected || !read.row_bytes || read.row_bytes > read.dst_pitch ||
+      dst.size() % read.dst_pitch) {
+    return 0;
+  }
+  auto request = borrow_page_table_request(vmid, *expected);
+  if (!request.owns_lock()) {
+    return 0;
+  }
+  std::shared_lock table_lock(*request.page_table_mutex_);
+  const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
+  // Resolve and prefetch only in-page spans. Short rows still complete as
+  // a unit. In wide rows, restart the contiguous read grid at each page.
+  std::array<ResolvedRead, GpuVmAccess::kMaxReadRows> spans;
+  size_t resolved = 0;
+  uint64_t page_number = UINT64_MAX;
+  const LegacyPageTableEntry *pte = nullptr;
+  uint64_t row = read.address;
+  size_t offset = 0, column = 0;
+  while (resolved < spans.size() && offset < dst.size()) {
+    const uint64_t address = row + column;
+    const size_t in_page = PAGE_SIZE - (address & PAGE_MASK);
+    const size_t bytes =
+        read.row_bytes > GpuVmAccess::kMaxContiguousBytes
+            ? std::min({read.row_bytes - column, GpuVmAccess::kMaxContiguousBytes, in_page})
+            : read.row_bytes;
+    if (bytes > in_page || !grant.covers(address, bytes)) {
+      break;
+    }
+    if (address >> PAGE_SHIFT != page_number) {
+      const auto page = request.page_table_->find(address >> PAGE_SHIFT);
+      if (page == request.page_table_->end() || page->second.host_extents.size() != 1) {
+        break;
+      }
+      page_number = address >> PAGE_SHIFT;
+      pte = &page->second;
+    }
+    const LegacyHostExtent *extent = contiguous_extent(*pte, address, bytes);
+    if (!extent) {
+      break;
+    }
+    auto *host = extent->host_ptr + ((address & PAGE_MASK) - extent->gpu_page_offset);
+    static_assert(GpuVmAccess::kMaxContiguousBytes <= UINT32_MAX);
+    spans[resolved++] = {address, host, offset, static_cast<uint32_t>(bytes),
+                         extent->owner == LegacyHostExtentOwner::DriverSealedRam};
+    for (size_t line = 0; line < bytes; line += 64) {
+      __builtin_prefetch(host + line);
+    }
+    offset += bytes;
+    column += bytes;
+    if (column == read.row_bytes) {
+      row += read.stride;
+      offset += read.dst_pitch - read.row_bytes;
+      column = 0;
+    }
+  }
+
+  // Grant retirement is independent of the table and mapping leases.
+  // Recheck it immediately before every original contiguous transfer.
+  BackingReadLocks locks;
+  size_t done = 0;
+  while (done < resolved) {
+    const auto &span = spans[done];
+    if (span.sealed) {
+      if (!grant.covers(span.address, span.bytes)) {
+        break;
+      }
+      copy_sealed_row(span.address, span.host, dst.data() + span.offset, span.bytes, locks);
+      ++done;
+      continue;
+    }
+    size_t end = done + 1;
+    while (end < resolved && !spans[end].sealed) {
+      ++end;
+    }
+    done += copy_guarded_spans(grant, std::span(spans).subspan(done, end - done), dst, locks);
+    if (done != end) {
+      break;
+    }
+  }
+  return done == resolved ? offset : spans[done].offset;
+}
+
+VmAccessOutcome LegacyAddressSpace::try_read_local_uc_words(
+    uint64_t address, std::span<uint32_t> dst, uint32_t vmid, Mtype instruction_mtype,
+    const VmLocalGrantView &grant, const std::function<void(uint64_t)> &count_word) const {
+  if constexpr (kCheckAsanBacking) {
+    return VmAccessOutcome::Complete;
+  }
+  if ((address & 3) || dst.empty() || dst.size() > (64 - (address & 63)) / sizeof(uint32_t)) {
+    return VmAccessOutcome::Complete;
+  }
+  const FaultDispatch fault_dispatch(*this);
+  VmAccessOutcome outcome = VmAccessOutcome::Complete;
+  with_page_mapping(address, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage) {
+    if (!pte || pte->host_extents.size() != 1 ||
+        effective_mtype(instruction_mtype, pte->mtype) != Mtype::UC) {
+      return false;
+    }
+    const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
+    const LegacyHostExtent *extent = contiguous_extent(*pte, address, dst.size_bytes());
+    if (!extent) {
+      return false;
+    }
+    auto *host = extent->host_ptr + ((address & PAGE_MASK) - extent->gpu_page_offset);
+    // The PTE and host mapping are pinned. Grant retirement is independent
+    // of both, so check it before each transaction. Keep the same stripe
+    // locks, guarded copy, staging and fault address as a single-word read.
+    for (uint32_t &result : dst) {
+      if (!grant.covers(address, sizeof(result))) {
+        break;
+      }
+      count_word(address);
+      uint32_t word;
+      if (!copy_backing_span(address, 0, host, &word, sizeof(word), vmid, false)) {
+        outcome = VmAccessOutcome::Faulted;
+        break;
+      }
+      result = word;
+      address += sizeof(word);
+      host += sizeof(word);
+    }
+    return true;
+  });
+  return outcome;
+}
 
 class LegacyGpuVmAdapter::Binding final : public AddressSpaceTranslator,
                                           public PhysicalMemoryAccess {
@@ -100,11 +237,40 @@ public:
                                                     expected_mtype, original_request_mutex_);
   }
 
+  [[nodiscard]] size_t try_read_strided(PhysicalMemoryAccess &physical,
+                                        const VmLocalGrantView &grant, const VmStridedRead &read,
+                                        std::span<std::byte> dst) const override {
+    if (&physical != static_cast<const PhysicalMemoryAccess *>(this)) {
+      return 0;
+    }
+    return address_space_->try_read_strided(read, dst, vmid_, original_request_mutex_, grant);
+  }
+
+  [[nodiscard]] bool try_fetch_mapped(PhysicalMemoryAccess &physical, const VmLocalGrantView &grant,
+                                      uint64_t address, std::span<std::byte> bytes) const override {
+    // In this binding a mapped GPU page is fetchable. Validate the entire
+    // extent and keep its page-table lease through the guarded backing copy.
+    return &physical == static_cast<const PhysicalMemoryAccess *>(this) &&
+           address_space_->try_copy_contiguous(address, bytes.data(), bytes.size(), vmid_,
+                                               /*into_memory=*/false, &grant);
+  }
+
   [[nodiscard]] bool try_read_uncached_ram(PhysicalMemoryAccess &physical, uint64_t address,
                                            std::span<std::byte> bytes) const override {
     return &physical == static_cast<const PhysicalMemoryAccess *>(this) &&
            admit_access(address, bytes.size(), VmAccessKind::Read) &&
            address_space_->try_read_uncached_ram(address, bytes, vmid_, original_request_mutex_);
+  }
+
+  [[nodiscard]] VmAccessOutcome
+  try_read_local_uc_words(PhysicalMemoryAccess &physical, const VmLocalGrantView &grant,
+                          uint64_t address, std::span<uint32_t> dst, Mtype instruction_mtype,
+                          const std::function<void(uint64_t)> &count_word) const override {
+    if (&physical != static_cast<const PhysicalMemoryAccess *>(this)) {
+      return VmAccessOutcome::Complete;
+    }
+    return address_space_->try_read_local_uc_words(address, dst, vmid_, instruction_mtype, grant,
+                                                   count_word);
   }
 
   [[nodiscard]] std::shared_ptr<const PrtRanges> nonresident_prt_ranges() const override {
@@ -115,6 +281,12 @@ public:
                             uint64_t end) const override {
     return page_policies_ && address_space_->local_ingress_mapped(
                                  spans, begin, end, vmid_, original_request_mutex_, page_policies_);
+  }
+
+  uint64_t read_mapping_generation(const PhysicalMemoryAccess *physical) const override {
+    // This binding uses the default, unconditional PT admission. A different
+    // physical transport may require an independent permit.
+    return physical == this && page_policies_ ? page_policies_->generation() : 0;
   }
 
   const VmLocalGrants *local_grants() const override {
@@ -168,10 +340,11 @@ public:
         if (route.route != VmDataRoute::Local || route.candidate != LegacyDeferredCandidate::None) {
           return {.outcome = VmAccessOutcome::Faulted};
         }
-      }
-      // Atomics also mutate backing without entering the deferred WRITE path.
-      if (access == VmAccessKind::Atomic && !raw_write_route_is_local(address, size)) {
-        return {.outcome = VmAccessOutcome::Faulted};
+        if (access == VmAccessKind::Atomic &&
+            !(route.synchronous_peer_atomic && route.first_extent_bytes >= size) &&
+            !raw_write_route_is_local(address, size)) {
+          return {.outcome = VmAccessOutcome::Faulted};
+        }
       }
     }
     return access_admission_ ? access_admission_(address, size, access) : VmAccessAdmission{};
@@ -345,18 +518,30 @@ public:
     if (bytes.empty() || bytes.size() - 1 > std::numeric_limits<uint64_t>::max() - address) {
       return {.outcome = VmAccessOutcome::Malformed, .report_translation_fault = true};
     }
+    bool admitted = false;
     if (data_route_) {
-      const auto route = data_route(address, bytes.size(), access);
-      if (route.candidate != LegacyDeferredCandidate::None) {
-        return {.outcome = VmAccessOutcome::Faulted, .report_translation_fault = true};
-      }
-      if (route.first_extent_bytes != 0) {
-        bytes = bytes.first(std::min(bytes.size(), route.first_extent_bytes));
+      // A uniform grant supplies both the local route and read permission.
+      // Check publication again at admission, including after a frontend
+      // lookup that may have raced retirement.
+      const auto *publication = local_grants_.publication();
+      const auto epoch = publication ? publication->load(std::memory_order_acquire) : 0;
+      if (publication && local_grants_.find(address, bytes.size())) {
+        admitted = publication->load(std::memory_order_acquire) == epoch;
+      } else {
+        const auto route = data_route_(address, bytes.size(), access);
+        if (route.candidate != LegacyDeferredCandidate::None) {
+          return {.outcome = VmAccessOutcome::Faulted, .report_translation_fault = true};
+        }
+        if (route.first_extent_bytes != 0) {
+          bytes = bytes.first(std::min(bytes.size(), route.first_extent_bytes));
+        }
       }
     }
-    const VmAccessAdmission admission = admit_access(address, bytes.size(), access);
-    if (!admission) {
-      return {.outcome = admission.outcome, .report_translation_fault = true};
+    if (!admitted) {
+      const VmAccessAdmission admission = admit_access(address, bytes.size(), access);
+      if (!admission) {
+        return {.outcome = admission.outcome, .report_translation_fault = true};
+      }
     }
     const auto step = address_space_->read_step(
         address, std::span<uint8_t>(reinterpret_cast<uint8_t *>(bytes.data()), bytes.size()),
@@ -405,24 +590,26 @@ public:
     return address_space_->pte_mtype(address, vmid_);
   }
 
-  [[nodiscard]] VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
+  void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const override {
     // The binding retains its registration's request mutex. Acquiring it
     // directly still revalidates the VMID before exposing page-table state.
-    auto guard = address_space_->acquire_page_table_request(vmid_, original_request_mutex_);
+    auto guard = original_request_mutex_
+                     ? address_space_->borrow_page_table_request(vmid_, *original_request_mutex_)
+                     : address_space_->acquire_page_table_request(vmid_);
     if (!mutation_epoch_ || !guard.cacheable()) {
-      return {.mtype = guard.owns_lock() ? address_space_->pte_mtype(address, guard)
+      slot = {.mtype = guard.owns_lock() ? address_space_->pte_mtype(address, guard)
                                          : query_mtype(address)};
+      return;
     }
-    bool may_batch_private_uc = false, may_batch_private_ram = false;
-    const auto mtype =
-        address_space_->pte_mtype(address, guard, &may_batch_private_uc, &may_batch_private_ram);
-    return {.mtype = mtype,
-            .may_batch_private_uc = may_batch_private_uc,
-            .may_batch_private_ram = may_batch_private_ram,
-            .begin = address & ~(kLegacyPageSize - 1),
-            .size = kLegacyPageSize,
-            .mutation_epoch = mutation_epoch_,
-            .captured_epoch = mutation_epoch_->value.load(std::memory_order_relaxed)};
+    slot.mtype = address_space_->pte_mtype(address, guard, &slot, page_policies_.get());
+    slot.begin = address & ~(kLegacyPageSize - 1);
+    slot.size = kLegacyPageSize;
+    // Many CUs refill independent slots from the same page table. Keep an
+    // existing reference to its token without contending on the shared count.
+    if (slot.mutation_epoch != mutation_epoch_) {
+      slot.mutation_epoch = mutation_epoch_;
+    }
+    slot.captured_epoch = mutation_epoch_->value.load(std::memory_order_relaxed);
   }
 
   [[nodiscard]] VmTranslationResult probe_translation(uint64_t address, std::size_t size,
@@ -795,7 +982,6 @@ AddressSpaceHandle LegacyGpuVmAdapter::register_address_space(
   if (binding->initialize(std::move(registration), diagnostic.emitter()).failed()) {
     // Diagnostic sinks may query the adapter, so deliver outside its mutex.
     lock.unlock();
-    // Explicit emit propagates sink exceptions; destructor delivery catches them.
     (void)(emit_error.emit() << diagnostic.message()).emit();
     return {};
   }

@@ -68,7 +68,16 @@ impl Reader {
         if size == 0 {
             return Err(INVALID_CODE_OBJECT);
         }
-        if size > isize::MAX as usize || offset.checked_add(size).is_none() {
+        // Reject an incomplete object before allocating its advertised size.
+        // A truncated object can also race the positional read below.
+        let file_size = file.metadata().map_err(|_| INVALID_FILE)?.len();
+        if (offset as u64)
+            .checked_add(size as u64)
+            .is_none_or(|end| end > file_size)
+        {
+            return Err(INVALID_CODE_OBJECT);
+        }
+        if size > isize::MAX as usize {
             return Err(OUT_OF_RESOURCES);
         }
         let mut bytes = Vec::new();
@@ -76,8 +85,13 @@ impl Reader {
             .try_reserve_exact(size)
             .map_err(|_| OUT_OF_RESOURCES)?;
         bytes.resize(size, 0);
-        rocddi::host::file::read_exact_at(file, &mut bytes, offset as u64)
-            .map_err(|_| INVALID_FILE)?;
+        rocddi::host::file::read_exact_at(file, &mut bytes, offset as u64).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                INVALID_CODE_OBJECT
+            } else {
+                INVALID_FILE
+            }
+        })?;
         let storage = crate::platform::code_object_file_uri(file, offset, size)
             .map_or(ReaderStorage::Memory, |uri| ReaderStorage::File { uri });
         Ok(Self {
@@ -132,7 +146,7 @@ pub(crate) struct CodeSymbol {
     /// Whether a variable is read-only.
     pub(crate) is_const: bool,
     /// Kernel argument segment byte size.
-    pub(crate) kernarg_size: u32,
+    pub(crate) kernarg_segment_size: u32,
     /// Kernel argument segment alignment.
     pub(crate) kernarg_alignment: u32,
     /// Kernel group segment byte size.
@@ -186,9 +200,23 @@ pub(crate) fn loaded_host_range(
     address: usize,
     size: usize,
 ) -> Result<Option<usize>, Status> {
-    for executable in loader.executables.values() {
-        match executable.core.host_range(address as u64, size) {
-            Ok(Some(host)) => return Ok(Some(host)),
+    Ok(loaded_host_mapping(loader, address, size)?.map(|(host, _)| host))
+}
+
+/// Resolves live loader backing and its local-memory owner, if any.
+/// A caller-owned image's read-only inspection snapshot is never a mapping.
+pub(crate) fn loaded_host_mapping(
+    loader: &LoaderState,
+    address: usize,
+    size: usize,
+) -> Result<Option<(usize, Option<HsaAgent>)>, Status> {
+    for object in loader.executables.values().flat_map(|e| e.core.loaded()) {
+        match object.image.host_range(address as u64, size) {
+            Ok(Some(host)) => {
+                let owner = (object.metadata.kind == LOADER_OBJECT_KIND_AGENT)
+                    .then_some(object.metadata.agent);
+                return Ok(Some((host, owner)));
+            }
             Ok(None) => {}
             Err(rocloader::Error::InvalidRange) => return Err(INVALID_ALLOCATION),
             Err(error) => return Err(map_loader_error(error)),
@@ -197,23 +225,40 @@ pub(crate) fn loaded_host_range(
     Ok(None)
 }
 
-/// Resolves a loaded range for read-only inspection, including staged images.
+/// Resolves a loaded address for read-only inspection. Caller-owned mappings
+/// may change CPU permissions, so look up their readable alias at query time.
 pub(crate) fn loaded_query_host_range(
-    loader: &LoaderState,
+    runtime: &HsaSession,
     address: usize,
 ) -> Result<Option<usize>, Status> {
-    for executable in loader.executables.values() {
-        for object in executable.core.loaded() {
-            if let Some(host) = object
-                .image
-                .query_host_range(address as u64, 1)
-                .map_err(map_loader_error)?
-            {
-                return Ok(Some(host));
-            }
-        }
+    let device = address as u64;
+    let Some(object) = runtime
+        .loader
+        .executables
+        .values()
+        .flat_map(|executable| executable.core.loaded())
+        .find(|object| object.image.contains(device))
+    else {
+        return Ok(None);
+    };
+    if let Some(host) = object
+        .image
+        .host_range(device, 1)
+        .map_err(map_loader_error)?
+    {
+        return Ok(Some(host));
     }
-    Ok(None)
+    if let Ok(Some(host)) =
+        crate::memory::pointer::registered_host_address(runtime, address, 1, ACCESS_PERMISSION_RO)
+    {
+        return Ok(Some(host));
+    }
+    // For a device-only or unknown mapping, only the relocated snapshot
+    // is safe to inspect. It cannot reflect later writes to the destination.
+    object
+        .image
+        .query_host_range(device, 1)
+        .map_err(map_loader_error)
 }
 
 /// Maps an HSA symbol handle to its loader-owned executable and agent scope.

@@ -27,8 +27,8 @@ template <int Lanes, bool Packed, typename Function> void check(Function functio
           for (uint64_t exec_mask : {0ULL, 0xaaaaaaaaaaaaaaaaULL, ~0ULL}) {
             auto actual = input;
             auto expected = input;
-            uint64_t mode = (selection & 1 ? RJ_ARITH_PK_LO_A_HIGH : 0) |
-                            (selection & 2 ? RJ_ARITH_PK_LO_B_HIGH : 0);
+            uint64_t mode = (selection & 1 ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0) |
+                            (selection & 2 ? RJ_INTERNAL_ARITH_PK_LO_B_HIGH : 0);
             for (int lane = 0; lane < Lanes; ++lane) {
               if ((exec_mask >> lane) & 1) {
                 expected.v[destination][lane] = input.v[Packed ? selection & 1 : 0][lane];
@@ -43,7 +43,7 @@ template <int Lanes, bool Packed, typename Function> void check(Function functio
             } else {
               error = function(cpu | semantics, exec_mask, mode, actual.v + destination, actual.v);
             }
-            ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+            ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
             for (int word = 0; word < 2; ++word) {
               for (int lane = 0; lane < Lanes; ++lane) {
                 EXPECT_EQ(actual.v[destination + word][lane], expected.v[destination + word][lane]);
@@ -57,7 +57,7 @@ template <int Lanes, bool Packed, typename Function> void check(Function functio
   }
 }
 } // namespace
-TEST(PairMove, Mov64Wave32) { check<32, false>(rj_arith_v_mov_b64_w32); }
-TEST(PairMove, Mov64Wave64) { check<64, false>(rj_arith_v_mov_b64_w64); }
-TEST(PairMove, PackedWave32) { check<32, true>(rj_arith_v_pk_mov_b32_w32); }
-TEST(PairMove, PackedWave64) { check<64, true>(rj_arith_v_pk_mov_b32_w64); }
+TEST(PairMove, Mov64Wave32) { check<32, false>(rj_internal_arith_v_mov_b64_w32); }
+TEST(PairMove, Mov64Wave64) { check<64, false>(rj_internal_arith_v_mov_b64_w64); }
+TEST(PairMove, PackedWave32) { check<32, true>(rj_internal_arith_v_pk_mov_b32_w32); }
+TEST(PairMove, PackedWave64) { check<64, true>(rj_internal_arith_v_pk_mov_b32_w64); }

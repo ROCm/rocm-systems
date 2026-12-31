@@ -30,23 +30,26 @@ template <bool Bf16> __m512 widen(__m512i words, int shift, uint32_t negate) {
 template <bool Bf16>
 void dot(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint32_t *a,
          const uint32_t *b, const uint32_t *c) {
-  const int a0 = instruction_flags & RJ_ARITH_DOT_LO_A_HIGH ? 16 : 0;
-  const int b0 = instruction_flags & RJ_ARITH_DOT_LO_B_HIGH ? 16 : 0;
-  const int a1 = instruction_flags & RJ_ARITH_DOT_HI_A_LOW ? 0 : 16;
-  const int b1 = instruction_flags & RJ_ARITH_DOT_HI_B_LOW ? 0 : 16;
-  const auto neg_c = _mm512_set1_epi32(instruction_flags & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0);
+  const int a0 = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH ? 16 : 0;
+  const int b0 = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH ? 16 : 0;
+  const int a1 = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW ? 0 : 16;
+  const int b1 = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW ? 0 : 16;
+  const auto neg_c =
+      _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0);
   for (int lane = 0; lane < 32; lane += 16) {
     auto va = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(a + lane));
     auto vb = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane));
     auto acc = _mm512_castsi512_ps(_mm512_xor_si512(
         _mm512_and_si512(
             _mm512_loadu_si512(reinterpret_cast<const __m512i *>(c + lane)),
-            _mm512_set1_epi32(instruction_flags & RJ_ARITH_DOT_ABS_C ? 0x7fffffff : -1)),
+            _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffff : -1)),
         neg_c));
-    auto low = _mm512_mul_ps(widen<Bf16>(va, a0, instruction_flags & RJ_ARITH_DOT_NEG_LO_A),
-                             widen<Bf16>(vb, b0, instruction_flags & RJ_ARITH_DOT_NEG_LO_B));
-    auto high = _mm512_mul_ps(widen<Bf16>(va, a1, instruction_flags & RJ_ARITH_DOT_NEG_HI_A),
-                              widen<Bf16>(vb, b1, instruction_flags & RJ_ARITH_DOT_NEG_HI_B));
+    auto low =
+        _mm512_mul_ps(widen<Bf16>(va, a0, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_A),
+                      widen<Bf16>(vb, b0, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_B));
+    auto high =
+        _mm512_mul_ps(widen<Bf16>(va, a1, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_A),
+                      widen<Bf16>(vb, b1, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_B));
     acc = _mm512_add_ps(_mm512_add_ps(low, high), acc);
     _mm512_mask_storeu_epi32(d + lane, __mmask16(exec_mask >> lane), _mm512_castps_si512(acc));
   }

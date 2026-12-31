@@ -41,6 +41,7 @@ Vp9VideoParser::Vp9VideoParser() {
     curr_surface_width_ = 0;
     curr_surface_height_ = 0;
     reconfig_option_ = ROCDEC_RECONFIG_NEW_SURFACES;
+    memset(&accepted_color_config_, 0, sizeof(Vp9ColorConfig));
 }
 
 Vp9VideoParser::~Vp9VideoParser() {
@@ -109,13 +110,15 @@ ParserResult Vp9VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
         } else {
             // Init Roc decoder for the first time or reconfigure the existing decoder
             if (new_seq_activated_) {
-                new_seq_activated_ = false;
                 if ((ret = FlushDpb()) != PARSER_OK) {
                     return ret;
                 }
+                // Keep new_seq_activated_ set when the callback rejects the sequence, so that the
+                // next frame calls it again instead of being decoded without a decoder.
                 if ((ret = NotifyNewSequence(&uncompressed_header_)) != PARSER_OK) {
                     return ret;
                 }
+                new_seq_activated_ = false;
             }
 
             if (uncompressed_header_.show_existing_frame) {
@@ -274,6 +277,7 @@ ParserResult Vp9VideoParser::NotifyNewSequence(Vp9UncompressedHeader *p_uncomp_h
         FunctionExitLog(g_rocdec_logger);
         return PARSER_FAIL;
     } else {
+        accepted_color_config_ = p_uncomp_header->color_config;
         FunctionExitLog(g_rocdec_logger);
         return PARSER_OK;
     }
@@ -664,6 +668,16 @@ ParserResult Vp9VideoParser::ParseUncompressedHeaderBody(uint8_t *p_stream, size
         return PARSER_OUT_OF_RANGE;
     }
 
+    // A key frame or an intra only frame can also change the bit depth or the chroma subsampling, for example where
+    // adaptive streaming switches between profile 0 (8 bit) and profile 2 (10 bit) renditions of the same size. A
+    // decoder is created for one bit depth and chroma format, so such a frame starts a new sequence too. It is compared
+    // with the format of the last sequence that the sequence callback accepted, not with the frame before it: the
+    // frames after a change that the callback rejected, or that NotifyNewSequence() can't report, keep the new format,
+    // and none of them may reach the decoder of the old one.
+    const bool format_changed = p_uncomp_header->color_config.bit_depth != accepted_color_config_.bit_depth ||
+                                p_uncomp_header->color_config.subsampling_x != accepted_color_config_.subsampling_x ||
+                                p_uncomp_header->color_config.subsampling_y != accepted_color_config_.subsampling_y;
+
     // Arbitrary size change is only supported on key frames. For other frame types, particularly inter-coded frames, only size down is
     // supported where the existing surface can be reused.
     if (pic_width_ != p_uncomp_header->frame_size.frame_width || pic_height_ != p_uncomp_header->frame_size.frame_height) {
@@ -676,11 +690,21 @@ ParserResult Vp9VideoParser::ParseUncompressedHeaderBody(uint8_t *p_stream, size
         } else {
             if (pic_width_ <= curr_surface_width_ && pic_height_ <= curr_surface_height_) {
                 reconfig_option_ = ROCDEC_RECONFIG_KEEP_SURFACES; // Keep the existing surfaces
-            } else {
+            } else if (!(frame_is_intra_ && format_changed && accepted_color_config_.bit_depth != 0)) {
+                // An intra only frame that changes the format gets new surfaces of its own size below, so it can also be
+                // larger, but only after a sequence was accepted: a stream that starts with an intra only frame stays
+                // unsupported, as the reference slots that frame doesn't refresh hold no picture.
                 ErrorLog(g_rocdec_logger, "VP9 video size (up) change on non-key frames is not supported.");
                 return PARSER_WRONG_STATE;
             }
         }
+        new_seq_activated_ = true;
+    }
+    // A frame that changes the format gets new surfaces of its own size, whether its size changed or not.
+    if (format_changed) {
+        curr_surface_width_ = pic_width_;
+        curr_surface_height_ = pic_height_;
+        reconfig_option_ = ROCDEC_RECONFIG_NEW_SURFACES;
         new_seq_activated_ = true;
     }
     uncomp_header_size_ = (offset + 7) >> 3;
@@ -1152,9 +1176,10 @@ void Vp9VideoParser::LoopFilterFrameInit(Vp9UncompressedHeader *p_uncomp_header)
             }
             lvl_seg = std::clamp(lvl_seg, 0, VP9_MAX_LOOP_FILTER);
         }
-        if (p_uncomp_header->loop_filter_params.loop_filter_delta_update == 0) {
-            memset(lvl_lookup_[seg_id], lvl_seg, VP9_MAX_REF_FRAMES * MAX_MODE_LF_DELTAS * sizeof(uint8_t));
-        }
+        // 8.8.1 leaves lvl_lookup_[seg_id][kVp9IntraFrame][1] unwritten when the deltas are
+        // enabled, and the whole table is copied into the segment parameters, so seed every
+        // entry here rather than ship one the previous frame left behind.
+        memset(lvl_lookup_[seg_id], lvl_seg, VP9_MAX_REF_FRAMES * MAX_MODE_LF_DELTAS * sizeof(uint8_t));
         if (p_uncomp_header->loop_filter_params.loop_filter_delta_enabled) {
             // The deltas are signed and the defaults alone include -1. Left shifting a
             // negative value is undefined, so scale by the equivalent multiplier instead.

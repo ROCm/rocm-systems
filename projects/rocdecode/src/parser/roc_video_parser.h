@@ -79,6 +79,13 @@ typedef struct {
 #define INIT_SEI_MESSAGE_COUNT 16  // initial SEI message count
 #define INIT_SEI_PAYLOAD_BUF_SIZE (1024u * 1024u)  // initial SEI payload buffer size, 1 MB
 #define DECODE_BUF_POOL_EXTENSION 2
+// The decode buffer pool size is reported as RocdecVideoFormat::min_num_decode_surfaces, a uint8_t, and an index of
+// 0xFF means no picture, so the pool can't hold more than 255 pictures. The pool grows to a DPB size plus
+// max_display_delay. The largest DPB size it uses is 20: the AV1 parser doubles its buffer pool (BUFFER_POOL_MAX_SIZE)
+// to hold the film grain output frames. A larger delay can't fit.
+#define MAX_DEC_BUF_POOL_SIZE 255
+#define MAX_DEC_BUF_POOL_DPB_SIZE 20
+#define MAX_DISPLAY_DELAY (MAX_DEC_BUF_POOL_SIZE - MAX_DEC_BUF_POOL_DPB_SIZE)
 
 #define CHECK_ALLOWED_RANGE(str, val, min, max) { \
     if (val < min || val > max) { \
@@ -129,6 +136,11 @@ public:
     virtual rocDecStatus Initialize(RocdecParserParams *pParams);
     virtual rocDecStatus ParseVideoData(RocdecSourceDataPacket *pData) = 0;     // pure virtual: implemented by derived class
     virtual rocDecStatus UnInitialize() = 0;     // pure virtual: implemented by derived class
+    /*! \brief Calls the display callback, if one is set, once with a NULL RocdecParserDispInfo: the end of stream
+     *  notification that ROCDEC_PKT_NOTIFY_EOS asks for. Call it after ParseVideoData() has handled the
+     *  ROCDEC_PKT_ENDOFSTREAM packet, which outputs every remaining picture, so that this is the last display callback.
+     */
+    void NotifyEndOfStream();
     /**
      * @brief function to to release surface with pic_idx and mark it for reuse, can be called from a different thread than decode thread
      * @brief calling thread is responsible for synchronizing
@@ -209,7 +221,7 @@ protected:
     /*! \brief Function to check the initially set (by decoder) decode buffer pool size and adjust if needed
      *  \param dpb_size The DPB buffer size of the current sequence
      */
-    void CheckAndAdjustDecBufPoolSize(int dpb_size);
+    void CheckAndAdjustDecBufPoolSize(uint32_t dpb_size);
 
     /*! \brief Callback function to output decoded pictures from DPB for post-processing.
      * \param [in] no_delay Indicator to override the display delay parameter with no delay

@@ -25,11 +25,20 @@ namespace {
 using namespace rocjitsu::arith::test;
 
 // Interpret source encodings independently of production conversion helpers.
-float decode(int source, uint32_t raw) {
-  uint32_t bits = source == 0   ? raw
-                  : source == 1 ? uint32_t(conversion_reencode(uint16_t(raw), 10, 15, 23, 127))
-                                : raw << 16;
-  return std::bit_cast<float>(bits);
+float decode(int source, uint32_t raw, bool flush_input) {
+  if (source == 0) {
+    return std::bit_cast<float>(flush_input && (raw & 0x7f800000U) == 0 ? (raw & 0x80000000U)
+                                                                        : raw);
+  }
+  if (source == 1) {
+    uint16_t h = uint16_t(raw);
+    if (flush_input && (h & 0x7c00U) == 0) {
+      h &= 0x8000U;
+    }
+    return std::bit_cast<float>(uint32_t(conversion_reencode(h, 10, 15, 23, 127)));
+  }
+  uint32_t b = uint32_t(uint16_t(raw)) << 16;
+  return std::bit_cast<float>(flush_input && (b & 0x7f800000U) == 0 ? (b & 0x80000000U) : b);
 }
 
 // Bind operand shapes once, then share contracts, arithmetic and aliases across
@@ -43,9 +52,10 @@ void check(Call call) {
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Sources a,
                     Sources b, Sources c) {
     if constexpr (Stochastic || (!Gfx1250 && Src == 0)) {
-      return call(flags, exec_mask, mode, d, a, b, c);
+      return call(flags, exec_mask, mode, RegisterOperand{d}, a, RegisterOperand{b},
+                  RegisterOperand{c});
     } else {
-      return call(flags, exec_mask, mode, d, a, c);
+      return call(flags, exec_mask, mode, RegisterOperand{d}, a, RegisterOperand{c});
     }
   };
   constexpr int elements = Gfx1250 ? (bits == 6 ? 16 : 8) : 32;
@@ -101,6 +111,7 @@ void check(Call call) {
         return invoke(flags, ~Mask(0), mode, nullptr, nullptr, nullptr, nullptr);
       },
       0);
+  constexpr int src_fraction = Src == 0 ? 23 : Src == 1 ? 10 : 7;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       for (int scenario = 0; scenario < 5; ++scenario) {
@@ -110,18 +121,26 @@ void check(Call call) {
         Mask exec_mask = exec_mask_for_case<Lanes>(scenario);
         uint64_t flags =
             cpu | semantics |
-            (scenario % 2 ? RJ_ARITH_FP16_OVFL | (Src == 0 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0)
-                          : 0);
+            (scenario % 2
+                 ? RJ_INTERNAL_ARITH_FP16_OVFL |
+                       ((!Gfx1250 || Src == 0) ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0)
+                 : 0);
         auto actual = input, expected = input;
         int error = invoke(flags, exec_mask, 0, actual.v + destination, actual.v, actual.v + 32,
                            actual.v + 48);
-        bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
-        ASSERT_EQ(error, exact ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
-        if (!exact) {
+        bool exact = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                     semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool status_rejected =
+            !Gfx1250 && Src != 2 &&
+            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool rejected = (Gfx1250 && exact) || status_rejected;
+        ASSERT_EQ(error, Gfx1250 && exact  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                         : status_rejected ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                           : RJ_INTERNAL_ARITH_SUCCESS);
+        if (!rejected) {
           for (int lane = 0; lane < Lanes; ++lane) {
             int exponent = (input.v[48][lane] >> 23) & 255;
-            if (!((exec_mask >> lane) & 1) || (!Gfx1250 && exponent == 255)) {
+            if (!((exec_mask >> lane) & 1)) {
               continue;
             }
             for (int word = 0; word < words; ++word) {
@@ -133,21 +152,24 @@ void check(Call call) {
                                              ? input.v[element][lane]
                                              : input.v[(element % 2 ? 32 : 0) + element / 2][lane])
                                       : input.v[element / 2][lane] >> ((element % 2) * 16);
-              if (Src == 0 && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) &&
-                  (raw & 0x7f800000U) == 0) {
-                raw &= 0x80000000U;
-              }
-              float value = exponent == 255
-                                ? std::numeric_limits<float>::quiet_NaN()
-                                : float(double(decode(Src, raw)) / std::ldexp(1.0, exponent - 127));
+              float decoded =
+                  decode(Src, raw, (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0);
+              float value =
+                  exponent == 255
+                      ? (Gfx1250
+                             ? std::numeric_limits<float>::quiet_NaN()
+                             : std::bit_cast<float>(
+                                   (std::bit_cast<uint32_t>(decoded) & 0x80000000U) | 0x7fc00000U))
+                      : float(double(decoded) / std::ldexp(1.0, exponent - 127));
               uint32_t code;
               if constexpr (Format >= 3) {
                 code = fp8_narrow_reference(Format == 4, Stochastic, std::bit_cast<uint32_t>(value),
-                                            seed, flags & RJ_ARITH_FP16_OVFL, 950);
+                                            seed, flags & RJ_INTERNAL_ARITH_FP16_OVFL, 950);
               } else {
                 code = quantize_finite<(Bf6 ? 3 : 2), (Format == 2 ? 1
                                                        : Bf6       ? 2
-                                                                   : 3)>(value, Stochastic, seed);
+                                                                   : 3)>(value, Stochastic, seed,
+                                                                   !Gfx1250, src_fraction);
               }
               for (int bit = 0; bit < bits; ++bit) {
                 int offset = element * bits + bit;
@@ -163,7 +185,7 @@ void check(Call call) {
                 << "word=" << word << ", lane=" << lane;
           }
         }
-        actual.expect_preserved(input, destination, exact ? 0 : words);
+        actual.expect_preserved(input, destination, rejected ? 0 : words);
       }
     }
   }
@@ -171,217 +193,217 @@ void check(Call call) {
 } // namespace
 
 TEST(ScaledNarrowWideF32FP6RNEW32, Arithmetic) {
-  check<32, 0, false, false>(rj_arith_v_cvt_scalef32_2xpk16_fp6_f32_w32_gfx950);
+  check<32, 0, false, false>(rj_internal_arith_v_cvt_scalef32_2xpk16_fp6_f32_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideF32FP6RNEW64, Arithmetic) {
-  check<64, 0, false, false>(rj_arith_v_cvt_scalef32_2xpk16_fp6_f32_w64_gfx950);
+  check<64, 0, false, false>(rj_internal_arith_v_cvt_scalef32_2xpk16_fp6_f32_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideF32FP6SRW32, Arithmetic) {
-  check<32, 0, false, true>(rj_arith_v_cvt_scalef32_sr_pk32_fp6_f32_w32_gfx950);
+  check<32, 0, false, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_f32_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideF32FP6SRW64, Arithmetic) {
-  check<64, 0, false, true>(rj_arith_v_cvt_scalef32_sr_pk32_fp6_f32_w64_gfx950);
+  check<64, 0, false, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_f32_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideF16FP6RNEW32, Arithmetic) {
-  check<32, 1, false, false>(rj_arith_v_cvt_scalef32_pk32_fp6_f16_w32_gfx950);
+  check<32, 1, false, false>(rj_internal_arith_v_cvt_scalef32_pk32_fp6_f16_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideF16FP6RNEW64, Arithmetic) {
-  check<64, 1, false, false>(rj_arith_v_cvt_scalef32_pk32_fp6_f16_w64_gfx950);
+  check<64, 1, false, false>(rj_internal_arith_v_cvt_scalef32_pk32_fp6_f16_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideF16FP6SRW32, Arithmetic) {
-  check<32, 1, false, true>(rj_arith_v_cvt_scalef32_sr_pk32_fp6_f16_w32_gfx950);
+  check<32, 1, false, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_f16_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideF16FP6SRW64, Arithmetic) {
-  check<64, 1, false, true>(rj_arith_v_cvt_scalef32_sr_pk32_fp6_f16_w64_gfx950);
+  check<64, 1, false, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_f16_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideBF16FP6RNEW32, Arithmetic) {
-  check<32, 2, false, false>(rj_arith_v_cvt_scalef32_pk32_fp6_bf16_w32_gfx950);
+  check<32, 2, false, false>(rj_internal_arith_v_cvt_scalef32_pk32_fp6_bf16_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideBF16FP6RNEW64, Arithmetic) {
-  check<64, 2, false, false>(rj_arith_v_cvt_scalef32_pk32_fp6_bf16_w64_gfx950);
+  check<64, 2, false, false>(rj_internal_arith_v_cvt_scalef32_pk32_fp6_bf16_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideBF16FP6SRW32, Arithmetic) {
-  check<32, 2, false, true>(rj_arith_v_cvt_scalef32_sr_pk32_fp6_bf16_w32_gfx950);
+  check<32, 2, false, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_bf16_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideBF16FP6SRW64, Arithmetic) {
-  check<64, 2, false, true>(rj_arith_v_cvt_scalef32_sr_pk32_fp6_bf16_w64_gfx950);
+  check<64, 2, false, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_bf16_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideF32BF6RNEW32, Arithmetic) {
-  check<32, 0, true, false>(rj_arith_v_cvt_scalef32_2xpk16_bf6_f32_w32_gfx950);
+  check<32, 0, true, false>(rj_internal_arith_v_cvt_scalef32_2xpk16_bf6_f32_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideF32BF6RNEW64, Arithmetic) {
-  check<64, 0, true, false>(rj_arith_v_cvt_scalef32_2xpk16_bf6_f32_w64_gfx950);
+  check<64, 0, true, false>(rj_internal_arith_v_cvt_scalef32_2xpk16_bf6_f32_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideF32BF6SRW32, Arithmetic) {
-  check<32, 0, true, true>(rj_arith_v_cvt_scalef32_sr_pk32_bf6_f32_w32_gfx950);
+  check<32, 0, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_f32_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideF32BF6SRW64, Arithmetic) {
-  check<64, 0, true, true>(rj_arith_v_cvt_scalef32_sr_pk32_bf6_f32_w64_gfx950);
+  check<64, 0, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_f32_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideF16BF6RNEW32, Arithmetic) {
-  check<32, 1, true, false>(rj_arith_v_cvt_scalef32_pk32_bf6_f16_w32_gfx950);
+  check<32, 1, true, false>(rj_internal_arith_v_cvt_scalef32_pk32_bf6_f16_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideF16BF6RNEW64, Arithmetic) {
-  check<64, 1, true, false>(rj_arith_v_cvt_scalef32_pk32_bf6_f16_w64_gfx950);
+  check<64, 1, true, false>(rj_internal_arith_v_cvt_scalef32_pk32_bf6_f16_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideF16BF6SRW32, Arithmetic) {
-  check<32, 1, true, true>(rj_arith_v_cvt_scalef32_sr_pk32_bf6_f16_w32_gfx950);
+  check<32, 1, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_f16_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideF16BF6SRW64, Arithmetic) {
-  check<64, 1, true, true>(rj_arith_v_cvt_scalef32_sr_pk32_bf6_f16_w64_gfx950);
+  check<64, 1, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_f16_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideBF16BF6RNEW32, Arithmetic) {
-  check<32, 2, true, false>(rj_arith_v_cvt_scalef32_pk32_bf6_bf16_w32_gfx950);
+  check<32, 2, true, false>(rj_internal_arith_v_cvt_scalef32_pk32_bf6_bf16_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideBF16BF6RNEW64, Arithmetic) {
-  check<64, 2, true, false>(rj_arith_v_cvt_scalef32_pk32_bf6_bf16_w64_gfx950);
+  check<64, 2, true, false>(rj_internal_arith_v_cvt_scalef32_pk32_bf6_bf16_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideBF16BF6SRW32, Arithmetic) {
-  check<32, 2, true, true>(rj_arith_v_cvt_scalef32_sr_pk32_bf6_bf16_w32_gfx950);
+  check<32, 2, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_bf16_w32_gfx950);
 }
 
 TEST(ScaledNarrowWideBF16BF6SRW64, Arithmetic) {
-  check<64, 2, true, true>(rj_arith_v_cvt_scalef32_sr_pk32_bf6_bf16_w64_gfx950);
+  check<64, 2, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_bf16_w64_gfx950);
 }
 
 TEST(ScaledNarrowWideF32FP6RNEGfx1250, Arithmetic) {
-  check<32, 0, false, false, true>(rj_arith_v_cvt_scalef32_pk16_fp6_f32_w32_gfx1250);
+  check<32, 0, false, false, true>(rj_internal_arith_v_cvt_scalef32_pk16_fp6_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32FP6SRGfx1250, Arithmetic) {
-  check<32, 0, false, true, true>(rj_arith_v_cvt_scalef32_sr_pk16_fp6_f32_w32_gfx1250);
+  check<32, 0, false, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk16_fp6_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16FP6RNEGfx1250, Arithmetic) {
-  check<32, 1, false, false, true>(rj_arith_v_cvt_scalef32_pk16_fp6_f16_w32_gfx1250);
+  check<32, 1, false, false, true>(rj_internal_arith_v_cvt_scalef32_pk16_fp6_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16FP6SRGfx1250, Arithmetic) {
-  check<32, 1, false, true, true>(rj_arith_v_cvt_scalef32_sr_pk16_fp6_f16_w32_gfx1250);
+  check<32, 1, false, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk16_fp6_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16FP6RNEGfx1250, Arithmetic) {
-  check<32, 2, false, false, true>(rj_arith_v_cvt_scalef32_pk16_fp6_bf16_w32_gfx1250);
+  check<32, 2, false, false, true>(rj_internal_arith_v_cvt_scalef32_pk16_fp6_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16FP6SRGfx1250, Arithmetic) {
-  check<32, 2, false, true, true>(rj_arith_v_cvt_scalef32_sr_pk16_fp6_bf16_w32_gfx1250);
+  check<32, 2, false, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk16_fp6_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32BF6RNEGfx1250, Arithmetic) {
-  check<32, 0, true, false, true>(rj_arith_v_cvt_scalef32_pk16_bf6_f32_w32_gfx1250);
+  check<32, 0, true, false, true>(rj_internal_arith_v_cvt_scalef32_pk16_bf6_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32BF6SRGfx1250, Arithmetic) {
-  check<32, 0, true, true, true>(rj_arith_v_cvt_scalef32_sr_pk16_bf6_f32_w32_gfx1250);
+  check<32, 0, true, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk16_bf6_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16BF6RNEGfx1250, Arithmetic) {
-  check<32, 1, true, false, true>(rj_arith_v_cvt_scalef32_pk16_bf6_f16_w32_gfx1250);
+  check<32, 1, true, false, true>(rj_internal_arith_v_cvt_scalef32_pk16_bf6_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16BF6SRGfx1250, Arithmetic) {
-  check<32, 1, true, true, true>(rj_arith_v_cvt_scalef32_sr_pk16_bf6_f16_w32_gfx1250);
+  check<32, 1, true, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk16_bf6_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16BF6RNEGfx1250, Arithmetic) {
-  check<32, 2, true, false, true>(rj_arith_v_cvt_scalef32_pk16_bf6_bf16_w32_gfx1250);
+  check<32, 2, true, false, true>(rj_internal_arith_v_cvt_scalef32_pk16_bf6_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16BF6SRGfx1250, Arithmetic) {
-  check<32, 2, true, true, true>(rj_arith_v_cvt_scalef32_sr_pk16_bf6_bf16_w32_gfx1250);
+  check<32, 2, true, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk16_bf6_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32FP4RNEGfx1250, Arithmetic) {
-  check<32, 0, 2, false, true>(rj_arith_v_cvt_scalef32_pk8_fp4_f32_w32_gfx1250);
+  check<32, 0, 2, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_fp4_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32FP4SRGfx1250, Arithmetic) {
-  check<32, 0, 2, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_fp4_f32_w32_gfx1250);
+  check<32, 0, 2, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_fp4_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16FP4RNEGfx1250, Arithmetic) {
-  check<32, 1, 2, false, true>(rj_arith_v_cvt_scalef32_pk8_fp4_f16_w32_gfx1250);
+  check<32, 1, 2, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_fp4_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16FP4SRGfx1250, Arithmetic) {
-  check<32, 1, 2, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_fp4_f16_w32_gfx1250);
+  check<32, 1, 2, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_fp4_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16FP4RNEGfx1250, Arithmetic) {
-  check<32, 2, 2, false, true>(rj_arith_v_cvt_scalef32_pk8_fp4_bf16_w32_gfx1250);
+  check<32, 2, 2, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_fp4_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16FP4SRGfx1250, Arithmetic) {
-  check<32, 2, 2, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_fp4_bf16_w32_gfx1250);
+  check<32, 2, 2, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_fp4_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32FP8RNEGfx1250, Arithmetic) {
-  check<32, 0, 3, false, true>(rj_arith_v_cvt_scalef32_pk8_fp8_f32_w32_gfx1250);
+  check<32, 0, 3, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_fp8_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32FP8SRGfx1250, Arithmetic) {
-  check<32, 0, 3, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_fp8_f32_w32_gfx1250);
+  check<32, 0, 3, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_fp8_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16FP8RNEGfx1250, Arithmetic) {
-  check<32, 1, 3, false, true>(rj_arith_v_cvt_scalef32_pk8_fp8_f16_w32_gfx1250);
+  check<32, 1, 3, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_fp8_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16FP8SRGfx1250, Arithmetic) {
-  check<32, 1, 3, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_fp8_f16_w32_gfx1250);
+  check<32, 1, 3, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_fp8_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16FP8RNEGfx1250, Arithmetic) {
-  check<32, 2, 3, false, true>(rj_arith_v_cvt_scalef32_pk8_fp8_bf16_w32_gfx1250);
+  check<32, 2, 3, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_fp8_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16FP8SRGfx1250, Arithmetic) {
-  check<32, 2, 3, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_fp8_bf16_w32_gfx1250);
+  check<32, 2, 3, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_fp8_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32BF8RNEGfx1250, Arithmetic) {
-  check<32, 0, 4, false, true>(rj_arith_v_cvt_scalef32_pk8_bf8_f32_w32_gfx1250);
+  check<32, 0, 4, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_bf8_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF32BF8SRGfx1250, Arithmetic) {
-  check<32, 0, 4, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_bf8_f32_w32_gfx1250);
+  check<32, 0, 4, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_bf8_f32_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16BF8RNEGfx1250, Arithmetic) {
-  check<32, 1, 4, false, true>(rj_arith_v_cvt_scalef32_pk8_bf8_f16_w32_gfx1250);
+  check<32, 1, 4, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_bf8_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideF16BF8SRGfx1250, Arithmetic) {
-  check<32, 1, 4, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_bf8_f16_w32_gfx1250);
+  check<32, 1, 4, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_bf8_f16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16BF8RNEGfx1250, Arithmetic) {
-  check<32, 2, 4, false, true>(rj_arith_v_cvt_scalef32_pk8_bf8_bf16_w32_gfx1250);
+  check<32, 2, 4, false, true>(rj_internal_arith_v_cvt_scalef32_pk8_bf8_bf16_w32_gfx1250);
 }
 
 TEST(ScaledNarrowWideBF16BF8SRGfx1250, Arithmetic) {
-  check<32, 2, 4, true, true>(rj_arith_v_cvt_scalef32_sr_pk8_bf8_bf16_w32_gfx1250);
+  check<32, 2, 4, true, true>(rj_internal_arith_v_cvt_scalef32_sr_pk8_bf8_bf16_w32_gfx1250);
 }

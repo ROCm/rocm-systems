@@ -3,14 +3,17 @@
 
 This script handles:
   1. Discovering the CI-built librccl.so in the artifact directory
-  2. Prepending its directory to LD_LIBRARY_PATH so JAX loads it
-  3. Checking out JAX tests/ at the commit the installed jax was built from
-  4. Running pytest on pmap_test.py and shard_map_test.py
+  2. Checking that the installed jax, jaxlib, ROCm plugin and PJRT are the
+     --jax-version release, with nightly ROCm builds of the plugin and PJRT
+  3. Prepending the library's directory to LD_LIBRARY_PATH so JAX loads it
+  4. Checking out JAX tests/ at the commit the installed jax was built from
+  5. Running pytest on pmap_test.py and shard_map_test.py
 
 Usage from GitHub Actions:
   python projects/rccl/ci/scripts/test_jax_collective.py \
       --artifact-dir ./build \
       --jax-src ./jax-src \
+      --jax-version 0.12.0 \
       --results-log ./jax_collective_results.log
 """
 
@@ -20,7 +23,8 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from importlib import metadata
 from pathlib import Path
 
 from rccl_ci_utils import (
@@ -69,6 +73,18 @@ XLA_ENV = {
         "--xla_gpu_enable_cublaslt=false"
     ),
 }
+
+# PyPI also publishes the plugin and PJRT; only nightly ROCm builds carry +rocm.
+JAX_STACK = ("jax", "jaxlib", "jax-rocm10-plugin", "jax-rocm10-pjrt")
+ROCM_NIGHTLY_PACKAGES = ("jax-rocm10-plugin", "jax-rocm10-pjrt")
+ROCM_SDK_PACKAGE = "rocm-sdk-core"
+
+# A nightly ROCm version, as an SDK version (10.4.0a20261204) or a plugin's
+# local label (rocm10.4.0a20261204): ROCm major.minor, then the build date.
+ROCM_NIGHTLY_VERSION = re.compile(r"(\d+\.\d+)\.\d+\D*(\d{8})")
+
+# Older than this, the nightly index has probably stopped publishing the build.
+STALE_BUILD_DAYS = 7
 
 REPORT_SUBJECT = "RCCL JAX Collective Test"
 
@@ -137,6 +153,97 @@ def setup_xla_environment() -> None:
     for key, value in XLA_ENV.items():
         os.environ[key] = value
         log.info("Set %s=%s", key, value)
+
+
+def rocm_nightly_build(version: str) -> tuple[str, date] | None:
+    """Return (ROCm major.minor, build date) for a nightly ROCm version.
+
+    Takes an SDK version or a plugin's local label; returns None for any
+    other string, including a date that is not a real date.
+    """
+    match = ROCM_NIGHTLY_VERSION.search(version)
+    if not match:
+        return None
+    try:
+        built = datetime.strptime(match.group(2), "%Y%m%d").date()
+    except ValueError:
+        return None
+    return match.group(1), built
+
+
+def check_jax_stack(installed: dict[str, str], jax_version: str,
+                    today: date) -> tuple[list[str], list[str]]:
+    """Return (errors, warnings) for *installed* (package name -> version).
+
+    Errors: a package missing, at another release, or not a +rocm build.
+    Warnings: plugin and SDK from different ROCm nightlies, or a stale build.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    for name in JAX_STACK:
+        version = installed.get(name)
+        if version is None:
+            errors.append(f"{name} is not installed")
+        elif version.split("+", 1)[0] != jax_version:
+            errors.append(f"{name} {version} is installed, expected {jax_version}")
+    for name in ROCM_NIGHTLY_PACKAGES:
+        version = installed.get(name)
+        if version is not None and "+rocm" not in version:
+            errors.append(
+                f"{name} {version} is not a nightly ROCm build (no +rocm "
+                "label); PyPI's generic wheel was installed in its place"
+            )
+
+    sdk_version = installed.get(ROCM_SDK_PACKAGE)
+    if sdk_version is None:
+        warnings.append(f"{ROCM_SDK_PACKAGE} is not installed")
+    plugin = rocm_nightly_build(
+        installed.get("jax-rocm10-plugin", "").partition("+")[2])
+    sdk = rocm_nightly_build(sdk_version or "")
+    if plugin and sdk and plugin != sdk:
+        warnings.append(
+            f"jax-rocm10-plugin was built for ROCm {plugin[0]} nightly "
+            f"{plugin[1]:%Y%m%d}, but {ROCM_SDK_PACKAGE} is {sdk_version}"
+        )
+    for name, build in (("jax-rocm10-plugin", plugin), (ROCM_SDK_PACKAGE, sdk)):
+        if build and (today - build[1]).days > STALE_BUILD_DAYS:
+            warnings.append(
+                f"{name} {installed[name]} was built {(today - build[1]).days} "
+                "days ago; the nightly index may have stopped publishing it"
+            )
+    return errors, warnings
+
+
+def installed_versions(names: tuple[str, ...]) -> dict[str, str]:
+    """Return the installed version of each of *names* that is installed."""
+    versions: dict[str, str] = {}
+    for name in names:
+        try:
+            versions[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            pass
+    return versions
+
+
+def verify_jax_stack(jax_version: str, today: date | None = None) -> None:
+    """Exit unless the venv holds jax_version with nightly ROCm plugin builds.
+
+    Reads package metadata only. *today* defaults to the current UTC date.
+    """
+    names = JAX_STACK + (ROCM_SDK_PACKAGE,)
+    installed = installed_versions(names)
+    log.info("JAX stack: %s", ", ".join(
+        f"{name} {installed.get(name, '(not installed)')}" for name in names))
+    errors, warnings = check_jax_stack(
+        installed, jax_version, today or datetime.now(timezone.utc).date())
+    for message in warnings:
+        log.warning("%s", message)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::warning title=JAX stack::{message}", flush=True)
+    if errors:
+        for message in errors:
+            log.error("%s", message)
+        sys.exit(1)
 
 
 def checked_out_commit(jax_src: Path) -> str:
@@ -371,6 +478,13 @@ def main() -> None:
         help="Directory to clone JAX test sources into",
     )
     parser.add_argument(
+        "--jax-version",
+        type=str,
+        default="",
+        help="JAX release the install step pinned (JAX_VERSION); the "
+             "installed stack is checked against it before setup continues",
+    )
+    parser.add_argument(
         "--results-log",
         type=Path,
         default=Path("jax_collective_results.log"),
@@ -395,6 +509,8 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if not args.discover_only and not args.jax_version:
+        parser.error("--jax-version is required unless --discover-only is given")
     setup_report.notify(args.notify_email, args.notify_webhook)
 
     # Step 1: Discover RCCL library and all lib dirs in artifacts
@@ -407,6 +523,10 @@ def main() -> None:
 
     if args.discover_only:
         return
+
+    # Step 1b: Check the venv holds the JAX stack the install step pinned
+    setup_report.step("Verify the installed JAX stack")
+    verify_jax_stack(args.jax_version)
 
     # Step 2: Set up library paths and verify override
     setup_report.step("Set up library paths")

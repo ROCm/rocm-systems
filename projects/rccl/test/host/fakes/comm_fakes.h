@@ -38,12 +38,8 @@ extern int g_envCtaPolicy;  // UNDRIVEN
 extern std::function<ncclResult_t(const ncclComm_t, int*)> g_commCount;
 extern std::function<ncclResult_t(const ncclComm_t, int*)> g_commUserRank;
 
-// ncclProfilerStart/StopCeCollEvent. Default succeed without a profiler.
-struct ncclCeCollArgs;
-extern std::function<ncclResult_t(struct ncclComm*, struct ncclCeCollArgs*, hipStream_t)>
-    g_profilerStartCeCollEvent;
-extern std::function<ncclResult_t(struct ncclComm*, struct ncclCeCollArgs*, hipStream_t)>
-    g_profilerStopCeCollEvent;
+// rcclFp8RsWidenScratch (init.cc): the fp8 widened ReduceScatter's persistent scratch. Fails loudly by default.
+extern std::function<ncclResult_t(struct ncclComm*, size_t, float**)> g_rcclFp8RsWidenScratch;
 
 // Restore every comm_fakes seam to its default. Call from a fixture TearDown.
 void ResetCommFakes();
