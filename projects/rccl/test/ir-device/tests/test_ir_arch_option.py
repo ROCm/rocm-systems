@@ -4,7 +4,7 @@
 #  * See LICENSE.txt for license information
 #  ************************************************************************
 """IR_ARCH alias handling and LLVM tool lookup in bindings/ir/CMakeLists.txt,
-and the llvm-as choice of the standalone bindings/ir/Makefile.
+and the llvm-dis and llvm-as choices of the standalone bindings/ir/Makefile.
 
 Each case configures bindings/ir on its own (no RCCL build, no ROCm, no GPU;
 `true` or stub scripts stand in for the LLVM tools). The IR_ARCH cases run a
@@ -144,10 +144,27 @@ _TOOL_CASES = {
     "rocm_has_no_llvm_as": (("amdclang++", "opt", "llvm-dis"),
                             {"clang": (_ROCM, "amdclang++"), "opt": (_ROCM, "opt"),
                              "llvm-dis": (_ROCM, "llvm-dis"), "llvm-as": (_ROCM, "opt")}),
+    "rocm_has_no_llvm_dis_or_as": (("amdclang++", "opt"),
+                                   {"clang": (_ROCM, "amdclang++"), "opt": (_ROCM, "opt"),
+                                    "llvm-dis": (_ROCM, "opt"), "llvm-as": (_ROCM, "opt")}),
     "rocm_has_none": (("amdclang++",),
                       {"clang": (_ROCM, "amdclang++"), "opt": (_PATH, "opt"),
                        "llvm-dis": (_PATH, "llvm-dis"), "llvm-as": (_PATH, "llvm-as")}),
 }
+
+
+def _disassemble_rule_lines(build):
+    """Return generated build rule lines that produce librccl_device.ll."""
+    lines = []
+    for root, _, files in os.walk(build):
+        for name in files:
+            if name not in ("build.make", "build.ninja"):
+                continue
+            with open(os.path.join(root, name), errors="replace") as fh:
+                for line in fh:
+                    if "librccl_device.bc.optimized" in line and "librccl_device.ll" in line:
+                        lines.append(line.strip())
+    return lines
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the tool stubs are shell scripts")
@@ -167,8 +184,9 @@ def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_subdir, rocm_tools, wan
         "project(rccl_ir_tools LANGUAGES NONE)\n"
         f'add_subdirectory("{paths.IR_DIR}" ir)\n')
     env = dict(os.environ, PATH=f"{dirs[_PATH]}{os.pathsep}{os.environ.get('PATH', '')}")
+    build = tmp_path / "build"
     proc = subprocess.run(
-        [_CMAKE, "-S", str(src), "-B", str(tmp_path / "build"), "-G", _GENERATOR,
+        [_CMAKE, "-S", str(src), "-B", str(build), "-G", _GENERATOR,
          "-DNCCL_EMIT_LLVM_IR=ON", f"-DROCM_PATH={rocm}", f"-DCMAKE_PREFIX_PATH={prefix}"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
         timeout=120, env=env)
@@ -177,10 +195,25 @@ def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_subdir, rocm_tools, wan
     for tool, (where, name) in want.items():
         assert found.get(tool) == str(dirs[where] / name), (
             f"{tool}: {found.get(tool)}, want {dirs[where] / name}:\n{proc.stdout}")
+    dis_lines = _disassemble_rule_lines(str(build))
+    assert dis_lines, f"no disassemble rule found in {build}"
+    dis_where, dis_name = want["llvm-dis"]
+    dis_cmd = f"{dirs[dis_where] / dis_name}{' -S' if dis_name == 'opt' else ''}"
+    # The input must follow the command directly, so llvm-dis -S does not match llvm-dis.
+    dis_re = re.compile(r"(?:^|\s)" + re.escape(dis_cmd) + r" \S*librccl_device\.bc\.optimized -o ")
+    assert any(dis_re.search(line) for line in dis_lines), (
+        f"disassemble rule {dis_lines}, want {dis_cmd!r} on librccl_device.bc.optimized")
 
 
-def test_conftest_does_not_require_llvm_as(tmp_path, monkeypatch):
-    """conftest._find_llvm_bin and _missing_static_prerequisite accept a ROCm without llvm-as."""
+# rocm_has_only_clang_and_opt is stock ROCm 7.0.2's llvm/bin.
+@pytest.mark.parametrize("rocm_tools, want_dis", [
+    (("clang++", "opt", "llvm-dis", "llvm-nm"), ("llvm-dis",)),
+    (("clang++", "opt"), ("opt", "-S")),
+], ids=["rocm_has_no_llvm_as", "rocm_has_only_clang_and_opt"])
+def test_conftest_does_not_require_llvm_dis_or_as(tmp_path, monkeypatch, rocm_tools, want_dis):
+    """conftest._find_llvm_bin and _missing_static_prerequisite accept a ROCm
+    without llvm-dis or llvm-as, _llvm_dis_cmd falls back to opt -S, and only
+    callers asking for llvm-nm (ir_artifacts) need it."""
     import importlib.util
 
     conftest_path = os.path.join(os.path.dirname(__file__), "conftest.py")
@@ -190,7 +223,7 @@ def test_conftest_does_not_require_llvm_as(tmp_path, monkeypatch):
 
     rocm = tmp_path / "rocm"
     llvm_bin = rocm / "llvm" / "bin"
-    _stub_tools(llvm_bin, ("clang++", "opt", "llvm-dis", "llvm-nm"))
+    _stub_tools(llvm_bin, rocm_tools)
     hipify_inc = tmp_path / "build" / "hipify" / "src" / "include"
     hipify_inc.mkdir(parents=True)
     monkeypatch.setattr(conftest, "ROCM_PATH", str(rocm))
@@ -200,18 +233,23 @@ def test_conftest_does_not_require_llvm_as(tmp_path, monkeypatch):
     assert found == str(llvm_bin)
     monkeypatch.setattr(conftest, "LLVM_BIN", found)
     assert conftest._missing_static_prerequisite() is None
+    nm_reason = conftest._missing_static_prerequisite(extra_tools=("llvm-nm",))
+    assert (nm_reason is None) == ("llvm-nm" in rocm_tools), nm_reason
+    assert conftest._llvm_dis_cmd(found) == [str(llvm_bin / want_dis[0]), *want_dis[1:]]
 
 
 _MAKE = shutil.which("make")
 
 
-# The standalone Makefile: the tool its last llvm_ir step (.ll -> librccl_device.bc) runs.
+# The standalone Makefile: the tools its disassemble (.bc.optimized -> .ll) and
+# assemble (.ll -> librccl_device.bc) steps run.
 @pytest.mark.skipif(_MAKE is None or os.name != "posix", reason="needs make and shell-script stubs")
-@pytest.mark.parametrize("rocm_tools, want", [
-    (("clang++", "opt", "llvm-dis", "llvm-as"), "llvm-as"),
-    (("clang++", "opt", "llvm-dis"), "opt"),
-], ids=["rocm_has_llvm_as", "rocm_has_no_llvm_as"])
-def test_makefile_assembles_with_rocm_tool(tmp_path, paths, rocm_tools, want):
+@pytest.mark.parametrize("rocm_tools, want_dis, want_as", [
+    (("clang++", "opt", "llvm-dis", "llvm-as"), "llvm-dis", "llvm-as"),
+    (("clang++", "opt", "llvm-dis"), "llvm-dis", "opt"),
+    (("clang++", "opt"), "opt -S", "opt"),
+], ids=["rocm_has_all", "rocm_has_no_llvm_as", "rocm_has_no_llvm_dis_or_as"])
+def test_makefile_llvm_tools_come_from_rocm(tmp_path, paths, rocm_tools, want_dis, want_as):
     rocm_llvm = tmp_path / "llvm"
     _stub_tools(rocm_llvm / "bin", rocm_tools)
     # A tool variable in the environment would win over the Makefile's ?= default.
@@ -222,7 +260,10 @@ def test_makefile_assembles_with_rocm_tool(tmp_path, paths, rocm_tools, want):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
         timeout=120, env=env)
     assert proc.returncode == 0, f"make -n llvm_ir failed:\n{proc.stdout}"
-    final = [line for line in proc.stdout.splitlines()
-             if line.endswith(f"-o {tmp_path / 'build' / 'lib' / 'librccl_device.bc'}")]
-    assert final == [f"{rocm_llvm / 'bin' / want} {tmp_path / 'build' / 'obj' / 'llvm_ir' / 'librccl_device.ll'} "
-                     f"-o {tmp_path / 'build' / 'lib' / 'librccl_device.bc'}"], proc.stdout
+    obj = tmp_path / "build" / "obj" / "llvm_ir"
+    optimized, ll = obj / "librccl_device.bc.optimized", obj / "librccl_device.ll"
+    bitcode = tmp_path / "build" / "lib" / "librccl_device.bc"
+    dis = [line for line in proc.stdout.splitlines() if line.endswith(f"-o {ll}")]
+    assert dis == [f"{rocm_llvm / 'bin' / want_dis} {optimized} -o {ll}"], proc.stdout
+    final = [line for line in proc.stdout.splitlines() if line.endswith(f"-o {bitcode}")]
+    assert final == [f"{rocm_llvm / 'bin' / want_as} {ll} -o {bitcode}"], proc.stdout
