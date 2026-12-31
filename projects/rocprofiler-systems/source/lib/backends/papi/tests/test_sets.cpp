@@ -251,7 +251,7 @@ TEST(papi_backend, thread_is_attached_after_an_event_that_does_not_add)
 
     EXPECT_EQ(names, (std::vector<std::string>{ "PAPI_TOT_INS" }));
     ASSERT_TRUE(set.has_value());
-    EXPECT_TRUE(papi.state.running.contains(*set));
+    EXPECT_TRUE(papi.state.running.contains(set.value_or(-1)));
 }
 
 TEST(papi_backend, no_thread_is_attached_after_a_failed_stop)
