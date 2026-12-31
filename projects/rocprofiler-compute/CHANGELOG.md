@@ -62,7 +62,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * When ML API trace analysis stops because the profiling runs of a workload differ, the error now says how to fix it.
 
-* When ML API trace analysis reports a warning or error, it now prints a short line and writes the details to ml_api_trace_diagnostics.txt in the current working directory.
+* When ML API trace analysis reports a warning or error, it now prints a short line and writes the details to ml_api_trace_diagnostics.txt in the current working directory. With more than one `-p`, that file groups each path under `Workload:`.
 
 * Analyze lists unmatched kernel dispatches under Unattributed Dispatches
   in the operator call tree. The unmatched-kernel warning includes duration

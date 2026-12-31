@@ -946,6 +946,8 @@ The details are in ``ml_api_trace_diagnostics.txt``:
 
 .. code-block:: text
 
+   Workload: workloads/torch_triton_net/MI350
+
    (1) error PassMarkerMismatchError
        Every profiling run must launch the same operators and kernels, but these runs differ.
        Profile again with --iteration-multiplexing, which collects all counters in one run.
@@ -972,6 +974,8 @@ with this error:
 The details are in ``ml_api_trace_diagnostics.txt``:
 
 .. code-block:: text
+
+   Workload: workloads/torch_triton_net/MI350
 
    (1) error PassMarkerMismatchError
        Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
