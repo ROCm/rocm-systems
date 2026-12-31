@@ -60,22 +60,26 @@ protected:
   int run(std::vector<std::string> arguments) {
     arguments.insert(arguments.begin(), cli_);
     std::vector<char *> pointers;
-    for (std::string &argument : arguments)
+    for (std::string &argument : arguments) {
       pointers.push_back(argument.data());
+    }
     pointers.push_back(nullptr);
     const int out = open((root_ / "stdout").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     const int err = open((root_ / "stderr").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (out < 0 || err < 0) {
-      if (out >= 0)
+      if (out >= 0) {
         close(out);
-      if (err >= 0)
+      }
+      if (err >= 0) {
         close(err);
+      }
       return -1;
     }
     const pid_t child = fork();
     if (child == 0) {
-      if (dup2(out, STDOUT_FILENO) < 0 || dup2(err, STDERR_FILENO) < 0)
+      if (dup2(out, STDOUT_FILENO) < 0 || dup2(err, STDERR_FILENO) < 0) {
         _exit(126);
+      }
       close(out);
       close(err);
       execv(pointers.front(), pointers.data());
@@ -83,11 +87,13 @@ protected:
     }
     close(out);
     close(err);
-    if (child < 0)
+    if (child < 0) {
       return -1;
+    }
     int status = 0;
-    if (waitpid(child, &status, 0) != child || !WIFEXITED(status))
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) {
       return -1;
+    }
     const std::vector<uint8_t> out_bytes = read(root_ / "stdout");
     const std::vector<uint8_t> err_bytes = read(root_ / "stderr");
     stdout_.assign(out_bytes.begin(), out_bytes.end());
@@ -318,8 +324,9 @@ TEST_P(FaultLegacyOrdinaryCli, QualifiedOrdinalsAndInvalidExactKeepTheOriginalSe
   const size_t sequence_bytes = legacy_cli_words(fixture).size() * 4;
   for (size_t ordinal : {0u, 1u, 2u}) {
     std::vector<uint32_t> sequence = legacy_cli_words(fixture);
-    if (ordinal == 0)
+    if (ordinal == 0) {
       sequence[2] = legacy_cli_nonzero_wait(fixture);
+    }
     words.insert(words.end(), sequence.begin(), sequence.end());
   }
   const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));

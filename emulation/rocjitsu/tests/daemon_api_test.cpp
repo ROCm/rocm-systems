@@ -668,8 +668,9 @@ constexpr const char *kPeerManifest = R"({
 // does not permit writing topology files. The device list is inline.
 int map_embedded_peers(rj_vm_t *vm) {
   uint32_t process = 0;
-  if (rj_vm_device_open(vm, getpid(), &process) != ROCJITSU_STATUS_SUCCESS)
+  if (rj_vm_device_open(vm, getpid(), &process) != ROCJITSU_STATUS_SUCCESS) {
     return 5;
+  }
   auto execute = [&](unsigned long opcode, auto &args) {
     rj_vm_cmd_t cmd{};
     cmd.cmd = opcode;
@@ -683,16 +684,18 @@ int map_embedded_peers(rj_vm_t *vm) {
   alloc.gpu_id = 505;
   alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
                 KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
-  if (!execute(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, alloc))
+  if (!execute(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, alloc)) {
     return 6;
+  }
   struct {
     kfd_ioctl_map_memory_to_gpu_args args{};
     uint32_t ids[2]{505, 909};
   } map;
   map.args.handle = alloc.handle;
   map.args.n_devices = 2;
-  if (!execute(AMDKFD_IOC_MAP_MEMORY_TO_GPU, map) || map.args.n_success != 2)
+  if (!execute(AMDKFD_IOC_MAP_MEMORY_TO_GPU, map) || map.args.n_success != 2) {
     return 7;
+  }
   return rj_vm_device_close(vm, process) == ROCJITSU_STATUS_SUCCESS ? 0 : 8;
 }
 
@@ -706,20 +709,24 @@ TEST(DaemonApi, OnlyEmbeddingCanUseDeviceMetadataWithoutDiscoveryFiles) {
     const rlimit limit{bytes, bytes};
     ASSERT_EXIT(
         {
-          if (setrlimit(RLIMIT_FSIZE, &limit) != 0)
+          if (setrlimit(RLIMIT_FSIZE, &limit) != 0) {
             _exit(1);
+          }
           rj_vm_t *vm = nullptr;
           if (rj_vm_create_from_string(kPeerManifest, RJ_VM_MODE_DAEMON, &vm) !=
-              ROCJITSU_STATUS_SUCCESS)
+              ROCJITSU_STATUS_SUCCESS) {
             _exit(2);
+          }
           const char *topology = nullptr;
           uint32_t id = 0;
           if (rj_vm_topology_path(vm, &topology) != ROCJITSU_STATUS_SUCCESS || !topology ||
-              *topology || rj_vm_gpu_id(vm, &id) != ROCJITSU_STATUS_SUCCESS || id == 0)
+              *topology || rj_vm_gpu_id(vm, &id) != ROCJITSU_STATUS_SUCCESS || id == 0) {
             _exit(3);
+          }
           if (bytes) {
-            if (const int error = map_embedded_peers(vm))
+            if (const int error = map_embedded_peers(vm)) {
               _exit(error);
+            }
           }
           rj_vm_destroy(vm);
           TestDaemon daemon(path);
@@ -1137,12 +1144,14 @@ TEST(DaemonApi, RemoteUserptrUsesCpuAddressIndependentOfGpuVa) {
     auto failed = alloc;
     failed.va_addr = svm->start_addr;
     std::thread limited([&] {
-      if (call == SYS_process_vm_readv)
+      if (call == SYS_process_vm_readv) {
         rocjitsu::test::set_syscall_error(call, EFAULT);
-      else
+      } else {
         rocjitsu::test::set_syscall_error(call, ENOMEM, kPage);
-      if (call == SYS_mmap)
+      }
+      if (call == SYS_mmap) {
         rocjitsu::test::set_syscall_error(SYS_mremap, ENOMEM, kPage, 2);
+      }
       EXPECT_EQ(client.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &failed),
                 call == SYS_process_vm_readv ? -EFAULT : -ENOMEM);
     });
@@ -1186,8 +1195,9 @@ TEST(DaemonApi, RemoteUserptrUsesCpuAddressIndependentOfGpuVa) {
         ::mmap(nullptr, 2 * kPage, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     ASSERT_NE(area, MAP_FAILED);
     area[0] = 'A';
-    if (resident)
+    if (resident) {
       area[kPage] = 'G';
+    }
     ASSERT_EQ(::mprotect(area + kPage, kPage, PROT_NONE), 0);
     auto guarded = alloc;
     guarded.handle = 0;
@@ -1292,8 +1302,9 @@ TEST(DaemonApi, RejectedRemoteReplacementLeavesBackingAndLocalDoorbellIntact) {
       unsigned long begin, end;
       char mode[5];
       if (std::sscanf(line.c_str(), "%lx-%lx %4s", &begin, &end, mode) == 3 && begin <= ptr &&
-          ptr < end)
+          ptr < end) {
         return std::string(mode);
+      }
     }
     return std::string{};
   };
@@ -1304,9 +1315,10 @@ TEST(DaemonApi, RejectedRemoteReplacementLeavesBackingAndLocalDoorbellIntact) {
         // System V tokens install an attached mapping via a fixed move.
         rocjitsu::test::set_syscall_error(SYS_mmap, ENOMEM, MAP_FIXED | MAP_SHARED, 3);
         rocjitsu::test::set_syscall_error(SYS_mremap, ENOMEM, MREMAP_FIXED | MREMAP_MAYMOVE, 3);
-      } else
+      } else {
         rocjitsu::test::set_syscall_error(failure == Scratch ? SYS_mmap : SYS_mincore, ENOMEM,
                                           2 * page);
+      }
       EXPECT_EQ(client.mmap(old, 2 * page, rw, MAP_SHARED | MAP_FIXED, alloc.mmap_offset, current),
                 MAP_FAILED);
       EXPECT_EQ(errno, ENOMEM);
@@ -1961,8 +1973,9 @@ void check_undelivered_backing(const std::filesystem::path &socket_path, bool te
     alloc.va_addr = svm->start_addr;
     alloc.size = 4096;
     for (size_t packet = 0; packet < 5; ++packet) {
-      if (packet == 3)
+      if (packet == 3) {
         alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+      }
       if (packet == 1 || packet == 3) {
         ASSERT_NO_FATAL_FAILURE(prepare(second, first));
       } else if (packet == 2 || packet == 4) {
@@ -2436,8 +2449,9 @@ TEST(DaemonApi, UndeliveredBackingPreservesPageableSdma) {
   if (children.owner == 0) {
     control.close_parent();
     char ready{};
-    if (!receive_control(control.child(), ready))
+    if (!receive_control(control.child(), ready)) {
       _exit(1);
+    }
     check_undelivered_backing(socket_path, true);
     _exit(::testing::Test::HasFailure() ? 1 : 0);
   }

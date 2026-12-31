@@ -35,6 +35,10 @@ rdc_status_t RdcLibraryLoader::load(const char* filename, int dlopen_flags) {
   }
 
   std::lock_guard<std::mutex> guard(library_mutex_);
+  return load_locked(filename, dlopen_flags);
+}
+
+rdc_status_t RdcLibraryLoader::load_locked(const char* filename, int dlopen_flags) {
   if (libHandler_) {
     if (filename_ == filename) {
       return RDC_ST_OK;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/isa/operand.h"
+#include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "simdojo/components/vector_reg.h"
 
@@ -10,8 +11,7 @@
 namespace rocjitsu {
 
 size_t &ScopedOperandDelegate::active_count() noexcept {
-  static thread_local size_t count = 0;
-  return count;
+  return detail::isa_thread_state.operand_delegates;
 }
 
 void Operand::report_missing_execution_backend(const amdgpu::Wavefront &wf) {

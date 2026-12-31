@@ -37,7 +37,7 @@
  */
 HIP_TEMPLATE_TEST_CASE(Unit_tex2Dgather_Positive_ReadModeElementType, char, unsigned char, short,
                    unsigned short, int, unsigned int, float) {
-  CHECK_IMAGE_SUPPORT;
+  CHECK_TEXTURE_SAMPLING_SUPPORT;
 
   TextureTestParams<TestType> params = {};
   params.extent = make_hipExtent(16, 4, 0);
@@ -114,7 +114,7 @@ static __global__ void gatherDistinctChannels(hipTextureObject_t texture, float4
  *    - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit_tex2Dgather_DistinctChannelsAndPointerOverload) {
-  CHECK_IMAGE_SUPPORT;
+  CHECK_TEXTURE_SAMPLING_SUPPORT;
   float4 pixels[16];
   for (auto& pixel : pixels) pixel = make_float4(10, 20, 30, 40);
   ArrayAllocGuard<float4> array(make_hipExtent(4, 4, 0), hipArrayTextureGather);

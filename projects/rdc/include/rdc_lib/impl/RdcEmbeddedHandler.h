@@ -150,6 +150,9 @@ class RdcEmbeddedHandler final : public RdcHandler {
 
  private:
   rdc_status_t get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges);
+  // Applies the notification events, such as process starts and ends, that wait in AMD SMI's
+  // queue, without waiting for more.
+  void apply_waiting_events();
   // First member: AMD SMI is initialized before the members below start their threads, and
   // released after every one of them is destroyed and has joined its threads.
   SmiSession smi_session_;
