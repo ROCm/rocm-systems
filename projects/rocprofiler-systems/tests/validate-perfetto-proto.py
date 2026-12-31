@@ -410,15 +410,17 @@ if __name__ == "__main__":
         ret = 1
 
     # Perfetto aligns traces from different nodes through the wall clock, so every
-    # trace must pair its trace clock with REALTIME in a ClockSnapshot.
-    realtime_snapshots = tp.query(
+    # trace must pair its trace clock with REALTIME in a ClockSnapshot. It must be the
+    # first snapshot: Perfetto ignores the pair for alignment after it has converted a
+    # timestamp.
+    first_realtime_snapshot = tp.query(
         "SELECT COUNT(*) AS count FROM clock_snapshot "
-        f"WHERE clock_id = {BUILTIN_CLOCK_REALTIME}"
+        f"WHERE snapshot_id = 0 AND clock_id = {BUILTIN_CLOCK_REALTIME}"
     )
-    if next(realtime_snapshots).count == 0:
+    if next(first_realtime_snapshot).count == 0:
         print(
-            "Fail: the trace has no REALTIME clock snapshot, so Perfetto cannot align "
-            "it with traces from other nodes"
+            "Fail: the first clock snapshot of the trace has no REALTIME reading, so "
+            "Perfetto cannot align it with traces from other nodes"
         )
         ret = 1
 

@@ -492,8 +492,7 @@ rocprofsys_preinit_cache()
           .extdata     = _extdata_stream.str(),
           // Perfetto aligns traces from different nodes with BOOTTIME-to-wall-clock pair.
           .start_timeline_ns = clocks::timeline::now_ns(),
-          .start_realtime_ns =
-              static_cast<std::uint64_t>(clocks::read(CLOCK_REALTIME).count()) });
+          .start_realtime_ns = clocks::realtime::now_ns() });
 }
 
 void

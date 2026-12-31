@@ -88,6 +88,14 @@ from_json_process(const nlohmann::json& json)
     json.at("start_timeline_ns").get_to(process.start_timeline_ns);
     json.at("start_realtime_ns").get_to(process.start_realtime_ns);
     json.at("end_timeline_ns").get_to(process.end_timeline_ns);
+    // Process start always stores the reading, so 0 means a broken file. Reject it here
+    // to skip only this process: perfetto_processor would abort the output of all
+    // processes.
+    if(process.start_realtime_ns == 0)
+    {
+        throw std::runtime_error(
+            fmt::format("pid {}: the process has no wall-clock reading", process.pid));
+    }
     return process;
 }
 

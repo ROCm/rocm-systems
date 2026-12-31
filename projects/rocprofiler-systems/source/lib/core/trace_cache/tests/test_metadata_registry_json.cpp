@@ -151,6 +151,17 @@ TEST_F(metadata_registry_json_test_interface, load_fails_without_process_start_r
     }));
 }
 
+TEST_F(metadata_registry_json_test_interface, load_fails_with_zero_process_start_realtime)
+{
+    metadata_registry saved;
+    set_test_process(saved);
+
+    metadata_registry loaded;
+    EXPECT_FALSE(round_trip_edited(saved, loaded, [](nlohmann::json& content) {
+        content["process"]["start_realtime_ns"] = 0;
+    }));
+}
+
 TEST_F(metadata_registry_json_test_interface, thread_timestamps_survive_round_trip)
 {
     metadata_registry saved;

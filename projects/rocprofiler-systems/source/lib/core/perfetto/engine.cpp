@@ -5,6 +5,7 @@
 #include "core/perfetto/engine_impl.hpp"
 #include <cstdint>
 
+#include "common/md5sum.hpp"
 #include "core/config.hpp"
 #include "core/node_info.hpp"
 #include "core/perfetto/category_registry.hpp"
@@ -13,7 +14,8 @@
 #include <perfetto.h>
 
 #include <atomic>
-#include <functional>
+#include <charconv>
+#include <cstddef>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -157,6 +159,20 @@ make_tracing_error_callback()
 }
 
 std::once_flag g_sdk_init_flag;
+
+// First 64 bits of the MD5 digest of both strings. All processes of one node must get the
+// same machine ID, and std::hash does not guarantee equal results in different processes.
+std::uint64_t
+machine_hash(const std::string& host_id, const std::string& pid_namespace)
+{
+    constexpr std::size_t k_hex_digits = 16;
+    constexpr int         k_hex_base   = 16;
+
+    const auto    digest = md5sum{ host_id, pid_namespace }.hexdigest();
+    std::uint64_t hash   = 0;
+    std::from_chars(digest.data(), digest.data() + k_hex_digits, hash, k_hex_base);
+    return hash;
+}
 }  // namespace
 
 std::uint32_t
@@ -228,8 +244,7 @@ build_engine_config_from_settings()
     const auto& node = node_info::get_instance();
     // Without a boot ID, the host name still tells the nodes of a cluster apart.
     const auto& host_id = node.boot_id.empty() ? node.node_name : node.boot_id;
-    out.machine_id =
-        perfetto_machine_id(std::hash<std::string>{}(host_id + node.pid_namespace));
+    out.machine_id      = perfetto_machine_id(machine_hash(host_id, node.pid_namespace));
 
     return out;
 }
