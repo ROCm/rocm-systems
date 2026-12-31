@@ -4,7 +4,6 @@
 #pragma once
 
 #include <profiler-hub/cpp/writer.hpp>
-#include <profiler-hub/cpp/writer_types.hpp>
 
 namespace rocprofsys::trace_cache
 {
