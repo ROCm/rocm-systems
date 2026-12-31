@@ -164,6 +164,12 @@ rocprof-compute analyze \
 This prints the operators as a call tree sorted by GPU duration, with
 `file:line` on each node that recorded a source location, plus kernel
 launch statistics, so it also shows which operators are worth opening.
+`--list-operators` also prints Unattributed Dispatches when unmatched
+kernel dispatches are present, including under a group filter such as
+`torch`. See Unattributed Dispatches in
+[profile mode](../../docs/how-to/profile/mode.rst).
+On ROCm 10.3 and earlier, unmatched kernels do not appear in the operator
+tree.
 Torch and Triton nodes also show the arguments of their calls as `args=(...)`,
 or as an `args variants` block when the calls differ. On ROCm 10.2 and earlier, no
 node shows arguments. On ROCm 10.3, only torch nodes do.
@@ -185,7 +191,8 @@ Patterns are shell-style globs, not regexes, matched against a `/`-separated
 operator hierarchy. `*relu*` contains relu, `*/aten::addmm` is an addmm leaf
 on the reconstructed path. Several patterns can be given. A pattern without
 a prefix uses the prefix before it. Bare `--operator` or `**` matches
-everything.
+every operator. `--operator` does not print Unattributed Dispatches.
+Filter those kernels with `-k`.
 Quote patterns so the shell does not expand them.
 
 `--operator 'triton:*rmsnorm_kernel*'` works the same way.

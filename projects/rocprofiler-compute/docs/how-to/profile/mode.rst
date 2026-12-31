@@ -923,6 +923,9 @@ Each kernel is attributed to the framework that launched it. Analyze the
 results with ``--list-operators`` and ``--operator`` (see
 :doc:`../analyze/cli`). To select a user ROCTx region and the GPU work inside
 it, use ``--list-operators user`` or ``--operator 'user:PATTERN'``.
+``--list-operators`` also prints Unattributed Dispatches when unmatched
+kernel dispatches are present. ``--operator`` does not print that node.
+Filter those kernels with ``-k``.
 
 Workloads that behave differently on each profiling run
 -------------------------------------------------------
@@ -1272,6 +1275,9 @@ launched each kernel. That call is a ``jax.jit``, ``jax.pmap``, or
      ``jax.shard_map`` calls launch their kernels this way.
    * Those kernels appear under JAX worker threads. JAX worker threads is
      a child of Unattributed Dispatches.
+   * ``--list-operators`` prints Unattributed Dispatches, including
+     ``--list-operators jax``. ``--operator`` does not print that node.
+     Filter those kernels with ``-k``.
    * The JAX worker threads warning says no immediate user action is
      required.
 
