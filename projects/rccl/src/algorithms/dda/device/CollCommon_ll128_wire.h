@@ -56,8 +56,10 @@ __device__ __forceinline__ int ddaLL128SliceBytes(size_t bytes, size_t s) {
 }
 
 // Rank of peer index i counted from `rank`: i = 0 is the next rank, wrapping at nRanks. 0 <= i < nRanks.
+// rank + 1 + i is below 2 * nRanks, so one subtract wraps it: no divide in the runtime-rank kernels.
 __host__ __device__ __forceinline__ constexpr int ddaLL128PeerRank(int rank, int i, int nRanks) {
-  return (rank + 1 + i) % nRanks;
+  const int r = rank + 1 + i;
+  return r >= nRanks ? r - nRanks : r;
 }
 
 // One (slice, peer) unit of a walk that spreads every slice's nRanks - 1 sends or receives over the warps.
