@@ -626,6 +626,7 @@ class RjArithBody(str):
     native_sdwa: str = ''
     native_dpp: str = ''
     native_dpp_complete: bool = False
+    masked_ternary: bool = False
     native_sdwa: str = ''
 
     # Optional routing tried before generic DPP staging; it falls through.
@@ -774,7 +775,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5'
         else (
             '_gfx908'
-            if arch in ('cdna1', 'cdna2') and mnemonic in CDNA_LEGACY_MATH_F32
+            if arch in ('cdna1', 'cdna2') and mnemonic in cdna_math_or_legacy
             else (
                 '_gfx950'
                 if arch == 'cdna4' and mnemonic in cdna_math_or_legacy
@@ -800,7 +801,12 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5' and mnemonic != 'V_FREXP_EXP_I32_F32'
         else wave_api(func, 64)
     )
-    lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
+    lines = (
+        cdna_qualification_guard(arch)
+        if mnemonic == 'V_FREXP_EXP_I32_F32'
+        or (older and arch in ('cdna1', 'cdna2') and mnemonic in CDNA_MATH_F32)
+        else []
+    )
     if arch == 'cdna4' and not is_vop3 and mnemonic in cdna_math_or_legacy:
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
@@ -2316,12 +2322,22 @@ def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
     if len(ctx.dst_ops) != 1 or len(ctx.src_ops) != operands:
         return None
     func = 'rj_internal_arith_' + name.lower() + '_gfx950'
-    denorm = 'fp_denorm_mode_f16_f64' if name.endswith('_F16') else 'fp_denorm_mode_f32'
+    # MI350X Wave 5 opposite-denorm captures prove SR_PK_FP4_BF16 follows
+    # FP_DENORM_MODE_F16_F64, unlike the status-silent BF16 narrowing forms.
+    denorm = (
+        'fp_denorm_mode_f16_f64'
+        if name.endswith('_F16') or name == 'V_CVT_SCALEF32_SR_PK_FP4_BF16'
+        else 'fp_denorm_mode_f32'
+    )
     lines = [
         '  uint64_t flags = wf.cu().arithmetic_flags();',
         '  if (wf.fp16_ovfl()) flags |= RJ_INTERNAL_ARITH_FP16_OVFL;',
         f'  if (!(wf.{denorm}() & 1)) flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;',
     ]
+    if not fp4 and not name.endswith('_BF16'):
+        lines += [
+            '  if (!wf.dx10_clamp()) flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;'
+        ]
     if stochastic or fp4:
         lines += [
             '  const unsigned byte = (inst_.op_sel >> 2) & 3;',
@@ -2343,7 +2359,11 @@ def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
         source_bytes = None
     ternary = operands == 3
     pair_a = fp4 and stochastic and f32
-    special_policy = f', false, true, {str(stochastic).lower()}' if fp4 else ''
+    special_policy = (
+        f', false, {str(fp4).lower()}, {str(stochastic).lower()}'
+        if fp4 or stochastic
+        else ''
+    )
     second = f'&{ctx.src_ops[1]}' if ternary else 'nullptr'
     narrow = ''
     if not f32 and source_bytes == '0xF':
@@ -4014,6 +4034,33 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
     return rdna_ordinary_arithmetic_body(ctx, func, lines)
 
 
+def emit_masked_ternary32(
+    func: str, setup: list[str], flags: str, operands: str, *, native_dpp: bool
+) -> RjArithBody:
+    """Use the same input mask and DPP route for execution and wait prediction."""
+
+    def emit(routed: bool) -> str:
+        helper = 'execute_dpp_ternary32' if routed else 'execute_ternary32'
+        tail = (
+            'amdgpu::arith::decode_native_dpp(*this, wf)'
+            if routed
+            else ('0xF, 0xF, wf.exec() & wf.vgpr_write_mask()')
+        )
+        return '\n'.join(
+            [
+                *setup,
+                f'  amdgpu::arith::{helper}(wf, {wave_api(func, 32)}, {wave_api(func, 64)}, {flags}, modifiers,',
+                f'      {operands}, {tail});',
+            ]
+        )
+
+    body = RjArithBody(emit(False))
+    if native_dpp:
+        body.native_dpp = emit(True) + '\n'
+    body.masked_ternary = True
+    return body
+
+
 def emit_dot_body(
     func, setup, ordinary_helper, ordinary_args, dpp_helper, dpp_args, dpp_flags=None
 ):
@@ -4079,13 +4126,12 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
             f'      (({high} & 1) ? 0u : RJ_INTERNAL_ARITH_DOT_HI_A_LOW) |',
             f'      (({high} & 2) ? 0u : RJ_INTERNAL_ARITH_DOT_HI_B_LOW);',
         ]
-        return emit_dot_body(
+        return emit_masked_ternary32(
             func,
             setup,
-            'execute_ternary32',
-            f'{dst[0]}, {", ".join(src)}, 0xF, 0xF, wf.exec() & wf.vgpr_write_mask()',
-            'execute_dpp_ternary32',
+            'wf.cu().arithmetic_flags()',
             f'{dst[0]}, {", ".join(src)}',
+            native_dpp=True,
         )
     if mnemonic not in DOT2_F32_NAMES:
         return None
@@ -4630,7 +4676,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         if older
         else (
             []
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F16
+            if arch in ('cdna3', 'cdna4') and mnemonic in CDNA_MATH_F16
             else (
                 cdna4_qualification_guard(e32_routed=not is_vop3)
                 if arch == 'cdna4' and mnemonic == 'V_FREXP_EXP_I16_F16'

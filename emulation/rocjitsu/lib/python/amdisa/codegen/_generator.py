@@ -2531,6 +2531,7 @@ class CodeGenerator:
         # not decoded encoding or operand members.
         source = textwrap.dedent(f'''\
             {CppFile._prologue_comment()}
+            #include "rocjitsu/base/rj_compiler.h"
             #include "{generated_arch}/execution_backend.h"
             #include "{generated_arch}/insts.h"
             #include "{generated_arch}/operand.h"
@@ -2543,7 +2544,7 @@ class CodeGenerator:
             namespace {{
 
             // Keep the delegate checks shared across all instruction callbacks.
-            bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {{
+            RJ_NOINLINE bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {{
               for (int i = 0; i < instruction.num_src_operands(); ++i) {{
                 if (!instruction.src_operand(i)->execution_backend_available()) {{
                   wf.report_instruction_execution_error(
@@ -2567,8 +2568,10 @@ class CodeGenerator:
               // Decode captures immutable operands and this callback under the
               // same backend scope. Only scoped delegates installed on this
               // execution thread can introduce a different operand backend.
-              if (ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)) {{
-                return;
+              if (rocjitsu::detail::has_operand_delegates()) [[unlikely]] {{
+                if (!validate_delegated_operands(instruction, wf)) {{
+                  return;
+                }}
               }}
               // execute_impl may construct temporary operands (for example,
               // indexed SOP1/VOP1 sources). Re-enter the ISA scope so those
@@ -2587,7 +2590,7 @@ class CodeGenerator:
             }} // namespace
 
             const IsaExecutionBackend &execution_backend() {{
-              static const IsaExecutionBackend backend{{
+              static constexpr IsaExecutionBackend backend{{
                   .instruction_callbacks = kInstructionCallbacks.data(),
                   .instruction_callback_count = kInstructionCallbacks.size(),
                   .operand_backend = Operand::full_execution_backend(),
@@ -3342,6 +3345,12 @@ class CodeGenerator:
               init_operands();
               set_amdgpu_operation(operation(opx_), operation(opy_));
             @VOPD_ISA_DIAGNOSTICS@
+              // Both slot lists include tied accumulators and explicit condition
+              // sources. Compact condition masks use the implicit VCC register.
+              if (!(flags_ & INVALID_VOPD_OPERANDS) &&
+                  amdgpu_operation() != amdgpu::Operation::Unknown &&
+                  amdgpu_secondary_operation() != amdgpu::Operation::Unknown)
+                flags_ |= EXPLICIT_REGISTER_ACCESSES;
               mnemonic_storage_ = std::string(op_name(opx_)) + " :: " + op_name(opy_);
               mnemonic_ = mnemonic_storage_;
             }
@@ -6553,6 +6562,13 @@ class CodeGenerator:
               VWmmaScaleF32Vop3px2(const MachineInst *inst);
               void execute_impl(amdgpu::Wavefront &wf);
               void build_modifiers(std::string &out) const override;
+              amdgpu::WmmaScaleSelection scale_selection() const {
+                return {bool(scale_inst_.opsel & 1), bool(scale_inst_.opsel_hi & 1), inst_.op == 0x88};
+              }
+              void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+                Vop3p::amdgpu_register_modifiers(modifiers);
+                modifiers.wmma_scale = scale_selection();
+              }
 
               Operand vdst;
               Operand src0;
@@ -6594,7 +6610,9 @@ class CodeGenerator:
               encoding_id_ = raw_encoding_[0] >> 23;
               opcode_ = scale_inst_.op;
               size_ = 4 * sizeof(MachineInst);
-              flags_ |= MATRIX_OP;
+              // Full-wave writes are still conditional on the tuple fitting the allocation.
+              flags_ |= MATRIX_OP | IGNORES_EXEC | PREDICATED_DEF;
+              flags_ |= EXPLICIT_REGISTER_ACCESSES;
               set_amdgpu_operation(
                   cdna5_scaled_wmma_is_f4_32x16x128(inst)
                       ? (cdna5_scaled_wmma_is_scale16(inst)
@@ -6700,10 +6718,7 @@ class CodeGenerator:
                 const_acc = amdgpu::RegisterAccess(wf).read_scalar(src2);
               }
 
-              const uint32_t matrix_a_scale =
-                  (scale_inst_.opsel & 0x1u) | (((scale_inst_.opsel >> 2u) & 0x1u) << 1u);
-              const uint32_t matrix_b_scale =
-                  (scale_inst_.opsel_hi & 0x1u) | ((scale_inst_.@OPSEL_HI_2@ & 0x1u) << 1u);
+              const auto selection = scale_selection();
               const uint32_t matrix_a_scale_fmt = scale_inst_.neg & 0x3u;
               const uint32_t matrix_b_scale_fmt = scale_inst_.neg_hi & 0x3u;
               const bool scale16 = scale_inst_.op == 0x3a;
@@ -6725,33 +6740,53 @@ class CodeGenerator:
                 return scale16 ? amdgpu::RegisterAccess(wf).read_lane64(operand, lane)
                                : amdgpu::RegisterAccess(wf).read_lane(operand, lane);
               };
-              const bool wide = inst_.op == 0x88;
+              const bool wide = selection.wide;
               if ((!wide && (matrix_a_fmt > 4 || matrix_b_fmt > 4)) ||
                   (!scale0_inline_zero && matrix_a_scale_fmt == 3) ||
                   (!scale1_inline_zero && matrix_b_scale_fmt == 3))
                 { wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }
-              // Preserve packed scale sourcing before any destination can alias it.
-              uint32_t scales_a[2][32] = {}, scales_b[2][32] = {};
-              for (uint32_t lane = 0; lane < 32; ++lane) {
+              // Scale selectors ignore VGPR MSBs (CDNA5 ISA section 7.12.6.2).
+              // The arithmetic entry points accept scale storage aliasing the result.
+              auto packed_scales = [&](const Operand &operand) -> const uint32_t * {
+                if (operand.encoding_value() == OpSelSrcSimple::OPR_SRC_SIMPLE_POS_INT_MIN) {
+                  static constexpr auto neutral = [] {
+                    std::array<uint32_t, 32> words{};
+                    words.fill(0x7f7f7f7fu);
+                    return words;
+                  }();
+                  return neutral.data();
+                }
+                if (auto reg = operand.decoded_whole_vgpr())
+                  return amdgpu::RegisterAccess(wf).try_bulk_read_vgpr(vb + *reg);
+                return nullptr;
+              };
+              uint32_t scales_a[2][32], scales_b[2][32];
+              const auto *borrowed_a = scale16 ? nullptr : packed_scales(scale_src0);
+              const auto *borrowed_b = scale16 ? nullptr : packed_scales(scale_src1);
+              const bool borrowed = borrowed_a && borrowed_b;
+              // Borrow both scales together or preserve the original per-lane callback order.
+              for (uint32_t lane = 0; !borrowed && lane < 32; ++lane) {
+                scales_a[0][lane] = scales_a[1][lane] = 0;
+                scales_b[0][lane] = scales_b[1][lane] = 0;
                 // Only consumed lanes are reads: unused halves must not create races.
-                if (wide || lane / 16 == (matrix_a_scale & 1)) {
+                if (selection.a_lanes() & (1u << lane)) {
                   uint64_t a = scale_word(scale_src0, lane);
                   scales_a[0][lane] = uint32_t(a); scales_a[1][lane] = uint32_t(a >> 32);
                 }
-                if (lane / 16 == (matrix_b_scale & 1)) {
+                if (selection.b_lanes() & (1u << lane)) {
                   uint64_t b = scale_word(scale_src1, lane);
                   scales_b[0][lane] = uint32_t(b); scales_b[1][lane] = uint32_t(b >> 32);
                 }
               }
-              const uint32_t *sa[] = {scales_a[0], scales_a[1]};
-              const uint32_t *sb[] = {scales_b[0], scales_b[1]};
+              const uint32_t *sa[] = {borrowed ? borrowed_a : scales_a[0], scales_a[1]};
+              const uint32_t *sb[] = {borrowed ? borrowed_b : scales_b[0], scales_b[1]};
               uint64_t controls = wide ? 0 : matrix_a_fmt | (uint64_t(matrix_b_fmt) << 3);
               if (inst_.neg & 4) controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C;
               if (inst_.neg_hi & 4) controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C;
               controls |= uint64_t(scale0_inline_zero ? 0 : matrix_a_scale_fmt) << 8;
               controls |= uint64_t(scale1_inline_zero ? 0 : matrix_b_scale_fmt) << 10;
-              controls |= uint64_t(matrix_a_scale & 1) << 12;
-              controls |= uint64_t(matrix_b_scale & 1) << 13;
+              controls |= uint64_t(selection.upper_a) << 12;
+              controls |= uint64_t(selection.upper_b) << 13;
               auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                 const uint32_t *const *a, const uint32_t *const *b,
                                 const uint32_t *const *c) {
@@ -9579,6 +9614,15 @@ class CodeGenerator:
         L.append(
             f'    d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, {stride});'
         )
+        # Hardware doesn't read global memory for a lane whose LDS address is out
+        # of range, so an unmapped global address is harmless. An address outside
+        # the global segments still faults, so keep that lane in the request.
+        # CDNA5 ISA 3.3.3 only says that the LDS write is dropped. See
+        # ROCm/rocm-systems#18948.
+        L.append('    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress &&')
+        L.append('        in_global_segment(d->per_lane_addr[lane])) {')
+        L.append('      d->lane_mask &= ~(uint64_t{1} << lane);')
+        L.append('    }')
         L.append('  }')
         L.append('  set_data(std::move(d));')
         return '\n'.join(L)
@@ -10857,11 +10901,6 @@ class CodeGenerator:
         Uses VectorMemState ds2 fields to package both accesses into a
         single pipeline request.
         """
-        lds_base_expr = (
-            'd->ds_base(wf.lds_base())'
-            if self._uses_gds_m0_window('ds_read2')
-            else 'wf.lds_base()'
-        )
         L = []
         esz = sem.elem_size  # 4 for B32, 8 for B64
         dwords_per_access = esz // 4  # 1 for B32, 2 for B64
@@ -10869,8 +10908,6 @@ class CodeGenerator:
             stride_scale = f'{esz * 64}U'
         else:
             stride_scale = f'{esz}U'
-        acc = self._acc_vgpr_expr
-        L.append('  auto &cu = wf.cu();')
         lanes = (
             'wf.memory_exec(*this)'
             if self._uses_first_gds_lane('ds_read2')
@@ -10888,44 +10925,14 @@ class CodeGenerator:
         L.append('  d->exec_mask = exec;')
         L.append('  d->lane_mask = exec;')
         L.append('  d->ds2_active = true;')
-        L.append(
-            f"  d->ds2_dst_reg_base = {self._vgpr_base_expr('vdst')} + {dwords_per_access};"
-        )
+        L.append(f'  d->ds2_dst_reg_base = d->dst_reg_base + {dwords_per_access};')
         L.append(
             f"  uint32_t addr_base = {self._vgpr_base_expr('addr', use_acc=False)};"
         )
-        # Keep DS_READ2's existing per-lane callbacks: coalescing them changes
-        # what observers see. Only the unobserved path shares the region lookup.
-        L.append('  auto calculate_addresses = [&](auto read_address) {')
-        L.append('    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {')
-        L.append('      if (!(exec & (1ULL << lane))) continue;')
-        L.append('      const uint32_t lane_address = read_address(lane);')
         L.append(
-            f'      d->per_lane_addr[lane] = amdgpu::ds_address({lds_base_expr}, lane_address, '
-            f'inst_.offset0 * {stride_scale});'
+            f'  amdgpu::addr_calc::ds_read2_addresses(wf, *d, addr_base, '
+            f'inst_.offset0 * {stride_scale}, inst_.offset1 * {stride_scale});'
         )
-        L.append(
-            f'      d->ds2_per_lane_addr[lane] = amdgpu::ds_address({lds_base_expr}, lane_address, '
-            f'inst_.offset1 * {stride_scale});'
-        )
-        L.append('    }')
-        L.append('  };')
-        L.append('  if (cu.observes_register_access()) {')
-        L.append('    calculate_addresses([&](uint32_t lane) {')
-        L.append('      return amdgpu::RegisterAccess(cu).read_vgpr(addr_base, lane);')
-        L.append('    });')
-        L.append('  } else {')
-        L.append(
-            '    auto maybe_addresses = amdgpu::RegisterAccess(cu).read_vgpr_region(addr_base, 1, exec).lanes();'
-        )
-        L.append('    if (maybe_addresses.failed()) return;')
-        L.append(
-            '    const std::span<const uint32_t> addresses = maybe_addresses.value();'
-        )
-        L.append(
-            '    calculate_addresses([&](uint32_t lane) { return addresses[lane]; });'
-        )
-        L.append('  }')
         L.append('  set_data(std::move(d));')
         return '\n'.join(L)
 
@@ -12449,6 +12456,22 @@ class CodeGenerator:
                     mfma_blocks = 0
                     if inst_sem:
                         access_conditions = []
+                        matrix_inputs = None
+                        if inst_sem.semantic_class == 'mfma':
+                            from amdisa.codegen.execute.matrix import (
+                                matrix_input_declaration,
+                            )
+
+                            matrix_inputs = matrix_input_declaration(
+                                self.isa_spec.arch_name,
+                                inst.name,
+                                wider_tied=bool(tied_destination_result_name),
+                                op_sel_hi_2=self._op_sel_hi_2_expr(inst.enc_name),
+                            )
+                            if matrix_inputs:
+                                access_conditions.append(
+                                    f'modifiers.matrix_inputs = {matrix_inputs};'
+                                )
                         if inst.name.startswith(('V_MFMA_F32_', 'V_MFMA_I32_')) and (
                             'F8F6F4' not in inst.name.replace('_', '')
                         ):
@@ -13074,6 +13097,7 @@ class CodeGenerator:
                             if (
                                 gfx10_sdwa_compare
                                 or gfx10_half_sdwa_class
+                                or matrix_inputs
                                 or self._supports_dpp_for_instruction(
                                     inst, inst_dpp_enc_name
                                 )
@@ -14838,6 +14862,23 @@ class CodeGenerator:
                                 '(inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) '
                                 'flags_ |= INVALID_MFMA_BROADCAST;'
                             )
+                    # Dense CDNA5 matrices, packed FP32 pairs and tensor
+                    # descriptors list complete register tuples. A tied input
+                    # may span more registers than its listed destination.
+                    if (
+                        self.isa_spec.arch_name == 'cdna5'
+                        and inst_sem
+                        and inst_sem.semantic_class
+                        in (
+                            'mfma',
+                            'pk_binop_f32',
+                            'tensor_load_to_lds',
+                            'tensor_store_from_lds',
+                        )
+                        and not _implicit_destination_uses
+                        and all(not o.fieldless for o in inst.operands)
+                    ):
+                        ctor_body_parts.append('flags_ |= EXPLICIT_REGISTER_ACCESSES;')
                     # These qualified execution emitters only access their
                     # OperandMap bindings, including tied operands. New opcodes
                     # in these classes inherit the complete-register contract;
@@ -14875,18 +14916,27 @@ class CodeGenerator:
                         'ds_swizzle',
                         'ds_write_addtid',
                     )
-                    # RDNA4 VGLOBAL lists the full address and data tuples
-                    # for ordinary loads and stores, including D16. Block and
-                    # transpose transfers use different register footprints.
+                    # GFX12 VGLOBAL binds the address and data tuples for
+                    # ordinary flat transfers. Restrict the mixed-register
+                    # proof to instructions with no fieldless register.
                     if (
-                        self.isa_spec.arch_name == 'rdna4'
+                        self.isa_spec.arch_name in ('rdna4', 'cdna5')
                         and enc.enc_name == 'ENC_VGLOBAL'
                         and _mem_sem
                         and _mem_sem.semantic_class in ('flat_load', 'flat_store')
                         and not _mem_sem.transpose_kind
                         and _mem_sem.num_elems <= 4
                     ):
-                        direct_memory = True
+                        direct_memory = self.isa_spec.arch_name == 'rdna4'
+                        if all(
+                            not o.fieldless
+                            or fieldless_policy(o.operand_type).role
+                            == FieldlessCategory.MEMORY_PSEUDO
+                            for o in inst.operands
+                        ):
+                            ctor_body_parts.append(
+                                'flags_ |= EXPLICIT_REGISTER_ACCESSES;'
+                            )
                     if (
                         self.isa_spec.arch_name in ('cdna2', 'rdna1', 'rdna2', 'rdna4')
                         and inst_sem
@@ -14997,6 +15047,8 @@ class CodeGenerator:
                         ctor_body_parts.append(
                             'if (inst_.tfe) flags_ |= RESERVES_UNWRITTEN_VGPR;'
                         )
+                    # Built-in decoders exclude wider tied inputs when qualifying
+                    # the listed VGPR probe. Custom handlers control their own probe.
                     if direct_registers or direct_memory:
                         ctor_body_parts.append('flags_ |= DIRECT_REGISTER_ACCESSES;')
                     if buffer_tfe_load:
@@ -15044,6 +15096,9 @@ class CodeGenerator:
                             ctor_body_parts.append(
                                 'flags_ |= EXPLICIT_REGISTER_ACCESSES;'
                             )
+                        # Both addresses fill one contiguous full-dword VGPR tuple.
+                        if _mem_sem.semantic_class == 'ds_read2':
+                            ctor_body_parts.append('flags_ |= SIMPLE_MEMORY_RESULT;')
 
                     if _mem_sem and (
                         self._uses_first_gds_lane(_mem_sem.semantic_class)
@@ -15495,6 +15550,17 @@ class CodeGenerator:
                         # The native handler consumes the encoded DPP fields and original
                         # operands. Only SDWA still needs the generic source staging below.
                         native_dpp = body.native_dpp if _rj_arith_arithmetic else ''
+                        if _rj_arith_arithmetic and body.masked_ternary:
+                            assert not access_conditions
+                            mask = 'DppDestinations' if native_dpp else 'WrittenLanes'
+                            public_members.append(
+                                cgen.Line(
+                                    'void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {'
+                                    f'{inst.fmt_true_enc_name}::amdgpu_register_modifiers(modifiers);'
+                                    f'modifiers.masked_ternary = amdgpu::MaskedTernary::{mask};'
+                                    '}'
+                                )
+                            )
                         if native_dpp:
                             _supports_dpp_encoding = _supports_dpp8 = False
                         _modern_dpp_sources = False
@@ -16941,8 +17007,14 @@ class CodeGenerator:
                         ('rocjitsu/vm/amdgpu/cu/buffer_format.h', False)
                     )
                 if enc.enc_name.upper() in ('ENC_DS', 'ENC_VDS'):
-                    cpp_includes.append(
-                        ('rocjitsu/isa/arch/amdgpu/shared/ds_store.h', False)
+                    cpp_includes.extend(
+                        [
+                            (
+                                'rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h',
+                                False,
+                            ),
+                            ('rocjitsu/isa/arch/amdgpu/shared/ds_store.h', False),
+                        ]
                     )
                 if any(i.name.upper().startswith('DS_BVH_STACK') for i in all_insts):
                     cpp_includes.append(('rocjitsu/vm/amdgpu/cu/lds_stack.h', False))
@@ -19877,7 +19949,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
             operand_base_init = 'IsaOperand<Isa>'
             execution_backend_public_decl = (
                 '  /// @brief Return the immutable full-simulator operand table.\n'
-                '  static const void *full_execution_backend();\n'
+                '  static constexpr const void *full_execution_backend() { return &full_backend_; }\n'
                 '  /// @brief Validate that every full-simulator operand callback is present.\n'
                 '  static bool full_execution_backend_complete();\n'
             ) + execution_backend_public_decl
@@ -19922,6 +19994,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '    void (Operand::*notify_vgpr_write_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '    void (Operand::*notify_vgpr_write64_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '  };\n'
+                '  static const ExecutionBackend full_backend_;\n'
                 '  const ExecutionBackend *execution_backend_ = nullptr;\n'
                 '  bool supports_bulk_access_exec() const;\n'
                 '  void read_lane_chunk_exec(const amdgpu::Wavefront &, uint32_t, uint32_t, uint32_t *) const;\n'
@@ -21160,32 +21233,29 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   }
                 }
 
-                const void *Operand::full_execution_backend() {
-                  static const ExecutionBackend backend{
-                      &Operand::supports_bulk_access_exec,
-                      &Operand::read_lane_chunk_exec,
-                      &Operand::write_lane_chunk_exec,
-                      &Operand::read_scalar_exec,
-                      &Operand::read_lane_exec,
-                      &Operand::write_scalar_exec,
-                      &Operand::write_lane_exec,
-                      &Operand::read_lane64_exec,
-                      &Operand::write_lane64_exec,
-                      &Operand::read_scalar64_exec,
-                      &Operand::write_scalar64_exec,
-                      &Operand::vgpr_base_exec,
-                      &Operand::vgpr_base_mut_exec,
-                      &Operand::vgpr_storage_exec,
-                      &Operand::vgpr_storage_mut_exec,
-                      &Operand::vgpr_storage64_exec,
-                      &Operand::vgpr_storage64_mut_exec,
-                      &Operand::notify_vgpr_read_exec,
-                      &Operand::notify_vgpr_read64_exec,
-                      &Operand::notify_vgpr_write_mut_exec,
-                      &Operand::notify_vgpr_write64_mut_exec,
-                  };
-                  return &backend;
-                }
+                constinit const Operand::ExecutionBackend Operand::full_backend_{
+                    &Operand::supports_bulk_access_exec,
+                    &Operand::read_lane_chunk_exec,
+                    &Operand::write_lane_chunk_exec,
+                    &Operand::read_scalar_exec,
+                    &Operand::read_lane_exec,
+                    &Operand::write_scalar_exec,
+                    &Operand::write_lane_exec,
+                    &Operand::read_lane64_exec,
+                    &Operand::write_lane64_exec,
+                    &Operand::read_scalar64_exec,
+                    &Operand::write_scalar64_exec,
+                    &Operand::vgpr_base_exec,
+                    &Operand::vgpr_base_mut_exec,
+                    &Operand::vgpr_storage_exec,
+                    &Operand::vgpr_storage_mut_exec,
+                    &Operand::vgpr_storage64_exec,
+                    &Operand::vgpr_storage64_mut_exec,
+                    &Operand::notify_vgpr_read_exec,
+                    &Operand::notify_vgpr_read64_exec,
+                    &Operand::notify_vgpr_write_mut_exec,
+                    &Operand::notify_vgpr_write64_mut_exec,
+                };
 
                 bool Operand::full_execution_backend_complete() {
                   const auto is_complete = [](const ExecutionBackend &backend) {
@@ -21213,8 +21283,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                            backend.notify_vgpr_write_mut != nullptr &&
                            backend.notify_vgpr_write64_mut != nullptr;
                   };
-                  return is_complete(*static_cast<const ExecutionBackend *>(
-                      full_execution_backend()));
+                  return is_complete(full_backend_);
                 }
                 ''')
             if uses_packed_16bit_sources:

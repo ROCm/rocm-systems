@@ -3185,10 +3185,7 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
     const_acc = amdgpu::RegisterAccess(wf).read_scalar(src2);
   }
 
-  const uint32_t matrix_a_scale =
-      (scale_inst_.opsel & 0x1u) | (((scale_inst_.opsel >> 2u) & 0x1u) << 1u);
-  const uint32_t matrix_b_scale =
-      (scale_inst_.opsel_hi & 0x1u) | ((scale_inst_.opsel_hi_2 & 0x1u) << 1u);
+  const auto selection = scale_selection();
   const uint32_t matrix_a_scale_fmt = scale_inst_.neg & 0x3u;
   const uint32_t matrix_b_scale_fmt = scale_inst_.neg_hi & 0x3u;
   const bool scale16 = scale_inst_.op == 0x3a;
@@ -3211,7 +3208,7 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
     return scale16 ? amdgpu::RegisterAccess(wf).read_lane64(operand, lane)
                    : amdgpu::RegisterAccess(wf).read_lane(operand, lane);
   };
-  const bool wide = inst_.op == 0x88;
+  const bool wide = selection.wide;
   if ((!wide && (matrix_a_fmt > 4 || matrix_b_fmt > 4)) ||
       (!scale0_inline_zero && matrix_a_scale_fmt == 3) ||
       (!scale1_inline_zero && matrix_b_scale_fmt == 3)) {
@@ -3219,23 +3216,44 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  // Preserve packed scale sourcing before any destination can alias it.
-  uint32_t scales_a[2][32] = {}, scales_b[2][32] = {};
-  for (uint32_t lane = 0; lane < 32; ++lane) {
+  // Scale selectors ignore VGPR MSBs (CDNA5 ISA section 7.12.6.2).
+  // The arithmetic entry points accept scale storage aliasing the result.
+  auto packed_scales = [&](const Operand &operand) -> const uint32_t * {
+    if (operand.encoding_value() == OpSelSrcSimple::OPR_SRC_SIMPLE_POS_INT_MIN) {
+      static constexpr auto neutral = [] {
+        std::array<uint32_t, 32> words{};
+        words.fill(0x7f7f7f7fu);
+        return words;
+      }();
+      return neutral.data();
+    }
+    if (auto reg = operand.decoded_whole_vgpr()) {
+      return amdgpu::RegisterAccess(wf).try_bulk_read_vgpr(vb + *reg);
+    }
+    return nullptr;
+  };
+  uint32_t scales_a[2][32], scales_b[2][32];
+  const auto *borrowed_a = scale16 ? nullptr : packed_scales(scale_src0);
+  const auto *borrowed_b = scale16 ? nullptr : packed_scales(scale_src1);
+  const bool borrowed = borrowed_a && borrowed_b;
+  // Borrow both scales together or preserve the original per-lane callback order.
+  for (uint32_t lane = 0; !borrowed && lane < 32; ++lane) {
+    scales_a[0][lane] = scales_a[1][lane] = 0;
+    scales_b[0][lane] = scales_b[1][lane] = 0;
     // Only consumed lanes are reads: unused halves must not create races.
-    if (wide || lane / 16 == (matrix_a_scale & 1)) {
+    if (selection.a_lanes() & (1u << lane)) {
       uint64_t a = scale_word(scale_src0, lane);
       scales_a[0][lane] = uint32_t(a);
       scales_a[1][lane] = uint32_t(a >> 32);
     }
-    if (lane / 16 == (matrix_b_scale & 1)) {
+    if (selection.b_lanes() & (1u << lane)) {
       uint64_t b = scale_word(scale_src1, lane);
       scales_b[0][lane] = uint32_t(b);
       scales_b[1][lane] = uint32_t(b >> 32);
     }
   }
-  const uint32_t *sa[] = {scales_a[0], scales_a[1]};
-  const uint32_t *sb[] = {scales_b[0], scales_b[1]};
+  const uint32_t *sa[] = {borrowed ? borrowed_a : scales_a[0], scales_a[1]};
+  const uint32_t *sb[] = {borrowed ? borrowed_b : scales_b[0], scales_b[1]};
   uint64_t controls = wide ? 0 : matrix_a_fmt | (uint64_t(matrix_b_fmt) << 3);
   if (inst_.neg & 4) {
     controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C;
@@ -3245,8 +3263,8 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
   }
   controls |= uint64_t(scale0_inline_zero ? 0 : matrix_a_scale_fmt) << 8;
   controls |= uint64_t(scale1_inline_zero ? 0 : matrix_b_scale_fmt) << 10;
-  controls |= uint64_t(matrix_a_scale & 1) << 12;
-  controls |= uint64_t(matrix_b_scale & 1) << 13;
+  controls |= uint64_t(selection.upper_a) << 12;
+  controls |= uint64_t(selection.upper_b) << 13;
   auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                     const uint32_t *const *b, const uint32_t *const *c) {
     if (scale16) {

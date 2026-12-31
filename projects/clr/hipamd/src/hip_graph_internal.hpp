@@ -1324,7 +1324,7 @@ class GraphExecSegmented : public GraphExecBase {
     segmentBatches_.clear();
   }
 
-  //! Check if kernel node has hidden heap
+  //! Check if this graph, or any of its child graphs, has a kernel node with a hidden heap
   bool HasHiddenHeap() const { return hasHiddenHeap_; }
   //! Graph has nodes that require hidden heap.
   void SetHiddenHeap() { hasHiddenHeap_ = true; }

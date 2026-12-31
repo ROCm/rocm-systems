@@ -277,14 +277,14 @@ validate_optional(const std::set<Key>& registered, const std::optional<Key>& key
     }
 }
 
-template <typename Error, size_t N>
+template <size_t N>
 void
 require_allowed(const std::optional<std::string_view>& value,
                 const std::array<std::string_view, N>& allowed, std::string_view what)
 {
     if(value && std::ranges::find(allowed, *value) == allowed.end())
     {
-        throw Error(fmt::format("Invalid {}: {}", what, *value));
+        throw std::invalid_argument(fmt::format("Invalid {}: {}", what, *value));
     }
 }
 
@@ -334,8 +334,8 @@ public:
         }
         require_node(agent.node_id);
         require_process(agent.process_id);
-        fake_detail::require_allowed<std::invalid_argument>(agent.unique_id.agent_type,
-                                                            k_agent_types, "agent type");
+        fake_detail::require_allowed(agent.unique_id.agent_type, k_agent_types,
+                                     "agent type");
         m_agents.insert(key);
         m_agent_records.push_back(
             { .unique_id      = key,
@@ -357,8 +357,7 @@ public:
         require_node(pmc.node_id);
         require_process(pmc.process_id);
         fake_detail::validate_optional(m_agents, key.agent, "Agent", "agent_id");
-        fake_detail::require_allowed<std::invalid_argument>(
-            pmc.target_arch, k_agent_types, "PMC target_arch");
+        fake_detail::require_allowed(pmc.target_arch, k_agent_types, "PMC target_arch");
         m_pmcs.insert(key);
         m_pmc_records.push_back({ .unique_id   = key,
                                   .target_arch = fake_detail::to_owned(pmc.target_arch),
@@ -438,7 +437,7 @@ public:
     {
         if(str.empty())
         {
-            throw std::runtime_error("Trying to register empty string");
+            throw std::invalid_argument("Trying to register empty string");
         }
         m_strings.insert(std::string{ str });
     }
@@ -453,7 +452,7 @@ public:
             fake_detail::require(m_threads, env.thread_id, "Thread", "thread_id");
         if(!region.event && !region.args.empty())
         {
-            throw std::runtime_error(fmt::format(
+            throw std::invalid_argument(fmt::format(
                 "Writing args require providing event data for correlation: name: {}",
                 region.name));
         }
@@ -563,10 +562,8 @@ public:
                                        "Agent", "agent_id");
         fake_detail::validate_optional(m_queues, env.queue_id, "Queue", "queue_id");
         fake_detail::validate_optional(m_streams, env.stream_id, "Stream", "stream_id");
-        fake_detail::require_allowed<std::runtime_error>(alloc.type, k_alloc_types,
-                                                         "Memory Alloc type");
-        fake_detail::require_allowed<std::runtime_error>(alloc.level, k_alloc_levels,
-                                                         "Memory Alloc level");
+        fake_detail::require_allowed(alloc.type, k_alloc_types, "Memory Alloc type");
+        fake_detail::require_allowed(alloc.level, k_alloc_levels, "Memory Alloc level");
         require_env_track(env, alloc.event.has_value());
         m_memory_allocs.push_back({ .type     = fake_detail::to_owned(alloc.type),
                                     .level    = fake_detail::to_owned(alloc.level),
@@ -677,7 +674,7 @@ private:
         {
             if(arg.type.empty() || arg.name.empty())
             {
-                throw std::runtime_error(
+                throw std::invalid_argument(
                     fmt::format("Type or name is empty for Arg Data: type: {}, name: {}",
                                 arg.type, arg.name));
             }

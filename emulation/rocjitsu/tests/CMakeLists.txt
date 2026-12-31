@@ -2947,6 +2947,7 @@ add_executable(
     patch/checked_text_edits_test.cpp
     patch/bi_edit_safety_test.cpp
     patch/instrumentor_replacement_test.cpp
+    patch/text_growth_plan_test.cpp
 )
 target_include_directories(
     rocjitsu_text_edit_tests
@@ -4728,6 +4729,7 @@ set(_rj_maintenance_interposer_cases
     FinalDrmCloseReportsDeferredWritebackFailure
     FinalDrmStreamCloseReportsDeferredWritebackFailure
     ReusedDrmStreamReportsDeferredWritebackFailure
+    OccupiedDrmStreamSlotReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
@@ -4866,6 +4868,7 @@ set(_rj_interposer_dup_tests
     FinalDrmCloseReportsDeferredWritebackFailure
     FinalDrmStreamCloseReportsDeferredWritebackFailure
     ReusedDrmStreamReportsDeferredWritebackFailure
+    OccupiedDrmStreamSlotReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
     DupKeepsKfdRoutingAfterPrimaryClose

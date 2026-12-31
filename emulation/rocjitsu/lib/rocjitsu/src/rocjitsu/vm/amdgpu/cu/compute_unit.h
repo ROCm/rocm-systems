@@ -676,13 +676,32 @@ public:
   }
 
 protected:
+  friend class CpuDispatchPool;
+  // A suspended CU keeps all modeled state. Only its original step budget
+  // and the unspent part travel with its host assignment.
+  struct PoolProgress {
+    uint32_t quantum;
+    uint32_t remaining;
+  };
+
+  struct PoolWork {
+    PoolProgress &progress;
+    const std::atomic<uint64_t> &ready;
+    uint32_t rank;
+    uint32_t workers;
+  };
+  FunctionalQuantumResult run_synchronous_pool_quantum(const PoolWork &work);
+  bool can_suspend_quantum() const;
+
   /// A concrete implementation can resolve step statically for the whole loop.
-  template <typename Step> FunctionalQuantumResult run_quantum_with(Step advance) {
+  template <bool BatchSynchronous = false, typename Step>
+  FunctionalQuantumResult run_quantum_with(Step advance, const PoolWork *work = nullptr) {
     InstructionFetchScope fetch_scope(*this);
     const bool debugging = debug_active();
     if (!debugging) {
       fetch_scope.borrow_worker_cache();
     }
+    const bool shareable = work && !debugging && !gws_progress_batch_active_;
     // Publish progress once per process per quantum, outside the instruction hot path.
     class ProgressBatch {
     public:
@@ -701,20 +720,40 @@ protected:
       ComputeUnitCore &cu_;
       bool nested_;
     } progress_batch{*this};
-    // A request left by direct step() execution must not shorten this quantum.
-    functional_yield_requested_ = false;
-    gws_wait_yield_requested_ = false;
+    const auto pending = work ? std::exchange(work->progress, PoolProgress{}) : PoolProgress{};
     FunctionalQuantumResult result;
-    const uint32_t quantum = debugging ? kDebugFunctionalQuantum : functional_quantum();
-    for (uint32_t i = 0; i < quantum; ++i) {
-      if (!has_active_wfs()) {
-        break;
-      }
+    result.ran = pending.remaining != 0;
+    // A request left by direct step() execution must not shorten a new quantum.
+    if (!result.ran) {
+      functional_yield_requested_ = false;
+      gws_wait_yield_requested_ = false;
+    }
+    const uint32_t quantum =
+        result.ran ? pending.quantum
+                   : (debugging ? kDebugFunctionalQuantum
+                                : std::min(dispatch_step_limit_, functional_quantum()));
+    uint32_t remaining = result.ran ? pending.remaining : quantum;
+    uint32_t checkpoint = 0;
+    if (shareable && !result.ran && quantum != UINT32_MAX && work->rank < work->workers) {
+      // If N workers share N+1 equal tasks, worker k can hand over its CU
+      // after k/N of a quantum and finish the previous worker's remainder.
+      // Differing task costs or early exits affect balance, never the budget.
+      const auto portion = static_cast<uint32_t>(uint64_t{quantum} * work->rank / work->workers);
+      checkpoint = quantum - std::max(1u, portion);
+    }
+    while (remaining && has_active_wfs()) {
       result.ran = true;
-      if (!advance()) {
-        break;
+      // Only the built-in synchronous CU may bypass a virtual step override.
+      if (BatchSynchronous && !debug_active()) {
+        if (!WaveStateGuard(*this).advance(remaining)) {
+          break;
+        }
+      } else {
+        if (!advance()) {
+          break;
+        }
+        --remaining;
       }
-      ++result.iterations;
       if (std::exchange(functional_yield_requested_, false)) {
         result.yielded = true;
         if (gws_wait_yield_requested_) {
@@ -722,7 +761,16 @@ protected:
         }
         break;
       }
+      if (checkpoint && remaining && remaining <= checkpoint) {
+        checkpoint = 0;
+        if (std::has_single_bit(work->ready.load(std::memory_order_relaxed)) &&
+            !fetch_scope.has_snapshot() && can_suspend_quantum()) {
+          work->progress = {quantum, remaining};
+          break;
+        }
+      }
     }
+    result.iterations = quantum - remaining;
     return result;
   }
 
@@ -921,7 +969,16 @@ public:
   /// handler runs under the wave lock and must not dispatch or take locks.
   using WaveReservationHandler = std::function<void(Wavefront &wf)>;
   void set_wave_reservation_handler(WaveReservationHandler cb) {
+    if (cb && ordered_fanout_) {
+      ordered_fanout_->store(true, std::memory_order_release);
+    }
     wave_reservation_handler_ = std::move(cb);
+  }
+
+  /// Share the XCDs' callback-order requirement for this engine generation.
+  void bind_fanout_order(std::shared_ptr<std::atomic<bool>> ordered) {
+    std::lock_guard lock(wave_state_mutex_);
+    ordered_fanout_ = std::move(ordered);
   }
 
   /// @brief Mark a debug session as attached to or detached from this CU.
@@ -947,12 +1004,15 @@ public:
   using RetirementHandler = std::function<void(std::span<const RetiredWorkgroup>)>;
   /// Bind before execution. Retirement is delivered after releasing the wave-state lock.
   void set_retirement_handler(RetirementHandler handler) { retire_ = std::move(handler); }
-  /// The queue scheduler either drives CUs from a worker pool or retries on this event.
-  void set_dispatch_driver(bool workers, simdojo::Event &retry) {
-    workers = workers && !externally_driven();
-    dispatch_worker_owned_ = workers;
-    capacity_event_ = workers ? nullptr : &retry;
-    set_pool_driven(workers);
+  /// A nonzero thread budget lets the CP drive batches and refill after each
+  /// batch. Only parallel workers exclude direct issue. Self-driven and
+  /// externally driven CUs notify the CP when they free capacity.
+  void set_dispatch_driver(uint32_t batch_threads, uint32_t step_limit, simdojo::Event &retry) {
+    const bool batched = batch_threads != 0 && !externally_driven();
+    dispatch_worker_owned_ = batched && batch_threads > 1;
+    dispatch_step_limit_ = batched ? step_limit : UINT32_MAX;
+    capacity_event_ = batched ? nullptr : &retry;
+    set_pool_driven(batched);
   }
 
   struct QueueFaultSink {
@@ -1183,6 +1243,9 @@ public:
         wf->hot_hook_observer_count_ = 0;
         wf->hot_hook_observes_register_hazards_ = false;
       }
+    }
+    if (!replacement->empty() && ordered_fanout_) {
+      ordered_fanout_->store(true, std::memory_order_release);
     }
     plugin_group_ = std::move(replacement);
     observes_before_execute_instruction_ = plugin_group_->observes_before_execute_instruction();
@@ -1739,6 +1802,11 @@ private:
     if (!owns_sgpr_range(wf, reg_idx, 1)) {
       return 0;
     }
+    return read_owned_sgpr(wf, reg_idx);
+  }
+
+  [[nodiscard]] uint32_t read_owned_sgpr(const Wavefront &wf, uint32_t reg_idx) const {
+    assert(owns_sgpr_range(wf, reg_idx, 1));
     notify_scalar_register_read(
         wf, RegisterRef{RegClass::SGPR, static_cast<uint16_t>(reg_idx - wf.sgpr_alloc().base), 1});
     return sgpr_file_[reg_idx];
@@ -1748,6 +1816,11 @@ private:
     if (!owns_sgpr_range(wf, reg_idx, 1)) {
       return;
     }
+    write_owned_sgpr(wf, reg_idx, val);
+  }
+
+  void write_owned_sgpr(const Wavefront &wf, uint32_t reg_idx, uint32_t val) {
+    assert(owns_sgpr_range(wf, reg_idx, 1));
     notify_scalar_register_write(
         wf, RegisterRef{RegClass::SGPR, static_cast<uint16_t>(reg_idx - wf.sgpr_alloc().base), 1});
     sgpr_file_[reg_idx] = val;
@@ -2300,9 +2373,9 @@ protected:
     if ((!queue_fault_sink_ && !queue_exception_handler_) || status == 0) {
       return false;
     }
-    pending_queue_exceptions_.push_back({queue_id, process_id, status, wave,
-                                         clear_debug_stop_on_success, retain_failure_for_debugger,
-                                         delivery_policy, notice_owner()});
+    queue_notice(pending_queue_exceptions_,
+                 {queue_id, process_id, status, wave, clear_debug_stop_on_success,
+                  retain_failure_for_debugger, delivery_policy, notice_owner()});
     return true;
   }
 
@@ -2393,6 +2466,13 @@ protected:
                  bool has_accvgprs = false, uint64_t selected_slots = ~uint64_t{0},
                  uint64_t *issued = nullptr, IssueRecord *records = nullptr);
 
+  class WaveStateGuard;
+  /// @brief As step_impl(), under an existing wave-state guard.
+  template <bool EnableAsync, bool Record = false>
+  bool step_locked(const WaveStateGuard &, InstructionVmSnapshot *&snapshot_slot,
+                   MmaAdmissionCache *admission, uint32_t async_wave_size, bool has_accvgprs,
+                   uint64_t selected_slots, uint64_t *issued, IssueRecord *records = nullptr);
+
   /// @brief Apply any I$ invalidation a debug attach or detach published.
   /// @details Runs on this CU's own thread, which is the I$'s sole accessor.
   /// See set_debug_active() for why the transition cannot invalidate directly.
@@ -2407,6 +2487,7 @@ protected:
 
   /// @brief Tick memory pipelines that retain work.
   void tick_pipelines();
+  bool has_memory_retries() const;
 
   /// @brief Route a memory instruction into the appropriate pipeline.
   /// @param inst Synchronous completion preserves ownership; retry and deferred
@@ -2509,6 +2590,9 @@ protected:
   uint32_t active_slot_limit_ = 0;
   /// Resident waves outside RUNNING and HALTED, under the same lock as active_slot_limit_.
   uint32_t waiting_wfs_ = 0;
+  /// Conservative hint under the wave-state lock. Only a full pipeline
+  /// pass can clear it. A cancellation may leave it set for one more step.
+  bool may_have_memory_retries_ = false;
   friend class ::rocjitsu::config::Gfx10CheckpointScheduler;
   friend class Wavefront;
   // Low/high halves count active/runnable waves. Publish both in one update
@@ -2532,11 +2616,13 @@ protected:
     }
     WaveStateGuard(const WaveStateGuard &) = delete;
     WaveStateGuard &operator=(const WaveStateGuard &) = delete;
+    /// Execute ordinary synchronous steps, charging only those that return
+    /// runnable, as for successive calls to step().
+    bool advance(uint32_t &remaining);
     ~WaveStateGuard() {
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
-      if (--cu_.wave_state_depth_ == 0 &&
-          (cu_.has_pending_execution_notifications() || cu_.notification_flush_hook_for_testing_) &&
+      if (--cu_.wave_state_depth_ == 0 && cu_.has_pending_execution_notifications() &&
           !cu_.flushing_on_this_thread()) [[unlikely]] {
         unlock_and_flush();
       }
@@ -2592,9 +2678,21 @@ protected:
   /// @brief Whether command-processor notifications are pending.
   /// @details Inspected under @ref wave_state_mutex_.
   bool has_pending_execution_notifications() const {
+    assert(notices_pending_ == any_queued_notices());
+    return notices_pending_ || pending_capacity_change_ || notification_flush_hook_for_testing_;
+  }
+
+  /// The lock batch inspects one summary between steps. Only enqueue and
+  /// transfer to the flushing thread change it, under the wave-state lock.
+  template <typename Notice> void queue_notice(std::vector<Notice> &queue, Notice notice) {
+    queue.push_back(std::move(notice));
+    notices_pending_ = true;
+  }
+
+  bool any_queued_notices() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
            !pending_wg_completions_.empty() || !pending_wg_withdrawals_.empty() ||
-           pending_capacity_change_ || !pending_execution_failures_.empty();
+           !pending_execution_failures_.empty();
   }
 
   struct PendingQueueException {
@@ -2662,6 +2760,7 @@ protected:
   /// @details Drained into workgroup_withdrawn() by @ref flush_execution_notifications.
   /// A completion turned into a withdrawal keeps its owner.
   std::vector<PendingWorkgroupNotice> pending_wg_withdrawals_;
+  bool notices_pending_ = false;
   bool pending_capacity_change_ = false;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
@@ -2760,6 +2859,7 @@ protected:
   RetirementHandler retire_;
   simdojo::Event *capacity_event_ = nullptr;
   bool dispatch_worker_owned_ = false;
+  uint32_t dispatch_step_limit_ = UINT32_MAX;
   const QueueFaultSink *queue_fault_sink_ = nullptr;
   const ClusterOperations *cluster_ = nullptr;
   /// See set_shader_engine_scratch_operations().
@@ -2803,6 +2903,7 @@ protected:
     ~InstructionFetchScope();
     /// Functional workers can reuse decodes across CUs running the same kernel.
     void borrow_worker_cache();
+    bool has_snapshot() const { return snapshot_.owner != nullptr; }
 
   private:
     const GpuVmAccessBatchGuard vm_access_batch_;
@@ -2944,6 +3045,9 @@ protected:
     gws_progress_processes_.clear();
   }
 
+  // Only the built-in synchronous CU can relinquish a partially run quantum.
+  virtual FunctionalQuantumResult run_pool_quantum(const PoolWork &) { return run_quantum(); }
+
   friend class InstructionComputeUnitView;
   friend class GwsDevice; // Shared GWS store polls only this CU's waiters.
   friend class ::rocjitsu::test::ComputeUnitTestAccess;
@@ -2955,6 +3059,7 @@ private:
     std::vector<uint32_t> files{};
   };
   std::unique_ptr<VgprAdmission> vgpr_admission_;
+  std::shared_ptr<std::atomic<bool>> ordered_fanout_;
 };
 
 // Keep LDS selection available to self-contained execution plugin modules.

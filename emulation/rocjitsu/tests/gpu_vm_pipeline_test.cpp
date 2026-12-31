@@ -1682,6 +1682,87 @@ TEST(GpuVmPipeline, Cdna5InstructionFetchPreservesTheFullPcWidth) {
   }
 }
 
+// An async load doesn't read global memory for a lane whose LDS address is out
+// of range, so that lane's global address may be unmapped. It still faults if
+// the address is outside the global segments (ROCm/rocm-systems#18948). Lanes 0
+// and 2 load mapped memory; lane 1 has the out-of-range LDS address.
+TEST(GpuVmPipeline, AsyncLoadWithOutOfRangeLdsAddressFaultsOnlyOutsideGlobalSegments) {
+  constexpr struct {
+    uint64_t address;
+    bool faults;
+  } kLane1Cases[] = {
+      {0, false},
+      {0x20000, false},
+      {0x00ff'ffff'ffff'fff0, false},
+      {0x0100'0000'0000'0000, true},
+      {uint64_t{1} << 60, true},
+      {0xfeff'ffff'ffff'fff0, true},
+      {0xff00'0000'0000'0000, false},
+  };
+  constexpr struct {
+    uint16_t opcode;
+    std::string_view mnemonic;
+  } kLoads[] = {
+      {cdna5::kGlobalLoadAsyncToLdsB32Vglobal, "global_load_async_to_lds_b32"},
+      {cdna5::kClusterLoadAsyncToLdsB32Vglobal, "cluster_load_async_to_lds_b32"},
+  };
+  constexpr uint64_t kCode = 0x1000, kData = 0x2000;
+  constexpr uint32_t kNullSaddr = 124, kOutOfRangeLdsAddress = 0x7fffffff;
+  constexpr uint32_t kSentinel = 0xa5a5a5a5;
+  constexpr std::array<uint32_t, 3> kValues{0x11111111, 0x22222222, 0x33333333};
+  for (const auto &load : kLoads) {
+    for (const auto &lane1 : kLane1Cases) {
+      SCOPED_TRACE(testing::Message()
+                   << load.mnemonic << " lane 1 at 0x" << std::hex << lane1.address);
+      TranslatedPipelineContext context;
+      ASSERT_NO_FATAL_FAILURE(context.initialize());
+      ASSERT_NE(context.wf, nullptr);
+      const auto words = cdna5::build_vglobal(
+          load.opcode, {.saddr = kNullSaddr, .vdst = 2, .vaddr = 0, .ioffset = 0});
+      constexpr uint32_t kWaitAsyncCnt0 = 0xBFCA0000u;
+      context.external->store(
+          kCode, std::array{words[0], words[1], words[2], kWaitAsyncCnt0, S_ENDPGM_GFX12});
+      constexpr uint64_t kEnd = kCode + 4 * sizeof(uint32_t);
+      context.external->store(kData, kValues);
+      context.wf->pc = kCode;
+      context.wf->set_exec(0x7u);
+      context.wf->set_lds_base(context.cu->allocate_lds(256));
+      context.wf->set_lds_size(256);
+      const uint32_t vgpr = context.wf->vgpr_alloc().base;
+      for (uint32_t lane = 0; lane < 3; ++lane) {
+        const uint32_t offset = lane * sizeof(uint32_t);
+        const uint64_t address = lane == 1 ? lane1.address : kData + offset;
+        context.cu->write_vgpr(vgpr, lane, static_cast<uint32_t>(address));
+        context.cu->write_vgpr(vgpr + 1, lane, static_cast<uint32_t>(address >> 32));
+        context.cu->write_vgpr(vgpr + 2, lane, lane == 1 ? kOutOfRangeLdsAddress : offset);
+        context.cu->lds().write32(context.wf->lds_base() + offset, kSentinel);
+      }
+      uint32_t faults = 0;
+      context.cu->set_memory_violation_handler(
+          [&](amdgpu::Wavefront &wf, uint64_t, bool, uint64_t issue_pc) {
+            ++faults;
+            EXPECT_EQ(issue_pc, kCode);
+            wf.set_fatal_exception_pending(true);
+            wf.set_debug_suspended(true);
+            return true;
+          });
+      constexpr uint32_t kMaxSteps = 16;
+      for (uint32_t i = 0; i < kMaxSteps && faults == 0 && context.wf->pc != kEnd; ++i) {
+        context.cu->step();
+      }
+      EXPECT_EQ(faults, lane1.faults ? 1u : 0u);
+      if (lane1.faults) {
+        continue;
+      }
+      EXPECT_EQ(context.wf->pc, kEnd);
+      const uint32_t lds = context.wf->lds_base();
+      EXPECT_EQ(context.cu->lds().read32(lds), kValues[0]);
+      EXPECT_EQ(context.cu->lds().read32(lds + 4), kSentinel);
+      EXPECT_EQ(context.cu->lds().read32(lds + 8), kValues[2]);
+    }
+  }
+}
+
 // A load from unmapped global memory faults once and does not complete, so it
 // never arrives at its barrier. That holds even when its whole LDS destination
 // lies past the wave's allocation: the global read still happens.
