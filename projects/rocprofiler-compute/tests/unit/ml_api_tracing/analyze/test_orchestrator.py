@@ -10,7 +10,12 @@ import pandas as pd
 import pytest
 
 from ml_api_tracing.analyze import orchestrator
-from ml_api_tracing.analyze.call_tree import rollup_node_stats
+from ml_api_tracing.analyze.call_tree import (
+    JAX_WORKER_THREADS_NAME,
+    UNATTRIBUTED_DISPATCHES_NAME,
+    UNATTRIBUTED_FOREST_KEY,
+    rollup_node_stats,
+)
 from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats
 from ml_api_tracing.analyze.errors import (
     LauncherThreadNotFoundError,
@@ -331,10 +336,24 @@ def test_process_unmatched_kernel_warns_and_continues(
     )
     workload = schema.Workload()
     process_ml_api_trace_output(workload, str(workload_dir))
-    warning_text = str(warnings)
-    assert "orphan_kernel" in warning_text
-    assert "unmatched dispatches" in warning_text
+    assert len(warnings) == 1
+    cli_text = warnings[0][1]
+    assert "UnaccountedKernelError (1)" in cli_text
+    assert "no operator marker" in cli_text
+    assert "0.00 ms" in cli_text
+    assert "100.0%" in cli_text
+    assert "See ml_api_trace_diagnostics.txt." in cli_text
+    assert "orphan_kernel" not in cli_text
+    assert "known attribution gap" not in cli_text
     assert not workload.ml_api_trace_df.empty
+    unattributed = workload.ml_api_call_trees[UNATTRIBUTED_FOREST_KEY][0]
+    assert unattributed.name == UNATTRIBUTED_DISPATCHES_NAME
+    assert "orphan_kernel" in unattributed.kernels
+    assert all(child.name != JAX_WORKER_THREADS_NAME for child in unattributed.children)
+    diagnostics_text = diagnostics_path().read_text()
+    assert "Kernel_Names:" in diagnostics_text
+    assert "Kernel_Names: orphan_kernel" not in diagnostics_text
+    assert "orphan_kernel" in [line.strip() for line in diagnostics_text.splitlines()]
 
 
 def test_process_unmatched_dispatch_two_counter_rows_is_one_row(
