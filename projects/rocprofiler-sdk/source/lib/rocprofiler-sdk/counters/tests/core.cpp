@@ -792,6 +792,7 @@ rocprofiler-sdk:
           - gfx1200
           - gfx1201
           - gfx1250
+          - gfx1251
           expression: reduce(GRBM_GUI_ACTIVE,max)*CU_NUM
     )";
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
@@ -851,6 +852,7 @@ rocprofiler-sdk:
           - gfx1200
           - gfx1201
           - gfx1250
+          - gfx1251
           block: GRBM
           event: 2
     - name: TEST_YAML_LOAD
@@ -883,6 +885,7 @@ rocprofiler-sdk:
           - gfx1200
           - gfx1201
           - gfx1250
+          - gfx1251
           expression: reduce(GRBM_GUI_ACTIVE,max)
     )";
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);

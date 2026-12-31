@@ -31,6 +31,7 @@ This testcase works only on gfx90a, gfx942, gfx950.
 #include <hip_test_checkers.hh>
 #include <hip_test_common.hh>
 #include <hip_test_features.hh>
+#include <resource_guards.hh>
 #include <type_traits>
 
 #define INC_VAL 10
@@ -53,13 +54,14 @@ Output: unsafeatomicAdd API behavior depends on the flag used
 // Helper function for "with -mno-unsafe-fp-atomics flag" test
 template <typename TestType>
 static void runUnsafeAtomicAddCoherentNoUnsafeFlagTest(const std::string& gfxName) {
-  TestType *A_h{nullptr}, *result{nullptr};
+  LinearAllocGuard<TestType> A_h_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                       hipHostMallocCoherent);
+  LinearAllocGuard<TestType> result_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                          hipHostMallocCoherent);
+  TestType* A_h = A_h_guard.ptr();
+  TestType* result = result_guard.ptr();
   TestType *A_d{nullptr}, *result_d{nullptr};
-  HIP_CHECK(
-      hipHostMalloc(reinterpret_cast<void**>(&A_h), sizeof(TestType), hipHostMallocCoherent));
   A_h[0] = INITIAL_VAL;
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&result), sizeof(TestType),
-                          hipHostMallocCoherent));
   result[0] = INITIAL_VAL;
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&A_d), A_h, 0));
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&result_d), result, 0));
@@ -85,20 +87,19 @@ static void runUnsafeAtomicAddCoherentNoUnsafeFlagTest(const std::string& gfxNam
     REQUIRE(A_h[0] == INITIAL_VAL + INC_VAL);
     REQUIRE(result[0] == INITIAL_VAL);
   }
-  HIP_CHECK(hipHostFree(A_h));
-  HIP_CHECK(hipHostFree(result));
 }
 
 // Helper function for "without any flag" test
 template <typename TestType>
 static void runUnsafeAtomicAddCoherentWithoutFlagTest(const std::string& gfxName) {
-  TestType *A_h{nullptr}, *result{nullptr};
+  LinearAllocGuard<TestType> A_h_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                       hipHostMallocCoherent);
+  LinearAllocGuard<TestType> result_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                          hipHostMallocCoherent);
+  TestType* A_h = A_h_guard.ptr();
+  TestType* result = result_guard.ptr();
   TestType *A_d{nullptr}, *result_d{nullptr};
-  HIP_CHECK(
-      hipHostMalloc(reinterpret_cast<void**>(&A_h), sizeof(TestType), hipHostMallocCoherent));
   A_h[0] = INITIAL_VAL;
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&result), sizeof(TestType),
-                          hipHostMallocCoherent));
   result[0] = INITIAL_VAL;
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&A_d), A_h, 0));
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&result_d), result, 0));
@@ -124,20 +125,19 @@ static void runUnsafeAtomicAddCoherentWithoutFlagTest(const std::string& gfxName
     REQUIRE(A_h[0] == INITIAL_VAL + INC_VAL);
     REQUIRE(result[0] == INITIAL_VAL);
   }
-  HIP_CHECK(hipHostFree(A_h));
-  HIP_CHECK(hipHostFree(result));
 }
 
 // Helper function for "with -munsafe-fp-atomics flag" test
 template <typename TestType>
 static void runUnsafeAtomicAddCoherentUnsafeFlagTest(const std::string& gfxName) {
-  TestType *A_h{nullptr}, *result{nullptr};
+  LinearAllocGuard<TestType> A_h_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                       hipHostMallocCoherent);
+  LinearAllocGuard<TestType> result_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                          hipHostMallocCoherent);
+  TestType* A_h = A_h_guard.ptr();
+  TestType* result = result_guard.ptr();
   TestType *A_d{nullptr}, *result_d{nullptr};
-  HIP_CHECK(
-      hipHostMalloc(reinterpret_cast<void**>(&A_h), sizeof(TestType), hipHostMallocCoherent));
   A_h[0] = INITIAL_VAL;
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&result), sizeof(TestType),
-                          hipHostMallocCoherent));
   result[0] = INITIAL_VAL;
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&A_d), A_h, 0));
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&result_d), result, 0));
@@ -163,8 +163,6 @@ static void runUnsafeAtomicAddCoherentUnsafeFlagTest(const std::string& gfxName)
     REQUIRE(A_h[0] == INITIAL_VAL + INC_VAL);
     REQUIRE(result[0] == INITIAL_VAL);
   }
-  HIP_CHECK(hipHostFree(A_h));
-  HIP_CHECK(hipHostFree(result));
 }
 
 TEST_CASE(Unit_unsafeAtomicAdd_Coherent) {

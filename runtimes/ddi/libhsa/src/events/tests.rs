@@ -204,3 +204,58 @@ fn hardware_exception_events_match_the_amd_extension_layout() {
         assert_eq!(event.payload[2], 0);
     }
 }
+
+#[test]
+fn registration_rollback_and_stop_leave_no_shutdown_handler() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut events = SystemEvents::new();
+    let probe = ObservedEvent {
+        count: AtomicU32::new(0),
+        event_type: AtomicU32::new(0),
+    };
+    // SAFETY: This probe stays live through synchronous shutdown notification.
+    let arg = unsafe { CallbackArg::new(std::ptr::from_ref(&probe).cast_mut().cast()) };
+    assert_eq!(
+        events.register(None, &stop, observe_system_event, arg),
+        OUT_OF_RESOURCES
+    );
+    stop.store(true, Ordering::Release);
+    assert_eq!(
+        events.register(None, &stop, observe_system_event, arg),
+        INVALID_RUNTIME_STATE
+    );
+    assert!(!events.observing());
+    events.take_shutdown().notify();
+    assert_eq!(probe.count.load(AtomicOrdering::Relaxed), 0);
+}
+
+#[test]
+fn busy_and_empty_polls_break_a_run_of_driver_errors() {
+    use rocddi::ErrorKind::{Busy, Driver};
+    let stop = AtomicBool::new(false);
+    let failed = AtomicBool::new(false);
+    let mut polls = std::iter::repeat_n(Some(Driver), 16)
+        .chain([Some(Busy)])
+        .chain(std::iter::repeat_n(Some(Driver), 16))
+        .chain([None])
+        .chain(std::iter::repeat_n(Some(Driver), 17));
+    let mut delays = Vec::new();
+    system_event_worker_with(
+        |_| match polls.next().unwrap() {
+            None => Ok(None),
+            Some(kind) => Err(rocddi::Error::Operation {
+                kind,
+                detail: "scripted event poll",
+            }),
+        },
+        |delay| delays.push(delay),
+        &stop,
+        &failed,
+    );
+    assert!(polls.next().is_none());
+    assert!(failed.load(Ordering::Acquire));
+    assert!(!stop.load(Ordering::Acquire));
+    assert_eq!(delays.len(), 49);
+    assert_eq!(delays[16], Duration::from_millis(20));
+    assert_eq!(delays[33], Duration::from_millis(1));
+}

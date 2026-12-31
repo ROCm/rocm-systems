@@ -1589,3 +1589,54 @@ TEST(spm_core, concurrent_overlapping_context_starts_admit_exactly_one)
     context::pop_client(1);
     set_client_ctx(get_client_ctx());
 }
+
+TEST(spm_core, create_config_rejects_invalid_parameter_type)
+{
+    if(!agent::kfd_device_available()) GTEST_SKIP() << "no KFD";
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+    ASSERT_TRUE(hsa::get_queue_controller() != nullptr);
+
+    bool any_spm_agent = false;
+    for(const auto& [_, agent] : hsa::get_queue_controller()->get_supported_agents())
+    {
+        auto rocp_agent = CHECK_NOTNULL(agent.get_rocp_agent());
+        if(!rocp_agent->runtime_visibility.hsa || !rocp_agent->runtime_visibility.hip) continue;
+        if(!is_spm_supported_arch(agent)) continue;
+        auto metrics = getSPMMetrics(agent);
+        if(metrics.empty()) continue;
+        any_spm_agent = true;
+
+        for(auto type : {ROCPROFILER_SPM_PARAMETER_TYPE_NONE,
+                         ROCPROFILER_SPM_PARAMETER_TYPE_LAST,
+                         static_cast<rocprofiler_spm_parameter_type_t>(42)})
+        {
+            SCOPED_TRACE(fmt::format("parameter type {}", static_cast<int>(type)));
+
+            auto param = rocprofiler_spm_parameters_t{
+                .size = sizeof(rocprofiler_spm_parameters_t), .type = type, .value = 1200};
+            auto params = std::vector<rocprofiler_spm_parameters_t*>{&param};
+            auto id     = rocprofiler_counter_id_t{.handle = metrics.front().id()};
+            auto cfg_id = rocprofiler_counter_config_id_t{.handle = 0};
+
+            EXPECT_EQ(rocprofiler_spm_create_counter_config(
+                          rocp_agent->id, &id, 1, params.data(), params.size(), &cfg_id),
+                      ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+            EXPECT_EQ(cfg_id.handle, 0u) << "no config should be created";
+        }
+
+        // the valid sample interval type is still accepted
+        auto param = rocprofiler_spm_parameters_t{
+            .size  = sizeof(rocprofiler_spm_parameters_t),
+            .type  = ROCPROFILER_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL_SCLK_CYCLES,
+            .value = 1200};
+        auto params = std::vector<rocprofiler_spm_parameters_t*>{&param};
+        auto id     = rocprofiler_counter_id_t{.handle = metrics.front().id()};
+        auto cfg_id = rocprofiler_counter_config_id_t{.handle = 0};
+        EXPECT_EQ(rocprofiler_spm_create_counter_config(
+                      rocp_agent->id, &id, 1, params.data(), params.size(), &cfg_id),
+                  ROCPROFILER_STATUS_SUCCESS);
+        if(cfg_id.handle != 0) rocprofiler_spm_destroy_counter_config(cfg_id);
+    }
+    if(!any_spm_agent) GTEST_SKIP() << "no SPM-capable agent";
+}

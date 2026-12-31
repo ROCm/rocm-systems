@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
+#include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_flush.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
+#include "util/diagnostic.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +26,8 @@ namespace rocjitsu::plugins::race_detector {
 ///
 /// Event lifecycle:
 ///   1. allocateEventId() — registers a new event (ACTIVE).
-///   2. markEventWaveComplete() — transitions to WAVE_COMPLETE after a wait or
+///   2. markEventWaveComplete() — retains completed LDS evidence in WAVE_COMPLETE
+///      and retires events without peer evidence once a wait or
 ///      ordered counter-capacity backpressure satisfies all of the event's
 ///      wait-counter obligations.
 ///   3. retireEvent() — removes from live lists, decrements byte counts,
@@ -33,12 +37,12 @@ namespace rocjitsu::plugins::race_detector {
 ///      event is retired as soon as it completes.
 ///
 /// Barrier ordering: for a direct handoff, the detector requires the issuing
-/// wave to complete its LDS access before signalling, and the accessing wave
-/// to pass its wait before accessing those bytes. Each round of a
+/// wave to complete its LDS access before signalling or leaving, and the
+/// accessing wave to pass its wait before accessing those bytes. Each round of a
 /// barrier is a release/acquire channel, tracked with a vector clock over the
 /// workgroup's waves:
-///   - Each wave has an epoch, advanced by each of its signals and each of its
-///     arrivals at an LDS barrier cell. An event records that epoch when its
+///   - Each wave advances its epoch when it signals, leaves a named barrier
+///     or arrives at an LDS barrier cell. An event records that epoch when its
 ///     LDS access completes (EventRegistry::releaseEpoch), even if its
 ///     register result remains pending.
 ///   - A signal releases into the round everything the wave has completed or
@@ -47,6 +51,12 @@ namespace rocjitsu::plugins::race_detector {
 ///     not signalled, which cannot complete until it ends (CDNA5 ISA 5.6). A
 ///     round it had signalled can complete without its end, and orders only
 ///     what that signal released.
+///   - A named barrier's threshold carries the releases of waves that
+///     lowered it. A completed round snapshots those releases when it
+///     notifies its members, before any of their waits pass.
+///   - A wave that reads the signal count of a round in progress (with
+///     S_GET_BARRIER_STATE) acquires what the signals counted so far released
+///     into it, as passing the wait acquires a completed round.
 ///   - Another wave's completed event is ordered for a wave that has acquired
 ///     its epoch; it is retired once every live wave has.
 /// A single s_barrier is reported as a round whose signals and waits coincide.
@@ -85,36 +95,37 @@ namespace rocjitsu::plugins::race_detector {
 ///     barrier or an LDS barrier cell.
 class RaceDetector {
 public:
+  /// @brief Reject wave counts that exceed the barrier-round bit capacity.
+  static util::Result validate_wave_count(size_t waves, util::DiagnosticEmitter diagnostic = {});
+
+  /// @pre nWaves is nonnegative and passes validate_wave_count().
   /// ldsSizeBytes is the CU backing capacity, independent of workgroup
   /// allocation metadata and the lazily materialized byte count.
-  RaceDetector(int nWaves, int vgprCount, int sgprCount, Dim3d workgroupId,
-               std::function<void(RaceViolation)> raceHandler, CounterCapacities,
-               size_t ldsSizeBytes);
+  /// checkLdsWaw controls only LDS write-after-write reporting.
+  RaceDetector(int nWaves, Dim3d workgroupId, std::function<void(RaceViolation)> raceHandler,
+               CounterCapacities, size_t ldsSizeBytes, bool checkLdsWaw = false);
 
   /// Allocate an event using the counter and ordering implied by its type.
-  EventId allocateEventId(WaveId wave, InstructionSnapshot instruction, MemoryEventType type,
-                          std::vector<uint32_t> registers, uint64_t execMask) {
-    return allocateEventId(wave, instruction, type, std::move(registers), execMask, 0xF, {},
-                           CounterObligations(type), defaultMemoryOrder(type));
+  EventId allocateEventId(WaveId wave, InstructionSnapshot instruction, MemoryEventType type) {
+    return allocateEventId(wave, instruction, type, {}, CounterObligations(type),
+                           defaultMemoryOrder(type));
   }
 
   /// Allocate a workgroup-global event ID and record its metadata.
   EventId allocateEventId(WaveId, InstructionSnapshot instruction, MemoryEventType,
-                          std::vector<uint32_t> registers, uint64_t execMask, uint8_t byteMask,
                           IntervalSet ldsIntervals,
                           std::span<const amdgpu::MemoryCounterObligation> counterObligations,
-                          VgprWriteOrder writeOrder, uint8_t lastRegisterByteMask = 0,
-                          LdsAccess ldsAccess = {});
+                          MemoryOrderClass memoryOrder, LdsAccess ldsAccess = {});
 
   /// Attach the LDS footprint after a mixed FLAT issue successfully translates its global lanes.
   void attachLdsIntervals(EventId event, IntervalSet intervals);
 
-  /// Transition an event from ACTIVE to WAVE_COMPLETE.
+  /// Finish an event whose counter obligations have all been satisfied.
   void markEventWaveComplete(EventId);
 
   /// Record that an event's LDS access has completed, in its wave's current
-  /// barrier epoch. The wave's next barrier signal or barrier-cell arrival
-  /// releases it to other waves.
+  /// barrier epoch. The next signal, named barrier departure or barrier-cell
+  /// arrival releases it to other waves.
   void stampReleaseEpoch(EventId);
 
   /// Hand an event whose LDS access is in flight off to other waves, at an LDS
@@ -127,8 +138,13 @@ public:
   /// Satisfy the event's obligations covered by one wait-counter update.
   /// Returns true once every obligation for the event has been satisfied.
   bool satisfyEventWaitCounter(EventId, amdgpu::WaitCounterType);
-  bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
-                         EventRegistry::RoutedChanges *changes) {
+  template <typename OnSatisfied>
+  bool satisfyEventWaitCounter(EventId eventId, amdgpu::WaitCounterType waitCounter,
+                               OnSatisfied &&onSatisfied) {
+    return events_.satisfyWaitCounter(eventId, waitCounter, std::forward<OnSatisfied>(onSatisfied));
+  }
+  std::optional<uint8_t> appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
+                                           EventRegistry::RoutedChanges *changes) {
     return events_.appendCounterOnly(id, issue, changes);
   }
 
@@ -140,20 +156,20 @@ public:
   /// and other counter obligations may still be active.
   void retireLdsIntervals(EventId);
 
-  /// Check for RAW hazards: no outstanding LDS writes overlap the range.
-  /// Same-wave operations are ordered only when both belong to the same
-  /// non-UNORDERED completion class.
+  /// @brief Check for RAW hazards against outstanding LDS writes.
+  /// @details Same-wave accesses are ordered when the earlier LDS access has
+  /// completed or both accesses share a non-UNORDERED LDS access class.
+  /// Pass UNORDERED when only counter completion is ordered, not the LDS access.
   /// An arrival at an LDS barrier cell reads the cell it updates, and is
   /// checked here like any other atomic.
   void validateRead(int addr, WaveId, int lane, int nBytes,
                     MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
                     uint8_t atomicBytes = 0) const;
 
-  /// Check for WAR hazards: no outstanding LDS reads overlap the range.
-  /// Same-wave operations are ordered only when both belong to the same
-  /// non-UNORDERED completion class.
-  /// TODO(newling): WAW detection (write vs outstanding writes) is not
-  /// implemented.
+  /// @brief Check one LDS range for WAR and WAW hazards.
+  /// @details Uses the same LDS access ordering as validateRead.
+  /// If checkLdsWaw is enabled at construction, WAW is reported at the write,
+  /// independent of values or later reads.
   /// An arrival at an LDS barrier cell updates the cell atomically, so it
   /// races with no read and is not checked here.
   void validateWrite(int addr, WaveId, int lane, int nBytes,
@@ -196,21 +212,12 @@ public:
   /// Bytes in complete elements that fit the LDS backing. Vector transfers
   /// can retain a valid prefix when later elements are dropped as out of bounds.
   uint64_t ldsBytesInRange(uint64_t address, uint64_t bytes, uint64_t elementBytes) const {
-    if (elementBytes == 0 || !validLdsRange(address, elementBytes)) {
-      return 0;
-    }
-    return std::min(bytes, ldsSizeBytes_ - address) / elementBytes * elementBytes;
+    return amdgpu::whole_element_bytes_in_range(address, bytes, elementBytes, ldsSizeBytes_);
   }
 
-  void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes) {
-    events_.restoreRoutedChanges(changes);
-  }
-  void supersedeFlatResult(EventId id, VgprWriteOrder replacement, uint32_t reg, uint64_t lanes,
-                           uint8_t bytes, EventRegistry::RoutedChanges *changes) {
-    events_.supersedeFlatResult(id, replacement, reg, lanes, bytes, changes);
-  }
-  void setConditionalVgprWrite(EventId id, ConditionalVgprWrite feedback) {
-    events_.setConditionalVgprWrite(id, feedback);
+  template <typename OnRestored>
+  void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes, OnRestored &&onRestored) {
+    events_.restoreRoutedChanges(changes, std::forward<OnRestored>(onRestored));
   }
   const EventRegistry &events() const { return events_; }
 
@@ -233,6 +240,14 @@ public:
   /// everything the wave has completed or acquired.
   void barrierSignaled(WaveId wave, BarrierRoundId round);
 
+  /// Release the wave's completed and acquired accesses through its departure
+  /// from named barrier `id`. A departure at zero can notify on its own.
+  void namedBarrierLeft(WaveId wave, uint32_t id, bool alreadyZero);
+
+  /// Discard earlier threshold reductions when INIT or SIGNAL assigns a count.
+  /// Completed rounds keep the releases they already captured.
+  void replaceNamedThreshold(uint32_t id);
+
   /// `round` completed. `armed` lists the waves whose completion bit the
   /// round set, whose next wait on this barrier it releases; not every wave
   /// it notified. A notified wave whose bit an earlier round left set is not
@@ -245,6 +260,10 @@ public:
 
   /// `wave` passed its wait for `round`: acquire everything released into it.
   void barrierWaitPassed(WaveId wave, BarrierRoundId round);
+
+  /// `wave` read the signal count of `round`, which has not completed: acquire
+  /// what the signals counted so far released into it.
+  void barrierStateRead(WaveId wave, BarrierRoundId round);
 
   /// `wave` ended. Its implicit end-of-program wait has already been applied.
   void waveEnded(WaveId wave);
@@ -270,10 +289,39 @@ public:
   /// Rounds that have not completed, or that a member has yet to wait for.
   size_t openBarrierRounds() const { return openRounds_; }
 
+  // -- LDS flush (gfx1250) --
+
+  /// Track the LDS writes that need a flush before a copy (LdsFlushTracker).
+  void enableLdsFlush() {
+    ldsFlush_.emplace(waveCount(), [this](WaveId accessor, EventId event) {
+      return ldsAccessOrderedBefore(accessor, event);
+    });
+  }
+  /// The flush tracker, or null when enableLdsFlush() was not called.
+  LdsFlushTracker *ldsFlush() { return ldsFlush_ ? &*ldsFlush_ : nullptr; }
+
+  /// Whether the LDS access of `event` is ordered before an access by `accessor`.
+  ///
+  /// For the wave that issued the access, it is ordered once a wait completes it; for another
+  /// wave, once a barrier or an LDS barrier cell orders it. A retired event is ordered for every
+  /// wave.
+  bool ldsAccessOrderedBefore(WaveId accessor, EventId event) const;
+
   /// The most waves a workgroup can have; barrier rounds keep a bit per wave.
   static constexpr int kMaxWaves = 64;
 
 private:
+  friend class RaceDetectorPlugin;
+
+  // The plugin checks every written range for WAR before starting WAW checks,
+  // so a WAW cannot hide a WAR when only one conflict is reported per instruction.
+  void validateWriteAfterRead(int addr, WaveId, int lane, int nBytes,
+                              MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
+                              uint8_t atomicBytes = 0) const;
+  void validateWriteAfterWrite(int addr, WaveId, int lane, int nBytes,
+                               MemoryOrderClass currentMemoryOrder = MemoryOrderClass::LDS,
+                               uint8_t atomicBytes = 0) const;
+
   void indexLdsIntervals(EventId event);
 
   /// A slot for one round. Closed slots keep their storage for reuse, since a
@@ -302,18 +350,17 @@ private:
   }
 
   /// Whether `matches` holds for any event an LDS access by `accessor` in
-  /// `currentMemoryOrder` has to be checked against: the events whose LDS
-  /// access is in flight, except the accessor's own that are ordered with the
-  /// access, and each event of another wave whose LDS access completed in an
-  /// epoch `accessor` has not acquired. A wave's history is in epoch order, so
-  /// those are a suffix of it, and the events a barrier has ordered before the
-  /// access are never visited, nor is a history whose bounds are disjoint
-  /// from [start, end), which must cover the access. A write is checked
-  /// against reads and a read against writes. Stops at the first event for
-  /// which `matches` returns true.
+  /// `currentMemoryOrder` has to be checked against, as unorderedWith decides:
+  /// the events whose LDS access is in flight, and each event of another wave
+  /// whose LDS access completed in an epoch `accessor` has not acquired. A
+  /// wave's history is in epoch order, so those are a suffix of it, and the
+  /// events a barrier has ordered before the access are never visited, nor is
+  /// a history whose bounds are disjoint from [start, end), which must cover
+  /// the access. Checks earlier writes or reads as selected by pendingWrites.
+  /// Stops at the first event for which `matches` returns true.
   template <typename Matches>
-  bool anyCheckedLdsEvent(WaveId accessor, bool isWrite, MemoryOrderClass currentMemoryOrder,
-                          int start, int end, Matches matches) const;
+  bool anyCheckedLdsEvent(WaveId accessor, bool pendingWrites, MemoryOrderClass currentMemoryOrder,
+                          int start, int end, uint8_t atomicBytes, Matches matches) const;
 
   /// Whether `matches` holds for any attached LDS read that a write by
   /// `accessor` has to be checked against: all but the accessor's own that are
@@ -334,6 +381,17 @@ private:
   /// LDS barrier arrival, which orders the event's LDS access before
   /// `accessor`'s whether or not that access has completed.
   bool handedOffTo(WaveId accessor, EventId) const;
+
+  /// Whether an LDS access by `accessor` in `currentMemoryOrder` must be
+  /// checked against the live LDS bytes of an event: the event is not an
+  /// atomic matching an access whose lanes are all atomics of `atomicBytes`,
+  /// and is not ordered before the access. The accessor's own event is ordered
+  /// once its LDS access has completed or when both share a non-UNORDERED
+  /// class. Another wave's is ordered once the accessor has acquired the epoch
+  /// in which its LDS access completed, or its handoff at an LDS barrier
+  /// arrival.
+  bool unorderedWith(EventId, WaveId accessor, MemoryOrderClass currentMemoryOrder,
+                     uint8_t atomicBytes) const;
 
   BarrierRoundState *findRound(BarrierRoundId round);
   /// The open slot for `round`, opening one if needed.
@@ -356,6 +414,9 @@ private:
   /// arrival of another kind are not ordered after the accesses handed off.
   void joinReleased(std::span<uint32_t> clock, WaveId wave,
                     std::optional<BarrierCellArrival> arrival = std::nullopt) const;
+
+  /// Publish through a signal or departure and start a fresh epoch for later accesses.
+  void releaseToBarrier(WaveId wave, std::span<uint32_t> clock);
 
   /// One LDS barrier cell some wave has arrived at.
   struct BarrierCell {
@@ -403,7 +464,7 @@ private:
   void refreshStaleCoverage();
 
   struct LdsChunkCounts {
-    int bytes = 0;
+    int64_t bytes = 0;
     /// When bytes > 0, a nonnegative owner proves that every counted event
     /// is an ordinary LDS access from this wave. -1 makes no ownership claim.
     /// Removing events preserves a known owner; a mixed chunk stays
@@ -416,6 +477,13 @@ private:
   static bool hasPotentialLdsConflict(int addr, int nBytes,
                                       const std::vector<LdsChunkCounts> &counts, WaveId wave,
                                       MemoryOrderClass currentMemoryOrder);
+  bool mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
+                       MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
+  /// Report every unordered event overlapping the access: pending writes for a
+  /// read-after-write or write-after-write hazard, pending reads for a
+  /// write-after-read hazard.
+  void reportUnorderedOverlaps(LdsHazard hazard, int addr, WaveId wave, int lane, int nBytes,
+                               MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const;
 
   /// LDS bytes an event reads besides its own intervals: the source operand of
   /// an SRC2 instruction, or the barrier cell a tensor transfer arrives at.
@@ -429,7 +497,7 @@ private:
   };
   std::vector<AttachedLdsRead> attachedLdsReads;
 
-  /// LDS write events whose LDS access is in flight (for scanning during read
+  /// LDS write events whose LDS access is in flight (for scanning during read and write
   /// validation). Once the access completes the event is in its wave's
   /// history instead, in the order of the barrier epochs that release it.
   std::vector<EventId> ldsWriteEvents;
@@ -454,6 +522,7 @@ private:
   std::vector<LdsChunkCounts> byteReadCounts;
 
   size_t ldsSizeBytes_;
+  bool checkLdsWaw_;
   EventRegistry events_;
 
   Dim3d workgroupId;
@@ -481,6 +550,9 @@ private:
   int liveWaves_ = 0;
   /// The join of the clocks of the waves that ended.
   std::vector<uint32_t> exitClock_;
+  /// Allocated on the first LEAVE. Slot id - 1 holds the releases for the
+  /// current threshold, which can outlive several rounds of counted signals.
+  std::vector<std::vector<uint32_t>> departureClocks_;
   /// Bit per wave that ended.
   uint64_t endedWaves_ = 0;
   std::vector<bool> ended_;
@@ -489,6 +561,7 @@ private:
   /// Kept for the life of the workgroup and searched linearly, by each arrival
   /// and by each LDS load once a cell exists: a kernel has a handful.
   std::vector<BarrierCell> cells_;
+  std::optional<LdsFlushTracker> ldsFlush_;
 };
 
 } // namespace rocjitsu::plugins::race_detector

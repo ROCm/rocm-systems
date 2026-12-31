@@ -157,6 +157,101 @@ TEST_F(EnqueueMicrotest, CeCollTaskAppend_AllGather_QueuesNoSetup) {
   EXPECT_FALSE(scene.JoinedSymRegister());
 }
 
+// ROCM-36597: a per-call algSelection names kernel rows only, never a Copy Engine method, so as in NCCL it keeps
+// the call off RCCL's automatic CE routes. CTA policy ZERO is the explicit CE request and still wins, as in NCCL.
+// One case per CE route a config call (no rcclSelect* decision) can take.
+
+// rcclAllGatherCeRegisteredWindow seam (rccl_wrap_fakes.cc; the default fails loud). Declared here because
+// rccl_wrap_fakes.h cannot name ncclSymRegType_t without pulling in sym_kernels.h.
+extern std::function<bool(const ncclComm*, size_t, ncclSymRegType_t, bool)> g_rcclAllGatherCeRegisteredWindow;
+
+namespace {
+enum class CePath { kArRegisteredWindow, kArTwoShot, kAgRegisteredWindow, kScratch, kCtaPolicyZero };
+const char* CePathName(CePath p) {
+  switch (p) {
+  case CePath::kArRegisteredWindow: return "AllReduce registered window";
+  case CePath::kArTwoShot: return "AllReduce 2-shot";
+  case CePath::kAgRegisteredWindow: return "AllGather registered window";
+  case CePath::kScratch: return "scratch";
+  default: return "CTA policy ZERO";
+  }
+}
+// Opens exactly one CE route for a 4-rank, single-node comm and returns the collective that takes it.
+ncclFunc_t OpenCePath(CePath path, ncclComm* comm) {
+  static char scratch[64];
+  static uint8_t symReady;
+  comm->nNodes = 1;
+  switch (path) {
+  case CePath::kArRegisteredWindow:  // forced CE AllReduce on registered windows; 2-shot window closed
+    g_ceAvailableValue = true;
+    g_rcclCeArGraphSafe = true;
+    g_rcclForceCeAllReduceEnabledValue = true;
+    g_rcclCeArNonRegCap = [](const ncclComm*) { return size_t(0); };
+    g_rcclCeAr2ShotMin = [](const ncclComm*) { return size_t(0); };
+    return ncclFuncAllReduce;
+  case CePath::kArTwoShot:  // forced CE AllReduce on unregistered buffers inside the 2-shot window
+    g_rcclCeArGraphSafe = true;
+    g_rcclForceCeAllReduceEnabledValue = true;
+    g_rcclCeArNonRegCap = [](const ncclComm*) { return size_t(1) << 20; };
+    g_rcclCeAr2ShotMin = [](const ncclComm*) { return size_t(0); };
+    g_ceImplemented = true;
+    comm->symmetricSupport = 1;
+    comm->ceColl.baseUCSymReadyPtr = &symReady;  // CE already set up: no init task to queue
+    return ncclFuncAllReduce;
+  case CePath::kAgRegisteredWindow:  // the registered-window AllGather size heuristic
+    g_ceAvailableValue = true;
+    g_rcclAllGatherCeRegisteredWindow = [](const ncclComm*, size_t, ncclSymRegType_t, bool) { return true; };
+    return ncclFuncAllGather;
+  case CePath::kScratch:  // forced CE scratch into the DDA scratch buffer
+    g_rcclForceCeScratchEnabledValue = true;
+    g_ceScratchAvailableValue = true;
+    comm->ddaScratch = scratch;
+    comm->ddaScratchBytes = sizeof(scratch);
+    return ncclFuncAllGather;
+  default:  // CTA policy ZERO with CE available
+    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    g_ceAvailableValue = true;
+    return ncclFuncAllGather;
+  }
+}
+}  // namespace
+
+TEST_F(EnqueueMicrotest, TaskAppend_PerCallSelection_KeepsTheCallOffAutomaticCopyEngineRoutes) {
+  // Without a selection the call takes CE. With one it is appended as a kernel collective, where getAlgoInfo
+  // applies the selection, except under CTA policy ZERO. An env-forced function (NCCL_ALGO/NCCL_PROTO/
+  // NCCL_SYM_KERNEL) ignores the selection, so CE stays open.
+  struct {
+    const char* name;
+    bool selected;
+    bool envForced;
+  } const modes[] = {{"no selection", false, false},
+                     {"RING_SIMPLE", true, false},
+                     {"RING_SIMPLE on an env-forced function", true, true}};
+  for (CePath path : {CePath::kArRegisteredWindow, CePath::kArTwoShot, CePath::kAgRegisteredWindow, CePath::kScratch,
+                      CePath::kCtaPolicyZero}) {
+    for (const auto& m : modes) {
+      ResetRcclWrapFakes();
+      ResetCeFakes();
+      CeAppendScene scene;
+      ncclComm* comm = scene.cc.get();
+      const ncclFunc_t func = OpenCePath(path, comm);
+      comm->tuningContext.forced[func] = m.envForced;
+      const bool selected = m.selected;
+      ScopedHook mask(g_collConfigGetAlgMask, [selected](const ncclCollConfig_t*, ncclFunc_t, rcclTuningMask* out) {
+        *out = selected ? GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE) : rcclTuningMask();
+        return ncclSuccess;
+      });
+      ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
+      info.coll = func;
+      const bool ce = !m.selected || m.envForced || path == CePath::kCtaPolicyZero;
+      const std::string what = std::string(CePathName(path)) + ", " + m.name;
+      ASSERT_EQ(ncclSuccess, taskAppend(comm, &info)) << what;
+      EXPECT_EQ(ce, !ncclIntruQueueEmpty(&comm->planner.collCeTaskQueue)) << what;
+      EXPECT_EQ(ce ? 0 : 1, comm->planner.nTasksColl) << what;
+    }
+  }
+}
+
 // ===========================================================================
 // rawTaskAppend / ncclCeInitJob (the NCCL_ENQUEUE_REARCH_ENABLE=1 path), then argument validation arms.
 // ===========================================================================
@@ -753,4 +848,440 @@ TEST_F(EnqueueMicrotest, PlannerSetCapturingGraph_StreamsFromDifferentGraphs_Are
   EXPECT_TRUE(RcclUnitTesting::LogHas(log, "must either be all uncaptured or all captured by the same graph")) << log;
   EXPECT_EQ(2, sc.cc.get()->planner.numStreams);
   EXPECT_FALSE(ncclCudaGraphValid(sc.cc.get()->planner.capturingGraph));
+}
+
+// ===========================================================================
+// graphUsageMode warning -- collTaskAppend, p2pTaskAppend and ceCollTaskAppend log it, profiler.cc does not
+// ===========================================================================
+
+namespace {
+const hipStream_t kGraphUsageCapturedStream = reinterpret_cast<hipStream_t>(0xC1);
+const hipStream_t kGraphUsagePlainStream = reinterpret_cast<hipStream_t>(0xC2);
+
+size_t CountOccurrences(const std::string& log, const std::string& needle) {
+  size_t n = 0;
+  for (size_t pos = log.find(needle); pos != std::string::npos; pos = log.find(needle, pos + needle.size())) ++n;
+  return n;
+}
+
+enum class GraphUsageApi { Coll, P2p, CeColl };
+
+const GraphUsageApi kGraphUsageApis[] = {GraphUsageApi::Coll, GraphUsageApi::P2p, GraphUsageApi::CeColl};
+
+const char* GraphUsageApiName(GraphUsageApi api) {
+  switch (api) {
+  case GraphUsageApi::Coll: return "collTaskAppend";
+  case GraphUsageApi::P2p: return "p2pTaskAppend";
+  case GraphUsageApi::CeColl: return "ceCollTaskAppend";
+  }
+  return "";
+}
+
+// Runs one API-level append on a comm configured with `mode` and returns what it logged.
+std::string AppendUnderGraphUsageMode(GraphUsageApi api, int mode, bool captured) {
+  ScopedHook graphs(g_cudaGetCapturingGraph, [](ncclCudaGraph* graph, hipStream_t stream, int graphMode) {
+    *graph = ncclCudaGraphNone(graphMode);
+    if (stream == kGraphUsageCapturedStream) {
+      graph->graph = reinterpret_cast<hipGraph_t>(0xB0);
+      graph->graphId = 7;
+    }
+    return ncclSuccess;
+  });
+  CollTaskComm plain;
+  CeAppendScene ce;  // ceCollTaskAppend needs CE initialized and the comm out of every group
+  ncclComm* comm = api == GraphUsageApi::CeColl ? ce.cc.get() : plain.get();
+  comm->config.graphUsageMode = mode;
+  std::vector<ncclKernelPlanner::Peer> peers(comm->nRanks);
+  comm->planner.peers = peers.data();  // rank == peer below, so only the send queue is touched
+  ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
+  info.stream = captured ? kGraphUsageCapturedStream : kGraphUsagePlainStream;
+  const RcclUnitTesting::ScopedDebugLogging infoOn(NCCL_LOG_INFO, ~0ULL);
+  ncclResult_t rc = ncclInternalError;
+  const std::string log = RcclUnitTesting::CaptureLog([&] {
+    switch (api) {
+    case GraphUsageApi::Coll: rc = collTaskAppend(comm, &info, ncclDevRedOpFull{}); break;
+    case GraphUsageApi::P2p: {
+      float buf = 0;
+      rc = p2pTaskAppend(comm, &info, ncclFuncSend, ncclFuncSend, &buf, 1, ncclFloat32, /*peer=*/comm->rank,
+                         /*allowUB=*/false);
+      break;
+    }
+    case GraphUsageApi::CeColl:
+      info.coll = ncclFuncAllGather;
+      rc = ceCollTaskAppend(comm, &info, nullptr, nullptr, nullptr, nullptr, ncclDevRedOpFull{});
+      break;
+    }
+  });
+  EXPECT_EQ(ncclSuccess, rc);
+  switch (api) {
+  case GraphUsageApi::Coll: EXPECT_EQ(1, comm->planner.nTasksColl); break;
+  case GraphUsageApi::P2p: EXPECT_EQ(1, comm->planner.nTasksP2p); break;
+  case GraphUsageApi::CeColl: EXPECT_FALSE(ncclIntruQueueEmpty(&comm->planner.collCeTaskQueue)); break;
+  }
+  EXPECT_EQ(captured, ncclCudaGraphValid(comm->planner.capturingGraph));
+  return log;
+}
+}  // namespace
+
+TEST_F(EnqueueMicrotest, TaskAppend_CapturedGraphWithGraphUsageModeZero_LogsTheViolationOnce) {
+  for (GraphUsageApi api : kGraphUsageApis) {
+    SCOPED_TRACE(GraphUsageApiName(api));
+    const std::string log = AppendUnderGraphUsageMode(api, /*mode=*/0, /*captured=*/true);
+    EXPECT_EQ(1u, CountOccurrences(log, "graphUsageMode is set to 0 but the user is capturing graphs")) << log;
+  }
+}
+
+TEST_F(EnqueueMicrotest, TaskAppend_GraphUsageModeNonZeroOrNoCapture_LogsNoViolation) {
+  struct Case {
+    int mode;
+    bool captured;
+  };
+  for (GraphUsageApi api : kGraphUsageApis) {
+    for (Case c : {Case{1, true}, Case{2, true}, Case{0, false}}) {
+      SCOPED_TRACE(::testing::Message() << GraphUsageApiName(api) << " mode=" << c.mode << " captured=" << c.captured);
+      const std::string log = AppendUnderGraphUsageMode(api, c.mode, c.captured);
+      EXPECT_FALSE(RcclUnitTesting::LogHas(log, "graphUsageMode")) << log;
+    }
+  }
+}
+
+// ===========================================================================
+// taskAppend -- collectives lowered to per-peer Send/Recv tasks
+// ===========================================================================
+
+namespace {
+// Single-node comm on which every fan-out reaches p2pTaskAppend for each peer: a planner slot and
+// a schedule round per peer, a channel-0 connector per rank, and connect masks.
+struct FanoutScene {
+  static constexpr size_t kCount = 4;  // int32 elements per peer
+  CollTaskComm cc;
+  std::vector<ncclKernelPlanner::Peer> peers;
+  std::vector<std::remove_pointer_t<decltype(ncclComm::p2pSchedule)>> schedule;
+  std::vector<ncclChannelPeer> channelPeers;
+  std::vector<ncclChannelPeer*> channelPeerSlots;
+  std::vector<channelMasks> connectSend, connectRecv;
+  std::vector<int32_t> bigA, bigB, small;
+  int savedMask = ncclProfilerEventMask;
+
+  explicit FanoutScene(int nRanks, int rank = 0) {
+    ncclComm* comm = cc.get();
+    comm->nRanks = nRanks;
+    comm->rank = rank;
+    comm->nNodes = 1;
+    comm->maxLocalRanks = nRanks;
+    peers.resize(nRanks);
+    schedule.resize(nRanks);
+    channelPeers.resize(nRanks);
+    channelPeerSlots.resize(nRanks);
+    connectSend.resize(static_cast<size_t>(nRanks) * NCCL_MAX_CONNS);
+    connectRecv.resize(static_cast<size_t>(nRanks) * NCCL_MAX_CONNS);
+    for (int r = 0; r < nRanks; ++r) {
+      schedule[r].sendRank = r;
+      schedule[r].recvRank = r;
+      channelPeerSlots[r] = &channelPeers[r];
+    }
+    comm->planner.peers = peers.data();
+    comm->p2pSchedule = schedule.data();
+    comm->p2pnChannels = 1;
+    comm->p2pnChannelsPerPeer = 1;
+    comm->channels[0].peers = channelPeerSlots.data();
+    comm->connectSend = connectSend.data();
+    comm->connectRecv = connectRecv.data();
+    for (int type = 0; type < ncclGroupTaskTypeNum; ++type) {
+      comm->groupNext[type] = reinterpret_cast<ncclComm*>(NCCL_COMM_GROUP_INVALID);
+    }
+    ClearGroupHeads();
+    bigA.assign(nRanks * kCount, 0);
+    bigB.assign(nRanks * kCount, 0);
+    small.assign(kCount, 0);
+  }
+  ~FanoutScene() {
+    ClearGroupHeads();
+    ncclProfilerEventMask = savedMask;
+  }
+  static void ClearGroupHeads() {
+    for (int type = 0; type < ncclGroupTaskTypeNum; ++type) ncclGroupCommHead[type] = nullptr;
+  }
+
+  // `root` is the root of Gather and Scatter.
+  ncclInfo Info(ncclFunc_t coll, bool inPlace, int root = 0) {
+    ncclInfo info{};
+    info.comm = cc.get();
+    info.coll = coll;
+    info.root = root;
+    info.datatype = ncclInt32;
+    info.op = ncclSum;
+    info.count = kCount;
+    info.chunkSteps = 1;
+    info.sliceSteps = 1;
+    int32_t* ownBlock = bigA.data() + cc.get()->rank * kCount;
+    switch (coll) {
+    case ncclFuncAlltoAll:
+      info.sendbuff = bigA.data();
+      info.recvbuff = inPlace ? bigA.data() : bigB.data();
+      break;
+    case ncclFuncAllGather:
+    case ncclFuncGather:
+      info.useDirect = coll == ncclFuncAllGather;
+      info.recvbuff = bigA.data();
+      info.sendbuff = inPlace ? ownBlock : small.data();
+      break;
+    case ncclFuncScatter:
+      info.sendbuff = bigA.data();
+      info.recvbuff = inPlace ? ownBlock : small.data();
+      break;
+    case ncclFuncReduceScatter:
+      info.useDirect = true;
+      info.sendbuff = bigA.data();
+      info.recvbuff = inPlace ? ownBlock : small.data();
+      break;
+    default:
+      ADD_FAILURE() << "not a fan-out: " << coll;
+    }
+    return info;
+  }
+
+  int ExpectedTasks(ncclFunc_t coll, bool inPlace, bool batching, int root = 0) const {
+    int n = cc.storage->nRanks;
+    bool rooted = coll == ncclFuncGather || coll == ncclFuncScatter;
+    if (rooted && cc.storage->rank != root) return 1;
+    int all = rooted ? n + 1 : 2 * n;
+    return inPlace && !batching ? all - 2 : all;
+  }
+
+  // Every queued task as (send, peer, buffer), sorted.
+  using Task = std::tuple<bool, int, const void*>;
+  std::vector<Task> QueuedTasks() const {
+    std::vector<Task> tasks;
+    const ncclComm* comm = cc.storage.get();
+    for (int peer = 0; peer < comm->nRanks; ++peer) {
+      for (bool send : {false, true}) {
+        const auto& q = send ? comm->planner.peers[peer].sendQueue : comm->planner.peers[peer].recvQueue;
+        for (const ncclTaskP2p* t = q.head; t != nullptr; t = t->next) {
+          EXPECT_EQ(peer, t->root);
+          tasks.emplace_back(send, peer, t->buff);
+        }
+      }
+    }
+    std::sort(tasks.begin(), tasks.end());
+    return tasks;
+  }
+};
+
+// What the profiler hooks saw, in order.
+struct FanoutEvent {
+  enum Kind { kCollApiStart, kP2pApiStart, kCollApiStop } kind;
+  ncclFunc_t func;
+};
+}  // namespace
+
+TEST_F(EnqueueMicrotest, TaskAppend_Fanout_BracketsEveryP2pApiEventInOneCollApiEvent) {
+  for (ncclFunc_t coll : {ncclFuncAlltoAll, ncclFuncAllGather, ncclFuncGather, ncclFuncScatter}) {
+    for (bool inPlace : {false, true}) {
+      for (bool batching : {false, true}) {
+        FanoutScene sc(/*nRanks=*/4);
+        ncclProfilerEventMask = NCCL_PROFILER_P2P_COLL_API_MASK;
+        SetBatchParam(batching ? 1 : 0);
+        std::vector<FanoutEvent> log;
+        ScopedHook start(g_profilerStartP2pCollApiEvent, [&](ncclInfo* info, bool, bool* started) {
+          log.push_back({FanoutEvent::kCollApiStart, info->coll});
+          *started = true;
+          return ncclSuccess;
+        });
+        ScopedHook p2pApi(g_profilerStartP2pApiEvent, [&](ncclInfo* info, bool) {
+          log.push_back({FanoutEvent::kP2pApiStart, info->coll});
+          return ncclSuccess;
+        });
+        ScopedHook stop(g_profilerStopCollApiEvent, [&]() {
+          log.push_back({FanoutEvent::kCollApiStop, ncclFuncSend});
+          return ncclSuccess;
+        });
+        ncclInfo info = sc.Info(coll, inPlace);
+        const std::string what = std::string(ncclFuncToString(coll)) + (inPlace ? " in place" : " out of place") +
+                                  (batching ? ", batching on" : ", batching off");
+        ASSERT_EQ(ncclSuccess, taskAppend(sc.cc.get(), &info)) << what;
+
+        const int tasks = sc.ExpectedTasks(coll, inPlace, batching);
+        EXPECT_EQ(tasks, sc.cc.get()->planner.nTasksP2p) << what;
+        ASSERT_EQ(static_cast<size_t>(tasks) + 2, log.size()) << what;
+        EXPECT_EQ(FanoutEvent::kCollApiStart, log.front().kind) << what;
+        EXPECT_EQ(coll, log.front().func) << what << ": the CollApi event names the call, not Send/Recv";
+        for (size_t i = 1; i + 1 < log.size(); ++i) {
+          EXPECT_EQ(FanoutEvent::kP2pApiStart, log[i].kind) << what << " event " << i;
+          EXPECT_TRUE(log[i].func == ncclFuncSend || log[i].func == ncclFuncRecv) << what << " event " << i;
+        }
+        EXPECT_EQ(FanoutEvent::kCollApiStop, log.back().kind) << what;
+      }
+    }
+  }
+}
+
+TEST_F(EnqueueMicrotest, TaskAppend_Fanout_NoBracketUnlessAPluginTakesCollApiAndP2pApi) {
+  for (int mask : {0, int(ncclProfileColl | ncclProfileP2p), int(ncclProfileCollApi | ncclProfileP2p),
+                   int(ncclProfileP2pApi | ncclProfileColl)}) {
+    FanoutScene sc(/*nRanks=*/4);
+    ncclProfilerEventMask = mask;
+    ScopedHook start(g_profilerStartP2pCollApiEvent, [](ncclInfo*, bool, bool* started) {
+      *started = true;
+      return ncclSuccess;
+    });
+    ScopedHook stop(g_profilerStopCollApiEvent, []() { return ncclSuccess; });
+    ncclInfo info = sc.Info(ncclFuncAlltoAll, /*inPlace=*/false);
+    ASSERT_EQ(ncclSuccess, taskAppend(sc.cc.get(), &info)) << mask;
+    EXPECT_EQ(0, start.calls) << mask;
+    EXPECT_EQ(0, stop.calls) << mask;
+    EXPECT_EQ(8, sc.cc.get()->planner.nTasksP2p) << mask << ": the tasks are posted regardless";
+  }
+}
+
+TEST_F(EnqueueMicrotest, TaskAppend_FanoutFailingMidway_StillStopsItsCollApiEvent) {
+  FanoutScene sc(/*nRanks=*/4);
+  ncclProfilerEventMask = NCCL_PROFILER_P2P_COLL_API_MASK;
+  ScopedHook start(g_profilerStartP2pCollApiEvent, [](ncclInfo*, bool, bool* started) {
+    *started = true;
+    return ncclSuccess;
+  });
+  int p2pApiCalls = 0;
+  ScopedHook p2pApi(g_profilerStartP2pApiEvent, [&](ncclInfo*, bool) {
+    return ++p2pApiCalls == 3 ? ncclInternalError : ncclSuccess;
+  });
+  ScopedHook stop(g_profilerStopCollApiEvent, []() { return ncclSuccess; });
+  ncclInfo info = sc.Info(ncclFuncAlltoAll, /*inPlace=*/false);
+  EXPECT_EQ(ncclInternalError, taskAppend(sc.cc.get(), &info));
+  EXPECT_EQ(1, start.calls);
+  EXPECT_EQ(1, stop.calls) << "left open, a plugin would take the thread's next Send/Recv as part of this call";
+}
+
+TEST_F(EnqueueMicrotest, TaskAppend_FanoutTheProfilerDidNotStart_IsNotStopped) {
+  FanoutScene sc(/*nRanks=*/4);
+  ncclProfilerEventMask = NCCL_PROFILER_P2P_COLL_API_MASK;
+  ScopedHook start(g_profilerStartP2pCollApiEvent, [](ncclInfo*, bool, bool* started) {
+    *started = false;  // e.g. the only plugin taking CollApi lacks P2pApi
+    return ncclSuccess;
+  });
+  ScopedHook stop(g_profilerStopCollApiEvent, []() { return ncclSuccess; });
+  ncclInfo info = sc.Info(ncclFuncScatter, /*inPlace=*/false);
+  ASSERT_EQ(ncclSuccess, taskAppend(sc.cc.get(), &info));
+  EXPECT_EQ(1, start.calls);
+  EXPECT_EQ(0, stop.calls) << "stopping would hit a stale handle in the thread's API state";
+}
+
+// Off rank 0 and off the root, each task still goes to the right peer with the right block: the
+// self-block offsets and the non-root branches only differ from rank 0's there.
+TEST_F(EnqueueMicrotest, TaskAppend_Fanout_PostsEachPeerItsOwnBlockAtAnyRank) {
+  constexpr int kRanks = 4, kRank = 2;
+  for (ncclFunc_t coll : {ncclFuncAlltoAll, ncclFuncAllGather, ncclFuncGather, ncclFuncScatter}) {
+    const bool rooted = coll == ncclFuncGather || coll == ncclFuncScatter;
+    for (int root : rooted ? std::vector<int>{1, kRank} : std::vector<int>{0}) {
+      for (bool inPlace : {false, true}) {
+        for (bool batching : {false, true}) {
+          FanoutScene sc(kRanks, kRank);
+          SetBatchParam(batching ? 1 : 0);
+          ncclInfo info = sc.Info(coll, inPlace, root);
+          const char* send = static_cast<const char*>(info.sendbuff);
+          const char* recv = static_cast<const char*>(info.recvbuff);
+          const size_t block = FanoutScene::kCount * sizeof(int32_t);
+          const bool skipSelf = inPlace && !batching && (!rooted || root == kRank);
+          std::vector<FanoutScene::Task> want;
+          for (int r = 0; r < kRanks; ++r) {
+            if (r == kRank && skipSelf) continue;
+            switch (coll) {
+            case ncclFuncAlltoAll:
+              want.emplace_back(true, r, send + r * block);
+              want.emplace_back(false, r, recv + r * block);
+              break;
+            case ncclFuncAllGather:
+              want.emplace_back(true, r, send);
+              want.emplace_back(false, r, recv + r * block);
+              break;
+            case ncclFuncGather:
+              if (r == root) want.emplace_back(true, r, send);
+              if (root == kRank) want.emplace_back(false, r, recv + r * block);
+              break;
+            default:  // Scatter
+              if (root == kRank) want.emplace_back(true, r, send + r * block);
+              if (r == root) want.emplace_back(false, r, recv);
+              break;
+            }
+          }
+          std::sort(want.begin(), want.end());
+          const std::string what = std::string(ncclFuncToString(coll)) + " root " + std::to_string(root) +
+                                   (inPlace ? " in place" : " out of place") +
+                                   (batching ? ", batching on" : ", batching off");
+          ASSERT_EQ(ncclSuccess, taskAppend(sc.cc.get(), &info)) << what;
+          EXPECT_EQ(want, sc.QueuedTasks()) << what;
+          EXPECT_EQ(sc.ExpectedTasks(coll, inPlace, batching, root), sc.cc.get()->planner.nTasksP2p) << what;
+        }
+      }
+    }
+  }
+}
+
+// A plugin keeps a captured call alive for its replays, so the fan-out must report capture.
+TEST_F(EnqueueMicrotest, TaskAppend_Fanout_ReportsWhetherTheCallIsCaptured) {
+  for (bool captured : {false, true}) {
+    FanoutScene sc(/*nRanks=*/4);
+    ncclProfilerEventMask = NCCL_PROFILER_P2P_COLL_API_MASK;
+    ScopedHook graphs(g_cudaGetCapturingGraph, [&](ncclCudaGraph* graph, hipStream_t, int mode) {
+      *graph = ncclCudaGraphNone(mode);
+      if (captured) {
+        graph->graph = reinterpret_cast<hipGraph_t>(0xB0);
+        graph->graphId = 7;
+      }
+      return ncclSuccess;
+    });
+    std::vector<bool> reported;
+    ScopedHook start(g_profilerStartP2pCollApiEvent, [&](ncclInfo*, bool isGraphCaptured, bool* started) {
+      reported.push_back(isGraphCaptured);
+      *started = true;
+      return ncclSuccess;
+    });
+    ScopedHook stop(g_profilerStopCollApiEvent, []() { return ncclSuccess; });
+    ncclInfo info = sc.Info(ncclFuncAlltoAll, /*inPlace=*/false);
+    ASSERT_EQ(ncclSuccess, taskAppend(sc.cc.get(), &info)) << captured;
+    EXPECT_EQ(std::vector<bool>{captured}, reported);
+  }
+}
+
+TEST_F(EnqueueMicrotest, TaskAppend_DirectReduceScatter_PostsItsTasksWithoutACollApiEvent) {
+  FanoutScene sc(/*nRanks=*/4);
+  ncclProfilerEventMask = NCCL_PROFILER_P2P_COLL_API_MASK;
+  ScopedHook start(g_profilerStartP2pCollApiEvent, [](ncclInfo*, bool, bool* started) {
+    *started = true;
+    return ncclSuccess;
+  });
+  ScopedHook stop(g_profilerStopCollApiEvent, []() { return ncclSuccess; });
+  ncclInfo info = sc.Info(ncclFuncReduceScatter, /*inPlace=*/false);
+  ASSERT_EQ(ncclSuccess, taskAppend(sc.cc.get(), &info));
+  EXPECT_EQ(0, start.calls) << "its reduce phase is a regular collective that reports the call";
+  EXPECT_EQ(0, stop.calls);
+  EXPECT_EQ(8, sc.cc.get()->planner.nTasksP2p);
+}
+
+// collTaskAppend and ceCollTaskAppend stop the CollApi event they start, error returns included.
+TEST_F(EnqueueMicrotest, CollTaskAppend_StopsItsCollApiEventOnSuccessAndOnError) {
+  for (bool fail : {false, true}) {
+    CollTaskComm cc;
+    ncclInfo info = MakeCollInfo(cc.get(), /*decisionValid=*/false, NCCL_ALGO_RING);
+    // As for a per-call algSelection that forceAlgSelection cannot let go of.
+    ScopedHook algMask(g_collConfigGetAlgMask, [&](const ncclCollConfig_t*, ncclFunc_t, rcclTuningMask* mask) {
+      *mask = rcclTuningMask();
+      return fail ? ncclInvalidArgument : ncclSuccess;
+    });
+    ScopedHook start(g_profilerStartCollApiEvent, [](ncclInfo*, bool) { return ncclSuccess; });
+    ScopedHook stop(g_profilerStopCollApiEvent, []() { return ncclSuccess; });
+    EXPECT_EQ(fail ? ncclInvalidArgument : ncclSuccess, collTaskAppend(cc.get(), &info, ncclDevRedOpFull{}));
+    EXPECT_EQ(1, algMask.calls) << fail;
+    EXPECT_EQ(1, start.calls) << fail;
+    EXPECT_EQ(1, stop.calls) << (fail ? "left open by the error return" : "not stopped");
+  }
+}
+
+TEST_F(EnqueueMicrotest, CeCollTaskAppend_StopsItsCollApiEvent) {
+  CeAppendScene scene;
+  ScopedHook start(g_profilerStartCollApiEvent, [](ncclInfo*, bool) { return ncclSuccess; });
+  ScopedHook stop(g_profilerStopCollApiEvent, []() { return ncclSuccess; });
+  ASSERT_EQ(ncclSuccess, scene.Append(ncclFuncAllGather));
+  EXPECT_EQ(1, start.calls);
+  EXPECT_EQ(1, stop.calls);
 }

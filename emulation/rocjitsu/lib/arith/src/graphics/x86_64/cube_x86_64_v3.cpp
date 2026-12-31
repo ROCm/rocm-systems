@@ -68,12 +68,12 @@ template <Cube Op>
 void cube_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                     const uint32_t *b, const uint32_t *c, bool quiet_nan, bool clamp_nan,
                     unsigned round_mode) {
-  auto keep_a = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1);
-  auto keep_b = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_B ? INT32_MAX : -1);
-  auto keep_c = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_C ? INT32_MAX : -1);
-  auto flip_a = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
-  auto flip_b = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_B ? INT32_MIN : 0);
-  auto flip_c = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_C ? INT32_MIN : 0);
+  auto keep_a = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1);
+  auto keep_b = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? INT32_MAX : -1);
+  auto keep_c = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_C ? INT32_MAX : -1);
+  auto flip_a = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  auto flip_b = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? INT32_MIN : 0);
+  auto flip_c = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_C ? INT32_MIN : 0);
   auto zero = _mm256_setzero_si256(), sign_bit = _mm256_set1_epi32(INT32_MIN);
   auto infinity = _mm256_set1_epi32(0x7f800000), step = _mm256_set1_epi32(0x00800000);
   unsigned omod = (mode >> 6) & 3;
@@ -130,7 +130,7 @@ void cube_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32
       result = select(equal(exponent, infinity), result, scaled);
       result = select(equal(exponent, zero), zero, result);
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto unclamped = result;
       auto positive = select(greater(result, infinity), zero, result);
       result = _mm256_min_epi32(_mm256_max_epi32(positive, zero), _mm256_set1_epi32(0x3f800000));

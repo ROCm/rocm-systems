@@ -342,6 +342,15 @@ get_gpu_perf_counters();
 std::vector<std::string>
 get_rocm_counter_events();
 
+/// @brief Event names the user listed in ROCPROFSYS_PAPI_EVENTS, in order; empty when the
+/// setting is empty. Event names contain ':', so only ',', ';' and whitespace separate.
+std::vector<std::string>
+get_papi_events();
+
+/// @brief ROCPROFSYS_PAPI_MULTIPLEXING
+bool
+get_papi_multiplexing();
+
 bool
 get_trace_thread_locks();
 
@@ -432,14 +441,15 @@ struct tmp_file
     bool close();
     bool remove();
 
+    /// Creates the file and its parent directories if absent. Logs and returns
+    /// false on failure.
+    bool touch() const;
+
     explicit operator bool() const;
 
     std::string  filename;
     std::fstream stream;
     int          fd = -1;
-
-private:
-    void touch() const;
 
 private:
     pid_t m_pid = getpid();

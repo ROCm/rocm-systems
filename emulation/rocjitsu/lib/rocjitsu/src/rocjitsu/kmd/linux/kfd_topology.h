@@ -201,7 +201,7 @@ inline DebugTopology debug_topology_for(uint32_t gfx_target_version) {
 /// @brief Resolve configured topology overrides and the ASIC revision bits.
 inline DebugTopology effective_topology_for(uint32_t gfx_target_version, uint32_t capability,
                                             uint32_t capability2, uint64_t debug_prop,
-                                            uint32_t revision_id) {
+                                            uint32_t revision_id, bool backend_debugging = true) {
   const DebugTopology derived = debug_topology_for(gfx_target_version);
   DebugTopology effective{
       .capability =
@@ -215,8 +215,8 @@ inline DebugTopology effective_topology_for(uint32_t gfx_target_version, uint32_
   // Again after the override merge, not only in debug_topology_for(): a config
   // that captured a real device's capability word carries that device's
   // trap-debug bit, and the simulator must not inherit a claim it cannot honour.
-  if (!cwsr_layout_modelled_for_gc_ip_version(
-          gc_ip_version_for_gfx_target_version(gfx_target_version))) {
+  if (!backend_debugging || !cwsr_layout_modelled_for_gc_ip_version(
+                                gc_ip_version_for_gfx_target_version(gfx_target_version))) {
     effective.capability &= ~static_cast<uint32_t>(HSA_CAP_TRAP_DEBUG_SUPPORT);
   }
   return effective;

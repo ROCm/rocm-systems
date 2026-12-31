@@ -27,20 +27,22 @@ void pack_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t 
       hi = _mm512_min_epi32(_mm512_max_epi32(hi, _mm512_setzero_si512()), _mm512_set1_epi32(255));
       auto packed = _mm512_or_si512(lo, _mm512_slli_epi32(hi, 8));
       result = packed;
-      if (preserve_half || (mode & RJ_ARITH_ALU_HIGH_D)) {
+      if (preserve_half || (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
         auto old = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(d + lane));
-        unsigned shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+        unsigned shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
         auto selected = _mm512_sll_epi32(packed, _mm_cvtsi32_si128(shift));
         result = _mm512_or_si512(_mm512_andnot_si512(_mm512_set1_epi32(int(65535u << shift)), old),
                                  selected);
       }
     } else {
       auto y = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane));
-      x = _mm512_srl_epi32(x, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
-      y = _mm512_srl_epi32(y, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0));
-      x = _mm512_and_si512(x, _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 32767 : 65535));
-      y = _mm512_and_si512(y, _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_B ? 32767 : 65535));
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      x = _mm512_srl_epi32(x, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
+      y = _mm512_srl_epi32(y, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0));
+      x = _mm512_and_si512(x,
+                           _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 32767 : 65535));
+      y = _mm512_and_si512(y,
+                           _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? 32767 : 65535));
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         auto flush = [](__m512i bits) {
           auto tiny = _mm512_cmplt_epi32_mask(_mm512_and_si512(bits, _mm512_set1_epi32(0x7fff)),
                                               _mm512_set1_epi32(0x400));
@@ -61,8 +63,8 @@ void pack_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t 
                                   _mm512_set1_epi32(0x7c00), _MM_CMPINT_GT),
             _mm512_or_si512(y, _mm512_set1_epi32(0x200)));
       }
-      x = _mm512_xor_si512(x, _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? 32768 : 0));
-      y = _mm512_xor_si512(y, _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_B ? 32768 : 0));
+      x = _mm512_xor_si512(x, _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 32768 : 0));
+      y = _mm512_xor_si512(y, _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? 32768 : 0));
       result = _mm512_or_si512(x, _mm512_slli_epi32(y, 16));
     }
     _mm512_mask_storeu_epi32(d + lane, __mmask16(exec_mask >> lane), result);

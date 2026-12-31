@@ -3,7 +3,8 @@
 Publishing configuration for the rocjitsu documentation and blog at
 <https://rocm.github.io/rocm-systems/rocjitsu/>. The engineering-handbook
 layout uses Material for MkDocs, system fonts, light/dark themes, search, and
-Mermaid diagrams. The site uses a plain-text name without a logo.
+Mermaid diagrams. The header and dashboard share the
+[rocjitsu wordmark](../../docs/assets/rocjitsu.svg) and have distinct tab icons.
 
 Guide and blog Markdown lives in [../../docs/](../../docs/), the single source of
 truth. MkDocs reads that directory directly: no copied guides, generated Markdown
@@ -144,9 +145,9 @@ last published source revision, then builds and publishes only affected sites:
 
 Changes anywhere in `emulation/rocjitsu/` select the handbook, since canonical
 documentation can link to source files outside `docs/` and link resolution checks
-whether those targets exist. Changes in `website/dashboard/` also select the
-dashboard. Sphinx-only changes are excluded. A publishing-workflow change or a
-manual run selects both.
+whether those targets exist. Changes in `website/dashboard/` or to the shared
+`docs/assets/rocjitsu.svg` also select the dashboard. Sphinx-only changes are
+excluded. A publishing-workflow change or a manual run selects both.
 Handbook-only runs do not install dashboard dependencies or update its Pages files.
 Each published directory contains a `.source-revision` marker. Missing markers
 trigger an initial build. Comparing against publication rather than the latest

@@ -103,14 +103,6 @@ struct ncclShmemData {
 #endif
 };
 
-// Device-linker host passes only need the kernel declarations below; hiding the
-// device code keeps them from defining host shadows of ncclShmem. This hides
-// everything up to the matching #endif: ncclShmem, ncclShmemPerWarp,
-// barrier_sync*, copyToShmem16, loadWorkBatchToShmem, globaltimer, RunWorkColl,
-// RunWorkBatch, profiler, the progress counters and ncclKernelMain. Clang still
-// checks device function bodies in the host pass, so a fat-object TU that uses
-// any of them must put that use under #ifdef __HIP_DEVICE_COMPILE__.
-#if !defined(RCCL_DEVICE_LINKER) || defined(__HIP_DEVICE_COMPILE__)
 #ifdef RCCL_DEVICE_LINKER
 __shared__ ncclShmemData ncclShmem;
 __shared__ ulong2 ncclShmemPerWarp[ncclShmemScratchWarpSize() * (NCCL_MAX_NTHREADS / WARP_SIZE) / sizeof(ulong2)];
@@ -466,9 +458,14 @@ __device__ __forceinline__ uint32_t progressCounterScanBatch() {
     return ncclShmem.channelId == 0 ? (uint32_t)ncclShmem.nWorks : 0;
   }
   if (ncclShmem.workType == ncclDevWorkTypeP2p) {
+    // P2P completion is owned by the channel running part 0, with the same mapping arguments as sendrecv.h.
     for (int w = 0; w < ncclShmem.nWorks; w++) {
       struct ncclDevWorkP2p* work = (struct ncclDevWorkP2p*)(ncclShmem.workStorage + w * ncclShmem.workSize);
-      if ((int)ncclShmem.channelId == (int)work->channelBase) count++;
+      if (ncclP2pChannelRunsFirstPart(work->nP2pChannels, work->channelBase, ncclShmem.channelId,
+                                      ncclShmem.comm.p2pnChannelsPerPeer, ncclShmem.comm.nNodes,
+                                      ncclShmem.comm.p2pChannelShiftSize)) {
+        count++;
+      }
     }
   } else {
     for (int w = 0; w < ncclShmem.nWorks; w++) {
@@ -482,7 +479,7 @@ __device__ __forceinline__ uint32_t progressCounterScanBatch() {
 __device__ __forceinline__ void progressCounterPublishCompletedSlot(int slot, uint32_t count) {
   struct ncclProgressCountersBlock* counters = ncclShmem.comm.progressCounters;
   if (count == 0 || counters == nullptr) return;
-  counters->completedTimeNs[slot] = globaltimer();
+  counters->completedTimeNs[slot] = ncclGpuTimerTicksToNs(globaltimer(), ncclShmem.comm.progressTimerScale);
   // Publish the count after the timestamp. Future consumers that require
   // stronger snapshot ordering may need a device fence here.
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
@@ -728,10 +725,6 @@ __device__ __forceinline__ void ncclKernelMain(struct ncclDevKernelArgs const* a
     __syncthreads();
   profiler(FINI);
 }
-#define RCCL_DEVICE_BODY(...) { __VA_ARGS__; }
-#else
-#define RCCL_DEVICE_BODY(...) {}
-#endif
 
 __global__ void ncclDevKernel_Generic_1(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage);
 __global__ void ncclDevKernel_Generic_2(ncclDevKernelArgsDefaultStorage NCCL_GRID_CONSTANT const argsStorage);

@@ -76,6 +76,9 @@ make_gfx1150_node()
     props.LuidHighPart                  = 0x11;
     props.UniqueID                      = 0x0123456789ABCDEFULL;
     props.MaxEngineClockMhzFCompute     = 2900;
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    props.uCodeEngineVersions.uCodeCompute = 1066;  // above 10 bits, low 10 bits are 42
+#endif
     return node;
 }
 
@@ -150,6 +153,9 @@ TEST(wsl_dxg_topology, identity_fields_are_copied)
     // Read back out of the same union bit-fields the thunk fills in.
     EXPECT_EQ(info.fw_version.ui32.uCode, 42u);
     EXPECT_EQ(info.sdma_fw_version.uCodeSDMA, 17u);
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    EXPECT_EQ(info.sdma_fw_version.uCodeCompute, 1066u);
+#endif
     EXPECT_EQ(info.max_engine_clk_fcompute, 2900u);
 
     auto uuid_low = uint64_t{0};

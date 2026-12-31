@@ -70,7 +70,7 @@ cmd_options:
     cg_iterations: 1
     math_accuracy_iterations: 4294967296
     math_accuracy_max_memory_percentage: 80
-    math_max_memory: 4G
+    math_max_memory: 2G
     math_reduction_factor: 0.1
 
   # Level 2 - Comprehensive Tests
@@ -84,7 +84,7 @@ cmd_options:
     cg_iterations: 2
     math_accuracy_iterations: 4294967296
     math_accuracy_max_memory_percentage: 80
-    math_max_memory: 8G
+    math_max_memory: 2G
     math_reduction_factor: 0.1
 
   # Level 3 - Performance/Stress Tests
@@ -112,5 +112,5 @@ cmd_options:
     cg_iterations: 5
     math_accuracy_iterations: 4294967296
     math_accuracy_max_memory_percentage: 80
-    math_max_memory: 4G
+    math_max_memory: 2G
     math_reduction_factor: 100

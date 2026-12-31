@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "common/DeviceBufferHelpers.hpp"
+#include "common/Fp8WidenTestHelpers.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "common/ResourceGuards.hpp"
 #include "common/TestChecks.hpp"
@@ -596,6 +597,94 @@ TEST_F(GraphCaptureStreamOrdering, InterleavedUserWorkNetTransport)
                  {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET", "Socket"}}));
 }
 
+// RCCL_GRAPH_PROXY_BATCH=1: one host node per graph uploads the proxy ops of every captured collective at the start
+// of each replay, so later collectives run with no host node of their own. The GRAPH_STREAM_ORDERING=0 variant,
+// where the later collectives are ordered after the first through the graph origin rather than deviceStream, is
+// registered but skipped: that path waits on serialEvent with hipStreamWaitEvent(hipEventWaitExternal) while the
+// user stream is capturing, and ROCm mishandles that call once the stream's capture frontier is not empty. This
+// capture starts with a memset, so the first collective segfaults inside hipStreamWaitEvent. The defect is in the
+// runtime, not in RCCL -- a capture built from plain HIP calls reproduces it -- so re-enable the case once it is
+// fixed.
+TEST_F(GraphCaptureStreamOrdering, ProxyBatchNetTransport)
+{
+    auto body = [] {
+        withHarness(kRanks, [](Harness& h) {
+            constexpr int kRounds = 6;
+            Graphs        g;
+            ASSERT_NO_FATAL_FAILURE(capture(h, hipStreamCaptureModeThreadLocal, [&] {
+                fillOp(h, &Harness::a, &Harness::s, [](int r) { return r + 1; });
+                for(int i = 0; i < kRounds; i++)
+                {
+                    allReduceOp(h, &Harness::a, &Harness::s);
+                    addOp(h, &Harness::a, &Harness::s, i + 1);
+                }
+            }, g));
+
+            for(int r = 0; r < h.nRanks; r++)
+            {
+                GraphShape shape;
+                ASSERT_NO_FATAL_FAILURE(analyzeRank(g, r, shape));
+                EXPECT_EQ(shape.count('H'), 1) << "rank " << r << ": " << shape.describe();
+                EXPECT_TRUE(shape.allBefore('H', 'C')) << "rank " << r << ": " << shape.describe();
+            }
+
+            uint32_t expected = 3;
+            for(int i = 0; i < kRounds; i++) expected = (i == 0 ? expected : 2 * expected) + (i + 1);
+            replayAndExpect(h, g, &Harness::s, {{&Harness::a, expected}}, 5);
+        });
+    };
+    const EnvMap net = {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET", "Socket"},
+                        {"RCCL_GRAPH_PROXY_BATCH", "1"}};
+    EnvMap ordering0 = net;
+    ordering0["NCCL_GRAPH_STREAM_ORDERING"] = "0";
+    auto skipUntilTheRuntimeCaptureFix = [] {
+        GTEST_SKIP() << "NCCL_GRAPH_STREAM_ORDERING=0 segfaults in hipStreamWaitEvent(hipEventWaitExternal) when the "
+                        "capture already holds work";
+    };
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(parallelOptions(), isolated("Socket", body, net),
+                                    isolated("Socket_StreamOrdering0", skipUntilTheRuntimeCaptureFix, ordering0));
+}
+
+// Comms split with splitShare use the same connections, so a graph that interleaves their collectives must have
+// their proxy ops posted in kernel order (A1 B1 A2), not grouped per comm.
+TEST_F(GraphCaptureStreamOrdering, ProxyBatchSplitShareInterleaved)
+{
+    auto body = [] {
+        withHarness(kRanks, [](Harness& h) {
+            std::vector<ncclComm_t> split(h.nRanks, nullptr);
+            ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+            for(int r = 0; r < h.nRanks; r++)
+                EXPECT_EQ(ncclCommSplit(h.comms[r], 0, r, &split[r], nullptr), ncclSuccess);
+            ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+            std::vector<RCCLTestGuards::NcclCommAutoGuard> splitGuards;
+            for(int r = 0; r < h.nRanks; r++) splitGuards.push_back(RCCLTestGuards::makeCommAutoGuard(split[r]));
+
+            auto splitAllReduce = [&] {
+                ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+                for(int r = 0; r < h.nRanks; r++)
+                    EXPECT_EQ(ncclAllReduce(h.b[r], h.b[r], kCount, ncclUint32, ncclSum, split[r], h.s[r]),
+                              ncclSuccess);
+                ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+            };
+
+            Graphs g;
+            ASSERT_NO_FATAL_FAILURE(capture(h, hipStreamCaptureModeThreadLocal, [&] {
+                fillOp(h, &Harness::a, &Harness::s, [](int r) { return r + 1; });
+                fillOp(h, &Harness::b, &Harness::s, [](int r) { return 10 * (r + 1); });
+                allReduceOp(h, &Harness::a, &Harness::s); // A1: a = 3
+                splitAllReduce();                         // B1: b = 30
+                allReduceOp(h, &Harness::a, &Harness::s); // A2: a = 6
+                splitAllReduce();                         // B2: b = 60
+            }, g));
+
+            replayAndExpect(h, g, &Harness::s, {{&Harness::a, 6}, {&Harness::b, 60}}, 5);
+        });
+    };
+    const EnvMap env = {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET", "Socket"},
+                        {"NCCL_COMM_SPLIT_SHARE_RESOURCES", "1"}, {"RCCL_GRAPH_PROXY_BATCH", "1"}};
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(parallelOptions(), isolated("SplitShare", body, env));
+}
+
 // The user stream already depends on two branches (fork/join with plain HIP work on a
 // second stream) when RCCL launches; RCCL itself only sees one stream.
 TEST_F(GraphCaptureStreamOrdering, ForkJoinBeforeCollective)
@@ -820,6 +909,131 @@ TEST_F(GraphCaptureStreamOrdering, RecaptureAcrossStreams)
             }
         });
     }));
+}
+
+// fp8 Sum/Avg ReduceScatter widened to float (AICOMRCCL-4020), captured: the scratch was allocated at init, and the
+// widen, the float ReduceScatter and the narrow (the flat path, since every rank is in this one process) are captured
+// inside one addon launch on the same communicator. Each rank captures both calls and replays the graph twice; afterwards the same calls run eagerly
+// on its other stream, so the communicator's ordering state must still work after the capture. Every byte is checked,
+// and RCCL's COLL log must show every call widened.
+static void fp8WidenedCapture(hipStreamCaptureMode mode)
+{
+    int devCount = 0;
+    HIP_CHECK(hipGetDeviceCount(&devCount));
+    const int nRanks = std::min(devCount, 8);
+    if(nRanks < 3)
+        GTEST_SKIP() << "fp8 widening needs 3 or more ranks; found " << devCount << " GPUs";
+    Harness h;
+    initHarness(h, nRanks);
+    if(::testing::Test::HasFatalFailure() || ::testing::Test::IsSkipped())
+        return;
+
+    hipDeviceProp_t prop{};
+    HIP_CHECK(hipGetDeviceProperties(&prop, 0));
+    const bool   fnuz  = Fp8WidenTest::deviceIsFnuz(prop.gcnArchName);
+    const size_t bytes = kCount * sizeof(uint32_t);
+    const size_t count = bytes / nRanks; // fp8 elements per rank slice; buffer a holds all slices, b both results
+    double       sum   = 0.0;
+    std::vector<uint8_t> in(nRanks);
+    for(int r = 0; r < nRanks; r++)
+    {
+        in[r] = Fp8WidenTest::encode(0.5 * (1 + r % 4), false, fnuz);
+        sum += Fp8WidenTest::decode(in[r], false, fnuz);
+        HIP_CHECK(hipSetDevice(r));
+        HIP_CHECK(hipMemset(h.a[r], in[r], count * nRanks));
+    }
+    const uint8_t wantSum = Fp8WidenTest::encode(sum, false, fnuz);
+    const uint8_t wantAvg = Fp8WidenTest::encode(sum / nRanks, false, fnuz);
+
+    auto issue = [&](int r, hipStream_t st) {
+        uint8_t* send = reinterpret_cast<uint8_t*>(h.a[r]);
+        uint8_t* recv = reinterpret_cast<uint8_t*>(h.b[r]);
+        ASSERT_EQ(ncclSuccess, ncclReduceScatter(send, recv, count, ncclFloat8e4m3, ncclSum, h.comms[r], st));
+        ASSERT_EQ(ncclSuccess, ncclReduceScatter(send, recv + count, count, ncclFloat8e4m3, ncclAvg, h.comms[r], st));
+    };
+    auto expectResults = [&](const char* what) {
+        std::vector<uint8_t> got(2 * count);
+        for(int r = 0; r < nRanks; r++)
+        {
+            HIP_CHECK(hipSetDevice(r));
+            HIP_CHECK(hipStreamSynchronize(h.s[r]));
+            HIP_CHECK(hipStreamSynchronize(h.t[r]));
+            HIP_CHECK(hipMemcpy(got.data(), h.b[r], got.size(), hipMemcpyDeviceToHost));
+            size_t badSum = 0, badAvg = 0, firstSum = 0, firstAvg = 0;
+            for(size_t k = 0; k < count; k++)
+            {
+                if(got[k] != wantSum && badSum++ == 0)
+                    firstSum = k;
+                if(got[count + k] != wantAvg && badAvg++ == 0)
+                    firstAvg = k;
+            }
+            EXPECT_EQ(0u, badSum) << what << " rank " << r << ": sum wrong at " << firstSum << ", got 0x" << std::hex
+                                  << int(got[firstSum]) << " want 0x" << int(wantSum);
+            EXPECT_EQ(0u, badAvg) << what << " rank " << r << ": avg wrong at " << firstAvg << ", got 0x" << std::hex
+                                  << int(got[count + firstAvg]) << " want 0x" << int(wantAvg);
+            // The user streams are non-blocking, so the reset must finish before the next graph launch or eager call.
+            HIP_CHECK(hipMemset(h.b[r], 0, 2 * count));
+            HIP_CHECK(hipDeviceSynchronize());
+        }
+    };
+
+    std::vector<hipGraphExec_t> exec(nRanks, nullptr);
+    for(int r = 0; r < nRanks; r++)
+    {
+        HIP_CHECK(hipSetDevice(r));
+        HIP_CHECK(hipMemset(h.b[r], 0, 2 * count));
+        HIP_CHECK(hipDeviceSynchronize());
+        hipGraph_t graph;
+        HIP_CHECK(hipStreamBeginCapture(h.s[r], mode));
+        issue(r, h.s[r]);
+        HIP_CHECK(hipStreamEndCapture(h.s[r], &graph));
+        if(::testing::Test::HasFatalFailure())
+            return;
+        HIP_CHECK(hipGraphInstantiate(&exec[r], graph, nullptr, nullptr, 0));
+        HIP_CHECK(hipGraphDestroy(graph));
+    }
+    for(int replay = 0; replay < 2; replay++)
+    {
+        for(int r = 0; r < nRanks; r++)
+        {
+            HIP_CHECK(hipSetDevice(r));
+            HIP_CHECK(hipGraphLaunch(exec[r], h.s[r]));
+        }
+        expectResults(replay == 0 ? "graph replay 1" : "graph replay 2");
+    }
+    for(int r = 0; r < nRanks; r++)
+    {
+        HIP_CHECK(hipSetDevice(r));
+        issue(r, h.t[r]);
+    }
+    if(::testing::Test::HasFatalFailure())
+        return;
+    expectResults("eager after the graph");
+    for(int r = 0; r < nRanks; r++)
+    {
+        HIP_CHECK(hipSetDevice(r));
+        HIP_CHECK(hipGraphExecDestroy(exec[r]));
+    }
+
+    // Each rank logs one line per call it issued: two captured, two eager.
+    EXPECT_EQ(4 * nRanks, Fp8WidenTest::countWidenedCalls()) << "not every call took the widened fp8 ReduceScatter";
+}
+
+TEST_F(GraphCaptureStreamOrdering, Fp8WidenedReduceScatter)
+{
+    std::vector<ProcessIsolatedTestRunner::TestConfig> configs;
+    for(const auto& m : {std::make_pair("Global", hipStreamCaptureModeGlobal),
+                         std::make_pair("ThreadLocal", hipStreamCaptureModeThreadLocal)})
+    {
+        const hipStreamCaptureMode mode = m.second;
+        configs.push_back(ProcessIsolatedTestRunner::TestConfig(std::string("Fp8Widen") + m.first,
+                                                                [mode] { fp8WidenedCapture(mode); })
+                              .withNumGpus(8)
+                              .withEnvironment(Fp8WidenTest::logEnv())
+                              .withTimeout(std::chrono::seconds(kTimeoutSeconds)));
+    }
+    for(const auto& c : configs) ProcessIsolatedTestRunner::registerTest(c);
+    EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests(parallelOptions()));
 }
 
 } // namespace RcclUnitTesting

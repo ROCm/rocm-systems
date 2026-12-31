@@ -6,6 +6,10 @@
  *************************************************************************/
 
 #include "common.h"
+#include <type_traits>
+
+static_assert(std::is_trivially_copyable<ncclIbMr>::value,
+              "ncclIbMr must be trivially copyable for cache entry moves");
 
 ncclResult_t ncclIbRegMrDmaBufInternal2(ncclIbNetCommDevBase* base, void* data, size_t size, int type, uint64_t offset,
                                         int fd, uint64_t mrFlags, ibv_mr** mhandle) {
@@ -98,7 +102,8 @@ ncclResult_t ncclIbDeregMrInternal(ncclIbNetCommDevBase* base, ibv_mr* mhandle) 
   for (int i = 0; i < cache->population; i++) {
     if (mhandle == cache->slots[i].mr) {
       if (0 == --cache->slots[i].refs) {
-        memmove(&cache->slots[i], &cache->slots[--cache->population], sizeof(struct ncclIbMr));
+        cache->population--;
+        memmove(cache->slots + i, cache->slots + i + 1, (cache->population - i) * sizeof(struct ncclIbMr));
         if (cache->population == 0) {
           free(cache->slots);
           cache->slots = NULL;

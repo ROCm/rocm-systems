@@ -38,6 +38,21 @@ THE SOFTWARE.
 
 static constexpr uint32_t TABLE_COLUMN_WIDTH = 20;
 
+// The settings that rdci config shows: their JSON name, their table name, the field of their
+// current value (in millionths of its unit) and the decimals it is shown with.
+struct ConfigRow {
+  rdc_config_type_t type;
+  const char* json_name;
+  const char* name;
+  rdc_field_t field;
+  int precision;
+};
+static constexpr ConfigRow kConfigRows[] = {
+    {RDC_CFG_GFX_CLOCK_LIMIT, "GFX Clock", "gfx_clock_limit", RDC_FI_GPU_CLOCK, 0},
+    {RDC_CFG_MEMORY_CLOCK_LIMIT, "Memory Clock", "memory_clock_limit", RDC_FI_MEM_CLOCK, 0},
+    {RDC_CFG_POWER_LIMIT, "Power", "power_limit", RDC_FI_POWER_USAGE, 3},
+};
+
 static std::string make_fg_name(rdc_gpu_group_t gid) {
   return std::string("RdciConfigSubSystem_group") + std::to_string(gid);
 }
@@ -51,8 +66,8 @@ RdciConfigSubSystem::RdciConfigSubSystem()
 RdciConfigSubSystem::~RdciConfigSubSystem() {}
 
 void RdciConfigSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int JSON_OPTIONS = 1001;
-  const struct option long_options[] = {{"set", no_argument, nullptr, 's'},
+  const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
+                                        {"set", no_argument, nullptr, 's'},
                                         {"get", no_argument, nullptr, 't'},
                                         {"clear", no_argument, nullptr, 'c'},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -69,7 +84,7 @@ void RdciConfigSubSystem::parse_cmd_opts(int argc, char** argv) {
   config_cmd_ = CONFIG_COMMAND_NONE;
   bool group_id_set = false;  // ensure set, get, and clear have a group associated with them
 
-  while ((opt = getopt_long(argc, argv, "stcuhg:p:x:m", long_options, &option_index)) != -1) {
+  while ((opt = getopt_long(argc, argv, "stcuhg:p:x:m:", long_options, &option_index)) != -1) {
     switch (opt) {
       case 's':
         config_cmd_ = CONFIG_COMMAND_SET;
@@ -79,9 +94,6 @@ void RdciConfigSubSystem::parse_cmd_opts(int argc, char** argv) {
         break;
       case 'c':
         config_cmd_ = CONFIG_COMMAND_CLEAR;
-        break;
-      case 'u':
-        use_auth_ = false;
         break;
       case 'h':
         config_cmd_ = CONFIG_COMMAND_HELP;
@@ -99,12 +111,8 @@ void RdciConfigSubSystem::parse_cmd_opts(int argc, char** argv) {
       case 'm':
         memory_max_clock_ = std::stoul(optarg);
         break;
-      case JSON_OPTIONS:
-        set_json_output(true);
-        break;
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 
@@ -152,19 +160,21 @@ void RdciConfigSubSystem::process() {
 
       rdc_config_setting_t setting;
 
+      // Stop at the first setting that fails
+      result = RDC_ST_OK;
       if (gfx_max_clock_ != 0) {
         setting.type = RDC_CFG_GFX_CLOCK_LIMIT;
         setting.target_value = gfx_max_clock_;
         result = rdc_config_set(rdc_handle_, group_id_, setting);
       }
 
-      if (power_limit_ != 0) {
+      if (result == RDC_ST_OK && power_limit_ != 0) {
         setting.type = RDC_CFG_POWER_LIMIT;
         setting.target_value = power_limit_;
         result = rdc_config_set(rdc_handle_, group_id_, setting);
       }
 
-      if (memory_max_clock_ != 0) {
+      if (result == RDC_ST_OK && memory_max_clock_ != 0) {
         setting.type = RDC_CFG_MEMORY_CLOCK_LIMIT;
         setting.target_value = memory_max_clock_;
         result = rdc_config_set(rdc_handle_, group_id_, setting);
@@ -189,11 +199,12 @@ void RdciConfigSubSystem::process() {
           job_fields.push_back(info.field_ids[i]);
         }
         result = rdc_field_unwatch(rdc_handle_, group_id_, old_fgid);
-        if (result != RDC_ST_OK) {
+        // A --set whose watch failed left its field group unwatched
+        if (result != RDC_ST_OK && result != RDC_ST_NOT_FOUND) {
           std::cout << "Error unable to unwatch field group: " << old_fgid << std::endl;
           break;
         }
-        rdc_group_field_destroy(rdc_handle_, old_fgid);
+        result = rdc_group_field_destroy(rdc_handle_, old_fgid);
         if (result != RDC_ST_OK) {
           std::cout << "Error unable to destroy field group: " << old_fgid << std::endl;
           break;
@@ -214,7 +225,7 @@ void RdciConfigSubSystem::process() {
       result = rdc_group_field_create(rdc_handle_, job_fields.size(), job_fields.data(),
                                       fg_name.c_str(), &fgid);
       if (result != RDC_ST_OK) {
-        std::cout << "Error creating field group: " << fgid << std::endl;
+        std::cout << "Error creating field group: " << fg_name << std::endl;
         break;
       }
       std::cout << "Successfully created the field group " << fgid << std::endl;
@@ -226,7 +237,7 @@ void RdciConfigSubSystem::process() {
       result = rdc_field_watch(rdc_handle_, group_id_, fgid, update_frequency, max_keep_age,
                                max_keep_samples);
       if (result != RDC_ST_OK) {
-        std::cout << "Error creating field watch for group id: " + group_id_ << std::endl;
+        std::cout << "Error creating field watch for group id: " << group_id_ << std::endl;
         break;
       }
 
@@ -246,7 +257,13 @@ void RdciConfigSubSystem::process() {
       if (result == RDC_ST_OK) {
         display_config_settings(settings);
       } else if (result == RDC_ST_NOT_FOUND) {
-        std::cout << "No configuration found for group " << group_id_ << std::endl;
+        // No failure
+        if (is_json_output()) {
+          std::cout << "\"group_id\": " << group_id_ << ",\"config_list\" : []" << std::endl;
+        } else {
+          std::cout << "No configuration found for group " << group_id_ << std::endl;
+        }
+        result = RDC_ST_OK;
       } else {
         std::cout << "Error retrieving config for group " << group_id_ << std::endl;
       }
@@ -255,20 +272,28 @@ void RdciConfigSubSystem::process() {
     }
     case CONFIG_COMMAND_CLEAR: {
       result = rdc_config_clear(rdc_handle_, group_id_);
+      if (result != RDC_ST_OK) {
+        std::cout << "Error unable to clear the configuration of group: " << group_id_ << std::endl;
+        break;
+      }
 
-      // Delete the field group and GPU group
-      std::vector<rdc_field_t> job_fields;
+      // Delete the field group --set created, if there is one
       rdc_field_grp_t old_fgid;
       std::string fg_name = make_fg_name(group_id_);
       if (rdc_group_field_find(rdc_handle_, fg_name.c_str(), &old_fgid) == RDC_ST_OK) {
-        rdc_field_unwatch(rdc_handle_, group_id_, old_fgid);
-        rdc_group_field_destroy(rdc_handle_, old_fgid);
+        result = rdc_field_unwatch(rdc_handle_, group_id_, old_fgid);
+        // A --set whose watch failed left its field group unwatched
+        if (result != RDC_ST_OK && result != RDC_ST_NOT_FOUND) {
+          std::cout << "Error unable to unwatch field group: " << old_fgid << std::endl;
+          break;
+        }
+        result = rdc_group_field_destroy(rdc_handle_, old_fgid);
+        if (result != RDC_ST_OK) {
+          std::cout << "Error unable to destroy field group: " << old_fgid << std::endl;
+          break;
+        }
+        std::cout << "Successfully deleted the field group " << old_fgid << std::endl;
       }
-      if (result != RDC_ST_OK) {
-        std::cout << "Error delete field group. Return: " << rdc_status_string(result);
-        break;
-      }
-      std::cout << "Successfully deleted the field group " << old_fgid << std::endl;
 
       if (result == RDC_ST_OK) {
         if (is_json_output()) {
@@ -334,7 +359,6 @@ void RdciConfigSubSystem::display_config_settings(rdc_config_setting_list_t& rdc
   std::stringstream ss, json_ss;
   rdc_group_info_t rdc_group_info = {0, "", {0}};
   uint32_t gpu_index = 0;
-  uint32_t index = 0;
 
   ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << "configure" << std::setw(TABLE_COLUMN_WIDTH)
      << std::left << "gpu_index" << std::setw(TABLE_COLUMN_WIDTH) << std::left << "config_limit"
@@ -347,7 +371,7 @@ void RdciConfigSubSystem::display_config_settings(rdc_config_setting_list_t& rdc
     std::vector<uint32_t> group_index_array(rdc_group_info.entity_ids,
                                             rdc_group_info.entity_ids + rdc_group_info.count);
     sort(begin(group_index_array), end(group_index_array));
-    for (uint32_t i = 0; i < rdc_configs_list.total_settings && i < RDC_GROUP_MAX_ENTITIES; ++i) {
+    for (uint32_t i = 0; i < rdc_configs_list.total_settings && i < RDC_MAX_CONFIG_SETTINGS; ++i) {
       auto type = rdc_configs_list.settings[i].type;
       auto config_value = rdc_configs_list.settings[i].target_value;
 
@@ -355,98 +379,33 @@ void RdciConfigSubSystem::display_config_settings(rdc_config_setting_list_t& rdc
            ++gpu_index) {
         json_ss << "{\"gpu_index\": " << group_index_array[gpu_index] << ",";
 
-        rdc_field_value value;
-        switch (type) {
-          case RDC_CFG_GFX_CLOCK_LIMIT: {
-            json_ss << "\"GFX Clock Limit\":" << config_value;
-            ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << "gfx_clock_limit"
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << group_index_array[gpu_index]
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << config_value
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left;
+        const ConfigRow* row = std::find_if(std::begin(kConfigRows), std::end(kConfigRows),
+                                            [type](const ConfigRow& r) { return r.type == type; });
+        if (row != std::end(kConfigRows)) {
+          json_ss << "\"" << row->json_name << " Limit\":" << config_value;
+          ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << row->name
+             << std::setw(TABLE_COLUMN_WIDTH) << std::left << group_index_array[gpu_index]
+             << std::setw(TABLE_COLUMN_WIDTH) << std::left << config_value
+             << std::setw(TABLE_COLUMN_WIDTH) << std::left;
 
-            result = rdc_field_get_latest_value(rdc_handle_, group_index_array[gpu_index],
-                                                RDC_FI_GPU_CLOCK, &value);
-            json_ss << ",\"GFX Clock Current Value\":";
-            if (result != RDC_ST_OK) {
-              ss << "N/A";
-              json_ss << "\"N/A\"";
-            } else {
-              if (value.type == INTEGER) {
-                double mhz = static_cast<double>(value.value.l_int) / 1'000'000.0;
-                ss << std::fixed << std::setprecision(0) << mhz;
-                json_ss << mhz;
-              } else if (value.type == DOUBLE) {
-                double mhz = value.value.dbl / 1'000'000.0;
-                ss << std::fixed << std::setprecision(0) << mhz;
-                json_ss << mhz;
-              } else {
-                ss << value.value.str;
-                json_ss << value.value.str;
-              }
-            }
-            ss << std::endl;
-            break;
+          rdc_field_value value;
+          result = rdc_field_get_latest_value(rdc_handle_, group_index_array[gpu_index], row->field,
+                                              &value);
+          json_ss << ",\"" << row->json_name << " Current Value\":";
+          if (result != RDC_ST_OK) {
+            ss << "N/A";
+            json_ss << "\"N/A\"";
+          } else if (value.type == INTEGER || value.type == DOUBLE) {
+            const double reading =
+                (value.type == INTEGER ? static_cast<double>(value.value.l_int) : value.value.dbl) /
+                1'000'000.0;
+            ss << std::fixed << std::setprecision(row->precision) << reading;
+            json_ss << reading;
+          } else {
+            ss << rdc_escape_text(value.value.str, false);
+            json_ss << "\"" << rdc_escape_text(value.value.str, true) << "\"";
           }
-          case RDC_CFG_MEMORY_CLOCK_LIMIT:
-            json_ss << "\"Memory Clock Limit\":" << config_value;
-            ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << "memory_clock_limit"
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << group_index_array[gpu_index]
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << config_value
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left;
-
-            result = rdc_field_get_latest_value(rdc_handle_, group_index_array[gpu_index],
-                                                RDC_FI_MEM_CLOCK, &value);
-            json_ss << ",\"Memory Clock Current Value\":";
-            if (result != RDC_ST_OK) {
-              ss << "N/A";
-              json_ss << "\"N/A\"";
-            } else {
-              if (value.type == INTEGER) {
-                double mhz = static_cast<double>(value.value.l_int) / 1'000'000.0;
-                ss << std::fixed << std::setprecision(0) << mhz;
-                json_ss << mhz;
-              } else if (value.type == DOUBLE) {
-                double mhz = value.value.dbl / 1'000'000.0;
-                ss << std::fixed << std::setprecision(0) << mhz;
-                json_ss << mhz;
-              } else {
-                ss << value.value.str;
-                json_ss << value.value.str;
-              }
-            }
-            ss << std::endl;
-            break;
-          case RDC_CFG_POWER_LIMIT:
-            json_ss << "\"Power Limit\":" << config_value;
-            ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << "power_limit"
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << group_index_array[gpu_index]
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << config_value
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left;
-
-            result = rdc_field_get_latest_value(rdc_handle_, group_index_array[gpu_index],
-                                                RDC_FI_POWER_USAGE, &value);
-            json_ss << ",\"Power Current Value\":";
-            if (result != RDC_ST_OK) {
-              ss << "N/A";
-              json_ss << "\"N/A\"";
-            } else {
-              if (value.type == INTEGER) {
-                double watts = static_cast<double>(value.value.l_int) / 1'000'000;
-                ss << std::fixed << std::setprecision(3) << watts;
-                json_ss << watts;
-              } else if (value.type == DOUBLE) {
-                double watts = value.value.dbl / 1'000'000;
-                ss << std::fixed << std::setprecision(3) << watts;
-                json_ss << watts;
-              } else {
-                ss << value.value.str;
-                json_ss << value.value.str;
-              }
-            }
-            ss << std::endl;
-            break;
-          default:
-            break;
+          ss << std::endl;
         }
         // Set the json separator
         json_ss << "}";
@@ -459,9 +418,6 @@ void RdciConfigSubSystem::display_config_settings(rdc_config_setting_list_t& rdc
         json_ss << ",";
       }
     }
-  }
-  if (index != 0) {
-    json_ss << "}";
   }
   json_ss << "]";
   if (is_json_output()) {

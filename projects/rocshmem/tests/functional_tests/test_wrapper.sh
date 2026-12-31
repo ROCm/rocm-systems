@@ -136,6 +136,11 @@ echo "Test: $TEST_NAME (Launcher: $LAUNCHER_MODE, Backend: $BACKEND, Executable:
 # Host non-MPI IPC tests require IPC backend
 if [[ "$BACKEND" == "ro" || "$BACKEND" == "gda" ]]; then
     case "$TEST_NAME" in
+        host_putmem_signal_*)
+            # Host put-with-signal is verbs-only: it runs on gda with
+            # ROCSHMEM_HOST_TRANSPORT=verbs and is not part of the IPC-only host
+            # suite, so it must not be skipped here.
+            ;;
         host_putmem_*|host_getmem_*|host_amo_*|host_ctx_*|host_int_*)
             echo "Skip: $TEST_NAME (host non-MPI IPC tests require IPC backend)"
             exit $SKIP_CODE
@@ -266,24 +271,6 @@ if [[ -n "$NUM_RANKS" ]]; then
         echo "Skip: $TEST_NAME ($NUM_RANKS ranks required but only $NUM_GPUS GPUs available)"
         exit $SKIP_CODE
     fi
-fi
-
-# Type coverage: ROCSHMEM_TEST_TYPES=<minimal|full|type1:type2:...> is forwarded
-# to the test binary as -types. The binary's arguments always come last on the
-# command line (after any MPI launcher flags), so appending is safe for both
-# MPI and SLR launch modes. Tests without type variants ignore it.
-# Entries registered with a fixed coverage (the *_typesfull tests) already
-# carry -types and are left untouched.
-HAS_TYPES_ARG=false
-for arg in "$@"; do
-    if [[ "$arg" == "-types" ]]; then
-        HAS_TYPES_ARG=true
-        break
-    fi
-done
-if [[ -n "${ROCSHMEM_TEST_TYPES}" ]] && ! $HAS_TYPES_ARG; then
-    set -- "$@" -types "${ROCSHMEM_TEST_TYPES}"
-    echo "Type coverage: ${ROCSHMEM_TEST_TYPES} (from ROCSHMEM_TEST_TYPES)"
 fi
 
 # Setup log directory and file (matching driver.sh behavior)

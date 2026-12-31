@@ -31,12 +31,13 @@ bool all_zero(std::span<const uint8_t> bytes) {
 }
 
 bool valid_header(const CaptureHeader &header) {
-  return header.execution_conditions == kSupportedExecutionConditions &&
+  return capture_execution_mode(header.execution_conditions).has_value() &&
          !all_zero(header.run_identity);
 }
 
 Result validate_execution(const Manifest &manifest, const CapturedExecution &execution,
-                          util::DiagnosticEmitter diagnostic, const CaptureLimits &limits) {
+                          ExecutionMode mode, util::DiagnosticEmitter diagnostic,
+                          const CaptureLimits &limits) {
   const FailureOr<LaunchLayout> layout =
       plan_launch(manifest, execution.dimensions, execution.group_bytes, execution.private_bytes,
                   diagnostic, limits.contract);
@@ -46,9 +47,11 @@ Result validate_execution(const Manifest &manifest, const CapturedExecution &exe
   if (execution.arguments.size() > limits.argument_bytes) {
     return diagnostic.emit() << "capture argument budget exceeded";
   }
-  if (execution.entry_key != manifest.entry.original_descriptor_offset || execution.serial == 0 ||
-      execution.storage_slot == 0 || execution.storage_generation == 0 ||
-      execution.completion != kCompletionVisibleForwarded ||
+  if ((!manifest.publication && execution.publication_isolation) ||
+      execution.entry_key != manifest.entry.original_descriptor_offset || execution.serial == 0 ||
+      (manifest.publication && execution.serial != 1) || execution.storage_slot == 0 ||
+      execution.storage_generation == 0 || completion_evidence(mode) == 0 ||
+      execution.completion != completion_evidence(mode) ||
       execution.arguments.size() != manifest.entry.original_kernarg_bytes ||
       execution.report.size() != layout.value().report_bytes ||
       execution.group_bytes != layout.value().group_bytes ||
@@ -59,8 +62,11 @@ Result validate_execution(const Manifest &manifest, const CapturedExecution &exe
   const std::optional<uint64_t> address = wire::read_u64(context, wire::kContextReportPointer);
   if (wire::read_u64(context, wire::kContextSerial) != execution.serial ||
       wire::read_u32(context, wire::kContextEntry) != manifest.entry.id ||
-      !all_zero(std::span(context).subspan(12, 4)) || !address || *address == 0 ||
-      (*address % 64) != 0 || execution.report.size() > UINT64_MAX - *address ||
+      wire::read_u32(context, wire::kContextExcludedWorkgroups) !=
+          manifest.workgroup_selection.excluded_mask(execution.serial,
+                                                     layout.value().workgroup_count) ||
+      !address || *address == 0 || (*address % 64) != 0 ||
+      execution.report.size() > UINT64_MAX - *address ||
       wire::read_u64(context, wire::kContextReportBytes) != execution.report.size() ||
       wire::read_u32(context, wire::kContextGroupBytes) != execution.group_bytes ||
       wire::read_u32(context, wire::kContextPrivateBytes) != execution.private_bytes) {
@@ -90,6 +96,7 @@ std::vector<uint8_t> encode_execution(const CapturedExecution &execution) {
   wire::write_u32(payload, 40, execution.storage_slot);
   wire::write_u32(payload, 44, execution.storage_generation);
   wire::write_u32(payload, 48, execution.completion);
+  wire::write_u32(payload, 52, execution.publication_isolation);
   wire::write_u32(payload, 56, static_cast<uint32_t>(execution.arguments.size()));
   wire::write_u64(payload, 64, execution.report.size());
   std::copy(execution.context.begin(), execution.context.end(), payload.begin() + 72);
@@ -108,11 +115,10 @@ std::vector<uint8_t> encode_execution(const CapturedExecution &execution) {
 }
 
 FailureOr<CapturedExecution> decode_execution(std::span<const uint8_t> payload,
-                                              const ImageFacts &image,
+                                              const ImageFacts &image, ExecutionMode mode,
                                               util::DiagnosticEmitter diagnostic,
                                               const CaptureLimits &limits) {
-  if (payload.size() < kExecutionBytes || !all_zero(payload.subspan(52, 4)) ||
-      !all_zero(payload.subspan(60, 4))) {
+  if (payload.size() < kExecutionBytes || !all_zero(payload.subspan(60, 4))) {
     return diagnostic.emit() << "missing execution fields or reserved bytes";
   }
   const uint32_t argument_bytes = *wire::read_u32(payload, 56);
@@ -131,6 +137,10 @@ FailureOr<CapturedExecution> decode_execution(std::span<const uint8_t> payload,
   if (manifest == nullptr) {
     return diagnostic.emit() << "unknown or native capture entry key";
   }
+  execution.publication_isolation = *wire::read_u32(payload, 52);
+  if (execution.publication_isolation && !manifest->publication) {
+    return diagnostic.emit() << "reserved publication isolation field outside device publication";
+  }
   for (size_t index = 0; index < 3; ++index) {
     execution.dimensions.grid[index] = *wire::read_u32(payload, 8 + index * 4);
     execution.dimensions.workgroup[index] = *wire::read_u32(payload, 20 + index * 4);
@@ -144,13 +154,19 @@ FailureOr<CapturedExecution> decode_execution(std::span<const uint8_t> payload,
   execution.arguments.assign(payload.begin() + kExecutionBytes,
                              payload.begin() + kExecutionBytes + argument_bytes);
   execution.report.assign(payload.begin() + kExecutionBytes + argument_bytes, payload.end());
-  if (validate_execution(*manifest, execution, diagnostic, limits).failed()) {
+  if (validate_execution(*manifest, execution, mode, diagnostic, limits).failed()) {
     return Result::failure();
   }
   return execution;
 }
 
 } // namespace
+
+Result validate_captured_execution(const Manifest &manifest, const CapturedExecution &execution,
+                                   ExecutionMode mode, util::DiagnosticEmitter diagnostic,
+                                   const CaptureLimits &limits) {
+  return validate_execution(manifest, execution, mode, diagnostic, limits);
+}
 
 FailureOr<std::vector<uint8_t>> CaptureEncoder::start(const CaptureHeader &header,
                                                       util::DiagnosticEmitter diagnostic) {
@@ -189,7 +205,9 @@ FailureOr<std::vector<uint8_t>> CaptureEncoder::append(const CapturedExecution &
   if (manifest == nullptr) {
     return diagnostic.emit() << "unknown or native capture entry key";
   }
-  if (validate_execution(*manifest, execution, diagnostic, limits).failed()) {
+  if (validate_execution(*manifest, execution,
+                         *capture_execution_mode(header_.execution_conditions), diagnostic, limits)
+          .failed()) {
     return Result::failure();
   }
   const std::map<uint32_t, uint32_t>::iterator generation =
@@ -289,8 +307,9 @@ FailureOr<Capture> decode_capture(std::span<const uint8_t> bytes,
     if (!std::equal(frame_hash.begin(), frame_hash.end(), bytes.begin() + offset + 16)) {
       return diagnostic.emit() << "execution frame checksum mismatch";
     }
-    FailureOr<CapturedExecution> execution =
-        decode_execution(payload, capture.header.image, diagnostic, limits);
+    FailureOr<CapturedExecution> execution = decode_execution(
+        payload, capture.header.image, *capture_execution_mode(capture.header.execution_conditions),
+        diagnostic, limits);
     if (execution.failed()) {
       return Result::failure();
     }

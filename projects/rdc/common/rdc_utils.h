@@ -24,7 +24,12 @@ THE SOFTWARE.
 #ifndef COMMON_RDC_UTILS_H_
 #define COMMON_RDC_UTILS_H_
 
+#include <cstdint>
+#include <functional>
 #include <string>
+#include <vector>
+
+#include "rdc/rdc.h"
 
 namespace amd {
 namespace rdc {
@@ -47,6 +52,27 @@ int ReadFile(const char* path, std::string* retStr, bool chop_newline = false);
 
 bool IsNumber(const std::string& s);
 bool IsIP(const std::string& s);
+
+// A GPU index's socket, and its partition there; -1 when the socket is not partitioned.
+// RDC's partition ID g<socket>.<partition> names it.
+struct GpuPartition {
+  uint32_t socket;
+  int32_t partition;
+};
+
+// rdc_get_num_partition() of a socket's first partition instance: the socket's partition count.
+using SocketPartitionCount = std::function<rdc_status_t(uint32_t socket, uint16_t* count)>;
+
+// Each GPU index's socket and partition. RDC lists GPU indexes socket by socket, a partitioned
+// socket's partitions in a row, and reports no index's socket. `counts` holds
+// rdc_get_num_partition() for each GPU index (1 for each partition on an rdcd that lists them;
+// an older rdcd gives each its socket's count) and `available`, of the same length, whether AMD
+// SMI identifies it (if not, its count is not read). The socket numbers are AMD SMI's, which
+// partition IDs (gS.P) use: AMD SMI lists the GPUs' sockets first, in this order, and any CPU
+// sockets after them.
+std::vector<GpuPartition> GpuPartitions(const std::vector<uint16_t>& counts,
+                                        const std::vector<bool>& available,
+                                        const SocketPartitionCount& socket_count);
 
 }  // namespace rdc
 }  // namespace amd

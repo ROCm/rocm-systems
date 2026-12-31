@@ -9,8 +9,9 @@
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
-inline constexpr uint32_t kWmmaInstructionFlags = RJ_ARITH_WMMA_NEG_LO_A | RJ_ARITH_WMMA_NEG_LO_B |
-                                                  RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_NEG_HI_A |
-                                                  RJ_ARITH_WMMA_NEG_HI_B | RJ_ARITH_WMMA_ABS_C;
+inline constexpr uint32_t kWmmaInstructionFlags =
+    RJ_INTERNAL_ARITH_WMMA_NEG_LO_A | RJ_INTERNAL_ARITH_WMMA_NEG_LO_B |
+    RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_NEG_HI_A |
+    RJ_INTERNAL_ARITH_WMMA_NEG_HI_B | RJ_INTERNAL_ARITH_WMMA_ABS_C;
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

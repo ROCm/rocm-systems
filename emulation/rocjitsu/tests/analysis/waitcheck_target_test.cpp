@@ -42,6 +42,89 @@ std::unique_ptr<Instruction> decode(std::span<const uint32_t> words, rocjitsu::I
   return std::move(result).value();
 }
 
+TEST(WaitcheckTarget, ExpertWideComparisonsUseTheDoublePrecisionPipe) {
+  // LLVM VOPC_F64/I64 and VOPCX_F64/I64 have IsDPMACCInstruction; the
+  // CLASS_F64 forms currently do not. Words are LLVM MC gfx1250 encodings.
+  for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    for (const auto &[word, expected] : {
+             std::pair{0x7c420500u, WaitEventKind::ValuDp},   // v_cmp_lt_f64
+             std::pair{0x7ca20500u, WaitEventKind::ValuDp},   // v_cmp_lt_i64
+             std::pair{0x7cb20500u, WaitEventKind::ValuDp},   // v_cmp_lt_u64
+             std::pair{0x7d420500u, WaitEventKind::ValuDp},   // v_cmpx_lt_f64
+             std::pair{0x7da20500u, WaitEventKind::ValuDp},   // v_cmpx_lt_i64
+             std::pair{0x7db20500u, WaitEventKind::ValuDp},   // v_cmpx_lt_u64
+             std::pair{0x7cfe0500u, WaitEventKind::ValuCore}, // v_cmp_class_f64
+             std::pair{0x7dfe0500u, WaitEventKind::ValuCore}, // v_cmpx_class_f64
+             std::pair{0x7c220300u, WaitEventKind::ValuCore}, // v_cmp_lt_f32
+         }) {
+      SCOPED_TRACE(testing::Message() << arch << '/' << std::hex << word);
+      const std::array words{word};
+      auto inst = decode(words, arch);
+      ASSERT_NE(inst, nullptr);
+      EXPECT_EQ(Target::expert_valu_kind(*inst, arch), expected);
+    }
+  }
+}
+
+TEST(WaitcheckTarget, Cdna5ExpertVaTracksF64TranscendentalsAsTrans) {
+  // The expert VA hardware event classification includes f64 forms even
+  // though S_DELAY_ALU classifies their delay as ordinary VALU.
+  for (const auto &[word, expected] : {
+           std::pair{0x7e10690au, WaitEventKind::ValuTrans}, // v_sqrt_f64 v[8:9], v[10:11]
+           std::pair{0x7e105f0au, WaitEventKind::ValuTrans}, // v_rcp_f64 v[8:9], v[10:11]
+           std::pair{0x7e10670au, WaitEventKind::ValuTrans}, // v_sqrt_f32 v8, v10
+           std::pair{0x7e104b0au, WaitEventKind::ValuTrans}, // v_exp_f32 v8, v10
+       }) {
+    const std::array words{word};
+    auto inst = decode(words, rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(inst, nullptr);
+    EXPECT_TRUE(inst->is_transcendental());
+    EXPECT_EQ(Target::expert_valu_kind(*inst, rocjitsu::IsaFamily::Cdna5), expected);
+  }
+}
+
+TEST(WaitcheckTarget, Rdna1VmemReadsAreProtectedFromScalarWritesInOrdinaryMode) {
+  const std::array<uint32_t, 2> load{0xdc308000, 0x02180000}; // global_load_dword v2, v0, s[24:25]
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    auto producer = decode(load, arch);
+    ASSERT_NE(producer, nullptr);
+    const auto events = Target::classify_events(*producer, arch).value();
+    const auto source =
+        std::ranges::find(events, WaitEventKind::Gfx10ScalarSource, &ClassifiedEvent::kind);
+    if (arch == rocjitsu::IsaFamily::Rdna2) {
+      EXPECT_EQ(source, events.end());
+      continue;
+    }
+    ASSERT_NE(source, events.end());
+    EXPECT_EQ(source->counter, WaitCounterKind::VmVsrc);
+    EXPECT_FALSE(source->requires_expert_scheduling());
+    EXPECT_FALSE(source->check_uses);
+    EXPECT_TRUE(source->check_defs);
+    EXPECT_TRUE(source->check_exec_defs);
+    EXPECT_EQ(source->registers, TrackedRegisterSource::Uses);
+    const std::array<uint32_t, 2> smem{0xf4000602, 0xfa000000}; // s_load_dword s24, s[4:5], 0
+    auto writer = decode(smem, arch);
+    ASSERT_NE(writer, nullptr);
+    EXPECT_TRUE(Target::checks_scalar_source(source->kind, *writer));
+  }
+}
+
+TEST(WaitcheckTarget, Rdna1VectorAluAndPackedWaitZeroReleaseScalarSources) {
+  for (auto [word, releases] : {std::pair{0x7e080280u, true},  // v_mov_b32 v4, 0
+                                std::pair{0xbf8c0000u, true},  // full S_WAITCNT
+                                std::pair{0xbf8c3f70u, false}, // vmcnt(0) alone
+                                std::pair{0xbe980387u, false}, // s_mov_b32 s24, 7
+                                std::pair{0xbf800000u, false}}) {
+    const std::array<uint32_t, 1> words{word};
+    auto inst = decode(words, rocjitsu::IsaFamily::Rdna1);
+    ASSERT_NE(inst, nullptr);
+    EXPECT_EQ(Target::releases_gfx10_scalar_sources(*inst, rocjitsu::IsaFamily::Rdna1), releases);
+    EXPECT_FALSE(Target::releases_gfx10_scalar_sources(*inst, rocjitsu::IsaFamily::Rdna2));
+    // An implicit hardware separation does not add an encoded DEPCTR field.
+    EXPECT_FALSE(Target::embedded_wait_fields(*inst, rocjitsu::IsaFamily::Rdna1).value());
+  }
+}
+
 TEST(WaitcheckTarget, SplitWaitCarriesOnlyItsActiveCounter) {
   const std::array<uint32_t, 1> words{0xbfc00003}; // s_wait_loadcnt 3.
   auto inst = decode(words, rocjitsu::IsaFamily::Rdna4);
@@ -76,6 +159,26 @@ TEST(WaitcheckTarget, LegacyWaitSeparatesPackedCounters) {
   EXPECT_EQ((*fields)[Target::counter_index(WaitCounterKind::Load)], 2u);
   EXPECT_EQ((*fields)[Target::counter_index(WaitCounterKind::Ds)], 0u);
   EXPECT_FALSE((*fields)[Target::counter_index(WaitCounterKind::Exp)]);
+}
+
+TEST(WaitcheckTarget, CdnaBufferWbl2TracksTheLegacyVmcntAck) {
+  for (const auto &[arch, opcode] : {std::pair{rocjitsu::IsaFamily::Cdna2, 0xE0A00000u},
+                                     std::pair{rocjitsu::IsaFamily::Cdna3, 0xE0A0C000u},
+                                     std::pair{rocjitsu::IsaFamily::Cdna4, 0xE0A0C000u}}) {
+    SCOPED_TRACE(arch);
+    const std::array<uint32_t, 2> words{opcode, 0u};
+    auto inst = decode(words, arch);
+    ASSERT_NE(inst, nullptr);
+    ASSERT_EQ(inst->mnemonic(), "buffer_wbl2");
+    const auto events = Target::classify_events(*inst, arch).value();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].counter, WaitCounterKind::Load);
+    EXPECT_EQ(events[0].kind, WaitEventKind::GlobalWb);
+    EXPECT_TRUE(events[0].check_counter_parity_order);
+    EXPECT_EQ(Target::normalized_hardware_event_kind(WaitCounterKind::Load, WaitEventKind::GlobalWb,
+                                                     amdgpu::waitcnt_model(arch).value()),
+              WaitEventKind::VmemNoSamplerLoad);
+  }
 }
 
 TEST(WaitcheckTarget, Rdna3DependencyWaitDecodesBothFieldsAndSentinels) {
@@ -114,6 +217,15 @@ TEST(WaitcheckTarget, DependencyWaitExpressionsUseTheTargetMnemonic) {
               "s_wait_alu depctr_va_vdst(2)");
     EXPECT_EQ(wait_expression(WaitCounterKind::VmVsrc, 1, arch).value(),
               "s_wait_alu depctr_vm_vsrc(1)");
+  }
+}
+
+TEST(WaitcheckTarget, SplitCounterWaitExpressionsAreAssemblable) {
+  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    EXPECT_EQ(wait_expression(WaitCounterKind::Load, 0, arch).value(), "s_wait_loadcnt 0");
+    EXPECT_EQ(wait_expression(WaitCounterKind::Store, 1, arch).value(), "s_wait_storecnt 1");
+    EXPECT_EQ(wait_expression(WaitCounterKind::Ds, 2, arch).value(), "s_wait_dscnt 2");
+    EXPECT_EQ(wait_expression(WaitCounterKind::Km, 0, arch).value(), "s_wait_kmcnt 0");
   }
 }
 
@@ -258,17 +370,16 @@ public:
   }
 };
 
-TEST(WaitcheckTarget, AsyncLoadUpdatesBothMemoryAndAsyncCounters) {
+TEST(WaitcheckTarget, AsyncLoadCompletesOnAsyncAndTracksReplay) {
   MetadataInstruction inst(Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B32);
   auto events_result = Target::classify_events(inst, rocjitsu::IsaFamily::Cdna5);
   ASSERT_TRUE(events_result.succeeded());
   const auto events = std::move(events_result).value();
-  ASSERT_EQ(events.size(), 3u);
-  EXPECT_EQ(events[0].counter, WaitCounterKind::Load);
-  EXPECT_EQ(events[1].counter, WaitCounterKind::Async);
-  EXPECT_TRUE(events[1].check_memory_order);
-  EXPECT_FALSE(events[1].check_program_end);
-  EXPECT_EQ(events[2].counter, WaitCounterKind::X);
+  ASSERT_EQ(events.size(), 2u);
+  EXPECT_EQ(events[0].counter, WaitCounterKind::Async);
+  EXPECT_TRUE(events[0].check_memory_order);
+  EXPECT_FALSE(events[0].check_program_end);
+  EXPECT_EQ(events[1].counter, WaitCounterKind::X);
 }
 
 TEST(WaitcheckTarget, TensorOperationsHaveOnlyTensorEvents) {
@@ -629,7 +740,11 @@ TEST(WaitcheckTarget, PrefetchesDoNotContributeCompletionEntries) {
               : SMEM);
       auto events = Target::classify_events(inst, arch);
       ASSERT_TRUE(events.succeeded());
-      EXPECT_TRUE(events.value().empty());
+      // Only the mode-aware checker can model scalar prefetches.
+      for (const auto &event : events.value()) {
+        EXPECT_EQ(arch, rocjitsu::IsaFamily::Rdna1);
+        EXPECT_EQ(event.kind, WaitEventKind::Gfx10ScalarSource);
+      }
     }
   }
 }
@@ -760,6 +875,32 @@ TEST(WaitcheckTarget, FlatStoresKeepTheirIdentityOnBothCounters) {
   EXPECT_EQ(events[0].kind, WaitEventKind::FlatStore);
   EXPECT_EQ(events[1].counter, WaitCounterKind::Ds);
   EXPECT_EQ(events[1].kind, WaitEventKind::FlatStore);
+}
+
+TEST(WaitcheckTarget, LegacyUnknownFlatRouteKeepsBothResultWaitObligations) {
+  // Offline analysis has no lane address, so it cannot infer that a private
+  // address is out of range and suppress either possible completion route.
+  for (auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                    rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    SCOPED_TRACE(arch);
+    // LLVM MC's GFX9 and GFX10 flat_load_dword encodings.
+    const std::array<uint32_t, 2> words =
+        arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2
+            ? std::array<uint32_t, 2>{0xDC300000u, 0x007D0000u}
+            : std::array<uint32_t, 2>{0xDC500000u, 0x08000002u};
+    auto load = decode(words, arch);
+    ASSERT_NE(load, nullptr);
+    const auto result = Target::classify_events(*load, arch);
+    ASSERT_TRUE(result.succeeded());
+    for (auto counter : {WaitCounterKind::Load, WaitCounterKind::Ds}) {
+      const auto &events = result.value();
+      const auto event = std::ranges::find_if(events, [&](const ClassifiedEvent &item) {
+        return item.counter == counter && item.kind == WaitEventKind::FlatLoad &&
+               item.registers == TrackedRegisterSource::Defs && item.check_uses;
+      });
+      EXPECT_NE(event, events.end());
+    }
+  }
 }
 
 TEST(WaitcheckTarget, DirectToLdsIsNotAVgprResultOnBothCdnaTargets) {
