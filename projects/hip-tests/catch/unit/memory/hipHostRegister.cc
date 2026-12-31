@@ -1041,10 +1041,14 @@ HIP_TEST_CASE(Unit_hipHostRegister_CanUseHostPointerAttribute) {
 
   SECTION("Default environment") {}
   SECTION("HSA_USE_SVM=0") {
-    int integrated = 0;
-    HIP_CHECK(hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated, 0));
-    if (integrated != 0) {
-      HIP_SKIP_TEST("HSA_USE_SVM=0 is only checked on discrete GPUs");
+    int numDevices = 0;
+    HIP_CHECK(hipGetDeviceCount(&numDevices));
+    for (int device = 0; device < numDevices; ++device) {
+      int integrated = 0;
+      HIP_CHECK(hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated, device));
+      if (integrated != 0) {
+        HIP_SKIP_TEST("HSA_USE_SVM=0 is only checked on discrete GPUs");
+      }
     }
     proc.setEnv("HSA_USE_SVM", "0");
   }
