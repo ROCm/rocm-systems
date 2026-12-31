@@ -33,7 +33,7 @@ inline constexpr std::int32_t k_invalid =
     -1;  // event of another component than the set's
 inline constexpr std::int32_t k_not_running = -9;  // stop of a set that was not started
 inline constexpr std::int32_t k_no_component =
-    -17;  // multiplexing a set tied to no component
+    -17;  // multiplexing or stopping a set tied to no component
 inline constexpr std::int32_t k_system_error = -3;  // for tests to script a failing call
 
 struct fake_event
@@ -193,6 +193,7 @@ struct fake_wrapper
     static constexpr std::int32_t k_ver_current            = 1;
     static constexpr std::int32_t k_esys                   = k_system_error;
     static constexpr std::int32_t k_enotrun                = k_not_running;
+    static constexpr std::int32_t k_enocmp                 = k_no_component;
     static constexpr std::int32_t k_enum_first             = 1;
     static constexpr std::int32_t k_enum_events            = 0;
     static constexpr std::int32_t k_enum_available_presets = 3;
@@ -448,6 +449,10 @@ struct fake_wrapper
     static std::int32_t stop(std::int32_t event_set, long long* values) noexcept
     {
         const auto call = log("stop");
+        if(!get_state().assigned.contains(event_set))
+        {
+            return k_no_component;  // as PAPI: checked before whether the set is running
+        }
         if(get_state().stop_result != k_ok)
         {
             return get_state().stop_result;

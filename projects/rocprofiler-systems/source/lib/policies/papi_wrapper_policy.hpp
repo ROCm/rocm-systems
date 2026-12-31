@@ -23,6 +23,7 @@ concept papi_wrapper_policy =
         { T::k_ver_current } -> std::convertible_to<std::int32_t>;
         { T::k_esys } -> std::convertible_to<std::int32_t>;
         { T::k_enotrun } -> std::convertible_to<std::int32_t>;
+        { T::k_enocmp } -> std::convertible_to<std::int32_t>;
         { T::k_enum_first } -> std::convertible_to<std::int32_t>;
         { T::k_enum_events } -> std::convertible_to<std::int32_t>;
         { T::k_enum_available_presets } -> std::convertible_to<std::int32_t>;
