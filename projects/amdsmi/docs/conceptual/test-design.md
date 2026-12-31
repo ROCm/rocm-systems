@@ -273,9 +273,11 @@ debug-log masking.
 CMake registers all six with `add_test()` (run `ctest -R nic`) and installs them beside
 `amdsmitst`; CI does not run them yet. The separate `tests/nic/build_tests.sh` script builds
 the standalone NIC test suites and tools without CMake, linking them directly against
-`libamdsminic.a`. `amdsminic` is static by default. Build the `amdsminic` target before
-running the script. It builds all six suites plus the tools that need a live interface
-(`test_nic_transport_suite`, `benchmark_nic_transport`, `probe_devlink_*`).
+`libamdsminic.a`. The script expects a static `amdsminic` library, so keep
+`AMDSMINIC_BUILD_SHARED_LIBS` at its default value (`OFF`) for this test configuration.
+Build the `amdsminic` target before running the script. It builds all six suites plus
+the tools that need a live interface (`test_nic_transport_suite`,
+`benchmark_nic_transport`, `probe_devlink_*`).
 
 ### CMake integration
 
