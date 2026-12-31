@@ -13,7 +13,7 @@
 
 #include <profiler-hub/cpp/writer/v1/shared_types.hpp>
 
-namespace profiler_hub::writer_types::v1
+namespace profiler_hub::writer::v1
 {
 
 /**
@@ -535,4 +535,4 @@ struct memory_alloc_data_t
     std::string_view      extdata = empty_json;
 };
 
-}  // namespace profiler_hub::writer_types::v1
+}  // namespace profiler_hub::writer::v1

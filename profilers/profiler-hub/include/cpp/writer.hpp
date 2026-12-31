@@ -35,7 +35,7 @@ using writer_t = writer::basic_writer<static_cast<writer::api_version>(
 namespace writer_types
 {
 #if PROFILER_HUB_WRITER_API_VERSION == 1
-using namespace v1;
+using namespace writer::v1;
 #else
 #    error                                                                               \
         "PROFILER_HUB_WRITER_API_VERSION names a write API version these headers do not provide. See profiler-hub/cpp/writer/api_version.hpp for the versions."

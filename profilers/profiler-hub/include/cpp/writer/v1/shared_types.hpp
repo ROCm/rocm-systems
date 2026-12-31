@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-namespace profiler_hub::writer_types::v1
+namespace profiler_hub::writer::v1
 {
 
 // --------------------- Call Stack & Line Info Abstract Data Types ------------------
@@ -93,4 +93,4 @@ struct line_info_entry_t
  */
 using source_context_list_t = std::vector<line_info_entry_t>;
 
-}  // namespace profiler_hub::writer_types::v1
+}  // namespace profiler_hub::writer::v1
