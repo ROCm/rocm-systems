@@ -12,7 +12,10 @@ import pytest
 from ml_api_tracing.analyze import orchestrator
 from ml_api_tracing.analyze.call_tree import rollup_node_stats
 from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats
-from ml_api_tracing.analyze.errors import MarkerNotNestedError
+from ml_api_tracing.analyze.errors import (
+    LauncherThreadNotFoundError,
+    MarkerNotNestedError,
+)
 from ml_api_tracing.analyze.orchestrator import process_ml_api_trace_output
 from ml_api_tracing.marker_format import parse_marker_function
 from utils import csv_compression, file_io, schema
@@ -137,57 +140,29 @@ def fail_validation(_trace, _forest):
     raise MarkerNotNestedError("missing", "42", 20.0)
 
 
-def test_unmatched_warning_precedes_pass_matching_fatal(
+def test_fatal_reports_as_diagnostics_id_one(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
     monkeypatch.chdir(tmp_path)
-    write_ml_api_pass(
-        tmp_path,
-        0,
-        [linear_marker_row(1, 0, 100)],
-        [
-            counter_row(1, "k", 10, 20),
-            counter_row(99, "orphan", 30, 40, dispatch_id=2),
-        ],
+    pending_groups = []
+    flush_calls = []
+    original_defer_group = orchestrator._MlApiTraceDiagnostics.defer_group
+    original_flush_warnings = orchestrator._MlApiTraceDiagnostics.flush_warnings
+
+    def defer_group(self, group):
+        pending_groups.append(group)
+        original_defer_group(self, group)
+
+    def flush_warnings(self):
+        flush_calls.append(self)
+        original_flush_warnings(self)
+
+    monkeypatch.setattr(orchestrator._MlApiTraceDiagnostics, "defer_group", defer_group)
+    monkeypatch.setattr(
+        orchestrator._MlApiTraceDiagnostics, "flush_warnings", flush_warnings
     )
-    write_ml_api_pass(
-        tmp_path,
-        1,
-        [linear_marker_row(2, 200, 300), linear_marker_row(3, 400, 500)],
-        [
-            counter_row(2, "k", 210, 220),
-            counter_row(3, "k", 410, 420, dispatch_id=2),
-        ],
-    )
-
-    events = []
-    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(events))
-    monkeypatch.setattr(orchestrator, "console_error", EventRecorder(events, 1))
-
-    with pytest.raises(SystemExit) as failure:
-        process_ml_api_trace_output(schema.Workload(), str(tmp_path))
-
-    assert failure.value.code == 1
-    assert len(events) == 2
-    assert events[0] == (
-        "analysis",
-        "1 unmatched dispatches; Kernel_Names: orphan",
-    )
-    assert "these runs differ" in events[1][1]
-
-
-def test_attachment_warning_precedes_validation_fatal(
-    tmp_path,
-    monkeypatch,
-    write_ml_api_pass,
-    linear_marker_row,
-    counter_row,
-):
-    monkeypatch.chdir(tmp_path)
-    events = []
-    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder(events))
-
-    monkeypatch.setattr(orchestrator, "console_error", EventRecorder(events, 1))
+    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder([]))
+    monkeypatch.setattr(orchestrator, "console_error", EventRecorder([], 1))
     monkeypatch.setattr(orchestrator, "validate_all_markers_nested", fail_validation)
     write_ml_api_pass(
         tmp_path,
@@ -199,12 +174,17 @@ def test_attachment_warning_precedes_validation_fatal(
         ],
         [counter_row(1, "k", 30, 40)],
     )
-    with pytest.raises(SystemExit):
+
+    with pytest.raises(SystemExit) as failure:
         process_ml_api_trace_output(schema.Workload(), str(tmp_path))
 
-    assert len(events) == 2
-    assert "Launcher thread not found" in events[0][1]
-    assert "Marker was not nested" in events[1][1]
+    assert failure.value.code == 1
+    assert len(pending_groups) == 1
+    assert isinstance(pending_groups[0][0], LauncherThreadNotFoundError)
+    assert flush_calls == []
+    diagnostics_text = diagnostics_path().read_text()
+    assert diagnostics_text.startswith("(1) error MarkerNotNestedError")
+    assert "warning" not in diagnostics_text
 
 
 def test_parse_marker_function_ltid_and_thread_id_unchanged(
