@@ -3024,14 +3024,15 @@ fail:
 }
 
 // RCCL: look winDev up in winSorted before any shadow pool lookup, so an unknown handle returns ncclInvalidArgument.
-static ncclResult_t findRegisteredWindow(struct ncclDevrState* devr, struct ncclWindow_vidmem* winDev, int* outIdx) {
+static ncclResult_t findRegisteredWindow(struct ncclDevrState* devr, struct ncclWindow_vidmem* winDev,
+                                         const char* opname, int* outIdx) {
   for (int i = 0; i < devr->winSortedCount; i++) {
     if (devr->winSorted[i].win->vidmem == winDev) {
       *outIdx = i;
       return ncclSuccess;
     }
   }
-  WARN("ncclCommWindowDeregister: window %p is not registered (already deregistered?)", (void*)winDev);
+  WARN("%s: window %p is not registered (already deregistered?)", opname, (void*)winDev);
   return ncclInvalidArgument;
 }
 
@@ -3045,7 +3046,7 @@ static ncclResult_t windowDeregisterNonSym(struct ncclComm* comm, struct ncclWin
   struct ncclDevrWindow* win = nullptr;
   int winIdx = -1;
 
-  NCCLCHECK(findRegisteredWindow(devr, winDev, &winIdx));
+  NCCLCHECK(findRegisteredWindow(devr, winDev, "ncclCommWindowDeregister", &winIdx));
   win = devr->winSorted[winIdx].win;
 
   // Undo stage 2: inter-node proxy MR. rmaHostWins[0] is a reliable witness
@@ -3127,7 +3128,7 @@ ncclResult_t ncclCommWindowDeregister_impl(struct ncclComm* comm, struct ncclWin
   }
 #endif
   // RCCL: only checks that winDev is registered; symWindowDestroy looks it up again, so winIdx is unused.
-  NCCLCHECKGOTO(findRegisteredWindow(&comm->devrState, winDev, &winIdx), ret, fail);
+  NCCLCHECKGOTO(findRegisteredWindow(&comm->devrState, winDev, "ncclCommWindowDeregister", &winIdx), ret, fail);
   CUDACHECKGOTO(cudaGetDevice(&saveDev), ret, fail);
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), ret, fail);
   CUDACHECKGOTO(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), ret, fail_dev);
@@ -3417,17 +3418,13 @@ ncclResult_t ncclWinGetUserPtr(struct ncclComm* comm, struct ncclWindow_vidmem* 
 
   if (!comm->symmetricSupport) {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-    // RCCL: windowRegisterNonSym creates windows without symmetric support, and winSorted holds all of them.
-    struct ncclDevrState* devr = &comm->devrState;
-    for (int i = 0; i < devr->winSortedCount; i++) {
-      if (devr->winSorted[i].win->vidmem != win) continue;
-      *outUserPtr = devr->winSorted[i].win->userPtr;
-      return ncclSuccess;
-    }
-    // ncclCommWindowRegister hands out a NULL window only when windows are unsupported or NCCL_WIN_ENABLE=0.
+    // RCCL: windowRegisterNonSym creates windows without symmetric support. A NULL window is valid only where
+    // ncclCommWindowRegister hands one out: when windows are unsupported or NCCL_WIN_ENABLE=0.
     if (win != nullptr || (comm->hostRmaSupport && ncclParamWinEnable())) {
-      WARN("%s: window %p is not registered with this communicator", __func__, (void*)win);
-      return ncclInvalidArgument;
+      int winIdx;
+      NCCLCHECK(findRegisteredWindow(&comm->devrState, win, __func__, &winIdx));
+      *outUserPtr = comm->devrState.winSorted[winIdx].win->userPtr;
+      return ncclSuccess;
     }
 #endif
     INFO(NCCL_INIT, "Symmetric registration is not supported in this communicator.");
