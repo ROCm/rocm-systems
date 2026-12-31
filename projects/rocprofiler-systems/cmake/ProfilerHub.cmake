@@ -279,11 +279,3 @@ target_compile_definitions(
     rocprofiler-systems-profiler-hub
     INTERFACE PROFILER_HUB_WRITER_API_VERSION=1
 )
-
-if(NOT _PROFILER_HUB_IS_EXTERNAL)
-    target_include_directories(
-        rocprofiler-systems-profiler-hub
-        SYSTEM
-        INTERFACE $<TARGET_PROPERTY:profiler-hub,INTERFACE_INCLUDE_DIRECTORIES>
-    )
-endif()
