@@ -1257,6 +1257,9 @@ internal slot.
         | ``1``: Always use write-only signals.
         | One rank needing write-only signals makes them write-only on the whole
           communicator. RCCL then logs ``signals are write-only`` at ``WARN``.
+        | Each indexed signal allocates ``nRanks`` 8-byte slots (plus matching
+          sender-side tracking), so a world barrier with one signal per rank
+          uses ``O(nRanks^2)`` signal memory per rank.
         | Default: ``-1``
 
     * - | ``NCCL_GIN_ALLGATHER_ENABLE``
