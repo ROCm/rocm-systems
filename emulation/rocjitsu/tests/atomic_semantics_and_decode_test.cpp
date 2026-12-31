@@ -2051,7 +2051,7 @@ TEST(AtomicSemanticsAndDecode, FlatPackedFpAtomicsRouteDenormPolicyPerLaneAndIgn
 
       for (bool test_ovfl : {false, true}) {
         for (uint32_t mode :
-             {0x00u, 0x20u, 0x80u, 0xf0u, amdgpu::Wavefront::FP16_OVFL_BIT | 0xf0u}) {
+             {0x00u, 0x20u, 0x40u, 0x80u, 0xf0u, amdgpu::Wavefront::FP16_OVFL_BIT | 0xf0u}) {
           SCOPED_TRACE(testing::Message() << "arch=" << arch << " bf16=" << bf16 << " ovfl="
                                           << test_ovfl << " mode=0x" << std::hex << mode);
           const uint32_t old_val = test_ovfl ? ovfl_old : sub_old;
@@ -2105,7 +2105,7 @@ TEST(AtomicSemanticsAndDecode, FlatPackedFpAtomicsRouteDenormPolicyPerLaneAndIgn
           }
 
           machine.wave->set_mode_raw(mode);
-          machine.wave->set_trapsts(0x55u);
+          machine.wave->set_trapsts(0x54u);
           std::unique_ptr<Instruction> inst(decode_valid(*machine.decoder, words.data()));
           ASSERT_NE(inst, nullptr);
           ASSERT_TRUE(machine.cu->execute_instruction(inst.get(), *machine.wave).succeeded());
@@ -2114,7 +2114,7 @@ TEST(AtomicSemanticsAndDecode, FlatPackedFpAtomicsRouteDenormPolicyPerLaneAndIgn
                     amdgpu::VmAccessOutcome::Complete);
           machine.cache.flush_all();
 
-          EXPECT_EQ(machine.wave->trapsts(), 0x55u);
+          EXPECT_EQ(machine.wave->trapsts(), 0x54u);
           EXPECT_EQ(machine.cu->read_vgpr(machine.base + 6, 0), old_val);
           EXPECT_EQ(machine.cu->read_vgpr(machine.base + 6, 1), old_val);
 

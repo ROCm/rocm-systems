@@ -32,7 +32,10 @@
 #include "rocjitsu/code/patch/sidecar_metadata.h"
 #include "rocjitsu/code/relocation_function_table.h"
 #include "rocjitsu/code/scoped_cfg_edges.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
@@ -112,6 +115,46 @@ EncodingTranslateFn select_encoding_translator(rocjitsu::IsaFamily guest,
     return cdna4_to_rdna3::translate_encoding_cdna4_to_rdna3;
   }
   return nullptr;
+}
+
+[[nodiscard]] const InstructionLegalization *
+cdna4_to_rdna4_legalization_override(const Instruction &inst) {
+  // CDNA4 FLAT and GLOBAL share opcodes 78 and 82 in the FLAT encoding family
+  // (kFlat..kFlatHi7). SEG=0 (FLAT) can reach LDS, where CDNA4 honors
+  // MODE.FP16_64_DENORM while RDNA4 preserves subnormals, so the generated
+  // opcode-only table defaults to Action::Expand. For SEG=2 (GLOBAL), both GPUs
+  // preserve subnormals; allow non-returning default-temporal GLOBAL packed
+  // adds (SC0=0, NT=0) to lower directly to RDNA4 VGLOBAL while keeping
+  // SC0!=0 and NT!=0 gated until remap_gfx940_to_gfx12 separates atomic-return
+  // TH[0] from non-temporal TH[1].
+  if (inst.encoding_id() < cdna4::encoding::kFlat ||
+      inst.encoding_id() > cdna4::encoding::kFlatHi7 ||
+      (inst.opcode() != cdna4::kFlatAtomicPkAddF16Flat &&
+       inst.opcode() != cdna4::kFlatAtomicPkAddBf16Flat) ||
+      inst.raw_encoding() == nullptr ||
+      inst.size() < static_cast<int>(sizeof(cdna4::FlatGlblMachineInst))) {
+    return nullptr;
+  }
+  cdna4::FlatGlblMachineInst encoding{};
+  std::memcpy(&encoding, inst.raw_encoding(), sizeof(encoding));
+  if (encoding.seg != 2 || encoding.sc0 != 0 || encoding.nt != 0) {
+    return nullptr;
+  }
+  static constexpr auto make_table = [](uint16_t src_op, uint16_t dst_op) {
+    std::array<InstructionLegalization, 8> entries{};
+    for (uint16_t i = 0; i < 8; ++i) {
+      entries[i] = {src_op, static_cast<uint16_t>(cdna4::encoding::kFlat + i), Action::Lower,
+                    dst_op};
+    }
+    return entries;
+  };
+  static constexpr auto kGlobalPkAddF16 =
+      make_table(cdna4::kFlatAtomicPkAddF16Flat, rdna4::kGlobalAtomicPkAddF16Vglobal);
+  static constexpr auto kGlobalPkAddBf16 =
+      make_table(cdna4::kFlatAtomicPkAddBf16Flat, rdna4::kGlobalAtomicPkAddBf16Vglobal);
+  const size_t idx = inst.encoding_id() - cdna4::encoding::kFlat;
+  return inst.opcode() == cdna4::kFlatAtomicPkAddF16Flat ? &kGlobalPkAddF16[idx]
+                                                         : &kGlobalPkAddBf16[idx];
 }
 
 LegalizationLookupFn select_legalization(rocjitsu::IsaFamily guest, rocjitsu::IsaFamily host) {
@@ -2230,6 +2273,12 @@ BinaryTranslator::lookup_legalization(const Instruction &inst) const {
   const InstructionLegalization *legalization = nullptr;
   if (is_gfx1250_b0_to_a0()) {
     legalization = gfx1250_b0_to_a0_legalization(inst);
+  } else if (guest_arch_ == rocjitsu::IsaFamily::Cdna4 &&
+             host_arch_ == rocjitsu::IsaFamily::Rdna4) {
+    legalization = cdna4_to_rdna4_legalization_override(inst);
+    if (legalization == nullptr && legalization_lookup_) {
+      legalization = legalization_lookup_(inst.encoding_id(), inst.opcode());
+    }
   } else if (legalization_lookup_) {
     legalization = legalization_lookup_(inst.encoding_id(), inst.opcode());
   }
