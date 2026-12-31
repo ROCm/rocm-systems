@@ -194,7 +194,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   }
   // The epoch read's barrier also publishes `aborted`.
   const auto wire =
-    ddaLL128CtxInit<kDdaLL128WarpUniformWave>(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
+    ddaLL128CtxInit<kDdaLL128WarpUniformWave>(epochDev, epochLen, bankSize, selfRank, nRanks, 1, blockIdx.x, gridDim.x);
   const int lane = wire.lane;
   const int warp = wire.warp;
   const int nwarps = wire.nwarps;
@@ -217,7 +217,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* gatherBase = wire.slot(peerScratch, selfRank, 0);
+  const uint64_t* gatherBase = wire.recvSlot(peerScratch, 0);
 
   // Phase 1: pack each slice once, then push it to this warp's share of the peers' slot[selfRank].
   for (size_t g = blockIdx.x; g < sliceGroups; g += gridDim.x) {
@@ -232,8 +232,8 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
                                                                   flagLane);
 
     for (int r = 1 + groupWarp; r < nRanks; r += groupWarps) {
-      const int peer = (selfRank + r) % nRanks;
-      uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+      const int peer = wire.peer(r - 1);
+      uint64_t* scatterSlot = wire.sendSlot(peerScratch, peer);
       wire.push(scatterSlot, s, regs);
     }
   }
@@ -309,7 +309,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   }
   // The epoch read's barrier also publishes `aborted`.
   const auto wire =
-    ddaLL128CtxInit<kDdaLL128WarpUniformWave>(epochDev, epochLen, bankSize, nRanks, 2, blockIdx.x, gridDim.x);
+    ddaLL128CtxInit<kDdaLL128WarpUniformWave>(epochDev, epochLen, bankSize, selfRank, nRanks, 2, blockIdx.x, gridDim.x);
   const int lane = wire.lane;
   const int warp = wire.warp;
   const int nwarps = wire.nwarps;
@@ -333,7 +333,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* selfBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]);
+  const uint64_t* gatherBase = wire.recvSlot(peerScratch, 0);
 
   // Phases 1 and 3 need no reduction, so they skip the groups and spread their (slice, peer) items over every warp:
   // item i is slice i / (nRanks - 1) for peer selfRank + 1 + i % (nRanks - 1).
@@ -343,14 +343,13 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   // Phase 1: send each item's peer the slice of the shard that peer owns.
   for (size_t i = gwarp; i < items; i += wstride) {
-    const size_t s = i / (size_t)(nRanks - 1);
-    const int peer = (selfRank + 1 + (int)(i - s * (size_t)(nRanks - 1))) % nRanks;
+    const auto [s, peer] = wire.peerItem(i);
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
     const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
     uint64_t regs[kDdaLL128WordsPerThread] = {};
     ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(
       regs, srcBytes + (size_t)peer * shardBytes + sliceByte, eltInSlice, lane, flagLane);
-    uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+    uint64_t* scatterSlot = wire.sendSlot(peerScratch, peer);
     wire.push(scatterSlot, s, regs);
   }
 
@@ -364,7 +363,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
     if (!ddaLL128ArPeerFold<T, NRANKS_CT, kAligned>(
           lds, aborted, live, nRanks, selfRank, groupWarps, warp, srcBytes + (size_t)selfRank * shardBytes + sliceByte,
-          eltInSlice, selfBase + bankWords + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
+          eltInSlice, gatherBase + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
       wire.commit();
       return;
     }
@@ -383,8 +382,8 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
       // Publish before the local unpack: it is what the peers are spinning on, and
       // ddaLL128StoreRegs rewrites acc in place when it reverses the flag-lane shuffle.
       for (int r = 1 + groupWarp; r < nRanks; r += groupWarps) {
-        const int peer = (selfRank + r) % nRanks;
-        uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank, bankWordsNext);
+        const int peer = wire.peer(r - 1);
+        uint64_t* scatterSlot = wire.sendSlot(peerScratch, peer, bankWordsNext);
         wire.push(scatterSlot, s, acc);
       }
       if (groupWarp == storeWarp) {
@@ -396,11 +395,10 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   // Phase 3: collect each item's peer's reduced shard slice into the rest of recvbuff.
   for (size_t i = gwarp; i < items; i += wstride) {
-    const size_t s = i / (size_t)(nRanks - 1);
-    const int peer = (selfRank + 1 + (int)(i - s * (size_t)(nRanks - 1))) % nRanks;
+    const auto [s, peer] = wire.peerItem(i);
     const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
     const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
-    const uint64_t* gatherSlot = selfBase + bankWordsNext + (uint64_t)peer * (uint64_t)slotWords;
+    const uint64_t* gatherSlot = wire.recvSlot(peerScratch, peer, bankWordsNext);
     uint64_t vr[kDdaLL128WordsPerThread];
     if (!wire.poll(gatherSlot, s, vr, params)) {
       break;

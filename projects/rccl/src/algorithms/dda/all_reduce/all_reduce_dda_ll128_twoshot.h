@@ -86,7 +86,7 @@ __launch_bounds__(512) __global__
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
   // Two staging areas per bank; the second starts one full fan-out in.
-  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 2, blockIdx.x, gridDim.x);
+  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, selfRank, nRanks, 2, blockIdx.x, gridDim.x);
   const int lane = wire.lane;
   const int warp = wire.warp;
   const bool flagLane = wire.flagLane;
@@ -103,7 +103,6 @@ __launch_bounds__(512) __global__
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* selfBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]);
 
   DdaLL128Stage stage{};
   if constexpr (ddaLL128Staged<WIRE>()) {
@@ -114,7 +113,7 @@ __launch_bounds__(512) __global__
   // Start of the wire slice holding wireOff in my slot of the peer's staging area `area` words into its scratch.
   // Kept in this form: summing the slice offset per push instead grows the rank-4 and rank-8 cooperative kernels.
   auto scatterSlice = [&](int peer, uint64_t area, size_t wireOff) {
-    return wire.slot(peerScratch, peer, selfRank, area) + (wireOff - 2 * lane);
+    return wire.sendSlot(peerScratch, peer, area) + (wireOff - 2 * lane);
   };
 
   // Phase 1: send each peer the shard that peer owns, kBatch peers per round.
@@ -131,7 +130,7 @@ __launch_bounds__(512) __global__
     uint64_t cur[kBatch][kDdaLL128WordsPerThread] = {};
     if constexpr (kAhead) {
       ddaLL128LoadRegs<int8_t, kDdaLL128LineElems, kAligned>(
-        cur[0], srcBytes + (size_t)((selfRank + 1) % nRanks) * shardBytes + sliceByte, eltInSlice, lane, flagLane);
+        cur[0], srcBytes + (size_t)wire.peer(0) * shardBytes + sliceByte, eltInSlice, lane, flagLane);
     }
 #pragma unroll 1
     for (int base = 1; base < nRanks; base += kBatch) {
@@ -142,8 +141,8 @@ __launch_bounds__(512) __global__
       do {
         const int r = base + i;
         if (r + kAhead < nRanks) {
-          const int peer = (selfRank + r) % nRanks;
-          const int src = kAhead ? (peer + 1) % nRanks : peer;
+          const int peer = wire.peer(r - 1);
+          const int src = kAhead ? wire.peer(r) : peer;
           ddaLL128LoadRegs<int8_t, kDdaLL128LineElems, kAligned>(
             next[i], srcBytes + (size_t)src * shardBytes + sliceByte, eltInSlice, lane, flagLane);
         }
@@ -154,7 +153,7 @@ __launch_bounds__(512) __global__
       do {
         const int r = base + i;
         if (r < nRanks) {
-          const int peer = (selfRank + r) % nRanks;
+          const int peer = wire.peer(r - 1);
           wire.template stageFill<WIRE>(stage, send[i]);
           ddaLL128StagePush<WIRE>(stage, scatterSlice(peer, bankWords, wireOff), send[i], flag, flagLane, lane);
         }
@@ -182,8 +181,8 @@ __launch_bounds__(512) __global__
                                                            eltInSlice, lane, flagLane);
 
     for (int r = 1; r < foldRanks; ++r) {
-      const int peer = (selfRank + r) % nRanks;
-      const uint64_t* gatherSlot = selfBase + bankWords + (uint64_t)peer * (uint64_t)slotWords;
+      const int peer = wire.peer(r - 1);
+      const uint64_t* gatherSlot = wire.recvSlot(peerScratch, peer);
       uint64_t vr[kDdaLL128WordsPerThread];
       if (!wire.pollReread(gatherSlot, s, vr, params)) {
         ddaLL128StageDrain<WIRE>();
@@ -209,7 +208,7 @@ __launch_bounds__(512) __global__
     wire.template stageFill<WIRE>(stage, acc);
 #pragma unroll
     for (int r = 1; r < nRanks; ++r) {
-      const int peer = (selfRank + r) % nRanks;
+      const int peer = wire.peer(r - 1);
       ddaLL128StagePush<WIRE>(stage, scatterSlice(peer, bankWordsNext, wireOff), acc, flag, flagLane, lane);
     }
 
@@ -223,8 +222,8 @@ __launch_bounds__(512) __global__
     const int eltInSlice = ddaLL128SliceBytes(shardBytes, s);
 
     for (int r = 1; r < nRanks; ++r) {
-      const int peer = (selfRank + r) % nRanks;
-      const uint64_t* gatherSlot = selfBase + bankWordsNext + (uint64_t)peer * (uint64_t)slotWords;
+      const int peer = wire.peer(r - 1);
+      const uint64_t* gatherSlot = wire.recvSlot(peerScratch, peer, bankWordsNext);
       uint64_t vr[kDdaLL128WordsPerThread];
       if (!wire.pollReread(gatherSlot, s, vr, params)) {
         ddaLL128StageDrain<WIRE>();

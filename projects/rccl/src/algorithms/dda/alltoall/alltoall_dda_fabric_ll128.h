@@ -43,12 +43,11 @@ __launch_bounds__(1024)
                                          size_t slicesTotal, // slices per peer chunk
                                          size_t bankSize, DdaKernelParams params) {
   const DdaPeerColumns peerCols{nRanks - 1};
-  const auto peerOf = [=](int x) { return (selfRank + x + 1) % nRanks; };
   const int tid = threadIdx.x;
   const int nthreads = blockDim.x;
   const int flatBlockId = (int)(blockIdx.x * gridDim.y + blockIdx.y);
   const int total = (int)(gridDim.x * gridDim.y);
-  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 1, flatBlockId, total);
+  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, selfRank, nRanks, 1, flatBlockId, total);
   const int lane = wire.lane;
   const bool flagLane = wire.flagLane;
 
@@ -56,9 +55,9 @@ __launch_bounds__(1024)
   const size_t wstride = wire.sliceStride(gridDim.y);
 
   for (const int x : peerCols) {
-    const int peer = peerOf(x);
+    const int peer = wire.peer(x);
     const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff) + (size_t)peer * perChunkBytes;
-    uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+    uint64_t* scatterSlot = wire.sendSlot(peerScratch, peer);
     for (size_t s = gwarp; s < slicesTotal; s += wstride) {
       const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
       const int eltInSlice = ddaLL128SliceBytes(perChunkBytes, s);
@@ -74,8 +73,8 @@ __launch_bounds__(1024)
 
   bool aborted = false;
   for (const int x : peerCols) {
-    const int peer = peerOf(x);
-    const uint64_t* gatherSlot = wire.slot(peerScratch, selfRank, peer);
+    const int peer = wire.peer(x);
+    const uint64_t* gatherSlot = wire.recvSlot(peerScratch, peer);
     int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff) + (size_t)peer * perChunkBytes;
     for (size_t s = gwarp; s < slicesTotal; s += wstride) {
       const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;

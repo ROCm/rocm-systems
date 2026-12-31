@@ -62,7 +62,7 @@ __launch_bounds__(512) __global__
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
   // One staging area: ddaBankSize() floors the bank to a multiple of 128B, so the slot stride is whole slices.
-  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, nRanks, 1, blockIdx.x, gridDim.x);
+  const auto wire = ddaLL128CtxInit(epochDev, epochLen, bankSize, selfRank, nRanks, 1, blockIdx.x, gridDim.x);
   const int lane = wire.lane;
   const bool flagLane = wire.flagLane;
 
@@ -74,7 +74,7 @@ __launch_bounds__(512) __global__
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* gatherBase = wire.slot(peerScratch, selfRank, 0);
+  const uint64_t* gatherBase = wire.recvSlot(peerScratch, 0);
 
   // Phase 1: pack each slice once, then push it to every peer's slot[selfRank].
   for (size_t s = gwarp; s < slicesTotal; s += wstride) {
@@ -85,8 +85,8 @@ __launch_bounds__(512) __global__
 
 #pragma unroll
     for (int r = 1; r < nRanks; ++r) {
-      const int peer = (selfRank + r) % nRanks;
-      uint64_t* scatterSlot = wire.slot(peerScratch, peer, selfRank);
+      const int peer = wire.peer(r - 1);
+      uint64_t* scatterSlot = wire.sendSlot(peerScratch, peer);
       wire.push(scatterSlot, s, regs);
     }
   }

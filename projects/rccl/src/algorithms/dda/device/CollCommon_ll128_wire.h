@@ -55,6 +55,20 @@ __device__ __forceinline__ int ddaLL128SliceBytes(size_t bytes, size_t s) {
   return rem < (size_t)kSliceBytes ? (int)rem : kSliceBytes;
 }
 
+// Rank i + 1 places after `rank` (0 <= rank, i < nRanks), wrapped by one subtract instead of a divide.
+__host__ __device__ __forceinline__ constexpr int ddaLL128PeerRank(int rank, int i, int nRanks) {
+  const int r = rank + 1 + i;
+  return r >= nRanks ? r - nRanks : r;
+}
+static_assert(ddaLL128PeerRank(0, 0, 4) == 1 && ddaLL128PeerRank(3, 0, 4) == 0 && ddaLL128PeerRank(2, 3, 4) == 2,
+              "ddaLL128PeerRank must match (rank + 1 + i) % nRanks");
+
+// One (slice, peer) unit of a walk that spreads every slice's nRanks - 1 sends or receives over the warps.
+struct DdaLL128PeerItem {
+  size_t slice;
+  int peer;
+};
+
 // One thread's view of an LL128 launch.
 template <int kLineElems = kDdaLL128LineElems, int kWarp = kDdaLL128Warp>
 struct DdaLL128Ctx {
@@ -65,6 +79,9 @@ struct DdaLL128Ctx {
   int warp;      // warp within the block
   int nwarps;    // warps per block
   bool flagLane; // this lane carries a line's flag word
+
+  int self;   // this rank
+  int nRanks; // ranks in the communicator
 
   int block;  // flat block index
   int blocks; // blocks in the grid
@@ -86,6 +103,34 @@ struct DdaLL128Ctx {
   template <typename T>
   __device__ __forceinline__ uint64_t* slot(T* const* peerScratch, int owner, int sender) const {
     return slot(peerScratch, owner, sender, bankWords);
+  }
+
+  // My slot in `peer`'s scratch, which I write, and `peer`'s slot in mine, which I read.
+  template <typename T>
+  __device__ __forceinline__ uint64_t* sendSlot(T* const* peerScratch, int peer) const {
+    return slot(peerScratch, peer, self);
+  }
+  template <typename T>
+  __device__ __forceinline__ uint64_t* sendSlot(T* const* peerScratch, int peer, uint64_t base) const {
+    return slot(peerScratch, peer, self, base);
+  }
+  template <typename T>
+  __device__ __forceinline__ uint64_t* recvSlot(T* const* peerScratch, int peer) const {
+    return slot(peerScratch, self, peer);
+  }
+  template <typename T>
+  __device__ __forceinline__ uint64_t* recvSlot(T* const* peerScratch, int peer, uint64_t base) const {
+    return slot(peerScratch, self, peer, base);
+  }
+
+  // Rank of my peer index i, 0 <= i < nRanks - 1.
+  __device__ __forceinline__ int peer(int i) const {
+    return ddaLL128PeerRank(self, i, nRanks);
+  }
+  // Item i of the (slice, peer) walk.
+  __device__ __forceinline__ DdaLL128PeerItem peerItem(size_t i) const {
+    const size_t s = i / (size_t)(nRanks - 1);
+    return {s, peer((int)(i - s * (size_t)(nRanks - 1)))};
   }
 
   // Slice walk of a warp in grid row `row` of `rows`: first slice and stride.
@@ -152,14 +197,16 @@ struct DdaLL128Ctx {
 // Reads this block's epoch and derives the flag, the bank and the slot stride. nStagingAreas as ddaLL128SlotWords.
 template <int WARPIX = kDdaLL128WarpPerLane, int kLineElems = kDdaLL128LineElems, int kWarp = kDdaLL128Warp>
 __device__ __forceinline__ DdaLL128Ctx<kLineElems, kWarp> ddaLL128CtxInit(uint32_t* epochDev, int epochLen,
-                                                                             size_t bankSize, int nRanks,
-                                                                             int nStagingAreas, int block,
-                                                                             int blocks) {
+                                                                             size_t bankSize, int selfRank,
+                                                                             int nRanks, int nStagingAreas,
+                                                                             int block, int blocks) {
   DdaLL128Ctx<kLineElems, kWarp> w;
   w.lane = (int)threadIdx.x % kWarp;
   w.warp = ddaLL128WarpIndex<WARPIX, kWarp>();
   w.nwarps = (int)blockDim.x / kWarp;
   w.flagLane = ddaLL128IsFlagLane<kLineElems>(w.lane);
+  w.self = selfRank;
+  w.nRanks = nRanks;
   w.block = block;
   w.blocks = blocks;
   w.flag32 = ddaGetLLEpochInc(epochDev, block, 1);

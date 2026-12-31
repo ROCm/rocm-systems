@@ -81,8 +81,8 @@ __launch_bounds__(512)
   const int flatBlockId = blockIdx.x * gridDim.y + blockIdx.y;
   const int total = gridDim.x * gridDim.y;
   // The bank holds the token region and the data slices, not per-sender slots.
-  const auto wire =
-    ddaLL128CtxInit<kDdaLL128WarpPerLane, kLine, kWarp>(epochDev, epochLen, bankSize, nRanks, 1, flatBlockId, total);
+  const auto wire = ddaLL128CtxInit<kDdaLL128WarpPerLane, kLine, kWarp>(epochDev, epochLen, bankSize, selfRank,
+                                                                        nRanks, 1, flatBlockId, total);
   const int lane = wire.lane;
   const int warp = wire.warp;
   const int nwarps = wire.nwarps;
@@ -103,7 +103,7 @@ __launch_bounds__(512)
   bool aborted = false;
 
   if (selfRank == root) {
-    const int peer = (root + 1 + (int)blockIdx.x) % nRanks;
+    const int peer = ddaLL128PeerRank(root, (int)blockIdx.x, nRanks);
     for (size_t g = blockIdx.y; g < nGroups; g += gridDim.y) {
       const size_t s = g * nwarps + warp;
       if (s >= slices) continue;
