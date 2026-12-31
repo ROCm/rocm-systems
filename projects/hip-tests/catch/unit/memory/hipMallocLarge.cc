@@ -17,6 +17,7 @@ that running out of memory is reported cleanly, and that freeing returns the mem
 */
 
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -95,6 +96,10 @@ class DeviceAllocation {
   }
 
   ~DeviceAllocation() {
+    // Nothing to free after a failed allocation, and hipFreeAsync(nullptr) is an error.
+    if (ptr_ == nullptr) {
+      return;
+    }
     if (api_ == DeviceApi::kMallocFromPoolAsync) {
       static_cast<void>(hipFreeAsync(ptr_, stream_));
       static_cast<void>(hipStreamSynchronize(stream_));
@@ -110,6 +115,9 @@ class DeviceAllocation {
   size_t bytes() const { return bytes_; }
   size_t width() const { return width_; }
   size_t pitch() const { return pitch_; }
+  // How far the usable size may fall short of the requested size: a pitched allocation holds
+  // whole rows, and a hipMalloc3D allocation whole layers of kVolumeHeight rows.
+  size_t max_shortfall() const { return max_shortfall_; }
 
  private:
   DeviceAllocation(DeviceApi api, hipStream_t stream) : api_(api), stream_(stream) {}
@@ -148,12 +156,14 @@ class DeviceAllocation {
         width_ = kPitchedWidth;
         rows = bytes / kPitchedWidth;
         status = hipMallocPitch(&ptr, &pitch_, width_, rows);
+        max_shortfall_ = pitch_;
         break;
       case DeviceApi::kMemAllocPitch:
         width_ = kPitchedWidth + 1;
         rows = bytes / width_;
         status = hipMemAllocPitch(reinterpret_cast<hipDeviceptr_t*>(&ptr), &pitch_, width_, rows,
                                   4);
+        max_shortfall_ = pitch_;
         break;
       case DeviceApi::kMalloc3D: {
         width_ = kPitchedWidth;
@@ -165,6 +175,7 @@ class DeviceAllocation {
         ptr = pitched.ptr;
         pitch_ = pitched.pitch;
         rows = kVolumeHeight * depth;
+        max_shortfall_ = pitch_ * kVolumeHeight;
         break;
       }
     }
@@ -179,6 +190,7 @@ class DeviceAllocation {
   size_t bytes_ = 0;
   size_t width_ = 0;
   size_t pitch_ = 0;
+  size_t max_shortfall_ = 0;
 };
 
 // Fills `bytes` of device memory with the pattern for `salt`.
@@ -210,7 +222,7 @@ void CheckDeviceAllocation(DeviceApi api, size_t bytes) {
                 << allocation->bytes());
   REQUIRE(allocation->ptr() != nullptr);
   REQUIRE(allocation->pitch() >= allocation->width());
-  REQUIRE(allocation->bytes() >= bytes - allocation->pitch());
+  REQUIRE(allocation->bytes() + allocation->max_shortfall() >= bytes);
 
   const auto salt = static_cast<unsigned int>(allocation->bytes());
   FillDevice(allocation->ptr(), allocation->bytes(), salt);
@@ -301,6 +313,8 @@ constexpr size_t kAllocatablePercent = 90;
 // How far hipMemGetInfo may drift from the expected free memory, to allow for runtime
 // allocations made alongside the test's own.
 constexpr size_t kMemGetInfoSlack = 256 * kMiB;
+// Device memory held back while filling the device, so the chunks can be verified afterwards.
+constexpr size_t kVerifyHeadroom = 64 * kMiB;
 }  // namespace
 
 /**
@@ -440,6 +454,13 @@ HIP_TEST_CASE(Unit_hipMallocLarge_FillUntilOutOfMemory) {
   size_t allocated_first_round = 0;
   for (int round = 0; round < 2; ++round) {
     INFO("round " << round);
+    // Verifying the chunks needs device memory (the kernels' code objects, the mismatch
+    // counters), and none is left once the allocations fail. Reserve some first, and use it to
+    // load both kernels; it is freed before the chunks are verified.
+    std::optional<large_memory::SkippingDeviceAlloc> headroom;
+    headroom.emplace(kVerifyHeadroom);
+    FillDevice(headroom->ptr(), kVerifyHeadroom, 0);
+    REQUIRE(CountDevicePatternMismatches(headroom->ptr(), kVerifyHeadroom, 0) == 0);
     std::vector<std::unique_ptr<DeviceAllocation>> chunks;
     size_t free_prev = FreeDeviceMemory();
     hipError_t status = hipSuccess;
@@ -483,6 +504,7 @@ HIP_TEST_CASE(Unit_hipMallocLarge_FillUntilOutOfMemory) {
       CHECK(allocated + chunk >= allocated_first_round);
     }
 
+    headroom.reset();
     for (size_t i = 0; i < chunks.size(); ++i) {
       FillDevice(chunks[i]->ptr(), chunks[i]->bytes(), static_cast<unsigned int>(i));
     }
