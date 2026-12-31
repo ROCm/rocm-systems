@@ -28,10 +28,8 @@ wave.wait_for_any:
   formula: 100 * SUM(SQ_WAIT_ANY) / SUM(SQ_WAVE_CYCLES)
   unit: Percent
   description: >-
-    Percentage of wavefront execution time spent waiting for data dependencies to
-    resolve, such as pending memory operations or prior instruction results. High values
-    indicate latency-bound execution that could benefit from increased occupancy or
-    reduced dependency chains.
+    Percentage of wavefront lifetime spent waiting for any reason, for example wait
+    counters, barriers, instruction fetch or results of earlier instructions.
 wave.wait_for_barrier:
   name: Wait for Barrier
   formula: 100 * SUM(SQ_WAIT_BARRIER) / SUM(SQ_WAVE_CYCLES)
@@ -45,9 +43,10 @@ wave.wait_for_counter:
   formula: 100 * SUM(SQ_WAIT_CNT_ANY) / SUM(SQ_WAVE_CYCLES)
   unit: Percent
   description: >-
-    Percentage of wavefront lifetime spent waiting for memory operation counters. High
-    values indicate memory latency is impacting performance. Consider improving memory
-    access patterns or increasing occupancy to hide latency.
+    Percentage of wavefront lifetime spent waiting for operations tracked by wait
+    counters, for example memory, LDS and export operations. High values indicate that
+    memory latency limits performance. Consider improving memory access patterns or
+    increasing occupancy.
 wave.wait_for_inst_fetch:
   name: Wait for Instruction Fetch
   formula: 100 * SUM(SQ_WAIT_IFETCH) / SUM(SQ_WAVE_CYCLES)

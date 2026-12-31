@@ -12,6 +12,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
+* Added the `Wait State Analysis` table to the Workgroup Processor (WGP) block on gfx120x.
+
 * Added the arguments of each Triton launch to the operator call tree.
 
 * Added JAX operator tracing to the `--trace-ml-api` option.
@@ -61,6 +63,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * For stochastic PC sampling, `active_thread_percent` is now a weighted average, where the weight of a sample is its wave occupancy. It shows what an average wave sees, so its values change.
 
 * When ML API trace analysis stops because the profiling runs of a workload differ, the error now says how to fix it.
+
+* Clarified the `Wait for Any` and `Wait for Counter` descriptions on gfx115x. `Wait for Any` covers all waits, not only dependency waits.
 
 ### Removed
 

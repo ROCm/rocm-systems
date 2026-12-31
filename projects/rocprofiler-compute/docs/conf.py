@@ -194,6 +194,7 @@ rdna_gfx120x_section_map = {
     "rdna4-lds-instruction-mix-gfx120x": "WGP LDS Instruction Mix",
     "rdna4-valu-instruction-mix-gfx120x": "WGP VALU Instruction Mix",
     "rdna4-vmem-instruction-mix-gfx120x": "WGP VMEM Instruction Mix",
+    "rdna4-wait-state-analysis-gfx120x": "WGP Wait State Analysis",
     "rdna4-wave-dispatch-gfx120x": "WGP Wavefront Dispatch",
     "rdna4-wave-dispatch-statistics-gfx120x": "Wave Dispatch Statistics",
     "rdna4-wave-instruction-mix-gfx120x": "WGP Wavefront Instruction Mix",
