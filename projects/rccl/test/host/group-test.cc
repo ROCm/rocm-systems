@@ -2292,7 +2292,7 @@ TEST_F(GroupRegisterSymmetricDevCommTest, QueuedTask_OlderDeviceCodeVersion_Down
 // ROCM-36655: with a grace period, a failed job aborts nobody if its siblings end on their own.
 ncclResult_t FakeJobFailsLater(struct ncclAsyncJob*) {
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  return ncclInvalidArgument;
+  return ncclSystemError;  // same as FakeInitJobFails, so the order in which they end does not matter
 }
 
 class GroupCancelGraceTest : public ::testing::Test {
@@ -2301,14 +2301,15 @@ class GroupCancelGraceTest : public ::testing::Test {
   uint32_t firstFlags_[2] = {0, 0};
   uint32_t secondFlags_[2] = {0, 0};
 
-  ncclResult_t Launch(ncclResult_t (*second)(struct ncclAsyncJob*), bool groupAbort, int graceMs) {
+  ncclResult_t Launch(ncclResult_t (*second)(struct ncclAsyncJob*), bool groupAbort, int graceMs,
+                      ncclGroupJobState_t initialState = ncclGroupJobRunning) {
     first_.func = FakeInitJobFails;
     first_.abortFlag = &firstFlags_[0];
     first_.abortFlagDev = &firstFlags_[1];
     second_.func = second;
     second_.abortFlag = &secondFlags_[0];
     second_.abortFlagDev = &secondFlags_[1];
-    first_.state = second_.state = ncclGroupJobRunning;
+    first_.state = second_.state = initialState;
     struct ncclIntruQueue<struct ncclAsyncJob, &ncclAsyncJob::next> jobs;
     ncclIntruQueueConstruct(&jobs);
     ncclIntruQueueEnqueue(&jobs, &first_);
@@ -2331,6 +2332,46 @@ TEST_F(GroupCancelGraceTest, SiblingStillRunningAfterTheGrace_AbortsTheGroup) {
   EXPECT_EQ(ncclSuccess, second_.result) << "it saw the abort flag and returned";
   for (uint32_t flag : secondFlags_) EXPECT_EQ(1u, flag);
   for (uint32_t flag : firstFlags_) EXPECT_EQ(1u, flag) << "as without a grace period";
+}
+
+// Seeded as Done, the launcher joins each job without polling it, so it reaches the deadline check after the grace
+// (1 ms) with no job left running.
+TEST_F(GroupCancelGraceTest, DeadlinePassedWithEveryJobEnded_AbortsNobody) {
+  EXPECT_EQ(ncclSystemError, Launch(FakeJobFailsLater, /*groupAbort=*/false, /*graceMs=*/1, ncclGroupJobDone));
+
+  for (uint32_t flag : firstFlags_) EXPECT_EQ(0u, flag);
+  for (uint32_t flag : secondFlags_) EXPECT_EQ(0u, flag);
+}
+
+TEST(GroupOnlyRegistersWindowsTest, RejectsEveryOtherDeferredTask) {
+  auto comm = std::make_unique<ncclComm>();
+  struct ncclDevrRegTask reg{};
+  struct ncclRmaCeInitTask rmaCeInit{};
+  struct ncclDevrCommCreateTask create{};
+  struct ncclCeInitTask ceInit{};
+  struct ncclMemManagerTask suspend{}, resume{};
+  EXPECT_FALSE(groupOnlyRegistersWindows(comm.get())) << "no registration at all";
+  ncclIntruQueueEnqueue(&comm->devrState.regTaskQueue, &reg);
+  EXPECT_TRUE(groupOnlyRegistersWindows(comm.get()));
+  ncclIntruQueueEnqueue(&comm->rmaCeInitTaskQueue, &rmaCeInit);
+  EXPECT_TRUE(groupOnlyRegistersWindows(comm.get())) << "it goes with the first registration";
+
+  ncclIntruQueueEnqueue(&comm->devrState.commCreateTaskQueue, &create);
+  EXPECT_FALSE(groupOnlyRegistersWindows(comm.get()));
+  ncclIntruQueueDequeue(&comm->devrState.commCreateTaskQueue);
+  ncclIntruQueueEnqueue(&comm->ceInitTaskQueue, &ceInit);
+  EXPECT_FALSE(groupOnlyRegistersWindows(comm.get()));
+  ncclIntruQueueDequeue(&comm->ceInitTaskQueue);
+  comm->ceColl.stagingPending = true;
+  EXPECT_FALSE(groupOnlyRegistersWindows(comm.get()));
+  comm->ceColl.stagingPending = false;
+  ncclIntruQueueEnqueue(&comm->suspendTaskQueue, &suspend);
+  EXPECT_FALSE(groupOnlyRegistersWindows(comm.get()));
+  ncclIntruQueueDequeue(&comm->suspendTaskQueue);
+  ncclIntruQueueEnqueue(&comm->resumeTaskQueue, &resume);
+  EXPECT_FALSE(groupOnlyRegistersWindows(comm.get()));
+  ncclIntruQueueDequeue(&comm->resumeTaskQueue);
+  EXPECT_TRUE(groupOnlyRegistersWindows(comm.get()));
 }
 
 TEST_F(GroupCancelGraceTest, AbortedGroup_DoesNotWaitForTheGrace) {
