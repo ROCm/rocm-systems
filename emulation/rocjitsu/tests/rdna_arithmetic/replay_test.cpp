@@ -28,27 +28,32 @@ uint64_t pair(const uint32_t *p) { return (uint64_t(p[1]) << 32) | p[0]; }
 void load(amdgpu::ComputeUnitCore &cu, amdgpu::Wavefront &wave, unsigned width,
           std::span<const uint32_t> input) {
   const unsigned sb = wave.sgpr_alloc().base;
-  for (unsigned r = 0; r < 8; ++r)
+  for (unsigned r = 0; r < 8; ++r) {
     cu.write_sgpr(sb + 16 + r, input[r]);
+  }
   wave.set_exec_raw(pair(input.data() + 8));
   wave.set_vcc_raw(pair(input.data() + 10));
   wave.set_mode_raw(input[12]);
   wave.set_trapsts(input[13]);
   wave.write_scc(input[14]);
   wave.set_m0(input[15]);
-  if (input.size() == kScalarWords)
+  if (input.size() == kScalarWords) {
     return;
-  for (unsigned r = 0; r < 4; ++r)
+  }
+  for (unsigned r = 0; r < 4; ++r) {
     cu.write_sgpr(sb + 32 + r, input[kScalarWords + 31 * width + r]);
-  for (unsigned r = 0; r < kInputVgprs; ++r)
+  }
+  for (unsigned r = 0; r < kInputVgprs; ++r) {
     std::memcpy(cu.raw_vgpr_data(wave.vgpr_alloc().base + r),
                 input.data() + kScalarWords + r * width, width * sizeof(uint32_t));
+  }
 }
 
 void read(amdgpu::ComputeUnitCore &cu, amdgpu::Wavefront &wave, unsigned width,
           std::span<uint32_t> state) {
-  for (unsigned r = 0; r < 8; ++r)
+  for (unsigned r = 0; r < 8; ++r) {
     state[r] = cu.read_sgpr(wave.sgpr_alloc().base + 16 + r);
+  }
   state[8] = uint32_t(wave.exec_raw());
   state[9] = uint32_t(wave.exec_raw() >> 32);
   state[10] = uint32_t(wave.vcc());
@@ -57,11 +62,13 @@ void read(amdgpu::ComputeUnitCore &cu, amdgpu::Wavefront &wave, unsigned width,
   state[13] = wave.trapsts();
   state[14] = wave.read_scc();
   state[15] = wave.m0();
-  if (state.size() == kScalarWords)
+  if (state.size() == kScalarWords) {
     return;
-  for (unsigned r = 0; r < kOutputVgprs; ++r)
+  }
+  for (unsigned r = 0; r < kOutputVgprs; ++r) {
     std::memcpy(state.data() + kScalarWords + r * width,
                 cu.raw_vgpr_data(wave.vgpr_alloc().base + r), width * sizeof(uint32_t));
+  }
 }
 
 struct Capture {
@@ -86,23 +93,26 @@ void inventory(const Capture &target, Inventory &entries) {
       previous = ins.name;
       // The only gfx1100 omissions from the gfx1151 table are 58 scalar FP operations.
       if (target.arch == IsaFamily::Rdna3 && ins.name.starts_with("S_") &&
-          (ins.name.find("F16") != ins.name.npos || ins.name.find("F32") != ins.name.npos))
+          (ins.name.find("F16") != ins.name.npos || ins.name.find("F32") != ins.name.npos)) {
         continue;
+      }
       ASSERT_TRUE(entries.emplace(ins.name, ins).second) << ins.name;
     }
   };
   if (target.arch == IsaFamily::Rdna1 || target.arch == IsaFamily::Rdna2) {
     append(kGfx10Common);
-    if (target.arch == IsaFamily::Rdna1)
+    if (target.arch == IsaFamily::Rdna1) {
       append(kGfx1010);
-    else
+    } else {
       append(kGfx1030);
+    }
   } else {
     append(kGfx1151);
   }
   if (target.arch == IsaFamily::Rdna4) {
-    for (auto name : kAbsentOnGfx1201)
+    for (auto name : kAbsentOnGfx1201) {
       ASSERT_EQ(entries.erase(name), 1u) << name;
+    }
     std::string_view previous;
     for (const auto &ins : kGfx1201Changes) {
       ASSERT_LT(previous, ins.name);
@@ -128,8 +138,9 @@ void replay(const Capture &target, unsigned width, ArithmeticSemantics semantics
   amdgpu::L2Cache l2("rdna");
   l2.set_backing_memory(&memory);
   const auto data = nodes();
-  for (unsigned i = 0; i < data.size(); ++i)
+  for (unsigned i = 0; i < data.size(); ++i) {
     memory.write32(kResourceBase + i * 4, data[i]);
+  }
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = target.arch;
   cfg.arithmetic.semantics = semantics;
@@ -162,8 +173,9 @@ void replay(const Capture &target, unsigned width, ArithmeticSemantics semantics
     unsigned index = 0;
     for (const Form &form : ins.forms) {
       SCOPED_TRACE(index++);
-      if (&batch == &inputs.image)
+      if (&batch == &inputs.image) {
         batch.setup_image(width, graphics, ins, form);
+      }
       actual.add(form);
       auto decoded = decoder->decode_window(form.encoding());
       ASSERT_TRUE(decoded.succeeded());
@@ -178,10 +190,12 @@ void replay(const Capture &target, unsigned width, ArithmeticSemantics semantics
           mnemonic.remove_suffix(right.size());
         }
       }
-      if (mnemonic.ends_with("_sdwa"))
+      if (mnemonic.ends_with("_sdwa")) {
         mnemonic.remove_suffix(5);
-      if (mnemonic.ends_with("_e32") || mnemonic.ends_with("_e64"))
+      }
+      if (mnemonic.ends_with("_e32") || mnemonic.ends_with("_e64")) {
         mnemonic.remove_suffix(4);
+      }
       ASSERT_STRCASEEQ(std::string(mnemonic).c_str(), ins.name.data());
       for (unsigned sample = 0; sample < batch.count; ++sample) {
         const auto input = std::span(batch.inputs).subspan(batch.in * sample, batch.in);
@@ -190,8 +204,9 @@ void replay(const Capture &target, unsigned width, ArithmeticSemantics semantics
           // The capture initializes one LDS word per lane before the EXEC mask
           // takes effect. M0 selects attribute zero and one primitive per wave.
           wave->set_m0(0);
-          for (unsigned lane = 0; lane < width; ++lane)
+          for (unsigned lane = 0; lane < width; ++lane) {
             cu->lds().write32(wave->lds_base() + 4 * lane, input[kScalarWords + 30 * width + lane]);
+          }
         }
         if (ins.name.starts_with("IMAGE_BVH")) {
           // The pipeline owns the instruction until the node fetch completes.
@@ -225,8 +240,9 @@ void replay(const Capture &target, unsigned width, ArithmeticSemantics semantics
   };
   size_t form_count = 0;
   for (const auto &[name, ins] : entries) {
-    if (width == 64 && name.starts_with("V_DUAL_"))
+    if (width == 64 && name.starts_with("V_DUAL_")) {
       continue;
+    }
     form_count += ins.forms.size();
     wave->clear_instruction_execution_error();
     check_instruction(ins);

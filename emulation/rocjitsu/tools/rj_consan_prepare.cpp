@@ -39,8 +39,9 @@ const Preset *find_preset(std::string_view value) {
   static constexpr Preset presets[] = {
       {"low", 1024, 1024}, kDefaultPreset, {"high", 16, 16}, {"higher", 1, 4}, {"max", 1, 1}};
   std::string lower(value);
-  for (char &ch : lower)
+  for (char &ch : lower) {
     ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
   const Preset *found = std::ranges::find(presets, lower, &Preset::name);
   return found == std::end(presets) ? nullptr : found;
 }
@@ -48,8 +49,9 @@ const Preset *find_preset(std::string_view value) {
 int run(int argc, char **argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--producer-contract") {
     constexpr std::string_view digits = "0123456789abcdef";
-    for (const uint8_t byte : rocjitsu::consan::kProducerContract)
+    for (const uint8_t byte : rocjitsu::consan::kProducerContract) {
       std::cout << digits[byte >> 4] << digits[byte & 15];
+    }
     std::cout << '\n';
     return std::cout ? 0 : 3;
   }
@@ -149,8 +151,9 @@ int run(int argc, char **argv) {
     const std::string_view value = option.substr(equals + 1);
     if (!seen_policy && name == "--flat-policy" && (value == "strict" || value == "likely")) {
       seen_policy = true;
-      if (value == "strict")
+      if (value == "strict") {
         policy = rocjitsu::consan::FlatPolicy::Strict;
+      }
       continue;
     }
     if (!preset && name == "--sampling-preset") {
@@ -312,13 +315,14 @@ int run(int argc, char **argv) {
       return 3;
     }
   }
-  if (skipped != 0)
+  if (skipped != 0) {
     util::Logger::warn("ConSan requested=", result.entries.size(), " instrumented=",
                        std::ranges::count_if(result.entries,
                                              [](const rocjitsu::consan::EntryPreparation &entry) {
                                                return entry.instrumented;
                                              }),
                        " blocked=", skipped, "; see ", (destination / "preparation.json").string());
+  }
   if (!result.artifact) {
     std::cout << "outcome=native_only original=" << (destination / "original.hsaco").string()
               << '\n';

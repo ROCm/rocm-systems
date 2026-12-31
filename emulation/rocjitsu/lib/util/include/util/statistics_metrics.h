@@ -230,16 +230,18 @@ public:
                                            util::DiagnosticEmitter emit_error = {}) {
     for (size_t index = 0; index < upper_bounds.size(); ++index) {
       if (!std::isfinite(upper_bounds[index]) ||
-          (index != 0 && upper_bounds[index - 1] >= upper_bounds[index]))
+          (index != 0 && upper_bounds[index - 1] >= upper_bounds[index])) {
         return emit_error.emit() << "histogram bounds must be finite and strictly increasing";
+      }
     }
     return Histogram(upper_bounds);
   }
 
   void record(double value) noexcept {
     summary_.record(value);
-    if (!std::isfinite(value))
+    if (!std::isfinite(value)) {
       return;
+    }
     const size_t bucket =
         static_cast<size_t>(std::lower_bound(upper_bounds_.begin(), upper_bounds_.end(), value) -
                             upper_bounds_.begin());
@@ -248,10 +250,12 @@ public:
 
   /// @brief Add counts and sample moments from a histogram with identical bounds.
   util::Result merge(const Histogram &other, util::DiagnosticEmitter emit_error = {}) {
-    if (upper_bounds_ != other.upper_bounds_)
+    if (upper_bounds_ != other.upper_bounds_) {
       return emit_error.emit() << "cannot merge histograms with different bounds";
-    for (size_t bucket = 0; bucket < counts_.size(); ++bucket)
+    }
+    for (size_t bucket = 0; bucket < counts_.size(); ++bucket) {
       counts_[bucket].merge(other.counts_[bucket]);
+    }
     summary_.merge(other.summary_);
     return util::Result::success();
   }
@@ -415,11 +419,13 @@ inline bool Metric::matches(std::string_view unit, std::string_view description,
 }
 
 inline bool Metric::reserves_name(std::string_view name) const {
-  if (name == name_)
+  if (name == name_) {
     return true;
+  }
   if ((kind_ != "histogram" && kind_ != "summary") || !name.starts_with(name_) ||
-      name.size() <= name_.size() || name[name_.size()] != '.')
+      name.size() <= name_.size() || name[name_.size()] != '.') {
     return false;
+  }
   name.remove_prefix(name_.size() + 1);
   return std::find(std::begin(detail::kSummaryFields), std::end(detail::kSummaryFields), name) !=
          std::end(detail::kSummaryFields);
@@ -436,8 +442,9 @@ inline void RegisteredCounter::add(uint64_t amount) noexcept {
     const bool overflow = amount > std::numeric_limits<uint64_t>::max() - current;
     const uint64_t next = overflow ? std::numeric_limits<uint64_t>::max() : current + amount;
     if (value_.compare_exchange_weak(current, next, std::memory_order_relaxed)) {
-      if (overflow)
+      if (overflow) {
         overflowed_.store(true, std::memory_order_relaxed);
+      }
       return;
     }
   }
@@ -457,8 +464,9 @@ inline void RegisteredSampledValue::add(int64_t amount) noexcept {
                          : low ? std::numeric_limits<int64_t>::min()
                                : current + amount;
     if (value_.compare_exchange_weak(current, next, std::memory_order_relaxed)) {
-      if (high || low)
+      if (high || low) {
         overflowed_.store(true, std::memory_order_relaxed);
+      }
       available_.store(true, std::memory_order_release);
       return;
     }

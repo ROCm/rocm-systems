@@ -54,34 +54,39 @@ namespace amdgpu {
 void MemoryPipeline::set_statistics(const stats::ScopeHandle &scope, std::string_view pipeline) {
   assert(statistics_operations_.empty() && empty());
   statistics_.bind(scope, pipeline);
-  if (statistics_.track_lifecycle())
+  if (statistics_.track_lifecycle()) {
     statistics_operations_.reserve(1);
+  }
 }
 
 void MemoryPipeline::begin_statistics(Instruction *inst, const Wavefront &wf) {
-  if (!statistics_.track_lifecycle())
+  if (!statistics_.track_lifecycle()) {
     return;
+  }
   statistics_operations_.push_back({inst, &wf, wf.dispatch_generation()});
   statistics_.accept();
 }
 
 void MemoryPipeline::finish_statistics(Instruction *inst,
                                        MemoryPipelineStatistics::Terminal terminal) {
-  if (!statistics_.track_lifecycle())
+  if (!statistics_.track_lifecycle()) {
     return;
+  }
   const auto operation =
       std::ranges::find(statistics_operations_, inst, &StatisticsOperation::inst);
   // Cancellation can settle deferred writeback before its callback arrives.
-  if (operation == statistics_operations_.end())
+  if (operation == statistics_operations_.end()) {
     return;
+  }
   *operation = statistics_operations_.back();
   statistics_operations_.pop_back();
   statistics_.finish(terminal);
 }
 
 void MemoryPipeline::finish_statistics() {
-  for ([[maybe_unused]] const auto &operation : statistics_operations_)
+  for ([[maybe_unused]] const auto &operation : statistics_operations_) {
     statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
+  }
   statistics_operations_.clear();
   statistics_.retry_depth(0);
 }
@@ -120,8 +125,9 @@ MemoryPipeline::WaitCounterTokens MemoryPipeline::issue_counters(const Instructi
       issue = &*routed;
     }
   }
-  if (issue)
+  if (issue) {
     return WaitCounterTokens::from_issue(*issue);
+  }
 
   WaitCounterType counter = counter_type_;
   if (state != nullptr) {
@@ -216,6 +222,10 @@ VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
   return VmAccessOutcome::Complete;
 }
 
+namespace {
+bool try_complete_dense_lds_load(Instruction &inst, Wavefront &wf, ComputeUnitCore &cu);
+} // namespace
+
 template <typename Backend, bool Record>
 VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, Wavefront &wf,
                                            bool retain_unavailable, bool routing_observed,
@@ -223,6 +233,16 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
   begin_statistics(inst.get(), wf);
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
+  // On unobserved initial CU issue, the response is private and retired
+  // immediately after completion. Fold its writeback into the LDS read.
+  if constexpr (!Record && std::is_same_v<Backend, CuMemoryPipeline<LocalMemPipeline>> &&
+                !util::Logger::group_enabled(util::Logger::GROUP_VM)) {
+    if (!routing_observed && !statistics_.track_lifecycle() && wf.raw_cu().plugin_group().empty() &&
+        try_complete_dense_lds_load(*inst, wf, wf.raw_cu())) {
+      finish_completed_access(inst, wf, counters, wf.dispatch_generation());
+      return VmAccessOutcome::Complete;
+    }
+  }
   const VmAccessOutcome access = static_cast<Backend &>(*this).initiate_access(*inst, wf);
   const PipelineEntry entry{.inst = inst.get(),
                             .wf = &wf,
@@ -241,8 +261,9 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
   if constexpr (Record) {
     *charged = outcome == VmAccessOutcome::Complete ? counters : WaitCounterTokens{};
   } else if constexpr (std::is_same_v<Backend, MemoryPipeline>) {
-    if (outcome == VmAccessOutcome::Complete)
+    if (outcome == VmAccessOutcome::Complete) {
       record_issue_charges(wf, counters);
+    }
   }
   return outcome;
 }
@@ -273,8 +294,9 @@ VmAccessOutcome MemoryPipeline::handle_incomplete_issue(const PipelineEntry &ent
     assert(cancelled && "Faulted memory issue has no matching wait-check producer");
   }
   release_wait_counters(wf, entry.counters);
-  if (wf.instruction_execution_failed())
+  if (wf.instruction_execution_failed()) {
     wf.preserve_instruction_execution_error_mnemonic(inst->mnemonic());
+  }
   inst.reset();
   return access;
 }
@@ -435,8 +457,9 @@ bool MemoryPipeline::cancel_wait_check_issue(const PipelineEntry &entry) {
 
 void MemoryPipeline::cancel(Wavefront &wf) {
   std::erase_if(statistics_operations_, [&](const StatisticsOperation &operation) {
-    if (operation.wf != &wf || operation.wave_generation != wf.dispatch_generation())
+    if (operation.wf != &wf || operation.wave_generation != wf.dispatch_generation()) {
       return false;
+    }
     statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
     return true;
   });
@@ -715,20 +738,24 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
   const uint32_t result_elems = d.atomic_op == AtomicOp::NONE ? d.num_elems : 1;
   const auto format =
       vgpr_writeback::format_of(d.elem_size, result_elems, d.sign_extend, d.d16_hi, d.d16_lo);
-  if (!format || d.is_block_transfer)
+  if (!format || d.is_block_transfer) {
     return false;
+  }
   const uint32_t reg_count = vgpr_writeback::regs(*format);
-  if (reg_count != vgpr_count || wf.overlaps_shared_vgprs(dst_reg_base, reg_count))
+  if (reg_count != vgpr_count || wf.overlaps_shared_vgprs(dst_reg_base, reg_count)) {
     return false;
+  }
   // Ensure the response buffer covers the wave footprint.
-  if (response.size() < size_t{d.wf_size} * format->elem_size * format->num_elems)
+  if (response.size() < size_t{d.wf_size} * format->elem_size * format->num_elems) {
     return false;
+  }
   // Mutable raw storage materializes a lazily backed register; with no lanes
   // to write, leave the destinations as the per-lane loop would.
   const uint64_t wave_mask = vgpr_writeback::prefix(d.wf_size);
   const uint64_t lanes = result_lanes & wave_mask;
-  if (lanes == 0)
+  if (lanes == 0) {
     return true;
+  }
   // Full-wave one-dword load: lane-major response data already matches VGPR
   // layout, so retain the direct bulk memcpy without dispatch or masked stores.
   if (lanes == wave_mask && format->elem_size == 4 && format->num_elems == 1) {
@@ -737,8 +764,9 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
     return true;
   }
   uint32_t *dst[4];
-  for (uint32_t r = 0; r < reg_count; ++r)
+  for (uint32_t r = 0; r < reg_count; ++r) {
     dst[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst_reg_base + r));
+  }
   // Each address of a dual B64 load has its own interleaved pair of dwords.
   // Split a full wave at a fixed stride without dispatching twice per instruction.
   if (d.ds2_active && d.elem_size == sizeof(uint64_t) && reg_count == 2 &&
@@ -906,8 +934,9 @@ MemoryAccessCompletion vector_complete(Instruction &inst, Wavefront &wf, Compute
     }
   }
   // Formats format_of() accepts. The loop below stays for what it declines.
-  if (write_back_response(d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes))
+  if (write_back_response(d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes)) {
     return MemoryAccessCompletion::Complete;
+  }
   // Whole dwords format_of() or write_back_response() declined, such as block
   // transfers, compact wave64 transposes, or >16-byte loads. Ownership is
   // already checked, and completion sends no register observation.
@@ -2100,6 +2129,110 @@ DsAddressWindow ds_address_window(const VectorMemState &data, const Wavefront &w
   return {base, std::min(end, backing_size), alignment};
 }
 
+// Keep the shared loop separate so GCC can vectorize it even on routed issue.
+RJ_NOINLINE bool dense_ds_payloads_fit(std::span<const uint64_t> addresses, uint32_t bytes_per_lane,
+                                       uint64_t base, uint64_t end) {
+  if (end < base || bytes_per_lane > end - base) {
+    return false;
+  }
+  // Check all complete payloads before any writes. The general path handles
+  // partial granules and grows the backing if a store needs it.
+  const uint64_t limit = end - base - bytes_per_lane;
+  // Match the address width so the compiler can reduce comparisons without
+  // packing each vector of results down to bytes.
+  uint64_t invalid = 0;
+  for (uint64_t address : addresses) {
+    invalid |= address - base > limit;
+  }
+  return invalid == 0;
+}
+
+// Native DS addresses have already been calculated and routed by the instruction.
+// Read complete lane payloads directly into private register storage on writeback.
+template <unsigned Words>
+void load_dense_lds(ComputeUnitCore &cu, uint32_t dst, const uint8_t *lds,
+                    std::span<const uint64_t> addresses) {
+  std::array<uint32_t *, Words> regs;
+  for (unsigned r = 0; r < Words; ++r) {
+    regs[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst + r));
+  }
+  if constexpr (Words == 4) {
+    rj_internal_array_gather_b128(cu.host_cpu_flags(), regs.data(), lds, addresses.data(),
+                                  static_cast<int>(addresses.size()));
+    return;
+  }
+  for (size_t lane = 0; lane < addresses.size(); ++lane) {
+    for (unsigned r = 0; r < Words; ++r) {
+      std::memcpy(regs[r] + lane, lds + addresses[lane] + r * sizeof(uint32_t), sizeof(uint32_t));
+    }
+  }
+}
+
+bool try_complete_dense_lds_load(Instruction &inst, Wavefront &wf, ComputeUnitCore &cu) {
+  auto &d = *inst.data_as<VectorMemState>();
+  if (!d.is_load || d.tag() != LOCAL_MEM ||
+      inst.amdgpu_memory_addressing() != MemoryAddressing::Lds || d.atomic_op != AtomicOp::NONE ||
+      d.transpose || d.gds || d.gds_m0 || d.ordered_count || d.lds_stack_inputs || d.ds_memviol ||
+      d.flat_dds_lane_mask || d.flat_local_lane_mask || d.flat_local_oob_lane_mask ||
+      d.ds_oob_lane_mask || d.lane_mask != vgpr_writeback::prefix(wf.wf_size()) ||
+      d.exec_mask != d.lane_mask) {
+    return false;
+  }
+  // Other writeback formats have additional status, conversion or destination effects.
+  if (d.is_block_transfer || d.lds_dst || d.buffer_components || d.buffer_missing_lanes ||
+      d.texel_status || d.image_status || d.bvh) {
+    return false;
+  }
+  const auto format =
+      vgpr_writeback::format_of(d.elem_size, d.num_elems, d.sign_extend, d.d16_hi, d.d16_lo);
+  if (!format || format->elem_size != 4 || format->num_elems == 3) {
+    return false;
+  }
+
+  const uint32_t words = format->num_elems;
+  // Dual loads write consecutive B32 or B64 results. Leave coalesced
+  // accesses and any clipped lanes to the ordinary completion path.
+  if (d.ds2_active &&
+      (d.num_elems != 1 || words > 2 || d.ds2_dst_reg_base != d.dst_reg_base + words ||
+       d.ds2_oob_lane_mask || !d.has_second_ds_address(cu.arch(), d.lane_mask))) {
+    return false;
+  }
+  const uint32_t total_words = d.ds2_active ? 2 * words : words;
+  if (!cu.owns_vgpr_range(wf, d.dst_reg_base, total_words) ||
+      wf.overlaps_shared_vgprs(d.dst_reg_base, total_words)) {
+    return false;
+  }
+  const auto &lds = wf.lds();
+  const auto window = ds_address_window(d, wf, lds.size_bytes());
+  const auto backing = lds.materialized_prefix();
+  const auto addresses = std::span(d.per_lane_addr).first(wf.wf_size());
+  const auto second = std::span(d.ds2_per_lane_addr).first(wf.wf_size());
+  const uint64_t end = std::min<uint64_t>(window.end, backing.size());
+  const uint32_t bytes = words * sizeof(uint32_t);
+  if (window.end > UINT32_MAX || !dense_ds_payloads_fit(addresses, bytes, window.base, end) ||
+      (d.ds2_active && !dense_ds_payloads_fit(second, bytes, window.base, end))) {
+    return false;
+  }
+
+  d.wf_size = wf.wf_size();
+  d.wg_id = wf.wg_id();
+  d.wf_id = wf.wf_id();
+  if (words == 4) {
+    load_dense_lds<4>(cu, d.dst_reg_base, backing.data(), addresses);
+  } else if (words == 2) {
+    load_dense_lds<2>(cu, d.dst_reg_base, backing.data(), addresses);
+    if (d.ds2_active) {
+      load_dense_lds<2>(cu, d.ds2_dst_reg_base, backing.data(), second);
+    }
+  } else {
+    load_dense_lds<1>(cu, d.dst_reg_base, backing.data(), addresses);
+    if (d.ds2_active) {
+      load_dense_lds<1>(cu, d.ds2_dst_reg_base, backing.data(), second);
+    }
+  }
+  return true;
+}
+
 constexpr unsigned kMinimumDsRun = 8;
 
 // Quickly reject scattered lanes before checking every address in the run.
@@ -2155,16 +2288,7 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
     return true;
   }
 
-  // Check all complete payloads before any writes. The general path handles
-  // partial granules and grows the backing if a store needs it.
-  const uint64_t limit = end - base - bytes_per_lane;
-  // Match the address width so the compiler can reduce comparisons without
-  // packing each vector of results down to bytes.
-  uint64_t invalid = 0;
-  for (uint64_t address : addresses) {
-    invalid |= address - base > limit;
-  }
-  if (invalid) {
+  if (!dense_ds_payloads_fit(addresses, bytes_per_lane, base, end)) {
     return false;
   }
 

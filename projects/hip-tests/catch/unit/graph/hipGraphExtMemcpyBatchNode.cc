@@ -747,6 +747,9 @@ HIP_TEST_CASE(Unit_hipGraphExtMemcpyBatchNode_Positive_BroadcastPeerToPeer) {
     int* peer_dst = nullptr;
     HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&peer_dst), kBytes));
     HIP_CHECK(hipMemset(peer_dst, 0, kBytes));
+    // hipMemset is asynchronous and nothing orders this device against the graph launched on
+    // device 0, so finish it here before device 0 writes the same buffer.
+    HIP_CHECK(hipStreamSynchronize(nullptr));
     peer_devices.push_back(peer);
     peer_dsts.push_back(peer_dst);
   }

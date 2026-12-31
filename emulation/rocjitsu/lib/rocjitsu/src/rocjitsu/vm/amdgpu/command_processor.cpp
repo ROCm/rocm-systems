@@ -61,10 +61,11 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
                        },
                        [this](uint32_t queue_id, uint32_t process_id, uint64_t dispatch_id,
                               std::optional<VmAccessOutcome> outcome) {
-                         if (outcome)
+                         if (outcome) {
                            notify_dispatch_vm_fault(queue_id, process_id, dispatch_id, *outcome);
-                         else
+                         } else {
                            notify_dispatch_failure(queue_id, process_id, dispatch_id);
+                         }
                        },
                        [this](uint32_t queue_id, uint32_t process_id, uint64_t status, bool wait) {
                          return signal_queue_exception(queue_id, process_id, status, false) &&
@@ -263,13 +264,21 @@ bool CommandProcessor::has_pending_aql_dispatch_work() const {
 
 bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> process_id,
                                                    std::optional<uint32_t> queue_id) const {
+  // The owning XCD tracks packet retirement and signal publication. A peer can
+  // still hold empty or already-published shares after the owner retires the
+  // packet. PM4 indirect buffers use total_wgs to count local completion tokens.
+  const auto entry_pending = [](const DispatchEntry &entry) {
+    return !entry.fanout_peer || (entry.total_wgs != 0 && !entry.grid_share_published) ||
+           entry.grid_faulted();
+  };
   {
     std::lock_guard lock(fanout_inbox_mutex_);
     if (std::ranges::any_of(fanout_inbox_, [&](const DispatchEntry &entry) {
           return (!process_id || entry.process_id == *process_id) &&
-                 (!queue_id || entry.queue_id == *queue_id);
-        }))
+                 (!queue_id || entry.queue_id == *queue_id) && entry_pending(entry);
+        })) {
       return true;
+    }
   }
   std::lock_guard queue_lock(hw_queue_mutex_);
   {
@@ -278,38 +287,45 @@ bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> proce
       const auto queue = std::ranges::find(compute_queues_, notification.registration_id,
                                            &ComputeQueueRecord::registration_id);
       if (queue != compute_queues_.end() && (!process_id || queue->process_id == *process_id) &&
-          (!queue_id || queue->queue_id == *queue_id))
+          (!queue_id || queue->queue_id == *queue_id)) {
         return true;
+      }
     }
   }
   return std::ranges::any_of(compute_queues_, [&](const ComputeQueueRecord &queue) {
     if ((process_id && queue.process_id != *process_id) ||
-        (queue_id && queue.queue_id != *queue_id))
+        (queue_id && queue.queue_id != *queue_id)) {
       return false;
-    if (queue.has_pending_commands() || queue.faulted || queue.command_fault_pending ||
+    }
+    if (queue.has_pending_commands(entry_pending) || queue.faulted || queue.command_fault_pending ||
         queue.publication_faulted || queue.publication_retry_pending ||
         queue.idle_publication.active() || queue.scratch_request.active() ||
-        queue.scratch_reclaim.active())
+        queue.scratch_reclaim.active()) {
       return true;
-    if (queue.fanout_replica || queue.submission_queue)
+    }
+    if (queue.fanout_replica || queue.submission_queue) {
       return false;
+    }
 
     uint64_t producer = queue.last_doorbell;
-    if (queue.doorbell_mode == QueueDoorbellMode::HostPolled && queue.doorbell_base)
+    if (queue.doorbell_mode == QueueDoorbellMode::HostPolled && queue.doorbell_base) {
       producer = std::atomic_ref<uint64_t>(
                      *reinterpret_cast<uint64_t *>(static_cast<char *>(queue.doorbell_base) +
                                                    queue.doorbell_offset))
                      .load(std::memory_order_acquire);
+    }
     if (queue.doorbell_mode != QueueDoorbellMode::VmPolled &&
-        producer == std::numeric_limits<uint64_t>::max())
+        producer == std::numeric_limits<uint64_t>::max()) {
       return false;
+    }
 
     if (queue.packet_format == QueuePacketFormat::Pm4) {
       uint64_t consumer = queue.read_pointer_journal.cursor();
       if (!queue.read_pointer_journal.initialized()) {
         const AtomicLoadResult loaded = read_gpu_u32(queue.address_space, queue.read_ptr_va);
-        if (loaded.outcome != VmAccessOutcome::Complete)
+        if (loaded.outcome != VmAccessOutcome::Complete) {
           return true;
+        }
         consumer = loaded.value;
       }
       const auto normalized =
@@ -320,13 +336,15 @@ bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> proce
     // Explicit AQL notifications name the last packet, not the next cursor.
     // Once all announced packets were fetched and retired, no transport read
     // is needed; that transport may already have disconnected during reset.
-    if (queue.doorbell_mode == QueueDoorbellMode::Explicit && producer < queue.fetch_cursor)
+    if (queue.doorbell_mode == QueueDoorbellMode::Explicit && producer < queue.fetch_cursor) {
       return false;
+    }
     const AtomicLoadResult consumer = read_gpu_u64(queue.address_space, queue.read_ptr_va);
     const AtomicLoadResult reserved = read_gpu_u64(queue.address_space, queue.write_ptr_va);
     if (consumer.outcome != VmAccessOutcome::Complete ||
-        reserved.outcome != VmAccessOutcome::Complete)
+        reserved.outcome != VmAccessOutcome::Complete) {
       return true;
+    }
     return reserved.value > consumer.value &&
            (queue.doorbell_mode != QueueDoorbellMode::Explicit || producer >= consumer.value);
   });
@@ -1163,8 +1181,9 @@ void CommandProcessor::bind_retirement(ComputeUnitCore &cu) {
   }
   cu.set_retirement_handler(
       [this, issuer](std::span<const ComputeUnitCore::RetiredWorkgroup> retired) {
-        for (const auto &[dispatch, group] : retired)
+        for (const auto &[dispatch, group] : retired) {
           notify_wg_complete(dispatch, group, issuer);
+        }
       });
 }
 
@@ -1264,8 +1283,9 @@ void CommandProcessor::accept_fanout_shard(DispatchEntry shard) {
   // A caller-built shard did not pass through this device's AQL admission.
   if (shard.private_segment_fixed_size && !shard.pm4_abi) {
     shard.scratch_shader_engine_count = device_scratch_shader_engine_count();
-    if (!shard.scratch_wave_stride_per_se)
+    if (!shard.scratch_wave_stride_per_se) {
       shard.scratch_wave_stride_per_se = device_scratch_waves_per_se();
+    }
   }
   accept_fanout_shard(std::move(shard), {});
 }
@@ -2098,8 +2118,9 @@ CommandProcessor::set_registered_queue_cu_selection(uint64_t registration_id,
     std::lock_guard lock(hw_queue_mutex_);
     auto owner =
         std::ranges::find(compute_queues_, registration_id, &ComputeQueueRecord::registration_id);
-    if (owner == compute_queues_.end() || owner->fanout_replica)
+    if (owner == compute_queues_.end() || owner->fanout_replica) {
       return QueueCuSelectionStatus::Stale;
+    }
     owner->enabled_cus = selection;
     queue_id = owner->queue_id;
     process_id = owner->process_id;
@@ -2107,12 +2128,16 @@ CommandProcessor::set_registered_queue_cu_selection(uint64_t registration_id,
   }
   // The binding lease keeps the owner and its replicas alive through the update.
   // Never hold one XCD's queue lock while entering another XCD.
-  if (fanout)
-    for (auto *peer : xcd_peers_)
-      if (peer != this)
+  if (fanout) {
+    for (auto *peer : xcd_peers_) {
+      if (peer != this) {
         peer->set_queue_cu_selection(queue_id, process_id, selection);
-  if (engine())
+      }
+    }
+  }
+  if (engine()) {
     engine()->schedule_event_now(doorbell_event());
+  }
   return QueueCuSelectionStatus::Applied;
 }
 
@@ -2617,9 +2642,11 @@ void CommandProcessor::drain_pending_wg_completions() {
       completion.issuer->release_wgp_workgroup(completion.dispatch_id, completion.wg_id);
     } else {
       // Explicit notifications from legacy callers do not identify an allocator.
-      for (auto *spi : spis_)
-        if (spi->release_wgp_workgroup(completion.dispatch_id, completion.wg_id))
+      for (auto *spi : spis_) {
+        if (spi->release_wgp_workgroup(completion.dispatch_id, completion.wg_id)) {
           break;
+        }
+      }
     }
     mark_cluster_workgroup_complete(completion.dispatch_id, completion.wg_id);
     if (completion_) {

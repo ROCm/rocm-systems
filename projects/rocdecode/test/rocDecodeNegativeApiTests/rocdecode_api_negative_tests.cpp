@@ -25,6 +25,7 @@ THE SOFTWARE.
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -617,6 +618,116 @@ int RocDecodeApiNegativeTests::TestDecodeFrameKeepsPicParams() {
     return result;
 }
 
+int RocDecodeApiNegativeTests::TestDecodeFrameMissingData() {
+    std::cout << "info: Executing negative test cases for rocDecDecodeFrame with missing bitstream data or slice parameters" << std::endl;
+    // Each picture has valid picture indices and no references, so only the removed bitstream data or slice parameters
+    // can make the call fail. A valid picture is not submitted, since its zeroed bitstream would be decoded by the GPU.
+    const uint32_t width = 1920, height = 1080;
+    const rocDecVideoCodec codecs[] = {rocDecVideoCodec_HEVC, rocDecVideoCodec_AVC, rocDecVideoCodec_VP9, rocDecVideoCodec_AV1};
+    int result = EXIT_SUCCESS;
+    for (rocDecVideoCodec codec : codecs) {
+        const std::string config_name = "codec_type " + std::to_string(codec) + " (8-bit 4:2:0, " + std::to_string(width) + "x" + std::to_string(height) + ")";
+        RocdecDecodeCaps decode_caps = {};
+        decode_caps.codec_type = codec;
+        decode_caps.chroma_format = rocDecVideoChromaFormat_420;
+        decode_caps.bit_depth_minus_8 = 0;
+        rocDecStatus rocdecode_status = rocDecGetDecoderCaps(&decode_caps);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << config_name << ": expected ROCDEC_SUCCESS from rocDecGetDecoderCaps but got " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (!decode_caps.is_supported || width < decode_caps.min_width || height < decode_caps.min_height ||
+            (decode_caps.max_width > 0 && width > decode_caps.max_width) || (decode_caps.max_height > 0 && height > decode_caps.max_height)) {
+            std::cout << "info: " << config_name << " is not supported, skipped" << std::endl;
+            continue;
+        }
+        RocDecoderCreateInfo create_info = {};
+        create_info.codec_type = codec;
+        create_info.chroma_format = rocDecVideoChromaFormat_420;
+        create_info.output_format = rocDecVideoSurfaceFormat_NV12;
+        create_info.width = create_info.max_width = create_info.target_width = width;
+        create_info.height = create_info.max_height = create_info.target_height = height;
+        create_info.num_decode_surfaces = 4;
+        create_info.num_output_surfaces = 1;
+        rocDecDecoderHandle decoder = nullptr;
+        rocdecode_status = rocDecCreateDecoder(&decoder, &create_info);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << config_name << ": expected ROCDEC_SUCCESS from rocDecCreateDecoder but got " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            if (decoder != nullptr) {
+                rocDecDestroyDecoder(decoder);
+            }
+            return EXIT_FAILURE;
+        }
+
+        uint8_t bitstream[16] = {};
+        RocdecHevcSliceParams hevc_slice = {};
+        RocdecAvcSliceParams avc_slice = {};
+        RocdecVp9SliceParams vp9_slice = {};
+        RocdecAv1SliceParams av1_slice = {};
+        hevc_slice.slice_data_size = avc_slice.slice_data_size = vp9_slice.slice_data_size = av1_slice.slice_data_size = sizeof(bitstream);
+        RocdecPicParams valid_pic_params = {};
+        valid_pic_params.pic_width = static_cast<int>(width);
+        valid_pic_params.pic_height = static_cast<int>(height);
+        valid_pic_params.curr_pic_idx = 0;
+        valid_pic_params.bitstream_data = bitstream;
+        valid_pic_params.bitstream_data_len = sizeof(bitstream);
+        valid_pic_params.num_slices = 1;
+        switch (codec) {
+            case rocDecVideoCodec_HEVC:
+                for (auto &ref_frame : valid_pic_params.pic_params.hevc.ref_frames) {
+                    ref_frame.pic_idx = 0xFF;
+                }
+                valid_pic_params.slice_params.hevc = &hevc_slice;
+                break;
+            case rocDecVideoCodec_AVC:
+                for (auto &ref_frame : valid_pic_params.pic_params.avc.ref_frames) {
+                    ref_frame.pic_idx = 0xFF;
+                }
+                valid_pic_params.slice_params.avc = &avc_slice;
+                break;
+            case rocDecVideoCodec_VP9:
+                for (auto &ref_frame : valid_pic_params.pic_params.vp9.reference_frames) {
+                    ref_frame = 0xFF;
+                }
+                valid_pic_params.slice_params.vp9 = &vp9_slice;
+                break;
+            case rocDecVideoCodec_AV1:
+                valid_pic_params.pic_params.av1.current_display_picture = 0xFF;
+                for (auto &ref_frame : valid_pic_params.pic_params.av1.ref_frame_map) {
+                    ref_frame = 0xFF;
+                }
+                valid_pic_params.slice_params.av1 = &av1_slice;
+                break;
+            default:
+                break;
+        }
+
+        struct MissingDataCase {
+            const char *name;
+            void (*apply)(RocdecPicParams &);
+        };
+        const MissingDataCase cases[] = {
+            {"bitstream_data NULL with a non-zero bitstream_data_len", [](RocdecPicParams &p) { p.bitstream_data = nullptr; }},
+            {"bitstream_data_len 0", [](RocdecPicParams &p) { p.bitstream_data_len = 0; }},
+            {"num_slices 0", [](RocdecPicParams &p) { p.num_slices = 0; }},
+            // Every slice_params member is a pointer in the same union, so clearing one clears the codec's pointer
+            {"slice_params NULL with num_slices 1", [](RocdecPicParams &p) { memset(&p.slice_params, 0, sizeof(p.slice_params)); }},
+        };
+        for (const MissingDataCase &missing : cases) {
+            RocdecPicParams pic_params = valid_pic_params;
+            missing.apply(pic_params);
+            rocdecode_status = rocDecDecodeFrame(decoder, &pic_params);
+            // Each case is checked, so a failure report lists every case that fails
+            if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+                std::cerr << config_name << ": expected ROCDEC_INVALID_PARAMETER for " << missing.name << " but got " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+                result = EXIT_FAILURE;
+            }
+        }
+        rocDecDestroyDecoder(decoder);
+    }
+    return result;
+}
+
 int RocDecodeApiNegativeTests::TestInvalidGetDecodeStatus() {
     std::cout << "info: Executing negative test cases for the rocDecGetDecodeStatus API" << std::endl;
     // Scenario 1: Test with invalid picture parameters
@@ -890,8 +1001,48 @@ int RocDecodeApiNegativeTests::TestinvalidCreateVideoParser() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 4: Create a dummy parser_handle for testing other parser APIs
-    params.codec_type = rocDecVideoCodec_HEVC; // Invalid codec type
+    // Scenario 4: Pass a decode surface count or display delay the decode buffer pool can't hold. Each would make the
+    // parser allocate a pool of that size, and a display delay of 0xFFFFFFFF used to wrap to -1.
+    struct {
+        uint32_t max_num_decode_surfaces;
+        uint32_t max_display_delay;
+    } const oversized_params[] = {{256, 0}, {0x7FFFFFFF, 0}, {0xFFFFFFFF, 0}, {0, 236}, {0, 0x7FFFFFFF}, {0, 0x80000000}, {0, 0xFFFFFFFF}};
+    params.codec_type = rocDecVideoCodec_HEVC;
+    for (const auto &oversized : oversized_params) {
+        params.max_num_decode_surfaces = oversized.max_num_decode_surfaces;
+        params.max_display_delay = oversized.max_display_delay;
+        RocdecVideoParser parser_handle = nullptr;
+        rocdecode_status = rocDecCreateVideoParser(&parser_handle, &params);
+        if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+            std::cerr << "max_num_decode_surfaces " << params.max_num_decode_surfaces << ", max_display_delay " << params.max_display_delay
+                      << ": expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            if (rocdecode_status == ROCDEC_SUCCESS) {
+                rocDecDestroyVideoParser(parser_handle);
+            }
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Scenario 5: The largest surface count and display delay are accepted by every codec
+    const rocDecVideoCodec parser_codecs[] = {rocDecVideoCodec_AVC, rocDecVideoCodec_HEVC, rocDecVideoCodec_AV1, rocDecVideoCodec_VP9};
+    params.max_num_decode_surfaces = 255;
+    params.max_display_delay = 235;
+    for (rocDecVideoCodec codec : parser_codecs) {
+        params.codec_type = codec;
+        RocdecVideoParser parser_handle = nullptr;
+        rocdecode_status = rocDecCreateVideoParser(&parser_handle, &params);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "Codec " << codec << ", max_num_decode_surfaces 255, max_display_delay 235: expected ROCDEC_SUCCESS but got "
+                      << rocDecGetErrorName(rocdecode_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocDecDestroyVideoParser(parser_handle);
+    }
+    params.max_num_decode_surfaces = 0;
+    params.max_display_delay = 0;
+
+    // Scenario 6: Create a dummy parser_handle for testing other parser APIs
+    params.codec_type = rocDecVideoCodec_HEVC;
     rocdecode_status = rocDecCreateVideoParser(&parser_handle_, &params);
     if (rocdecode_status != ROCDEC_SUCCESS) {
         std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
@@ -1822,7 +1973,8 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
         {"av1_ivf_shorter_than_headers", short_ivf, rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
         {"av1_ivf_frame_size_ffffffff_valid_frame", Ivf("AV01", 0xFFFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
         {"av1_ivf_frame_size_7fffffff_valid_frame", Ivf("AV01", 0x7FFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
-        {"av1_ivf_frame_size_16mb_valid_frame", Ivf("AV01", 16 * 1024 * 1024, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
+        // The reader's 64 MiB bitstream buffer (BS_RING_SIZE) holds at most one byte less.
+        {"av1_ivf_frame_size_64mb_valid_frame", Ivf("AV01", 64 * 1024 * 1024, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
         {"vp9_ivf_frame_size_ffffffff", Ivf("VP90", 0xFFFFFFFF, vp9_key_frame), rocDecVideoCodec_VP9, ROCDEC_RUNTIME_ERROR},
         {"av1_seq_header_uvlc_complete", seq_header_decides(kUvlcComplete), rocDecVideoCodec_AV1, ROCDEC_SUCCESS},
         {"av1_seq_header_uvlc_32_leading_zeros", seq_header_decides(kUvlc32LeadingZeros), rocDecVideoCodec_AV1, ROCDEC_SUCCESS},
@@ -1876,15 +2028,90 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
     return result;
 }
 
+int RocDecodeApiNegativeTests::TestBitstreamReaderLargeIvfFrame() {
+    std::cout << "info: Executing large IVF frame test case for the rocDecGetBitstreamPicData API" << std::endl;
+    // A complete 32 MiB frame, larger than the reader's former 16 MiB buffer and within the current 64 MiB one, must be
+    // returned whole. Checking the size and bytes catches a truncated read, which would return success with no data.
+    enum { kObuSequenceHeader = 1, kObuTemporalDelimiter = 2, kObuFrame = 6, kObuPadding = 15 };
+    const size_t frame_size = 32 * 1024 * 1024;
+    std::vector<uint8_t> frame = Concat({Obu(kObuTemporalDelimiter, {}), Obu(kObuSequenceHeader, Av1SequenceHeader(kUvlcComplete)),
+                                         Obu(kObuFrame, std::vector<uint8_t>(16, 0xAA))});
+    // Fill the rest with a padding OBU whose payload varies, so misplaced bytes are detected. Its size field takes 4
+    // bytes for a payload of 2^21 to 2^28 - 1 bytes.
+    std::vector<uint8_t> padding(frame_size - frame.size() - 5);
+    for (size_t i = 0; i < padding.size(); i++) {
+        padding[i] = static_cast<uint8_t>(i * 31 + i / 4096);
+    }
+    std::vector<uint8_t> padding_obu = Obu(kObuPadding, padding);
+    frame.insert(frame.end(), padding_obu.begin(), padding_obu.end());
+    if (frame.size() != frame_size) {
+        std::cerr << "Test setup: built a " << frame.size() << "-byte frame instead of " << frame_size << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::vector<uint8_t> ivf = Ivf("AV01", static_cast<uint32_t>(frame.size()), frame);
+    // Written to the working directory with C stdio. The MinGW-built test on the Windows CI fails with C++ library
+    // file I/O.
+    const char *path = "rocdecode_negative_test_av1_ivf_32mb_frame.ivf";
+    FILE *out = fopen(path, "wb");
+    bool written = out && fwrite(ivf.data(), 1, ivf.size(), out) == ivf.size();
+    if (out && fclose(out) != 0) {
+        written = false;
+    }
+    if (!written) {
+        std::cerr << "Failed to write " << path << std::endl;
+        std::remove(path);
+        return EXIT_FAILURE;
+    }
+
+    int result = EXIT_SUCCESS;
+    RocdecBitstreamReader bs_reader_handle = nullptr;
+    rocDecVideoCodec codec = rocDecVideoCodec_NumCodecs;
+    rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path);
+    if (rocdecode_status == ROCDEC_SUCCESS) {
+        rocdecode_status = rocDecGetBitstreamCodecType(bs_reader_handle, &codec);
+    }
+    if (rocdecode_status != ROCDEC_SUCCESS || codec != rocDecVideoCodec_AV1) {
+        std::cerr << "Expected an AV1 bitstream reader but got status " << rocdecode_status << " and codec " << codec << std::endl;
+        result = EXIT_FAILURE;
+    } else {
+        uint8_t *pic_data = nullptr;
+        int pic_size = -1;
+        int64_t pts = 0;
+        rocdecode_status = rocDecGetBitstreamPicData(bs_reader_handle, &pic_data, &pic_size, &pts);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "Expected ROCDEC_SUCCESS reading the 32 MiB frame but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            result = EXIT_FAILURE;
+        } else if (pic_size != static_cast<int>(frame.size()) || !pic_data || memcmp(pic_data, frame.data(), frame.size()) != 0) {
+            std::cerr << "Expected the whole " << frame.size() << "-byte frame but got " << pic_size << " bytes"
+                      << (pic_size == static_cast<int>(frame.size()) ? " that differ" : "") << std::endl;
+            result = EXIT_FAILURE;
+        } else {
+            // The next read is the end of the stream.
+            rocdecode_status = rocDecGetBitstreamPicData(bs_reader_handle, &pic_data, &pic_size, &pts);
+            if (rocdecode_status != ROCDEC_SUCCESS || pic_size != 0) {
+                std::cerr << "Expected the end of the stream after the frame but got status " << rocdecode_status << " and size "
+                          << pic_size << std::endl;
+                result = EXIT_FAILURE;
+            }
+        }
+    }
+    if (bs_reader_handle) {
+        rocDecDestroyBitstreamReader(bs_reader_handle);
+    }
+    std::remove(path);
+    return result;
+}
+
 int RocDecodeApiNegativeTests::RunTests() {
     if (TestInvalidCreateDecoder() || TestCreateDecoderSizeOutsideCaps() || TestInvalidDestroyDecoder() || TestInvalidGetDecoderCaps() || TestInvalidDecodeFrame() ||
-        TestDecodeFrameKeepsPicParams() ||
+        TestDecodeFrameKeepsPicParams() || TestDecodeFrameMissingData() ||
         TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestFailedReconfigureDecoder() ||
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestParseVideoDataFormatChange() ||
         TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
-        TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {
+        TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles() ||
+        TestBitstreamReaderLargeIvfFrame()) {
             std::cerr << "One or more negative tests failed." << std::endl;
             return EXIT_FAILURE;
         } else {

@@ -93,6 +93,26 @@ TEST(ApiChecks, JobCallsRejectJobIdsThatDoNotFit) {
   }
 }
 
+// rdc_instance_profile_get() with a resource type as a C caller can pass it, copied into the
+// enum's bytes. Loading a value outside the enum is undefined, so UBSan's enum check is off here.
+__attribute__((no_sanitize("enum"))) static rdc_status_t profile_of_type(int32_t value) {
+  rdc_instance_resource_type_t type;
+  static_assert(sizeof(type) == sizeof(value), "a 32-bit enum");
+  memcpy(&type, &value, sizeof(type));
+  rdc_resource_profile_t profile = {};
+  return rdc_instance_profile_get(kBadHandle, 0, type, &profile);
+}
+
+// A resource type that rdc_instance_resource_type_t does not have is refused before RDC uses its
+// handle, so in both modes.
+TEST(ApiChecks, InstanceProfileRejectsResourceTypesOutsideTheEnum) {
+  in_child([] {
+    for (const int32_t value : {-1, static_cast<int32_t>(RDC_ACCELERATOR_RESOURCE_MAX), 1000}) {
+      EXPECT_EQ(profile_of_type(value), RDC_ST_BAD_PARAMETER) << "resource type " << value;
+    }
+  });
+}
+
 TEST(ApiChecks, GroupsRejectNamesThatDoNotFit) {
   const std::string too_long(RDC_MAX_STR_LENGTH, 'g');
   in_child([&] {
@@ -115,6 +135,24 @@ TEST(ApiChecks, GroupsRejectNamesThatDoNotFit) {
                 RDC_ST_BAD_PARAMETER)
           << name;
     }
+  });
+}
+
+// A configuration above RDC_MAX_DIAG_CONFIG_SIZE is refused before RDC uses its handle, so in
+// both modes; a NULL handle is still reported first.
+TEST(ApiChecks, TestCaseRunRefusesAConfigAboveTheLimitBeforeUsingTheHandle) {
+  const std::string over(RDC_MAX_DIAG_CONFIG_SIZE + 1, 'x');
+  in_child([&] {
+    rdc_diag_test_result_t result = {};
+    EXPECT_EQ(rdc_test_case_run(kBadHandle, 1, RDC_DIAG_NODE_TOPOLOGY, over.data(), over.size(),
+                                &result, nullptr),
+              RDC_ST_BAD_PARAMETER);
+    EXPECT_EQ(rdc_test_case_run(kBadHandle, 1, RDC_DIAG_NODE_TOPOLOGY, nullptr, over.size(),
+                                &result, nullptr),
+              RDC_ST_BAD_PARAMETER);
+    EXPECT_EQ(rdc_test_case_run(nullptr, 1, RDC_DIAG_NODE_TOPOLOGY, over.data(), over.size(),
+                                &result, nullptr),
+              RDC_ST_INVALID_HANDLER);
   });
 }
 
