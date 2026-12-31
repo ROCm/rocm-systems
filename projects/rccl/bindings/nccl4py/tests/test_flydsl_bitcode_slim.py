@@ -393,3 +393,32 @@ def test_slim_writes_each_requested_out(pinned_bc, tmp_path):
         assert B.slim_bitcode(pinned_bc, ["keep"], out=out) == out
         assert out.is_file()
     assert sorted(p.name for p in outs[0].parent.iterdir()) == ["a.bc", "b.bc"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the tool stubs are shell scripts")
+@pytest.mark.parametrize("rocm_subdir", ["llvm/bin", "lib/llvm/bin"])
+@pytest.mark.parametrize("rocm_tools, want_where, want_name", [
+    (("opt", "llvm-as"), "rocm", "llvm-as"),
+    (("opt",), "rocm", "opt"),
+    ((), "path", "llvm-as"),
+], ids=["rocm_has_llvm_as", "rocm_has_no_llvm_as", "rocm_has_none"])
+def test_llvm_tool_falls_back_to_rocm_opt_for_llvm_as(
+    tmp_path, monkeypatch, rocm_subdir, rocm_tools, want_where, want_name
+):
+    rocm = tmp_path / "rocm"
+    rocm_bin = rocm / rocm_subdir
+    path_bin = tmp_path / "path"
+    rocm_bin.mkdir(parents=True)
+    path_bin.mkdir(parents=True)
+    for name in rocm_tools:
+        t = rocm_bin / name
+        t.write_text("#!/bin/sh\nexit 0\n")
+        t.chmod(0o755)
+    for name in ("opt", "llvm-as"):
+        t = path_bin / name
+        t.write_text("#!/bin/sh\nexit 0\n")
+        t.chmod(0o755)
+    monkeypatch.setenv("ROCM_PATH", str(rocm))
+    monkeypatch.setenv("PATH", f"{path_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    expected = (rocm_bin if want_where == "rocm" else path_bin) / want_name
+    assert B._llvm_tool("llvm-as") == str(expected)

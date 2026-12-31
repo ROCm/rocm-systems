@@ -97,7 +97,8 @@ endif()
 if(NOT DEFINED ROCM_PATH OR ROCM_PATH STREQUAL "")
   set(ROCM_PATH "/opt/rocm")
 endif()
-set(ROCM_LLVM_BIN "${ROCM_PATH}/llvm/bin")
+# TheRock SDKs place LLVM tools under lib/llvm/bin; traditional ROCm under llvm/bin.
+set(ROCM_LLVM_BIN "${ROCM_PATH}/lib/llvm/bin" "${ROCM_PATH}/llvm/bin")
 
 ##### Locate ROCm LLVM toolchain #####
 # RCCL's cmake_minimum_required is 3.16, which predates

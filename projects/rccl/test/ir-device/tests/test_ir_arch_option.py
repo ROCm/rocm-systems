@@ -151,11 +151,13 @@ _TOOL_CASES = {
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the tool stubs are shell scripts")
+@pytest.mark.parametrize("rocm_subdir", ["llvm/bin", "lib/llvm/bin"],
+                         ids=["llvm_bin", "lib_llvm_bin"])
 @pytest.mark.parametrize("rocm_tools, want", list(_TOOL_CASES.values()), ids=list(_TOOL_CASES))
-def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_tools, want):
+def test_llvm_tools_come_from_rocm(tmp_path, paths, rocm_subdir, rocm_tools, want):
     rocm = tmp_path / "rocm"
     prefix = tmp_path / "prefix"
-    dirs = {_ROCM: rocm / "llvm" / "bin", _PATH: prefix / "bin"}
+    dirs = {_ROCM: rocm / rocm_subdir, _PATH: prefix / "bin"}
     _stub_tools(dirs[_ROCM], rocm_tools)
     _stub_tools(dirs[_PATH], ("amdclang++", "opt", "llvm-dis", "llvm-as"))
     src = tmp_path / "src"
