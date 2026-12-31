@@ -32,6 +32,7 @@
 #include <timemory/mpl/types.hpp>
 #include <timemory/process/process.hpp>
 #include <timemory/settings/settings.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/utility/procfs/maps.hpp>
 #include <timemory/utility/types.hpp>
 #include <timemory/variadic/auto_tuple.hpp>

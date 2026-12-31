@@ -44,6 +44,7 @@
 #include <timemory/hash/types.hpp>
 #include <timemory/manager/manager.hpp>
 #include <timemory/settings/settings.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/unwind/processed_entry.hpp>
 #include <timemory/utility/backtrace.hpp>
 

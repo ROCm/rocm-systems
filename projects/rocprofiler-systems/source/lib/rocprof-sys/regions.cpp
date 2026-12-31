@@ -9,6 +9,8 @@
 #include "library/tracing.hpp"
 #include "rocprofiler-systems/categories.h"
 
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
+
 #include <cstdint>
 
 #if defined(__GNUC__) && (__GNUC__ == 7)

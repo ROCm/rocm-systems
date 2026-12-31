@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <timemory/hash/types.hpp>
+#include <timemory/operations/definition.hpp>
 #include <timemory/operations/types/file_output_message.hpp>
 #include <timemory/process/process.hpp>
 #include <timemory/settings/settings.hpp>

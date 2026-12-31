@@ -11,6 +11,7 @@
 #include <cstdint>
 
 #include <timemory/components/macros.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/variadic/definition.hpp>
 #include <timemory/variadic/lightweight_tuple.hpp>
 

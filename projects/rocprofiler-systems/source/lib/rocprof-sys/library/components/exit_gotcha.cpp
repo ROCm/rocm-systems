@@ -7,7 +7,9 @@
 #include "core/state.hpp"
 #include "library/runtime.hpp"
 
+#include <timemory/operations/definition.hpp>
 #include <timemory/process/threading.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/variadic/definition.hpp>
 
 #include "logger/debug.hpp"

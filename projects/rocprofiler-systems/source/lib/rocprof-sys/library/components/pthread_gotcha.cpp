@@ -11,6 +11,7 @@
 #include "library/thread_data.hpp"
 
 #include <timemory/operations/types/stop.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/variadic/definition.hpp>
 #include <timemory/variadic/lightweight_tuple.hpp>
 

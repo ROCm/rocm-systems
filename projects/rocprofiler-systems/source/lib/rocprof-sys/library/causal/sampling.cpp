@@ -23,6 +23,7 @@
 
 #include <timemory/data/ring_buffer.hpp>
 #include <timemory/mpl/type_traits.hpp>
+#include <timemory/operations/definition.hpp>
 #include <timemory/operations/types.hpp>
 #include <timemory/operations/types/init.hpp>
 #include <timemory/process/threading.hpp>
@@ -30,6 +31,7 @@
 #include <timemory/sampling/sampler.hpp>
 #include <timemory/sampling/timer.hpp>
 #include <timemory/signals/signal_mask.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/variadic.hpp>
 
 #include "logger/debug.hpp"

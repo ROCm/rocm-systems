@@ -4,6 +4,10 @@
 #include "kill_gotcha.hpp"
 #include "core/config.hpp"
 
+#include <timemory/operations/definition.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
+#include <timemory/variadic/definition.hpp>
+
 #include "logger/debug.hpp"
 
 #include <cstdlib>

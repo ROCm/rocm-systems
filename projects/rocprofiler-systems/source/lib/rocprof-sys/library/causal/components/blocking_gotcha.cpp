@@ -14,6 +14,7 @@
 #include <timemory/macros.hpp>
 #include <timemory/operations/types/storage_initializer.hpp>
 #include <timemory/process/process.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 
 #include <atomic>
 #include <cerrno>

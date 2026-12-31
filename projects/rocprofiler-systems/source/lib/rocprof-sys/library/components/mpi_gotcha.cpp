@@ -18,6 +18,7 @@
 #include <timemory/process/process.hpp>
 #include <timemory/settings/settings.hpp>
 #include <timemory/signals/signal_mask.hpp>
+#include <timemory/storage/definition.hpp>  // IWYU pragma: keep
 #include <timemory/utility/locking.hpp>
 #include <timemory/variadic/component_tuple.hpp>
 
