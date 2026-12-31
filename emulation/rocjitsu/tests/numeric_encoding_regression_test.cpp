@@ -410,8 +410,8 @@ TEST_P(NumericEncodingRegression, Bitop3TruthTableAndHalfPublication) {
   auto select_half = [](uint32_t v, bool high) { return (v >> (high ? 16 : 0)) & 0xffffU; };
   for (bool half : {false, true}) {
     for (uint32_t table : {0x96U, 0xcaU}) {
-      static constexpr uint8_t kOpsels[] = {0x0U, 0x2U, 0xdU, 0xfU};
-      for (size_t opsel_idx = 0; opsel_idx < (half ? 4U : 1U); ++opsel_idx) {
+      static constexpr uint8_t kOpsels[] = {0x0U, 0x1U, 0x2U, 0xdU, 0xfU};
+      for (size_t opsel_idx = 0; opsel_idx < (half ? std::size(kOpsels) : 1U); ++opsel_idx) {
         const uint8_t opsel = kOpsels[opsel_idx];
         uint32_t result = 0;
         if (!half) {

@@ -1247,8 +1247,9 @@ int rj_internal_arith_v_lshl_add_u64_w64(uint64_t flags, uint64_t exec_mask,
 
 // Advance the stochastic-rounding LFSR: (A << 1) XOR 0xc5 when A has its top bit set.
 // A and D each use one VGPR. Inactive lanes are preserved; whole-VGPR overlap is allowed.
-// CLAMP is ignored, DPP/SDWA route A, and other modifiers are rejected. All semantics are
-// exact (qualified on MI350X gfx950 across VOP1/VOP3/SDWA/DPP16 with TRAPSTS untouched).
+// CLAMP is ignored, DPP routes A, and other modifiers are rejected (callers must preselect
+// A and place the result for SDWA). All semantics are exact (qualified on MI350X gfx950
+// across VOP1/VOP3/SDWA/DPP16 with TRAPSTS untouched).
 int rj_internal_arith_v_prng_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *a);
 
