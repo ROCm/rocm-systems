@@ -543,6 +543,39 @@ def test_process_shared_diagnostics_across_paths(
     assert f"Workload: {dir_c}" not in diagnostics_text
 
 
+def test_process_second_fatal_keeps_first_warnings(
+    tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(orchestrator, "console_warning", EventRecorder([]))
+    monkeypatch.setattr(orchestrator, "console_error", EventRecorder([], 1))
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    write_ml_api_pass(
+        dir_a,
+        0,
+        [linear_marker_row(1, 0, 100)],
+        [counter_row(99, "kernel_a", 10, 20)],
+    )
+    write_ml_api_pass(
+        dir_b,
+        0,
+        [linear_marker_row(1, 20, 60)],
+        [counter_row(1, "k", 30, 40)],
+    )
+    diagnostics = MlApiTraceDiagnostics()
+    diagnostics.clear()
+    process_ml_api_trace_output(schema.Workload(), str(dir_a), diagnostics)
+    monkeypatch.setattr(orchestrator, "validate_all_markers_nested", fail_validation)
+    with pytest.raises(SystemExit) as failure:
+        process_ml_api_trace_output(schema.Workload(), str(dir_b), diagnostics)
+    assert failure.value.code == 1
+    diagnostics_text = diagnostics_path().read_text()
+    assert diagnostics_text.index(
+        f"Workload: {dir_a}\n\n(1) warning UnaccountedKernelError"
+    ) < diagnostics_text.index(f"Workload: {dir_b}\n\n(2) error MarkerNotNestedError")
+
+
 def test_process_one_pass_builds_ml_api_trace_df(
     tmp_path, monkeypatch, write_ml_api_pass, linear_marker_row, counter_row
 ):
