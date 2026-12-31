@@ -102,10 +102,8 @@ TEST(GinAnvilQueuePlan, SeventyTwoGpusSpreadOverEightRemoteSets) {
   for (int i = 0; i < 8; ++i) EXPECT_EQ(count.at(keys[i]), i < 4 ? 9 : 8) << "set " << i;
 }
 
-// A 32-GPU all-gather, as 4 hosts of 8 GPUs or 8 hosts of 4, on 16 engines (MI450) and on 12. Done
-// directly, its communicator fills every engine by itself, which leaves no engine for armed puts.
-// Done in two levels, the cross-host communicator, created after the per-host one, adds one set
-// per remote GPU.
+// A 32-GPU all-gather, 4 hosts of 8 or 8 hosts of 4, on 16 and 12 engines: done directly it fills
+// every engine; the cross-host communicator of a two-level one adds one set per remote GPU.
 TEST(GinAnvilQueuePlan, ThirtyTwoGpuAllGatherLayouts) {
   struct Case {
     int perHost;

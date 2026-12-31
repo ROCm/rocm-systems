@@ -65,12 +65,11 @@ from nccl.core.device import flydsl as rccl_fly
 
 from gin_harness import (BACKENDS, COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, NET_BYTES, GinRank,
                          GinUnavailable, _clock, _halves, _launch_read_signals, _load_u64, _put,
-                         _store_lsa_time, _u64, _wait, _world, add_node_args, devcomm_to_device,
-                         human, node_kwargs, on_host, ops, pattern, probe_devcomm, run_meta,
-                         run_ranks, zero_, zeros)
+                         _store_lsa_time, _u64, _wait, _world, add_node_args, blocks_for,
+                         devcomm_to_device, gin_reqs, human, node_kwargs, on_host, ops, pattern,
+                         probe_devcomm, run_meta, run_ranks, zero_, zeros)
 
-KIB, MIB = 1 << 10, 1 << 20
-BLOCK_BYTES = 256 * KIB         # one CTA per this much of a contribution, up to MAX_BLOCKS
+MIB = 1 << 20
 SDMA = nccl.NcclGinType(BACKENDS["sdma"])
 CROSS = {"proxy": nccl.NcclGinType(BACKENDS["proxy"]), "sdma": SDMA}
 # Kernel parameter block, int64 each. BASES: per CTA, the rail signal count
@@ -130,24 +129,6 @@ def launch_two_level_allgather(p0: fx.Int32, p1: fx.Int32, c0: fx.Int32, c1: fx.
         grid=(nblocks, 1, 1), block=(1, 1, 1), stream=stream)
 
 
-def blocks_for(size, cap):
-    """CTAs for a contribution of ``size`` bytes: one per BLOCK_BYTES, a power of two up to cap."""
-    blocks = 1
-    while blocks * 2 <= cap and size // (blocks * 2) >= BLOCK_BYTES:
-        blocks *= 2
-    return blocks
-
-
-def _reqs(gin_type, signals):
-    return nccl.NCCLDevCommRequirements(
-        gin_connection_type=nccl.NcclGinConnectionType.FULL,
-        gin_context_count=1,
-        gin_signal_count=signals,
-        gin_counter_count=1,
-        gin_type=gin_type,
-    )
-
-
 class TwoLevelRank:
     """World communicator, its rail and host splits, one window over both, two devcomms."""
 
@@ -185,9 +166,9 @@ class TwoLevelRank:
         self.rwin = self.rail.register_window(self.buf)
         # The host devcomm first, so the rail one plans its remote queues beside the local ones.
         self.signals = dict(host=max_blocks * local, rail=max_blocks * self.hosts)
-        self.hdev = self.host.create_dev_comm(requirements=_reqs(SDMA, self.signals["host"]))
-        self.rdev = self.rail.create_dev_comm(requirements=_reqs(cross_type,
-                                                                 self.signals["rail"]))
+        self.hdev = self.host.create_dev_comm(requirements=gin_reqs(SDMA, self.signals["host"]))
+        self.rdev = self.rail.create_dev_comm(requirements=gin_reqs(cross_type,
+                                                                    self.signals["rail"]))
         self.hdc, nbytes = devcomm_to_device(self.hdev, self.device)
         self.rdc, _ = devcomm_to_device(self.rdev, self.device)
         self.hnet = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
@@ -308,6 +289,9 @@ def main():
     args = ap.parse_args()
 
     per_node = args.nranks // args.nodes
+    if args.fake_hosts < 1 or per_node % args.fake_hosts:
+        print(f"--fake-hosts {args.fake_hosts} does not divide the {per_node} ranks of a node")
+        return 1
     local = args.local or per_node // args.fake_hosts
     if local < 2 or per_node % local or args.nranks // local < 2:
         print(f"needs 2 or more hosts of 2 or more ranks, each host on one node; got "

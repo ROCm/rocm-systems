@@ -169,17 +169,23 @@ def test_two_level_rejects_too_many_hosts():
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
-@pytest.mark.parametrize("missing", sorted(GIN_TYPES))
-def test_two_level_checks_bitcode_first(missing, monkeypatch):
-    """A bitcode without proxy or SDMA stops TwoLevelRank before it creates a communicator."""
+def _example_without_backend(path, missing, monkeypatch):
+    """The example at ``path`` as a module, with a bitcode that lacks the ``missing`` backend."""
     from nccl.core.device.flydsl import _bitcode
     mask = sum(1 << int(t) for b, t in GIN_TYPES.items() if b != missing)
     monkeypatch.setattr(_bitcode, "find_bitcode", lambda: "fake.bc")
     monkeypatch.setattr(_bitcode, "bitcode_gin_backend_mask", lambda bc=None: mask)
     monkeypatch.syspath_prepend(EXAMPLES_DIR)
-    spec = importlib.util.spec_from_file_location("two_level", TWO_LEVEL)
+    spec = importlib.util.spec_from_file_location("two_level", path)
     two_level = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(two_level)
+    return two_level
+
+
+@pytest.mark.parametrize("missing", sorted(GIN_TYPES))
+def test_two_level_checks_bitcode_first(missing, monkeypatch):
+    """A bitcode without proxy or SDMA stops TwoLevelRank before it creates a communicator."""
+    two_level = _example_without_backend(TWO_LEVEL, missing, monkeypatch)
     with pytest.raises(rccl_fly.RcclBitcodeError, match="is not compiled"):
         two_level.TwoLevelRank(0, 4, 2, None, 4096, barrier=None)
 
@@ -239,6 +245,8 @@ def test_two_level_allgather(layout):
     (--local, no NCCL_HOSTID); two emulated hosts whose rail crosses the NIC over proxy; and
     the halves with GIN_HOST_OPS=1."""
     nranks = 8 if torch.cuda.device_count() >= 8 else 4
+    if layout == "pairs" and nranks == 4:
+        pytest.skip("with 4 ranks, hosts of two are the halves")
     args, env = {
         "halves": (["--local", str(nranks // 2)], {}),
         "pairs": (["--local", "2"], {}),
@@ -261,6 +269,22 @@ def test_two_level_allgather_needs_two_hosts():
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
     assert r.returncode == 1 and "needs 2 or more hosts" in r.stdout, \
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_allgather_rejects_uneven_fake_hosts():
+    """Three hosts do not divide 8 ranks; 08 refuses rather than run 4 hosts of 2."""
+    cmd = [sys.executable, TWO_LEVEL_AG, "--nranks", "8", "--fake-hosts", "3", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "--fake-hosts 3 does not divide" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+@pytest.mark.parametrize("missing", sorted(GIN_TYPES))
+def test_two_level_allgather_checks_bitcode_first(missing, monkeypatch):
+    """The same for 08's TwoLevelRank, which needs both backends with the rail over proxy."""
+    two_level = _example_without_backend(TWO_LEVEL_AG, missing, monkeypatch)
+    with pytest.raises(rccl_fly.RcclBitcodeError, match="is not compiled"):
+        two_level.TwoLevelRank(0, 4, 2, None, 4096, cross="proxy", max_blocks=1)
 
 
 PINGPONG = os.path.join(EXAMPLES_DIR, "02_gin_pingpong.py")

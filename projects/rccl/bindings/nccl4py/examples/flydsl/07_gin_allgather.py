@@ -57,11 +57,10 @@ import flydsl.expr as fx
 
 from gin_harness import (COOP_BYTES, LSA_THREADS, MAX_BLOCKS, MO_ACQUIRE, NET_BYTES, NUM_SIGNALS,
                          GinRank, _clock, _halves, _load_u64, _put, _store_lsa_time, _u64, _wait,
-                         _world, add_node_args, human, node_kwargs, on_host, ops, pattern,
-                         run_meta, run_ranks, zero_, zeros)
+                         _world, add_node_args, blocks_for, human, node_kwargs, on_host, ops,
+                         pattern, run_meta, run_ranks, zero_, zeros)
 
-KIB, MIB = 1 << 10, 1 << 20
-BLOCK_BYTES = 256 * KIB         # one CTA per this much of a contribution, up to MAX_BLOCKS
+MIB = 1 << 20
 
 
 @flyc.kernel
@@ -177,14 +176,6 @@ def _make_oop(vec):
 
 
 OOP_KERNELS = {vec: _make_oop(vec) for vec in (8, 16)}
-
-
-def blocks_for(size, cap):
-    """CTAs for a contribution of ``size`` bytes: one per BLOCK_BYTES, a power of two up to cap."""
-    blocks = 1
-    while blocks * 2 <= cap and size // (blocks * 2) >= BLOCK_BYTES:
-        blocks *= 2
-    return blocks
 
 
 def rank_main(rank, nranks, uid, backend, barrier, sizes, max_blocks, budget, out_of_place=False):
