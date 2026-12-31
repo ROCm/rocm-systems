@@ -5,7 +5,7 @@
 #include "ph_future.hpp"
 
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer/writer.hpp"
+#include "profiler-hub/cpp/writer.hpp"
 #include "rocpd_v2_fixture.hpp"
 #include "trace_fixtures.hpp"
 

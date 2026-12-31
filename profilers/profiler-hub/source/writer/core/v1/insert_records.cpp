@@ -12,7 +12,7 @@
 namespace profiler_hub::writer
 {
 
-using namespace writer_types::v1;
+using namespace writer::v1;
 
 namespace v1
 {

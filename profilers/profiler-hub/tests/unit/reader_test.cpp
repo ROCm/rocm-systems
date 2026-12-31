@@ -3,7 +3,7 @@
 
 #include "profiler-hub/cpp/reader.hpp"
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer/writer.hpp"
+#include "profiler-hub/cpp/writer.hpp"
 
 #include <gtest/gtest.h>
 

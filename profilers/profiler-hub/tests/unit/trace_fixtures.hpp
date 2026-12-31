@@ -4,7 +4,7 @@
 #pragma once
 
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer/writer.hpp"
+#include "profiler-hub/cpp/writer.hpp"
 
 #include <gtest/gtest.h>
 #include <sqlite3.h>
