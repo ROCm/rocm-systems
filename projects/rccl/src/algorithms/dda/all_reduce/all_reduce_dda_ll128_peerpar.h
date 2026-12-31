@@ -333,7 +333,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
   const int8_t* srcBytes = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
-  const uint64_t* selfBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]);
+  const uint64_t* gatherBase = wire.recvSlot(peerScratch, 0);
 
   // Phases 1 and 3 need no reduction, so they skip the groups and spread their (slice, peer) items over every warp:
   // item i is slice i / (nRanks - 1) for peer selfRank + 1 + i % (nRanks - 1).
@@ -365,7 +365,7 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
 
     if (!ddaLL128ArPeerFold<T, NRANKS_CT, kAligned>(
           lds, aborted, live, nRanks, selfRank, groupWarps, warp, srcBytes + (size_t)selfRank * shardBytes + sliceByte,
-          eltInSlice, selfBase + bankWords + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
+          eltInSlice, gatherBase + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
       wire.commit();
       return;
     }

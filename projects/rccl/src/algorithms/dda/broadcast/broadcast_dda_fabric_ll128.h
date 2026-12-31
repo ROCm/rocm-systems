@@ -81,8 +81,8 @@ __launch_bounds__(512)
   const int flatBlockId = blockIdx.x * gridDim.y + blockIdx.y;
   const int total = gridDim.x * gridDim.y;
   // The bank holds the token region and the data slices, not per-sender slots.
-  const auto wire =
-    ddaLL128CtxInit<kDdaLL128WarpPerLane, kLine, kWarp>(epochDev, epochLen, bankSize, selfRank, nRanks, 1, flatBlockId, total);
+  const auto wire = ddaLL128CtxInit<kDdaLL128WarpPerLane, kLine, kWarp>(epochDev, epochLen, bankSize, selfRank,
+                                                                        nRanks, 1, flatBlockId, total);
   const int lane = wire.lane;
   const int warp = wire.warp;
   const int nwarps = wire.nwarps;
