@@ -522,7 +522,8 @@ enum hip_api_id_t {
   HIP_API_ID_hipDeviceGetExecAffinitySupport = 500,
   HIP_API_ID_hipArrayGetPlane = 501,
   HIP_API_ID_hipArrayGetMemoryRequirements = 502,
-  HIP_API_ID_LAST = 502,
+  HIP_API_ID_hipGraphNodeGetParams = 503,
+  HIP_API_ID_LAST = 503,
 
 
   HIP_API_ID_hipBindTexture = HIP_API_ID_NONE,
@@ -782,6 +783,7 @@ static inline const char* hip_api_name(const uint32_t id) {
     case HIP_API_ID_hipGraphNodeGetToolsId: return "hipGraphNodeGetToolsId";
     case HIP_API_ID_hipGraphNodeGetType: return "hipGraphNodeGetType";
     case HIP_API_ID_hipGraphNodeSetEnabled: return "hipGraphNodeSetEnabled";
+    case HIP_API_ID_hipGraphNodeGetParams: return "hipGraphNodeGetParams";
     case HIP_API_ID_hipGraphNodeSetParams: return "hipGraphNodeSetParams";
     case HIP_API_ID_hipGraphReleaseUserObject: return "hipGraphReleaseUserObject";
     case HIP_API_ID_hipGraphRemoveDependencies: return "hipGraphRemoveDependencies";
@@ -1278,6 +1280,7 @@ static inline uint32_t hipApiIdByName(const char* name) {
   if (strcmp("hipGraphNodeGetToolsId", name) == 0) return HIP_API_ID_hipGraphNodeGetToolsId;
   if (strcmp("hipGraphNodeGetType", name) == 0) return HIP_API_ID_hipGraphNodeGetType;
   if (strcmp("hipGraphNodeSetEnabled", name) == 0) return HIP_API_ID_hipGraphNodeSetEnabled;
+  if (strcmp("hipGraphNodeGetParams", name) == 0) return HIP_API_ID_hipGraphNodeGetParams;
   if (strcmp("hipGraphNodeSetParams", name) == 0) return HIP_API_ID_hipGraphNodeSetParams;
   if (strcmp("hipGraphReleaseUserObject", name) == 0) return HIP_API_ID_hipGraphReleaseUserObject;
   if (strcmp("hipGraphRemoveDependencies", name) == 0) return HIP_API_ID_hipGraphRemoveDependencies;
@@ -2862,6 +2865,11 @@ typedef struct hip_api_data_s {
       hipGraphNode_t hNode;
       unsigned int isEnabled;
     } hipGraphNodeSetEnabled;
+    struct {
+      hipGraphNode_t node;
+      hipGraphNodeParams* nodeParams;
+      hipGraphNodeParams nodeParams__val;
+    } hipGraphNodeGetParams;
     struct {
       hipGraphNode_t node;
       hipGraphNodeParams* nodeParams;
@@ -5872,6 +5880,11 @@ typedef struct hip_api_data_s {
   cb_data.args.hipGraphNodeSetEnabled.hNode = (hipGraphNode_t)hNode; \
   cb_data.args.hipGraphNodeSetEnabled.isEnabled = (unsigned int)isEnabled; \
 };
+// hipGraphNodeGetParams[('hipGraphNode_t', 'node'), ('hipGraphNodeParams*', 'nodeParams')]
+#define INIT_hipGraphNodeGetParams_CB_ARGS_DATA(cb_data) { \
+  cb_data.args.hipGraphNodeGetParams.node = (hipGraphNode_t)node; \
+  cb_data.args.hipGraphNodeGetParams.nodeParams = (hipGraphNodeParams*)nodeParams; \
+};
 // hipGraphNodeSetParams[('hipGraphNode_t', 'node'), ('hipGraphNodeParams*', 'nodeParams')]
 #define INIT_hipGraphNodeSetParams_CB_ARGS_DATA(cb_data) { \
   cb_data.args.hipGraphNodeSetParams.node = (hipGraphNode_t)node; \
@@ -8571,6 +8584,10 @@ static inline void hipApiArgsInit(hip_api_id_t id, hip_api_data_t* data) {
       break;
 // hipGraphNodeSetEnabled[('hipGraphExec_t', 'hGraphExec'), ('hipGraphNode_t', 'hNode'), ('unsigned int', 'isEnabled')]
     case HIP_API_ID_hipGraphNodeSetEnabled:
+      break;
+// hipGraphNodeGetParams[('hipGraphNode_t', 'node'), ('hipGraphNodeParams*', 'nodeParams')]
+    case HIP_API_ID_hipGraphNodeGetParams:
+      if (data->args.hipGraphNodeGetParams.nodeParams) data->args.hipGraphNodeGetParams.nodeParams__val = *(data->args.hipGraphNodeGetParams.nodeParams);
       break;
 // hipGraphNodeSetParams[('hipGraphNode_t', 'node'), ('hipGraphNodeParams*', 'nodeParams')]
     case HIP_API_ID_hipGraphNodeSetParams:
@@ -11399,6 +11416,13 @@ static inline const char* hipApiString(hip_api_id_t id, const hip_api_data_t* da
       oss << "hGraphExec="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeSetEnabled.hGraphExec);
       oss << ", hNode="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeSetEnabled.hNode);
       oss << ", isEnabled="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeSetEnabled.isEnabled);
+      oss << ")";
+    break;
+    case HIP_API_ID_hipGraphNodeGetParams:
+      oss << "hipGraphNodeGetParams(";
+      oss << "node="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeGetParams.node);
+      if (data->args.hipGraphNodeGetParams.nodeParams == NULL) oss << ", nodeParams=NULL";
+      else { oss << ", nodeParams="; roctracer::hip_support::detail::operator<<(oss, data->args.hipGraphNodeGetParams.nodeParams__val); }
       oss << ")";
     break;
     case HIP_API_ID_hipGraphNodeSetParams:

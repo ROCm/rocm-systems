@@ -5,9 +5,11 @@
 /// @brief Tests memory backing and its helper in isolated processes.
 
 #include "legacy_gpu_memory_fixture.h"
+#include "rocjitsu/base/procmap_query.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "scoped_temp.h"
 #include "syscall_error_filter.h"
 
@@ -39,7 +41,9 @@
 #include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <thread>
@@ -163,7 +167,9 @@ TEST_F(MemoryBackingDeathTest, ExportPolicySurvivesDescriptorAliases) {
           const int alias = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
           ASSERT_GE(alias, 0);
           ASSERT_EQ(close(backing), 0);
-          EXPECT_EQ(rocjitsu::get_memory_backing_alloc_flags(alias, &observed), 1);
+          uint32_t owner = UINT32_MAX;
+          EXPECT_EQ(rocjitsu::get_memory_backing_alloc_flags(alias, &observed, &owner), 1);
+          EXPECT_EQ(owner, 0u);
           EXPECT_EQ(observed, kFlags);
           EXPECT_EQ(rocjitsu::set_memory_backing_alloc_flags(alias, kFlags), 0);
           EXPECT_EQ(rocjitsu::set_memory_backing_alloc_flags(alias, kFlags ^ 1), -1);
@@ -226,6 +232,7 @@ void check_export_policy_without_memfd_xattrs() {
     }
   }
   constexpr uint32_t kFlags = 0x12345678;
+  constexpr uint32_t kGpuId = 38145;
   auto *written = static_cast<unsigned char *>(
       rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
   ASSERT_NE(written, MAP_FAILED);
@@ -233,11 +240,13 @@ void check_export_policy_without_memfd_xattrs() {
   ASSERT_EQ(munmap(written, 4096), 0);
   int alias = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
   ASSERT_GE(alias, 0);
-  ASSERT_EQ(rocjitsu::retain_memory_backing_export_policy(alias, kFlags), 0);
+  ASSERT_EQ(rocjitsu::retain_memory_backing_export_policy(alias, kFlags, kGpuId), 0);
   ASSERT_TRUE(rocjitsu::is_memory_backing_token(alias));
   int conflicting = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
   ASSERT_GE(conflicting, 0);
   EXPECT_EQ(rocjitsu::retain_memory_backing_export_policy(conflicting, kFlags ^ 1), -1);
+  EXPECT_EQ(errno, EEXIST);
+  EXPECT_EQ(rocjitsu::retain_memory_backing_export_policy(conflicting, kFlags, kGpuId + 1), -1);
   EXPECT_EQ(errno, EEXIST);
   EXPECT_EQ(close(conflicting), 0);
   struct stat native_info {
@@ -263,12 +272,27 @@ void check_export_policy_without_memfd_xattrs() {
   ASSERT_NE(view, MAP_FAILED);
   EXPECT_EQ(view[17], 0x5a);
   EXPECT_EQ(munmap(view, 4096), 0);
-  EXPECT_EQ(rocjitsu::reopen_memory_backing(alias, O_RDWR), -1);
-  EXPECT_EQ(errno, EACCES);
+  // A caller with CAP_DAC_OVERRIDE can still reopen a mode-000 memfd.
+  // The token must enforce the same permissions as the native descriptor.
+  const int native = open(("/proc/self/fd/" + std::to_string(backing)).c_str(), O_RDWR);
+  if (native < 0) {
+    ASSERT_EQ(errno, EACCES);
+    EXPECT_EQ(rocjitsu::reopen_memory_backing(alias, O_RDWR), -1);
+    EXPECT_EQ(errno, EACCES);
+  } else {
+    ASSERT_EQ(close(native), 0);
+    const int reopened = rocjitsu::reopen_memory_backing(alias, O_RDWR);
+    ASSERT_GE(reopened, 0);
+    EXPECT_EQ(rocjitsu::fcntl_memory_backing(reopened, F_GETFL) & O_ACCMODE, O_RDWR);
+    EXPECT_EQ(close(reopened), 0);
+  }
   ASSERT_EQ(fchmod(backing, 0600), 0);
   const int upgraded = rocjitsu::reopen_memory_backing(alias, O_RDWR);
   ASSERT_GE(upgraded, 0);
   EXPECT_EQ(rocjitsu::fcntl_memory_backing(upgraded, F_GETFL) & O_ACCMODE, O_RDWR);
+  uint32_t owner = 0;
+  ASSERT_EQ(rocjitsu::get_memory_backing_alloc_flags(upgraded, &observed, &owner), 1);
+  EXPECT_EQ(owner, kGpuId);
   auto *writable =
       rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, upgraded, 0);
   ASSERT_NE(writable, MAP_FAILED);
@@ -452,6 +476,113 @@ TEST_F(MemoryBackingDeathTest, FullTmpfsSnapshotReportsNoSpace) {
   ASSERT_EXIT(
       {
         check_snapshot_space_error();
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
+void check_snapshot_with_inflight_descriptors(bool standard_slots_only, bool disk_full = false) {
+  // The isolated file table refuses inherited files it cannot classify as
+  // safe to copy. Without statmount by descriptor, that includes terminals and
+  // regular files such as the CTest log and the death test's stderr capture.
+  // Leave only /dev/null in the standard slots.
+  ASSERT_EQ(syscall(SYS_close_range, 0U, ~0U, 2U /* CLOSE_RANGE_UNSHARE */), 0);
+  for (int fd = 0; fd < 3; ++fd) {
+    ASSERT_EQ(open("/dev/null", O_RDWR | O_CLOEXEC), fd);
+  }
+  if (disk_full) {
+    set_syscall_error(SYS_fallocate, ENOSPC);
+  }
+  ASSERT_EQ(rocjitsu::prepare_memory_keeper(), 0);
+  static std::atomic<unsigned> rejected{0}, requested{0};
+  rocjitsu::libc_passthrough().sendmsg = [](int socket, const msghdr *message, int flags) {
+    if (message->msg_iovlen == 1 &&
+        message->msg_iov[0].iov_len == sizeof(rocjitsu::kmd::KeeperRequest)) {
+      const auto &request =
+          *static_cast<const rocjitsu::kmd::KeeperRequest *>(message->msg_iov[0].iov_base);
+      if (request.operation == rocjitsu::kmd::KeeperOperation::ReserveFile &&
+          message->msg_controllen != 0) {
+        ++rejected;
+        errno = ETOOMANYREFS;
+        return ssize_t{-1};
+      }
+      if (request.operation == rocjitsu::kmd::KeeperOperation::SnapshotFile &&
+          message->msg_controllen == 0) {
+        ++requested;
+      }
+    }
+    return ::sendmsg(socket, message, flags);
+  };
+
+  rlimit file_size{}, files{};
+  ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &file_size), 0);
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &files), 0);
+  const rlimit zero{0, file_size.rlim_max};
+  ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &zero), 0);
+  if (standard_slots_only) {
+    // Keep all private slots below the new soft limit occupied.
+    const int backup = dup(STDIN_FILENO);
+    ASSERT_GE(backup, 3);
+    const int limit = dup(backup);
+    ASSERT_GE(limit, 3);
+    ASSERT_EQ(close(limit), 0);
+    ASSERT_EQ(close(STDIN_FILENO), 0);
+    const rlimit limited{static_cast<rlim_t>(limit), files.rlim_max};
+    ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limited), 0);
+  }
+
+  rocjitsu::PrivateKfdFd output(rocjitsu::PrivateKfdFd::Mode::Busy);
+  std::optional<rocjitsu::FileIdentity> identity;
+  constexpr std::string_view contents = "procfs snapshot\n";
+  const int fd =
+      rocjitsu::publish_proc_snapshot(output, identity, contents.data(), contents.size());
+  const int error = errno;
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &files), 0);
+  ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &file_size), 0);
+  EXPECT_EQ(rejected.load(), 1u);
+  EXPECT_EQ(requested.load(), 1u);
+  if (disk_full) {
+    EXPECT_EQ(fd, -1);
+    EXPECT_EQ(error, ENOSPC);
+    EXPECT_FALSE(output);
+    EXPECT_FALSE(identity);
+    return;
+  }
+  ASSERT_GE(fd, 0) << std::strerror(error);
+  if (standard_slots_only) {
+    EXPECT_EQ(fd, STDIN_FILENO);
+  }
+  EXPECT_EQ(output.get(), fd);
+  EXPECT_EQ(identity, rocjitsu::PrivateKfdFd::snapshot_identity(fd));
+  EXPECT_EQ(fcntl(fd, F_GETFD), FD_CLOEXEC);
+  EXPECT_EQ(fcntl(fd, F_GETFL) & O_ACCMODE, O_RDONLY);
+  std::array<char, contents.size()> buffer{};
+  ASSERT_EQ(read(fd, buffer.data(), buffer.size()), static_cast<ssize_t>(contents.size()));
+  EXPECT_EQ(std::string_view(buffer.data(), buffer.size()), contents);
+}
+
+TEST_F(MemoryBackingDeathTest, SnapshotSurvivesInflightDescriptorLimit) {
+  ASSERT_EXIT(
+      {
+        check_snapshot_with_inflight_descriptors(false);
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(MemoryBackingDeathTest, SnapshotWithOnlyStdioSlotsSurvivesInflightDescriptorLimit) {
+  ASSERT_EXIT(
+      {
+        check_snapshot_with_inflight_descriptors(true);
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(MemoryBackingDeathTest, SnapshotRecoveryReportsNoSpace) {
+  ASSERT_EXIT(
+      {
+        check_snapshot_with_inflight_descriptors(false, true);
         _exit(::testing::Test::HasFailure() ? 1 : 0);
       },
       ::testing::ExitedWithCode(0), "");
@@ -2014,7 +2145,8 @@ std::promise<void> allocation_send_entered;
 std::atomic<bool> release_allocation_send{false};
 
 ssize_t send_after_release(int socket, const msghdr *message, int flags) {
-  if (delay_allocation_send) {
+  // Older kernels authenticate the connection before sending the allocation.
+  if (delay_allocation_send && !is_identify_request(message)) {
     delay_allocation_send = false;
     allocation_send_entered.set_value();
     release_allocation_send.wait(false);
@@ -2043,7 +2175,7 @@ void check_delayed_allocation() {
     close(retained);
     return;
   }
-  // The allocation has connected but deliberately sent nothing. The helper
+  // The allocation has connected but has not sent its request. The helper
   // must keep serving existing tokens instead of blocking on that connection.
   auto reopened = std::async(std::launch::async,
                              [&] { return rocjitsu::reopen_memory_backing(retained, O_RDONLY); });
@@ -2062,12 +2194,17 @@ void check_delayed_allocation() {
 }
 
 TEST_F(MemoryBackingDeathTest, DelayedAllocationDoesNotBlockTokenReopens) {
-  ASSERT_EXIT(
-      {
-        check_delayed_allocation();
-        _exit(::testing::Test::HasFailure() ? 1 : 0);
-      },
-      ::testing::ExitedWithCode(0), "");
+  for (bool legacy : {false, true}) {
+    ASSERT_EXIT(
+        {
+          if (legacy) {
+            set_syscall_error(SYS_pidfd_open, ENOSYS);
+          }
+          check_delayed_allocation();
+          _exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "");
+  }
 }
 
 bool truncated_reply = false;
@@ -2530,6 +2667,111 @@ TEST_F(MemoryBackingDeathTest, InodeZeroSystemVAliasesShareTransactionStripe) {
   if (skipped) {
     GTEST_SKIP() << "IPC namespace creation is unavailable";
   }
+}
+
+void check_read_only_offset_alias(bool force_text) {
+  const int fd = memfd_create("shared-offset", MFD_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(ftruncate(fd, 2 * kSize), 0);
+  struct stat backing {};
+  ASSERT_EQ(fstat(fd, &backing), 0);
+  const int reader = open(("/proc/self/fd/" + std::to_string(fd)).c_str(), O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(reader, 0);
+  auto *all =
+      static_cast<char *>(mmap(nullptr, 2 * kSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+  ASSERT_NE(all, MAP_FAILED);
+  void *tail = mmap(nullptr, kSize, PROT_READ, MAP_SHARED, reader, kSize);
+  ASSERT_NE(tail, MAP_FAILED);
+  close(reader);
+  close(fd);
+
+  if (force_text) {
+    set_syscall_error(SYS_ioctl, ENOTTY);
+  } else {
+    const int maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(maps, 0);
+    struct procmap_query query {};
+    query.size = sizeof(query);
+    query.query_addr = reinterpret_cast<uintptr_t>(all);
+    if (ioctl(maps, PROCMAP_QUERY, &query) == 0) {
+      // Only a complete ioctl walk can produce the file keys below.
+      set_syscall_error(SYS_read, EIO);
+      set_syscall_error(SYS_pread64, EIO);
+    } else {
+      ASSERT_TRUE(errno == ENOTTY || errno == ENOSYS || errno == EPERM || errno == EACCES)
+          << strerror(errno);
+    }
+    close(maps);
+  }
+
+  using Access = rocjitsu::amdgpu::LegacyAddressSpaceTestAccess;
+  rocjitsu::test::ScopedHostMappingObservation observation(true);
+  const uintptr_t base =
+      Access::shared_backing_base(major(backing.st_dev), minor(backing.st_dev), backing.st_ino);
+  EXPECT_EQ(Access::backing_key_for(all), base);
+  EXPECT_EQ(Access::backing_key_for(all + kSize), base + kSize);
+  EXPECT_EQ(Access::backing_key_for(tail), base + kSize);
+
+  const auto lock = rocjitsu::host_mapping_lock().lock_exclusive();
+  EXPECT_EQ(munmap(all, 2 * kSize), 0);
+  EXPECT_EQ(munmap(tail, kSize), 0);
+}
+
+TEST_F(MemoryBackingDeathTest, ReadOnlyOffsetAliasUsesFileKeyWithAndWithoutProcmapQuery) {
+  // Each child can disable one reader without affecting the other.
+  for (bool force_text : {false, true}) {
+    SCOPED_TRACE(force_text);
+    ASSERT_EXIT(
+        {
+          check_read_only_offset_alias(force_text);
+          _exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "");
+  }
+}
+
+TEST(MemoryBackingTest, ConcurrentTextScansPreserveStablePagePermissions) {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  constexpr size_t count = 384;
+  auto *region = static_cast<uint8_t *>(
+      mmap(nullptr, page * count, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(region, MAP_FAILED);
+  // Split the text across many reads. A native mapping change ahead
+  // of the stable pages shifts their byte offsets in /proc/self/maps.
+  for (size_t i = 32; i < count; i += 2) {
+    ASSERT_EQ(mprotect(region + i * page, page, PROT_READ), 0);
+  }
+  std::atomic<unsigned> errors{0};
+  std::jthread changes([&](std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      for (size_t i = 0; i < 32; i += 2) {
+        if (syscall(SYS_mprotect, region + i * page, page, PROT_READ)) {
+          ++errors;
+        }
+      }
+      if (syscall(SYS_mprotect, region, page * 32, PROT_READ | PROT_WRITE)) {
+        ++errors;
+      }
+    }
+  });
+  {
+    std::array<std::jthread, 4> readers;
+    for (auto &reader : readers) {
+      reader = std::jthread([&] {
+        set_syscall_error(SYS_ioctl, ENOTTY);
+        for (int scan = 0; scan != 64; ++scan) {
+          if (rocjitsu::amdgpu::LegacyAddressSpaceTestAccess::page_writability(
+                  region + (count - 1) * page) != rocjitsu::amdgpu::PageWritability::Writable) {
+            ++errors;
+          }
+        }
+      });
+    }
+  }
+  changes.request_stop();
+  changes.join();
+  EXPECT_EQ(errors.load(), 0u);
+  EXPECT_EQ(munmap(region, page * count), 0);
 }
 
 void check_file_export_across_ipc_namespaces() {
@@ -3126,6 +3368,62 @@ TEST_F(MemoryBackingDeathTest, TokenSupportsDmaBufSeekContract) {
         _exit(::testing::Test::HasFailure() ? 1 : 0);
       },
       ::testing::ExitedWithCode(0), "");
+}
+
+// mincore() reports one residency entry per host page. Each entry must gate exactly
+// that page: walking 4 KiB chunks with per-host-page entries skips data on hosts
+// whose pages are 16 KiB or 64 KiB.
+TEST(ResidentPageCopyTest, CopiesExactlyTheResidentPagesForEachPageSize) {
+  for (size_t page_size : {size_t{4096}, size_t{16384}, size_t{65536}}) {
+    SCOPED_TRACE(page_size);
+    const size_t length = 4 * page_size + 100;
+    const std::array<uint8_t, 5> resident{1, 0, 0, 1, 1};
+    std::vector<uint8_t> source(length);
+    for (size_t i = 0; i < length; ++i) {
+      source[i] = static_cast<uint8_t>(i % 251 + 1);
+    }
+    std::vector<uint8_t> destination(length, 0);
+
+    rocjitsu::copy_resident_pages(destination.data(), source.data(), length, page_size, resident);
+
+    size_t mismatches = 0;
+    for (size_t i = 0; i < length; ++i) {
+      mismatches += destination[i] != (resident[i / page_size] ? source[i] : 0);
+    }
+    EXPECT_EQ(mismatches, 0u);
+  }
+}
+
+TEST(ResidentPageCopyTest, HostCopySkipsUntouchedPages) {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  auto *source = static_cast<uint8_t *>(
+      mmap(nullptr, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(source, MAP_FAILED);
+  // Keep transparent huge pages from faulting in pages 1 and 3 along with 0 and 2. Kernels without
+  // THP reject the advice with EINVAL, which is fine here.
+  madvise(source, 4 * page, MADV_NOHUGEPAGE);
+  std::memset(source, 0x11, page);
+  std::memset(source + 2 * page, 0x22, page);
+  std::vector<uint8_t> destination(4 * page, 0xAA);
+
+  std::array<unsigned char, 4> residency{};
+  ASSERT_EQ(mincore(source, 4 * page, residency.data()), 0);
+  if ((residency[1] & 1) != 0 || (residency[3] & 1) != 0) {
+    munmap(source, 4 * page);
+    GTEST_SKIP() << "untouched page 1 or 3 is resident (huge page?); the test needs them absent";
+  }
+
+  ASSERT_EQ(rocjitsu::copy_resident_host_pages(destination.data(), source, 4 * page), 0);
+
+  const auto page_holds = [&](size_t index, uint8_t value) {
+    return std::all_of(destination.begin() + index * page, destination.begin() + (index + 1) * page,
+                       [value](uint8_t byte) { return byte == value; });
+  };
+  EXPECT_TRUE(page_holds(0, 0x11));
+  EXPECT_TRUE(page_holds(1, 0xAA));
+  EXPECT_TRUE(page_holds(2, 0x22));
+  EXPECT_TRUE(page_holds(3, 0xAA));
+  munmap(source, 4 * page);
 }
 
 } // namespace

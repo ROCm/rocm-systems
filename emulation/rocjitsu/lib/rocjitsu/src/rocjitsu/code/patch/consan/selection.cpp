@@ -3,7 +3,9 @@
 
 #include "rocjitsu/code/patch/consan/prepare.h"
 
+#include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/consan/image/artifact.h"
+#include "rocjitsu/code/patch/code_object_patcher.h"
 #include "util/diagnostic.h"
 #include "util/log.h"
 #include "util/utf8.h"
@@ -32,6 +34,8 @@ std::string_view reason_name(InputErrorCode code) {
   switch (code) {
   case InputErrorCode::None:
     return "none";
+  case InputErrorCode::NothingToRewrite:
+    return "nothing_to_rewrite";
   case InputErrorCode::InvalidImage:
     return "invalid_image";
   case InputErrorCode::UnsupportedTarget:
@@ -60,12 +64,13 @@ void json_string(std::ostream &out, std::string_view value) {
   constexpr char digits[] = "0123456789abcdef";
   out << '"';
   for (const unsigned char ch : value) {
-    if (ch == '"' || ch == '\\')
+    if (ch == '"' || ch == '\\') {
       out << '\\' << ch;
-    else if (ch < 32)
+    } else if (ch < 32) {
       out << "\\u00" << digits[ch >> 4] << digits[ch & 15];
-    else
+    } else {
       out << ch;
+    }
   }
   out << '"';
 }
@@ -85,8 +90,9 @@ std::string_view stage_name(PreparationStage stage) {
 void json_digest(std::ostream &out, const Digest &digest) {
   constexpr char digits[] = "0123456789abcdef";
   out << '"';
-  for (const uint8_t byte : digest)
+  for (const uint8_t byte : digest) {
     out << digits[byte >> 4] << digits[byte & 15];
+  }
   out << '"';
 }
 
@@ -96,7 +102,7 @@ FailureOr<PreparationResult>
 prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile &target,
                           std::span<const std::string_view> entries, InputError &error,
                           FlatPolicy flat_policy, ScopeKind scope, SiteSelection site_selection,
-                          WorkgroupSelection workgroups, CellSelection cells) {
+                          WorkgroupSelection workgroups, CellSelection cells, uint32_t quota) {
   error = {};
   const InputLimits limits;
   if (entries.size() > kImageEntryLimit || original.size() > limits.image_bytes) {
@@ -132,6 +138,12 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
              .message = "site, workgroup, and cell sampling apply only to the LDS profile"};
     return Result::failure();
   }
+  if (scope == ScopeKind::ExecutionTrace && quota != kAddressGroupsPerSite) {
+    error = {.code = InputErrorCode::ResourceLimit,
+             .text_offset = {},
+             .message = "address groups per site apply only to the LDS profile"};
+    return Result::failure();
+  }
   if (site_selection.stride == 0 || site_selection.offset >= site_selection.stride ||
       !workgroups.valid() || !cells.valid()) {
     error = {.code = InputErrorCode::ResourceLimit,
@@ -160,15 +172,32 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
   const FailureOr<NativeImageInventory> inventory =
       inspect_native_image(original, target.name, diagnostic.emitter());
   if (inventory.failed()) {
+    // Native inspection also refuses an object with no code, which has nothing to instrument.
+    const AmdGpuCodeObject object(original.data(), original.size());
+    ElfAssumption broken = ElfAssumption::OneExecutableText;
+    if (RewritableCodeObject::verify(object, broken).failed() &&
+        broken == ElfAssumption::ContainsCode) {
+      error = {.code = InputErrorCode::NothingToRewrite,
+               .text_offset = {},
+               .message = std::string(elf_assumption_message(broken))};
+      return Result::failure();
+    }
     error = {
         .code = InputErrorCode::InvalidImage, .text_offset = {}, .message = diagnostic.message()};
+    return Result::failure();
+  }
+  if (!supported_address_quota(quota, inventory.value().wave_size)) {
+    error = {.code = InputErrorCode::ResourceLimit,
+             .text_offset = {},
+             .message = "address groups per site must be a power of two up to the wave size"};
     return Result::failure();
   }
   std::vector<std::string_view> automatic_entries;
   if (entries.empty()) {
     automatic_entries.reserve(inventory.value().entries.size());
-    for (const ImageEntryFacts &entry : inventory.value().entries)
+    for (const ImageEntryFacts &entry : inventory.value().entries) {
       automatic_entries.push_back(entry.binding.name);
+    }
     entries = automatic_entries;
   }
   for (const std::string_view entry : entries) {
@@ -203,8 +232,9 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
       if (scope != ScopeKind::ExecutionTrace) {
         const FailureOr<std::optional<NoProbesNeededProof>> applicability =
             input.value().inspect_no_lds_memory(binding->key, error);
-        if (applicability.failed())
+        if (applicability.failed()) {
           return Result::failure();
+        }
         if (applicability.value()) {
           entry.no_probes_needed = applicability.value();
           entry.stage = PreparationStage::Applicability;
@@ -232,27 +262,37 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
     }
   }
   if (!selected.empty()) {
-    FailureOr<PreparedImageArtifact> artifact = prepare_image(
-        original, target, selected, error, flat_policy, scope, site_selection, workgroups, cells);
+    FailureOr<PreparedImageArtifact> artifact =
+        prepare_image(original, target, selected, error, flat_policy, scope, site_selection,
+                      workgroups, cells, quota);
     if (artifact.succeeded()) {
       result.artifact = std::move(artifact.value());
     } else {
-      if (error.code != InputErrorCode::UnsupportedControlTransferRange)
+      // Individual ISA qualification already succeeded. Only recovery-marked
+      // callable capability failures may retry a late UnsupportedInstruction;
+      // native preservation uses the same code and must remain a hard failure.
+      if (error.code != InputErrorCode::UnsupportedControlTransferRange &&
+          !(error.code == InputErrorCode::UnsupportedInstruction &&
+            error.recovery == InputErrorRecovery::NativeCallableCapability)) {
         return Result::failure();
+      }
       std::vector<std::string_view> accepted;
       for (EntryPreparation &entry : result.entries) {
-        if (!entry.instrumented)
+        if (!entry.instrumented) {
           continue;
+        }
         accepted.push_back(entry.entry);
         InputError candidate_error;
         FailureOr<PreparedImageArtifact> candidate =
             prepare_image(original, target, accepted, candidate_error, flat_policy, scope,
-                          site_selection, workgroups, cells);
+                          site_selection, workgroups, cells, quota);
         if (candidate.succeeded()) {
           result.artifact = std::move(candidate.value());
           continue;
         }
-        if (candidate_error.code != InputErrorCode::UnsupportedControlTransferRange) {
+        if (candidate_error.code != InputErrorCode::UnsupportedControlTransferRange &&
+            !(candidate_error.code == InputErrorCode::UnsupportedInstruction &&
+              candidate_error.recovery == InputErrorRecovery::NativeCallableCapability)) {
           error = std::move(candidate_error);
           return Result::failure();
         }
@@ -266,8 +306,9 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
   }
   if (result.artifact) {
     for (const EntryPreparation &entry : result.entries) {
-      if (!entry.no_probes_needed)
+      if (!entry.no_probes_needed) {
         continue;
+      }
       const std::vector<ImageEntryFacts>::iterator native =
           std::ranges::find(result.artifact->facts.entries, entry.key, &ImageEntryFacts::key);
       if (native == result.artifact->facts.entries.end() ||
@@ -294,11 +335,13 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
 
 std::string render_preparation_report(const PreparationResult &result) {
   if (result.inventory_entries > kImageEntryLimit ||
-      result.entries.size() > result.inventory_entries)
+      result.entries.size() > result.inventory_entries) {
     return {};
+  }
   for (const EntryPreparation &entry : result.entries) {
-    if (entry.instrumented && entry.no_probes_needed)
+    if (entry.instrumented && entry.no_probes_needed) {
       return {};
+    }
     if (entry.no_probes_needed &&
         (result.requested_scope == ScopeKind::ExecutionTrace ||
          entry.no_probes_needed->version != 1 ||
@@ -309,8 +352,9 @@ std::string render_preparation_report(const PreparationResult &result) {
          std::ranges::all_of(entry.no_probes_needed->code_sha256,
                              [](uint8_t byte) { return byte == 0; }) ||
          entry.stage != PreparationStage::Applicability ||
-         entry.reason.code != InputErrorCode::None || entry.reason.text_offset))
+         entry.reason.code != InputErrorCode::None || entry.reason.text_offset)) {
       return {};
+    }
   }
   const size_t instrumented = static_cast<size_t>(std::ranges::count_if(
       result.entries, [](const EntryPreparation &entry) { return entry.instrumented; }));
@@ -323,13 +367,15 @@ std::string render_preparation_report(const PreparationResult &result) {
   out << "{\"schema_version\":2,\"outcome\":\""
       << (result.artifact ? "instrumented" : "native_only") << "\",\"original_sha256\":\"";
   constexpr char digits[] = "0123456789abcdef";
-  for (const uint8_t byte : result.original.sha256)
+  for (const uint8_t byte : result.original.sha256) {
     out << digits[byte >> 4] << digits[byte & 15];
+  }
   out << "\",\"selection_profile\":";
-  if (result.artifact)
+  if (result.artifact) {
     json_digest(out, result.artifact->facts.selection_profile);
-  else
+  } else {
     out << "null";
+  }
   out << ",\"original_bytes\":" << result.original.bytes << ",\"target\":" << result.target
       << ",\"requested_scope\":\""
       << (result.requested_scope == ScopeKind::ExecutionTrace ? "execution_trace" : "lds")
@@ -343,8 +389,9 @@ std::string render_preparation_report(const PreparationResult &result) {
       << "\",\"entries\":[";
   bool first = true;
   for (const EntryPreparation &entry : result.entries) {
-    if (!first)
+    if (!first) {
       out << ',';
+    }
     first = false;
     out << "{\"entry\":";
     json_string(out, entry.entry);
@@ -354,10 +401,11 @@ std::string render_preparation_report(const PreparationResult &result) {
         << "\",\"stage\":\"" << stage_name(entry.stage) << "\",\"reason_code\":";
     json_string(out, reason_name(entry.reason.code));
     out << ",\"text_offset\":";
-    if (entry.reason.text_offset)
+    if (entry.reason.text_offset) {
       out << *entry.reason.text_offset;
-    else
+    } else {
       out << "null";
+    }
     out << ",\"reason\":";
     json_string(out, entry.reason.message);
     out << ",\"no_probes_needed\":";

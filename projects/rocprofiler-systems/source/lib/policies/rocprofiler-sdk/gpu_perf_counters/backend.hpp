@@ -12,7 +12,7 @@ namespace rocprofsys::policies::gpu_perf_counters
 {
 
 /// @brief Contract required of the rocprofiler-sdk backend by
-/// rocprofsys::pmc::collectors::gpu_perf_counter::device and
+/// rocprofsys::pmc::readers::gpu_perf_counter::device and
 /// rocprofsys::pmc::device_providers::rocprofiler_sdk::provider: context lifecycle plus
 /// the device-counting (GPU perf-counter) API. Does not cover the buffer/callback
 /// tracing-service API used by the KFD event domains — see

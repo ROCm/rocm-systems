@@ -41,6 +41,7 @@ construct_spm_interface()
     cached->spm_delete_packets             = &aqlprofile_spm_delete_packets;
     cached->spm_start                      = &aqlprofile_spm_start;
     cached->spm_stop                       = &aqlprofile_spm_stop;
+    cached->spm_get_timestamps             = &aqlprofile_spm_get_timestamps;
     cached->spm_decode_stream_v1           = &aqlprofile_spm_decode_stream_v1;
     cached->spm_decode_query               = &aqlprofile_spm_decode_query;
     cached->spm_decode_shader_engine       = &aqlprofile_spm_decode_shader_engine;

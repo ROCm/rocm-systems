@@ -26,8 +26,9 @@ read_ds_offset0_field(rj_code_target_id_t target, std::span<const uint32_t> sour
        target != ROCJITSU_CODE_TARGET_GFX1100 && target != ROCJITSU_CODE_TARGET_GFX1200 &&
        target != ROCJITSU_CODE_TARGET_GFX1201 && target != ROCJITSU_CODE_TARGET_GFX1250 &&
        target != ROCJITSU_CODE_TARGET_GFX1251) ||
-      source.size() != 2 || (source[0] & kFormatMask) != kDsFormat)
+      source.size() != 2 || (source[0] & kFormatMask) != kDsFormat) {
     return std::nullopt;
+  }
   return source[0] & 0xffu;
 }
 
@@ -40,8 +41,9 @@ read_ds_offset0_field(rj_code_target_id_t target, std::span<const uint32_t> sour
 [[nodiscard]] inline std::optional<std::array<uint32_t, 2>>
 replace_ds_offset0_field(rj_code_target_id_t target, std::span<const uint32_t> source,
                          uint32_t raw_offset0) {
-  if (raw_offset0 > 255 || !read_ds_offset0_field(target, source))
+  if (raw_offset0 > 255 || !read_ds_offset0_field(target, source)) {
     return std::nullopt;
+  }
   return std::array<uint32_t, 2>{(source[0] & ~0xffu) | raw_offset0, source[1]};
 }
 

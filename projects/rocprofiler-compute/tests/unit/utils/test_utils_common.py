@@ -12,10 +12,10 @@ from collections import OrderedDict
 from pathlib import Path
 from unittest import mock
 
-import common
 import pytest
 
 import utils.utils_common as utils_common
+from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import canonical_config_arch
 
 LISTED_METRIC_IDS = ["0", "2", "2.1", "2.1.0", "2.1.1", "18", "18.1", "18.1.0", "18.2"]
@@ -736,7 +736,7 @@ def test_convert_metric_id_to_panel_info_edge_case_dot_only():
         utils_common.convert_metric_id_to_panel_info(".02")
 
 
-@pytest.mark.parametrize("gpu_arch", sorted(common.SUPPORTED_ARCHS))
+@pytest.mark.parametrize("gpu_arch", sorted(mi_gpu_specs.get_gpu_series_dict()))
 def test_get_arch_alias_to_panel_id_finds_template_aliases(gpu_arch):
     assert utils_common.get_arch_alias_to_panel_id(gpu_arch)
 
@@ -1123,8 +1123,6 @@ class TestBuildMetricDetails:
             "header": header,
             "metric": {metric_name: expression_values},
         }
-        if "expr" in expression_values:
-            table["cli_style"] = "simple_box"
 
         panel_configs = OrderedDict()
         panel_configs[200] = {
@@ -1360,14 +1358,6 @@ def test_canonical_config_arch_maps_variants_to_shared_dir():
     assert canonical_config_arch("gfx1200") == "gfx120x"
     assert canonical_config_arch("gfx1201") == "gfx120x"
     assert canonical_config_arch("gfx942") == "gfx942"
-
-
-@pytest.mark.misc
-def test_is_gfx1250_matches_only_the_supported_architecture():
-    assert utils_common.is_gfx1250("gfx1250")
-    assert not utils_common.is_gfx1250("gfx12500")
-    assert not utils_common.is_gfx1250("gfx1251")
-    assert not utils_common.is_gfx1250(None)
 
 
 @pytest.mark.parametrize(

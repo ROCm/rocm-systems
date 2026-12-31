@@ -24,6 +24,7 @@ from test_fake_gpu import (  # noqa: F401 (tools is a fixture)
     _created_id,
     tools,
 )
+from test_fake_gpu_job_limits import JOB_FIELD_GROUP, RDC_ST_OK, Client
 
 MASK = "amdsmi_set_gpu_event_notification_mask"
 INIT = "amdsmi_init_gpu_event_notification"
@@ -44,9 +45,20 @@ def _samples(base):
 class Dmon:
     """`rdci dmon` in the background, so that a test can act while it watches."""
 
-    def __init__(self, d, fields, gpus, samples):
-        self.timeout = samples * 0.25 + 10 * FACTOR
-        cmd = [d.rdci_path, "dmon", "-e", fields, "-i", gpus, "-c", str(samples), "-d", "250"]
+    def __init__(self, d, fields, gpus, samples, delay_ms=250):
+        self.timeout = samples * delay_ms / 1000 + 10 * FACTOR
+        cmd = [
+            d.rdci_path,
+            "dmon",
+            "-e",
+            fields,
+            "-i",
+            gpus,
+            "-c",
+            str(samples),
+            "-d",
+            str(delay_ms),
+        ]
         cmd += ["-u", "--host", f"127.0.0.1:{d.port}"]
         self.proc = subprocess.Popen(
             cmd, env=d.rdci_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
@@ -74,7 +86,7 @@ def _wait_for_call(d, api, gpu, since, timeout=10):
         time.sleep(0.05)
 
 
-def _watch_events(d, fields, gpus, base_samples=24, before_arm=None):
+def _watch_events(d, fields, gpus, base_samples=24, before_arm=None, samples=None, delay_ms=250):
     """`rdci dmon -e <fields> -i <gpus>`, arming the fake's events while it watches.
 
     dmon's first read, right after its watch, discards what the cache holds already, and an armed
@@ -83,7 +95,7 @@ def _watch_events(d, fields, gpus, base_samples=24, before_arm=None):
     between, while dmon watches.
     """
     since = len(d.calls())
-    dmon = Dmon(d, fields, gpus, _samples(base_samples))
+    dmon = Dmon(d, fields, gpus, samples or _samples(base_samples), delay_ms)
     _wait_for_call(d, MASK, int(gpus.split(",")[0]), since)
     time.sleep(1.5 * FACTOR)
     if before_arm is not None:
@@ -148,6 +160,15 @@ def test_two_events_of_one_kind_in_one_read_are_both_shown(tools, tmp_path):
         assert _watch_events(d, "2000", "0") == [(0, "VM_PAGE_FAULT", "fake event 1")] * 2
 
 
+def test_a_burst_of_events_is_all_shown_after_the_cache_is_trimmed(tools, tmp_path):
+    # 30 events of one field reach the cache in one listen, and RDC trims the cache to the
+    # watch's limits about once a second; dmon reads it once, seconds later. With dmon's old
+    # limit of 10 samples it showed the newest 10.
+    with _rdcd(tools, tmp_path, RDC_FAKE_EVENTS=",".join(["1@0"] * 30)) as d:
+        events = _watch_events(d, "2000", "0", samples=1, delay_ms=round(5000 * FACTOR))
+        assert events == [(0, "VM_PAGE_FAULT", "fake event 1")] * 30
+
+
 def test_a_job_keeps_its_process_events_after_a_watch_of_another_event(tools, tmp_path):
     with _rdcd(tools, tmp_path, RDC_FAKE_EVENT_MASKS="1", RDC_FAKE_EVENTS="12@0,13@0") as d:
         d.ok("stats", "-s", "job", "-g", _group(d, "job", "0"))
@@ -192,15 +213,22 @@ def test_the_last_job_on_a_gpu_stops_its_process_events(tools, tmp_path):
 
 
 def test_a_job_stop_that_fails_still_stops_its_process_events(tools, tmp_path):
-    # The job's group is gone, so the stop fails at the job's unwatch; it released the job's
-    # listeners before that.
+    # A client unwatched the job fields, and rdcd drops an ended watch within about a second,
+    # so the stop fails at the job's unwatch; it released the job's listeners before that.
     with _rdcd(tools, tmp_path) as d:
         gid = _group(d, "job", "0")
         d.ok("stats", "-s", "job", "-g", gid)
-        d.ok("group", "-d", gid)
+        client = Client(d)
+        try:
+            deadline = time.monotonic() + 10 * FACTOR
+            while client.unwatch(int(gid), JOB_FIELD_GROUP) == RDC_ST_OK:
+                assert time.monotonic() < deadline, "rdcd kept the job's watch"
+                time.sleep(0.1)
+        finally:
+            client.close()
         since = len(d.calls())
         r = d.rdci("stats", "-x", "job")
-        assert r.returncode != 0, f"the stop of a job without its group succeeded\n{r.stdout}"
+        assert r.returncode != 0, f"the stop of a job without its watch succeeded\n{r.stdout}"
         calls = [(a, g) for a, g, _ in d.calls()[since:]]
         assert (STOP, 0) in calls, calls
 

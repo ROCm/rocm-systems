@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="453" height="120" viewBox="-19 5 793 210" role="img" aria-label="rocjitsu">
+  <title>rocjitsu</title>
+  <desc>A faceted rock wearing a red belt forms the o in rocjitsu.</desc>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .lettering { fill: #f4f7fd; }
+      .stone { fill: #57657b; }
+      .crown { fill: #90a1ba; }
+      .highlight { fill: #b9c9de; }
+      .top-left { fill: #76879f; }
+      .left { fill: #63728c; }
+      .top-right { fill: #6d809b; }
+      .right { fill: #617087; }
+      .face { fill: #3c4657; }
+      .base { fill: #63718a; }
+      .shadow { fill: #465572; }
+      .eye { fill: #fafcff; }
+      .red { fill: #ff3e4d; }
+      .pupil { fill: #161823; }
+      .brow { fill: #191f2b; }
+      .tail-right { fill: #d02a42; }
+      .tail-left { fill: #f4354c; }
+      .seam { stroke: #d02a42; }
+      .knot { fill: #ff6267; }
+    }
+  </style>
+  <g id="letters">
+    <g id="r" fill="#23262B" transform="translate(10 90) skewX(-13) translate(0 -90)" class="lettering">
+      <path fill-rule="evenodd" d="M0 60H32V71L48 60H91L80 90H49L33 101V146L0 163Z"/>
+    </g>
+    <g id="cjitsu" fill="#23262B" transform="translate(252 130) skewX(-13) translate(0 -130)" class="lettering">
+      <path fill-rule="evenodd" d="M27 60H96L85 89H46L34 97V122L47 131H95L84 160H27L0 141V79Z"/>
+      <path transform="translate(104 0)" fill-rule="evenodd" d="M0 60H34V170L-12 203H-77L-43 179H-24L0 162Z M-2 35L17 17L36 31L17 49Z"/>
+      <path transform="translate(150 0)" fill-rule="evenodd" d="M0 60H34V146L0 163Z M-2 35L17 17L36 31L17 49Z"/>
+      <path transform="translate(193 0)" fill-rule="evenodd" d="M10 40L44 23V60H83L72 89H44V122L57 131H82L71 160H37L10 141V89H-3L4 60H10Z"/>
+      <path transform="translate(277 0)" fill-rule="evenodd" d="M25 60H107L97 86H42L34 92L38 96L83 102L103 116V142L78 160H-4L7 131H61L69 125L65 121L20 115L0 104V78Z"/>
+      <path transform="translate(392 0)" fill-rule="evenodd" d="M0 60H34V122L47 131H67V60H101V146L67 163V153L56 160H27L0 141Z"/>
+    </g>
+  </g>
+  <g id="rock">
+    <polygon points="146,44 198,40 230,66 238,112 222,150 180,166 130,160 108,124 114,78" fill="#2a2d33" class="stone"/>
+    <polygon points="146,44 198,40 210,66 132,70" fill="#4b5059" class="crown"/>
+    <polygon points="146,44 170,42 158,56" fill="#5d636d" class="highlight"/>
+    <polygon points="114,78 146,44 132,70" fill="#3d4249" class="top-left"/>
+    <polygon points="114,78 132,70 118,124 108,124" fill="#33373e" class="left"/>
+    <polygon points="198,40 230,66 210,66" fill="#363a41" class="top-right"/>
+    <polygon points="230,66 238,112 226,120 210,66" fill="#212428" class="right"/>
+    <polygon points="132,70 210,66 226,120 118,124" fill="#2e3238" class="face"/>
+    <polygon points="108,124 118,124 226,120 238,112 222,150 180,166 130,160" fill="#1c1e22" class="base"/>
+    <polygon points="226,120 238,112 222,150 180,166 192,142" fill="#17191c" class="shadow"/>
+    <g id="eyes">
+      <path d="M134 90L166 100L164 112H140Z" fill="#f4f6f8" class="eye"/>
+      <path d="M214 88L182 100L184 112H208Z" fill="#f4f6f8" class="eye"/>
+      <circle cx="157" cy="105" r="6.5" fill="#e10f21" class="red"/>
+      <circle cx="196" cy="105" r="6.5" fill="#e10f21" class="red"/>
+      <circle cx="157" cy="105" r="3" fill="#0d0e10" class="pupil"/>
+      <circle cx="196" cy="105" r="3" fill="#0d0e10" class="pupil"/>
+      <path d="M126 80L170 95L169 101L131 89Z" fill="#0e0f11" class="brow"/>
+      <path d="M222 78L178 95L179 101L217 87Z" fill="#0e0f11" class="brow"/>
+    </g>
+    <g id="belt">
+      <path d="M199 152L212 148L226 188L210 195Z" fill="#a80a18" class="tail-right"/>
+      <path d="M186 150L201 152L190 198L173 192Z" fill="#c90d1d" class="tail-left"/>
+      <path d="M105 121Q170 141 234 127L227 147Q170 160 115 141Z" fill="#e10f21" class="red"/>
+      <path d="M109 131Q170 151 231 137" fill="none" stroke="#a80a18" stroke-width="1.5" class="seam"/>
+      <polygon points="184,130 208,127 212,153 188,157" fill="#f01c2e" class="knot"/>
+      <path d="M190 132L205 154" fill="none" stroke="#a80a18" stroke-width="2" class="seam"/>
+    </g>
+  </g>
+</svg>

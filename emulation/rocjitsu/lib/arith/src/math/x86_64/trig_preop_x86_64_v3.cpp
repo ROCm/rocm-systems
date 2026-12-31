@@ -46,7 +46,7 @@ void trig_preop_x86_64_v3(uint32_t exec_mask, uint32_t mode, bool flush_output, 
       value =
           _mm256_and_si256(value, _mm256_cmpgt_epi64(value, _mm256_set1_epi64x(0xfffffffffffff)));
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto one = _mm256_set1_epi64x(0x3ff0000000000000);
       value = _mm256_blendv_epi8(value, one, _mm256_cmpgt_epi64(value, one));
     }

@@ -47,6 +47,18 @@ __device__ __forceinline__ void stagingCheckWavefrontSize() {
 #endif
 }
 
+/* The one definition of which chunks of a target a channel owns. The Type-4 posting
+ * loop and its put-counter drain both need it and must agree exactly: if they drift,
+ * the drain waits for a count that is never reached and the kernel hangs. */
+__device__ __forceinline__ void stagingChannelChunkRange(size_t totalBytes, size_t chunkSize, int channelId,
+                                                         int numChannels, size_t* chunkStart, size_t* numChunks) {
+  const size_t totalChunks = (totalBytes + chunkSize - 1) / chunkSize;
+  const size_t start = (totalChunks * (size_t)channelId) / (size_t)numChannels;
+  const size_t end = (totalChunks * (size_t)(channelId + 1)) / (size_t)numChannels;
+  *chunkStart = start;
+  *numChunks = end - start;
+}
+
 // ============================================================================
 // Error-check macros (host-side only)
 // ============================================================================
@@ -413,10 +425,10 @@ __global__ __launch_bounds__(directThreads(STAGING_WARP_SIZE), 1) void StagingRe
         const StagingTransferPlan& plan = params->rdmaTargets[channel_id][t].plan;
         const int target_rank = params->rdmaTargets[channel_id][t].peerWorldRank;
 
-        size_t total_chunks = (plan.totalBytes + chunkSize - 1) / chunkSize;
-        size_t my_chunk_start = (total_chunks * (size_t)channel_id) / (size_t)numChannels;
-        size_t my_chunk_end = (total_chunks * (size_t)(channel_id + 1)) / (size_t)numChannels;
-        size_t my_num_chunks = my_chunk_end - my_chunk_start;
+        size_t my_chunk_start = 0;
+        size_t my_num_chunks = 0;
+        stagingChannelChunkRange(plan.totalBytes, chunkSize, channel_id, numChannels, &my_chunk_start,
+                                 &my_num_chunks);
 
         size_t chunks_done = 0;
         while (chunks_done < my_num_chunks) {
@@ -470,6 +482,25 @@ __global__ __launch_bounds__(directThreads(STAGING_WARP_SIZE), 1) void StagingRe
           chunks_done += (size_t)batch;
         }
       }
+
+      /* Drain after every target is posted: the counters are per target, so
+       * waiting inside the loop would delay the next target's first put. */
+      if (lane_id == 0) {
+        for (int t = my_tgt_start; t < my_tgt_end; t++) {
+          const StagingTransferPlan& plan = params->rdmaTargets[channel_id][t].plan;
+          size_t drain_chunk_start = 0;
+          size_t my_num_chunks = 0;
+          stagingChannelChunkRange(plan.totalBytes, chunkSize, channel_id, numChannels, &drain_chunk_start,
+                                   &my_num_chunks);
+          if (my_num_chunks == 0) {
+            continue;
+          }
+          const uint64_t puts_done = local_put_counter_base[t] + (uint64_t)my_num_chunks;
+          while (gin.readCounter(params->localRdmaFc[channel_id][t].localPutCounter) < puts_done) {
+          }
+        }
+      }
+      __syncwarp();
     }
 
   } // end source side
@@ -703,16 +734,12 @@ __device__ __forceinline__ void pipe_edge_chunk_range(const StagingPipePeerEdge&
 }
 
 #ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
-#ifndef STAGING_PIPE_SYNC_TIMEOUT_CYCLES
-#define STAGING_PIPE_SYNC_TIMEOUT_CYCLES 10000000000ULL
-#endif
-
 #define PIPE_SPIN_INIT(name) \
-  unsigned long long name##_spin_start = clock64()
+  unsigned long long name##_spin_start = STAGING_PIPE_SYNC_CLOCK()
 #define PIPE_SYNC_TIMEOUT(name, params, epoch, channel_id, peer, progress, expected, observed) \
   do { \
-    const unsigned long long name##_spin_elapsed = clock64() - name##_spin_start; \
-    if (name##_spin_elapsed > STAGING_PIPE_SYNC_TIMEOUT_CYCLES) { \
+    const unsigned long long name##_spin_elapsed = STAGING_PIPE_SYNC_CLOCK() - name##_spin_start; \
+    if (name##_spin_elapsed > (params)->pipeSyncTimeoutTicks) { \
       staging_pipe_sync_timeout((params), (epoch), (channel_id), #name, (peer), (size_t)(progress), \
                                 (uint64_t)(expected), (uint64_t)(observed), name##_spin_elapsed); \
     } \
@@ -1226,7 +1253,7 @@ __global__ __launch_bounds__(pipeTrainerThreads(STAGING_WARP_SIZE), 1) void Stag
 }
 
 /* Generator template knobs:
- *   TmaTileSize        : shared-memory tile size for LSA/TMA pulls.
+ *   TmaTileSize        : shared-memory tile size for LSA/TMA pulls (CUDA; AMD uses one tile per chunk).
  *   DoRdmaSources      : enable trainer/ring RDMA receive + unpack.
  *   DoRingForward      : forward RDMA-received chunks to another RDMA peer.
  *   DoLsaForward       : publish RDMA-received chunks to local LSA followers.
@@ -1241,7 +1268,8 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
   stagingCheckWavefrontSize();
   /* Generator CTAs can be role-specialized at launch:
    *   RDMA phase: poll trainer/ring input and unpack/forward it.
-   *   LSA phase : TMA-pull from an in-domain leader and unpack it.
+   *   LSA phase : pull from an in-domain leader (TMA on CUDA, direct reads on AMD)
+   *               and unpack it.
    * Mixed roles use separate compact launch maps so one CTA does not have to
    * carry both RDMA and LSA work when the rank has both edge types. */
   const int num_channels = params->numChannels;
@@ -1272,6 +1300,9 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
   extern __shared__ char tma_tile_smem[];
   char* tma_tile_base = (char*)(((uintptr_t)tma_tile_smem + 127ULL) & ~127ULL);
 #if defined(__HIP_PLATFORM_AMD__)
+  /* AMD has no TMA (the staging_tma_* primitives are no-ops there), so unpack
+   * reads each queued tile directly from the leader's LSA window. */
+  __shared__ const char* lsa_tile_src[PIPE_GENERATOR_QUEUE_DEPTH];
   barrier_subset_init();
 #endif
 
@@ -1280,8 +1311,9 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
   }
 
   if constexpr (DoLsaSources) {
-    /* Only LSA-source CTAs use TMA.  Their control warp fills shared-memory
-     * tiles, and unpack warps wait on these mbarriers before scattering. */
+    /* Only LSA-source CTAs use TMA (CUDA only; no-ops on AMD).  Their control
+     * warp fills shared-memory tiles, and unpack warps wait on these mbarriers
+     * before scattering. */
     if (threadIdx.x < PIPE_GENERATOR_QUEUE_DEPTH) {
       staging_tma_mbarrier_init(&tma_mbar[threadIdx.x], 1);
     }
@@ -1602,9 +1634,10 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
         if (active && chunks.count > 0 && is_control && lane_id == 0) {
           /* Generator LSA stage A: control warp lane 0.
            *
-           * Poll the local NVLink-domain leader FIFO, issue TMA loads from the
-           * leader's staging window into shared-memory tiles, enqueue each tile
-           * for unpack, and release LSA credits chunk by chunk. */
+           * Poll the local NVLink-domain leader FIFO, enqueue each tile for unpack
+           * (on CUDA after issuing its TMA load from the leader's staging window
+           * into shared memory; on AMD as a pointer into that window), and release
+           * LSA credits chunk by chunk. */
           StagingFlowCtrl poll_fc = source.fc;
           StagingFlowCtrl release_fc = source.fc;
           const uint64_t head_base = staging_cursor_load(lsa_region, source.fc.cursorHeadOffset);
@@ -1652,6 +1685,12 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
                                     logical_chunk, q_tail - PIPE_GENERATOR_QUEUE_DEPTH + 1, q_done);
                 }
                 unsigned int q_idx = q_tail % (unsigned int)PIPE_GENERATOR_QUEUE_DEPTH;
+#if defined(__HIP_PLATFORM_AMD__)
+                /* No shared-memory tile on AMD: the unpack reads the leader's window directly,
+                 * so the whole chunk is one tile. */
+                size_t tile_bytes = this_bytes - tile_offset;
+                lsa_tile_src[q_idx] = remote_src + tile_offset;
+#else
                 size_t tile_bytes = pipe_min_size((size_t)TmaTileSize, this_bytes - tile_offset);
                 char* tma_tile_buf = tma_tile_base + (size_t)q_idx * (size_t)TmaTileSize;
                 /* cp.async.bulk needs a multiple of 16 bytes; with a shorter tail the
@@ -1660,6 +1699,7 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
                 const int tma_bytes = (int)((tile_bytes + 15) & ~(size_t)15);
                 staging_tma_mbarrier_expect(&tma_mbar[q_idx], tma_bytes);
                 staging_tma_load(tma_tile_buf, remote_src + tile_offset, &tma_mbar[q_idx], tma_bytes);
+#endif
 
                 q_desc[q_idx].staging_offset = 0;
                 q_desc[q_idx].byte_start = byte_start + tile_offset;
@@ -1687,9 +1727,11 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
         if (active && chunks.count > 0 && is_unpack) {
           /* Generator LSA stage B: unpack warps.
            *
-           * The unpack leader waits for the queued TMA tile mbarrier, then the
-           * unpack group scatters the tile to destination memory.  The last tile
-           * of each logical chunk advances q_done_chunks for LSA credit release. */
+           * The unpack leader waits for the next queued tile (on CUDA also for its
+           * TMA mbarrier), then the unpack group scatters it to destination memory:
+           * from shared memory on CUDA, directly from the leader's LSA window on AMD.
+           * The last tile of each logical chunk advances q_done_chunks for LSA
+           * credit release. */
           size_t tiles_done = 0;
           size_t chunks_done = 0;
           while (chunks_done < chunks.count) {
@@ -1701,7 +1743,9 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
               }
               __threadfence_block();
               cur_desc = q_desc[tiles_done % (unsigned int)PIPE_GENERATOR_QUEUE_DEPTH];
-#ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
+#if defined(__HIP_PLATFORM_AMD__)
+              /* No TMA tile to wait for on AMD. */
+#elif defined(STAGING_PIPE_SYNC_TIMEOUT_DEBUG)
               PIPE_SPIN_INIT(lsa_tma_mbarrier_wait);
               while (!staging_tma_mbarrier_try_wait(&tma_mbar[cur_desc.tile_buf],
                                                     tma_consumer_phase[cur_desc.tile_buf])) {
@@ -1714,9 +1758,19 @@ __global__ __launch_bounds__(pipeGeneratorThreads(STAGING_WARP_SIZE), 1) void St
               staging_tma_mbarrier_wait(&tma_mbar[cur_desc.tile_buf], tma_consumer_phase[cur_desc.tile_buf]);
 #endif
             }
-            /* Publish the completed TMA tile descriptor to every unpack warp. */
+            /* Publish the tile descriptor (TMA-completed on CUDA) to every unpack warp. */
             barrier_sync_subset(PIPE_GENERATOR_UNPACK_BARRIER_ID, PIPE_GENERATOR_UNPACK_THREADS);
+#if defined(__HIP_PLATFORM_AMD__)
+            /* The unpack barrier synchronizes these waves only at workgroup scope (LDS atomics and
+             * block fences); it publishes the queue descriptor, not the tile. The tile lives in the
+             * leader's staging window, and only the control lane acquired it, in staging_poll. Each
+             * unpack wave needs its own acquire before reading the tile, or its loads can be served
+             * from stale cache lines; this fence lowers to buffer_inv sc0 sc1. */
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            const char* tile_src = lsa_tile_src[cur_desc.tile_buf];
+#else
             const char* tile_src = tma_tile_base + (size_t)cur_desc.tile_buf * (size_t)TmaTileSize;
+#endif
             const StagingPipeCopyLayout& source_layout =
               pipe_plan->lsaSourceLayouts[channel_id][source.copyLayoutIndex];
             pipe_unpack_chunk(user_dst, tile_src, source_layout, cur_desc.byte_start, cur_desc.bytes,
@@ -1808,7 +1862,11 @@ static ncclResult_t launchPipeGeneratorSpecialized(const StagingKernelParams* ho
                                                    StagingKernelParams* devParams, StagingPipeDevicePlan* devPipePlan,
                                                    const StagingPipeCallParams& call, struct ncclDevComm* devCommA,
                                                    struct ncclDevComm* devCommB, int numCtas, cudaStream_t stream) {
+#if defined(__HIP_PLATFORM_AMD__)
+  constexpr int dynamic_smem_bytes = 0;
+#else
   constexpr int dynamic_smem_bytes = DoLsaSources ? (PIPE_GENERATOR_QUEUE_DEPTH * TmaTileSize + 127) : 0;
+#endif
   int grid = numCtas;
   if constexpr (SplitMixedRoleCtas) {
     grid = pipeCountGeneratorRdmaLaunchChannels(hostParams) + pipeCountGeneratorLsaLaunchChannels(hostParams);

@@ -19,9 +19,9 @@ template <Unary Op>
 void half_unary_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                                 const uint32_t *a) {
   for (int lane = 0; lane < 32; lane += 16) {
-    auto value =
-        half_input(_mm512_loadu_si512(a + lane), mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0, mode);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    auto value = half_input(_mm512_loadu_si512(a + lane),
+                            mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0, mode);
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       auto bits = _mm512_castps_si512(value);
       auto tiny = _mm512_cmplt_epi32_mask(_mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX)),
                                           _mm512_set1_epi32(0x38800000));
@@ -43,9 +43,10 @@ void half_unary_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
       value = _mm512_sub_ps(value, _mm512_floor_ps(value));
       value = _mm512_mask_min_ps(value, _mm512_cmp_ps_mask(value, value, _CMP_ORD_Q), value,
                                  _mm512_set1_ps(0x1.ffcp-1f));
-      auto rounded = half_narrow(value, false, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24));
+      auto rounded =
+          half_narrow(value, false, unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24));
       value = _mm512_cvtph_ps(_mm512_cvtepi32_epi16(rounded));
-      if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
         value = _mm512_mask_mov_ps(value,
                                    _mm512_cmp_ps_mask(value, _mm512_set1_ps(0x1p-14f), _CMP_LT_OQ),
                                    _mm512_setzero_ps());
@@ -70,8 +71,8 @@ void half_unary_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
                                  _mm512_setzero_ps());
       value = _mm512_mul_ps(value, _mm512_set1_ps(omod == 3 ? 0.5f : omod == 1 ? 2.0f : 4.0f));
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
-      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+      if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
         value = _mm512_min_ps(_mm512_set1_ps(1), _mm512_max_ps(_mm512_setzero_ps(), value));
         value = _mm512_mask_mov_ps(
             value, _mm512_cmp_ps_mask(value, _mm512_setzero_ps(), _CMP_EQ_OQ), _mm512_setzero_ps());
@@ -79,15 +80,16 @@ void half_unary_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
         value = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1));
       }
     }
-    int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
-    auto narrowed = half_narrow(value, flags & RJ_ARITH_FP16_OVFL);
-    if (!(flags & RJ_ARITH_FP_IEEE_MODE) &&
-        (!(mode & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
-      auto raw =
-          _mm512_and_si512(_mm512_srl_epi32(_mm512_loadu_si512(a + lane),
-                                            _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)),
-                           _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-      raw = _mm512_xor_si512(raw, _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? 0x8000 : 0));
+    int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
+    auto narrowed = half_narrow(value, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
+    if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
+        (!(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
+      auto raw = _mm512_and_si512(
+          _mm512_srl_epi32(_mm512_loadu_si512(a + lane),
+                           _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)),
+          _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+      raw =
+          _mm512_xor_si512(raw, _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x8000 : 0));
       auto nan = _mm512_cmpgt_epi32_mask(_mm512_and_si512(raw, _mm512_set1_epi32(0x7fff)),
                                          _mm512_set1_epi32(0x7c00));
       narrowed = _mm512_mask_mov_epi32(narrowed, nan, raw);

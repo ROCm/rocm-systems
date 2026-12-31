@@ -8,7 +8,7 @@ Current presentation uses the **native system sans throughout** (no bundled or d
 
 | Content | Shared role |
 |---|---|
-| Product wordmark only | `brand` (the sole larger-size exception) |
+| [Product wordmark](../../../docs/assets/rocjitsu.svg) | `brand.lineHeight` sets the SVG height |
 | Page heading | `pageTitle` / MUI `h1` |
 | Dialog heading | `dialogTitle` / MUI `h6` |
 | Card or section heading | `sectionTitle` / MUI `h2` |

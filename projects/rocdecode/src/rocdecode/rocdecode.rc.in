@@ -1,0 +1,61 @@
+/*
+Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+
+// Windows version resource for rocdecode.dll, filled in by configure_file() in
+// CMakeLists.txt. File Explorer shows these fields under Properties > Details.
+// The numbers are the winver.h values (VS_VERSION_INFO, VS_FFI_FILEFLAGSMASK,
+// VS_FF_DEBUG, VOS_NT_WINDOWS32, VFT_DLL, VFT2_UNKNOWN), so no SDK header is
+// needed.
+
+1 VERSIONINFO
+FILEVERSION    @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEFLAGSMASK  0x3fL
+#ifdef _DEBUG
+FILEFLAGS      0x1L
+#else
+FILEFLAGS      0x0L
+#endif
+FILEOS         0x40004L
+FILETYPE       0x2L
+FILESUBTYPE    0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    // U.S. English, Unicode: must match the Translation entry below.
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Advanced Micro Devices, Inc."
+      VALUE "FileDescription", "rocDecode video decode library"
+      VALUE "FileVersion", "@PROJECT_VERSION@.0"
+      VALUE "InternalName", "@PROJECT_NAME@"
+      VALUE "LegalCopyright", "Copyright (c) 2023 - 2026 Advanced Micro Devices, Inc. All rights reserved."
+      VALUE "OriginalFilename", "@ROCDECODE_RC_ORIGINAL_FILENAME@"
+      VALUE "ProductName", "rocDecode"
+      VALUE "ProductVersion", "@PROJECT_VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

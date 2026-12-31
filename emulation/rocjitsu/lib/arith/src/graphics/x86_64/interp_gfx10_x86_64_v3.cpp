@@ -12,9 +12,9 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Decode four coefficient/coordinate words and apply source modifiers and flushing.
 static __m128 input(const uint32_t *source, uint64_t flags, uint32_t mode) {
   auto bits = _mm_loadu_si128(reinterpret_cast<const __m128i *>(source));
-  const bool half = mode & RJ_ARITH_MIX_F16_A;
+  const bool half = mode & RJ_INTERNAL_ARITH_MIX_F16_A;
   if (half) {
-    bits = _mm_and_si128(_mm_srli_epi32(bits, mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0),
+    bits = _mm_and_si128(_mm_srli_epi32(bits, mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0),
                          _mm_set1_epi32(0xffff));
     if (mixed_fma_flush_input(flags, mode)) {
       const auto tiny =
@@ -22,15 +22,15 @@ static __m128 input(const uint32_t *source, uint64_t flags, uint32_t mode) {
       bits = _mm_blendv_epi8(bits, _mm_and_si128(bits, _mm_set1_epi32(0x8000)), tiny);
     }
     bits = _mm_castps_si128(_mm_cvtph_ps(_mm_packus_epi32(bits, bits)));
-  } else if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  } else if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     const auto tiny = _mm_cmplt_epi32(_mm_and_si128(bits, _mm_set1_epi32(0x7fffffff)),
                                       _mm_set1_epi32(0x00800000));
     bits = _mm_blendv_epi8(bits, _mm_and_si128(bits, _mm_set1_epi32(INT32_MIN)), tiny);
   }
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     bits = _mm_and_si128(bits, _mm_set1_epi32(INT32_MAX));
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     bits = _mm_xor_si128(bits, _mm_set1_epi32(INT32_MIN));
   }
   return _mm_castsi128_ps(bits);
@@ -43,7 +43,7 @@ uint32_t interp_gfx10_directed_x86_64_v3(uint64_t flags, uint32_t exec_mask, uin
                                          uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          const uint32_t *c) {
   uint32_t repair = 0;
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   for (int lane = 0; lane < 32; lane += 4) {
     auto x = input(a + lane, flags, mode), y = input(b + lane, flags, mode >> 1),
          z = input(c + lane, flags, mode >> 2);
@@ -102,23 +102,26 @@ uint32_t interp_gfx1010_unfused_x86_64_v3(uint64_t flags, uint32_t exec_mask, ui
                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
                                           const uint32_t *c) {
   uint32_t repair = 0;
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   if (rounding == 0) {
     const auto abs_mask = _mm256_set1_epi32(INT32_MAX);
     const auto sign_mask = _mm256_set1_epi32(INT32_MIN);
     const auto min_norm = _mm256_set1_epi32(0x00800000);
     const auto max_finite = _mm256_set1_epi32(0x7f7fffff);
-    const auto keep_b = _mm256_set1_epi32((mode & RJ_ARITH_ALU_ABS_B) ? INT32_MAX : -1);
-    const auto flip_b = _mm256_set1_epi32((mode & RJ_ARITH_ALU_NEG_B) ? INT32_MIN : 0);
     const auto flush8 = [&](__m256i bits) -> __m256i {
       auto tiny = _mm256_cmpgt_epi32(min_norm, _mm256_and_si256(bits, abs_mask));
       return _mm256_blendv_epi8(bits, _mm256_and_si256(bits, sign_mask), tiny);
     };
     for (int lane = 0; lane < 32; lane += 8) {
-      __m256i va = flush8(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane)));
-      auto vb = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
-      vb = flush8(_mm256_xor_si256(_mm256_and_si256(vb, keep_b), flip_b));
-      __m256i vc = flush8(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane)));
+      const auto read = [&](const uint32_t *src, uint32_t signs) {
+        const auto bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src));
+        const auto keep = _mm256_set1_epi32((signs & RJ_INTERNAL_ARITH_ALU_ABS_A) ? INT32_MAX : -1);
+        const auto flip = _mm256_set1_epi32((signs & RJ_INTERNAL_ARITH_ALU_NEG_A) ? INT32_MIN : 0);
+        return flush8(_mm256_xor_si256(_mm256_and_si256(bits, keep), flip));
+      };
+      const auto va = read(a + lane, mode);
+      const auto vb = read(b + lane, mode >> 1);
+      const auto vc = read(c + lane, mode >> 2);
       auto largest = _mm256_max_epi32(
           _mm256_and_si256(va, abs_mask),
           _mm256_max_epi32(_mm256_and_si256(vb, abs_mask), _mm256_and_si256(vc, abs_mask)));
@@ -139,8 +142,6 @@ uint32_t interp_gfx1010_unfused_x86_64_v3(uint64_t flags, uint32_t exec_mask, ui
   const auto abs_mask = _mm_set1_epi32(INT32_MAX);
   const auto sign_mask = _mm_set1_epi32(INT32_MIN);
   const auto min_norm = _mm_set1_epi32(0x00800000);
-  const auto keep_b = _mm_set1_epi32((mode & RJ_ARITH_ALU_ABS_B) ? INT32_MAX : -1);
-  const auto flip_b = _mm_set1_epi32((mode & RJ_ARITH_ALU_NEG_B) ? INT32_MIN : 0);
   const auto flush4 = [&](__m128i bits) -> __m128i {
     auto tiny = _mm_cmplt_epi32(_mm_and_si128(bits, abs_mask), min_norm);
     return _mm_blendv_epi8(bits, _mm_and_si128(bits, sign_mask), tiny);
@@ -178,10 +179,15 @@ uint32_t interp_gfx1010_unfused_x86_64_v3(uint64_t flags, uint32_t exec_mask, ui
     return bits;
   };
   for (int lane = 0; lane < 32; lane += 4) {
-    __m128i va = flush4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(a + lane)));
-    auto vb = _mm_loadu_si128(reinterpret_cast<const __m128i *>(b + lane));
-    vb = flush4(_mm_xor_si128(_mm_and_si128(vb, keep_b), flip_b));
-    __m128i vc = flush4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(c + lane)));
+    const auto read = [&](const uint32_t *src, uint32_t signs) {
+      const auto bits = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
+      const auto keep = _mm_set1_epi32((signs & RJ_INTERNAL_ARITH_ALU_ABS_A) ? INT32_MAX : -1);
+      const auto flip = _mm_set1_epi32((signs & RJ_INTERNAL_ARITH_ALU_NEG_A) ? INT32_MIN : 0);
+      return flush4(_mm_xor_si128(_mm_and_si128(bits, keep), flip));
+    };
+    const auto va = read(a + lane, mode);
+    const auto vb = read(b + lane, mode >> 1);
+    const auto vc = read(c + lane, mode >> 2);
     const auto nonfinite = [&](__m128i bits) {
       return _mm_cmpgt_epi32(_mm_and_si128(bits, abs_mask), _mm_set1_epi32(0x7f7fffff));
     };

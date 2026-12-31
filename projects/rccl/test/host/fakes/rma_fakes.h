@@ -21,7 +21,11 @@
 #ifndef RCCL_TEST_HOST_RMA_FAKES_H_
 #define RCCL_TEST_HOST_RMA_FAKES_H_
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <map>
+#include <vector>
 
 #include <hip/hip_runtime_api.h>
 
@@ -80,6 +84,43 @@ extern std::function<bool(struct ncclComm*)> g_rmaInitialized;
 extern std::function<ncclResult_t(const struct ncclRmaProxyCtx* /*ctx*/, int /*worldRank*/, int* /*peer*/)>
     g_rmaProxyWorldToPeer;
 #endif
+
+// Recording stand-in for the rma_proxy_launch.cc builders and memop fillers; unset, each fails loudly.
+// A filled memop's address is Tag(op, id).
+struct RmaProxyLaunchLog {
+  enum class MemOp { kPutStart, kPutDone, kPutReset, kWaitStart, kWaitDone, kWaitReset };
+  struct Put {
+    const ncclRmaProxyCtx* ctx;
+    int peer;
+    size_t bytes;
+    int signalMode;  // ncclSignalMode_t
+    int signalIdx;
+  };
+  struct Wait {
+    const ncclRmaProxyCtx* ctx;
+    std::vector<int> peers;
+    std::vector<int> signals;
+    std::vector<int> signalIdxs;
+  };
+
+  RmaProxyLaunchLog() = default;
+  RmaProxyLaunchLog(const RmaProxyLaunchLog&) = delete;
+  RmaProxyLaunchLog& operator=(const RmaProxyLaunchLog&) = delete;
+  ~RmaProxyLaunchLog();  // frees the descriptors handed to ncclRmaProxyEnqueueDesc
+
+  static uint64_t Tag(MemOp op, int id);
+  static bool IsTag(uint64_t address);
+  static MemOp Op(uint64_t address);
+  static int Id(uint64_t address);
+
+  std::vector<Put> puts;    // ncclRmaProxyPutBuildOp calls, in order
+  std::vector<Wait> waits;  // ncclRmaProxyWaitBuildDesc calls; a wait descriptor's id is its index here
+  int putGroups = 0;        // ncclRmaProxyPutGroupBuildDesc calls; a group descriptor's id counts from 0
+  std::vector<ncclRmaProxyDesc*> enqueued;
+  std::map<const ncclRmaProxyDesc*, const ncclRmaProxyCtx*> descCtx;  // the context each descriptor was built on
+  int ctxMismatches = 0;  // ops, fills or enqueues on a context other than their descriptor's build context
+};
+extern RmaProxyLaunchLog* g_rmaProxyLaunchLog;
 
 // Restore every hook in this file to its default. Call from fixture TearDown().
 void ResetRmaFakes();

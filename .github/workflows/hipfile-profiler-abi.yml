@@ -1,4 +1,4 @@
-name: hipfile-profiler-abi
+name: "hipFile profiler ABI"
 run-name: Verify hipFile dispatch-table ABI against rocprofiler-sdk
 
 # Compile-only guard that catches hipFile dispatch-table ABI changes that would

@@ -70,18 +70,18 @@ populate_agent_name(AgentInfo& info, const char* agent_gfxip)
     memcpy(info.gfxip, agent_gfxip, (len >= sizeof(info.gfxip) ? sizeof(info.gfxip) - 1 : len));
 }
 
-// Helper: populate arch-specific AgentInfo fields (xcc_per_aid, gfx1250 CU
+// Helper: populate arch-specific AgentInfo fields (xcc_per_aid, gfx125x CU
 // remap) by name. Must run after populate_agent_name() since it keys off
 // info.name.
 static void
 populate_arch_specific_info(AgentInfo& info)
 {
-    // gfx1250 has an asymmetric CU design: size for the widest SA (9 WGPs);
+    // gfx125x has an asymmetric CU design: size for the widest SA (9 WGPs);
     // the narrower SA is described by the agent cu_bitmap (or, without one,
     // by the PMC builder's asymmetric_cu_patch).
-    // TODO: gfx1250 defines 1WGP = 1CU, different from other RDNA products.
+    // TODO: gfx125x defines 1WGP = 1CU, different from other RDNA products.
     //       Patch it to be WGP = 2CU to reuse profiler logic
-    if(!strncmp(info.name, "gfx1250", 7))
+    if(!strncmp(info.name, "gfx125", 6))
     {
         info.cu_num      = info.se_num * info.shader_arrays_per_se * 9 * 2;
         info.xcc_per_aid = 4;

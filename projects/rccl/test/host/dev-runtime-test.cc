@@ -482,7 +482,7 @@ TEST_F(DevrInitOnceTest, SymmetricDefaultStride_SizesFromLargestPeer) {
   EXPECT_EQ(comm->devrState.nLsaTeams, 1);
 }
 
-// Branch: WIN_STRIDE set positive, so -bigSize > 1 and the peer-scan is skipped
+// Branch: WIN_STRIDE set positive, so bigSize > 0 and the peer-scan is skipped
 // -- the configured stride is used instead of the largest peer's memory.
 TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
   comm->symmetricSupport = 1;
@@ -492,6 +492,32 @@ TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
 
   ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
   EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // already 4GB-aligned
+}
+
+// Branch: WIN_STRIDE below -1 is non-positive too, so bigSize comes from the largest peer.
+TEST_F(DevrInitOnceTest, SymmetricNegativeStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? -2 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
+}
+
+// Branch: WIN_STRIDE of 0 is non-positive, so bigSize comes from the largest peer, not a 0-byte stride.
+TEST_F(DevrInitOnceTest, SymmetricZeroStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? 0 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
 }
 
 // Branch: the granularity query fails, so CUCHECKGOTO unwinds via
@@ -637,6 +663,32 @@ TEST_F(DevrInitOnceTest, LsaDomain_LocalRanksUsesCopyOfLocalRankToRank) {
   EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 1}));
   EXPECT_EQ(devr->lsaDomainSelf, 1);
   EXPECT_EQ(devr->lsaDomainSize, 2);
+}
+
+// Interleaved nodes (rank r on node r % 2): the gcd LSA team is 1 rank, but the domain still covers both local ranks.
+TEST_F(DevrInitOnceTest, LsaDomain_InterleavedNodesDomainIsLocalRanksNotLsaTeam) {
+  comm->symmetricSupport = 1;
+  comm->nRanks = 4;
+  comm->rank = 2;
+  comm->localRanks = 2;
+  comm->localRank = 1;
+  rankToNode.assign({0, 1, 0, 1});
+  comm->rankToNode = rankToNode.data();
+  localRankToRank.assign({0, 2});
+  comm->localRankToRank = localRankToRank.data();
+  peers.assign(comm->nRanks, ncclPeerInfo{});
+  for (auto& p : peers) p.totalGlobalMem = 1u << 20;
+  comm->peerInfo = peers.data();
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  EXPECT_EQ(devr->lsaTeamSize, 1);
+  EXPECT_EQ(devr->lsaTeamSelf, 0);
+  ASSERT_EQ(devr->lsaDomainSize, 2);
+  EXPECT_EQ(devr->lsaDomainSelf, 1);
+  ASSERT_NE(devr->lsaDomainRankList, nullptr);
+  EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 2}));
+  EXPECT_EQ(devr->lsaTeamRankList, devr->lsaDomainRankList + 1);
 }
 
 // The cross-clique domain list's ncclCalloc fails: the error propagates and init is not marked done.
@@ -6414,7 +6466,7 @@ TEST_F(DevrWindowRegisterInGroupTest, NoSymmetricSupport_RoutesToNonSymHelper) {
   EXPECT_EQ(comm->devrState.winSorted[0].win->memory, nullptr);
 }
 
-// Default cuMemSupport is 0. The retain probe faults on ROCm 7.0.2.2, so
+// Default cuMemSupport is 0. The retain probe faults on ROCm 7.0.2.x, so
 // that guard has to keep g_hipMemRetainAllocationHandle from running. The
 // address-range hook only exists so a missing guard fails this assertion
 // instead of spinning on the zero-size default. Local cuMem stays on: a peer
@@ -6577,7 +6629,7 @@ TEST_F(DevrWindowRegisterInGroupTest, ProbeFailure_AllgathersBeforeReturning) {
   EXPECT_EQ(out, nullptr);
 }
 
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
 // An address range can report base 0; the IPC-capability query must then use userPtr, not address 0.
 TEST_F(DevrWindowRegisterInGroupTest, ProbeZeroBase_QueriesUserPtr) {
   comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
@@ -6611,7 +6663,7 @@ TEST_F(DevrWindowRegisterInGroupTest, ProbeZeroBase_QueriesUserPtr) {
 }
 #endif
 
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540) && NCCL_CUMEM_HOST_GATE
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION) && NCCL_CUMEM_HOST_GATE
 // The retain walk, not the first page, decides a mixed window. A device page
 // followed by a host page must still reject before cudaIpcGetMemHandle.
 TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenRejects) {
@@ -6662,8 +6714,8 @@ TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenReje
   EXPECT_EQ(gather.calls, 1);
   EXPECT_EQ(out, nullptr);
 }
-#elif !NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
-// 7.0.2.x cannot retain. The same mixed window is classified by MEMORY_TYPE
+#elif !NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
+// HIP without cuMem support cannot retain. The same mixed window is classified by MEMORY_TYPE
 // on each mapping, not by the first page alone.
 TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenRejects) {
   comm->nRanks = 2;
@@ -8387,6 +8439,16 @@ TEST_F(NcclVersionCompatTest, VersionCheckDisabled_FallsThroughToLookup) {
   EXPECT_EQ(out, &ncclDevCommCompat_v22902);
 }
 
+// With the linked records (v23000/v23100 are empty fakes here), device code from 2.32.4 on resolves to v23204.
+TEST_F(DevRuntimeMicroTest, GetNcclVersionCompat_LinkedTables_SlotStridingDeviceCodeSelectsV23204) {
+  for (int version : {NCCL_VERSION(2, 32, 4), NCCL_VERSION_CODE}) {
+    SCOPED_TRACE(version);
+    ncclDevCommCompat* out = nullptr;
+    ASSERT_EQ(getNcclVersionCompat(version, &out), ncclSuccess);
+    EXPECT_EQ(out, &ncclDevCommCompat_v23204);
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // ncclCommQueryProperties reports what the communicator can do. Fields beyond a
@@ -9134,10 +9196,10 @@ TEST_F(DevCommCreateFailureTest, MultimemWithoutNvls_RearchJobPath_ReleasesCopy)
 }
 
 // RCCL's devrGinContextsTotal (the max over every active backend) is gone: since
-// upstream 37af9bbbf1e ncclGinDevCommSetup runs before the per-context resource
-// regions are sized, so ncclDevrCommCreateInternal sizes them from
-// outDevComm->ginContextCount, which setup sets for the one backend it selected
-// via ncclGinContextCount (gin/gin_host.h).
+// upstream d02f9daa690 ncclDevrCommCreateInternal sizes the per-context resource
+// regions after ncclGinDevCommSetup, from outDevComm->ginContextCount, which setup
+// sets for the one backend it selected via ncclGinContextCount (gin/gin_host.h).
+// Upstream 37af9bbbf1e later took the signal count from setup as well.
 
 TEST(GinContextCount, RoundsUpToConnectionCount) {
   EXPECT_EQ(ncclGinContextCount(/*nGinContextsRequested=*/8, /*ginCommCount=*/3), 9);
@@ -9201,8 +9263,8 @@ protected:
     // not pass 0 to idivRcp32. A value-initialized comm would.
     comm->devrState.cftSize = 1;
     comm->devrState.cftMcSize = 1;
-    // granularity 1 keeps the signal-region size assertion exact: alignUp
-    // would otherwise round the 96-byte window up to a page.
+    // granularity 1 keeps the signal-region size assertions exact: alignUp
+    // would otherwise round the window up to a page.
     comm->devrState.granularity = 1;
   }
 
@@ -9385,11 +9447,12 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount
   reqs.ginContextCount = 4;
   reqs.ginSignalCount = 1;
   comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  // Setup re-sizes NCCL's barriers for the selected backend (37af9bbbf1e), so its signal count differs too.
   ScopedHook ginSetup(g_devrGinDevCommSetup,
                       [](ncclComm*, ncclDevCommRequirements const* r, ncclDevResourceRequirements*,
                          ncclGinBarrierReq const*, int, ncclDevComm* devComm, uint32_t, ncclDevCommCompat const*) {
                         devComm->ginContextCount = ncclGinContextCount(r->ginContextCount, /*ginCommCount=*/3);
-                        devComm->ginSignalCount = r->ginSignalCount;
+                        devComm->ginSignalCount = 2;
                         return ncclSuccess;
                       });
 
@@ -9404,10 +9467,38 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount
   EXPECT_NE(Create(), ncclSuccess);
   EXPECT_EQ(ginSetup.calls, 1);
   EXPECT_EQ(create.calls, 1);
-  // ROUNDUP(4, 3) = 6 contexts; shadow and Anvil regions each use 6 * 1 * 8 bytes.
-  EXPECT_EQ(allocationSize, 96u);
+  // ROUNDUP(4, 3) = 6 contexts; shadow and Anvil regions each use 6 * 2 * 8 bytes.
+  EXPECT_EQ(allocationSize, 192u);
   // A failed cuMemCreate is never counted.
   EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
+}
+
+// A 0 request: both regions are sized for the context count setup reports, not for the request. The fake setup
+// promotes 0 to one context per connection itself, so whether the real ncclGinDevCommSetup does is not covered.
+TEST_F(DevrCommCreateInternalTest, GinSignalRegions_ZeroContextRequest_SizedForPromotedCount) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
+  reqs.ginContextCount = 0;
+  reqs.ginSignalCount = 1;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  ScopedHook ginSetup(g_devrGinDevCommSetup,
+                      [](ncclComm*, ncclDevCommRequirements const* r, ncclDevResourceRequirements*,
+                         ncclGinBarrierReq const*, int, ncclDevComm* devComm, uint32_t, ncclDevCommCompat const*) {
+                        devComm->ginContextCount = ncclGinContextCount(r->ginContextCount, /*ginCommCount=*/3);
+                        devComm->ginSignalCount = r->ginSignalCount;
+                        return ncclSuccess;
+                      });
+  size_t allocationSize = 0;
+  ScopedHook create(g_hipMemCreate, [&](hipMemGenericAllocationHandle_t*, size_t size, const hipMemAllocationProp*,
+                                        unsigned long long) {
+    allocationSize = size;
+    return hipErrorInvalidValue;
+  });
+
+  EXPECT_NE(Create(), ncclSuccess);
+  EXPECT_EQ(ginSetup.calls, 1);
+  EXPECT_EQ(create.calls, 1);
+  // ncclGinContextCount(0, 3) = 3 contexts; shadow and Anvil regions each use 3 * 1 * 8 bytes.
+  EXPECT_EQ(allocationSize, 48u);
 }
 
 // The resource window is counted once cuMemCreate succeeds, and a failure before its
@@ -9605,6 +9696,77 @@ TEST_F(DevrCommCreateInternalTest, NoGinRequestedOnGinEnabledComm_SkipsGinDevCom
   EXPECT_EQ(setup.calls, 0);
 }
 
+// NCCL's four GIN barrier pools reach ncclGinDevCommSetup with their own requirement node, team and count.
+// A custom stride of 2 on rank 2 of 4 makes the world {4,2,1}, dense {2,1,2} and rail {2,1,4} teams all differ.
+TEST_F(DevrCommCreateInternalTest, GinDevCommSetup_GetsEachBarrierPoolWithItsTeamAndCount) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_CUSTOM_STRIDE;
+  reqs.ginCustomStride = 2;
+  reqs.barrierCount = 3;
+  reqs.railGinBarrierCount = 5;
+  reqs.worldGinBarrierCount = 7;
+  comm->nRanks = 4;
+  comm->rank = 2;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  comm->devrState.ginEnabled = true;  // already connected: go straight to setup
+  const ncclTeam_t kRail{2, 1, 4};
+  ScopedHook rail(g_ncclTeamRail, [&](ncclComm_t) { return kRail; });
+  std::vector<ncclGinBarrierReq> seen;
+  std::vector<ncclDevResourceRequirements*> nodes;
+  ScopedHook setup(g_devrGinDevCommSetup,
+                   [&](ncclComm*, ncclDevCommRequirements const*, ncclDevResourceRequirements* resReqs,
+                       ncclGinBarrierReq const* barrierReqs, int nBarrierReqs, ncclDevComm*, uint32_t,
+                       ncclDevCommCompat const*) {
+                     seen.assign(barrierReqs, barrierReqs + nBarrierReqs);
+                     for (ncclDevResourceRequirements* rr = resReqs; rr != nullptr; rr = rr->next) {
+                       nodes.push_back(rr);
+                     }
+                     return ncclInternalError;
+                   });
+
+  EXPECT_EQ(Create(), ncclInternalError);
+
+  // The list runs world, rail, LSA, hybrid dense, hybrid rail, hybrid LSA.
+  ASSERT_EQ(nodes.size(), 6u);
+  ASSERT_EQ(seen.size(), 4u);
+  const ncclTeam_t world{4, 2, 1};
+  const ncclTeam_t dense{2, 1, 2};
+  const struct {
+    ncclDevResourceRequirements* node;
+    ncclTeam_t team;
+    int nBarriers;
+  } expected[] = {{nodes[4], kRail, 3}, {nodes[3], dense, 3}, {nodes[1], kRail, 5}, {nodes[0], world, 7}};
+  for (int i = 0; i < 4; i++) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(seen[i].req, expected[i].node);
+    EXPECT_EQ(seen[i].team.nRanks, expected[i].team.nRanks);
+    EXPECT_EQ(seen[i].team.rank, expected[i].team.rank);
+    EXPECT_EQ(seen[i].team.stride, expected[i].team.stride);
+    EXPECT_EQ(seen[i].nBarriers, expected[i].nBarriers);
+  }
+}
+
+// A rail-connected devComm has no dense GIN barrier, so that pool reaches setup with zero barriers.
+TEST_F(DevrCommCreateInternalTest, GinDevCommSetup_RailConnection_PassesNoDenseBarriers) {
+  reqs.ginConnectionType = NCCL_GIN_CONNECTION_RAIL;
+  reqs.barrierCount = 3;
+  comm->globalGinSupport = NCCL_GIN_CONNECTION_RAIL;
+  comm->devrState.ginEnabled = true;
+  std::vector<ncclGinBarrierReq> seen;
+  ScopedHook setup(g_devrGinDevCommSetup,
+                   [&](ncclComm*, ncclDevCommRequirements const*, ncclDevResourceRequirements*,
+                       ncclGinBarrierReq const* barrierReqs, int nBarrierReqs, ncclDevComm*, uint32_t,
+                       ncclDevCommCompat const*) {
+                     seen.assign(barrierReqs, barrierReqs + nBarrierReqs);
+                     return ncclInternalError;
+                   });
+
+  EXPECT_EQ(Create(), ncclInternalError);
+
+  ASSERT_EQ(seen.size(), 4u);
+  EXPECT_EQ(seen[0].nBarriers, 3);
+  EXPECT_EQ(seen[1].nBarriers, 0);
+}
+
 
 // ---------------------------------------------------------------------------
 // JIT-compiled device code, devComm side: ncclDevrCommCreateInternal picks the
@@ -9689,11 +9851,13 @@ TEST_F(DevrCommCreateInternalJitTest, DeviceCodeVersion_ReachesGinDevCommSetup) 
   comm->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
   comm->devrState.ginEnabled = true;  // already connected: go straight to setup
   std::vector<uint32_t> seen;
+  std::vector<ncclDevCommCompat const*> seenCompat;
   ScopedHook setup(g_devrGinDevCommSetup,
                    [&](ncclComm*, ncclDevCommRequirements const*, ncclDevResourceRequirements*,
                        ncclGinBarrierReq const*, int, ncclDevComm*, uint32_t deviceCodeVersion,
-                       ncclDevCommCompat const*) {
+                       ncclDevCommCompat const* devCompat) {
                      seen.push_back(deviceCodeVersion);
+                     seenCompat.push_back(devCompat);
                      return ncclInternalError;  // stop here; nothing below depends on the version
                    });
 
@@ -9701,6 +9865,8 @@ TEST_F(DevrCommCreateInternalJitTest, DeviceCodeVersion_ReachesGinDevCommSetup) 
   EXPECT_EQ(CreateFor(kJitFieldVersion), ncclInternalError);
 
   EXPECT_EQ(seen, (std::vector<uint32_t>{static_cast<uint32_t>(NCCL_VERSION_CODE), kJitFieldVersion}));
+  // Setup sizes NCCL's GIN barriers with the record that serves the device code's version.
+  EXPECT_EQ(seenCompat, (std::vector<ncclDevCommCompat const*>{&ncclDevCommCompat_v22907, &ncclDevCommCompat_v22902}));
 }
 
 
@@ -9796,4 +9962,33 @@ TEST(DevrWindowPredicates, HasSysmemSegment_HasSysmemSegment_ReturnsTrue) {
   memory.globalHasSysmemSegment = true;
   win.memory = &memory;
   EXPECT_TRUE(ncclDevrWindowHasSysmemSegment(&win));
+}
+
+TEST(DevrGinSignalsPerBarrier, SlotsByVersionBarrierOptionsAndRanks) {
+  struct Case {
+    const char* name;
+    bool v23204;
+    ncclGinBarrierOptions_t options;
+    int nRanks;
+    int goldenSlots;
+  };
+  const Case cases[] = {
+    {"v23204_default_one_rank", true, NCCL_GIN_BARRIER_DEFAULT, 1, 2},
+    {"v23204_default_two_ranks", true, NCCL_GIN_BARRIER_DEFAULT, 2, 2},
+    {"v23204_default_eight_ranks", true, NCCL_GIN_BARRIER_DEFAULT, 8, 8},
+    {"v23204_signal_efficient_one_rank", true, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 1, 2},
+    {"v23204_signal_efficient_eight_ranks", true, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 2},
+    {"v22902_default_one_rank", false, NCCL_GIN_BARRIER_DEFAULT, 1, 1},
+    {"v22902_signal_efficient_eight_ranks", false, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 8},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    struct ncclGinBackendState backend{};
+    backend.barrierOptions = c.options;
+    int slots = -1;
+    ncclResult_t res = c.v23204 ? ncclDevCommGinSignalsPerBarrier_v23204(/*comm=*/nullptr, &backend, c.nRanks, &slots)
+                                : ncclDevCommGinSignalsPerBarrier_v22902(/*comm=*/nullptr, &backend, c.nRanks, &slots);
+    ASSERT_EQ(res, ncclSuccess);
+    EXPECT_EQ(slots, c.goldenSlots);
+  }
 }

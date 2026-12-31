@@ -31,11 +31,13 @@ import csv
 import fcntl
 import filecmp
 import hashlib
+import http.client
 import json
 import logging
 import math
 import os
 import pwd
+import random
 import re
 import shlex
 import shutil
@@ -44,6 +46,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -763,7 +766,10 @@ def get_rccl_fingerprint(rccl_lib: Path) -> dict:
         return fp
     resolved = rccl_lib.resolve()
     fp["size"] = resolved.stat().st_size
-    fp["md5"] = hashlib.md5(resolved.read_bytes()).hexdigest()
+    # usedforsecurity=False: this md5 tells one librccl.so from another in the
+    # logs and the A/B report, it guards nothing. Without it the repository's
+    # bandit gate fails the file on B324.
+    fp["md5"] = hashlib.md5(resolved.read_bytes(), usedforsecurity=False).hexdigest()
     try:
         result = subprocess.run(
             ["strings", str(resolved)],
@@ -1316,13 +1322,69 @@ _MANIFEST_MEDIA_TYPES = ", ".join((
 ))
 
 
-def registry_digest(image: str, timeout: int = 60) -> str:
+# Docker Hub rate-limits anonymous pulls per source address (100;w=3600 from
+# the ruby runners, 2026-12-15), and the compute nodes' image builds pull
+# through the same egress as this host. This lookup is a HEAD, which the limit
+# does not count, but once the pulls have spent it the lookup is refused too,
+# and the job fails before any workload runs. Waiting helps only if part of
+# the window frees up meanwhile, so each refusal logs the ratelimit headers to
+# show whether it did. Jitter stops jobs refused in one burst from colliding
+# again, and the budget keeps setup inside the job's own time limit.
+REGISTRY_RETRIES = 4
+REGISTRY_BACKOFF_S = 30.0
+REGISTRY_BACKOFF_CAP_S = 240.0
+REGISTRY_WAIT_BUDGET_S = 900.0
+# Not docker-ratelimit-source: that is the egress address, and these logs are
+# public.
+_RATELIMIT_HEADERS = ("ratelimit-limit", "ratelimit-remaining")
+
+
+def _registry_retry_delay(exc: Exception, attempt: int) -> float | None:
+    """Backoff for *exc* before jitter, or None when retrying cannot help.
+
+    A rate limit, a 5xx, a transport failure and a token reply cut short can
+    pass later; a 404, a 401 the caller could not satisfy and any other
+    malformed reply cannot. A reply cut short raises IncompleteRead when it
+    has a length or is chunked, and a JSONDecodeError when it ends with the
+    connection.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code != 429 and exc.code < 500:
+            return None
+    elif (isinstance(exc, (ValueError, KeyError))
+          and not isinstance(exc, json.JSONDecodeError)):
+        return None
+    delay = min(REGISTRY_BACKOFF_S * 2 ** attempt, REGISTRY_BACKOFF_CAP_S)
+    # Retry-After wins, but only in delta-seconds; a date leaves the backoff.
+    after = getattr(exc, "headers", None)
+    if after is not None:
+        try:
+            delay = max(delay, float(after.get("Retry-After") or 0))
+        except (TypeError, ValueError):
+            pass
+    return delay
+
+
+def _registry_error(exc: Exception) -> str:
+    """*exc* for the log, with the rate-limit state the registry reported."""
+    headers = getattr(exc, "headers", None) or {}
+    limits = ", ".join(f"{h} {headers.get(h)}" for h in _RATELIMIT_HEADERS
+                       if headers.get(h))
+    return f"{exc} ({limits})" if limits else str(exc)
+
+
+def registry_digest(image: str, timeout: int = 60,
+                    retries: int = REGISTRY_RETRIES) -> str:
     """*image* pinned by digest as its registry serves it now, or "" on failure.
 
     Asks the registry for the manifest digest and downloads no layer: the
     runner host's disk is shared by every runner on it and has no room for a
     base image (the sgl-dev one is 27 GB compressed), and nothing there would
     use it.
+
+    A failure that can pass later is retried up to *retries* times, while the
+    wait still ends within REGISTRY_WAIT_BUDGET_S of the first request; 0
+    makes one attempt.
     """
     if "@sha256:" in image:
         return image
@@ -1336,31 +1398,57 @@ def registry_digest(image: str, timeout: int = 60) -> str:
         host, path = "registry-1.docker.io", name if rest else f"library/{name}"
     url = f"https://{host}/v2/{path}/manifests/{tag}"
     headers = {"Accept": _MANIFEST_MEDIA_TYPES}
-    try:
+    start = time.monotonic()
+    for attempt in range(retries + 1):
         try:
-            req = urllib.request.Request(url, headers=headers, method="HEAD")
-            resp = urllib.request.urlopen(req, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            challenge = exc.headers.get("WWW-Authenticate", "")
-            if exc.code != 401 or not challenge.startswith("Bearer "):
-                raise
-            params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
-            realm = params.pop("realm")
-            params.setdefault("scope", f"repository:{path}:pull")
-            token_url = f"{realm}?{urllib.parse.urlencode(params)}"
-            with urllib.request.urlopen(token_url, timeout=timeout) as tok:
-                body = json.load(tok)
-            headers["Authorization"] = (
-                f"Bearer {body.get('token') or body.get('access_token')}"
-            )
-            req = urllib.request.Request(url, headers=headers, method="HEAD")
-            resp = urllib.request.urlopen(req, timeout=timeout)
-        with resp:
-            digest = resp.headers.get("Docker-Content-Digest", "")
-    except (OSError, ValueError, KeyError) as exc:
-        log.warning("Could not get the registry digest of %s: %s", image, exc)
-        return ""
-    return f"{name}@{digest}" if digest.startswith("sha256:") else ""
+            try:
+                req = urllib.request.Request(url, headers=headers, method="HEAD")
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                challenge = exc.headers.get("WWW-Authenticate", "")
+                if exc.code != 401 or not challenge.startswith("Bearer "):
+                    raise
+                params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+                realm = params.pop("realm")
+                params.setdefault("scope", f"repository:{path}:pull")
+                token_url = f"{realm}?{urllib.parse.urlencode(params)}"
+                with urllib.request.urlopen(token_url, timeout=timeout) as tok:
+                    body = json.load(tok)
+                headers["Authorization"] = (
+                    f"Bearer {body.get('token') or body.get('access_token')}"
+                )
+                req = urllib.request.Request(url, headers=headers, method="HEAD")
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            with resp:
+                digest = resp.headers.get("Docker-Content-Digest", "")
+        # IncompleteRead, from a truncated token reply, is an HTTPException
+        # and not an OSError, so it has to be named here.
+        except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
+            error = _registry_error(exc)
+            delay = (None if attempt == retries
+                     else _registry_retry_delay(exc, attempt))
+            if delay is None:
+                log.warning("Could not get the registry digest of %s: %s",
+                            image, error)
+                return ""
+            # Against the clock, so the time spent in requests counts too, and
+            # before the jitter, so whether to retry is not left to the draw.
+            left = REGISTRY_WAIT_BUDGET_S - (time.monotonic() - start)
+            if delay > left:
+                log.warning("Could not get the registry digest of %s: %s; "
+                            "waiting %.0f s more would overrun the %.0f s budget",
+                            image, error, delay, REGISTRY_WAIT_BUDGET_S)
+                return ""
+            delay += random.uniform(0, min(delay / 2, left - delay))
+            log.warning("Registry digest of %s: %s; retrying in %.0f s "
+                        "(attempt %d of %d)",
+                        image, error, delay, attempt + 1, retries)
+            time.sleep(delay)
+            continue
+        return f"{name}@{digest}" if digest.startswith("sha256:") else ""
+    # Not reached: the last attempt returns from inside the loop. Kept so the
+    # function cannot fall through to None if the loop changes.
+    return ""
 
 
 def resolve_base_digest(base_image: str) -> str:
@@ -3407,7 +3495,10 @@ def main() -> None:
             work_dir, phase_dirs, args.workload, workload_config, cluster_config,
             args.nodes, rccl_fingerprint,
             images=images,
-            base_digest=base_ref or registry_digest(workload_config["base_image"]),
+            # One attempt: the retries are for pinning, and a wait here would
+            # hold up the run for a record.
+            base_digest=base_ref or registry_digest(
+                workload_config["base_image"], retries=0),
             baseline_fingerprint=fingerprints[BASELINE],
         )
     except Exception:

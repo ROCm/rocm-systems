@@ -54,7 +54,8 @@ void check_integer_compare(Call call, bool (*predicate)(uint64_t, uint64_t)) {
     write_compare_operand(input.v, 15, Width, 0x1234567800000001ULL);
     write_compare_operand(input.v + 2, 15, Width, 0x1234567800000002ULL);
   }
-  const uint64_t low_modifiers = Width == 16 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B : 0;
+  const uint64_t low_modifiers =
+      Width == 16 ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B : 0;
   expect_alu_invalid_flags<Width != 64>(
       [&](uint64_t flags, uint64_t mode) {
         Mask result = ~Mask(0);
@@ -66,7 +67,8 @@ void check_integer_compare(Call call, bool (*predicate)(uint64_t, uint64_t)) {
 
   std::vector<uint64_t> modes = {0};
   if constexpr (Width == 16) {
-    modes.insert(modes.end(), {RJ_ARITH_ALU_HIGH_A, RJ_ARITH_ALU_HIGH_B, low_modifiers});
+    modes.insert(modes.end(),
+                 {RJ_INTERNAL_ARITH_ALU_HIGH_A, RJ_INTERNAL_ARITH_ALU_HIGH_B, low_modifiers});
   }
   if constexpr (Width != 64) {
     for (uint64_t descriptor : dpp_modes) {
@@ -81,16 +83,18 @@ void check_integer_compare(Call call, bool (*predicate)(uint64_t, uint64_t)) {
         Mask exec_mask = exec_mask_for_case<Lanes>(scenario);
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         Mask expected = comparison_mask<Lanes>(mode, exec_mask, [&](int source, int lane) {
-          uint64_t a = compare_operand(input.v, source, Width, mode & RJ_ARITH_ALU_HIGH_A);
-          uint64_t b = compare_operand(input.v + 2, lane, Width, mode & RJ_ARITH_ALU_HIGH_B);
+          uint64_t a = compare_operand(input.v, source, Width, mode & RJ_INTERNAL_ARITH_ALU_HIGH_A);
+          uint64_t b =
+              compare_operand(input.v + 2, lane, Width, mode & RJ_INTERNAL_ARITH_ALU_HIGH_B);
           return predicate(a ^ (Signed ? sign : 0), b ^ (Signed ? sign : 0));
         });
         for (int aliasing_register : {-1, 0, 2}) {
-          expect_comparison(input, expected, RJ_ARITH_SUCCESS, aliasing_register,
-                            [&](auto &r, Mask *d) {
-                              return call(cpu | semantics, exec_mask, mode, d,
-                                          exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr);
-                            });
+          expect_comparison(
+              input, expected, RJ_INTERNAL_ARITH_SUCCESS, aliasing_register, [&](auto &r, Mask *d) {
+                return call(cpu | semantics, exec_mask, mode, d,
+                            exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (0) : nullptr,
+                            exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (2) : nullptr);
+              });
         }
       }
     }

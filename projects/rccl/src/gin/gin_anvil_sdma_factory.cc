@@ -8,6 +8,7 @@
 
 #include "gin/gin_anvil_sdma_factory.h"
 #include "gin/gin_anvil_queue_plan.h"
+#include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 
 #include "sdma/anvil.hpp"
 #include <hip/hip_runtime.h>
@@ -28,6 +29,10 @@ struct gin_anvil_sdma_opaque {
   int sdmaChannelStride;
   sdma_anvil::SdmaQueueDeviceHandle** deviceHandles_d;
   uint64_t* sdmaDirty_d;
+  int* splitSlots_d;
+  uint64_t* splitPeers_d;
+  int splitQueueCount;
+  int splitSegments;
 };
 
 extern "C" int gin_anvil_sdma_probe(void) {
@@ -62,9 +67,7 @@ static uint64_t ginAnvilRemotePeerKey(int myDev, const gin_anvil_sdma_peer_t& p)
 // Remote-GPU placements (ginAnvilPlanRemoteQueues) per local GPU. Like the queues they name, they
 // outlive the communicator that made them.
 static std::unordered_map<int, std::unordered_map<uint64_t, uint64_t>> remoteShareByDev;
-// Held by a create from its placement snapshot through its commit, so overlapping creates cannot plan
-// from the same snapshot and drop each other's placements. AnvilLib's queue tables have no lock of
-// their own either. Taken after the allgather, which needs every rank of this process to progress.
+// Serializes creates. Taken after the allgather, which needs every rank of this process to progress.
 static std::mutex createMutex;
 
 extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, uint64_t my_host_id,
@@ -78,6 +81,12 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     return -1;
 
   const int numChannels = std::max(1, std::min(8, num_channels));
+  // markSdmaDirty drops a queue past the mask, and a flush would not wait for it.
+  if (nRanks > NCCL_GIN_ANVIL_SDMA_DIRTY_BITS / numChannels) {
+    WARN("GIN anvil-sdma: %d ranks x %d channels exceed the %d-bit dirty mask", nRanks, numChannels,
+         NCCL_GIN_ANVIL_SDMA_DIRTY_BITS);
+    return -1;
+  }
 
   std::vector<gin_anvil_sdma_peer_t> peers(static_cast<size_t>(nRanks), gin_anvil_sdma_peer_t{-1, 0, 0});
   peers[static_cast<size_t>(myRank)] = gin_anvil_sdma_peer_t{my_device_id, 0, my_host_id};
@@ -95,8 +104,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
 
   const int myDev = peers[static_cast<size_t>(myRank)].device_id;
 
-  // A peer on another host is keyed by host, ordinal and myDev, and gets no peer access. Remote GPUs
-  // share queues only once there are more queues than this GPU has SDMA engines.
+  // Which peers are on another host, and the key of each (ginAnvilRemotePeerKey).
   std::vector<char> sameHost(static_cast<size_t>(nRanks), 1);
   std::vector<uint64_t> remoteKeys(static_cast<size_t>(nRanks), 0);
   int remotePeers = 0;
@@ -145,6 +153,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
           sdma_anvil::anvil.getSdmaQueue(myDev, dev, 0) != nullptr)
         heldLocal.push_back(dev);
     }
+    // Remote GPUs share queues only once there are more queues than this GPU has SDMA engines.
     const uint32_t engines = sdma_anvil::anvil.sdmaEngineCount();
     const int sets =
       ginAnvilPlanRemoteQueues(remoteGpus, static_cast<int>(heldLocal.size()), numChannels, engines, shareOf);
@@ -227,16 +236,40 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     return abandon();
   }
 
+  constexpr size_t maskBytes = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS * sizeof(uint64_t);
   uint64_t* dirty = nullptr;
-  if (checkHip(hipExtMallocWithFlags((void**)&dirty, sizeof(uint64_t), hipDeviceMallocFinegrained),
+  if (checkHip(hipExtMallocWithFlags((void**)&dirty, maskBytes, hipDeviceMallocFinegrained),
                "hipExtMallocWithFlags sdmaDirty") != 0) {
     checkHip(hipFree(dev_row), "hipFree handles (cleanup)");
     return abandon();
   }
-  if (checkHip(hipMemset(dirty, 0, sizeof(uint64_t)), "hipMemset sdmaDirty") != 0) {
+  if (checkHip(hipMemset(dirty, 0, maskBytes), "hipMemset sdmaDirty") != 0) {
     checkHip(hipFree(dev_row), "hipFree handles (cleanup)");
     checkHip(hipFree(dirty), "hipFree dirty (cleanup)");
     return abandon();
+  }
+
+  std::vector<int> splitSlots;
+  const int splitSegments = ginAnvilPlanSplitPut(std::vector<const void*>(host_handles.begin(), host_handles.end()),
+                                                 nRanks, numChannels, NCCL_GIN_ANVIL_SDMA_DIRTY_BITS, splitSlots);
+  int* splitSlots_d = nullptr;
+  uint64_t* splitPeers_d = nullptr;
+  if (splitSegments > 1) {
+    const size_t slotBytes = splitSlots.size() * sizeof(int);
+    if (checkHip(hipMalloc(&splitSlots_d, slotBytes), "hipMalloc split slots") != 0 ||
+        checkHip(hipMemcpy(splitSlots_d, splitSlots.data(), slotBytes, hipMemcpyHostToDevice),
+                 "hipMemcpy split slots") != 0 ||
+        checkHip(hipExtMallocWithFlags((void**)&splitPeers_d, maskBytes, hipDeviceMallocFinegrained),
+                 "hipExtMallocWithFlags split peers") != 0 ||
+        checkHip(hipMemset(splitPeers_d, 0, maskBytes), "hipMemset split peers") != 0) {
+      if (splitPeers_d) checkHip(hipFree(splitPeers_d), "hipFree split peers (cleanup)");
+      if (splitSlots_d) checkHip(hipFree(splitSlots_d), "hipFree split slots (cleanup)");
+      checkHip(hipFree(dev_row), "hipFree handles (cleanup)");
+      checkHip(hipFree(dirty), "hipFree dirty (cleanup)");
+      return abandon();
+    }
+    INFO(NCCL_INIT, "GIN anvil-sdma: %d ranks share %zu SDMA queues; large puts split over %d of them", nRanks,
+         splitSlots.size(), splitSegments);
   }
 
   auto* impl = new gin_anvil_sdma_opaque{};
@@ -247,6 +280,10 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
   impl->sdmaChannelStride = ginAnvilSpreadChannelsFromEnv();
   impl->deviceHandles_d = dev_row;
   impl->sdmaDirty_d = dirty;
+  impl->splitSlots_d = splitSlots_d;
+  impl->splitPeers_d = splitPeers_d;
+  impl->splitQueueCount = static_cast<int>(splitSlots.size());
+  impl->splitSegments = splitSegments;
 
   if (remotePeers > 0) remoteShareByDev[myDev] = std::move(shareOf);
 
@@ -261,6 +298,8 @@ extern "C" void gin_anvil_sdma_destroy(gin_anvil_sdma_handle_t handle) {
   auto* impl = handle;
   if (impl->deviceHandles_d) checkHip(hipFree(impl->deviceHandles_d), "hipFree handles (destroy)");
   if (impl->sdmaDirty_d) checkHip(hipFree(impl->sdmaDirty_d), "hipFree dirty (destroy)");
+  if (impl->splitSlots_d) checkHip(hipFree(impl->splitSlots_d), "hipFree split slots (destroy)");
+  if (impl->splitPeers_d) checkHip(hipFree(impl->splitPeers_d), "hipFree split peers (destroy)");
   delete impl;
 }
 
@@ -274,6 +313,18 @@ extern "C" int gin_anvil_sdma_get_num_channels(gin_anvil_sdma_handle_t handle) {
 
 extern "C" int gin_anvil_sdma_get_channel_stride(gin_anvil_sdma_handle_t handle) {
   return handle ? handle->sdmaChannelStride : 0;
+}
+
+extern "C" int gin_anvil_sdma_get_split_plan(gin_anvil_sdma_handle_t handle, const int** out_slots,
+                                             int* out_queue_count) {
+  const bool split = handle && handle->splitSegments > 1;
+  if (out_slots) *out_slots = split ? handle->splitSlots_d : nullptr;
+  if (out_queue_count) *out_queue_count = split ? handle->splitQueueCount : 0;
+  return split ? handle->splitSegments : 1;
+}
+
+extern "C" uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle) {
+  return handle && handle->splitSegments > 1 ? handle->splitPeers_d : nullptr;
 }
 
 #endif // ENABLE_ROCSHMEM_GIN

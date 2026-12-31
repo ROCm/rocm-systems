@@ -47,7 +47,8 @@ static ncclResult_t rasCollReadyResp(struct rasCollective* coll);
 static void rasCollHistoryAdd(const union ncclSocketAddress* rootAddr, uint64_t rootId);
 static ncclResult_t rasConnSendCollResp(struct rasConnection* conn, const union ncclSocketAddress* rootAddr,
                                         uint64_t rootId, const union ncclSocketAddress* peers, int nPeers,
-                                        const char* data, int nData, int nLegTimeouts);
+                                        const char* data, int nData, int nLegTimeouts,
+                                        const struct rasDiagRequest* initDiag = nullptr);
 
 static ncclResult_t rasCollConnsInit(struct rasCollRequest** pReq, size_t* pReqLen, char** pData, int* pNData);
 static ncclResult_t rasCollConnsMerge(struct rasCollective* coll, struct rasMsg* msg);
@@ -136,10 +137,12 @@ ncclResult_t rasNetSendCollReq(const struct rasCollRequest* req, bool* pAllDone,
     if (req->type == RAS_COLL_CONNS) (void)rasCollConnsInit(&reqMod, &reqLen, &coll->data, &coll->nData);
     else if (req->type == RAS_COLL_COMMS) (void)rasCollCommsInit(&reqMod, &reqLen, &coll->data, &coll->nData);
     else if (req->type == RAS_COLL_DIAG) {
-      ncclResult_t ret = rasCollDiagInit(&reqMod, &reqLen, &coll->data, &coll->nData);
-      if (ret != ncclSuccess) {
-        WARN("RAS diagnostics collective initialization failed (%d); continuing with empty local response", ret);
+      // [RCCL] The request reached this process. Keep its ranks available while we forward and collect.
+      if (req->diag.hasCommFilter) {
+        coll->initDiag = req->diag;
+        rasDiagInitReceived(req->diag.commFilter, req->diag.generation);
       }
+      reqLen = rasCollDataLength(RAS_COLL_DIAG);
     }
   } else {
     // req->type < RAS_COLL_CONNS
@@ -162,6 +165,15 @@ ncclResult_t rasNetSendCollReq(const struct rasCollRequest* req, bool* pAllDone,
 
   (void)rasLinkSendCollReq(&rasNextLink, coll, reqMod, reqLen, fromConn);
   (void)rasLinkSendCollReq(&rasPrevLink, coll, reqMod, reqLen, fromConn);
+
+  // [RCCL] Forward before collecting so downstream peers collect in parallel.
+  if (req->type == RAS_COLL_DIAG) {
+    for (int i = 0; i < coll->nFwdSent; i++) rasConnFlushMsgs(coll->fwdConns[i]);
+    ncclResult_t ret = rasCollDiagInit(&reqMod, &reqLen, &coll->data, &coll->nData);
+    if (ret != ncclSuccess) {
+      WARN("RAS diagnostics collective initialization failed (%d); continuing with empty local response", ret);
+    }
+  }
 
   if (coll && pAllDone) *pAllDone = (coll->nFwdSent == coll->nFwdRecv);
 exit:
@@ -286,7 +298,7 @@ static ncclResult_t rasCollReadyResp(struct rasCollective* coll) {
   if (coll->fromConn) {
     // For remotely-initiated collectives, send the response back.
     NCCLCHECK(rasConnSendCollResp(coll->fromConn, &coll->rootAddr, coll->rootId, coll->peers, coll->nPeers, coll->data,
-                                  coll->nData, coll->nLegTimeouts));
+                                  coll->nData, coll->nLegTimeouts, &coll->initDiag));
 
     // Add the identifying info to the collective message history.
     rasCollHistoryAdd(&coll->rootAddr, coll->rootId);
@@ -303,7 +315,8 @@ static ncclResult_t rasCollReadyResp(struct rasCollective* coll) {
 // a cumulative response from this process and all the processes that we forwarded the request to.
 static ncclResult_t rasConnSendCollResp(struct rasConnection* conn, const union ncclSocketAddress* rootAddr,
                                         uint64_t rootId, const union ncclSocketAddress* peers, int nPeers,
-                                        const char* data, int nData, int nLegTimeouts) {
+                                        const char* data, int nData, int nLegTimeouts,
+                                        const struct rasDiagRequest* initDiag) {
   struct rasMsg* msg = nullptr;
   int msgLen = rasMsgLength(RAS_MSG_COLLRESP) + nPeers * sizeof(*peers);
   int dataOffset = 0;
@@ -315,6 +328,7 @@ static ncclResult_t rasConnSendCollResp(struct rasConnection* conn, const union 
   }
 
   NCCLCHECK(rasMsgAlloc(&msg, msgLen));
+  if (initDiag && initDiag->hasCommFilter) rasMsgMetadata(msg)->initDiag = *initDiag;
   msg->type = RAS_MSG_COLLRESP;
   memcpy(&msg->collResp.rootAddr, rootAddr, sizeof(msg->collResp.rootAddr));
   msg->collResp.rootId = rootId;

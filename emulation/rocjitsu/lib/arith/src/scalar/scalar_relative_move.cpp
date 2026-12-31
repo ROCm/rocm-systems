@@ -13,11 +13,10 @@
 #include <stdint.h>
 
 namespace {
-
 // Validate the instruction's accepted flags before operand access or output writes.
 int validate(uint64_t flags, uint64_t mode) {
   if (mode >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return rocjitsu::arith::validate(flags, uint32_t(mode));
 }
@@ -39,14 +38,13 @@ uint64_t read(const uint32_t *a, uint32_t count, uint32_t base, uint32_t offset,
   }
   return value;
 }
-
 } // namespace
 
 // Read an M0-relative source register.
 // Return errors before changing outputs.
-int rj_arith_s_movrels_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
-                           const uint32_t *a, uint32_t a_count, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_movrels_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                    const uint32_t *a, uint32_t a_count, uint32_t a_base,
+                                    uint32_t m0) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -54,14 +52,14 @@ int rj_arith_s_movrels_b32(uint64_t flags, uint64_t instruction_flags, uint32_t 
     return error;
   }
   *d = uint32_t(read(a, a_count, a_base, m0, 1));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Read an M0-relative source register.
 // Return errors before changing outputs.
-int rj_arith_s_movrels_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
-                           const uint32_t *a, uint32_t a_count, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_movrels_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                    const uint32_t *a, uint32_t a_count, uint32_t a_base,
+                                    uint32_t m0) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -69,14 +67,13 @@ int rj_arith_s_movrels_b64(uint64_t flags, uint64_t instruction_flags, uint64_t 
     return error;
   }
   *d = read(a, a_count, a_base, m0 & ~1U, 2);
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Write an M0-relative destination register.
 // Return errors before changing outputs.
-int rj_arith_s_movreld_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                           uint32_t d_count, uint32_t d_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_movreld_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                    uint32_t a, uint32_t d_count, uint32_t d_base, uint32_t m0) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -86,14 +83,13 @@ int rj_arith_s_movreld_b32(uint64_t flags, uint64_t instruction_flags, uint32_t 
   if (in_range(d_base, m0, d_count, 1)) {
     d[d_base + m0] = a;
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Write an M0-relative destination register.
 // Return errors before changing outputs.
-int rj_arith_s_movreld_b64(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint64_t a,
-                           uint32_t d_count, uint32_t d_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_movreld_b64(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                    uint64_t a, uint32_t d_count, uint32_t d_base, uint32_t m0) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -105,15 +101,14 @@ int rj_arith_s_movreld_b64(uint64_t flags, uint64_t instruction_flags, uint32_t 
     d[d_base + m0] = uint32_t(a);
     d[d_base + m0 + 1] = uint32_t(a >> 32);
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Move between M0-relative registers.
 // Return errors before changing outputs.
-int rj_arith_s_movrelsd_2_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
-                              const uint32_t *a, uint32_t d_count, uint32_t a_count,
-                              uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_movrelsd_2_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                       const uint32_t *a, uint32_t d_count, uint32_t a_count,
+                                       uint32_t d_base, uint32_t a_base, uint32_t m0) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -124,5 +119,5 @@ int rj_arith_s_movrelsd_2_b32(uint64_t flags, uint64_t instruction_flags, uint32
   if (in_range(d_base, dst_offset, d_count, 1)) {
     d[d_base + dst_offset] = uint32_t(read(a, a_count, a_base, m0 & 1023, 1));
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }

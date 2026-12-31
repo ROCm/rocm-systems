@@ -36,8 +36,10 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/pci/interrupt_ring.h"
 #include "rocjitsu/vm/amdgpu/pci/register_aperture.h"
+#include "rocjitsu/vm/amdgpu/queue_doorbell.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -98,13 +100,7 @@ struct RegisterClaim {
   uint32_t count = 1;         ///< Consecutive registers claimed.
 };
 
-/// @brief What a block did with a deferred doorbell notification.
-enum class DoorbellDisposition : uint8_t {
-  Ignored,  ///< The doorbell does not belong to this block.
-  Complete, ///< The block consumed the notification without deferred work.
-  Retry,    ///< A transient dependency prevented completion; retry this block only.
-  Faulted,  ///< The notification or its retained work failed terminally.
-};
+using amdgpu::DoorbellDisposition;
 
 /// @brief One published block instance's registers, addressed as its own
 ///        headers address them.
@@ -221,6 +217,16 @@ public:
     (void)width;
     (void)memory;
     return DoorbellDisposition::Ignored;
+  }
+
+  /// @brief Capture an effect after a register write has reached storage.
+  /// @details A queue or VM transition may need to wait for guest DMA. Its
+  /// completion runs after dropping the command and transport locks, in the
+  /// admitting frontend epoch. Only the register owner may return work.
+  [[nodiscard]] virtual std::function<void()> begin_register_write(uint64_t byte_offset, uint32_t,
+                                                                   PciMemoryAccess &memory) {
+    observe_register_write(byte_offset, memory);
+    return {};
   }
 
   /// @brief Observe a modelled register write after it has reached storage.
