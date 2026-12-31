@@ -15,15 +15,15 @@ function withReloadToken(url, reloadToken) {
   return reloadedUrl;
 }
 
-// A dataset of several hundred runs is one HTTP request per run. Browsers queue beyond their own
+// Each bundle and each run not yet bundled is one HTTP request. Browsers queue beyond their own
 // per-host limit anyway, and an unbounded fan-out makes every request share the same slow ramp, so
 // the loader keeps a fixed number of requests in flight and reports progress as they settle.
 export const MAX_CONCURRENT_RUN_REQUESTS = 8;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 const DEFAULT_LOAD_TIMEOUT_MS = 60_000;
 const DEFAULT_INDEX_RETRY_DELAYS_MS = [250, 750];
-// One unavailable run fails the whole load, and GitHub Raw can reject a sizable fraction of
-// requests with HTTP 503 throughout a load, so each run gets more retries than the single index.
+// One unavailable bundle or run fails the whole load, and GitHub Raw can reject a sizable fraction
+// of requests with HTTP 503 throughout a load, so these files get more retries than the single index.
 const DEFAULT_RUN_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 5_000, 5_000, 5_000];
 const MAX_RETRY_DELAY_MS = 5_000;
 
@@ -293,7 +293,7 @@ export async function loadDashboardDataFiles({
     : null;
 
   try {
-  // The mutable index must revalidate on every load. Runs are immutable by
+  // The mutable index must revalidate on every load. Runs and bundles are immutable by
   // contract, so cached copies remain valid beyond the hosting service's freshness window. An
   // explicit reload changes every URL as well as bypassing the browser cache, which also bypasses
   // shared CDN entries that the browser cannot purge.
