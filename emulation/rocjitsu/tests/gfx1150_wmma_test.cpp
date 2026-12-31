@@ -13,6 +13,33 @@
 
 namespace rocjitsu::matrix_test {
 namespace {
+// gfx1151 results with MODE 0x2fa (round down, denormals enabled).
+TEST(Gfx1150Wmma, StrictIntermediateRoundingAndSaturation) {
+  constexpr struct {
+    uint32_t encoding, sources, a, b, result;
+  } cases[] = {
+      // FP32 C = inline 1. Each pair contributes 2^-24 + 2^-26 and rounds up one ULP.
+      {0xcc404000, 0x1bca2108, 0x08000c00, 0x08000c00, 0x3f800008},
+      {0xcc414000, 0x1bca2108, 0x39003980, 0x39003980, 0x3f800008},
+      // High-half C = inline 1. FP16 rounds upward from just above a midpoint.
+      // BF16 discards three quarters of an ULP at every step.
+      {0xcc426000, 0x1bca2108, 0x08001000, 0x08003c00, 0x3c08beef},
+      {0xcc436000, 0x1bca2108, 0x00003bc0, 0x00003f80, 0x3f80beef},
+      // Signed IU8 pairs and IU4 quartets saturate before the next negative group.
+      {0xcc44c000, 0x7c622108, 0xffff0101, 0x01010101, 0x7ffffffd},
+      {0xcc45c000, 0x7c622108, 0x88887777, 0x77777777, 0x7fffff03},
+  };
+  for (uint32_t width : {32, 64}) {
+    for (const auto &test : cases) {
+      // D=v0, A=v8, B=v16 and integer C=v24.
+      const auto input = uniform_input({0xdeadbeef, test.a, test.b, 0x7fffffff, 0});
+      check(IsaFamily::Rdna3_5, width, {test.encoding, test.sources}, 0x2fa, input,
+            {{0, test.result}, {255, test.result}}, 256,
+            amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus);
+    }
+  }
+}
+
 // Integral products isolate operand/half selection; existing Gfx11Dot2 fixtures cover rounding.
 TEST(Gfx1150Wmma, FloatingFormatsAndPackedHalves) {
   {

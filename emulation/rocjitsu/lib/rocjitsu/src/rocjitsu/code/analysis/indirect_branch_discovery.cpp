@@ -19,6 +19,7 @@
 #include <bit>
 #include <bitset>
 #include <cassert>
+#include <compare>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -28,6 +29,7 @@
 #include <optional>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -265,6 +267,14 @@ struct SgprWriteMask {
     return false;
   }
 
+  void clear(uint16_t sgpr) {
+    if (sgpr < 64) {
+      lo &= ~(uint64_t{1} << sgpr);
+    } else if (sgpr < REGISTER_SET_MAX_SGPRS) {
+      hi &= ~(uint64_t{1} << (sgpr - 64));
+    }
+  }
+
   SgprWriteMask &operator|=(const SgprWriteMask &other) {
     lo |= other.lo;
     hi |= other.hi;
@@ -305,6 +315,47 @@ struct CalleeSummary {
     }
     return *this;
   }
+};
+
+// Symbolic identity of the incoming return address. A nested call overwrites
+// its SGPR pair, so a helper that calls again must carry the incoming halves
+// through a proven lane stash and restore both halves before returning.
+// Values are 0 (unknown), 1 (incoming low half), and 2 (incoming high half).
+struct SummaryReturnFacts {
+  struct LaneHalf {
+    uint16_t vgpr = 0;
+    uint16_t lane = 0;
+    uint8_t half = 0;
+
+    friend auto operator<=>(const LaneHalf &, const LaneHalf &) = default;
+  };
+
+  std::array<uint8_t, REGISTER_SET_MAX_SGPRS> sgprs{};
+  std::vector<LaneHalf> lanes;
+
+  [[nodiscard]] uint8_t read_lane(uint16_t vgpr, uint16_t lane) const {
+    const auto it = std::ranges::lower_bound(lanes, LaneHalf{vgpr, lane, 0});
+    return it != lanes.end() && it->vgpr == vgpr && it->lane == lane ? it->half : 0;
+  }
+
+  void write_lane(uint16_t vgpr, uint16_t lane, uint8_t half) {
+    const auto it = std::ranges::lower_bound(lanes, LaneHalf{vgpr, lane, 0});
+    if (it != lanes.end() && it->vgpr == vgpr && it->lane == lane) {
+      if (half == 0) {
+        lanes.erase(it);
+      } else {
+        it->half = half;
+      }
+    } else if (half != 0) {
+      lanes.insert(it, LaneHalf{vgpr, lane, half});
+    }
+  }
+
+  void erase_vgpr(uint16_t vgpr) {
+    std::erase_if(lanes, [=](const LaneHalf &item) { return item.vgpr == vgpr; });
+  }
+
+  friend auto operator<=>(const SummaryReturnFacts &, const SummaryReturnFacts &) = default;
 };
 
 struct CalleeSummaryCacheKey {
@@ -370,13 +421,24 @@ struct AnalysisContext {
   std::span<const Instruction *const> insts;
   std::span<const uint8_t> text;
   rocjitsu::IsaFamily arch;
+  uint8_t wave_size = 0;
   bool setreg_vgpr_msb_fixup = false;
+  bool verify_closed_zero_bank_calls = false;
+  bool trap_two_may_resume = false;
+  uint32_t pc_sgprs = REGISTER_SET_MAX_SGPRS;
+  uint32_t lane_vgprs = REGISTER_SET_MAX_VGPRS;
   std::vector<InstructionFacts> facts;
 
   // Whole-text superset of every SGPR pair that a deferred cross-block
   // consumer can name. Every PendingConsumer producer must originate from one
   // of the setpc/swappc operands recorded here.
   std::bitset<REGISTER_SET_MAX_SGPRS> consumer_pairs;
+
+  [[nodiscard]] bool has_sgprs(uint16_t first, uint16_t count) const {
+    // GFX9 can drop an unallocated scalar write and source the subsequent
+    // read from s0. This applies to arithmetic temporaries as well as PC pairs.
+    return static_cast<uint32_t>(first) + count <= pc_sgprs;
+  }
 };
 
 /// @brief Per-pair summary for one analysis block.
@@ -873,7 +935,7 @@ void record_written_sgpr_ref(InstructionFacts &facts, RegisterRef ref) {
   facts.written_sgprs.expand(ref);
 }
 
-void record_written_sgprs(const Instruction &inst, InstructionFacts &facts) {
+void record_written_sgprs(const Instruction &inst, InstructionFacts &facts, uint8_t wave_size) {
   // Runtime-relative scalar destinations can overwrite any SGPR, including a
   // PC-builder register which feeds a recovered transfer.
   const std::string_view mnemonic = inst.mnemonic();
@@ -894,7 +956,7 @@ void record_written_sgprs(const Instruction &inst, InstructionFacts &facts) {
     }
     facts.writes_scc = facts.writes_scc || op->to_special_reg_class() == RegClass::SCC;
     if (auto ref = op->to_register_ref()) {
-      record_written_sgpr_ref(facts, *ref);
+      record_written_sgpr_ref(facts, inst.wave_sized_destination(*op, *ref, wave_size));
     }
   }
 
@@ -909,7 +971,7 @@ void record_written_sgprs(const Instruction &inst, InstructionFacts &facts) {
 void ensure_written_sgprs(AnalysisContext &ctx, size_t index) {
   InstructionFacts &facts = ctx.facts[index];
   if (!facts.written_sgprs_computed) {
-    record_written_sgprs(*ctx.insts[index], facts);
+    record_written_sgprs(*ctx.insts[index], facts, ctx.wave_size);
   }
 }
 
@@ -945,8 +1007,10 @@ void invalidate_written_sgprs(AnalysisContext &ctx, size_t index, BlockState &st
   return (inst.flags() & INDIRECT_BRANCH) != 0;
 }
 
-[[nodiscard]] bool is_block_terminator(const Instruction &inst) {
-  return is_program_path_terminator(inst) ||
+[[nodiscard]] bool is_block_terminator(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                       bool trap_two_may_resume) {
+  return is_program_path_terminator(inst, arch, !trap_two_may_resume) ||
+         (trap_two_may_resume && is_software_trap_two(inst, arch)) ||
          (inst.flags() & (BRANCH | COND_BRANCH | INDIRECT_BRANCH | INDIRECT_CALL));
 }
 
@@ -960,12 +1024,13 @@ void invalidate_written_sgprs(AnalysisContext &ctx, size_t index, BlockState &st
   return is_indirect_branch(inst) || ((inst.flags() & INDIRECT_CALL) != 0 && !is_direct_call(inst));
 }
 
-[[nodiscard]] bool has_no_direct_successor(const Instruction &inst) {
+[[nodiscard]] bool has_no_direct_successor(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                           bool trap_two_may_resume) {
   // Indirect branches have no known target until this analysis recovers one.
   // Indirect calls still expose their ordinary fallthrough/return continuation
   // in the direct CFG, which is required for liveness and for callers that do
   // not care about the callee body. Forks and joins also keep their fallthrough.
-  return is_program_path_terminator(inst) ||
+  return is_program_path_terminator(inst, arch, !trap_two_may_resume) ||
          (is_indirect_branch(inst) && !indirect_branch_falls_through(inst));
 }
 
@@ -991,7 +1056,9 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
 /// truth for both the temporary CFG skeleton and the block-local lane-stash
 /// scan, so the two agree on where a block begins.
 [[nodiscard]] std::vector<uint8_t> compute_block_leaders(std::span<const Instruction *const> insts,
-                                                         std::span<const uint64_t> extra_leaders) {
+                                                         std::span<const uint64_t> extra_leaders,
+                                                         rocjitsu::IsaFamily arch,
+                                                         bool trap_two_may_resume) {
   std::vector<uint8_t> leaders(insts.size(), 0);
   if (insts.empty()) {
     return leaders;
@@ -1017,8 +1084,8 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
     if (i + 1 < insts.size() && insts[i + 1]->src_loc() != next_offset) {
       leaders[i + 1] = 1;
     }
-    if (is_block_terminator(inst) && next_offset < section_end && i + 1 < insts.size() &&
-        insts[i + 1]->src_loc() == next_offset) {
+    if (is_block_terminator(inst, arch, trap_two_may_resume) && next_offset < section_end &&
+        i + 1 < insts.size() && insts[i + 1]->src_loc() == next_offset) {
       leaders[i + 1] = 1;
     }
 
@@ -1078,7 +1145,8 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   const uint32_t low_word = ctx.facts[low_index].word;
   const uint32_t high_word = ctx.facts[high_index].word;
   const auto temp_sdst = static_cast<uint16_t>((temp_word >> 16) & 0x7fu);
-  if (temp_sdst == pair_lo || temp_sdst == static_cast<uint16_t>(pair_lo + 1)) {
+  if (!ctx.has_sgprs(temp_sdst, 1) || temp_sdst == pair_lo ||
+      temp_sdst == static_cast<uint16_t>(pair_lo + 1)) {
     return std::nullopt;
   }
 
@@ -1138,7 +1206,8 @@ instruction_index_for_offset(std::span<const Instruction *const> insts, uint64_t
   const Instruction &high_inst = *ctx.insts[index + 3];
   const uint32_t temp_word = ctx.facts[index].word;
   const auto temp_sdst = static_cast<uint16_t>((temp_word >> 16) & 0x7fu);
-  if (temp_sdst == pair_lo || temp_sdst == static_cast<uint16_t>(pair_lo + 1)) {
+  if (!ctx.has_sgprs(temp_sdst, 1) || temp_sdst == pair_lo ||
+      temp_sdst == static_cast<uint16_t>(pair_lo + 1)) {
     return std::nullopt;
   }
 
@@ -1414,11 +1483,15 @@ bool append_unique_indexed(std::vector<IndirectCallFixup> &out, FixupIndex &inde
   const auto [it, inserted] = index.try_emplace(fixup_identity(fixup), out.size());
   if (!inserted) {
     IndirectCallFixup &duplicate = out[it->second];
+    const bool changed =
+        (!duplicate.source_incomplete && fixup.source_incomplete) ||
+        (duplicate.source_recovery_contiguous && !fixup.source_recovery_contiguous) ||
+        (!duplicate.source_requires_xcnt_drain && fixup.source_requires_xcnt_drain);
     duplicate.source_incomplete = duplicate.source_incomplete || fixup.source_incomplete;
     duplicate.source_recovery_contiguous &= fixup.source_recovery_contiguous;
     duplicate.source_requires_xcnt_drain =
         duplicate.source_requires_xcnt_drain || fixup.source_requires_xcnt_drain;
-    return false;
+    return changed;
   }
   out.push_back(fixup);
   return true;
@@ -1462,7 +1535,8 @@ void join_lattice_value(LatticeValue &dst, const LatticeValue &src) {
 
 [[nodiscard]] AnalysisContext build_context(std::span<const Instruction *const> insts,
                                             std::span<const uint8_t> text, rocjitsu::IsaFamily arch,
-                                            rj_code_target_id_t target_id) {
+                                            rj_code_target_id_t target_id,
+                                            std::optional<IndirectRegisterBounds> register_bounds) {
   // Phase 1a: collect cheap facts that are independent of CFG. We do not build
   // full def-use information here. Generic writes are intentionally lazy because
   // many instructions never interact with a PC-builder pair, and decoding all
@@ -1483,9 +1557,18 @@ void join_lattice_value(LatticeValue &dst, const LatticeValue &src) {
   }
   ctx.setreg_vgpr_msb_fixup = target != nullptr && target->capabilities.setreg_vgpr_msb_fixup;
 
+  if (register_bounds) {
+    ctx.pc_sgprs = std::min(ctx.pc_sgprs, register_bounds->sgprs);
+    ctx.lane_vgprs = register_bounds->vgprs;
+  }
   ctx.facts.resize(insts.size());
   for (size_t i = 0; i < insts.size(); ++i) {
     const Instruction &inst = *insts[i];
+    // Dynamic allocation invalidates the descriptor minimum. Recompute on each
+    // discovery pass, including newly decoded callees.
+    if (register_bounds && inst.amdgpu_operation() == amdgpu::Operation::S_ALLOC_VGPR) {
+      ctx.lane_vgprs = 0;
+    }
     InstructionFacts &facts = ctx.facts[i];
     facts.word = text_word_at(text, inst.src_loc());
     facts.getpc_sdst = scalar_pc_sreg(arch, inst, facts.word, ScalarPcOp::GetPc64);
@@ -1519,7 +1602,8 @@ build_analysis_blocks(const AnalysisContext &ctx, std::span<const uint64_t> extr
   // each setpc/swappc the last instruction in its analysis block, so the block
   // transfer summarizes the state at the control-transfer boundary rather than
   // after unrelated fallthrough instructions.
-  const std::vector<uint8_t> leaders = compute_block_leaders(ctx.insts, extra_leaders);
+  const std::vector<uint8_t> leaders =
+      compute_block_leaders(ctx.insts, extra_leaders, ctx.arch, ctx.trap_two_may_resume);
 
   std::vector<AnalysisBlock> blocks;
   blocks.reserve(std::ranges::count(leaders, uint8_t{1}));
@@ -1563,7 +1647,8 @@ build_analysis_blocks(const AnalysisContext &ctx, std::span<const uint64_t> extr
       }
     }
 
-    if (has_no_direct_successor(term) || (is_unconditional_branch(term) && !is_direct_call(term))) {
+    if (has_no_direct_successor(term, ctx.arch, ctx.trap_two_may_resume) ||
+        (is_unconditional_branch(term) && !is_direct_call(term))) {
       continue;
     }
 
@@ -1710,10 +1795,9 @@ std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const A
   return std::nullopt;
 }
 
-[[nodiscard]] std::optional<size_t> match_signed_delta_add_consumer(const AnalysisContext &ctx,
-                                                                    const AnalysisBlock &block,
-                                                                    uint16_t pair_lo,
-                                                                    uint16_t tmp_sreg) {
+[[nodiscard]] std::optional<size_t>
+match_signed_delta_add_consumer(const AnalysisContext &ctx, size_t first_index, size_t last_index,
+                                uint16_t pair_lo, uint16_t tmp_sreg) {
   // Match the positive half of the compiler-emitted signed PC-delta template:
   //
   //   s_add_u32  pair_lo, pair_lo, tmp
@@ -1760,29 +1844,29 @@ std::optional<size_t> try_apply_temp_delta_pattern(AnalysisContext &ctx, const A
     return dst != pair_lo && dst != static_cast<uint16_t>(pair_lo + 1u) && dst != tmp_sreg;
   };
 
-  size_t low_index = block.first_index;
-  while (low_index <= block.last_index && is_gfx1250_padding(low_index)) {
+  size_t low_index = first_index;
+  while (low_index <= last_index && is_gfx1250_padding(low_index)) {
     ++low_index;
   }
-  if (low_index > block.last_index) {
+  if (low_index > last_index) {
     return std::nullopt;
   }
   const Instruction &low_inst = *ctx.insts[low_index];
 
   size_t high_index = low_index + 1;
-  while (high_index <= block.last_index && is_gfx1250_padding(high_index)) {
+  while (high_index <= last_index && is_gfx1250_padding(high_index)) {
     ++high_index;
   }
-  if (high_index > block.last_index) {
+  if (high_index > last_index) {
     return std::nullopt;
   }
   const Instruction &high_inst = *ctx.insts[high_index];
 
   size_t setpc_index = high_index + 1;
-  while (setpc_index <= block.last_index && is_gfx1250_padding(setpc_index)) {
+  while (setpc_index <= last_index && is_gfx1250_padding(setpc_index)) {
     ++setpc_index;
   }
-  if (setpc_index > block.last_index) {
+  if (setpc_index > last_index) {
     return std::nullopt;
   }
   const Instruction &setpc_inst = *ctx.insts[setpc_index];
@@ -1811,7 +1895,7 @@ struct SignedDeltaSubMatch {
 };
 
 [[nodiscard]] std::optional<SignedDeltaSubMatch>
-match_signed_delta_sub_consumer(const AnalysisContext &ctx, const AnalysisBlock &block,
+match_signed_delta_sub_consumer(const AnalysisContext &ctx, size_t first_index, size_t last_index,
                                 uint16_t pair_lo, uint16_t tmp_sreg) {
   // Match the negative half of the same signed PC-delta template:
   //
@@ -1854,24 +1938,24 @@ match_signed_delta_sub_consumer(const AnalysisContext &ctx, const AnalysisBlock 
   // and NOP-fills. Losing the prefetch and its configuration move only costs a
   // hint, but the canonical builder writes the same pair the XCNT drain orders,
   // so the rewrite has to reproduce the drain.
-  size_t abs_index = block.first_index;
+  size_t abs_index = first_index;
   bool skipped_xcnt = false;
-  while (abs_index <= block.last_index && is_gfx1250_padding(abs_index)) {
+  while (abs_index <= last_index && is_gfx1250_padding(abs_index)) {
     skipped_xcnt =
         skipped_xcnt || ctx.insts[abs_index]->amdgpu_operation() == amdgpu::Operation::S_WAIT_XCNT;
     ++abs_index;
   }
-  if (abs_index + 3 > block.last_index) {
+  if (abs_index + 3 > last_index) {
     return std::nullopt;
   }
   const Instruction &abs_inst = *ctx.insts[abs_index];
   const Instruction &low_inst = *ctx.insts[abs_index + 1];
   const Instruction &high_inst = *ctx.insts[abs_index + 2];
   size_t setpc_index = abs_index + 3;
-  while (setpc_index <= block.last_index && is_gfx1250_padding(setpc_index)) {
+  while (setpc_index <= last_index && is_gfx1250_padding(setpc_index)) {
     ++setpc_index;
   }
-  if (setpc_index > block.last_index) {
+  if (setpc_index > last_index) {
     return std::nullopt;
   }
   const Instruction &setpc_inst = *ctx.insts[setpc_index];
@@ -1928,9 +2012,16 @@ bool try_apply_pair_update(AnalysisContext &ctx, size_t index, BlockState &state
     // patch_recovered_builder_fixups. Mark the value non-contiguous so the
     // whole-scope proof declines to rewrite the range.
     const bool adjacent = inst.src_loc() == updated.source_recovery_end_offset;
-    if (!apply_gfx1250_add_nc_u64_update(inst, word, ctx.text, ctx.arch, pair_lo, updated) &&
-        !apply_low_literal_update(inst, word, ctx.text, ctx.arch, pair_lo, updated) &&
-        !apply_high_carry_update(inst, word, ctx.text, ctx.arch, pair_lo, updated)) {
+    // Sign-extending the high half of a canonical 48-bit text PC preserves the
+    // local branch target. Retain the high-half normalization instruction:
+    // treating it as another high-half update would change the recovered target.
+    if (ctx.arch == rocjitsu::IsaFamily::Rdna4 && !updated.pending_high_carry &&
+        sop1_same_sreg(inst, word, amdgpu::Operation::S_SEXT_I32_I16, pair_lo + 1)) {
+      updated.source_recovery_end_offset = inst.src_loc() + inst.size();
+      updated.contiguous = false;
+    } else if (!apply_gfx1250_add_nc_u64_update(inst, word, ctx.text, ctx.arch, pair_lo, updated) &&
+               !apply_low_literal_update(inst, word, ctx.text, ctx.arch, pair_lo, updated) &&
+               !apply_high_carry_update(inst, word, ctx.text, ctx.arch, pair_lo, updated)) {
       continue;
     }
     updated.contiguous = updated.contiguous && adjacent;
@@ -2005,7 +2096,7 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
     const InstructionFacts &facts = ctx.facts[index];
     const uint64_t next_offset = inst.src_loc() + static_cast<uint64_t>(inst.size());
 
-    if (facts.getpc_sdst && *facts.getpc_sdst < kMaxTrackedSgprPair) {
+    if (facts.getpc_sdst && ctx.has_sgprs(*facts.getpc_sdst, 2)) {
       // s_getpc_b64 writes the address of the following instruction. The
       // low/high add sequence edits this base to the eventual branch target.
       const uint16_t pair_lo = *facts.getpc_sdst;
@@ -2384,35 +2475,38 @@ classify_pending_consumers(const AnalysisContext &ctx, const std::vector<Analysi
 void add_recovered_leaders(std::vector<uint64_t> &leaders,
                            std::span<const IndirectCallFixup> recovered) {
   for (const IndirectCallFixup &fixup : recovered) {
-    leaders.push_back(fixup.source_call_offset);
     leaders.push_back(fixup.source_target_offset);
   }
   std::ranges::sort(leaders);
   leaders.erase(std::ranges::unique(leaders).begin(), leaders.end());
 }
 
-void add_recovered_successors(const std::vector<IndirectCallFixup> &recovered,
+void add_recovered_successors(const AnalysisContext &ctx,
+                              const std::vector<IndirectCallFixup> &recovered,
                               std::vector<AnalysisBlock> &blocks) {
   // Recovered indirect edges are not part of the first direct-CFG graph, but
   // they are real control flow once proven. Feeding them into the next
   // fixed-point round lets facts flow through nested helper returns without
   // speculating about unknown indirect targets.
-  std::unordered_map<uint64_t, size_t> block_by_offset;
-  block_by_offset.reserve(blocks.size());
-  for (size_t block_index = 0; block_index < blocks.size(); ++block_index) {
-    block_by_offset.emplace(blocks[block_index].offset, block_index);
-  }
-
+  // A recovered target starts a block. The transfer already ends one.
+  // Splitting again at the transfer separates a local PC builder from its
+  // consumer. Recovery would then depend on reaching the helper from a root
+  // in every intermediate graph, even when no edge bypasses the builder.
+  const auto terminator_offset = [&](const AnalysisBlock &block) {
+    return ctx.insts[block.last_index]->src_loc();
+  };
   for (const IndirectCallFixup &fixup : recovered) {
-    auto source_it = block_by_offset.find(fixup.source_call_offset);
-    auto target_it = block_by_offset.find(fixup.source_target_offset);
-    if (source_it == block_by_offset.end() || target_it == block_by_offset.end()) {
+    auto source = std::ranges::lower_bound(blocks, fixup.source_call_offset, {}, terminator_offset);
+    auto target =
+        std::ranges::lower_bound(blocks, fixup.source_target_offset, {}, &AnalysisBlock::offset);
+    if (source == blocks.end() || terminator_offset(*source) != fixup.source_call_offset ||
+        target == blocks.end() || target->offset != fixup.source_target_offset) {
       continue;
     }
 
-    std::vector<size_t> &successors = blocks[source_it->second].successors;
-    if (std::ranges::find(successors, target_it->second) == successors.end()) {
-      successors.push_back(target_it->second);
+    const auto target_index = static_cast<size_t>(target - blocks.begin());
+    if (std::ranges::find(source->successors, target_index) == source->successors.end()) {
+      source->successors.push_back(target_index);
     }
   }
 }
@@ -2550,6 +2644,9 @@ constexpr size_t kRetainedAnalysisUnitBytes = 64;
 // entirely. Exhaustion stays fail-closed: an object that outgrows this loses recovery, not memory.
 constexpr size_t kMaxRetainedAnalysisUnits = size_t{1} << 26;
 constexpr size_t kMaxCalleeSummaryVariantsPerTarget = 8;
+constexpr size_t kMaxNestedCalleeSummaryDepth = 4;
+constexpr size_t kMaxCalleeSummaryStates = 4096;
+constexpr size_t kMaxCalleeSummaryWorklist = 8192;
 constexpr size_t kCalleeSummaryCacheEntryUnits =
     1 + (sizeof(CalleeSummaryCacheKey) + sizeof(std::optional<CalleeSummary>) + 3 * sizeof(void *) -
          1) /
@@ -2938,9 +3035,16 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
       callee_summary_cache;
   std::unordered_map<CalleeSummaryGroupKey, size_t, CalleeSummaryGroupKeyHash>
       callee_summary_variants;
-  const auto statically_bounded_callee_summary =
+  std::unordered_set<CalleeSummaryCacheKey, CalleeSummaryCacheKeyHash> active_callee_summaries;
+  std::function<std::optional<CalleeSummary>(uint64_t, uint16_t, std::optional<uint8_t>,
+                                             std::optional<bool>)>
+      statically_bounded_callee_summary;
+  statically_bounded_callee_summary =
       [&](uint64_t target, uint16_t return_pair, std::optional<uint8_t> initial_mode,
           std::optional<bool> initial_gpr_idx_enabled) -> std::optional<CalleeSummary> {
+    if (!ctx.has_sgprs(return_pair, 2)) {
+      return std::nullopt;
+    }
     const CalleeSummaryCacheKey key{.target = target,
                                     .return_pair = return_pair,
                                     .mode = initial_mode,
@@ -2962,6 +3066,17 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
       ++group_variants->second;
       return std::nullopt;
     }
+    // A cycle is not a transitive preservation proof. Bound call depth even
+    // when every individual function has a small local CFG.
+    if (active_callee_summaries.size() >= kMaxNestedCalleeSummaryDepth ||
+        !active_callee_summaries.insert(key).second) {
+      return std::nullopt;
+    }
+    struct ActiveSummaryGuard {
+      decltype(active_callee_summaries) &active;
+      CalleeSummaryCacheKey key;
+      ~ActiveSummaryGuard() { active.erase(key); }
+    } guard{active_callee_summaries, key};
 
     std::optional<CalleeSummary> result;
     auto start = instruction_by_offset.find(target);
@@ -2974,10 +3089,16 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
         std::optional<uint8_t> mode;
         std::optional<bool> setreg_vgpr_msb_hazard;
         std::optional<bool> gpr_idx_enabled;
+        SummaryReturnFacts return_facts;
       };
-      std::vector<WorkItem> worklist{
-          {block_for_instruction[start->second], initial_mode, false, initial_gpr_idx_enabled}};
-      std::unordered_set<uint64_t> visited;
+      SummaryReturnFacts incoming_return;
+      incoming_return.sgprs[return_pair] = 1;
+      incoming_return.sgprs[return_pair + 1] = 2;
+      std::vector<WorkItem> worklist{{block_for_instruction[start->second], initial_mode, false,
+                                      initial_gpr_idx_enabled, std::move(incoming_return)}};
+      std::set<std::tuple<size_t, std::optional<uint8_t>, std::optional<bool>, std::optional<bool>,
+                          SummaryReturnFacts>>
+          visited;
       bool saw_return = false;
       std::optional<uint8_t> return_mode;
       std::optional<bool> return_gpr_idx_enabled;
@@ -2985,19 +3106,17 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
       while (!worklist.empty() && !unsupported) {
         const WorkItem item = worklist.back();
         worklist.pop_back();
-        const uint64_t mode_key = item.mode ? *item.mode : uint64_t{256};
-        const uint64_t hazard_key =
-            item.setreg_vgpr_msb_hazard ? (*item.setreg_vgpr_msb_hazard ? 1u : 0u) : 2u;
-        const uint64_t gpr_idx_key = item.gpr_idx_enabled ? (*item.gpr_idx_enabled ? 1u : 0u) : 2u;
-        const uint64_t visit_key = (static_cast<uint64_t>(item.block_index) << 13) |
-                                   (gpr_idx_key << 11) | (hazard_key << 9) | mode_key;
-        if (!visited.insert(visit_key).second) {
+        if (!visited
+                 .emplace(item.block_index, item.mode, item.setreg_vgpr_msb_hazard,
+                          item.gpr_idx_enabled, item.return_facts)
+                 .second) {
           continue;
         }
         // Bound malformed or unexpectedly broad callees. Falling back to the
         // ABI is always safe and avoids turning one recovery into a whole-text
         // traversal.
-        if (visited.size() > 4096) {
+        if (visited.size() > kMaxCalleeSummaryStates ||
+            worklist.size() > kMaxCalleeSummaryWorklist) {
           unsupported = true;
           break;
         }
@@ -3006,11 +3125,13 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
         std::optional<uint8_t> mode = item.mode;
         std::optional<bool> setreg_vgpr_msb_hazard = item.setreg_vgpr_msb_hazard;
         std::optional<bool> gpr_idx_enabled = item.gpr_idx_enabled;
+        SummaryReturnFacts return_facts = item.return_facts;
         const auto record_all_banks = [&](uint16_t selector) {
           for (uint16_t bank = 0; bank < 4; ++bank) {
             summary.vgprs.set(static_cast<uint16_t>((selector & 0xffu) + bank * 256u));
           }
         };
+        std::optional<uint64_t> nested_continuation;
         for (size_t index = block.first_index; index <= block.last_index; ++index) {
           const Instruction &inst = *ctx.insts[index];
           // Relative-register operations can read or write a register selected
@@ -3024,15 +3145,77 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
             unsupported = true;
             break;
           }
+
+          const auto mnemonic = inst.mnemonic();
+          const InstructionFacts &facts = ctx.facts[index];
+          // Capture symbolic sources before the instruction's destination
+          // invalidation. Only exact scalar moves and fixed VGPR lane transport
+          // can carry the incoming return address through a nested call.
+          std::array<uint8_t, 2> copied_halves{};
+          std::optional<uint16_t> copied_destination;
+          if ((mnemonic == "s_mov_b32" || mnemonic == "s_mov_b64") &&
+              inst.num_dst_operands() == 1 && inst.num_src_operands() == 1 &&
+              inst.dst_operand(0) != nullptr && inst.src_operand(0) != nullptr) {
+            const auto dst = inst.dst_operand(0)->to_register_ref();
+            const auto src = inst.src_operand(0)->to_register_ref();
+            const uint16_t width = mnemonic == "s_mov_b64" ? 2 : 1;
+            if (dst && src && dst->cls == RegClass::SGPR && src->cls == RegClass::SGPR &&
+                dst->width == width && src->width == width && ctx.has_sgprs(dst->index, width) &&
+                ctx.has_sgprs(src->index, width)) {
+              copied_destination = dst->index;
+              for (uint16_t lane = 0; lane < width; ++lane) {
+                copied_halves[lane] = return_facts.sgprs[src->index + lane];
+              }
+            }
+          }
+
+          const auto fixed_lane = inline_lane(inst.src_operand(1));
+          const auto written_half = mnemonic == "v_writelane_b32" && inst.src_operand(0)
+                                        ? operand_register(inst.src_operand(0), RegClass::SGPR)
+                                        : std::nullopt;
+          const uint8_t half_to_stash = written_half ? return_facts.sgprs[written_half->index] : 0;
+          uint8_t half_from_stash = 0;
+          if (mnemonic == "v_readlane_b32" && fixed_lane && inst.src_operand(0) != nullptr) {
+            const Operand *src = inst.src_operand(0);
+            const auto ref = src->to_register_ref();
+            const auto bank = vgpr_bank_for_role(mode, src->vgpr_msb_role());
+            if (ref && ref->cls == RegClass::VGPR && ref->index < 256 && bank) {
+              const uint16_t physical = static_cast<uint16_t>(ref->index + *bank * 256u);
+              half_from_stash = return_facts.read_lane(physical, *fixed_lane);
+            }
+          }
+
           ensure_written_sgprs(ctx, index);
-          ctx.facts[index].written_sgprs.for_each([&](uint16_t sgpr) { summary.sgprs.set(sgpr); });
+          ctx.facts[index].written_sgprs.for_each([&](uint16_t sgpr) {
+            summary.sgprs.set(sgpr);
+            return_facts.sgprs[sgpr] = 0;
+          });
+          if (copied_destination) {
+            return_facts.sgprs[*copied_destination] = copied_halves[0];
+            if (mnemonic == "s_mov_b64") {
+              return_facts.sgprs[*copied_destination + 1] = copied_halves[1];
+            }
+          }
+          if (mnemonic == "v_readlane_b32") {
+            const auto dst = operand_register(inst.dst_operand(0), RegClass::SGPR);
+            if (dst && ctx.has_sgprs(dst->index, 1)) {
+              return_facts.sgprs[dst->index] = half_from_stash;
+            }
+          }
+
           RegisterSet implicit_defs;
           inst.implicit_defs(implicit_defs);
           implicit_defs.for_each([&](RegisterRef ref) {
-            if (ref.cls == RegClass::VGPR) {
-              for (uint16_t lane = 0; lane < std::max<uint16_t>(1, ref.width); ++lane) {
-                record_all_banks(static_cast<uint16_t>(ref.index + lane));
-              }
+            if (ref.cls != RegClass::VGPR || mnemonic == "v_writelane_b32") {
+              return;
+            }
+            for (uint16_t implicit_lane = 0; implicit_lane < std::max<uint16_t>(1, ref.width);
+                 ++implicit_lane) {
+              const uint16_t selector = static_cast<uint16_t>(ref.index + implicit_lane);
+              record_all_banks(selector);
+              std::erase_if(return_facts.lanes, [&](const SummaryReturnFacts::LaneHalf &item) {
+                return (item.vgpr & 0xffu) == (selector & 0xffu);
+              });
             }
           });
           for (int dst_index = 0; dst_index < inst.num_dst_operands(); ++dst_index) {
@@ -3049,14 +3232,90 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
               const uint16_t selector = static_cast<uint16_t>(ref->index + lane);
               if (!bank || selector >= 256) {
                 record_all_banks(selector);
+                std::erase_if(return_facts.lanes, [&](const SummaryReturnFacts::LaneHalf &item) {
+                  return (item.vgpr & 0xffu) == (selector & 0xffu);
+                });
               } else {
-                summary.vgprs.set(
-                    static_cast<uint16_t>(selector + static_cast<uint16_t>(*bank) * 256u));
+                const uint16_t physical =
+                    static_cast<uint16_t>(selector + static_cast<uint16_t>(*bank) * 256u);
+                summary.vgprs.set(physical);
+                if (mnemonic == "v_writelane_b32" && dst_index == 0 && lane == 0 && fixed_lane &&
+                    physical < ctx.lane_vgprs) {
+                  return_facts.write_lane(physical, *fixed_lane, half_to_stash);
+                } else {
+                  return_facts.erase_vgpr(physical);
+                }
               }
             }
           }
+
           update_vgpr_mode(mode, setreg_vgpr_msb_hazard, inst, ctx.text, ctx.setreg_vgpr_msb_fixup);
           update_gpr_idx_enabled(gpr_idx_enabled, inst, ctx.text, ctx.arch);
+
+          if (facts.call_sdst || facts.swappc_sdst) {
+            const uint16_t nested_return_pair =
+                facts.call_sdst ? *facts.call_sdst : *facts.swappc_sdst;
+            const uint64_t next_offset = inst.src_loc() + static_cast<uint64_t>(inst.size());
+            std::vector<uint64_t> targets;
+            if (facts.call_sdst) {
+              const auto delta = inst.branch_offset_bytes();
+              if (delta && static_cast<int64_t>(next_offset) + *delta >= 0) {
+                targets.push_back(
+                    static_cast<uint64_t>(static_cast<int64_t>(next_offset) + *delta));
+              }
+            } else {
+              for (const IndirectCallFixup &fixup : known_fixups) {
+                if (fixup.source_call_offset != inst.src_loc()) {
+                  continue;
+                }
+                if (fixup.source_incomplete) {
+                  unsupported = true;
+                  break;
+                }
+                targets.push_back(fixup.source_target_offset);
+              }
+            }
+            std::ranges::sort(targets);
+            targets.erase(std::ranges::unique(targets).begin(), targets.end());
+            if (unsupported || targets.empty() || targets.size() > kMaxIndirectTargetsPerConsumer) {
+              unsupported = true;
+              break;
+            }
+            std::optional<CalleeSummary> nested;
+            for (uint64_t nested_target : targets) {
+              auto child = statically_bounded_callee_summary(nested_target, nested_return_pair,
+                                                             mode, gpr_idx_enabled);
+              if (!child) {
+                unsupported = true;
+                break;
+              }
+              if (nested) {
+                *nested |= *child;
+              } else {
+                nested = *child;
+              }
+            }
+            if (unsupported) {
+              break;
+            }
+            summary.sgprs |= nested->sgprs;
+            summary.vgprs |= nested->vgprs;
+            nested->sgprs.for_each([&](uint16_t sgpr) { return_facts.sgprs[sgpr] = 0; });
+            std::erase_if(return_facts.lanes, [&](const SummaryReturnFacts::LaneHalf &item) {
+              return nested->vgprs.test(item.vgpr);
+            });
+            mode = nested->return_mode;
+            gpr_idx_enabled = nested->return_gpr_idx_enabled;
+            nested_continuation = next_offset;
+            if (index != block.last_index) {
+              unsupported = true;
+            }
+            break;
+          }
+          if (return_facts.lanes.size() > 32) {
+            unsupported = true;
+            break;
+          }
         }
         if (unsupported) {
           break;
@@ -3065,7 +3324,8 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
         const Instruction &term = *ctx.insts[block.last_index];
         const InstructionFacts &facts = ctx.facts[block.last_index];
         if (facts.setpc_ssrc) {
-          if (*facts.setpc_ssrc != return_pair) {
+          if (*facts.setpc_ssrc != return_pair || return_facts.sgprs[return_pair] != 1 ||
+              return_facts.sgprs[return_pair + 1] != 2) {
             unsupported = true;
           } else if (!saw_return) {
             return_mode = mode;
@@ -3081,32 +3341,50 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
           }
           continue;
         }
+        if (nested_continuation) {
+          const auto next = instruction_by_offset.find(*nested_continuation);
+          if (next == instruction_by_offset.end() ||
+              block_for_instruction[next->second] == blocks.size()) {
+            unsupported = true;
+            continue;
+          }
+          worklist.push_back({block_for_instruction[next->second], mode, setreg_vgpr_msb_hazard,
+                              gpr_idx_enabled, return_facts});
+          continue;
+        }
         if (facts.call_sdst || facts.swappc_ssrc || is_indirect_branch(term)) {
           unsupported = true;
           continue;
         }
         if (block.successors.empty()) {
-          if (!is_program_path_terminator(term)) {
+          if (!is_program_path_terminator(term, ctx.arch, !ctx.trap_two_may_resume)) {
             unsupported = true;
           }
           continue;
         }
         for (size_t successor : block.successors) {
-          worklist.push_back({successor, mode, setreg_vgpr_msb_hazard, gpr_idx_enabled});
+          worklist.push_back(
+              {successor, mode, setreg_vgpr_msb_hazard, gpr_idx_enabled, return_facts});
         }
       }
-      // A transfer through the nominal return pair is only a proven return if
-      // the callee never repurposed either half. This deliberately rejects
-      // save-and-restore sequences that this summary does not value-track.
-      if (!unsupported && saw_return && !summary.sgprs.test(return_pair) &&
-          !summary.sgprs.test(static_cast<uint16_t>(return_pair + 1))) {
+      if (!unsupported && saw_return) {
+        summary.sgprs.clear(return_pair);
+        summary.sgprs.clear(static_cast<uint16_t>(return_pair + 1));
         summary.return_mode = return_mode;
         summary.return_gpr_idx_enabled = return_gpr_idx_enabled;
         result = summary;
       }
     }
+    // Recursive summaries can insert other mode variants and rehash this map.
+    // Re-read the group after recursion rather than retaining the earlier
+    // iterator or silently exceeding its variant budget.
+    auto current_group = callee_summary_variants.find(group);
+    if (current_group != callee_summary_variants.end() &&
+        current_group->second >= kMaxCalleeSummaryVariantsPerTarget) {
+      return std::nullopt;
+    }
     const size_t retained_units =
-        kCalleeSummaryCacheEntryUnits + (group_variants == callee_summary_variants.end() ? 1 : 0);
+        kCalleeSummaryCacheEntryUnits + (current_group == callee_summary_variants.end() ? 1 : 0);
     const size_t available_units =
         kMaxRetainedAnalysisUnits - retained_state_units - retained_summary_units;
     if (retained_units > available_units) {
@@ -3114,13 +3392,29 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
       return std::nullopt;
     }
     callee_summary_cache.emplace(key, result);
-    if (group_variants == callee_summary_variants.end()) {
+    if (current_group == callee_summary_variants.end()) {
       callee_summary_variants.emplace(group, 1);
     } else {
-      ++group_variants->second;
+      ++current_group->second;
     }
     retained_summary_units += retained_units;
     return result;
+  };
+
+  const auto apply_return_mode = [&](VectorLaneFlowState &state,
+                                     const std::optional<CalleeSummary> &summary) {
+    if (summary) {
+      state.vgpr_msb_imm = summary->return_mode;
+      state.gpr_idx_enabled = summary->return_gpr_idx_enabled;
+      return;
+    }
+    // A closed-image check proves that no instruction can change zero to a
+    // nonzero bank. It says nothing about other incoming bank values.
+    if (!ctx.verify_closed_zero_bank_calls || state.vgpr_msb_imm != std::optional<uint8_t>{0}) {
+      state.vgpr_msb_imm.reset();
+    }
+    state.gpr_idx_enabled =
+        ctx.verify_closed_zero_bank_calls ? std::optional<bool>{false} : std::nullopt;
   };
 
   const auto scan_block = [&](const AnalysisBlock &block, VectorLaneFlowState state,
@@ -3171,8 +3465,8 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
         const auto dst = dst_operand ? dst_operand->to_register_ref() : std::nullopt;
         const auto src = src_operand ? src_operand->to_register_ref() : std::nullopt;
         if (dst && src && dst->cls == RegClass::SGPR && src->cls == RegClass::SGPR &&
-            dst->width == 2 && src->width == 2 && dst->index < kMaxTrackedSgprPair &&
-            src->index < kMaxTrackedSgprPair) {
+            dst->width == 2 && src->width == 2 && ctx.has_sgprs(dst->index, 2) &&
+            ctx.has_sgprs(src->index, 2)) {
           const StashedPcHalf *lo = state.restored_sgprs.find(src->index);
           const StashedPcHalf *hi =
               state.restored_sgprs.find(static_cast<uint16_t>(src->index + 1));
@@ -3189,7 +3483,7 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
             [&](uint16_t sgpr) { state.restored_sgprs.erase(sgpr); });
       }
 
-      if (facts.getpc_sdst && *facts.getpc_sdst < kMaxTrackedSgprPair) {
+      if (facts.getpc_sdst && ctx.has_sgprs(*facts.getpc_sdst, 2)) {
         const uint64_t next_offset = inst.src_loc() + static_cast<uint64_t>(inst.size());
         builders.set_builder(*facts.getpc_sdst, PcValue{.offset = static_cast<int64_t>(next_offset),
                                                         .source_getpc_offset = inst.src_loc(),
@@ -3238,10 +3532,7 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
             builders.invalidate_pair(pair_lo);
           }
         }
-        state.vgpr_msb_imm =
-            callee_summary ? callee_summary->return_mode : std::optional<uint8_t>{};
-        state.gpr_idx_enabled =
-            callee_summary ? callee_summary->return_gpr_idx_enabled : std::optional<bool>{};
+        apply_return_mode(state, callee_summary);
       }
 
       if (operation == amdgpu::Operation::V_WRITELANE_B32) {
@@ -3254,7 +3545,9 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
           if (dst_phys) {
             const VectorLaneSlot written_slot{*dst_phys, *lane};
             state.slots.erase(written_slot);
-            if (src) {
+            // An unallocated write is dropped and the matching read can select
+            // v0. Only publish lane facts at guaranteed physical destinations.
+            if (src && *dst_phys < ctx.lane_vgprs) {
               const StashedPcHalf *restored = state.restored_sgprs.find(src->index);
               if (restored != nullptr) {
                 // Dispatchers can move a proven target from one lane table to
@@ -3293,7 +3586,8 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
         invalidate_written_sgprs(ctx, index, builders);
         const auto src_phys =
             src ? physical_vgpr(src->index, inst.src_operand(0)->vgpr_msb_role()) : std::nullopt;
-        if (dst && lane && src_phys && state.gpr_idx_enabled == std::optional<bool>{false}) {
+        if (dst && ctx.has_sgprs(dst->index, 1) && lane && src_phys &&
+            state.gpr_idx_enabled == std::optional<bool>{false}) {
           auto slot = state.slots.find(VectorLaneSlot{*src_phys, *lane});
           if (slot != state.slots.end()) {
             state.restored_sgprs.set(dst->index, slot->second);
@@ -3396,10 +3690,7 @@ void recover_vector_lane_stashed_pcs(AnalysisContext &ctx, const std::vector<Ana
             builders.invalidate_pair(active_pair);
           }
         }
-        state.vgpr_msb_imm =
-            callee_summary ? callee_summary->return_mode : std::optional<uint8_t>{};
-        state.gpr_idx_enabled =
-            callee_summary ? callee_summary->return_gpr_idx_enabled : std::optional<bool>{};
+        apply_return_mode(state, callee_summary);
       }
 
       // VGPR defs are decoded only to invalidate tracked slots; no slots makes
@@ -3805,16 +4096,16 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
     const size_t temp_index = entry.last_index - 2;
     const Instruction &getpc_inst = *ctx.insts[getpc_index];
     const Instruction &temp_inst = *ctx.insts[temp_index];
-    auto pair_lo =
-        scalar_pc_sreg(ctx.arch, getpc_inst, ctx.facts[getpc_index].word, ScalarPcOp::GetPc64);
-    if (!pair_lo) {
+    const auto pair_lo = ctx.facts[getpc_index].getpc_sdst;
+    if (!pair_lo || !ctx.has_sgprs(*pair_lo, 2)) {
       continue;
     }
 
     const uint32_t temp_word = ctx.facts[temp_index].word;
     const auto tmp_sreg = static_cast<uint16_t>((temp_word >> 16) & 0x7fu);
     uint32_t literal = 0;
-    if (!sop2_literal_inline_to_sreg(temp_inst, temp_word,
+    if (!ctx.has_sgprs(tmp_sreg, 1) ||
+        !sop2_literal_inline_to_sreg(temp_inst, temp_word,
                                      text_word_at(ctx.text, temp_inst.src_loc() + sizeof(uint32_t)),
                                      *add_i32_opcode, tmp_sreg, kInlineInt4, literal)) {
       continue;
@@ -3833,10 +4124,31 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
       continue;
     }
 
-    auto sub_consumer =
-        match_signed_delta_sub_consumer(ctx, blocks[sub_block_it->second], *pair_lo, tmp_sreg);
-    auto add_consumer =
-        match_signed_delta_add_consumer(ctx, blocks[add_block_it->second], *pair_lo, tmp_sreg);
+    // A recovered SETPC becomes a leader in the next round. Recheck the
+    // template across that split only if the arithmetic arm is still the
+    // unique way to enter the adjacent SETPC.
+    const auto arm_end = [&](size_t arm) {
+      const AnalysisBlock &block = blocks[arm];
+      if (block.successors.size() == 1) {
+        const size_t next = block.successors.front();
+        const size_t index = blocks[next].first_index;
+        const Instruction &last = *ctx.insts[block.last_index];
+        if (index == block.last_index + 1 && last.src_loc() + last.size() == blocks[next].offset &&
+            predecessors[next].size() == 1 && predecessors[next].front() == arm &&
+            !is_external_root(next, external_entries, predecessors, entry_policy) &&
+            scalar_pc_sreg(ctx.arch, *ctx.insts[index], ctx.facts[index].word,
+                           ScalarPcOp::SetPc64)) {
+          return index;
+        }
+      }
+      return block.last_index;
+    };
+    const size_t sub = sub_block_it->second;
+    const size_t add = add_block_it->second;
+    auto sub_consumer = match_signed_delta_sub_consumer(ctx, blocks[sub].first_index, arm_end(sub),
+                                                        *pair_lo, tmp_sreg);
+    auto add_consumer = match_signed_delta_add_consumer(ctx, blocks[add].first_index, arm_end(add),
+                                                        *pair_lo, tmp_sreg);
     if (!sub_consumer || !add_consumer) {
       continue;
     }
@@ -3900,10 +4212,14 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
     rocjitsu::IsaFamily arch, std::span<const uint64_t> extra_leaders,
     ExternalEntryPolicy entry_policy, std::vector<PcAddressBuilder> *pc_builders,
     std::span<const uint64_t> extra_split_points, std::span<const uint64_t> analysis_root_offsets,
-    rj_code_target_id_t target) {
+    rj_code_target_id_t target, uint8_t wave_size, bool verify_closed_zero_bank_calls,
+    bool trap_two_may_resume, std::optional<IndirectRegisterBounds> register_bounds) {
   std::vector<IndirectCallFixup> recovered;
   FixupIndex recovered_index;
-  AnalysisContext ctx = build_context(insts, text, arch, target);
+  AnalysisContext ctx = build_context(insts, text, arch, target, register_bounds);
+  ctx.wave_size = wave_size;
+  ctx.verify_closed_zero_bank_calls = verify_closed_zero_bank_calls;
+  ctx.trap_two_may_resume = trap_two_may_resume;
   std::vector<uint64_t> sorted_extra_leaders(extra_leaders.begin(), extra_leaders.end());
   std::ranges::sort(sorted_extra_leaders);
   sorted_extra_leaders.erase(std::ranges::unique(sorted_extra_leaders).begin(),
@@ -3923,11 +4239,12 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
   leaders.erase(std::ranges::unique(leaders).begin(), leaders.end());
 
   PcAddressBuilderMap round_builders;
+  bool stabilized = false;
   for (size_t iteration = 0; iteration < kMaxIndirectDiscoveryIterations; ++iteration) {
     add_recovered_leaders(leaders, recovered);
 
     std::vector<AnalysisBlock> blocks = build_analysis_blocks(ctx, leaders);
-    add_recovered_successors(recovered, blocks);
+    add_recovered_successors(ctx, recovered, blocks);
     // Decode roots start dataflow without injecting unconstrained external state.
     // Match only actual block starts: an optional seed may name a literal or
     // padding that reachable decoding deliberately did not turn into an instruction.
@@ -3979,9 +4296,30 @@ std::optional<uint16_t> s_call_sdst(const Instruction &inst, uint32_t word) {
     for (const IndirectCallFixup &fixup : iteration_recovered) {
       changed |= append_unique_indexed(recovered, recovered_index, fixup);
     }
+    // The accumulated graph can acquire a new predecessor after an earlier
+    // round proved a source. If the final CFG no longer emits that proof, retain
+    // its edge only as an incomplete overapproximation. This also prevents a
+    // nested summary from trusting a previously complete but now stale target.
+    for (IndirectCallFixup &fixup : recovered) {
+      if (!iteration_recovered_index.contains(fixup_identity(fixup)) && !fixup.source_incomplete) {
+        fixup.source_incomplete = true;
+        changed = true;
+      }
+    }
     if (!changed) {
+      stabilized = true;
       break;
     }
+  }
+
+  if (!stabilized) {
+    // No stable fresh-source coverage was observed within the iteration cap.
+    // The edges remain useful to overapproximate reachability, but none can be
+    // published as a closed control transfer.
+    for (IndirectCallFixup &fixup : recovered) {
+      fixup.source_incomplete = true;
+    }
+    round_builders.clear();
   }
 
   if (pc_builders != nullptr) {
@@ -4019,7 +4357,8 @@ std::vector<IndirectCallFixup> discover_indirect_branch_edges(
     rocjitsu::IsaFamily arch, std::span<const uint64_t> extra_leaders,
     ExternalEntryPolicy entry_policy, std::vector<PcAddressBuilder> *pc_builders,
     std::span<const uint64_t> extra_split_points, std::span<const uint64_t> analysis_root_offsets,
-    rj_code_target_id_t target) {
+    rj_code_target_id_t target, uint8_t wave_size, bool verify_closed_zero_bank_calls,
+    bool trap_two_may_resume, std::optional<IndirectRegisterBounds> register_bounds) {
   if (pc_builders != nullptr) {
     pc_builders->clear();
   }
@@ -4041,15 +4380,17 @@ std::vector<IndirectCallFixup> discover_indirect_branch_edges(
     // recovery path for another consumer kind must extend the predicate above.
     const auto unfiltered = discover_indirect_branch_edges_unfiltered(
         insts, text, arch, extra_leaders, entry_policy, nullptr, extra_split_points,
-        analysis_root_offsets, target);
+        analysis_root_offsets, target, wave_size, verify_closed_zero_bank_calls,
+        trap_two_may_resume, register_bounds);
     assert(unfiltered.empty() && "indirect-recovery prefilter skipped a fixup-producing consumer");
 #endif
     return {};
   }
 
-  return discover_indirect_branch_edges_unfiltered(insts, text, arch, extra_leaders, entry_policy,
-                                                   pc_builders, extra_split_points,
-                                                   analysis_root_offsets, target);
+  return discover_indirect_branch_edges_unfiltered(
+      insts, text, arch, extra_leaders, entry_policy, pc_builders, extra_split_points,
+      analysis_root_offsets, target, wave_size, verify_closed_zero_bank_calls, trap_two_may_resume,
+      register_bounds);
 }
 
 } // namespace rocjitsu

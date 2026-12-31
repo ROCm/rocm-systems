@@ -107,7 +107,7 @@ inline void expect_f32(uint32_t actual, float expected, uint64_t semantics, doub
                        double rtol) {
   if (std::isnan(expected)) {
     EXPECT_TRUE(std::isnan(std::bit_cast<float>(actual)));
-  } else if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+  } else if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
     EXPECT_EQ(actual, std::bit_cast<uint32_t>(expected));
   } else if (std::isinf(expected)) {
     EXPECT_EQ(std::bit_cast<float>(actual), expected);

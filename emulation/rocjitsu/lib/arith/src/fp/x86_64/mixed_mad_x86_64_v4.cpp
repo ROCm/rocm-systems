@@ -34,7 +34,7 @@ void mixed_narrow_x86_64_v4(MixedFma destination, uint64_t flags, uint32_t exec_
   for (int lane = 0; lane < 32; lane += 16) {
     auto value = _mm512_castsi512_ps(_mm512_loadu_si512(source + lane));
     __m256i half;
-    switch ((flags & RJ_ARITH_FP_ROUND_MASK) >> 24) {
+    switch ((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24) {
     case 1:
       half = _mm512_cvtps_ph(value, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
       break;
@@ -49,7 +49,7 @@ void mixed_narrow_x86_64_v4(MixedFma destination, uint64_t flags, uint32_t exec_
       break;
     }
     auto result = _mm512_cvtepu16_epi32(half);
-    if (flags & RJ_ARITH_FP16_OVFL) {
+    if (flags & RJ_INTERNAL_ARITH_FP16_OVFL) {
       auto finite = ~_mm512_fpclass_ps_mask(value, 0x99);
       auto inf = _mm512_cmpeq_epi32_mask(_mm512_and_si512(result, _mm512_set1_epi32(0x7fff)),
                                          _mm512_set1_epi32(0x7c00));

@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "simdojo/sim/sim_types.h"
+
 #include <cassert>
 #include <cstdint>
 #include <deque>
@@ -53,11 +55,11 @@ public:
   /// @brief Whether no entry is queued.
   bool empty() const { return entries_.empty(); }
 
-  /// @brief The cycle the oldest entry may leave, or UINT64_MAX when none is queued.
+  /// @brief The cycle the oldest entry may leave, or kMaxCycle when none is queued.
   /// @details No entry leaves before it: an owner with nothing else to do
   /// may sleep until then.
   uint64_t next_ready_cycle() const {
-    return entries_.empty() ? UINT64_MAX : entries_.front().ready_cycle;
+    return entries_.empty() ? kMaxCycle : entries_.front().ready_cycle;
   }
 
 private:

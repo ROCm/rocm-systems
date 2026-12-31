@@ -13,19 +13,20 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Decode selected source halves and ABS/NEG without denormal flushing.
 inline __m256 mixed_mad_input(const uint32_t *p, uint32_t mode) {
   auto words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p));
-  if (mode & RJ_ARITH_MIX_F16_A) {
-    return half_input(words, mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0, mode);
+  if (mode & RJ_INTERNAL_ARITH_MIX_F16_A) {
+    return half_input(words, mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0, mode);
   }
   return _mm256_castsi256_ps(_mm256_xor_si256(
-      _mm256_and_si256(words, _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1)),
-      _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0)));
+      _mm256_and_si256(words,
+                       _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1)),
+      _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0)));
 }
 
 // Narrow FP32 lanes to FP16 using the guest mode and finite overflow policy.
 // Native conversion quiets NaNs. Results occupy the low half of each word.
 inline __m256i narrow_mixed_half(__m256 value, uint64_t flags) {
   __m128i half;
-  switch ((flags & RJ_ARITH_FP_ROUND_MASK) >> 24) {
+  switch ((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24) {
   case 1:
     half = _mm256_cvtps_ph(value, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
     break;
@@ -40,7 +41,7 @@ inline __m256i narrow_mixed_half(__m256 value, uint64_t flags) {
     break;
   }
   auto result = _mm256_cvtepu16_epi32(half);
-  if (flags & RJ_ARITH_FP16_OVFL) {
+  if (flags & RJ_INTERNAL_ARITH_FP16_OVFL) {
     auto finite = _mm256_cmpgt_epi32(
         _mm256_set1_epi32(0x7f800000),
         _mm256_and_si256(_mm256_castps_si256(value), _mm256_set1_epi32(INT32_MAX)));
@@ -54,8 +55,8 @@ inline __m256i narrow_mixed_half(__m256 value, uint64_t flags) {
 // Apply CLAMP and optional directed FP16 narrowing to the FP32 intermediate. Loose keeps native NaN
 // handling.
 inline __m256i mixed_mad_finish(MixedFma destination, uint64_t flags, uint32_t mode, __m256 value) {
-  if (mode & RJ_ARITH_ALU_CLAMP) {
-    value = clamp_f32(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+    value = clamp_f32(value, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   }
   __m256i result = _mm256_castps_si256(value);
   if (destination != MixedFma::Float) {

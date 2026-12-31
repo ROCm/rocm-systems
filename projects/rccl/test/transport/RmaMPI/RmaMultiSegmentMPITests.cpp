@@ -50,11 +50,14 @@ TEST_F(RmaMultiSegmentMPITest, PartialFinalSegmentRegistrationAndTransfer)
     const size_t transferBytes   = registeredBytes - transferOffset;
 
     void *sendMh = nullptr, *recvMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(sb->ptr, registeredBytes, &sendMh));
-    ASSERT_EQ(ncclSuccess, RegMr(rb->ptr, registeredBytes, &recvMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegMr(sb->ptr, registeredBytes, &sendMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegMr(rb->ptr, registeredBytes, &recvMh));
 
     if (!MultiSegmentPathAvailable())
         GTEST_SKIP() << "multi-segment path not exercised on this host";
+    // The range touches all three mappings; a handle with fewer MRs fell back on its own.
+    EXPECT_EQ(rcclRmaMrSegmentCount(sendMh), 3);
+    EXPECT_EQ(rcclRmaMrSegmentCount(recvMh), 3);
 
     Rank0Round(false, sb, sendMh, transferOffset, transferBytes, rb, recvMh, transferOffset, /*seed=*/0x71,
                /*sentinel=*/kSegPatternSentinel, "partial final physical segment");
@@ -84,11 +87,14 @@ TEST_F(RmaMultiSegmentMPITest, SubPageBoundsRegistrationAndTransfer)
         FillSentinel(rb->ptr, rb->totalSize, kSentinel);
 
     void *sendMh = nullptr, *recvMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(sendBase, registeredBytes, &sendMh));
-    ASSERT_EQ(ncclSuccess, RegMr(recvBase, registeredBytes, &recvMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegMr(sendBase, registeredBytes, &sendMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegMr(recvBase, registeredBytes, &recvMh));
 
     if (!MultiSegmentPathAvailable())
         GTEST_SKIP() << "multi-segment path not exercised on this host";
+    // The range touches all three mappings; a handle with fewer MRs fell back on its own.
+    EXPECT_EQ(rcclRmaMrSegmentCount(sendMh), 3);
+    EXPECT_EQ(rcclRmaMrSegmentCount(recvMh), 3);
 
     ASSERT_NO_FATAL_FAILURE(Rank0Put(0, sendMh, registeredBytes, 0, recvMh));
 
@@ -116,7 +122,7 @@ TEST_F(RmaMultiSegmentMPITest, IGetMultiSegment)
     MultiSegmentVmmBuffer* bb = nullptr;
     RMA_MSEG_PREPARE_OR_SKIP(AllocWindow(kNumSegments, &bb, "Multi-segment VMM allocation unavailable on this host"));
     void* mh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(bb->ptr, bb->totalSize, &mh));
+    ASSERT_MPI_EQ(ncclSuccess, RegWindow(bb, &mh));
 
     if (!MultiSegmentPathAvailable())
         GTEST_SKIP() << "multi-segment path not exercised on this host";
@@ -177,7 +183,7 @@ TEST_F(RmaMultiSegmentMPITest, IFlushSingleSegmentRegression)
     if (!SetUpFixture(2, 2)) return;
 
     void *recvBuf = nullptr, *recvMh = nullptr;
-    ASSERT_NO_FATAL_FAILURE(PreparePlainPair(/*seed=*/0x2D, &recvBuf, &recvMh));
+    ASSERT_MPI_HELPER(PreparePlainPair(/*seed=*/0x2D, &recvBuf, &recvMh));
 
     const bool flushOff = Rank1Flush(recvMh);
     if (worldRank_ == 1)
@@ -202,13 +208,13 @@ TEST_F(RmaMultiSegmentMPITest, IPutSignalMultiSegment)
     const size_t kSize = sb->totalSize;
 
     void* sigBuf = AllocBuf(kSignalSize);
-    ASSERT_NE(sigBuf, nullptr);
+    ASSERT_MPI_NE(sigBuf, nullptr);
 
     if (worldRank_ == 0)
         RCCLTestHelpers::FillSegPattern(sb->ptr, kSize, /*seed=*/0x55);
 
     void* sigMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(sigBuf, kSignalSize, &sigMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegMr(sigBuf, kSignalSize, &sigMh));
 
     Barrier();
     bool ok = true;
@@ -396,7 +402,7 @@ TEST_F(RmaMultiSegmentMPITest, SingleSegmentRegression)
     if (!SetUpFixture(2, 2)) return;
 
     void *recvBuf = nullptr, *recvMh = nullptr;
-    ASSERT_NO_FATAL_FAILURE(PreparePlainPair(/*seed=*/0x77, &recvBuf, &recvMh));
+    ASSERT_MPI_HELPER(PreparePlainPair(/*seed=*/0x77, &recvBuf, &recvMh));
 
     if (worldRank_ == 1)
         EXPECT_TRUE(RCCLTestHelpers::VerifySegPattern(recvBuf, kMiB, /*seed=*/0x77));
@@ -477,8 +483,8 @@ TEST_F(RmaMultiSegmentMPITest, RegistrationAfterCollectiveRejectionTransfers)
     MultiSegmentVmmBuffer* bad = nullptr;
     RMA_MSEG_PREPARE_OR_SKIP(AllocWindow(badNSeg, &bad, "asymmetric failure layout allocation unavailable"));
     void* badMh = nullptr;
-    ASSERT_EQ(ncclInvalidUsage, RegMr(bad->ptr, bad->totalSize, &badMh));
-    ASSERT_EQ(badMh, nullptr);
+    ASSERT_MPI_EQ(ncclInvalidUsage, RegMr(bad->ptr, bad->totalSize, &badMh));
+    ASSERT_MPI_EQ(badMh, nullptr);
 
     constexpr uint8_t kSentinel = kSegPatternSentinel;
     const int nSegs[] = {4, 2, 3};
@@ -489,8 +495,8 @@ TEST_F(RmaMultiSegmentMPITest, RegistrationAfterCollectiveRejectionTransfers)
         ASSERT_FALSE(MPIHelpers::anyRankTrue(bb == nullptr)) << "symmetric allocation failed after rejection";
 
         void* mh = nullptr;
-        ASSERT_EQ(ncclSuccess, RegMr(bb->ptr, bb->totalSize, &mh));
-        ASSERT_NE(mh, nullptr);
+        ASSERT_MPI_EQ(ncclSuccess, RegWindow(bb, &mh));
+        ASSERT_MPI_NE(mh, nullptr);
 
         ASSERT_NO_FATAL_FAILURE(Rank0Round(false, bb, mh, 0, bb->totalSize, bb, mh, 0, (uint8_t)(0x30 + i),
                                            kSentinel, "put after rejection"));
@@ -530,7 +536,8 @@ TEST_F(RmaMultiSegmentMPITest, IGetOutOfRangeRejected)
     MultiSegmentVmmBuffer* bb = nullptr;
     RMA_MSEG_PREPARE_OR_SKIP(AllocWindow(kNumSegments, &bb, "Multi-segment VMM allocation unavailable on this host"));
     void* mh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(bb->ptr, bb->totalSize, &mh));
+    ASSERT_MPI_EQ(ncclSuccess, RegWindow(bb, &mh));
+    CheckWindowsIfPathLive();
     // The remote offset is the source side and the local offset the destination side.
     ExpectOutOfRangeRejected(/*get=*/true, mh, mh, bb->totalSize);
 }
@@ -549,12 +556,12 @@ TEST_F(RmaMultiSegmentMPITest, IPutSignalOutOfRangeRejectedNoCorruption)
     constexpr uint8_t kSentinel = kSegPatternSentinel;
 
     void* sigBuf = AllocBuf(kSignalSize);
-    ASSERT_NE(sigBuf, nullptr);
+    ASSERT_MPI_NE(sigBuf, nullptr);
     if (worldRank_ == 1)
         FillSentinel(rb->ptr, total, kSentinel);
 
     void* sigMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(sigBuf, kSignalSize, &sigMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegMr(sigBuf, kSignalSize, &sigMh));
 
     Barrier();
     if (worldRank_ == 0)
@@ -912,23 +919,6 @@ protected:
         bool           later  = false;
     };
 
-    // Window behind each handle from RegWindow; any other handle is a plain one-segment buffer.
-    std::map<void*, const MultiSegmentVmmBuffer*> mhBuffers_;
-
-    // Registers a whole window and records its layout for the segmented-post check.
-    ncclResult_t RegWindow(const MultiSegmentVmmBuffer* b, void** mh)
-    {
-        const ncclResult_t r = RegMr(b->ptr, b->totalSize, mh);
-        if (r == ncclSuccess) mhBuffers_[*mh] = b;
-        return r;
-    }
-
-    const MultiSegmentVmmBuffer* BufferOf(void* mh) const
-    {
-        const auto it = mhBuffers_.find(mh);
-        return it == mhBuffers_.end() ? nullptr : it->second;
-    }
-
     // Counts an op by its windows' layouts, not by the handles' segment counts, so a registration that fell back
     // to one MR still has to show segmented posts.
     std::map<std::pair<int, int>, SegPostPlan> PlanSegmentedPosts(const std::vector<Op>& ops) const
@@ -1081,9 +1071,9 @@ TEST_F(RmaMultiSegmentPostMPITest, InterleavedSingleAndMultiSegmentOps)
     }
     RCCLTestHelpers::FillSegPattern(plainSrc, kPlain, SeedOf(worldRank_));
     void *plainSrcMh = nullptr, *plainDstMh = nullptr, *getMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegMr(plainSrc, kPlain, &plainSrcMh));
-    ASSERT_EQ(ncclSuccess, RegMr(plainDst, kPlain, &plainDstMh));
-    ASSERT_EQ(ncclSuccess, RegWindow(getBuf, &getMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegMr(plainSrc, kPlain, &plainSrcMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegMr(plainDst, kPlain, &plainDstMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegWindow(getBuf, &getMh));
 
     const std::vector<Chain> puts = PlanChains(*src_, {3, 5, 2});
     const std::vector<Chain> gets = PlanChains(*getBuf, {4, 1});
@@ -1134,9 +1124,9 @@ TEST_F(RmaMultiSegmentPostMPITest, OpsWiderThanOneRoundLandIntact)
     }
     RCCLTestHelpers::FillSegPattern(src->ptr, src->totalSize, SeedOf(worldRank_));
     void *srcMh = nullptr, *dstMh = nullptr, *getMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegWindow(src, &srcMh));
-    ASSERT_EQ(ncclSuccess, RegWindow(dst, &dstMh));
-    ASSERT_EQ(ncclSuccess, RegWindow(getWin, &getMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegWindow(src, &srcMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegWindow(dst, &dstMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegWindow(getWin, &getMh));
 
     const std::vector<Chain> puts = PlanChains(*src, {kWideWrs, 3});
     const std::vector<Chain> gets = PlanChains(*getWin, {kWideWrs});
@@ -1366,8 +1356,8 @@ TEST_F(RmaMultiSegmentPostMPITest, RegistrationChurnKeepsTransfersIntact)
         const Layout& l = layouts[i % layouts.size()];
         SCOPED_TRACE(::testing::Message() << "cycle " << i << " nSeg " << l.src->nSegments);
         void *srcMh = nullptr, *dstMh = nullptr;
-        ASSERT_EQ(ncclSuccess, RegWindow(l.src, &srcMh));
-        ASSERT_EQ(ncclSuccess, RegWindow(l.dst, &dstMh));
+        ASSERT_MPI_EQ(ncclSuccess, RegWindow(l.src, &srcMh));
+        ASSERT_MPI_EQ(ncclSuccess, RegWindow(l.dst, &dstMh));
         const Chain c{0, 0, l.src->totalSize};
         RunAndVerify({MakeOp(OpKind::Put, srcMh, dstMh, c, 0, /*aggregate=*/i % 2 == 1)}, {0},
                      {{l.dst->ptr, l.dst->totalSize, {PutRegion(c)}, SeedOf(RecvPeer())}}, 0);
@@ -1490,7 +1480,7 @@ TEST_F(RmaMultiSegmentPostMPITest, AllPairsPutAndGetLandInOwnSlots)
     MultiSegmentVmmBuffer* getBuf = nullptr;
     RMA_MSEG_PREPARE_OR_SKIP(AllocWindow(kWideSegments, &getBuf, "get window allocation unavailable"));
     void* getMh = nullptr;
-    ASSERT_EQ(ncclSuccess, RegWindow(getBuf, &getMh));
+    ASSERT_MPI_EQ(ncclSuccess, RegWindow(getBuf, &getMh));
 
     const size_t slot = src_->totalSize / worldSize_ / 8 * 8;
     auto slotOf = [&](int r) { return Chain{r * slot, r * slot, slot}; };

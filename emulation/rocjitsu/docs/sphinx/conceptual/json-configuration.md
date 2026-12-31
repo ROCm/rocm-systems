@@ -68,6 +68,11 @@ the corresponding modeled transport admits an operation.
 not grant peer access or alter runtime cache maintenance, which is assembled
 per SoC from the modeled routes.
 
+`system.advertise_sdma_peer_links` defaults to `false`. Enable it on a
+direct Infinity Fabric mesh to expose SDMA engine recommendations to
+libhsakmt in functional daemon mode. This adds peers to the default VRAM
+map. Use an explicit owner-only map for local cacheable allocations.
+
 `num_threads` and `cpu_dispatch_threads` control different layers.
 `num_threads` partitions whole XCD subtrees across Simdojo engine threads. A
 single XCD is never split between engine partitions. In functional mode,

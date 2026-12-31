@@ -14,7 +14,9 @@
 namespace rocjitsu::arith::test {
 
 // Translate a compact test scenario into FP32 interpolation modifiers.
-inline uint32_t interp32_mode(unsigned m) { return (m & 7) | (m & 8 ? RJ_ARITH_ALU_CLAMP : 0); }
+inline uint32_t interp32_mode(unsigned m) {
+  return (m & 7) | (m & 8 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
+}
 
 // Compute FP32 interpolation from its quad-selected sources and per-lane inputs.
 inline float interp32_reference(bool p2, const uint32_t *a, const uint32_t *b, const uint32_t *c,

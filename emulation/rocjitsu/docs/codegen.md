@@ -390,12 +390,20 @@ generated files through the repository's pre-commit configuration.
 
 The CDNA1 through CDNA4 additions provide LLVM-supported legacy EXP/LOG encodings
 missing from the published base XML, while preserving those upstream inputs.
-The legacy EXP/LOG executors use the shared transcendental approximation and
-explicit flush/nearest output policy. The CDNA1/CDNA2 manuals specify base-2
-operations with unspecified legacy semantics. The CDNA3/CDNA4 manuals list the
-legacy names among transcendental operations but omit their opcode and operation
-definitions; their encodings come from LLVM. Bit-for-bit agreement for arbitrary
-inputs has not been qualified on CDNA hardware.
+The CDNA1/CDNA2 manuals specify base-2 operations with unspecified legacy
+semantics; their executors retain the shared loose-only transcendental
+approximation and explicit flush/nearest output policy pending hardware
+captures. The CDNA3/CDNA4 manuals list the legacy names among transcendental
+operations without opcode or operation definitions, so their encodings come
+from LLVM, while MI300X (`gfx942`) and MI350X (`gfx950`) captures establish
+that both targets retired the polynomial: finite and `+-Inf` inputs return
+signed zero (cleared to `+0.0` by `CLAMP` or `!IEEE` `OMOD`), `NaN`s quiet when
+`IEEE` is set (or clamp to `+0.0` under `CLAMP` with `DX10_CLAMP`), and `sNaN`
+raises `INVALID` in `bit_exact_strict_with_fp_status` when `DX10_CLAMP`,
+`CLAMP`, and active `OMOD` are clear (DPP16 is qualified in `bit_exact_strict`
+except uncaptured CDNA4 `row_newbcast` and decoded CDNA3 waves selecting a
+source lane outside `EXEC` while CDNA3 DPP16 retains inactive-lane reads, and
+rejected in `bit_exact_strict_with_fp_status`).
 
 The manual commands below are useful for focused generator development and are
 run from the rocjitsu project root. Set `MRISA` to the shared MR ISA directory:

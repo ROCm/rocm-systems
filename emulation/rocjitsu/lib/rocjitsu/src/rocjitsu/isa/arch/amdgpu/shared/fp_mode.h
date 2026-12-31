@@ -23,14 +23,13 @@ enum class ScalarAtomicOp { FADD, FMIN, FMAX, FCMPSWAP };
 
 /// @brief Execute scalar floating atomics with explicit ISA policy and bit-preserving selection.
 /// @details FCMPSWAP flushes only comparison inputs and selects the original source or memory
-/// bits. RDNA3/3.5 ISA 13.2 and CDNA2 ISA 9.5.2 / CDNA3/4 ISA 9.2.2 instead specify flushing
-/// the CompareStore result. Captures on gfx1010/gfx1030/gfx1100 LDS (F32/F64) and gfx1100
-/// global F32 contradict that rule on those paths, as do MI350X LDS F32/F64. CDNA1-3 and
-/// RDNA3.5 LDS F32/F64, RDNA1/2 cache F32/F64, RDNA3.5 cache F32, and gfx1100 FLAT/BUFFER F32
-/// inherit this policy without equivalent captures. CDNA5/RDNA4 expose no FCMPSWAP instructions
-/// in this tree. Every RDNA capture used FP_DENORM 0 or 3, endpoints that cannot separate
-/// input-controlled from output-controlled flushing. Denormal memory compared against +0 with a
-/// normal replacement would, under FP_DENORM 1 or 2: this policy swaps only in mode 2.
+/// bits. On gfx1010 and gfx1030, FP_DENORM modes 0 and 2 flush
+/// comparison inputs in LDS, GLOBAL, FLAT, BUFFER and IMAGE. Image atomics
+/// use FP_DENORM32 even at 64 bits. Other paths use the width-specific mode.
+/// The same selection rule holds on gfx1100 LDS and global F32 and on
+/// MI350X LDS. RDNA3/3.5 ISA 13.2 and CDNA2 ISA 9.5.2 / CDNA3/4 ISA 9.2.2
+/// describe flushing the result. The remaining paths inherit this model
+/// without equivalent captures.
 template <typename Bits>
 Bits atomic_scalar(ScalarAtomicOp operation, Bits old_bits, Bits source_bits, Bits compare_bits,
                    uint32_t denorm_mode, bool legacy_minmax, bool source_nan_first = false,
@@ -84,9 +83,9 @@ Bits atomic_scalar(ScalarAtomicOp operation, Bits old_bits, Bits source_bits, Bi
   assert((operation == ScalarAtomicOp::FMIN || operation == ScalarAtomicOp::FMAX) &&
          "unsupported scalar floating-point atomic operation");
 
-  // legacy_minmax is the emulator's current CDNA1-2 / RDNA1-3.5 policy: return the original
-  // selected bits and propagate SNaNs. MI300A, MI350X and gfx1100 DS hardware instead return
-  // the flushed winner and a quieted SNaN, the data operand's first; CDNA5 / RDNA4 flush too.
+  // Legacy profiles return the original selected bits. On GFX10, GFX11
+  // and MI300A/MI350X, MIN/MAX select the input-flushed winner and
+  // prioritize a signaling NaN from DATA over one from memory.
   const Bits old_result = legacy_minmax ? old_bits : old_input;
   const Bits source_result = legacy_minmax ? source_bits : source_input;
   auto is_snan = [&](Bits bits) { return is_nan(bits) && !(bits & kQuiet); };

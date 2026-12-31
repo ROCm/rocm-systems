@@ -169,10 +169,10 @@ private:
     uint32_t xcc_number_;
     uint32_t xcc_per_aid_;
     Builder  builder;
-    // gfx1250 has an asymmetric CU design (SA1 lacks WGP 8). Only used to
+    // gfx125x has an asymmetric CU design (SA1 lacks WGP 8). Only used to
     // synthesize the active mask when the agent has no CU bitmap.
     bool asymmetric_cu_patch;
-    // CU bits per WGP in the CU bitmap: 2 on RDNA, 1 on gfx1250 (1 WGP = 1 CU).
+    // CU bits per WGP in the CU bitmap: 2 on RDNA, 1 on gfx125x (1 WGP = 1 CU).
     uint32_t cu_bits_per_wgp_;
 
     // Per-(XCC, SE, SA) CU-activity mask from the agent CU bitmap, indexed
@@ -365,7 +365,7 @@ private:
                     else
                     {
                         cu_bm = full_cu_mask(wgp_per_sa_);
-                        // gfx1250 SA1 has no WGP 8; reading it soft-hangs.
+                        // gfx125x SA1 has no WGP 8; reading it soft-hangs.
                         if(asymmetric_cu_patch && sa == 1) cu_bm &= ~wgp_cu_bits(8);
                     }
 
@@ -397,7 +397,7 @@ public:
         // Due to MI300 CP firmware issue we need to use mem_mapped_register mode to patch for GCEA
         // hang. Otherwise both perfcounters mode and mem_mapped_register mode should work.
         builder.bUsePerfCounterMode = (xcc_number_ > 1) ? false : true;
-        this->asymmetric_cu_patch   = strncmp(agent_info->name, "gfx1250", 7) ? false : true;
+        this->asymmetric_cu_patch   = strncmp(agent_info->name, "gfx125", 6) ? false : true;
         this->cu_bits_per_wgp_      = asymmetric_cu_patch ? 1u : 2u;
 
         build_sa_cu_mask(agent_info);

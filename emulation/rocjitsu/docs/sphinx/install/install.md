@@ -14,9 +14,15 @@ rocjitsu requires:
     `ROCJITSU_ENABLE_VFIO=ON`)
 -   **C++20 compiler**: GCC 13 or later, or Clang 16 or later
 -   **pthreads** (found automatically by CMake `find_package(Threads)`)
+-   **zlib development package** (for example, `zlib1g-dev` on Debian or
+    Ubuntu)
 
 Optional prerequisites:
 
+-   **zstd development package** (for example, `libzstd-dev` on Debian or
+    Ubuntu). If CMake cannot find the package, it downloads Zstandard 1.5.7
+    and links it statically. For an offline build, set
+    `-DFETCHCONTENT_SOURCE_DIR_RJ_ZSTD=/path/to/zstd-1.5.7`.
 -   **Python 3.10 or later** --- required for ISA code generation with the
     `amdisa` pipeline, the VFIO guest launcher, and the Python execution API. See
     [Regenerate ISA and DBT source files](../how-to/regenerate-isa-codegen.md)
@@ -95,9 +101,9 @@ cmake --install build
 This installs:
 
 -   Public headers to `<prefix>/include/rocjitsu/`
--   Shared libraries (`librocjitsu.so`, `librocjitsu_hooks.so`,
+-   Shared libraries (`librocjitsu.so`, `librocjitsu_waitcheck.so`, `librocjitsu_hooks.so`,
     `librocjitsu_kmd.so` on Linux) to `<prefix>/lib/`
--   The `rocjitsu` CLI binary to `<prefix>/bin/` (Linux only)
+-   The `rocjitsu` and `rj_waitcheck` CLI binaries to `<prefix>/bin/` (Linux only)
 -   GPU topology JSON configuration files to
     `<prefix>/share/rocjitsu/configs/`
 -   FlatBuffers schema files to `<prefix>/share/rocjitsu/schemas/`

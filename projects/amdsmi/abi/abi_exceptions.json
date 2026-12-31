@@ -5,6 +5,8 @@
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_gfx_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_mm_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_vcn_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
-    {"path": "types/amdsmi_temperature_type_t/enumerators/AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST", "old": 175, "new": 181, "why": "#17146: alias of the last GPU board VR type, 176 to 181 are new"}
+    {"path": "types/amdsmi_temperature_type_t/enumerators/AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST", "old": 175, "new": 181, "why": "#17146: alias of the last GPU board VR type, 176 to 181 are new"},
+    {"path": "semantics/param:amdsmi_get_energy_count.counter_resolution", "old": {"dir": "in,out", "unit": ["J"]}, "new": {"dir": "in,out", "unit": ["J", "uJ"]}, "why": "#17665: Clarify microjoules per count, previously written as micro Joules and parsed as J. Correct the resolution from 15.3 to 15.2587890625; the equivalent 2^-16 J does not change the returned unit"},
+    {"path": "semantics/field:amdsmi_gpu_metrics_t.energy_accumulator", "old": {}, "new": {"unit": ["J", "uJ"]}, "why": "#17665: Document the existing raw energy-counter scale on energy_accumulator itself, separately from socket power in watts. Counts remain raw and the binary ABI is unchanged."}
   ]
 }

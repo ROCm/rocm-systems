@@ -547,6 +547,38 @@ TEST_F(Rdna4MemoryTest, WideBufferLoadsOnlyWriteReturnedAndActiveOutOfBoundsLane
   }
 }
 
+TEST_F(Rdna4MemoryTest, NarrowOutOfBoundsBufferLoadsClearOnlyWrittenBits) {
+  const auto base = wf_->sgpr_alloc().base;
+  cu_->write_sgpr(base, 0x10000);
+  cu_->write_sgpr(base + 1, 0);
+  cu_->write_sgpr(base + 2, 4);
+  cu_->write_sgpr(base + 3, (3u << 28) | (20u << 12)); // Complete range check.
+  constexpr uint32_t sentinel = 0x1234abcdu;
+  constexpr struct {
+    uint16_t opcode;
+    uint32_t expected;
+  } loads[] = {
+      {rdna4::kBufferLoadI8Vbuffer, 0u},
+      {rdna4::kBufferLoadD16B16Vbuffer, 0x12340000u},
+      {rdna4::kBufferLoadD16HiB16Vbuffer, 0x0000abcdu},
+  };
+  for (const auto &load : loads) {
+    SCOPED_TRACE(load.opcode);
+    for (uint64_t exec : {UINT32_MAX, 0xaaaaaaaau}) {
+      wf_->set_exec(exec);
+      for (unsigned lane = 0; lane < cu_->vgpr_storage_lane_count(); ++lane) {
+        write_vector(4, sentinel, lane);
+      }
+      issue(rdna4::build_vbuffer(load.opcode,
+                                 {.soffset = kModernNullSelector, .vdata = 4, .ioffset = 4}));
+      for (unsigned lane = 0; lane < cu_->vgpr_storage_lane_count(); ++lane) {
+        EXPECT_EQ(read_vector(4, lane), exec & (uint64_t{1} << lane) ? load.expected : sentinel)
+            << "lane=" << lane;
+      }
+    }
+  }
+}
+
 TEST_F(Rdna4MemoryTest, DirectWaitChecksCoverWideAddressesAndData) {
   auto &wait = wf_->ensure_memory_wait_scoreboard();
   auto check = [&](const auto &words, uint32_t mask, uint8_t bytes = 0xf) {

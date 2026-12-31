@@ -14,12 +14,15 @@
 #define RJ_API_EXPORT __attribute__((visibility("default")))
 #endif
 
-/// @brief Export RTTI and vtables used by polymorphic types across shared libraries.
-/// Clang can expose type metadata without exposing the class's member functions.
-/// GCC and Windows use the class visibility as the fallback.
-#if defined(__clang__) && !defined(_WIN32) && !defined(__CYGWIN__)
+/// @brief On ELF, inherit target visibility unless UBSan vptr checks need exported RTTI.
+#if defined(_WIN32) || defined(__CYGWIN__)
+#define RJ_API_TYPE_EXPORT RJ_API_EXPORT
+#elif !defined(RJ_EXPORT_OBSERVER_RTTI)
+#define RJ_API_TYPE_EXPORT
+#elif __has_attribute(type_visibility)
 #define RJ_API_TYPE_EXPORT __attribute__((type_visibility("default")))
 #else
+// GCC can export the RTTI only by giving the class default visibility.
 #define RJ_API_TYPE_EXPORT RJ_API_EXPORT
 #endif
 

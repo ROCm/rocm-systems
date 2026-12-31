@@ -23,6 +23,8 @@ class SimulationEngine;
 }
 
 namespace rocjitsu {
+
+class Instruction;
 template <typename Isa> class AmdgpuIsaOperand;
 
 namespace amdgpu {
@@ -83,6 +85,8 @@ public:
   bool observes_register_access() const;
   bool debug_active() const;
   rocjitsu::IsaFamily arch() const;
+  /// Shared aperture used to route generic FLAT addresses for the issuing wave.
+  std::pair<uint64_t, uint64_t> shared_aperture() const;
   uint64_t host_cpu_flags() const;
   uint64_t arithmetic_flags() const;
   uint64_t shader_cycles() const;
@@ -99,6 +103,8 @@ public:
   std::string full_path() const;
   simdojo::ComponentID id() const;
   simdojo::SimulationEngine *engine() const;
+  /// Global simulation tick, or zero when the CU has no engine.
+  simdojo::Tick simulation_tick() const;
   uint32_t fetch_instruction_word(uint64_t address, uint32_t process_id) const;
   void request_functional_yield();
   void wake_sleeping_workgroup(const Wavefront &issuer,
@@ -132,6 +138,8 @@ public:
   void report_tensor_dma_memory_access(const TensorDmaMemoryAccessObservation &access);
   bool observes_tensor_dma_issue() const;
   void report_tensor_dma_issue(const TensorDmaIssueObservation &issue);
+  /// A load into LDS issued by `inst` has written its bytes to the wave's LDS.
+  void report_lds_destination_written(const Instruction &inst);
   bool observes_lds_barrier_arrival() const;
   void report_lds_barrier_arrival(const LdsBarrierArrivalObservation &arrival);
 
@@ -141,8 +149,9 @@ private:
   Wavefront &raw_wavefront() { return *wf_; }
   const Wavefront &raw_wavefront() const { return *wf_; }
 
-  ComputeUnitCore *cu_ = nullptr;
-  Wavefront *wf_ = nullptr;
+  // A wave's instruction view stays bound to its owner for the slot's lifetime.
+  ComputeUnitCore *const cu_;
+  Wavefront *const wf_;
 
   // RegisterAccess unwraps both the CU and the owning wave. This keeps legacy
   // instruction helpers that accept a CU-shaped service view wave-bound:

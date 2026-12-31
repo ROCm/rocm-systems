@@ -1194,7 +1194,7 @@ TEST_F(NetIbMPITest, MultipleSimultaneousListens) {
             physDevs.push_back(i);
     }
 
-    if (physDevs.empty()) {
+    if (SkipAgreedAcrossRanks(physDevs.empty())) {
         GTEST_SKIP() << "Failed to find network devices";
     }
 

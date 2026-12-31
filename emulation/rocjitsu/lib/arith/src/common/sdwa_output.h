@@ -19,9 +19,10 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Build an output policy from architecture-resolved SDWA modifier fields.
 inline conversion_model::output_modifier::Policy
 sdwa_output_policy(uint64_t flags, uint32_t mode, SdwaOutput output = SdwaOutput::F32Mode) {
-  return {(mode >> 6) & 3, bool(mode & RJ_ARITH_ALU_CLAMP), !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF),
+  return {(mode >> 6) & 3, bool(mode & RJ_INTERNAL_ARITH_ALU_CLAMP),
+          !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF),
           output == SdwaOutput::F32Nearest ? 0U : uint32_t((flags >> 24) & 3),
-          bool(flags & RJ_ARITH_FP16_OVFL)};
+          bool(flags & RJ_INTERNAL_ARITH_FP16_OVFL)};
 }
 
 // Scale FP32 encodings with the old SDWA rounding, NaN and tiny-output rules.
@@ -83,7 +84,7 @@ V sdwa_scale_word(V bits, uint32_t mode, const conversion_model::output_modifier
   } else if constexpr (Output == SdwaOutput::F32Mode) {
     return sdwa_output_f32(bits, policy);
   } else {
-    const int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+    const int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
     const V half = (bits >> shift) & V(0xffffU);
     const V field =
         conversion_model::output_modifier::apply<conversion_model::fp_format::F16>(half, policy);
@@ -107,7 +108,7 @@ V sdwa_finalize_f16(V bits, const conversion_model::output_modifier::Policy &pol
 template <typename V>
 V sdwa_finalize_half_word(V bits, uint32_t mode,
                           const conversion_model::output_modifier::Policy &policy) {
-  const int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const V field = sdwa_finalize_f16((bits >> shift) & V(0xffffU), policy);
   return (bits & ~V(0xffffU << shift)) | (field << shift);
 }

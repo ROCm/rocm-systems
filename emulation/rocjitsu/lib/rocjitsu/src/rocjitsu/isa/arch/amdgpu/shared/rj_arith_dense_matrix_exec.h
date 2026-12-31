@@ -11,10 +11,22 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_exec.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include <algorithm>
 #include <array>
 #include <optional>
+#include <span>
 
 namespace rocjitsu::amdgpu::arith {
+
+// Present exactly one register as lane storage and wider operands as register tuples.
+template <typename T, size_t Words>
+inline auto matrix_operand(const std::array<T *, Words> &registers) {
+  if constexpr (Words == 1) {
+    return registers[0];
+  } else {
+    return registers.data();
+  }
+}
 
 // Execute dense MFMA/WMMA on the issuer after resolving physical register bases.
 // Error state belongs to the current instruction and must not be shared with helpers. Integer and
@@ -22,7 +34,7 @@ namespace rocjitsu::amdgpu::arith {
 // Unlike RDNA matrix sources, CDNA tuples are not redirected to v0 here.
 template <uint32_t FactorRegisters, uint32_t ResultRegisters, uint32_t Lanes,
           uint32_t AccumulatorRegisters = ResultRegisters, bool PackedAccumulator = false,
-          bool WideAccumulator = false, typename Function = WmmaFunction>
+          bool WideAccumulator = false, typename Function>
 inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t flags,
                                  uint64_t controls, uint32_t destination, uint32_t source_a,
                                  uint32_t source_b, uint32_t source_c,
@@ -46,19 +58,53 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
   }
   RegisterAccess registers(wave);
   constexpr uint64_t all_lanes = ~uint64_t{0} >> (64 - Lanes);
+  // Reduced-precision factors can use fewer registers. Keep unused pointers
+  // null and let the read regions initialize the active ones.
+  std::array<const uint32_t *, FactorRegisters> a, b;
+  std::fill(a.begin() + a_registers, a.end(), nullptr);
+  std::fill(b.begin() + b_registers, b.end(), nullptr);
+  auto evaluate = [&](uint32_t *const *d, const uint32_t *const *c) {
+    return function(flags, controls, d, matrix_operand(a), matrix_operand(b), c);
+  };
+  auto completed = [&](std::optional<int> status) {
+    if (status && *status != RJ_INTERNAL_ARITH_SUCCESS) {
+      wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+    }
+    return status.has_value();
+  };
+  if constexpr (Lanes == 32 && AccumulatorRegisters == ResultRegisters) {
+    if (source_c == destination && !constant_c && a_lanes == all_lanes && b_lanes == all_lanes &&
+        completed(registers.try_materialized_wave32_write<ResultRegisters>(
+            destination, source_a, std::span(a).first(a_registers), source_b,
+            std::span(b).first(b_registers), [&](uint32_t *const *d) { return evaluate(d, d); }))) {
+      return;
+    }
+  }
   auto a_region = registers.read_vgpr_region(source_a, a_registers, a_lanes);
   auto b_region = registers.read_vgpr_region(source_b, b_registers, b_lanes);
-  std::array<const uint32_t *, FactorRegisters> a{}, b{};
-  std::array<const uint32_t *, AccumulatorRegisters> c{};
   if (!read_matrix_pointers(a_region, a.data()) || !read_matrix_pointers(b_region, b.data())) {
     return;
   }
-  std::array<uint32_t, 64> broadcast{}, broadcast_high{};
+  // A whole unobserved write can supply an exactly tied accumulator as well.
+  // The arithmetic library stages aliased inputs. Observed and masked writes
+  // still acquire the accumulator read region before evaluating in scratch.
+  auto try_direct = [&](const uint32_t *const *accumulator) {
+    return completed(registers.try_bulk_write_vgprs<ResultRegisters>(
+        destination, ResultRegisters,
+        [&](uint32_t *const *d) { return evaluate(d, accumulator ? accumulator : d); }));
+  };
+  if constexpr (AccumulatorRegisters == ResultRegisters) {
+    if (source_c == destination && !constant_c && try_direct(nullptr)) {
+      return;
+    }
+  }
+  std::array<const uint32_t *, AccumulatorRegisters> c;
+  std::array<uint32_t, Lanes> broadcast, broadcast_high;
   std::optional<RegisterAccess::VgprReadRegion> c_region;
   if (constant_c) {
     if constexpr (PackedAccumulator) {
       // INLINE_C distinguishes a broadcast scalar from a VGPR tuple.
-      controls |= RJ_ARITH_WMMA_INLINE_C;
+      controls |= RJ_INTERNAL_ARITH_WMMA_INLINE_C;
     }
     if constexpr (WideAccumulator) {
       static_assert(AccumulatorRegisters % 2 == 0 && !PackedAccumulator);
@@ -78,29 +124,19 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
       return;
     }
   }
-  // The unobserved path borrows pointers directly; the library stages aliased inputs.
-  auto status = registers.try_bulk_write_vgprs<ResultRegisters>(
-      destination, ResultRegisters, [&](uint32_t *const *d) {
-        return function(flags, controls, d, a.data(), b.data(), c.data());
-      });
-  if (status) {
-    if (*status != RJ_ARITH_SUCCESS) {
-      wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
-    }
+  if (try_direct(c.data())) {
     return;
   }
-  commit_matrix_result<ResultRegisters>(
-      wave, registers, destination, ResultRegisters, 0xf, [&](uint32_t *const *d) {
-        return function(flags, controls, d, a.data(), b.data(), c.data());
-      });
+  commit_matrix_result<ResultRegisters>(wave, registers, destination, ResultRegisters, 0xf,
+                                        [&](uint32_t *const *d) { return evaluate(d, c.data()); });
 }
 
 // Execute a tied-accumulator CDNA sparse matrix with independently sized operands.
 // Retain observed reads until the library has consumed all potentially overlapping inputs.
 template <uint32_t A, uint32_t B, uint32_t D, uint32_t Index, uint32_t Lanes, uint32_t C = D>
-inline void exec_sparse_matrix(Wavefront &wave, WmmaFunction function, uint64_t flags,
-                               uint64_t controls, uint32_t destination, uint32_t source_a,
-                               uint32_t source_b, uint32_t source_index) {
+inline void exec_sparse_matrix(Wavefront &wave, auto function, uint64_t flags, uint64_t controls,
+                               uint32_t destination, uint32_t source_a, uint32_t source_b,
+                               uint32_t source_index) {
   static_assert(Lanes == 32 || Lanes == 64);
   if (wave.instruction_execution_failed()) {
     return;
@@ -137,8 +173,8 @@ inline void exec_sparse_matrix(Wavefront &wave, WmmaFunction function, uint64_t 
           storage[reg][lane] = c[reg][lane];
         }
       }
-      int result = function(flags, controls, tied, a.data(), b.data(), index.data());
-      if (result == RJ_ARITH_SUCCESS) {
+      int result = function(flags, controls, tied, a.data(), b.data(), matrix_operand(index));
+      if (result == RJ_INTERNAL_ARITH_SUCCESS) {
         for (uint32_t reg = 0; reg < D; ++reg) {
           for (uint32_t lane = 0; lane < Lanes; ++lane) {
             d[reg][lane] = storage[reg][lane];
@@ -150,10 +186,10 @@ inline void exec_sparse_matrix(Wavefront &wave, WmmaFunction function, uint64_t 
     return;
   }
   auto status = registers.try_bulk_write_vgprs<D>(destination, D, [&](uint32_t *const *d) {
-    return function(flags, controls, d, a.data(), b.data(), index.data());
+    return function(flags, controls, d, a.data(), b.data(), matrix_operand(index));
   });
   if (status) {
-    if (*status != RJ_ARITH_SUCCESS) {
+    if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }
     return;
@@ -165,7 +201,7 @@ inline void exec_sparse_matrix(Wavefront &wave, WmmaFunction function, uint64_t 
         d[reg][lane] = c[reg][lane];
       }
     }
-    return function(flags, controls, d, a.data(), b.data(), index.data());
+    return function(flags, controls, d, a.data(), b.data(), matrix_operand(index));
   });
 }
 

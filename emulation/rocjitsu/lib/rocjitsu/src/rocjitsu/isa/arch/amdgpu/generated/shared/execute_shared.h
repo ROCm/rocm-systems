@@ -7,7 +7,6 @@
 #ifndef ROCJITSU_ISA_AMDGPU_SHARED_EXECUTE_SHARED_H_
 #define ROCJITSU_ISA_AMDGPU_SHARED_EXECUTE_SHARED_H_
 
-#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/lds_direct.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
@@ -324,7 +323,7 @@ inline void execute_s_get_barrier_state_sop1([[maybe_unused]] Inst &inst,
   bool source_is_m0 = static_cast<uint32_t>(inst.ssrc0.encoding_value()) ==
                       amdgpu::scalar_m0_selector(wf.cu().arch());
   int32_t barrier_id = amdgpu::barrier_operand_id(source, source_is_m0);
-  amdgpu::RegisterAccess(wf).write_scalar(inst.sdst, wf.barrier_state(barrier_id));
+  amdgpu::RegisterAccess(wf).write_scalar(inst.sdst, wf.read_barrier_state(barrier_id));
 }
 
 template <typename Inst>
@@ -801,12 +800,12 @@ inline void execute_s_xor_saveexec_b64_sop1([[maybe_unused]] Inst &inst,
 
 template <typename Inst>
 inline void execute_v_clrexcp_vop1([[maybe_unused]] Inst &inst, [[maybe_unused]] Wavefront &wf) {
-  wf.set_trapsts(wf.trapsts() & ~amdgpu::kAluExceptionTrapstsMask);
+  amdgpu::clear_alu_exceptions(wf);
 }
 
 template <typename Inst>
 inline void execute_v_clrexcp_vop3([[maybe_unused]] Inst &inst, [[maybe_unused]] Wavefront &wf) {
-  wf.set_trapsts(wf.trapsts() & ~amdgpu::kAluExceptionTrapstsMask);
+  amdgpu::clear_alu_exceptions(wf);
 }
 
 template <typename Inst>

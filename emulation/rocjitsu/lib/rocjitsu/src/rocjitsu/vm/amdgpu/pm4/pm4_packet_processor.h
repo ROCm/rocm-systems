@@ -32,6 +32,8 @@ struct Pm4ExecutionContext {
   /// @details Any non-Complete outcome faults the queue without retiring the packet
   /// or publishing successful completion, including transient Unavailable outcomes.
   std::function<VmAccessOutcome()> flush_caches;
+  /// Flush all process cache lines before privileged TLB maintenance.
+  std::function<VmAccessOutcome()> flush_all_caches;
   /// @brief Admit a dispatch through CP using X, Y, Z, and the initiator word.
   /// @details The initiator determines whether dimensions count threads or groups.
   /// CP appends admitted work to queue.dispatches.entries; processing pauses

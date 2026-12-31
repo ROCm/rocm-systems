@@ -157,7 +157,7 @@ void mfma_reduce_simd(uint64_t controls, uint32_t *const *d, const float *left, 
   for (int reg = 0; reg < registers; ++reg) {
     std::memcpy(result[reg], c[reg], sizeof(result[reg]));
     if constexpr (Model == MfmaF32Model::Gfx90a) {
-      if (fp_flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      if (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         mfma_flush_register(result[reg]);
       }
     }
@@ -237,7 +237,7 @@ void mfma_reduce_simd(uint64_t controls, uint32_t *const *d, const float *left, 
   }
   for (int reg = 0; reg < registers; ++reg) {
     if constexpr (Model == MfmaF32Model::Gfx90a) {
-      if (fp_flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+      if (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
         mfma_flush_register(result[reg]);
       }
     }

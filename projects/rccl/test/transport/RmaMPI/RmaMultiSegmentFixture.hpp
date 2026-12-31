@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <string>
 #include <strings.h>
@@ -108,13 +109,13 @@ struct SignalWord
     uint64_t off, value;
 };
 
-// Returns on a failure and skips on the reason a Prepare* helper gives. A helper that stops on a failure agrees on it
-// across ranks and gives every rank a reason, so the ranks that did not fail skip here.
-#define RMA_MSEG_PREPARE_OR_SKIP(expr)                    \
-    do                                                    \
-    {                                                     \
-        const std::string skipReason_ = (expr);           \
-        if (HasFailure()) return;                         \
+// Every rank returns when any rank has a failure, else skips on the reason a Prepare* helper gives. Collective:
+// every rank must reach it.
+#define RMA_MSEG_PREPARE_OR_SKIP(expr)                         \
+    do                                                         \
+    {                                                          \
+        const std::string skipReason_ = (expr);                \
+        if (AnyRankFailed(HasFailure())) return;               \
         if (!skipReason_.empty()) GTEST_SKIP() << skipReason_; \
     } while (0)
 
@@ -177,6 +178,42 @@ protected:
         return MPIHelpers::allRanksTrue(RegisteredMultiSegment());
     }
 
+    // Window behind each handle from RegWindow. Handles from plain RegMr are not tracked.
+    std::map<void*, const MultiSegmentVmmBuffer*> mhBuffers_;
+    // Set once every rank holds a handle with more than one segment.
+    bool pathLive_ = false;
+
+    // With the per-segment path live, a whole window holds one MR per segment; any other count is a fallback.
+    void ExpectRegisteredPerSegment(void* mh, const MultiSegmentVmmBuffer* b)
+    {
+        EXPECT_EQ(rcclRmaMrSegmentCount(mh), b->nSegments)
+            << "a " << b->nSegments << "-segment window did not register one MR per segment";
+    }
+
+    // Registers a whole window and records its layout for the per-segment and segmented-post checks.
+    ncclResult_t RegWindow(const MultiSegmentVmmBuffer* b, void** mh)
+    {
+        const ncclResult_t r = RegMr(b->ptr, b->totalSize, mh);
+        if (r != ncclSuccess) return r;
+        mhBuffers_[*mh] = b;
+        if (pathLive_) ExpectRegisteredPerSegment(*mh, b);
+        return r;
+    }
+
+    // Checks the tracked windows when every rank took the per-segment path; neither skips nor fails otherwise.
+    void CheckWindowsIfPathLive()
+    {
+        if (!AllTookMultiSegPath()) return;
+        pathLive_ = true;
+        for (const auto& [mh, b] : mhBuffers_) ExpectRegisteredPerSegment(mh, b);
+    }
+
+    const MultiSegmentVmmBuffer* BufferOf(void* mh) const
+    {
+        const auto it = mhBuffers_.find(mh);
+        return it == mhBuffers_.end() ? nullptr : it->second;
+    }
+
     // TearDown frees the buffer; AllocHybridCollective already freed it on a collective failure.
     RCCLHybridVmmTests::HybridVmmStatus AllocFixtureHybrid(
         size_t gpuBytes, size_t localCpuBytes, int expectedLocalRanks,
@@ -225,6 +262,8 @@ protected:
             ADD_FAILURE() << "multi-segment registration was asymmetric across ranks";
             return true;
         }
+        pathLive_ = true;
+        for (const auto& [mh, b] : mhBuffers_) ExpectRegisteredPerSegment(mh, b);
         return true;
     }
 
@@ -234,10 +273,11 @@ protected:
                             int nSegments = kNumSegments, bool requirePath = true)
     {
         if (!AllocSymPair(src, dst, nSegments)) return "Multi-segment VMM allocation unavailable on this host";
-        EXPECT_EQ(ncclSuccess, RegMr((*src)->ptr, (*src)->totalSize, srcMh));
-        EXPECT_EQ(ncclSuccess, RegMr((*dst)->ptr, (*dst)->totalSize, dstMh));
+        EXPECT_EQ(ncclSuccess, RegWindow(*src, srcMh));
+        EXPECT_EQ(ncclSuccess, RegWindow(*dst, dstMh));
         if (AnyRankFailed(HasFailure())) return "registration failed";
         if (requirePath && !MultiSegmentPathAvailable()) return "multi-segment path not exercised on this host";
+        if (!requirePath) CheckWindowsIfPathLive();
         return "";
     }
 
@@ -247,7 +287,8 @@ protected:
         MultiSegmentVmmBuffer* probe = pool_.AllocUniform(2, kSegRequestBytes);
         if (prereq_.Skip(probe == nullptr, kVmmAllocFailed)) return "multi-segment VMM allocation unavailable on this host";
         void* mh = nullptr;
-        EXPECT_EQ(ncclSuccess, RegMr(probe->ptr, probe->totalSize, &mh));
+        EXPECT_EQ(ncclSuccess, RegWindow(probe, &mh));
+        if (AnyRankFailed(HasFailure())) return "registration failed";
         return MultiSegmentPathAvailable() ? "" : "multi-segment path not exercised on this host";
     }
 
@@ -257,7 +298,8 @@ protected:
         *window = pool_.AllocDeepEpElastic(gpuBytes, cpuBytes);
         if (prereq_.Skip(*window == nullptr, kVmmAllocFailed))
             return "DeepEP-style GPU+CPU VMM allocation unavailable on this runtime";
-        EXPECT_EQ(ncclSuccess, RegMr((*window)->ptr, (*window)->totalSize, mh));
+        EXPECT_EQ(ncclSuccess, RegWindow(*window, mh));
+        if (AnyRankFailed(HasFailure())) return "registration failed";
         return MultiSegmentPathAvailable() ? "" : "DeepEP window did not take the multi-segment RMA registration path";
     }
 
@@ -276,22 +318,35 @@ protected:
         *sw = pool_.AllocUniform(nSeg, kSegRequestBytes);
         if (prereq_.Skip(*sw == nullptr, kVmmAllocFailed)) return "multi-segment signal window allocation unavailable";
         FillSentinel((*sw)->ptr, (*sw)->totalSize, 0);
-        EXPECT_EQ(ncclSuccess, RegMr((*sw)->ptr, (*sw)->totalSize, mh));
+        EXPECT_EQ(ncclSuccess, RegWindow(*sw, mh));
+        if (AnyRankFailed(HasFailure())) return "registration failed";
         return "";
+    }
+
+    // Hides the base helper, which stages through pageable memory.
+    ::testing::AssertionResult AllSentinel(const void* buf, size_t size, uint8_t value)
+    {
+        return RCCLTestHelpers::VerifySentinelAround(buf, size, 0, 0, value);
     }
 
     // Each listed word of `sw` holds its value and every other word is still zero.
     void ExpectOnlySignals(const MultiSegmentVmmBuffer* sw, const std::vector<SignalWord>& want)
     {
-        std::vector<uint64_t> words(sw->totalSize / sizeof(uint64_t));
-        ASSERT_EQ(hipSuccess, hipMemcpy(words.data(), sw->ptr, sw->totalSize, hipMemcpyDeviceToHost));
+        const size_t nWords = sw->totalSize / sizeof(uint64_t);
+        RCCLTestHelpers::PinnedHostStaging<uint64_t> words(nWords);
+        if (words.data() == nullptr ||
+            hipMemcpy(words.data(), sw->ptr, sw->totalSize, hipMemcpyDeviceToHost) != hipSuccess)
+        {
+            ADD_FAILURE() << "reading the signal window failed";
+            return;
+        }
         for (const SignalWord& w : want)
         {
             EXPECT_EQ(words[w.off / sizeof(uint64_t)], w.value) << "signal word at offset " << w.off;
             words[w.off / sizeof(uint64_t)] = 0;
         }
         size_t stray = 0, firstStray = 0;
-        for (size_t i = 0; i < words.size(); i++)
+        for (size_t i = 0; i < nWords; i++)
         {
             if (words[i] != 0 && stray++ == 0) firstStray = i * sizeof(uint64_t);
         }
@@ -404,17 +459,18 @@ protected:
     }
 
     // Plain 1 MiB hipMalloc pair (one segment each), registered; rank 0 puts `seed`'s pattern into recvBuf.
+    // Call through ASSERT_MPI_HELPER.
     void PreparePlainPair(int seed, void** recvBuf, void** recvMh)
     {
         void* sendBuf = AllocBuf(kMiB);
         *recvBuf = AllocBuf(kMiB);
-        ASSERT_NE(sendBuf, nullptr);
-        ASSERT_NE(*recvBuf, nullptr);
+        ASSERT_MPI_NE(sendBuf, nullptr);
+        ASSERT_MPI_NE(*recvBuf, nullptr);
         if (worldRank_ == 0)
             RCCLTestHelpers::FillSegPattern(sendBuf, kMiB, seed);
         void* sendMh = nullptr;
-        ASSERT_EQ(ncclSuccess, RegMr(sendBuf, kMiB, &sendMh));
-        ASSERT_EQ(ncclSuccess, RegMr(*recvBuf, kMiB, recvMh));
+        ASSERT_MPI_EQ(ncclSuccess, RegMr(sendBuf, kMiB, &sendMh));
+        ASSERT_MPI_EQ(ncclSuccess, RegMr(*recvBuf, kMiB, recvMh));
         ASSERT_NO_FATAL_FAILURE(Rank0Put(0, sendMh, kMiB, 0, *recvMh));
     }
 
@@ -425,9 +481,7 @@ protected:
         SCOPED_TRACE(context);
         const auto* bytes = static_cast<const uint8_t*>(window);
         EXPECT_TRUE(RCCLTestHelpers::VerifySegPattern(bytes + offset, size, seed));
-        EXPECT_TRUE(AllSentinel(window, offset, sentinel));
-        EXPECT_TRUE(AllSentinel(bytes + offset + size,
-                                totalSize - offset - size, sentinel));
+        EXPECT_TRUE(RCCLTestHelpers::VerifySentinelAround(window, totalSize, offset, size, sentinel));
     }
 
     enum class MidSegmentOp { Put, Get, PutThenFlush };

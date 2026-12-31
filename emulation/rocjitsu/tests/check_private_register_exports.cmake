@@ -14,6 +14,14 @@ if(NOT result EQUAL 0)
     )
 endif()
 if(
+    NOT VPTR
+    AND exports
+        MATCHES
+        "(typeinfo for rocjitsu::amdgpu::ComputeUnitCore\n|ComputeUnitCore::tick_pipelines\\()"
+)
+    message(FATAL_ERROR "Unexpected ComputeUnitCore export: ${CMAKE_MATCH_0}")
+endif()
+if(
     exports
         MATCHES
         "ScopedOperandDelegate::active_count|ComputeUnitCore::observe_(scalar_register|vgpr)_write"

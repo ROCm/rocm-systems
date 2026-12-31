@@ -17,6 +17,7 @@
 
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <gtest/gtest.h>
 #include <random>
 #include <stdint.h>
@@ -100,9 +101,9 @@ inline std::vector<uint64_t> conversion_modes(uint64_t supported, bool dpp) {
 
 // Apply the gfx11 guest-policy gate on output scaling to the requested mode.
 inline uint32_t conversion_effective_mode(uint64_t flags, uint32_t mode, bool gfx12) {
-  if (!gfx12 &&
-      ((flags & RJ_ARITH_FP_IEEE_MODE) || !(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
-    mode &= ~RJ_ARITH_ALU_OMOD_HALF;
+  if (!gfx12 && ((flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) ||
+                 !(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
+    mode &= ~RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
   }
   return mode;
 }
@@ -113,11 +114,11 @@ inline uint32_t conversion_effective_mode(uint64_t flags, uint32_t mode, bool gf
 template <typename Call, typename Mask, class... Sources>
 int invoke_conversion(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                       uint32_t *status, Sources... sources) {
-  if constexpr (std::is_invocable_v<Call, uint64_t, Mask, uint64_t, uint32_t *const *, Sources...,
-                                    uint32_t *>) {
-    return call(flags, exec_mask, mode, d, sources..., status);
+  if constexpr (std::is_invocable_v<Call, uint64_t, Mask, uint64_t, RegisterOperand<uint32_t>,
+                                    decltype(RegisterOperand{sources})..., uint32_t *>) {
+    return call(flags, exec_mask, mode, RegisterOperand{d}, RegisterOperand{sources}..., status);
   } else {
-    return call(flags, exec_mask, mode, d, sources...);
+    return call(flags, exec_mask, mode, RegisterOperand{d}, RegisterOperand{sources}...);
   }
 }
 
@@ -151,7 +152,7 @@ void expect_captured_conversion_lane(Call call, uint64_t flags_without_cpu, uint
         error = invoke_conversion(call, flags, uint32_t(1), modifiers, r.v + 6, nullptr, sources[0],
                                   sources[1], sources[2]);
       }
-      ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+      ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][0] | (OutputWords == 2 ? uint64_t(r.v[7][0]) << 32 : uint64_t(0)), expected);
     }
   }
@@ -160,8 +161,8 @@ void expect_captured_conversion_lane(Call call, uint64_t flags_without_cpu, uint
 template <int Operands, int OutputWords, typename Call>
 void expect_captured_conversion(Call call, uint64_t guest_flags, uint64_t a, uint32_t b, uint32_t c,
                                 uint64_t d, uint64_t expected) {
-  expect_captured_conversion_lane<Operands, OutputWords>(call, RJ_ARITH_FP_IEEE_MODE | guest_flags,
-                                                         0, a, b, c, d, expected);
+  expect_captured_conversion_lane<Operands, OutputWords>(
+      call, RJ_INTERNAL_ARITH_FP_IEEE_MODE | guest_flags, 0, a, b, c, d, expected);
 }
 
 // One captured gfx1100 lane. mode is the hardware MODE register as in CapturedGfx11: rounding
@@ -174,23 +175,29 @@ void expect_captured_conversion_gfx11(Call call, uint32_t mode, uint64_t modifie
   constexpr int shift = Width == 32 ? 0 : 2;
   uint64_t flags = uint64_t((mode >> shift) & 3) << 24;
   if (!(mode & 0x100)) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (!(mode & (0x10U << shift))) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!(mode & (0x20U << shift))) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   if (mode & 0x200) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (mode & (1U << 23)) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   expect_captured_conversion_lane<Operands, OutputWords>(call, flags, modifiers, a, b, c, d,
                                                          expected);
 }
+
+// The references and comparators depend on family policy, but their call
+// signatures are common to every conversion. Share the scenario loop across them.
+using ConversionReference =
+    std::function<uint64_t(uint64_t, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t)>;
+using ConversionCompare = std::function<void(uint64_t, uint64_t, uint64_t, uint32_t)>;
 
 // A narrow conversion shares this memory/semantics contract with widening and
 // packing. References return one or two words; comparators own numeric rules.
@@ -198,22 +205,26 @@ void expect_captured_conversion_gfx11(Call call, uint32_t mode, uint64_t modifie
 // status_noop_exact qualifies non-DPP mode-3 calls whose hardware leaves TRAPSTS unchanged.
 // reports_status marks entry points that accumulate FP status in mode 3;
 // reports_silent qualifies status-parameter entry points that accept mode 3 without reporting.
-template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, typename Call,
-          typename Reference, typename Compare>
-void check_conversion(Call call, const Registers<8, Lanes> &input, Reference reference,
-                      Compare compare, uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
+template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, typename Call>
+void check_conversion(Call call, const Registers<8, Lanes> &input,
+                      const ConversionReference &reference, const ConversionCompare &compare,
+                      uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
                       uint64_t separately_tested_modifiers = 0, bool status_free = true,
                       bool status_noop_exact = false, bool reports_status = false,
-                      bool reports_silent = false) {
+                      bool reports_silent = false, bool sample_dpp = Dpp,
+                      uint64_t status_unsupported_modifiers = 0) {
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
-      Operands == 1 ? std::is_invocable_v<Call, uint64_t, Mask, uint64_t, uint32_t *const *, Source,
-                                          uint32_t *>
-      : Operands == 2 ? std::is_invocable_v<Call, uint64_t, Mask, uint64_t, uint32_t *const *,
-                                            Source, Source, uint32_t *>
-                      : std::is_invocable_v<Call, uint64_t, Mask, uint64_t, uint32_t *const *,
-                                            Source, Source, Source, uint32_t *>;
+      Operands == 1 ? std::is_invocable_v<Call, uint64_t, Mask, uint64_t, RegisterOperand<uint32_t>,
+                                          RegisterOperand<const uint32_t>, uint32_t *>
+      : Operands == 2
+          ? std::is_invocable_v<Call, uint64_t, Mask, uint64_t, RegisterOperand<uint32_t>,
+                                RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>,
+                                uint32_t *>
+          : std::is_invocable_v<Call, uint64_t, Mask, uint64_t, RegisterOperand<uint32_t>,
+                                RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>,
+                                RegisterOperand<const uint32_t>, uint32_t *>;
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Source a,
                     Source b, Source c, uint32_t *status) {
     if constexpr (Operands == 1) {
@@ -232,48 +243,53 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(status, 0x80000055U);
         EXPECT_EQ(invoke(flags, ~Mask(0), mode, nullptr, nullptr, nullptr, nullptr, &status),
-                  RJ_ARITH_ERROR_INVALID_FLAGS);
+                  RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         return error;
       },
       modifiers | separately_tested_modifiers);
-  auto modes = conversion_modes(modifiers, Dpp);
+  auto modes = conversion_modes(modifiers, sample_dpp);
   auto cpu_levels = supported_cpu_levels();
   // Independent samples of guest policies and modifiers, plus a full-mask
   // scaling witness under every guest policy (RDNA3 gates OMOD on these bits).
-  int count = 5 + int(modes.size()) + (guest_flags & RJ_ARITH_FP_DX10_CLAMP_OFF ? 16 : 8);
+  int count = 5 + int(modes.size()) + (guest_flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF ? 16 : 8);
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : semantics_modes()) {
       for (int scenario = 0; scenario < count; ++scenario) {
-        uint64_t mode = scenario < 5                       ? 0
-                        : scenario < 5 + int(modes.size()) ? modes[scenario - 5]
-                                                           : (modifiers & RJ_ARITH_ALU_OMOD_2);
+        uint64_t mode = scenario < 5 ? 0
+                        : scenario < 5 + int(modes.size())
+                            ? modes[scenario - 5]
+                            : (modifiers & RJ_INTERNAL_ARITH_ALU_OMOD_2);
         int guest =
             scenario >= 5 + int(modes.size()) ? scenario - 5 - int(modes.size()) : scenario % 8;
         if (guest >= 8) {
-          mode |= modifiers & RJ_ARITH_ALU_CLAMP; // Exercise DX10 NaN preservation under CLAMP.
+          mode |= modifiers &
+                  RJ_INTERNAL_ARITH_ALU_CLAMP; // Exercise DX10 NaN preservation under CLAMP.
         }
-        uint64_t policy = ((guest & 1 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
-                           (guest & 2 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
-                           (guest & 4 ? RJ_ARITH_FP_IEEE_MODE : 0) |
-                           (guest & 8 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0)) &
+        uint64_t policy = ((guest & 1 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+                           (guest & 2 ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
+                           (guest & 4 ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
+                           (guest & 8 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0)) &
                           guest_flags;
-        uint64_t flags = cpu | semantics | policy | (scenario % 2 ? RJ_ARITH_FP16_OVFL : 0);
+        uint64_t flags =
+            cpu | semantics | policy | (scenario % 2 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
         Mask exec_mask = exec_mask_for_case<Lanes>(scenario < 5                        ? scenario
                                                    : scenario >= 5 + int(modes.size()) ? 0
                                                    : scenario % 2                      ? 0
                                                                                        : 3);
-        const bool dpp_mode = (mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) != 0;
+        const bool dpp_mode = (mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) != 0;
         const bool status_supported =
-            reports_status || (status_noop_exact ? !dpp_mode
-                                                 : ((!status_parameter || reports_silent) &&
-                                                    (!exact || status_free)));
+            reports_status ||
+            (status_noop_exact
+                 ? (!dpp_mode && !(mode & status_unsupported_modifiers))
+                 : ((!status_parameter || reports_silent) && (!exact || status_free)));
         int error =
-            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !status_supported
-                ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-            : !exact && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                         semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)
-                ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                : RJ_ARITH_SUCCESS;
+            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                    !status_supported
+                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+            : !exact && (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                         semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)
+                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                : RJ_INTERNAL_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         // Whole-source aliases and, for wide destinations, overlapping D words.
         for (int alias = 0; alias < Operands + 1 + (OutputWords == 2); ++alias) {
@@ -285,9 +301,12 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
           // rejected.
           uint32_t status = 0x80000055U;
           const bool reporting =
-              reports_status && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+              reports_status &&
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
           uint32_t *status_ptr =
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+              reporting ||
+                      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                      scenario % 2
                   ? &status
                   : nullptr;
           ASSERT_EQ(invoke(flags, exec_mask, mode, exec_mask ? d : nullptr,
@@ -307,7 +326,7 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
           r.expect_preserved(input, offset, repeated ? 1 : OutputWords);
           for (int lane = 0; lane < Lanes; ++lane) {
             int source = lane;
-            bool write = mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)
+            bool write = mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)
                              ? dpp_source(mode, exec_mask, lane, source)
                              : bool((exec_mask >> lane) & 1);
             if (!write) {

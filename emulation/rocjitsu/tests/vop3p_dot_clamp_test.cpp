@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
@@ -34,8 +35,11 @@ constexpr uint32_t DST_SENTINEL = 0xCDCDCDCDu;
 
 // ---- integer dot products -------------------------------------------------
 
+// Run one lane with CLAMP set unless told otherwise. A null `executed` requires success.
 uint32_t run_integer_dot(rocjitsu::IsaFamily arch, uint32_t opcode, uint32_t src0_value,
-                         uint32_t src1_value, uint32_t accumulator, uint32_t neg) {
+                         uint32_t src1_value, uint32_t accumulator, uint32_t neg, bool clamp = true,
+                         amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::Loose,
+                         bool *executed = nullptr) {
   amdgpu::GpuMemory gpu_mem("vop3p_dot4_policy_mem");
   amdgpu::L2Cache l2("vop3p_dot4_policy_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
@@ -44,6 +48,7 @@ uint32_t run_integer_dot(rocjitsu::IsaFamily arch, uint32_t opcode, uint32_t src
   cfg.sgprs_per_wf = SGPRS_PER_WF;
   cfg.vgprs_per_wf = VGPRS_PER_WF;
   cfg.lds_size_kb = 64;
+  cfg.arithmetic.semantics = semantics;
   std::unique_ptr<amdgpu::ComputeUnitCore> cu;
   rocjitsu::test::initialize_compute_unit(cu, "cu_vop3p_dot4_policy", cfg, &gpu_mem, &l2);
   if (!cu) {
@@ -57,7 +62,7 @@ uint32_t run_integer_dot(rocjitsu::IsaFamily arch, uint32_t opcode, uint32_t src
   // CLAMP is word0 bit 15 and NEG is word1 bits 29:31.
   const uint32_t encoding = arch == IsaFamily::Cdna4 ? (0x1a7u << 23) | (1u << 14) : 0xcc000000u;
   const uint32_t words[2] = {
-      encoding | ((opcode & 0xFFu) << 16) | (1u << 15) | kDstVgpr,
+      encoding | ((opcode & 0xFFu) << 16) | (clamp ? 1u << 15 : 0u) | kDstVgpr,
       256u | (257u << 9) | (258u << 18) | (3u << 27) | ((neg & 7u) << 29),
   };
   Instruction *inst = decode_valid(*decoder, words);
@@ -71,7 +76,12 @@ uint32_t run_integer_dot(rocjitsu::IsaFamily arch, uint32_t opcode, uint32_t src
     cu->write_vgpr(vb + kDstVgpr, lane, DST_SENTINEL);
   }
   wf->set_exec(1);
-  EXPECT_TRUE(cu->execute_instruction(inst, *wf).succeeded());
+  const bool ok = cu->execute_instruction(inst, *wf).succeeded();
+  if (executed) {
+    *executed = ok;
+  } else {
+    EXPECT_TRUE(ok);
+  }
   const uint32_t result = cu->read_vgpr(vb + kDstVgpr, 0);
   delete inst;
   return result;
@@ -108,6 +118,34 @@ TEST(Vop3pDotIntDecoded, Dot4ClampPolicyMatchesArchitecture) {
       run_integer_dot(rocjitsu::IsaFamily::Cdna5, 22, 0x7F7F7F7Fu, 0x7F7F7F7Fu, 0x7FFFFFF5u, 3),
       static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
+}
+
+// No MI455X capture overflows v_dot4_u32_u8. The gpu0_valu row A = B = 0xffffffff, C = 0x7ffffff0
+// (captured with CLAMP) returns 0x8003f7f4. Both strict modes refuse CLAMP and keep D; without
+// CLAMP they wrap. Loose and best-effort still ignore CLAMP: C = 0xffffff00 wraps to 0x0003f704.
+TEST(Vop3pDotIntDecoded, Cdna5Dot4U8StrictRefusesClamp) {
+  using amdgpu::ArithmeticSemantics;
+  struct Case {
+    uint32_t accumulator, expected;
+  };
+  for (auto semantics :
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    const bool strict = semantics >= ArithmeticSemantics::BitExactStrict;
+    for (const auto [accumulator, expected] :
+         {Case{0x7FFFFFF0u, 0x8003F7F4u}, Case{0xFFFFFF00u, 0x0003F704u}}) {
+      for (bool clamp : {false, true}) {
+        SCOPED_TRACE(::testing::Message()
+                     << int(semantics) << '/' << clamp << '/' << std::hex << accumulator);
+        bool executed = false;
+        const uint32_t result = run_integer_dot(IsaFamily::Cdna5, 23, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                                                accumulator, 0, clamp, semantics, &executed);
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        EXPECT_EQ(executed, !(clamp && strict));
+        EXPECT_EQ(result, executed ? expected : DST_SENTINEL);
+      }
+    }
+  }
 }
 
 // Only two factors in B are nonzero. The low nibble, byte and halfword of A

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "race_test_builder.h"
+#include "rocjitsu/isa/instruction.h"
 
 #include <gtest/gtest.h>
 
@@ -96,6 +97,67 @@ TEST(RaceDetector, CounterCapacity_MissingConfiguredCapacityFailsLoudly) {
                   .prepareForCounterIncrement(amdgpu::WaitCounterType::VMCNT)
                   .failed());
   EXPECT_TRUE(detector.getWaveRaceState(0).getWaveMemoryEvents().empty());
+}
+
+TEST(RaceDetector, CounterCapacity_FullWaitClearsSaturatedCounterOnlyDistance) {
+  RaceDetector detector(
+      1, Dim3d(0), [](RaceViolation) {}, counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna2),
+      64 * 1024);
+  WaveRaceState &wave = detector.getWaveRaceState(0);
+  constexpr auto counter = amdgpu::WaitCounterType::VSCNT;
+  constexpr auto order = MemoryOrderClass::VMEM;
+  constexpr std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
+  constexpr std::array ranges{LdsByteRange{0, kDwordBytes}};
+  wave.registerLdsRangeEvent(testInstruction(0), MemoryEventType::VGPR_TO_LDS, ranges, obligations,
+                             order);
+
+  // The race model does not apply legacy VSCNT backpressure. Fold enough
+  // counter-only positions into the tracked event to saturate its distance.
+  for (int issue = 0; issue < 256; ++issue) {
+    ASSERT_TRUE(wave.prepareForCounterIncrement(counter).succeeded());
+    wave.registerEvent(testInstruction(4), MemoryEventType::VGPR_TO_GLOBAL, obligations, order);
+  }
+  ASSERT_TRUE(wave.hasPendingCounter(counter));
+
+  PendingWaitCount wait;
+  wait.add(counter, 0);
+  wave.dispatch(wait);
+  EXPECT_TRUE(wave.getWaveMemoryEvents().empty());
+  EXPECT_FALSE(wave.hasPendingCounter(counter));
+}
+
+TEST(RaceDetector, CounterCapacity_Rdna2CancelledCompactedLoadDoesNotAdvanceVmcnt) {
+  constexpr auto counter = amdgpu::WaitCounterType::VMCNT;
+  constexpr auto order = MemoryOrderClass::VMEM;
+  constexpr std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
+  constexpr std::array ranges{LdsByteRange{0, kDwordBytes}};
+  const rocjitsu::Instruction load("buffer_load_dword", nullptr);
+
+  for (const bool cancel : {false, true}) {
+    SCOPED_TRACE(cancel ? "cancelled VGPR issue" : "committed VGPR issue");
+    bool hasRace = false;
+    RaceDetector detector(
+        1, Dim3d(0), [&](RaceViolation) { hasRace = true; },
+        counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna2), /*ldsSizeBytes=*/64 * 1024);
+    WaveRaceState &wave = detector.getWaveRaceState(kWave);
+    wave.registerLdsRangeEvent(testInstruction(0), MemoryEventType::GLOBAL_TO_LDS, ranges,
+                               obligations, order);
+
+    wave.beginRoutedIssue(load);
+    wave.registerEvent(testInstruction(4), MemoryEventType::GLOBAL_TO_VGPR, obligations, order);
+    ASSERT_EQ(wave.getWaveMemoryEvents().size(), 1u);
+    if (cancel) {
+      wave.cancelRoutedIssue(load);
+    } else {
+      wave.finishRoutedIssue();
+    }
+
+    PendingWaitCount wait;
+    wait.add(counter, 1);
+    wave.dispatch(wait);
+    detector.validateRead(0, WaveId{kWave}, kLane, kDwordBytes);
+    EXPECT_EQ(hasRace, cancel);
+  }
 }
 
 TEST(RaceDetector, CounterCapacity_LgkmcntOverflowRetiresOldestOrderedReads) {
@@ -253,8 +315,9 @@ TEST(RaceDetector, CounterCapacity_InterleavedLgkmcntSoakRetiresOnlyProvableLdsP
   };
   std::array<int, kLgkmcntCapacity> orderedEvents{};
   for (int ordered = 0; ordered < kLgkmcntCapacity; ++ordered) {
-    for (int unordered = 0; unordered < unorderedBursts[ordered]; ++unordered)
+    for (int unordered = 0; unordered < unorderedBursts[ordered]; ++unordered) {
       builder.counterIssue(kWave, amdgpu::WaitCounterType::LGKMCNT, MemoryOrderClass::UNORDERED);
+    }
     orderedEvents[ordered] = builder.events().totalAllocated();
     builder.ldsRead(kWave, kLane, ordered * kDwordBytes, kDwordBytes);
   }
@@ -384,8 +447,9 @@ RaceTestBuilder makeGfx1250Test(int numWaves = 1) {
 
 void issueCounterOps(RaceTestBuilder &builder, int count, amdgpu::WaitCounterType counter,
                      MemoryOrderClass order) {
-  for (int index = 0; index < count; ++index)
+  for (int index = 0; index < count; ++index) {
     builder.counterIssue(kWave, counter, order);
+  }
 }
 
 EventStatus statusOf(const RaceTestBuilder &builder, int event) {
@@ -498,8 +562,9 @@ TEST(RaceDetector, CounterCapacity_SplitReturnsEachCountersOwnCapacity) {
   EXPECT_EQ(capacities.split(amdgpu::WaitCounterType::TENSORCNT), 8);
   for (const auto counter : {amdgpu::WaitCounterType::VMCNT, amdgpu::WaitCounterType::LGKMCNT,
                              amdgpu::WaitCounterType::VSCNT, amdgpu::WaitCounterType::EXPCNT,
-                             amdgpu::WaitCounterType::SAMPLECNT})
+                             amdgpu::WaitCounterType::SAMPLECNT}) {
     EXPECT_EQ(capacities.split(counter), 0) << static_cast<int>(counter);
+  }
 }
 
 // Pre-GFX12 targets keep their combined capacities; their split counter names
@@ -516,8 +581,9 @@ TEST(RaceDetector, CounterCapacity_LegacyArchCapacitiesHaveNoSplitCounters) {
     for (const auto counter :
          {amdgpu::WaitCounterType::LOADCNT, amdgpu::WaitCounterType::STORECNT,
           amdgpu::WaitCounterType::DSCNT, amdgpu::WaitCounterType::KMCNT,
-          amdgpu::WaitCounterType::ASYNCCNT, amdgpu::WaitCounterType::TENSORCNT})
+          amdgpu::WaitCounterType::ASYNCCNT, amdgpu::WaitCounterType::TENSORCNT}) {
       EXPECT_EQ(capacities.split(counter), 0);
+    }
   }
 }
 
@@ -547,8 +613,9 @@ TEST(RaceDetector, Gfx1250CounterCapacity_TwoTokenEventsFillKmcnt) {
   const int capacity = gfx1250Capacity(amdgpu::WaitCounterType::KMCNT);
   const int events = capacity / kTokens;
   auto builder = makeGfx1250Test();
-  for (int index = 0; index <= events; ++index)
+  for (int index = 0; index <= events; ++index) {
     builder.counterIssue(kWave, amdgpu::WaitCounterType::KMCNT, MemoryOrderClass::VMEM, kTokens);
+  }
 
   EXPECT_EQ(statusOf(builder, 0), EventStatus::RETIRED);
   EXPECT_EQ(statusOf(builder, 1), EventStatus::ACTIVE);
@@ -559,8 +626,9 @@ TEST(RaceDetector, Gfx1250CounterCapacity_TwoTokenEventsFillKmcnt) {
 TEST(RaceDetector, Gfx1250CounterCapacity_FullKmcntDoesNotCompleteScalarLoads) {
   const int capacity = gfx1250Capacity(amdgpu::WaitCounterType::KMCNT);
   auto builder = makeGfx1250Test();
-  for (int sgpr = 0; sgpr <= capacity; ++sgpr)
+  for (int sgpr = 0; sgpr <= capacity; ++sgpr) {
     builder.counterIssue(kWave, amdgpu::WaitCounterType::KMCNT, MemoryOrderClass::UNORDERED);
+  }
 
   EXPECT_EQ(statusOf(builder, 0), EventStatus::ACTIVE);
 }
@@ -570,8 +638,9 @@ TEST(RaceDetector, Gfx1250CounterCapacity_FullKmcntDoesNotCompleteWideScalarLoad
   const int capacity = gfx1250Capacity(amdgpu::WaitCounterType::KMCNT);
   auto builder = makeGfx1250Test();
   const int wideLoads = capacity / 2 + 1;
-  for (int load = 0; load < wideLoads; ++load)
+  for (int load = 0; load < wideLoads; ++load) {
     builder.counterIssue(kWave, amdgpu::WaitCounterType::KMCNT, MemoryOrderClass::UNORDERED, 2);
+  }
 
   EXPECT_EQ(statusOf(builder, 0), EventStatus::ACTIVE);
 }
@@ -686,9 +755,10 @@ TEST(RaceDetector, Gfx1250CounterCapacity_CapacityCompletedDsWriteIsReleasedAtBa
   auto builder = makeGfx1250Test(/*numWaves=*/2);
   builder.ldsWrite(/*wave=*/0, kLane, /*addr=*/0, kDwordBytes, MemoryOrderClass::LDS,
                    amdgpu::WaitCounterType::DSCNT);
-  for (int index = 0; index < capacity; ++index)
+  for (int index = 0; index < capacity; ++index) {
     builder.ldsWrite(/*wave=*/0, kLane, /*addr=*/64, kDwordBytes, MemoryOrderClass::LDS,
                      amdgpu::WaitCounterType::DSCNT);
+  }
   builder.barrier();
 
   builder.checkLdsRead(/*wave=*/1, kLane, /*addr=*/0, kDwordBytes);
@@ -700,9 +770,10 @@ TEST(RaceDetector, Gfx1250CounterCapacity_DsWriteBelowCapacityIsNotReleasedAtBar
   auto builder = makeGfx1250Test(/*numWaves=*/2);
   builder.ldsWrite(/*wave=*/0, kLane, /*addr=*/0, kDwordBytes, MemoryOrderClass::LDS,
                    amdgpu::WaitCounterType::DSCNT);
-  for (int index = 0; index < capacity - 1; ++index)
+  for (int index = 0; index < capacity - 1; ++index) {
     builder.ldsWrite(/*wave=*/0, kLane, /*addr=*/64, kDwordBytes, MemoryOrderClass::LDS,
                      amdgpu::WaitCounterType::DSCNT);
+  }
   builder.barrier();
 
   builder.checkLdsRead(/*wave=*/1, kLane, /*addr=*/0, kDwordBytes);

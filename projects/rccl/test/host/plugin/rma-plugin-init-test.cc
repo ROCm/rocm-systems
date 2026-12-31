@@ -317,7 +317,12 @@ class RmaInternalBackendTest : public ::testing::Test {
   }
 
   std::vector<const ncclRma_t*> Internal(const char* net, bool ainic, const char* netPlugin = nullptr,
-                                         int64_t multiSegment = 0) {
+                                         int64_t multiSegment = 0, const char* ibDisable = nullptr) {
+    if (ibDisable) {
+      SetMicroEnv("NCCL_IB_DISABLE", ibDisable);
+    } else {
+      SetMicroEnvAbsent("NCCL_IB_DISABLE");
+    }
     if (net) {
       SetMicroEnv("NCCL_NET", net);
     } else {
@@ -343,6 +348,8 @@ class RmaInternalBackendTest : public ::testing::Test {
   const std::vector<const ncclRma_t*> kIb{&ncclRmaIbProxy, &ncclRmaSocketProxy};
   // RCCL: IB-MSEG's RMA backend in the generic IB slot.
   const std::vector<const ncclRma_t*> kMseg{&IbMsegRmaIbProxy, &ncclRmaSocketProxy};
+  // RCCL: sockets only, with no IB-family backend registered ahead of it.
+  const std::vector<const ncclRma_t*> kSocket{&ncclRmaSocketProxy};
 };
 
 // The data path picks IB-CAST on an AINIC host with NCCL_NET unset (plugin/net.cc), and
@@ -395,6 +402,42 @@ TEST_F(RmaInternalBackendTest, MultiSegmentRegisterKeepsTheIbCastBackend) {
   EXPECT_EQ(Internal("IB-CAST", /*ainic=*/false, nullptr, 1), kCast);
   EXPECT_EQ(Internal("ROCM-IB", /*ainic=*/true, nullptr, 1), kCast);
   EXPECT_EQ(Internal(nullptr, /*ainic=*/true, nullptr, 1), kCast);
+}
+
+// NCCL_NET=Socket selects the sockets NET plugin, so no IB-family RMA backend is registered ahead of RMA/Socket
+// (which would otherwise be reached only after a failed IB init), on AINIC hosts too.
+TEST_F(RmaInternalBackendTest, NetSocketRegistersOnlySocketRma) {
+  EXPECT_EQ(Internal("Socket", /*ainic=*/false), kSocket);
+  EXPECT_EQ(pluginInternalCount, 1);
+  EXPECT_EQ(Internal("socket", /*ainic=*/true), kSocket);
+  EXPECT_EQ(Internal("Socket", /*ainic=*/false, nullptr, 1), kSocket);  // MULTI_SEGMENT_REGISTER does not bring IB back
+}
+
+// NCCL_IB_DISABLE=1 makes every IB-family init fail (net_ib/init.cc), so only RMA/Socket is registered.
+TEST_F(RmaInternalBackendTest, IbDisableRegistersOnlySocketRma) {
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/false, nullptr, 0, "1"), kSocket);
+  EXPECT_EQ(pluginInternalCount, 1);
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/true, nullptr, 0, "1"), kSocket);
+  EXPECT_EQ(Internal("IB-CAST", /*ainic=*/true, nullptr, 0, "1"), kSocket);
+}
+
+// The IB inits treat any non-zero NCCL_IB_DISABLE as disabled, so socket-only selection must too.
+TEST_F(RmaInternalBackendTest, IbDisableAnyNonZeroValueRegistersOnlySocketRma) {
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/false, nullptr, 0, "2"), kSocket);
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/true, nullptr, 0, "0x10"), kSocket);
+}
+
+TEST_F(RmaInternalBackendTest, IbDisableZeroKeepsTheIbBackends) {
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/false, nullptr, 0, "0"), kIb);
+  EXPECT_EQ(pluginInternalCount, 2);
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/true, nullptr, 0, "0"), kCast);
+  EXPECT_EQ(pluginInternalCount, 3);
+}
+
+// An external NET plugin keeps the generic IB backend as the internal fallback, as for the other NET choices.
+TEST_F(RmaInternalBackendTest, ExternalNetPluginOverridesSocketOnly) {
+  EXPECT_EQ(Internal("Socket", /*ainic=*/false, "libnccl-net-ext.so"), kIb);
+  EXPECT_EQ(Internal(nullptr, /*ainic=*/false, "libnccl-net-ext.so", 0, "1"), kIb);
 }
 
 // ncclRmaPluginLoad probes the RMA API versions newest first and keeps the first symbol the library exports.

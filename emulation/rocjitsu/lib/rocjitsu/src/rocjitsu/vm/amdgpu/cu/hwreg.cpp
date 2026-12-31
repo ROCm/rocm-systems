@@ -229,7 +229,7 @@ constexpr HwregDescriptor CDNA1_2_HWREGS[] = {
      HwregWritePolicy::ReadOnly},
     {5, "GPR_ALLOC", HwregState::GprAllocGfx9_10, HwregWritePolicy::ReadOnly},
     {6, "LDS_ALLOC", HwregState::LdsAllocCdna, HwregWritePolicy::ReadOnly},
-    {7, "IB_STS", HwregState::IbStsCdna, HwregWritePolicy::ReadOnly},
+    {7, "IB_STS", HwregState::IbStsCdna, HwregWritePolicy::Privileged},
     {8, "PC_LO", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {9, "PC_HI", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {10, "INST_DW0", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
@@ -255,7 +255,7 @@ constexpr HwregDescriptor CDNA3_4_HWREGS[] = {
     {4, "HW_ID", HwregState::LocationCdna3_4, HwregWritePolicy::ReadOnly},
     {5, "GPR_ALLOC", HwregState::GprAllocCdna3_4, HwregWritePolicy::ReadOnly},
     {6, "LDS_ALLOC", HwregState::LdsAllocCdna, HwregWritePolicy::ReadOnly},
-    {7, "IB_STS", HwregState::IbStsCdna, HwregWritePolicy::ReadOnly},
+    {7, "IB_STS", HwregState::IbStsCdna, HwregWritePolicy::Privileged},
     {8, "PC_LO", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {9, "PC_HI", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {10, "INST_DW0", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
@@ -284,7 +284,7 @@ constexpr HwregDescriptor RDNA1_HWREGS[] = {
     {4, "HW_ID_LEGACY", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {5, "GPR_ALLOC", HwregState::GprAllocGfx9_10, HwregWritePolicy::ReadOnly},
     {6, "LDS_ALLOC", HwregState::LdsAllocGfx10, HwregWritePolicy::ReadOnly},
-    {7, "IB_STS", HwregState::IbStsGfx10, HwregWritePolicy::ReadOnly},
+    {7, "IB_STS", HwregState::IbStsGfx10, HwregWritePolicy::Privileged},
     {8, "PC_LO", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {9, "PC_HI", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {10, "INST_DW0", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
@@ -389,6 +389,10 @@ constexpr HwregDescriptor RDNA4_HWREGS[] = {
     // keeps GFX11's layout and gfx1201 reports both there.
     {23, "WAVE_HW_ID1", HwregState::HwId1Gfx11, HwregWritePolicy::ReadOnly},
     {24, "WAVE_HW_ID2", HwregState::HwId2Gfx11, HwregWritePolicy::ReadOnly},
+    // The RDNA4 manual omits SCHED_MODE, but it's confirmed to exist on real
+    // gfx1201 hardware. LLVM defines it for all of GFX12, the gfx12 KFD trap
+    // handler saves and clears it, and hipBLASLt's GEMMs set it.
+    {26, "WAVE_SCHED_MODE", HwregState::WaveSchedMode, HwregWritePolicy::UserWritable},
     {28, "IB_STS2", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {29, "SHADER_CYCLES_LO", HwregState::ShaderCyclesLoGfx12, HwregWritePolicy::ReadOnly},
     {30, "SHADER_CYCLES_HI", HwregState::ShaderCyclesHiGfx12, HwregWritePolicy::ReadOnly},
@@ -758,9 +762,17 @@ HwregAccessResult write_raw_hwreg(Wavefront &wf, HwregState state, uint32_t raw_
     }
     wf.set_mode_raw(raw_value);
     return HwregAccessResult::Success;
-  case HwregState::WaveSchedMode:
+  case HwregState::WaveSchedMode: {
+    // On gfx1201 only DEP_MODE (bits [1:0]) reads nonzero. The CDNA5 manual
+    // documents DISABLE_XDL_ARB_STALL bit 2. Whether it has any masking is
+    // untested.
+    constexpr uint32_t kDepModeMask = 0x3u;
+    if (wf.cu().arch() == IsaFamily::Rdna4) {
+      raw_value &= kDepModeMask;
+    }
     wf.set_wave_sched_mode_raw(raw_value);
     return HwregAccessResult::Success;
+  }
   case HwregState::FlatScratchLo:
     wf.set_scratch_base((wf.scratch_base() & 0xffffffff00000000ULL) | raw_value);
     return HwregAccessResult::Success;
@@ -853,8 +865,13 @@ HwregAccessResult write_raw_hwreg(Wavefront &wf, HwregState state, uint32_t raw_
     wf.set_self_halted(false);
     return HwregAccessResult::Success;
   }
-  case HwregState::LdsAllocGfx10:
+  case HwregState::IbStsCdna:
   case HwregState::IbStsGfx10:
+    // Only the replay fields (FIRST_REPLAY, RCNT, and REPLAY_W64H on RDNA1) are
+    // writable, and rocjitsu never replays an instruction, so the trap handler
+    // restoring them has nothing to apply.
+    return HwregAccessResult::Success;
+  case HwregState::LdsAllocGfx10:
   case HwregState::ShaderTbaLoGfx10:
   case HwregState::ShaderTbaHiGfx10:
   case HwregState::ShaderTmaLoGfx10:
@@ -865,7 +882,6 @@ HwregAccessResult write_raw_hwreg(Wavefront &wf, HwregState state, uint32_t raw_
   case HwregState::XccIdCdna3_4:
   case HwregState::GprAllocGfx9_10:
   case HwregState::LdsAllocCdna:
-  case HwregState::IbStsCdna:
   case HwregState::GprAllocCdna3_4:
   case HwregState::PopsPackerGfx10:
   case HwregState::TbaLo:

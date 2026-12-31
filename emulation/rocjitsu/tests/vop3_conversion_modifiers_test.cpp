@@ -98,6 +98,138 @@ TEST(CdnaVop3ConversionTest, NarrowingHonorsSourceModifiersAndDestinationSelecti
   }
 }
 
+TEST(CdnaVop3ConversionTest, FixedRoundingConversionsAcceptMode3AndRejectDppSdwaMode3) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    SCOPED_TRACE(arch);
+    amdgpu::GpuMemory memory("fixed_round_mode3_memory");
+    amdgpu::L2Cache l2("fixed_round_mode3_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 102;
+    cfg.vgprs_per_wf = 16;
+    cfg.lds_size_kb = 64;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+    std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        test::initialize_compute_unit(cu, "fixed_round_mode3_cu", cfg, &memory, &l2));
+    auto decoder = Decoder::create(arch);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(~uint64_t{0});
+    wf->set_mode_raw(0x0f0u); // DX10_CLAMP=0, IEEE=0, denorms preserved.
+    const uint32_t vb = wf->vgpr_alloc().base;
+
+    struct Case {
+      uint16_t vop1_op;
+      uint16_t vop3_op;
+      uint32_t input;
+      uint32_t expected_plain;
+      uint32_t expected_neg;
+    };
+    const Case cases[] = {
+        // -1.5f: RPI rounds half-up (-1.5 -> -1 = 0xffffffff); negated (+1.5 -> +2).
+        {cdna3::kVCvtRpiI32F32Vop1, cdna3::kVCvtRpiI32F32Vop3, 0xbfc00000u, 0xffffffffu, 2u},
+        // -1.5f: FLR floors (-1.5 -> -2 = 0xfffffffe); negated (+1.5 -> +1).
+        {cdna3::kVCvtFlrI32F32Vop1, cdna3::kVCvtFlrI32F32Vop3, 0xbfc00000u, 0xfffffffeu, 1u},
+        // Signaling NaN saturates by sign (+sNaN -> INT32_MAX, negated -sNaN -> INT32_MIN)
+        // without raising TRAPSTS on MI300X/MI350X.
+        {cdna3::kVCvtRpiI32F32Vop1, cdna3::kVCvtRpiI32F32Vop3, 0x7f800001u, 0x7fffffffu,
+         0x80000000u},
+        {cdna3::kVCvtFlrI32F32Vop1, cdna3::kVCvtFlrI32F32Vop3, 0x7f800001u, 0x7fffffffu,
+         0x80000000u},
+        // Unflushed FP32 subnormal (+2^-149 -> 0; negated -2^-149 rounds to 0 for RPI and
+        // floors to -1 = 0xffffffff for FLR) leaves INPUT_DENORM clear in TRAPSTS.
+        {cdna3::kVCvtRpiI32F32Vop1, cdna3::kVCvtRpiI32F32Vop3, 0x00000001u, 0u, 0u},
+        {cdna3::kVCvtFlrI32F32Vop1, cdna3::kVCvtFlrI32F32Vop3, 0x00000001u, 0u, 0xffffffffu},
+    };
+
+    for (uint32_t initial_trapsts : {0u, 0x55u}) {
+      SCOPED_TRACE(initial_trapsts);
+      for (const auto &c : cases) {
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          cu->write_vgpr(vb, lane, c.input);
+          cu->write_vgpr(vb + 2, lane, 0xdeadbeefu);
+        }
+        wf->set_trapsts(initial_trapsts);
+
+        // VOP1 register form succeeds in mode 3 and leaves TRAPSTS unchanged.
+        const uint32_t vop1_word = 0x7e000100u | (2u << 17) | (uint32_t{c.vop1_op} << 9);
+        std::unique_ptr<Instruction> vop1(decode_valid(*decoder, &vop1_word));
+        ASSERT_NE(vop1, nullptr);
+        ASSERT_TRUE(cu->execute_instruction(vop1.get(), *wf).succeeded());
+        EXPECT_EQ(cu->read_vgpr(vb + 2, 0), c.expected_plain);
+        EXPECT_EQ(wf->trapsts(), initial_trapsts);
+
+        // VOP3 form with NEG_A succeeds in mode 3 and leaves TRAPSTS unchanged.
+        const uint32_t vop3_words[] = {0xd0000002u | (uint32_t{c.vop3_op} << 16),
+                                       256u | (1u << 29)};
+        std::unique_ptr<Instruction> vop3(decode_valid(*decoder, vop3_words));
+        ASSERT_NE(vop3, nullptr);
+        ASSERT_TRUE(cu->execute_instruction(vop3.get(), *wf).succeeded());
+        EXPECT_EQ(cu->read_vgpr(vb + 2, 0), c.expected_neg);
+        EXPECT_EQ(wf->trapsts(), initial_trapsts);
+
+        // Uncaptured DPP16 and SDWA forms reject mode 3 before modifying VDST or TRAPSTS.
+        cu->write_vgpr(vb + 2, 0, 0xdeadbeefu);
+        const uint32_t dpp_words[] = {0x7e0000fau | (2u << 17) | (uint32_t{c.vop1_op} << 9),
+                                      0xff000000u | (0xe4u << 8)};
+        std::unique_ptr<Instruction> dpp(decode_valid(*decoder, dpp_words));
+        ASSERT_NE(dpp, nullptr);
+        const auto dpp_res = cu->execute_instruction(dpp.get(), *wf);
+        EXPECT_FALSE(dpp_res.succeeded());
+        EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xdeadbeefu);
+        EXPECT_EQ(wf->trapsts(), initial_trapsts);
+
+        const uint32_t sdwa_words[] = {0x7e0000f9u | (2u << 17) | (uint32_t{c.vop1_op} << 9),
+                                       0x00060600u};
+        std::unique_ptr<Instruction> sdwa(decode_valid(*decoder, sdwa_words));
+        ASSERT_NE(sdwa, nullptr);
+        const auto sdwa_res = cu->execute_instruction(sdwa.get(), *wf);
+        EXPECT_FALSE(sdwa_res.succeeded());
+        EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xdeadbeefu);
+        EXPECT_EQ(wf->trapsts(), initial_trapsts);
+      }
+    }
+    wf->halt();
+
+    // Verify that DPP16 and SDWA encodings remain accepted in numeric mode 2 (BitExactStrict).
+    amdgpu::GpuMemory mem2("fixed_round_mode2_memory");
+    amdgpu::L2Cache l22("fixed_round_mode2_l2");
+    amdgpu::ComputeUnitCore::Config cfg2 = cfg;
+    cfg2.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrict;
+    std::unique_ptr<amdgpu::ComputeUnitCore> cu2;
+    ASSERT_NO_FATAL_FAILURE(
+        test::initialize_compute_unit(cu2, "fixed_round_mode2_cu", cfg2, &mem2, &l22));
+    auto *wf2 = cu2->dispatch_wf(0, 0, cfg2.sgprs_per_wf, cfg2.vgprs_per_wf);
+    ASSERT_NE(wf2, nullptr);
+    wf2->set_exec(~uint64_t{0});
+    wf2->set_mode_raw(0x0f0u);
+    const uint32_t vb2 = wf2->vgpr_alloc().base;
+    for (uint32_t lane = 0; lane < wf2->wf_size(); ++lane) {
+      cu2->write_vgpr(vb2, lane, 0xbfc00000u); // -1.5f
+      cu2->write_vgpr(vb2 + 2, lane, 0xdeadbeefu);
+    }
+
+    const uint32_t flr_dpp_words[] = {0x7e0000fau | (2u << 17) |
+                                          (uint32_t{cdna3::kVCvtFlrI32F32Vop1} << 9),
+                                      0xff000000u | (0xe4u << 8)};
+    std::unique_ptr<Instruction> flr_dpp(decode_valid(*decoder, flr_dpp_words));
+    ASSERT_NE(flr_dpp, nullptr);
+    ASSERT_TRUE(cu2->execute_instruction(flr_dpp.get(), *wf2).succeeded());
+    EXPECT_EQ(cu2->read_vgpr(vb2 + 2, 0), 0xfffffffeu);
+
+    cu2->write_vgpr(vb2 + 2, 0, 0xdeadbeefu);
+    const uint32_t rpi_sdwa_words[] = {
+        0x7e0000f9u | (2u << 17) | (uint32_t{cdna3::kVCvtRpiI32F32Vop1} << 9), 0x00060600u};
+    std::unique_ptr<Instruction> rpi_sdwa(decode_valid(*decoder, rpi_sdwa_words));
+    ASSERT_NE(rpi_sdwa, nullptr);
+    ASSERT_TRUE(cu2->execute_instruction(rpi_sdwa.get(), *wf2).succeeded());
+    EXPECT_EQ(cu2->read_vgpr(vb2 + 2, 0), 0xffffffffu);
+    wf2->halt();
+  }
+}
+
 TEST(RdnaVop3ConversionTest, IntegerToFloatAppliesOutputModifiers) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4}) {
     amdgpu::GpuMemory memory("conversion_memory");
@@ -646,7 +778,13 @@ TEST_P(Vop3ConversionModifierTest, PackedNormalizedHalfReadsOpSelSelectedHalves)
   const auto vb = wf->vgpr_alloc().base;
   for (bool signed_result : {false, true}) {
     const uint32_t opcode = (gfx9() ? 665u : 786u) + !signed_result;
-    for (uint32_t opsel = 0; opsel < 4; ++opsel) {
+    const bool newer_rdna = GetParam() == rocjitsu::IsaFamily::Rdna3 ||
+                            GetParam() == rocjitsu::IsaFamily::Rdna3_5 ||
+                            GetParam() == rocjitsu::IsaFamily::Rdna4;
+    for (uint32_t opsel : {0u, 1u, 2u, 3u, 8u, 9u, 10u, 11u}) {
+      if ((opsel & 8u) && !newer_rdna) {
+        continue;
+      }
       SCOPED_TRACE(testing::Message() << " signed=" << signed_result << " opsel=" << opsel);
       const uint32_t words[] = {(gfx9() ? 0xd0000002u : 0xd4000002u) | (opcode << 16) |
                                     (opsel << 11),
@@ -658,9 +796,12 @@ TEST_P(Vop3ConversionModifierTest, PackedNormalizedHalfReadsOpSelSelectedHalves)
         cu->write_vgpr(vb, lane,
                        opsel & 1u ? (uint32_t{kHalf} << 16) | kMinusOne
                                   : (uint32_t{kMinusOne} << 16) | kHalf);
+        // OP_SEL[3] duplicates src0 on gfx1100, gfx1151 and gfx1201.
+        // Select -1 from src1 in that case to distinguish the two sources.
+        const bool b_high = bool(opsel & 2u) != bool(opsel & 8u);
         cu->write_vgpr(vb + 1, lane,
-                       opsel & 2u ? (uint32_t{kHalf} << 16) | kMinusOne
-                                  : (uint32_t{kMinusOne} << 16) | kHalf);
+                       b_high ? (uint32_t{kHalf} << 16) | kMinusOne
+                              : (uint32_t{kMinusOne} << 16) | kHalf);
         cu->write_vgpr(vb + 2, lane, 0xdeadbeef);
       }
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
@@ -683,8 +824,8 @@ TEST_P(Vop3ConversionModifierTest, PackedNormalizedHalfFlushesSubnormalSourcesUn
   // MODE[6] allows F16 input denormals. 0x30 allows only F32 denormals and
   // 0xc0 only F16/F64 ones, so reading the wrong MODE field changes the result.
   // 0x40 and 0x80 separate the input bit from the output bit. Source modifiers
-  // precede the flush. gfx1100 and gfx1201 match these results; CDNA1-5,
-  // RDNA1/2 and RDNA3.5 reuse them without hardware verification.
+  // precede the flush. gfx1100, gfx1151 and gfx1201 match these results.
+  // CDNA1-5 and RDNA1/2 reuse them without hardware verification.
   constexpr Case cases[] = {
       {true, 0, 0x3c00, 0x83ff, 0x30, 0x00007fff},  {true, 0, 0x3c00, 0x83ff, 0xc0, 0xfffe7fff},
       {true, 0, 0x3c00, 0x83ff, 0x40, 0xfffe7fff},  {true, 0, 0x3c00, 0x83ff, 0x80, 0x00007fff},

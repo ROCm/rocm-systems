@@ -110,58 +110,43 @@ endforeach()
 
 include(GoogleTest)
 
-# Absolute path to the LeakSanitizer suppression file. Only applied when
-# building with the (non-TSAN) sanitizers.
-set(HIPFILE_LSAN_SUPPRESSIONS_FILE "${HIPFILE_ROOT_PATH}/cmake/lsan-suppressions.supp")
-
-# Absolute path to the ThreadSanitizer suppression file. Only applied when
-# building with the thread sanitizer.
-set(HIPFILE_TSAN_SUPPRESSIONS_FILE "${HIPFILE_ROOT_PATH}/cmake/tsan-suppressions.supp")
-
+# Calls gtest_discover_tests() with the same arguments, then gives each
+# discovered test the sanitizer runtime options and, in a coverage build, its
+# own LLVM profile file.
 function(hipfile_gtest_discover_tests target)
-    set(forwarded_args ${ARGV})
+    gtest_discover_tests(${ARGV})
 
-    # When the address sanitizer is on, force every discovered test to load the
-    # LSan suppression file via LSAN_OPTIONS. We splice an ENVIRONMENT entry into
-    # the PROPERTIES list that gtest_discover_tests applies to each test case, so
-    # the suppression travels with the test regardless of how ctest is invoked.
-    if(HIPFILE_USE_SANITIZERS)
-        set(lsan_env "LSAN_OPTIONS=suppressions=${HIPFILE_LSAN_SUPPRESSIONS_FILE}")
-        list(FIND forwarded_args "PROPERTIES" props_idx)
-        if(props_idx EQUAL -1)
-            list(APPEND forwarded_args PROPERTIES ENVIRONMENT "${lsan_env}")
-        else()
-            # Insert ENVIRONMENT right after the PROPERTIES keyword so it joins
-            # the existing property name/value pairs the caller passed.
-            math(EXPR insert_idx "${props_idx} + 1")
-            list(INSERT forwarded_args ${insert_idx} ENVIRONMENT "${lsan_env}")
-        endif()
-    endif()
-
-    cmake_language(CALL gtest_discover_tests ${forwarded_args})
-
+    hipfile_get_sanitizer_test_environment(environment)
     if(HIPFILE_USE_CODE_COVERAGE)
-        set(options)
-        set(oneValueArgs TEST_LIST)
-        set(multiValueArgs)
-        cmake_parse_arguments(PARSE_ARGV 0 arg "${options}" "${oneValueArgs}" "${multiValueArgs}")
-        if(NOT arg_TEST_LIST)
-            # Set to target name if not specified. This will result in collisions
-            # if we run the same test binary in different configurations without
-            # specifying a test list.
-            set(arg_TEST_LIST ${target})
-        endif()
-
-        set(coverage_include_file "${CMAKE_CURRENT_BINARY_DIR}/${arg_TEST_LIST}_coverage_include.cmake")
-        set_property(
-            DIRECTORY APPEND PROPERTY
-            TEST_INCLUDE_FILES
-            "${HIPFILE_ROOT_PATH}/cmake/HipFileSetCoverageFile.cmake"
-            "${coverage_include_file}"
-        )
-
-        file(WRITE "${coverage_include_file}"
-            "hipfile_set_coverage_file(\"${arg_TEST_LIST}\" \"${CMAKE_CURRENT_BINARY_DIR}\")"
-        )
+        set(coverage_directory "${CMAKE_CURRENT_BINARY_DIR}")
+    else()
+        set(coverage_directory "")
     endif()
+    if(NOT environment AND coverage_directory STREQUAL "")
+        return()
+    endif()
+
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "TEST_LIST" "")
+    if(NOT arg_TEST_LIST)
+        # gtest_discover_tests()'s default. It collides if the same test
+        # program is discovered more than once in a directory without a
+        # TEST_LIST.
+        set(arg_TEST_LIST "${target}_TESTS")
+    endif()
+
+    # The tests aren't known until ctest runs, so ctest sets their
+    # environment itself, after gtest_discover_tests()'s own include file
+    # has added them.
+    set(environment_include_file "${CMAKE_CURRENT_BINARY_DIR}/${arg_TEST_LIST}_environment_include.cmake")
+    set_property(
+        DIRECTORY APPEND PROPERTY
+        TEST_INCLUDE_FILES
+        "${HIPFILE_ROOT_PATH}/cmake/HipFileSetTestEnvironment.cmake"
+        "${environment_include_file}"
+    )
+
+    # A bracket argument keeps the list and the quotes in it intact
+    file(WRITE "${environment_include_file}"
+        "hipfile_set_test_environment(\"${arg_TEST_LIST}\" [==[${environment}]==] \"${coverage_directory}\")\n"
+    )
 endfunction()

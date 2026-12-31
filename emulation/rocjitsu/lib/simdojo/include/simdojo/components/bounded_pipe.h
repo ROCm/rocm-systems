@@ -7,6 +7,7 @@
 #pragma once
 
 #include "simdojo/components/issue_queue.h"
+#include "simdojo/sim/sim_types.h"
 
 #include <algorithm>
 #include <cassert>
@@ -86,11 +87,12 @@ public:
   /// @returns The request whose latency elapsed by @p cycle, oldest first, if any.
   std::optional<T> tick(uint64_t cycle) {
     std::optional<T> completed;
-    if (in_flight_.ready(cycle)) {
-      completed = in_flight_.pop();
+    // Compare admission cycles so a deadline beyond kMaxCycle stays pending.
+    if (cycle >= latency_ && in_flight_.ready(cycle - latency_)) {
+      completed.emplace(in_flight_.pop());
     }
     if (!queue_.empty()) {
-      in_flight_.push(std::move(queue_.front()), cycle + latency_);
+      in_flight_.push(std::move(queue_.front()), cycle);
       queue_.pop_front();
     }
     return completed;
@@ -100,23 +102,27 @@ public:
   bool empty() const { return queue_.empty() && in_flight_.empty(); }
 
   /// @brief The first cycle after @p cycle whose tick() does anything, or
-  /// UINT64_MAX when the pipe is empty.
+  /// kMaxCycle if no such cycle is representable.
   /// @details Every tick() before it neither admits nor completes a request,
   /// so an owner whose tick of @p cycle has run may skip to it. A queued
   /// request is admitted on the next tick.
   /// @code
   ///   queued request          -> cycle + 1
   ///   only in flight          -> max(cycle + 1, oldest one's completion cycle)
-  ///   empty                   -> UINT64_MAX
+  ///   empty or beyond range   -> kMaxCycle
   /// @endcode
   uint64_t next_event_cycle(uint64_t cycle) const {
+    if (cycle == kMaxCycle) {
+      return kMaxCycle;
+    }
     if (!queue_.empty()) {
       return cycle + 1;
     }
-    if (in_flight_.empty()) {
-      return UINT64_MAX;
+    const uint64_t admitted = in_flight_.next_ready_cycle();
+    if (admitted > kMaxCycle - latency_) {
+      return kMaxCycle;
     }
-    return std::max(cycle + 1, in_flight_.next_ready_cycle());
+    return std::max(cycle + 1, admitted + latency_);
   }
 
   /// @brief Cycles from admission to completion.
@@ -126,8 +132,7 @@ public:
 
 private:
   std::deque<T> queue_; ///< Accepted, waiting for admission.
-  /// The delay line: admitted requests, oldest first, each ready from its
-  /// admission cycle plus latency_.
+  /// All requests have the same latency, so the queue stores admission cycles.
   IssueQueue<T> in_flight_;
   uint32_t reserved_ = 0; ///< Space held for requests not yet accepted.
   const uint32_t latency_;

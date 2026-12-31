@@ -50,49 +50,41 @@ template <Gfx10Interp Op, typename Inst> void execute_gfx10_interp(Inst &inst, W
       return inst.vsrc;
     }
   }();
-  uint64_t mode = half && half_shift ? RJ_ARITH_ALU_HIGH_A : 0;
+  uint64_t mode = half && half_shift ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0;
   if constexpr (extended) {
     if (inst.inst_.clamp) {
-      mode |= RJ_ARITH_ALU_CLAMP;
+      mode |= RJ_INTERNAL_ARITH_ALU_CLAMP;
     }
     mode |= uint64_t(inst.inst_.omod) << 6;
-    if (inst.inst_.abs & 2) {
-      mode |= RJ_ARITH_ALU_ABS_B;
-    }
-    if (inst.inst_.abs & 4) {
-      mode |= RJ_ARITH_ALU_ABS_C;
-    }
-    if (inst.inst_.neg & 2) {
-      mode |= RJ_ARITH_ALU_NEG_B;
-    }
-    if (inst.inst_.neg & 4) {
-      mode |= RJ_ARITH_ALU_NEG_C;
-    }
+    // VOP3 A and C can denote LDS coefficients or the old destination.
+    // Their signs apply even when no VGPR is encoded in that source field.
+    mode |= uint32_t(inst.inst_.abs) * RJ_INTERNAL_ARITH_ALU_ABS_A;
+    mode |= uint32_t(inst.inst_.neg) * RJ_INTERNAL_ARITH_ALU_NEG_A;
     if constexpr (Op == Gfx10Interp::P2F16) {
       if (vop3_opsel(inst.inst_) & 8u) {
-        mode |= RJ_ARITH_ALU_HIGH_D;
+        mode |= RJ_INTERNAL_ARITH_ALU_HIGH_D;
       }
     }
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   constexpr bool half_output = Op == Gfx10Interp::P2F16;
   if (half_output && wf.fp16_ovfl()) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   flags |= uint64_t(half_output ? wf.fp_round_mode_f16_f64() : wf.fp_round_mode_f32()) << 24;
   if (!(wf.fp_denorm_mode_f32() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!((half_output ? wf.fp_denorm_mode_f16_f64() : wf.fp_denorm_mode_f32()) & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
-  flags |= (wf.fp_denorm_mode_f16_f64() & 1) ? RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16
-                                             : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16;
+  flags |= (wf.fp_denorm_mode_f16_f64() & 1) ? RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16
+                                             : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16;
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   alignas(64) uint32_t coefficients[64]{}, coordinates[64]{}, addends[64]{}, result[64]{};
   RegisterAccess regs(wf);
@@ -159,77 +151,78 @@ template <Gfx10Interp Op, typename Inst> void execute_gfx10_interp(Inst &inst, W
   const auto invoke = [&]<int Lanes>() {
     if constexpr (Op == Gfx10Interp::Mov) {
       if constexpr (Lanes == 32) {
-        return rj_arith_v_interp_mov_f32_w32_gfx10(flags, uint32_t(wf.exec()), mode, &d, &a, &b,
-                                                   &c);
+        return rj_internal_arith_v_interp_mov_f32_w32_gfx10(flags, uint32_t(wf.exec()), mode, d, a,
+                                                            b, c);
       } else {
-        return rj_arith_v_interp_mov_f32_w64_gfx10(flags, wf.exec(), mode, &d, &a, &b, &c);
+        return rj_internal_arith_v_interp_mov_f32_w64_gfx10(flags, wf.exec(), mode, d, a, b, c);
       }
     }
     if constexpr (Op == Gfx10Interp::P1) {
       if constexpr (Lanes == 32) {
         if (rdna2) {
-          return rj_arith_v_interp_p1_f32_w32_gfx1030(flags, uint32_t(wf.exec()), mode, &d, &a, &b,
-                                                      &c, &causes);
+          return rj_internal_arith_v_interp_p1_f32_w32_gfx1030(flags, uint32_t(wf.exec()), mode, d,
+                                                               a, b, c, &causes);
         }
-        auto call =
-            rdna1 ? rj_arith_v_interp_p1_f32_w32_gfx1010 : rj_arith_v_interp_p1_f32_w32_gfx10;
-        return call(flags, uint32_t(wf.exec()), mode, &d, &a, &b, &c);
+        auto call = rdna1 ? rj_internal_arith_v_interp_p1_f32_w32_gfx1010
+                          : rj_internal_arith_v_interp_p1_f32_w32_gfx10;
+        return call(flags, uint32_t(wf.exec()), mode, d, a, b, c);
       } else {
         if (rdna2) {
-          return rj_arith_v_interp_p1_f32_w64_gfx1030(flags, wf.exec(), mode, &d, &a, &b, &c,
-                                                      &causes);
+          return rj_internal_arith_v_interp_p1_f32_w64_gfx1030(flags, wf.exec(), mode, d, a, b, c,
+                                                               &causes);
         }
-        auto call =
-            rdna1 ? rj_arith_v_interp_p1_f32_w64_gfx1010 : rj_arith_v_interp_p1_f32_w64_gfx10;
-        return call(flags, wf.exec(), mode, &d, &a, &b, &c);
+        auto call = rdna1 ? rj_internal_arith_v_interp_p1_f32_w64_gfx1010
+                          : rj_internal_arith_v_interp_p1_f32_w64_gfx10;
+        return call(flags, wf.exec(), mode, d, a, b, c);
       }
     }
     if constexpr (Op == Gfx10Interp::P2) {
       if constexpr (Lanes == 32) {
         if (rdna2) {
-          return rj_arith_v_interp_p2_f32_w32_gfx1030(flags, uint32_t(wf.exec()), mode, &d, &a, &b,
-                                                      &c, &causes);
+          return rj_internal_arith_v_interp_p2_f32_w32_gfx1030(flags, uint32_t(wf.exec()), mode, d,
+                                                               a, b, c, &causes);
         }
-        auto call =
-            rdna1 ? rj_arith_v_interp_p2_f32_w32_gfx1010 : rj_arith_v_interp_p2_f32_w32_gfx10;
-        return call(flags, uint32_t(wf.exec()), mode, &d, &a, &b, &c);
+        auto call = rdna1 ? rj_internal_arith_v_interp_p2_f32_w32_gfx1010
+                          : rj_internal_arith_v_interp_p2_f32_w32_gfx10;
+        return call(flags, uint32_t(wf.exec()), mode, d, a, b, c);
       } else {
         if (rdna2) {
-          return rj_arith_v_interp_p2_f32_w64_gfx1030(flags, wf.exec(), mode, &d, &a, &b, &c,
-                                                      &causes);
+          return rj_internal_arith_v_interp_p2_f32_w64_gfx1030(flags, wf.exec(), mode, d, a, b, c,
+                                                               &causes);
         }
-        auto call =
-            rdna1 ? rj_arith_v_interp_p2_f32_w64_gfx1010 : rj_arith_v_interp_p2_f32_w64_gfx10;
-        return call(flags, wf.exec(), mode, &d, &a, &b, &c);
+        auto call = rdna1 ? rj_internal_arith_v_interp_p2_f32_w64_gfx1010
+                          : rj_internal_arith_v_interp_p2_f32_w64_gfx10;
+        return call(flags, wf.exec(), mode, d, a, b, c);
       }
     }
     if constexpr (Op == Gfx10Interp::P1LL) {
       if constexpr (Lanes == 32) {
-        return rj_arith_v_interp_p1ll_f16_w32_gfx10(flags, uint32_t(wf.exec()), mode, &d, &a, &b,
-                                                    &c);
+        return rj_internal_arith_v_interp_p1ll_f16_w32_gfx10(flags, uint32_t(wf.exec()), mode, d, a,
+                                                             b, c);
       } else {
-        return rj_arith_v_interp_p1ll_f16_w64_gfx10(flags, wf.exec(), mode, &d, &a, &b, &c);
+        return rj_internal_arith_v_interp_p1ll_f16_w64_gfx10(flags, wf.exec(), mode, d, a, b, c);
       }
     }
     if constexpr (Op == Gfx10Interp::P1LV) {
       if constexpr (Lanes == 32) {
-        return rj_arith_v_interp_p1lv_f16_w32_gfx10(flags, uint32_t(wf.exec()), mode, &d, &a, &b,
-                                                    &c);
+        return rj_internal_arith_v_interp_p1lv_f16_w32_gfx10(flags, uint32_t(wf.exec()), mode, d, a,
+                                                             b, c);
       } else {
-        return rj_arith_v_interp_p1lv_f16_w64_gfx10(flags, wf.exec(), mode, &d, &a, &b, &c);
+        return rj_internal_arith_v_interp_p1lv_f16_w64_gfx10(flags, wf.exec(), mode, d, a, b, c);
       }
     }
     if constexpr (Op == Gfx10Interp::P2F16) {
       if constexpr (Lanes == 32) {
-        return rj_arith_v_interp_p2_f16_w32_gfx10(flags, uint32_t(wf.exec()), mode, &d, &a, &b, &c);
+        return rj_internal_arith_v_interp_p2_f16_w32_gfx10(flags, uint32_t(wf.exec()), mode, d, a,
+                                                           b, c);
       } else {
-        return rj_arith_v_interp_p2_f16_w64_gfx10(flags, wf.exec(), mode, &d, &a, &b, &c);
+        return rj_internal_arith_v_interp_p2_f16_w64_gfx10(flags, wf.exec(), mode, d, a, b, c);
       }
     }
   };
   const int status =
       wf.wf_size() == 32 ? invoke.template operator()<32>() : invoke.template operator()<64>();
-  if (status != RJ_ARITH_SUCCESS) {
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -238,7 +231,8 @@ template <Gfx10Interp Op, typename Inst> void execute_gfx10_interp(Inst &inst, W
       continue;
     }
     if constexpr (half_output) {
-      regs.write_lane_masked(inst.vdst, lane, result[lane], mode & RJ_ARITH_ALU_HIGH_D ? 12 : 3);
+      regs.write_lane_masked(inst.vdst, lane, result[lane],
+                             mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 12 : 3);
     } else {
       regs.write_lane(inst.vdst, lane, result[lane]);
     }

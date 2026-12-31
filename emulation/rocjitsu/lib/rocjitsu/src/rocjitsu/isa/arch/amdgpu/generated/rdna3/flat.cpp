@@ -30,6 +30,18 @@ FlatLoadU8Flat::FlatLoadU8Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -85,6 +97,18 @@ FlatLoadI8Flat::FlatLoadI8Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -140,6 +164,18 @@ FlatLoadU16Flat::FlatLoadU16Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -196,6 +232,18 @@ FlatLoadI16Flat::FlatLoadI16Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -252,6 +300,18 @@ FlatLoadB32Flat::FlatLoadB32Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -308,6 +368,18 @@ FlatLoadB64Flat::FlatLoadB64Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -364,6 +436,18 @@ FlatLoadB96Flat::FlatLoadB96Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -420,6 +504,18 @@ FlatLoadB128Flat::FlatLoadB128Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -476,6 +572,18 @@ FlatStoreB8Flat::FlatStoreB8Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -533,6 +641,18 @@ FlatStoreB16Flat::FlatStoreB16Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -590,6 +710,18 @@ FlatStoreB32Flat::FlatStoreB32Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -646,6 +778,18 @@ FlatStoreB64Flat::FlatStoreB64Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -702,6 +846,18 @@ FlatStoreB96Flat::FlatStoreB96Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -758,6 +914,18 @@ FlatStoreB128Flat::FlatStoreB128Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -814,6 +982,18 @@ FlatLoadD16U8Flat::FlatLoadD16U8Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -878,6 +1058,18 @@ FlatLoadD16I8Flat::FlatLoadD16I8Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -942,6 +1134,18 @@ FlatLoadD16B16Flat::FlatLoadD16B16Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1006,6 +1210,18 @@ FlatLoadD16HiU8Flat::FlatLoadD16HiU8Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1070,6 +1286,18 @@ FlatLoadD16HiI8Flat::FlatLoadD16HiI8Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1134,6 +1362,18 @@ FlatLoadD16HiB16Flat::FlatLoadD16HiB16Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1198,6 +1438,18 @@ FlatStoreD16HiB8Flat::FlatStoreD16HiB8Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1256,6 +1508,18 @@ FlatStoreD16HiB16Flat::FlatStoreD16HiB16Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1322,6 +1586,18 @@ FlatVdstAddrDataGpumemFlatScratchGpumemInSaddrOperands::
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1393,6 +1669,18 @@ FlatAtomicCmpswapB32Flat::FlatAtomicCmpswapB32Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1736,6 +2024,18 @@ FlatVdstAddrDataGpumemFlatScratchGpumemInSaddrOperands::
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -1807,6 +2107,18 @@ FlatAtomicCmpswapB64Flat::FlatAtomicCmpswapB64Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -2147,6 +2459,18 @@ FlatAtomicCmpswapF32Flat::FlatAtomicCmpswapF32Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;
@@ -2355,6 +2679,18 @@ GlobalAtomicCsubU32Flat::GlobalAtomicCsubU32Flat(const MachineInst *inst)
   }
   if (inst_.seg == 1) {
     addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
+    if (!(inst_.sve != 0)) {
+      for (uint8_t i = 0; i < num_src_; ++i) {
+        if (src_operands_[i] != &addr) {
+          continue;
+        }
+        for (uint8_t j = i + 1; j < num_src_; ++j) {
+          src_operands_[j - 1] = src_operands_[j];
+        }
+        --num_src_;
+        break;
+      }
+    }
     if (inst_.saddr != 0x7C && inst_.saddr != 127) {
       saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
       src_operands_[num_src_++] = &saddr;

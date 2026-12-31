@@ -5,7 +5,6 @@
 // versus preserved-half destinations, source selection, aliases and EXEC.
 
 #include "compute_unit_test_util.h"
-#include "conversion_binding.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -25,6 +24,7 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "unary_binding.h"
 
 #include <algorithm>
 #include <array>
@@ -49,21 +49,22 @@ uint32_t reference(int operation, uint32_t raw, const Wavefront &wave, unsigned 
     const unsigned destination_denorm =
         wide ? wave.fp_denorm_mode_f32() : wave.fp_denorm_mode_f16_f64();
     const unsigned rounding = wide ? wave.fp_round_mode_f32() : wave.fp_round_mode_f16_f64();
-    uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24);
-    flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
-    flags |= wave.dx10_clamp() ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF;
-    flags |= !wide && wave.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
-    flags |= operation >= 4 && !(source_denorm & 1) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0;
-    flags |= (destination_denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-    uint64_t modifiers = (uint64_t(omod) << 6) | (clamp ? RJ_ARITH_ALU_CLAMP : 0) |
-                         (operation >= 4 && absolute ? RJ_ARITH_ALU_ABS_A : 0) |
-                         (operation >= 4 && negate ? RJ_ARITH_ALU_NEG_A : 0);
-    modifiers |= sdwa ? RJ_ARITH_CVT_SDWA : 0;
-    const auto function = operation == 0   ? rj_arith_v_cvt_f16_i16_w32_gfx942
-                          : operation == 1 ? rj_arith_v_cvt_f16_u16_w32_gfx942
-                          : operation == 4 ? rj_arith_v_cvt_f16_f32_w32_gfx942
-                                           : rj_arith_v_cvt_f32_f16_w32;
-    return uint32_t(rocjitsu::test::conversion_binding(function, flags, modifiers, raw));
+    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24);
+    flags |= wave.ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
+    flags |= wave.dx10_clamp() ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= !wide && wave.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0;
+    flags |=
+        operation >= 4 && !(source_denorm & 1) ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0;
+    flags |= (destination_denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    uint64_t modifiers = (uint64_t(omod) << 6) | (clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                         (operation >= 4 && absolute ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                         (operation >= 4 && negate ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0);
+    modifiers |= sdwa ? RJ_INTERNAL_ARITH_CVT_SDWA : 0;
+    const auto function = operation == 0   ? rj_internal_arith_v_cvt_f16_i16_w32_gfx942
+                          : operation == 1 ? rj_internal_arith_v_cvt_f16_u16_w32_gfx942
+                          : operation == 4 ? rj_internal_arith_v_cvt_f16_f32_w32_gfx942
+                                           : rj_internal_arith_v_cvt_f32_f16_w32;
+    return uint32_t(rocjitsu::test::evaluate_unary32(function, flags, modifiers, raw));
   }
   raw = (absolute ? raw & 0x7fffU : raw) ^ (negate ? 0x8000U : 0);
   const unsigned magnitude = raw & 0x7fffU;
@@ -200,7 +201,11 @@ TEST(OlderConversion16, Arithmetic) {
       if (cdna && lanes != 64) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+        if (cdna && semantics != ArithmeticSemantics::Loose) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -266,6 +271,7 @@ TEST(OlderConversion16, Arithmetic) {
             wave->set_vgpr_write_mask(dpp ? exec_mask : all);
             wave->set_mode_raw(sample.mode);
             wave->set_trapsts(0x100);
+            wave->clear_pending_alu_causes();
             cu->write_sgpr(wave->sgpr_alloc().base, 0x3fc03e00U);
             const auto &input = operation == 4 ? float_input : half_input;
             for (int lane = 0; lane < lanes; ++lane) {
@@ -307,8 +313,23 @@ TEST(OlderConversion16, Arithmetic) {
             }
             std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
             ASSERT_NE(instruction, nullptr);
+            const bool strict = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
             ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-            EXPECT_EQ(wave->trapsts(), 0x100U);
+            const uint32_t causes = wave->pending_alu_causes();
+            EXPECT_EQ(wave->trapsts(), 0x100U | causes);
+            // Scaled GFX10 SDWA narrowing rounds before OMOD in mode 3 too; its encoded OMOD
+            // suppresses the overflow cause.
+            const bool reports = !cdna && strict && !sdwa_scale;
+            if (!reports) {
+              EXPECT_EQ(causes, 0u);
+            } else if (sample.form == Form::Vop1 && sample.mode == 0xf0) {
+              // The ordinary fixture includes sNaNs, preserved subnormals and rounding
+              // boundaries.
+              constexpr uint32_t expected[] = {0x20, 0x28, 0x03, 0x03, 0x3b, 0x03};
+              EXPECT_EQ(causes, expected[operation]);
+            } else {
+              EXPECT_EQ(causes & ~0x3bu, 0u);
+            }
             for (int lane = 0; lane < lanes; ++lane) {
               const uint32_t old =
                   sample.alias ? (sdwa_scale ? 0x477fff00U : input[lane]) : 0xdeadbeefU;

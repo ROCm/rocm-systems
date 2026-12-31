@@ -16,39 +16,39 @@ void execute_mfma_f8_shape(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a, 
   static_assert(M == N && ((M == 16 && K == 32) || (M == 32 && K == 16)));
   auto *wave = cu.wf(0);
   ASSERT_NE(wave, nullptr);
-  using Entry = decltype(&rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64);
+  using Entry = decltype(&rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64);
   Entry entry = nullptr;
   if constexpr (AFp8 == true && BFp8 == true) {
     if constexpr (M == 16) {
-      entry = Fnuz ? rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64
-                   : rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950;
+      entry = Fnuz ? rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64
+                   : rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950;
     } else if constexpr (M == 32) {
-      entry = Fnuz ? rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64
-                   : rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950;
+      entry = Fnuz ? rj_internal_arith_v_mfma_f32_32x32x16_fp8_fp8_w64
+                   : rj_internal_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950;
     }
   } else if constexpr (AFp8 == true && BFp8 == false) {
     if constexpr (M == 16) {
-      entry = Fnuz ? rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64
-                   : rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950;
+      entry = Fnuz ? rj_internal_arith_v_mfma_f32_16x16x32_fp8_bf8_w64
+                   : rj_internal_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950;
     } else if constexpr (M == 32) {
-      entry = Fnuz ? rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64
-                   : rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950;
+      entry = Fnuz ? rj_internal_arith_v_mfma_f32_32x32x16_fp8_bf8_w64
+                   : rj_internal_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950;
     }
   } else if constexpr (AFp8 == false && BFp8 == true) {
     if constexpr (M == 16) {
-      entry = Fnuz ? rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64
-                   : rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950;
+      entry = Fnuz ? rj_internal_arith_v_mfma_f32_16x16x32_bf8_fp8_w64
+                   : rj_internal_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950;
     } else if constexpr (M == 32) {
-      entry = Fnuz ? rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64
-                   : rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950;
+      entry = Fnuz ? rj_internal_arith_v_mfma_f32_32x32x16_bf8_fp8_w64
+                   : rj_internal_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950;
     }
   } else if constexpr (AFp8 == false && BFp8 == false) {
     if constexpr (M == 16) {
-      entry = Fnuz ? rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64
-                   : rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950;
+      entry = Fnuz ? rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64
+                   : rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950;
     } else if constexpr (M == 32) {
-      entry = Fnuz ? rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64
-                   : rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950;
+      entry = Fnuz ? rj_internal_arith_v_mfma_f32_32x32x16_bf8_bf8_w64
+                   : rj_internal_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950;
     }
   }
   uint64_t flags = cu.arithmetic_flags();
@@ -72,12 +72,13 @@ void execute_mfma_mixed_shape(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t 
   constexpr unsigned bits[] = {8, 8, 6, 6, 4};
   auto *wave = cu.wf(0);
   ASSERT_NE(wave, nullptr);
-  auto entry =
-      M == 16 ? rj_arith_v_mfma_f32_16x16x128_f8f6f4_w64 : rj_arith_v_mfma_f32_32x32x64_f8f6f4_w64;
+  auto entry = M == 16 ? rj_internal_arith_v_mfma_f32_16x16x128_f8f6f4_w64
+                       : rj_internal_arith_v_mfma_f32_32x32x64_f8f6f4_w64;
   uint64_t flags = cu.arithmetic_flags();
   amdgpu::arith::exec_dense_fp_matrix<8, M * M / 64, 64>(
-      *wave, entry, flags, a_format | (uint64_t(b_format) << RJ_ARITH_MATRIX_FORMAT_B_SHIFT), d, a,
-      b, c, constant == amdgpu::ACC_FROM_VGPR ? std::nullopt : std::optional<uint64_t>(constant),
+      *wave, entry, flags,
+      a_format | (uint64_t(b_format) << RJ_INTERNAL_ARITH_MATRIX_FORMAT_B_SHIFT), d, a, b, c,
+      constant == amdgpu::ACC_FROM_VGPR ? std::nullopt : std::optional<uint64_t>(constant),
       ~uint64_t{0}, ~uint64_t{0}, bits[a_format], bits[b_format]);
 }
 } // namespace rocjitsu::test

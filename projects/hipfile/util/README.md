@@ -1,5 +1,25 @@
 # hipFile Development Utilities
 
+The tests for the Python scripts are in `tests`; run `python3 -m pytest`
+there. See [`tests/README.md`](tests/README.md).
+
+## assemble-changelog.py
+
+Folds the changelog fragments in `changelog.d` into `CHANGELOG.md` and deletes
+them. With `--check`, it only checks that they can be folded, and that the
+newest release in `CHANGELOG.md` names the version that `include/hipfile.h`
+sets; with `--check-entries`, that a change adds no entries to `CHANGELOG.md`
+directly; and with `--verify`, that a merged fold added only the entries of the
+fragments it deleted. See [`changelog.d/README.md`](../changelog.d/README.md).
+Used by CI.
+
+## hipfile-release.py
+
+Takes hipFile from one release to the next: `ready` marks the release in
+development as ready before ROCm's snap, and `start` starts the next version
+after it. Used by the `hipFile release` workflows; see
+[`changelog.d/README.md`](../changelog.d/README.md#releases).
+
 ## check-iwyu.sh
 
 Checks the include-what-you-use runs that `iwyu-wrapper.sh` recorded. Fails
@@ -24,10 +44,12 @@ match. Used by CI after it installs the hipFile packages.
 
 ## codeql-filter-sarif.py
 
-Removes the CodeQL results that come from how GoogleTest works, such as the
-unused static functions that `INSTANTIATE_TEST_SUITE_P` defines, from SARIF
-files before CI uploads them. Each exclusion covers one query in one
-directory, and the script says why each one is there. Used by CI.
+Removes the CodeQL results for findings that can't be fixed in the code, such
+as the unused static functions that GoogleTest's `INSTANTIATE_TEST_SUITE_P`
+defines and anything in `third-party/`, from SARIF files before CI uploads
+them. Each exclusion covers one query in one directory, or every query in a
+directory of vendored code, and the script says why each one is there. Used
+by CI.
 
 ## files-changed.sh
 

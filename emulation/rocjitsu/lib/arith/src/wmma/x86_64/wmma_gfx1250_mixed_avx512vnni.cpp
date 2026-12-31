@@ -82,10 +82,10 @@ void wmma_gfx1250_fp4_avx512vnni(uint64_t controls, uint32_t *const *d, const ui
       }
     }
 
-    const __m512i kv =
-        _mm512_set1_epi32(int((controls & RJ_ARITH_WMMA_MIXED_ABS_C) ? 0x7fffffffU : 0xffffffffU));
+    const __m512i kv = _mm512_set1_epi32(
+        int((controls & RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C) ? 0x7fffffffU : 0xffffffffU));
     const __m512i nv =
-        _mm512_set1_epi32(int((controls & RJ_ARITH_WMMA_MIXED_NEG_C) ? 0x80000000U : 0U));
+        _mm512_set1_epi32(int((controls & RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C) ? 0x80000000U : 0U));
     __m512 out[16];
     RJ_ARITH_UNROLL(8)
     for (int r = 0; r < 8; ++r) {

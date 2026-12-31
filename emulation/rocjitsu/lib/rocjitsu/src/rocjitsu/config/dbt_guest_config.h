@@ -141,6 +141,11 @@ bool write_dbt_runtime_config_handoff(const std::string &config_path, const DbtG
 /// @returns std::nullopt when the first line does not contain a config path.
 std::optional<DbtRuntimeConfigHandoff> parse_dbt_runtime_config_handoff(std::string_view contents);
 
+/// Parse a previously read configuration and validate its resolved host ID.
+util::FailureOr<DbtGuestConfig>
+parse_dbt_guest_config_from_handoff(const DbtRuntimeConfigHandoff &handoff, const std::string &json,
+                                    util::DiagnosticEmitter emit_error);
+
 /// @brief Load and validate the DBT guest config referenced by a runtime handoff.
 /// @returns Failure with a diagnostic when loading the referenced config fails,
 /// guest settings are invalid, or automatic DBT host selection lacks a valid
