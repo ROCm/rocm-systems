@@ -15,9 +15,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1187,6 +1191,47 @@ TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) 
   EXPECT_FALSE(clipped.dense_lds_base);
   ASSERT_EQ(clipped.elements.size(), 9u);
   EXPECT_EQ(clipped.elements.back().lds_dropped_bytes, 1u);
+}
+
+TEST(Gfx1250ExecutionTest, TensorDmaCompactsOnlyOneInBoundsPlaneOfAHigherRankTile) {
+  using namespace amdgpu::tensor_dma_detail;
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+  wf->set_lds_base(sim.cu()->allocate_lds(256));
+  wf->set_lds_size(256);
+  TensorDmaDescriptor desc;
+  desc.count = 1;
+  desc.elem_size = 4;
+  desc.tensor_rank = 4;
+  desc.tensor_dims = {2, 2, 1, 2};
+  desc.tile_dims = {2, 2, 1, 1};
+  desc.global_strides = {3, 6, 8};
+  desc.global_base = 0x200000;
+  for (uint32_t i = 0; i < 13; ++i) {
+    write_global_u32(*sim.memory, desc.global_base + i * 4, i + 1);
+  }
+  const auto check = [&](bool compact, std::span<const uint32_t> expected) {
+    TensorDmaState state(desc, false);
+    ASSERT_TRUE(prepare_tensor(state, *wf).succeeded());
+    EXPECT_EQ(state.dense_lds_base.has_value(), compact);
+    ASSERT_EQ(resume_tensor_dma_state(state, *wf), amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(state.next_element, expected.size());
+    for (uint32_t i = 0; i < expected.size(); ++i) {
+      EXPECT_EQ(wf->lds().read32(wf->lds_base() + i * 4), expected[i]) << i;
+    }
+  };
+  check(true, std::array{1u, 2u, 4u, 5u});
+  // A zero tensor extent masks even coordinate zero of a singleton tile axis.
+  desc.tensor_dims[2] = 0;
+  check(false, std::array{0u, 0u, 0u, 0u});
+  desc.tensor_dims[2] = 1;
+  desc.tile_dims[3] = 2;
+  check(false, std::array{1u, 2u, 4u, 5u, 9u, 10u, 12u, 13u});
+  // Masking the second plane must overwrite the previous load with zeros.
+  desc.tensor_dims[3] = 1;
+  check(false, std::array{1u, 2u, 4u, 5u, 0u, 0u, 0u, 0u});
 }
 
 TEST(Gfx1250ExecutionTest, TensorDmaAllowsSafeDenseTileInLargerUnaddressableTensor) {

@@ -55,6 +55,7 @@ RJ_DIAGNOSTIC_POP
 #include <limits>
 #include <linux/sched.h>
 #include <linux/types.h>
+#include <optional>
 #include <poll.h>
 #include <pthread.h>
 #include <shared_mutex>

@@ -4568,7 +4568,7 @@ TEST(GpuVmPipeline, TranslatedTensorLoadRetriesBeforeCommittingLdsOrBarrier) {
   EXPECT_EQ(context.external->read_history[2].address, kGlobalAddress + sizeof(uint32_t));
 }
 
-void check_padded_tensor_load_retry(uint32_t tile_width, bool gather) {
+void check_padded_tensor_load_retry(uint32_t tile_width, bool gather, uint8_t rank = 2) {
   using namespace amdgpu::tensor_dma_detail;
   TranslatedPipelineContext context;
   ASSERT_NO_FATAL_FAILURE(context.initialize());
@@ -4579,10 +4579,10 @@ void check_padded_tensor_load_retry(uint32_t tile_width, bool gather) {
 
   TensorDmaDescriptor desc;
   desc.count = 1;
-  desc.tensor_rank = 2;
+  desc.tensor_rank = rank;
   desc.elem_size = 8;
-  desc.tile_dims = {tile_width, 3};
-  desc.tensor_dims = {1, 2};
+  desc.tile_dims = {tile_width, 3, 1, 1};
+  desc.tensor_dims = {1, 2, 1, 2};
   desc.global_base = 0x2fec;
   desc.global_strides[0] = 2;
   if (gather) {
@@ -4651,7 +4651,10 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   // With a wider tile the second row follows a masked column in the retry cursor.
   for (uint32_t width : {1u, 2u}) {
     SCOPED_TRACE(width);
-    ASSERT_NO_FATAL_FAILURE(check_padded_tensor_load_retry(width, /*gather=*/false));
+    for (uint8_t rank : {2, 4}) {
+      SCOPED_TRACE(rank);
+      ASSERT_NO_FATAL_FAILURE(check_padded_tensor_load_retry(width, /*gather=*/false, rank));
+    }
   }
 }
 

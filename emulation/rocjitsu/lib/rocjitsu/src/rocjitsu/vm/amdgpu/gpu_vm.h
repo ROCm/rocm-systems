@@ -10,6 +10,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm_config.h"
 #include "util/distributed_shared_mutex.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>

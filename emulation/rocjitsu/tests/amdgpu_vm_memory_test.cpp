@@ -1663,8 +1663,10 @@ TEST(GpuMemoryThreadingTest, SharedFileAliasesSerializeCopiesAndAtomics) {
     const auto access = vm.snapshot(binding);
     ASSERT_TRUE(access);
     std::array<std::byte, 2 * sizeof(replacement)> rows{};
-    must_wait_for_alias(
-        [&] { return access->try_read_rows(kAlias, 64, sizeof(replacement), rows) == 2; });
+    must_wait_for_alias([&] {
+      return access->try_read_strided({kAlias, 64, sizeof(replacement), sizeof(replacement)},
+                                      rows) == rows.size();
+    });
     EXPECT_EQ(std::memcmp(rows.data(), &replacement, sizeof(replacement)), 0);
 #endif
   }
@@ -2224,6 +2226,7 @@ TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
   using Mem = StridedReadMemory;
   Mem fixture;
   constexpr size_t width = 128, stride = 2 * Mem::kPage;
+  constexpr VmStridedRead read{Mem::kRead, stride, width, width};
   for (unsigned row = 0; row < 2; ++row) {
     std::fill_n(fixture.bytes.data() + row * width, width, row + 1);
     fixture.process.map_pages(Mem::kRead + row * stride, fixture.bytes.data() + row * width, width);
@@ -2234,30 +2237,30 @@ TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
   dst.fill(std::byte{0x5a});
 #if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
   // Sanitized accesses use the ordinary page walk to clip allocator extents.
-  EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 0u);
+  EXPECT_EQ(access->try_read_strided(read, dst), 0u);
   EXPECT_TRUE(access->try_read_contiguous(Mem::kRead, std::span(dst).first(width)));
   EXPECT_FALSE(access->try_read_contiguous(Mem::kRead + 2 * stride, std::span(dst).last(width)));
 #else
-  ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 2u);
+  ASSERT_EQ(access->try_read_strided(read, dst), 2 * width);
   for (size_t i = 0; i < dst.size(); ++i) {
     ASSERT_EQ(dst[i], (i < width ? std::byte{1} : i < 2 * width ? std::byte{2} : std::byte{0x5a}));
   }
   fixture.process.unmap_pages(Mem::kRead, width);
   fixture.process.map_pages(Mem::kRead, fixture.bytes.data() + width, width);
   fixture.process.map_pages(Mem::kRead + 2 * stride, fixture.bytes.data(), width);
-  ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 3u);
+  ASSERT_EQ(access->try_read_strided(read, dst), dst.size());
   EXPECT_EQ(dst.front(), std::byte{2});
   EXPECT_EQ(dst.back(), std::byte{1});
 #endif
   const auto saved = dst;
-  EXPECT_EQ(access->try_read_rows(Mem::kRead + Mem::kPage - 4, stride, width, dst), 0u);
-  EXPECT_EQ(access->try_read_rows(Mem::kRead, width, width, dst), 0u);
-  EXPECT_EQ(access->try_read_rows(UINT64_MAX - width, stride, width, dst), 0u);
+  EXPECT_EQ(access->try_read_strided({Mem::kRead + Mem::kPage - 4, stride, width, width}, dst), 0u);
+  EXPECT_EQ(access->try_read_strided({Mem::kRead, width, width, width}, dst), 0u);
+  EXPECT_EQ(access->try_read_strided({UINT64_MAX - width, stride, width, width}, dst), 0u);
   fixture.allow = false;
   fixture.epoch->fetch_add(1);
-  EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 0u);
+  EXPECT_EQ(access->try_read_strided(read, dst), 0u);
   ASSERT_TRUE(fixture.adapter.unregister_address_space(fixture.handle));
-  EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 0u);
+  EXPECT_EQ(access->try_read_strided(read, dst), 0u);
   EXPECT_EQ(dst, saved);
 }
 
@@ -2418,8 +2421,8 @@ TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMapped
         std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
         for (unsigned i = 0; i < rounds; ++i) {
           const uint64_t address = Mem::kRead + (i % 2) * sizeof(uint32_t);
-          if (access->try_read_rows(address, stride, width,
-                                    std::as_writable_bytes(std::span(dst))) != 2) {
+          if (access->try_read_strided({address, stride, width, width},
+                                       std::as_writable_bytes(std::span(dst))) != 2 * width) {
             failed.store(true, std::memory_order_relaxed);
           }
           for (size_t row = 0; row < 2; ++row) {
@@ -2448,9 +2451,9 @@ TEST(GpuMemoryThreadingTest, StridedReadsObserveWholeL2TransactionsThroughMapped
       producer.join();
       ASSERT_FALSE(failed.load()) << "transaction bytes " << policy.bytes();
       std::array<uint32_t, 2 * width / sizeof(uint32_t)> dst{};
-      ASSERT_EQ(
-          access->try_read_rows(Mem::kRead, stride, width, std::as_writable_bytes(std::span(dst))),
-          2u);
+      ASSERT_EQ(access->try_read_strided({Mem::kRead, stride, width, width},
+                                         std::as_writable_bytes(std::span(dst))),
+                2 * width);
       EXPECT_TRUE(std::ranges::all_of(dst, [](uint32_t value) { return value == rounds; }));
     }
   }
@@ -2482,12 +2485,12 @@ TEST(GpuMemoryThreadingTest, StridedReadStaysOnOneMappingDuringConcurrentRemap) 
   });
   for (unsigned i = 0; i < rounds; ++i) {
     phase.arrive_and_wait();
-    EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), rows);
+    EXPECT_EQ(access->try_read_strided({Mem::kRead, stride, width, width}, dst), dst.size());
     phase.arrive_and_wait();
     EXPECT_TRUE(dst.front() == std::byte{0x11} || dst.front() == std::byte{0x22});
     EXPECT_TRUE(std::ranges::all_of(dst, [&](std::byte b) { return b == dst.front(); }));
     // The next remap waits at the first barrier until this read completes.
-    EXPECT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), rows);
+    EXPECT_EQ(access->try_read_strided({Mem::kRead, stride, width, width}, dst), dst.size());
     const std::byte expected = i % 2 ? std::byte{0x11} : std::byte{0x22};
     EXPECT_TRUE(std::ranges::all_of(dst, [&](std::byte b) { return b == expected; }));
   }
@@ -2513,13 +2516,13 @@ TEST(GpuMemoryThreadingTest, StridedReadWaitsForBothHostStripesOfOneTransaction)
     std::unique_lock lock(*stripes[half]);
     auto read = std::async(std::launch::async, [&] {
       started.set_value();
-      return access->try_read_rows(Mem::kRead, stride, width, dst);
+      return access->try_read_strided({Mem::kRead, stride, width, width}, dst);
     });
     ready.wait();
     const auto status = read.wait_for(std::chrono::milliseconds(10));
     std::fill_n(host + half * width / 2, width / 2, 0x5a);
     lock.unlock();
-    ASSERT_EQ(read.get(), 2u);
+    ASSERT_EQ(read.get(), dst.size());
     EXPECT_EQ(status, std::future_status::timeout);
     EXPECT_EQ(dst[half * width / 2], std::byte{0x5a});
   }
@@ -2592,7 +2595,7 @@ TEST(GpuMemoryTest, StridedReadPublishesOnlyRowsBeforeAHostFault) {
     ASSERT_EQ(mprotect(host + 2 * Mem::kPage, Mem::kPage, PROT_NONE), 0);
     dst.fill(std::byte{0x5a});
     // The fifth row is the first on the protected page.
-    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 4u);
+    ASSERT_EQ(access->try_read_strided({Mem::kRead, stride, width, width}, dst), 4 * width);
     for (size_t i = 0; i < dst.size(); ++i) {
       ASSERT_EQ(dst[i], i < 4 * width ? expected[i] : std::byte{0x5a}) << i;
     }
@@ -2617,15 +2620,15 @@ TEST(GpuMemoryTest, StridedReadPublishesOnlyRowsBeforeAHostFault) {
     EXPECT_TRUE(std::ranges::all_of(std::span(dst).subspan(4 * width, width),
                                     [](std::byte value) { return value == std::byte{0x5a}; }));
     // Rows after the protected page are still readable as their own run.
-    ASSERT_EQ(access->try_read_rows(Mem::kRead + 6 * stride, stride, width,
-                                    std::span(dst).subspan(6 * width)),
-              2u);
+    ASSERT_EQ(access->try_read_strided({Mem::kRead + 6 * stride, stride, width, width},
+                                       std::span(dst).subspan(6 * width)),
+              2 * width);
     EXPECT_TRUE(std::ranges::equal(std::span(dst).subspan(6 * width),
                                    std::span(expected).subspan(6 * width)));
 
     ASSERT_EQ(mprotect(host + 2 * Mem::kPage, Mem::kPage, PROT_READ | PROT_WRITE), 0);
     dst.fill(std::byte{0x5a});
-    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), rows);
+    ASSERT_EQ(access->try_read_strided({Mem::kRead, stride, width, width}, dst), dst.size());
     EXPECT_EQ(dst, expected);
   }
 }
@@ -2662,7 +2665,8 @@ TEST(GpuMemoryTest, StridedReadRunsMixOwnersPagesAndExtents) {
                                std::span(expected).subspan(row * width, width)),
                   VmAccessOutcome::Complete);
       }
-      ASSERT_EQ(access->try_read_rows(Mem::kRead + offset, stride, width, dst), rows);
+      ASSERT_EQ(access->try_read_strided({Mem::kRead + offset, stride, width, width}, dst),
+                dst.size());
       EXPECT_EQ(dst, expected) << "offset " << offset << " transaction " << policy.bytes();
     }
 
@@ -2673,7 +2677,7 @@ TEST(GpuMemoryTest, StridedReadRunsMixOwnersPagesAndExtents) {
     fixture.process.map_pages(Mem::kRead + split * Mem::kPage + Mem::kPage / 2,
                               base + 3 * Mem::kPage, Mem::kPage / 2);
     std::vector<std::byte> dst(rows * width, std::byte{0x5a});
-    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, dst), 4 * split);
+    ASSERT_EQ(access->try_read_strided({Mem::kRead, stride, width, width}, dst), 4 * split * width);
     for (size_t row = 0; row < rows; ++row) {
       std::array<std::byte, width> want;
       want.fill(std::byte{0x5a});
@@ -2780,7 +2784,7 @@ TEST(GpuMemoryTest, StridedReadsMatchOrdinaryReadsAcrossL2Writeback) {
           access->read(Mem::kRead + row * stride, std::span(expected).subspan(row * width, width)),
           VmAccessOutcome::Complete);
     }
-    ASSERT_EQ(access->try_read_rows(Mem::kRead, stride, width, actual), 2u);
+    ASSERT_EQ(access->try_read_strided({Mem::kRead, stride, width, width}, actual), actual.size());
     EXPECT_EQ(expected, actual);
     EXPECT_EQ(actual.front(), std::byte{0xa5});
     if (flush) {

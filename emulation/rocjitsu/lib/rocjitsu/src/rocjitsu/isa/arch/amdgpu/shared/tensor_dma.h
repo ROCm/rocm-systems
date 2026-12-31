@@ -550,11 +550,8 @@ inline uint64_t tensor_dma_lds_allocation_end(const Wavefront &wf) {
 /// 10.11.6, "Xnack, Memviol and Out-of-Bounds Behavior"); append_copy drops the out-of-range
 /// bytes silently. That section also reports the LDS violation as a MEMVIOL after the descriptor
 /// is processed when LDS_CONFIG.ADDR_OUT_OF_RANGE_REPORTING == 1; that reporting is not modeled.
-/// The bound is the allocation rocjitsu dispatches, wf.lds_size(), which the dispatcher rounds up
-/// to 256 bytes. CDNA5 ISA 3.3.4 specifies a 2048-byte allocation granularity, so hardware likely
-/// owns bytes past this bound that are dropped here; this is inferred from the ISA, not measured on
-/// hardware. The same dispatch granularity also bounds DS and FLAT accesses and is tracked
-/// separately.
+/// Use the same wave LDS window as DS and FLAT-LDS. For CDNA5, the dispatcher
+/// rounds wf.lds_size() to the 2048-byte allocation granule (CDNA5 ISA 3.3.4).
 /// Requiring the atomic-barrier cell to lie within the allocation is simulator validation, not a
 /// rule of that section. allocation_end is tensor_dma_lds_allocation_end(wf).
 inline bool validate_materialization_address_ranges(const TensorDmaDescriptor &desc,
@@ -873,7 +870,11 @@ inline util::Result prepare_tensor(TensorDmaState &state, Wavefront &wf) {
     return util::Result::failure();
   }
   const uint64_t lds_base = uint64_t{wf.lds_base()} + desc.lds_base;
-  if (!state.store_from_lds && !desc.iterate && desc.rank() == 2 && desc.tile_dims[0] &&
+  // Higher axes of a single-plane tile contribute only coordinate zero.
+  // That coordinate is still masked if a higher tensor extent is zero.
+  const bool single_plane = desc.rank() == 2 || (desc.rank() > 2 && !layout.empty() &&
+                                                 *element_count == state.dense_element_count());
+  if (!state.store_from_lds && !desc.iterate && single_plane && desc.tile_dims[0] &&
       desc.tile_rows() &&
       (!desc.pad || tensor_dma_lds_padding(desc).interval_bytes % desc.elem_size == 0) &&
       lds_base + tensor_dma_lds_byte(desc, false, 0, *element_count - 1) + desc.elem_size <=

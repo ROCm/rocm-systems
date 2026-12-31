@@ -103,8 +103,9 @@ TEST_F(KfdPeerBindingTest, ProductionProviderPublishesTwoDirtyPeerRunsBeforeFabr
   // A strided load must leave both dirty runs for the fabric read to publish.
   std::array<std::byte, 8> rows;
   rows.fill(std::byte{0xcc});
-  EXPECT_EQ(access->try_read_rows(allocation.va_addr + kFirstDirtyOffset,
-                                  kSecondDirtyOffset - kFirstDirtyOffset, 4, rows),
+  EXPECT_EQ(access->try_read_strided({allocation.va_addr + kFirstDirtyOffset,
+                                      kSecondDirtyOffset - kFirstDirtyOffset, 4, 4},
+                                     rows),
             0u);
   EXPECT_TRUE(std::ranges::all_of(rows, [](std::byte value) { return value == std::byte{0xcc}; }));
   EXPECT_EQ(full_grant.backing.bytes()[kFirstDirtyOffset], std::byte{0x11});
